@@ -21,13 +21,6 @@ import { AppLink, Heading, Notice } from "../ui";
 import { formatCost, formatCount, formatPercent, formatTokens, RANGES, type Range, rangeOf } from "../usage";
 import { formatMetric, metricValue, TRACK, TrendChart } from "./OverviewScreen";
 
-/**
- * One team's page (#1433): its figures, daily trend, the teams inside it,
- * the repositories it works in and the people it counts. A team admin never
- * sees the names of people who have left their teams; the page says how
- * many are counted without a name.
- */
-
 const METRICS: { value: BoardMetric; label: string }[] = [
   { value: "sessions", label: "Sessions" },
   { value: "tokens", label: "Tokens" },

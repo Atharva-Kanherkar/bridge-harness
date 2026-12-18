@@ -1,13 +1,8 @@
-// The Notes page's standing chat, remembered by id so every visit reopens the
-// same conversation. A stale id (the chat was archived or deleted) just means
-// the next question starts a new one.
-
 import { isHiddenSession } from "./components/sidebarChats";
 import type { Session } from "./types";
 
 export const NOTES_CHAT_KEY = "bridge.notes.chatId.v1";
 export const NOTES_CHAT_TITLE = "Notes";
-/** Selects the notes agent's system prompt on the backend. */
 export const NOTES_CHAT_PURPOSE = "notes";
 
 export function readNotesChatId(): string | null {
@@ -20,8 +15,6 @@ export function writeNotesChatId(id: string): void {
   localStorage.setItem(NOTES_CHAT_KEY, id);
 }
 
-/** The chat an agent wrote a page from: who created it, else who wrote it
- *  last, when that was an agent (`agent:<harness>:<sessionId>`). */
 export function originChat(note: { createdBy: string; lastActor: string }): { harness: string; sessionId: string } | null {
   for (const actor of [note.createdBy, note.lastActor]) {
     const match = /^agent:([^:]+):(.+)$/.exec(actor);
@@ -30,8 +23,6 @@ export function originChat(note: { createdBy: string; lastActor: string }): { ha
   return null;
 }
 
-/** Whether "Ask AI" talks to the chat that wrote the open page (the default)
- *  rather than the standing Notes chat. */
 export const NOTES_ASK_ORIGIN_KEY = "bridge.notes.askOriginChat.v1";
 
 export function readAskOriginChat(): boolean {
@@ -39,12 +30,9 @@ export function readAskOriginChat(): boolean {
 }
 
 export function writeAskOriginChat(on: boolean): void {
-  try { localStorage.setItem(NOTES_ASK_ORIGIN_KEY, on ? "1" : "0"); } catch { /* private mode: the choice lasts this visit */ }
+  try { localStorage.setItem(NOTES_ASK_ORIGIN_KEY, on ? "1" : "0"); } catch { }
 }
 
-/** Which chat the Notes panel offers for a page, and which it asks: the chat
- *  that wrote the page while it is still listed (not the Notes chat itself,
- *  not a hidden one), and that chat only when the person keeps the default. */
 export function notesPanelChats<S extends Pick<Session, "id" | "kind">>(
   note: { createdBy: string; lastActor: string } | null | undefined,
   sessions: readonly S[],

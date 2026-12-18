@@ -101,7 +101,6 @@
     },
     "ChatEffortChoice": {
       "additionalProperties": false,
-      "description": "Absent inherits; an explicit object containing null uses provider defaults.",
       "properties": {
         "value": {
           "type": [
@@ -169,7 +168,6 @@
       "additionalProperties": false,
       "properties": {
         "account": {
-          "description": "The extra Claude or Codex account the chat signs in with, by its id in the harness's `advanced.accounts`. Absent is the user's own login.",
           "type": [
             "string",
             "null"
@@ -192,11 +190,9 @@
     },
     "ChatToolSelection": {
       "additionalProperties": false,
-      "description": "What a person keeps for one chat. Servers and Codex skills use an off list, so a new item is on. Claude skills use an allowlist.",
       "properties": {
         "account": {
           "default": null,
-          "description": "The extra account of the choice. Absent means the own login of the user.",
           "type": [
             "string",
             "null"
@@ -211,29 +207,24 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "description": "Claude only. Absent or null keeps each skill. A list keeps only the named skills, and an empty list keeps none."
+          "default": null
         },
         "codexAppsOff": {
           "default": false,
-          "description": "Codex only: leave out `codex_apps`, the bundle of every app.",
           "type": "boolean"
         },
         "codexSkillsOff": {
           "default": [],
-          "description": "Codex only: skills to leave out, by their `skills/list` name.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "harness": {
-          "description": "The harness of the choice.",
           "type": "string"
         },
         "serversOff": {
           "default": [],
-          "description": "MCP servers to leave out, by the exact name that the harness uses.",
           "items": {
             "type": "string"
           },
@@ -247,7 +238,6 @@
     },
     "ClaudeSkillChoice": {
       "additionalProperties": false,
-      "description": "The Claude skills that a chat keeps. Names are as the init message gives them: a bare name, or `plugin:skill` for a plugin skill.",
       "properties": {
         "only": {
           "items": {
@@ -264,7 +254,6 @@
   },
   "properties": {
     "autoMode": {
-      "description": "Start the chat in Auto mode (plan-approval gate before execution).",
       "type": [
         "boolean",
         "null"
@@ -274,7 +263,6 @@
       "$ref": "#/definitions/ChatDefaultsRevision"
     },
     "incognito": {
-      "description": "A temporary chat: Bridge erases everything it kept of it when it ends (archived, Bridge quits, or the next start after a crash), and asks the harness to keep nothing where the harness can. Direct chats outside a project only. Absent is an ordinary chat.",
       "type": [
         "boolean",
         "null"
@@ -298,8 +286,7 @@
           "type": "null"
         }
       ],
-      "default": null,
-      "description": "The first tool choice of the new chat. Absent keeps every tool."
+      "default": null
     },
     "workspaceId": {
       "type": [

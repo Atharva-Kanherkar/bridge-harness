@@ -1,23 +1,3 @@
-//! Evals for early native compaction.
-//!
-//! `offline` needs no model and runs with the suite. Each case of
-//! `testing/evals/early-compaction/rule-cases.json` is a list of steps for one
-//! chat. The steps are turn starts and ends, receipts, native boundaries,
-//! readings, state changes, relaunches, settlements, clock steps and sweeps.
-//! Each sweep names the decision that it must give: `fire`, a suppression, or
-//! `none` when the chat has no due mark.
-//!
-//! [`World`] plays the frame path and the sweep with the real `Tracker` and
-//! the real `rule`. It keeps the session row, the state and the latest reading
-//! in memory, so it needs no database. It makes no claim about tokens.
-//!
-//! `live` is ignored and runs only when `BRIDGE_EARLY_COMPACTION_EVAL` is set.
-//! It plays `testing/evals/early-compaction/workload.json` in real Claude and
-//! Codex chats, one time with the switch on and one time with no switch. It
-//! scores the last four turns, adds the tokens of each chat from
-//! `usage_ledger` and writes a report. `docs/compaction-and-resume.md` gives
-//! the command and the values.
-
 mod driver;
 mod report;
 mod workload;
@@ -37,9 +17,7 @@ use crate::early_compaction::{
 
 const CASES: &str = include_str!("../../../testing/evals/early-compaction/rule-cases.json");
 const SESSION: &str = "chat-1";
-/// The label of a sweep that fires.
 const FIRE: &str = "fire";
-/// The label of a sweep that finds no due mark.
 const NO_MARK: &str = "none";
 
 #[derive(Deserialize)]
@@ -76,15 +54,12 @@ fn yes() -> bool {
 enum Step {
     TurnStart(String),
     TurnEnd(TurnEnd),
-    /// A due mark that the frame path built in its lock before the sweep
-    /// opened an attempt, and that `accept` stores after the lock.
     Receipt(String),
     Boundary,
     Reading(ReadingStep),
     State(StateStep),
     Relaunch(RelaunchStep),
     Settle(String),
-    /// Seconds.
     Advance(i64),
     Sweep(String),
 }
@@ -92,8 +67,6 @@ enum Step {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TurnEnd {
-    /// False for a turn that the frame path never marks: a failed turn, a
-    /// provider error, a prompt-control turn or a checkpoint turn.
     #[serde(default = "yes")]
     marks: bool,
     #[serde(default)]
@@ -104,7 +77,6 @@ struct TurnEnd {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReadingStep {
     used: i64,
-    /// Absent: the active or last turn on Codex, null on Claude.
     #[serde(default)]
     turn: Option<String>,
     #[serde(default)]
@@ -113,7 +85,6 @@ struct ReadingStep {
     thread: Option<String>,
     #[serde(default)]
     source: Option<String>,
-    /// The next reading of the last compacted attempt.
     #[serde(default)]
     next: bool,
 }
@@ -146,7 +117,6 @@ struct StateStep {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RelaunchStep {
-    /// Absent: native resume, which keeps the thread id.
     #[serde(default)]
     thread: Option<String>,
 }
@@ -187,7 +157,6 @@ impl From<ProbeName> for Probe {
     }
 }
 
-/// One chat as the frame path and the sweep see it.
 struct World {
     tracker: Tracker,
     now: DateTime<Utc>,
@@ -282,9 +251,6 @@ impl World {
         }
     }
 
-    /// The frame path: no mark with the switch off, for the turn end of a
-    /// compaction, or for the turn of an open attempt. The flag clears on
-    /// each completed turn, also on a failed one.
     fn turn_end(&mut self, end: &TurnEnd) {
         let turn_id = self.session.active_turn_id.take();
         self.session.status = "ready".to_owned();
@@ -296,7 +262,6 @@ impl World {
         }
     }
 
-    /// The frame path: a boundary sets the flag and settles the open attempt.
     fn boundary(&mut self) {
         self.tracker.note_boundary(SESSION, Some(&self.launch));
         if let Some(open) = self.tracker.open_attempt(SESSION) {
@@ -384,8 +349,6 @@ impl World {
         }
     }
 
-    /// The sweep: the memory checks first, the snapshot only when they pass.
-    /// A fire opens an attempt and the dispatch sets the status `working`.
     fn sweep(&mut self, expected: &str) -> Result<(), String> {
         let Some(memory) = self.tracker.memory_inputs(SESSION, self.now) else {
             return same(expected, NO_MARK);
@@ -476,8 +439,6 @@ fn offline() -> Result<(), String> {
     }
 }
 
-/// The live eval. Each run costs real tokens, so the test is ignored and
-/// needs the gate value too.
 #[test]
 #[ignore = "runs real Claude and Codex chats, needs BRIDGE_EARLY_COMPACTION_EVAL"]
 fn live() -> Result<(), String> {

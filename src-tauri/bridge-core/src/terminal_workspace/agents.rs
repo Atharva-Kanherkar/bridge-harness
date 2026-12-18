@@ -1,10 +1,3 @@
-//! Agent CLIs a person types into a plain shell, and what each conversation
-//! is called.
-//!
-//! The PTY says which process holds the terminal, and its arguments say
-//! whether that is an agent CLI. Every agent CLI also names its conversation
-//! in the window title. Both work the same for a typed agent and one Bridge
-//! launched, and neither reads a transcript.
 use super::{key_of, rollout_session, state_call, SessionStores};
 use crate::{diagnostics, events::CoreEvent, BridgeCore};
 use bridge_protocol::messages::TerminalRecord;
@@ -14,27 +7,19 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, PoisonError};
 use std::time::Duration;
 
-/// Output arrives in bursts; look once a burst has had time to settle.
 const SETTLE: Duration = Duration::from_millis(250);
-/// An agent draws before it takes the keyboard, then may go quiet. Look again
-/// this often, this many times, before waiting for its next output.
 const RETRY: Duration = Duration::from_millis(500);
 const RETRIES: u8 = 20;
 const TITLE_LIMIT: usize = 120;
 
-/// Executable names, and the agent each one is.
 const BINARIES: [(&str, &str); 5] =
     [("claude", "claude"), ("codex", "codex"), ("opencode", "opencode"), ("cursor-agent", "cursor"), ("grok", "grok")];
-/// Where each package installs, for an entry point with a name of its own
-/// (`cli.js`). Never a bare word: a project folder may be called `codex`.
 const PACKAGES: [(&str, &str); 4] = [
     ("@anthropic-ai/claude-code", "claude"),
     ("@openai/codex", "codex"),
     ("opencode-ai", "opencode"),
     ("cursor-agent/versions", "cursor"),
 ];
-/// Programs whose first plain argument is the one that matters. Cursor's
-/// launcher runs a bundled node under the name `agent`.
 const HOSTS: [&str; 14] =
     ["node", "bun", "deno", "npx", "bunx", "npm", "pnpm", "yarn", "sh", "bash", "zsh", "dash", "fish", "agent"];
 
@@ -43,9 +28,7 @@ fn file_name(path: &str) -> &str {
     [".js", ".mjs", ".cjs"].iter().find_map(|ending| name.strip_suffix(ending)).unwrap_or(name)
 }
 
-/// The agent a program path or package name stands for.
 fn named(program: &str) -> Option<&'static str> {
-    // `@openai/codex@latest`: the version is not part of the name.
     let program = match program.rfind('@') {
         Some(at) if at > 0 && !program[at..].contains('/') => &program[..at],
         _ => program,
@@ -58,9 +41,7 @@ fn binary(program: &str) -> Option<&'static str> {
     BINARIES.iter().find(|(name, _)| *name == file_name(program)).map(|(_, agent)| *agent)
 }
 
-/// The agent CLI these process arguments run, when they run one.
 pub(super) fn identify(args: &[String]) -> Option<&'static str> {
-    // npm replaces its own arguments with one line, `npm exec @openai/codex`.
     let first = args.first()?;
     let split: Vec<String>;
     let args = match first.split_once(' ') {
@@ -70,12 +51,10 @@ pub(super) fn identify(args: &[String]) -> Option<&'static str> {
         }
         _ => args,
     };
-    // A login shell is `-zsh`.
     let program = args.first()?.trim_start_matches('-');
     if let Some(agent) = binary(program) {
         return Some(agent);
     }
-    // `sh -c "vim notes/claude"` is a command line, not a script path.
     let inline = args.get(1).is_some_and(|arg| arg.starts_with('-') && !arg.starts_with("--") && arg.ends_with('c'));
     if !HOSTS.contains(&file_name(program)) || inline {
         return None;
@@ -86,22 +65,16 @@ pub(super) fn identify(args: &[String]) -> Option<&'static str> {
         .and_then(|script| named(script))
 }
 
-/// What a window title says about the conversation.
 #[derive(Debug, PartialEq)]
 pub(super) enum WindowTitle {
     Topic(String),
-    /// The agent's own name: it runs, and the conversation has no topic yet.
     NoTopic,
-    /// Nothing about the conversation, such as the blank title on exit.
     Silent,
 }
 
-/// Read an agent's window title. Claude sends `✳ SQLite WAL growth`, Codex
-/// `⠙ SQLite WAL growth | project`, OpenCode `OC | SQLite WAL growth`.
 pub(super) fn read_title(agent: &str, raw: &str, cwd: &str) -> WindowTitle {
     let text: String = raw.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let mut words = text.split_whitespace().peekable();
-    // A leading word made only of symbols is a spinner or a status mark.
     while words.next_if(|word| word.chars().all(|c| !c.is_ascii() && !c.is_alphanumeric())).is_some() {}
     let mut title = words.collect::<Vec<_>>().join(" ");
     if title.is_empty() {
@@ -125,7 +98,6 @@ pub(super) fn read_title(agent: &str, raw: &str, cwd: &str) -> WindowTitle {
         .iter()
         .filter_map(|name| lower.strip_prefix(name))
         .any(|rest| ["", " code", " agent", " cli"].contains(&rest));
-    // A shell may set the title to the command it is about to run.
     let command = BINARIES.iter().any(|(name, _)| title.strip_prefix(name).is_some_and(|rest| rest.starts_with(" -")));
     if own_name || command {
         return WindowTitle::NoTopic;
@@ -133,19 +105,12 @@ pub(super) fn read_title(agent: &str, raw: &str, cwd: &str) -> WindowTitle {
     WindowTitle::Topic(title.chars().take(TITLE_LIMIT).collect())
 }
 
-// --- the process in front ------------------------------------------------------
-
-/// The process that holds a terminal, and whether it reads single keys. A CLI
-/// that answers once and ends (`claude -p`, `codex exec`) leaves the terminal
-/// in line mode, so it never counts as a session.
 #[derive(Clone, Copy)]
 struct Front {
     pid: libc::pid_t,
     raw: bool,
 }
 
-/// `None` once this terminal's process is gone; `Some(None)` when the PTY
-/// cannot say who holds it.
 fn front(core: &BridgeCore, runtime_id: &str, epoch: u64) -> Option<Option<Front>> {
     let runtimes = core.runtimes.lock().unwrap_or_else(PoisonError::into_inner);
     let runtime = runtimes.get(runtime_id).filter(|runtime| runtime.epoch == epoch)?;
@@ -153,14 +118,10 @@ fn front(core: &BridgeCore, runtime_id: &str, epoch: u64) -> Option<Option<Front
         return Some(None);
     };
     let mut modes = std::mem::MaybeUninit::<libc::termios>::zeroed();
-    // SAFETY: `fd` is the PTY this runtime owns, kept open by the lock, and
-    // tcgetattr fills the termios it is given; zeroed is a valid one.
     let modes = unsafe { (libc::tcgetattr(fd, modes.as_mut_ptr()) == 0).then(|| modes.assume_init()) };
     Some(Some(Front { pid, raw: modes.is_some_and(|modes| modes.c_lflag & libc::ICANON == 0) }))
 }
 
-/// A process's arguments, from the NUL-separated block macOS keeps:
-/// the count, the executable path, padding, then the arguments.
 #[cfg(any(target_os = "macos", test))]
 fn parse_argument_block(block: &[u8]) -> Option<Vec<String>> {
     let (count, rest) = block.split_first_chunk::<4>()?;
@@ -174,8 +135,6 @@ fn parse_argument_block(block: &[u8]) -> Option<Vec<String>> {
 fn process_args(pid: libc::pid_t) -> Option<Vec<String>> {
     let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mut size = 0_usize;
-    // SAFETY: the first call only asks for the size; the second writes at most
-    // `size` bytes into a buffer of that size and reports what it wrote.
     unsafe {
         if libc::sysctl(name.as_mut_ptr(), 3, std::ptr::null_mut(), &mut size, std::ptr::null_mut(), 0) != 0 {
             return None;
@@ -194,8 +153,6 @@ fn process_cwd(pid: libc::pid_t) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let mut info = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
     let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_vnodepathinfo>()).ok()?;
-    // SAFETY: the kernel writes at most `size` bytes into a struct of that
-    // size, and every bit pattern is a valid one.
     let info = unsafe {
         let wrote = libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, info.as_mut_ptr().cast(), size);
         (wrote == size).then(|| info.assume_init())
@@ -216,11 +173,6 @@ fn process_cwd(pid: libc::pid_t) -> Option<PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
 
-// --- the conversation an agent is in -------------------------------------------
-
-/// The session a running Claude is in, from the file it keeps per process
-/// beside its projects. The start time rules out a file left by an older
-/// process with the same id.
 pub(super) fn claude_session(projects: &Path, pid: libc::pid_t, started: DateTime<Utc>) -> Option<String> {
     let file = projects.parent()?.join("sessions").join(format!("{pid}.json"));
     let value: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
@@ -233,7 +185,6 @@ pub(super) fn claude_session(projects: &Path, pid: libc::pid_t, started: DateTim
     Some(id.to_owned())
 }
 
-/// One agent process, and what Bridge has stored about it.
 pub(super) struct AgentRun {
     pid: libc::pid_t,
     agent: String,
@@ -244,7 +195,6 @@ pub(super) struct AgentRun {
 }
 
 impl AgentRun {
-    /// The agent Bridge launched as the terminal's own process.
     pub(super) fn launched(record: &TerminalRecord, pid: Option<u32>) -> Option<Self> {
         Some(Self {
             pid: libc::pid_t::try_from(pid?).ok()?,
@@ -256,7 +206,6 @@ impl AgentRun {
         })
     }
 
-    /// Take in a window title. Returns the record fields it changes.
     fn hear(&mut self, raw: &str, changes: &mut Map<String, Value>) {
         let title = match read_title(&self.agent, raw, &self.cwd) {
             WindowTitle::Topic(title) => Some(title),
@@ -266,7 +215,6 @@ impl AgentRun {
         if title == self.title {
             return;
         }
-        // The topic went away: `/clear` or `/new` began another conversation.
         if title.is_none() && self.agent == "codex" {
             self.session = None;
             self.started = Utc::now();
@@ -276,12 +224,9 @@ impl AgentRun {
         self.title = title;
     }
 
-    /// Learn which conversation the agent is in, so Resume finds it.
     fn locate(&mut self, stores: &SessionStores, changes: &mut Map<String, Value>) {
         let session = match self.agent.as_str() {
-            // Claude's file follows `/clear` and `/resume`.
             "claude" => stores.claude_projects.as_deref().and_then(|projects| claude_session(projects, self.pid, self.started)),
-            // Codex writes its rollout with the first turn, as it gets a title.
             "codex" if self.session.is_none() && self.title.is_some() => {
                 rollout_session(&stores.codex_homes, &self.cwd, &self.started.to_rfc3339())
             }
@@ -294,12 +239,9 @@ impl AgentRun {
     }
 }
 
-/// Follow one terminal until its process ends. Each message is one read of
-/// its output, with the window title that read set, if any.
 pub(super) fn watch(core: &Arc<BridgeCore>, record: &TerminalRecord, epoch: u64, mut run: Option<AgentRun>, output: &mpsc::Receiver<Option<String>>) {
     let runtime_id = key_of(record);
     let stores = SessionStores::machine();
-    // Who holds the terminal, and since when, before it is known as an agent.
     let mut holder: Option<(libc::pid_t, DateTime<Utc>)> = None;
     let mut retries = 0_u8;
     loop {

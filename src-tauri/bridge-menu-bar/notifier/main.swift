@@ -2,17 +2,6 @@ import AppKit
 import Foundation
 import UserNotifications
 
-// Bridge (dev).app: Notification Center for a bare `tauri dev` binary.
-//
-// macOS gives UNUserNotificationCenter only to an app bundle LaunchServices
-// started, and `tauri dev` runs a bare binary, so its banners went nowhere.
-// bridge-menu-bar/build.rs builds this small bundle from the same
-// Notifications.swift; the shell starts it with
-// `open -n -g <app> --args --socket <path> --token <token>` and speaks the
-// lines in NotifierProtocol.swift over that socket. The socket closing (Bridge
-// quit or restarted) ends the helper. Release builds never use it: they are a
-// bundle and post in process.
-
 signal(SIGPIPE, SIG_IGN)
 
 private let writeLock = NSLock()
@@ -73,7 +62,6 @@ func handle(_ line: Data) {
     }
 }
 
-/// Read lines until the shell closes the socket, then quit.
 func readLines(_ descriptor: Int32) {
     var buffer = Data()
     var chunk = [UInt8](repeating: 0, count: 65_536)
@@ -92,7 +80,6 @@ func readLines(_ descriptor: Int32) {
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
-// Before the run loop, so a click that launched the helper is not missed.
 guard installNotifications({ json in send(notifierClickLine(String(cString: json))) }) else { exit(2) }
 
 if let path = argument("--socket"), let token = argument("--token"), let descriptor = connectSocket(path) {
@@ -100,7 +87,6 @@ if let path = argument("--socket"), let token = argument("--token"), let descrip
     send(notifierLine(["type": "hello", "token": token]))
     Thread.detachNewThread { readLines(descriptor) }
 } else {
-    // Started by a click on an old banner after Bridge quit: nobody to tell.
     DispatchQueue.main.asyncAfter(deadline: .now() + 5) { exit(0) }
 }
 app.run()

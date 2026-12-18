@@ -1,6 +1,3 @@
-//! What a benchmark reads from models and commands, on raw bytes: no reply
-//! panics the reader, an accept always has reasons, the simulated person never
-//! speaks from nothing, and no mix of evidence hides a failure.
 #![no_main]
 
 use bridge_core::bench::{grade, replay};
@@ -29,10 +26,8 @@ fuzz_target!(|data: &[u8]| {
     let paths: Vec<String> = text.lines().take(50).map(str::to_owned).collect();
     let hidden = grade::hidden_files(&paths);
     assert!(hidden.iter().all(|path| paths.contains(path)), "a test file nobody changed");
-    // Nothing exists under this root, so no line may become a command.
     assert!(grade::plan_tests(std::path::Path::new("/nonexistent-bench-root"), &paths).is_empty());
 
-    // Two bits for each state of each command, a third of the commands a tier.
     let commands: Vec<Measured> = rest
         .iter()
         .take(12)

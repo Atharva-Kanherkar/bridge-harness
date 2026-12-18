@@ -15,13 +15,8 @@ import { pendingClass } from "@/components/ui/skeleton";
 import { ApiError, type Api } from "./api";
 import { Notice } from "./ui";
 
-/** The server's limit on an organization's name (`trimmedName` in `cloud/src/validate.ts`). */
 export const ORG_NAME_MAX = 100;
 
-/**
- * Refusals that read differently when nothing exists yet. The shared line for
- * `workos_unavailable` is about an organization's own sign-in settings.
- */
 const CREATE_MESSAGES: Record<string, string> = {
   workos_unavailable: "Bridge Cloud cannot create organizations yet. Its WorkOS connection is not set up.",
 };
@@ -30,7 +25,6 @@ function createFailure(error: unknown): unknown {
   return error instanceof ApiError ? (CREATE_MESSAGES[error.code] ?? error) : error;
 }
 
-/** The name, the one request, and what went wrong; shared by the page and the dialog. */
 function useCreateOrganization(api: Api, onCreated: (orgId: string) => Promise<void> | void) {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
@@ -49,7 +43,6 @@ function useCreateOrganization(api: Api, onCreated: (orgId: string) => Promise<v
       setBusy(false);
       return;
     }
-    // The organization exists now; stay busy so a second click cannot make another.
     await onCreated(created.id);
   };
   return { name, setName, busy, error, ready, submit };
@@ -77,14 +70,12 @@ function listNames(names: string[]): string {
   return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
-/** What someone who administers no organization sees: start one. */
 export function CreateOrganizationPage({
   api,
   memberOf,
   onCreated,
 }: {
   api: Api;
-  /** Organizations this person belongs to without being an admin. */
   memberOf: string[];
   onCreated: (orgId: string) => Promise<void> | void;
 }) {
@@ -125,7 +116,6 @@ export function CreateOrganizationPage({
   );
 }
 
-/** The same, from the header of an organization this person already runs. */
 export function NewOrganizationDialog({
   api,
   onClose,
@@ -139,7 +129,6 @@ export function NewOrganizationDialog({
   return (
     <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
       <DialogPopup>
-        {/* A flex column, as the popup is, so the panel's scroll area sizes to its content. */}
         <form
           className="flex min-h-0 flex-col"
           onSubmit={(event) => {

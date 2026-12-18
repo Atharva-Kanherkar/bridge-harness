@@ -1,5 +1,3 @@
-//! Derived full-text and link indexes. Markdown stays authoritative and is never
-//! serialized by the parser: renames replace only the exact link byte ranges.
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::OnceLock;
@@ -24,8 +22,6 @@ fn pattern() -> &'static Regex {
     PATTERN.get_or_init(|| Regex::new(r#"\[\[([^\]\r\n]+)\]\]|(<page\s+url="bridge://p/([^"<>\s]+)"\s*>)([^\r\n]*?)</page>"#).unwrap())
 }
 
-/// Blockquote markers (`>` after up to three spaces) open each line's
-/// containers: returns the quote depth and where block content starts.
 fn quote_prefix(line: &str) -> (usize, usize) {
     let bytes = line.as_bytes();
     let (mut depth, mut at) = (0, 0);
@@ -42,7 +38,6 @@ fn quote_prefix(line: &str) -> (usize, usize) {
     }
 }
 
-/// Leading indentation in columns, with tabs to the next multiple of four.
 fn indent_width(content: &str) -> (usize, usize) {
     let mut width = 0;
     for (i, b) in content.bytes().enumerate() {
@@ -65,15 +60,10 @@ fn list_marker(text: &str) -> bool {
     rest.is_empty() || rest.starts_with([' ', '\t', '\r', '\n'])
 }
 
-/// Is the line starting after the newline at `at` blank? Code spans never
-/// cross a blank line, the end of a paragraph.
 fn blank_line_after(masked: &[u8], at: usize) -> bool {
     masked[at + 1..].iter().take_while(|&&b| b != b'\n').all(|b| b.is_ascii_whitespace())
 }
 
-/// Mask code with spaces, retaining byte offsets and newlines for replacements.
-/// Fences are found inside blockquotes too, and indented code is masked where
-/// it can start a block: after a blank line, outside a list.
 fn outside_code(body: &str) -> String {
     let mut masked = body.as_bytes().to_vec();
     let mut fence: Option<(u8, usize, usize)> = None;
@@ -89,7 +79,6 @@ fn outside_code(body: &str) -> String {
         let count = trimmed.bytes().take_while(|&b| b == marker).count();
         let fence_line = width <= 3 && matches!(marker, b'`' | b'~') && count >= 3;
         if matches!(fence, Some((_, _, open)) if depth < open) {
-            // A fence ends with the container that holds it.
             fence = None;
         }
         let code = if let Some((ch, n, _)) = fence {
@@ -171,8 +160,6 @@ fn parse(body: &str) -> Vec<Link> {
             if escaped(body, found.start()) {
                 return None;
             }
-            // Read link text from the original bytes: masking is only for
-            // locating links, and must not erase code-formatted aliases.
             let caps = pattern().captures(&body[found.range()])?;
             let (target, kind, alias, opening) = if let Some(wiki) = caps.get(1) {
                 let (target, alias) = wiki.as_str().split_once('|').map_or((wiki.as_str(), None), |(t, a)| (t, Some(a.to_owned())));
@@ -195,7 +182,6 @@ pub(crate) fn display_title(title: Option<&str>, body: &str) -> String {
     if let Some(title) = title.map(str::trim).filter(|title| !title.is_empty()) {
         return title.to_owned();
     }
-    // Match noteDisplayTitle in notesDraft.ts, including its ellipsis.
     let line = body
         .lines()
         .map(|line| line.trim_start_matches('#').trim())
@@ -226,9 +212,6 @@ fn escape_text(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\r', "&#13;").replace('\n', "&#10;")
 }
 
-/// Rewrite links to a renamed page. Page tags name it by id; wiki links by
-/// title, and only when `wiki` says this source's `[[old]]` resolved to it. A
-/// title the wiki grammar cannot hold becomes a page tag, keeping the alias.
 pub(crate) fn rewrite_links_on_rename(body: &str, id: &str, old: &str, new: &str, wiki: bool) -> String {
     let mut rewritten = body.to_owned();
     let safe = !new.contains(['[', ']', '|', '\r', '\n']);
@@ -251,7 +234,6 @@ pub(crate) fn rewrite_links_on_rename(body: &str, id: &str, old: &str, new: &str
     rewritten
 }
 
-/// The case-folded title a wiki link resolves by.
 pub(crate) fn link_key(title: &str) -> String {
     title.trim().to_lowercase()
 }
@@ -274,7 +256,6 @@ fn set_target(db: &Connection, space: &str, from: &str, kind: &str, target: &str
     Ok(())
 }
 
-/// Resolve every link in a space in one pass, for rebuilds and migration.
 pub(crate) fn resolve_space(db: &Connection, space: &str) -> Result<(), BridgeError> {
     let mut ids = HashSet::new();
     let mut titles = HashMap::new();
@@ -303,7 +284,6 @@ pub(crate) fn resolve_space(db: &Connection, space: &str) -> Result<(), BridgeEr
     Ok(())
 }
 
-/// Record a page's resolvable title and replace its outbound edges, unresolved.
 pub(crate) fn write_outbound(db: &Connection, id: &str) -> Result<(String, String), BridgeError> {
     let (space, title, body, deleted): (String, Option<String>, String, bool) =
         db.query_row("SELECT space_id, title, body, deleted_at IS NOT NULL FROM pages WHERE id=?1", [id], |r| {
@@ -324,8 +304,6 @@ pub(crate) fn write_outbound(db: &Connection, id: &str) -> Result<(String, Strin
     Ok((space, key))
 }
 
-/// Refresh one page's links and only the edges its change can move: its own
-/// outbound links, links resolved to it, and links naming its title or id.
 pub(crate) fn sync_page_links(db: &Connection, id: &str) -> Result<(), BridgeError> {
     let (space, key) = write_outbound(db, id)?;
     let affected: Vec<(String, String, String, Option<String>)> = {
@@ -347,8 +325,6 @@ pub(crate) fn sync_page_links(db: &Connection, id: &str) -> Result<(), BridgeErr
     Ok(())
 }
 
-/// Replace a page's search row. The map gives each page a stable FTS rowid,
-/// so replacement is a rowid lookup instead of a scan of the UNINDEXED id.
 pub(crate) fn sync_fts(db: &Connection, id: &str) -> Result<(), BridgeError> {
     db.execute("INSERT OR IGNORE INTO pages_fts_map(page_id) VALUES(?1)", [id])?;
     db.execute("DELETE FROM pages_fts WHERE rowid=(SELECT fts_rowid FROM pages_fts_map WHERE page_id=?1)", [id])?;
@@ -360,8 +336,6 @@ pub(crate) fn sync_fts(db: &Connection, id: &str) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Populate the empty indexes in bulk: search rows in one statement, then
-/// every page's edges, then one resolution per space.
 pub(crate) fn backfill(db: &Connection) -> Result<(), BridgeError> {
     db.execute("INSERT OR IGNORE INTO pages_fts_map(page_id) SELECT id FROM pages", [])?;
     db.execute(
@@ -400,8 +374,6 @@ pub(crate) fn read_backlinks(db: &Connection, space: &str, id: &str) -> Result<V
     Ok(rows)
 }
 
-/// unicode61 keeps combining marks inside a token (and folds them away), so a
-/// decomposed `e\u{301}cole` is one word there and must be one here.
 fn combining_mark(ch: char) -> bool {
     matches!(ch, '\u{300}'..='\u{36f}' | '\u{483}'..='\u{489}' | '\u{591}'..='\u{5bd}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}')
 }

@@ -287,7 +287,6 @@ describe("AutoPlanCard run outcome", () => {
     expect(card().getAttribute("aria-label")).toBe("Auto run status");
     expect(card().querySelector("header b")?.textContent).toBe("Auto run");
     expect(badge()?.textContent).toBe("Completed");
-    // The sentence appears once, in the footer, not again as a summary.
     expect(card().textContent?.split("The approved plan ran to the end.").length).toBe(2);
     expect(card().textContent).not.toContain("Direct");
   });
@@ -510,7 +509,6 @@ describe("Auto plan transcript codec & reducer", () => {
     const card = container.querySelector('[data-slot="auto-plan-card"]')!;
     expect(card.getAttribute("data-auto-plan-status")).toBe("planning");
     expect(card.textContent).toContain("Drafting plan");
-    // The wait is drawn by the skeleton dot, not a spinner.
     expect(card.querySelector("[data-skeleton-dot]")).not.toBeNull();
     expect(card.textContent).toContain("Read-only pass");
     expect(buttonByText("Approve & Run")).toBeUndefined();
@@ -598,7 +596,6 @@ describe("Auto plan transcript codec & reducer", () => {
     expect(planCards).toHaveLength(1);
     expect(planCards[0].status).toBe("pending");
     expect(planCards[0].sequence).toBe(4);
-    // Final card sits after the assistant's research summary, with raw JSON fence stripped.
     expect(items[items.length - 1].type).toBe("auto-plan");
     const reply = items.find(entry => entry.type === "message" && entry.role === "assistant")!;
     expect(reply.text).toBe("Checked `src/theme.ts`.");

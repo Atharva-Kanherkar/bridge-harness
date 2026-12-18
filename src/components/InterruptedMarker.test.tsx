@@ -8,10 +8,6 @@ import { CONTINUATION_TEXT, DRAFT_FOLLOW_UP, INTERRUPTED_EXPLANATION, appendCont
 import { asWireKind } from "../transcript/wire";
 import type { AgentEvent, Session } from "../types";
 
-// A chat Bridge closed mid-turn: the transcript says so in words it can stand
-// behind, Draft a follow-up only ever fills the composer, and the existing
-// Changes action sits beside the warning about half-written files.
-
 const cutOff: Session = { id: "s", workspaceId: "w", harness: "claude", label: "Chat", status: "stopped", stopReason: "interrupted", startedAt: "now", endedAt: "now", contextPercent: null, usagePercent: null, metricSource: "reported", model: "fable", restorationMode: "native", continuationFidelity: "native", kind: "orchestrator" };
 const said = (id: number, role: "user" | "assistant", text: string): AgentEvent => ({ id, sessionId: "s", sequence: id, protocolVersion: 1, kind: asWireKind("message.completed"), itemId: `m${id}`, role, status: "completed", title: null, text, data: {}, providerMeta: {}, createdAt: "now" });
 const events = [said(1, "user", "Write the migration."), said(2, "assistant", "Adding the table first.")];
@@ -84,15 +80,12 @@ describe("the cut-off marker", () => {
     const shown = marker();
     expect(shown).toBeTruthy();
     expect(shown!.textContent).toContain(INTERRUPTED_EXPLANATION);
-    // True of a chat that was working and of one that was waiting.
     expect(shown!.textContent).toMatch(/Bridge closed before the last turn finished/);
     expect(shown!.textContent).toMatch(/Some files may be half-written/);
     expect(shown!.textContent).not.toMatch(/was working/);
     expect(shown!.textContent).toMatch(/may be half-written/);
     expect(shown!.textContent).not.toMatch(/crash/i);
-    // A status, not an alert: it describes the past, nothing is going wrong now.
     expect(shown!.getAttribute("role")).toBe("status");
-    // After the last row of the transcript.
     expect(host.textContent!.indexOf("Adding the table first.")).toBeLessThan(host.textContent!.indexOf(INTERRUPTED_EXPLANATION));
   });
 
@@ -103,7 +96,6 @@ describe("the cut-off marker", () => {
     expect(button).toBeTruthy();
     expect(button!.tagName).toBe("BUTTON");
     expect(button!.disabled).toBe(false);
-    // In the tab order: a native button with no negative tabindex.
     expect(button!.tabIndex).toBe(0);
     await act(async () => button!.click());
     expect(onContinue).toHaveBeenCalledTimes(1);

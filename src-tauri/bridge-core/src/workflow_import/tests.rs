@@ -8,8 +8,6 @@ use crate::workflows::{self, AdapterFacts, ValidationContext};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testing/fixtures/workflow-import");
 
-/// The fixtures folder. `BRIDGE_IMPORT_FIXTURES` points elsewhere when the
-/// crate is built outside the repository (a mutation-testing copy).
 fn fixtures() -> String {
     std::env::var("BRIDGE_IMPORT_FIXTURES").unwrap_or_else(|_| FIXTURES.to_owned())
 }
@@ -48,14 +46,12 @@ struct ExpectedDraft {
     steps: usize,
     notes: Vec<String>,
     instructions: Vec<String>,
-    /// Text that must appear in no note, instruction or grant.
     #[serde(default)]
     absent: Vec<String>,
     #[serde(default)]
     fills: Fills,
 }
 
-/// What a person fills in where a note asks.
 #[derive(serde::Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct Fills {
@@ -131,8 +127,6 @@ fn apply(fills: &Fills, definition: &mut wire::WorkflowDefinition) {
     }
 }
 
-// --- the recorded fixtures --------------------------------------------------------------
-
 #[test]
 fn every_fixture_translates_as_recorded() {
     let file = cases();
@@ -147,7 +141,6 @@ fn every_fixture_translates_as_recorded() {
     }
 }
 
-/// One imported draft against what `cases.json` records for it.
 fn check_recorded(got: &wire::ImportedWorkflowDraft, expected: &ExpectedDraft, at: &str) {
     let draft = &got.draft;
     assert_eq!(got.source_name, expected.source_name, "{at}");
@@ -174,8 +167,6 @@ fn check_recorded(got: &wire::ImportedWorkflowDraft, expected: &ExpectedDraft, a
     assert_eq!(draft.definition.budget, crate::workflow_draft::default_budget());
 }
 
-/// Every step runs Claude on haiku with no files, and the steps reach exactly
-/// the granted servers.
 fn check_steps(draft: &wire::WorkflowDraft, at: &str) {
     for step in &draft.definition.steps {
         assert_eq!(step.harness.as_str(), "claude", "{at}");
@@ -225,8 +216,6 @@ fn a_fill_in_note_matches_a_draft_that_does_not_validate_yet() {
     assert_eq!(checked, 2);
 }
 
-/// The C14 bar for imports: across every fixture, no grant for a server the
-/// source did not use, and no write that asks where the source only read.
 #[test]
 fn imports_never_over_grant() {
     let file = cases();
@@ -283,8 +272,6 @@ fn malformed_exports_are_refused_with_a_reason() {
 
 #[test]
 fn reading_the_file_refuses_what_it_cannot_read() {
-    // The UI checks the same 2 MiB (`MAX_WORKFLOW_IMPORT_BYTES` in api.ts) and
-    // the refusal says "2 MiB", so the number itself is pinned, not just derived.
     assert_eq!(MAX_IMPORT_BYTES, 2_097_152);
     let exactly = format!("{{\"pad\":\"{}\"}}", "x".repeat(2 * 1024 * 1024 - 10));
     assert_eq!(import(&exactly).unwrap_err(), NOT_AN_EXPORT, "2 MiB itself is read");
@@ -348,8 +335,6 @@ fn importing_is_deterministic() {
     }
 }
 
-// --- secrets ----------------------------------------------------------------------------
-
 fn serialized(result: &Result<wire::WorkflowImportResult, String>) -> String {
     match result {
         Ok(result) => serde_json::to_string(result).unwrap(),
@@ -367,8 +352,6 @@ fn no_planted_secret_in_a_fixture_reaches_a_draft() {
     }
 }
 
-/// Keys whose values the import may read. Everything else is replaced with a
-/// canary below, and the canary must never come out.
 const ALLOWED_KEYS: &[&str] = &[
     "name", "nodes", "connections", "main", "node", "type", "typeVersion", "disabled", "parameters", "settings", "timezone", "resource", "operation",
     "channelId", "channel", "owner", "repository", "databaseId", "cachedResultName", "value", "mode", "filters", "sender", "rule", "interval", "field",
@@ -379,14 +362,10 @@ const ALLOWED_KEYS: &[&str] = &[
     "database_name", "from", "filter_criteria", "key", "match", "time_of_day", "day_of_week", "day_of_month", "trigger_on_weekends", "index",
 ];
 
-/// Replace every string under a key that is not allowlisted with a canary,
-/// and plant extra secret-bearing fields everywhere a secret could hide.
 fn plant(value: &mut Value, allowed: bool, counter: &mut usize) {
     plant_in(value, allowed, false, counter);
 }
 
-/// `named`: this object's keys are node names or ids (n8n `connections`,
-/// Zapier `nodes`), not field names.
 fn plant_in(value: &mut Value, allowed: bool, named: bool, counter: &mut usize) {
     match value {
         Value::String(text) if !allowed => {
@@ -438,8 +417,6 @@ fn canaries_planted_in_every_unread_field_never_come_out() {
     }
 }
 
-/// Token-shaped strings in the fields that are read: names, channels,
-/// repositories, conditions. The scrubber hides each and says so.
 fn plant_tokens(value: &mut Value, counter: &mut usize) {
     match value {
         Value::String(text) if !text.starts_with("n8n-nodes-base.") && !text.contains("CLIAPI") && !text.contains("API@") => {
@@ -517,8 +494,6 @@ fn importing_writes_nothing_to_the_store() {
     }
     assert_eq!(count(&db), before, "an import is a pure function of the file; it takes no database");
 }
-
-// --- triggers ---------------------------------------------------------------------------
 
 fn n8n_trigger(kind: &str, parameters: Value) -> wire::WorkflowDraft {
     n8n_trigger_with(kind, parameters, json!({}))
@@ -769,8 +744,6 @@ fn a_disabled_trigger_is_not_trusted() {
     assert!(notes(&community).contains("Bridge can't start from the n8n trigger \"Hook\" (chatTrigger)"));
 }
 
-// --- actions, grants and steps ----------------------------------------------------------
-
 fn chain(nodes: Vec<Value>) -> Value {
     let mut all = vec![json!({ "name": "Start", "type": "n8n-nodes-base.manualTrigger" })];
     all.extend(nodes);
@@ -894,8 +867,6 @@ fn details_come_only_from_readable_fields() {
     assert!(detail("notion", json!({ "databaseId": { "value": "x", "mode": "id", "cachedResultName": "Tasks" } })).contains("in Notion Tasks."));
     assert!(detail("linear", json!({ "teamId": "Eng" })).ends_with("in Linear. (In n8n this was \"N\".)"));
 }
-
-// --- branches ---------------------------------------------------------------------------
 
 fn branch(kind: &str, version: f64, parameters: Value, outputs: usize) -> wire::WorkflowDraft {
     let mut nodes = vec![
@@ -1029,8 +1000,6 @@ fn connections_only_follow_main_and_must_name_real_nodes() {
     assert_eq!(odd.definition.name, "Untitled n8n workflow");
     assert!(instructions(&odd).contains("(In n8n this was \"node 2\".)"), "{}", instructions(&odd));
     assert!(notes(&odd).contains("\"Skip\" isn't connected to the trigger"));
-    // A link that names no node is refused, never dropped: the step it led to
-    // would silently vanish.
     for link in [json!({ "nope": 1 }), json!({ "node": 5 }), json!({ "node": null }), json!("Post")] {
         let file = json!({ "name": "Secret xoxb", "nodes": [{ "name": "Start", "type": "n8n-nodes-base.manualTrigger" }, { "name": "Post", "type": "n8n-nodes-base.slack" }], "connections": { "Start": { "main": [[{ "node": "Post" }, link]] } } });
         assert_eq!(import(&file.to_string()).unwrap_err(), "Workflow 1 in this n8n file has a connection from node 1 that doesn't name the node it goes to.", "{link}");
@@ -1041,8 +1010,6 @@ fn connections_only_follow_main_and_must_name_real_nodes() {
     ]);
     assert_eq!(import(&second.to_string()).unwrap_err(), "Workflow 2 in this n8n file connects node 2 to a node that isn't in it.", "numbered, 1-based, never named");
 }
-
-// --- Zapier -----------------------------------------------------------------------------
 
 fn zap(nodes: Value) -> wire::WorkflowDraft {
     only(&json!({ "zaps": [{ "title": "Z", "nodes": nodes }] }))
@@ -1191,8 +1158,6 @@ fn zapier_paths_split_into_conditional_steps() {
     assert!(!notes(&draft).contains("Paths by Zapier"), "Paths is structure, not a step");
 }
 
-// --- notes ------------------------------------------------------------------------------
-
 #[test]
 fn notes_and_names_are_bounded() {
     let long = "n".repeat(500);
@@ -1257,9 +1222,6 @@ fn condition_and_setting_helpers_group_and_classify() {
     }
 }
 
-// --- review fixes -----------------------------------------------------------------------
-
-/// The access an n8n node's first action plans to, by version and parameters.
 fn n8n_access(kind: &str, version: f64, parameters: Value) -> (Access, String) {
     let file = chain(vec![json!({ "name": "N", "type": format!("n8n-nodes-base.{kind}"), "typeVersion": version, "parameters": parameters })]);
     let (_, plans) = plan_import(&file.to_string()).unwrap();
@@ -1269,12 +1231,10 @@ fn n8n_access(kind: &str, version: f64, parameters: Value) -> (Access, String) {
 
 #[test]
 fn a_default_operation_never_writes_unless_bridge_is_sure_of_it() {
-    // Google Sheets 4.x reads by default: a sheet with no operation reads.
     assert_eq!(n8n_access("googleSheets", 4.5, json!({ "resource": "sheet" })), (Access::Read, "Read sheet".into()));
     assert_eq!(n8n_access("googleSheets", 4.0, json!({})).0, Access::Read);
     assert_eq!(n8n_access("googleSheets", 3.0, json!({})).0, Access::Read);
     assert_eq!(n8n_access("googleSheets", 4.7, json!({})).0, Access::Read);
-    // Outside the versions checked, or with no certain default, it can't be told.
     for (kind, version) in [("googleSheets", 2.9), ("googleSheets", 4.8), ("googleSheets", 2.0), ("notion", 2.2), ("googleDrive", 3.0), ("gmail", 1.0), ("gmail", 2.3), ("slack", 2.8), ("slack", 0.9), ("github", 1.2), ("linear", 1.2), ("jira", 1.1), ("googleCalendar", 1.5)] {
         assert_eq!(n8n_access(kind, version, json!({})).0, Access::Unknown, "{kind} {version}");
     }
@@ -1283,13 +1243,10 @@ fn a_default_operation_never_writes_unless_bridge_is_sure_of_it() {
         assert_eq!(slack.n8n_default_operation(version), None, "{version}");
     }
     assert_eq!(slack.n8n_default_operation(2.2999999), Some("post"), "rounded to hundredths");
-    // Within them, n8n's own defaults.
     for (kind, version, phrase) in [("slack", 1.0, "Post message"), ("slack", 2.3, "Post message"), ("github", 1.1, "Create issue"), ("gmail", 2.0, "Send message"), ("gmail", 2.1, "Send message"), ("linear", 1.1, "Create issue"), ("jira", 1.0, "Create issue"), ("googleCalendar", 1.3, "Create event"), ("slack", 2.7, "Post message"), ("gmail", 2.2, "Send message"), ("googleCalendar", 1.4, "Create event")] {
         assert_eq!(n8n_access(kind, version, json!({})), (Access::Write, phrase.into()), "{kind} {version}");
     }
-    // Another resource with no operation is never a write either.
     assert_eq!(n8n_access("googleSheets", 4.5, json!({ "resource": "spreadsheet" })).0, Access::Unknown);
-    // With Google Sheets connected, the sheet node is a read grant, never Ask.
     let mut context = context();
     context.servers.push(wire::WorkflowServerOption { id: "claude.ai Google Sheets".into(), family: "google sheets".into(), connected: Some(true) });
     let file = chain(vec![json!({ "name": "Rows", "type": "n8n-nodes-base.googleSheets", "typeVersion": 4.5, "parameters": { "resource": "sheet" } })]);
@@ -1309,7 +1266,6 @@ fn a_condition_on_a_header_or_credential_is_left_out_and_named() {
     assert!(instructions(&header).contains("Only if the \"Gate\" condition does not hold:"));
     assert!(notes(&header).contains("\"Gate\" checks a header, cookie, query string or credential, so Bridge left that condition out"));
     assert!(!notes(&header).contains("couldn't read"), "the specific reason, not the generic one");
-    // A sensitive operand beats an unreadable one in the same node.
     let mixed = branch("if", 2.0, v2(json!([{ "leftValue": "={{ $json.items.length > 2 }}", "rightValue": 1, "operator": { "operation": "equals" } }, { "leftValue": "={{ $json.cookie }}", "rightValue": "x", "operator": { "operation": "equals" } }]), "or"), 1);
     assert!(notes(&mixed).contains("checks a header"));
     let right = branch("if", 2.0, v2(json!([{ "leftValue": "={{ $json.user }}", "rightValue": "={{ $json.query.token }}", "operator": { "operation": "equals" } }]), "and"), 1);
@@ -1333,8 +1289,6 @@ fn a_condition_on_a_header_or_credential_is_left_out_and_named() {
 
 #[test]
 fn every_cut_comes_after_the_scrub() {
-    // A 40-character key that the 60-character label cut would split, leaving
-    // a fragment too short to look like a key.
     let key = "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dF3hJ5kL7";
     assert!(secrets::scrub(key).1);
     let fragment = &key[..12];
@@ -1404,7 +1358,6 @@ fn a_step_reached_unconditionally_on_any_path_has_no_condition() {
         "connections": { "Start": { "main": [[{ "node": "Gate" }, { "node": "Post" }]] }, "Gate": { "main": [[{ "node": "Post" }]] } }
     }));
     assert_eq!(draft.definition.steps[0].instructions, "Post message in Slack. (In n8n this was \"Post\".)");
-    // A lattice of branches stays bounded: past the limit, a placeholder.
     let mut nodes = vec![json!({ "name": "Start", "type": "n8n-nodes-base.manualTrigger" })];
     let mut connections = serde_json::Map::new();
     let mut previous = "Start".to_owned();
@@ -1460,7 +1413,6 @@ fn trigger_filters_carry_or_say_the_trigger_is_wider() {
     assert!(!notes(&n8n_trigger("gmailTrigger", json!({ "filters": { "sender": "a@b.c", "q": "" } }))).contains("trigger is wider"));
 }
 
-/// A 500-comparison IF, and 1,000 actions under long conditions and names.
 fn oversized_exports() -> Vec<Value> {
     let comparisons: Vec<Value> = (0..500).map(|index| json!({ "leftValue": format!("={{{{ $json.field{index} }}}}"), "rightValue": format!("value number {index}"), "operator": { "operation": "equals" } })).collect();
     let wide_if = json!({
@@ -1475,8 +1427,6 @@ fn oversized_exports() -> Vec<Value> {
     vec![wide_if, long_chain(MAX_NODES - 2, 8), long_chain(200, 7)]
 }
 
-/// `actions` Slack posts with long names and channels, in a chain under an
-/// IF of `comparisons` 40-character comparisons joined by "or".
 fn long_chain(actions: usize, comparisons: usize) -> Value {
     let rule = |index: usize| json!({ "leftValue": format!("={{{{ $json.f{index} }}}}"), "rightValue": "x".repeat(40), "operator": { "operation": "equals" } });
     let mut nodes = vec![json!({ "name": "Start", "type": "n8n-nodes-base.manualTrigger" })];

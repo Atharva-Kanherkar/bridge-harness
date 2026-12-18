@@ -10,13 +10,6 @@ import { inScope, telemetryAccess, type TelemetryAccess } from "./telemetry-acce
 import { peopleNames } from "./telemetry-read";
 import { ORG_ID, readJson, strictObject, strictQuery } from "./validate";
 
-/**
- * "Needs attention" (#1439) through the Worker. Who sees what is TD4's
- * telemetry access: org owners and admins everything, a team admin what is
- * about their people, a member only what is about them. Findings about the
- * organization, a harness or a tool are for org owners and admins alone.
- */
-
 const FINDING_ID = /^fnd_[0-9a-f]{32}$/;
 const PERSON_ID = /^[A-Za-z0-9_.:|-]{1,255}$/;
 const MAX_JSON_BYTES = 8 * 1024;
@@ -24,7 +17,6 @@ const NO_STORE = { "cache-control": "no-store" };
 
 type Answer<K extends keyof OrgTelemetry> = OrgTelemetry[K] extends (...args: never[]) => Promise<infer R> ? Exclude<R, OtherOrganization> : never;
 
-/** The store's answer, typed as the store declares it: RPC types a finding's `evidence` away. */
 async function answered<K extends keyof OrgTelemetry>(pending: Promise<unknown>): Promise<Answer<K>> {
   const result = await pending;
   if (typeof result === "object" && result !== null && "refused" in result) {
@@ -52,7 +44,6 @@ async function audit(ctx: Context, orgId: string, action: "finding.acknowledge" 
   ).run();
 }
 
-/** Findings as a reader sees them: names where they may be named, and the words for that reader. */
 async function viewsOf(ctx: Context, access: TelemetryAccess, findings: FindingRecord[]) {
   const ids = new Set(findings.flatMap((item) => [item.person_id, item.acknowledged_by].filter((id): id is string => id !== null)));
   const names = await peopleNames(ctx.env.DB, [...ids].toSorted());
@@ -75,7 +66,6 @@ async function viewsOf(ctx: Context, access: TelemetryAccess, findings: FindingR
   }));
 }
 
-/** GET /v1/organizations/:org_id/telemetry/findings?status=open|all&person= */
 export async function listFindingsHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["status", "person"]);
   const status = query.get("status") ?? "open";
@@ -92,7 +82,6 @@ export async function listFindingsHandler(ctx: Context): Promise<Response> {
     {
       level: access.level,
       last_run: list.last_run,
-      /** Rules this level records nothing for. */
       needs_activity: access.level === 0 ? [] : DETECTORS.filter((detector) => !checks.includes(detector)),
       may_acknowledge: access.scope !== "self",
       may_configure: access.scope === "org",
@@ -103,7 +92,6 @@ export async function listFindingsHandler(ctx: Context): Promise<Response> {
   );
 }
 
-/** PATCH /v1/organizations/:org_id/telemetry/findings/:finding_id {status} */
 export async function updateFindingHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const findingId = ctx.params[1] ?? "";
@@ -136,7 +124,6 @@ async function settingsStore(ctx: Context) {
   return open;
 }
 
-/** GET /v1/organizations/:org_id/telemetry/findings/settings */
 export async function findingSettingsHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const { orgId, store } = await settingsStore(ctx);
@@ -145,7 +132,6 @@ export async function findingSettingsHandler(ctx: Context): Promise<Response> {
   return json(200, { settings, defaults: DEFAULT_FINDING_SETTINGS, ranges: SETTING_RANGES, channels: digest.channels.length }, undefined, NO_STORE);
 }
 
-/** PUT /v1/organizations/:org_id/telemetry/findings/settings: any of the settings; the rest stay. */
 export async function updateFindingSettingsHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const { orgId, store } = await settingsStore(ctx);

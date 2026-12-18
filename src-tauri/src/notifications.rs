@@ -1,52 +1,24 @@
-//! Native notifications with action buttons, on Linux and macOS.
-//!
-//! `tauri-plugin-notification` posts plain banners. An approval deserves more:
-//! Allow once / Decline / Open on the notification itself, the way Omarchy's
-//! own alerts work on Linux and Notification Center's actions work on macOS
-//! (`bridge-menu-bar/swift/Notifications.swift`). Core's attention ledger decides what to
-//! notify about; the webview follows it and asks the shell to post it; a
-//! clicked action comes back to the webview, which resolves it through
-//! `bridgeApi.resolveApproval`, the same call the in-app card makes. The
-//! policy engine stays the only authority, and the core's atomic claim makes
-//! a second resolution of the same approval a no-op.
-//!
-//! On macOS an app bundle posts through UNUserNotificationCenter in process.
-//! `tauri dev` runs a bare binary, which the center refuses, so it posts
-//! through `Bridge (dev).app`, a helper bundle built beside it
-//! (`bridge-menu-bar/notifier`), over a Unix socket. Either way Bridge asks for
-//! permission at launch, while the person is looking at it, and tells the
-//! Settings page whether macOS shows its banners.
-
 use serde::{Deserialize, Serialize};
 
-/// Webview to shell: post this notification.
 pub const NOTIFY_EVENT: &str = "bridge-native-notify";
-/// Shell to webview: the user clicked one of its actions.
 pub const ACTION_EVENT: &str = "bridge-notification-action";
-/// Webview to shell: say whether macOS shows banners; see [`PermissionRequest`].
 pub const PERMISSION_REQUEST_EVENT: &str = "bridge-notification-permission-request";
-/// Shell to webview: whether macOS shows banners, as [`PermissionStatus`].
 pub const PERMISSION_EVENT: &str = "bridge-notification-permission";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PermissionRequest {
-    /// Ask first, if macOS never has.
     pub ask: bool,
-    /// Open Bridge's page under System Settings > Notifications.
     pub open_settings: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionStatus {
-    /// `allowed`, `off`, `notAsked`, or `unavailable` when nothing can post.
     pub status: &'static str,
-    /// The name System Settings lists Bridge's banners under.
     pub app_name: String,
 }
 
-/// A status name from Swift; anything unknown is `unavailable`.
 pub fn permission_status(name: &str) -> &'static str {
     match name {
         "allowed" => "allowed",
@@ -56,16 +28,13 @@ pub fn permission_status(name: &str) -> &'static str {
     }
 }
 
-/// Bridge's page under System Settings > Notifications.
 pub fn notification_settings_url(bundle_id: &str) -> String {
     format!("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id={bundle_id}")
 }
 
-/// One line from the dev helper (`bridge-menu-bar/swift/NotifierProtocol.swift`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum HelperMessage {
-    /// Its first line: the token the shell started it with.
     Hello {
         token: String,
     },
@@ -77,24 +46,19 @@ pub enum HelperMessage {
     },
 }
 
-/// The line that posts the webview's request through the dev helper, or
-/// `None` when the payload is not a request.
 pub fn helper_post_line(payload: &str) -> Option<String> {
     let request: serde_json::Value = serde_json::from_str(payload).ok()?;
     NotifyRequest::deserialize(&request).ok()?;
     Some(serde_json::json!({ "type": "post", "request": request }).to_string())
 }
 
-/// The line that asks the dev helper whether banners show.
 pub fn helper_status_line(ask: bool) -> String {
     serde_json::json!({ "type": "status", "ask": ask }).to_string()
 }
 
-/// Whether a connection's first line is the helper the shell started.
 pub fn is_helper_hello(line: &str, token: &str) -> bool {
     matches!(serde_json::from_str::<HelperMessage>(line.trim()), Ok(HelperMessage::Hello { token: said }) if said == token)
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,7 +66,6 @@ pub struct NotifyRequest {
     pub title: String,
     pub body: String,
     pub session_id: Option<String>,
-    /// Present when the notification is a pending approval Bridge can resolve.
     pub approval_event_id: Option<i64>,
 }
 
@@ -114,8 +77,6 @@ pub struct ActionTaken {
     pub event_id: Option<i64>,
 }
 
-/// The buttons a request gets: approvals can be answered in place, anything
-/// else can only be opened.
 pub fn actions(request: &NotifyRequest) -> Vec<(&'static str, &'static str)> {
     match (&request.session_id, request.approval_event_id) {
         (Some(_), Some(_)) => vec![("allow-once", "Allow once"), ("decline", "Decline"), ("open", "Open")],
@@ -124,7 +85,6 @@ pub fn actions(request: &NotifyRequest) -> Vec<(&'static str, &'static str)> {
     }
 }
 
-/// A click on a macOS banner, as the native center reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeClick {
@@ -133,8 +93,6 @@ pub struct NativeClick {
     pub approval_event_id: Option<i64>,
 }
 
-/// What a macOS click means: the ids it carried, under the same rules as a
-/// Linux click, so a forged or stale allow without an approval id does nothing.
 pub fn native_action_taken(click: &NativeClick) -> Option<ActionTaken> {
     let request = NotifyRequest {
         title: String::new(),
@@ -145,7 +103,6 @@ pub fn native_action_taken(click: &NativeClick) -> Option<ActionTaken> {
     action_taken(&request, &click.action)
 }
 
-/// What a clicked action means. `default` is a click on the body.
 pub fn action_taken(request: &NotifyRequest, action: &str) -> Option<ActionTaken> {
     let session_id = request.session_id.clone()?;
     let action = match action {
@@ -157,10 +114,6 @@ pub fn action_taken(request: &NotifyRequest, action: &str) -> Option<ActionTaken
     Some(ActionTaken { action, session_id, event_id: request.approval_event_id })
 }
 
-/// Listen for the webview's requests. Linux posts through notify-rust; macOS
-/// through the native center, in process from an app bundle or through the
-/// dev helper from a bare binary. On macOS, call this on the main thread
-/// during launch.
 pub fn install<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     #[cfg(target_os = "macos")]
     macos::install(app);
@@ -171,7 +124,6 @@ pub fn install<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         let _ = app.listen(NOTIFY_EVENT, move |event| {
             let Ok(request) = serde_json::from_str::<NotifyRequest>(event.payload()) else { return };
             let handle = handle.clone();
-            // `wait_for_action` blocks until the notification closes.
             let _ = std::thread::Builder::new().name("bridge-notification".into()).spawn(move || show(&handle, request));
         });
     }
@@ -195,13 +147,9 @@ mod macos {
     static ON_CLICK: OnceLock<OnClick> = OnceLock::new();
     static ON_STATUS: OnceLock<OnStatus> = OnceLock::new();
 
-    /// Where banners go.
     enum Center {
-        /// An app bundle: UNUserNotificationCenter in this process.
         Native,
-        /// A bare binary (`tauri dev`): `Bridge (dev).app`.
         Helper(Arc<helper::Helper>),
-        /// A bare binary with no helper beside it: nothing can post.
         Unavailable,
     }
 
@@ -209,10 +157,8 @@ mod macos {
         fn post(&self, payload: &str) {
             match self {
                 Center::Native => {
-                    // The webview's JSON is the request Swift reads.
                     let bytes = payload.as_bytes().to_vec();
                     bridge_menu_bar::run_on_main_thread(move || {
-                        // SAFETY: Swift copies the bytes before returning.
                         let _ = unsafe { bridge_menu_bar::notifications_post(&bytes) };
                     });
                 }
@@ -225,11 +171,9 @@ mod macos {
             }
         }
 
-        /// Report whether banners show, asking first when `ask`.
         fn status(&self, ask: bool) {
             match self {
                 Center::Native => bridge_menu_bar::run_on_main_thread(move || {
-                    // SAFETY: `status` never unwinds.
                     if !unsafe { bridge_menu_bar::notifications_status(ask, status) } {
                         deliver_status("unavailable");
                     }
@@ -252,23 +196,15 @@ mod macos {
         }
     }
 
-    /// The text Swift passed, if any.
-    ///
-    /// # Safety
-    /// `text` is null or a NUL-terminated string valid for the call.
     unsafe fn swift_text<'a>(text: *const c_char) -> Option<&'a str> {
         if text.is_null() {
             return None;
         }
-        // SAFETY: the caller's contract.
         unsafe { CStr::from_ptr(text) }.to_str().ok()
     }
 
-    /// Swift calls this with the click's JSON, on any thread. A panic must
-    /// never unwind into Swift; one here only loses the click.
     extern "C" fn clicked(json: *const c_char) {
         std::panic::catch_unwind(|| {
-            // SAFETY: Swift passes a NUL-terminated string valid for this call.
             let click = unsafe { swift_text(json) }
                 .and_then(|text| serde_json::from_str::<NativeClick>(text).ok());
             if let Some(taken) = click.as_ref().and_then(native_action_taken) {
@@ -278,11 +214,8 @@ mod macos {
         .unwrap_or_default();
     }
 
-    /// Swift calls this with the status name, on any thread. A panic must
-    /// never unwind into Swift.
     extern "C" fn status(name: *const c_char) {
         std::panic::catch_unwind(|| {
-            // SAFETY: Swift passes a NUL-terminated string valid for this call.
             if let Some(name) = unsafe { swift_text(name) } {
                 deliver_status(permission_status(name));
             }
@@ -307,8 +240,6 @@ mod macos {
             let _ = handle.emit(ACTION_EVENT, taken);
             })
         });
-        // SAFETY: called from `setup`, on the main thread during launch; the
-        // handler never unwinds.
         let native = unsafe { bridge_menu_bar::notifications_install(clicked) };
         let (center, bundle_id, app_name) = if native {
             let name = app
@@ -351,7 +282,6 @@ mod macos {
                 serde_json::from_str::<PermissionRequest>(event.payload()).unwrap_or_default();
             if request.open_settings {
                 let url = settings_url.clone();
-                // `open` returns at once; the thread only reaps it.
                 let opened = std::thread::Builder::new()
                     .name("bridge-notification-settings".into())
                     .spawn(move || std::process::Command::new("/usr/bin/open").arg(url).status());
@@ -361,17 +291,9 @@ mod macos {
             }
             asker.status(request.ask);
         });
-        // Ask now, while the person is looking at Bridge. The first banner
-        // fires only while Bridge is in the background, so a prompt raised
-        // then is easy to miss, and an unanswered one drops every banner.
         center.status(true);
     }
 
-    /// `Bridge (dev).app`, started through LaunchServices (the center refuses
-    /// a bundle's executable run directly) and spoken to over a Unix socket in
-    /// the JSON lines of `NotifierProtocol.swift`. Started on the first line
-    /// sent, and again after it quits; the socket closing when Bridge exits
-    /// ends it.
     mod helper {
         use super::super::{
             is_helper_hello, native_action_taken, permission_status, HelperMessage,
@@ -384,9 +306,7 @@ mod macos {
         use std::sync::{Arc, Mutex, MutexGuard};
         use std::time::{Duration, Instant};
 
-        /// Lines held while the helper starts.
         const PENDING_MAX: usize = 16;
-        /// How long a started helper has to connect and say hello.
         const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
         pub struct Helper {
@@ -402,7 +322,6 @@ mod macos {
         }
 
         impl Helper {
-            /// The helper this build made, if it is there.
             pub fn beside_this_build() -> Option<Self> {
                 let app = PathBuf::from(bridge_menu_bar::DEV_NOTIFIER_APP?);
                 app.join("Contents/MacOS/bridge-notifier")
@@ -419,7 +338,6 @@ mod macos {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
             }
 
-            /// Send one line, starting the helper first if it is not running.
             pub fn send(self: &Arc<Self>, line: String) {
                 let mut state = self.state();
                 if let Some(stream) = state.stream.as_mut() {
@@ -446,7 +364,6 @@ mod macos {
                 }
             }
 
-            /// Start it, hand over what waited, then read its lines until it quits.
             fn run(self: Arc<Self>) {
                 let reader = match self.start() {
                     Ok(reader) => reader,
@@ -489,9 +406,6 @@ mod macos {
                 self.state().stream = None;
             }
 
-            /// Launch the helper and wait for it to connect. The socket lives
-            /// in a private directory that is gone once it connects, and only
-            /// a connection that says the launch's token is taken.
             fn start(&self) -> io::Result<BufReader<UnixStream>> {
                 let dir =
                     std::env::temp_dir().join(format!("bridge-notify-{}", std::process::id()));
@@ -550,9 +464,6 @@ mod macos {
         }
     }
 
-    /// Runs the real helper bundle through LaunchServices, so it is not part
-    /// of the normal run: `cargo test -p bridge-deck --lib notifications::macos::live -- --ignored --nocapture`.
-    /// The banner shows only once "Bridge (dev)" is allowed in System Settings.
     #[cfg(test)]
     mod live {
         use super::{helper::Helper, ON_STATUS};
@@ -597,7 +508,6 @@ fn show<R: tauri::Runtime>(app: &tauri::AppHandle<R>, request: NotifyRequest) {
         .icon(crate::linux_desktop::APP_ID)
         .summary(&request.title)
         .body(&request.body)
-        // Approvals are urgent: critical passes Omarchy's do-not-disturb.
         .urgency(if request.approval_event_id.is_some() { Urgency::Critical } else { Urgency::Normal });
     for (id, label) in actions(&request) {
         notification.action(id, label);
@@ -642,7 +552,6 @@ mod tests {
         assert_eq!(action_taken(&approval, "decline").unwrap().action, "decline");
         assert_eq!(action_taken(&approval, "default").unwrap().action, "open");
         assert_eq!(action_taken(&approval, "__closed"), None, "dismissing resolves nothing");
-        // Without an approval id, an allow click (a stale or forged action) does nothing.
         assert_eq!(action_taken(&request(Some("s"), None), "allow-once"), None);
         assert_eq!(action_taken(&request(None, Some(7)), "open"), None);
     }
@@ -650,7 +559,6 @@ mod tests {
     #[test]
     fn a_macos_click_maps_like_a_linux_click() {
         let click = |json: &str| native_action_taken(&serde_json::from_str::<NativeClick>(json).unwrap());
-        // The JSON shapes Notifications.swift sends.
         assert_eq!(
             click(r#"{"action":"allow-once","approvalEventId":42,"sessionId":"s1"}"#),
             Some(ActionTaken { action: "allow-once", session_id: "s1".into(), event_id: Some(42) })
@@ -719,7 +627,6 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&helper_status_line(true)).unwrap(),
             serde_json::json!({ "type": "status", "ask": true })
         );
-        // The lines NotifierProtocol.swift writes.
         assert_eq!(
             serde_json::from_str::<HelperMessage>(r#"{"click":{"action":"allow-once","approvalEventId":42,"sessionId":"s1"},"type":"click"}"#).unwrap(),
             HelperMessage::Click { click: NativeClick { action: "allow-once".into(), session_id: Some("s1".into()), approval_event_id: Some(42) } }

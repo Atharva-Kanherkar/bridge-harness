@@ -1,12 +1,5 @@
-// A link to an organization's insights in Bridge (#1437):
-// `bridge://insights/<org id>?scope=org|team:<team id>|person`. Clicked inside
-// Bridge it opens Usage on the Organization insights panel with that scope
-// chosen; it never starts a run. Bridge registers no URL scheme with the OS,
-// so the console never links here.
-
 export interface InsightLink {
   orgId: string;
-  /** `org`, `team:<team id>` or `person`; absent when the link named none it can read. */
   scope?: string;
 }
 

@@ -1,5 +1,3 @@
-//! Durable views of children owned by a provider process. These sessions never
-//! own a runtime, a worker policy or usage; all controls use the parent's adapter.
 use crate::{agent::NormalizedEvent, model::AgentEvent, store, BridgeError};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -34,9 +32,6 @@ pub fn adapter_owner(db: &Connection, id: &str) -> Result<String, BridgeError> {
     )?)
 }
 
-/// Atomically create the child, advance its state and append its events and
-/// parent pointers. The caller holds Bridge's correctness lock. Lifecycle
-/// pointers deduplicate by child id, including replays and out-of-order starts.
 pub fn route(
     db: &Connection,
     parent: &str,
@@ -65,8 +60,6 @@ pub(crate) fn route_with_repository_state(
             "subagent event has no provider identity".into(),
         ));
     };
-    // A provider can name the parent's own thread (a Codex child messaging
-    // `/root`). That is the chat, not a child: a row for it would never finish.
     let own: Option<String> = db
         .query_row(
             "SELECT provider_session_id FROM sessions WHERE id=?1",
@@ -80,10 +73,6 @@ pub(crate) fn route_with_repository_state(
     }
     let tx = db.unchecked_transaction()?;
     let mut existing: Option<String> = tx.query_row("SELECT id FROM sessions WHERE parent_session_id=?1 AND provider_session_id=?2 AND kind=?3",params![parent,provider,KIND],|r|r.get(0)).optional()?;
-    // Claude names one agent by its task id for its whole life, while every
-    // continuation (`SendMessage`, a resume after a restart) arrives under a
-    // new tool id. The task id finds the child the first call created, so the
-    // work and its completion stay on one row.
     let task = event.data.get("taskId").and_then(Value::as_str).filter(|task| !task.is_empty());
     if existing.is_none() && event.kind.starts_with("subagent.") {
         if let Some(task) = task {
@@ -97,8 +86,6 @@ pub(crate) fn route_with_repository_state(
             ).optional()?;
         }
     }
-    // A lifecycle report for a task this chat never started (a background
-    // shell, or an orphan reported by a restarted process) is not an agent.
     if existing.is_none() && tag.get("lookupOnly").and_then(Value::as_bool) == Some(true) {
         tx.commit()?;
         return Ok(vec![]);
@@ -132,11 +119,9 @@ pub(crate) fn route_with_repository_state(
             return Ok(vec![]);
         }
     }
-    // A continued Claude agent runs again under the row it finished on.
     let reopened = !created
         && event.kind == "subagent.started"
         && event.data.get("subtype").and_then(Value::as_str) == Some("task_started");
-    // Replace fallback labels once the lifecycle's actual description arrives.
     if event.kind == "subagent.started" {
         tx.execute(
             "UPDATE sessions SET title=?2,label=?2 WHERE id=?1",
@@ -180,8 +165,6 @@ pub(crate) fn route_with_repository_state(
     } else {
         "working"
     };
-    // An idle child doing something is working again; a late tool/progress
-    // frame cannot revive a terminal one (the WHERE below keeps those).
     let revived = status == "working" && event.kind != "usage.updated" && !created && {
         let current: String = tx.query_row("SELECT status FROM sessions WHERE id=?1", [&child], |r| r.get(0))?;
         current == "ready"
@@ -200,7 +183,6 @@ pub(crate) fn route_with_repository_state(
         ended_at=CASE WHEN ?5 THEN NULL WHEN ?3 THEN COALESCE(ended_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')) ELSE ended_at END
         WHERE id=?1 AND (status NOT IN ('completed','failed','interrupted') OR ?3 OR ?5)",params![child,status,terminal(event),turn,turn_started || reopened])?;
     }
-    // The caller bills child usage to the parent; the child keeps no copy.
     if event.kind != "usage.updated" {
         let mut child_event = event.clone();
         child_event.data["childSessionId"] = json!(child);
@@ -250,8 +232,6 @@ fn terminal(event: &NormalizedEvent) -> bool {
         || event.data.get("turnCompleted").and_then(Value::as_bool) == Some(true)
 }
 
-/// Child identity is a provider tool id for Claude, while stopping needs its
-/// task id. Never substitute the parent query/session id when that id is absent.
 pub fn stop_target(
     db: &Connection,
     id: &str,
@@ -265,17 +245,6 @@ pub fn stop_target(
     Ok((parent, target, turn))
 }
 
-/// The chat's turn is over, so nothing it started can still be running under
-/// it. A child the provider never closed stays `working` forever otherwise,
-/// and every live count (the sidebar, Mission Control) reports it. It goes
-/// idle rather than terminal: a provider that really keeps a child running
-/// past the turn (a Claude background agent) revives it with its next frame.
-/// A child waiting on an approval keeps that state, since the card is real.
-///
-/// Claude is the exception. A foreground `Agent` call holds the turn open, so
-/// a Claude child still open when the turn ends is a background agent, and
-/// Claude reports its end with `task_notification`. Idling it would show a
-/// running agent as finished; the process exit closes it if that never comes.
 pub fn idle_children(db: &Connection, parent: &str) -> Result<usize, BridgeError> {
     Ok(db.execute(
         "UPDATE sessions SET status='ready',active_turn_id=NULL WHERE kind=?1 AND parent_session_id=?2 AND status IN ('working','starting') AND harness<>'claude'",
@@ -283,11 +252,6 @@ pub fn idle_children(db: &Connection, parent: &str) -> Result<usize, BridgeError
     )?)
 }
 
-/// Everything a chat's process was running dies with it: its open harness
-/// subagents and the background tasks of the chat and of those children. A
-/// caller that ends a process after deactivating its reader (idle release, a
-/// replacing launch) must close them itself, because that reader's exit path
-/// no longer will. Returns the events to publish.
 pub fn close_with_process(db: &Connection, parent: &str) -> Vec<AgentEvent> {
     let mut events = interrupt_family_events(db, Some(parent)).unwrap_or_default();
     let mut sessions = vec![parent.to_owned()];
@@ -368,14 +332,11 @@ mod tests {
     }
     #[test]
     fn a_continued_claude_agent_stays_one_child_across_processes() {
-        // Live 2026-11-17: the agent's work landed on the row of its first
-        // call and its completion on a second row made for SendMessage.
         let db = claude_db();
         route(&db, "parent", &task("subagent.started", "agent-call", "a98", "task_started"), &json!({})).unwrap();
         let mut work = event("command.completed", "agent-call");
         work.status = Some("completed".into());
         route(&db, "parent", &work, &json!({})).unwrap();
-        // A restarted process announces the continuation under a new tool id.
         route(&db, "parent", &task("subagent.started", "send-message", "a98", "task_started"), &json!({})).unwrap();
         let mut done = task("subagent.completed", "send-message", "a98", "task_notification");
         done.status = Some("completed".into());
@@ -394,7 +355,6 @@ mod tests {
         route(&db, "parent", &task("subagent.started", "agent-call", "a98", "task_started"), &json!({})).unwrap();
         let (status, ended): (String, Option<String>) = db.query_row("SELECT status,ended_at FROM sessions WHERE kind='harness_subagent'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((status.as_str(), ended), ("working", None));
-        // An out-of-order start without Claude's task lifecycle does not.
         route(&db, "parent", &done, &json!({})).unwrap();
         route(&db, "parent", &event("subagent.started", "agent-call"), &json!({})).unwrap();
         let status: String = db.query_row("SELECT status FROM sessions WHERE kind='harness_subagent'", [], |r| r.get(0)).unwrap();
@@ -418,8 +378,6 @@ mod tests {
     }
     #[test]
     fn a_report_about_an_unknown_task_never_creates_a_row() {
-        // Live: 118 one-entry "Claude subagent" rows from shell and orphan
-        // notifications after a restart.
         let db = claude_db();
         let mut orphan = task("subagent.completed", "b1pwyirf3", "b1pwyirf3", "task_notification");
         orphan.status = Some("stopped".into());
@@ -427,7 +385,6 @@ mod tests {
         assert!(route(&db, "parent", &orphan, &json!({})).unwrap().is_empty());
         let count: i64 = db.query_row("SELECT count(*) FROM sessions WHERE kind='harness_subagent'", [], |r| r.get(0)).unwrap();
         assert_eq!(count, 0);
-        // The same report for an agent this chat did start closes that row.
         route(&db, "parent", &task("subagent.started", "agent-call", "a98", "task_started"), &json!({})).unwrap();
         let mut killed = task("subagent.completed", "a98", "a98", "task_notification");
         killed.status = Some("stopped".into());
@@ -533,7 +490,6 @@ mod tests {
         assert_eq!(status("asking"), "waiting");
         assert_eq!(status("done"), "completed");
 
-        // usage alone is not activity; a real frame is.
         route(&db, "parent", &event("usage.updated", "silent"), &json!({})).unwrap();
         assert_eq!(status("silent"), "ready");
         route(&db, "parent", &event("tool.started", "silent"), &json!({})).unwrap();

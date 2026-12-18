@@ -1,23 +1,14 @@
 import type { GithubCheckConclusion, PullRequestCheck, SessionPullRequest } from "./protocol/generated/protocol";
 
-// Pure logic behind the in-chat PR card: one status per PR, one tone per
-// check, freshness text, and which transitions deserve an announcement. Kept
-// out of the component so every state the issue names is assertable without a
-// DOM — and so the card and the strip above the composer can never disagree.
-
 export type ChatPrPhase = "merged" | "closed" | "conflicts" | "failing" | "running" | "passing" | "none";
 export type ChatPrTone = "merged" | "closed" | "danger" | "warning" | "success" | "muted";
 
 export type ChatPrStatus = {
   phase: ChatPrPhase;
   tone: ChatPrTone;
-  /** The card's headline: short, sentence case, never a false green. */
   headline: string;
-  /** Always-present text alternative for the strip and screen readers. */
   summary: string;
-  /** Checks still moving: drives the live hint and the refresh cadence. */
   live: boolean;
-  /** Merged or closed: nothing will change without a human, so polling stops. */
   terminal: boolean;
 };
 
@@ -33,8 +24,6 @@ export function chatPrStatus(pr: Pick<SessionPullRequest, "state" | "isDraft" | 
     return { phase: "closed", tone: "closed", headline: "Closed without merging", summary: "Closed", live: false, terminal: true };
   }
   const draft = pr.isDraft ? "Draft · " : "";
-  // A conflict blocks the merge whatever CI says, so it leads. `unknown` is
-  // GitHub still computing, never a conflict.
   if (pr.mergeability === "conflicting") {
     const tail = checks.failed > 0 ? ` · ${plural(checks.failed, "check")} failing` : "";
     return { phase: "conflicts", tone: "danger", headline: `Merge conflicts${tail}`, summary: `${draft}Merge conflicts`, live: moving > 0, terminal: false };
@@ -47,7 +36,6 @@ export function chatPrStatus(pr: Pick<SessionPullRequest, "state" | "isDraft" | 
   }
   if (moving > 0) {
     const settled = checks.total - moving;
-    // Queued-only is its own honest state: nothing has started yet.
     const headline = checks.inProgress === 0
       ? `${plural(checks.queued, "check")} queued`
       : `Checks running · ${settled} of ${checks.total} done`;
@@ -57,7 +45,6 @@ export function chatPrStatus(pr: Pick<SessionPullRequest, "state" | "isDraft" | 
     return { phase: "passing", tone: "success", headline: checks.passed === checks.total ? "All checks passed" : `${checks.passed} of ${checks.total} checks passed`, summary: `${draft}Checks passed`, live: false, terminal: false };
   }
   if (checks.total > 0) {
-    // Everything skipped or cancelled: not a failure, and not a pass either.
     return { phase: "none", tone: "muted", headline: `${plural(checks.total, "check")} skipped or cancelled`, summary: `${draft}No checks passed`, live: false, terminal: false };
   }
   return { phase: "none", tone: "muted", headline: "No checks reported", summary: `${draft}No checks`, live: false, terminal: false };
@@ -78,8 +65,6 @@ export function checkTone(check: Pick<PullRequestCheck, "status" | "conclusion">
 
 const TONE_ORDER: Record<CheckTone, number> = { failed: 0, running: 1, queued: 2, passed: 3, skipped: 4 };
 
-/** Failures first — they are why the list gets opened — then what is still
- * moving, then the settled rest. Stable within a tone. */
 export function orderChecks<T extends Pick<PullRequestCheck, "status" | "conclusion" | "name">>(checks: readonly T[]): T[] {
   return checks
     .map((check, index) => ({ check, index }))
@@ -87,7 +72,6 @@ export function orderChecks<T extends Pick<PullRequestCheck, "status" | "conclus
     .map(({ check }) => check);
 }
 
-/** Relative freshness for the card footer, e.g. "just now", "4m ago". */
 export function freshness(fetchedAt: string | null | undefined, now: number): string {
   if (!fetchedAt) return "never refreshed";
   const at = Date.parse(fetchedAt);
@@ -102,24 +86,14 @@ export function freshness(fetchedAt: string | null | undefined, now: number): st
   return `${Math.round(hours / 24)}d ago`;
 }
 
-/** Stable identity of one card across refetches. */
 export const chatPrKey = (pr: Pick<SessionPullRequest, "url" | "number">) => `${pr.url}#${pr.number}`;
 
-/**
- * The sentence a screen reader hears when a card's status changes — or null
- * when nothing worth interrupting for happened. A refetch that lands the same
- * phase (every poll tick while CI runs) is silent; that is the difference
- * between announced state changes and live-region noise.
- */
 export function announcement(previous: ChatPrPhase | undefined, pr: SessionPullRequest): string | null {
   const next = chatPrStatus(pr);
   if (previous === undefined || previous === next.phase) return null;
   return `Pull request #${pr.number}: ${next.headline}.`;
 }
 
-/** Background refresh cadence while a card is visible. The server poller does
- * the GitHub work; this only re-reads its cache, and stops once every PR is
- * terminal. */
 export function refreshInterval(prs: readonly SessionPullRequest[]): number | null {
   if (prs.length === 0) return null;
   const statuses = prs.map(chatPrStatus);
@@ -128,8 +102,6 @@ export function refreshInterval(prs: readonly SessionPullRequest[]): number | nu
   return statuses.some(status => status.live) ? 20_000 : 90_000;
 }
 
-/** Which PRs a GitHub event concerns: the poller keys events by workspace and
- * number, and a chat's rows are already verified against its workspace. */
 export function eventTouches(prs: readonly SessionPullRequest[], number: number): boolean {
   return prs.some(pr => pr.number === number);
 }

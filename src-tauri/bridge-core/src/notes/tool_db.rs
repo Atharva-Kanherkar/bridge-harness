@@ -1,8 +1,3 @@
-//! Databases as agents see them: by name. Agents name databases, properties,
-//! options and related rows; the wire names them by id. This module maps one
-//! to the other, and an unknown name fails with the names that would work,
-//! before anything is written.
-
 use std::collections::BTreeMap;
 
 use rusqlite::{params, OptionalExtension};
@@ -15,7 +10,6 @@ use super::query::{QuerySpec, Row};
 use super::service::{NewOption, NewProperty, NotesService};
 use super::tool::ToolError;
 
-/// The system properties `where` and `sort` may name, as they are spelled.
 pub const SYSTEM_NAMES: [&str; 10] = ["title", "kind", "state", "tags", "project", "chats", "parent", "created", "updated", "createdBy"];
 
 fn bad(message: impl Into<String>) -> ToolError {
@@ -30,7 +24,6 @@ fn fold(text: &str) -> String {
     text.trim().to_lowercase()
 }
 
-/// The person's databases, by title, for an error message.
 fn database_titles(notes: &NotesService) -> Result<String, ToolError> {
     let titles: Vec<String> = notes
         .with_db(|db| {
@@ -45,8 +38,6 @@ fn database_titles(notes: &NotesService) -> Result<String, ToolError> {
     Ok(if titles.is_empty() { "none yet".to_owned() } else { titles.join(", ") })
 }
 
-/// A database of this space named by id or by title (resolved like
-/// `[[title]]`).
 pub fn find_database(notes: &NotesService, reference: &str) -> Result<DatabaseDoc, ToolError> {
     let reference = reference.trim();
     let system = notes.system_database().ok();
@@ -74,7 +65,6 @@ fn property_names(database: &DatabaseDoc) -> String {
     names.join(", ")
 }
 
-/// A property named by an agent: a schema property's id, or a system id.
 fn property_id<'a>(database: Option<&'a DatabaseDoc>, name: &str) -> Result<(String, Option<&'a PropertyDef>), ToolError> {
     if let Some(database) = database {
         if let Some((id, def)) = database.schema.iter().find(|(_, def)| fold(&def.name) == fold(name)) {
@@ -98,7 +88,6 @@ fn option_names(def: &PropertyDef) -> String {
     }
 }
 
-/// An option named by an agent, or its id.
 fn option_id(def: &PropertyDef, raw: &Value) -> Result<String, ToolError> {
     let name = raw.as_str().ok_or_else(|| bad(format!("{} takes an option name", def.name)))?;
     if let Some(option) = def.option(name).or_else(|| def.option_by_name(name)) {
@@ -107,7 +96,6 @@ fn option_id(def: &PropertyDef, raw: &Value) -> Result<String, ToolError> {
     Err(bad(format!("{} has no option {name}; choose one of {}", def.name, option_names(def))))
 }
 
-/// A related row named by title or id, inside the property's target database.
 fn related_id(notes: &NotesService, def: &PropertyDef, raw: &Value) -> Result<String, ToolError> {
     let reference = raw.as_str().ok_or_else(|| bad(format!("{} takes page titles", def.name)))?.trim().trim_start_matches("[[").trim_end_matches("]]").to_owned();
     let target = def.relation.as_ref().map(|relation| relation.database_id.clone()).unwrap_or_default();
@@ -130,7 +118,6 @@ fn map_list(value: Option<&Value>, def: &PropertyDef, each: impl Fn(&Value) -> R
     Ok(Value::Array(items.iter().map(|item| each(item).map(Value::String)).collect::<Result<_, _>>()?))
 }
 
-/// A `where` tree with names, as the filter tree the planner takes.
 pub fn filter(notes: &NotesService, database: Option<&DatabaseDoc>, tree: &Value) -> Result<Value, ToolError> {
     let object = tree.as_object().ok_or_else(|| bad("where is {and: [...]}, {or: [...]} or {property, op, value}"))?;
     for key in ["and", "or"] {
@@ -158,7 +145,6 @@ pub fn filter(notes: &NotesService, database: Option<&DatabaseDoc>, tree: &Value
     Ok(condition)
 }
 
-/// `sort` with names, as the planner's sorts.
 pub fn sorts(database: Option<&DatabaseDoc>, sort: &Value) -> Result<Vec<SortDef>, ToolError> {
     let items = sort.as_array().ok_or_else(|| bad("sort is a list of {property, direction}"))?;
     items
@@ -171,8 +157,6 @@ pub fn sorts(database: Option<&DatabaseDoc>, sort: &Value) -> Result<Vec<SortDef
         .collect()
 }
 
-/// `properties` by name, as the cells `set_values` takes, each checked
-/// against its property so a refused one writes nothing.
 pub fn cells(notes: &NotesService, database: &DatabaseDoc, properties: &Value) -> Result<Vec<(String, Option<Value>)>, ToolError> {
     let object = properties.as_object().ok_or_else(|| bad("properties is an object of property name to value"))?;
     let mut cells = Vec::new();
@@ -201,7 +185,6 @@ pub fn cells(notes: &NotesService, database: &DatabaseDoc, properties: &Value) -
     Ok(cells)
 }
 
-/// A row's cells by property name, options and related rows by name.
 pub fn named_cells(notes: &NotesService, database: &DatabaseDoc, values: &BTreeMap<String, Value>) -> Value {
     let title_of = |id: &str| -> String {
         notes
@@ -225,7 +208,6 @@ pub fn named_cells(notes: &NotesService, database: &DatabaseDoc, values: &BTreeM
     Value::Object(named)
 }
 
-/// A database's schema as an agent reads it.
 pub fn schema(database: &DatabaseDoc) -> Value {
     let mut views: Vec<(&String, &super::doc::ViewDef)> = database.views.iter().collect();
     views.sort_by_key(|(id, view)| (view.order, id.as_str()));
@@ -256,7 +238,6 @@ fn cell_text(value: &Value) -> String {
     text.replace('|', "\\|").replace('\n', " ")
 }
 
-/// The first rows of a database as a Markdown table, titles first.
 pub fn table(notes: &NotesService, database: &DatabaseDoc, limit: usize) -> Result<(String, usize), ToolError> {
     let result = notes.query_database(&database.id, &QuerySpec { limit: Some(limit), ..Default::default() }).map_err(service)?;
     let columns: Vec<String> = database.ordered().into_iter().map(|(_, def)| def.name.clone()).collect();
@@ -269,7 +250,6 @@ pub fn table(notes: &NotesService, database: &DatabaseDoc, limit: usize) -> Resu
     Ok((out, result.total))
 }
 
-/// `asDatabase.properties` as the properties a new database starts with.
 pub fn new_properties(notes: &NotesService, spec: &Value) -> Result<Vec<NewProperty>, ToolError> {
     let items = spec.get("properties").and_then(Value::as_array).ok_or_else(|| bad("asDatabase needs properties: [{name, type, options?}]"))?;
     items

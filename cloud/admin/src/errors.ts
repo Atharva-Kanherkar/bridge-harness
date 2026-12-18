@@ -1,8 +1,3 @@
-/**
- * What a refusal from Bridge Cloud means, in words. Codes are the API's stable
- * reasons (`cloud/src`); a code not listed gets the generic line, never the
- * raw code alone.
- */
 const MESSAGES: Record<string, string> = {
   unauthorized: "Your sign-in ended. Sign in again.",
   device_revoked: "This session was ended from another device. Sign in again.",

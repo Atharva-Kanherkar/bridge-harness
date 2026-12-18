@@ -1,11 +1,3 @@
-//! Best-effort host-side draft PR delivery for completed local Auto runs.
-//!
-//! When an Auto run finishes cleanly inside its isolated git worktree with
-//! commits ahead of base and the agent has not already opened a pull request,
-//! Bridge pushes the non-protected branch (without force) and opens a draft PR
-//! carrying host-observed commit and command verification proof. Failures never
-//! fail the already-completed run.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,7 +13,6 @@ use crate::model::AgentEvent;
 use crate::runtime::BridgeCore;
 use crate::{session_prs, store};
 
-/// Inputs captured from the `auto.run_completed` event before spawning.
 struct FinalizeRequest {
     session_id: String,
     run_id: String,
@@ -29,7 +20,6 @@ struct FinalizeRequest {
     commands_failed: u64,
 }
 
-/// Session and worktree context loaded under a brief DB lock.
 struct WorktreeTarget {
     workspace_id: String,
     path: PathBuf,
@@ -39,9 +29,6 @@ struct WorktreeTarget {
     goal_hint: Option<String>,
 }
 
-/// Spawn a quiet background thread to link or open a draft PR for a completed
-/// host Auto run if none is linked yet. Skipped in unit tests so fake-adapter
-/// runs never invoke `git` or `gh` asynchronously.
 pub fn spawn_if_completed(core: &Arc<BridgeCore>, session_id: &str, event: &AgentEvent) {
     if cfg!(test) {
         return;
@@ -71,8 +58,6 @@ pub fn spawn_if_completed(core: &Arc<BridgeCore>, session_id: &str, event: &Agen
     };
     let core = Arc::clone(core);
     std::thread::spawn(move || {
-        // Give `session_prs::detect_pull_request_creation` a brief moment to
-        // record a PR the agent opened at the very end of the turn.
         std::thread::sleep(Duration::from_millis(600));
         finalize_run(&core, &req);
     });
@@ -163,7 +148,6 @@ fn commits_ahead(cwd: &Path, base_ref: &str) -> (u64, Vec<String>) {
     (lines.len() as u64, lines)
 }
 
-/// Build a concise, attribution-free PR title from session metadata or git HEAD.
 pub fn derive_pr_title(
     title_hint: Option<&str>,
     goal_hint: Option<&str>,
@@ -186,8 +170,6 @@ pub fn derive_pr_title(
     }
 }
 
-/// Build a concise, attribution-free draft PR body carrying real host-observed
-/// commits and command verification counts.
 pub fn build_draft_pr_body(
     goal: Option<&str>,
     commits: &[String],

@@ -1,10 +1,3 @@
-//! The trail rows: a trail, its members, and the records a person took off it.
-//!
-//! Members are references, not copies. One record sits on at most one trail
-//! (`PRIMARY KEY(kind, ref)`), so "which trail is this chat on" has one answer.
-//! A dismissal remembers a record the person removed, so the automatic sweep
-//! never puts it back.
-
 use bridge_protocol::messages::{TrailAddedBy, TrailMember, TrailMemberKind, TrailMemberRef, MAX_TRAIL_TITLE_CHARS};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
@@ -63,7 +56,6 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrailRow> {
     })
 }
 
-/// The title as stored: trimmed, inner whitespace runs kept, 1 to 120 chars.
 pub fn clean_title(title: &str) -> Result<String, BridgeError> {
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     if title.is_empty() {
@@ -112,7 +104,6 @@ pub fn rename(db: &Connection, id: &str, title: &str, now: &str) -> Result<Trail
     require(db, id)
 }
 
-/// Archive or unarchive. Members stay; nothing a member points at changes.
 pub fn set_archived(db: &Connection, id: &str, archived: bool, now: &str) -> Result<TrailRow, BridgeError> {
     require(db, id)?;
     if archived {
@@ -144,7 +135,6 @@ pub fn members(db: &Connection, trail_id: &str) -> Result<Vec<TrailMember>, Brid
         .collect())
 }
 
-/// The trail a record sits on, if any.
 pub fn trail_of(db: &Connection, member: &TrailMemberRef) -> Result<Option<String>, BridgeError> {
     Ok(db
         .query_row(
@@ -163,9 +153,6 @@ pub fn is_dismissed(db: &Connection, trail_id: &str, member: &TrailMemberRef) ->
     )? == 1)
 }
 
-/// Put a record on a trail. `Ok(false)` when it is already there. A record on
-/// another trail is refused with that trail's title. A person adding a record
-/// clears its dismissal; the sweep never adds a dismissed one (it checks first).
 pub fn add_member(
     db: &Connection,
     trail_id: &str,
@@ -203,7 +190,6 @@ pub fn add_member(
     Ok(true)
 }
 
-/// Take a record off a trail and remember that it was taken off.
 pub fn remove_member(db: &Connection, trail_id: &str, member: &TrailMemberRef, now: &str) -> Result<bool, BridgeError> {
     require(db, trail_id)?;
     let removed = db.execute(

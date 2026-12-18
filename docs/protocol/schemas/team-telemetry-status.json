@@ -3,10 +3,8 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "TeamBudget": {
-      "description": "A monthly budget on billed spend (API keys plus seats) and where it stands. API-equivalent value never counts toward it.",
       "properties": {
         "month": {
-          "description": "`YYYY-MM`, a UTC month.",
           "type": "string"
         },
         "monthMicrousd": {
@@ -18,11 +16,9 @@
           ]
         },
         "name": {
-          "description": "The organization's or team's name, or the person's own.",
           "type": "string"
         },
         "percent": {
-          "description": "Whole percent of the budget spent this month, rounded down.",
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
@@ -52,7 +48,6 @@
       "type": "object"
     },
     "TeamBudgetState": {
-      "description": "`warning` from 80%, `over` from 100%.",
       "enum": [
         "warning",
         "over"
@@ -70,7 +65,6 @@
     "TeamTelemetryScope": {
       "properties": {
         "repositories": {
-          "description": "`owner/name` patterns levels 2 to 4 apply in; `None` is every repository.",
           "items": {
             "type": "string"
           },
@@ -83,7 +77,6 @@
       "type": "object"
     }
   },
-  "description": "What the organization that manages the signed-in person records of their agent work, and how sending it is going (`account/telemetry_status`).",
   "properties": {
     "budget": {
       "anyOf": [
@@ -93,38 +86,32 @@
         {
           "type": "null"
         }
-      ],
-      "description": "The budget that covers the person and is closest to its limit this month, once it reaches 80%. Read from the organization about every 15 minutes while capture is on; absent otherwise."
+      ]
     },
     "lastError": {
-      "description": "Why the last upload did not go, in words a person can act on.",
       "type": [
         "string",
         "null"
       ]
     },
     "lastUploadAt": {
-      "description": "When a batch last uploaded, RFC 3339.",
       "type": [
         "string",
         "null"
       ]
     },
     "level": {
-      "description": "0 Off, 1 Usage, 2 Activity, 3 Prompts, 4 Transcripts. Off when nobody is signed in or no organization manages the person.",
       "format": "uint8",
       "minimum": 0.0,
       "type": "integer"
     },
     "myUsageUrl": {
-      "description": "The admin console's My usage page in the managing organization, when it records the person and this build knows where the console is.",
       "type": [
         "string",
         "null"
       ]
     },
     "pending": {
-      "description": "Events on this Mac waiting to upload.",
       "format": "uint64",
       "minimum": 0.0,
       "type": "integer"

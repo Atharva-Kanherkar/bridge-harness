@@ -28,7 +28,6 @@ struct Pending {
     reply: Option<mpsc::SyncSender<Reply>>,
 }
 
-/// Split only on LF; do not expose invalid payloads in parse diagnostics.
 fn record(reader: &mut impl BufRead) -> Result<Option<Value>, String> {
     let mut bytes = Vec::new();
     loop {
@@ -258,7 +257,6 @@ impl Process {
                 if value["type"] == "response" {
                     let id = value["id"].as_str().unwrap_or("");
                     let pending = shared.pending.lock().unwrap().remove(id);
-                    // Late/duplicate responses cannot satisfy another command.
                     let Some(pending) = pending else { continue };
                     let response = if value["command"] != pending.command
                         || !value["success"].is_boolean()
@@ -268,7 +266,6 @@ impl Process {
                             pending.command
                         ))
                     } else if value["success"] != true {
-                        // Provider errors may contain headers, tokens or credential values.
                         Err(format!(
                             "Pi rejected {}; check its CLI/provider configuration",
                             pending.command
@@ -276,8 +273,6 @@ impl Process {
                     } else {
                         Ok(value.get("data").cloned().unwrap_or(Value::Null))
                     };
-                    // Asynchronous commands report their outcome through the
-                    // event stream, where the normalizer can settle the turn.
                     value = match (pending.reply, pending.command.as_str(), response) {
                         (Some(reply), _, response) => {
                             let _ = reply.send(response);
@@ -370,8 +365,6 @@ impl Process {
         self.reaped = true;
         self.client.stopped.store(true, Ordering::Release);
         self.client.close();
-        // Closing stdin is Pi's graceful shutdown contract; bound it, then reap
-        // the entire supervised group, including any active tool descendants.
         for _ in 0..10 {
             if self.child.try_wait().ok().flatten().is_some() {
                 break;

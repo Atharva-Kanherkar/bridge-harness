@@ -4,36 +4,17 @@
   "additionalProperties": false,
   "definitions": {
     "ArtifactListFilter": {
-      "description": "Which artifacts a list returns.",
-      "oneOf": [
-        {
-          "description": "Artifacts the caller owns or administers.",
-          "enum": [
-            "mine"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Artifacts someone else shared with the caller.",
-          "enum": [
-            "shared_with_me"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The artifact for one page (`pageId` required).",
-          "enum": [
-            "page"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "mine",
+        "shared_with_me",
+        "page"
+      ],
+      "type": "string"
     }
   },
   "properties": {
     "cursor": {
       "default": null,
-      "description": "`nextCursor` from the previous page.",
       "type": [
         "string",
         "null"
@@ -44,7 +25,6 @@
     },
     "limit": {
       "default": null,
-      "description": "1 to [`MAX_ARTIFACT_PAGE`].",
       "format": "uint32",
       "minimum": 0.0,
       "type": [

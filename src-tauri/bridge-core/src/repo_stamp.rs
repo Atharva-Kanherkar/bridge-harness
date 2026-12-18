@@ -1,6 +1,3 @@
-//! Repository observations are prepared before a forest write takes the
-//! database guard. Streaming writes only read the cache.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard};
@@ -91,7 +88,6 @@ impl Prepared {
         &self.value
     }
 
-    /// Check location under the write guard and resample if it changed.
     #[track_caller]
     pub(crate) fn lock_current<'a>(
         mut self,
@@ -129,7 +125,6 @@ fn observe_location(location: &SessionRepositoryLocation) -> Value {
     let mut cache = cache();
     if let Some(path) = &worktree {
         let slot = cache.worktrees.entry(path.clone()).or_default();
-        // The location could have been invalidated while it was being resolved.
         record_sample(slot, started, &value);
     }
     if let Some(invalidated) = cache
@@ -195,7 +190,6 @@ pub(crate) fn invalidate_session(db: &Connection, session_id: &str) {
     schedule_refresh(&mut cache);
 }
 
-/// Editor writes use the same cache invalidation as committed tool events.
 pub fn invalidate_containing(path: &Path) {
     let absolute = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let mut cache = cache();

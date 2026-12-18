@@ -16,7 +16,6 @@ const CHAT_STATUS: Record<SessionStatus, string> = {
   cancelled: "Cancelled",
 };
 
-/** A finished chat turn is ready for review; only the person marks the task done. */
 export function noteTaskStatus(task: Note, session?: Session): string {
   if (task.state === "done") return "Done";
   if (task.state === "archived") return "Archived";
@@ -25,7 +24,6 @@ export function noteTaskStatus(task: Note, session?: Session): string {
   return task.state === "doing" ? "In progress" : "Not started";
 }
 
-/** The newest link stays authoritative even before its session has loaded. */
 export function latestTaskChat(task: Note, sessions: ReadonlyMap<string, Session>) {
   const id = task.sessionIds.at(-1);
   return { id, session: id ? sessions.get(id) : undefined };

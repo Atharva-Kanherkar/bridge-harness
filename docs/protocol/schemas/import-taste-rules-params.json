@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "properties": {
     "apply": {
-      "description": "False previews; true applies.",
       "type": "boolean"
     },
     "scopeKey": {

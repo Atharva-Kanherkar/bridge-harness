@@ -5,18 +5,15 @@
   "properties": {
     "allowWider": {
       "default": false,
-      "description": "Lock even though this version can do more than the last one. Without it, a widening version is reported and nothing is stored.",
       "type": "boolean"
     },
     "contentHash": {
-      "description": "The hash the person saw in the preview. A draft whose content no longer hashes to it is refused.",
       "type": "string"
     },
     "draftId": {
       "type": "string"
     },
     "review": {
-      "description": "The `review` of the `widens` answer the person accepted. `allowWider` stores the version only when it still names the current baseline and this draft; otherwise the fresh diff comes back and nothing is stored.",
       "type": [
         "string",
         "null"

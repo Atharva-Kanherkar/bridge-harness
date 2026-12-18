@@ -1,13 +1,3 @@
-//! The reviewer follows the person's taste rules (#1202).
-//!
-//! When a review is prepared, the repository's active rules (and those for
-//! every repository) go into the context folder as `taste.json`: at most
-//! [`MAX_RULES_PER_REVIEW`], only those whose paths match a changed file or
-//! that apply to every path, the path-specific first, then the most trusted,
-//! then the most recently changed. The prompt names the file only when it has
-//! rules, so a review without taste reads exactly as before. A finding the
-//! rules shaped cites their ids; ids the pass was not given are dropped.
-
 use std::path::Path;
 
 use bridge_protocol::messages::MemoryRecord;
@@ -16,14 +6,10 @@ use serde_json::{json, Value};
 
 use crate::BridgeError;
 
-/// Rules one review is given, about 2k tokens.
 pub const MAX_RULES_PER_REVIEW: usize = 12;
-/// Rule text one review is given, in characters.
 const MAX_RULE_TEXT: usize = 8000;
-/// The context file the rules are in.
 pub const TASTE_FILE: &str = "taste.json";
 
-/// Schema 110: which rules shaped a finding, and which a pass was given.
 pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     use crate::store::add_column_if_missing;
     add_column_if_missing(transaction, "review_findings", "rule_ids", "TEXT")?;
@@ -35,7 +21,6 @@ fn matches_any(globs: &[String], changed: &[String]) -> bool {
     globs.iter().any(|glob| changed.iter().any(|path| crate::policy::glob_matches(glob.trim().trim_start_matches("./"), path)))
 }
 
-/// The active rules a review of `scope` with these changed paths is given.
 pub fn for_review(db: &Connection, scope: &str, changed: &[String]) -> Result<Vec<MemoryRecord>, BridgeError> {
     let account = crate::memory_ledger::account_memory_scope();
     let personal = crate::memory_ledger::list_taste(db, None)?;
@@ -67,7 +52,6 @@ pub fn for_review(db: &Connection, scope: &str, changed: &[String]) -> Result<Ve
     Ok(chosen)
 }
 
-/// The rules as the reviewer reads them.
 pub fn context_json(rules: &[MemoryRecord]) -> Value {
     json!(rules
         .iter()
@@ -75,8 +59,6 @@ pub fn context_json(rules: &[MemoryRecord]) -> Value {
         .collect::<Vec<_>>())
 }
 
-/// The rule ids a prepared context gave its reviewer; none when it has no
-/// `taste.json` or the file does not read.
 pub fn given(context: &Path) -> Vec<String> {
     std::fs::read(context.join(TASTE_FILE))
         .ok()
@@ -87,7 +69,6 @@ pub fn given(context: &Path) -> Vec<String> {
         .collect()
 }
 
-/// What the prompt says when a review has rules.
 pub fn prompt_line(context: &str) -> String {
     format!(
         "- `{context}/{TASTE_FILE}`: rules the person set for reviews of this repository. Follow them: do not raise \

@@ -1,16 +1,3 @@
-//! Usage-limit recovery end to end, through the daemon: the journeys of
-//! `testing/feat-limit-auto-resume.md`.
-//!
-//! Only the model is fake. `BRIDGE_CLAUDE_SIDECAR` runs Bridge's real Claude
-//! sidecar against `testing/fixtures/limit-recovery-e2e/fake-sdk.mjs`, which
-//! fails a turn with Claude's recorded limit banner when the message says
-//! `E2E:limit`, and logs every turn's model and prompt. The daemon's own
-//! recovery loop does the acting; the test only moves a row's due time into
-//! the past to stand in for hours passing.
-
-// A test harness: a failed unwrap or expect in a helper is the test failing,
-// which is the behavior wanted. Clippy's in-tests allowances cover `#[test]`
-// fns but not this file's helpers.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use bridged::{Daemon, DaemonConfig};
@@ -35,7 +22,6 @@ fn fixtures() -> PathBuf {
 fn fake_model() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        // The workflow fixture's fake `claude` CLI answers discovery.
         let mut paths = vec![fixtures().join("workflow-e2e/bin")];
         paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
         std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
@@ -158,7 +144,6 @@ impl Rpc {
     }
 }
 
-/// Two distinct Claude models from the catalog the daemon advertises.
 fn claude_models(rpc: &mut Rpc) -> (String, String) {
     let options = rpc.call("workflows/workflow_options", Value::Null);
     let claude = options["harnesses"].as_array().unwrap().iter().find(|harness| harness["id"] == json!("claude")).unwrap().clone();
@@ -174,8 +159,6 @@ fn supported_efforts(daemon: &Daemon, model: &str) -> Vec<String> {
         .supported_effort_levels
 }
 
-/// The chat this journey made, by the id its creation returns: never the
-/// first new id in a session list, which another session could win.
 fn create_chat(rpc: &mut Rpc, model: &str) -> String {
     let created = rpc.call("sessions/create_chat_id", json!({ "harness": "claude", "model": model }));
     created["sessionId"].as_str().expect("a new chat").to_owned()
@@ -202,7 +185,6 @@ fn wait_log(daemon: &Daemon, session_id: &str, what: &str, until: impl Fn(&[(Str
             return log;
         }
         if Instant::now() >= deadline {
-            // Say why: the recovery row and whether the chat looks busy.
             let db = daemon.core.db.lock().unwrap();
             let recovery: Option<String> = db.query_row(
                 "SELECT state || ' | ' || COALESCE(outcome,'') || ' | due ' || due_at FROM limit_recoveries WHERE session_id=?1",
@@ -222,7 +204,6 @@ fn session_model(daemon: &Daemon, session_id: &str) -> (String, Option<String>, 
     daemon.core.db.lock().unwrap().query_row("SELECT harness,model,effort FROM sessions WHERE id=?1", [session_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap()
 }
 
-/// Hours pass: the pending row is due now. The daemon's loop does the rest.
 fn fast_forward(daemon: &Daemon, session_id: &str) {
     daemon.core.db.lock().unwrap().execute(
         "UPDATE limit_recoveries SET due_at=?2 WHERE session_id=?1 AND state='pending'",
@@ -245,7 +226,6 @@ fn j1_resume_waits_for_the_stated_reset_then_continues_on_the_same_model() {
     let observed_at = Utc::now();
     send(&mut rpc, &session, "Refactor the parser. E2E:limit");
 
-    // The limit is read from Claude's own banner, reset in Asia/Tokyo.
     let pending = rpc.wait_recovery(&session, "a pending recovery", |recovery| recovery["state"] == json!("pending"));
     let expected = bridge_core::provider_limit::detect_at(BANNER, observed_at).unwrap().reset_at.unwrap();
     let reset: DateTime<Utc> = pending["resetAt"].as_str().unwrap().parse().unwrap();
@@ -255,7 +235,6 @@ fn j1_resume_waits_for_the_stated_reset_then_continues_on_the_same_model() {
     assert_eq!(pending["switchesModel"], json!(false));
     assert_eq!(pending["target"]["model"], json!(model));
 
-    // Before the reset, nothing is sent.
     std::thread::sleep(Duration::from_millis(800));
     assert_eq!(turn_log(&running.daemon, &session).len(), 1, "only the person's turn ran");
 
@@ -267,7 +246,6 @@ fn j1_resume_waits_for_the_stated_reset_then_continues_on_the_same_model() {
     assert_eq!(done["outcome"], json!("continued after the reset"));
     assert_eq!(session_model(&running.daemon, &session).1.as_deref(), Some(model.as_str()));
 
-    // Exactly once.
     std::thread::sleep(Duration::from_millis(800));
     assert_eq!(turn_log(&running.daemon, &session).len(), 2);
     running.stop();
@@ -286,7 +264,6 @@ fn j2_backup_switches_model_and_effort_now_and_continues() {
     assert!(refused.is_err(), "backup mode needs a backup");
     let refused = rpc.request("config/save_limit_recovery_settings", json!({ "settings": { "mode": "backup", "backup": { "harness": "claude", "model": "not-a-model" } } }));
     assert!(refused.is_err(), "a backup model must be one the harness lists");
-    // Prefer a backup that takes an effort, so the switch carries one.
     let models: Vec<String> = running.daemon.core.adapter_registry.descriptors().into_iter()
         .find(|adapter| adapter.id == "claude").unwrap().models.into_iter().map(|option| option.id).collect();
     let backup = models.iter().find(|model| **model != primary && !supported_efforts(&running.daemon, model).is_empty()).cloned().unwrap_or(backup);
@@ -315,7 +292,6 @@ fn j2_backup_switches_model_and_effort_now_and_continues() {
     assert_eq!((harness.as_str(), model.as_deref()), ("claude", Some(backup.as_str())));
     assert_eq!(effort_now, effort);
 
-    // The backup runs out too: it waits for its own reset, on the backup.
     send(&mut rpc, &session, "Keep going. E2E:limit");
     let pending = rpc.wait_recovery(&session, "a resume on the backup", |recovery| recovery["state"] == json!("pending"));
     assert_eq!(pending["switchesModel"], json!(false));
@@ -334,7 +310,6 @@ fn j3_a_person_writing_first_cancels_and_resume_now_acts_at_once() {
     let (model, _) = claude_models(&mut rpc);
     rpc.call("config/save_limit_recovery_settings", json!({ "settings": { "mode": "resume" } }));
 
-    // Cancelled by the person's own message.
     let session = create_chat(&mut rpc, &model);
     send(&mut rpc, &session, "First try. E2E:limit");
     rpc.wait_recovery(&session, "a pending recovery", |recovery| recovery["state"] == json!("pending"));
@@ -346,14 +321,12 @@ fn j3_a_person_writing_first_cancels_and_resume_now_acts_at_once() {
     let log = turn_log(&running.daemon, &session);
     assert!(log.iter().all(|(_, prompt)| !prompt.ends_with(RESUME_PROMPT)), "{log:?}");
 
-    // Cancelled from the banner.
     let other = create_chat(&mut rpc, &model);
     send(&mut rpc, &other, "Second. E2E:limit");
     rpc.wait_recovery(&other, "a pending recovery", |recovery| recovery["state"] == json!("pending"));
     let cancelled = rpc.call("sessions/cancel_limit_recovery", json!({ "sessionId": other }));
     assert_eq!(cancelled["recovery"]["state"], json!("cancelled"));
 
-    // "Resume now" from the banner, without waiting for the reset.
     let third = create_chat(&mut rpc, &model);
     send(&mut rpc, &third, "Third. E2E:limit");
     rpc.wait_recovery(&third, "a pending recovery", |recovery| recovery["state"] == json!("pending"));
@@ -379,8 +352,6 @@ fn j4_off_by_default_changes_nothing() {
     wait_log(&running.daemon, &session, "the limited turn", |log| !log.is_empty());
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(rpc.recovery(&session), Value::Null);
-    // Name the turns on failure: a second line is a prompt Bridge sent on its
-    // own, and which prompt it was is the only clue to who sent it.
     let log = turn_log(&running.daemon, &session);
     assert_eq!(log.len(), 1, "with recovery off nothing follows the limited turn: {log:?}");
     running.stop();
@@ -401,7 +372,6 @@ fn j5_a_pending_recovery_survives_a_restart_and_fires_after_it() {
     drop(rpc);
     running.stop();
 
-    // Bridge quit and came back before the reset.
     let running = RunningDaemon::start(fixture.path());
     let mut rpc = running.rpc();
     assert_eq!(rpc.recovery(&session)["state"], json!("pending"));
@@ -412,7 +382,6 @@ fn j5_a_pending_recovery_survives_a_restart_and_fires_after_it() {
     running.stop();
 }
 
-/// Configure harness enablement and optional fake Grok CLI for failover journeys.
 fn configure_failover_harnesses(data_dir: &Path, enable_grok: bool) {
     let db = bridge_core::store::open(&data_dir.join("bridge.db")).unwrap();
     let harnesses = bridge_core::agent_config::state(&db).unwrap().harnesses;
@@ -583,7 +552,6 @@ fn j7_auto_failover_pauses_cleanly_when_no_eligible_fallback_exists() {
     let outcome = paused["outcome"].as_str().expect("paused must explain what action is needed");
     assert!(!outcome.trim().is_empty(), "{paused}");
 
-    // Stays on claude and sends zero extra turns.
     std::thread::sleep(Duration::from_millis(600));
     assert_eq!(session_model(&running.daemon, &session).0, "claude");
     assert_eq!(turn_log(&running.daemon, &session).len(), 1);
@@ -602,7 +570,6 @@ fn j7_auto_failover_pauses_cleanly_when_no_eligible_fallback_exists() {
         .unwrap();
     assert_eq!(paused_events, 1);
 
-    // User sending a manual message clears the paused state cleanly.
     send(&mut rpc, &session, "I'll switch manually.");
     let cancelled = rpc.wait_recovery(&session, "user input clears paused state", |recovery| {
         recovery["state"] == json!("cancelled")

@@ -1,28 +1,16 @@
-//! The quick prompt: a small Bridge composer that floats over whatever you
-//! are doing, toggled by `bridge-deck --quick` (Omarchy binds it to
-//! SUPER + SHIFT + CTRL + B). It owns no session. Submitting hands the text to
-//! the main window, which starts the chat exactly as its welcome composer
-//! would, and the quick window hides; Esc hides it too. Either way the work
-//! keeps running in the main window.
-
 use tauri::{Emitter, Listener, Manager};
 
 pub const LABEL: &str = "quick";
-/// Its title, which the Hyprland rule written by `--omarchy setup` matches.
 pub const TITLE: &str = "Bridge Quick";
-/// Quick window to shell: hide me (Esc, or after a submit).
 pub const HIDE_EVENT: &str = "bridge-quick-hide";
-/// Quick window to shell: start a chat with this text.
 pub const SUBMIT_EVENT: &str = "bridge-quick-submit";
 
-/// The text a submit carries, if it carries any.
 pub fn submitted_text(payload: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(payload).ok()?;
     let text = value.get("text")?.as_str()?.trim();
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-/// Show the quick window, building it on first use, or hide it if showing.
 pub fn toggle<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if let Some(window) = app.get_webview_window(LABEL) {
         if window.is_visible().unwrap_or(false) {
@@ -40,7 +28,6 @@ pub fn toggle<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         .resizable(false)
         .skip_taskbar(true)
         .always_on_top(true)
-        // Hyprland's rule floats and frames it; elsewhere it is a plain panel.
         .decorations(false);
     if let Ok(window) = builder.build() {
         let _ = window.set_focus();

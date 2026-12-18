@@ -3,31 +3,14 @@ import { PanelLeft } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 
-// The window keeps no native titlebar (overlay style, hidden title), so this
-// strip is the app's own: it carries the canvas chrome and drags the window
-// from anywhere that is not a control. With the sidebar hidden this row also
-// inherits the panel and history controls the sidebar header used to hold.
-
 export type AppTitleBarProps = {
-  /** Names the current view where the sidebar is hidden and cannot. */
   title: string;
   navOpen: boolean;
-  /** Opens the sidebar drawer below `sm`. Left out on an app's full-screen
-   *  view, which has no sidebar to open: its leading cluster shows at every
-   *  width instead. */
   onOpenNav?: () => void;
-  /** Leading cluster, before the title: the panel toggle and history chevrons
-   *  the sidebar header owns while it is on screen. Desktop only while there is
-   *  a drawer — below `sm` its own "Open navigation" button is the way in. */
   leading?: ReactNode;
-  /** Optional right-edge controls, kept clear of the window corner. */
   actions?: ReactNode;
-  /** No hairline — the strip shares a surface with a flush sidebar. */
   flush?: boolean;
-  /** Hide the brand word when the rail already owns the window's leading edge. */
   hideBrand?: boolean;
-  /** The rail is away, so this row is the window's leading edge and has to keep
-   *  clear of the traffic lights the way the rail's own header did. */
   sidebarHidden?: boolean;
 };
 

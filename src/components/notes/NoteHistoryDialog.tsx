@@ -1,8 +1,3 @@
-// A page's history, laid out like Notion's: the versions on the right, the
-// selected one on the left as the change a restore would make (or read as a
-// page), and one button to bring it back. Restoring writes the old words as a
-// new change, so nothing in the history is ever lost, including the restore.
-
 import { useEffect, useMemo, useState } from "react";
 import { SkeletonRegion, SkeletonText } from "@/components/ui/skeleton";
 import { bridgeApi } from "../../api";
@@ -12,8 +7,6 @@ import type { NotePage } from "../../types";
 import { Dialog, DialogPopup, DialogTitle } from "@/components/ui/dialog";
 import { HarnessMark } from "../harnessMarks";
 import { Markdown } from "../Markdown";
-// clsx rather than cn: tailwind-merge does not know the text-ui and
-// text-caption sizes, and drops them beside a text color.
 import { clsx } from "clsx";
 import { Pill, PrimaryButton } from "./NotesUi";
 import { SegmentedGroup, SegmentedItem } from "@/components/ui/segmented";
@@ -28,7 +21,6 @@ export function NoteHistoryDialog({ page, open, chatTitle, onClose, onRestore }:
   open: boolean;
   chatTitle: (sessionId: string) => string | undefined;
   onClose: () => void;
-  /** Restore version `seq`; resolves once the page holds its words. */
   onRestore: (seq: number) => Promise<boolean>;
 }) {
   const id = page.note.id;
@@ -38,7 +30,6 @@ export function NoteHistoryDialog({ page, open, chatTitle, onClose, onRestore }:
   const [view, setView] = useState<"changes" | "version">("changes");
   const [restoring, setRestoring] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  // Chat names only label entries; a renamed chat must not refetch history.
   const names = useLatest(chatTitle);
 
   useResetOnChange([open, id], () => {
@@ -49,14 +40,11 @@ export function NoteHistoryDialog({ page, open, chatTitle, onClose, onRestore }:
   useEffect(() => {
     if (!open) return;
     let current = true;
-    // The signed-in account tells my synced edits from a teammate's (A6).
     const me = bridgeApi.accountStatus().then(status => status.user?.id ?? null, () => null);
     Promise.all([bridgeApi.notePageHistory(id), me]).then(([history, person]) => {
       if (!current) return;
       const next = historyEntries(history.versions, sessionId => names.current(sessionId), person);
       setEntries(next);
-      // The newest entry is the page as it is; the one before is what a
-      // person usually came here for.
       setSelected(next[1]?.seq ?? next[0]?.seq ?? null);
     }, error => { if (current) setFailure(friendlyError(error, "Couldn't load the page history.")); });
     return () => { current = false; };

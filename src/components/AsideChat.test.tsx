@@ -101,7 +101,6 @@ describe("AsideChat", () => {
     expect(dialog().getAttribute("aria-label")).toBe("Aside with Claude");
     expect(dialog().innerHTML).toContain("text-harness-claude");
     expect(dialog().textContent).toContain("is this right?");
-    // The model now lives in an interactive control, followed by the aside tag.
     expect(dialog().querySelector('[aria-label="Aside model: Claude Sonnet"]')).toBeTruthy();
     expect(dialog().textContent).toContain("aside");
   });
@@ -197,7 +196,6 @@ describe("AsideChat", () => {
     const scrim = document.body.querySelector<HTMLElement>('[data-slot="dialog-backdrop"]')!;
     await act(async () => { scrim.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); scrim.dispatchEvent(new MouseEvent("mouseup", { bubbles: true })); scrim.click(); });
     expect(onClose).toHaveBeenCalledTimes(2);
-    // A click that starts inside the panel must not close it.
     await act(async () => { dialog().dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); });
     expect(onClose).toHaveBeenCalledTimes(2);
   });
@@ -211,7 +209,6 @@ describe("AsideChat", () => {
     await act(async () => { pill.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
     expect(dialog().querySelector(".u-glass-popover")).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
-    // The next Escape, with no picker in the way, closes the panel as before.
     await act(async () => { pill.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
@@ -347,7 +344,6 @@ describe("AsideChat", () => {
     const pasteEvent = new Event("paste", { bubbles: true, cancelable: true });
     Object.defineProperty(pasteEvent, "clipboardData", { value: { items } });
     await act(async () => { box.dispatchEvent(pasteEvent); });
-    // Let the FileReader promise resolve into attachment state.
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
 
     expect(document.body.querySelectorAll("img")).toHaveLength(1);
@@ -361,7 +357,6 @@ describe("AsideChat", () => {
     expect(text).toBe("");
     expect(attachments).toHaveLength(1);
     expect(attachments![0].mediaType).toBe("image/png");
-    // The chip clears once the send that carried it has gone out.
     expect(document.body.querySelectorAll("img")).toHaveLength(0);
   });
 
@@ -391,7 +386,6 @@ describe("AsideChat", () => {
       id: 40, sessionId: "aside-1", sequence: 40, protocolVersion: 1, kind: asWireKind("file_change.completed"), itemId: "edit-1", role: null, status: "completed",
       title: "api.ts", text: null, data: { path: "src/api.ts", additions: 2, deletions: 1 }, providerMeta: {}, createdAt: "now",
     };
-    // Another chat's edit to App.tsx is not this chat's change.
     const elsewhere: AgentEvent = { ...edit, id: 41, sequence: 41, sessionId: "other-chat", itemId: "edit-2", data: { path: "src/App.tsx" } };
     await mount({ workspaceFiles: ["src/App.tsx", "src/api.ts"], events: [edit, elsewhere] });
     const box = document.body.querySelector<HTMLTextAreaElement>("textarea")!;
@@ -431,16 +425,11 @@ describe("AsideChat", () => {
     expect(box.value).toBe("/review ");
     expect(onSend).not.toHaveBeenCalled();
 
-    // The aside is pinned to its harness: typing `$` must not offer "talk to a
-    // harness directly" — completing that token used to insert `$claude` text
-    // that was then delivered to the pinned harness as a literal message.
     await act(async () => {
       setter.call(box, "$cl");
       box.dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect(dialog().textContent).not.toContain("Talk to a harness directly");
-    // A side chat cannot open a side chat: Bridge's own commands stay out of
-    // the aside picker even when the host catalog carries them.
     await act(async () => {
       setter.call(box, "/bt");
       box.dispatchEvent(new Event("input", { bubbles: true }));
@@ -452,15 +441,10 @@ describe("AsideChat", () => {
     const forestSpy = vi.spyOn(bridgeApi, "sessionForest");
     const digestSpy = vi.spyOn(bridgeApi, "sessionForestDigest");
     await mount({ events: [] });
-    // Let the initial digest -> full-snapshot chain settle.
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
     expect(forestSpy).toHaveBeenCalledTimes(1);
     expect(digestSpy).toHaveBeenCalledTimes(1);
 
-    // A burst of streamed frames for the same session, same as a turn in
-    // flight growing the live event list on every chunk. The old effect kept
-    // `ownEvents.length` in its deps and refetched the whole snapshot on
-    // each one; the digest-gated poll must not.
     for (let sequence = 1; sequence <= 5; sequence += 1) {
       const events = Array.from({ length: sequence }, (_, index) => makeEvent(index));
       await mount({ events });
@@ -471,8 +455,6 @@ describe("AsideChat", () => {
     expect(digestSpy).toHaveBeenCalledTimes(1);
   });
 
-  // The floating aside renders in a dialog portal, outside the select-none app
-  // shell, so it carries its own opt-out; the transcript and composer opt back in.
   it("keeps the floating aside's chrome out of text selection, but not its composer", async () => {
     await mount();
     const popup = dialog();

@@ -6,10 +6,6 @@ import { AgentConversation } from "./AgentConversation";
 import { asWireKind } from "../transcript/wire";
 import type { AgentEvent, Session, WorkerRuntimeRecord } from "../types";
 
-// Contract: testing/feat-t3-inspired-chat-ui.md, E. One fan-out card per
-// delegation in the orchestrator's transcript: stacked marks, counts by state,
-// a clock, a way into the Agents pane, and the waiting line with Stop.
-
 const START = Date.parse("2026-11-21T10:00:00Z");
 
 const chat: Session = {
@@ -82,17 +78,13 @@ describe("the fan-out card", () => {
     expect(card.textContent).toContain("3 workers");
     expect(card.querySelector('[data-fan-out-count="working"]')?.textContent).toBe("2 working");
     expect(card.querySelector('[data-fan-out-count="done"]')?.textContent).toBe("1 done");
-    // Status ink, not chrome: live is info, done is success.
     expect(card.querySelector('[data-fan-out-count="working"]')?.className).toContain("text-info");
     expect(card.querySelector('[data-fan-out-count="done"]')?.className).toContain("text-success");
-    // One mark per worker, in order.
     expect([...card.querySelectorAll("svg[data-harness]")].map(mark => mark.getAttribute("data-harness"))).toEqual(["claude", "codex", "claude"]);
-    // Grouping keeps every row and its way into the worker's chat.
     expect(card.textContent).toContain("Delegated · a");
     expect(card.textContent).toContain("Delegated · b");
     expect(card.textContent).toContain("Worker finished");
     expect([...card.querySelectorAll("button")].filter(item => item.textContent?.includes("Show in Agents"))).toHaveLength(3);
-    // Nothing is drawn twice outside the card.
     expect(host.textContent!.split("Delegated · b").length - 1).toBe(1);
   });
 
@@ -124,7 +116,6 @@ describe("the fan-out card", () => {
     expect(waiting.textContent).not.toContain("Composer footer");
 
     await click(button(waiting, "Stop"));
-    // Only the workers still being waited on, never the finished one.
     expect(onStopWorker.mock.calls.map(call => (call as unknown[])[0])).toEqual(["a", "b"]);
   });
 
@@ -212,8 +203,6 @@ describe("the fan-out card beside a turn's end", () => {
     });
     expect(cards()).toHaveLength(1);
     expect(host.querySelectorAll("[data-turn-changes]"), "exactly one changes card").toHaveLength(1);
-    // The last worker row is folded into the card, but the turn it closes
-    // still draws its end (the turn line) after the card, not nowhere.
     const ends = [...host.querySelectorAll("[data-turn-end]")];
     const card = cards()[0]!;
     expect(ends.some(end => card.compareDocumentPosition(end) & Node.DOCUMENT_POSITION_FOLLOWING), "a turn end after the fan-out card").toBe(true);
@@ -231,7 +220,6 @@ describe("the fan-out card and provider subagents", () => {
     const card = cards()[0]!;
     expect(card.textContent).toContain("2 workers");
     expect(card.textContent).not.toContain("Check authentication");
-    // The provider's child keeps its own quiet row outside the card.
     const outside = [...host.querySelectorAll("button")].filter(button => !card.contains(button) && button.textContent?.includes("Subagent"));
     expect(outside.length).toBeGreaterThan(0);
   });

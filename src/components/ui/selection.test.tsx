@@ -6,9 +6,6 @@ import { BlockAction } from "./block-action";
 import { Button } from "./button";
 import { RowButton } from "./row";
 
-// Content opts back into text selection under the select-none app shell. The
-// controls drawn inside that content (Copy, Retry, Show earlier output) must
-// not, or a double click or drag paints their labels as selected text.
 const selectable = (el: Element) => el.closest(".select-none, .select-text")?.classList.contains("select-text") === true;
 
 describe("control primitives and text selection", () => {
@@ -26,8 +23,6 @@ describe("control primitives and text selection", () => {
     expect(selectable(button!)).toBe(false);
   });
 
-  // An alert's message is often an error people paste into a bug report; the
-  // title and its actions stay chrome.
   it("keeps an alert's message selectable under a non-selectable shell, but not its title or actions", () => {
     const host = document.createElement("div");
     host.className = "select-none";

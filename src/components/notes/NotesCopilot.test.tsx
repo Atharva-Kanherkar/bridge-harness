@@ -57,7 +57,6 @@ it("folds the open page onto a message only when it changed", async () => {
 });
 
 it("carries the page again after a send that did not go through", async () => {
-  // The first ask is refused (the chat was still being created elsewhere).
   const onAsk = vi.fn<(message: string) => Promise<boolean>>().mockResolvedValueOnce(false).mockResolvedValue(true);
   act(() => root.render(<NotesCopilot page={page(3)} onAsk={onAsk} />));
   await send("Summarize this page");

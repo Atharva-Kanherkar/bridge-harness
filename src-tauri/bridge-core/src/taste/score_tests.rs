@@ -10,7 +10,6 @@ fn open() -> (tempfile::TempDir, Connection) {
     (scratch, db)
 }
 
-/// An approved learned rule of `kind`, created at `at`.
 fn learned(db: &Connection, kind: &str, body: &str, at: DateTime<Utc>, evidence: &[String]) -> String {
     let weights: Vec<(String, f64)> = evidence.iter().map(|id| (id.clone(), 1.0)).collect();
     let id = crate::memory_ledger::insert_taste_proposal(db, SCOPE, kind, body, None, None, &weights, &at.to_rfc3339()).unwrap();
@@ -19,7 +18,6 @@ fn learned(db: &Connection, kind: &str, body: &str, at: DateTime<Utc>, evidence:
     id
 }
 
-/// A review on `day` with one finding citing `rules`, decided `decision`.
 fn shaped(db: &Connection, number: u64, day: f64, rules: &[&str], decision: Decision) -> String {
     let mut finding = fixture::finding("src/a.rs", ReviewSeverity::Minor, &format!("Finding {number}"));
     finding.rule_ids = rules.iter().map(|rule| rule.to_string()).collect();
@@ -185,7 +183,6 @@ fn recompute_never_moves_last_confirmed_back() {
     let (_scratch, db) = open();
     let rule = learned(&db, "review_prefer", "Flag bounds checks", fixture::day(0.0), &[]);
     shaped(&db, 1, 10.0, &[&rule], Decision::Kept);
-    // Another Mac confirmed it later; that arrives through sync.
     let later = super::super::signals::instant(&fixture::day(40.0).to_rfc3339());
     db.execute("UPDATE memory_records SET last_confirmed_at=?2 WHERE id=?1", params![rule, later]).unwrap();
     recompute(&db, fixture::day(45.0)).unwrap();

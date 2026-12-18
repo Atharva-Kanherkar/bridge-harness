@@ -1,40 +1,15 @@
-//! The one row per chat that says what the chat is about.
-//!
-//! Users remember a chat's topic, and the topic is stated in three places: its
-//! title, its first message, and its latest summary. `chat_digests` holds those
-//! three, truncated, and `chat_digest_fts` indexes them, so a vague "the plugins
-//! one" can match a chat whose every entry says something more specific.
-//!
-//! Triggers keep a digest current: a new or renamed chat, its first user
-//! message, and every compaction, checkpoint or branch summary rewrite it. The
-//! FTS table is external-content over `chat_digests`, keyed by that table's
-//! integer primary key, which `VACUUM` never renumbers.
-//!
-//! Two fts5vocab tables expose document frequencies, which is how the parser
-//! tells a rare word from a common one without a second index.
-
 use rusqlite::Transaction;
 
 use crate::BridgeError;
 
-/// Characters of the first user message a digest keeps.
 pub const FIRST_MESSAGE_CHARS: i64 = 500;
-/// Characters of the latest summary a digest keeps. With the message and a
-/// title this keeps a digest under 2 KB.
 pub const SUMMARY_CHARS: i64 = 1_000;
 
 const SUMMARY_KINDS: &str = "'compaction','checkpoint','branch.summary'";
 
-/// Session kinds nobody sees in a list, as a SQL list. Mirrors
-/// [`bridge_protocol::HIDDEN_SESSION_KINDS`]; a test holds them equal.
-/// The digest triggers bake this list in when migration 63 runs, so a kind
-/// added later is still filtered at query time but may keep stale digests.
 pub const HIDDEN_KINDS_SQL: &str =
     "'briefing','suggestion','extraction','outcome_evaluation','consolidation','connector','chat_search','workflow','workflow_draft'";
 
-/// Upsert the digest for the session whose id is the SQL expression `id`.
-/// `extra` is one more condition on the session `s`, starting with `AND`, or
-/// empty (see [`session_triggers_sql`]).
 fn rebuild_sql(id: &str, extra: &str) -> String {
     format!(
         "INSERT INTO chat_digests(session_id, body)
@@ -98,7 +73,6 @@ pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
     Ok(())
 }
 
-/// The triggers that keep a chat's digest current, by name.
 pub(crate) const SESSION_TRIGGERS: &[&str] = &[
     "chat_digest_sessions_ai",
     "chat_digest_sessions_au",
@@ -108,9 +82,6 @@ pub(crate) const SESSION_TRIGGERS: &[&str] = &[
     "chat_digest_entries_ad",
 ];
 
-/// The [`SESSION_TRIGGERS`]. `extra` is one more condition on the session,
-/// starting with `AND`, or empty. `crate::incognito` reinstalls them with one
-/// that never writes a digest for an incognito chat.
 pub(crate) fn session_triggers_sql(extra: &str) -> String {
     format!(
         "CREATE TRIGGER IF NOT EXISTS chat_digest_sessions_ai AFTER INSERT ON sessions BEGIN

@@ -1,22 +1,3 @@
-//! The optional remote transport: JSON-RPC over WebSocket text messages.
-//!
-//! Off unless the operator passes `--listen`. It speaks exactly the contract
-//! the Unix socket speaks — the same handshake gate, token, limits, dispatch
-//! and event forwarding — through the [`FrameSource`]/[`FrameSink`] seam in
-//! [`crate::server`]. What this module adds is only what a network listener
-//! needs that a mode-0600 socket does not:
-//!
-//! - **Origin rules.** A WebSocket upgrade that carries an `Origin` header is
-//!   refused (403) unless that exact origin is on the allowlist; there is no
-//!   wildcard. A request with no `Origin` is not a browser (browsers always
-//!   send one), so it is left to the token.
-//! - **Loopback by default.** The listener is plaintext, so binding anything
-//!   but a loopback address needs an explicit opt-in, meant for a TLS
-//!   terminator or tunnel in front of it.
-//! - **Frame mapping.** One JSON-RPC frame is one text message; there is no
-//!   newline framing. Binary messages and oversized messages end the
-//!   connection.
-
 use crate::server::{
     admit, handle_connection, overloaded_response, spawn_connection, Frame, FrameSink, FrameSource,
     Principal,
@@ -32,15 +13,10 @@ use tungstenite::http::{header, StatusCode};
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Error as WsError, Message, WebSocket};
 
-/// How often a blocked read or write wakes so shutdown and close flags are
-/// observed.
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Tight bound for a best-effort WebSocket Close frame when tearing down an
-/// uncontended connection.
 pub(crate) const CLOSE_FRAME_TIMEOUT: Duration = Duration::from_millis(50);
 
-/// What the operator asked for with `--listen`, validated.
 #[derive(Debug, Clone)]
 pub struct RemoteConfig {
     addr: SocketAddr,
@@ -48,8 +24,6 @@ pub struct RemoteConfig {
 }
 
 impl RemoteConfig {
-    /// Validate a listen request. Rejects a wildcard or malformed origin, and a
-    /// non-loopback address unless `allow_non_loopback` is set.
     pub fn new(
         addr: SocketAddr,
         allowed_origins: Vec<String>,
@@ -74,7 +48,6 @@ impl RemoteConfig {
     }
 }
 
-/// `scheme://host[:port]`, lowercased, no path and no wildcard.
 fn normalize_origin(origin: &str) -> Result<String, String> {
     let trimmed = origin.trim().trim_end_matches('/').to_ascii_lowercase();
     let valid = trimmed
@@ -95,23 +68,18 @@ fn normalize_origin(origin: &str) -> Result<String, String> {
     }
 }
 
-/// A bound remote listener, ready for [`crate::serve_with_remote`].
 pub struct RemoteListener {
     listener: TcpListener,
     allowed_origins: Arc<Vec<String>>,
 }
 
 impl RemoteListener {
-    /// The address actually bound (useful when the config asked for port 0).
     pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
         self.listener.local_addr()
     }
 }
 
 impl Daemon {
-    /// Bind the remote listener. Called only when the operator opted in, so a
-    /// daemon started without `--listen` never opens a network port beyond the
-    /// health listener.
     pub fn bind_remote(&self, config: &RemoteConfig) -> Result<RemoteListener, StartupError> {
         let listener = TcpListener::bind(config.addr)
             .map_err(|error| StartupError::RemoteBind { addr: config.addr, error })?;
@@ -122,7 +90,6 @@ impl Daemon {
     }
 }
 
-/// Accept loop for the remote listener; stops with the daemon.
 pub(crate) fn serve_remote(daemon: &Daemon, remote: RemoteListener) -> std::io::Result<()> {
     remote.listener.set_nonblocking(true)?;
     while !daemon.state.shutting_down.load(Ordering::SeqCst) {
@@ -134,13 +101,8 @@ pub(crate) fn serve_remote(daemon: &Daemon, remote: RemoteListener) -> std::io::
                     continue;
                 }
                 let origins = remote.allowed_origins.clone();
-                // One absolute budget from accept: the HTTP upgrade and the
-                // protocol handshake that follows it draw from the same clock,
-                // so a peer cannot stretch either by dripping bytes.
                 let accepted_at = Instant::now();
                 spawn_connection(daemon, move |core, state, events| {
-                    // The upgrade runs here, not in the accept loop, so a slow
-                    // peer cannot stall other connections.
                     let deadline = accepted_at + state.handshake_timeout;
                     let control = stream.try_clone()?;
                     let closed = Arc::new(AtomicBool::new(false));
@@ -160,8 +122,6 @@ pub(crate) fn serve_remote(daemon: &Daemon, remote: RemoteListener) -> std::io::
                     let Some(mut socket) = upgrade(stream, &origins) else {
                         return Ok(());
                     };
-                    // Past the upgrade, reads poll; the handshake deadline is
-                    // then enforced by `expect_handshake` against `deadline`.
                     socket.get_mut().read_deadline = None;
                     socket.get_mut().write_deadline = None;
                     socket.get_ref().stream.set_read_timeout(Some(POLL_INTERVAL))?;
@@ -183,8 +143,6 @@ pub(crate) fn serve_remote(daemon: &Daemon, remote: RemoteListener) -> std::io::
     Ok(())
 }
 
-/// Beyond the connection cap there is no upgrade: a plain HTTP 503 carrying
-/// the same `overloaded` error body.
 pub(crate) fn refuse_overloaded(mut stream: TcpStream) {
     use std::io::Write;
     drop(stream.set_write_timeout(Some(POLL_INTERVAL)));
@@ -197,16 +155,6 @@ pub(crate) fn refuse_overloaded(mut stream: TcpStream) {
     );
 }
 
-/// A `TcpStream` whose blocked operations wake on close or daemon shutdown.
-/// With a deadline set (the upgrade, the closing frame) reads and writes
-/// cannot outlive it: a per-call socket timeout alone lets a peer reset the
-/// clock with every byte it drips. Without one, a write fails once the peer
-/// has accepted nothing for the daemon's write timeout.
-///
-/// Reads and writes a signal interrupted are retried. On Linux a socket read
-/// with a timeout is never restarted: it fails with EINTR even with no handler
-/// installed, if the process is stopped and resumed (signal(7)), and that
-/// would otherwise drop every connected client.
 pub(crate) struct DeadlineStream {
     pub(crate) stream: TcpStream,
     pub(crate) read_deadline: Option<Instant>,
@@ -319,8 +267,6 @@ fn upgrade(stream: DeadlineStream, allowed: &[String]) -> Option<WebSocket<Deadl
     tungstenite::accept_hdr_with_config(stream, check, Some(config)).ok()
 }
 
-/// No `Origin` means a non-browser client (the token still gates it). A
-/// present `Origin` must match the allowlist exactly.
 fn origin_verdict(
     origin: Option<&header::HeaderValue>,
     allowed: &[String],
@@ -336,10 +282,6 @@ fn origin_verdict(
     }
 }
 
-/// One `WebSocket` shared by the reader and the event forwarder. The reader
-/// holds the lock only for one short, timed read at a time, so writes interleave
-/// between polls. `control` and `closed` sit outside the mutex so `close()` can
-/// interrupt a blocked write immediately without acquiring `socket`.
 struct WsLink {
     socket: Mutex<WebSocket<DeadlineStream>>,
     control: TcpStream,
@@ -378,10 +320,6 @@ impl FrameSource for WsSource {
                 ErrorKind::InvalidData,
                 "binary WebSocket messages are not part of the protocol",
             )),
-            // Control frames: tungstenite queues the pong itself. Return
-            // to the caller instead of looping, so a peer flooding pings
-            // cannot keep this read from ever checking the handshake
-            // deadline or shutdown.
             Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => Ok(Frame::Idle),
             Ok(Message::Close(_)) => Ok(Frame::Eof),
             Err(WsError::ConnectionClosed | WsError::AlreadyClosed) => Ok(Frame::Eof),
@@ -389,8 +327,6 @@ impl FrameSource for WsSource {
             Err(WsError::Io(error))
                 if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
             {
-                // Lock released: give a waiting writer the chance to take
-                // it before this reader polls again.
                 std::thread::sleep(Duration::from_millis(2));
                 Ok(Frame::Idle)
             }
@@ -415,9 +351,6 @@ impl FrameSink for WsLink {
             if self.closed.load(Ordering::SeqCst) {
                 return Err(std::io::Error::new(ErrorKind::BrokenPipe, "connection closed"));
             }
-            // No absolute deadline: each write the frame needs gets the stall
-            // timeout afresh, so a peer that keeps reading a large frame over
-            // a slow link finishes it.
             socket.send(Message::text(text))
         };
         match result {

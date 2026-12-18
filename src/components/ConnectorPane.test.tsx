@@ -88,8 +88,6 @@ describe("ConnectorPane", () => {
     ];
     stub(inbox([hostile]));
     const node = await mount(<ConnectorPane />);
-    // The closed block union means connector content reaches the DOM as a text
-    // node. If this ever regresses to markup, this is where it shows up.
     expect(node.querySelector("img")).toBeNull();
     expect(node.textContent).toContain("<img src=x onerror=alert(1)>");
   });
@@ -105,8 +103,6 @@ describe("ConnectorPane", () => {
   it("still shows the message while its card is in flight", async () => {
     stub(inbox([item({ state: "pending", card: null })]));
     const node = await mount(<ConnectorPane />);
-    // The message already arrived; hiding it behind a spinner would trade a
-    // real notification for a prettier one.
     expect(node.textContent).toContain("can you look at the release checklist before standup?");
     expect(node.querySelector(".connector-shimmer")).not.toBeNull();
   });
@@ -135,12 +131,9 @@ describe("ConnectorPane", () => {
     const send = node.querySelector('button[aria-label="Send reply"]') as HTMLButtonElement;
     await act(async () => { send.click(); await flush(); });
 
-    // The first call carried no decision, which is what makes it a request for
-    // approval rather than a send.
     expect(act_).toHaveBeenCalledWith("slack:D09:1757756400.000100", { kind: "reply", text: "On it." }, undefined);
     const dialog = node.querySelector('[role="dialog"]');
     expect(dialog).not.toBeNull();
-    // The sheet shows the host's sentence verbatim, not one assembled here.
     expect(dialog!.textContent).toContain("Send to Nina Alvarez");
     expect(dialog!.textContent).toContain("On it.");
   });
@@ -161,8 +154,6 @@ describe("ConnectorPane", () => {
     const cancel = Array.from(node.querySelectorAll('[role="dialog"] button')).find(button => button.textContent?.includes("Cancel"))!;
     await act(async () => { (cancel as HTMLButtonElement).click(); await flush(); });
 
-    // Denial goes back through the host so the refusal is recorded there too;
-    // what must never happen is an approved send.
     expect(act_).toHaveBeenLastCalledWith("slack:D09:1757756400.000100", { kind: "reply", text: "On it — looking now." }, false);
     expect(act_.mock.calls.some(call => call[2] === true)).toBe(false);
   });
@@ -221,9 +212,6 @@ describe("ConnectorPane", () => {
     const future = item();
     future.card!.blocks = [
       { kind: "summary", text: "A kind this build knows." },
-      // A host one version ahead. TypeScript says this cannot happen; the wire
-      // says otherwise, and silently swallowing a paragraph of a notification
-      // is worse than rendering it plainly.
       { kind: "deadline", label: "Due", value: "in 20 minutes" } as never,
     ];
     stub(inbox([future]));
@@ -266,9 +254,6 @@ describe("ConnectorPane", () => {
   });
 
   it("persists the toggle and rechecks, so the effect is not a cadence away", async () => {
-    // The toggle exists to answer "is this connector working" on demand. Saving
-    // it and then waiting up to 30 seconds for the next cycle would not answer
-    // it, so the click has to force a check too.
     const order: string[] = [];
     const save = vi.spyOn(bridgeApi, "connectorSetSettings")
       .mockImplementation(async () => { order.push("save"); return { includeReadMentions: true }; });
@@ -283,8 +268,6 @@ describe("ConnectorPane", () => {
 
     expect(save).toHaveBeenCalledWith(true);
     expect(refresh).toHaveBeenCalled();
-    // Order is load-bearing: a check started before the setting landed would
-    // read the old value and answer the question the user just stopped asking.
     expect(order).toEqual(["save", "check"]);
   });
 
@@ -293,7 +276,6 @@ describe("ConnectorPane", () => {
     other.card = { ...other.card!, itemKey: other.itemKey, headline: "Devesh asked about notarisation" };
     stub(inbox([item(), other]));
     const node = await mount(<ConnectorPane focusItemKey={other.itemKey} />);
-    // Without the deep link the pane would show the first unresolved item.
     expect(node.querySelector("article")!.textContent).toContain("Devesh asked about notarisation");
   });
 });

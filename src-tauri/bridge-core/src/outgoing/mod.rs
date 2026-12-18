@@ -1,17 +1,3 @@
-//! Outgoing: messages a chat drafts for a person or a place.
-//!
-//! A third of chats end in text meant for someone else: a Slack reply, a
-//! GitHub comment, a post. This module keeps each such text as a record of
-//! its own rather than a paragraph in a transcript, so it can be checked
-//! against the person's style rules, shown the way its destination shows it,
-//! edited, copied, or sent after exact-text approval. Replies are a later slice.
-//!
-//! An agent creates a draft through `outgoing_draft` (see
-//! `crate::outgoing_tools`); the person changes it through the protocol.
-//! Every text change bumps `revision`, and a change or copy that names an
-//! older revision is refused, so what the person acts on is always what they
-//! last saw.
-
 pub mod attachments;
 pub mod lint;
 pub mod render;
@@ -27,7 +13,6 @@ use serde_json::Value;
 
 use crate::BridgeError;
 
-/// Drafts one chat may hold. A chat that needs more is looping.
 pub const MAX_DRAFTS_PER_CHAT: i64 = 20;
 pub const MAX_REASON_CHARS: usize = 300;
 
@@ -65,7 +50,6 @@ pub fn format_of(destination: &OutgoingDestination) -> OutgoingFormat {
     }
 }
 
-/// The chip a card shows for a destination.
 pub fn label(destination: &OutgoingDestination) -> String {
     match destination {
         OutgoingDestination::SlackChannel { channel } => format!("Slack \u{b7} {channel}"),
@@ -120,7 +104,6 @@ pub(crate) fn valid_repo(repo: &str) -> bool {
     ok(parts.next()) && ok(parts.next()) && parts.next().is_none()
 }
 
-/// The destination an agent named in `to`.
 pub fn parse_destination(to: &Value) -> Result<OutgoingDestination, String> {
     let object = to.as_object().filter(|object| object.len() == 1).ok_or_else(|| DESTINATION_HELP.to_owned())?;
     let (family, inner) = object.iter().next().expect("one entry");
@@ -155,7 +138,6 @@ pub fn parse_destination(to: &Value) -> Result<OutgoingDestination, String> {
     }
 }
 
-/// A body is between 1 and `MAX_OUTGOING_BODY_CHARS` characters once trimmed.
 pub fn check_body(body: &str) -> Result<String, String> {
     let body = body.trim();
     if body.is_empty() {
@@ -225,7 +207,6 @@ pub fn get(db: &Connection, id: &str) -> Result<Option<OutgoingMessage>, BridgeE
         .optional()?)
 }
 
-/// A chat's drafts, oldest first, discarded ones included.
 pub fn list(db: &Connection, session_id: &str) -> Result<Vec<OutgoingMessage>, BridgeError> {
     let mut statement =
         db.prepare(&format!("SELECT {COLUMNS} FROM outgoing_messages WHERE session_id=?1 ORDER BY created_at, id"))?;
@@ -233,8 +214,6 @@ pub fn list(db: &Connection, session_id: &str) -> Result<Vec<OutgoingMessage>, B
     Ok(items)
 }
 
-/// The drafts a chat holds that its person has not put away. Discarding one
-/// frees its slot: the cap stops a looping agent, not a person who said no.
 pub fn count_for_session(db: &Connection, session_id: &str) -> Result<i64, BridgeError> {
     Ok(db.query_row(
         "SELECT COUNT(*) FROM outgoing_messages WHERE session_id=?1 AND state IN ('draft','copied','failed','sending')",
@@ -243,8 +222,6 @@ pub fn count_for_session(db: &Connection, session_id: &str) -> Result<i64, Bridg
     )?)
 }
 
-/// What a body looks like after the agent-side pass: every fixable rule
-/// applied and recorded, then whatever only the person can resolve.
 fn fixed_text(body: &str, format: OutgoingFormat) -> (String, Vec<OutgoingLintFinding>) {
     let (text, mut findings) = lint::fix(body);
     findings.extend(lint::check(&text, format));
@@ -280,8 +257,6 @@ fn write(db: &Connection, item: &OutgoingMessage) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// GitHub's API cannot attach an upload to a comment; the image has to be
-/// hosted and linked in the body instead.
 fn attachments_for(destination: &OutgoingDestination, paths: &[String]) -> Result<Vec<OutgoingAttachment>, BridgeError> {
     if paths.is_empty() {
         return Ok(Vec::new());
@@ -294,7 +269,6 @@ fn attachments_for(destination: &OutgoingDestination, paths: &[String]) -> Resul
     attachments::validate(paths).map_err(BridgeError::Invalid)
 }
 
-/// Store an agent's draft with every fixable rule already applied.
 pub fn create_draft(
     db: &Connection,
     session_id: &str,
@@ -347,8 +321,6 @@ fn current(db: &Connection, id: &str, revision: Option<u32>) -> Result<OutgoingM
     Ok(item)
 }
 
-/// The person's change: a new body, a Fix, or both. Their own words are
-/// checked but not rewritten unless they ask for the fixes.
 pub fn update(
     db: &Connection,
     id: &str,
@@ -382,8 +354,6 @@ pub fn update(
     Ok(item)
 }
 
-/// The text to put on the clipboard. Copying changes the state, not the
-/// text, so the revision stays.
 pub fn copy(db: &Connection, id: &str, revision: u32, now: &str) -> Result<(String, OutgoingMessage), BridgeError> {
     let mut item = current(db, id, Some(revision))?;
     item.state = OutgoingState::Copied;
@@ -393,12 +363,6 @@ pub fn copy(db: &Connection, id: &str, revision: u32, now: &str) -> Result<(Stri
     Ok((item.rendered.clone(), item))
 }
 
-/// Give a fork its own copy of every draft its copied entries name.
-///
-/// The fork's transcript keeps the original ids verbatim, so each copy
-/// records the id it came from; the card matches either. The copies are the
-/// fork's own: edits there never reach the original, as a fork never writes
-/// to its parent.
 pub fn clone_for_fork(db: &Connection, parent_session: &str, fork_session: &str, copied_payloads: &[String], now: &str) -> Result<usize, BridgeError> {
     let mut cloned = 0;
     for original in list(db, parent_session)? {
@@ -409,7 +373,6 @@ pub fn clone_for_fork(db: &Connection, parent_session: &str, fork_session: &str,
             id: uuid::Uuid::now_v7().to_string(),
             session_id: fork_session.to_owned(),
             source_id: Some(original.id.clone()),
-            // The fork has no executor for the parent's in-flight claim.
             state: if original.state == OutgoingState::Sending { OutgoingState::Draft } else { original.state },
             created_at: now.to_owned(),
             updated_at: now.to_owned(),
@@ -421,7 +384,6 @@ pub fn clone_for_fork(db: &Connection, parent_session: &str, fork_session: &str,
     Ok(cloned)
 }
 
-/// One attached image as `(mime, base64)`, checked again before it is read.
 pub fn read_attachment(db: &Connection, id: &str, index: u32) -> Result<(String, String), BridgeError> {
     let item = get(db, id)?.ok_or_else(|| BridgeError::Invalid("that draft no longer exists".into()))?;
     let attachment = item
@@ -431,7 +393,6 @@ pub fn read_attachment(db: &Connection, id: &str, index: u32) -> Result<(String,
     attachments::read(attachment).map_err(BridgeError::Invalid)
 }
 
-/// Put a draft away. Discarding twice is not an error.
 pub fn discard(db: &Connection, id: &str, now: &str) -> Result<OutgoingMessage, BridgeError> {
     let mut item = get(db, id)?.ok_or_else(|| BridgeError::Invalid("that draft no longer exists".into()))?;
     if matches!(item.state, OutgoingState::Sending | OutgoingState::Sent) {
@@ -453,8 +414,6 @@ pub(crate) mod tests {
 
     pub(crate) fn store() -> Connection {
         let db = Connection::open_in_memory().unwrap();
-        // These tests exercise the store alone, with chat ids that have no
-        // `sessions` row; the cascade itself is covered against a real store.
         db.execute_batch("PRAGMA foreign_keys=OFF;").unwrap();
         install_store(&db).unwrap();
         send::install_store(&db).unwrap();
@@ -499,7 +458,6 @@ pub(crate) mod tests {
         let db = store();
         let item = create_draft(&db, "chat", slack(), "Deploy is done \u{2014} **all** green", "tell the team", &[], "t1").unwrap();
         assert_eq!(item.body, "Deploy is done, **all** green");
-        // Slack's connector takes the Markdown as written.
         assert_eq!(item.rendered, "Deploy is done, **all** green");
         assert_eq!(item.lint.len(), 1);
         assert!(item.lint[0].fixed);
@@ -513,7 +471,6 @@ pub(crate) mod tests {
         let item = create_draft(&db, "chat", slack(), "hello", "r", &[], "t1").unwrap();
         let edited = update(&db, &item.id, 1, Some("hello \u{2014} team"), false, None, "t2").unwrap();
         assert_eq!(edited.revision, 2);
-        // The person's own words are checked, not rewritten.
         assert_eq!(edited.body, "hello \u{2014} team");
         assert!(edited.lint.iter().any(|finding| finding.fixable && !finding.fixed));
         assert!(update(&db, &item.id, 1, Some("again"), false, None, "t3").unwrap_err().to_string().contains("changed since"));
@@ -526,7 +483,6 @@ pub(crate) mod tests {
     #[test]
     fn copy_returns_rendered_text_and_marks_copied() {
         let db = store();
-        // Pasted into Slack by hand, the text has to be mrkdwn already.
         let clipboard = OutgoingDestination::Clipboard { format: OutgoingFormat::Slack };
         let item = create_draft(&db, "chat", clipboard, "See [run](https://ci/1)", "r", &[], "t1").unwrap();
         let (text, copied) = copy(&db, &item.id, 1, "t2").unwrap();
@@ -571,7 +527,6 @@ pub(crate) mod tests {
         assert!(error.contains("GitHub comments cannot carry"), "{error}");
         assert_eq!(count_for_session(&db, "chat").unwrap(), 1, "nothing stored for the refused draft");
 
-        // Removing an image is an edit: a new revision with the shorter list.
         let removed = update(&db, &item.id, 1, None, false, Some(&[]), "t3").unwrap();
         assert_eq!((removed.attachments.len(), removed.revision), (0, 2));
     }

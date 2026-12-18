@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "ReplaySessionEvent": {
-      "description": "The durable event wire shape returned by session replay. This mirrors the core `AgentEvent` DTO without making the protocol crate depend on core.",
       "properties": {
         "createdAt": {
           "type": "string"
@@ -83,8 +82,7 @@
           "items": true,
           "type": "array"
         }
-      ],
-      "description": "Structured provider data accepted by normalized events."
+      ]
     }
   },
   "items": {

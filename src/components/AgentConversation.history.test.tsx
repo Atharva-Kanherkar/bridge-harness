@@ -40,13 +40,8 @@ const historyFor = (sessionId: string, count: number): SessionEntry[] => Array.f
 
 const rowCount = (container: HTMLElement) => container.querySelectorAll("[data-entry-id]").length;
 
-/// The idle fallback is a frame-spaced timeout, so a real 40ms wait lets one
-/// hydration slice commit.
 const settle = async () => { await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); }); };
 
-/// A manual idle queue. The opening window is asserted on the first commit, so
-/// the slice must not fire from a timer racing the assertion: capture the
-/// callbacks and run exactly one per `slice()`.
 const pendingIdle = new Map<number, () => void>();
 let nextIdleId = 1;
 
@@ -95,8 +90,6 @@ describe("AgentConversation history loading", () => {
         forestEntries={[entry]} activeLeafId="e1" entryWindow={window_(1, 1)} />,
     );
     try {
-      // A poll that refreshes an already-rendered transcript must not flicker
-      // it back to a placeholder.
       expect(container.querySelector("[aria-label=\"Loading conversation\"]")).toBeNull();
       expect(container.textContent).toContain("history");
     } finally {
@@ -138,7 +131,6 @@ describe("AgentConversation history loading", () => {
     );
     try {
       expect(rowCount(container)).toBe(INITIAL_TRANSCRIPT_ROWS);
-      // The newest row is painted; the oldest is not mounted yet.
       expect(container.querySelector('[data-entry-id="h299"]')).not.toBeNull();
       expect(container.querySelector('[data-entry-id="h0"]')).toBeNull();
     } finally {
@@ -194,8 +186,6 @@ describe("AgentConversation history loading", () => {
       expect(hydrated).not.toBeNull();
       await act(async () => root.render(<AgentConversation {...props} events={[message]} />));
       expect(container.textContent).toContain("Streamed reply");
-      // The row the slice mounted is the same node: a tail arrival must not
-      // remount history that is already on screen.
       expect(container.querySelector('[data-entry-id="h250"]')).toBe(hydrated);
     } finally {
       await cleanup();
@@ -211,15 +201,12 @@ describe("AgentConversation history loading", () => {
       <AgentConversation {...props} session={chat("a")} forestEntries={short} activeLeafId="a9" />,
     );
     try {
-      // The session swaps one commit before the new forest does.
       await act(async () => root.render(
         <AgentConversation {...props} session={chat("b")} forestEntries={short} activeLeafId="a9" />,
       ));
       await act(async () => root.render(
         <AgentConversation {...props} session={chat("b")} forestEntries={long} activeLeafId="b299" />,
       ));
-      // Rows from the previous chat can still be exiting; count only the new
-      // chat's rows.
       const longRows = () => container.querySelectorAll('[data-entry-id^="b"]').length;
       expect(longRows()).toBe(INITIAL_TRANSCRIPT_ROWS);
       expect(container.querySelector('[data-entry-id="b299"]')).not.toBeNull();
@@ -246,14 +233,10 @@ describe("AgentConversation history loading", () => {
       await act(async () => root.render(
         <AgentConversation {...props} forestEntries={short} activeLeafId="b199" />,
       ));
-      // Still the newest rows of the shorter branch, not the rows that used
-      // to sit at the old start and no longer exist.
       expect(container.querySelector('[data-entry-id="b199"]')).not.toBeNull();
       expect(container.querySelector('[data-entry-id="b0"]')).toBeNull();
 
       await drain();
-      // Reaching the first row proves the idle queue advanced from the
-      // clamped start instead of stalling on the old 568.
       expect(container.querySelector('[data-entry-id="b0"]')).not.toBeNull();
     } finally {
       await cleanup();
@@ -267,8 +250,6 @@ describe("AgentConversation history loading", () => {
     try {
       expect(rowCount(container)).toBe(300);
       await act(async () => root.render(<AgentConversation {...props} highlightEntryId={null} />));
-      // Clearing the highlight must not collapse the window and yank the row
-      // the reader jumped to.
       expect(rowCount(container)).toBe(300);
     } finally {
       await cleanup();
@@ -304,8 +285,6 @@ describe("AgentConversation history loading", () => {
         forestEntries={page} activeLeafId="h299" leading={head} olderPending />,
     );
     try {
-      // Every row of the page is mounted, so nothing is hydrating, and the
-      // page's first row is still not the start of the chat.
       expect(rowCount(container)).toBe(10);
       expect(earlier(container)).not.toBeNull();
       expect(container.querySelector('[data-testid="chat-head"]')).toBeNull();
@@ -313,7 +292,6 @@ describe("AgentConversation history loading", () => {
         <AgentConversation session={session} onResolve={() => undefined}
           forestEntries={history(300)} activeLeafId="h299" leading={head} />,
       ));
-      // The full window arrived above the page: the placeholder stays while it hydrates.
       expect(earlier(container)).not.toBeNull();
       await drain();
       expect(earlier(container)).toBeNull();
@@ -351,7 +329,6 @@ describe("AgentConversation history loading", () => {
       try {
         expect(container.textContent).not.toContain("most recent");
         expect(container.textContent).not.toContain("not rendered");
-        // More exists above the first row: the placeholder, not the head of the chat.
         expect(earlier(container)).not.toBeNull();
         expect(container.querySelector('[data-testid="chat-head"]')).toBeNull();
       } finally {
@@ -367,8 +344,6 @@ describe("AgentConversation history loading", () => {
           forestEntries={history(300)} activeLeafId="h299" earlier={paging} />,
       );
       try {
-        // jsdom has no layout, so the reader always measures at the top: only
-        // the hydration gate holds the request back.
         expect(load).not.toHaveBeenCalled();
         await drain();
         expect(rowCount(container)).toBe(300);
@@ -396,7 +371,6 @@ describe("AgentConversation history loading", () => {
           <AgentConversation session={session} onResolve={() => undefined}
             forestEntries={all} activeLeafId="h299" earlier={{ ...paging, available: false }} />,
         ));
-        // The page does not mount all at once on top of the reader.
         expect(rowCount(container)).toBe(100);
         expect(container.querySelector('[data-entry-id="h299"]')).toBe(newest);
         expect(container.querySelector('[data-entry-id="h200"]')).toBe(oldestHeld);
@@ -421,7 +395,6 @@ describe("AgentConversation history loading", () => {
         expect(alert?.textContent).toContain("Couldn't load earlier messages.");
         expect(earlier(container)).toBeNull();
         expect(container.querySelector('[data-testid="chat-head"]')).toBeNull();
-        // A failed page is not retried behind the reader's back.
         expect(load).not.toHaveBeenCalled();
         const retry = [...container.querySelectorAll("button")].find(button => button.textContent === "Try again");
         await act(async () => { retry?.click(); });
@@ -447,4 +420,3 @@ describe("AgentConversation history loading", () => {
     });
   });
 });
-

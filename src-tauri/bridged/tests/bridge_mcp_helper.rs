@@ -1,7 +1,3 @@
-//! `bridged --bridge-mcp-visualize` is the stdio `bridge` MCP server chat
-//! harnesses spawn. It must answer over stdio and exit cleanly on EOF, without touching
-//! a data directory.
-
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 
@@ -49,9 +45,6 @@ fn bridged_helper_flag_serves_stdio() {
     assert!(status.success(), "{status:?}");
 }
 
-/// `bridged --bridge-mcp-org` is the `bridge-org` server (#1438). Without a
-/// chat route it reaches no core, so it lists no tools and calls none, and it
-/// still exits cleanly on EOF.
 #[test]
 fn bridged_org_helper_flag_serves_stdio_and_lists_nothing_without_a_chat() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_bridged"))

@@ -1,27 +1,13 @@
 #!/usr/bin/env node
-// Validates the PR notes every pull request in this repository carries.
-//
-// A pull request body answers five questions, each under its own heading:
-// what I did, which code it touches, which users it reaches, the tests I ran
-// (pasted unedited), and the tradeoffs and what could go wrong. The plan note
-// that came before the code (what, why, how) is linked from the body but lives
-// outside GitHub, so this check covers only the PR side.
-//
-// Like scripts/issue-format.mjs, the rule is mechanical so a contributor can
-// reproduce it locally: `node scripts/pr-format.mjs body.md`, or pipe a body
-// in on stdin. The "PR notes" job in .github/workflows/pr-title.yml runs it.
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseHeadings, visibleText } from './issue-format.mjs';
 
-/** Minimum non-whitespace characters a section needs to count as written. */
 export const MIN_SECTION_CHARS = 20;
 
-/** Marker a body can carry to opt out of the gate. */
 export const EXEMPT_MARKER = 'pr-format: exempt';
 
-/** Label that exempts a pull request, shared with the issue gate. */
 export const EXEMPT_LABEL = 'format-exempt';
 
 export const SECTIONS = [
@@ -39,11 +25,6 @@ export const SECTIONS = [
 const FENCE = /^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]{0,3}\1[ \t]*$/gm;
 const FENCE_TOKEN = '\u0000fenced-output\u0000';
 
-/**
- * Pasted test output often contains `## ` lines, so fenced blocks are swapped
- * for a token before headings are parsed. A non-empty block keeps its token,
- * which is how the tests section proves it carries raw output.
- */
 function maskFences(markdown) {
   return markdown.replace(FENCE, (block) => {
     const inner = block.split('\n').slice(1, -1).join('\n').trim();
@@ -51,10 +32,6 @@ function maskFences(markdown) {
   });
 }
 
-/**
- * The marker only counts as an HTML comment in the body itself. A body that
- * mentions it in code, as this rule's own docs and PRs do, is not exempt.
- */
 function hasExemptMarker(markdown) {
   const prose = markdown.replace(FENCE, '').replace(/`[^`\n]*`/g, '');
   return /<!--\s*pr-format:\s*exempt\s*-->/i.test(prose);
@@ -64,7 +41,6 @@ function matchesSection(title, pattern) {
   return pattern.test(title.replace(/[^\p{L}\p{N}\s/-]/gu, ' '));
 }
 
-/** A section runs until the next heading at its own level or higher. */
 function sectionBody(headings, position) {
   const { level } = headings[position];
   let text = headings[position].body;
@@ -74,13 +50,6 @@ function sectionBody(headings, position) {
   return text;
 }
 
-/**
- * Check a pull request body against the PR notes rule.
- *
- * @param {string} body raw pull request body markdown
- * @param {{ labels?: string[], isBot?: boolean }} [options]
- * @returns {{ ok: boolean, exempt: boolean, problems: string[], sections: Record<string, boolean> }}
- */
 export function checkPullRequestFormat(body, options = {}) {
   const source = String(body ?? '');
   const labels = (options.labels ?? []).map((label) => String(label).toLowerCase());
@@ -125,7 +94,6 @@ export function checkPullRequestFormat(body, options = {}) {
   return { ok: problems.length === 0, exempt: false, problems, sections };
 }
 
-/** The failure text the CI job prints. */
 export function failureMessage(problems) {
   return [
     'This pull request body is missing its PR notes (docs/pr-format.md):',

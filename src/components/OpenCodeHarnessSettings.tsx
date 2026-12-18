@@ -8,13 +8,6 @@ import {
 } from "./settings/kit";
 import { Input } from "@/components/ui/input";
 
-// The two groups only OpenCode's harness detail page shows: which providers it
-// has credentials for, and which of their models Bridge is allowed to offer.
-//
-// Provider keys are sent straight to OpenCode's own credential store. Nothing
-// here writes a credential into Bridge's configuration, which is why the key
-// field clears itself the moment the call returns.
-
 export interface OpenCodeAdvancedSettings {
   executablePath?: string;
   visibleModels?: string[];

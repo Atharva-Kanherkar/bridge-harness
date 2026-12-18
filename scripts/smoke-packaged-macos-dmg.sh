@@ -1,5 +1,4 @@
 #!/bin/sh
-# Mount the exact release DMG read-only and reuse the credential-free #555 app/daemon smoke.
 set -eu
 
 if [ "$#" -ne 1 ]; then

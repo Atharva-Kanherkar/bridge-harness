@@ -1,16 +1,3 @@
-//! The Prompt Studio protocol surface (#241): reading one target's resolved
-//! prompt stack, mutating sections through the 1/8 revision store, and
-//! compiling the exact Bridge-authored preview envelopes.
-//!
-//! Preview honesty is the load-bearing rule here. The stable prefix and the
-//! variable suffix in [`CompiledPromptPreview`] are the exact bytes Bridge's
-//! own compiler produces for the resolved section stack under an empty
-//! variable context — nothing else may claim exactness. Provider-owned
-//! material is described by [`PromptProviderLayerStatus`] rows carrying a
-//! closed source vocabulary (`reported | measured | estimated | unavailable`)
-//! and never carries invented bytes: until an adapter capture exists, every
-//! provider-base row is `unavailable` with the authority reason attached.
-
 use crate::{
     delegation, prompt_authority, prompt_compiler, prompt_sections,
     prompt_sections::PromptSectionOperation, prompts, BridgeError,
@@ -18,52 +5,34 @@ use crate::{
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
-/// The most recent window of each section's history embedded in views. The
-/// store keeps everything append-only; views stay bounded so responses cannot
-/// grow without limit. Older revisions remain addressable by id for restore.
 pub const MAX_REVISIONS_IN_VIEW: usize = 50;
 
-/// How a provider-owned layer's `bytes` value was obtained. Closed vocabulary:
-/// never fabricate a number that a source below does not defend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PromptLayerSource {
-    /// The provider reported the number itself.
     Reported,
-    /// Bridge observed the exact bytes.
     Measured,
-    /// A labelled approximation.
     Estimated,
-    /// Nothing defensible exists.
     Unavailable,
 }
 
-/// One section of a target's prompt stack, as the studio sees it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptSectionView {
     pub id: String,
     pub state: prompt_sections::PromptSectionState,
-    /// The built-in text this section falls back to when its state is default.
     pub default_text: String,
-    /// The text the live compiler resolves to, or `None` when the user deleted
-    /// the section — deletion is a real state, not whitespace.
     pub effective_text: Option<String>,
     pub bytes: u64,
-    /// Byte-derived estimate (`bytes.div_ceil(4)`), labelled as an estimate.
     pub token_estimate: u64,
     pub lint_warnings: Vec<PromptLintWarningView>,
-    /// Append-only history, oldest first.
     pub revisions: Vec<PromptRevisionView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptStackView {
-    /// Storage key of the target (`orchestrator`, `worker:<role>`,
-    /// `direct_session`) — the same vocabulary the params enum accepts.
     pub target: String,
-    /// Worker topology depth the stack was resolved at.
     pub depth: i64,
     pub sections: Vec<PromptSectionView>,
 }
@@ -87,8 +56,6 @@ pub struct PromptLintWarningView {
     pub message: String,
 }
 
-/// What a mutation changed: the revision it appended plus the fresh stack for
-/// the target, so a client never mutates against a stale view.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptSectionMutation {
@@ -102,12 +69,7 @@ pub struct CompiledPromptPreview {
     pub target: String,
     pub depth: i64,
     pub stack: PromptStackView,
-    /// Exact `<bridge-stable-prompt …>` bytes compiled from the resolved
-    /// sections alone — no project rules, tool schemas, or runtime variables.
     pub stable_prefix: String,
-    /// Exact `<bridge-variable-context>` bytes with an empty sections list.
-    /// Real task/session/restoration/memory content is runtime data and is
-    /// deliberately not fabricated here.
     pub variable_suffix: String,
     pub schema_version: u32,
     pub prefix_id: String,
@@ -117,20 +79,12 @@ pub struct CompiledPromptPreview {
     pub provider_layers: Vec<PromptProviderLayerStatus>,
 }
 
-/// One provider-owned layer's honest standing for the preview.
-///
-/// `source` is a closed vocabulary describing how `bytes` was obtained:
-/// `reported` (the provider told us), `measured` (Bridge observed the bytes),
-/// `estimated` (a labelled approximation), `unavailable` (nothing defensible).
-/// Until an adapter-capture slice exists, every provider-base row is
-/// `unavailable` — the authority matrix decides, never convenience.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptProviderLayerStatus {
     pub layer: String,
     pub adapter: String,
     pub source: PromptLayerSource,
-    /// Exact byte size when actually readable; never invented.
     pub bytes: Option<u64>,
     pub detail: Option<String>,
 }
@@ -160,8 +114,6 @@ fn revision_view(revision: &prompt_sections::PromptSectionRevision) -> PromptRev
     }
 }
 
-/// The bounded history window: the newest [`MAX_REVISIONS_IN_VIEW`] revisions,
-/// kept oldest-first so clients render chronological order without reversal.
 fn bounded_revisions(
     db: &Connection,
     key: &prompt_sections::PromptSectionKey,
@@ -231,8 +183,6 @@ fn stack_view(
     })
 }
 
-/// The resolved prompt stack for one target: states, defaults, sizes, lint,
-/// and the append-only revision history per section.
 pub fn stack(
     db: &Connection,
     target: prompts::PromptTarget,
@@ -248,8 +198,6 @@ pub fn save_section(
     depth: i64,
     text: &str,
 ) -> Result<PromptSectionMutation, BridgeError> {
-    // Validate everything before the first write: a rejected request must
-    // leave states, texts, and revision counts exactly as they were.
     validate_depth(depth)?;
     let key = prompt_sections::PromptSectionKey::new(target, section_id)?;
     let revision = prompt_sections::save_override(db, &key, text)?;
@@ -294,9 +242,6 @@ fn provider_layer_statuses() -> Vec<PromptProviderLayerStatus> {
     prompt_authority::provider_base_prompt_authorities()
         .iter()
         .map(|capability| {
-            // No adapter capture exists yet, so no provider-base row may claim
-            // bytes. A future capture slice flips rows to measured/reported;
-            // the match below is exactly what it must extend.
             let (source, detail) = match capability.readable {
                 prompt_authority::PromptVerdict::Unsupported { reason } => {
                     (PromptLayerSource::Unavailable, Some(reason.to_string()))
@@ -321,15 +266,6 @@ fn provider_layer_statuses() -> Vec<PromptProviderLayerStatus> {
         .collect()
 }
 
-/// The exact Bridge-authored envelopes for one target's resolved stack.
-///
-/// The preview compiles the resolved sections alone: overrides applied,
-/// deletions omitted, no configured project rules, tool schemas, or runtime
-/// variable content. Both envelope strings are byte-exact for that condition,
-/// and the hash/id/size metadata describe exactly those bytes. Because
-/// runtime variable sections never move the prefix hash, a live turn built
-/// from this same section stack and no configured project rules shares this
-/// preview's prefix hash; any other live turn hashes different stable inputs.
 pub fn preview(
     db: &Connection,
     target: prompts::PromptTarget,
@@ -337,7 +273,6 @@ pub fn preview(
 ) -> Result<CompiledPromptPreview, BridgeError> {
     let stack = stack_view(db, target, depth)?;
     let resolved = prompt_sections::resolve(db, target, depth)?;
-    // The exact same builder the live turn path uses — one composition, no drift.
     let compiled = prompt_compiler::compiler_for_resolved_stack(&resolved)?.compile()?;
     Ok(CompiledPromptPreview {
         target: stack.target.clone(),
@@ -436,7 +371,6 @@ mod tests {
         assert_eq!(role.token_estimate, 0);
         assert!(role.lint_warnings.is_empty(), "deleted sections have nothing to lint");
 
-        // Direct sessions carry no Bridge-authored stable sections at all.
         let direct = stack(&db, prompts::PromptTarget::DirectSession, 0).unwrap();
         assert_eq!(direct.target, "direct_session");
         assert_eq!(
@@ -462,8 +396,6 @@ mod tests {
         assert_eq!(saved_role.revisions.len(), 1);
         assert_eq!(saved_role.revisions[0].id, saved.revision.id);
 
-        // Re-saving identical text stays deterministic: another override
-        // revision appends; history is never rewritten or deduplicated away.
         let again =
             save_section(&db, target, prompts::BRIDGE_ROLE_SECTION_ID, 0, "Policy v1").unwrap();
         assert!(again.revision.id > saved.revision.id);
@@ -487,7 +419,6 @@ mod tests {
         assert_eq!(restored_role.effective_text.as_deref(), Some("Policy v1"));
         assert_eq!(restored_role.revisions.len(), 4);
 
-        // The returned stack always agrees with a fresh read of the database.
         let fresh = stack(&db, target, 0).unwrap();
         assert_eq!(fresh, restored.stack);
     }
@@ -507,7 +438,6 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("does not belong"));
-        // The failed restore must not have touched the other section.
         assert!(section(
             &stack(&db, target, 0).unwrap(),
             prompts::DELEGATION_PROTOCOL_SECTION_ID
@@ -554,13 +484,11 @@ mod tests {
         let view = stack(&db, target, 0).unwrap();
         let role = section(&view, prompts::BRIDGE_ROLE_SECTION_ID);
         assert_eq!(role.revisions.len(), MAX_REVISIONS_IN_VIEW);
-        // The window keeps the newest revisions, oldest-first within it.
         assert_eq!(
             role.revisions.first().unwrap().id,
             role.revisions.last().unwrap().id - (MAX_REVISIONS_IN_VIEW as i64 - 1)
         );
 
-        // An older, out-of-window revision is still addressable by id.
         let oldest_kept = role.revisions.first().unwrap().id;
         let restored = restore_revision(&db, target, prompts::BRIDGE_ROLE_SECTION_ID, oldest_kept - 1, 0);
         assert!(restored.is_ok(), "restore must reach beyond the view window");
@@ -568,8 +496,6 @@ mod tests {
 
     #[test]
     fn live_and_studio_share_one_compiler_builder() {
-        // The preview path and the live-turn path must produce byte-identical
-        // compilers from the same resolved stack: one builder, two callers.
         let db = db();
         let target = prompts::PromptTarget::Orchestrator;
         save_section(&db, target, prompts::BRIDGE_ROLE_SECTION_ID, 0, "Shared builder.").unwrap();
@@ -604,7 +530,6 @@ mod tests {
             "worker contracts embed the depth-sensitive delegation protocol"
         );
 
-        // Non-worker targets ignore depth for content but echo it verbatim.
         let orchestrator = stack(&db, prompts::PromptTarget::Orchestrator, 1).unwrap();
         assert_eq!(orchestrator.depth, 1);
         let baseline = stack(&db, prompts::PromptTarget::Orchestrator, 0).unwrap();
@@ -622,8 +547,6 @@ mod tests {
         let target = prompts::PromptTarget::Orchestrator;
         let view = preview(&db, target, 0).unwrap();
 
-        // Independently rebuild the expected compilation from the resolved
-        // stack and require byte equality on both envelopes.
         let resolved = crate::prompt_sections::resolve(&db, target, 0).unwrap();
         let mut expected = prompt_compiler::PromptCompiler::new(resolved.target.compiler_role())
             .stable_section("activity_visibility", prompts::ACTIVITY_VISIBILITY_GUIDANCE);
@@ -636,7 +559,6 @@ mod tests {
         assert!(view.stable_prefix.starts_with("<bridge-stable-prompt"));
         assert!(view.stable_prefix.ends_with("</bridge-stable-prompt>"));
 
-        // The empty-variable suffix is the exact envelope shape, not prose.
         assert_eq!(
             view.variable_suffix,
             format!(

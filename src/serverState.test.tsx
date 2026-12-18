@@ -22,7 +22,6 @@ let state: ReturnType<typeof useBridgeServerState>;
 let response: WorkBoard;
 function Observer() {
   const current = useBridgeServerState();
-  // Hand the hook to the test once React commits, never from render itself.
   useLayoutEffect(() => { state = current; });
   return <div>{current.workBoard?.suggestions.state}:{current.workBoard?.tasks.map(task => task.title).join(",")}</div>;
 }

@@ -7,7 +7,6 @@
       "additionalProperties": false,
       "properties": {
         "dateBucket": {
-          "description": "Dates only: `day`, `week` or `month`.",
           "type": [
             "string",
             "null"
@@ -26,11 +25,9 @@
       "additionalProperties": false,
       "properties": {
         "direction": {
-          "description": "`asc` or `desc`.",
           "type": "string"
         },
         "property": {
-          "description": "A property id or a system property (`title`, `kind`, `state`, …).",
           "type": "string"
         }
       },
@@ -42,7 +39,6 @@
     },
     "NoteViewInput": {
       "additionalProperties": false,
-      "description": "A view to save. Without `id` it is created; with one it is replaced.",
       "properties": {
         "dateProperty": {
           "default": null,
@@ -115,7 +111,6 @@
     },
     "NoteViewProperty": {
       "additionalProperties": false,
-      "description": "How a view shows one property.",
       "properties": {
         "id": {
           "type": "string"

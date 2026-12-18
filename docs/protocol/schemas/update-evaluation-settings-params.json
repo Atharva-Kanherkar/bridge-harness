@@ -5,7 +5,6 @@
   "properties": {
     "harness": {
       "default": null,
-      "description": "A pinned judge is both halves or neither, and the server refuses a harness that cannot run with an empty tool scope.",
       "type": [
         "string",
         "null"

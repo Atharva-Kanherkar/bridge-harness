@@ -78,7 +78,6 @@ describe("native invoke scheduling", () => {
     });
 
     expect(invoke.mock.calls).toEqual([
-      // The reader is shared by the module: an earlier test's read left it a revision.
       ["get_app_state_delta", { since: "r1" }],
       ["get_session", { sessionId: "wf-1" }],
       ["list_sessions", { kind: "workflow", limit: 20 }],

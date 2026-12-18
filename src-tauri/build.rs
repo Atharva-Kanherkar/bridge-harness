@@ -1,23 +1,3 @@
-//! Stage a placeholder for every declared external binary and bundle
-//! resource before Tauri validates them.
-//!
-//! `tauri_build::build()` checks each `bundle.externalBin` and `bundle.resources`
-//! path exists — during `cargo check`, and long before the prepare scripts
-//! have built the real sidecars. Each prepare script creates only its own
-//! placeholder, and the first one to run invokes cargo, so on a checkout
-//! that has never been built the later sidecars are still missing when
-//! validation happens. `resources/sidecar/claude-agent/` is gitignored and
-//! only materialized by `scripts/prepare-claude-sidecar.sh` for a real
-//! release bundle, so it is never present on a fresh checkout either.
-//!
-//! Reading the declared lists rather than restating their members is what
-//! keeps that fixed: a sidecar or resource added to `tauri.conf.json` is
-//! staged here without this file changing. Release and dev setup replace
-//! these placeholders with the real content before bundling.
-//!
-//! Tauri also merges the platform overlay (`tauri.linux.conf.json` and the
-//! like) before validating, so its entries are staged too.
-
 use std::path::{Path, PathBuf};
 
 fn declared_external_bins(config: &Path) -> Vec<String> {
@@ -79,14 +59,11 @@ fn stage_placeholder(path: &PathBuf) {
 }
 
 fn main() {
-    // Link arguments from the Swift static-library crate do not propagate to
-    // this package's executables (including Cargo test binaries).
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
     }
     let config = Path::new("tauri.conf.json");
     println!("cargo:rerun-if-changed=tauri.conf.json");
-    // The overlay tauri-build merges for this target, e.g. tauri.linux.conf.json.
     let overlay = std::env::var("CARGO_CFG_TARGET_OS").ok().map(|os| {
         let name = format!("tauri.{}.conf.json", if os == "macos" { "macos" } else { os.as_str() });
         println!("cargo:rerun-if-changed={name}");

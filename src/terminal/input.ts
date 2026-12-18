@@ -1,16 +1,7 @@
-/** What one terminal's keystrokes become on the wire. */
 export type TerminalWrite = (data: string, binary: boolean) => Promise<void>;
 
 type Chunk = { data: string; binary: boolean };
 
-/** Ordered input for one terminal: one write in flight at a time, and every
- *  keystroke typed meanwhile joins the next write.
- *
- *  Each keystroke used to be its own IPC call. The desktop shell runs calls on
- *  a thread pool and the daemon proxy refuses a flood as "busy", so fast typing
- *  or a held key could arrive out of order or not at all. Binary input (X10
- *  mouse reports) never merges with text: the runtime decodes the two
- *  differently. */
 export class TerminalInput {
   private queue: Chunk[] = [];
   private sending = false;

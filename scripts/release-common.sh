@@ -1,10 +1,8 @@
 #!/bin/sh
-# Shared helpers. Source this file after setting project_root; never use set -x.
 
 release_load_env() {
   release_env_file=${BRIDGE_RELEASE_ENV:-"$HOME/.bridge-release/env"}
   if [ -f "$release_env_file" ]; then
-    # Plain NAME=value assignments must reach the signing subprocess too.
     set -a
     # shellcheck disable=SC1090
     . "$release_env_file"

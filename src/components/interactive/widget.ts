@@ -1,17 +1,7 @@
-// The document an interactive block's own HTML runs in (A9), and the small
-// client it gets as `window.bridge`. The host builds it and hands it to the
-// relay (`shared/interactive/frame.ts`), which runs it in an inner frame with
-// `sandbox="allow-scripts"`. The client speaks to the host only through the
-// relay, with `{ bridge: 1, id, method, params }` requests that the host
-// answers with `{ bridge: 1, id, result }` or `{ bridge: 1, id, error }`.
-
 import { FRAME_POLICY } from "../../../shared/interactive/frame";
 
 export type FrameTheme = { theme: "light" | "dark"; variables: Record<string, string> };
 
-/** What the block's script can call. Values are strings; a block stores JSON as text.
- *  The height it reports is its content's, not the frame's: `scrollHeight` never
- *  drops below the frame, so a block could grow but never shrink. */
 export const CLIENT_SCRIPT = `(()=>{"use strict";
 const pending=new Map();let next=1;
 const call=(method,params)=>new Promise((resolve,reject)=>{const id=next++;pending.set(id,{resolve,reject});parent.postMessage({bridge:1,id,method,params},"*");});
@@ -38,11 +28,6 @@ function initialStyle(theme: FrameTheme): string {
   return `<style>:root{color-scheme:${theme.theme === "dark" ? "dark" : "light"};${declarations.join(";")}}body{margin:0;font-family:var(--font-sans,system-ui);color:var(--color-text-primary,CanvasText);background:transparent}</style>`;
 }
 
-/**
- * The block's HTML with the frame policy first (the inner frame also inherits
- * it from the relay), Bridge's theme, and the client. The block's own markup
- * follows; its own CSS still wins.
- */
 export function widgetDocument(html: string, theme: FrameTheme): string {
   const head = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${FRAME_POLICY}"><meta name="color-scheme" content="light dark">${initialStyle(theme)}<script>${CLIENT_SCRIPT}</script>`;
   const doctype = html.match(/^\s*(<!doctype\s+html\s*>)/i)?.[0] ?? "<!doctype html>";

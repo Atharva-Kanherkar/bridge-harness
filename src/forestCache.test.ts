@@ -32,9 +32,7 @@ describe("long chats", () => {
     const cached = cache.peek("long")!;
     expect(cached.partial).toBe(true);
     expect(isPartialForest(cached.value)).toBe(true);
-    // The newest entries, oldest first, exactly as the snapshot had them.
     expect(cached.value.entries.map(item => item.sequence)).toEqual(Array.from({ length: 10 }, (_, index) => 191 + index));
-    // A digest describes the whole snapshot, never a page cut from it.
     expect(cached.digest).toBeUndefined();
     expect(cache.retainedBytes).toBeLessThanOrEqual(40_000);
   });

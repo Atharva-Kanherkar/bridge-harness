@@ -11,8 +11,6 @@ import { RULE_LABELS } from "./findings";
 import { dollarsToMicro, microToDollars } from "./seatPlans";
 import { AppLink, Notice } from "./ui";
 
-/** The "Needs attention" rules (#1439): which are on, how strict, and which send an alert. Org owners and admins only. */
-
 type NumberKey = Exclude<keyof FindingSettings, "off" | "alerts">;
 
 const RULES: { rule: FindingRule; what: string; fields: { key: NumberKey; label: string }[] }[] = [
@@ -51,7 +49,6 @@ const FIELDS = RULES.flatMap((item) => item.fields.map((field) => ({ ...field, r
 
 const shown = (key: NumberKey, value: number) => (key === "spend_floor_microusd" ? microToDollars(value) : String(value));
 
-/** A field's text as its stored number, or null when it is not one. */
 function stored(key: NumberKey, text: string): number | null {
   if (key === "spend_floor_microusd") return dollarsToMicro(text);
   return /^\d{1,9}$/.test(text.trim()) ? Number(text.trim()) : null;
@@ -62,7 +59,6 @@ const fieldName = (key: string) => {
   return field ? `${RULE_LABELS[field.rule]}, ${field.label.toLowerCase()}` : null;
 };
 
-/** A refused field by its name on this form. */
 function words(error: unknown): unknown {
   if (!(error instanceof ApiError) || error.code !== "bad_request" || !error.detail) return error;
   const [path, ...rest] = error.detail.split(": ");
@@ -111,7 +107,6 @@ export function FindingSettingsDialog({
 
   const submit = async () => {
     if (busy || !loaded) return;
-    // Only what changed, so the audit log says what did.
     const patch: Partial<FindingSettings> = {};
     for (const { key } of FIELDS) {
       const value = stored(key, numbers[key] ?? "");

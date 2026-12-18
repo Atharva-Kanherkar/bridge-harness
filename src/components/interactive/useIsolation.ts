@@ -1,7 +1,3 @@
-// Whether Bridge may run HTML blocks' scripts (A9): only once the webview has
-// WebRTC off (`preview_isolation.rs`), which CSP cannot block. Asked once per
-// window; until it answers, and whenever it says no, blocks stay static.
-
 import { useEffect, useState } from "react";
 import { bridgeApi } from "../../api";
 
@@ -13,7 +9,6 @@ function isolation(): Promise<boolean> {
   return asked;
 }
 
-/** For tests: forget the answer. */
 export function resetIsolation() {
   asked = null;
   known = null;

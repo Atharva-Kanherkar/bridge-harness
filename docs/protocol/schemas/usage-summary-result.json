@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "UsageBucket": {
-      "description": "One `(day, hourStart?, harness, model)` cell. Mirrors `bridge_core::usage_summary::UsageBucket`.",
       "properties": {
         "cacheSavingsMicrousd": {
           "format": "int64",
@@ -23,7 +22,6 @@
           "type": "string"
         },
         "hourStart": {
-          "description": "UTC start of the hour, present only for hour resolution.",
           "type": [
             "string",
             "null"
@@ -37,7 +35,6 @@
           "type": "integer"
         },
         "sessions": {
-          "description": "Unavailable for account dashboards without session identifiers.",
           "format": "int64",
           "type": [
             "integer",
@@ -66,7 +63,6 @@
       "type": "object"
     },
     "UsageBucketTotals": {
-      "description": "Mirrors `bridge_core::usage_summary::UsageBucketTotals`. Mutually exclusive buckets; `reasoningTokens` is a breakdown of `outputTokens`.",
       "properties": {
         "cacheReadTokens": {
           "format": "int64",
@@ -99,7 +95,6 @@
       "type": "object"
     },
     "UsageCostSource": {
-      "description": "Why a cost is what it is. Mirrors `bridge_core::usage_pricing::CostSource`.\n\n- `provider_reported` — every row carried the provider's own figure. - `model_priced` — a user override or the rate table priced at least one row. - `unpriced` — tokens are known, rates are not; counted, not costed.",
       "enum": [
         "provider_reported",
         "model_priced",
@@ -115,7 +110,6 @@
       "type": "string"
     },
     "UsagePricingStatus": {
-      "description": "Where the rate table came from. Mirrors `bridge_core::usage_pricing::PricingStatus`.",
       "properties": {
         "fetchedAt": {
           "type": [
@@ -138,7 +132,6 @@
           "type": "string"
         },
         "status": {
-          "description": "`bundled`, `fresh`, `cached`, or `unavailable`.",
           "type": "string"
         }
       },
@@ -152,7 +145,6 @@
       "type": "object"
     },
     "UsageResolution": {
-      "description": "Mirrors `bridge_core::usage_summary::UsageResolution`.",
       "enum": [
         "day",
         "hour"
@@ -160,7 +152,6 @@
       "type": "string"
     },
     "UsageSummarySource": {
-      "description": "A history importer's standing. Mirrors `bridge_core::usage_summary::UsageSummarySource`.",
       "properties": {
         "agent": {
           "type": "string"
@@ -214,7 +205,6 @@
       "type": "object"
     }
   },
-  "description": "Mirrors `bridge_core::usage_summary::UsageSummary`.",
   "properties": {
     "buckets": {
       "items": {

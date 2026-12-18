@@ -23,11 +23,6 @@ export type ChatOptionsLayout = {
   maxHeight: number;
 };
 
-/**
- * Computes fixed viewport coordinates for the portalled chat settings dialog.
- * Width is always derived from the viewport (never a stale shrunken offsetWidth)
- * so resizing narrow -> wide cleanly restores the full width.
- */
 export function computeChatOptionsLayout(
   rect: Pick<DOMRectReadOnly, "top" | "bottom" | "left" | "right" | "width" | "height">,
   viewport: { width: number; height: number },

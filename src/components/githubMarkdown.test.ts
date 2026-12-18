@@ -25,18 +25,11 @@ describe("normalizeGithubMarkdown", () => {
   });
 
   it("only links schemes the shell will open, and keeps the rest as text", () => {
-    // The pane renders inside a Tauri webview with no CSP, and the click
-    // interceptor only claims http(s)/mailto — so any other scheme would keep
-    // the webview's default action. None of these may become an href.
     for (const hostile of ["javascript:void%200", "data:text/html,<script>x</script>", "file:///etc/passwd", "vbscript:msgbox"]) {
       expect(normalizeGithubMarkdown(`<a href="${hostile}">click me</a>`)).toBe("click me");
       expect(normalizeGithubMarkdown(`![shot](${hostile})`)).toBe("image: shot");
       expect(normalizeGithubMarkdown(`<img src="${hostile}">`)).toBe("image");
     }
-    // A hostile link the author wrote *as markdown* passes through here — it
-    // is the renderer that refuses to make it an anchor, and that is the one
-    // boundary, covered in Markdown.test.tsx.
-    // The allowlisted schemes still link.
     expect(normalizeGithubMarkdown('<a href="https://example.test/x">docs</a>'))
       .toBe("[docs](https://example.test/x)");
     expect(normalizeGithubMarkdown('<a href="mailto:me@example.test">mail</a>'))
@@ -47,7 +40,6 @@ describe("normalizeGithubMarkdown", () => {
 
   it("rewrites allowlisted formatting tags and leaves scripts verbatim", () => {
     expect(normalizeGithubMarkdown("<b>bold</b> and <code>x</code>")).toBe("**bold** and `x`");
-    // The inertness boundary: unknown markup is text, never markup.
     expect(normalizeGithubMarkdown("<script>window.pwned = true</script>"))
       .toBe("<script>window.pwned = true</script>");
   });
@@ -62,9 +54,7 @@ describe("normalizeGithubMarkdown", () => {
   it("links issue references and handles, and only when they are references", () => {
     const body = normalizeGithubMarkdown("Fixes #412 for @atharva.", REPO);
     expect(body).toBe(`Fixes [#412](${REPO}/issues/412) for [@atharva](https://github.com/atharva).`);
-    // No repository context means no dead link.
     expect(normalizeGithubMarkdown("Fixes #412 for @atharva")).toBe("Fixes #412 for @atharva");
-    // An email address is not a mention.
     expect(normalizeGithubMarkdown("mail me@example.com", REPO)).toContain("me@example.com");
     expect(normalizeGithubMarkdown("mail me@example.com", REPO)).not.toContain("github.com/example");
   });
@@ -89,8 +79,6 @@ describe("normalizeGithubMarkdown", () => {
   it("leaves inline code spans alone, including markup they document", () => {
     expect(normalizeGithubMarkdown("use `#1` not #1", REPO))
       .toBe(`use \`#1\` not [#1](${REPO}/issues/1)`);
-    // A code span that *documents* markup keeps it verbatim; rewriting inside
-    // one is the opposite of what a code span means.
     expect(normalizeGithubMarkdown("show `<b>x</b>` and `<br>` but not <b>y</b>"))
       .toBe("show `<b>x</b>` and `<br>` but not **y**");
     expect(normalizeGithubMarkdown("`<!-- kept -->` <!-- dropped -->"))
@@ -100,15 +88,9 @@ describe("normalizeGithubMarkdown", () => {
   });
 
   it("cannot be tricked into forging a code-span placeholder", () => {
-    // The mask sentinels are private-use code points; any arriving in the
-    // source are stripped before masking so a body cannot smuggle text past
-    // the rewrites by pretending to be a restored span.
-    // The sentinels are removed and their digits stay ordinary text; what
-    // must not happen is the pair being read back as a restored code span.
     const body = normalizeGithubMarkdown("\uE0000\uE001 <b>y</b>");
     expect(body).toBe("0 **y**");
     expect(body).not.toContain("\uE000");
-    // Real code spans in the same body still survive intact.
     expect(normalizeGithubMarkdown("\uE0000\uE001 `<b>z</b>`")).toBe("0 `<b>z</b>`");
   });
 });
@@ -231,10 +213,7 @@ describe("splitGithubMedia", () => {
   });
 });
 
-// Bot comments as they really arrive. Each of these printed raw markup in the
-// pane, or blew a sixteen-pixel icon up into a full-width "Load from" row.
 describe("bot comments", () => {
-  // Verbatim shape of a Vercel deployment comment (state hash shortened).
   const VERCEL = [
     "[vc]: #avn4y/UsDo+ElbHCQCUXnGCGnuvpWh+E37NdEQkZ6f4=:eyJpc01vbm9yZXBvIjp0cnVlfQ==",
     "The latest updates on your projects. Learn more about [Vercel for GitHub](https://vercel.link/github-learn-more).",
@@ -280,7 +259,6 @@ describe("bot comments", () => {
     expect(normalizeGithubMarkdown("a&nbsp;b &mdash; c &amp; &#8594; &#x2713; &bogus;")).toBe("a b — c & → ✓ &bogus;");
     expect(normalizeGithubMarkdown(":white_check_mark: done :not_a_code: 12:30:45")).toBe("✅ done :not_a_code: 12:30:45");
     expect(normalizeGithubMarkdown("<sub>Comment `@coderabbitai help`</sub> H<sup>2</sup> <kbd>⌘</kbd>")).toBe("Comment `@coderabbitai help` H2 `⌘`");
-    // An escaped tag decodes to text, after the tag rewrites have run.
     expect(normalizeGithubMarkdown("&lt;b&gt;not bold&lt;/b&gt;")).toBe("<b>not bold</b>");
   });
 

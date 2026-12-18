@@ -53,7 +53,6 @@ it("keeps edit activity collapsed by default and persists the opt-in", async () 
   expect(localStorage.getItem(AUTO_EXPAND_EDIT_ACTIVITY_STORAGE_KEY)).toBe("false");
 });
 
-// Contract: testing/feat-tool-calls-in-chat.md, T11.
 it("offers the four tool call modes, and a reset once it is not Show all", async () => {
   await render();
   const trigger = () => host.querySelector<HTMLButtonElement>('button[aria-label="Tool calls in chat"]')!;
@@ -75,7 +74,6 @@ it("offers the four tool call modes, and a reset once it is not Show all", async
   expect(localStorage.getItem(TOOL_CALLS_IN_CHAT_STORAGE_KEY)).toBe("showAll");
   expect(trigger().textContent).toContain("Show all");
   expect(reset()).toBeNull();
-  // The button that was pressed is gone; the keyboard is not.
   expect(document.activeElement).toBe(trigger());
 });
 
@@ -94,7 +92,6 @@ it("offers the Omarchy skin only once the shell reports Omarchy, and defaults to
   expect(omarchy.getAttribute("aria-checked")).toBe("true");
   expect(host.textContent).toContain("Following your Omarchy theme (tokyo-night)");
 
-  // Picking Solid sticks even though Omarchy is detected.
   await act(async () => { radios().find(radio => radio.textContent?.includes("Solid"))!.click(); });
   expect(localStorage.getItem("bridge.skin")).toBe("graphite");
   expect(document.documentElement.style.getPropertyValue("--background")).toBe("");

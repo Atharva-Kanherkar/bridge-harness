@@ -11,7 +11,6 @@
   ],
   "definitions": {
     "BrowserFrame": {
-      "description": "A pre-redacted frame belonging to one supervised tab lease.",
       "properties": {
         "dataUrl": {
           "type": "string"

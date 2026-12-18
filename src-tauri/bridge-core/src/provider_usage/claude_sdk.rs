@@ -1,4 +1,3 @@
-//! Structured, no-turn usage probe. Claude Code owns its credentials and renewal.
 use super::{public_text, AccountUsage};
 use serde_json::{json, Value};
 use std::{
@@ -16,8 +15,6 @@ pub(super) fn read(core: &crate::BridgeCore) -> Result<AccountUsage, String> {
     read_as(core, None)
 }
 
-/// The same probe pointed at an extra account: its own `CLAUDE_CONFIG_DIR`,
-/// with inherited credentials that would outrank that folder removed.
 pub(super) fn read_as(
     core: &crate::BridgeCore,
     account: Option<&crate::provider_accounts::AccountLaunch>,
@@ -74,7 +71,6 @@ fn capture(command: &mut Command, timeout: Duration) -> Result<AccountUsage, Str
         let _ = send.send(result);
     });
     let result = receive.recv_timeout(timeout);
-    // Covers success, timeout, overflow, malformed response and daemon shutdown.
     crate::adapters::terminate_process_group(child.id());
     let _ = child.kill();
     let _ = child.wait();

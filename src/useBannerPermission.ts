@@ -8,12 +8,6 @@ async function tellShell(event: string, payload: unknown): Promise<void> {
   await emit(event, payload);
 }
 
-/**
- * Whether macOS shows Bridge's banners, as the desktop shell reports it, and
- * the three things the Settings page can do about it. `null` until the shell
- * answers, which only the macOS shell does. Asked again whenever the window
- * regains focus: the person may be back from System Settings.
- */
 export function useBannerPermission() {
   const [permission, setPermission] = useState<BannerPermission | null>(null);
   useEffect(() => {

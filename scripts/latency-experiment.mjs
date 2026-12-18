@@ -1,30 +1,4 @@
 #!/usr/bin/env node
-// Drive a bridged daemon the way the desktop app does and time every hop.
-//
-//   node scripts/latency-experiment.mjs state --data-dir <dir> [--n 5]
-//   node scripts/latency-experiment.mjs chat  --data-dir <dir> --harness claude [--model m] [--effort e] [--n 3]
-//        [--arms cold,prewarm] [--prewarm 5000] [--followup cold,prewarm] [--minor 95]
-//
-// `state` is read-only: it times `state/get_state`, the payload that
-// `create_configured_chat` and `start_chat` also return on every new chat.
-//
-// `chat` replays the app's new-chat path (App.tsx `submitNewChatDraft` then
-// `deliverPrompt`): resolve settings, create the chat, prepare the turn, cold
-// start it, submit, then wait for the first output and the end of the turn.
-// A second, warm send follows in the same chat. Each run archives its chat.
-//
-// `--arms` interleaves arms per run. `cold` is the path above. `prewarm` asks
-// `sessions/prewarm_chat` for the run's settings first, waits `--prewarm` ms
-// (the person typing), then creates the chat with the returned `reservedId`,
-// so its first send adopts the warm harness. `--followup` names the arms whose
-// chats get the second send; the default is every arm. Compare the arms with
-// `latency.harness` `requestingMs` in `scripts/latency-report.mjs`.
-// It costs real model turns, so point it at a scratch data directory unless
-// you mean to add chats to your own.
-//
-// What it cannot see is the webview: React work after a frame arrives is not
-// here. Event delivery is measured as the gap between an event's `createdAt`
-// (daemon clock) and its arrival (this process's clock, same machine).
 
 import { createConnection } from "node:net";
 import { readFileSync } from "node:fs";
@@ -63,9 +37,6 @@ class Client {
     });
   }
   onData(chunk) {
-    // Collect chunks and join only at a newline: concatenating on every chunk
-    // is quadratic in the frame, and a 36 MB state frame then measures this
-    // reader instead of the daemon.
     this.chunks ??= [];
     let start = 0;
     let newline;
@@ -141,14 +112,12 @@ const OUTPUT_KINDS = new Set([
   "tool.started", "command.started", "file_change.started", "message.completed",
 ]);
 
-/** One send: prepare, optionally cold start, submit, then wait for output. */
 async function send(client, sessionId, text, { cold }) {
   const marks = {};
   const t0 = performance.now();
   const mark = (name) => { marks[name] ??= Math.round(performance.now() - t0); };
   const kinds = {};
   const deliveryLag = [];
-  // Present when the daemon runs with BRIDGE_STREAM_TIMING=1.
   const frame = { dbWaitMs: [], persistenceMs: [], receiptToPublicationMs: [] };
   let done;
   const finished = new Promise((resolve) => { done = resolve; });
@@ -209,8 +178,6 @@ async function chatMode() {
     }
     const t0 = performance.now();
     const settings = await client.call("sessions/resolve_chat_settings", { workspaceId: null, overrides, expectedRevision: null });
-    // Only `create_configured_chat_session` (what the app calls) takes a
-    // `reservedId`; the cold arm keeps the call the spike baseline used.
     const created = prewarm?.reservedId
       ? await client.call("sessions/create_configured_chat_session", {
           workspaceId: null, overrides, expectedRevision: settings.result.revision, title: null,
@@ -234,8 +201,6 @@ async function chatMode() {
       },
       warmSend: warm,
     });
-    // The sidecar writes its `bridge_timing` frame just after the result;
-    // archiving at once can stop it before the last turn's row is recorded.
     await new Promise((resolve) => setTimeout(resolve, 2000));
     await client.call("sessions/archive_chat", { sessionId }).catch(() => undefined);
     console.error(`run ${run} ${arm}: click->first output ${results.at(-1).newChat.clickToFirstOutput} ms, warm ${warm?.marks["event.first_output"] ?? "-"} ms${prewarm ? `, prewarm ${prewarm.outcome ?? JSON.stringify(prewarm)}` : ""}`);

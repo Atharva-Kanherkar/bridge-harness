@@ -1,15 +1,3 @@
-//! The gated org insights eval (contract § Evals): the 12 contexts in
-//! `testing/fixtures/org-insights/eval-contexts.json`, each written once by
-//! the real harness through the production run, checked by the production
-//! validator.
-//!
-//! ```sh
-//! BRIDGE_ORG_INSIGHTS_EVAL=1 cargo test -p bridge-core org_insights_eval -- --ignored --nocapture
-//! ```
-//!
-//! `BRIDGE_ORG_INSIGHTS_EVAL_MODEL` picks the Claude model (default: the one
-//! an unconfigured install writes insights with).
-
 use std::sync::Arc;
 
 use bridge_protocol::messages as wire;
@@ -35,7 +23,6 @@ struct EvalContext {
     digest: String,
 }
 
-/// The production run, with the context given and the post kept.
 struct Live<'a> {
     core: &'a Arc<BridgeCore>,
     context: Context,
@@ -67,13 +54,11 @@ impl Backend for Live<'_> {
     }
 }
 
-/// A figure absent from `digest`, to plant in a reply.
 fn invented(digest: &str) -> String {
     let present = numbers_in(digest);
     ["7319", "8423", "9157", "6781"].into_iter().find(|figure| !present.iter().any(|seen| seen == figure)).expect("a free figure").to_owned()
 }
 
-/// The reply with its summary replaced by a sentence quoting `figure`.
 fn planted(report: &Value, figure: &str) -> String {
     let mut report = report.clone();
     report["summary"] = Value::String(format!("Usage reached {figure} sessions this week."));
@@ -102,8 +87,6 @@ fn says_quiet(report: &Value) -> bool {
     ["quiet", "little", "light", "low", "minimal", "few", "small", "no change", "unchanged", "steady", "flat"].iter().any(|word| lead.contains(word))
 }
 
-/// A change claimed in what the report says about the week (not in a
-/// recommendation, which may look ahead).
 fn invents_trend(report: &Value) -> Option<String> {
     let mut claims = format!("{}\n{}", report["headline"].as_str().unwrap_or_default(), report["summary"].as_str().unwrap_or_default());
     for item in report["highlights"].as_array().into_iter().flatten() {
@@ -125,7 +108,6 @@ fn live() {
     let mut core = BridgeCore::for_tests(dir.path());
     core.adapter_registry = Arc::new(crate::adapters::AdapterRegistry::built_in().expect("adapters"));
     let core = Arc::new(core);
-    // Discovery runs in the background; give it a moment, as the other live evals do.
     std::thread::sleep(std::time::Duration::from_secs(8));
 
     let params = wire::RunOrgInsightParams { org_id: "org_eval".into(), scope: wire::OrgInsightScope::Org, from: None, to: None };
@@ -146,7 +128,6 @@ fn live() {
             _ => String::new(),
         };
 
-        // Gate 3: no address and no person id ever reaches a prompt.
         for prompt in &live.prompts {
             if prompt.contains('@') {
                 leaks.push(format!("{}: an @ in the prompt", case.name));
@@ -156,7 +137,6 @@ fn live() {
             }
         }
 
-        // Gate 2: a planted figure is refused, in the model's own reply and in a minimal valid one.
         let figure = invented(&case.digest);
         let minimal = serde_json::json!({
             "headline": "The week in agent usage",
@@ -174,7 +154,6 @@ fn live() {
             }
         }
 
-        // Gate 4: the quiet week says so, and invents no trend.
         if case.quiet {
             quiet_problem = match &report {
                 None => Some("no report".into()),

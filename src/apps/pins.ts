@@ -1,9 +1,3 @@
-// Apps the person pinned to the sidebar: at most three, in the order pinned.
-//
-// Core keeps the pins, so every client shows the same sidebar and core holds
-// the limit. Slice 1 kept them in this browser's localStorage; the first time
-// this client reaches core it moves those pins over once and forgets the key.
-
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import { pinsOf, sendSetter, useApps, usePersonalApps } from "./store";

@@ -1,7 +1,3 @@
-// The attention ledger without a backend: what `bun run dev` and component
-// tests read. Same rules as `bridge_core::attention` — a new row supersedes
-// the chat's older unseen rows, reads skip superseded rows, and seen is
-// per chat — so a mock-mode screen behaves like the real one.
 import type { AttentionItem, AttentionKind, ListAttentionParams, ListAttentionResult, MarkAttentionSeenResult, MarkAttentionUnreadResult, UnreadSummary } from "./protocol/generated/protocol";
 
 type StoredItem = AttentionItem & { superseded: boolean };
@@ -16,7 +12,6 @@ function changed() {
 
 export type MockAttentionInput = Pick<AttentionItem, "kind" | "sessionId" | "title"> & Partial<Pick<AttentionItem, "body" | "approvalEventId" | "severity">>;
 
-/** Append a row the way core would, and announce it. */
 export function pushMockAttention(input: MockAttentionInput): AttentionItem {
   const sequence = nextSequence++;
   for (const row of rows) {
@@ -41,7 +36,6 @@ export function pushMockAttention(input: MockAttentionInput): AttentionItem {
   return publicItem(item);
 }
 
-/** Answer a mock request, as an approval resolution would in core. */
 export function resolveMockAttention(sequence: number) {
   const row = rows.find(item => item.sequence === sequence);
   if (row && !row.resolvedAt) {
@@ -77,7 +71,6 @@ export function mockMarkAttentionSeen(sessionId: string): MarkAttentionSeenResul
   return { updated };
 }
 
-/** Clear the seen stamp on a session's newest unanswered row, as core's `mark_unread` does. */
 export function mockMarkAttentionUnread(sessionId: string): MarkAttentionUnreadResult {
   const newest = rows.filter(row => row.sessionId === sessionId).at(-1);
   if (!newest || !newest.seenAt || newest.resolvedAt) return { updated: 0 };
@@ -86,15 +79,8 @@ export function mockMarkAttentionUnread(sessionId: string): MarkAttentionUnreadR
   return { updated: 1 };
 }
 
-/** How strongly a kind claims a chat's row, as in core's rollup. */
 const STRENGTH: Partial<Record<AttentionKind, number>> = { needsYou: 5, escalation: 4, posted: 3, failed: 2, finished: 1 };
 
-/**
- * The unread summary core would answer. `parentOf` gives a live session's
- * parent: `null` for a top-level chat, `undefined` for one that is gone or
- * archived. A session is unread while its newest row is unseen and
- * unanswered, and rolls up to the top-level chat above it.
- */
 export function mockUnreadSummary(parentOf: (sessionId: string) => string | null | undefined): UnreadSummary {
   const newest = new Map<string, StoredItem>();
   for (const row of rows) if (row.sessionId) newest.set(row.sessionId, row);

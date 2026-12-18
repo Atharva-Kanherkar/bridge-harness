@@ -133,21 +133,18 @@ describe("DatabaseTable", () => {
     act(() => { input("Rating").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
     expect(props.onCommit).toHaveBeenCalledWith(props.rows[0], expect.objectContaining({ id: "p-rating" }), 5);
     expect(selected()).toEqual([1, 2]);
-    // Typing seeds the editor with the key.
     press("7");
     expect(input("Rating").value).toBe("7");
     act(() => { input("Rating").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     expect(props.onCommit).toHaveBeenCalledTimes(1);
     expect(input("Rating")).toBeNull();
     expect(selected()).toEqual([1, 2]);
-    // A title is edited the same way.
     press("ArrowLeft");
     press("ArrowLeft");
     press("Enter");
     type(input("Title"), "Renamed");
     act(() => { input("Title").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
     expect(props.onCommit).toHaveBeenLastCalledWith(props.rows[1], expect.objectContaining({ id: "title" }), "Renamed");
-    // Space toggles a checkbox, and so does a click on a selected one.
     click(cell(0, 3));
     press(" ");
     expect(props.onCommit).toHaveBeenLastCalledWith(props.rows[0], expect.objectContaining({ id: "p-owned" }), false);
@@ -164,7 +161,6 @@ describe("DatabaseTable", () => {
     click(cell(1, 2));
     press("Enter", { ctrlKey: true });
     expect(props.onOpenRow).toHaveBeenCalledTimes(1);
-    // The title's Open button opens it too, without selecting the cell.
     click(cell(2, 0).querySelector("button[aria-label='Open Book 2']")!);
     expect(props.onOpenRow).toHaveBeenLastCalledWith("r2");
   });
@@ -202,7 +198,6 @@ describe("DatabaseTable", () => {
     click(menuItem("Delete"));
     expect(props.actions.remove).toHaveBeenCalledWith(DATABASE.properties[0]);
 
-    // The title column offers only the sorts.
     openMenu("Title");
     const items = [...document.querySelectorAll("[role=menu] [role=menuitem]")].map(item => item.textContent);
     expect(items).toEqual(["Sort ascending", "Sort descending"]);
@@ -263,21 +258,18 @@ describe("DatabaseTable", () => {
     ] };
     const { props } = mount({ database, view: undefined, rows: [row(0)] });
     act(() => grid().focus());
-    // The date editor's own toggles.
     click(cell(0, 1));
     press("Enter");
     click([...document.querySelectorAll("label")].find(label => label.textContent === "End date")!.querySelector<HTMLElement>('[data-slot="checkbox"]')!);
     expect(document.querySelector("[role=dialog][aria-label='Due editor']")).not.toBeNull();
     expect(input("Due end")).not.toBeNull();
     act(() => { input("Due start").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
-    // A multi-select stays open for the next choice.
     click(cell(0, 2));
     press("Enter");
     click([...document.querySelectorAll("[role=option]")].find(option => option.textContent?.includes("Short"))!);
     expect(props.onCommit).toHaveBeenLastCalledWith(props.rows[0], expect.objectContaining({ id: "p-labels" }), ["s"]);
     expect(document.querySelector("[role=dialog][aria-label='Labels editor']")).not.toBeNull();
     act(() => { (document.querySelector("input[aria-label='Search Labels options']") as HTMLInputElement).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
-    // A click inside an inline input moves the caret, not the selection.
     click(cell(0, 3));
     press("Enter");
     click(input("Note"));
@@ -327,7 +319,6 @@ describe("DatabaseTable", () => {
     expect(link).toBeDefined();
     click(link!);
     expect(onOpenChat).toHaveBeenCalledWith("s1");
-    // A click on the selected cell opens them too; the value stays read-only.
     act(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     click(cell(0, chats));
     expect([...document.querySelectorAll("[role=dialog] button")].some(button => button.textContent === "Research chat")).toBe(true);
@@ -352,7 +343,6 @@ describe("DatabaseTable", () => {
     type(input("B"), "continued typing");
     act(() => { input("B").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
     expect(props.onCommit).toHaveBeenCalledWith(rows[0], expect.objectContaining({ id: "b" }), "continued typing");
-    // Hiding the selected column itself clears the selection.
     click(cell(0, 1));
     rerender({ view: { id: "v", name: "Table", type: "table", order: 0, properties: [{ id: "a", visible: false }, { id: "b", visible: false }] } });
     expect(selected()).toBeNull();
@@ -373,7 +363,6 @@ describe("DatabaseTable", () => {
     else scrollTo(999 * ROW_HEIGHT);
     expect(input("Text")).toBe(box);
     expect(box.value).toBe("unsaved change");
-    // Drawn at its own place: the full height still adds up.
     const heights = [...grid().children].slice(1).reduce((sum, child) => sum + ((child as HTMLElement).style.height ? parseFloat((child as HTMLElement).style.height) : ROW_HEIGHT), 0);
     expect(heights).toBe(1000 * ROW_HEIGHT);
     scrollTo(mode === "reorder" ? 999 * ROW_HEIGHT : 0);
@@ -383,4 +372,3 @@ describe("DatabaseTable", () => {
     expect(props.onCommit).toHaveBeenCalledWith(many[0], expect.objectContaining({ id: "t" }), "unsaved change");
   });
 });
-

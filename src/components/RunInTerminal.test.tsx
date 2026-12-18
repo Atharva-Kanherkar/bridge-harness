@@ -5,8 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Markdown } from "./Markdown";
 import { RunInTerminalContext, type RunInTerminal } from "./RunInTerminal";
 
-// Contract: testing/feat-run-in-terminal.md §Integration / Functional Tests.
-
 let container: HTMLDivElement;
 let root: Root;
 

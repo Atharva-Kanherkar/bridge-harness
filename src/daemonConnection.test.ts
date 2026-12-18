@@ -12,7 +12,6 @@ const listen = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen, emit: vi.fn() }));
 
-// The exact strings src-tauri/src/daemon_host.rs returns from DaemonProxy::call_within.
 const NOT_REACHABLE = "The Bridge daemon is not reachable; still reconnecting";
 const CONNECTION_LOST = "The Bridge daemon connection was lost; reconnecting";
 const health = { ok: true, adapters: [], version: "daemon" };

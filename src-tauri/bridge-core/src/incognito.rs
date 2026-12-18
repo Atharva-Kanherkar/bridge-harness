@@ -1,21 +1,3 @@
-//! Incognito chats: temporary chats Bridge keeps nothing of once they end.
-//!
-//! While it is open, an incognito chat is an ordinary direct chat with
-//! `sessions.incognito = 1`. A few things never happen for it at all: its
-//! entries are never written to the full-text index or to a chat digest (the
-//! triggers that write them carry a guard, installed by [`install`]), and no
-//! memory extraction, title job or telemetry span is queued for it. Where the
-//! harness can keep nothing on its side, the adapter asks it to (Claude
-//! `persistSession: false`, a Codex ephemeral thread, Pi `--no-session`,
-//! OpenCode's session deleted on stop), keyed on [`is_incognito`].
-//!
-//! It ends when the person ends it (archiving one ends it), when Bridge quits,
-//! or, after a crash, at the next start. Ending it erases every row that names
-//! it or a session under it, in every table, with SQLite's `secure_delete` on
-//! so the deleted text is overwritten, then truncates the WAL. Its scratch
-//! folder goes too. A history snapshot taken while one is open has it erased
-//! from the copy before the copy is published.
-
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -25,25 +7,16 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::runtime::BridgeCore;
 use crate::BridgeError;
 
-/// What a chat that is not a plain direct chat outside a project is told.
 pub const UNSUPPORTED: &str =
     "Incognito chats are direct chats outside a project, with no agent, Auto mode or worktree";
 
-/// What an incognito chat is told when it tries to hand its conversation on.
 pub const NOT_CARRIED: &str = "An incognito chat's conversation cannot be carried into another chat";
 
-/// The condition, on a `NEW` session entry, that keeps an incognito chat out
-/// of the full-text index.
 const ENTRY_GUARD: &str =
     "\n         AND NOT EXISTS (SELECT 1 FROM sessions WHERE id = NEW.session_id AND incognito = 1)";
 
-/// The condition, on the session `s` a digest is built from, that keeps an
-/// incognito chat out of the chat digests.
 const DIGEST_GUARD: &str = "\n           AND coalesce(s.incognito, 0) = 0";
 
-/// Tables whose rows are never erased by session id. A worktree row owns a
-/// folder on disk and is only ever removed by the worktree registry; an
-/// incognito chat never gets one.
 const KEEP_TABLES: &[&str] = &["worktrees"];
 
 fn live() -> &'static RwLock<HashSet<String>> {
@@ -51,14 +24,10 @@ fn live() -> &'static RwLock<HashSet<String>> {
     LIVE.get_or_init(Default::default)
 }
 
-/// Whether `session_id` is an incognito chat this process created and has not
-/// erased. Adapters read this to pick the harness's own keep-nothing mode;
-/// the store's `sessions.incognito` is the record.
 pub fn is_incognito(session_id: &str) -> bool {
     live().read().unwrap_or_else(std::sync::PoisonError::into_inner).contains(session_id)
 }
 
-/// [`is_incognito`] for an optional Bridge session id, as a launch carries it.
 pub fn launch_is_incognito(session_id: Option<&str>) -> bool {
     session_id.is_some_and(is_incognito)
 }
@@ -71,7 +40,6 @@ fn forget(session_id: &str) {
     live().write().unwrap_or_else(std::sync::PoisonError::into_inner).remove(session_id);
 }
 
-/// Whether the stored session `session_id` is incognito.
 pub fn stored_is_incognito(db: &Connection, session_id: &str) -> Result<bool, BridgeError> {
     if !has_column(db)? {
         return Ok(false);
@@ -82,8 +50,6 @@ pub fn stored_is_incognito(db: &Connection, session_id: &str) -> Result<bool, Br
         .is_some_and(|flag| flag != 0))
 }
 
-/// Refuse to carry an incognito chat's conversation into another chat (an
-/// aside, a fork, a handoff): the other chat would keep it.
 pub fn refuse_carry(db: &Connection, source_session_id: &str) -> Result<(), BridgeError> {
     if stored_is_incognito(db, source_session_id)? {
         return Err(BridgeError::Invalid(NOT_CARRIED.into()));
@@ -106,10 +72,6 @@ fn trigger_sql(db: &Connection, name: &str) -> Result<Option<String>, BridgeErro
         .flatten())
 }
 
-/// Add `sessions.incognito`, and make the triggers that write the full-text
-/// index and the chat digests skip an incognito chat. Version-less, like the
-/// other columns added at open: it runs after every migration, so a migration
-/// that reinstalls those triggers without the guard is corrected at once.
 pub(crate) fn install(connection: &mut Connection) -> Result<(), BridgeError> {
     let transaction = connection.transaction()?;
     crate::store::add_column_if_missing(&transaction, "sessions", "incognito", "INTEGER NOT NULL DEFAULT 0")?;
@@ -129,7 +91,6 @@ pub(crate) fn install(connection: &mut Connection) -> Result<(), BridgeError> {
     if trigger_sql(&transaction, "chat_digest_sessions_ai")?.is_some() {
         let mut all = true;
         for name in crate::chat_search::index::SESSION_TRIGGERS {
-            // The delete trigger only removes a digest; it needs no guard.
             if *name != "chat_digest_sessions_ad" && !guarded(name)? {
                 all = false;
             }
@@ -149,8 +110,6 @@ pub(crate) fn install(connection: &mut Connection) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Every table in `db` that holds rows (not a view, not a virtual table or
-/// one of its shadow tables), by name.
 fn tables(db: &Connection) -> Result<Vec<String>, BridgeError> {
     let virtuals: Vec<String> = {
         let mut statement = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND sql LIKE 'CREATE VIRTUAL TABLE%'")?;
@@ -169,11 +128,6 @@ fn tables(db: &Connection) -> Result<Vec<String>, BridgeError> {
         .collect())
 }
 
-/// The columns of `table` that name a session or a session entry, and which
-/// of the two each names: every column whose name ends in `session_id` or
-/// `entry_id`, and every foreign key to `sessions` or `session_entries`.
-/// Matching is by value: ids are UUIDs, so a column of another id space
-/// never holds an erased chat's id.
 fn reference_columns(db: &Connection, table: &str) -> Result<Vec<(String, Target)>, BridgeError> {
     let mut out: Vec<(String, Target)> = Vec::new();
     let mut push = |column: String, target: Target| {
@@ -221,12 +175,6 @@ impl Target {
     }
 }
 
-/// Erase `roots` and every session under them from `db`: every row of every
-/// table that names one of them or one of their entries. One transaction, with
-/// `secure_delete` on so the deleted text is overwritten in the file, and
-/// foreign keys enforced so what hangs off an erased row cascades with it.
-/// Returns how many sessions were erased. An id that is already gone erases
-/// nothing. Call it outside a transaction: both settings are per connection.
 pub(crate) fn erase_rows(db: &Connection, roots: &[String]) -> Result<usize, BridgeError> {
     if roots.is_empty() {
         return Ok(0);
@@ -250,8 +198,6 @@ pub(crate) fn erase_rows(db: &Connection, roots: &[String]) -> Result<usize, Bri
     result
 }
 
-/// Fill the erase keys: `roots`, the sessions under them (workers, harness
-/// subagents) and all their entries. Returns how many sessions exist.
 fn collect(db: &Connection, roots: &[String]) -> Result<usize, BridgeError> {
     {
         let mut insert = db.prepare("INSERT OR IGNORE INTO temp.incognito_erase(id) VALUES(?1)")?;
@@ -279,7 +225,6 @@ fn collect(db: &Connection, roots: &[String]) -> Result<usize, BridgeError> {
     Ok(usize::try_from(found).unwrap_or(0))
 }
 
-/// The tables that hold a row naming an erase key, with the columns that do.
 fn tables_to_erase(db: &Connection) -> Result<Vec<(String, Vec<(String, Target)>)>, BridgeError> {
     let mut work = Vec::new();
     for table in tables(db)? {
@@ -302,16 +247,10 @@ fn tables_to_erase(db: &Connection) -> Result<Vec<(String, Vec<(String, Target)>
     Ok(work)
 }
 
-/// Delete every row naming an erase key, in one transaction.
 fn erase_collected(db: &Connection) -> Result<(), BridgeError> {
     let transaction = db.unchecked_transaction()?;
-    // Rows go in table order, not dependency order: the checks wait for the
-    // commit, by which time nothing refers to what was erased.
     transaction.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
     let work = tables_to_erase(&transaction)?;
-    // Triggers that would refuse the delete (append-only and audit tables) or
-    // scan the full-text index once per row come off for the erase and go
-    // back, unchanged, before it commits.
     let lifted = lift_delete_triggers(&transaction, work.iter().map(|(table, _)| table.as_str()))?;
     for (table, columns) in &work {
         for (column, target) in columns {
@@ -327,7 +266,6 @@ fn erase_collected(db: &Connection) -> Result<(), BridgeError> {
         |row| row.get(0),
     )?;
     if has_outbox {
-        // Its ids are the ids of the entries it delivers.
         transaction.execute("DELETE FROM durable_outbox WHERE id IN (SELECT id FROM temp.incognito_erase_entries)", [])?;
     }
     transaction.execute("DELETE FROM events WHERE entity_id IN (SELECT id FROM temp.incognito_erase)", [])?;
@@ -339,8 +277,6 @@ fn erase_collected(db: &Connection) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Drop the delete triggers of `tables` that refuse a delete or scan the
-/// full-text index per row, and return the SQL that puts each back.
 fn lift_delete_triggers<'a>(
     transaction: &rusqlite::Transaction<'_>,
     tables: impl Iterator<Item = &'a str>,
@@ -368,9 +304,6 @@ fn lift_delete_triggers<'a>(
     Ok(lifted)
 }
 
-/// Fold the WAL back into the database and truncate it, so the erased text
-/// is not left in it. A reader holding an old snapshot can keep part of it
-/// until the next checkpoint; that is logged, not an error.
 fn truncate_wal(db: &Connection) {
     match db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get::<_, i64>(0)) {
         Ok(0) => {}
@@ -379,10 +312,7 @@ fn truncate_wal(db: &Connection) {
     }
 }
 
-/// The scratch folder of a chat with no project: `<data>/chats/<id>`.
 fn remove_scratch(data_dir: &Path, session_id: &str) {
-    // A session id is a UUID; anything that could step out of `chats/` is
-    // not one of ours.
     if session_id.is_empty() || session_id.contains(['/', '\\']) || session_id.starts_with('.') {
         return;
     }
@@ -394,8 +324,6 @@ fn remove_scratch(data_dir: &Path, session_id: &str) {
     }
 }
 
-/// End the incognito chat `session_id`: stop it and everything under it, then
-/// erase it. Returns false when it is not an incognito chat (or is gone).
 pub fn end(core: &Arc<BridgeCore>, session_id: &str) -> Result<bool, BridgeError> {
     let family: Vec<String> = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -435,7 +363,6 @@ pub fn end(core: &Arc<BridgeCore>, session_id: &str) -> Result<bool, BridgeError
     Ok(true)
 }
 
-/// End every incognito chat: Bridge is quitting.
 pub fn end_all(core: &Arc<BridgeCore>) {
     let roots: Vec<String> = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -462,10 +389,6 @@ pub fn end_all(core: &Arc<BridgeCore>) {
     }
 }
 
-/// Erase every incognito chat left in the store at `path`: Bridge stopped
-/// without ending them. Runs when the store opens, before anything reads it.
-/// Best effort: a failure is logged and the chat stays, marked incognito, for
-/// the person to end.
 pub(crate) fn sweep(db: &Connection, path: &Path) -> usize {
     let swept = (|| -> Result<usize, BridgeError> {
         if !has_column(db)? {
@@ -501,9 +424,6 @@ pub(crate) fn sweep(db: &Connection, path: &Path) -> usize {
     }
 }
 
-/// Erase every incognito chat from a history snapshot copy at `path`, before
-/// it is hashed and published, and rewrite the file so nothing of them is
-/// left in its free pages. A copy with none is not touched.
 pub(crate) fn scrub_snapshot(path: &Path) -> Result<usize, BridgeError> {
     let db = Connection::open(path)?;
     if !has_column(&db)? {

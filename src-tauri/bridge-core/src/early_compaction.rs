@@ -1,16 +1,3 @@
-//! Early native compaction: Bridge asks a top-level direct chat to compact
-//! its own window at an idle turn boundary. It covers each harness whose
-//! runtime reports native compaction.
-//!
-//! This file holds the pure rule and the memory of the trigger. The rule
-//! reads no file, no clock and no database. Each input comes in as a value,
-//! so the same inputs give the same decision.
-//!
-//! The frame path hands the [`Tracker`] a [`Receipt`] for a turn that can
-//! lead to a compaction. A sweep checks [`rule::precheck`] from memory, then
-//! reads one [`Snapshot`] of the chat and asks [`rule::decide`]. The
-//! [`attempts`] module holds the sweep, the dispatch and the attempt record.
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -20,70 +7,38 @@ use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::adapters::NativeCompaction;
 
-/// A bound window reading at or above this count fires. It is one token
-/// count for each model, so its share of the window differs: 30% of a
-/// 1,000,000 window, about 63% of 475,000 and 75% of 400,000. A window below
-/// it never fires, and the compaction of the harness covers that model.
-///
-/// From 30 days of the usage ledger: a Claude turn cost 0.97 USD below
-/// 100,000 tokens, about 1.85 USD from 100,000 to 400,000, 2.67 USD from
-/// 400,000 to 700,000 and 5.29 USD above that.
 pub const THRESHOLD_TOKENS: i64 = 300_000;
-/// A mark younger than this waits. The Claude reading comes after the turn
-/// end, and a person who types again soon wins.
 pub const IDLE_DELAY: Duration = Duration::from_secs(20);
-/// A mark older than this goes. After it, the prompt cache can be cold and
-/// the idle release can stop the process.
 pub const WARM_LIMIT: Duration = Duration::from_secs(100);
-/// An open attempt with no terminal signal for this long settles as
-/// `unsettled`.
 pub const SETTLE_LIMIT: Duration = Duration::from_secs(300);
-/// The search for the next reading of a compacted attempt stops after this.
 pub const NEXT_READING_LIMIT: Duration = Duration::from_secs(30 * 60);
-/// The open tool scan reads at most this many entries, newest first.
 pub const TOOL_SCAN_CAP: usize = 2_000;
 
-// The idle release must not stop the process of a chat while its mark is
-// still warm.
 const _: () = assert!(WARM_LIMIT.as_secs() < crate::runtime_budget::IDLE_TTL.as_secs());
 
 const DIRECT_KIND: &str = "direct";
-/// The `error` column keeps at most this many characters of a provider error.
 const ERROR_CHARS: usize = 500;
-/// A new chat is `idle`. A chat after a turn or a compaction is `ready`.
 const IDLE_STATUSES: [&str; 2] = ["ready", "idle"];
-/// The sidecar reads the Claude window after the `result` frame, when the
-/// turn is over, so this row has no turn id.
 const CLAUDE_READING_SOURCE: &str = "claude.context_usage";
 
-/// One launch of a harness process. The pair equals the `started_at` and
-/// `provider_session_id` columns of the session row while the launch is
-/// current.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Launch {
     pub started_at: String,
     pub provider_session_id: String,
 }
 
-/// A completed turn of a chat that can lead to a compaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DueMark {
     pub session_id: String,
     pub turn_id: Option<String>,
     pub completed_at: DateTime<Utc>,
-    /// `None` when the frame path did not know the launch.
     pub launch: Option<Launch>,
     pub harness: String,
-    /// The [`Tracker::generation`] when the frame path built the mark. A save
-    /// that turns the switch off makes a new generation, and
-    /// [`Tracker::accept`] keeps a mark of the current generation only.
     pub generation: u64,
 }
 
-/// How an attempt ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// A native boundary arrived while the attempt was open.
     Compacted,
     EndedWithoutBoundary,
     Failed,
@@ -117,58 +72,41 @@ impl Outcome {
         .find(|outcome| outcome.as_str() == value)
     }
 
-    /// These outcomes can repeat on the same process, so no other attempt
-    /// runs on the launch.
     pub const fn stops_the_launch(self) -> bool {
         matches!(self, Self::Failed | Self::Unsupported | Self::Unsettled)
     }
 }
 
-/// A terminal signal for the open attempt of a chat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settlement {
     pub session_id: String,
     pub attempt_id: String,
     pub outcome: Outcome,
-    /// The Claude boundary report as given. Codex reports no figures.
     pub boundary_pre_tokens: Option<i64>,
-    /// Not on the base of the readings: compare the trigger reading with the
-    /// next reading instead.
     pub boundary_post_tokens: Option<i64>,
-    /// The active turn at the boundary. The next reading never has this turn
-    /// id. `None` on Claude.
     pub compaction_turn_id: Option<String>,
-    /// The error text of the provider for a `failed` turn, cut to
-    /// `ERROR_CHARS`.
     pub error: Option<String>,
 }
 
-/// What the frame path hands over after its lock. It builds the receipt from
-/// values that it holds already, so the receipt adds no SQL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Receipt {
     Due(DueMark),
     Settle(Settlement),
 }
 
-/// An attempt from its insert to its terminal signal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenAttempt {
     pub attempt_id: String,
     pub launch: Launch,
 }
 
-/// A native boundary as the frame path saw it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Boundary {
     pub pre_tokens: Option<i64>,
     pub post_tokens: Option<i64>,
-    /// The active turn at the boundary. `None` on Claude.
     pub turn_id: Option<String>,
 }
 
-/// The values that the frame path holds at the end of its lock. The receipt
-/// comes from these values only, so it adds no SQL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame<'a> {
     pub session_id: &'a str,
@@ -178,49 +116,35 @@ pub struct Frame<'a> {
     pub turn_completed: bool,
     pub turn_failed: bool,
     pub checkpoint_turn: bool,
-    /// The frame completed a prompt-control turn, or the turn holds one.
     pub prompt_control: bool,
     pub turn_id: Option<&'a str>,
     pub boundary: Option<Boundary>,
-    /// The `started_at` and `provider_session_id` of the reader launch.
     pub launch: Option<(&'a str, &'a str)>,
-    /// The error text of the provider in a failed frame, if it gave one.
     pub error: Option<&'a str>,
 }
 
-/// A compacted attempt that waits for its next reading.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fill {
     pub attempt_id: String,
     pub launch: Launch,
-    /// The search stops after this time.
     pub until: DateTime<Utc>,
 }
 
-/// Why no other attempt runs on a launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaunchStop {
-    /// An attempt ended as failed, unsupported or unsettled.
     Failed,
-    /// The next reading of a compacted attempt was at or above
-    /// [`THRESHOLD_TOKENS`].
     Ineffective,
 }
 
-/// The inputs that need only memory. The sweep checks them before it takes
-/// a lock.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryInputs {
-    /// The switch in memory.
     pub enabled: bool,
     pub mark: DueMark,
     pub now: DateTime<Utc>,
     pub attempt_open: bool,
-    /// The stop of the launch of the mark, if any.
     pub launch_stop: Option<LaunchStop>,
 }
 
-/// The columns of the session row that the rule reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionRow {
     pub kind: String,
@@ -234,27 +158,19 @@ pub struct SessionRow {
     pub provider_session_id: Option<String>,
 }
 
-/// The answer of one state query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Probe {
     #[default]
     Clear,
     Present,
-    /// The query failed or hit its cap.
     Unknown,
 }
 
-/// The activity that holds a compaction back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ChatState {
-    /// An open `needs_you` attention row, or the status `waiting`.
     pub approval: Probe,
-    /// A started tool with no completion after the last `turn.started`.
     pub tool: Probe,
-    /// A worker result or delivery that is not done, a live harness
-    /// subagent, or a background task in progress.
     pub children: Probe,
-    /// Queued input in the state `queued` or `claiming`.
     pub queue: Probe,
 }
 
@@ -264,7 +180,6 @@ impl ChatState {
     }
 }
 
-/// The latest `context_readings` row of a chat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reading {
     pub id: i64,
@@ -278,22 +193,17 @@ pub struct Reading {
     pub created_at: DateTime<Utc>,
 }
 
-/// The state that the sweep reads under its reservation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
-    /// The switch row, read again, so a stale switch in memory cannot fire.
     pub enabled: bool,
     pub opted_out: bool,
     pub session: SessionRow,
     pub native_compaction: NativeCompaction,
-    /// The adapter map has a runtime for the chat. Bridge never starts a
-    /// process to compact.
     pub has_runtime: bool,
     pub state: ChatState,
     pub reading: Option<Reading>,
 }
 
-/// Each input of [`rule::decide`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Inputs {
     pub memory: MemoryInputs,
@@ -317,8 +227,6 @@ fn launch_is_current(mark: &DueMark, session: &SessionRow) -> bool {
     })
 }
 
-/// The pure rule. The order of [`rule::ORDER`] is the order of the checks,
-/// and the first match wins.
 pub mod rule {
     use super::{
         launch_is_current, parse_time, span, DueMark, Inputs, LaunchStop,
@@ -326,7 +234,6 @@ pub mod rule {
         IDLE_DELAY, IDLE_STATUSES, THRESHOLD_TOKENS, WARM_LIMIT,
     };
 
-    /// Why the rule did not fire.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Suppression {
         Disabled,
@@ -352,7 +259,6 @@ pub mod rule {
         BelowThreshold,
     }
 
-    /// The suppressions in the order of the checks.
     pub const ORDER: [Suppression; 21] = [
         Suppression::Disabled,
         Suppression::OptedOut,
@@ -377,20 +283,14 @@ pub mod rule {
         Suppression::BelowThreshold,
     ];
 
-    /// The suppressions that tell whether the rule covers a chat at all. The
-    /// harness is not one of them: the runtime of the chat tells whether it
-    /// can compact, and [`Suppression::Unsupported`] holds when it cannot.
     const SCOPE: [Suppression; 2] = [
         Suppression::NotDirect,
         Suppression::HasParent,
     ];
 
-    /// What a decision does to the due mark.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum MarkEffect {
-        /// The mark stays until `WARM_LIMIT`.
         Keep,
-        /// The mark goes.
         Drop,
     }
 
@@ -421,7 +321,6 @@ pub mod rule {
             }
         }
 
-        /// A suppression that can clear while the mark is warm keeps it.
         pub const fn mark(self) -> MarkEffect {
             match self {
                 Self::AttemptOpen
@@ -449,7 +348,6 @@ pub mod rule {
         }
     }
 
-    /// Why the rule fired. The attempt row keeps it in `reason`.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum FireReason {
         WindowOverThreshold,
@@ -477,7 +375,6 @@ pub mod rule {
             }
         }
 
-        /// A fire removes the mark: a new mark needs a new completed turn.
         pub const fn mark(self) -> MarkEffect {
             match self {
                 Self::Fire(_) => MarkEffect::Drop,
@@ -486,19 +383,13 @@ pub mod rule {
         }
     }
 
-    /// How the latest reading relates to the mark.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Binding {
-        /// The reading is the window after the turn of the mark.
         Bound,
-        /// No reading of this launch came after the turn end yet.
         NoReading,
-        /// The reading belongs to another launch, model, harness or turn.
         Mismatch,
     }
 
-    /// No scope suppression holds for the chat, so the rule can fire for it.
-    /// The settings use this check, so only such a chat can opt out.
     pub fn in_scope(session: &SessionRow) -> bool {
         !SCOPE
             .into_iter()
@@ -513,15 +404,12 @@ pub mod rule {
         }
     }
 
-    /// The suppressions that need only memory, in the order of the checks.
     pub fn precheck(memory: &MemoryInputs) -> Option<Suppression> {
         ORDER
             .into_iter()
             .find(|suppression| memory_holds(*suppression, memory))
     }
 
-    /// Fire or suppress. The precheck answer stands unless a suppression of
-    /// the snapshot comes before it in the order.
     pub fn decide(inputs: &Inputs) -> Decision {
         let from_memory = precheck(&inputs.memory);
         let first = ORDER
@@ -535,12 +423,6 @@ pub mod rule {
         }
     }
 
-    /// Bind the latest reading to the mark. Its thread, harness and model
-    /// equal the current values of the session and of the mark. It is not
-    /// older than the launch, and its turn matches. A Claude reading has no
-    /// turn id, so it matches by its source and a time at or after the turn
-    /// end. Each other harness matches by turn id. A reading above its own
-    /// window is an estimate that went wrong, so it never binds.
     pub fn bind(mark: &DueMark, session: &SessionRow, reading: Option<&Reading>) -> Binding {
         let Some(reading) = reading else {
             return Binding::NoReading;
@@ -645,9 +527,6 @@ pub mod rule {
     }
 }
 
-/// The memory of the trigger. Each method holds the mutex for one map
-/// operation and takes no other lock. So the frame path and the sweep can
-/// call it under their own locks.
 #[derive(Debug, Default)]
 pub struct Tracker {
     enabled: AtomicBool,
@@ -657,15 +536,10 @@ pub struct Tracker {
 #[derive(Debug, Default)]
 struct Memory {
     due: HashMap<String, DueMark>,
-    /// Chats with a native boundary after their last turn end, with the
-    /// launch of the boundary frame.
     compacted: HashMap<String, Option<Launch>>,
     open: HashMap<String, OpenAttempt>,
-    /// One entry for each chat, because a chat has one current launch.
     stopped: HashMap<String, (Launch, LaunchStop)>,
-    /// Lost at restart, so the next reading of that attempt stays null.
     fills: HashMap<String, Fill>,
-    /// One more for each save that leaves the switch off.
     generation: u64,
 }
 
@@ -682,16 +556,10 @@ impl Tracker {
         self.enabled.store(enabled, Ordering::SeqCst);
     }
 
-    /// The generation of the switch. [`Tracker::receipt`] puts it in each due
-    /// mark.
     pub fn generation(&self) -> u64 {
         self.memory().generation
     }
 
-    /// A due mark replaces the mark of the same chat. A due mark of another
-    /// generation makes no mark: the frame path built it before a save that
-    /// turned the switch off. A settlement closes the open attempt that it
-    /// names.
     pub fn accept(&self, receipt: Receipt) {
         match receipt {
             Receipt::Due(mark) => {
@@ -710,22 +578,12 @@ impl Tracker {
         }
     }
 
-    /// The frame path calls this when it handles a native boundary of the
-    /// chat. Then the next turn end of the chat makes no due mark. A mark
-    /// from before the boundary no longer tells the size of the window, so
-    /// it goes too.
     pub fn note_boundary(&self, session_id: &str, launch: Option<&Launch>) {
         let mut memory = self.memory();
         memory.compacted.insert(session_id.to_owned(), launch.cloned());
         memory.due.remove(session_id);
     }
 
-    /// The frame path calls this for each completed turn of the chat. True
-    /// means that the turn closed a compaction, so it gives no due mark. The
-    /// flag holds no turn id: Claude sends no turn start for a compaction,
-    /// and its turn end has no turn id. A process can stop after a boundary
-    /// and before its turn end, so a flag of another launch goes and gives
-    /// false. A frame or a flag with no launch matches each launch.
     pub fn take_compaction_end(&self, session_id: &str, launch: Option<&Launch>) -> bool {
         match self.memory().compacted.remove(session_id) {
             Some(Some(flagged)) => launch.is_none_or(|launch| *launch == flagged),
@@ -738,8 +596,6 @@ impl Tracker {
         self.memory().due.get(session_id).cloned()
     }
 
-    /// The inputs of [`rule::precheck`] for the mark of the chat, or `None`
-    /// when the chat has no mark.
     pub fn memory_inputs(&self, session_id: &str, now: DateTime<Utc>) -> Option<MemoryInputs> {
         let enabled = self.enabled();
         let memory = self.memory();
@@ -758,8 +614,6 @@ impl Tracker {
         })
     }
 
-    /// Apply a decision to the mark that it belongs to. A newer mark of the
-    /// chat stays. Returns whether the mark went.
     pub fn apply(&self, mark: &DueMark, decision: rule::Decision) -> bool {
         if decision.mark() == rule::MarkEffect::Keep {
             return false;
@@ -772,8 +626,6 @@ impl Tracker {
         true
     }
 
-    /// The sweep calls this after it writes the attempt row and before it
-    /// dispatches, so a boundary that comes first finds the attempt.
     pub fn open(&self, session_id: &str, attempt: OpenAttempt) {
         self.memory().open.insert(session_id.to_owned(), attempt);
     }
@@ -782,9 +634,6 @@ impl Tracker {
         self.memory().open.get(session_id).cloned()
     }
 
-    /// Close the open attempt of the chat when its id matches. An outcome
-    /// that can repeat stops the launch of the attempt. Returns the closed
-    /// attempt.
     pub fn settle(&self, session_id: &str, attempt_id: &str, outcome: Outcome) -> Option<OpenAttempt> {
         let mut memory = self.memory();
         if memory
@@ -804,10 +653,6 @@ impl Tracker {
         Some(open)
     }
 
-    /// The settle step calls this with the next reading of a compacted
-    /// attempt. A window still at or above the threshold stops the launch.
-    /// Without this stop, a chat with a large fixed part compacts after each
-    /// turn.
     pub fn record_next_reading(&self, session_id: &str, launch: &Launch, used_tokens: i64) {
         if used_tokens >= THRESHOLD_TOKENS {
             self.memory().stopped.insert(
@@ -817,10 +662,6 @@ impl Tracker {
         }
     }
 
-    /// The receipt of one frame, from the values of the frame path only.
-    /// The boundary flag goes first, so the turn end of a compaction gives
-    /// no due mark. An open attempt of the same launch takes the boundary
-    /// or the turn end, and its turn gives no due mark.
     pub fn receipt(&self, frame: &Frame<'_>, now: DateTime<Utc>) -> Option<Receipt> {
         if frame.boundary.is_none() && !frame.turn_completed {
             return None;
@@ -857,9 +698,6 @@ impl Tracker {
                 error,
             }));
         }
-        // The generation comes before the switch. So a save that turns the
-        // switch off between the two reads gives no receipt, or a receipt of
-        // an older generation.
         let generation = self.generation();
         let due = self.enabled()
             && frame.turn_completed
@@ -880,21 +718,14 @@ impl Tracker {
         }))
     }
 
-    /// A copy of each due mark, so the sweep holds no tracker lock while it
-    /// works on one.
     pub fn marks(&self) -> Vec<DueMark> {
         self.memory().due.values().cloned().collect()
     }
 
-    /// The sweep calls this when the switch is off.
     pub fn clear_marks(&self) {
         self.memory().due.clear();
     }
 
-    /// A save that leaves the switch off calls this. It drops each due mark
-    /// and makes a new generation in the same lock. So a receipt that the
-    /// frame path built before the save makes no mark, also when a later
-    /// save turns the switch on before the frame path accepts the receipt.
     pub fn invalidate_marks(&self) {
         let mut memory = self.memory();
         memory.generation = memory.generation.wrapping_add(1);
@@ -909,8 +740,6 @@ impl Tracker {
             .collect()
     }
 
-    /// Remove an open attempt whose row is closed already. The launch stays
-    /// free.
     pub fn forget(&self, session_id: &str, attempt_id: &str) -> bool {
         let mut memory = self.memory();
         if memory
@@ -923,8 +752,6 @@ impl Tracker {
         memory.open.remove(session_id).is_some()
     }
 
-    /// A compacted attempt starts the search for its next reading. A newer
-    /// attempt of the chat replaces an older search.
     pub fn add_fill(&self, session_id: &str, fill: Fill) {
         self.memory().fills.insert(session_id.to_owned(), fill);
     }

@@ -1,13 +1,5 @@
 #!/usr/bin/env node
-// Print the link that opens Bridge in a browser tab against a running
-// `bridged --listen`. The token rides in the URL fragment, which the browser
-// never sends to a server; the app moves it into sessionStorage and strips it
-// from the address bar on load.
-//
 //   bun run web:link -- --data-dir <dir> [--daemon ws://127.0.0.1:4319] [--app http://127.0.0.1:1420]
-//
-// Start the daemon with an allowlist naming the app's origin:
-//
 //   bridged --data-dir <dir> --listen 127.0.0.1:4319 --allowed-origin http://127.0.0.1:1420
 
 import { readFileSync } from "node:fs";

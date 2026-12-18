@@ -1,9 +1,3 @@
-// In-memory Bridge Notes for `bun run dev` and component tests: the same
-// shapes the core returns, a seq history per page so stale saves merge, and
-// fake Structure and Turn into tasks passes that stream `notes/pass_progress`,
-// finish after a short delay and announce `notes/page_changed` the way the
-// core does, and images kept by path.
-
 import humanArchitecture from "../testing/fixtures/excalidraw/human-architecture.excalidraw?raw";
 import agentLogin from "../testing/fixtures/excalidraw/agent-login.excalidraw?raw";
 import { rebaseDraft, noteDisplayTitle } from "./notesDraft";
@@ -16,15 +10,11 @@ const PERSON = "person";
 
 interface MockPage {
   note: Note;
-  /** The body at each seq: `history[seq - 1]`. */
   history: string[];
-  /** Who wrote each seq, when, and the title then. */
   log: { actor: string; at: string; title: string | null }[];
   structured?: { view: Omit<StructuredView, "stale">; body: string };
   deleted: boolean;
-  /** A database page's records: its scope, properties and views by id. */
   database?: MockDatabase;
-  /** A row's cells by property id. */
   values?: Record<string, unknown>;
 }
 
@@ -35,7 +25,6 @@ interface MockDatabase {
 }
 
 let pages: MockPage[] = [];
-/** The database whose saved views are the Notes list's tabs. */
 let systemDatabaseId = "";
 let jobs: NoteJob[] = [];
 let settings: NotesSettings = { autoStructure: false, root: ROOT };
@@ -57,11 +46,10 @@ function announce(page: MockPage, actor: string) {
 
 function live(id: string): MockPage {
   const page = pages.find(candidate => candidate.note.id === id && !candidate.deleted);
-  if (!page) throw new Error("note not found"); // the core's words
+  if (!page) throw new Error("note not found");
   return page;
 }
 
-/** Commit a body and properties as one new seq. */
 function commit(page: MockPage, body: string, actor: string, props: Partial<Note> = {}) {
   page.history.push(body);
   page.note = { ...page.note, ...props, seq: page.history.length, preview: body.slice(0, 280), lastActor: actor, updatedAt: stamp() };
@@ -99,15 +87,12 @@ function seed() {
     { title: "Local-first sync libraries", state: "open", tags: ["research"] },
   );
   make("need to fix the onbaording flow, ppl drop at step 3\n- add a skip button\n- shorter copy on the welcome screen\nalso: pricing page idea, monthly vs yearly toggle", PERSON, {});
-  // `bun run dev` opens on a database to try; tests keep the two pages above.
   if (import.meta.env.MODE !== "test") {
     seedMockReadingList();
     seedMockDrawings();
   }
 }
 
-/** "Sign-in sketches": a drawing a person made and one an agent made, for
- *  `bun run dev`. The same scenes the drawing tests and evals use. */
 function seedMockDrawings() {
   const fence = (scene: string) => `\`\`\`excalidraw\n${scene.trim()}\n\`\`\``;
   make(
@@ -117,7 +102,6 @@ function seedMockDrawings() {
   );
 }
 
-/** "Reading list": ten rows across every property type, for `bun run dev`. */
 export function seedMockReadingList(): string {
   const page = mockCreateDatabase({
     title: "Reading list",
@@ -162,14 +146,12 @@ export function seedMockReadingList(): string {
     mockUpdateNote({ id: row.id, values });
   }
   mockUpdateNote({ id: rows[0], values: { [prop("Pairs with").id]: [rows[3]] } });
-  // One of each view, so every view type has something to show.
   mockSaveView({ databaseId: id, view: { name: "Board", type: "board", groupBy: { property: prop("Status").id }, properties: related.properties.map(property => ({ id: property.id, visible: ["Rating", "Genre", "Due"].includes(property.name) })) } });
   mockSaveView({ databaseId: id, view: { name: "Calendar", type: "calendar", dateProperty: prop("Due").id } });
   mockSaveView({ databaseId: id, view: { name: "List", type: "list", groupBy: { property: prop("Genre").id } } });
   return id;
 }
 
-/** Back to the seeded notes. Tests call this between cases. */
 export function resetMockNotes(): void {
   sharedSpace.clear();
   uploads = new Map();
@@ -180,7 +162,6 @@ export function resetMockNotes(): void {
   seed();
 }
 
-/** How long a fake pass takes, so tests can make it instant. */
 export function setMockNotesPassDelay(ms: number): void {
   passDelay = ms;
 }
@@ -190,8 +171,6 @@ export function onMockNotesPageChanged(handler: (payload: NotePageChangedPayload
   return () => listeners.delete(handler);
 }
 
-/** An agent appends to a page (or writes a new one), the way a chat's notes
- *  tools would. */
 export function mockNotesAgentWrite(pageId: string | null, text: string, sessionId = "session-1w", harness = "claude"): Note {
   const actor = `agent:${harness}:${sessionId}`;
   if (!pageId) return clone(make(text, actor, { state: "open" }).note);
@@ -201,11 +180,7 @@ export function mockNotesAgentWrite(pageId: string | null, text: string, session
   return clone(page.note);
 }
 
-/** Every word of the query matches the start of a word in the title or body,
- *  the way the core's FTS prefix queries read (`runs` finds `running`). */
 function searchHaystack(needle: string, text: string): boolean {
-  // No word to search for (only symbols): a literal, ASCII-folded match, as
-  // the core falls back to.
   if (needle.trim() && !/[\p{L}\p{N}]/u.test(needle)) return asciiLower(text).includes(asciiLower(needle.trim()));
   const words = needle.toLowerCase().trim().split(/\s+/).filter(Boolean);
   if (!words.length) return true;
@@ -213,8 +188,6 @@ function searchHaystack(needle: string, text: string): boolean {
   return words.every(word => tokens.some(token => token.startsWith(word)));
 }
 
-/** Pages in the mock's `shared` space (A5b): copies of pages shared with me,
- *  which stay out of the Notes list as they do in core. */
 const sharedSpace = new Set<string>();
 export function mockMarkShared(id: string): void {
   sharedSpace.add(id);
@@ -241,7 +214,6 @@ export function mockReadPage(id: string): NotePage {
   const markdown = page.history[page.history.length - 1];
   const structured = page.structured ? { ...clone(page.structured.view), stale: page.structured.body !== markdown } : null;
   const tasks = pages.filter(candidate => !candidate.deleted && candidate.note.parentId === id && candidate.note.kind === "task").map(candidate => clone(candidate.note)).reverse();
-  // No file importer here, so never a notice.
   const read: NotePage = { note: clone(page.note), markdown, seq: page.note.seq, structured, tasks, backlinks: backlinksOf(id), notices: [] };
   if (page.database) read.database = databaseOf(page);
   const parent = rowDatabase(page);
@@ -276,8 +248,6 @@ export function mockEditPage(params: EditPageParams): NoteEditResult {
   let next = current;
   if (params.text !== undefined && params.text !== null) {
     const base = params.baseSeq ? page.history[params.baseSeq - 1] : undefined;
-    // The core merges a stale save as CRDT ops; replaying the person's edit
-    // onto the current body is the same outcome for the cases the UI makes.
     next = base === undefined || base === current ? params.text : rebaseDraft(base, params.text, current).text;
   }
   for (const edit of params.edits ?? []) {
@@ -296,8 +266,6 @@ export function mockEditPage(params: EditPageParams): NoteEditResult {
 export function mockUpdateNote(params: UpdateNoteParams): Note {
   const page = live(params.id);
   if (page.note.id === systemDatabaseId) throw new Error("the Notes database is managed by Bridge");
-  // Cells are checked before anything is written, against the database the
-  // page will belong to after this update, as the core does.
   const targetParent = params.clearParent ? null : params.parentId ?? page.note.parentId ?? null;
   const cells = params.values ? checkCells(page, params.values, targetParent) : null;
   const props: Partial<Note> = {};
@@ -328,8 +296,6 @@ export function mockUpdateNote(params: UpdateNoteParams): Note {
     props.sessionIds = [...page.note.sessionIds, params.addSessionId];
     if (!params.state && page.note.kind === "task" && (page.note.state === "open" || page.note.state === "inbox")) props.state = "doing";
   }
-  // A title the links followed takes them with it: decide who names the page
-  // before the rename lands, so a duplicate title cannot claim a link.
   const newTitle = props.title ?? null;
   const rename = previousTitle && newTitle && newTitle !== previousTitle ? { from: previousTitle, to: newTitle } : null;
   const renameRequests = rename ? renameRecipients(page.note.id, rename.from) : [];
@@ -351,18 +317,12 @@ export function mockDeleteNote(id: string): void {
   announce(page, PERSON);
 }
 
-// The link graph, the mock's side of the core's `links.rs`: `[[Target]]`, with
-// an optional `| alias`, and `<page url="bridge://p/id">` tags resolve between
-// pages, Markdown stays authoritative, and a rename rewrites only the link
-// byte ranges never the words around them.
-
 interface WikiSpan { start: number; end: number; target: string; alias: string | null; kind: "wiki" | "page"; opening: string }
 
 const linkKey = (title: string) => title.trim().toLowerCase();
 const escapeLinkText = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/\r/g, "&#13;").replace(/\n/g, "&#10;");
 const unescapeLinkText = (text: string) => text.replace(/&(?:amp|lt|gt|quot|13|10);/g, character => ({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&#13;": "\r", "&#10;": "\n" })[character] ?? character);
 
-/** A line that starts a list item, so indented code never starts inside one. */
 function listMarker(text: string): boolean {
   const digits = /^[0-9]*/.exec(text)![0].length;
   if (/^[+*-]/.test(text)) return text.length === 1 || /^[ \t\r\n]/.test(text.slice(1));
@@ -373,8 +333,6 @@ function listMarker(text: string): boolean {
   return false;
 }
 
-/** Every line of code masked with spaces, keeping byte offsets so link ranges
- *  line up with the file (the mock's `outside_code`). */
 function codeMask(body: string): string {
   const lines = body.split("\n");
   const masked: string[] = [];
@@ -412,16 +370,12 @@ function codeMask(body: string): string {
   return masked.join("").replace(/`[^`\n]*`/g, span => " ".repeat(span.length));
 }
 
-/** Every `[[…]]` and `<page …>` the body holds, with the byte ranges they sit
- *  at, the way `links.rs::parse` finds them. Code is never a link. */
 function linksOf(body: string): WikiSpan[] {
   const masked = codeMask(body);
   const found: WikiSpan[] = [];
   const wiki = /\[\[([^\]\r\n]+?)\]\]/g;
   for (const match of body.matchAll(wiki)) {
     const start = match.index!;
-    // The mask turned code into spaces, so a match whose slice is now blank
-    // sat inside code.
     if (masked.slice(start, start + match[0].length).trim() === "") continue;
     const bar = match[1].indexOf("|");
     const target = (bar >= 0 ? match[1].slice(0, bar) : match[1]).trim();
@@ -436,16 +390,11 @@ function linksOf(body: string): WikiSpan[] {
     if (!match[2].trim()) continue;
     found.push({ start, end: start + match[0].length, target: match[2], alias: null, kind: "page", opening: match[1] });
   }
-  // In body order, like the core's one pattern, so a rewrite from the end
-  // never shifts a link still to come.
-  // One link per byte, the leftmost first, as one pattern would match.
   const kept: WikiSpan[] = [];
   for (const span of found.sort((a, b) => a.start - b.start)) if (!kept.length || span.start >= kept[kept.length - 1].end) kept.push(span);
   return kept;
 }
 
-/** `[[target]]` becomes the source's text without the double brackets, the way
- *  the core quotes a link's line. */
 function excerptOf(body: string, link: WikiSpan): string {
   const start = body.lastIndexOf("\n", link.start - 1) < 0 ? 0 : body.lastIndexOf("\n", link.start - 1) + 1;
   const end = body.indexOf("\n", link.end) < 0 ? body.length : body.indexOf("\n", link.end);
@@ -456,14 +405,11 @@ function excerptOf(body: string, link: WikiSpan): string {
   return [...line.trim()].filter(character => character.charCodeAt(0) > 31).slice(0, 200).join("");
 }
 
-/** The page `[[key]]` resolves to, as the core's `resolve_one` picks it:
- *  the oldest page going by that title. */
 function wikiHolder(key: string): MockPage | undefined {
   return pages.filter(page => !page.deleted && page.note.id !== systemDatabaseId && linkKey(noteDisplayTitle(page.note)) === key)
     .sort((a, b) => a.note.createdAt.localeCompare(b.note.createdAt) || a.note.id.localeCompare(b.note.id))[0];
 }
 
-/** Every backlink page `id` has, newest change first. */
 function backlinksOf(id: string): NoteBacklink[] {
   const rows: NoteBacklink[] = [];
   for (const page of [...pages].sort((a, b) => a.note.createdAt.localeCompare(b.note.createdAt))) {
@@ -486,9 +432,6 @@ function backlinksOf(id: string): NoteBacklink[] {
   return rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.pageId.localeCompare(b.pageId) || a.kind.localeCompare(b.kind));
 }
 
-/** The pages a rename touches: every page tag pointing at `id`, and wiki
- *  links through the old title only when `id` is where `[[old]]` resolves
- *  (the oldest page with that title). */
 function renameRecipients(id: string, oldTitle: string): { id: string; wiki: boolean }[] {
   const key = linkKey(oldTitle);
   const wiki = wikiHolder(key)?.note.id === id;
@@ -499,9 +442,6 @@ function renameRecipients(id: string, oldTitle: string): { id: string; wiki: boo
   });
 }
 
-/** What a rename does to one body: wiki links that resolved to this page move
- *  with it (alias kept), page tags follow the id, and a title the wiki grammar
- *  cannot hold becomes a page tag. */
 function renameBody(body: string, id: string, oldTitle: string, newTitle: string, wiki: boolean): string {
   let result = body;
   const safe = !newTitle.includes("[") && !newTitle.includes("]") && !newTitle.includes("|") && !/[\r\n]/.test(newTitle);
@@ -524,8 +464,6 @@ export function onMockNotesPassProgress(handler: (payload: NotePassProgressPaylo
   return () => { progressListeners.delete(handler); };
 }
 
-/** Queue a pass. `reply` is the model's whole reply, streamed in thirds
- *  before `run` stores the result. */
 function queue(kind: "structure" | "tasks", params: StructureNoteParams, reply: (page: MockPage) => string, run: (page: MockPage) => string | null): NoteJobQueued {
   const page = live(params.id);
   const job: NoteJob = { id: nextId("job"), pageId: page.note.id, kind, status: "pending", harness: params.harness ?? "claude", model: params.model ?? null, detail: null, createdAt: stamp(), updatedAt: stamp() };
@@ -639,7 +577,6 @@ export function mockRestoreVersion(id: string, seq: number): NoteEditResult {
   return { note: clone(page.note), seq: page.note.seq, warnings: changed ? [] : ["nothing changed"] };
 }
 
-/** Back-date a version, so a test can lay out a history across time. */
 export function mockSetVersionTime(id: string, seq: number, at: string): void {
   live(id).log[seq - 1].at = at;
 }
@@ -653,7 +590,6 @@ export function mockSaveNotesSettings(params: SaveNotesSettingsParams): NotesSet
   return clone(settings);
 }
 
-/** A stand-in for the core's content hash: 16 hex characters. */
 function mockHash(data: string): string {
   let a = 0x811c9dc5;
   let b = 0x01000193;
@@ -669,7 +605,6 @@ const MOCK_EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jp
 export function mockPutAssetPart(params: { uploadId?: string | null; data: string }): NoteAssetPart {
   const uploadId = params.uploadId ?? nextId("upload");
   if (params.uploadId && !uploads.has(params.uploadId)) throw new Error("that upload expired or never started; send it again");
-  // Parts are base64 of whole 3-byte groups except the last, so they join.
   const data = (uploads.get(uploadId) ?? "") + params.data;
   uploads.set(uploadId, data);
   return { uploadId, size: Math.floor((data.replace(/=+$/, "").length * 3) / 4) };
@@ -686,7 +621,6 @@ export function mockFinishAsset(params: { uploadId: string; mime: string }): Not
   return { path, mime: params.mime, size: Math.floor((data.replace(/=+$/, "").length * 3) / 4) };
 }
 
-/** An image a sync brought down (A5b): stored under the path its Markdown names. */
 export function mockStoreAsset(path: string, mime: string, data: string): void {
   assets.set(path, { path, mime, data });
 }
@@ -697,12 +631,6 @@ export function mockReadAsset(path: string): NoteAssetData {
   return { ...asset };
 }
 
-// ---------------------------------------------------------------------------
-// Databases: the mock's side of the core's `notes/query.rs` and the database
-// methods. The rules match the core's exactly; the shared cases in
-// `testing/fixtures/notes-query-cases.json` hold the two together.
-// ---------------------------------------------------------------------------
-
 const SYSTEM_PROPERTIES = ["title", "kind", "state", "tags", "project", "chats", "parent", "created", "updated", "createdBy"];
 const KINDS = ["note", "idea", "task", "question", "database"];
 const STATES = ["inbox", "open", "doing", "done", "archived"];
@@ -710,7 +638,6 @@ const STATUS_GROUPS = ["todo", "inProgress", "done"];
 const PROPERTY_TYPES = ["text", "number", "select", "multiSelect", "date", "checkbox", "url", "relation", "status"];
 const OPTION_TYPES = ["select", "multiSelect", "status"];
 
-/** The seven Notes list views, as the core seeds them. */
 function systemViews(): Record<string, NoteDatabaseView> {
   return Object.fromEntries(SEEDED_VIEWS.map(({ name, filter }, order) => {
     const id = nextId("view");
@@ -742,7 +669,6 @@ function databaseOf(page: MockPage): NoteDatabase {
   return clone({ id: page.note.id, scope: database.scope, properties: byOrder(Object.values(database.properties)), views: byOrder(Object.values(database.views)) });
 }
 
-/** The live database a page is a row of. */
 function rowDatabase(page: MockPage): MockPage | undefined {
   if (!page.note.parentId) return undefined;
   const parent = pages.find(candidate => candidate.note.id === page.note.parentId && !candidate.deleted);
@@ -780,7 +706,6 @@ function newOptions(type: string, options: { name: string; color?: string | null
 
 const optionNames = (property: NoteProperty) => (property.options ?? []).map(option => option.name).join(", ") || "no options yet";
 
-/** A value the property takes, or the reason it does not. */
 function checkValue(property: NoteProperty, value: unknown): void {
   const bad = (wanted: string) => new Error(`${property.name} is ${wanted}`);
   const option = (id: unknown) => {
@@ -806,7 +731,6 @@ function checkValue(property: NoteProperty, value: unknown): void {
   }
 }
 
-/** A row's cells after a patch, checked whole: a refused patch writes nothing. */
 function checkCells(page: MockPage, patch: Record<string, unknown>, parentId: string | null): Record<string, unknown> {
   const parent = parentId ? pages.find(candidate => candidate.note.id === parentId && !candidate.deleted && candidate.database) : undefined;
   if (!parent) throw new Error("only a row of a database has values");
@@ -840,8 +764,6 @@ function viewOf(input: NoteViewInput, database: MockDatabase): NoteDatabaseView 
   return view;
 }
 
-/** A view input whose property and option references may be names, with each
- *  name of a property in `properties` (or one of its options) made its id. */
 function resolveViewNames(view: NoteViewInput, properties: Record<string, NoteProperty>): NoteViewInput {
   const property = (reference: string) => properties[reference] ? reference : Object.values(properties).find(candidate => fold(candidate.name) === fold(reference))?.id ?? reference;
   const filter = (tree: unknown): unknown => {
@@ -883,11 +805,7 @@ export function mockCreateDatabase(params: CreateDatabaseParams): NotePage {
   const database: MockDatabase = { scope: "children", properties, views: {} };
   const views = params.views?.length ? params.views : [{ name: "Table", type: "table" }];
   views.forEach((input, order) => {
-    // The caller cannot know the ids made here, so a first view may name its
-    // properties and options, as the core resolves them.
     const view = viewOf({ ...resolveViewNames(input, properties), order: input.order ?? order }, database);
-    // Checked against the draft before anything is made, as the core checks
-    // first views inside its creating write.
     checkView({ database } as MockPage, view);
     database.views[view.id] = view;
   });
@@ -935,7 +853,6 @@ export function mockUpdateSchema(params: UpdateSchemaParams): NoteDatabase {
       case "setOptions": {
         const property = need(change.propertyId);
         if (!OPTION_TYPES.includes(property.type)) throw new Error(`${property.name} does not have options`);
-        // A conditional write: refused unless the stored ids are still the ones the caller read.
         const stored = (property.options ?? []).map(option => option.id);
         if (change.base && (change.base.length !== stored.length || change.base.some((id, index) => id !== stored[index]))) throw new Error(`the options of ${property.name} changed since they were read; read them again`);
         const built: NoteOption[] = [];
@@ -962,11 +879,8 @@ export function mockUpdateSchema(params: UpdateSchemaParams): NoteDatabase {
     }
   }
   page.database!.properties = properties;
-  // Every saved view follows the new schema in this same write, as the core's.
   for (const [id, view] of Object.entries(page.database!.views)) page.database!.views[id] = pruneView(page, view);
   commit(page, page.history[page.history.length - 1], PERSON);
-  // Values follow the schema: a dropped option leaves its rows, and a retype
-  // converts what it can and clears the rest.
   for (const { prop, options, retype } of cleared) {
     for (const row of pages.filter(candidate => !candidate.deleted && candidate.note.parentId === page.note.id && candidate.values && prop in candidate.values)) {
       const value = row.values![prop];
@@ -982,10 +896,6 @@ export function mockUpdateSchema(params: UpdateSchemaParams): NoteDatabase {
   return databaseOf(page);
 }
 
-/** A view with every part the database's schema cannot run taken out, as the
- *  core's `prune_view`: a condition naming a removed property or option, or
- *  an op the property's type no longer takes, goes; a list keeps the items
- *  that still run; a group that empties goes. */
 function pruneView(page: MockPage, view: NoteDatabaseView): NoteDatabaseView {
   const properties = page.database!.properties;
   const plan = { database: page, today: new Date().toISOString().slice(0, 10) };
@@ -1029,9 +939,6 @@ function pruneView(page: MockPage, view: NoteDatabaseView): NoteDatabaseView {
   };
 }
 
-/** A same-type retype, as the core's: a valid cell stays, and one a part-run
- *  retype left behind is converted from the type its shape says it came
- *  from, or cleared. */
 function repairValue(to: NoteProperty, value: unknown): unknown {
   try {
     checkValue(to, value);
@@ -1039,8 +946,6 @@ function repairValue(to: NoteProperty, value: unknown): unknown {
   } catch {
     const shape = typeof value === "number" ? "number" : typeof value === "boolean" ? "checkbox" : typeof value === "string" ? "text" : Array.isArray(value) ? "multiSelect" : value && typeof value === "object" && "start" in value ? "date" : null;
     if (!shape) return undefined;
-    // Converted into a scratch copy and checked against the real property, as
-    // the core does: a repair never adds options to the schema.
     const converted = convertValue({ ...to, type: shape }, { ...to, options: [...(to.options ?? [])] }, value);
     try {
       checkValue(to, converted);
@@ -1051,7 +956,6 @@ function repairValue(to: NoteProperty, value: unknown): unknown {
   }
 }
 
-/** What a retype makes of one value, as the core's `convert`. */
 function convertValue(from: NoteProperty, to: NoteProperty, value: unknown): unknown {
   const optionName = (id: unknown) => (from.options ?? []).find(option => option.id === id)?.name;
   const optionId = (name: string) => {
@@ -1072,9 +976,6 @@ function convertValue(from: NoteProperty, to: NoteProperty, value: unknown): unk
   return undefined;
 }
 
-/** A view a database can hold, as the core's `check_view_def`: its columns,
- *  sorts and grouping name real properties, it compiles, and a calendar's
- *  date property is a date. */
 function checkView(page: MockPage, view: NoteDatabaseView) {
   const properties = page.database!.properties;
   const known = (id: string) => id in properties || SYSTEM_PROPERTIES.includes(id);
@@ -1089,7 +990,6 @@ export function mockSaveView(params: SaveViewParams): NoteDatabaseView {
   const page = liveDatabase(params.databaseId);
   if (params.view.id && !page.database!.views[params.view.id]) throw new Error(`no view ${params.view.id} to replace`);
   const view = viewOf(params.view, page.database!);
-  // A saved view always compiles, as the core checks it.
   checkView(page, view);
   page.database!.views[view.id] = view;
   commit(page, page.history[page.history.length - 1], PERSON);
@@ -1104,8 +1004,6 @@ export function mockDeleteView(params: DeleteViewParams): void {
   delete views[params.viewId];
   commit(page, page.history[page.history.length - 1], PERSON);
 }
-
-// The planner's rules, run over the mock pages.
 
 type Cell = string | number | null;
 
@@ -1165,8 +1063,6 @@ function resolveProperty(plan: Plan, id: string): NoteProperty | string {
   throw new Error(`no property ${id}; this database has ${names.join(", ")}`);
 }
 
-/** Check a filter, sorts and grouping without a row, as the core does when it
- *  compiles a query: an empty database refuses a bad view too. */
 function checkQuery(plan: Plan, filter: unknown, sorts: NoteSort[], groupBy: { property: string; dateBucket?: string | null } | null) {
   const count = { n: 0 };
   const walk = (tree: unknown, depth: number) => {
@@ -1205,8 +1101,6 @@ function checkQuery(plan: Plan, filter: unknown, sorts: NoteSort[], groupBy: { p
   }
 }
 
-/** A condition's value has the shape its op takes, and names options that
- *  exist, as the core refuses otherwise. */
 function checkConditionValue(property: NoteProperty | string, name: string, op: string, value: unknown, today: string) {
   const kind = family(property);
   const positive = NEGATIONS[op] ?? op;
@@ -1247,7 +1141,6 @@ function checkConditionValue(property: NoteProperty | string, name: string, op: 
       return;
     case "list": {
       const relation = typeof property !== "string" && property.type === "relation";
-      // Options must exist; a relation's pages and a tag are free text.
       const each = relation || property === "tags"
         ? (item: unknown) => { if (typeof item !== "string") throw new Error(`${op} on ${name} takes text`); }
         : option;
@@ -1258,7 +1151,6 @@ function checkConditionValue(property: NoteProperty | string, name: string, op: 
   }
 }
 
-/** Whether one row matches a filter tree. */
 function matches(plan: Plan, row: MockPage, tree: unknown, depth = 0, count = { n: 0 }): boolean {
   const node = tree as Record<string, unknown>;
   for (const key of ["and", "or"] as const) {
@@ -1320,7 +1212,6 @@ function matches(plan: Plan, row: MockPage, tree: unknown, depth = 0, count = { 
       case "state": result = choice(note.state); break;
       case "project": result = choice(note.workspaceId); break;
       case "tags": {
-        // Tag values read as stored tags are kept: trimmed, without `#`, folded.
         const tag = (raw: unknown) => String(raw).trim().replace(/^#+/, "").toLowerCase();
         const wanted = Array.isArray(value) ? value.map(tag) : tag(value);
         result = positive === "isNotEmpty" ? note.tags.length > 0 : positive === "contains" ? note.tags.includes(wanted as string) : (wanted as string[]).some(item => note.tags.includes(item));
@@ -1348,7 +1239,6 @@ function matches(plan: Plan, row: MockPage, tree: unknown, depth = 0, count = { 
   return result !== negate;
 }
 
-/** A sort key as the core's SQL computes it; null is an empty value. */
 function sortKey(plan: Plan, row: MockPage, id: string): Cell {
   const property = resolveProperty(plan, id);
   const note = row.note;
@@ -1375,7 +1265,6 @@ function sortKey(plan: Plan, row: MockPage, id: string): Cell {
   throw new Error(`${property.name} holds a list and cannot be sorted`);
 }
 
-/** The core's `date_v`: a datetime's UTC instant, a date's UTC day. */
 function dateKey(property: NoteProperty, cell: unknown): string | null {
   const start = (cell as { start?: string } | undefined)?.start;
   if (!start) return null;
@@ -1385,8 +1274,6 @@ function dateKey(property: NoteProperty, cell: unknown): string | null {
   return property.dateFormat === "datetime" ? iso : iso.slice(0, 10);
 }
 
-/** Text in code point order, which is the core's UTF-8 byte order; plain
- *  `<` compares UTF-16 units and puts an emoji before U+E000 to U+FFFF. */
 function compareText(x: string, y: string): number {
   const [a, b] = [Array.from(x), Array.from(y)];
   for (let index = 0; index < Math.min(a.length, b.length); index++) {
@@ -1409,8 +1296,6 @@ function compareKeys(left: Cell[], right: Cell[], descending: boolean[], a: Note
   return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
 }
 
-/** URL-safe base64 of UTF-8, as the core writes a cursor: a title key in any
- *  script survives, where `btoa` alone takes only Latin-1. */
 function base64Url(text: string): string {
   let binary = "";
   for (const byte of new TextEncoder().encode(text)) binary += String.fromCharCode(byte);
@@ -1425,7 +1310,7 @@ function decodeCursor(cursor: string, sorts: number): { k: Cell[]; u: string; i:
   try {
     const body = JSON.parse(fromBase64Url(cursor));
     if (Array.isArray(body.k) && body.k.length === sorts && typeof body.u === "string" && typeof body.i === "string") return body;
-  } catch { /* fall through */ }
+  } catch { }
   throw new Error("this cursor does not belong to this query");
 }
 
@@ -1486,7 +1371,6 @@ function buckets(plan: Plan, rows: MockPage[], group: { property: string; dateBu
   return fixed && none ? out : out.filter(entry => entry.key !== "" || entry.count > 0);
 }
 
-/** A row with the cells of the properties its database still has. */
 function rowOf(page: MockPage, database: MockPage): DatabaseRow {
   const properties = database.database!.properties;
   return { note: clone(page.note), values: Object.fromEntries(Object.entries(page.values ?? {}).filter(([prop]) => prop in properties).map(([prop, value]) => [prop, clone(value)])) };
@@ -1527,5 +1411,4 @@ export function mockQueryDatabase(params: QueryDatabaseParams): DatabaseQueryRes
   return result;
 }
 
-// Last, so every table and constant the seed reads is defined.
 seed();

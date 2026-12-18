@@ -1,7 +1,3 @@
-//! The notes tools against a real daemon: a chat's helper reaches the URL it
-//! was launched with and can write notes. Its own test binary, because the
-//! notes route serves whichever core the process installed.
-
 use bridged::{Daemon, DaemonConfig};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -28,7 +24,6 @@ fn seed(data_dir: &Path) {
     .unwrap();
 }
 
-/// One HTTP request to the URL a helper was given; returns status and JSON body.
 fn request(url: &str, method: &str, token: &str, body: &Value) -> (u16, Value) {
     let rest = url.strip_prefix("http://").expect("an http URL");
     let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
@@ -67,7 +62,6 @@ fn the_daemon_serves_notes_tools_on_its_own_listener() {
     let serve_daemon = daemon.clone();
     let accept_loop = std::thread::spawn(move || bridged::serve(&serve_daemon, listener).expect("accept loop serves"));
 
-    // Exactly what a chat's tool server receives at launch.
     let env = bridge_core::notes::tool::launch_env("chat-1");
     let url = env.iter().find(|(key, _)| key == bridge_core::notes::tool::ENV_URL).map(|(_, value)| value.clone()).expect("a notes URL");
     let token = env.iter().find(|(key, _)| key == bridge_core::notes::tool::ENV_TOKEN).map(|(_, value)| value.clone()).expect("a notes token");

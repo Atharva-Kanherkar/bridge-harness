@@ -5,9 +5,6 @@ import { languageFromPath } from "./highlight";
 
 describe("glyphFor", () => {
   it("routes a file through languageFromPath rather than its own extension table", () => {
-    // The point of the shared detection path: if the glyph and the
-    // highlighter can disagree, the tree starts lying about what a file is.
-    // `.mts` is only TypeScript because `LANG_ALIASES` says so.
     expect(languageFromPath("src/thing.mts")).toBe("typescript");
     expect(glyphFor("src/thing.mts")).toEqual(glyphFor("src/thing.ts"));
     expect(glyphFor("src/App.tsx")).toEqual(glyphFor("src/api.ts"));
@@ -21,8 +18,6 @@ describe("glyphFor", () => {
   });
 
   it("prefers a filename role over the file's grammar", () => {
-    // package.json and package-lock.json are both JSON; only one is worth
-    // opening, and the tree should say so.
     expect(glyphFor("package.json").Icon).toBe(Package);
     expect(glyphFor("package-lock.json").Icon).toBe(FileLock);
     expect(glyphFor("bun.lock").Icon).toBe(FileLock);
@@ -40,7 +35,7 @@ describe("glyphFor", () => {
   });
 
   it("covers extensions that have no grammar but an obvious role", () => {
-    expect(languageFromPath("assets/logo.png")).toBe(""); // no grammar
+    expect(languageFromPath("assets/logo.png")).toBe("");
     expect(glyphFor("assets/logo.png").Icon).not.toBe(FileText);
     expect(glyphFor("data/rows.csv").Icon).not.toBe(FileText);
   });
@@ -62,9 +57,6 @@ describe("glyphFor", () => {
   });
 
   it("is not used for directories — those carry a folder glyph in the row", () => {
-    // Guard on intent: `glyphFor` takes a file path only, and a directory
-    // named like a file must not silently acquire a code glyph in the tree.
-    // The tree passes directories through `Folder`/`FolderOpen` instead.
     expect(Folder).toBeTruthy();
     expect(glyphFor("src/components").Icon).toBe(FileText);
   });

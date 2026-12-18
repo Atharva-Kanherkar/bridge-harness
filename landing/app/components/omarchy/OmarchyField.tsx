@@ -3,13 +3,6 @@
 import { useEffect, useRef } from "react";
 import { OMARCHY_CHANGE_EVENT } from "../../lib/omarchySkin";
 
-/*
- * omarchy.org's backdrop, in Bridge's hero: a field of square pixels, dense at
- * the edges and thinning toward the copy, a few cells lit in the theme's
- * accent and a handful flickering. It replaces the round dot lattice only in
- * Omarchy mode, reads its colours from the live tokens, and repaints when the
- * theme changes. Reduced motion keeps the field and drops the flicker.
- */
 const PITCH = 18;
 const CELL = 9;
 
@@ -54,8 +47,6 @@ export default function OmarchyField() {
       const cy = box.height * 0.36;
       for (let y = 0; y < box.height; y += PITCH) {
         for (let x = 0; x < box.width; x += PITCH) {
-          // Distance from the copy: 0 at its centre, 1 at the edge of an ellipse around it.
-          // Nothing lands inside the clear zone, and density ramps up toward the edges.
           const d = Math.hypot((x - cx) / Math.max(cx * 0.92, 340), (y - cy) / (box.height * 0.5));
           const density = Math.min(1, Math.max(0, (d - 0.62) / 0.5)) ** 1.4 * 0.85;
           if (Math.random() > density) continue;

@@ -7,11 +7,8 @@ import { friendlyError } from "../../errors";
 import { Button } from "@/components/ui/button";
 
 type Props = { layout: MenuBarLayoutToken[][]; busy: boolean; onSave: (layout: MenuBarLayoutToken[][]) => Promise<void> };
-/** Pasted text that is not a layout; a JSON parser's position report says nothing a person can use. */
 const UNREADABLE_LAYOUT = "That text isn't a layout. Use Copy layout to get one.";
 
-// A bounded token compositor, following CodexBar's array-of-lines model.
-// Layout content is data: it never evaluates scripts or provider expressions.
 export function MenuBarLayoutEditor({ layout, busy, onSave }: Props) {
   const [draft, setDraft] = useState(layout);
   const [activeLine, setActiveLine] = useState(0);
@@ -34,8 +31,6 @@ export function MenuBarLayoutEditor({ layout, busy, onSave }: Props) {
     }));
   }
   const applicable = dirty && (draft.length === 0 || draft.flat().some(token => token !== "space" && token !== "dot"));
-  // Rows of the surrounding settings group, built from the kit's controls, so
-  // the editor reads as part of the page rather than a tool pasted into it.
   return <>
     <SettingsBlockRow label="Start from" description={`${customActive ? "Custom layout is active." : "Standard display is active."} Edit the items below, then Apply layout.`}>
       <div className="flex flex-wrap gap-2">

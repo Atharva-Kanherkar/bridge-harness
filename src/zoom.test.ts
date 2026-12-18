@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-// The zoom arithmetic is pure and needs no webview; the mutation path at the
-// bottom dispatches a DOM event to announce the level, which does. The point of
-// most of these is that a step is *small*: the bug they guard is the one where
-// a single press jumped a fifth of the window and a single pinch jumped to 360%.
 
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -23,7 +19,6 @@ import {
   ZOOM_STORAGE_KEY,
 } from "./zoom";
 
-/** A storage double, so the persistence tests never touch the real one. */
 function storage(seed: Record<string, string> = {}) {
   const map = new Map(Object.entries(seed));
   return {
@@ -35,7 +30,6 @@ function storage(seed: Record<string, string> = {}) {
 
 describe("the zoom ladder", () => {
   it("takes a tenth on the first press, not a fifth", () => {
-    // The literal that matters. Tauri's polyfill stepped a flat 0.2.
     expect(zoomIn(ACTUAL_SIZE)).toBe(1.1);
     expect(zoomOut(ACTUAL_SIZE)).toBe(0.9);
   });
@@ -43,7 +37,6 @@ describe("the zoom ladder", () => {
   it("gets coarser the further you go, so a step still reads as a step", () => {
     const above = ZOOM_STEPS.filter(step => step > ACTUAL_SIZE);
     const gaps = above.map((step, index) => step - (index === 0 ? ACTUAL_SIZE : above[index - 1]));
-    // The first press is a tenth, the last is a whole 100%.
     expect(gaps[0]).toBeCloseTo(0.1, 5);
     expect(gaps[gaps.length - 1]).toBeGreaterThan(gaps[0]);
     for (let index = 1; index < gaps.length; index += 1) {
@@ -73,9 +66,6 @@ describe("the zoom ladder", () => {
   });
 
   it("lands back where it started after a long in, out, in", () => {
-    // The polyfill kept a running float and added 0.2 each time. Moving by
-    // index means there is no total to drift. Four each way stays clear of both
-    // ends, which the clamp test above covers.
     let level = ACTUAL_SIZE;
     for (let i = 0; i < 4; i += 1) level = zoomIn(level);
     expect(level).toBe(1.75);
@@ -87,7 +77,6 @@ describe("the zoom ladder", () => {
     let level = ACTUAL_SIZE;
     for (let i = 0; i < 100; i += 1) level = zoomIn(level);
     for (let i = 0; i < 100; i += 1) level = zoomOut(level);
-    // Ends included: the clamp has to be lossless in the other direction too.
     expect(level).toBe(ZOOM_STEPS[0]);
     for (let i = 0; i < 100; i += 1) level = zoomIn(level);
     expect(level).toBe(ZOOM_STEPS[ZOOM_STEPS.length - 1]);
@@ -110,7 +99,6 @@ describe("the zoom ladder", () => {
 
 describe("charging a pinch against the ladder", () => {
   it("spends one rung on a whole gesture, however many events it arrives in", () => {
-    // The reported bug: eight events at a flat 0.2 each reached 360%.
     let pending = 0;
     let rungs = 0;
     for (let event = 0; event < 8; event += 1) {
@@ -122,7 +110,6 @@ describe("charging a pinch against the ladder", () => {
   });
 
   it("ignores travel too small to be a gesture", () => {
-    // Ordinary scrolling must never zoom.
     expect(chargeWheel(0, -1).rungs).toBe(0);
     expect(chargeWheel(0, 1).rungs).toBe(0);
   });
@@ -154,7 +141,6 @@ describe("remembering the level", () => {
   it("survives a relaunch", () => {
     const store = storage();
     writeZoom(1.5, store);
-    // A fresh read is a fresh process, which is the whole point.
     expect(readZoom(storage({ [ZOOM_STORAGE_KEY]: store.read(ZOOM_STORAGE_KEY)! }))).toBe(1.5);
   });
 
@@ -178,14 +164,6 @@ describe("remembering the level", () => {
   });
 });
 
-// The mutation path, with Tauri's command behind a promise we control. The
-// regression these guard: a level reserved only after the apply resolves, so a
-// second command arriving in the meantime re-requested the same rung and the
-// user saw one step where they asked for two.
-//
-// This project's jsdom does not provide localStorage, though the webview does.
-// Installing a double makes the module's default storage resolve to it, which is
-// the same injection missionControlSettings.test.ts does by parameter.
 function installStorage(): Map<string, string> {
   const map = new Map<string, string>();
   Object.defineProperty(globalThis, "localStorage", {
@@ -203,9 +181,6 @@ function installStorage(): Map<string, string> {
   return map;
 }
 
-// A command that holds at the webview until the test lets it through. The gate
-// stays open once opened, because a queued apply only starts after the one
-// before it settles and would otherwise wait on a gate nobody holds.
 async function withMockedInvoke() {
   vi.resetModules();
   const store = installStorage();
@@ -230,19 +205,14 @@ async function withMockedInvoke() {
 
 describe("serializing the level", () => {
   it("composes two zoom-ins that overlap, instead of collapsing to one", async () => {
-    // The regression: a level reserved only after the apply resolves, so the
-    // second command re-requested the same rung and one step was lost.
     const zoom = await withMockedInvoke();
 
-    // Neither awaited: the second lands while the first is still in flight,
-    // which is a key repeat or a second threshold inside one pinch.
     const first = zoom.nudgeZoom(1);
     const second = zoom.nudgeZoom(1);
     zoom.openGate();
     await Promise.all([first, second]);
 
     expect(zoom.calls).toEqual([1.1, 1.25]);
-    // The intent is persisted before the apply, so it survives either way.
     expect(zoom.store.get(ZOOM_STORAGE_KEY)).toBe("1.25");
   });
 
@@ -254,7 +224,6 @@ describe("serializing the level", () => {
     zoom.openGate();
     await Promise.all([first, second]);
 
-    // Both applies ran, in order, and the second is where the webview ends up.
     expect(zoom.calls).toEqual([1.1, 1.25]);
     expect(settled).toEqual([1.1, 1.25]);
   });
@@ -283,10 +252,8 @@ describe("serializing the level", () => {
     }));
     const zoom = await import("./zoom");
 
-    // The first apply fails, so the webview is still at 100%.
     await expect(zoom.nudgeZoom(1)).resolves.toBe(1);
     expect(store.get(ZOOM_STORAGE_KEY)).toBe("1");
-    // The next command starts from 100%, not from the 110% that never arrived.
     await expect(zoom.nudgeZoom(1)).resolves.toBe(1.1);
     expect(calls).toEqual([1.1, 1.1]);
   });
@@ -302,9 +269,9 @@ describe("serializing the level", () => {
     }));
     const zoom = await import("./zoom");
 
-    await zoom.nudgeZoom(1);          // 1.1, fine
-    await expect(zoom.nudgeZoom(1)).resolves.toBe(1.1); // 1.25, fails
-    await expect(zoom.nudgeZoom(1)).resolves.toBe(1.1); // and the next still runs
+    await zoom.nudgeZoom(1);
+    await expect(zoom.nudgeZoom(1)).resolves.toBe(1.1);
+    await expect(zoom.nudgeZoom(1)).resolves.toBe(1.1);
   });
 });
 

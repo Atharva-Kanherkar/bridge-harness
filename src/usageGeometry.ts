@@ -1,17 +1,8 @@
 import type { UsageResolution, UsageSummaryResult } from "./types";
 import { buildUsageReport, chartY, periodKey, type ChartGeometry, type HarnessReport, type ModelReport, type PeriodReport, type UsageMetric, type UsageReport } from "./usageReport";
 
-// Pure geometry for the switchable Usage layouts (testing/feat-usage-layouts.md).
-// Every helper reads a `UsageReport` that `buildUsageReport` already built, so
-// the layouts differ only in how they draw the same numbers. Nothing here
-// smooths a series, invents a value, or adds reasoning to processed tokens.
-
-// ---------------------------------------------------------------------------
-// Metric accessors
-
 export type TokenKind = "cacheReadTokens" | "cacheWriteTokens" | "uncachedInputTokens" | "outputTokens";
 
-/** The four parts of processed tokens, in the order the layouts draw them. */
 export const TOKEN_KINDS: readonly { key: TokenKind; label: string }[] = [
   { key: "cacheReadTokens", label: "Cache read" },
   { key: "cacheWriteTokens", label: "Cache write" },
@@ -39,22 +30,16 @@ export function periodHarnessValue(period: PeriodReport, harness: string, metric
   return (metric === "cost" ? period.costByHarness[harness] : period.tokensByHarness[harness]) ?? 0;
 }
 
-/** Harnesses largest first by the displayed metric; the set itself never depends on it. */
 export function harnessesByMetric(report: UsageReport, metric: UsageMetric): HarnessReport[] {
   return [...report.harnesses].sort((a, b) => harnessValue(b, metric) - harnessValue(a, metric) || a.harness.localeCompare(b.harness));
 }
 
-/** One harness's models, largest first by the displayed metric. */
 export function modelsOf(report: UsageReport, harness: string, metric: UsageMetric): ModelReport[] {
   return report.models.filter(model => model.harness === harness).sort((a, b) => modelValue(b, metric) - modelValue(a, metric) || a.model.localeCompare(b.model));
 }
 
-// ---------------------------------------------------------------------------
-// Lines and axes
-
 const fixed = (value: number) => Number(value.toFixed(2)).toString();
 
-/** Straight segments between the real points. A line that curves would draw values the data never had. */
 export function straightPaths(values: readonly number[], max: number, geometry: ChartGeometry): { line: string; area: string } {
   if (values.length === 0) return { line: "", area: "" };
   const baseline = fixed(geometry.height);
@@ -67,7 +52,6 @@ export function straightPaths(values: readonly number[], max: number, geometry: 
   return { line, area: `${line} L${geometry.width},${baseline} L0,${baseline} Z` };
 }
 
-/** Up to `target` evenly spaced indices, always including the first and last. */
 export function evenTicks(count: number, target = 5): number[] {
   if (count <= 0) return [];
   if (count === 1) return [0];
@@ -76,18 +60,13 @@ export function evenTicks(count: number, target = 5): number[] {
   return [...new Set(ticks)];
 }
 
-/** Horizontal position of a period on a dense axis, as a 0–1 fraction. */
 export function axisFraction(index: number, count: number): number {
   return count <= 1 ? 0.5 : index / (count - 1);
 }
 
-// ---------------------------------------------------------------------------
-// Stacked columns
-
 export interface StackSegment { harness: string; value: number; start: number; end: number }
 export interface StackColumn { period: string; total: number; segments: StackSegment[] }
 
-/** Per period, the harnesses stacked bottom-up in the given order. `end` of the last segment is the period total. */
 export function stackColumns(periods: readonly PeriodReport[], harnesses: readonly string[], metric: UsageMetric): StackColumn[] {
   return periods.map(period => {
     let running = 0;
@@ -102,9 +81,6 @@ export function stackColumns(periods: readonly PeriodReport[], harnesses: readon
   });
 }
 
-// ---------------------------------------------------------------------------
-// Treemap
-
 export interface Rect { x: number; y: number; w: number; h: number }
 export interface Tile<T> extends Rect { item: T; value: number }
 
@@ -115,7 +91,6 @@ function worstRatio(areas: readonly number[], side: number): number {
   return Math.max((side * side * most) / (sum * sum), (sum * sum) / (side * side * least));
 }
 
-/** Squarified treemap (Bruls, Huizing, van Wijk): areas proportional to value, tiles as square as the row allows. */
 export function squarify<T>(items: readonly { item: T; value: number }[], rect: Rect): Tile<T>[] {
   const positive = items.filter(entry => entry.value > 0).sort((a, b) => b.value - a.value);
   const total = positive.reduce((sum, entry) => sum + entry.value, 0);
@@ -130,7 +105,6 @@ export function squarify<T>(items: readonly { item: T; value: number }[], rect: 
     while (count < rest.length && worstRatio(rest.slice(0, count + 1).map(entry => entry.area), side) <= worstRatio(rest.slice(0, count).map(entry => entry.area), side)) count += 1;
     const row = rest.slice(0, count);
     const rowArea = row.reduce((sum, entry) => sum + entry.area, 0);
-    // The last row takes whatever is left so floating error never leaves a sliver.
     const last = count === rest.length;
     if (w >= h) {
       const width = last ? w : rowArea / h;
@@ -158,7 +132,6 @@ export function squarify<T>(items: readonly { item: T; value: number }[], rect: 
 
 export interface TreemapGroup { harness: string; rect: Rect; tiles: Tile<ModelReport>[] }
 
-/** Harnesses first, then each harness's models inside its own rectangle. */
 export function treemap(report: UsageReport, metric: UsageMetric, rect: Rect): TreemapGroup[] {
   const groups = squarify(harnessesByMetric(report, metric).map(entry => ({ item: entry.harness, value: harnessValue(entry, metric) })), rect);
   return groups.map(group => ({
@@ -168,9 +141,6 @@ export function treemap(report: UsageReport, metric: UsageMetric, rect: Rect): T
   }));
 }
 
-// ---------------------------------------------------------------------------
-// Flow
-
 export interface FlowNode {
   id: string;
   column: number;
@@ -178,11 +148,8 @@ export interface FlowNode {
   value: number;
   harness: string | null;
   kind: TokenKind | null;
-  /** The model behind a model node; null for harness and kind nodes and for a merged `N more` node. */
   model: ModelReport | null;
-  /** Token kinds carried by a model node, summed when several small models share one node. */
   kinds: Record<TokenKind, number> | null;
-  /** How many models a model node stands for: 1, or more for a merged node. */
   models: number;
   y: number;
   height: number;
@@ -205,13 +172,6 @@ function kindsOf(model: ModelReport): Record<TokenKind, number> {
   return { cacheReadTokens: model.cacheReadTokens, cacheWriteTokens: model.cacheWriteTokens, uncachedInputTokens: model.uncachedInputTokens, outputTokens: model.outputTokens };
 }
 
-/**
- * Harness → model → token kind in token mode; harness → model in cost mode,
- * because a bucket's cost is not split by token kind. A link's height at each
- * end is its share of that node, so every node is exactly filled by its links.
- * A harness shows its largest `maxModels` models; the rest share one
- * `N more` node, so a long tail cannot shrink every band to a hairline.
- */
 export function flowLayout(report: UsageReport, metric: UsageMetric, options: { height: number; padding: number; minNode: number; maxModels?: number }): FlowLayout {
   const maxModels = Math.max(1, options.maxModels ?? Number.POSITIVE_INFINITY);
   const harnessNodes: FlowNode[] = [];
@@ -222,7 +182,6 @@ export function flowLayout(report: UsageReport, metric: UsageMetric, options: { 
     if (value <= 0) continue;
     harnessNodes.push({ id: `h:${entry.harness}`, column: 0, label: entry.harness, value, harness: entry.harness, kind: null, model: null, kinds: null, models: 0, y: 0, height: 0 });
     const models = modelsOf(report, entry.harness, metric).filter(model => modelValue(model, metric) > 0);
-    // Merging one model into "1 more" would hide a name to save nothing.
     const shown = models.length > maxModels ? models.slice(0, maxModels - 1) : models;
     for (const model of shown) {
       const id = `m:${model.harness}:${model.model}`;
@@ -269,7 +228,6 @@ export function flowLayout(report: UsageReport, metric: UsageMetric, options: { 
 
   const byId = new Map(columns.flat().map(node => [node.id, node]));
   const links: FlowLink[] = raw.map(link => ({ ...link, sourceY: 0, sourceHeight: 0, targetY: 0, targetHeight: 0 }));
-  // Stack each node's links in the order of the node at the other end, so bands leave and arrive without crossing inside a node.
   for (const node of byId.values()) {
     let out = node.y;
     for (const link of links.filter(entry => entry.source === node.id).sort((a, b) => byId.get(a.target)!.y - byId.get(b.target)!.y)) {
@@ -287,11 +245,6 @@ export function flowLayout(report: UsageReport, metric: UsageMetric, options: { 
   return { nodes: columns.flat(), links, columns: columns.length, height };
 }
 
-/**
- * Label positions for a column of nodes: each label stays as close to its
- * node's centre as it can while keeping `gap` from its neighbours and staying
- * inside [top, bottom]. Input and output are in node order, top to bottom.
- */
 export function spreadLabels(centers: readonly number[], gap: number, top: number, bottom: number): number[] {
   const placed = [...centers];
   for (let index = 0; index < placed.length; index += 1) {
@@ -303,22 +256,16 @@ export function spreadLabels(centers: readonly number[], gap: number, top: numbe
   return placed;
 }
 
-/** A band from one node's right edge to another's left edge, each end as tall as its share of that node. */
 export function flowBandPath(link: FlowLink, x0: number, x1: number): string {
   const mid = (x0 + x1) / 2;
   const { sourceY: a, sourceHeight: ah, targetY: b, targetHeight: bh } = link;
   return `M${fixed(x0)},${fixed(a)} C${fixed(mid)},${fixed(a)} ${fixed(mid)},${fixed(b)} ${fixed(x1)},${fixed(b)} L${fixed(x1)},${fixed(b + bh)} C${fixed(mid)},${fixed(b + bh)} ${fixed(mid)},${fixed(a + ah)} ${fixed(x0)},${fixed(a + ah)} Z`;
 }
 
-// ---------------------------------------------------------------------------
-// Calendar
-
-/** Monday is 0. The day is parsed as UTC so the local zone cannot move it across midnight. */
 export function mondayIndex(day: string): number {
   return (new Date(`${day.slice(0, 10)}T00:00:00Z`).getUTCDay() + 6) % 7;
 }
 
-/** Rows of seven Monday-first slots covering every day in order; slots outside the window are null. */
 export function calendarWeeks(days: readonly string[]): (number | null)[][] {
   if (days.length === 0) return [];
   const lead = mondayIndex(days[0]);
@@ -329,12 +276,6 @@ export function calendarWeeks(days: readonly string[]): (number | null)[][] {
   return weeks;
 }
 
-/**
- * The calendar's own axis: the window's periods plus every bucket key that
- * fell outside them (a zone edge, which `buildUsageReport` keeps rather than
- * drops), so each counted bucket has a cell to click. Days are filled densely
- * so the Monday-first grid keeps its shape; hours are merged in order.
- */
 export function calendarAxis(periods: readonly string[], keys: readonly string[], resolution: UsageResolution): string[] {
   const known = new Set(periods);
   const extra = [...new Set(keys.filter(key => !known.has(key)))];
@@ -350,17 +291,14 @@ export function calendarAxis(periods: readonly string[], keys: readonly string[]
   return dense;
 }
 
-/** The bucket keys a summary carries, in the form `periodKey` gives them. */
 export function bucketKeys(summary: Pick<UsageSummaryResult, "buckets" | "resolution">): string[] {
   return summary.buckets.map(bucket => periodKey(bucket, summary.resolution));
 }
 
-/** An inclusive index range, whichever end was picked first. */
 export function orderedRange(anchor: number, end: number): [number, number] {
   return anchor <= end ? [anchor, end] : [end, anchor];
 }
 
-/** The report for a sub-range of the window, rebuilt from the buckets in it; `null` is the whole window. */
 export function scopeReport(summary: Pick<UsageSummaryResult, "buckets" | "resolution">, periods: readonly string[], range: [number, number] | null): { report: UsageReport; periods: string[] } {
   if (!range) return { report: buildUsageReport(summary, periods), periods: [...periods] };
   const [from, to] = range;

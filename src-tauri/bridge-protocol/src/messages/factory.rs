@@ -1,18 +1,6 @@
-//! Bridge Factory: initiatives, runs, Blueprint revisions, tasks and decisions.
-//!
-//! Every record belongs to one owner (a person, team or organization, the
-//! Bridge Cloud owner shape) and carries that owner's organization when it has
-//! one. The daemon resolves the owner; a client never names it.
-//!
-//! Models propose and Rust decides: these payloads carry what a person asks
-//! for, and the daemon's state machine accepts or refuses it. Free-form model
-//! text never reaches this surface.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// A closed set of wire strings. The same string is stored in SQLite, so a
-/// value read back from disk parses with [`parse`](FactoryRunStage::parse).
 macro_rules! wire_enum {
     ($(#[$meta:meta])* $name:ident { $($(#[$vmeta:meta])* $variant:ident => $text:literal),+ $(,)? }) => {
         $(#[$meta])*
@@ -22,7 +10,6 @@ macro_rules! wire_enum {
         }
 
         impl $name {
-            /// Every value, in order.
             pub const ALL: &'static [$name] = &[$($name::$variant),+];
 
             pub const fn as_str(self) -> &'static str {
@@ -46,35 +33,20 @@ macro_rules! wire_enum {
 }
 
 wire_enum! {
-    /// How much a run may do without a person. Ordered: L0 asks for every
-    /// step, L4 may merge on its own. A run's tier never exceeds its policy
-    /// ceiling, and only a person raises it.
     FactoryAutonomyTier {
-        /// Suggest only: every step waits for a person.
         L0 => "l0",
-        /// Builds and opens draft pull requests; a person approves each stage.
         L1 => "l1",
-        /// Moves between stages on its own; a person approves the Blueprint
-        /// and every merge.
         L2 => "l2",
-        /// Merges low-risk tasks that passed verification.
         L3 => "l3",
-        /// Merges anything its policy allows.
         L4 => "l4",
     }
 }
 
 wire_enum! {
-    /// Where a run is in its life. Stages only move forward, except that
-    /// verification can send a run back to build.
     FactoryRunStage {
-        /// The goal is being clarified.
         Shaping => "shaping",
-        /// Optional: several prototype takes are being compared.
         Prototyping => "prototyping",
-        /// A Blueprint is drafted and waits for approval.
         Blueprint => "blueprint",
-        /// Tasks from the approved Blueprint are being built.
         Build => "build",
         Verify => "verify",
         Integrate => "integrate",
@@ -83,20 +55,16 @@ wire_enum! {
 }
 
 wire_enum! {
-    /// Whether a run is moving, independent of its stage.
     FactoryRunOverlay {
         Running => "running",
         Paused => "paused",
-        /// Stopped by a person. Terminal.
         Stopped => "stopped",
-        /// Failed for good. Terminal.
         Failed => "failed",
     }
 }
 
 wire_enum! {
     FactoryTaskState {
-        /// Waiting on tasks it depends on.
         Pending => "pending",
         Ready => "ready",
         Running => "running",
@@ -109,7 +77,6 @@ wire_enum! {
 }
 
 wire_enum! {
-    /// How much damage a task could do. Ordered from least to most.
     FactoryRiskClass {
         Low => "low",
         Medium => "medium",
@@ -119,33 +86,17 @@ wire_enum! {
 }
 
 wire_enum! {
-    /// Where a Factory task runs.
     FactorySandboxProvider {
-        /// A local microVM run by microsandbox (`msb`) on Apple Silicon or
-        /// Linux with KVM: root and open internet inside, private networks,
-        /// the host and cloud metadata refused at the edge. The repository
-        /// goes in and the task branch comes out as git bundles; injected
-        /// secrets stay on the host as placeholders.
         Microsandbox => "microsandbox",
-        /// A rootless Docker or Podman container with no host mounts and
-        /// default-deny egress through Bridge's egress proxy.
         Container => "container",
-        /// An E2B Firecracker microVM, configured by
-        /// `BRIDGE_FACTORY_E2B_API_KEY` (and `_API_URL` for a self-hosted
-        /// control plane). The repository goes in and the task branch comes
-        /// out as git bundles; no token enters the VM.
         E2b => "e2b",
-        /// A plain git worktree on the host. No egress control, so only for a
-        /// person's own runs at L0 or L1, by explicit choice.
         LocalWorktree => "localWorktree",
     }
 }
 
 wire_enum! {
     FactoryRevisionKind {
-        /// One of several optional prototype takes. Never approved.
         PrototypeTake => "prototypeTake",
-        /// A Blueprint. One per run is approved, and its SHA-256 is pinned.
         Blueprint => "blueprint",
     }
 }
@@ -157,9 +108,7 @@ wire_enum! {
     }
 }
 
-/// The longest initiative or run title, in characters.
 pub const MAX_FACTORY_TITLE_CHARS: usize = 160;
-/// The longest initiative goal, in characters.
 pub const MAX_FACTORY_GOAL_CHARS: usize = 4000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -191,14 +140,10 @@ pub struct FactoryRun {
     pub autonomy_tier: FactoryAutonomyTier,
     pub stage: FactoryRunStage,
     pub overlay: FactoryRunOverlay,
-    /// The approved Blueprint revision, once one is approved.
     pub blueprint_revision_id: Option<String>,
-    /// The approved Blueprint's SHA-256, pinned at approval.
     pub blueprint_sha256: Option<String>,
     pub runner_id: Option<String>,
-    /// SHA-256 of the effective policy the run started under.
     pub policy_hash: String,
-    /// The highest tier that policy allows.
     pub autonomy_ceiling: FactoryAutonomyTier,
     pub budget_usd_cents: Option<i64>,
     pub budget_tokens: Option<i64>,
@@ -217,11 +162,8 @@ pub struct FactoryRevision {
     pub id: String,
     pub run_id: String,
     pub kind: FactoryRevisionKind,
-    /// The revision as a readable page.
     pub markdown: String,
-    /// The validated document as canonical JSON (sorted keys, no whitespace).
     pub structured_json: String,
-    /// Lowercase hex SHA-256 of `structured_json`.
     pub sha256: String,
     pub notes_page_id: Option<String>,
     pub approved_by: Option<String>,
@@ -235,7 +177,6 @@ pub struct FactoryTask {
     pub id: String,
     pub run_id: String,
     pub repo_id: Option<String>,
-    /// The task's key in the Blueprint, unique within the run.
     pub key: String,
     pub title: String,
     pub risk_class: FactoryRiskClass,
@@ -265,7 +206,6 @@ pub struct FactoryDecision {
     pub options: Vec<String>,
     pub recommended: Option<String>,
     pub required_role: Option<String>,
-    /// When not empty, only these people may answer.
     pub required_approvers: Vec<String>,
     pub snooze_until: Option<String>,
     pub answer: Option<String>,
@@ -273,9 +213,6 @@ pub struct FactoryDecision {
     pub answered_at: Option<String>,
     pub created_at: String,
 }
-
-// ---------------------------------------------------------------------------
-// Methods
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -335,7 +272,6 @@ pub struct RunStartParams {
     pub budget_tokens: Option<i64>,
 }
 
-/// One run, after a method changed it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FactoryRunResult {
@@ -362,7 +298,6 @@ pub struct RunGetResult {
 pub struct RunListParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initiative_id: Option<String>,
-    /// Include done, stopped and failed runs.
     #[serde(default)]
     pub include_finished: bool,
 }
@@ -396,8 +331,6 @@ pub struct RunStopParams {
 pub struct BlueprintApproveParams {
     pub run_id: String,
     pub revision_id: String,
-    /// The SHA-256 the person reviewed. Approval fails if the stored
-    /// Blueprint no longer hashes to it.
     pub expected_sha256: String,
 }
 
@@ -412,7 +345,6 @@ pub struct BlueprintApproveResult {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DecisionResolveParams {
     pub decision_id: String,
-    /// One of the decision's options.
     pub answer: String,
 }
 
@@ -422,15 +354,11 @@ pub struct DecisionResolveResult {
     pub decision: FactoryDecision,
 }
 
-/// `factory/sandbox_preflight` (1.86): what each sandbox provider can do on
-/// this machine. A question, never an attempt: nothing is audited.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SandboxPreflightParams {
-    /// Only this provider. Every provider when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<FactorySandboxProvider>,
-    /// Also say whether each provider is admitted for this run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
 }
@@ -439,19 +367,13 @@ pub struct SandboxPreflightParams {
 #[serde(rename_all = "camelCase")]
 pub struct SandboxPreflightResult {
     pub providers: Vec<FactorySandboxStatus>,
-    /// The provider auto mode would pick: the most isolated one that is
-    /// available and, with a `runId`, admitted for that run. Absent when no
-    /// provider qualifies; `recommendedReason` then says why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended: Option<FactorySandboxProvider>,
-    /// Why nothing is recommended, or why an explicit
-    /// `BRIDGE_FACTORY_SANDBOX_PROVIDER` choice was not honored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended_reason: Option<String>,
     pub egress_proxy: FactoryEgressProxyStatus,
     pub github_app: FactoryGithubAppStatus,
     pub snapshots: FactorySnapshotCacheStatus,
-    /// Ids of the sandboxes this process has running.
     pub live_sandboxes: Vec<String>,
 }
 
@@ -468,13 +390,10 @@ pub struct FactorySandboxStatus {
     pub rootless: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vm_isolated: Option<bool>,
-    /// Whether the provider holds a task to its egress policy at all.
     pub egress_enforced: bool,
     pub checks: Vec<FactorySandboxCheck>,
-    /// With a `runId`: whether that run may use this provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission: Option<FactorySandboxAdmission>,
-    /// Resource ceilings advertised by the provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<super::auto::SandboxCapabilities>,
 }
@@ -482,7 +401,6 @@ pub struct FactorySandboxStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FactorySandboxCheck {
-    /// A stable snake_case name, such as `engine_reachable`.
     pub name: String,
     pub ok: bool,
     pub detail: String,
@@ -492,7 +410,6 @@ pub struct FactorySandboxCheck {
 #[serde(rename_all = "camelCase")]
 pub struct FactorySandboxAdmission {
     pub admitted: bool,
-    /// The refusal's stable code, such as `local_worktree_tier`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -505,7 +422,6 @@ pub struct FactoryEgressProxyStatus {
     pub listening: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
-    /// Why it is not listening.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -513,9 +429,7 @@ pub struct FactoryEgressProxyStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FactoryGithubAppStatus {
-    /// Whether the app id, installation id and key file are all set.
     pub configured: bool,
-    /// Why a set configuration cannot be used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -523,14 +437,9 @@ pub struct FactoryGithubAppStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FactorySnapshotCacheStatus {
-    /// Snapshot images this process built or used.
     pub cached: u32,
-    /// How many it keeps before evicting the least recently used.
     pub capacity: u32,
 }
-
-// ---------------------------------------------------------------------------
-// Events: refetch hints, delivered live only.
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

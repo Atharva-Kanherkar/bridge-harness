@@ -1,17 +1,9 @@
-// How plain text is written into the page's Markdown. Tiptap escapes every
-// `* _ [ ] ~ \` and turns `& < >` into entities, so typing "Q&A" or
-// "snake_case" would put "Q&amp;A" and "snake\_case" in the file. Here a
-// character is escaped only where Markdown would otherwise read it as syntax,
-// so the file reads the way the words were typed.
-
 import type { Editor, JSONContent } from "@tiptap/core";
 import { INLINE_MATH } from "./blocks";
 
 const PUNCTUATION = /[!-/:-@[-`{-~]/;
 const WORD = /[\p{L}\p{N}]/u;
 
-/** Escape `text` so Markdown reads it back as the same characters.
- *  `lineStart` says the text begins a line of its block. */
 export function escapeText(text: string, lineStart: boolean): string {
   let out = "";
   for (let index = 0; index < text.length; index += 1) {
@@ -65,7 +57,6 @@ export function escapeText(text: string, lineStart: boolean): string {
 
 type Encode = (text: string, node: JSONContent, parent?: JSONContent) => string;
 
-/** Swap Tiptap's text encoding for `escapeText`. Code keeps its characters. */
 export function installMinimalEscaping(editor: Editor) {
   const manager = editor.markdown as unknown as { encodeTextForMarkdown?: Encode; codeTypes?: Set<string> } | undefined;
   if (!manager?.encodeTextForMarkdown) return;

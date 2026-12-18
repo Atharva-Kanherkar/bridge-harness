@@ -1,5 +1,3 @@
-//! Lean create and start over the daemon socket (issue #1040).
-
 use bridged::{Daemon, DaemonConfig};
 use serde_json::{json, Value};
 use std::error::Error;
@@ -172,8 +170,6 @@ fn lean_create_and_start_return_one_session_each() -> TestResult {
     running.stop()
 }
 
-/// The send path is measured per call. The lean methods are what the app
-/// calls now, so they leave the same `latency.rpc` rows the legacy ones do.
 #[test]
 fn lean_create_and_start_leave_send_path_latency_rows() -> TestResult {
     let running = RunningDaemon::start()?;
@@ -189,7 +185,6 @@ fn lean_create_and_start_leave_send_path_latency_rows() -> TestResult {
     )?;
     let session_id = create["result"]["session"]["id"].as_str().ok_or("no session id")?;
     client.call("sessions/start_chat_session", Some(json!({"sessionId": session_id})))?;
-    // A row is written after its response, before the next request is read.
     client.call("state/get_app_state", None)?;
     let methods: Vec<String> = {
         let db = running.daemon.core.db.lock().map_err(|_| "store lock poisoned")?;
@@ -206,8 +201,6 @@ fn lean_create_and_start_leave_send_path_latency_rows() -> TestResult {
     running.stop()
 }
 
-/// A 1.94 client, which knows nothing of prewarm, still creates and starts
-/// a chat: the create needs no `reservedId`.
 #[test]
 fn a_client_before_prewarm_creates_and_starts_a_chat() -> TestResult {
     let running = RunningDaemon::start()?;
@@ -228,8 +221,6 @@ fn a_client_before_prewarm_creates_and_starts_a_chat() -> TestResult {
     running.stop()
 }
 
-/// The prewarm methods validate their params against the contract, and a
-/// cancel of an id the daemon never issued does nothing.
 #[test]
 fn prewarm_methods_validate_their_params() -> TestResult {
     let running = RunningDaemon::start()?;
@@ -251,7 +242,6 @@ fn prewarm_methods_validate_their_params() -> TestResult {
     assert!(invalid(&snake), "{snake}");
     let cancel = client.call("sessions/cancel_chat_prewarm", Some(json!({"reservedId": "never-issued"})))?;
     assert_eq!(cancel["result"], json!({"cancelled": false}), "{cancel}");
-    // A reserved id the daemon never issued is ignored by the create.
     let create = client.call(
         "sessions/create_configured_chat_session",
         Some(json!({

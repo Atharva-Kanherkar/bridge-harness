@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "properties": {
     "sessionId": {
-      "description": "Optional because Bridge can still list global capabilities before a chat exists.",
       "type": [
         "string",
         "null"

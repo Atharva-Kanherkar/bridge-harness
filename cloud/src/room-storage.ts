@@ -1,15 +1,3 @@
-/**
- * Block storage in a page's `PageRoom` (A9): small key/value state that an
- * interactive block on the page keeps, per reader (`personal`) or for
- * everyone with access (`shared`). Rows live in the `storage` table that A0
- * pinned; this class only runs inside the room's transaction. Who may read or
- * write is decided by the Worker (`page-storage.ts`) before it gets here.
- *
- * Totals are kept as `meta` counters (`storage_bytes`, `storage_keys`,
- * `storage_personal:<personId>`) and moved by the exact difference on every
- * write, so a write never scans the table.
- */
-
 import type { Outcome } from "./room-comments";
 
 export type StorageScope = "personal" | "shared";
@@ -24,7 +12,6 @@ export const STORAGE_LIMITS = {
   snapshotBytes: 2 * 1024 * 1024,
 } as const;
 
-/** One row's place: `owner` is `''` for `shared` and the reader's person id for `personal`. */
 export interface StorageAddress {
   blockId: string;
   scope: StorageScope;
@@ -48,7 +35,6 @@ export interface StorageList {
   cursor: string | null;
 }
 
-/** Every `shared` row, block by block, or `tooLarge` past the snapshot cap. */
 export type StorageSnapshot = { tooLarge: false; blocks: Record<string, Record<string, string>> } | { tooLarge: true; bytes: number };
 
 const encoder = new TextEncoder();
@@ -90,7 +76,6 @@ export class StorageStore {
     );
   }
 
-  /** `ifRev` 0 means the key must not exist; any other value must equal its rev. */
   private conflict(existing: Row | null, ifRev: number | null) {
     if (ifRev === null) return null;
     const current = existing?.rev ?? 0;
@@ -154,7 +139,6 @@ export class StorageStore {
     return { ok: true, deleted: true };
   }
 
-  /** Keys after `cursor` in byte order, optionally starting with `prefix`. */
   list(blockId: string, scope: StorageScope, owner: string, prefix: string, cursor: string | null, limit: number): StorageList {
     const rows = this.sql
       .exec<StorageItem>(
@@ -175,7 +159,6 @@ export class StorageStore {
     return { items, cursor: more ? (items[items.length - 1]?.key ?? null) : null };
   }
 
-  /** Every `shared` row for a publish, sorted by block then key. */
   snapshot(): StorageSnapshot {
     const total = this.sql.exec<{ bytes: number | null }>("SELECT sum(byte_len) AS bytes FROM storage WHERE scope = 'shared'").toArray()[0]?.bytes ?? 0;
     if (total > STORAGE_LIMITS.snapshotBytes) return { tooLarge: true, bytes: total };

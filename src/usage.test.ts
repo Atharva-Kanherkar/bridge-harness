@@ -17,7 +17,6 @@ describe("extractUsageSnapshot", () => {
     });
     expect(snapshot).not.toBeNull();
     expect(snapshot!.windows).toHaveLength(2);
-    // Shortest window first.
     expect(snapshot!.windows[0]).toMatchObject({ label: "5h", usedPercent: 12.4, resetsInSeconds: 3600 });
     expect(snapshot!.windows[0].source).toBe("reported");
     expect(snapshot!.source).toBe("reported");
@@ -25,7 +24,7 @@ describe("extractUsageSnapshot", () => {
   });
 
   it("parses the real Codex account/rateLimits/read response shape", () => {
-    const resetsAt = Math.floor(Date.now() / 1000) + 7200; // absolute epoch seconds, 2h out
+    const resetsAt = Math.floor(Date.now() / 1000) + 7200;
     const snapshot = extractUsageSnapshot({
       rateLimits: {
         planType: "pro",
@@ -36,7 +35,6 @@ describe("extractUsageSnapshot", () => {
     });
     expect(snapshot).not.toBeNull();
     expect(snapshot!.windows[0]).toMatchObject({ label: "5h", usedPercent: 41 });
-    // resetsAt was converted to a forward-looking countdown (~2h).
     expect(snapshot!.windows[0].resetsInSeconds).toBeGreaterThan(7000);
     expect(snapshot!.windows[0].resetsInSeconds).toBeLessThanOrEqual(7200);
     expect(snapshot!.windows[1]).toMatchObject({ label: "Weekly", usedPercent: 9 });
@@ -105,9 +103,6 @@ describe("clampPercent", () => {
 
 describe("extractUsageSnapshot over normalized Codex usage", () => {
   it("reads the per-request breakdown the adapter now emits", () => {
-    // The raw `thread/tokenUsage/updated` frame nests everything under
-    // `tokenUsage`, which this function never looked at; the adapter now puts a
-    // normalized `usage` object beside it.
     const snapshot = extractUsageSnapshot({
       threadId: "thread-1",
       turnId: "turn-1",

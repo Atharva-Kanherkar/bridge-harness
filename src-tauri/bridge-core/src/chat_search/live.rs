@@ -1,16 +1,3 @@
-//! The production [`SearchModel`]: one hidden, tool-free Claude session per
-//! deep search.
-//!
-//! Same shape as the extraction and insights runs: a `chat_search`-kind
-//! session no list shows, started under a toolless briefing policy, so the
-//! provider is sent no tool definitions and not the coding preset either.
-//! Measured on the harness's default preset, one search cost about 19k
-//! tokens a turn, nearly all of it tool schemas and preset text. Each model
-//! turn records its usage on that session, so the spend shows up wherever
-//! provider usage does. The
-//! session is stopped and settled when the search is dropped, whichever way
-//! it ended. No turn is written to any forest.
-
 use std::io::BufRead;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -27,11 +14,8 @@ use crate::adapters::{AdapterRuntime, ShutdownReason, StartRequest};
 use crate::briefing_policy::BriefingRuntimePolicy;
 use crate::runtime::BridgeCore;
 
-/// The production adapter certified for tool-free briefing runs.
 pub const HARNESS: &str = "claude";
-/// Ceiling the provider itself is told; the loop's own budget is far tighter.
 const PROVIDER_WALL_SECONDS: i64 = 60;
-/// Marks this search's rows in the usage ledger.
 pub const TASK_FAMILY: &str = "chat_search";
 
 pub struct ClaudeSearchModel {
@@ -46,7 +30,6 @@ impl ClaudeSearchModel {
     pub fn start(core: &Arc<BridgeCore>, model: &str) -> Result<Self, String> {
         let limits = wire::WorkBriefLimits {
             max_wall_seconds: PROVIDER_WALL_SECONDS,
-            // The first turn plus one per lookup.
             max_turns: MAX_TOOL_CALLS as i64 + 1,
             max_tool_calls: 1,
             max_output_tokens: None,
@@ -201,8 +184,6 @@ impl SearchModel for ClaudeSearchModel {
     }
 }
 
-// The SDK can emit subtype="success" for an API failure (including 429).
-// Its error flag and terminal reason are authoritative, not the subtype.
 fn result_error(message: &Value) -> Option<String> {
     if message.get("is_error").and_then(Value::as_bool) != Some(true)
         && message.get("terminal_reason").and_then(Value::as_str) != Some("api_error")
@@ -236,8 +217,6 @@ fn warm_key(core: &Arc<BridgeCore>, model: &str) -> String {
     format!("{:p}:{model}", Arc::as_ptr(core))
 }
 
-/// Start a search session in the background, for a query the index was
-/// unsure about, so a following Enter does not wait for a cold start.
 pub fn prewarm(core: &Arc<BridgeCore>, model: &str) {
     let owned = Arc::clone(core);
     let model_name = model.to_owned();
@@ -246,7 +225,6 @@ pub fn prewarm(core: &Arc<BridgeCore>, model: &str) {
     });
 }
 
-/// The warm session when there is one for this model, else a fresh start.
 pub fn take_or_start(core: &Arc<BridgeCore>, model: &str) -> Result<ClaudeSearchModel, String> {
     match WARM.take(&warm_key(core, model), super::warm::WAIT_FOR_START) {
         Some(session) => Ok(session),

@@ -1,17 +1,3 @@
-//! The Factory tables: owner-scoped rows, transitions, the outbox, leases and
-//! the hash-chained audit log.
-//!
-//! Every function that reads or writes owned rows takes an [`OwnerScope`] and
-//! filters by its `owner_id`, so another owner's rows look like rows that do
-//! not exist. Every state change is one `BEGIN IMMEDIATE` transaction that
-//! writes the new state, its audit event and the outbox rows it implies. A
-//! refused change writes its audit event and nothing else, and commits that.
-//!
-//! The outbox is at-least-once with fencing: a claim takes a lease and bumps
-//! `attempts`, and only the holder at that attempt may ack or retry. A
-//! handler must therefore be idempotent by the row's idempotency key, which
-//! is what makes a restart mid-dispatch produce each side effect once.
-
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
@@ -28,11 +14,8 @@ use super::machine::{self, Actor, AutonomyTier, Rejection, RunCommand, RunOverla
 use super::policy_merge::{self, EffectivePolicy, PolicyLayer, PolicyMergeError};
 use crate::BridgeError;
 
-/// The `prev_hash` of an owner's first audit event.
 pub const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
-/// Attempts a Blueprint task gets before it stays failed.
 pub const DEFAULT_TASK_MAX_ATTEMPTS: u32 = 3;
-/// Attempts an outbox row gets before it is parked as dead.
 pub const DEFAULT_OUTBOX_MAX_ATTEMPTS: u32 = 8;
 const OUTBOX_BACKOFF_BASE_SECONDS: i64 = 5;
 const OUTBOX_BACKOFF_CAP_SECONDS: i64 = 15 * 60;
@@ -44,7 +27,6 @@ pub const OUTBOX_NOTIFY_RUN_CHANGED: &str = "notify_run_changed";
 pub const OUTBOX_NOTIFY_DECISION_CREATED: &str = "notify_decision_created";
 pub const OUTBOX_MATERIALIZE_NOTE: &str = "materialize_note";
 
-/// The Factory tables. Every one carries `owner_id` and a nullable `org_id`.
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS factory_initiatives (
             id TEXT PRIMARY KEY,
             owner_id TEXT NOT NULL,
@@ -197,8 +179,6 @@ pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Whose rows a call may see. A solo run's scope is the person's own owner
-/// with no organization.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnerScope {
     pub owner_id: String,
@@ -306,7 +286,6 @@ impl From<FactoryError> for BridgeError {
     }
 }
 
-/// Timestamps sort as text: fixed width, UTC, milliseconds.
 pub fn stamp(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
@@ -348,9 +327,6 @@ fn non_negative(field: &str, value: Option<i64>) -> Result<(), FactoryError> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Audit log
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditEvent {
     pub id: String,
@@ -387,8 +363,6 @@ fn audit_row(row: &Row<'_>) -> rusqlite::Result<AuditEvent> {
     })
 }
 
-/// The hash an event must carry: SHA-256 of the canonical JSON of every
-/// column but its id and its own hash.
 pub fn audit_event_hash(event: &AuditEvent) -> String {
     let body = json!({
         "seq": event.seq,
@@ -405,8 +379,6 @@ pub fn audit_event_hash(event: &AuditEvent) -> String {
     sha256_hex(canonical_json(&body).as_bytes())
 }
 
-/// Append an event to the owner's chain. Call inside a write transaction so
-/// the sequence number and previous hash cannot race.
 #[allow(clippy::too_many_arguments)]
 pub fn append_audit_event(
     db: &Connection,
@@ -461,8 +433,6 @@ pub fn append_audit_event(
     Ok(event)
 }
 
-/// The owner's events in order, optionally for one run.
-/// One audit event recorded on its own.
 pub struct AuditEntry<'a> {
     pub run_id: Option<&'a str>,
     pub task_id: Option<&'a str>,
@@ -471,9 +441,6 @@ pub struct AuditEntry<'a> {
     pub payload: &'a Value,
 }
 
-/// Append one audit event in its own `BEGIN IMMEDIATE` transaction. A
-/// refusal decided outside the store, such as sandbox admission, is chained
-/// like a refused transition.
 pub fn record_audit(db: &Connection, scope: &OwnerScope, entry: &AuditEntry<'_>, now: DateTime<Utc>) -> Result<AuditEvent, FactoryError> {
     let tx = begin(db)?;
     let event = append_audit_event(&tx, scope, entry.run_id, entry.task_id, entry.actor_id, entry.event_kind, entry.payload, now)?;
@@ -489,9 +456,6 @@ pub fn list_audit_events(db: &Connection, scope: &OwnerScope, run_id: Option<&st
     Ok(events)
 }
 
-/// Check the owner's whole chain: contiguous sequence numbers from 1, each
-/// event pointing at the previous hash, each hash matching its contents.
-/// Returns how many events were verified.
 pub fn verify_audit_chain(db: &Connection, owner_id: &str) -> Result<usize, FactoryError> {
     let events = list_audit_events(db, &OwnerScope::new(owner_id, None), None)?;
     let mut previous = GENESIS_HASH.to_owned();
@@ -510,9 +474,6 @@ pub fn verify_audit_chain(db: &Connection, owner_id: &str) -> Result<usize, Fact
     }
     Ok(events.len())
 }
-
-// ---------------------------------------------------------------------------
-// Outbox
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutboxStatus {
@@ -554,7 +515,6 @@ pub struct OutboxItem {
     pub kind: String,
     pub payload: Value,
     pub status: OutboxStatus,
-    /// The claim count. A claim's fence: ack and retry must name it.
     pub attempts: u32,
     pub max_attempts: u32,
     pub next_retry_at: String,
@@ -591,7 +551,6 @@ fn outbox_row(row: &Row<'_>) -> rusqlite::Result<OutboxItem> {
     })
 }
 
-/// What one outbox row asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewOutboxItem<'a> {
     pub run_id: Option<&'a str>,
@@ -602,8 +561,6 @@ pub struct NewOutboxItem<'a> {
     pub max_attempts: u32,
 }
 
-/// Queue a side effect. A key that is already queued is left alone and
-/// reported as `false`, so replaying a transition never queues twice.
 pub fn enqueue(db: &Connection, scope: &OwnerScope, item: &NewOutboxItem<'_>, now: DateTime<Utc>) -> Result<bool, FactoryError> {
     let at = stamp(now);
     let inserted = db.execute(
@@ -639,7 +596,6 @@ pub fn outbox_by_key(db: &Connection, scope: &OwnerScope, key: &str) -> Result<O
         .optional()?)
 }
 
-/// Every row for one run, oldest first.
 pub fn list_outbox(db: &Connection, run_id: &str) -> Result<Vec<OutboxItem>, FactoryError> {
     let mut statement =
         db.prepare(&format!("SELECT {OUTBOX_COLUMNS} FROM factory_outbox WHERE run_id = ?1 ORDER BY created_at, id"))?;
@@ -647,12 +603,8 @@ pub fn list_outbox(db: &Connection, run_id: &str) -> Result<Vec<OutboxItem>, Fac
     Ok(items)
 }
 
-/// Claim up to `limit` rows: pending rows that are due, and claimed rows
-/// whose holder's lease ran out (that holder died). Each claim bumps
-/// `attempts`; a row that already used its last attempt is parked as dead.
 pub fn claim_due(db: &Connection, worker: &str, now: DateTime<Utc>, lease: Duration, limit: usize) -> Result<Vec<OutboxItem>, FactoryError> {
     let at = stamp(now);
-    // An idle outbox costs one indexed read, never a write lock.
     let due: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM factory_outbox WHERE status = 'pending' AND next_retry_at <= ?1)
              OR EXISTS(SELECT 1 FROM factory_outbox WHERE status = 'claimed' AND lease_expires_at <= ?1)",
@@ -664,8 +616,6 @@ pub fn claim_due(db: &Connection, worker: &str, now: DateTime<Utc>, lease: Durat
     }
     let tx = begin(db)?;
     let expires = stamp(now + lease);
-    // Park abandoned rows that already used their last attempt first, so they
-    // never fill the batch ahead of rows that can still run.
     tx.execute(
         "UPDATE factory_outbox SET status = 'dead', lease_holder = NULL, lease_expires_at = NULL,
              last_error = COALESCE(last_error, 'the last attempt never finished'), updated_at = ?1
@@ -700,8 +650,6 @@ pub fn claim_due(db: &Connection, worker: &str, now: DateTime<Utc>, lease: Durat
     Ok(claimed)
 }
 
-/// Mark a claimed row done. Refused unless `worker` still holds it at
-/// `attempt`: a worker whose lease was taken over cannot finish the row.
 pub fn ack(db: &Connection, id: &str, worker: &str, attempt: u32, now: DateTime<Utc>) -> Result<(), FactoryError> {
     let changed = db.execute(
         "UPDATE factory_outbox SET status = 'done', lease_holder = NULL, lease_expires_at = NULL, last_error = NULL, updated_at = ?4
@@ -714,21 +662,15 @@ pub fn ack(db: &Connection, id: &str, worker: &str, attempt: u32, now: DateTime<
     Ok(())
 }
 
-/// Delete rows that finished before `before`. Their keys embed the id of the
-/// change that queued them, so nothing queues the same key again.
 pub fn prune_outbox(db: &Connection, before: DateTime<Utc>) -> Result<usize, FactoryError> {
     Ok(db.execute("DELETE FROM factory_outbox WHERE status = 'done' AND updated_at < ?1", params![stamp(before)])?)
 }
 
-/// The wait before the next try after `attempts` tries: 5s, 10s, 20s, ...
-/// capped at 15 minutes.
 pub fn outbox_backoff(attempts: u32) -> Duration {
     let exponent = attempts.saturating_sub(1).min(20);
     Duration::seconds((OUTBOX_BACKOFF_BASE_SECONDS << exponent).min(OUTBOX_BACKOFF_CAP_SECONDS))
 }
 
-/// Give a claimed row back after a failure: pending again after a backoff,
-/// or dead once it used its last attempt. Fenced like [`ack`].
 pub fn retry_later(db: &Connection, id: &str, worker: &str, attempt: u32, error: &str, now: DateTime<Utc>) -> Result<OutboxStatus, FactoryError> {
     let tx = begin(db)?;
     let max_attempts: Option<u32> = tx
@@ -751,9 +693,6 @@ pub fn retry_later(db: &Connection, id: &str, worker: &str, attempt: u32, error:
     tx.commit()?;
     Ok(status)
 }
-
-// ---------------------------------------------------------------------------
-// Initiatives
 
 const INITIATIVE_COLUMNS: &str =
     "id, owner_id, org_id, title, goal, status, budget_usd_cents, spent_usd_cents, created_by, created_at, updated_at";
@@ -818,20 +757,15 @@ pub fn list_initiatives(db: &Connection, scope: &OwnerScope, include_archived: b
     Ok(rows)
 }
 
-// ---------------------------------------------------------------------------
-// Runs
-
 const RUN_COLUMNS: &str = "r.id, r.initiative_id, r.owner_id, r.org_id, r.project_id, r.trail_id, r.workflow_ref, r.autonomy_tier, r.stage, r.overlay,
      r.blueprint_revision_id, v.sha256, r.runner_id, r.policy_hash, r.policy_json, r.budget_usd_cents, r.budget_tokens,
      r.spent_usd_cents, r.spent_tokens, r.lease_holder, r.lease_expires_at, r.created_by, r.created_at, r.updated_at, r.lease_epoch";
 const RUN_FROM: &str = "factory_runs r LEFT JOIN factory_revisions v ON v.id = r.blueprint_revision_id";
 
-/// A run with the policy it is held to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunRecord {
     pub run: FactoryRun,
     pub policy: EffectivePolicy,
-    /// Bumped each time a different holder takes the run lease.
     pub lease_epoch: i64,
 }
 
@@ -851,7 +785,6 @@ impl RunRecord {
         OwnerScope::new(self.run.owner_id.clone(), self.run.org_id.clone())
     }
 
-    /// The live lease's holder and expiry, if a lease is live at `now`.
     fn live_lease(&self, now: DateTime<Utc>) -> Option<(&str, &str)> {
         let holder = self.run.lease_holder.as_deref()?;
         let expires = self.run.lease_expires_at.as_deref()?;
@@ -926,7 +859,6 @@ pub fn list_runs(
     Ok(rows)
 }
 
-/// What starting a run asks for.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StartRun {
     pub initiative_id: String,
@@ -938,7 +870,6 @@ pub struct StartRun {
     pub budget_tokens: Option<i64>,
 }
 
-/// The tighter of two optional caps; `None` is unlimited.
 fn tighter(a: Option<i64>, b: Option<i64>) -> Option<i64> {
     match (a, b) {
         (Some(a), Some(b)) => Some(a.min(b)),
@@ -947,8 +878,6 @@ fn tighter(a: Option<i64>, b: Option<i64>) -> Option<i64> {
     }
 }
 
-/// An optional reference such as a project or trail id: trimmed, non-empty,
-/// short and printable.
 fn optional_ref(field: &str, value: Option<&str>) -> Result<Option<String>, FactoryError> {
     let Some(value) = value else {
         return Ok(None);
@@ -969,7 +898,6 @@ fn within_budget(field: &'static str, requested: Option<i64>, max: Option<i64>) 
     }
 }
 
-/// Commit a refusal's audit event, then return the refusal.
 fn refuse<T>(
     tx: Transaction<'_>,
     scope: &OwnerScope,
@@ -1010,8 +938,6 @@ fn notify_run_changed(db: &Connection, scope: &OwnerScope, run_id: &str, event: 
     Ok(())
 }
 
-/// Start a run under `layers` merged over the platform defaults. A tier or
-/// budget above the policy is refused and audited.
 pub fn start_run(
     db: &Connection,
     scope: &OwnerScope,
@@ -1022,7 +948,6 @@ pub fn start_run(
 ) -> Result<FactoryRun, FactoryError> {
     let tx = begin(db)?;
     let initiative = get_initiative(&tx, scope, &request.initiative_id)?.ok_or(FactoryError::NotFound { what: "initiative" })?;
-    // Every row the run writes carries its initiative's owner and organization.
     let scope = &OwnerScope::new(initiative.owner_id.clone(), initiative.org_id.clone());
     if initiative.status != FactoryInitiativeStatus::Active {
         return refuse(tx, scope, None, actor, "run_start", FactoryError::Invalid("That initiative is archived.".into()), now);
@@ -1036,7 +961,6 @@ pub fn start_run(
         Ok(snapshot) => snapshot,
         Err(rejection) => return refuse(tx, scope, None, actor, "run_start", rejection.into(), now),
     };
-    // A run spends from its initiative, so the initiative's budget caps it too.
     let usd_cap = tighter(policy.max_budget_usd_cents, initiative.budget_usd_cents);
     let checked = within_budget("budgetUsdCents", request.budget_usd_cents, usd_cap).and_then(|usd| {
         let tokens = within_budget("budgetTokens", request.budget_tokens, policy.max_budget_tokens)?;
@@ -1053,7 +977,6 @@ pub fn start_run(
     let at = stamp(now);
     let policy_json = super::canonical::canonical_json_of(&policy)?;
     let policy_hash = policy.hash()?;
-    // A run belongs to its initiative's owner, whatever scope asked.
     tx.execute(
         "INSERT INTO factory_runs(id, initiative_id, owner_id, org_id, project_id, trail_id, workflow_ref, autonomy_tier, stage, overlay,
              policy_hash, policy_json, budget_usd_cents, budget_tokens, created_by, created_at, updated_at)
@@ -1109,9 +1032,6 @@ fn snapshot_json(snapshot: &RunSnapshot) -> Value {
     json!({"stage": snapshot.stage, "overlay": snapshot.overlay, "autonomyTier": snapshot.autonomy_tier})
 }
 
-/// A run lease as its holder sees it. `epoch` is the fence: it changes each
-/// time a different holder takes the lease, so a holder that lost it and
-/// later sees its own name again still cannot act.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunLease {
     pub holder: String,
@@ -1119,7 +1039,6 @@ pub struct RunLease {
     pub expires_at: String,
 }
 
-/// Who is acting on a run, and the lease they act under, if any.
 #[derive(Debug, Clone, Copy)]
 pub struct Caller<'a> {
     pub actor: &'a Actor,
@@ -1138,9 +1057,6 @@ impl<'a> From<(&'a Actor, &'a RunLease)> for Caller<'a> {
     }
 }
 
-/// A caller naming a lease must hold it, live, at its epoch. A caller naming
-/// none may act only if it is a person, or if nobody holds a live lease: an
-/// agent or system actor never acts around another worker's lease.
 fn check_lease(record: &RunRecord, caller: &Caller<'_>, now: DateTime<Utc>) -> Result<(), FactoryError> {
     let live = record.live_lease(now);
     match (caller.lease, live) {
@@ -1153,12 +1069,8 @@ fn check_lease(record: &RunRecord, caller: &Caller<'_>, now: DateTime<Utc>) -> R
     }
 }
 
-/// The result of applying a command inside a caller's transaction: the run
-/// after the change, or the refusal that was audited instead.
 pub type Applied = Result<RunRecord, FactoryError>;
 
-/// Apply `command` inside `tx`, which the caller commits. A refusal writes
-/// its audit event and returns `Ok(Err(..))` so the caller can commit it.
 pub fn apply_command_in<'c>(
     tx: &Connection,
     scope: &OwnerScope,
@@ -1201,8 +1113,6 @@ pub fn apply_command_in<'c>(
     Ok(Ok(require_run(tx, scope, run_id)?))
 }
 
-/// Apply `command` to a run in its own transaction. A worker driving the run
-/// passes `(actor, lease)`; a person passes just the actor.
 pub fn apply_command<'c>(
     db: &Connection,
     scope: &OwnerScope,
@@ -1217,9 +1127,6 @@ pub fn apply_command<'c>(
     applied.map(|record| record.run)
 }
 
-/// Take, renew or take over the run's lease. A live lease held by another
-/// worker is refused; an expired one is taken over and audited. A new holder
-/// gets a new epoch; a renewal keeps it.
 pub fn acquire_run_lease(
     db: &Connection,
     scope: &OwnerScope,
@@ -1269,7 +1176,6 @@ pub fn acquire_run_lease(
     Ok((require_run(db, scope, run_id)?.run, lease))
 }
 
-/// Give the lease up. Refused unless `lease` is still the current one.
 pub fn release_run_lease(db: &Connection, scope: &OwnerScope, run_id: &str, lease: &RunLease) -> Result<(), FactoryError> {
     let changed = db.execute(
         "UPDATE factory_runs SET lease_holder = NULL, lease_expires_at = NULL
@@ -1281,9 +1187,6 @@ pub fn release_run_lease(db: &Connection, scope: &OwnerScope, run_id: &str, leas
     }
     Ok(())
 }
-
-// ---------------------------------------------------------------------------
-// Revisions
 
 const REVISION_COLUMNS: &str =
     "id, run_id, kind, markdown, structured_json, sha256, notes_page_id, approved_by, approved_at, created_at";
@@ -1321,8 +1224,6 @@ pub fn list_revisions(db: &Connection, scope: &OwnerScope, run_id: &str) -> Resu
     Ok(rows)
 }
 
-/// The outbox claim a side effect runs under: the row, its worker and the
-/// attempt that worker claimed it at.
 #[derive(Debug, Clone, Copy)]
 pub struct OutboxFence<'a> {
     pub item_id: &'a str,
@@ -1330,10 +1231,6 @@ pub struct OutboxFence<'a> {
     pub attempt: u32,
 }
 
-/// Record the Notes page a revision was written to, if no page is recorded
-/// yet and `fence` still holds its outbox claim. Returns the page now on
-/// record: `page_id`, or the one an earlier attempt recorded first. A worker
-/// whose claim was taken over records nothing and gets `LeaseLost`.
 pub fn set_revision_note(
     db: &Connection,
     scope: &OwnerScope,
@@ -1385,10 +1282,6 @@ fn record_revision(
             ("record_blueprint", RunStage::Blueprint, &[RunStage::Shaping, RunStage::Prototyping, RunStage::Blueprint])
         }
     };
-    // The run's state is checked before the reply, so a reply to a finished
-    // or paused run is refused for that, whatever the reply says. Recording
-    // a proposal moves the run into the matching drafting stage at any tier:
-    // drafting is proposing, and every step that acts needs its own approval.
     let snapshot = record.snapshot();
     let gate = check_lease(&record, &caller, now).and_then(|()| {
         if snapshot.is_terminal() {
@@ -1448,14 +1341,11 @@ fn record_revision(
         },
         now,
     )?;
-    // Every new revision is news, whether or not the stage moved.
     notify_run_changed(&tx, scope, run_id, &event, now)?;
     tx.commit()?;
     get_revision(db, scope, &id)?.ok_or(FactoryError::NotFound { what: "revision" })
 }
 
-/// Record a prototype take from an agent's reply. The first take moves a
-/// shaping run to prototyping; any number of takes may follow.
 pub fn record_prototype_take<'c>(
     db: &Connection,
     scope: &OwnerScope,
@@ -1467,8 +1357,6 @@ pub fn record_prototype_take<'c>(
     record_revision(db, scope, run_id, caller.into(), reply, FactoryRevisionKind::PrototypeTake, now)
 }
 
-/// Record a Blueprint draft from an agent's reply. Moves the run to the
-/// blueprint stage if it was still shaping or prototyping.
 pub fn record_blueprint<'c>(
     db: &Connection,
     scope: &OwnerScope,
@@ -1479,9 +1367,6 @@ pub fn record_blueprint<'c>(
 ) -> Result<FactoryRevision, FactoryError> {
     record_revision(db, scope, run_id, caller.into(), reply, FactoryRevisionKind::Blueprint, now)
 }
-
-// ---------------------------------------------------------------------------
-// Tasks
 
 const TASK_COLUMNS: &str = "id, run_id, repo_id, key, title, risk_class, depends_on_json, lane_id, stack_base_branch, branch, state, attempt,
      max_attempts, builder_chat_id, sandbox_id, head_sha, pr_number, pr_url, updated_at";
@@ -1523,8 +1408,6 @@ pub fn get_task(db: &Connection, scope: &OwnerScope, id: &str) -> Result<Option<
         .optional()?)
 }
 
-/// Approve a Blueprint revision: check it still hashes to what the person
-/// reviewed, pin it on the run, and expand its tasks, all or nothing.
 #[allow(clippy::too_many_arguments)]
 pub fn approve_blueprint<'c>(
     db: &Connection,
@@ -1613,7 +1496,6 @@ pub fn approve_blueprint<'c>(
     Ok((require_run(db, scope, run_id)?.run, list_tasks(db, scope, run_id)?))
 }
 
-/// Commit a refused task change's audit event, then return the refusal.
 fn refuse_task<T>(
     tx: Transaction<'_>,
     scope: &OwnerScope,
@@ -1637,9 +1519,6 @@ fn refuse_task<T>(
     Err(error)
 }
 
-/// Why `task` may not move to `to` on `record`'s run, if it may not. Only
-/// cancelling is allowed once the run stopped or paused; a task becomes ready
-/// only once every task it depends on merged.
 fn task_gate(db: &Connection, scope: &OwnerScope, record: &RunRecord, task: &FactoryTask, to: TaskState) -> Result<(), FactoryError> {
     let snapshot = record.snapshot();
     if to != TaskState::Cancelled {
@@ -1664,8 +1543,6 @@ fn task_gate(db: &Connection, scope: &OwnerScope, record: &RunRecord, task: &Fac
     Ok(())
 }
 
-/// Move a task along its edges. Starting a task, or sending it back from
-/// verification for rework, uses an attempt.
 pub fn transition_task<'c>(
     db: &Connection,
     scope: &OwnerScope,
@@ -1703,9 +1580,6 @@ pub fn transition_task<'c>(
     get_task(db, scope, task_id)?.ok_or(FactoryError::NotFound { what: "task" })
 }
 
-// ---------------------------------------------------------------------------
-// Decisions
-
 const DECISION_COLUMNS: &str = "id, run_id, task_id, kind, question, options_json, recommended, required_role, required_approvers_json,
      snooze_until, answer, answered_by, answered_at, created_at";
 
@@ -1736,8 +1610,6 @@ pub struct NewDecision {
     pub options: Vec<String>,
     pub recommended: Option<String>,
     pub required_role: Option<String>,
-    /// Actor labels (`person:<id>`) allowed to answer; empty means any person
-    /// in the owner's scope.
     pub required_approvers: Vec<String>,
 }
 
@@ -1759,7 +1631,6 @@ pub fn list_decisions(db: &Connection, scope: &OwnerScope, run_id: &str) -> Resu
     Ok(rows)
 }
 
-/// A decision's validated fields: trimmed, bounded, and consistent.
 struct CleanDecision {
     kind: String,
     question: String,
@@ -1887,9 +1758,6 @@ pub fn create_decision<'c>(
     get_decision(db, scope, &id)?.ok_or(FactoryError::NotFound { what: "decision" })
 }
 
-/// Whether `actor` holds `role` on `scope`'s owner. A person holds every role
-/// on their own personal owner, signed in or not; elsewhere the role Bridge
-/// Cloud synced for them must match.
 fn holds_role(db: &Connection, scope: &OwnerScope, actor: &Actor, role: &str) -> Result<bool, FactoryError> {
     let Actor::Person(person_id) = actor else {
         return Ok(false);
@@ -1907,8 +1775,6 @@ fn holds_role(db: &Connection, scope: &OwnerScope, actor: &Actor, role: &str) ->
     Ok(row.is_some_and(|(kind, held)| kind == "person" || held == role))
 }
 
-/// Who may answer: the named approvers when there are any, otherwise a
-/// person; and when a role is required, only someone holding it.
 fn may_answer(db: &Connection, scope: &OwnerScope, decision: &FactoryDecision, actor: &Actor) -> Result<bool, FactoryError> {
     let named = if decision.required_approvers.is_empty() {
         actor.is_person()

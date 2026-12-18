@@ -35,7 +35,6 @@ export async function checkForUpdate(channel = getUpdateChannel()): Promise<Upda
       await update?.close();
     }
   }
-  // A stale result must not look like "up to date" to callers that clear the toast.
   if (generation !== checkGeneration) throw new UpdateCheckSupersededError();
   return result;
 }
@@ -57,7 +56,6 @@ export async function installUpdateAndRestart(update: UpdateInfo): Promise<void>
       if (!current || current.version !== update.version) throw new Error("Update changed. Check again before installing.");
       await current.downloadAndInstall();
     } finally {
-      // Cleanup failure must not prevent relaunch after a successful install.
       await current?.close().catch(() => undefined);
     }
   }
@@ -65,7 +63,6 @@ export async function installUpdateAndRestart(update: UpdateInfo): Promise<void>
   await relaunch();
 }
 
-/** A `bun run dev` build: it cannot install updates, only a packaged app can. */
 export function isDevelopmentBuild(): boolean {
   return (import.meta as ImportMeta & { env?: { DEV?: boolean } }).env?.DEV === true;
 }

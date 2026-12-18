@@ -1,18 +1,3 @@
-//! Fuzzing Conductor's import (property-based, with `proptest`).
-//!
-//! - **Plan**: random candidates and git answers. Each candidate gets one
-//!   outcome, nothing is adopted twice, nothing archived is adopted, and a
-//!   second run adopts nothing.
-//! - **Store**: random rows, with random values and types, on every real
-//!   schema version. It reads, never panics, queries only allowed tables,
-//!   never yields a secret, and every path is absolute and follows the rule.
-//! - **Schema mutation**: the real schemas with columns renamed, tables
-//!   dropped, versions shifted and rows of the wrong type. It fails closed
-//!   or reads correctly; it never panics.
-//! - **Filesystem**: small layouts of real repositories and worktrees,
-//!   adopted end to end. Exactly the valid, unarchived worktrees on a branch
-//!   come over, and no file on disk changes.
-
 use super::fixture::{Fixture, CANARY, VERSIONS};
 use super::*;
 use crate::import_worktrees::{plan, Outcome, Probe};
@@ -35,7 +20,6 @@ fn tricky_text() -> impl Strategy<Value = String> {
     ]
 }
 
-/// A value of any type Conductor's untyped columns might hold.
 fn any_value() -> impl Strategy<Value = Value> {
     prop_oneof![
         Just(Value::Null),
@@ -110,7 +94,6 @@ proptest! {
     }
 }
 
-/// One random repository row.
 #[derive(Debug, Clone)]
 struct RepoSpec {
     name: String,
@@ -119,7 +102,6 @@ struct RepoSpec {
     scripts: Value,
 }
 
-/// One random workspace row.
 #[derive(Debug, Clone)]
 struct WorkspaceSpec {
     key: u8,
@@ -171,8 +153,6 @@ fn fill(fixture: &Fixture, repos: &[RepoSpec], workspaces: &[WorkspaceSpec]) {
     }
     let key_column = if fixture.has("workspaces", "local_id") { "local_id" } else { "id" };
     for (index, workspace) in workspaces.iter().enumerate() {
-        // Keys repeat on purpose; the table refuses a repeated primary key,
-        // which is fine: what got in is what Conductor would hold.
         let key = format!("w{}", workspace.key);
         let repo = format!("r{}", workspace.repo);
         let values = [
@@ -195,7 +175,6 @@ fn fill(fixture: &Fixture, repos: &[RepoSpec], workspaces: &[WorkspaceSpec]) {
 }
 
 fn assert_safe(discovery: &Discovery, paths: &Paths) -> Result<(), TestCaseError> {
-    // Canaries sit in env_vars, settings and chat titles, which are never read.
     let shown = format!("{discovery:?}");
     prop_assert!(!shown.contains(CANARY), "a secret came out");
     for candidate in &discovery.candidates {
@@ -247,8 +226,6 @@ proptest! {
     }
 }
 
-/// One change to a real schema, as a newer, older or damaged Conductor
-/// might leave it.
 #[derive(Debug, Clone)]
 enum Mutation {
     DropTable(&'static str),
@@ -290,7 +267,6 @@ fn mutation() -> impl Strategy<Value = Mutation> {
     ]
 }
 
-/// Apply a mutation; `true` when it took effect.
 fn mutate(conn: &Connection, mutation: &Mutation) -> bool {
     let sql = match mutation {
         Mutation::DropTable(table) => format!("PRAGMA foreign_keys=OFF; DROP TABLE {table};"),
@@ -323,9 +299,6 @@ proptest! {
         let discovery = discover(&paths);
 
         assert_safe(&discovery, &paths)?;
-        // An independent look at what the mutations left, to say what the
-        // reader must do: read when everything it needs is there at a known
-        // version, else fail closed with a reason and folders only.
         let expect_read = readable(&fixture.conn);
         prop_assert_eq!(read.is_ok(), expect_read, "{:?} gave {:?}", applied, read);
         if !expect_read {
@@ -338,9 +311,6 @@ proptest! {
     }
 }
 
-/// Whether a database has everything the reader needs at a version it
-/// reads (for one newer than the newest checked: every column it reads
-/// there), asked of SQLite directly rather than through the reader.
 fn readable(conn: &Connection) -> bool {
     let column = |table: &str, column: &str| -> bool {
         conn.query_row(&format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name=?1"), [column], |row| row.get::<_, i64>(0)).unwrap_or(0) > 0
@@ -358,7 +328,6 @@ fn readable(conn: &Connection) -> bool {
         })
 }
 
-/// What a folder in a filesystem layout is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Folder {
     OnBranch,
@@ -372,7 +341,6 @@ fn folder() -> impl Strategy<Value = Folder> {
     prop_oneof![Just(Folder::OnBranch), Just(Folder::Dirty), Just(Folder::Detached), Just(Folder::Deleted), Just(Folder::Plain)]
 }
 
-/// Every file under `root`, with its size and contents.
 fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut out = BTreeMap::new();
     let mut stack = vec![root.to_path_buf()];
@@ -391,7 +359,6 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 proptest! {
-    // Real git: few cases, so the machine is not loaded.
     #![proptest_config(ProptestConfig { cases: 16, ..ProptestConfig::default() })]
 
     #[test]

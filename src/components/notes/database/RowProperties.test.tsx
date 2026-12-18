@@ -37,13 +37,11 @@ describe("RowProperties", () => {
     const other = mockCreatePage({ title: "Other", parentId: made.note.id });
     await act(async () => { root.render(<RowProperties page={mockReadPage(mine.id)} workspaces={[]} onChanged={vi.fn()} onError={vi.fn()} />); });
     await settle();
-    // Someone adds B and uses it on another row; this row's own seq never moves.
     const stored = mockUpdateSchema({ id: made.note.id, changes: [{ op: "setOptions", propertyId: genre.id, options: [{ id: genre.options![0].id, name: "A" }, { name: "B" }] }] });
     const b = stored.properties[0].options!.find(option => option.name === "B")!.id;
     mockUpdateNote({ id: other.id, values: { [genre.id]: b } });
     await settle();
     act(() => (host.querySelector("button[aria-label=Genre]") as HTMLButtonElement).click());
-    // The panel follows the schema: B is offered without reopening the row.
     expect([...document.querySelectorAll("[role=option]")].map(option => option.textContent)).toEqual(["A", "B"]);
     type(document.querySelector("input[aria-label='Search Genre options']") as HTMLInputElement, "C");
     await act(async () => { [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Create C")!.click(); });
@@ -106,4 +104,3 @@ describe("RowProperties", () => {
     });
   });
 });
-

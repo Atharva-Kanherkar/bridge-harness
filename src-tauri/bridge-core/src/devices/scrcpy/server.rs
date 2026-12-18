@@ -1,5 +1,3 @@
-//! The scrcpy server file: fetched once, checked by hash, and kept.
-
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -11,11 +9,9 @@ use crate::devices::{DeviceError, DeviceErrorCode, Result};
 
 pub const VERSION: &str = "2.4";
 const URL: &str = "https://github.com/Genymobile/scrcpy/releases/download/v2.4/scrcpy-server-v2.4";
-/// This file runs on the person's phone, so its exact bytes are pinned.
 const SHA256: &str = "93c272b7438605c055e127f7444064ed78fa9ca49f81156777fd201e79ce7ba3";
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
-/// The verified server file under `data_dir`, downloading it when needed.
 pub fn ensure(data_dir: &Path) -> Result<PathBuf> {
     ensure_with(data_dir, SHA256, download)
 }

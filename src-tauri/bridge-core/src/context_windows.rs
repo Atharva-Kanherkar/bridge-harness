@@ -1,25 +1,3 @@
-//! Live context windows: how full each harness's window is, as the harness
-//! itself reports it.
-//!
-//! A chat can run several windows at once (the chat model, an orchestrator,
-//! each worker) and replace them on a model switch. Every reading records
-//! which harness, model and provider thread it belongs to, so a reading from a
-//! window that no longer exists is never shown as the current one.
-//!
-//! Sources, from most to least direct:
-//!
-//! * Claude: the sidecar's `context_usage` frame, Claude Code's own `/context`
-//!   measurement with a category split (`measured`).
-//! * Codex: `thread/tokenUsage/updated`, the last request's `totalTokens`
-//!   against `modelContextWindow` (`reported`). The running `total` is the
-//!   thread's spend, not its window, and is never used.
-//! * ACP agents: `usage_update` `used` / `size` (`reported`).
-//! * OpenCode: the last step's token counts; the window is Bridge's catalog
-//!   figure, so the reading is `estimated`.
-//!
-//! A per-turn usage ledger row cannot stand in for any of these: a turn is
-//! many requests, and its cache reads sum far past the window.
-
 use bridge_protocol::messages::{
     ContextBridgeContribution, ContextCompactionOwner, ContextReadingState, ContextSegmentKind,
     ContextWindow, ContextWindowConsumer, ContextWindowForecast, ContextWindowReading,
@@ -30,23 +8,16 @@ use serde_json::{json, Value};
 
 use crate::{model_catalog, store, BridgeError};
 
-/// Windows beyond this many descendants are not listed; a chat's agent tree
-/// is bounded by policy far below it.
 const MAX_WINDOWS: usize = 32;
 const MAX_EARLIER: usize = 8;
 const MAX_CONSUMERS: usize = 6;
-/// Turn readings the forecast looks back over, and the fewest it trusts.
 const FORECAST_WINDOW: usize = 6;
 const FORECAST_MIN_SAMPLES: usize = 3;
 
-/// How a reading's numbers were obtained.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadingState {
-    /// The provider stated used and window tokens.
     Reported,
-    /// The harness counted its own window (Claude's `/context`).
     Measured,
-    /// At least one figure is Bridge's (a catalog window).
     Estimated,
 }
 
@@ -68,16 +39,12 @@ impl ReadingState {
     }
 }
 
-/// One observation of a window before it is bound to a session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ContextReading {
     pub used_tokens: i64,
-    /// `None` when the harness reported no window; recording fills it from
-    /// the model catalog and marks the reading estimated.
     pub window_tokens: Option<i64>,
     pub state: ReadingState,
     pub source: &'static str,
-    /// Claude only: the sanitized `/context` split.
     pub breakdown: Option<Value>,
 }
 
@@ -107,8 +74,6 @@ fn positive(value: Option<&Value>) -> Option<i64> {
     value.and_then(Value::as_i64).filter(|count| *count >= 0)
 }
 
-/// The sidecar's `context_usage` frame. The sidecar already capped and
-/// sanitized every list; this keeps only the fields the window view reads.
 pub fn reading_from_claude_frame(frame: &Value) -> Option<ContextReading> {
     if frame.get("type").and_then(Value::as_str) != Some("context_usage") {
         return None;
@@ -134,9 +99,6 @@ pub fn reading_from_claude_frame(frame: &Value) -> Option<ContextReading> {
     })
 }
 
-/// A normalized `usage.updated` event from a harness that reports its window
-/// through usage. Claude's turn `result` is deliberately not one of them: its
-/// figures are the turn's sum, and the sidecar frame carries the window.
 pub fn reading_from_usage_event(adapter_id: &str, data: &Value) -> Option<ContextReading> {
     if let Some(last) = data.pointer("/tokenUsage/last") {
         let used_tokens = positive(last.get("totalTokens"))?;
@@ -183,8 +145,6 @@ pub fn reading_from_usage_event(adapter_id: &str, data: &Value) -> Option<Contex
     None
 }
 
-/// Bind a reading to the session as it is now and keep
-/// `sessions.context_percent` current. Returns whether a row was written.
 pub fn record_reading(
     db: &Connection,
     session_id: &str,
@@ -241,7 +201,6 @@ pub fn record_reading(
     Ok(true)
 }
 
-/// Whole percent of the window in use, clamped to `0..=100`.
 pub fn percent(used_tokens: i64, window_tokens: i64) -> i64 {
     if window_tokens <= 0 {
         return 0;
@@ -373,10 +332,6 @@ fn consumers(breakdown: Option<&Value>) -> Vec<ContextWindowConsumer> {
         .into_iter()
         .flatten()
         .filter_map(|server| {
-            // `tokens` is the loaded tools only: with tool search on, a
-            // deferred tool's schema is not in the window until the model
-            // looks it up. A frame without `loaded` predates that split and
-            // summed every schema, so it cannot say what the window holds.
             let loaded = positive(server.get("loaded"))?;
             let tools = positive(server.get("tools")).unwrap_or(loaded);
             let detail = if loaded >= tools {
@@ -396,9 +351,6 @@ fn consumers(breakdown: Option<&Value>) -> Vec<ContextWindowConsumer> {
     all
 }
 
-/// The last reading of each turn on the current thread, oldest first. A
-/// harness may report several requests per turn; the turn's end is the one
-/// that the next turn grows from.
 fn forecast(thread: &[&StoredReading], target_tokens: i64) -> Option<ContextWindowForecast> {
     let mut turns: Vec<&StoredReading> = Vec::new();
     for reading in thread {
@@ -534,8 +486,6 @@ fn window(db: &Connection, session: SessionRow) -> Result<(ContextWindow, Vec<St
     ))
 }
 
-/// Every live window in the chat's agent tree, the chat's replaced windows,
-/// and Bridge's own share of the prompt.
 pub fn context_windows(db: &Connection, session_id: &str) -> Result<ContextWindowsResult, BridgeError> {
     let tree = session_tree(db, session_id)?;
     if tree.is_empty() {
@@ -551,7 +501,6 @@ pub fn context_windows(db: &Connection, session_id: &str) -> Result<ContextWindo
         );
         let (window, readings) = window(db, session)?;
         if index == 0 {
-            // The last reading of each thread this chat has since replaced.
             let mut seen = vec![current_thread];
             for reading in readings.iter().rev() {
                 let thread = (
@@ -600,7 +549,6 @@ pub fn context_windows(db: &Connection, session_id: &str) -> Result<ContextWindo
 pub(crate) mod tests_support {
     use super::*;
 
-    /// A result exercising every optional field, for the protocol mirror.
     pub fn sample_result() -> ContextWindowsResult {
         ContextWindowsResult {
             session_id: "s-1".into(),
@@ -680,7 +628,6 @@ mod tests {
     fn db() -> Connection {
         let scratch = tempfile::tempdir().unwrap();
         let db = store::open(&scratch.path().join("bridge.db")).unwrap();
-        // The connection keeps the file open; the directory can go.
         std::mem::forget(scratch);
         db
     }
@@ -743,8 +690,6 @@ mod tests {
 
     #[test]
     fn the_skill_rows_of_a_claude_frame_reach_the_stored_reading_whole() {
-        // The tool choice of a chat names each skill by these rows, so the
-        // stored reading keeps each name and figure as the sidecar sent them.
         let skills = json!({"included": 3, "total": 3, "tokens": 900, "items": [
             {"name": "vercel-plugin:deploy", "tokens": 500},
             {"name": "review", "tokens": 300},
@@ -799,7 +744,6 @@ mod tests {
         assert_eq!(reading.used_tokens, 10_000);
         assert!(record_reading(&db, "o", None, &reading).unwrap());
         assert_eq!(row(&db), (10_000, 1_000_000, "estimated".into(), "opencode.step_tokens".into()));
-        // Claude's per-turn result is never a window reading.
         assert!(reading_from_usage_event("claude", &json!({"usage":{"input_tokens":5}})).is_none());
     }
 
@@ -874,7 +818,6 @@ mod tests {
         read(&db, "chat", "a", 10_000, 100_000);
         read(&db, "chat", "b", 20_000, 100_000);
         assert!(context_windows(&db, "chat").unwrap().windows[0].current.as_ref().unwrap().forecast.is_none());
-        // Several requests in one turn count as that turn's last reading.
         read(&db, "chat", "c", 25_000, 100_000);
         read(&db, "chat", "c", 30_000, 100_000);
         let forecast = context_windows(&db, "chat").unwrap().windows[0].current.clone().unwrap().forecast.unwrap();
@@ -911,9 +854,6 @@ mod tests {
         assert_eq!(current.consumers[0].label, "Bash calls and results");
         assert_eq!(current.consumers[1].label, "MCP · railway");
         assert_eq!(current.consumers[1].detail.as_deref(), Some("47 tools loaded"));
-        // Deferred schemas are not in the window: Notion counts only its one
-        // loaded tool, Slack with nothing loaded drops out, and a frame from
-        // before the loaded split is not trusted to say what the window holds.
         assert_eq!(current.consumers[2].label, "MCP · claude_ai_Notion");
         assert_eq!(current.consumers[2].tokens, 1_200);
         assert_eq!(current.consumers[2].detail.as_deref(), Some("1 of 45 tools loaded · rest on demand"));

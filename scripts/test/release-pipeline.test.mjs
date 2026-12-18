@@ -667,9 +667,6 @@ test("a complete public legacy release no-ops before Release Please provenance l
   const releaseSha = git(["rev-parse", "HEAD"]);
   git(["tag", "v0.5.8"]);
 
-  // The tagged release predates Release Please. Only the later successful main
-  // head contains its configuration, so a public no-op must not inspect PR
-  // provenance from the legacy tag.
   writeFileSync(
     join(dir, "release-please-config.json"),
     JSON.stringify({ "bootstrap-sha": releaseSha, packages: { ".": {} } }),

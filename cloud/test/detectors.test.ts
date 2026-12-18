@@ -14,8 +14,6 @@ import {
 } from "../src/detectors";
 import { addDays } from "../src/seat-cost";
 
-// Every rule of the "Needs attention" list (#1439), firing and quiet, on facts
-// built by hand. Wednesday 16 December 2026, 12:00 UTC.
 const NOW = Date.parse("2026-12-16T12:00:00.000Z");
 const TODAY = "2026-12-16";
 const MINUTE = 60_000;
@@ -46,7 +44,6 @@ const day = (back: number, dollars: number, part: Partial<SpendDay> = {}): Spend
   api_key_microusd: 0,
   ...part,
 });
-/** `count` active days before yesterday, at `dollars` each. */
 const usual = (count: number, dollars: number) => Array.from({ length: count }, (_, at) => day(at + 2, dollars));
 const server = (person: string, outcomes: number, failures: number, name = "linear") => ({ server: name, person_id: person, outcomes, failures });
 const harnessSeen = (people: number, lastDay: string) => ({ harnesses: [{ harness: "codex", last_day: lastDay, people }] });
@@ -71,7 +68,6 @@ describe("login_expired", () => {
   it("is quiet in the first half hour, once a turn worked, and for any other failure", () => {
     expect(found({ blocks: [block(29 * MINUTE)] })).toEqual([]);
     expect(found({ blocks: [block(30 * MINUTE)] })).toHaveLength(1);
-    // Trying again does not start the half hour over.
     expect(found({ blocks: [block(MINUTE, { first_at: new Date(NOW - HOUR).toISOString(), times: 3 })] })).toHaveLength(1);
     expect(found({ blocks: [block(5 * HOUR, { worked_since: true })] })).toEqual([]);
     for (const reason of ["usage_limit", "context_full", "safety_block", "model_unavailable", "unknown"]) {

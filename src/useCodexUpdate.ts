@@ -5,18 +5,12 @@ import type { CodexUpdatePhase } from "./components/CodexUpdateDialog";
 import { errorMessage } from "./errors";
 
 export type CodexUpdate = {
-  /** The newest stable Codex release, once the release feed has answered. */
   latest: string | undefined;
-  /** An older Codex is installed and the person has not dismissed the notice. */
   notice: boolean;
-  /** The confirm dialog is open. */
   prompt: boolean;
   phase: CodexUpdatePhase;
-  /** The last update finished and Bridge now runs a different Codex. */
   success: boolean;
-  /** Opens the confirm dialog; clears the app error and any banner. */
   start: () => void;
-  /** Installs the update, then refreshes the runtime. Ignored while one runs. */
   confirm: () => Promise<void>;
   setPrompt: (open: boolean) => void;
   dismissNotice: () => void;
@@ -24,18 +18,11 @@ export type CodexUpdate = {
 };
 
 type Options = {
-  /** The Codex version Bridge runs now, from health. */
   installed: string | undefined;
-  /** Shows or clears the app-wide error banner. */
   setError: (message: string | undefined) => void;
-  /** Health is stale after a refresh; the caller refetches it. */
   invalidateHealth: () => void;
 };
 
-/**
- * The Codex update flow: compare the installed Codex with the latest stable
- * release, offer the update, install it and refresh the runtime.
- */
 export function useCodexUpdate({ installed, setError, invalidateHealth }: Options): CodexUpdate {
   const [latest, setLatest] = useState<string>();
   const [notice, setNotice] = useState(false);

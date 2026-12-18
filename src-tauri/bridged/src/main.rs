@@ -1,19 +1,3 @@
-//! `bridged` entry point: flag parsing, signal handling, and loud failures.
-//!
-//! ```text
-//! bridged --data-dir <path> [--socket <path>] [--health-addr <ip:port>|none]
-//!         [--browser-extension <path>]
-//!         [--listen <ip:port> [--allowed-origin <origin>]... [--allow-remote-bind]]
-//!         [--credential-policy user-managed|api-key-only|enterprise-managed]
-//!         [--topology embedded|local-daemon|remote-runner]
-//!         [--recover-database restore-snapshot|start-fresh]
-//! ```
-//!
-//! `--recover-database` applies to this start only. Without it a damaged
-//! `bridge.db` makes the daemon exit with
-//! `bridge_core::database_recovery::DAMAGED_DATABASE_EXIT_CODE`; it never
-//! restores or resets by itself.
-
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -30,9 +14,6 @@ fn main() -> ExitCode {
     ) {
         return keychain_read_helper(&helper_args);
     }
-    // The `bridge` MCP server a chat harness spawns for Bridge's chat tools:
-    // stdio JSON-RPC until the harness closes stdin. Never touches the data
-    // directory, so it runs alongside the daemon that owns it.
     if helper_args.first().map(String::as_str) == Some(bridge_core::mcp_apps::HELPER_FLAG) {
         return match bridge_core::mcp_apps::serve_stdio() {
             Ok(()) => ExitCode::SUCCESS,
@@ -42,8 +23,6 @@ fn main() -> ExitCode {
             }
         };
     }
-    // The `bridge-org` server beside it (#1438): the organization's data,
-    // read through the chat's route as the signed-in person.
     if helper_args.first().map(String::as_str) == Some(bridge_core::mcp_apps::ORG_HELPER_FLAG) {
         return match bridge_core::mcp_apps::serve_org_stdio() {
             Ok(()) => ExitCode::SUCCESS,
@@ -69,18 +48,11 @@ fn main() -> ExitCode {
         }
     };
 
-    // Pinned before the runtime boots so no harness can start under another
-    // policy, and reported on every `health/health`.
     bridge_core::credential_policy::configure(deployment);
-    // A recovery renames files and copies a whole store. SIGINT/SIGTERM
-    // arriving meanwhile only set a flag, so the recovery finishes or rolls
-    // back before this process stops (SIGKILL cannot be held off).
     let stop_requested = recovery.map(|_| defer_stop_signals());
     let (daemon, listener) = match bridged::Daemon::start_with_recovery(config, recovery) {
         Ok(started) => started,
         Err(error) => {
-            // Startup failures are always visible: print and exit non-zero.
-            // A damaged database has its own code (see `exit_code`).
             eprintln!("bridged: {error}");
             return ExitCode::from(error.exit_code());
         }
@@ -95,9 +67,6 @@ fn main() -> ExitCode {
         None => None,
     };
 
-    // SIGINT/SIGTERM request a graceful shutdown; the accept loop polls the
-    // flag and exits, after which the daemon drains in-flight connections,
-    // stops adapters, and cleans up.
     for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
         let state = daemon.state.clone();
         unsafe {
@@ -106,7 +75,6 @@ fn main() -> ExitCode {
             });
         }
     }
-    // A stop asked for during recovery is honoured now that it is over.
     if stop_requested.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
         daemon.state.shutting_down.store(true, Ordering::SeqCst);
     }
@@ -141,9 +109,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// Turn SIGINT and SIGTERM into a flag instead of the default exit, for the
-/// span of a database recovery. The handlers stay installed afterwards; they
-/// only ever set the flag.
 fn defer_stop_signals() -> std::sync::Arc<std::sync::atomic::AtomicBool> {
     let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
@@ -154,10 +119,6 @@ fn defer_stop_signals() -> std::sync::Arc<std::sync::atomic::AtomicBool> {
     flag
 }
 
-/// The Keychain services this helper will read. Anything that can run
-/// `bridged` can run the helper, a sandboxed worker included, so a service is
-/// listed only when a harness needs it read this way. The Bridge account's
-/// refresh token is not: its only reader is the host process itself.
 fn keychain_helper_serves(service: &str) -> bool {
     [
         "Claude Code-credentials",
@@ -288,9 +249,6 @@ fn parse_flags(
     ))
 }
 
-/// Flags win over the environment, which wins over the defaults. A daemon is a
-/// `local-daemon` unless told otherwise; a flag that does not parse is an
-/// error, never a silent fallback to a looser policy.
 fn resolve_deployment(
     policy_flag: Option<String>,
     topology_flag: Option<String>,
@@ -315,11 +273,6 @@ fn resolve_deployment(
     Ok(bridge_core::credential_policy::DeploymentInfo { topology, credential_policy })
 }
 
-/// The bundled browser extension, resolved at runtime. `bridged` ships as a
-/// Tauri external binary in `Contents/MacOS/`, next to the app binary and one
-/// step from `Contents/Resources/` where the extension is bundled; a source
-/// checkout falls back to the in-tree copy. The compile-time path is a last
-/// resort for `cargo run` from an uninstalled build.
 fn default_browser_extension_path() -> PathBuf {
     if let Some(explicit) = std::env::var_os("BRIDGE_BROWSER_EXTENSION") {
         return PathBuf::from(explicit);
@@ -327,8 +280,8 @@ fn default_browser_extension_path() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(bin_dir) = exe.parent() {
             for candidate in [
-                bin_dir.join("../Resources/browser-extension"), // macOS app bundle
-                bin_dir.join("browser-extension"),              // flat layouts
+                bin_dir.join("../Resources/browser-extension"),
+                bin_dir.join("browser-extension"),
             ] {
                 if candidate.is_dir() {
                     return candidate;
@@ -339,8 +292,6 @@ fn default_browser_extension_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../browser-extension")
 }
 
-/// The desktop app's data directory, so `bridged` with no flags owns the same
-/// data the app uses (never concurrently — the lease enforces that).
 fn default_data_dir() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
@@ -366,7 +317,6 @@ mod tests {
     fn a_stop_signal_during_recovery_sets_the_flag_instead_of_ending_the_process() {
         let flag = defer_stop_signals();
         signal_hook::low_level::raise(signal_hook::consts::SIGTERM).unwrap();
-        // Still running: the default action would have ended the test binary.
         assert!(flag.load(Ordering::SeqCst));
     }
 
@@ -398,7 +348,6 @@ mod tests {
     fn the_keychain_helper_refuses_the_bridge_account_item() {
         let args = |service: &str| vec!["--bridge-keychain-read".to_owned(), service.to_owned(), "refresh-token".to_owned()];
         assert!(!keychain_helper_serves(bridge_core::bridge_account::KEYCHAIN_SERVICE));
-        // Refused before any Keychain call: exit 2 is the helper's "not served".
         assert_eq!(
             format!("{:?}", keychain_read_helper(&args(bridge_core::bridge_account::KEYCHAIN_SERVICE))),
             format!("{:?}", ExitCode::from(2))

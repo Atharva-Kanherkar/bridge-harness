@@ -1,17 +1,3 @@
-//! Read the `PATH` a person's own terminal would have.
-//!
-//! A Finder launch hands Bridge a minimal `PATH`. Node version managers (nvm in
-//! particular) only put their directories on `PATH` from an rc file, so the
-//! person's shell is run as an interactive login shell and asked to print its
-//! `PATH` between two markers.
-//!
-//! The run is defensive: it only happens when the process `PATH` holds nothing
-//! but system directories, standard input is closed, the shell gets its own
-//! session (no controlling terminal), only zsh, bash and fish listed in
-//! `/etc/shells` are run, the command is a constant that calls the shell's
-//! builtins, everything outside the markers is ignored, output is capped, and
-//! the whole process group is ended when the run finishes or times out.
-
 use std::{
     collections::HashSet,
     env,
@@ -26,25 +12,14 @@ use std::{
 
 use super::LoginShellOutcome;
 
-/// How long the login shell may take to print its `PATH` before it is ended.
-/// The read is off Bridge's start-up path and happens once per process, so a
-/// slow rc file gets room.
 const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(10);
-/// The most login-shell output read; a `PATH` is far smaller than this.
 const OUTPUT_CAP: usize = 1024 * 1024;
-/// How long background jobs an rc file started get to finish after SIGHUP.
 const HANGUP_GRACE: Duration = Duration::from_millis(200);
-/// How long a shell that printed its `PATH` gets to finish exiting by itself.
 const EXIT_GRACE: Duration = Duration::from_millis(500);
 const PATH_START: &[u8] = b"__BRIDGE_LOGIN_PATH_START__";
 const PATH_END: &[u8] = b"__BRIDGE_LOGIN_PATH_END__";
-// Each marker is printed as two halves, so the whole marker never appears in
-// the command text: a shell that echoes its commands (`set -x`, `setopt
-// verbose`) cannot print a false marker. `builtin` keeps an alias or function
-// named `printf` or `string` from hiding the markers.
 const POSIX_PRINT_PATH: &str =
     "builtin printf '\\n%s%s\\n%s\\n%s%s\\n' __BRIDGE_LOGIN_PATH _START__ \"$PATH\" __BRIDGE_LOGIN_PATH _END__";
-// fish keeps PATH as a list, so it joins the entries itself.
 const FISH_PRINT_PATH: &str = "builtin printf '\\n%s%s\\n' __BRIDGE_LOGIN_PATH _START__; builtin string join -- : $PATH; builtin printf '%s%s\\n' __BRIDGE_LOGIN_PATH _END__";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,8 +28,6 @@ pub(super) enum ShellKind {
     Fish,
 }
 
-/// Read this process's login-shell `PATH`, if its own `PATH` says it needs one.
-/// Reads the real values and hands them to [`plan_probe`].
 #[cfg_attr(test, allow(dead_code))]
 pub(super) fn probe_for_this_process(home: Option<&Path>) -> LoginShellOutcome {
     let allowed_shells = std::fs::read_to_string("/etc/shells").ok();
@@ -68,9 +41,6 @@ pub(super) fn probe_for_this_process(home: Option<&Path>) -> LoginShellOutcome {
     }
 }
 
-/// The shell [`probe_for_this_process`] would run for these values, and which
-/// kind it is, or why it runs none. `allowed_shells` is the contents of
-/// `/etc/shells`.
 fn plan_probe(
     path: Option<&OsStr>,
     shell_variable: Option<&OsStr>,
@@ -88,11 +58,6 @@ fn plan_probe(
     }
 }
 
-/// Whether `path` holds nothing but system directories, as the `PATH` launchd
-/// gives a Finder launch does. Any other entry (a home directory, Homebrew, a
-/// cargo or node directory) means a shell built this `PATH` already. A `PATH`
-/// with no non-empty entry (unset, `""`, `"::"`) counts as system-only: nothing
-/// of the person's is in it. Entries are compared as written, not normalised.
 fn path_is_system_only(path: Option<&OsStr>) -> bool {
     let Some(path) = path else {
         return true;
@@ -111,8 +76,6 @@ fn is_system_directory(directory: &Path) -> bool {
             .any(|prefix| bytes.starts_with(prefix))
 }
 
-/// Which supported shell `shell` is: zsh, bash or fish, and listed in
-/// `allowed_shells` (the contents of `/etc/shells`).
 fn shell_kind(shell: &Path, allowed_shells: Option<&str>) -> Result<ShellKind, String> {
     let kind = match shell.file_name().and_then(OsStr::to_str) {
         Some("zsh" | "bash") => ShellKind::Posix,
@@ -132,9 +95,6 @@ fn shell_kind(shell: &Path, allowed_shells: Option<&str>) -> Result<ShellKind, S
     Ok(kind)
 }
 
-/// Run `shell`, already checked by [`plan_probe`], as an interactive login
-/// shell and return the directories of the `PATH` it ends up with. `home`
-/// becomes `HOME` and the working directory.
 pub(super) fn login_shell_path(shell: &Path, kind: ShellKind, home: Option<&Path>, timeout: Duration) -> LoginShellOutcome {
     let script = match kind {
         ShellKind::Posix => POSIX_PRINT_PATH,
@@ -147,19 +107,11 @@ pub(super) fn login_shell_path(shell: &Path, kind: ShellKind, home: Option<&Path
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    // Tests start the shell with an empty environment plus `HOME` and a system
-    // `PATH`, so they cannot pick up a developer's `ZDOTDIR`, `BASH_ENV` or
-    // version-manager settings. Production inherits the environment.
     #[cfg(test)]
     command.env_clear().env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
     if let Some(home) = home {
         command.env("HOME", home).current_dir(home);
     }
-    // A new session: no controlling terminal for an rc file to wait on, and one
-    // process group to end, including anything the rc file started.
-    // SAFETY: the closure runs in the child between fork and exec, where only
-    // async-signal-safe calls are allowed; it calls setsid, which is one, and
-    // reads errno. It allocates nothing and takes no locks.
     unsafe {
         command.pre_exec(|| {
             if libc::setsid() == -1 {
@@ -178,9 +130,6 @@ pub(super) fn login_shell_path(shell: &Path, kind: ShellKind, home: Option<&Path
         return LoginShellOutcome::Failed(format!("{} gave no output pipe", shell.display()));
     };
     let (sender, receiver) = mpsc::channel::<Vec<u8>>();
-    // This reader can outlive the probe if an rc file left a daemon (in another
-    // session) holding stdout open; it then blocks until that daemon exits. That
-    // is accepted: it holds one small buffer and nothing waits on it.
     std::thread::spawn(move || {
         let mut buffer = [0u8; 8192];
         while let Ok(count) = stdout.read(&mut buffer) {
@@ -216,21 +165,11 @@ pub(super) fn login_shell_path(shell: &Path, kind: ShellKind, home: Option<&Path
             }
         }
     };
-    // Nothing queues in memory while the group is being ended, even from a
-    // shell that ignores SIGHUP and keeps printing.
     drop(receiver);
-    // Nothing the run started may outlive it, whether it finished or not.
     end_process_group(&mut child);
     outcome
 }
 
-/// After the end marker the shell still runs the rest of its normal exit
-/// (logout files, exit traps, history save). Give it until its output closes,
-/// which happens when it exits, bounded by [`EXIT_GRACE`] and by what is left
-/// of the timeout, before the group is ended. The exit is observed through the
-/// pipe, not by reaping: the shell must stay unreaped until the group has been
-/// signalled, so its pid cannot be reused. A background job that still holds
-/// the pipe simply runs into the bound.
 fn await_own_exit(receiver: &mpsc::Receiver<Vec<u8>>, deadline: Instant) {
     let until = deadline.min(Instant::now() + EXIT_GRACE);
     loop {
@@ -241,20 +180,12 @@ fn await_own_exit(receiver: &mpsc::Receiver<Vec<u8>>, deadline: Instant) {
     }
 }
 
-/// Hang up the shell's whole process group, give it [`HANGUP_GRACE`] so a
-/// background job an rc file started is not cut mid-write, then kill what is
-/// left and reap the shell. Reaping last keeps the group id from being reused
-/// before the kill lands.
 fn end_process_group(child: &mut Child) {
     if let Ok(group) = libc::pid_t::try_from(child.id()) {
-        // SAFETY: kill takes plain integers and touches no memory of ours. The
-        // group id is the pid of the shell, which called setsid and is not yet
-        // reaped, so the id cannot have been reused by another group.
         unsafe {
             libc::kill(-group, libc::SIGHUP);
         }
         std::thread::sleep(HANGUP_GRACE);
-        // SAFETY: as above; the shell is still unreaped until `wait` below.
         unsafe {
             libc::kill(-group, libc::SIGKILL);
         }
@@ -265,20 +196,14 @@ fn end_process_group(child: &mut Child) {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Scan {
-    /// The bytes between the markers, without surrounding line breaks.
     Found(Vec<u8>),
-    /// No complete marker pair yet.
     Pending,
-    /// [`OUTPUT_CAP`] bytes arrived without a marker pair; nothing more is read.
     Full,
 }
 
-/// Finds the marker pair in output that arrives in pieces, looking only at the
-/// new bytes plus enough earlier bytes to catch a marker split across pieces.
 #[derive(Default)]
 struct MarkerScanner {
     output: Vec<u8>,
-    /// Where the `PATH` starts, once the start marker has been seen.
     value_start: Option<usize>,
 }
 
@@ -305,7 +230,6 @@ impl MarkerScanner {
     }
 }
 
-/// `bytes` without leading or trailing `\r` and `\n`.
 fn trim_line_breaks(bytes: &[u8]) -> &[u8] {
     let is_break = |byte: &u8| *byte == b'\r' || *byte == b'\n';
     let start = bytes.iter().position(|byte| !is_break(byte)).unwrap_or(bytes.len());
@@ -317,10 +241,6 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|window| window == needle)
 }
 
-/// The absolute directories of a colon-joined `PATH`, each once. Relative
-/// entries such as `.` are dropped: they would resolve against whatever
-/// directory a lookup happens to run in. Entries are kept as bytes, so a
-/// directory whose name is not UTF-8 stays the same directory.
 fn absolute_directories(value: &OsStr) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     env::split_paths(value)
@@ -334,15 +254,8 @@ mod tests {
     use super::*;
     use std::fs;
 
-    /// The argument that makes a fake shell exit before its body runs.
     const READY_CHECK: &str = "--bridge-test-ready";
 
-    /// A fake shell named `name` in `directory`, running `body` under `/bin/sh`.
-    ///
-    /// Returns once the file can be executed. Right after it is written,
-    /// another test thread's fork can still hold the write descriptor until
-    /// that child execs, and starting the file then fails with `ETXTBSY`; the
-    /// helper runs the shell's ready check until that has passed.
     fn fake_shell(directory: &Path, name: &str, body: &str) -> PathBuf {
         let shell = directory.join(name);
         crate::test_exec::write_executable(&shell, format!("#!/bin/sh\n[ \"$1\" = \"{READY_CHECK}\" ] && exit 0\n{body}\n")).unwrap();
@@ -361,13 +274,10 @@ mod tests {
         }
     }
 
-    /// Run a POSIX fake shell with `home` as its home.
     fn read(shell: &Path, home: &Path, timeout: Duration) -> LoginShellOutcome {
         login_shell_path(shell, ShellKind::Posix, Some(home), timeout)
     }
 
-    /// Wait up to ten seconds for the process whose pid `home/<name>` holds to
-    /// be gone. An orphan is reaped by init, which can take a moment.
     fn assert_gone(home: &Path, name: &str) {
         let pid = fs::read_to_string(home.join(name))
             .unwrap_or_else(|error| panic!("{name} was not written: {error}"))
@@ -375,21 +285,16 @@ mod tests {
             .parse::<libc::pid_t>()
             .unwrap();
         let limit = Instant::now() + Duration::from_secs(10);
-        // SAFETY: kill with signal 0 only checks that the pid exists; it takes
-        // plain integers, sends nothing and touches no memory of ours.
         while unsafe { libc::kill(pid, 0) } == 0 {
             assert!(Instant::now() < limit, "{name} ({pid}) is still running");
             std::thread::sleep(Duration::from_millis(50));
         }
     }
 
-    /// Shell lines that record `$$` or `$!` in `$HOME/<name>` atomically.
     fn record_pid(variable: &str, name: &str) -> String {
         format!("echo {variable} > \"$HOME/{name}.tmp\" && mv \"$HOME/{name}.tmp\" \"$HOME/{name}\"")
     }
 
-    /// A bash for fake shells to hand the command to: `builtin` is not in every
-    /// `/bin/sh` (dash has none).
     fn bash() -> PathBuf {
         ["/bin/bash", "/usr/bin/bash", "/opt/homebrew/bin/bash", "/usr/local/bin/bash"]
             .into_iter()
@@ -433,11 +338,7 @@ mod tests {
             (Some("/usr/bin:/bin:/home/someone/.cargo/bin"), false),
             (Some("/usr/bin:."), false),
             (Some("/binaries"), false),
-            // No non-empty entry: nothing of the person's is in it.
             (Some("::"), true),
-            // Entries are compared as written. A trailing slash under `/usr/`
-            // still starts with `/usr/`; `/bin/` is not `/bin`; a doubled
-            // leading slash matches no system prefix.
             (Some("/usr/bin/"), true),
             (Some("/bin/"), false),
             (Some("//usr/bin"), false),
@@ -468,7 +369,6 @@ mod tests {
         let noise = vec![b'x'; OUTPUT_CAP / 2];
         assert_eq!(scanner.push(&noise), Scan::Pending);
         assert_eq!(scanner.push(&noise), Scan::Full);
-        // Markers that arrive after the cap are never read.
         assert_eq!(scanner.push(b"__BRIDGE_LOGIN_PATH_START__\n/a\n__BRIDGE_LOGIN_PATH_END__"), Scan::Full);
         assert_eq!(scanner.output.len(), OUTPUT_CAP);
     }
@@ -507,7 +407,6 @@ mod tests {
             "surrounding spaces in /etc/shells are ignored"
         );
 
-        // A PATH a shell built: skipped without a diagnostics line.
         let personal = Some(OsStr::new("/opt/homebrew/bin:/usr/bin:/bin"));
         assert_eq!(plan_probe(personal, Some(OsStr::new("/bin/zsh")), Some(all)), Err(LoginShellOutcome::Skipped(None)));
     }
@@ -530,9 +429,6 @@ mod tests {
     #[test]
     fn a_noisy_login_shell_yields_the_path_it_was_given() {
         let home = tempfile::tempdir().unwrap();
-        // Behaves like `zsh -ilc <command>`: rc noise first (including half a
-        // marker and a `printf` function that would swallow the markers), then
-        // the requested command under the rc file's PATH, then logout noise.
         let shell = fake_shell(
             home.path(),
             "zsh",
@@ -590,8 +486,6 @@ mod tests {
     #[test]
     fn a_hanging_login_shell_is_ended_with_its_children_at_the_timeout() {
         let home = tempfile::tempdir().unwrap();
-        // An rc file that starts a long job and waits on it, holding the
-        // output pipe open the whole time.
         let shell = fake_shell(
             home.path(),
             "zsh",
@@ -601,9 +495,6 @@ mod tests {
                 record_pid("$!", "child.pid")
             ),
         );
-        // A test-only timeout, shorter than production's so the test stays
-        // quick, and long enough that a loaded machine still writes both pid
-        // files before it.
         let timeout = Duration::from_secs(5);
         let started = Instant::now();
         let reason = failed(read(&shell, home.path(), timeout));
@@ -611,7 +502,6 @@ mod tests {
         assert!(reason.contains("did not print PATH"), "{reason}");
         assert!(elapsed >= timeout, "returned before the timeout: {elapsed:?}");
         assert!(elapsed < timeout + Duration::from_secs(10), "the timeout did not hold: {elapsed:?}");
-        // The shell is reaped by the probe; the orphaned job is reaped by init.
         assert_gone(home.path(), "shell.pid");
         assert_gone(home.path(), "child.pid");
     }
@@ -632,7 +522,6 @@ mod tests {
     #[test]
     fn the_shell_finishes_its_own_exit_after_printing_the_path() {
         let home = tempfile::tempdir().unwrap();
-        // A logout step that takes about 100 ms to finish writing its file.
         let shell = fake_shell(
             home.path(),
             "zsh",
@@ -657,7 +546,6 @@ mod tests {
         let directories = found(read(&shell, home.path(), Duration::from_secs(20)));
         let elapsed = started.elapsed();
         assert!(!directories.is_empty());
-        // The exit wait is bounded well below the 20-second timeout.
         assert!(elapsed < Duration::from_secs(8), "the read waited too long for the shell to exit: {elapsed:?}");
         assert_gone(home.path(), "shell.pid");
     }
@@ -680,8 +568,6 @@ mod tests {
     #[test]
     fn standard_input_is_closed() {
         let home = tempfile::tempdir().unwrap();
-        // An rc file that reads standard input gets end of file at once instead
-        // of waiting for a line that never comes.
         let shell = fake_shell(
             home.path(),
             "zsh",
@@ -719,8 +605,6 @@ mod tests {
         assert_gone(home.path(), "stubborn.pid");
     }
 
-    /// The real system shells, with an empty home and a cleared environment so
-    /// no personal rc file runs.
     #[test]
     fn a_real_login_shell_reports_an_absolute_path() {
         let home = tempfile::tempdir().unwrap();

@@ -1,9 +1,3 @@
-/**
- * A2: published versions. Bundles are checked against their hash and stored
- * once; the current pointer moves by compare-and-set (manual) or forward only
- * (share latest); retention keeps current, pinned and named versions; a
- * deleted version releases its images and queues its object for cleanup.
- */
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { sha256Hex } from "../src/bytes";
@@ -61,7 +55,6 @@ function bundle(markdown: string, images: string[] = []): Uint8Array {
   );
 }
 
-// `call` only sends a JSON body; a bundle goes up as raw bytes.
 async function putRaw(who: SignedIn, artifactId: string, bytes: Uint8Array, roomSeq = 1, extra: Record<string, string> = {}, hash?: string) {
   const digest = hash ?? (await sha256Hex(bytes));
   const response = await exports.default.fetch(
@@ -117,7 +110,6 @@ describe("artifact", () => {
     expect(await count("audit_events", "action = 'artifact.create' AND target_id = ?", artifact.id)).toBe(1);
     expect((await callJson(`/v1/artifacts/${artifact.id}`, { token: bob.token, device: bob.device })).status).toBe(404);
     expect((await callJson(`/v1/artifacts/art_${"x".repeat(24)}`, { token: bob.token, device: bob.device })).status).toBe(404);
-    // Another install finds a page's artifact by the page; a stranger and an unpublished page get 404.
     const found = await callJson<{ artifact: ArtifactBody }>(`/v1/pages/${pageId}/artifact`, { token: alice.token, device: alice.device });
     expect(found.status).toBe(200);
     expect(found.body.artifact.id).toBe(artifact.id);
@@ -177,20 +169,16 @@ describe("versions", () => {
     const v5 = await putRaw(alice, artifact.id, bundle("five"), 5);
     const v3 = await putRaw(alice, artifact.id, bundle("three"), 3);
     const v9 = await putRaw(alice, artifact.id, bundle("nine"), 9);
-    // On for a new link; turned off, an auto publish changes nothing.
     expect(artifact.share_latest).toBe(true);
     await callJson(`/v1/artifacts/${artifact.id}`, { method: "PATCH", token: alice.token, device: alice.device, body: { share_latest: false } });
     expect((await setCurrent(alice, artifact.id, { hash: v5.hash, mode: "auto", base_room_seq: 5 })).body.status).toBe("skipped_stale");
     await callJson(`/v1/artifacts/${artifact.id}`, { method: "PATCH", token: alice.token, device: alice.device, body: { share_latest: true } });
     expect((await setCurrent(alice, artifact.id, { hash: v5.hash, mode: "auto", base_room_seq: 5 })).body.status).toBe("published");
-    // A lagging Mac with an older base cannot roll the link back.
     const lagging = await setCurrent(alice, artifact.id, { hash: v3.hash, mode: "auto", base_room_seq: 3 });
     expect(lagging.body.status).toBe("skipped_stale");
     expect(lagging.body.artifact.current_version).toBe(v5.hash);
-    // A newer base inside the minute waits.
     expect((await setCurrent(alice, artifact.id, { hash: v9.hash, mode: "auto", base_room_seq: 9 })).body.status).toBe("skipped_stale");
     await env.DB.prepare("UPDATE artifacts SET last_published_at = '2000-01-01T00:00:00.000Z' WHERE id = ?").bind(artifact.id).run();
-    // Pinned: auto publishing holds off even with a newer base.
     const pinned = await setCurrent(alice, artifact.id, { hash: v5.hash, mode: "pin", expected_current_version: v5.hash });
     expect(pinned.body.artifact.pinned_version).toBe(v5.hash);
     expect((await setCurrent(alice, artifact.id, { hash: v9.hash, mode: "auto", base_room_seq: 9 })).body.status).toBe("skipped_stale");
@@ -244,7 +232,6 @@ describe("versions", () => {
     const publishing = recordPurges();
     await setCurrent(alice, artifact.id, { hash: clean.hash, mode: "manual", expected_current_version: null });
     publishing.stop();
-    // A routine publish reaches readers through the 30 s cache lifetime; it purges nothing.
     expect(publishing.tags).toEqual([]);
     const inUse = await callJson(`/v1/artifacts/${artifact.id}/versions/${clean.hash}`, { method: "DELETE", token: alice.token, device: alice.device });
     expect(inUse.status).toBe(409);
@@ -253,7 +240,6 @@ describe("versions", () => {
     const deleted = await callJson(`/v1/artifacts/${artifact.id}/versions/${leaked.hash}`, { method: "DELETE", token: alice.token, device: alice.device });
     purges.stop();
     expect(deleted.status).toBe(200);
-    // Open viewer tickets are rechecked at once, not after their markers expire.
     expect(purges.tags).toEqual([[`a:${artifact.id}`]]);
     expect((await versions(alice, artifact.id)).body.versions.map((v) => v.hash)).toEqual([clean.hash]);
     expect(await count("artifact_assets", "artifact_id = ? AND sha256 = ?", artifact.id, sha)).toBe(0);
@@ -322,11 +308,9 @@ describe("versions", () => {
     expect((await setCurrent(alice, artifact.id, { hash: v1.hash, mode: "manual", expected_current_version: null })).body.status).toBe(
       "published",
     );
-    // Stale expected_current_version must return 409 even when hash already matches current_version.
     const stale = await setCurrent(alice, artifact.id, { hash: v1.hash, mode: "manual", expected_current_version: v2.hash });
     expect(stale.status).toBe(409);
 
-    // Viewer without history still gets current_version with limit=1 when newer drafts exist.
     await env.DB.prepare(
       `INSERT INTO artifact_grants (artifact_id, principal_kind, principal_id, role, granted_by, granted_at)
        VALUES (?, 'person', (SELECT person_id FROM memberships WHERE owner_id = ? LIMIT 1), 'viewer',
@@ -341,14 +325,12 @@ describe("versions", () => {
     expect(listed.status).toBe(200);
     expect(listed.body.versions.map((v) => v.hash)).toEqual([v1.hash]);
 
-    // Deleting v2 queues its R2 key; re-uploading v2 removes it from r2_gc_queue.
     const v2Key = `artifacts/${artifact.id}/versions/${v2.hash}.json`;
     expect((await call(`/v1/artifacts/${artifact.id}/versions/${v2.hash}`, { method: "DELETE", token: alice.token, device: alice.device })).status).toBe(200);
     expect(await count("r2_gc_queue", "r2_key = ?", v2Key)).toBe(1);
     expect((await putRaw(alice, artifact.id, bundle("v2"), 2)).response.status).toBe(201);
     expect(await count("r2_gc_queue", "r2_key = ?", v2Key)).toBe(0);
 
-    // Deleting and recreating an artifact on the same page starts with empty versions.
     expect((await call(`/v1/artifacts/${artifact.id}`, { method: "DELETE", token: alice.token, device: alice.device })).status).toBe(200);
     const recreated = await callJson<{ artifact: ArtifactBody }>(`/v1/pages/${pageId}/artifact`, {
       method: "POST",
@@ -363,7 +345,6 @@ describe("versions", () => {
     expect(afterRecreate.status).toBe(200);
     expect(afterRecreate.body.versions).toEqual([]);
 
-    // Malformed percent-encoding yields 404 instead of 500.
     expect((await call("/v1/artifacts/%E0%A4%A", { token: alice.token, device: alice.device })).status).toBe(404);
     expect((await call("/v1/pages/%E0%A4%A/state", { token: alice.token, device: alice.device })).status).toBe(404);
   });

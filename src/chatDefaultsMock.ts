@@ -1,4 +1,3 @@
-// Preview-only implementation. The shared core remains authoritative with a backend.
 import type { AdapterDescriptor, AgentDefinition, BridgeState } from "./types";
 import type { ChatDefaultsRecord, ChatDefaultsView, ChatSessionSettings, ResolveChatSettingsParams, ResolvedChatSettings, SaveChatDefaultsParams } from "./protocol/generated/protocol";
 import { layerChatDefaults, sameDefaultsRevision, WORKER_EFFORTS } from "./chatDefaults";
@@ -42,7 +41,6 @@ export function mockResolveSettings(state: BridgeState, adapters: AdapterDescrip
   const adapter = adapters.find(a => a.id === (values.model?.harness ?? (agent?.harness !== "bridge" ? agent?.harness : undefined)) && a.available) ?? (!values.model ? adapters.find(a => a.available) : undefined);
   if (!adapter) throw new Error("Selected harness is unavailable");
   const chosen = values.model ?? { harness: adapter.id, model: agent?.model ?? adapter.models.find(m => m.tier === "standard" && m.defaultForTier)?.id ?? adapter.defaultModel ?? null };
-  // Like the host: a specialist runs as a worker on the user's own login.
   const { account, ...rest } = chosen;
   const model = agent || !account ? rest : chosen;
   const selected = adapter.models.find(m => m.id === model.model);
@@ -50,9 +48,6 @@ export function mockResolveSettings(state: BridgeState, adapters: AdapterDescrip
   const effort = values.effort ? values.effort.value ?? null : !values.model && selected?.supportedEffortLevels?.includes(agent?.effort ?? "medium") ? agent?.effort ?? "medium" : null;
   if (effort && !selected?.supportedEffortLevels?.includes(effort)) throw new Error("Selected model does not support this thinking effort");
   if (agent && effort && !WORKER_EFFORTS.includes(effort)) throw new Error(`Specialist agents support low, medium, high or xhigh thinking effort, not ${effort}. Choose one of those or Provider default`);
-  // Like the host: a chat nobody chose access for starts with Full access
-  // wherever the harness can enforce it. Mock adapters that list no modes are
-  // treated as supporting every mode, as the check below already does.
   const enforcesFull = !adapter.sandboxModes?.length || adapter.sandboxModes.includes("danger_full_access");
   const access = values.access ?? (enforcesFull ? "full" : "ask");
   if (adapter.sandboxModes?.length && !adapter.sandboxModes.includes(access === "ask" ? "workspace_write" : "danger_full_access")) throw new Error("This harness cannot enforce this access choice");

@@ -173,7 +173,6 @@ describe("tab strip helpers", () => {
 });
 
 describe("tab strip helpers under random input", () => {
-  // A seeded generator keeps every run identical, so a failure replays.
   const random = (seed: number) => () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
   const invariants = (layout: TerminalLayout, expected: string[]) => {
     const leaves = layout.tabs.flatMap(tab => leafIds(tab.root));
@@ -212,7 +211,6 @@ describe("tab strip helpers under random input", () => {
           const before = layout.tabs.map(tab => tab.id);
           const after = next() < 0.5;
           layout = reorderTab(layout, from, to, after);
-          // The oracle: a self drop or an unknown tab keeps the order; otherwise lift and insert.
           const rest = before.filter(id => id !== from);
           const at = rest.indexOf(to) + (after ? 1 : 0);
           expect(layout.tabs.map(tab => tab.id)).toEqual(from === to || !before.includes(to) ? before : [...rest.slice(0, at), from, ...rest.slice(at)]);
@@ -224,7 +222,6 @@ describe("tab strip helpers under random input", () => {
           live = live.filter(id => !doomed.includes(id));
           const kept = before.tabs.filter(tab => layout.tabs.some(survivor => survivor.id === tab.id));
           if (layout.tabs.length && !kept.some(tab => tab.id === before.activeTabId)) {
-            // The new active tab is the first survivor right of the old one, else the last.
             const right = before.tabs.slice(activeIndex + 1).find(tab => kept.includes(tab));
             expect(layout.activeTabId).toBe((right ?? kept.at(-1))!.id);
             expect(layout.expandedLeafId).toBeNull();

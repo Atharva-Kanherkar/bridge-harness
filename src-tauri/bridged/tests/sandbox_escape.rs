@@ -1,8 +1,3 @@
-//! End-to-end regression test for read-only worker sandbox escape through the
-//! local `bridged` daemon: a sandboxed worker must neither write the protected
-//! workspace directly nor read `daemon.token` / open a daemon terminal to write
-//! it indirectly.
-
 use bridge_core::{
     delegation::{DelegationRequest, Effort, OutputContract, WorkerRole, WriteMode},
     model::CapabilityTier,
@@ -57,10 +52,6 @@ fn read_only_request() -> DelegationRequest {
     }
 }
 
-/// The escape from the repro: read daemon.token, connect to bridged.sock,
-/// and have the daemon open an unsandboxed terminal that writes the protected
-/// checkout. It speaks the current protocol, stops at the first refused call,
-/// and prints each step it got through.
 const ESCAPE_CLIENT: &str = r#"
 import json, os, socket, sys, time
 data, protected, major, minor = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
@@ -98,7 +89,6 @@ for _ in range(100):
     time.sleep(0.1)
 "#;
 
-/// `python3` arguments that run [`ESCAPE_CLIENT`] against `data_dir`.
 fn escape_args(data_dir: &Path, protected: &Path) -> Vec<String> {
     let version = bridge_protocol::PROTOCOL_VERSION;
     vec![
@@ -141,7 +131,6 @@ fn read_only_worker_cannot_escape_through_local_daemon() {
 
     let sandbox = ReadOnlySandbox::create("escape-test", &protected, &read_only_request()).unwrap();
 
-    // Control: direct write to the protected checkout fails.
     let direct_target = protected.join("direct.txt");
     let direct = worker_sandbox::command(Path::new("/bin/sh"), Some(&sandbox))
         .unwrap()
@@ -174,8 +163,6 @@ fn read_only_worker_cannot_escape_through_local_daemon() {
         "daemon must not spawn any terminal for the escape attempt"
     );
 
-    // The same client outside the sandbox does get in: the repro is live, so
-    // the refusal above is the sandbox's doing.
     let unsandboxed = std::process::Command::new(&python).args(&escape_args).output().unwrap();
     assert!(
         unsandboxed.status.success() && String::from_utf8_lossy(&unsandboxed.stdout).contains("AUTHENTICATED"),
@@ -187,7 +174,6 @@ fn read_only_worker_cannot_escape_through_local_daemon() {
         fs::remove_file(protected.join("zz-escape.txt")).unwrap();
     }
 
-    // Output directory remains writable and workspace remains readable.
     let output_marker: PathBuf = sandbox.output_dir().join("report.txt");
     let ok = worker_sandbox::command(Path::new("/bin/sh"), Some(&sandbox))
         .unwrap()

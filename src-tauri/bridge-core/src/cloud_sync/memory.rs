@@ -1,13 +1,3 @@
-//! The `memory` collection: a person's approved "About me" memories
-//! (`account:local`), so a second Mac starts with the same personal facts,
-//! preferences, decisions, and constraints.
-//!
-//! Only approved memories, their lifecycle history (`superseded` and retired
-//! `expired` records that actually held), and tombstones (`deleted`) leave the
-//! device. Proposals waiting for review, rejections, swept unreviewed
-//! proposals, non-account scopes, extractor rationale/confidence, source
-//! sessions, usage stamps, and evidence stay local.
-
 use super::collection::{valid_record_id, Applied, Collection, LocalChange, LocalChanges, LocalRefusal, PulledRecord};
 use super::store;
 use crate::events::CoreEvent;
@@ -23,10 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) const NAME: &str = "memory";
 const SCHEMA_VERSION: u32 = 1;
-/// The cloud's name for the account-wide scope.
 const ACCOUNT: &str = "account";
 const KINDS: [&str; 4] = ["preference", "fact", "decision", "constraint"];
-/// Statuses a memory can travel in. Proposals and rejections stay local.
 const STATUSES: [&str; 3] = ["active", "superseded", "expired"];
 const MAX_PROVENANCE_BYTES: usize = 64;
 const MAX_CONFLICT_GROUP_CHARS: usize = 128;
@@ -36,7 +24,6 @@ const OTHER_SCOPE: &str ="A memory from another device has the same id as a proj
 
 #[derive(Default)]
 pub(crate) struct Memory {
-    /// Whether the page being applied wrote any account memory, for `applied`.
     touched: AtomicBool,
 }
 
@@ -46,10 +33,6 @@ impl Memory {
     }
 }
 
-/// Whether a memory leaves this Mac, and how: `Some(true)` as a record,
-/// `Some(false)` as a tombstone, `None` not at all. A closed memory travels
-/// only if it ever held: proposals that expired or were merged unreviewed
-/// carry an empty interval (`valid_to == valid_from`).
 fn travels(memory: &SyncedMemory) -> Option<bool> {
     match memory.status.as_str() {
         "active" => Some(true),
@@ -61,8 +44,6 @@ fn travels(memory: &SyncedMemory) -> Option<bool> {
     }
 }
 
-/// Whether a memory's free text names an absolute path on this Mac, which
-/// would carry the person's user name and folder layout to the cloud.
 fn names_a_path(memory: &SyncedMemory) -> bool {
     [Some(memory.body.as_str()), memory.conflict_group.as_deref()]
         .into_iter()
@@ -70,8 +51,6 @@ fn names_a_path(memory: &SyncedMemory) -> bool {
         .any(super::workflows::has_absolute_path)
 }
 
-/// Whether `text` holds nothing the credential detectors catch: the same
-/// check a pinned memory's body gets.
 fn no_secret(text: &str) -> bool {
     crate::secret_interception::intercept(text).sanitized.interceptions.is_empty()
 }
@@ -91,8 +70,6 @@ fn memory_payload(memory: &SyncedMemory) -> Value {
     })
 }
 
-/// A pulled memory. Unknown extra fields from newer Bridge versions are
-/// ignored so a newer Mac's memory still applies here.
 #[derive(Deserialize)]
 struct WireMemory {
     kind: String,
@@ -128,7 +105,6 @@ fn valid_provenance(raw: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b':' | b'-'))
 }
 
-/// The memory a pulled payload describes, if this build can use it.
 fn parse_memory(scope_key: &str, payload: &Value) -> Option<SyncedMemory> {
     if scope_key != ACCOUNT {
         return None;
@@ -152,7 +128,6 @@ fn parse_memory(scope_key: &str, payload: &Value) -> Option<SyncedMemory> {
             .is_some_and(|(to, dt)| to != wire.valid_from && dt > valid_from),
         _ => false,
     };
-    // The body was scanned by `require_body`; every other stored string is too.
     let clean = [Some(&wire.kind), Some(&wire.status), Some(&wire.provenance), Some(&wire.valid_from), Some(&created_at)]
         .into_iter()
         .chain([wire.supersedes.as_ref(), wire.superseded_by.as_ref(), wire.valid_to.as_ref(), wire.conflict_group.as_ref()])
@@ -222,8 +197,6 @@ impl Collection for Memory {
                         payload: record.then(|| memory_payload(&memory)),
                     });
                 }
-                // Gone, or moved out of the account memory layer: the engine
-                // sends tombstones only for records it previously synced.
                 _ => {
                     changes.push(LocalChange {
                         record_id: id,
@@ -240,9 +213,6 @@ impl Collection for Memory {
         let Some(memory) = parse_memory(record.scope_key, record.payload) else {
             return Ok(Applied::Refused(REFUSED.into()));
         };
-        // The same memory pinned on two Macs before either synced becomes one.
-        // A local twin that has synced is left alone so two Macs never fight
-        // folding each other's records.
         let mut fold_duplicates = Vec::new();
         if memory.status == "active" {
             for twin in memory_ledger::same_active_memories(tx, &memory.body, record.record_id)? {

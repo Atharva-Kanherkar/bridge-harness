@@ -32,8 +32,6 @@ function dismissButtons(container: HTMLElement) {
   return [...container.querySelectorAll<HTMLButtonElement>('button[aria-label="Dismiss warning"]')];
 }
 
-// The component reads persisted dismissals during render, and jsdom here has
-// no localStorage, so each case starts from a fresh storage stub.
 beforeEach(() => {
   const store = new Map<string, string>();
   Object.defineProperty(globalThis, "localStorage", {
@@ -73,7 +71,6 @@ describe("HealthWarnings", () => {
     await act(async () => toggles()[1]!.click());
     expect(container.textContent).not.toContain("/Users/dev/Desktop/demo");
     expect(container.textContent).toContain("Sign development builds with a stable identity.");
-    // The paths list only exists on the warning that has paths.
     expect(container.querySelectorAll("ul")).toHaveLength(0);
 
     await act(async () => toggles()[1]!.click());

@@ -1,11 +1,3 @@
-/**
- * The author's own app in a block of their page, in Bridge (A9). It runs
- * their latest locked version live through a page-block open, which never
- * replaces the app's Store pane. The author chooses here whether readers of
- * the published page see the reads this block shows ("Include my data"):
- * the choice lives in the fence, and turning it off deletes what was kept.
- */
-
 import { useCallback, useEffect, useState } from "react";
 import { RotateCcw } from "lucide-react";
 import { bridgeApi } from "../../api";
@@ -29,7 +21,6 @@ interface Props {
   snapshot: boolean;
   consent: SharedConsent | null;
   theme: "light" | "dark";
-  /** Writes the author's choice back into the fence. */
   onSnapshot: (snapshot: boolean) => void;
 }
 

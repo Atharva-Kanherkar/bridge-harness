@@ -15,7 +15,6 @@
           ]
         },
         "id": {
-          "description": "The run's id, for `memory/get_dream_report`. Absent from a pre-1.63 daemon.",
           "type": [
             "string",
             "null"
@@ -34,11 +33,9 @@
           "type": "integer"
         },
         "status": {
-          "description": "One of `queued`, `running`, `completed`, `failed`, or `cancelled`.",
           "type": "string"
         },
         "trigger": {
-          "description": "What queued it: `nightly`, `manual`, `full`, or `turn` before 1.63.",
           "type": [
             "string",
             "null"
@@ -61,7 +58,6 @@
   },
   "properties": {
     "allowRemoval": {
-      "description": "Deprecated and ignored: a dream's retire is restorable, so it needs no opt-in.",
       "type": "boolean"
     },
     "debounceSeconds": {
@@ -70,19 +66,16 @@
     },
     "dreamHour": {
       "default": 3,
-      "description": "The local hour, 0-23, the nightly dream becomes due. 3 from a pre-1.63 daemon.",
       "format": "int64",
       "type": "integer"
     },
     "harness": {
-      "description": "Deprecated read-only mirror of the resolved memory model (`memory/get_memory_model`). Absent when none resolves.",
       "type": [
         "string",
         "null"
       ]
     },
     "heldRecords": {
-      "description": "What the scope currently holds against `maxRecords`. A write that would take this past the budget is refused; nothing is ever evicted for it.",
       "format": "int64",
       "type": "integer"
     },
@@ -94,8 +87,7 @@
         {
           "type": "null"
         }
-      ],
-      "description": "The newest settled run in this scope, spend observed."
+      ]
     },
     "maxRecords": {
       "format": "int64",

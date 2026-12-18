@@ -1,11 +1,4 @@
 #!/bin/sh
-# Stage a production Claude sidecar tree for Tauri to copy into
-# Contents/Resources/sidecar/claude-agent/.
-#
-# Bun workspaces hoist @anthropic-ai/claude-agent-sdk into a symlink under
-# node_modules/.bun/. Tauri's resource walker does not follow those links, so
-# bundling sidecar/claude-agent/ in place ships the JS with no SDK. npm ci in
-# an isolated staging dir writes a real tree the bundler can copy.
 set -eu
 
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -26,9 +19,6 @@ done
 
 sdk_dir="$dest/node_modules/@anthropic-ai/claude-agent-sdk"
 platform=$(node -p 'process.platform + "-" + process.arch')
-# Compare before copying: copying the new lock over the old one first silently
-# reused an older SDK tree even when dependencies changed. Also reject staging
-# from another architecture, which may contain incompatible optional binaries.
 if [ -f "$sdk_dir/package.json" ] && [ ! -L "$sdk_dir" ] \
   && cmp -s "$src/package.json" "$dest/package.json" \
   && cmp -s "$src/package-lock.json" "$dest/package-lock.json" \
@@ -51,7 +41,6 @@ if [ ! -f "$staged_sdk/package.json" ] || [ -L "$staged_sdk" ]; then
   exit 1
 fi
 printf '%s\n' "$platform" > "$stage/.bridge-stage-platform"
-# Keep the previous complete tree until installation has succeeded.
 rm -rf "$dest"
 mv "$stage" "$dest"
 echo "Prepared Claude sidecar at $dest"

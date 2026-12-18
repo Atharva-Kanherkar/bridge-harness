@@ -16,16 +16,12 @@ import { Tip } from "@/components/ui/tooltip";
 const SELECTION_KEY = "bridge.agent-fleet.workspace";
 const HISTORY_KEY = "bridge.agent-fleet.history";
 
-/** A terminal another surface asked to show; a new nonce asks again. */
 export type FleetFocus = { workspaceId: string; terminalId: string; nonce: number };
 
-/** The Terminals app. The view, its storage keys and this component keep the
- *  name the screen had before. */
 export function AgentFleet({ workspaces, initialWorkspaceId, focus, historyToggleRequest, chatTitle, onOpenChat, onOpenProjects, onError }: {
   workspaces: Workspace[];
   initialWorkspaceId?: string | null;
   focus?: FleetFocus | null;
-  /** ⌘B: each new value shows or hides the history rail. */
   historyToggleRequest?: number;
   chatTitle?: (chatId: string) => string | undefined;
   onOpenChat?: (chatId: string) => void;
@@ -33,14 +29,11 @@ export function AgentFleet({ workspaces, initialWorkspaceId, focus, historyToggl
   onError: (message: string) => void;
 }) {
   const [selected, setSelected] = useState(() => focus?.workspaceId ?? localStorage.getItem(SELECTION_KEY) ?? initialWorkspaceId ?? "");
-  // The terminal to show: one another surface asked for, or a history row.
-  // Both draw their nonce from this one counter, so they never collide.
   const [request, setRequest] = useState<FleetFocus | null>(() => focus ? { ...focus, nonce: 1 } : null);
   const show = (workspaceId: string, terminalId: string) => {
     setSelected(workspaceId);
     setRequest(current => ({ workspaceId, terminalId, nonce: (current?.nonce ?? 0) + 1 }));
   };
-  // Showing a terminal means showing its workspace first.
   useResetOnChange([focus?.nonce], () => { if (focus) show(focus.workspaceId, focus.terminalId); });
   const [historyShown, setHistoryShown] = useState(() => localStorage.getItem(HISTORY_KEY) !== "hidden");
   const showHistory = (shown: boolean) => { localStorage.setItem(HISTORY_KEY, shown ? "shown" : "hidden"); setHistoryShown(shown); };

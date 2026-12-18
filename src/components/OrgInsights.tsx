@@ -13,37 +13,23 @@ import type { CloudOwner, OrgInsight, OrgInsightScope, UsageListOrgInsightsResul
 import { harnessLabel } from "../utils";
 import { SECTION, TONE } from "./UsageInsights";
 
-// Organization insights (#1437): a model on this Mac reads the figures Bridge
-// Cloud computed for an organization, a team or one person, with people only
-// as `Person N`, and writes a short report that the cloud checks and keeps.
-// Org owners and admins pick the organization or a team; a team admin picks
-// one of their teams; a person their organization manages sees their own.
-// Anyone else sees nothing. Generating is always an explicit click.
-
 export type InsightRequest = InsightLink & { nonce: number };
 
 export interface OrgTarget {
   orgId: string;
   name: string;
-  /** `admin` picks among scopes; `member` has only their own. */
   mode: "admin" | "member";
   scopes: { value: string; label: string }[];
 }
 
 const isOrgAdmin = (role: string) => role === "org_owner" || role === "org_admin";
 
-/**
- * What this person may generate, per organization, from the owners they
- * belong to. `managedOrgId` is the organization that records their agent
- * work, where a plain member may still read and write their own insight.
- */
 export function insightTargets(owners: readonly CloudOwner[], managedOrgId: string | null): OrgTarget[] {
   const targets: OrgTarget[] = [];
   for (const org of owners.filter(owner => owner.kind === "org" && owner.orgId)) {
     const orgId = org.orgId as string;
     const teams = owners.filter(owner => owner.kind === "team" && owner.orgId === orgId).sort((a, b) => a.name.localeCompare(b.name));
     const team = (owner: CloudOwner) => ({ value: `team:${owner.id}`, label: owner.name });
-    // A team admin may use every team under theirs too, as Bridge Cloud reads a subtree.
     const parent = new Map(teams.map(owner => [owner.id, owner.parentOwnerId ?? null]));
     const administered = new Set(teams.filter(owner => owner.role === "team_admin").map(owner => owner.id));
     const underAdmin = (owner: CloudOwner) => {
@@ -65,7 +51,6 @@ export function insightTargets(owners: readonly CloudOwner[], managedOrgId: stri
   return targets;
 }
 
-/** The organization a managed person's My usage page is in, from its address. */
 export function managedOrgOf(myUsageUrl: string | null): string | null {
   return myUsageUrl?.match(/\/(org_[A-Za-z0-9_-]+)\/me$/)?.[1] ?? null;
 }
@@ -75,10 +60,6 @@ export function scopeOf(value: string): OrgInsightScope {
   return value === "person" ? { kind: "person" } : { kind: "org" };
 }
 
-/**
- * `Person N` as the name the reader may see, else left as written. Read as
- * the check reads labels: any case, any spacing, leading zeros dropped.
- */
 export function withNames(text: string, names: OrgInsight["names"]): string {
   return text.replace(/\bperson\s+(\d+)\b/gi, (label, digits: string) => names[`Person ${digits.replace(/^0+(?=\d)/, "")}`]?.name ?? label);
 }
@@ -126,7 +107,6 @@ const OUTCOME_TITLE: Record<Exclude<UsageRunOrgInsightResult["status"], "ready">
   unavailable: "Insights can't run right now",
 };
 
-/** The organization and scope shown: the person's own pick under this link, else the link's when they may use it, else the first. */
 export function pickScope(targets: readonly OrgTarget[], request: InsightRequest | undefined, picked: Picked | null): { orgId: string; scope: string } | null {
   if (targets.length === 0) return null;
   const allowed = (orgId: string, scope: string | undefined) => targets.find(item => item.orgId === orgId)?.scopes.some(item => item.value === scope) ?? false;
@@ -142,10 +122,8 @@ type Loaded = { key: string; list: UsageListOrgInsightsResult | null; error: str
 export function OrgInsights({ managedOrgId, request, onError }: { managedOrgId: string | null; request?: InsightRequest; onError: (message: string) => void }) {
   const [targets, setTargets] = useState<OrgTarget[] | null>(null);
   const [picked, setPicked] = useState<Picked | null>(null);
-  // Each read and run is kept with the selection it was for, so switching never shows another scope's answer.
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [outcome, setOutcome] = useState<{ key: string; result: UsageRunOrgInsightResult } | null>(null);
-  // The selection a run is writing for, so switching scope never shows it under another.
   const [running, setRunning] = useState<string | null>(null);
   const panel = useRef<HTMLElement>(null);
 
@@ -162,7 +140,6 @@ export function OrgInsights({ managedOrgId, request, onError }: { managedOrgId: 
   const scope = selection?.scope ?? "org";
   const key = `${orgId} ${scope}`;
 
-  // A link brings the panel into view; it never starts a run.
   const linked = targets !== null && targets.length > 0 && request !== undefined;
   useEffect(() => {
     if (linked) panel.current?.scrollIntoView?.({ block: "start", behavior: "smooth" });
@@ -185,7 +162,6 @@ export function OrgInsights({ managedOrgId, request, onError }: { managedOrgId: 
   const list = current?.list ?? null;
   const listError = current?.error ?? null;
   const shownOutcome = outcome?.key === key ? outcome.result : null;
-  // A report just written shows even when the list failed or is still loading.
   const generated = shownOutcome?.status === "ready" ? (shownOutcome.insight ?? null) : null;
   const latest = generated ?? list?.insights[0] ?? null;
   const writing = running === key;
@@ -201,7 +177,6 @@ export function OrgInsights({ managedOrgId, request, onError }: { managedOrgId: 
       setOutcome({ key: asked, result });
       const insight = result.insight;
       if (result.status === "ready" && insight) {
-        // It replaces the report for the same scope and period, as Bridge Cloud does.
         const replaced = (item: OrgInsight) =>
           item.insightId === insight.insightId || (item.scope === insight.scope && item.period.from === insight.period.from && item.period.to === insight.period.to);
         setLoaded(was => was?.key === asked && was.list ? { ...was, list: { ...was.list, insights: [insight, ...was.list.insights.filter(item => !replaced(item))] } } : was);

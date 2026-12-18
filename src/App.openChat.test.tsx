@@ -16,7 +16,6 @@ const chat = (id: string): Session => ({
   continuationFidelity: "native",
 });
 
-/** Entries `from..=to` of a single-chain chat whose active branch is `total` long. */
 function forest(sessionId: string, from: number, to: number, total: number): SessionForestSnapshot {
   const entries: SessionEntry[] = [];
   for (let sequence = from; sequence <= to; sequence += 1) {
@@ -39,8 +38,6 @@ function forest(sessionId: string, from: number, to: number, total: number): Ses
   } as SessionForestSnapshot;
 }
 
-/** A 2,000-event chat: the daemon pages its newest entries, and its full
- * window is the newest 900. */
 const TOTAL = 2000;
 const FULL_FROM = TOTAL - 900 + 1;
 let releaseFull: Array<() => void>;
@@ -70,7 +67,6 @@ beforeEach(async () => {
   vi.spyOn(bridgeApi, "sessionForest").mockImplementation((id, options = {}) => {
     forestCalls.push([id, options.limit]);
     if (options.limit !== undefined) return Promise.resolve(forest(id, TOTAL - options.limit + 1, TOTAL, TOTAL));
-    // The full window is held until the test lets it go.
     return new Promise(resolve => { releaseFull.push(() => resolve(forest(id, FULL_FROM, TOTAL, TOTAL))); });
   });
   container = document.createElement("div");
@@ -95,18 +91,13 @@ it("paints a long chat's newest page first, then fetches its full window right b
   expect(row("Alpha")).toBeTruthy();
   await act(async () => row("Alpha")!.click());
   await settle();
-  // The page went first; the full window is already on its way, not left to
-  // the next poll three seconds later.
   expect(forestCalls.filter(([id]) => id === "Alpha")).toEqual([["Alpha", FIRST_PAGE_ENTRIES], ["Alpha", undefined]]);
   expect(container.textContent).toContain(`Alpha message ${TOTAL}`);
-  // A first page is not a window onto the chat: no "most recent 160" notice.
   expect(windowNotice()).toBeUndefined();
 
   await act(async () => releaseFull.forEach(release => release()));
   await settle();
   expect(container.textContent).toContain(`Alpha message ${TOTAL}`);
-  // A window onto a longer chat pages the rest in as the reader scrolls up,
-  // so it no longer says the rest is not rendered.
   expect(windowNotice()).toBeUndefined();
 });
 
@@ -125,8 +116,6 @@ it("scrolls a long chat past its full window, a page at a time, to its first mes
   const first = () => container.querySelector('[data-entry-id="Alpha-1"]');
   const placeholder = () => container.querySelector('[aria-label="Loading earlier messages"]');
   for (let waited = 0; waited < 900 && (!first() || placeholder()); waited += 1) await settle(50);
-  // jsdom has no layout, so the reader always measures at the top: each page
-  // is asked for once the rows before it are mounted, until the root.
   expect(pages).toEqual([["Alpha", `Alpha-${FULL_FROM}`, 400], ["Alpha", "Alpha-701", 400], ["Alpha", "Alpha-301", 400]]);
   expect(first()).not.toBeNull();
   expect(container.querySelectorAll('[data-entry-id^="Alpha-"]')).toHaveLength(TOTAL);
@@ -139,15 +128,12 @@ it("reopens an unchanged chat from the cache without reading its snapshot again"
   await settle();
   await act(async () => releaseFull.forEach(release => release()));
   await settle();
-  // Somewhere else, then back.
   await act(async () => row("Beta")!.click());
   await settle();
   const before = forestCalls.filter(([id]) => id === "Alpha").length;
   await act(async () => row("Alpha")!.click());
-  // Painted on the selection commit, before any read resolves.
   expect(container.textContent).toContain(`Alpha message ${TOTAL}`);
   await settle();
-  // The digest matched the cached one, so no snapshot was read at all.
   expect(forestCalls.filter(([id]) => id === "Alpha").length).toBe(before);
   expect(bridgeApi.pendingWorkerAdoptions).toHaveBeenCalledWith("Alpha");
 });
@@ -156,20 +142,16 @@ it("warms a chat the pointer rests on, so the click paints from memory", async (
   await act(async () => row("Alpha")!.click());
   await settle();
   const beta = row("Beta")!;
-  // A pointer passing straight over the row reads nothing.
   await act(async () => { beta.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })); beta.dispatchEvent(new MouseEvent("pointerout", { bubbles: true })); });
   await settle(PREFETCH_INTENT_MS + 30);
   expect(forestCalls.some(([id]) => id === "Beta")).toBe(false);
 
-  // A resting pointer reads the newest page.
   await act(async () => { beta.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })); });
   await settle(PREFETCH_INTENT_MS + 30);
   expect(forestCalls.filter(([id]) => id === "Beta")).toEqual([["Beta", FIRST_PAGE_ENTRIES]]);
 
   await act(async () => beta.click());
-  // On screen at once, from the warmed page.
   expect(container.textContent).toContain(`Beta message ${TOTAL}`);
   await settle();
-  // No second page: the full window is all that is left to read.
   expect(forestCalls.filter(([id]) => id === "Beta")).toEqual([["Beta", FIRST_PAGE_ENTRIES], ["Beta", undefined]]);
 });

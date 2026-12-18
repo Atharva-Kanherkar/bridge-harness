@@ -25,17 +25,11 @@ export const KIND_ICON: Record<TrailEventKind, LucideIcon> = {
   removed: Trash2,
 };
 
-/** A trail's mark by how far it got: plan, chats, pull request. */
 export const STAGE_ICON: readonly LucideIcon[] = [FileText, MessagesSquare, GitPullRequest];
 
-/** Ink for an event's tone; `plain` stays quiet. */
 export const TONE_INK = { plain: "text-muted-foreground", success: "text-success", warning: "text-warning", danger: "text-destructive" } as const;
 
-/** Four segments: Plan, Chats, Pull request, Shipped. The reached ones fill;
- * when the trail needs the person, the current segment turns amber. */
 export function StageBar({ stage, state, className }: { stage: number; state: TrailState; className?: string }) {
-  // On the Trails screen the group says what needs the person, so the bar only
-  // counts. In chat, where it stands alone, it keeps its colours.
   const app = useLook() === "app";
   return (
     <span className={cn("flex items-center gap-1", className)} role="img" aria-label={`Stage: ${stageLabel(stage)}`}>
@@ -78,8 +72,6 @@ export function RailSection({ title, aside, children }: { title: string; aside?:
   );
 }
 
-/** The entrance delay for the nth row of a list. It stops growing after a
- * dozen rows, so a long timeline never waits on its tail. */
 export function riseDelay(index: number): CSSProperties {
   return { "--trail-rise-delay": `${Math.min(index, 12) * 32}ms` } as CSSProperties;
 }

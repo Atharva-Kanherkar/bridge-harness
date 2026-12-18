@@ -1,29 +1,3 @@
-//! The composer's inline draft-completion typeahead.
-//!
-//! Settings are stored the same way Work's are (`configuration_entries`, a
-//! `configured` flag that distinguishes "never set up" from "saved off") —
-//! see [`crate::work`]. What is new here is the engine: a single warm hidden
-//! session (`kind = 'suggestion'`, no workspace, so it never appears in a
-//! session list) that the composer asks to continue whatever the user has
-//! typed but not sent. The session is recycled after [`MAX_WARM_TURNS`] turns
-//! so its own context does not grow without bound, and it is torn down and
-//! restarted after any failed turn — a session that just errored is not
-//! trusted to still be good for the next one.
-//!
-//! The session is private (see [`WarmProfile::private`]): on Claude it has no
-//! tools, its own instructions and no transcript. As a full coding session it
-//! carried about 23,000 tokens of preset, skills and hooks into each start,
-//! and 44% of its sessions ended as failed in 30 days: the start of the
-//! process used the 8 seconds of the first turn, an empty reply made Claude
-//! Code prompt the model again, and a draft that read as an order made the
-//! model reach for a tool.
-//!
-//! A request that fails with a signal this module recognises as
-//! `unknown_model`, `unauthorized`, or `rate_limited` retries once against
-//! [`FALLBACK_PROVIDER`]/[`FALLBACK_MODEL`], and the configured model/provider
-//! pair earns a cooldown so a broken configuration is not re-probed on every
-//! keystroke pause — only once every [`FALLBACK_COOLDOWN`].
-
 use std::collections::HashMap;
 use std::io::BufRead;
 use std::sync::mpsc;
@@ -42,47 +16,24 @@ use crate::agent::NormalizedEvent;
 use crate::delegation::WriteMode;
 use crate::{BridgeCore, BridgeError};
 
-/// Where suggestion settings live in `configuration_entries`.
 const SETTINGS_KIND: &str = "suggestions";
 const SETTINGS_ID: &str = "settings";
 
-/// The `sessions.kind` a suggestion's hidden session is stored under, so it
-/// never appears anywhere a human browses sessions — same trick as
-/// `work_briefing_config::BRIEFING_SESSION_KIND`.
 pub const SUGGESTION_SESSION_KIND: &str = "suggestion";
 
-/// The model a broken configuration falls back to — the same default the
-/// briefing engine uses.
 pub const FALLBACK_PROVIDER: &str = "claude";
 pub const FALLBACK_MODEL: &str = "haiku";
 
-/// How long a configured model/provider pair stays skipped after a fallback
-/// classified as its fault, so a broken key or an unknown model is not
-/// re-probed on every debounce firing.
 pub const FALLBACK_COOLDOWN: Duration = Duration::from_secs(5 * 60);
 
-/// A warm session is recycled after this many completions, so its own
-/// conversation history cannot grow without bound.
 const MAX_WARM_TURNS: u32 = 25;
 
-/// The cap this module enforces client-side, independent of what the
-/// provider was asked for: roughly 40 tokens' worth of continuation, and never
-/// past the first blank line.
 const MAX_SUGGESTION_CHARS: usize = 200;
 
-/// How long one completion turn is allowed to run before its partial output is
-/// accepted and the turn is interrupted. Generous for a warm session, but a
-/// typeahead request must never hang the composer indefinitely.
 const TURN_TIMEOUT: Duration = Duration::from_secs(8);
 
-/// More time for the first turn of a new session. The harness process starts
-/// inside that turn, and with no allowance a slow start ends each turn at its
-/// deadline, so the next request starts a new process and meets the same end.
 const COLD_START_ALLOWANCE: Duration = Duration::from_secs(12);
 
-/// The reply for a draft with no natural continuation. An empty reply makes
-/// Claude Code prompt the model again ("no visible output"), and that second
-/// request runs the turn past its deadline.
 pub const NO_SUGGESTION: &str = "<none>";
 
 const SUGGESTION_INSTRUCTIONS: &str =
@@ -97,66 +48,40 @@ const SUGGESTION_INSTRUCTIONS: &str =
      in this session when composing your reply, and never use tools — you have \
      nothing to read or write.";
 
-/// What one kind of warm hidden session is for: the instructions it starts
-/// with and how its (hidden) sessions row reads. The composer has one; Bridge
-/// Everywhere starts its own with different instructions, so a turn from one
-/// can never land in the other's session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WarmProfile {
     pub label: &'static str,
     pub title: &'static str,
     pub instructions: &'static str,
-    /// Completions one warm session serves before it is recycled. A session's
-    /// own history grows with every turn, so a profile whose turns carry other
-    /// apps' text keeps this short.
     pub max_turns: u32,
-    /// Its turns carry text read from other apps. Where the harness can be
-    /// held to it (Claude), the session starts with no tools at all, its own
-    /// instructions in place of the coding preset, and no transcript written
-    /// to disk. Elsewhere it starts read-only, like the composer's.
     pub private: bool,
 }
 
-/// The composer typeahead's profile.
 pub const COMPOSER_PROFILE: WarmProfile = WarmProfile {
     label: "Suggestions",
     title: "Inline suggestions",
     instructions: SUGGESTION_INSTRUCTIONS,
     max_turns: MAX_WARM_TURNS,
-    // The draft is the person's own unsent text, and the session only ever
-    // predicts text: no tools, no coding preset, no transcript on disk.
     private: true,
 };
 
-/// How much one turn may produce and how long it may run. Per call, because
-/// one warm session serves requests of different sizes (a phrase, a reply).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TurnLimits {
     pub max_chars: usize,
-    /// Stop at the first blank line, as a one-line continuation should.
     pub stop_at_blank_line: bool,
     pub timeout: Duration,
-    /// Added to `timeout` for the first turn of a new session.
     pub cold_start: Duration,
 }
 
 impl TurnLimits {
-    /// How long turn number `turns_used` of a session may run.
     fn budget(self, turns_used: u32) -> Duration {
         if turns_used == 0 { self.timeout + self.cold_start } else { self.timeout }
     }
 }
 
-/// The composer's limits: a short continuation that never spans paragraphs.
 pub const COMPOSER_LIMITS: TurnLimits =
     TurnLimits { max_chars: MAX_SUGGESTION_CHARS, stop_at_blank_line: true, timeout: TURN_TIMEOUT, cold_start: COLD_START_ALLOWANCE };
 
-// ---------------------------------------------------------------------------
-// Settings round-trip
-// ---------------------------------------------------------------------------
-
-/// Suggestions before anyone has configured them: off, defaulting to the same
-/// fallback model so a first-time toggle has something sensible to run.
 pub fn default_settings() -> wire::SuggestionSettings {
     wire::SuggestionSettings {
         enabled: false,
@@ -181,8 +106,6 @@ fn stored_settings(db: &Connection) -> Result<Option<wire::SuggestionSettings>, 
         .map_err(|error| BridgeError::Invalid(format!("stored suggestion settings are invalid: {error}")))
 }
 
-/// The settings with their provenance — see `WorkSettingsSnapshot` for why
-/// `configured` is not the same as "enabled".
 pub fn read_settings(db: &Connection) -> Result<wire::SuggestionSettingsSnapshot, BridgeError> {
     Ok(match stored_settings(db)? {
         Some(settings) => wire::SuggestionSettingsSnapshot { configured: true, settings },
@@ -200,7 +123,6 @@ pub fn validate_settings(settings: &wire::SuggestionSettings) -> Result<(), Stri
     Ok(())
 }
 
-/// Persist suggestion settings. The only production writer.
 pub fn write_settings(
     db: &Connection,
     settings: &wire::SuggestionSettings,
@@ -218,14 +140,6 @@ pub fn write_settings(
     Ok(wire::SuggestionSettingsSnapshot { configured: true, settings: settings.clone() })
 }
 
-// ---------------------------------------------------------------------------
-// Fallback classification and cooldown
-// ---------------------------------------------------------------------------
-
-/// What kind of trouble a completion attempt ran into, when it is the sort of
-/// trouble a fallback can route around. `Serialize` only (never deserialized):
-/// this is core's own classification, and `Serialize` exists solely so
-/// `protocol_mirror` can drift-check it against `wire::SuggestionFallbackReason`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FallbackReason {
@@ -244,8 +158,6 @@ impl FallbackReason {
     }
 }
 
-/// Deliberately narrow, same discipline as `worker_retry::TRANSIENT_SIGNALS`:
-/// a signal not on these lists is a plain failure, not a fallback trigger.
 const UNAUTHORIZED_SIGNALS: &[&str] = &[
     "unauthorized",
     "authentication_error",
@@ -263,9 +175,6 @@ const RATE_LIMITED_SIGNALS: &[&str] =
 const UNKNOWN_MODEL_SIGNALS: &[&str] =
     &["unknown model", "model not found", "no such model", "invalid model", "model_not_found"];
 
-/// Classify a completion failure's text. Order matters: a 401/403 or a rate
-/// limit is a more specific and more common signal than the generic wording
-/// an "unknown model" refusal tends to use, so those are checked first.
 pub fn classify_error(text: &str) -> Option<FallbackReason> {
     let lower = text.to_ascii_lowercase();
     if UNAUTHORIZED_SIGNALS.iter().any(|signal| lower.contains(signal)) {
@@ -280,15 +189,9 @@ pub fn classify_error(text: &str) -> Option<FallbackReason> {
     None
 }
 
-/// Whether `started` is still within `cooldown` as of `now`. A pure function
-/// of three instants so the 5-minute rule is testable without a real sleep.
 pub fn in_cooldown(started: Instant, now: Instant, cooldown: Duration) -> bool {
     now.saturating_duration_since(started) < cooldown
 }
-
-// ---------------------------------------------------------------------------
-// The engine
-// ---------------------------------------------------------------------------
 
 struct WarmSession {
     provider: String,
@@ -302,19 +205,11 @@ struct WarmSession {
 #[derive(Default)]
 struct EngineState {
     session: Option<WarmSession>,
-    /// A private profile's next session, started while the current one
-    /// served its last turn, so recycling it costs no start-up.
     standby: Option<WarmSession>,
-    /// Bumped by every shutdown. A standby that finishes starting after one
-    /// is stopped instead of kept.
     epoch: u64,
-    /// (provider, model) → when its cooldown started and why it was earned.
     cooldowns: HashMap<(String, String), (Instant, FallbackReason)>,
 }
 
-/// One warm hidden session, reused across completions and torn down on
-/// failure or recycling. Lives on [`BridgeCore`] so it survives across
-/// requests instead of paying process-start latency on every keystroke pause.
 pub struct SuggestionEngine {
     profile: WarmProfile,
     state: Arc<Mutex<EngineState>>,
@@ -331,13 +226,10 @@ impl SuggestionEngine {
         Self::default()
     }
 
-    /// An engine whose warm sessions start with `profile`'s instructions.
     pub fn with_profile(profile: WarmProfile) -> Self {
         Self { profile, state: Arc::new(Mutex::new(EngineState::default())) }
     }
 
-    /// Stop the warm session, if one is running. For hosts shutting down and
-    /// for tests that must not leave a provider process behind.
     pub fn shutdown(&self, core: &Arc<BridgeCore>) {
         let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         state.epoch += 1;
@@ -347,11 +239,6 @@ impl SuggestionEngine {
         }
     }
 
-    /// One completion with the same fallback discipline the composer uses: a
-    /// configured pair in cooldown goes straight to the fallback model, and an
-    /// error classified as the configuration's fault starts its cooldown and
-    /// retries once on the fallback. Returns the text and, when the fallback
-    /// served it, why.
     pub fn complete_with_fallback(
         &self,
         core: &Arc<BridgeCore>,
@@ -371,7 +258,6 @@ impl SuggestionEngine {
                     return Err(error);
                 };
                 if provider == FALLBACK_PROVIDER && model == FALLBACK_MODEL {
-                    // Already the fallback target: there is nowhere left to fall back to.
                     return Err(error);
                 }
                 self.start_cooldown(provider, model, reason);
@@ -409,9 +295,6 @@ impl SuggestionEngine {
         }
     }
 
-    /// Stop the session after a turn that gave no completion. A turn that
-    /// ran to its deadline says nothing against the session, so its row reads
-    /// `interrupted`. Each other end is a failure.
     fn drop_after(core: &Arc<BridgeCore>, state: &mut EngineState, failure: &TurnFailure) {
         if let Some(session) = state.session.take() {
             let status = if failure.timed_out { "interrupted" } else { "failed" };
@@ -419,8 +302,6 @@ impl SuggestionEngine {
         }
     }
 
-    /// Start the next session in the background, for the request after this
-    /// one. Kept only if no shutdown came first and no standby is waiting.
     fn prestart(&self, core: &Arc<BridgeCore>, provider: &str, model: &str, epoch: u64) {
         let (state, core, profile) = (self.state.clone(), core.clone(), self.profile);
         let (provider, model) = (provider.to_owned(), model.to_owned());
@@ -445,7 +326,6 @@ impl SuggestionEngine {
         }
     }
 
-    /// Run one completion with the composer's limits.
     #[cfg(test)]
     fn complete(
         &self,
@@ -457,8 +337,6 @@ impl SuggestionEngine {
         self.complete_with(core, provider, model, text, COMPOSER_LIMITS)
     }
 
-    /// Run one completion, reusing the warm session when it already matches
-    /// `provider`/`model` and has turns left, otherwise recycling it.
     pub fn complete_with(
         &self,
         core: &Arc<BridgeCore>,
@@ -496,8 +374,6 @@ impl SuggestionEngine {
         match outcome {
             Ok(completion) => {
                 if completion.interrupted {
-                    // Late terminal frames from an interrupted turn cannot be
-                    // reused as the next draft's completion.
                     Self::drop_session(core, &mut state, ShutdownReason::Completed);
                 } else if let Some(session) = state.session.as_mut() {
                     session.turns_used += 1;
@@ -509,15 +385,9 @@ impl SuggestionEngine {
                 Ok(completion.text)
             }
             Err(failure) => {
-                // The reason goes to the log, because the session keeps no
-                // entries. It is the text of the provider or of Bridge, never
-                // the draft.
                 let reason: String = failure.error.to_string().chars().take(LOGGED_REASON_CHARS).collect();
                 let what = if failure.timed_out { "timed out" } else { "failed" };
                 eprintln!("bridge: a {} turn {what}: {reason}", self.profile.label);
-                // A session that just failed a turn is not trusted for the next
-                // one — drop it so the following request starts clean. Late
-                // frames of a turn that timed out cannot be the next completion.
                 Self::drop_after(core, &mut state, &failure);
                 Err(failure.error)
             }
@@ -539,8 +409,6 @@ fn end_warm_session(core: &Arc<BridgeCore>, mut session: WarmSession, reason: Sh
     settle_hidden_session(core, &session.session_id, status);
 }
 
-/// The toolless, transcript-free authority a private profile starts under,
-/// on a harness that can be held to it. `None` starts it read-only instead.
 fn private_policy(
     core: &BridgeCore,
     profile: WarmProfile,
@@ -554,9 +422,7 @@ fn private_policy(
         return Ok(None);
     }
     let limits = wire::WorkBriefLimits {
-        // Bridge times each turn itself; the session lives until recycled.
         max_wall_seconds: 24 * 60 * 60,
-        // One answer per turn, with room for the recycle to land first.
         max_turns: i64::from(profile.max_turns.max(1)) + 2,
         max_tool_calls: 1,
         max_output_tokens: None,
@@ -575,8 +441,6 @@ fn start_warm_session(
 ) -> Result<WarmSession, BridgeError> {
     let private = private_policy(core, profile, provider)?;
     let session_id = Uuid::new_v4().to_string();
-    // A private session touches no files. One shared folder keeps the
-    // harness from making an empty project folder for every recycle.
     let scratch = if private.is_some() {
         core.chat_scratch_dir(&format!("warm-{}", profile.label.to_ascii_lowercase().replace(' ', "-")))
     } else {
@@ -601,8 +465,6 @@ fn start_warm_session(
             effort: None,
             speed: None,
             instructions: Some(profile.instructions),
-            // No file or shell access: this session only ever predicts text.
-            // A private profile goes further, with no tools at all.
             write_mode: if private.is_some() { None } else { Some(WriteMode::ReadOnly) },
             read_only_sandbox: None,
             briefing: private.as_ref(),
@@ -663,8 +525,6 @@ fn settle_hidden_session(core: &Arc<BridgeCore>, session_id: &str, status: &str)
     );
 }
 
-/// One provider turn's accumulated text, read to completion, to the char cap,
-/// or to the deadline — whichever comes first.
 struct TurnBuffer {
     text: String,
     parts: Vec<(Option<String>, String)>,
@@ -679,8 +539,6 @@ impl TurnBuffer {
     }
 
     fn observe(&mut self, events: Vec<NormalizedEvent>) {
-        // Consume the whole batch: a failed turn can contain its terminal
-        // event followed by the error that explains it.
         for event in events {
             match event.kind.as_str() {
                 "turn.started" => self.started = true,
@@ -714,11 +572,8 @@ struct TurnCompletion {
     interrupted: bool,
 }
 
-/// A turn that gave no completion.
 struct TurnFailure {
     error: BridgeError,
-    /// The turn ran to its deadline with no text. The provider reported no
-    /// error, so this is a slow answer and not a broken session.
     timed_out: bool,
 }
 
@@ -728,44 +583,34 @@ impl TurnFailure {
     }
 }
 
-/// The log keeps at most this many characters of the reason of a failed turn.
 const LOGGED_REASON_CHARS: usize = 200;
 
-/// Whether accumulated text has already hit the composer's cap.
 #[cfg(test)]
 fn capped(text: &str) -> bool {
     capped_by(text, COMPOSER_LIMITS)
 }
 
-/// Whether accumulated text has already hit this call's own cap,
-/// independent of whatever the provider itself was asked for.
 fn capped_by(text: &str, limits: TurnLimits) -> bool {
     text.chars().count() >= limits.max_chars || (limits.stop_at_blank_line && text.contains("\n\n"))
 }
 
-/// The composer's trim.
 #[cfg(test)]
 fn trim_suggestion(text: &str) -> String {
     trim_by(text, COMPOSER_LIMITS)
 }
 
-/// Truncate to the first blank line (when the limits say so), then to the
-/// char cap, then trim trailing whitespace a mid-cap cut can leave behind.
 fn trim_by(text: &str, limits: TurnLimits) -> String {
     let stopped = match text.find("\n\n") {
         Some(index) if limits.stop_at_blank_line => &text[..index],
         _ => text,
     };
     let bounded: String = stopped.chars().take(limits.max_chars).collect();
-    // The whole reply is the marker: the model had nothing to continue with.
     if bounded.trim() == NO_SUGGESTION {
         return String::new();
     }
     bounded.trim_end().to_owned()
 }
 
-/// A typeahead cannot wait through a provider's scheduled account-limit retry.
-/// OpenCode can emit retries indefinitely without a terminal error frame.
 fn completion_retry_error(message: &Value) -> Option<String> {
     if message.get("type").and_then(Value::as_str) != Some("session.status") { return None; }
     let status = message.pointer("/properties/status")?;
@@ -839,10 +684,6 @@ fn run_turn(
     Ok(TurnCompletion { text: trim_by(&buffer.text, limits), interrupted })
 }
 
-/// `models/suggest_completion`'s body. Disabled settings and an empty draft
-/// both refuse to spend a model call — the empty-draft case returns an empty
-/// suggestion rather than an error, since it is not a mistake, just nothing
-/// to complete yet.
 pub fn suggest_completion(
     core: &Arc<BridgeCore>,
     text: &str,
@@ -907,9 +748,6 @@ mod tests {
 
     #[test]
     fn a_repeated_probe_within_the_cooldown_does_not_reset_its_clock() {
-        // Simulates two calls to `active_cooldown` against the same started
-        // instant: the second probe, later, must see less time remaining, not
-        // a clock that restarted because someone asked.
         let started = Instant::now();
         let first_probe = started + Duration::from_secs(10);
         let second_probe = started + Duration::from_secs(250);
@@ -1093,8 +931,6 @@ mod tests {
         assert_eq!(trim_by(&"b".repeat(40), reply), "b".repeat(30));
     }
 
-    /// What a warm session was started with: its instructions, whether it
-    /// carried a toolless and ephemeral briefing, and its write mode.
     type Started = (String, Option<(bool, bool)>, Option<WriteMode>);
 
     struct InstructionsAdapter {
@@ -1204,7 +1040,6 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         eventually(settled);
 
-        // A profile that is not private never starts one ahead.
         let open = SuggestionEngine::with_profile(WarmProfile { max_turns: 1, private: false, ..COMPOSER_PROFILE });
         open.complete_with_fallback(&core, "claude", "m", "draft", COMPOSER_LIMITS).unwrap();
         std::thread::sleep(Duration::from_millis(100));
@@ -1314,8 +1149,6 @@ mod tests {
 
     #[test]
     fn the_composer_profile_is_private() {
-        // Live: as a full coding session, 264 of 595 composer sessions ended
-        // as failed in 30 days, and each start carried about 23,000 tokens.
         assert!(COMPOSER_PROFILE.private);
         assert_eq!(COMPOSER_LIMITS.cold_start, COLD_START_ALLOWANCE);
     }
@@ -1338,16 +1171,13 @@ mod tests {
         assert_eq!(COLD_START_ALLOWANCE, Duration::from_secs(12));
     }
 
-    /// A reader that gives no frame until its sender goes, then ends.
     struct Silent(mpsc::Receiver<()>);
     impl std::io::Read for Silent {
         fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-            // An error from `recv` means that the sender went: end of stream.
             self.0.recv().ok();
             Ok(0)
         }
     }
-    /// What its one session sends back: nothing at all, or a provider error.
     #[derive(Clone, Copy)]
     enum Reply { Silence, ProviderError }
     struct SlowAdapter {

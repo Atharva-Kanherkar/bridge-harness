@@ -22,7 +22,6 @@ vi.mock("../api", () => ({
     onGithubCiFinished: vi.fn(),
   },
 }));
-// what each chat's transcript would report as work its agent left running.
 const runningWork = new Map<string, ConversationItem[]>();
 vi.mock("./AgentConversation", async () => {
   const { useEffect } = await import("react");
@@ -417,8 +416,6 @@ it("still shows a pinned worker chat even with the default worker-visibility set
   const canvas = host.querySelector("main")!;
   await dragEvent(canvas, "drop", data);
   expect(tiles().sort()).toEqual(["a", "w"]);
-  // The pinned worker is hidden from the visibility filter but still active,
-  // so the badge must count it too, not just the auto-surfaced chats.
   expect(host.textContent).toContain("2 working");
 });
 
@@ -433,9 +430,6 @@ it("live-syncs worker visibility from an external write, without remounting or r
   await render({ sessions });
   expect(tiles()).toEqual(["a"]);
 
-  // Simulates another window (e.g. Settings) flipping the preference: the
-  // mounted MissionControl instance must pick this up through its own
-  // storage-event listener, with no new props and no remount.
   await act(async () => {
     localStorage.setItem(SHOW_WORKER_CHATS_STORAGE_KEY, "true");
     window.dispatchEvent(new Event("storage"));
@@ -511,7 +505,6 @@ it("flags only tiles that need you and jumps to the next one after where you are
   const visits: (string | null | undefined)[] = [];
   for (let press = 0; press < 3; press += 1) { await act(async () => jump.click()); visits.push(focusedTile()); }
   expect(visits).toEqual([order[0], order[1], order[0]]);
-  // anchored to where you are: from the last waiting tile it wraps to the first.
   await act(async () => host.querySelector<HTMLTextAreaElement>(`[data-session-id='${order[1]}'] textarea`)!.focus());
   await act(async () => jump.click());
   expect(focusedTile()).toBe(order[0]);
@@ -825,7 +818,6 @@ it("shows running workflows as chips inside the board toolbar, not a separate ca
   await act(async () => chips.querySelector("button")!.click());
   expect(open).toHaveBeenCalledWith(runs[0]);
   await render({ sessions: [], workflowRuns: runs, workflowNames: new Map(), onOpenWorkflowRun: open });
-  // With no chats on the board there is no board toolbar: the runs list on the page instead.
   expect(host.querySelector("[aria-label='Tiles on the stage']")).toBeNull();
   expect([...host.querySelectorAll("h2")].some(heading => heading.textContent?.startsWith("Workflows running"))).toBe(true);
   expect(host.textContent).toContain("Running");

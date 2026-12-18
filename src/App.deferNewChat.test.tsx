@@ -5,19 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { bridgeApi } from "./api";
 
-// #350: New chat must open an *unstarted draft* — no session row is created until the
-// first message is submitted. Driven through the real App and the api layer's mock
-// backend, spying on the two create calls so "created nothing yet" is exact, not a
-// count of rail rows that other tests in this process also mutate.
-
 let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(async () => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const store = new Map<string, string>();
-  // Pin a last-used repo so a New Chat resolves a workspace draft (with a worktree
-  // decision), rather than the no-workspace fallback direct chat.
   store.set("bridge.chat.lastWorkspaceId", "demo-1");
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
@@ -85,11 +78,9 @@ describe("deferred new-chat creation (#350)", () => {
     await act(async () => newChat!.click());
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
 
-    // No row was written, and we are still on the unstarted draft surface.
     expect(totalCreates(creates)).toBe(0);
     expect(composerField(), "still on the draft composer").toBeTruthy();
 
-    // Navigating away discards the draft silently — still nothing created.
     const projects = byLabel("Projects");
     if (projects) {
       await act(async () => projects.click());
@@ -105,7 +96,6 @@ describe("deferred new-chat creation (#350)", () => {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
 
     expect(totalCreates(creates)).toBe(0);
-    // One draft surface, one composer — not two.
     expect(Array.from(container.querySelectorAll("button")).filter(button => button.textContent?.trim() === "Add project").length).toBe(1);
   });
 
@@ -122,8 +112,6 @@ describe("deferred new-chat creation (#350)", () => {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 60)); });
 
     expect(totalCreates(creates)).toBe(1);
-    // Left the welcome/draft surface — the welcome-only "Add project" control is
-    // gone because we are now inside the created chat.
     expect(Array.from(container.querySelectorAll("button")).find(button => button.textContent?.trim() === "Add project") ?? null).toBeNull();
   });
 
@@ -184,7 +172,6 @@ describe("deferred new-chat creation (#350)", () => {
 
     const creates = spyCreates();
     const composer = composerField();
-    // Submit with an empty composer — a chat only exists once it has something in it.
     await act(async () => pressEnter(composer!));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
 
@@ -199,7 +186,6 @@ describe("deferred new-chat creation (#350)", () => {
     const creates = spyCreates();
     const composer = composerField();
     await type(composer!, "go go go");
-    // Two Enters in the same tick — the second must find the create in flight.
     await act(async () => { pressEnter(composer!); pressEnter(composer!); });
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 60)); });
 
@@ -210,8 +196,6 @@ describe("deferred new-chat creation (#350)", () => {
     await act(async () => byLabel("New Chat")!.click());
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
 
-    // The draft is a real chat-in-waiting: an interactive model control, not a
-    // display-only "Balanced" badge.
     const modelButton = [...container.querySelectorAll<HTMLButtonElement>("button")]
       .find(button => (button.getAttribute("aria-label") ?? "").startsWith("Chat model:"));
     expect(modelButton, "the draft exposes an interactive model picker").toBeTruthy();
@@ -225,8 +209,6 @@ describe("deferred new-chat creation (#350)", () => {
     await act(async () => opus!.click());
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
 
-    // The picker stays open across the pick so model and thinking are set in
-    // one go; the footer already shows Opus's ladder.
     const max = container.querySelector<HTMLButtonElement>('[data-effort="max"]')!;
     expect(max, "thinking can be selected before the first message").toBeTruthy();
     await act(async () => max.click());
@@ -259,7 +241,6 @@ describe("deferred new-chat creation (#350)", () => {
     await act(async () => isolated.click());
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
 
-    // Choosing a mode records the decision — it does not start a session.
     expect(totalCreates(creates)).toBe(0);
     expect(workModeMenu()!.getAttribute("aria-label")).toBe("Work mode: Isolated worktree");
 
@@ -304,7 +285,6 @@ describe("deferred new-chat creation (#350)", () => {
     await act(async () => modeRadio("Direct")!.click());
     expect(modeRadio("Direct")!.getAttribute("aria-checked")).toBe("true");
     expect(container.textContent).toContain("with no Bridge orchestration");
-    // Choosing a mode records the decision; it does not start a session.
     expect(totalCreates(creates)).toBe(0);
 
     const composer = composerField();
@@ -383,7 +363,6 @@ describe("deferred new-chat creation (#350)", () => {
     await act(async()=>byLabel("New Chat")!.click());
     expect(modeRadio("Direct")?.getAttribute("aria-checked")).toBe("true");
     const saveGlobal=vi.spyOn(bridgeApi,"savePermissionPolicy");
-    // Access lives in the model picker's footer, not in the composer row.
     expect(container.querySelector('[data-composer-frame] [aria-label="Access: User approval"]:not([role="dialog"] *)')).toBeNull();
     await act(async()=>container.querySelector<HTMLButtonElement>('[data-composer-frame] button[aria-haspopup="dialog"]')!.click());
     const access=container.querySelector<HTMLButtonElement>('[role="dialog"][aria-label="Choose a model"] [aria-label="Access: User approval"]')!;

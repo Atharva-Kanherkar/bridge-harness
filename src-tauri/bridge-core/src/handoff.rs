@@ -1,5 +1,3 @@
-//! Portable, versioned continuation contract for cross-harness work.
-
 use crate::{
     model::ContinuationFidelity,
     restoration,
@@ -71,15 +69,6 @@ pub fn record_fidelity(
     Ok(())
 }
 
-/// Project a source session's stored context into a different session as a
-/// durable, labelled [`EntryKind::HandoffBrief`] entry. This is how the
-/// `$harness` composer shortcut gives a brand-new sibling chat the
-/// conversation it was asked about: the new session's first cold start finds
-/// the brief on its own active branch and injects it as restoration context.
-///
-/// Best-effort by contract: anything uncarriable — self-carry, unknown
-/// session, an empty or unprojectable source branch — reports `Ok(false)` and
-/// leaves both forests untouched rather than failing the caller.
 pub fn carry_brief(
     db: &Connection,
     target_session_id: &str,
@@ -99,7 +88,6 @@ pub fn carry_brief(
             return Ok(false);
         }
     }
-    // Sized by the TARGET: the brief is what the new chat's model reads.
     let window = restoration::session_context_window_tokens(db, target_session_id)?;
     let Some(context) =
         restoration::checkpoint_context_with_window(db, source_session_id, window)?
@@ -128,8 +116,6 @@ pub fn carry_brief(
     Ok(true)
 }
 
-/// Transaction-aware variant used when session creation and handoff must
-/// commit as one operation. It shares the caller's forest and audit commit.
 pub fn carry_brief_in_transaction(
     transaction: &Transaction<'_>,
     target_session_id: &str,
@@ -157,12 +143,8 @@ pub fn carry_brief_in_transaction(
     Ok(true)
 }
 
-/// Longest `summary` a brief carries for a UI card. `text` is the full
-/// budgeted context and can now run to tens of kilobytes; a card wants a line.
 pub const BRIEF_SUMMARY_MAX_CHARS: usize = 200;
 
-/// The `handoff.brief` payload: the full carried context as `text` (required
-/// by the forest) plus a one-line `summary` for any card that renders it.
 fn brief_payload(context: &str, source_session_id: &str, source_harness: &str) -> serde_json::Value {
     json!({
         "text": context,
@@ -172,8 +154,6 @@ fn brief_payload(context: &str, source_session_id: &str, source_harness: &str) -
     })
 }
 
-/// The first content line after the restoration envelope, cut to
-/// [`BRIEF_SUMMARY_MAX_CHARS`] characters.
 fn brief_summary(context: &str) -> String {
     let line = context
         .lines()
@@ -302,7 +282,6 @@ mod tests {
                 )
                 .unwrap();
         }
-        // The target is a Claude chat: its window, not the source's, sizes the brief.
         db.execute("UPDATE sessions SET harness='claude', model='claude-opus-4-6' WHERE id='target'", [])
             .unwrap();
         assert!(carry_brief(&db, "target", "source").unwrap());
@@ -319,12 +298,9 @@ mod tests {
     #[test]
     fn carry_handoff_refuses_self_unknown_and_empty_sources() {
         let db = database(&["source", "target"]);
-        // Self-carry is refused without touching the forest.
         assert!(!carry_brief(&db, "source", "source").unwrap());
-        // Unknown sessions are refused.
         assert!(!carry_brief(&db, "target", "no-such-session").unwrap());
         assert!(!carry_brief(&db, "no-such-session", "source").unwrap());
-        // An empty source branch has nothing to project.
         assert!(!carry_brief(&db, "target", "source").unwrap());
         assert!(store::session_entries(&db, "target").unwrap().is_empty());
     }

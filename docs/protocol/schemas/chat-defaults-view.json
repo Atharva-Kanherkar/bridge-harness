@@ -98,7 +98,6 @@
     },
     "ChatEffortChoice": {
       "additionalProperties": false,
-      "description": "Absent inherits; an explicit object containing null uses provider defaults.",
       "properties": {
         "value": {
           "type": [
@@ -166,7 +165,6 @@
       "additionalProperties": false,
       "properties": {
         "account": {
-          "description": "The extra Claude or Codex account the chat signs in with, by its id in the harness's `advanced.accounts`. Absent is the user's own login.",
           "type": [
             "string",
             "null"

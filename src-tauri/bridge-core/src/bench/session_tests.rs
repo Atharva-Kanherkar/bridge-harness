@@ -9,7 +9,6 @@ fn model(harness: &str, model: &str) -> BenchModel {
     BenchModel { harness: harness.into(), model: model.into() }
 }
 
-/// A Claude turn: each message's counters while it runs, then the turn's.
 #[test]
 fn claude_spend_is_counted_while_it_runs_and_corrected_at_the_end() {
     let pricing = Pricing::bundled_only();
@@ -72,7 +71,6 @@ fn outside_lookups_are_told_from_work() {
     }
 }
 
-/// Talk to a scripted agent with a budget of `limit` micro-USD.
 fn talk(events: Vec<NormalizedEvent>, limit: i64, cancel: &CancelToken) -> (Result<String, Stop>, Record, i64) {
     let harnesses = Scripted::new(move |_, _, _| events.clone(), |_, _, _| String::new());
     let pricing = Pricing::bundled_only();
@@ -108,8 +106,6 @@ fn a_turn_returns_its_last_words_and_keeps_a_transcript() {
     assert!(lines[3].1.starts_with("Done") && !lines[3].1.contains("ghp_"), "no credential is kept: {}", lines[3].1);
 }
 
-/// The check comes after every report, so a turn that would go on for hours
-/// ends at the one that crossed the line.
 #[test]
 fn the_budget_stops_a_turn_in_the_middle() {
     let (said, record, _) = talk(vec![used(1_000, 10), used(5_000_000, 10), used(1, 1)], 100_000, &CancelToken::new());

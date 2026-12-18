@@ -1,14 +1,3 @@
-//! Another tool's git worktrees, adopted as Bridge workspaces where they are
-//! (#1056). Bridge never moves, changes or deletes an adopted folder: it is
-//! marked as the other tool's (`external`), and archiving it in Bridge only
-//! forgets it.
-//!
-//! Three steps, kept apart so the middle one can be fuzzed without git:
-//! [`probe`] asks git what each folder is (no database held), [`plan`] decides
-//! what to do with every candidate (pure), and [`write`] records the result in
-//! one transaction (plus inert `script` setup candidates through the I0
-//! writer).
-
 pub mod scripts;
 
 use crate::external_import::{
@@ -25,18 +14,13 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
-/// The table that marks a workspace as another tool's.
 const TABLE: &str = "adopted_worktrees";
-/// The table that records which tools have already shown their one-time
-/// archive warning.
 const WARNINGS_TABLE: &str = "adopted_worktree_warnings";
 
-/// Provider id for the standalone external worktree/script importer.
 pub const IMPORTER_PROVIDER: &str = "external_worktrees";
 pub const IMPORTER_ADAPTER_VERSION: &str = "1";
 pub const IMPORTER_SCHEMA_GATE: &str = "worktree-scripts-v1";
 
-/// ADEs whose worktrees and project scripts Bridge knows how to adopt in place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Tool {
     Conductor,
@@ -77,12 +61,10 @@ impl Tool {
     }
 }
 
-/// Human-readable display name for a tool id.
 pub fn tool_label(tool: &str) -> &str {
     Tool::from_id(tool).map(Tool::label).unwrap_or(tool)
 }
 
-/// One-time warning explaining the shared-folder hazard with the source app.
 pub fn tool_archive_warning(tool: &str) -> String {
     format!(
         "Archiving a workspace in {} deletes the directory Bridge now uses. Archive it in Bridge instead to only forget it.",
@@ -90,9 +72,6 @@ pub fn tool_archive_warning(tool: &str) -> String {
     )
 }
 
-/// Setup, run and archive scripts a tool keeps for a repository. Kept with
-/// the adopted workspace and lowered into inert `script` setup candidates;
-/// Bridge never runs them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Scripts {
@@ -108,41 +87,27 @@ impl Scripts {
     }
 }
 
-/// A folder another tool made a workspace of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
-    /// The tool's import id (`conductor`, `t3code`, `orca`, `superset`).
     pub tool: &'static str,
     pub path: PathBuf,
-    /// The folder's own name, used when the tool gives none.
     pub name: String,
-    /// What the tool called the workspace.
     pub title: Option<String>,
-    /// Archived in the tool: left out.
     pub archived: bool,
-    /// Where the record came from, for provenance (`conductor:<id>`, or the
-    /// folder for one found on disk only).
     pub source_ref: String,
     pub scripts: Option<Scripts>,
 }
 
-/// What git says a candidate folder is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Probe {
-    /// No folder there.
     Missing,
-    /// A folder git does not know.
     NotGit,
-    /// The repository's main checkout, not a workspace.
     MainCheckout,
-    /// A checkout its main repository does not list as a worktree.
     Unregistered,
-    /// A worktree on a detached HEAD: it needs a branch first.
     Detached { root: PathBuf },
     OnBranch { root: PathBuf, branch: String },
 }
 
-/// Why a candidate was not adopted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
@@ -155,7 +120,6 @@ pub enum Reason {
 }
 
 impl Reason {
-    /// How the import summary says it.
     pub fn text(self) -> &'static str {
         match self {
             Self::ArchivedInTool => "workspaces archived there",
@@ -168,7 +132,6 @@ impl Reason {
     }
 }
 
-/// What happens to one candidate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Adopt { root: PathBuf, branch: String },
@@ -176,14 +139,8 @@ pub enum Outcome {
     LeftOut(Reason),
 }
 
-/// Each repository's worktrees as git lists them, asked once per repository.
 type Listings = std::collections::HashMap<PathBuf, Option<Vec<git::GitWorktreeEntry>>>;
 
-/// Tool-owned directories under `home` that are never adoptable local worktrees:
-/// - `~/conductor/cloud-workspaces`
-/// - `~/conductor/remote-workspace-sync`
-/// - `~/conductor/repos` clones themselves (though an older nested
-///   `<repo>/.conductor/<ws>` inside one IS a worktree)
 pub fn is_skipped_tool_path(home: &Path, path: &Path) -> bool {
     let real_home = real_path(home);
     let real_target = real_path(path);
@@ -196,8 +153,6 @@ pub fn is_skipped_tool_path(home: &Path, path: &Path) -> bool {
     }
     let repos_root = real_home.join("conductor/repos");
     if let Ok(rel) = real_target.strip_prefix(&repos_root) {
-        // `~/conductor/repos` itself and direct repo clones (`~/conductor/repos/<repo>`)
-        // are main repositories, not worktrees. Nested `<repo>/.conductor/<ws>` is allowed.
         let mut parts = rel.components();
         let first = parts.next();
         let second = parts.next();
@@ -224,9 +179,6 @@ fn non_hidden_subdirs(path: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Collect candidate worktree folders under a standard ADE worktree root
-/// (`<root>/<repo>/<ws>`, or a direct `<root>/<ws>` if it already carries a
-/// `.git` entry). Never recurses into repository working trees.
 fn collect_two_level_worktrees(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for first in non_hidden_subdirs(root) {
@@ -256,12 +208,6 @@ fn disk_candidate(tool: Tool, folder: PathBuf) -> Candidate {
     }
 }
 
-/// Scan the default on-disk worktree roots for one ADE under `home`:
-/// - Conductor: `~/conductor/workspaces/<repo>/<ws>`, older `<repo>/.conductor/<ws>`
-///   (skipping `cloud-workspaces`, `remote-workspace-sync`, and `repos` clones)
-/// - T3 Code: `~/.t3/worktrees`
-/// - Orca: `~/orca/workspaces`
-/// - Superset: `~/.paradev/worktrees`, legacy `~/.superset/worktrees`
 pub fn discover_tool_on_disk(
     tool: Tool,
     home: &Path,
@@ -304,7 +250,6 @@ pub fn discover_tool_on_disk(
     out
 }
 
-/// Scan default on-disk worktree roots for all supported ADEs under `home`.
 pub fn discover_on_disk(home: &Path, extra_repo_roots: &[PathBuf]) -> Vec<Candidate> {
     let mut out = Vec::new();
     for tool in Tool::ALL {
@@ -313,14 +258,10 @@ pub fn discover_on_disk(home: &Path, extra_repo_roots: &[PathBuf]) -> Vec<Candid
     out
 }
 
-/// Ask git what `path` is. Runs git; never call it while the database is held.
 pub fn probe(path: &Path) -> Probe {
     probe_with(path, &mut Listings::new())
 }
 
-/// [`probe`], reusing each repository's worktree list. A linked worktree
-/// names its repository in its `.git` file, read without starting git; git
-/// answers for anything else.
 fn probe_with(path: &Path, listings: &mut Listings) -> Probe {
     if !path.is_dir() {
         return Probe::Missing;
@@ -345,8 +286,6 @@ fn probe_with(path: &Path, listings: &mut Listings) -> Probe {
     }
 }
 
-/// The branch a worktree is on, by `git worktree list --porcelain`: none when
-/// detached, even if a branch line came with it.
 fn branch_of(entry: &git::GitWorktreeEntry) -> Option<String> {
     if entry.detached {
         return None;
@@ -354,14 +293,10 @@ fn branch_of(entry: &git::GitWorktreeEntry) -> Option<String> {
     entry.branch.clone().filter(|branch| !branch.is_empty())
 }
 
-/// A folder's real path, or the path as given when it does not resolve.
 pub fn real_path(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Decide every candidate's outcome, given what git said about it and the
-/// folders Bridge already has. Pure: every candidate gets exactly one outcome,
-/// no folder is adopted twice, and nothing archived in the tool is adopted.
 pub fn plan(candidates: &[(Candidate, Probe)], in_bridge: &HashSet<PathBuf>) -> Vec<Outcome> {
     let mut seen = HashSet::new();
     candidates
@@ -386,26 +321,18 @@ pub fn plan(candidates: &[(Candidate, Probe)], in_bridge: &HashSet<PathBuf>) -> 
         .collect()
 }
 
-/// What an adoption did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
-    /// The new workspaces, with their folders.
     pub adopted: Vec<(String, PathBuf)>,
     pub already_in_bridge: usize,
     pub left_out: BTreeMap<Reason, usize>,
-    /// Imported chats that moved under an adopted workspace.
     pub relinked_chats: usize,
-    /// Adopted workspaces that brought scripts with them.
     pub with_scripts: usize,
-    /// Inert `CandidateKind::Script` setup candidates written through the I0 writer.
     pub script_candidates: usize,
-    /// One-time per-tool warnings emitted on this run (e.g. archiving in the
-    /// other app deletes the directory Bridge now uses).
     pub warnings: Vec<String>,
 }
 
 impl Report {
-    /// Bridge's state changed: a workspace was added or a chat moved.
     pub fn imported_any(&self) -> bool {
         !self.adopted.is_empty() || self.relinked_chats > 0
     }
@@ -441,8 +368,6 @@ fn table_exists(db: &Connection) -> Result<bool, BridgeError> {
     table_exists_named(db, TABLE)
 }
 
-/// Whether a workspace's folder belongs to another tool. Bridge must never
-/// delete such a folder.
 pub fn is_external(db: &Connection, workspace_id: &str) -> Result<bool, BridgeError> {
     if !table_exists(db)? {
         return Ok(false);
@@ -454,8 +379,6 @@ pub fn is_external(db: &Connection, workspace_id: &str) -> Result<bool, BridgeEr
     )?)
 }
 
-/// Whether a directory path belongs to an adopted external worktree. Bridge's
-/// reclaim and sweep paths consult this so an adopted worktree is never deleted.
 pub fn is_external_path(db: &Connection, path: &Path) -> Result<bool, BridgeError> {
     if !table_exists(db)? {
         return Ok(false);
@@ -469,7 +392,6 @@ pub fn is_external_path(db: &Connection, path: &Path) -> Result<bool, BridgeErro
     )?)
 }
 
-/// Forget that a workspace was adopted, when Bridge archives it.
 pub(crate) fn forget(db: &Connection, workspace_id: &str) -> Result<(), BridgeError> {
     if table_exists(db)? {
         db.execute("DELETE FROM adopted_worktrees WHERE workspace_id=?1", params![workspace_id])?;
@@ -478,7 +400,6 @@ pub(crate) fn forget(db: &Connection, workspace_id: &str) -> Result<(), BridgeEr
     Ok(())
 }
 
-/// The folders Bridge already has as workspaces, by real path.
 pub fn workspace_paths(db: &Connection) -> Result<HashSet<PathBuf>, BridgeError> {
     let mut statement = db.prepare("SELECT path FROM workspaces WHERE path IS NOT NULL")?;
     let paths = statement.query_map([], |row| row.get::<_, String>(0))?;
@@ -489,11 +410,6 @@ pub fn workspace_paths(db: &Connection) -> Result<HashSet<PathBuf>, BridgeError>
     Ok(out)
 }
 
-/// Record the plan: a project per main checkout, a workspace per adopted
-/// worktree, marked as `external` in `adopted_worktrees` and `worktrees`,
-/// imported chats from that folder moved under it, one-time per-tool warnings
-/// emitted, and any scripts written as inert `script` setup candidates through
-/// the I0 writer.
 pub fn write(db: &Connection, candidates: &[Candidate], outcomes: &[Outcome]) -> Result<Report, BridgeError> {
     write_with_script_sources(db, candidates, outcomes, &[], &[])
 }
@@ -505,8 +421,6 @@ struct AdoptedRow {
     script_source: Option<scripts::ProjectScriptSource>,
 }
 
-/// The scripts the tool itself holds for a candidate's repository, as a source
-/// for the script writer.
 fn tool_script_source(candidate: &Candidate, root: &Path) -> Option<scripts::ProjectScriptSource> {
     let scripts = candidate.scripts.as_ref().filter(|scripts| !scripts.is_empty())?;
     Some(scripts::ProjectScriptSource {
@@ -518,7 +432,6 @@ fn tool_script_source(candidate: &Candidate, root: &Path) -> Option<scripts::Pro
     })
 }
 
-/// Whether an earlier import adopted this folder for the same tool.
 fn adopted_for_tool(db: &Connection, candidate: &Candidate) -> Result<bool, BridgeError> {
     let path = real_path(&candidate.path).to_string_lossy().into_owned();
     Ok(db.query_row(
@@ -528,10 +441,6 @@ fn adopted_for_tool(db: &Connection, candidate: &Candidate) -> Result<bool, Brid
     )?)
 }
 
-/// Whether the project files already say everything a tool's own record of a
-/// repository's scripts says. Orca and Superset keep no record of their own:
-/// their adapters read these same files, so writing both would offer every
-/// script twice.
 fn said_by_files(source: &scripts::ProjectScriptSource, files: &[scripts::ProjectScriptSource]) -> bool {
     let phases = |scripts: &Scripts| [scripts.setup.clone(), scripts.run.clone(), scripts.archive.clone()];
     let text = |phase: &Option<String>| phase.as_deref().map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned);
@@ -546,8 +455,6 @@ fn said_by_files(source: &scripts::ProjectScriptSource, files: &[scripts::Projec
     })
 }
 
-/// What the import summary says when the workspaces came over and their
-/// scripts did not.
 const SCRIPTS_NOT_WRITTEN: &str =
     "The workspaces came over, but their setup and run scripts did not. Import again to bring the scripts.";
 
@@ -623,9 +530,6 @@ fn insert_adopted_workspace(
     Ok(AdoptedRow { id, path, relinked_chats, script_source })
 }
 
-/// [`write`], with what [`adopt`] learned before the database was held:
-/// `roots` is each candidate's repository when git put it on a branch, and
-/// `discovered_scripts` the project script files read from those repositories.
 fn write_with_script_sources(
     db: &Connection,
     candidates: &[Candidate],
@@ -639,10 +543,6 @@ fn write_with_script_sources(
     let now = Utc::now().to_rfc3339();
     let mut report = Report::default();
     let mut adopted_tools: BTreeSet<&'static str> = BTreeSet::new();
-    // Repositories whose scripts are written: one with a worktree adopted now,
-    // or adopted by an earlier import of the same tool. The second is what
-    // lets importing again bring scripts an earlier run could not write; the
-    // writer skips the ones it already has.
     let mut script_roots: BTreeSet<(String, PathBuf)> = BTreeSet::new();
     let mut tool_sources: Vec<scripts::ProjectScriptSource> = Vec::new();
     let mut seen_script_keys: HashSet<(String, PathBuf, String)> = HashSet::new();
@@ -705,9 +605,6 @@ fn write_with_script_sources(
         .collect();
     tool_sources.retain(|source| !said_by_files(source, &file_sources));
     let script_sources = [tool_sources, file_sources].concat();
-    // The workspaces are committed. The script writer has its own transaction,
-    // and its failure must not report the adoption as failed or lose the
-    // one-time warnings recorded as shown above.
     match scripts::commit_project_scripts(db, &script_sources) {
         Ok(Some(commit)) => report.script_candidates = commit.imported as usize,
         Ok(None) => {}
@@ -720,8 +617,6 @@ fn write_with_script_sources(
     Ok(report)
 }
 
-/// Probe every candidate and read project script files without the database
-/// held, then plan and write under it.
 pub fn adopt(db: &crate::runtime::DbLock, candidates: Vec<Candidate>) -> Result<Report, BridgeError> {
     let mut listings = Listings::new();
     let probed: Vec<(Candidate, Probe)> = candidates
@@ -731,8 +626,6 @@ pub fn adopt(db: &crate::runtime::DbLock, candidates: Vec<Candidate>) -> Result<
             (candidate, probe)
         })
         .collect();
-    // Read the project script files before taking the database lock: neither
-    // git nor a file read of another tool's config runs while `core.db` is held.
     let mut seen_repos: BTreeSet<(Tool, PathBuf)> = BTreeSet::new();
     let mut discovered_scripts = Vec::new();
     let mut roots = Vec::with_capacity(probed.len());
@@ -755,34 +648,21 @@ pub fn adopt(db: &crate::runtime::DbLock, candidates: Vec<Candidate>) -> Result<
     write_with_script_sources(&db, &candidates, &outcomes, &roots, &discovered_scripts)
 }
 
-/// A folder another tool shows as a place of its own, opened in Bridge as
-/// opening a folder does: a repository's main checkout becomes a workspace of
-/// its project, any other folder a workspace with no project. Never
-/// `external`: Bridge did not adopt someone else's worktree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Opening {
     pub path: PathBuf,
-    /// The new workspace's title.
     pub title: String,
 }
 
-/// What opening one folder came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Opened {
-    /// A workspace made now, with its project for a repository.
     Made { workspace: String, project: Option<String> },
-    /// Bridge already had the folder.
     Existing { workspace: String, project: Option<String> },
-    /// Bridge has the folder archived: left as it is. With its project when
-    /// that is still in use through another checkout: only this one is put
-    /// away, not the project.
     Archived { workspace: String, project: Option<String> },
-    /// No folder there.
     Missing,
 }
 
 impl Opened {
-    /// The workspace and project the folder is now, unless archived or gone.
     pub fn place(&self) -> Option<(&str, Option<&str>)> {
         match self {
             Self::Made { workspace, project } | Self::Existing { workspace, project } => Some((workspace, project.as_deref())),
@@ -790,7 +670,6 @@ impl Opened {
         }
     }
 
-    /// The project the folder is in, while anything of it is in use.
     pub fn project(&self) -> Option<&str> {
         match self {
             Self::Made { project, .. } | Self::Existing { project, .. } | Self::Archived { project, .. } => project.as_deref(),
@@ -798,17 +677,11 @@ impl Opened {
         }
     }
 
-    /// Archived, with nothing of its project still in use.
     pub fn is_closed(&self) -> bool {
         matches!(self, Self::Archived { project: None, .. })
     }
 }
 
-/// Open each folder: Git is asked what it is without the database held,
-/// then a folder Bridge already has (archived or not) is kept as it is, and
-/// the rest made in one transaction, each exactly as
-/// [`BridgeCore::create_workspace`](crate::runtime::BridgeCore::create_workspace)
-/// then `connect_workspace_folder` would.
 pub fn open_folders(db: &crate::runtime::DbLock, folders: &[Opening]) -> Result<Vec<Opened>, BridgeError> {
     let probed: Vec<Option<(PathBuf, Option<(String, Option<String>)>)>> = folders
         .iter()
@@ -859,11 +732,6 @@ pub fn open_folders(db: &crate::runtime::DbLock, folders: &[Opening]) -> Result<
     Ok(out)
 }
 
-/// `ExternalHarnessImporter` for external ADE project script files (Conductor
-/// `conductor.json` / `.conductor/settings.toml`, T3 `t3.json`, Orca
-/// `orca.yaml`, Superset `.paradev/config.json` / `.paradev/config.local.json`
-/// / `.superset/config.json`), wired into the I0 discover/preview/validate/
-/// normalize/commit conformance pipeline.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WorktreeScriptsImporter;
 

@@ -1,23 +1,3 @@
-//! Durable lifecycle for a worker's repository output.
-//!
-//! An `Isolated` worker writes into its own child worktree. Verifying that
-//! worktree proves nothing about the user's task checkout: without an explicit
-//! adoption step, a "verified" change can live only in a child worktree that is
-//! then cleaned up, leaving the task workspace untouched. Every non-read-only
-//! worker therefore gets a durable binding row at launch recording *where* it
-//! writes, and that row carries the adoption state afterwards:
-//!
-//! ```text
-//! in_place                     shared/full writer — nothing to adopt
-//! pending_adoption ─┬─ adopted     merged into the task worktree
-//!                   └─ discarded   thrown away on purpose
-//! empty                        isolated writer that produced no change
-//! ```
-//!
-//! A parent session is not allowed to finish while any of its children sit in
-//! `pending_adoption`, and a child worktree is removed only once its row is
-//! terminal. Restart recovery reconciles rows whose worktree no longer exists.
-
 use crate::{
     delegation::{WorkerResult, WorkerResultStatus},
     git, store, BridgeError,
@@ -27,19 +7,11 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-/// Worker writes directly into the task worktree; there is nothing to adopt.
 pub const STATE_IN_PLACE: &str = "in_place";
-/// Isolated worker produced changes that exist only in its own worktree.
 pub const STATE_PENDING: &str = "pending_adoption";
-/// Changes were integrated into the task worktree.
 pub const STATE_ADOPTED: &str = "adopted";
-/// Changes were deliberately thrown away.
 pub const STATE_DISCARDED: &str = "discarded";
-/// Isolated worker finished without touching the repository.
 pub const STATE_EMPTY: &str = "empty";
-/// Claimed by an in-flight adopt or discard. Git runs with the database lock
-/// released, so the claim is what stops a second call from merging and then
-/// recording a discard — or removing the worktree the first call is merging from.
 pub const STATE_SETTLING: &str = "settling";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,21 +20,13 @@ pub struct WorkerRepositoryBinding {
     pub session_id: String,
     pub parent_session_id: String,
     pub workspace_id: String,
-    /// The exact directory the worker runs in — a child worktree for isolated
-    /// workers, the task worktree otherwise. Never null, so parent-facing
-    /// evidence can always name the checkout the claim came from.
     pub worktree_path: String,
     pub worktree_branch: String,
     pub task_worktree_path: String,
     pub state: String,
     pub head: Option<String>,
     pub base_commit: Option<String>,
-    /// Branch the work is based on — the *task* checkout's branch, not the
-    /// worker's own. This is what "relative to" means in completion evidence.
     pub base_branch: Option<String>,
-    /// Paths already dirty in the checkout when the worker launched. Only
-    /// meaningful for an in-place writer, which shares the tree with the user and
-    /// with sibling workers; without it their edits would be attributed to it.
     pub baseline_dirty_paths: Vec<String>,
     pub changed_paths: Vec<String>,
     pub diffstat: Option<String>,
@@ -81,8 +45,6 @@ impl WorkerRepositoryBinding {
         self.state == STATE_PENDING
     }
 
-    /// Terminal states are the only ones where removing the child worktree is
-    /// safe: anything else could destroy work the user has not decided about.
     pub fn is_terminal(&self) -> bool {
         matches!(
             self.state.as_str(),
@@ -119,7 +81,6 @@ const SELECT: &str =
      diffstat,dirty,detail,created_at,updated_at
      FROM worker_worktree_adoptions";
 
-/// Repository metadata gathered at worker launch with no database lock held.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LaunchRepositorySnapshot {
     pub base_commit: Option<String>,
@@ -127,17 +88,12 @@ pub struct LaunchRepositorySnapshot {
     pub baseline_dirty_paths: Vec<String>,
 }
 
-/// Observe the worker and task checkouts at launch. **Git only** — safe to call
-/// with no database lock held.
 pub fn capture_launch_snapshot(
     worktree_path: &Path,
     task_worktree_path: &Path,
     isolated: bool,
 ) -> LaunchRepositorySnapshot {
     let (base_commit, baseline_dirty_paths) = if isolated {
-        // Isolated workers run in their own checkout and never inherit baseline
-        // dirty paths, so only HEAD is needed — skip the untracked-file and
-        // diffstat scans.
         (git::head_commit(worktree_path), Vec::new())
     } else {
         let launch_state = git::derive_repository_evidence(worktree_path, None).ok();
@@ -157,8 +113,6 @@ pub fn capture_launch_snapshot(
     }
 }
 
-/// Record where a worker writes, at launch, using a repository snapshot already
-/// captured outside the database lock. **DB only**.
 #[allow(clippy::too_many_arguments)]
 pub fn record_binding_with_snapshot(
     db: &Connection,
@@ -176,8 +130,6 @@ pub fn record_binding_with_snapshot(
             "a worker repository binding requires both the worker and task worktree paths".into(),
         ));
     }
-    // An in-place writer shares the checkout with the user and with siblings, so
-    // whatever is already dirty at launch is not its doing.
     let baseline_dirty: &[String] = if isolated {
         &[]
     } else {
@@ -217,9 +169,6 @@ pub fn record_binding_with_snapshot(
     Ok(())
 }
 
-/// Record where a worker writes, at launch. Single-connection convenience used
-/// by tests; production calls [`capture_launch_snapshot`] outside the database
-/// lock and then [`record_binding_with_snapshot`] inside it.
 #[allow(clippy::too_many_arguments)]
 pub fn record_binding(
     db: &Connection,
@@ -267,8 +216,6 @@ pub fn binding(
     .map_err(BridgeError::from)
 }
 
-/// Attach the repository evidence a worker actually produced and settle the
-/// state: an isolated worker with changes needs adoption, one without does not.
 pub fn record_evidence(
     db: &Connection,
     session_id: &str,
@@ -277,7 +224,6 @@ pub fn record_evidence(
     let Some(existing) = binding(db, session_id)? else {
         return Ok(None);
     };
-    // Never re-open a decision the user already made.
     if matches!(existing.state.as_str(), STATE_ADOPTED | STATE_DISCARDED) {
         return Ok(Some(existing));
     }
@@ -314,34 +260,20 @@ pub fn record_evidence(
     binding(db, session_id)
 }
 
-/// A worker's typed result checked against what the repository actually shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReconciledResult {
-    /// The result to report. Identical to the worker's when the evidence backs
-    /// it up; downgraded, with `filesChanged` replaced by derived paths, when it
-    /// does not.
     pub result: WorkerResult,
     pub evidence: Option<git::RepositoryEvidence>,
     pub binding: Option<WorkerRepositoryBinding>,
-    /// Non-empty when the claim and the repository disagree.
     pub mismatches: Vec<String>,
 }
 
-/// Check a worker's claim against Git before it is accepted as the canonical
-/// result.
-///
-/// A `completed` write-mode result used to be trusted as-is: schema validation
-/// only. That let a worker report five changed files and two new test files
-/// against a repository that was clean, and the completion planner then chose
-/// its required checks from that prose. Everything here is derived from the
-/// checkout the worker was bound to at launch.
 pub fn reconcile_result_with_repository(
     db: &Connection,
     session_id: &str,
     result: &WorkerResult,
 ) -> ReconciledResult {
     let Ok(Some(binding_row)) = binding(db, session_id) else {
-        // Read-only workers have no binding; their guard is the read-only sandbox.
         return ReconciledResult {
             result: result.clone(),
             evidence: None,
@@ -356,9 +288,6 @@ pub fn reconcile_result_with_repository(
     reconcile_with_derived_evidence(db, session_id, result, binding_row, evidence)
 }
 
-/// The database half of [`reconcile_result_with_repository`], taking evidence the
-/// caller already derived. Split so a caller holding no lock can run Git first and
-/// only take the lock to record the outcome.
 pub fn reconcile_with_derived_evidence(
     db: &Connection,
     session_id: &str,
@@ -387,8 +316,6 @@ pub fn reconcile_with_derived_evidence(
         .ok()
         .flatten()
         .unwrap_or(binding_row);
-    // An in-place writer shares the checkout, so paths that were already dirty
-    // when it launched are not its changes and must not be charged to it.
     let derived = evidence
         .changed_paths()
         .into_iter()
@@ -411,9 +338,6 @@ pub fn reconcile_with_derived_evidence(
         ));
     }
     let claims_changes = !result.files_changed.is_empty();
-    // A handoff makes the same claim a `completed` result does, and its change
-    // set is what decides whether a completion gate opens over it, so an
-    // unsupported claim has to be recorded here too.
     if matches!(
         result.status,
         WorkerResultStatus::Completed | WorkerResultStatus::NeedsDelegation
@@ -455,15 +379,7 @@ pub fn reconcile_with_derived_evidence(
     }
 
     let mut reconciled = result.clone();
-    // The completion plan is built from `filesChanged`, so it must be the
-    // repository's list, not the worker's. A worker cannot suppress a required
-    // build or test by omitting a path — nor invent one by naming a file it never
-    // touched, which is why the empty list replaces a claim too. Skipping the
-    // assignment when Git found nothing left the worker's prose standing as the
-    // change set, and a change set is what opens a gate.
     reconciled.files_changed = derived.clone();
-    // Empty or out-of-scope evidence behind a `completed` claim is not a warning
-    // to pass along; it is a failed claim.
     let fatal = mismatches
         .iter()
         .any(|mismatch| mismatch.starts_with("reported") || mismatch.starts_with("wrote outside"));
@@ -505,7 +421,6 @@ fn lease_owned_paths(db: &Connection, session_id: &str) -> Vec<String> {
     .unwrap_or_default()
 }
 
-/// Every child of this parent whose changes exist only in its own worktree.
 pub fn pending_for_parent(
     db: &Connection,
     parent_session_id: &str,
@@ -520,36 +435,22 @@ pub fn pending_for_parent(
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// A validated adoption or discard, with the activity flags read while the
-/// database lock was held. Split out so the caller can run Git — `git merge`,
-/// `git worktree remove` — with no lock held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdoptionPlan {
     pub binding: WorkerRepositoryBinding,
     pub task_active: bool,
     pub worker_active: bool,
-    /// True when the state was already terminal: nothing to integrate, but a
-    /// leaked worktree from an interrupted earlier attempt is still released.
     pub already_settled: bool,
-    /// The completion attempt bound to this worker, and the repository stamp it
-    /// was verified at. Adoption compares the tree it is about to merge with this;
-    /// anything else is not the verified tree and must not inherit its proof.
     pub verified_attempt_id: Option<String>,
     pub verified_stamp: Option<(String, String)>,
 }
 
-/// The result of integrating a worker's output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdoptionOutcome {
     pub detail: String,
-    /// False when the adopted tree is provably not the verified one: the worker
-    /// checkout changed after verification, or the task branch advanced so the
-    /// merge produced a combined tree nobody verified. The completion gate is
-    /// re-opened rather than allowed to vouch for a tree it never saw.
     pub verified_tree_preserved: bool,
 }
 
-/// Validate an adoption and capture the activity flags it needs. Database phase.
 pub fn plan_adoption(db: &Connection, session_id: &str) -> Result<AdoptionPlan, BridgeError> {
     let binding_row = binding(db, session_id)?.ok_or_else(|| {
         BridgeError::Invalid(format!("worker {session_id} has no repository binding"))
@@ -580,9 +481,6 @@ pub fn plan_adoption(db: &Connection, session_id: &str) -> Result<AdoptionPlan, 
     })
 }
 
-/// Take exclusive ownership of an adopt/discard for this binding. The compare-and-set
-/// runs while the caller holds the database lock; Git then runs without it, so this
-/// claim is the only thing preventing two concurrent decisions from interleaving.
 fn claim_for_settling(
     db: &Connection,
     session_id: &str,
@@ -607,7 +505,6 @@ fn claim_for_settling(
     Ok(())
 }
 
-/// Release a claim without settling it, so a failed attempt can be retried.
 pub fn release_claim(db: &Connection, session_id: &str, reason: &str) -> Result<(), BridgeError> {
     db.execute(
         "UPDATE worker_worktree_adoptions SET state=?2,detail=?3,updated_at=?4
@@ -623,8 +520,6 @@ pub fn release_claim(db: &Connection, session_id: &str, reason: &str) -> Result<
     Ok(())
 }
 
-/// The live completion attempt for this worker's checkout, with the stamp it was
-/// evaluated at.
 fn verified_attempt(
     db: &Connection,
     session_id: &str,
@@ -644,7 +539,6 @@ fn verified_attempt(
     })
 }
 
-/// Validate a discard the same way. Database phase.
 pub fn plan_discard(db: &Connection, session_id: &str) -> Result<AdoptionPlan, BridgeError> {
     let binding_row = binding(db, session_id)?.ok_or_else(|| {
         BridgeError::Invalid(format!("worker {session_id} has no repository binding"))
@@ -660,8 +554,6 @@ pub fn plan_discard(db: &Connection, session_id: &str) -> Result<AdoptionPlan, B
             "worker {session_id} wrote in place; there is no isolated output to discard"
         )));
     }
-    // Output the user already adopted has been merged; calling it discarded would
-    // record a decision that never happened and mislabel merged work.
     if binding_row.state == STATE_ADOPTED {
         return Err(BridgeError::Invalid(format!(
             "worker {session_id} was already adopted; its changes are merged and cannot be discarded"
@@ -680,9 +572,6 @@ pub fn plan_discard(db: &Connection, session_id: &str) -> Result<AdoptionPlan, B
     })
 }
 
-/// Merge a planned worker worktree into the task checkout. **Git only** — safe to
-/// call with no database lock held. Integration refuses a dirty or active task
-/// worktree and a non-fast-forward, so a failure leaves the work pending.
 pub fn integrate(plan: &AdoptionPlan) -> Result<AdoptionOutcome, BridgeError> {
     if plan.already_settled {
         return Ok(AdoptionOutcome {
@@ -693,8 +582,6 @@ pub fn integrate(plan: &AdoptionPlan) -> Result<AdoptionOutcome, BridgeError> {
     let task = Path::new(&plan.binding.task_worktree_path);
     let worker = Path::new(&plan.binding.worktree_path);
     let mut divergence = Vec::new();
-    // Does the checkout still hold exactly what was verified? The attempt stamped
-    // this path's HEAD and dirty digest; anything else has been touched since.
     let verified_contents = plan.verified_stamp.as_ref().and_then(|(head, dirty)| {
         match crate::completion::measure_repository(worker) {
             Ok(current) if &current.stamp.head == head && &current.stamp.dirty_digest == dirty => {
@@ -705,8 +592,6 @@ pub fn integrate(plan: &AdoptionPlan) -> Result<AdoptionOutcome, BridgeError> {
         }
         None
     });
-    // A three-way merge produces a tree that is neither the verified worker tree
-    // nor the previously verified task tree.
     let fast_forward = git::integration_is_fast_forward(task, worker).unwrap_or(false);
     if !fast_forward {
         divergence.push(
@@ -714,9 +599,6 @@ pub fn integrate(plan: &AdoptionPlan) -> Result<AdoptionOutcome, BridgeError> {
                 .into(),
         );
     }
-    // Capture anything the worker left uncommitted onto its own branch: a coding
-    // harness usually does not commit, and integration requires a clean worker
-    // tree. Without this the normal case would never be adoptable.
     let captured = git::commit_worker_worktree(
         worker,
         &format!(
@@ -725,8 +607,6 @@ pub fn integrate(plan: &AdoptionPlan) -> Result<AdoptionOutcome, BridgeError> {
         ),
     )?;
     let result = git::integrate_worker_changes(task, worker, plan.task_active)?;
-    // Git can leave verified bytes behind during capture (for example when a
-    // tracked path is marked assume-unchanged) or normalize them at checkout.
     if let Some(contents) = verified_contents.filter(|_| fast_forward) {
         match crate::completion::measure_repository(task) {
             Ok(current) if current.checkout_digest == contents => {}
@@ -750,8 +630,6 @@ pub fn integrate(plan: &AdoptionPlan) -> Result<AdoptionOutcome, BridgeError> {
     })
 }
 
-/// Everything needed to remove a settled worker's child worktree and scratch
-/// branch with no database lock held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeReleaseTicket {
     pub binding: WorkerRepositoryBinding,
@@ -759,7 +637,6 @@ pub struct WorktreeReleaseTicket {
     pub live_borrowers: Vec<String>,
 }
 
-/// Outcome of deleting a settled worker's scratch branch (Git only).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BranchReleaseOutcome {
     Skipped,
@@ -767,21 +644,13 @@ pub enum BranchReleaseOutcome {
     Retained { branch: String, error: String },
 }
 
-/// Outcome of removing a settled worker's child worktree (FS + Git only).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorktreeReleaseOutcome {
-    /// Non-isolated binding or worktree already absent on disk.
     NotApplicable,
-    /// Removed on disk, along with scratch branch cleanup result.
     Removed { branch: BranchReleaseOutcome },
-    /// Left on disk with a reason to record in the event log.
     Retained(String),
 }
 
-/// Record a terminal adoption/discard state and snapshot the facts needed to
-/// release the child worktree once the database lock is dropped. **DB only**;
-/// the worktree is removed only once the state is durably terminal, so a crash
-/// between the two leaves recoverable work rather than a lost merge.
 pub fn settle_plan_db(
     db: &Connection,
     plan: &AdoptionPlan,
@@ -806,12 +675,6 @@ pub fn settle_plan_db(
     Ok((current, ticket))
 }
 
-/// Remove a settled worker's child worktree and scratch branch. **FS + Git
-/// only** — safe to call with no database lock held.
-///
-/// A dirty worktree is left in place (`safe_remove_worker_worktree` refuses
-/// it), and so is a worktree another live worker is running in (see
-/// [`live_borrowers`]).
 pub fn execute_worktree_release(ticket: &WorktreeReleaseTicket) -> WorktreeReleaseOutcome {
     if !ticket.binding.is_isolated() {
         return WorktreeReleaseOutcome::NotApplicable;
@@ -834,16 +697,11 @@ pub fn execute_worktree_release(ticket: &WorktreeReleaseTicket) -> WorktreeRelea
         Ok(()) => WorktreeReleaseOutcome::Removed {
             branch: delete_worker_branch(&ticket.binding),
         },
-        // With the lock released, an adopt or discard and the periodic
-        // collector can release the same worktree at once. The release that
-        // finds it already gone has nothing to record; the other one records
-        // the removal and the branch.
         Err(_) if !worker.exists() => WorktreeReleaseOutcome::NotApplicable,
         Err(error) => WorktreeReleaseOutcome::Retained(error.to_string()),
     }
 }
 
-/// Persist the outcome of [`execute_worktree_release`]. **DB only**.
 pub fn record_worktree_release(
     db: &Connection,
     binding_row: &WorkerRepositoryBinding,
@@ -877,9 +735,6 @@ pub fn record_worktree_release(
         .ok_or_else(|| BridgeError::Invalid("settled worker binding disappeared".into()))
 }
 
-/// Single-connection convenience for settling a plan and releasing its
-/// worktree. Production calls [`settle_plan_db`], drops the lock for
-/// [`execute_worktree_release`], then calls [`record_worktree_release`].
 pub fn settle_plan(
     db: &Connection,
     plan: &AdoptionPlan,
@@ -891,10 +746,6 @@ pub fn settle_plan(
     record_worktree_release(db, &settled, &outcome)
 }
 
-/// 10: a warm worker is idle, not finished — it can be resumed into this exact
-/// checkout. Removing it would resume the worker into a directory that no longer
-/// exists, so the worktree is retained until the worker is genuinely terminal;
-/// [`recover`] and [`release_terminal_worktrees`] collect it afterwards.
 fn worker_is_reusable(db: &Connection, session_id: &str) -> Result<bool, BridgeError> {
     Ok(db
         .query_row(
@@ -941,9 +792,6 @@ fn list_pending_isolated_bindings(
         .collect())
 }
 
-/// Probe whether a pending worktree is clean and has zero commits past `base`.
-/// **FS + Git only**. Both questions must answer "nothing here"; an
-/// unanswerable one counts as work.
 fn worktree_holds_no_changes(worktree: &Path, base: &str) -> bool {
     worktree.exists()
         && !git::worktree_is_dirty(worktree).unwrap_or(true)
@@ -1012,7 +860,6 @@ fn finish_spent_empty_candidate(
         }
         WorktreeReleaseOutcome::Retained(reason) => {
             if release_claim(db, &candidate.session_id, reason).is_err() {
-                // Recovery handles any row left in settling.
             }
             record_worktree_release(db, candidate, outcome)?;
             Ok(false)
@@ -1020,9 +867,6 @@ fn finish_spent_empty_candidate(
     }
 }
 
-/// Collect child worktrees whose binding is terminal (or stopped with zero
-/// changes) and whose worker can no longer be resumed, running every filesystem
-/// check and Git command outside the shared database mutex.
 pub fn release_terminal_worktrees_unlocked(db: &crate::runtime::DbLock) -> Result<usize, BridgeError> {
     let terminal = {
         let guard = lock_db(db);
@@ -1100,10 +944,6 @@ fn settle_spent_empty_workers_unlocked(db: &crate::runtime::DbLock) -> Result<us
     Ok(released)
 }
 
-/// Collect child worktrees whose binding is terminal and whose worker can no
-/// longer be resumed. Single-connection convenience for tests; production calls
-/// [`release_terminal_worktrees_unlocked`] so Git never runs under the shared
-/// database mutex.
 pub fn release_terminal_worktrees(db: &Connection) -> Result<usize, BridgeError> {
     let terminal = list_terminal_isolated_bindings(db)?;
     let mut released = 0;
@@ -1126,15 +966,6 @@ pub fn release_terminal_worktrees(db: &Connection) -> Result<usize, BridgeError>
     Ok(released)
 }
 
-/// A worker that *stopped* never settled, so its binding stays
-/// `pending_adoption` and every collector skipped it — the shape that held a
-/// 3.9 GB checkout on the machine this was written on. Being unsettled is not
-/// the same as holding work: when the checkout is clean and nothing landed past
-/// the commit it was cut from, there is nothing for anyone to adopt, and
-/// pretending otherwise leaks a directory to protect an empty diff.
-///
-/// A worker that stopped with real changes is a different case entirely and is
-/// left exactly where it is, for the user to adopt or discard.
 fn settle_spent_empty_workers(db: &Connection) -> Result<usize, BridgeError> {
     let pending = list_pending_isolated_bindings(db)?;
     let mut released = 0;
@@ -1167,9 +998,6 @@ fn settle_spent_empty_workers(db: &Connection) -> Result<usize, BridgeError> {
     Ok(released)
 }
 
-/// Single-connection convenience used by tests and by callers that already hold
-/// the only connection. Production goes through the phased pair so Git never runs
-/// under the shared database lock.
 pub fn adopt(db: &Connection, session_id: &str) -> Result<WorkerRepositoryBinding, BridgeError> {
     let plan = plan_adoption(db, session_id)?;
     match integrate(&plan) {
@@ -1181,16 +1009,12 @@ pub fn adopt(db: &Connection, session_id: &str) -> Result<WorkerRepositoryBindin
             Ok(binding)
         }
         Err(error) => {
-            // Integration refused (dirty or active task worktree, conflict). The
-            // decision is still the user's, so hand the claim back.
             let _ = release_claim(db, session_id, &error.to_string());
             Err(error)
         }
     }
 }
 
-/// The adopted tree is not the tree the gate verified, so its proof must not
-/// carry over: the attempt is superseded and the parent goes back to verifying.
 pub fn supersede_stale_proof(
     db: &Connection,
     plan: &AdoptionPlan,
@@ -1213,7 +1037,6 @@ pub fn supersede_stale_proof(
     Ok(())
 }
 
-/// Throw a worker's isolated output away on purpose.
 pub fn discard(
     db: &Connection,
     session_id: &str,
@@ -1223,9 +1046,6 @@ pub fn discard(
     settle_plan(db, &plan, STATE_DISCARDED, reason)
 }
 
-/// Record a terminal adoption state and its reason. `pub(crate)` so the
-/// worktree sweep can settle a binding whose checkout it is reclaiming, rather
-/// than leaving a pending decision pointing at a deleted directory.
 pub(crate) fn settle(
     db: &Connection,
     session_id: &str,
@@ -1246,13 +1066,6 @@ pub(crate) fn settle(
     Ok(())
 }
 
-/// Every other live session running inside this checkout.
-///
-/// A verifier is bound to the implementation worker's worktree at launch, in its
-/// own `worker_runtime` row — a different session, with no binding of its own on
-/// that path. `worker_is_reusable` asks only about the worker that *wrote* there,
-/// so adoption (and the terminal-worktree maintenance pass) could remove the
-/// directory a reserved or running verifier was about to read.
 fn live_borrowers(
     db: &Connection,
     binding_row: &WorkerRepositoryBinding,
@@ -1273,30 +1086,6 @@ fn live_borrowers(
         .map_err(BridgeError::from)
 }
 
-/// Delete the scratch branch a worker was given, once its checkout is gone and
-/// its commits are provably somewhere else. **Git only** — safe to call with no
-/// database lock held.
-///
-/// These refs accumulate invisibly: 30 `*-worker-<uuid>` branches were sitting
-/// in one repository when this was written, every one of them a worker that had
-/// long since settled. They cost almost no disk, but they clutter every branch
-/// list a person or a tool reads.
-///
-/// Two guards, in order:
-///
-/// 1. **It has to be a branch Bridge minted.** Rather than pattern-match on
-///    `-worker-`, the expected name is *reconstructed* from the same inputs
-///    `prepare_isolated_worker` used — the base branch and the session slug —
-///    and compared exactly. A task branch may itself be called `bridge/foo`, so
-///    no prefix rule can distinguish an orchestrator branch from a worker branch
-///    cut off one; reconstruction can.
-/// 2. **Its commits have to exist elsewhere.** Either the branch never moved off
-///    its base, or its tip is already reachable from the task branch that
-///    adopted it. `git branch -d` then refuses anything still unmerged, so a
-///    wrong answer here fails closed.
-///
-/// Best effort throughout: a branch that cannot be deleted is left alone and
-/// recorded. Losing a ref would be worse than keeping one.
 pub(crate) fn delete_worker_branch(binding_row: &WorkerRepositoryBinding) -> BranchReleaseOutcome {
     let branch = binding_row.worktree_branch.trim();
     let Some(base_branch) = binding_row.base_branch.as_deref() else {
@@ -1331,7 +1120,6 @@ pub(crate) fn delete_worker_branch(binding_row: &WorkerRepositoryBinding) -> Bra
     }
 }
 
-/// Record the event produced by [`delete_worker_branch`]. **DB only**.
 pub(crate) fn record_branch_release(
     db: &Connection,
     session_id: &str,
@@ -1371,17 +1159,12 @@ fn session_is_active(db: &Connection, session_id: &str) -> Result<bool, BridgeEr
         .unwrap_or(false))
 }
 
-/// Reconcile adoption state after a restart. A pending row whose worktree no
-/// longer exists on disk cannot be adopted; recording that explicitly keeps the
-/// parent from blocking forever on work that is already gone.
 pub fn recover(db: &Connection) -> Result<usize, BridgeError> {
     let pending = {
         let mut statement = db.prepare(&format!("{SELECT} WHERE state IN (?1,?2)"))?;
         let rows = statement.query_map(params![STATE_PENDING, STATE_SETTLING], map_binding)?;
         rows.collect::<Result<Vec<_>, _>>()?
     };
-    // A crash between claiming and settling leaves `settling` behind, which would
-    // block the parent and refuse every retry. Restart returns it to pending.
     let unstuck = db.execute(
         "UPDATE worker_worktree_adoptions SET state=?1,detail=?2,updated_at=?3 WHERE state=?4",
         params![
@@ -1468,8 +1251,6 @@ mod tests {
         }
     }
 
-    /// Always derive against the base the binding recorded at launch: without
-    /// it, a committed change is invisible and looks like "no change at all".
     fn recorded_evidence(fixture: &Fixture, worker: &Path) -> git::RepositoryEvidence {
         let base = binding(&fixture.db, "child").unwrap().unwrap().base_commit;
         git::derive_repository_evidence(worker, base.as_deref()).unwrap()
@@ -1499,8 +1280,6 @@ mod tests {
         worker.path
     }
 
-    /// A settled worker's scratch branch is deleted once its commits are
-    /// provably elsewhere — here, because it never moved off its base.
     #[test]
     fn a_settled_worker_branch_that_never_moved_is_deleted() {
         let fixture = fixture();
@@ -1520,8 +1299,6 @@ mod tests {
         );
     }
 
-    /// A branch holding commits that exist nowhere else is never deleted,
-    /// whatever its binding says — the work is only recoverable through the ref.
     #[test]
     fn a_worker_branch_with_unique_commits_survives_settlement() {
         let fixture = fixture();
@@ -1534,8 +1311,6 @@ mod tests {
             .unwrap()
             .worktree_branch;
 
-        // Discard is an explicit decision to throw the *output* away; the ref is
-        // the only way back to it, so it stays.
         discard(&fixture.db, "child", "not needed").unwrap();
         assert!(
             !git_cmd(&fixture.task, &["branch", "--list", &branch]).is_empty(),
@@ -1543,9 +1318,6 @@ mod tests {
         );
     }
 
-    /// The expected name is reconstructed from the same inputs that built it, so
-    /// a branch Bridge did not mint is never a candidate — including the case a
-    /// prefix rule would get wrong, where the task branch is itself `bridge/*`.
     #[test]
     fn a_branch_bridge_did_not_mint_is_never_deleted() {
         let fixture = fixture();
@@ -1568,10 +1340,6 @@ mod tests {
         let _ = worker;
     }
 
-    /// The shape that held 3.9 GB on the machine this was written on: the worker
-    /// *stopped* rather than settling, so its binding stayed `pending_adoption`
-    /// and every collector skipped it — while the checkout held nothing anyone
-    /// could adopt.
     #[test]
     fn a_stopped_worker_whose_worktree_holds_nothing_settles_and_releases_it() {
         let fixture = fixture();
@@ -1628,9 +1396,6 @@ mod tests {
         );
     }
 
-    /// `record_binding` derives the base at launch, so a missing one means the
-    /// derivation failed. There is then no way to prove the checkout is empty,
-    /// and an unprovable claim must not authorize a deletion.
     #[test]
     fn a_stopped_worker_with_no_recorded_base_is_left_alone() {
         let fixture = fixture();
@@ -1678,13 +1443,9 @@ mod tests {
         assert!(pending_for_parent(&fixture.db, "parent")
             .unwrap()
             .is_empty());
-        // Cleanup happens only after the state is terminal.
         assert!(!worker.exists());
     }
 
-    /// The normal case for a coding harness: it edits files and does not commit.
-    /// That work must still be adoptable — integration requires a clean worker
-    /// tree, so adoption captures the edits onto the worker's own branch first.
     #[test]
     fn uncommitted_worker_output_is_captured_and_adopted_rather_than_stranded() {
         let fixture = fixture();
@@ -1716,12 +1477,9 @@ mod tests {
             .is_empty());
     }
 
-    /// An in-place writer shares the checkout with the user and with siblings.
-    /// Their pre-existing edits must not be charged to it as out-of-scope writes.
     #[test]
     fn an_in_place_writer_is_not_blamed_for_edits_that_predate_it() {
         let fixture = fixture();
-        // The user has an uncommitted edit outside the worker's lease.
         std::fs::write(fixture.task.join("README.md"), "user notes\n").unwrap();
         lease(&fixture, "[\"src/**\"]");
         record_binding(
@@ -1739,7 +1497,6 @@ mod tests {
         assert_eq!(baseline.baseline_dirty_paths, vec!["README.md"]);
         assert_eq!(baseline.base_branch.as_deref(), Some("main"));
 
-        // The worker then does its own, in-scope work.
         std::fs::create_dir_all(fixture.task.join("src")).unwrap();
         std::fs::write(fixture.task.join("src/feature.rs"), "ok\n").unwrap();
 
@@ -1762,8 +1519,6 @@ mod tests {
         );
     }
 
-    /// Relaunching a warm worker must not re-open a decision already made about
-    /// its previous output.
     #[test]
     fn rebinding_a_worker_never_reopens_a_settled_adoption() {
         let fixture = fixture();
@@ -1775,7 +1530,6 @@ mod tests {
         record_evidence(&fixture.db, "child", &recorded_evidence(&fixture, &worker)).unwrap();
         discard(&fixture.db, "child", "user rejected the approach").unwrap();
 
-        // The same worker is resumed for a follow-up.
         record_binding(
             &fixture.db,
             "child",
@@ -1797,8 +1551,6 @@ mod tests {
             .is_empty());
     }
 
-    /// Record a live completion attempt bound to this worker at its current stamp,
-    /// so adoption can tell whether the tree it merges is the verified one.
     fn verify_at_current_state(fixture: &Fixture, worker: &Path) -> String {
         let stamp = crate::completion::repository_stamp(worker).unwrap();
         let attempt = uuid::Uuid::new_v4().to_string();
@@ -1829,7 +1581,6 @@ mod tests {
             .unwrap()
     }
 
-    /// Adoption may only hand its proof to the tree that was actually verified.
     #[test]
     fn adopting_the_verified_tree_keeps_its_proof() {
         let fixture = fixture();
@@ -1846,8 +1597,6 @@ mod tests {
         assert_eq!(attempt_status(&fixture, &attempt), "verified");
     }
 
-    /// The worker checkout changed after verification: the merged tree is not the
-    /// verified tree, so the proof is superseded instead of silently transferred.
     #[test]
     fn a_worker_checkout_touched_after_verification_supersedes_its_proof() {
         let fixture = fixture();
@@ -1896,8 +1645,6 @@ mod tests {
         assert_eq!(attempt_status(&fixture, &attempt), "superseded");
     }
 
-    /// The task branch advanced, so integration is a three-way merge producing a
-    /// combined tree nobody verified.
     #[test]
     fn a_three_way_merge_supersedes_the_proof_it_was_never_given() {
         let fixture = fixture();
@@ -1908,7 +1655,6 @@ mod tests {
         git_cmd(&worker, &["commit", "-q", "-m", "worker change"]);
         record_evidence(&fixture.db, "child", &recorded_evidence(&fixture, &worker)).unwrap();
         let attempt = verify_at_current_state(&fixture, &worker);
-        // The task branch moves on, disjointly, after verification.
         std::fs::create_dir_all(fixture.task.join("docs")).unwrap();
         std::fs::write(fixture.task.join("docs/notes.md"), "task side\n").unwrap();
         git_cmd(&fixture.task, &["add", "."]);
@@ -1923,12 +1669,9 @@ mod tests {
             .detail
             .unwrap();
         assert!(detail.contains("task branch advanced"), "{detail}");
-        // The merge still happened — the work is not lost, only re-verified.
         assert!(fixture.task.join("src/feature.txt").exists());
     }
 
-    /// Git runs with the database lock released, so two decisions must not
-    /// interleave into "merged, then recorded discarded".
     #[test]
     fn a_second_decision_cannot_interleave_with_one_in_flight() {
         let fixture = fixture();
@@ -1944,14 +1687,12 @@ mod tests {
             binding(&fixture.db, "child").unwrap().unwrap().state,
             STATE_SETTLING
         );
-        // While that adoption is mid-Git, a concurrent discard must be refused.
         let refused = plan_discard(&fixture.db, "child").unwrap_err().to_string();
         assert!(refused.contains("already settling"), "{refused}");
         assert!(plan_adoption(&fixture.db, "child")
             .unwrap_err()
             .to_string()
             .contains("already settling"));
-        // A claimed binding still blocks the parent.
         assert_eq!(pending_for_parent(&fixture.db, "parent").unwrap().len(), 1);
 
         let outcome = integrate(&plan).unwrap();
@@ -1960,7 +1701,6 @@ mod tests {
             binding(&fixture.db, "child").unwrap().unwrap().state,
             STATE_ADOPTED
         );
-        // And adopted output can never be relabelled as discarded.
         assert!(discard(&fixture.db, "child", "changed my mind")
             .unwrap_err()
             .to_string()
@@ -1978,7 +1718,6 @@ mod tests {
         record_evidence(&fixture.db, "child", &recorded_evidence(&fixture, &worker)).unwrap();
 
         assert!(adopt(&fixture.db, "child").is_err());
-        // Still the user's decision to make, and still retryable.
         assert_eq!(
             binding(&fixture.db, "child").unwrap().unwrap().state,
             STATE_PENDING
@@ -1986,7 +1725,6 @@ mod tests {
         assert!(discard(&fixture.db, "child", "conflicts with the task branch").is_ok());
     }
 
-    /// A restart between claiming and settling must not wedge the decision.
     #[test]
     fn an_interrupted_decision_is_reopened_after_restart() {
         let fixture = fixture();
@@ -2006,10 +1744,6 @@ mod tests {
         assert!(adopt(&fixture.db, "child").is_ok());
     }
 
-    /// A verifier runs in the implementation worker's checkout, in its own
-    /// session, with no binding of its own on that path. Asking only whether the
-    /// worker that *wrote* there is still reusable let adoption remove the
-    /// directory the verifier was about to read.
     #[test]
     fn a_worktree_another_live_worker_runs_in_is_retained() {
         let fixture = fixture();
@@ -2019,8 +1753,6 @@ mod tests {
         git_cmd(&worker, &["add", "."]);
         git_cmd(&worker, &["commit", "-q", "-m", "worker change"]);
         record_evidence(&fixture.db, "child", &recorded_evidence(&fixture, &worker)).unwrap();
-        // A verifier bound to the implementation worker's checkout, reserved and
-        // about to start.
         fixture.db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,parent_session_id,depth) VALUES('verifier','w','codex','Verification','starting','reported','parent',1)", []).unwrap();
         fixture.db.execute("INSERT INTO worker_runtime(session_id,parent_session_id,lifecycle_state,task_family,compatibility_key,result_status,retry_count,worktree_path,updated_at) VALUES('verifier','parent','starting','verification','key','pending',0,?1,'now')", params![worker.to_string_lossy()]).unwrap();
 
@@ -2040,7 +1772,6 @@ mod tests {
             .unwrap()
             .contains("verifier"));
 
-        // Once verification is terminal, the worktree is collected.
         fixture
             .db
             .execute(
@@ -2059,8 +1790,6 @@ mod tests {
         assert!(!worker.exists());
     }
 
-    /// A warm worker is idle, not finished: it can be resumed into this exact
-    /// checkout, so settling must not delete it out from under a later resume.
     #[test]
     fn a_warm_workers_checkout_survives_adoption_until_it_is_terminal() {
         let fixture = fixture();
@@ -2082,7 +1811,6 @@ mod tests {
         );
         assert_eq!(release_terminal_worktrees(&fixture.db).unwrap(), 0);
 
-        // Once it can no longer be resumed, the worktree is collected.
         fixture
             .db
             .execute("UPDATE sessions SET status='stopped' WHERE id='child'", [])
@@ -2130,7 +1858,6 @@ mod tests {
         assert!(pending_for_parent(&fixture.db, "parent")
             .unwrap()
             .is_empty());
-        // Idempotent: a repeated discard is not an error.
         assert_eq!(
             discard(&fixture.db, "child", "again").unwrap().state,
             STATE_DISCARDED
@@ -2222,9 +1949,6 @@ mod tests {
             .unwrap();
     }
 
-    /// The incident in one test: a worker reported five changed files and a
-    /// `completed` status against a clean repository. Schema validation passed it
-    /// through, and the completion planner then chose its checks from that prose.
     #[test]
     fn a_completed_claim_with_no_repository_change_is_downgraded_to_blocked() {
         let fixture = fixture();
@@ -2255,15 +1979,12 @@ mod tests {
             .iter()
             .any(|mismatch| mismatch.contains("shows no commit past")));
         assert!(!reconciled.result.remaining_work.is_empty());
-        // Nothing to adopt, because nothing was written.
         assert_eq!(
             binding(&fixture.db, "child").unwrap().unwrap().state,
             STATE_EMPTY
         );
     }
 
-    /// The completion planner picks required checks from `filesChanged`, so a
-    /// worker must not be able to steer it by omitting paths.
     #[test]
     fn derived_paths_replace_the_workers_claim_so_checks_cannot_be_suppressed() {
         let fixture = fixture();
@@ -2274,7 +1995,6 @@ mod tests {
         git_cmd(&worker, &["add", "."]);
         git_cmd(&worker, &["commit", "-q", "-m", "rust change"]);
 
-        // The worker reports only a doc file, which would plan no Rust checks.
         let reconciled =
             reconcile_result_with_repository(&fixture.db, "child", &completed(&["docs/notes.md"]));
 
@@ -2287,8 +2007,6 @@ mod tests {
             .mismatches
             .iter()
             .any(|mismatch| mismatch.contains("changed files it did not report")));
-        // Undeclared and unsupported paths are reporting problems, not lies about
-        // whether work happened, so the status survives.
         assert_eq!(reconciled.result.status, WorkerResultStatus::Completed);
         let evidence = reconciled.evidence.unwrap();
         assert_eq!(evidence.commits.len(), 1);
@@ -2296,10 +2014,6 @@ mod tests {
         assert!(evidence.diffstat().contains("1 file(s) changed"));
     }
 
-    /// A handoff makes the same claim a `completed` result does, and its change
-    /// set decides whether a completion gate opens over it. The derived list used
-    /// to replace the claim only when Git found something, so a fabricated
-    /// `filesChanged` survived a clean tree and could open a gate over nothing.
     #[test]
     fn a_fabricated_change_set_cannot_open_a_gate() {
         let fixture = fixture();
@@ -2322,8 +2036,6 @@ mod tests {
             .mismatches
             .iter()
             .any(|mismatch| mismatch.contains("shows no commit past")));
-        // The status survives: downgrading a handoff would discard the follow-up
-        // it asked for, and with an empty change set it can no longer open a gate.
         assert_eq!(
             reconciled.result.status,
             WorkerResultStatus::NeedsDelegation
@@ -2379,8 +2091,6 @@ mod tests {
         );
     }
 
-    /// A read-only worker has no binding; its guard is the read-only sandbox, and
-    /// reconciliation must not invent a mismatch for it.
     #[test]
     fn a_worker_with_no_binding_is_left_exactly_as_reported() {
         let fixture = fixture();
@@ -2428,7 +2138,6 @@ mod tests {
             )
             .unwrap();
         let empty_worker = isolated_worker(&fixture);
-        // Second isolated worker already settled as adopted, awaiting terminal removal.
         fixture
             .db
             .execute(
@@ -2470,8 +2179,6 @@ mod tests {
 
         git::test_overrides::wait_for_marker(&entered, std::time::Duration::from_secs(5));
 
-        // While slow Git is blocked mid-cleanup, unrelated DB reads, writes,
-        // and session control must acquire the mutex immediately.
         let started = std::time::Instant::now();
         {
             let guard = lock_db(&db);
@@ -2596,7 +2303,6 @@ mod tests {
         let collector_db = db.clone();
         let handle = std::thread::spawn(move || release_terminal_worktrees_unlocked(&collector_db));
 
-        // Collector is mid-Git-probe (`commits_ahead_of`), before re-acquiring the DB lock.
         git::test_overrides::wait_for_marker(&entered, std::time::Duration::from_secs(5));
         {
             let guard = lock_db(&db);
@@ -2629,8 +2335,6 @@ mod tests {
         let _override = git::test_overrides::install(fixture._dir.path(), Some(script), None);
         let handle = std::thread::spawn(move || execute_worktree_release(&ticket));
 
-        // This release is past its existence check and inside `git status`
-        // when the other one removes the worktree.
         git::test_overrides::wait_for_marker(&entered, std::time::Duration::from_secs(5));
         git_cmd(&fixture.task, &["worktree", "remove", &worker.to_string_lossy()]);
         release.release();
@@ -2654,7 +2358,6 @@ mod tests {
         let collector_db = db.clone();
         let handle = std::thread::spawn(move || release_terminal_worktrees_unlocked(&collector_db));
 
-        // After `worktree_is_dirty` passed, dirty the worktree while `commits_ahead_of` is paused.
         git::test_overrides::wait_for_marker(&entered, std::time::Duration::from_secs(5));
         std::fs::write(worker.join("late-edit.txt"), "do not lose\n").unwrap();
 

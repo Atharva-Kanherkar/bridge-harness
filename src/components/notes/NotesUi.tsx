@@ -1,12 +1,5 @@
-// The small vocabulary Notes is drawn with: a popover anchored to its trigger,
-// option rows with a check for the chosen one, quiet pill actions, and a
-// status glyph. Popovers render inline (absolutely positioned inside their
-// anchor) so they scroll with the page and stay inside its accessibility tree.
-
 import { useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 import { Check, WandSparkles } from "lucide-react";
-// clsx rather than cn: tailwind-merge does not know the text-ui and
-// text-caption sizes, and drops them beside a text color.
 import { clsx } from "clsx";
 import { RowButton } from "@/components/ui/row";
 import { Button } from "@/components/ui/button";
@@ -16,7 +9,6 @@ export function Popover({ open, onClose, label, align = "start", side = "bottom"
   onClose: () => void;
   label: string;
   align?: "start" | "end";
-  /** Open upward for a trigger that sits at the bottom of the window. */
   side?: "top" | "bottom";
   width?: string;
   children: ReactNode;
@@ -74,22 +66,18 @@ export function Option({ selected, onSelect, leading, hint, children }: {
   </span></RowButton>;
 }
 
-/** A quiet text action. `active` keeps it lit while its popover is open. */
 export function Pill({ children, active = false, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { active?: boolean; loading?: boolean }) {
   return <Button variant="ghost" data-pressed={active ? "" : undefined} {...props}>{children}</Button>;
 }
 
-/** The one filled action in a popover: ink on paper, paper on ink. */
 export function PrimaryButton({ children, busy, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { busy?: boolean }) {
   return <Button loading={busy} {...props}>{children}</Button>;
 }
 
-/** Opens and closes the Notes agent beside the page. */
 export function AskAi({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   return <Button variant="outline" aria-pressed={open} onClick={onToggle}><WandSparkles aria-hidden="true" />Ask AI</Button>;
 }
 
-/** Open is a ring, doing is half full, done is a check; inbox and archived are dashed. */
 export function StatusGlyph({ state, size = 14 }: { state: string; size?: number }) {
   const tone = state === "done" ? "text-success" : state === "doing" ? "text-warning" : "text-muted-foreground";
   return <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true" className={clsx("shrink-0", tone)}>
@@ -102,13 +90,10 @@ export function StatusGlyph({ state, size = 14 }: { state: string; size?: number
   </svg>;
 }
 
-/** A textarea that grows with its text instead of scrolling inside itself. */
 export function useAutoGrow(ref: RefObject<HTMLTextAreaElement>, value: string, active = true) {
   useLayoutEffect(() => {
     if (ref.current && active) fitHeight(ref.current);
   }, [ref, value, active]);
-  // The same words wrap differently in a new width, and once their font has
-  // loaded, so both measure again.
   useEffect(() => {
     const box = ref.current;
     if (!box || !active) return;

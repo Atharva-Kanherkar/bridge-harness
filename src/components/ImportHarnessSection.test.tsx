@@ -34,7 +34,6 @@ describe("ImportHarnessSection", () => {
       expect(text).not.toContain(gone);
     }
     const buttons = [...container.querySelectorAll("button")].map(button => button.textContent?.trim());
-    // One per tool Bridge imports today: Claude Code, Codex, OpenCode, Conductor, T3 Code, Orca and Superset.
     expect(buttons).toEqual(["Import", "Import", "Import", "Import", "Import", "Import", "Import"]);
   });
 });

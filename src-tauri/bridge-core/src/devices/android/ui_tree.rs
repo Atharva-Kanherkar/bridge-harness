@@ -1,5 +1,3 @@
-//! The accessibility tree from `uiautomator dump`.
-
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -10,7 +8,6 @@ use super::sdk::AndroidSdk;
 use crate::devices::{DeviceError, Result};
 
 const DUMP_PATH: &str = "/sdcard/window_dump.xml";
-/// The device writes this XML, so its nesting is not trusted.
 const MAX_DEPTH: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -47,14 +44,11 @@ pub struct Node {
 }
 
 pub fn read(runner: &dyn Runner, sdk: &AndroidSdk, serial: &str) -> Result<Node> {
-    // uiautomator reports an idle or root failure with exit 0 and leaves the
-    // previous dump in place.
     runner.run(&sdk.adb, &on_device(serial, &["shell", "uiautomator", "dump", DUMP_PATH]), DEFAULT_TIMEOUT).ensure_no_error_line("uiautomator dump")?;
     let xml = runner.run(&sdk.adb, &on_device(serial, &["shell", "cat", DUMP_PATH]), DEFAULT_TIMEOUT).ensure_ok("read ui dump")?;
     parse(&xml.stdout)
 }
 
-/// A root that holds the top-level nodes.
 pub fn parse(xml: &str) -> Result<Node> {
     static TAG: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(r#"(?s)<!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?.*?\?>|<(/?)([A-Za-z_][\w.:-]*)((?:\s+[\w.:-]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(/?)>"#).ok()
@@ -88,7 +82,6 @@ pub fn parse(xml: &str) -> Result<Node> {
             if tag == "node" {
                 parent.children.push(node);
             } else {
-                // <hierarchy> only wraps the nodes.
                 parent.children.extend(node.children);
             }
         }
@@ -126,7 +119,6 @@ fn node(attributes: &str) -> Node {
     node
 }
 
-/// `[left,top][right,bottom]`; negative for a node off the screen.
 fn bounds(text: &str) -> Option<Bounds> {
     let mut sides = text.strip_prefix('[')?.strip_suffix(']')?.split("][").flat_map(|pair| pair.split(',')).map(|side| side.trim().parse().ok());
     let found = Bounds { left: sides.next()??, top: sides.next()??, right: sides.next()??, bottom: sides.next()?? };

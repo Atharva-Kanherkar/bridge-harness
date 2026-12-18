@@ -40,7 +40,6 @@ describe("app block host", () => {
     await expect(call("list_issues", { team: "web" })).rejects.toThrow(CONNECTORS_BRIDGE_ONLY);
     await expect(call("update_issue", { team: "core", open: true })).rejects.toThrow(CONNECTORS_BRIDGE_ONLY);
     await expect(snapshotCaller([])("anything", {})).rejects.toThrow(CONNECTORS_BRIDGE_ONLY);
-    // A kept value that is not an MCP result is never handed to the view.
     await expect(snapshotCaller([{ tool: "x", arguments: {}, result: "text" }])("x", {})).rejects.toThrow(CONNECTORS_BRIDGE_ONLY);
   });
 

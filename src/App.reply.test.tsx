@@ -6,8 +6,6 @@ import { App } from "./App";
 import { bridgeApi } from "./api";
 import { acceptApplicationChatDefaults, resetActiveTurnInputForTests } from "./activeTurnSettings";
 
-
-// xterm paints to canvas, which jsdom lacks; the pane only needs to mount here.
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     options: Record<string, unknown> = {};
@@ -21,8 +19,6 @@ vi.mock("@xterm/xterm", () => ({
 }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 
-// jsdom has no Web Animations API; Base UI's dialog asks for running
-// animations when it closes.
 if (typeof Element !== "undefined" && !Element.prototype.getAnimations) {
   Element.prototype.getAnimations = () => [];
 }
@@ -35,9 +31,6 @@ class MockResizeObserver {
   disconnect() {}
 }
 
-// Reply on an earlier agent message: a banner above the composer, the quote in
-// front of the next prompt, and a target that belongs to its chat like a draft.
-
 let container: HTMLDivElement;
 let root: Root;
 
@@ -47,10 +40,8 @@ async function settle(rounds = 6) {
   }
 }
 
-// Sidebar chat rows, by position: the two demo chats share a title.
 const chatRows = () => [...container.querySelectorAll<HTMLButtonElement>('button[data-tip*=" — "]')]
   .filter(row => !(row.dataset.tip ?? "").startsWith("Usage"));
-/** The chat composer, not a worker's steer box or the welcome composer. */
 const composer = () => [...container.querySelectorAll<HTMLTextAreaElement>("textarea")]
   .find(field => field.placeholder.startsWith("Message Bridge") || field.placeholder.startsWith("Send a follow-up"));
 
@@ -86,7 +77,6 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-/** Two chats that each have the chat composer, by sidebar position. */
 const chatA = 0;
 const chatB = 1;
 
@@ -130,7 +120,6 @@ afterEach(() => {
 const banner = () => container.querySelector<HTMLElement>("[data-composer-reply]");
 const replyButtons = () => [...container.querySelectorAll<HTMLButtonElement>('button[aria-label="Reply"]')];
 
-/** Reply on the n-th settled agent message of the open chat. */
 async function replyTo(index: number) {
   const buttons = replyButtons();
   expect(buttons.length, "the chat has agent messages to reply to").toBeGreaterThan(index);

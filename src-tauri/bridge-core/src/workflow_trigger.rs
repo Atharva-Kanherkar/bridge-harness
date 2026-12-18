@@ -1,21 +1,3 @@
-//! One claim path for every workflow trigger.
-//!
-//! Run now, a schedule slot and a catch-up all arrive at [`claim`], and no run
-//! row is inserted any other way. That single entrance is what makes the
-//! guarantees checkable:
-//!
-//! * **One run per occasion.** Every occasion has an idempotency key; a second
-//!   claim for it gets the first run back.
-//! * **One active run per workflow.** A partial unique index forbids two, and a
-//!   schedule slot that arrives while one is active is recorded as `skipped`.
-//! * **A lease that outlives a crash.** A claimed run holds a 15-minute lease,
-//!   heartbeated by its runner and reclaimed by compare-and-swap once it
-//!   expires. A worker that lost its lease cannot write a result.
-//! * **One catch-up, never a burst.** After a sleep, only the latest missed slot
-//!   runs, labelled with how many it stands for.
-//!
-//! The lease shape is `work_briefing_trigger.rs`'s, deliberately.
-
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
@@ -31,11 +13,8 @@ use crate::workflow_schedule::Schedule;
 use crate::workflows;
 use crate::BridgeError;
 
-/// How long a claim holds without a heartbeat.
 pub const LEASE_MINUTES: i64 = 15;
-/// A slot claimed later than this after its time counts as a catch-up.
 pub const ON_TIME_MINUTES: i64 = 5;
-/// How often the maintenance loop looks for due slots and expired leases.
 pub const TICK_SECONDS: u64 = 30;
 pub const DEFAULT_QUOTA_RESERVE_PERCENT: i64 = 25;
 pub const MAX_QUOTA_RESERVE_PERCENT: i64 = 90;
@@ -44,8 +23,6 @@ const SETTINGS_KIND: &str = "workflows";
 const SETTINGS_ID: &str = "settings";
 const ACTIVE: &str = "('queued','waiting_quota','running','waiting_approval')";
 
-/// Every timestamp this module writes. One format, so string order is time
-/// order within these columns.
 pub fn stamp(instant: DateTime<Utc>) -> String {
     instant.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
@@ -67,8 +44,6 @@ fn enum_from<T: for<'de> Deserialize<'de>>(text: String) -> rusqlite::Result<T> 
     })
 }
 
-// --- settings --------------------------------------------------------------------
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredSettings {
@@ -76,8 +51,6 @@ struct StoredSettings {
     quota_reserve_percent: i64,
     #[serde(default = "default_max_concurrent_runs")]
     max_concurrent_runs: i64,
-    /// When Workflows were last unpaused: a schedule anchor, so the paused
-    /// stretch is never caught up.
     #[serde(default)]
     resumed_at: Option<String>,
 }
@@ -86,7 +59,6 @@ fn default_max_concurrent_runs() -> i64 {
     wire::DEFAULT_MAX_CONCURRENT_RUNS
 }
 
-/// The most runs that may work at once.
 pub const MAX_CONCURRENT_RUNS: i64 = 5;
 
 fn stored_settings(db: &Connection) -> Result<Option<StoredSettings>, BridgeError> {
@@ -159,8 +131,6 @@ pub(crate) fn paused(db: &Connection) -> Result<bool, BridgeError> {
     Ok(stored_settings(db)?.is_some_and(|stored| stored.paused))
 }
 
-// --- runs ------------------------------------------------------------------------
-
 const SELECT_RUN: &str = "SELECT id, workflow_id, revision_id, trigger_kind, missed_slots, dry_run, status,
         failure_code, summary, session_id, quota_unknown, cost_microusd, tokens, unread, scheduled_for,
         started_at, finished_at, created_at, trigger_event
@@ -198,18 +168,15 @@ fn read_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<wire::WorkflowRun> {
     })
 }
 
-/// The events a run carries, from its `trigger_event` column. Unreadable is none.
 pub fn carried_events(text: Option<&str>) -> Vec<wire::WorkflowEventSample> {
     text.and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default()
 }
 
-/// Every event a run carries, for its first turn.
 pub fn run_events(db: &Connection, run_id: &str) -> Result<Vec<wire::WorkflowEventSample>, BridgeError> {
     let text: Option<String> = db.query_row("SELECT trigger_event FROM workflow_runs WHERE id=?1", params![run_id], |row| row.get(0))?;
     Ok(carried_events(text.as_deref()))
 }
 
-/// A run with its started steps.
 fn with_steps(db: &Connection, mut run: wire::WorkflowRun) -> Result<wire::WorkflowRun, BridgeError> {
     run.steps = crate::workflow_steps::list(db, &run.id)?;
     Ok(run)
@@ -226,7 +193,6 @@ pub fn require_run(db: &Connection, run_id: &str) -> Result<wire::WorkflowRun, B
     get_run(db, run_id)?.ok_or_else(|| BridgeError::Invalid(format!("workflow run {run_id} does not exist")))
 }
 
-/// The newest run of a workflow, skipped runs included.
 pub fn latest_run(db: &Connection, workflow_id: &str) -> Result<Option<wire::WorkflowRun>, BridgeError> {
     db.query_row(
         &format!("{SELECT_RUN} WHERE workflow_id=?1 ORDER BY created_at DESC, rowid DESC LIMIT 1"),
@@ -245,7 +211,6 @@ pub(crate) fn active_run(db: &Connection, workflow_id: &str) -> Result<Option<wi
         .transpose()
 }
 
-/// Runs newest first, optionally for one workflow or unread only.
 pub fn list_runs(
     db: &Connection,
     workflow_id: Option<&str>,
@@ -267,18 +232,12 @@ pub fn list_runs(
     runs.into_iter().map(|run| with_steps(db, run)).collect()
 }
 
-// --- claim -----------------------------------------------------------------------
-
-/// What a trigger is asking to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Occasion {
     pub kind: wire::WorkflowTriggerKind,
-    /// `manual:<workflow>:<request>` or `schedule:<workflow>:<slot>`.
     pub key: String,
     pub scheduled_for: Option<DateTime<Utc>>,
     pub missed_slots: i64,
-    /// The events this occasion carries into its run (event triggers, or a
-    /// dry run tried on a past event).
     pub events: Vec<wire::WorkflowEventSample>,
 }
 
@@ -293,13 +252,11 @@ impl Occasion {
         }
     }
 
-    /// One event. Its key is the event's own, so it runs once.
     pub fn event(workflow_id: &str, events: Vec<wire::WorkflowEventSample>) -> Self {
         let key = events.first().map(|event| event.key.clone()).unwrap_or_default();
         Self { kind: wire::WorkflowTriggerKind::Event, key: format!("event:{workflow_id}:{key}"), scheduled_for: None, missed_slots: 0, events }
     }
 
-    /// The events collected for one slot of a batch schedule.
     pub fn batch(workflow_id: &str, slot: DateTime<Utc>, events: Vec<wire::WorkflowEventSample>) -> Self {
         Self {
             kind: wire::WorkflowTriggerKind::Event,
@@ -310,31 +267,22 @@ impl Occasion {
         }
     }
 
-    /// A schedule slot. Schedule and catch-up share one key per slot, so a slot
-    /// is never run twice under two names.
     pub fn slot(workflow_id: &str, slot: DateTime<Utc>, kind: wire::WorkflowTriggerKind, missed_slots: i64) -> Self {
         Self { kind, key: format!("schedule:{workflow_id}:{}", stamp(slot)), scheduled_for: Some(slot), missed_slots, events: Vec::new() }
     }
 }
 
-/// A run this claim now owns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimedRun {
     pub run: wire::WorkflowRun,
-    /// The token every later write must present.
     pub lease_owner: String,
-    /// The maintenance batch's shared quota snapshot, when claimed by a tick.
-    /// A direct manual claim checks quota in the runner instead.
     pub(crate) quota_verdict: Option<crate::workflow_run::QuotaVerdict>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClaimOutcome {
     Claimed(ClaimedRun),
-    /// This occasion already has a run.
     Existing(wire::WorkflowRun),
-    /// Another run of the workflow is active. A schedule slot is recorded as
-    /// `skipped`; Run now just gets the active run back.
     Overlap { active: wire::WorkflowRun, skipped: Option<wire::WorkflowRun> },
     Refused(String),
 }
@@ -343,7 +291,6 @@ fn immediate(db: &Connection) -> Result<Transaction<'_>, BridgeError> {
     Ok(Transaction::new_unchecked(db, TransactionBehavior::Immediate)?)
 }
 
-/// The one entrance. See the module docs.
 pub fn claim(
     db: &Connection,
     workflow_id: &str,
@@ -383,8 +330,6 @@ fn claim_in(
         return Ok(ClaimOutcome::Refused(format!("{} cannot run: {reason}", workflow.definition.name)));
     }
     let manual = occasion.kind == wire::WorkflowTriggerKind::Manual;
-    // A person may dry-run what they have not approved yet: every write is a
-    // preview. Nothing else runs unapproved.
     if !workflow.approved && !(manual && dry_run) {
         return Ok(ClaimOutcome::Refused(format!("{} waits for approval", workflow.definition.name)));
     }
@@ -393,8 +338,6 @@ fn claim_in(
     }
 
     if let Some(active) = active_run(db, workflow_id)? {
-        // Run now gets the active run back; an event waits for it to finish.
-        // Only a schedule slot is recorded as skipped.
         if manual || occasion.kind == wire::WorkflowTriggerKind::Event {
             return Ok(ClaimOutcome::Overlap { active, skipped: None });
         }
@@ -442,18 +385,12 @@ fn claim_in(
             events,
         ],
     )?;
-    // Only an event occasion delivers its events. A dry run tried on a past
-    // event carries a copy: the real event stays waiting for its own run (R6).
     if occasion.kind == wire::WorkflowTriggerKind::Event {
         crate::workflow_events::mark_claimed(db, workflow_id, &occasion.events, &id)?;
     }
     Ok(ClaimOutcome::Claimed(ClaimedRun { run: require_run(db, &id)?, lease_owner, quota_verdict: None }))
 }
 
-// --- lease ------------------------------------------------------------------------
-
-/// Extend the lease. False means the run was reclaimed or cancelled: the
-/// caller must stop and write nothing.
 pub fn heartbeat(db: &Connection, run_id: &str, lease_owner: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
     let changed = db.execute(
         &format!(
@@ -465,10 +402,6 @@ pub fn heartbeat(db: &Connection, run_id: &str, lease_owner: &str, now: DateTime
     Ok(changed == 1)
 }
 
-/// Does `lease_owner` still hold this active run? False once it was
-/// cancelled, deleted or reclaimed. One primary-key read, so a runner can ask
-/// on every poll and stop its session at once instead of at its next
-/// heartbeat.
 pub fn holds(db: &Connection, run_id: &str, lease_owner: &str) -> Result<bool, BridgeError> {
     Ok(db.query_row(
         &format!("SELECT EXISTS(SELECT 1 FROM workflow_runs WHERE id=?1 AND lease_owner=?2 AND status IN {ACTIVE})"),
@@ -477,7 +410,6 @@ pub fn holds(db: &Connection, run_id: &str, lease_owner: &str) -> Result<bool, B
     )?)
 }
 
-/// Move a held run to another active status. False means the lease was lost.
 pub fn transition(
     db: &Connection,
     run_id: &str,
@@ -500,7 +432,6 @@ pub fn transition(
     Ok(changed == 1)
 }
 
-/// How a run ended.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Outcome {
     pub failure_code: Option<String>,
@@ -510,8 +441,6 @@ pub struct Outcome {
     pub quota_unknown: bool,
 }
 
-/// Write a terminal status. Only the holder of an unexpired lease may; false
-/// means it was lost and nothing was written.
 pub fn finish(
     db: &Connection,
     run_id: &str,
@@ -547,8 +476,6 @@ pub fn finish(
     Ok(changed == 1)
 }
 
-/// Settle every active run whose lease expired. One compare-and-swap per row:
-/// zero rows changed means its holder heartbeated first, and it is left alone.
 pub fn reclaim_expired(db: &Connection, now: DateTime<Utc>) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare(&format!(
         "SELECT id, lease_expires_at, session_id FROM workflow_runs
@@ -577,19 +504,8 @@ pub fn reclaim_expired(db: &Connection, now: DateTime<Utc>) -> Result<Vec<String
     Ok(reclaimed)
 }
 
-/// Why a run that was going when Bridge stopped is now failed.
 pub const INTERRUPTED: &str = "interrupted";
 
-/// Settle every run a previous owner of this data directory left leased.
-///
-/// A data directory has exactly one owner (`crate::ownership`), and this runs
-/// before the new owner claims anything, so every lease it finds belongs to a
-/// process that is gone. Waiting out the 15-minute lease would leave a dead
-/// run reading `running` and holding the workflow's one active slot: Run now
-/// would return it and every schedule slot would be skipped as overlap. A run
-/// that was working or waiting for a person fails as `interrupted` with the
-/// usage it recorded; a quota recheck that was in flight goes back to parked.
-/// Returns the ids of the runs it failed.
 pub fn settle_interrupted(db: &Connection, now: DateTime<Utc>) -> Result<Vec<String>, BridgeError> {
     db.execute(
         "UPDATE workflow_runs SET lease_owner=NULL, lease_expires_at=NULL
@@ -626,8 +542,6 @@ pub fn settle_interrupted(db: &Connection, now: DateTime<Utc>) -> Result<Vec<Str
     Ok(settled)
 }
 
-/// Mark runs read. Returns the ids that changed; unknown or already-read ids
-/// are not an error and change nothing.
 pub fn mark_read(db: &Connection, run_ids: &[String]) -> Result<Vec<String>, BridgeError> {
     let mut changed = Vec::new();
     for id in run_ids {
@@ -638,8 +552,6 @@ pub fn mark_read(db: &Connection, run_ids: &[String]) -> Result<Vec<String>, Bri
     Ok(changed)
 }
 
-/// Park a held run until its provider has room (C11). It stays active, so
-/// nothing overlaps it, but holds no lease: nobody is working on it.
 pub fn park(db: &Connection, run_id: &str, lease_owner: &str) -> Result<bool, BridgeError> {
     let changed = db.execute(
         &format!(
@@ -651,7 +563,6 @@ pub fn park(db: &Connection, run_id: &str, lease_owner: &str) -> Result<bool, Br
     Ok(changed == 1)
 }
 
-/// Lease parked runs for a quota recheck without changing their visible status.
 pub fn unpark_waiting(db: &Connection, now: DateTime<Utc>) -> Result<Vec<ClaimedRun>, BridgeError> {
     if paused(db)? {
         return Ok(Vec::new());
@@ -677,9 +588,6 @@ pub fn unpark_waiting(db: &Connection, now: DateTime<Utc>) -> Result<Vec<Claimed
     Ok(claimed)
 }
 
-// --- the queue -------------------------------------------------------------------
-
-/// The configured cap, falling back to the default on an unreadable setting.
 pub fn max_concurrent_runs(db: &Connection) -> i64 {
     read_settings(db)
         .map(|snapshot| snapshot.settings.max_concurrent_runs)
@@ -687,33 +595,21 @@ pub fn max_concurrent_runs(db: &Connection) -> i64 {
         .clamp(1, MAX_CONCURRENT_RUNS)
 }
 
-/// Runs holding a slot right now. A run waiting for a person's answer keeps
-/// its slot: the answer resumes its agent at once, with no chance to wait for
-/// a free slot first (R2).
 pub fn running_count(db: &Connection) -> Result<i64, BridgeError> {
     Ok(db.query_row("SELECT COUNT(*) FROM workflow_runs WHERE status IN ('running','waiting_approval')", [], |row| row.get(0))?)
 }
 
-/// What [`reserve_slot`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Slot {
-    /// The run is now `running` and holds a slot.
     Reserved,
-    /// Every slot is taken: the run waits as `queued`, holding no lease.
     Queued,
-    /// The lease is gone (cancelled, deleted, reclaimed).
     Lost,
 }
 
-/// Take a slot for a held run, or wait in line for one. The count and the move
-/// to `running` happen under the caller's store lock, so concurrent runners
-/// can never pass the cap together.
 pub fn reserve_slot(db: &Connection, run_id: &str, lease_owner: &str, now: DateTime<Utc>) -> Result<Slot, BridgeError> {
     if !holds(db, run_id, lease_owner)? {
         return Ok(Slot::Lost);
     }
-    // First in, first out: a run claimed later never takes a slot ahead of
-    // one already waiting in line.
     let older_waiting: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM workflow_runs w, workflow_runs me
           WHERE me.id=?1 AND w.status='queued' AND w.id<>me.id
@@ -734,13 +630,10 @@ pub fn reserve_slot(db: &Connection, run_id: &str, lease_owner: &str, now: DateT
     Ok(if transition(db, run_id, lease_owner, wire::WorkflowRunStatus::Running, None, now)? { Slot::Reserved } else { Slot::Lost })
 }
 
-/// Lease the oldest runs waiting in line, as many as there are free slots.
 pub fn unpark_queued(db: &Connection, now: DateTime<Utc>) -> Result<Vec<ClaimedRun>, BridgeError> {
     if paused(db)? {
         return Ok(Vec::new());
     }
-    // A run already leased from the line is on its way to a slot: count it, or
-    // a newer run would be dispatched behind it, wait, and be dispatched again.
     let starting: i64 = db.query_row(
         "SELECT COUNT(*) FROM workflow_runs WHERE status='queued' AND lease_owner IS NOT NULL",
         [],
@@ -771,9 +664,6 @@ pub fn unpark_queued(db: &Connection, now: DateTime<Utc>) -> Result<Vec<ClaimedR
     Ok(claimed)
 }
 
-/// Start the runs waiting in line for any slot that is free now. Called when
-/// a run takes, leaves or gives up a slot, so the next in line starts at once
-/// rather than at the next maintenance tick.
 pub fn fill_slots(core: &Arc<BridgeCore>) {
     let claimed = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -784,7 +674,6 @@ pub fn fill_slots(core: &Arc<BridgeCore>) {
     }
 }
 
-/// Where each run waiting in line stands, first in line first.
 pub fn queue_positions(db: &Connection) -> Result<Vec<String>, BridgeError> {
     let ids: Vec<String> = db
         .prepare("SELECT id FROM workflow_runs WHERE status='queued' ORDER BY created_at, rowid")?
@@ -793,8 +682,6 @@ pub fn queue_positions(db: &Connection) -> Result<Vec<String>, BridgeError> {
     Ok(ids)
 }
 
-/// Cancel an active run. A queued or waiting run settles now; a running run's
-/// holder learns on its next heartbeat, which fails because the lease is gone.
 pub fn cancel(db: &Connection, run_id: &str, now: DateTime<Utc>) -> Result<wire::WorkflowRun, BridgeError> {
     let run = require_run(db, run_id)?;
     let usage = crate::workflow_run::run_usage(db, run_id, run.session_id.as_deref())?;
@@ -816,8 +703,6 @@ pub fn cancel(db: &Connection, run_id: &str, now: DateTime<Utc>) -> Result<wire:
     Ok(run)
 }
 
-/// Cancel every active run of a workflow, returning them as they now read.
-/// Their runners notice on their next poll; the caller stops any session.
 pub fn cancel_active(db: &Connection, workflow_id: &str, now: DateTime<Utc>) -> Result<Vec<wire::WorkflowRun>, BridgeError> {
     let ids: Vec<String> = db
         .prepare(&format!("SELECT id FROM workflow_runs WHERE workflow_id=?1 AND status IN {ACTIVE}"))?
@@ -826,8 +711,6 @@ pub fn cancel_active(db: &Connection, workflow_id: &str, now: DateTime<Utc>) -> 
     ids.iter().map(|id| cancel(db, id, now)).collect()
 }
 
-/// A quota occasion belongs to an enabled workflow. Once it is disabled,
-/// settle that occasion rather than replaying an old revision on re-enable.
 pub(crate) fn cancel_disabled_waiting(db: &Connection, workflow_id: Option<&str>, now: DateTime<Utc>) -> Result<Vec<String>, BridgeError> {
     let waiting = db.prepare(
         "SELECT r.id,w.disabled_reason FROM workflow_runs r JOIN workflows w ON w.id=r.workflow_id
@@ -850,9 +733,6 @@ pub(crate) fn cancel_disabled_waiting(db: &Connection, workflow_id: Option<&str>
     Ok(changed)
 }
 
-// --- schedule ---------------------------------------------------------------------
-
-/// The latest instant a schedule counts slots from (F13a).
 pub(crate) fn anchor(db: &Connection, workflow: &wire::Workflow) -> Result<DateTime<Utc>, BridgeError> {
     let last_slot: Option<String> = db.query_row(
         "SELECT MAX(scheduled_for) FROM workflow_runs WHERE workflow_id=?1 AND scheduled_for IS NOT NULL",
@@ -863,9 +743,6 @@ pub(crate) fn anchor(db: &Connection, workflow: &wire::Workflow) -> Result<DateT
     Ok(last_slot.as_deref().and_then(parse_instant).map_or(listener, |slot| slot.max(listener)))
 }
 
-/// When the workflow's current listener began: its approval, its last change
-/// (a save, turning it on or off), or Workflows resuming. A run's slot does
-/// not move it, so a batch's overflow still waits for the next slot.
 pub(crate) fn listener_anchor(db: &Connection, workflow: &wire::Workflow) -> Result<DateTime<Utc>, BridgeError> {
     let resumed = stored_settings(db)?.and_then(|stored| stored.resumed_at);
     Ok([workflow.approved_at.as_deref(), Some(workflow.updated_at.as_str()), resumed.as_deref()]
@@ -879,8 +756,6 @@ pub(crate) fn listener_anchor(db: &Connection, workflow: &wire::Workflow) -> Res
 fn schedule_of(workflow: &wire::Workflow) -> Option<Schedule> {
     match &workflow.definition.trigger {
         wire::WorkflowTrigger::Schedule { cron, timezone } => Schedule::parse(cron, timezone).ok(),
-        // An event trigger's batch schedule is read by `workflow_events`:
-        // its slots run only when events are waiting.
         wire::WorkflowTrigger::Manual | wire::WorkflowTrigger::Event { .. } => None,
     }
 }
@@ -889,8 +764,6 @@ fn schedulable(workflow: &wire::Workflow) -> bool {
     workflow.enabled && workflow.approved
 }
 
-/// At most one occasion per scheduled workflow: the latest slot since its
-/// anchor, as a schedule run when on time, else as a catch-up (C5).
 pub fn due_occasions(db: &Connection, now: DateTime<Utc>) -> Result<Vec<(String, Occasion)>, BridgeError> {
     if paused(db)? {
         return Ok(Vec::new());
@@ -930,7 +803,6 @@ pub fn due_occasions(db: &Connection, now: DateTime<Utc>) -> Result<Vec<(String,
     Ok(due)
 }
 
-/// When the workflow will next fire on its schedule, if it can.
 pub fn next_run_at(db: &Connection, workflow: &wire::Workflow, now: DateTime<Utc>) -> Result<Option<String>, BridgeError> {
     if !schedulable(workflow) || paused(db)? {
         return Ok(None);
@@ -938,13 +810,10 @@ pub fn next_run_at(db: &Connection, workflow: &wire::Workflow, now: DateTime<Utc
     Ok(schedule_of(workflow).and_then(|schedule| schedule.next_after(now)).map(stamp))
 }
 
-// --- maintenance ---------------------------------------------------------------------
-
 fn publish_run(core: &Arc<BridgeCore>, run: wire::WorkflowRun) {
     core.events.publish(CoreEvent::WorkflowRunChanged { run });
 }
 
-/// Publish the current state of runs by id, after their writes committed.
 pub fn publish_runs(core: &Arc<BridgeCore>, run_ids: &[String]) {
     let runs: Vec<wire::WorkflowRun> = {
         let db = core.db.lock().unwrap();
@@ -955,8 +824,6 @@ pub fn publish_runs(core: &Arc<BridgeCore>, run_ids: &[String]) {
     }
 }
 
-/// One maintenance pass: reclaim, reconcile, claim what is due. Returns the
-/// runs it claimed for the caller to dispatch.
 pub fn tick(core: &Arc<BridgeCore>, now: DateTime<Utc>) -> Result<Vec<ClaimedRun>, BridgeError> {
     tick_with_provider_snapshots(core, now, || crate::usage_overview::provider_snapshots(core))
 }
@@ -973,8 +840,6 @@ fn tick_with_provider_snapshots(
         changed_runs.extend(reclaim_expired(&db, now)?);
         let (changed_workflows, cancelled_waits) = workflows::reconcile_projects(&db)?;
         changed_runs.extend(cancelled_waits);
-        // A quota recheck owns a lease, but remains visibly waiting until
-        // the runner actually starts a session.
         claimed.extend(unpark_waiting(&db, now)?);
         claimed.extend(unpark_queued(&db, now)?);
         let mut occasions = due_occasions(&db, now)?;
@@ -995,14 +860,10 @@ fn tick_with_provider_snapshots(
         changed_workflows
     };
     if !claimed.is_empty() {
-        // Provider snapshots aggregate the ledger and cached provider data.
-        // Read once for this pass, outside the DB lock, rather than per run.
         let overviews = snapshots().ok();
         let db = core.db.lock().unwrap();
         let reserve = read_settings(&db).ok().map(|stored| stored.settings.quota_reserve_percent);
         for claimed in &mut claimed {
-            // Every step's agent: a run waits while any of their plans is
-            // above the reserve.
             let harnesses = db
                 .prepare(
                     "SELECT DISTINCT json_extract(step.value,'$.harness')
@@ -1014,9 +875,6 @@ fn tick_with_provider_snapshots(
                 })
                 .ok()
                 .filter(|harnesses| !harnesses.is_empty());
-            // Claims already committed. A corrupt revision/settings payload
-            // must not strand this batch until lease expiry; the runner can
-            // fail that revision independently and still dispatch the others.
             claimed.quota_verdict = Some(match (reserve, harnesses) {
                 (Some(reserve), Some(harnesses)) => crate::workflow_run::quota_for_providers(overviews.as_ref(), &harnesses, reserve),
                 _ => crate::workflow_run::QuotaVerdict::Proceed { unknown: true },
@@ -1030,7 +888,6 @@ fn tick_with_provider_snapshots(
     Ok(claimed)
 }
 
-/// Hand a claimed run to the runner on its own thread.
 pub fn dispatch(core: Arc<BridgeCore>, claimed: ClaimedRun) {
     std::thread::Builder::new()
         .name(format!("workflow-run-{}", claimed.run.id))
@@ -1038,20 +895,16 @@ pub fn dispatch(core: Arc<BridgeCore>, claimed: ClaimedRun) {
         .expect("spawn workflow run thread");
 }
 
-/// What a claimed run does.
 fn run_claimed(core: &Arc<BridgeCore>, claimed: ClaimedRun) {
     crate::workflow_run::execute(core, claimed);
 }
 
-/// Settle what a previous owner left running ([`settle_interrupted`]) and
-/// announce it. Called once, before the first tick.
 pub fn settle_after_boot(core: &Arc<BridgeCore>, now: DateTime<Utc>) -> Result<Vec<String>, BridgeError> {
     let settled = settle_interrupted(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), now)?;
     publish_runs(core, &settled);
     Ok(settled)
 }
 
-/// Start the loop on its own thread. Both hosts call this at boot.
 pub fn start_workflow_maintenance(core: Arc<BridgeCore>) {
     std::thread::Builder::new()
         .name("workflow-maintenance".into())
@@ -1059,7 +912,6 @@ pub fn start_workflow_maintenance(core: Arc<BridgeCore>) {
             if let Err(error) = settle_after_boot(&core, Utc::now()) {
                 eprintln!("[bridge] workflow boot settlement failed: {error}");
             }
-            // The first workflow save or list should not wait for `mcp list`.
             let any = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
                 .query_row("SELECT EXISTS(SELECT 1 FROM workflows)", [], |row| row.get::<_, bool>(0))
                 .unwrap_or(false);
@@ -1077,15 +929,10 @@ fn maintenance_loop(core: Arc<BridgeCore>) {
     }
 }
 
-/// One pass of the loop. False once the core is retired: the directory's
-/// next owner settles and claims these runs, and two owners must never
-/// lease the same occasion.
 fn maintenance_pass(core: &Arc<BridgeCore>, now: DateTime<Utc>) -> bool {
     if core.is_retired() {
         return false;
     }
-    // `gh` runs with the store unlocked; what it finds is claimed by the tick.
-    // Gmail, Linear and Notion reads run on their own threads.
     crate::workflow_ingress::poll_due(core, now);
     if let Err(error) = crate::workflow_events::poll_github(core, &crate::workflow_events::SystemGh, now) {
         eprintln!("[bridge] workflow GitHub events failed: {error}");
@@ -1116,7 +963,6 @@ mod tests {
         (dir, connection)
     }
 
-    /// A workflow approved at a fixed instant, so slot counting is deterministic.
     fn approved(db: &Connection, dir: &std::path::Path, approved_at: &str, cron: &str) -> wire::Workflow {
         let mut definition = test_support::definition();
         definition.trigger = wire::WorkflowTrigger::Schedule { cron: cron.into(), timezone: "UTC".into() };
@@ -1168,7 +1014,6 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        // The skipped slot is its occasion's run: it is not skipped twice.
         assert!(matches!(claim(&db, &workflow.id, &slot, false, now).unwrap(), ClaimOutcome::Existing(_)));
     }
 
@@ -1212,7 +1057,6 @@ mod tests {
         let run = claimed(claim(&db, &workflow.id, &Occasion::manual(&workflow.id, "r1"), false, start).unwrap());
         assert!(!heartbeat(&db, &run.run.id, "someone-else", start).unwrap());
         assert!(heartbeat(&db, &run.run.id, &run.lease_owner, start + Duration::minutes(10)).unwrap());
-        // The heartbeat moved the expiry, so a reclaim at the old expiry leaves it alone.
         assert!(reclaim_expired(&db, start + Duration::minutes(LEASE_MINUTES + 1)).unwrap().is_empty());
         assert!(transition(&db, &run.run.id, &run.lease_owner, wire::WorkflowRunStatus::Running, Some("s1"), start + Duration::minutes(11)).unwrap());
         let running = require_run(&db, &run.run.id).unwrap();
@@ -1236,7 +1080,6 @@ mod tests {
         assert_eq!(cancelled.status, wire::WorkflowRunStatus::Cancelled);
         assert!(!heartbeat(&db, &run.run.id, &run.lease_owner, now).unwrap(), "the holder learns on its next heartbeat");
         assert!(cancel(&db, &run.run.id, now).unwrap_err().to_string().contains("already finished"));
-        // With nothing active, the next Run now claims again.
         claimed(claim(&db, &workflow.id, &Occasion::manual(&workflow.id, "r2"), false, now).unwrap());
     }
 
@@ -1244,7 +1087,6 @@ mod tests {
     fn three_missed_slots_yield_one_catch_up_with_missed_slots_three() {
         let (dir, db) = db();
         let workflow = approved(&db, dir.path(), "2026-10-27T00:00:00Z", "0 9 * * *");
-        // Asleep from the 27th to the 29th at noon: slots on the 27th, 28th and 29th.
         let now = at("2026-10-29T12:00:00Z");
         let due = due_occasions(&db, now).unwrap();
         assert_eq!(due.len(), 1);
@@ -1256,7 +1098,6 @@ mod tests {
         claimed(claim(&db, id, occasion, false, now).unwrap());
         assert!(due_occasions(&db, now).unwrap().is_empty(), "the slot is not offered again");
 
-        // An on-time slot is a schedule run, not a catch-up.
         let next = at("2026-10-30T09:02:00Z");
         let run = latest_run(&db, &workflow.id).unwrap().unwrap();
         db.execute("UPDATE workflow_runs SET status='succeeded', lease_owner=NULL, lease_expires_at=NULL WHERE id=?1", params![run.id]).unwrap();
@@ -1269,13 +1110,11 @@ mod tests {
     fn slots_before_the_anchor_are_never_caught_up() {
         let (dir, db) = db();
         let workflow = approved(&db, dir.path(), "2026-10-26T00:00:00Z", "0 9 * * *");
-        // Turned off and back on at noon on the 29th: the 26th to 29th are not replayed.
         workflows::set_enabled(&db, &workflow.id, false).unwrap();
         workflows::set_enabled(&db, &workflow.id, true).unwrap();
         db.execute("UPDATE workflows SET updated_at='2026-10-29T12:00:00Z' WHERE id=?1", params![workflow.id]).unwrap();
         assert!(due_occasions(&db, at("2026-10-29T13:00:00Z")).unwrap().is_empty());
 
-        // Unpausing is an anchor too.
         write_settings(&db, wire::WorkflowSettings { paused: true, quota_reserve_percent: 25, max_concurrent_runs: 2 }, at("2026-10-29T13:00:00Z")).unwrap();
         assert!(due_occasions(&db, at("2026-10-30T10:00:00Z")).unwrap().is_empty(), "nothing is due while paused");
         write_settings(&db, wire::WorkflowSettings { paused: false, quota_reserve_percent: 25, max_concurrent_runs: 2 }, at("2026-10-31T12:00:00Z")).unwrap();
@@ -1303,7 +1142,6 @@ mod tests {
         assert!(matches!(claim(&db, &workflow.id, &Occasion::manual(&workflow.id, "c"), false, now).unwrap(), ClaimOutcome::Refused(reason) if reason.contains("approval")));
         assert!(due_occasions(&db, at("2026-11-02T09:00:30Z")).unwrap().is_empty(), "an unapproved schedule is never due");
 
-        // A project-bound workflow whose folder is gone.
         let repo = dir.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p1','repo',?1,'now')", params![repo.to_string_lossy()]).unwrap();
@@ -1330,7 +1168,6 @@ mod tests {
 
     #[test]
     fn run_now_and_schedules_insert_runs_only_through_claim() {
-        // The only INSERT INTO workflow_runs outside tests is in this module's claim path.
         let sources = [
             ("workflow_trigger.rs", include_str!("workflow_trigger.rs")),
             ("workflows.rs", include_str!("workflows.rs")),
@@ -1346,8 +1183,6 @@ mod tests {
 
     #[test]
     fn native_automations_are_never_dispatched() {
-        // The engine reads only the workflows tables; the native catalog module
-        // is never named by it.
         let production = include_str!("workflow_trigger.rs").split("#[cfg(test)]").next().unwrap();
         assert!(!production.contains("automations::"));
         assert!(!production.contains("scheduled_tasks"));
@@ -1426,7 +1261,6 @@ mod tests {
         }
         assert_eq!(statuses, vec![wire::WorkflowRunStatus::Queued]);
 
-        // Parked for quota: no lease, still active, and the next tick hands it back.
         let db = core.db.lock().unwrap();
         assert!(park(&db, &claimed[0].run.id, &claimed[0].lease_owner).unwrap());
         let parked = require_run(&db, &claimed[0].run.id).unwrap();
@@ -1544,7 +1378,6 @@ mod tests {
             };
             let mut events = core.events.subscribe();
             if removed_project {
-                // Saving exported `.bridge/workflows/` into the folder, so it is not empty.
                 std::fs::remove_dir_all(&project).unwrap();
                 crate::api::list_workflows(&core).unwrap();
             } else {
@@ -1637,7 +1470,6 @@ mod tests {
             assert!(transition(&db, &asking.run.id, &asking.lease_owner, S::WaitingApproval, None, now).unwrap());
             assert!(park(&db, &parked.run.id, &parked.lease_owner).unwrap());
             assert!(park(&db, &rechecking.run.id, &rechecking.lease_owner).unwrap());
-            // The old owner was mid-recheck: a waiting run holding a lease.
             db.execute("UPDATE workflow_runs SET lease_owner='old-owner', lease_expires_at=?2 WHERE id=?1",
                 params![rechecking.run.id, stamp(now + Duration::minutes(10))]).unwrap();
             assert!(finish(&db, &finished.run.id, &finished.lease_owner, S::Succeeded, &Outcome::default(), now).unwrap());
@@ -1738,7 +1570,6 @@ mod tests {
         assert!(transition(&db, &waiting.run.id, &waiting.lease_owner, wire::WorkflowRunStatus::WaitingApproval, None, now).unwrap());
         assert_eq!(reserve_slot(&db, &other.run.id, &other.lease_owner, now).unwrap(), Slot::Queued, "the waiting run still holds the only slot");
         assert!(unpark_queued(&db, now).unwrap().is_empty());
-        // The approval is answered: the agent resumes, and still only one runs.
         assert!(transition(&db, &waiting.run.id, &waiting.lease_owner, wire::WorkflowRunStatus::Running, None, now).unwrap());
         assert_eq!(running_count(&db).unwrap(), 1);
         let running: i64 = db.query_row("SELECT COUNT(*) FROM workflow_runs WHERE status='running'", [], |row| row.get(0)).unwrap();
@@ -1751,7 +1582,6 @@ mod tests {
         let now = Utc::now();
         let runs = ["a", "b", "c"].map(|name| manual_run(&core, dir.path(), name, now));
         let db = core.db.lock().unwrap();
-        // No settings written: the default of two.
         let slots: Vec<Slot> = runs.iter().map(|run| reserve_slot(&db, &run.run.id, &run.lease_owner, now).unwrap()).collect();
         assert_eq!(slots, vec![Slot::Reserved, Slot::Reserved, Slot::Queued]);
         assert_eq!(running_count(&db).unwrap(), 2);
@@ -1768,7 +1598,6 @@ mod tests {
         for waiting in [&older, &newer] {
             assert_eq!(reserve_slot(&db, &waiting.run.id, &waiting.lease_owner, now).unwrap(), Slot::Queued);
         }
-        // One run still holds a slot: raising the cap to two frees exactly one.
         cap(&db, 2);
         let out: Vec<String> = unpark_queued(&db, now).unwrap().into_iter().map(|run| run.run.id).collect();
         assert_eq!(out, vec![older.run.id.clone()]);
@@ -1782,7 +1611,6 @@ mod tests {
         let newer = manual_run(&core, dir.path(), "newer", now + Duration::seconds(1));
         let db = core.db.lock().unwrap();
         cap(&db, 2);
-        // The older run is in line (for whatever reason) and a slot is free.
         db.execute("UPDATE workflow_runs SET lease_owner=NULL, lease_expires_at=NULL WHERE id=?1", params![older.run.id]).unwrap();
         assert_eq!(reserve_slot(&db, &newer.run.id, &newer.lease_owner, now).unwrap(), Slot::Queued);
         let back = unpark_queued(&db, now).unwrap();
@@ -1817,7 +1645,6 @@ mod tests {
             assert!(write_settings(&db, wire::WorkflowSettings { paused: false, quota_reserve_percent: 25, max_concurrent_runs: bad }, Utc::now()).is_err());
         }
         assert_eq!(read_settings(&db).unwrap().settings.max_concurrent_runs, wire::DEFAULT_MAX_CONCURRENT_RUNS);
-        // A payload written before the setting existed reads the default.
         db.execute("INSERT INTO configuration_entries(kind,id,payload,created_at,updated_at) VALUES('workflows','settings','{\"paused\":false,\"quotaReservePercent\":30}','t','t')", []).unwrap();
         assert_eq!(read_settings(&db).unwrap().settings.max_concurrent_runs, 2);
         assert_eq!(read_settings(&db).unwrap().settings.quota_reserve_percent, 30);
@@ -1826,8 +1653,6 @@ mod tests {
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig { cases: 64, ..proptest::prelude::ProptestConfig::default() })]
 
-        /// Whatever order runs reserve, finish and are unparked in, no more
-        /// than the cap are ever running, and a waiting run holds no lease.
         #[test]
         fn the_queue_never_exceeds_its_cap(limit in 1i64..=3, script in proptest::collection::vec((0u8..3, 0usize..5), 1..60)) {
             let (dir, core) = test_support::core();

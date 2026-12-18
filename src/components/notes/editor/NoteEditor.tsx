@@ -1,16 +1,3 @@
-// Your words as a Notion-style page: blocks, a `/` menu, a selection
-// toolbar, block handles, images and math, with no Markdown on screen.
-//
-// The page stays Markdown underneath. The editor hands its Markdown to the
-// draft (at most every 250 ms while typing, and at once on `commit`), with
-// every block the person did not touch kept byte for byte (`keepUntouched`).
-// A change from outside (an agent, the `.md` file, a restore, someone else
-// typing on a live page) replaces the content, or merges three ways with
-// typing not yet handed over; the caret stays on the same words.
-//
-// On a live page (A7) the editor hands over every 120 ms, says where the
-// caret is at most every 100 ms, and draws other people's carets.
-
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import type { Editor } from "@tiptap/core";
@@ -34,49 +21,34 @@ import type { CommentAnchor, NotePeer, PageCursor } from "../../../protocol/gene
 import { EditorPagesContext, NoteCallout, NoteCodeBlock, NoteDatabaseEmbed, NoteImage, NotePageLink, NoteWikiLink, type EditorPages } from "./views";
 
 export const HAND_OVER_MS = 250;
-/** On a live page, typing reaches the other editors sooner. */
 export const HAND_OVER_LIVE_MS = 120;
-/** At most one caret report per this long. */
 export const CURSOR_MS = 100;
 
 export interface NoteEditorHandle {
-  /** Hand everything typed so far to `onChange` now. */
   commit: () => void;
   focus: (at?: "start" | "end") => void;
 }
 
 export interface NoteEditorProps {
-  /** The page body as the draft holds it. */
   text: string;
   title: string | null;
   onChange: (text: string) => void;
-  /** The editor lost focus, after handing over what was typed. */
   onLeave?: () => void;
   pages: EditorPages;
-  /** Make a page titled so (null: untitled, the `/` menu's Page); resolves to
-   *  it, or null if it failed. */
   onCreatePage: (title: string | null) => Promise<{ id: string; title: string } | null>;
-  /** Make a database under this page (the `/` menu's Database); resolves to it, or null. */
   onCreateDatabase?: () => Promise<{ id: string; title: string } | null>;
   onError: (message: string) => void;
-  /** Someone else may be editing: hand over sooner and report the caret. */
   live?: boolean;
-  /** Who else is on the page, with carets as offsets into `text`. */
   peers?: NotePeer[];
-  /** Where the caret is, as offsets into the page's Markdown. */
   onCursor?: (cursor: PageCursor) => void;
-  /** Passages with comment threads, as offsets into `text`. */
   highlights?: { threadId: string; startUtf16: number; endUtf16: number }[];
   activeThread?: string | null;
   onOpenThread?: (threadId: string) => void;
-  /** The selection toolbar's Comment, with the passage as a quote. */
   onComment?: (anchor: CommentAnchor) => void;
 }
 
-/** A quote's most characters, and of its context each side (Cloud's limits). */
 const QUOTE_MAX = 500;
 const CONTEXT = 32;
-/** Never cut between the two halves of an emoji. */
 const lowSurrogate = (text: string, at: number) => { const code = text.charCodeAt(at); return code >= 0xdc00 && code <= 0xdfff; };
 
 const imageFiles = (data: DataTransfer | null) => Array.from(data?.files ?? []).filter(file => file.type.startsWith("image/"));
@@ -85,17 +57,12 @@ const altText = (name: string) => name.replace(/\.[a-z0-9]+$/i, "").replace(/[[\
 export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function NoteEditor(props, ref) {
   const latest = useRef(props);
   latest.current = props;
-  // The title heading (if the body opens with one) stays out of the editor.
   const split = useRef(splitTitleHeading(props.text, props.title));
-  /** The body the document was last in step with. */
   const source = useRef(split.current.body);
-  /** The full text last handed out or taken in. */
   const emitted = useRef(props.text);
   const dirty = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout>>();
   const codec = useRef<BlockCodec | null>(null);
-  /** The editor's create event has run, so `codec` is set. Effects that need
-   *  the codec and found it missing run again on this. */
   const [codecReady, setCodecReady] = useState(false);
   const area = useRef<HTMLDivElement>(null);
   const files = useRef<HTMLInputElement>(null);
@@ -106,19 +73,14 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
   const [wiki, setWiki] = useState<WikiState | null>(null);
   const [math, setMath] = useState<MathEdit | null>(null);
   const [uploading, setUploading] = useState<string | null>(null);
-  // Where the App choice puts its block, while its picker is open.
   const [appAt, setAppAt] = useState<number | null>(null);
   const editorRef = useRef<Editor | null>(null);
   const cursorTimer = useRef<ReturnType<typeof setTimeout>>();
 
-  // Tiptap writes each empty paragraph after the first as a `&nbsp;` line;
-  // the file keeps blank lines plain.
   const markdown = useCallback((editor: Editor) => keepUntouched(source.current, editor.getMarkdown().replace(/(^|\n)&nbsp;(?=\n|$)/g, "$1"), codec.current!), []);
 
-  /** The body the editor shows now, as it would hand it over. */
   const shown = useCallback((editor: Editor) => (dirty.current ? markdown(editor) : source.current), [markdown]);
 
-  /** Where the caret is in the page's Markdown. */
   const caretOffsets = useCallback((editor: Editor) => {
     const body = shown(editor);
     const { anchor, head, $head } = editor.state.selection;
@@ -156,7 +118,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       try {
         const coords = editor.view.coordsAtPos(Math.min(pos, editor.state.doc.content.size));
         rect = new DOMRect(coords.left, coords.top, 0, coords.bottom - coords.top);
-      } catch { /* no layout (tests): the popover takes a default place */ }
+      } catch { }
     }
     setMath({ kind, pos, latex, existing, rect, replace });
   }, []);
@@ -209,8 +171,6 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     },
   });
 
-  // Both menus share the keydown path; each answers only while its own menu
-  // is open.
   const menuKeys = useCallback((event: KeyboardEvent) => {
     if (wikiMenu.current?.onKeyDown(event)) return true;
     return slashMenu.current?.onKeyDown(event) ?? false;
@@ -267,8 +227,6 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     onDestroy: () => commit(),
   }, []);
 
-  // A change from outside the editor, or a title change that alters whether a
-  // leading `# Title` heading is hidden.
   useEffect(() => {
     if (!editor || !codec.current) return;
     if (props.text === emitted.current) {
@@ -286,7 +244,6 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     clearTimeout(timer.current);
     let next = props.text;
     const before = split.current.head + shown(editor);
-    // The caret as offsets into the text before, to carry through the change.
     const caret = editor.isFocused ? caretOffsets(editor) : null;
     if (dirty.current) {
       next = rebaseDraft(emitted.current, before, props.text).text;
@@ -304,7 +261,6 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     if (next !== props.text) latest.current.onChange(next);
   }, [editor, props.text, props.title, markdown, shown, caretOffsets]);
 
-  // Other people's carets, placed in the text the editor shows now.
   useEffect(() => {
     if (!editor || (dirty.current && !codec.current)) return;
     const body = shown(editor);
@@ -318,7 +274,6 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     editor.view.dispatch(editor.state.tr.setMeta(remoteCaretsKey, carets).setMeta("addToHistory", false));
   }, [editor, codecReady, props.peers, props.text, shown]);
 
-  // Passages with threads, placed in the text the editor shows now.
   useEffect(() => {
     if (!editor || (dirty.current && !codec.current)) return;
     const body = shown(editor);
@@ -331,7 +286,6 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     editor.view.dispatch(editor.state.tr.setMeta(commentHighlightsKey, { ranges, active: props.activeThread ?? null }).setMeta("addToHistory", false));
   }, [editor, codecReady, props.highlights, props.activeThread, props.text, shown]);
 
-  /** The selection as a quote of the page's Markdown, with its context. */
   const quoteSelection = () => {
     if (!editor || !latest.current.onComment) return;
     commit();

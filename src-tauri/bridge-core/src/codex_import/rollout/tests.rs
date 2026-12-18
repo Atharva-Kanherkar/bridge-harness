@@ -28,7 +28,6 @@ fn read(path: &Path, titles: &HashMap<String, String>, archived: bool) -> Parsed
     read_rollout(&RolloutSource { path, home: path.parent().unwrap(), titles, archived, label: "sessions/rollout.jsonl".into() }).unwrap()
 }
 
-/// One of every item Codex shows, in order, as the person saw it.
 #[test]
 fn every_item_codex_shows_becomes_an_entry() {
     let dir = tempfile::tempdir().unwrap();

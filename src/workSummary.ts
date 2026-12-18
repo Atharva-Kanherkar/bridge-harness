@@ -2,12 +2,6 @@ import type { SessionPullRequest } from "./protocol/generated/protocol";
 import { chatPrStatus, checkTone, type ChatPrPhase } from "./chatPullRequests";
 import type { BackgroundTaskView } from "./backgroundTasks";
 
-// The words behind the composer shelf and the Work pane: one phrase per PR,
-// the counts when there are several, and the task summary. Pure, so every
-// state the shelf can be in is assertable without a DOM, and the shelf and the
-// pane can never word the same PR two ways.
-
-/** Ink for a phrase. Running stays neutral: only an outcome earns color. */
 export type ShelfTone = "danger" | "success" | "info" | "neutral" | "faint";
 
 export type ShelfPhrase = { text: string; tone: ShelfTone };
@@ -16,7 +10,6 @@ const RANK: Record<ChatPrPhase, number> = {
   conflicts: 0, failing: 1, running: 2, passing: 3, none: 4, closed: 5, merged: 6,
 };
 
-/** Worst first — what needs the person leads — and stable within a phase. */
 export function orderPullRequests(prs: readonly SessionPullRequest[]): SessionPullRequest[] {
   return prs
     .map((pr, index) => ({ pr, index, rank: RANK[chatPrStatus(pr).phase] }))
@@ -30,7 +23,6 @@ export function failingChecks(pr: SessionPullRequest) {
   return pr.checkDetails.filter(check => checkTone(check) === "failed");
 }
 
-/** The status half of one shelf line or pane row. */
 export function shelfPhrase(pr: SessionPullRequest): ShelfPhrase {
   const { checks } = pr;
   const phase = chatPrStatus(pr).phase;
@@ -58,7 +50,6 @@ export function shelfPhrase(pr: SessionPullRequest): ShelfPhrase {
 
 export type CountPart = { count: number; label: string; tone: ShelfTone };
 
-/** The several-PR line: what each count means, worst first, zeros dropped. */
 export function prCounts(prs: readonly SessionPullRequest[]): CountPart[] {
   const tally = { conflicts: 0, failing: 0, running: 0, passing: 0, merged: 0, closed: 0, none: 0 };
   for (const pr of prs) tally[chatPrStatus(pr).phase] += 1;
@@ -73,15 +64,11 @@ export function prCounts(prs: readonly SessionPullRequest[]): CountPart[] {
   return parts.filter(part => part.count > 0);
 }
 
-/** The sidebar row's chip: the most urgent PR in a word or two, so a long
- * chat list shows at a glance which chats landed and which need a hand. */
 export type SidebarPrChip = {
   pr: SessionPullRequest;
   text: string;
   tone: ShelfTone;
-  /** PRs beyond the one shown. */
   more: number;
-  /** Every PR, one per line, for the hover. */
   title: string;
 };
 
@@ -123,11 +110,6 @@ export function taskSummary(tasks: readonly BackgroundTaskView[]): TaskSummary {
   return { kind: "many", running, watching, text, oldestMs: elapsed.length ? Math.max(...elapsed) : undefined };
 }
 
-/**
- * A draft for the composer, never a send: "Fix it" proposes the next message
- * and the person decides. Names every failing check, with its log when GitHub
- * reported one, so the agent starts from the evidence rather than a guess.
- */
 export function fixPrompt(pr: SessionPullRequest): string {
   const failed = failingChecks(pr);
   if (failed.length === 0) return `CI is failing on #${pr.number}. Find the failing check, read its log, and fix the cause.`;
@@ -136,7 +118,6 @@ export function fixPrompt(pr: SessionPullRequest): string {
   return [`${lead} failing on #${pr.number}:`, ...lines, "Read the failing log, find the cause, and push a fix."].join("\n");
 }
 
-/** The shelf's accessible name: the whole line, in words. */
 export function shelfLabel(prs: readonly SessionPullRequest[], tasks: TaskSummary): string {
   const parts: string[] = [];
   if (prs.length === 1) {

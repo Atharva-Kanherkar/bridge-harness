@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "EvalKind": {
-      "description": "How a check earns its verdict. Mirrors `bridge_core::completion::EvalKind`.",
       "enum": [
         "deterministic",
         "scrutiny",
@@ -12,7 +11,6 @@
       "type": "string"
     },
     "VerifierCandidate": {
-      "description": "Mirrors `bridge_core::completion::VerifierCandidate` — a registered verifier's eligibility for a change.",
       "properties": {
         "eligible": {
           "type": "boolean"
@@ -35,7 +33,6 @@
       "type": "object"
     },
     "VerifierManifest": {
-      "description": "A registered verifier: what it checks, when it applies, and what it needs. Mirrors `bridge_core::completion::VerifierManifest`.",
       "properties": {
         "checks": {
           "items": {

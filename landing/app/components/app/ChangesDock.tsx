@@ -7,7 +7,6 @@ const riskTone: Record<string, string> = {
   Low: "border-border-card text-muted-foreground",
 };
 
-/** The Changes pane, counting up as the worker's diff lands. */
 export default function ChangesDock({ dock, progress }: { dock: Dock; progress: number }) {
   const files = dock.files.slice(0, Math.max(1, Math.ceil(dock.files.length * progress)));
   const added = Math.round(dock.added * progress);

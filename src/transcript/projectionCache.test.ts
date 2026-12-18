@@ -23,7 +23,6 @@ describe("projectSessionConversationCached", () => {
     const second = projectSessionConversationCached(entries, "e19");
     expect(second).toBe(first);
     expect(spy).toHaveBeenCalledTimes(1);
-    // A null leaf is its own key, not a miss on a named one.
     const whole = projectSessionConversationCached(entries, null);
     expect(projectSessionConversationCached(entries, null)).toBe(whole);
     expect(spy).toHaveBeenCalledTimes(2);
@@ -61,14 +60,11 @@ describe("projectSessionConversationCached", () => {
   it("bounds leaf variants per array in LRU order", () => {
     const entries = branch(8);
     const spy = vi.spyOn(conversation, "projectSessionConversation");
-    // The cap is four: five leaves leave `e7` behind.
     for (const leaf of ["e7", "e6", "e5", "e4", "e3"]) projectSessionConversationCached(entries, leaf);
     expect(spy).toHaveBeenCalledTimes(5);
-    // Touching surviving variants moves them to the front.
     projectSessionConversationCached(entries, "e6");
     projectSessionConversationCached(entries, "e3");
     expect(spy).toHaveBeenCalledTimes(5);
-    // `e5` is now the least recently used, so `e7`'s miss evicts it.
     projectSessionConversationCached(entries, "e7");
     expect(spy).toHaveBeenCalledTimes(6);
     for (const leaf of ["e7", "e3", "e6", "e4"]) projectSessionConversationCached(entries, leaf);

@@ -1,13 +1,3 @@
-//! The agent keeper's readers of untrusted input: npm's `latest` document, the
-//! lockfile npm resolves for an update, a `--version` line, and the version
-//! window. None of them may panic, and each answer must hold its promise:
-//!
-//! - an accepted `latest` is an exact release, never a prerelease or a range;
-//! - an accepted closure pins every package to a SHA-512 from
-//!   registry.npmjs.org, names exactly the release asked for, and for Codex
-//!   and OpenCode holds only the vendor's packages;
-//! - a target is never below the pin and never outside the agent's window;
-//! - a version read from a line is a full `x.y.z` that the line contains.
 #![no_main]
 
 use bridge_core::agent_updates::{
@@ -44,7 +34,6 @@ fuzz_target!(|data: &[u8]| {
         1 => {
             let agent_id = AGENTS[usize::from(selector / 4) % AGENTS.len()];
             let agent = upstream_for(agent_id).unwrap();
-            // The release asked for rides in the first line; the lockfile is the rest.
             let (version, lockfile) = text.split_once('\n').unwrap_or(("1.0.0", &text));
             if check_closure(agent, version, lockfile).is_ok() {
                 let value: Value = serde_json::from_str(lockfile).expect("an accepted lockfile is JSON");
@@ -91,7 +80,6 @@ fuzz_target!(|data: &[u8]| {
                         assert_eq!(parse_release(upstream).as_ref(), Some(&chosen), "a target other than the pin is the upstream release");
                     }
                 }
-                // A pin that is not a release is kept as it is.
                 (None, _) => assert_eq!(target, pin),
                 (Some(_), None) => panic!("a release pin produced {target:?}"),
             }

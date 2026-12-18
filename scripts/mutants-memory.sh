@@ -1,21 +1,4 @@
 #!/usr/bin/env bash
-# Mutation testing for the account-memory code (testing/feat-memory-hardening.md).
-#
-# Mutates only the lines this branch changed in the memory modules, the memory
-# tools and their wiring, and runs the tests that own them. A surviving mutant
-# is a line no test notices changing: kill it with a test, or say in the PR
-# why it is equivalent.
-#
-#   scripts/mutants-memory.sh [base-ref]        # default origin/main
-#   MUTANTS_JOBS=4 scripts/mutants-memory.sh    # parallel copies (default 4)
-#
-# cargo-mutants copies src-tauri into $TMPDIR, but bridge-core include_str!s
-# files above src-tauri (testing/, runtimes/, src/, ...). The copies are made
-# inside a shim directory that links every other top-level entry of the repo,
-# so those paths resolve in each copy exactly as they do in the checkout.
-#
-# The maintenance loop and the live provider turn are excluded: they only run
-# against a real host and provider, and the evals cover them.
 set -euo pipefail
 
 base="${1:-origin/main}"

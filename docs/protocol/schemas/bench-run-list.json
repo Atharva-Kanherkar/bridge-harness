@@ -4,7 +4,6 @@
   "definitions": {
     "BenchModel": {
       "additionalProperties": false,
-      "description": "A harness and the model it runs.",
       "properties": {
         "harness": {
           "type": "string"
@@ -20,7 +19,6 @@
       "type": "object"
     },
     "BenchReport": {
-      "description": "A run in numbers. `success_bps` leaves infra errors out, and says so.",
       "properties": {
         "averageWallMs": {
           "format": "uint64",
@@ -54,7 +52,6 @@
           "type": "integer"
         },
         "pending": {
-          "description": "Tasks not graded yet, or never started.",
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
@@ -65,14 +62,12 @@
           "type": "integer"
         },
         "resolvedByTier": {
-          "description": "Resolved results by the strongest tier behind them.",
           "items": {
             "$ref": "#/definitions/BenchTierCount"
           },
           "type": "array"
         },
         "successBps": {
-          "description": "Resolved over resolved plus unresolved, in hundredths of a percent.",
           "format": "uint32",
           "minimum": 0.0,
           "type": [
@@ -123,7 +118,6 @@
           "type": "integer"
         },
         "comparisonKey": {
-          "description": "The same only when the judge and the tiers match too. Whole runs compare only when this is equal.",
           "type": "string"
         },
         "completedAt": {
@@ -183,7 +177,6 @@
           "$ref": "#/definitions/BenchRunStatus"
         },
         "taskSetKey": {
-          "description": "The same for two runs over the same tasks, start commits and grader. Their test results compare even when their judges differ.",
           "type": "string"
         },
         "tiers": {
@@ -210,57 +203,23 @@
       "type": "object"
     },
     "BenchRunStatus": {
-      "oneOf": [
-        {
-          "enum": [
-            "running",
-            "completed",
-            "cancelled",
-            "failed"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The budget ran out before every task was done.",
-          "enum": [
-            "budget_reached"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Bridge stopped while the run was in flight.",
-          "enum": [
-            "interrupted"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "running",
+        "completed",
+        "cancelled",
+        "budget_reached",
+        "interrupted",
+        "failed"
+      ],
+      "type": "string"
     },
     "BenchTier": {
-      "description": "What the verdict rests on, weakest first.",
-      "oneOf": [
-        {
-          "description": "The repository's own checks for the changed files.",
-          "enum": [
-            "checks"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Test files from the accepted change, run on the replay.",
-          "enum": [
-            "hidden_tests"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A model of another family compared the replay with the accepted change.",
-          "enum": [
-            "reference_review"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "checks",
+        "hidden_tests",
+        "reference_review"
+      ],
+      "type": "string"
     },
     "BenchTierCount": {
       "properties": {
@@ -282,7 +241,6 @@
   },
   "properties": {
     "runs": {
-      "description": "Newest first.",
       "items": {
         "$ref": "#/definitions/BenchRun"
       },

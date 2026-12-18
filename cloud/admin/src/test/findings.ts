@@ -1,7 +1,5 @@
 import type { Finding, FindingList } from "../api";
 
-/** What the findings API answers, for screens that show the "Needs attention" list. */
-
 export const FINDINGS = "GET /v1/organizations/org_1/telemetry/findings";
 
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();

@@ -19,7 +19,6 @@ export function terminalChord(id: TerminalCommand) {
   return `${isMac() ? MAC_GLYPHS.meta : "Ctrl+Alt+"}${s.alt && isMac() ? MAC_GLYPHS.alt : ""}${s.shift ? (isMac() ? MAC_GLYPHS.shift : "Shift+") : ""}${s.key.replace("ArrowRight", "→").replace("ArrowLeft", "←").replace("Enter", "↩").toUpperCase()}`;
 }
 export function terminalCommand(event: Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "shiftKey" | "altKey" | "key" | "code">): TerminalCommand | undefined {
-  // Plain Control belongs to the CLI, including Ctrl+C, Ctrl+D and Ctrl+F.
   if (isMac() ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey || !event.altKey) return;
   return TERMINAL_SHORTCUTS.find(s => {
     const key = event.code === "BracketLeft" ? "[" : event.code === "BracketRight" ? "]" : event.key;

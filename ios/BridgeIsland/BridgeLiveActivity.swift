@@ -3,8 +3,6 @@ import BridgeCompanionKit
 import SwiftUI
 import WidgetKit
 
-/// Bridge on the Dynamic Island: what waits on you on the left, the limit
-/// closest to running out on the right. Expanded, every provider's limit.
 struct BridgeLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: BridgeActivityAttributes.self) { context in
@@ -59,7 +57,6 @@ struct BridgeLiveActivity: Widget {
     }
 }
 
-/// The Bridge mark, or a bell with the count when something waits on you.
 struct Mark: View {
     let waiting: Int
 

@@ -1,6 +1,3 @@
-// The per-organization telemetry store (#1426), driven directly: its schema,
-// rollups that always equal a recount of the events, and long bodies in R2.
-
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
@@ -31,7 +28,6 @@ function source(orgId: string, personId = "user_a", teamIds: string[] = []): Ing
   return { orgId, personId, deviceId: "device_mac_01", teamIds, level: 4 };
 }
 
-/** A small seeded generator, so a failing batch can be replayed. */
 function random(seed: number) {
   let state = seed >>> 0;
   const next = () => {
@@ -44,7 +40,6 @@ function random(seed: number) {
   const int = (max: number) => Math.floor(next() * max);
   const pick = <T>(items: readonly T[]): T => items[int(items.length)] as T;
   const maybe = <T>(value: T): T | undefined => (next() < 0.5 ? value : undefined);
-  /** The same items in a seeded random order, so ids do not arrive in the order they were made. */
   const shuffled = <T>(items: readonly T[]): T[] => {
     const out = [...items];
     for (let index = out.length - 1; index > 0; index -= 1) {
@@ -87,7 +82,6 @@ function randomEvent(rng: Random, n: number): TelemetryEvent {
     if (rng.chance(0.9)) event.quota.used_percent = rng.chance(0.5) ? 100 : rng.int(101);
     if (rng.chance(0.85)) event.quota.window = rng.pick(["5h", "7d", "7d_model"] as const);
     if (rng.chance(0.6)) event.quota.resets_at = rng.pick(["2026-12-01T15:00:00.000Z", "2026-12-02T20:00:00.000Z"]);
-    // Readings that share a moment, so ties are decided too.
     if (rng.chance(0.3)) event.at = "2026-12-02T10:00:00.000Z";
   }
   if (kind === "tool.completed" && rng.chance(0.8)) {
@@ -131,9 +125,7 @@ const MEASURE_COLUMNS = `sessions, turns, uncached_input, cache_read, cache_writ
   reported_microusd, estimated_microusd, unpriced_turns, active_minutes`;
 const ROLLED_KINDS = "kind IN ('turn.usage', 'session.started', 'presence.minute')";
 
-/** Each derived table next to the same table recounted from `events`. */
 const PAIRS: [string, string][] = [
-  // Turns from agents run outside Bridge, their cost, and their sessions (#1540).
   [
     `SELECT day, person_id, harness, model, repo, billing_mode, outside_turns, outside_microusd
      FROM rollup_daily WHERE outside_turns > 0 ORDER BY 1, 2, 3, 4, 5, 6`,
@@ -146,7 +138,6 @@ const PAIRS: [string, string][] = [
     "SELECT person_id, session_id FROM sessions WHERE outside = 1 ORDER BY 1, 2",
     "SELECT DISTINCT person_id, session_id FROM events WHERE origin = 'import' AND session_id IS NOT NULL ORDER BY 1, 2",
   ],
-  // The search index holds exactly the prompts with text (#1432).
   [
     "SELECT event_id, body FROM events_fts ORDER BY 1",
     `SELECT event_id, text_inline AS body FROM events
@@ -279,7 +270,6 @@ async function sha256(text: string): Promise<string> {
 }
 
 describe("the store's schema", () => {
-  // Additive only. A change here is deliberate: add, never alter, then update the pin.
   const ORG_TELEMETRY_SCHEMA_SHA256 = "fc97473c3a91bb74cd72157601412a9ded9377fd4804161f39e61b8bfcd6fe38";
 
   it("is pinned", async () => {
@@ -302,7 +292,6 @@ describe("org insight contexts (#1437)", () => {
         state.storage.sql.exec<{ context_id: string }>("SELECT context_id FROM insight_contexts ORDER BY created_at").toArray().map((row) => row.context_id),
       );
     expect(await kept()).toEqual([first.context_id, second.context_id]);
-    // A day after the first: it has expired, the second has not.
     const third = (await store.saveInsightContext(orgId, contextInput("org"), at + day, day)) as { context_id: string };
     expect(await kept()).toEqual([second.context_id, third.context_id]);
   });
@@ -329,7 +318,6 @@ describe("rollups", () => {
       for (let batch = 0; batch < 6; batch += 1) {
         const events: TelemetryEvent[] = [];
         for (let index = 0; index < 1 + rng.int(40); index += 1) events.push(randomEvent(rng, (n += 1)));
-        // Some ids sent before come back, a few with a different body: the first stays.
         for (const earlier of sent) {
           if (rng.chance(0.1)) events.push(rng.chance(0.5) ? earlier : { ...earlier, kind: "turn.usage", tokens: { output: 9 } });
         }
@@ -358,8 +346,6 @@ describe("rollups", () => {
         filled.set(table, (filled.get(table) ?? 0) + (await rowCount(orgId, table)));
       }
     }
-    // Every derived table was exercised, so the comparison above is not vacuous.
-    // Cap hits are rare by design: a 5-hour window at 100%, once per reset.
     for (const [table, rows] of filled) expect(rows, table).toBeGreaterThan(table === "quota_cap_hits" ? 5 : 20);
   });
 
@@ -474,14 +460,12 @@ describe("long bodies", () => {
     const otherSecret = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
     for (const secret of [undefined, otherSecret, env.TELEMETRY_CONTENT_KEY]) {
       const read = await runInDurableObject(storeOf(orgId), async (instance: OrgTelemetry) => {
-        // A fresh start under this secret: nothing cached from before.
         Reflect.set(instance, "dataKey", null);
         Reflect.set(instance, "env", { ...env, TELEMETRY_CONTENT_KEY: secret });
         return instance.readText(orgId, eventId(1));
       });
       expect(read, secret === undefined ? "no secret" : secret).toBe(secret === env.TELEMETRY_CONTENT_KEY ? event.text : null);
     }
-    // Deleting the key shreds every body (#1436); reading must not make a new one.
     const shredded = await runInDurableObject(storeOf(orgId), async (instance: OrgTelemetry, state) => {
       Reflect.set(instance, "dataKey", null);
       state.storage.kv.delete("content_key");
@@ -495,7 +479,6 @@ describe("long bodies", () => {
     const orgId = newOrg();
     const event: TelemetryEvent = { event_id: eventId(1), kind: "prompt", at: "2026-12-03T09:00:00.000Z", text: "e".repeat(4000) };
     const read = await runInDurableObject(storeOf(orgId), async (instance: OrgTelemetry) => {
-      // Make the data key first, so the erase has one to delete.
       await instance.ingest(source(orgId), [{ event_id: eventId(9), kind: "prompt", at: event.at, text: "k".repeat(3000) }]);
       const r2 = gatedBucket();
       Reflect.set(instance, "env", { ...env, TELEMETRY_CONTENT: r2.bucket });
@@ -558,7 +541,6 @@ describe("a session's timeline and prompt search (#1432)", () => {
       if ("refused" in page) throw new Error("refused");
       for (const row of page.rows) expect(row).not.toHaveProperty("text");
       seen.push(...page.rows.map((row) => `${row.kind}${row.has_text ? "+text" : ""}`));
-      // The stub's types widen the key tuple to an array.
       after = page.next as [string, string] | null;
     } while (after);
     expect(seen).toEqual(["session.started", "prompt", "prompt+text", "tool.completed", "turn.usage"]);
@@ -594,7 +576,6 @@ describe("a session's timeline and prompt search (#1432)", () => {
       { event_id: eventId(1), kind: "prompt", at: at(0), session_id: "s1", text: "Refactor the billing worker" },
       { event_id: eventId(2), kind: "prompt", at: at(5), session_id: "s1", text: `${"pad ".repeat(800)}billing again` },
       { event_id: eventId(3), kind: "reply", at: at(6), session_id: "s1", text: "billing reply is not searched" },
-      // Stray snippet markers in the text never reach the index.
       { event_id: eventId(4), kind: "prompt", at: at(7), session_id: "s1", text: "\u0002billing\u0003 marked" },
     ]);
     await store.ingest(source(orgId, "user_b"), [{ event_id: eventId(5), kind: "prompt", at: at(8), session_id: "s9", text: "billing for b" }]);
@@ -626,7 +607,6 @@ describe("a session's timeline and prompt search (#1432)", () => {
       gone,
       { event_id: eventId(4), kind: "prompt", at: at(3), session_id: "s1", text: "zebra indexed already" },
     ]);
-    // As a store from before the index: nothing indexed but the last prompt, and no mark that it ran.
     await runInDurableObject(store, (_instance: OrgTelemetry, state) => {
       state.storage.sql.exec("DELETE FROM events_fts WHERE event_id <> ?", eventId(4));
       state.storage.kv.delete("prompt_fts_v1");
@@ -656,7 +636,6 @@ describe("a session's timeline and prompt search (#1432)", () => {
       state.storage.sql.exec("DELETE FROM events_fts");
       state.storage.kv.delete("prompt_fts_v1");
     });
-    // The first body in cursor order no longer opens; the rest must still be indexed after it.
     await env.TELEMETRY_CONTENT.delete(contentObjectKey(orgId, long(2)));
     const range = { from: "2026-12-03", to: "2026-12-03" };
     const before = PROMPT_BACKFILL.longPerCall;
@@ -668,7 +647,6 @@ describe("a session's timeline and prompt search (#1432)", () => {
         if ("refused" in found) throw new Error("refused");
         seen.push(found.total);
       }
-      // Inline at once; two long ones a search (2 gone, 3), then (4, 5), then none left: done.
       expect(seen).toEqual([2, 4, 4, 4]);
       const state = await runInDurableObject(store, (_instance: OrgTelemetry, s) => ({
         done: s.storage.kv.get("prompt_fts_v1"),
@@ -682,7 +660,6 @@ describe("a session's timeline and prompt search (#1432)", () => {
   });
 });
 
-/** A turn and an active minute as a busy Usage-level day sends them. */
 const usageTurn = (n: number, minute: number): TelemetryEvent => ({
   event_id: eventId(n),
   kind: "turn.usage",
@@ -735,8 +712,6 @@ describe("reads", () => {
 
   it("still add up when a sum passes the 64-bit integer range", async () => {
     const orgId = newOrg();
-    // The Worker caps each count at 10^12. The store trusts its caller, so go
-    // past that: 1100 rows of 2^53 - 1 add up past 2^63, where SUM() throws.
     const events: TelemetryEvent[] = Array.from({ length: 1100 }, (_, index) => ({
       event_id: eventId(index + 1),
       kind: "turn.usage",
@@ -799,11 +774,9 @@ describe("the hourly rollup", () => {
     const events = Array.from({ length: 300 }, (_, index) => randomEvent(rng, 900_000 + index));
     await storeOf(orgId).ingest(source(orgId), events);
     await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry, state) => {
-      // As a store from before the table: no rows, no mark.
       state.storage.sql.exec("DELETE FROM rollup_hourly");
       state.storage.kv.delete("rollup_hourly_filled");
       (instance as unknown as { fillHourly(): void }).fillHourly();
-      // A second start adds nothing.
       (instance as unknown as { fillHourly(): void }).fillHourly();
     });
     expect(await rowCount(orgId, "rollup_hourly")).toBeGreaterThan(0);
@@ -814,12 +787,9 @@ describe("the hourly rollup", () => {
 describe("zone slots", () => {
   it("place a UTC hour on the zone's weekday and hour, across daylight saving", () => {
     const berlin = zoneSlot("Europe/Berlin");
-    // Monday 2026-12-07 23:00 UTC is Tuesday 00:00 in Berlin (UTC+1).
     expect(berlin("2026-12-07T23")).toEqual({ weekday: 1, hour: 0 });
-    // Summer time ends 2026-10-25 at 01:00 UTC: 00:00 and 01:00 UTC both read 02:00 then 02:00 local.
     expect(berlin("2026-10-25T00")).toEqual({ weekday: 6, hour: 2 });
     expect(berlin("2026-10-25T01")).toEqual({ weekday: 6, hour: 2 });
-    // Summer time starts 2026-03-29 at 01:00 UTC: local 02:00 never happens.
     expect(berlin("2026-03-29T00")).toEqual({ weekday: 6, hour: 1 });
     expect(berlin("2026-03-29T01")).toEqual({ weekday: 6, hour: 3 });
     expect(zoneSlot("UTC")("2026-12-06T13")).toEqual({ weekday: 6, hour: 13 });
@@ -858,7 +828,6 @@ describe("the overview board", () => {
      FROM events WHERE kind = 'turn.usage' AND ${WHERE} AND billing_mode = ?5
      GROUP BY substr(at, 1, 10), person_id, COALESCE(harness, ''), COALESCE(model, ''), COALESCE(repo, '')`;
 
-  /** The board's numbers counted straight from `events`. */
   async function recount(orgId: string, from: string, to: string, people: string[] | null, harness: string | null, tz: string) {
     return runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) => {
       const sql = state.storage.sql;
@@ -965,7 +934,6 @@ describe("the overview board", () => {
             label,
           ).toEqual(want.pressure.toSorted((a, b) => `${a.person_id}${a.harness}`.localeCompare(`${b.person_id}${b.harness}`)));
           expect(board.top?.people.tokens, label).toEqual(want.topTokens);
-          // The trend adds up to the totals, harness by harness.
           expect(board.trend.reduce((sum, row) => sum + row.sessions, 0), label).toBe(board.kpis.sessions);
           compared += want.kpis.sessions;
         }
@@ -1148,7 +1116,6 @@ describe("the team and person rollup (#1433)", () => {
       state.storage.sql.exec("DELETE FROM rollup_team_person_daily");
       state.storage.kv.delete("team_person_rollups_v1");
       (instance as unknown as { fillTeamPeople(): void }).fillTeamPeople();
-      // A second start adds nothing.
       (instance as unknown as { fillTeamPeople(): void }).fillTeamPeople();
     });
     expect(await rowCount(orgId, "rollup_team_person_daily")).toBeGreaterThan(0);
@@ -1156,10 +1123,8 @@ describe("the team and person rollup (#1433)", () => {
   });
 });
 
-/** A December 2026 time, as `MM-DD` and `HH:MM:SS`. */
 const at = (day: string, time = "10:00:00") => `2026-${day}T${time}.000Z`;
 
-/** Billed or API-equivalent per person and harness, added up the way rollup rows add: COALESCE per row, then a sum. */
 const rowCost = (mode: string, first: string, second: string) =>
   `SELECT person_id, harness, CASE WHEN COUNT(c) > 0 THEN TOTAL(c) END AS v FROM (
      SELECT person_id, COALESCE(harness, '') AS harness,
@@ -1180,7 +1145,6 @@ describe("the people list and person page", () => {
   const turn = (when: string, session: string, harness: string, extra: Partial<TelemetryEvent>) =>
     ev("turn.usage", when, { session_id: session, harness, ...extra });
 
-  /** Six people whose statuses and figures are worked out by hand below. */
   async function scenario() {
     const orgId = newOrg();
     const send = async (person: string, events: TelemetryEvent[]) => {
@@ -1192,7 +1156,6 @@ describe("the people list and person page", () => {
       ev("session.started", at("12-30"), { session_id: "c1", ...codex }),
       turn(at("12-30", "10:01:00"), "c1", "codex", { ...codex, tokens: { output: 100 }, cost: { reported_microusd: 1000 } }),
       turn(at("12-30", "10:02:00"), "c1", "codex", { ...codex, tokens: { output: 100 }, cost: { reported_microusd: 1000 } }),
-      // A session that never called a model: not counted.
       ev("session.started", at("12-29"), { session_id: "c2", ...codex }),
     ]);
     const claude = { harness: "claude", billing_mode: "subscription" } as const;
@@ -1207,7 +1170,6 @@ describe("the people list and person page", () => {
       ev("quota.reading", at("12-20", "11:00:00"), { harness: "claude", quota: { window: "5h", used_percent: 100, resets_at: at("12-20", "14:00:00") } }),
       ev("quota.reading", at("12-21", "11:00:00"), { harness: "claude", quota: { window: "5h", used_percent: 100, resets_at: at("12-21", "15:00:00") } }),
       ev("quota.reading", at("12-21", "16:00:00"), { harness: "claude", quota: { window: "5h", used_percent: 50 } }),
-      // No value: does not count as a reading.
       ev("quota.reading", at("12-21", "17:00:00"), { harness: "claude", quota: { window: "7d" } }),
       ev("tool.completed", at("12-20", "10:03:00"), { session_id: "k1", harness: "claude", tool: { name: "Bash", kind: "builtin", success: true, duration_ms: 100 } }),
       ev("tool.completed", at("12-20", "10:04:00"), { session_id: "k1", harness: "claude", tool: { name: "Bash", kind: "builtin", success: false, duration_ms: 300 } }),
@@ -1218,7 +1180,6 @@ describe("the people list and person page", () => {
     await send("user_quiet", [
       ev("session.started", at("12-05"), { session_id: "q1", harness: "codex" }),
       turn(at("12-05", "10:01:00"), "q1", "codex", { tokens: { output: 10 } }),
-      // In the last 14 days: a minute in a chat and a session with no model call.
       ev("presence.minute", at("12-25"), { harness: "claude" }),
       ev("session.started", at("12-25"), { session_id: "q2", harness: "claude" }),
     ]);
@@ -1284,7 +1245,6 @@ describe("the people list and person page", () => {
       ],
     });
     expect(rows.get("user_quiet")).toMatchObject({ sessions: 1, active_days: 1, recent: true, recent_session: false, ever: true });
-    // A minute in Claude is a harness entry with no turns and no plan reading.
     expect(rows.get("user_quiet")?.by_harness.map((row) => [row.harness, row.turns, row.peak_7d])).toEqual([
       ["claude", 0, null],
       ["codex", 1, null],
@@ -1397,7 +1357,6 @@ describe("the people list and person page", () => {
           { day: "2026-12-20", peak_7d: 95, peak_5h: 100 },
           { day: "2026-12-21", peak_7d: 80, peak_5h: 100 },
         ],
-        // 2026-12-20 is a Sunday: its week starts on Monday the 14th.
         weekly: [
           { week: "2026-12-14", peak_7d: 95 },
           { week: "2026-12-21", peak_7d: 80 },
@@ -1522,10 +1481,6 @@ describe("the people list and person page", () => {
   }, 120_000);
 });
 
-/**
- * The R2 bucket with `put` held at a gate until `open()`, counting puts. A
- * `failNext` put throws instead.
- */
 function gatedBucket() {
   const gate = latch();
   const arrived = latch();
@@ -1548,7 +1503,6 @@ function gatedBucket() {
   return { bucket, state, open: gate.open, waitForPut: () => arrived.opened };
 }
 
-/** A promise that settles when `open` is called. */
 function latch(): { opened: Promise<void>; open: () => void } {
   const handle = { open: () => undefined as void };
   const opened = new Promise<void>((resolve) => {
@@ -1557,7 +1511,6 @@ function latch(): { opened: Promise<void>; open: () => void } {
   return { opened, open: () => handle.open() };
 }
 
-/** Whichever comes first: the promise, or `"still waiting"` after `ms`. */
 const within = <T>(promise: Promise<T>, ms: number): Promise<T | "still waiting"> =>
   Promise.race([promise, new Promise<"still waiting">((resolve) => setTimeout(() => resolve("still waiting"), ms))]);
 
@@ -1629,7 +1582,6 @@ describe("a burst of batches (#1541)", () => {
       r2.open();
       const results = await Promise.all([first, second]);
       Reflect.set(instance, "env", env);
-      // Either batch may reach the queue first; between them, 2 events stored and 1 duplicate.
       const sum = (field: "accepted" | "duplicates") => results.reduce((total, result) => total + ("accepted" in result ? result[field] : 0), 0);
       return { stored: sum("accepted"), duplicates: sum("duplicates"), puts: r2.state.puts, text: await instance.readText(orgId, eventId(1)) };
     });
@@ -1697,7 +1649,6 @@ describe("two cost ledgers: Bridge, and all agents with those run outside Bridge
       { event_id: eventId(3), kind: "session.started", at: minuteOf(2), session_id: "terminal", origin: "import", harness: "claude" },
       { event_id: eventId(4), kind: "turn.usage", at: minuteOf(3), session_id: "terminal", origin: "import", harness: "claude",
         model: "claude-sonnet-5", billing_mode: "unknown", tokens: { output: 4 }, cost: { estimated_microusd: 40, price_source: "model_priced" } },
-      // A model with no rate: counted as a turn from outside Bridge, priced nowhere.
       { event_id: eventId(5), kind: "turn.usage", at: minuteOf(4), session_id: "terminal", origin: "import", harness: "claude",
         model: "mystery", billing_mode: "unknown", tokens: { output: 2 } },
     ];
@@ -1706,7 +1657,6 @@ describe("two cost ledgers: Bridge, and all agents with those run outside Bridge
     const board = await boardOf(orgId);
     if ("refused" in board) throw new Error("refused");
     expect(board.kpis.ledgers).toEqual({ bridge_microusd: 100, all_microusd: 140, outside_microusd: 40, outside_turns: 2 });
-    // The billed figure is unchanged: it never counted turns of unknown billing.
     expect(board.kpis.billed_microusd).toBe(100);
     expect(board.kpis.unpriced_turns).toBe(1);
 
@@ -1768,7 +1718,6 @@ describe("two cost ledgers: Bridge, and all agents with those run outside Bridge
     await storeOf(orgId).ingest(source(orgId), events);
     const before = await boardOf(orgId);
     await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry, state) => {
-      // As a store from before the columns: none of them, and no mark.
       const sql = state.storage.sql;
       sql.exec("ALTER TABLE rollup_daily DROP COLUMN outside_turns");
       sql.exec("ALTER TABLE rollup_daily DROP COLUMN outside_microusd");
@@ -1776,7 +1725,6 @@ describe("two cost ledgers: Bridge, and all agents with those run outside Bridge
       state.storage.kv.delete("rollup_outside_v1");
       const fill = () => (instance as unknown as { fillOutside(): void }).fillOutside();
       fill();
-      // A second start adds nothing.
       fill();
     });
     await expectRollupsMatchEvents(orgId);

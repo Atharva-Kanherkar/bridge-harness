@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// Contract: testing/feat-terminal-history.md F1, F12 and the mock runtime the
-// preview and component tests run on.
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -30,7 +28,6 @@ describe("F1 terminalTitle", () => {
     expect(terminalTitle(record("a", { agentId: "claude", title: "claude" }), "main")).toBe("Claude Code");
     expect(terminalTitle(record("a", { agentId: "codex", title: "codex" }))).toBe("Codex");
   });
-  // testing/fix-fleet-typed-agents.md F1.
   it("names an agent session after its conversation, typed or launched, unless the person named it", () => {
     const typed = { agentId: "claude", agentStartedAt: "2026-12-15T00:00:00Z", command: "claude --model haiku" };
     expect(terminalTitle(record("a", typed))).toBe("Claude Code");

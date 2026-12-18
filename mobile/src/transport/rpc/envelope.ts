@@ -1,7 +1,3 @@
-// JSON-RPC 2.0 lines as bridged speaks them
-// (src-tauri/bridge-protocol/src/envelope.rs). After sign-in every sealed
-// text frame holds exactly one of these.
-
 import * as z from 'zod'
 
 export type RpcErrorBody = { code: number; message: string; data?: unknown }
@@ -17,7 +13,6 @@ const ErrorShape = z.object({
   data: z.unknown().optional()
 })
 
-// The Mac answers with the id it was sent; this client only sends numbers.
 const Id = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
 
 const SuccessShape = z.strictObject({ jsonrpc: z.literal('2.0'), id: Id, result: z.unknown() })
@@ -28,7 +23,6 @@ const NotificationShape = z.strictObject({
   params: z.unknown().optional()
 })
 
-/** One line from the Mac, or null for anything that is not a JSON-RPC message. */
 export function parseIncoming(line: string): Incoming | null {
   let value: unknown
   try {
@@ -39,8 +33,6 @@ export function parseIncoming(line: string): Incoming | null {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     return null
   }
-  // A success is exactly `result` and a failure exactly `error`; a reply
-  // with both, or neither, is not one.
   if ('result' in value && !('error' in value)) {
     const parsed = SuccessShape.safeParse(value)
     return parsed.success ? { kind: 'success', id: parsed.data.id, result: parsed.data.result } : null
@@ -66,7 +58,6 @@ export function parseIncoming(line: string): Incoming | null {
   return null
 }
 
-/** A request line. `params` is left out when absent: the Mac refuses `"params": null`. */
 export function encodeRequest(id: number, method: string, params?: unknown): string {
   return JSON.stringify(
     params === undefined ? { jsonrpc: '2.0', id, method } : { jsonrpc: '2.0', id, method, params }

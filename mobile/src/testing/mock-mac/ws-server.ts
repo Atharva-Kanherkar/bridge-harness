@@ -1,6 +1,3 @@
-// The mock Mac on a real WebSocket port, for the socket tests and
-// `bun run mock-server`. Node only.
-
 import { WebSocketServer, type RawData } from 'ws'
 import type { AddressInfo } from 'node:net'
 import type { MockMac } from './mac'

@@ -314,8 +314,6 @@ impl BrowserBridgeSupervisor {
         supervisor
     }
 
-    /// A supervisor that never binds the browser transport socket. For hosts
-    /// and tests that hold a `BridgeCore` but do not serve the extension.
     pub fn dormant(extension_path: PathBuf, metrics_path: PathBuf) -> Arc<Self> {
         let remote_config_path = metrics_path.with_file_name("browser-remote-config.json");
         let audit_path = metrics_path.with_file_name("browser-audit.json");
@@ -500,10 +498,6 @@ impl BrowserBridgeSupervisor {
         });
     }
 
-    /// Create a provider-neutral browser command for one active Bridge
-    /// session. The token is bound to the current tab lease and immediately
-    /// becomes unusable on takeover, detach, domain change, expiry, or
-    /// extension disconnect.
     pub fn capability_context(&self, session_id: &str, runtime_pid: u32) -> Option<String> {
         let (capability, lease) = {
             let mut inner = self.inner.lock().unwrap();
@@ -767,8 +761,6 @@ impl BrowserBridgeSupervisor {
             x: request.get("x").and_then(Value::as_f64),
             y: request.get("y").and_then(Value::as_f64),
             tab_id: None,
-            // Agent-originated clicks always cross the human approval boundary.
-            // Page text and model-supplied sensitivity hints are untrusted.
             sensitive_kind: (kind == "click").then(|| "agent_click".to_owned()),
             expected_domain: Some(lease.domain),
             actor: Some("agent".into()),
@@ -792,8 +784,6 @@ impl BrowserBridgeSupervisor {
         self.snapshot_inner(true)
     }
 
-    /// State polling omits the large live frame. The UI fetches frames by
-    /// revision, avoiding repeated base64 clones for unrelated state changes.
     pub fn state_snapshot(&self) -> BrowserBridgeSnapshot {
         self.snapshot_inner(false)
     }
@@ -2475,8 +2465,6 @@ mod tests {
         assert_eq!(frame.revision, 1);
         assert_eq!(frame.redacted_regions, 2);
         assert!(supervisor.frame(frame.revision).is_none());
-        // A frame held by extension backpressure must not cross a newer DOM
-        // snapshot, even when the tab lease itself has not changed.
         supervisor.inner.lock().unwrap().snapshot_generation = 1;
         supervisor.handle_extension_event(json!({
             "type": "frame",

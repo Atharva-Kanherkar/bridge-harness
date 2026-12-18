@@ -16,17 +16,10 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
-// A chat's pull requests, kept live after the turn ends: CI runs, fails,
-// passes, the PR merges, and none of it appends a message to the transcript.
-// The server poller does the GitHub work; this hook only re-reads it on the
-// poller's events, on focus, and on a bounded cadence until every PR is
-// terminal. The composer shelf and the Work pane draw what it returns.
-
 type ChatPrState = {
   prs: SessionPullRequest[];
   loaded: boolean;
   refreshing: boolean;
-  /** A failed read of the whole list; per-row outages arrive as `stale`. */
   error?: string;
 };
 
@@ -38,8 +31,6 @@ export function useChatPullRequests(sessionId: string | undefined, workspaceId: 
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
 
-  // One read at a time per chat: a burst of poller events (checks_changed,
-  // then ci_finished, then a focus) collapses to at most one trailing read.
   const load = useCallback(async (refresh: boolean) => {
     const target = sessionRef.current;
     if (!target) return;
@@ -53,7 +44,6 @@ export function useChatPullRequests(sessionId: string | undefined, workspaceId: 
       setState({ prs: result.pullRequests, loaded: true, refreshing: false });
     } catch (value) {
       if (sessionRef.current !== target) return;
-      // Keep the last known cards: an outage is labelled, never blanked.
       setState(current => ({ ...current, loaded: true, refreshing: false, error: friendlyError(value, "Couldn't load this chat's pull requests.") }));
     } finally {
       inflight.current = false;
@@ -61,8 +51,6 @@ export function useChatPullRequests(sessionId: string | undefined, workspaceId: 
     }
   }, []);
 
-  // Reopening a chat is a fresh read: whatever happened while it was closed
-  // (a merge, a new push) shows up now rather than on the next poll.
   useEffect(() => {
     prsRef.current = [];
     setState({ prs: [], loaded: false, refreshing: false });
@@ -107,18 +95,11 @@ export function useChatPullRequests(sessionId: string | undefined, workspaceId: 
   return { ...state, reload: load, attach };
 }
 
-/** Pull requests linked to chats, keyed by session id. */
 export type SidebarPullRequests = Readonly<Record<string, SessionPullRequest[]>>;
 
 const SIDEBAR_FOCUS_THROTTLE_MS = 60_000;
 const SIDEBAR_OPEN_INTERVAL_MS = 120_000;
 
-/**
- * Every chat's linked PRs for the chat list. The first read is snapshot-only
- * (no `gh`), so rows paint at once; a refresh then re-reads only open PRs.
- * Poller events and focus refresh again, and an interval keeps open PRs moving
- * while any remain. Merged and closed PRs are never re-read.
- */
 export function useSidebarPullRequests(): SidebarPullRequests {
   const [byChat, setByChat] = useState<SidebarPullRequests>({});
   const numbers = useRef(new Set<number>());
@@ -140,7 +121,6 @@ export function useSidebarPullRequests(): SidebarPullRequests {
       }
       setByChat(next);
     } catch {
-      // Keep the last known chips: the list is a hint, never a blocker.
     } finally {
       inflight.current = false;
       if (queued.current !== null) { const refreshNext = queued.current; queued.current = null; void load(refreshNext); }
@@ -179,8 +159,6 @@ export function useSidebarPullRequests(): SidebarPullRequests {
   return byChat;
 }
 
-// ── check vocabulary ────────────────────────────────────────────────────────
-
 export const CHECK_ICON: Record<CheckTone, { icon: typeof CircleCheck; className: string; label: string }> = {
   failed: { icon: CircleX, className: "text-destructive", label: "Failed" },
   running: { icon: CircleDot, className: "text-warning github-check-live", label: "Running" },
@@ -189,14 +167,6 @@ export const CHECK_ICON: Record<CheckTone, { icon: typeof CircleCheck; className
   skipped: { icon: CircleMinus, className: "text-muted-foreground/70", label: "Skipped" },
 };
 
-// ── the glyph ───────────────────────────────────────────────────────────────
-
-/**
- * A PR at 16px, the same in the shelf, the Work pane and anywhere else a PR is
- * one row: a failing PR is a red circle-x, merged and closed are their GitHub
- * marks, and an open PR is a ring whose arcs are its checks (running breathes,
- * passed is green, skipped is a faint grey). No checks yet is a dashed track.
- */
 export function PullRequestGlyph({ pr, size = 16, className }: { pr: SessionPullRequest; size?: number; className?: string }) {
   const status = chatPrStatus(pr);
   if (pr.state === "merged") return <GitMerge size={size - 2} strokeWidth={2} className={cn("shrink-0 text-pr-merged", className)} aria-hidden="true" />;
@@ -235,8 +205,6 @@ export function PullRequestGlyph({ pr, size = 16, className }: { pr: SessionPull
     })}
   </svg>;
 }
-
-// ── attach ──────────────────────────────────────────────────────────────────
 
 export function AttachPullRequest({ onAttach, variant = "inline" }: { onAttach: (reference: string) => Promise<unknown>; variant?: "inline" | "empty" }) {
   const [open, setOpen] = useState(false);
@@ -285,10 +253,6 @@ export function AttachPullRequest({ onAttach, variant = "inline" }: { onAttach: 
   </form>;
 }
 
-// ── announcements ───────────────────────────────────────────────────────────
-
-/** The live region's text changes only on a phase transition, so a poll that
- * lands the same state stays silent. */
 export function useStatusAnnouncements(prs: SessionPullRequest[]) {
   const phases = useRef(new Map<string, ChatPrPhase>());
   const [spoken, setSpoken] = useState("");
@@ -300,8 +264,6 @@ export function useStatusAnnouncements(prs: SessionPullRequest[]) {
       if (line) lines.push(line);
       phases.current.set(key, chatPrStatus(pr).phase);
     }
-    // The phases a poll moved from live in a ref the effect advances, so the
-    // line is known only here, after the commit that showed the new phase.
     // oxlint-disable-next-line react/set-state-in-effect -- the announcement is a diff against the last committed phases
     if (lines.length > 0) setSpoken(lines.join(" "));
   }, [prs]);

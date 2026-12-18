@@ -1,15 +1,3 @@
-/**
- * Which transcript rows are calls to Bridge's own `outgoing_draft` tool, and
- * the draft each one made.
- *
- * Keyed on the server and tool the call went through, never on the harness:
- * Claude names it `mcp__bridge__outgoing_draft` and returns the result as a
- * JSON string in `aggregatedOutput`, Codex sends an `mcpToolCall` item with
- * `server`, `tool` and a `result`, and OpenCode names it
- * `bridge_outgoing_draft` with the output under `state.output`. Another
- * server's `outgoing_draft` is just a tool call.
- */
-
 import type { ConversationItem } from "./item";
 
 const CLAUDE_NAME = "mcp__bridge__outgoing_draft";
@@ -20,7 +8,6 @@ type Data = Record<string, unknown>;
 const objectValue = (value: unknown): Data | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Data) : undefined;
 
-/** Whether a tool row's data names Bridge's `outgoing_draft` tool. */
 export function isOutgoingCallData(data: Data): boolean {
   if (data.name === CLAUDE_NAME) return true;
   if (data.type === "mcpToolCall") return data.server === "bridge" && data.tool === "outgoing_draft";
@@ -37,7 +24,6 @@ function texts(content: unknown): string[] {
   return content.map(part => objectValue(part)?.text).filter((text): text is string => typeof text === "string");
 }
 
-/** Every place a harness may have put the tool's answer, most structured first. */
 function candidates(item: ConversationItem): unknown[] {
   const data = item.data;
   const result = objectValue(data.result);
@@ -62,7 +48,6 @@ function parsed(value: unknown): Data | undefined {
   }
 }
 
-/** The id of the draft a call made, once the call has answered. */
 export function outgoingDraftId(item: ConversationItem): string | undefined {
   if (!isOutgoingItem(item)) return undefined;
   for (const candidate of candidates(item)) {
@@ -72,7 +57,6 @@ export function outgoingDraftId(item: ConversationItem): string | undefined {
   return undefined;
 }
 
-/** The refusal the core sent back, for a call that drafted nothing. */
 export function outgoingRefusal(item: ConversationItem): string | undefined {
   const data = item.data;
   const state = objectValue(data.state);
@@ -86,11 +70,6 @@ export function outgoingRefusal(item: ConversationItem): string | undefined {
 
 export type OutgoingCallState = "drafting" | "drafted" | "refused";
 
-/**
- * Where a draft call is. A refused call answers with plain text rather than
- * a draft, and some harnesses report it as completed, so "completed without
- * a draft id" counts as refused.
- */
 export function outgoingCallState(item: ConversationItem): OutgoingCallState {
   if (outgoingDraftId(item)) return "drafted";
   const data = item.data;

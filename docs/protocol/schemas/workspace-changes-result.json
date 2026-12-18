@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "RiskTier": {
-      "description": "A file's importance for review triage. Mirrors `bridge_core::completion::RiskTier`.",
       "enum": [
         "low",
         "medium",
@@ -22,7 +21,6 @@
       "type": "string"
     },
     "WorkspaceFileChange": {
-      "description": "One file's working-tree diff against `HEAD`. Mirrors `bridge_core::git::WorkspaceFileChange`.",
       "properties": {
         "additions": {
           "format": "int64",
@@ -48,11 +46,9 @@
           "type": "array"
         },
         "lowSignal": {
-          "description": "Lockfiles, generated output, vendored trees: real changes, low review signal. A UI may collapse these by default, but never omit them.",
           "type": "boolean"
         },
         "patch": {
-          "description": "Unified diff text; empty for files detected as binary.",
           "type": "string"
         },
         "patchTruncated": {
@@ -91,7 +87,6 @@
       "type": "string"
     }
   },
-  "description": "`workspaces/workspace_changes`' result: every path that differs from `HEAD` in the workspace's working tree, tracked or not. Mirrors `bridge_core::git::WorkspaceChangeset`.",
   "properties": {
     "baseCommit": {
       "type": [

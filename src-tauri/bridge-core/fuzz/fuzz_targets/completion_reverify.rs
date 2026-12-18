@@ -1,5 +1,3 @@
-//! Superseded proofs never release readiness, and one stored plan opens at most
-//! one replacement attempt while respecting the attempt budget.
 #![no_main]
 
 use bridge_core::{completion, store};
@@ -45,8 +43,6 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(summary.checks.len(), plan.checks.len());
         assert!(completion::reverify_superseded(&db, &attempt, Path::new("/tmp/w"), &stamp).is_err());
     }
-    // A blocked replacement check still reaches the normal deadline, while a
-    // blocked legacy attempt and optional checks retain their old behavior.
     let deadline_db = store::open(Path::new(":memory:")).unwrap();
     deadline_db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','p','/tmp/p','now')", []).unwrap();
     deadline_db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','x','w','main','/tmp/w','idle','now')", []).unwrap();

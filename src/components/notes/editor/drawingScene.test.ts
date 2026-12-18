@@ -11,7 +11,6 @@ const boundTo = (element: StoredElement) => ((element.boundElements as { id: str
 let convert: ConvertSkeletons;
 
 beforeAll(async () => {
-  // jsdom has no canvas or FontFace; Excalidraw only measures text with them.
   HTMLCanvasElement.prototype.getContext = function () {
     return { filter: "none", font: "", measureText: (text: string) => ({ width: text.length * 10, actualBoundingBoxAscent: 8, actualBoundingBoxDescent: 2 }) };
   } as never;
@@ -34,14 +33,11 @@ describe("completeScene", () => {
   it("completes what notes_draw wrote into bound, labelled Excalidraw elements", () => {
     const scene = fixture("agent-login.excalidraw");
     const elements = completeScene(scene, convert);
-    // Every element whole, every agent id kept.
     expect(elements.every(element => typeof element.version === "number")).toBe(true);
     for (const id of ["form", "check", "home", "retry", "hint", "e1", "e2", "e3"]) expect(byId(elements, id)).toBeTruthy();
-    // Labels are named after their container, so a second pass names them the same.
     expect(byId(elements, "form~label")).toMatchObject({ type: "text", containerId: "form", text: "Login form" });
     expect(byId(elements, "e2~label")).toMatchObject({ containerId: "e2", text: "yes" });
     expect(completeScene(scene, convert).map(element => element.id)).toEqual(elements.map(element => element.id));
-    // Arrows bind both ends, and each end lists the arrow.
     expect(byId(elements, "e1")).toMatchObject({ startBinding: { elementId: "form" }, endBinding: { elementId: "check" } });
     expect(boundTo(byId(elements, "check"))).toEqual(expect.arrayContaining(["check~label", "e1", "e2", "e3"]));
     expect(byId(elements, "e3").strokeStyle).toBe("dashed");
@@ -59,10 +55,8 @@ describe("completeScene", () => {
     expect(byId(elements, "c1")).toMatchObject({ startBinding: { elementId: "api" }, endBinding: { elementId: "cache" } });
     expect(boundTo(byId(elements, "api"))).toEqual(expect.arrayContaining(["api-label", "a1", "c1"]));
     expect(elements.filter(element => element.containerId === "api")).toHaveLength(1);
-    // The relabelled box got its new label once, and the old one is gone.
     expect(elements.filter(element => element.containerId === "db").map(element => element.text)).toEqual(["Postgres 16"]);
     expect(elements.some(element => element.id === "legacy" || element.id === "a3")).toBe(false);
-    // The person's freehand loop is untouched.
     expect(byId(elements, "circle")).toEqual(byId(fixture("human-architecture.excalidraw").elements, "circle"));
   });
 });
@@ -79,12 +73,10 @@ describe("mergeScenes", () => {
 
   it("keeps the person's edits and the agent's, each where only one side changed", () => {
     const { base, remote } = scenes();
-    // While the agent worked, the person moved the web box and deleted the note.
     const local = base.complete.filter(element => element.id !== "note").map(element => element.id === "web" ? bump(element, { x: 0 }) : element);
     const merged = mergeScenes(base, local, remote);
     expect(byId(merged, "web").x).toBe(0);
     expect(merged.some(element => element.id === "note")).toBe(false);
-    // The agent's additions, relabel and removal all land.
     expect(byId(merged, "cache")).toBeTruthy();
     expect(byId(merged, "c1")).toBeTruthy();
     expect(merged.filter(element => element.containerId === "db").map(element => element.text)).toEqual(["Postgres 16"]);
@@ -97,7 +89,6 @@ describe("mergeScenes", () => {
     const local = base.complete.map(element => element.id === "db" ? bump(element, { backgroundColor: "#ffc9c9" }) : element);
     const merged = mergeScenes(base, local, remote);
     expect(byId(merged, "db").backgroundColor).toBe("#ffc9c9");
-    // Something the person kept editing survives the agent removing it.
     const kept = mergeScenes(base, base.complete.map(element => element.id === "legacy" ? bump(element, { x: 999 }) : element), remote);
     expect(byId(kept, "legacy").x).toBe(999);
   });

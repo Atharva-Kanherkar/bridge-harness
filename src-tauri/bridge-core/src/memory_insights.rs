@@ -1,13 +1,3 @@
-//! Memory insights: one headless harness turn over the user's memory ledger
-//! and its recall record, writing the narrative for the Memory screen's
-//! Insights tab. It is the same shape as `usage_insights` and shares its turn
-//! runner: Bridge computes every figure, the model contributes prose only, and
-//! the prose is validated before it is stored.
-//!
-//! The turn is tool-less and sends memory bodies only to the harness the user
-//! already uses, which already receives them in packets. Opening the tab never
-//! starts a turn; only an explicit `refresh` does.
-
 use std::sync::Arc;
 
 use bridge_protocol::messages as wire;
@@ -20,13 +10,9 @@ use crate::memory_packet::unsafe_body;
 use crate::usage_insights::{bounded, parse_prose, run_headless_turn, selection, tone, ModelProse};
 use crate::{BridgeCore, BridgeError};
 
-/// Memories shown to the model, most recalled first. Enough for themes, few
-/// enough to keep the turn small.
 const MEMORY_SAMPLE: usize = 80;
-/// Characters of each memory the model sees.
 const MEMORY_CHARS: usize = 240;
 
-/// The `memory_insights` table: one row, the latest report.
 pub(crate) fn install_store(db: &Connection) -> Result<(), BridgeError> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS memory_insights (
@@ -81,8 +67,6 @@ fn store(db: &Connection, saved: &wire::MemoryInsightsResult) -> Result<(), Brid
     Ok(())
 }
 
-/// Entry point behind `memory/get_insights`. Without `refresh` this only
-/// reads; with it, the harness is run.
 pub fn insights(core: &Arc<BridgeCore>, params: &wire::GetInsightsParams) -> Result<wire::MemoryInsightsResult, BridgeError> {
     if !params.refresh {
         return Ok(latest(&core.db.lock().unwrap())?.unwrap_or_else(|| result(wire::UsageInsightsStatus::Empty, None)));
@@ -113,7 +97,6 @@ struct Input {
     proposed: i64,
 }
 
-/// Every figure the report carries. Pure reads; no model involved.
 fn gather(db: &Connection) -> Result<Input, BridgeError> {
     let scope = memory_ledger::account_memory_scope();
     let mut stats = memory_activity::recall_stats(db, scope)?;
@@ -135,7 +118,6 @@ fn gather(db: &Connection) -> Result<Input, BridgeError> {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         rows.into_iter()
-            // The packet never carries these, so the model never sees them.
             .filter(|(_, _, _, body)| !unsafe_body(body))
             .map(|(id, kind, provenance, body)| Sampled {
                 recalls: recalls.get(id.as_str()).copied().unwrap_or(0),
@@ -146,7 +128,6 @@ fn gather(db: &Connection) -> Result<Input, BridgeError> {
             .collect()
     };
     memories.sort_by(|a, b| b.recalls.cmp(&a.recalls));
-    // The per-record series is the Activity tab's; the report keeps the totals.
     stats.per_record.clear();
     Ok(Input { stats, memories, proposed })
 }
@@ -230,7 +211,6 @@ fn assemble(input: Input, prose: ModelProse) -> wire::MemoryInsightsReport {
             .into_iter()
             .map(|theme| wire::UsageInsightTheme {
                 label: bounded(&theme.label, 32),
-                // Normalise so the bars always add up, whatever the model summed to.
                 share: if total_share > 0.0 { theme.share.clamp(0.0, 1.0) / total_share } else { 0.0 },
                 example: theme.example.map(|text| bounded(&text, 120)).filter(|text| !text.is_empty()),
             })
@@ -241,9 +221,6 @@ fn assemble(input: Input, prose: ModelProse) -> wire::MemoryInsightsReport {
     }
 }
 
-/// `Err` carries the typed failure so the caller returns it as a result
-/// rather than an RPC error: an analysis that could not run is a state of the
-/// tab, not a broken call.
 fn run(core: &Arc<BridgeCore>, input: Input) -> Result<wire::MemoryInsightsResult, wire::MemoryInsightsResult> {
     let (harness, model, effort) =
         selection(core).map_err(|unavailable| result(unavailable.status, unavailable.detail))?;

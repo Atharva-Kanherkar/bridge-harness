@@ -1,7 +1,3 @@
-// Other people's carets on a live page: a 2 px bar in their color with their
-// name, their selection tinted, and in a block drawn as a figure (a drawing,
-// math, an image, a database) a bar along the block's edge instead.
-
 import { Extension } from "@tiptap/core";
 import type { Node as PmNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
@@ -13,13 +9,11 @@ export interface RemoteCaret {
   color: string;
   anchor: number;
   head: number;
-  /** In a figure: `head` is the block's start. */
   opaque: boolean;
 }
 
 export const remoteCaretsKey = new PluginKey<DecorationSet>("remoteCarets");
 
-/** Cloud names the color; anything but a hex color draws in the ring color. */
 const safeColor = (color: string) => (/^#[0-9a-f]{3,8}$/i.test(color) ? color : "var(--color-ring)");
 
 function caretElement(caret: RemoteCaret): HTMLElement {
@@ -54,7 +48,6 @@ export function remoteDecorations(doc: PmNode, carets: RemoteCaret[]): Decoratio
   return DecorationSet.create(doc, list);
 }
 
-/** Set with `tr.setMeta(remoteCaretsKey, carets)`; mapped through edits between. */
 export const RemoteCarets = Extension.create({
   name: "remoteCarets",
   addProseMirrorPlugins() {

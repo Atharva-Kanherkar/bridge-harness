@@ -1,8 +1,3 @@
-//! What a person can put on a trail by hand: the chats, notes pages, pull
-//! requests and drafted messages Bridge already keeps, newest first, never
-//! one already on this trail. A record sits on at most one trail, so each
-//! candidate names the trail it sits on, if any.
-
 use bridge_protocol::messages::{Note, OutgoingState, TrailCandidate, TrailMemberKind, TrailMemberRef};
 use rusqlite::{params, Connection};
 
@@ -11,12 +6,8 @@ use super::timeline::{actor, pull_facts};
 use crate::github_surface::PullRequestState;
 use crate::BridgeError;
 
-/// The most candidates one call returns.
 pub const LIMIT: usize = 50;
 
-/// Candidates of `kind` for the trail. `notes` is the notes store's own
-/// search for the query, read before the core database lock; only the `note`
-/// kind uses it.
 pub fn list(
     db: &Connection,
     trail_id: &str,
@@ -36,8 +27,6 @@ pub fn list(
     };
     let mut kept = Vec::new();
     for mut candidate in found {
-        // Notes come back already matched by the notes store's own search,
-        // which reads bodies too.
         if kind != TrailMemberKind::Note && !matches(&candidate.title) {
             continue;
         }
@@ -72,8 +61,6 @@ fn candidate(kind: TrailMemberKind, reference: String, title: String, at: String
     }
 }
 
-/// The person's own chats, not workers, internal passes or archived ones,
-/// newest started first.
 fn chats(db: &Connection) -> Result<Vec<TrailCandidate>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT id, COALESCE(NULLIF(title,''), label), harness, COALESCE(started_at,'') FROM sessions
@@ -96,7 +83,6 @@ fn note(note: &Note) -> TrailCandidate {
     page
 }
 
-/// Every pull request a chat attached, newest attached first.
 fn pulls(db: &Connection) -> Result<Vec<TrailCandidate>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT url, MAX(number), (SELECT title FROM session_pull_requests t WHERE t.url=p.url ORDER BY fetched_at DESC, created_at DESC LIMIT 1), MAX(created_at) AS at
@@ -122,7 +108,6 @@ fn pull_detail(db: &Connection, url: &str) -> Result<Option<String>, BridgeError
     }))
 }
 
-/// Messages chats drafted, not discarded ones, newest changed first.
 fn drafts(db: &Connection) -> Result<Vec<TrailCandidate>, BridgeError> {
     let ids: Vec<String> = {
         let mut statement = db.prepare("SELECT id FROM outgoing_messages WHERE state<>'discarded' ORDER BY updated_at DESC, id")?;
@@ -234,7 +219,6 @@ mod tests {
             created_at: "2026-11-04T00:00:00Z".into(),
             updated_at: "2026-11-04T00:00:00Z".into(),
         };
-        // The notes store already matched the query; the list keeps its order.
         let notes = [note("plan", "Plan"), note("pr-notes", "")];
         let found = list(&db, &trail.id, TrailMemberKind::Note, Some("plan"), &notes).unwrap();
         assert_eq!(refs(&found), vec!["plan", "pr-notes"]);

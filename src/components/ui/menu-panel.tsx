@@ -4,13 +4,6 @@ import { cn } from "@/lib/utils";
 import { useLook } from "@/components/ui/look";
 import { Tip } from "@/components/ui/tooltip";
 
-// A small floating panel anchored under its trigger. It is portalled to the body
-// on fixed coordinates because both callers sit inside a scrolling container that
-// would otherwise clip an absolutely positioned panel — and for the same reason it
-// closes on scroll rather than drifting away from the control that opened it.
-// `openAt` opens the same panel at a pointer position, for a context menu; focus
-// then returns to the element that was focused when it opened.
-
 export type MenuPanelController<T extends HTMLElement> = {
   open: boolean;
   openSeq: number;
@@ -20,17 +13,12 @@ export type MenuPanelController<T extends HTMLElement> = {
   width: number;
   height: number;
   toggle: () => void;
-  /** Open at a viewport point (a right-click), clamped to stay on screen. */
   openAt: (point: { x: number; y: number }, returnFocus?: HTMLElement | null) => void;
   close: () => void;
-  /** Hand focus back to the trigger, or to what had it before `openAt`. */
   restoreFocus: () => void;
-  /** Whether `element` is where focus sat when the panel opened. */
   isOrigin: (element: Element | null) => boolean;
 };
 
-/** `gap` is the space between the trigger and the panel: 6px for a chat
- *  menu, 11px for an app toolbar's, which drops past the toolbar's hairline. */
 export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6 }: { width: number; height: number; gap?: number }): MenuPanelController<T> {
   const [open, setOpen] = useState(false);
   const [openSeq, setOpenSeq] = useState(0);
@@ -117,12 +105,6 @@ export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6 }: 
   return { open, openSeq, anchor, triggerRef, panelRef, width, height, toggle, openAt, close, restoreFocus, isOrigin };
 }
 
-/**
- * The menu surface. On an app screen it has 6px corners, a hairline, 36px rows
- * and a short drop-in; in chat it keeps its glass and 28px rows. An app menu
- * is as tall as its rows and moves up when it would pass the window's edge, so
- * `height` is only its first guess.
- */
 export function MenuPanel<T extends HTMLElement>({
   controller,
   label,
@@ -218,7 +200,6 @@ export function MenuPanel<T extends HTMLElement>({
   );
 }
 
-/** One row in a menu: an optional leading mark, a label, and optional trailing text. */
 export function MenuItem({
   label,
   onClick,
@@ -233,9 +214,7 @@ export function MenuItem({
 }: {
   label: string;
   onClick: () => void;
-  /** Names the item when the visible label needs its subject, e.g. "Archive <chat>". */
   ariaLabel?: string;
-  /** Hover hint: what the choice means. */
   hint?: string;
   leading?: ReactNode;
   trailing?: ReactNode;
@@ -259,8 +238,6 @@ export function MenuItem({
         app
           ? "flex h-9 w-full items-center gap-2.5 rounded-app px-2.5 text-left text-ui outline-none transition-colors disabled:opacity-40 [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.75 [&_.lucide]:stroke-[1.6]"
           : "flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-ui transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-40",
-        // The app look follows focus as well as the pointer: the first item is
-        // focused when the menu opens, and arrows move the fill.
         app
           ? destructive ? "text-destructive hover:bg-destructive/10 focus:bg-destructive/10" : "hover:bg-foreground/6 focus:bg-foreground/6"
           : destructive ? "text-destructive hover:bg-destructive/10" : "hover:bg-accent",

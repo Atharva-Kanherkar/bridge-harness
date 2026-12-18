@@ -77,7 +77,6 @@ describe("launcherSections", () => {
     expect(ids("needs")).toEqual(["memory"]);
   });
 
-
   it("puts needs-you first and hides empty sections", () => {
     const empty = launcherSections({ apps: BUILTIN_APPS, query: "", badges: {}, chats: [], chatOpen: false });
     expect(empty.map(section => section.id)).toEqual(["apps"]);
@@ -125,7 +124,6 @@ describe("AppLauncher", () => {
     expect(document.querySelector('[data-launcher-section="apps"]')?.textContent).toBe("AppsUsage");
     await type("zzzz");
     expect(document.body.textContent).toContain("No app or chat matches “zzzz”.");
-    // The content search is still offered: titles missed, words may not.
     expect(document.body.textContent).toContain("Search all chats for “zzzz”");
   });
 
@@ -136,7 +134,6 @@ describe("AppLauncher", () => {
     expect(selected()?.textContent).toContain("Trails");
     await press("ArrowUp");
     await press("ArrowUp");
-    // Wrapped to the last item: the oldest recent chat.
     expect(selected()?.textContent).toContain("Polish the Deck shell");
     await press("ArrowDown");
     await press("ArrowDown");
@@ -272,11 +269,8 @@ describe("the launcher finds what the Store finds (#1562)", () => {
     const tiles = [...document.querySelectorAll('[role="option"]')].filter(node => node.textContent?.includes("Slack DM"));
     expect(tiles.map(node => node.textContent)).toEqual(["Slack DMyour own login", "Slack DMwork account"]);
     expect(tiles.map(node => node.getAttribute("aria-label"))).toEqual(["Slack DM, your own login", "Slack DM, work account"]);
-    // A name used once keeps a plain tile.
     expect(personalEntries([{ ...base, id: "dm-own" }])[0].distinction).toBeUndefined();
-    // The same account in two projects is told apart by the project.
     expect(personalEntries([{ ...base, id: "a", cwd: "/r/billing" }, { ...base, id: "b", cwd: "/r/web" }]).map(entry => entry.distinction)).toEqual(["your own login, project billing", "your own login, project web"]);
-    // Only the agent differs: the label grows until it does.
     expect(personalEntries([{ ...base, id: "a" }, { ...base, id: "b", harness: "codex" }]).map(entry => entry.distinction)).toEqual(["via claude code, your own login", "via codex, your own login"]);
   });
 

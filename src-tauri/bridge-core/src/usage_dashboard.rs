@@ -1,7 +1,3 @@
-//! Account dashboard history projected into the main Usage surface.
-//! The collector, credentials and cache belong to `usage_overview`; this
-//! module never imports account aggregates as transcript observations.
-
 use crate::analytics::{CoverageState, ImporterCapability};
 use crate::provider_usage::AccountHistory;
 use crate::usage_history::UsageHistorySource;
@@ -14,8 +10,6 @@ use bridge_protocol::messages::{MenuBarProvider, UsageHistoryOrigin};
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use rusqlite::Connection;
 
-// Resolves the currently verified account only. Callers cannot name or load
-// a previous account's cache by passing a different source id.
 const CURSOR_SOURCE: &str = "cursor:dashboard";
 
 fn stamp(at: i64) -> Option<String> {
@@ -108,9 +102,6 @@ pub(crate) fn list_sources(
     Ok(sources)
 }
 
-// WebKit and the OS may name the same zone differently (Asia/Calcutta and
-// Asia/Kolkata). Daily aggregates are compatible exactly when every covered
-// day boundary maps to the same instant, including DST transitions.
 fn matching_calendar_zone(requested: &str, cached: &str, since: &str, until: &str) -> bool {
     let (Ok(requested), Ok(cached)) = (
         requested.parse::<chrono_tz::Tz>(),
@@ -150,8 +141,6 @@ pub(crate) fn summarize(
     request: &UsageSummaryRequest,
     now: i64,
 ) -> Result<UsageSummary, BridgeError> {
-    // New result domains are explicitly requested. A pre-dashboard client can
-    // still decode every local bucket's integer session count on this daemon.
     if !request.include_dashboard {
         return usage_summary::summarize(db, request);
     }
@@ -194,9 +183,6 @@ pub(crate) fn summarize(
             }
         }
     }
-    // Exclusive remote authority, like CodexBar. Never add unbound device-local
-    // Cursor records to an account total. Today is explicitly an as-of snapshot,
-    // including when more local activity happened since the last refresh.
     let mut summary =
         usage_summary::summarize_excluding(db, request, selected.then_some("cursor"))?;
     if request.include_imported {
@@ -262,8 +248,6 @@ fn scan_with_refresh(
             .cloned()
             .collect::<Vec<_>>()
     });
-    // Validates unknown ids before any remote work. Neither local scans nor
-    // the provider's bounded network calls hold the database lock throughout.
     let mut report = usage_history::scan_history(core, env, max_records, local_ids.as_deref())?;
     if refresh_cursor {
         report.sources.retain(|source| source.agent != "cursor");
@@ -279,7 +263,6 @@ fn scan_with_refresh(
             provider: source.provider,
             location: source.location,
             capability: source.capability,
-            // No remote resume cursor: the dashboard request is all-or-nothing.
             coverage: if source.coverage_state == CoverageState::Partial {
                 CoverageState::Unreadable
             } else {

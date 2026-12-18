@@ -1,7 +1,3 @@
-// The Context lens: a modal over the chat showing every live context window
-// in it (the chat model, an orchestrator, each worker), how full each one is,
-// what fills it and what Bridge adds. Numbers come only from what each harness
-// reports; a window that cannot report says why instead of showing a zero.
 import { useState } from "react";
 import { Skeleton, SkeletonRegion, SkeletonText } from "@/components/ui/skeleton";
 import { Minimize2, TrendingUp } from "lucide-react";
@@ -20,14 +16,9 @@ import { ContextGauge } from "./ContextRing";
 import { HarnessMark } from "./harnessMarks";
 import { useResetOnChange } from "../useResetOnChange";
 
-// Segments wear one neutral ink at six strengths, strongest for the largest,
-// so the bar and the legend agree without a lookup and colour stays free to
-// mean pressure. Bridge's chrome is achromatic; six hues read as six statuses.
 const SEGMENT_FILL = ["bg-foreground/90", "bg-foreground/68", "bg-foreground/50", "bg-foreground/36", "bg-foreground/26", "bg-foreground/18"];
 const segmentFill = (index: number) => SEGMENT_FILL[index] ?? "bg-foreground/12";
 
-/** The hero stays a neutral card; only high and critical earn a wash, so a
- *  healthy window reads calm. The badge carries the level everywhere. */
 const PRESSURE_CARD: Record<ContextTone, string> = {
   unknown: "border-border bg-card",
   healthy: "border-border bg-card",
@@ -48,8 +39,6 @@ function PressureBadge({ level }: { level: ContextTone }) {
   return <Badge variant={badge.variant}>{badge.label}</Badge>;
 }
 
-/** How the number was obtained. An estimate is dashed, like everything else
- *  in the lens that Bridge worked out instead of reading. */
 function StateBadge({ state, className }: { state: ContextReadingState; className?: string }) {
   return <Badge variant={state === "estimated" ? "dashed" : "muted"} className={className}><span className="capitalize">{state}</span></Badge>;
 }
@@ -69,14 +58,10 @@ function observedLabel(iso: string): string | null {
   return Number.isNaN(time.getTime()) ? null : time.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-/** One track for the whole window: named segments in rank ink, the occupied
- *  remainder hatched, headroom left empty, the auto-compact line marked. */
 export function CompositionBar({ reading, tall = false }: { reading: ContextWindowReading; tall?: boolean }) {
   const composition = windowComposition(reading);
   const width = (tokens: number) => `${(tokens / reading.windowTokens) * 100}%`;
   const compactsAt = reading.autoCompactTokens != null && reading.autoCompactTokens < reading.windowTokens ? reading.autoCompactTokens : null;
-  // The label hangs off whichever side of the marker has room, so it never
-  // runs past the end of the track.
   const labelLeft = compactsAt != null && compactsAt / reading.windowTokens > 0.5;
   return <div className={cn("relative", tall && compactsAt != null && "pt-5")}>
     {compactsAt != null && <span
@@ -215,15 +200,10 @@ function EarlierList({ earlier }: { earlier: EarlierContextWindow[] }) {
   </>;
 }
 
-// Harnesses with their own compaction command. Anything else falls back to a
-// Bridge checkpoint, which summarises history for a later cold start without
-// freeing provider tokens (`docs/compaction-and-resume.md`).
 const NATIVE_COMPACT = new Set(["claude", "codex", "opencode"]);
 
 type CompactState = { phase: "idle" } | { phase: "sending" } | { phase: "sent" } | { phase: "failed"; message: string };
 
-/** The pressure card's footer: what compacting this window does, and the
- *  button that does it. Primary only once the window is under pressure. */
 function CompactAction({ window, owner, urgent, onCompact }: {
   window: ContextWindow;
   owner: ContextWindowReading["compactionOwner"] | null;
@@ -231,8 +211,6 @@ function CompactAction({ window, owner, urgent, onCompact }: {
   onCompact: (sessionId: string) => Promise<void>;
 }) {
   const [state, setState] = useState<CompactState>({ phase: "idle" });
-  // A new reading means the compaction landed (or the window moved on), so
-  // the button is offered again.
   useResetOnChange([window.sessionId, window.current?.observedAt], () => setState({ phase: "idle" }));
   const harness = harnessLabel(window.harness);
   const native = owner ? owner === "harness" : NATIVE_COMPACT.has(window.harness);
@@ -353,14 +331,10 @@ function WindowDetail({ window, bridge, earlier, onCompact }: { window: ContextW
 
 export function ContextLensDialog({ open, sessionId, focusSessionId, refreshKey, onClose, onCompact }: {
   open: boolean;
-  /** The chat whose windows are shown: itself first, then every worker under it. */
   sessionId: string;
-  /** Which window opens selected; defaults to the chat's own. */
   focusSessionId?: string | null;
-  /** Changes when the chat's context moved; triggers an immediate refetch. */
   refreshKey?: unknown;
   onClose: () => void;
-  /** Compact one window: the chat's own, an orchestrator's, or a worker's. */
   onCompact?: (sessionId: string) => Promise<void>;
 }) {
   const { result, unavailable } = useContextWindows(sessionId, open, refreshKey);
@@ -372,7 +346,6 @@ export function ContextLensDialog({ open, sessionId, focusSessionId, refreshKey,
   const several = windows.length > 1;
 
   return <Dialog open={open} onOpenChange={next => { if (!next) onClose(); }}>
-    {/* One window fits a column; several earn the room for a rail beside it. */}
     <DialogContent aria-label="Context lens" className={cn("max-w-2xl", several && "lg:max-w-4xl")}>
       <DialogHeader className="me-6">
         <div className="flex flex-col gap-1">
@@ -398,9 +371,6 @@ export function ContextLensDialog({ open, sessionId, focusSessionId, refreshKey,
               </div>
             </SkeletonRegion>)
           : <div className="flex flex-col gap-4 @3xl/lens:flex-row @3xl/lens:items-start @3xl/lens:gap-5">
-            {/* A wrapping grid when the lens is narrow, a rail when it is wide.
-                Never a sideways scroller: the panel sizes itself to its widest
-                child, so one unwrapped row would push every card past the edge. */}
             {several && <div
               role="tablist"
               aria-label="Context windows"

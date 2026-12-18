@@ -1,12 +1,6 @@
 import AppKit
 
-/// Bridge Everywhere on the Mac: watches typing in other apps (or the
-/// practice field), asks the host for a suggestion when the person pauses,
-/// shows it at the caret, and puts it in the field a phrase or word at a time.
-/// Main thread only.
 final class EverywhereController {
-    /// Tab twice expands a field only up to this size: replacing a whole long
-    /// document is never what rough notes need.
     static let expandLimit = 2000
 
     struct Suggestion {
@@ -67,9 +61,7 @@ final class EverywhereController {
     private var lastSource: KeySource = .tap
     private var askFront: FieldSnapshot?
     private(set) var lastError: String?
-    /// What was asked of the host, in order: for the E2E and diagnostics. Never text.
     private(set) var log: [String] = []
-    /// The E2E drives the practice field without making Bridge the active app.
     var practiceFocusOverride = false
 
     init(host: HostLink) {
@@ -89,8 +81,6 @@ final class EverywhereController {
         }
     }
 
-    /// An app in front that hides its text until asked (Electron) is asked,
-    /// once, when Everywhere may read it.
     private func prepare(_ app: NSRunningApplication?) {
         guard let app, watching, active, let config, let bundle = app.bundleIdentifier else { return }
         let readable = config.access(bundleId: bundle, windowTitle: "", role: "", subrole: nil).readable
@@ -99,8 +89,6 @@ final class EverywhereController {
 
     var watching: Bool { tap.running }
     var active: Bool { config?.active(Date()) == true }
-
-    // MARK: Settings
 
     func configure(_ next: EverywhereConfig) {
         config = next
@@ -114,8 +102,6 @@ final class EverywhereController {
         scheduleResume()
     }
 
-    /// Watch other apps only while on, not paused, and allowed by Accessibility.
-    /// Until Accessibility is granted, check again every two seconds.
     func refreshWatching() {
         let trusted = AXIsProcessTrusted()
         if active && trusted {
@@ -148,7 +134,6 @@ final class EverywhereController {
         edge.show(paused: config.pausedNow(Date()))
     }
 
-    /// A pause with an end resumes by itself.
     private func scheduleResume() {
         resumeTimer?.invalidate()
         resumeTimer = nil
@@ -193,8 +178,6 @@ final class EverywhereController {
         if let config, !config.settings.enabled { ask.close() }
     }
 
-    // MARK: Practice
-
     func openPractice(activate: Bool = true) {
         if practice == nil {
             let window = PracticeWindow()
@@ -225,8 +208,6 @@ final class EverywhereController {
         }
     }
 
-    /// The practice field's events; Bridge's other windows are left alone.
-    /// Returns true to swallow the event.
     func localEvent(_ event: NSEvent) -> Bool {
         guard active, let practice, event.window === practice.window else { return false }
         if event.type == .leftMouseDown {
@@ -238,13 +219,9 @@ final class EverywhereController {
         }
     }
 
-    // MARK: Keys
-
     private func tapKey(_ stroke: KeyStroke, _ event: CGEvent) -> Bool {
-        // Bridge's own windows: the practice field has its own monitor.
         if NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid() || ask.panel.isKeyWindow { return false }
         guard active else { return false }
-        // A Tab is held only in a field Everywhere may read: elsewhere it is the app's at once.
         if current == nil, stroke.kind == .tab, !stroke.modified, !stroke.shift, !focusedFieldReadable() { return false }
         let copy = event.copy()
         return route(stroke, source: .tap) {
@@ -252,8 +229,6 @@ final class EverywhereController {
         }
     }
 
-    /// Routes one key; returns true to swallow it. The work runs right after,
-    /// so an event tap never waits on another app.
     @discardableResult
     func route(_ stroke: KeyStroke, source: KeySource, replay: @escaping () -> Void) -> Bool {
         let result = router.key(stroke, suggestionShowing: current != nil, now: EverywhereMain.clock)
@@ -309,7 +284,6 @@ final class EverywhereController {
         typed()
     }
 
-    /// The person typed: drop what is showing or on its way, and wait for the next pause.
     func typed() {
         if let pending, pending.mode != .continue { overlay.hide() }
         pending = nil
@@ -334,8 +308,6 @@ final class EverywhereController {
         pauseTimer = timer
     }
 
-    // MARK: Suggestions
-
     func focusedField() -> EverywhereField? {
         if practiceFocused { return practice?.field }
         guard AXIsProcessTrusted() else { return nil }
@@ -351,9 +323,7 @@ final class EverywhereController {
         return readable(field)
     }
 
-    /// The person paused. Ask for a suggestion if the caret ends a word in a field Everywhere may read.
     func considerSuggesting() {
-        // Not over text Tab twice just wrote: Esc there takes the text back.
         guard current == nil, pending == nil, !router.undoOpen, active else { return }
         guard let field = focusedField() else {
             noteMissingField()
@@ -393,7 +363,6 @@ final class EverywhereController {
         noteTry(name, outcome)
     }
 
-    /// What Settings shows under the status line: the app and what happened, never text.
     private func noteTry(_ app: String, _ outcome: EverywhereLastTry.Outcome, detail: String? = nil) {
         EverywhereStatus.lastTry = EverywhereLastTry(app: app, outcome: outcome, detail: detail, at: Date())
     }
@@ -432,11 +401,9 @@ final class EverywhereController {
         case .failure(let error):
             lastError = error.message
             log.append("error")
-            // A newer request overtook this one: nothing went wrong.
             if error.message != Self.superseded { noteTry(pending.field.appName, .error, detail: error.message) }
             return
         }
-        // A reply for text that is no longer there is dropped.
         guard active, let now = pending.field.read(), now.signature == pending.signature else {
             log.append("stale")
             return
@@ -455,7 +422,6 @@ final class EverywhereController {
         }
     }
 
-    /// The host's refusal for a suggestion a newer one overtook (`bridge_everywhere::SUPERSEDED`).
     static let superseded = "A newer suggestion was asked for."
 
     private func showCurrent() {
@@ -484,7 +450,6 @@ final class EverywhereController {
             finish("accepted")
         } else {
             showCurrent()
-            // Another app may report the moved caret a moment later.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
                 if self?.current != nil { self?.showCurrent() }
             }
@@ -497,7 +462,6 @@ final class EverywhereController {
         finish(suggestion.accepted.isEmpty ? "dismissed" : "partial")
     }
 
-    /// Typing over it, a click, or another app in front.
     func abandon() {
         guard let suggestion = current else { return }
         finish(suggestion.accepted.isEmpty ? "ignored" : "partial")
@@ -510,7 +474,6 @@ final class EverywhereController {
         record(suggestion.assistId, outcome: outcome, accepted: suggestion.accepted, final: finalText(suggestion.field))
     }
 
-    /// The field's text after the person moved on, only where text may be kept.
     private func finalText(_ field: EverywhereField) -> String? {
         guard let config else { return nil }
         let access = config.access(bundleId: field.bundleId, windowTitle: field.windowTitle, role: field.role, subrole: field.subrole)
@@ -522,8 +485,6 @@ final class EverywhereController {
         log.append("assist \(outcome)")
         host.post("everywhere/record_everywhere_assist", AssistParams(assistId: assistId, outcome: outcome, acceptedText: accepted, finalText: final))
     }
-
-    // MARK: Tab twice
 
     private func tabTwice() {
         guard pending == nil, active, let field = focusedField(), readable(field), let text = field.read() else {
@@ -591,8 +552,6 @@ final class EverywhereController {
         record(saved.assistId, outcome: "undone", accepted: "", final: nil)
     }
 
-    // MARK: Ask
-
     func openAsk() {
         guard let config, active, config.settings.askEnabled else { return }
         abandon()
@@ -627,8 +586,6 @@ final class EverywhereController {
         }
     }
 
-    // MARK: Pause
-
     func togglePause() {
         guard let config else { return }
         let pause = !config.pausedNow(Date())
@@ -644,7 +601,6 @@ final class EverywhereController {
     }
 }
 
-/// Read from any thread by the host's status call.
 enum EverywhereStatus {
     private static let lock = NSLock()
     private static var _running = false

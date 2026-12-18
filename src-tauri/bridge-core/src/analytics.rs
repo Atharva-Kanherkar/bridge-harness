@@ -1,14 +1,7 @@
-//! Provider-neutral, privacy-preserving facts for whole-Mac agent usage.
-//!
-//! This module deliberately defines no parser for a provider-owned transcript.
-//! Importers added in later slices convert only exact, provider-reported numeric
-//! usage into these types. Conversation bodies never enter this boundary.
-
 use crate::BridgeError;
 use serde::{de, Deserialize, Deserializer, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 
-/// How an importer can honestly describe a source's coverage.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CoverageState {
@@ -20,9 +13,6 @@ pub enum CoverageState {
     Empty,
 }
 
-/// Whether an importer understands a discovered history format well enough to
-/// emit exact observations. Support is deliberately separate from coverage:
-/// a supported source can still be partial, stale, or empty.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ImporterCapability {
@@ -43,17 +33,11 @@ impl CoverageState {
     }
 }
 
-/// The exact interpretation used to calculate an aggregate when a provider did
-/// not report its own total. `NoExactFormula` is intentional: callers must
-/// leave a total unknown rather than use a tokenizer estimate.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ExactTotalFormula {
     ProviderReported,
-    /// Codex/OpenAI input includes cached input, so cache is informational and
-    /// must not be added again.
     InputIncludesCachePlusOutput,
-    /// Claude's input excludes cache-read and cache-creation token counts.
     AnthropicExclusiveInputPlusCacheAndOutput,
     NoExactFormula,
 }
@@ -77,8 +61,6 @@ impl ExactTotalFormula {
     }
 }
 
-/// Mutually exclusive normalized token buckets. Optional means the provider
-/// did not report that bucket; zero remains a meaningful reported value.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenUsage {
@@ -94,8 +76,6 @@ pub struct TokenUsage {
 }
 
 impl TokenUsage {
-    /// Returns an exact total only when it is directly reported or every input
-    /// needed by the provider-specific documented formula is present.
     pub fn exact_total(&self) -> Option<i64> {
         match self.exact_total_formula {
             ExactTotalFormula::ProviderReported => self.provider_reported_total_tokens,
@@ -144,8 +124,6 @@ fn checked_total<const N: usize>(values: [Option<i64>; N]) -> Option<i64> {
         .try_fold(0_i64, |total, value| total.checked_add(value))
 }
 
-/// The only retained forward-compatible raw provider payload. It permits known
-/// numeric metric names and cannot serialise arbitrary JSON or transcript text.
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 #[serde(transparent)]
 pub struct NumericUsagePayload(BTreeMap<String, i64>);
@@ -342,16 +320,11 @@ pub struct AnalyticsScanProgress {
     pub records_skipped: usize,
 }
 
-/// A host-owned control hook keeps parser implementations streaming and lets a
-/// long first import stop without publishing a partial source as complete.
 pub trait AnalyticsScanControl: Send + Sync {
     fn is_cancelled(&self) -> bool;
     fn report_progress(&self, progress: AnalyticsScanProgress);
 }
 
-/// Provider-owned history importers implement this contract. Discovery and
-/// parsing stay in Rust; callers stream source records and persist only the
-/// validated metadata above.
 pub trait AnalyticsImporter: Send + Sync {
     fn importer_id(&self) -> &'static str;
     fn discover(&self) -> Result<Vec<DiscoveredAnalyticsSource>, BridgeError>;

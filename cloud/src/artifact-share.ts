@@ -1,20 +1,3 @@
-/**
- * Sharing an artifact (A3): grants to people, teams and the organization,
- * an independent public link, single-artifact email invites, and
- * same-organization access requests. Design in `docs/artifacts.md` (D5) and
- * issue #1459.
- *
- * Every change is planned first (every check runs, nothing is written), then
- * written as one D1 batch together with its audit rows. The batch opens with
- * a guard that re-asserts, inside the transaction, what the plan was checked
- * against: the artifact is live, its `grant_epoch` has not moved, and for a
- * widening change no takedown landed and the governing policy did not change.
- * A guard that fails aborts the whole batch, which answers `409
- * artifact_changed`. Narrowing (a grant removed or lowered, the link reset or
- * turned off, viewer history off) bumps `grant_epoch`, computed in SQL from
- * the stored row, which voids viewer tickets minted before it (A4). Tokens
- * are never logged, audited or stored in the clear.
- */
 import { recheckLive } from "./pages";
 import { ACCESS_REQUEST_ID, INVITE_ID, newArtifactScopedId, newPublicToken } from "./artifact-ids";
 import {
@@ -54,30 +37,20 @@ const PRINCIPAL_KINDS: readonly PrincipalKind[] = ["person", "team", "organizati
 const AUDIENCE: Record<PrincipalKind, ArtifactAudience> = { person: "people", team: "team", organization: "organization" };
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
-/** How long an email invite can be redeemed. */
 export const INVITE_TTL_MS = 7 * DAY_MS;
 const EMAIL = /^[^\s@<>()",;:]{1,64}@[^\s@<>()",;:]{1,253}\.[a-z0-9-]{2,63}$/i;
 const NOTE_MAX = 500;
 
-/** Bounds that keep one artifact's share state, and one person's requests, small. */
 export const SHARE_LIMITS = {
-  /** Grants on one artifact. */
   maxGrants: 200,
-  /** Open (not accepted, revoked or expired) invites on one artifact. */
   maxOpenInvites: 50,
-  /** Invites one person may create per hour, across artifacts. */
   invitesPerHour: 30,
-  /** Access requests one person may file per hour, across artifacts. */
   requestsPerHour: 20,
-  /** How long a denied person waits before asking for the same artifact again. */
   denyCooldownMs: 7 * DAY_MS,
-  /** Decided requests are deleted after this long. */
   decidedRetentionMs: 30 * DAY_MS,
-  /** Changes in one share call. */
   maxChanges: 100,
 } as const;
 
-/** A SQL expression that fails, aborting the batch it runs in (integer overflow). */
 const ABORT = "abs(-9223372036854775808)";
 const rankSql = (expression: string) => `(CASE ${expression} WHEN 'viewer' THEN 1 WHEN 'commenter' THEN 2 ELSE 3 END)`;
 
@@ -129,7 +102,6 @@ function limitReached(what: string): HttpError {
   return new HttpError(409, "share_limit", what);
 }
 
-/** Whether a person is an active member of an organization's own owner. */
 async function inOrganization(db: D1Database, personId: string, orgId: string): Promise<boolean> {
   const row = await db
     .prepare(
@@ -141,10 +113,6 @@ async function inOrganization(db: D1Database, personId: string, orgId: string): 
   return row !== null;
 }
 
-/**
- * Remove bidi controls and zero-width characters, and turn other control
- * characters into spaces: the note is shown to the owner as plain text.
- */
 export function cleanNote(note: string): string {
   let out = "";
   for (const char of note) {
@@ -161,29 +129,22 @@ export function cleanNote(note: string): string {
   return out.trim();
 }
 
-// ---------------------------------------------------------------- the plan
-
 interface Plan {
   ctx: Context;
   db: D1Database;
   access: ArtifactAccess;
-  /** The artifact as policy sees it: `org_id` is the governing organization. */
   artifact: ArtifactRow;
   policy: PublicPolicy | null;
   at: string;
   statements: D1PreparedStatement[];
   purge: Set<string>;
-  /** Whether anything widens access, which takedown and policy changes refuse. */
   widening: boolean;
-  /** Current grants, `kind:id` to role, updated as the plan goes. */
   grants: Map<string, GrantRole>;
   openInvites: Set<string>;
   invitesThisHour: number | null;
-  /** Invite links minted by this plan, by invite id. Shown once. */
   links: Map<string, string>;
 }
 
-/** The share-only access: the caller must be able to share (owner role). */
 async function newPlan(ctx: Context, artifactId = parseArtifactId(ctx.params[0])): Promise<Plan> {
   const access = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "owner");
   requireAgentAllowed(ctx, access.policy);
@@ -225,18 +186,12 @@ async function planFor(ctx: Context, access: ArtifactAccess): Promise<Plan> {
 
 function widen(plan: Plan): void {
   requireNoTakedown(plan.artifact);
-  // An agent never widens access on its own, whatever the policy: the
-  // person approves each widening in Bridge's card (A6).
   if (agentOf(plan.ctx) !== null && !agentApproved(plan.ctx)) {
     throw new HttpError(403, "policy_agent_publish_needs_approval", "Approve this sharing change in Bridge.");
   }
   plan.widening = true;
 }
 
-/**
- * Write the plan: the guard, the changes, and (when widening) a cap check
- * after them, as one batch. A failed guard or cap rolls everything back.
- */
 async function commit(plan: Plan): Promise<void> {
   if (plan.statements.length === 0) return;
   const { db, artifact, access } = plan;
@@ -265,7 +220,6 @@ async function commit(plan: Plan): Promise<void> {
     throw error;
   }
   await enqueuePurge(plan.ctx.env, [...plan.purge]);
-  // An editor this change removed or lowered loses the page's live lane now (A7).
   await recheckLive(plan.ctx.env, artifact.page_id, "share_changed");
 }
 
@@ -275,11 +229,6 @@ async function respond(plan: Plan, status = 200): Promise<Response> {
   return json(status, { artifact: await artifactView(ctx.env, access, { now: ctx.now, freshInviteLinks: plan.links }) });
 }
 
-/**
- * An audit row for one grant change, written before the change so `before`
- * is the stored role, read in SQL. Nothing is written when the role would not
- * change.
- */
 function grantAudit(plan: Plan, kind: PrincipalKind, principalId: string, after: GrantRole | null, extra: Record<string, unknown> = {}) {
   const { db, artifact, ctx } = plan;
   return db
@@ -295,21 +244,11 @@ function grantAudit(plan: Plan, kind: PrincipalKind, principalId: string, after:
     .bind(newAuditId(), artifact.org_id, ctx.caller.personId, ctx.deviceId, artifact.id, kind, principalId, after, plan.at, JSON.stringify(extra));
 }
 
-/**
- * Whether `principal` is someone this artifact may be shared with, or the
- * generic 404. Inside an organization: its members, its live teams, the
- * organization itself. Outside one: a person the sharer already shares a
- * team or organization with, who already holds a grant here, or who accepted
- * an invite from the sharer; a team or organization the sharer belongs to.
- * A person id alone never finds a stranger.
- */
 async function requirePrincipal(plan: Plan, kind: PrincipalKind, principalId: string): Promise<void> {
   const { db, artifact } = plan;
   const sharer = plan.ctx.caller.personId;
   const orgId = artifact.org_id;
   if (kind === "person") {
-    // D1 refuses a statement bound with more values than it uses, so each
-    // shape binds exactly its own.
     const known = await (orgId !== null
       ? db
           .prepare(
@@ -344,7 +283,6 @@ async function requirePrincipal(plan: Plan, kind: PrincipalKind, principalId: st
   if (orgId !== null ? principalId !== orgId : !(await inOrganization(db, sharer, principalId))) throw notFound();
 }
 
-/** Add or change one grant. A lower role than the stored one is narrowing, which always goes through. */
 async function planGrant(
   plan: Plan,
   kind: PrincipalKind,
@@ -365,7 +303,6 @@ async function planGrant(
   const { db, artifact, ctx, at } = plan;
   plan.statements.push(
     grantAudit(plan, kind, principalId, role, extra),
-    // A lower role than the stored one, read in SQL, bumps the epoch.
     db
       .prepare(
         `UPDATE artifacts SET grant_epoch = grant_epoch + 1, updated_at = ?2 WHERE id = ?1 AND EXISTS (
@@ -386,7 +323,6 @@ async function planGrant(
   if (narrowing) plan.purge.add(`a:${artifact.id}`);
 }
 
-/** Remove one grant; a grant that is not there is a no-op. */
 function planRemove(plan: Plan, kind: PrincipalKind, principalId: string): void {
   const key = `${kind}:${principalId}`;
   if (!plan.grants.has(key)) return;
@@ -407,12 +343,6 @@ function planRemove(plan: Plan, kind: PrincipalKind, principalId: string): void 
   plan.purge.add(`a:${artifact.id}`);
 }
 
-/**
- * Share with an address. One that WorkOS verified for a member of the
- * governing organization becomes a direct grant; any other address gets a
- * single-artifact invite (which policy may refuse). `persons.email`, which a
- * device declares for itself, is never consulted.
- */
 async function planInvite(plan: Plan, email: string, role: GrantRole): Promise<void> {
   requireAudience(plan.policy, "people");
   widen(plan);
@@ -441,7 +371,6 @@ async function planInvite(plan: Plan, email: string, role: GrantRole): Promise<v
   const token = newInviteToken();
   const id = newArtifactScopedId("ainv");
   plan.statements.push(
-    // A newer invite to the same address replaces the open one.
     db
       .prepare(
         `UPDATE artifact_email_invites SET revoked_at = ?3
@@ -460,7 +389,6 @@ async function planInvite(plan: Plan, email: string, role: GrantRole): Promise<v
   plan.links.set(id, `${pagesOrigin(ctx.env)}/i/${token}`);
 }
 
-/** Revoke one open invite; one that is not open is a no-op here. */
 function planRevokeInvite(plan: Plan, inviteId: string): void {
   const { db, artifact, ctx, at } = plan;
   plan.statements.push(
@@ -476,7 +404,6 @@ function planRevokeInvite(plan: Plan, inviteId: string): void {
 
 type Settings = Record<"share_latest" | "allow_viewer_history" | "allow_viewer_shared_storage", boolean>;
 
-/** Owner settings. Turning viewer history or shared storage off is narrowing. */
 function planSettings(plan: Plan, wanted: Partial<Settings>): void {
   const { db, artifact, ctx, at } = plan;
   const settings: Settings = {
@@ -508,7 +435,6 @@ function planSettings(plan: Plan, wanted: Partial<Settings>): void {
   if (narrowing) plan.purge.add(`a:${artifact.id}`);
 }
 
-/** The public link on (a new token) or off. */
 async function planLink(plan: Plan, wanted: "viewer" | null): Promise<void> {
   const { db, artifact, ctx, at } = plan;
   if (wanted === "viewer" && artifact.public_link_role === null) {
@@ -531,7 +457,6 @@ async function planLink(plan: Plan, wanted: "viewer" | null): Promise<void> {
   }
 }
 
-/** Clear the public link and its token, bump the epoch, and audit it. */
 function linkOffStatements(db: D1Database, artifact: ArtifactRow, ctx: Context, at: string): D1PreparedStatement[] {
   return [
     db
@@ -543,8 +468,6 @@ function linkOffStatements(db: D1Database, artifact: ArtifactRow, ctx: Context, 
     auditArtifact(db, artifact, "artifact.link_disable", ctx, { public_link_role: { before: artifact.public_link_role, after: null } }, true),
   ];
 }
-
-// ---------------------------------------------------------------- one share, one batch
 
 const SETTING_KEYS = ["share_latest", "allow_viewer_history", "allow_viewer_shared_storage"] as const;
 
@@ -570,13 +493,6 @@ function linkOf(body: Record<string, unknown>): "viewer" | null | undefined {
   return body.public_link_role as "viewer" | null;
 }
 
-/**
- * POST /v1/artifacts/:id/share: every change of one share, all or nothing.
- * `{remove_grants?, revoke_invites?, grants?, invites?, public_link_role?,
- * share_latest?, allow_viewer_history?, allow_viewer_shared_storage?}`,
- * applied in that order. Invite links minted here come back once, on their
- * invites.
- */
 export async function shareHandler(ctx: Context): Promise<Response> {
   const body = strictObject(
     await readJson(ctx.request),
@@ -619,9 +535,6 @@ export async function shareHandler(ctx: Context): Promise<Response> {
   return respond(plan);
 }
 
-// ---------------------------------------------------------------- single-change routes
-
-/** PATCH /v1/artifacts/:id: owner settings and the public link. Grants are never touched here. */
 export async function patchArtifactHandler(ctx: Context): Promise<Response> {
   const body = strictObject(await readJson(ctx.request), [...SETTING_KEYS, "public_link_role"], "body");
   const settings = settingsOf(body);
@@ -633,7 +546,6 @@ export async function patchArtifactHandler(ctx: Context): Promise<Response> {
   return respond(plan);
 }
 
-/** POST /v1/artifacts/:id/link:reset: a new public token; the old link stops working. */
 export async function resetLinkHandler(ctx: Context): Promise<Response> {
   const plan = await newPlan(ctx);
   const { artifact, db } = plan;
@@ -641,8 +553,6 @@ export async function resetLinkHandler(ctx: Context): Promise<Response> {
     throw new HttpError(409, "public_link_off", "Turn the public link on before resetting it.");
   }
   requireAudience(plan.policy, "public_link");
-  // A new link reaches no one new, so an agent may reset it without the
-  // card; it still counts as widening for takedown and policy.
   requireNoTakedown(plan.artifact);
   plan.widening = true;
   if (!tokenKeyReady(ctx.env)) throw new HttpError(503, "artifacts_unavailable");
@@ -661,7 +571,6 @@ export async function resetLinkHandler(ctx: Context): Promise<Response> {
   return respond(plan);
 }
 
-/** PUT /v1/artifacts/:id/grants/:kind/:principal `{role}`: add or change one grant. */
 export async function putGrantHandler(ctx: Context): Promise<Response> {
   const kind = principalKindOf(ctx.params[1]);
   const principalId = pathPrincipal(ctx.params[2]);
@@ -673,7 +582,6 @@ export async function putGrantHandler(ctx: Context): Promise<Response> {
   return respond(plan);
 }
 
-/** DELETE /v1/artifacts/:id/grants/:kind/:principal: remove one grant. */
 export async function deleteGrantHandler(ctx: Context): Promise<Response> {
   const kind = principalKindOf(ctx.params[1]);
   const principalId = pathPrincipal(ctx.params[2]);
@@ -683,12 +591,6 @@ export async function deleteGrantHandler(ctx: Context): Promise<Response> {
   return respond(plan);
 }
 
-/**
- * POST /v1/artifacts/:id/invites `{email, role}`. A verified member of the
- * governing organization is granted directly; anyone else gets a
- * single-artifact invite that never makes them a member. Inviting the same
- * address again replaces the open invite with a new link.
- */
 export async function createInviteHandler(ctx: Context): Promise<Response> {
   const body = strictObject(await readJson(ctx.request), ["email", "role"], "body");
   const email = emailOf(body.email, "body.email");
@@ -699,7 +601,6 @@ export async function createInviteHandler(ctx: Context): Promise<Response> {
   return respond(plan, plan.links.size > 0 ? 201 : 200);
 }
 
-/** DELETE /v1/artifacts/:id/invites/:invite_id: the invite stops working. */
 export async function revokeInviteHandler(ctx: Context): Promise<Response> {
   const inviteId = ctx.params[1] ?? "";
   if (!INVITE_ID.test(inviteId)) throw notFound();
@@ -714,30 +615,15 @@ export async function revokeInviteHandler(ctx: Context): Promise<Response> {
   return respond(plan);
 }
 
-// ---------------------------------------------------------------- accepting an invite
-
-/**
- * POST /v1/artifact-invites/accept `{token}`: the signed-in person redeems an
- * invite. Their email and its verification come from WorkOS, asked before the
- * token is looked up, so a WorkOS failure answers the same for any token.
- * Every refusal is the same 404. Accepting rechecks what creating checked:
- * artifacts on, the `people` audience, outside sharing for a non-member, and
- * no takedown. It widens access, so it does not bump `grant_epoch`.
- */
 export async function acceptInviteHandler(ctx: Context): Promise<Response> {
   const body = strictObject(await readJson(ctx.request), ["token"], "body");
   return json(200, await acceptInvite(ctx, body.token));
 }
 
-/** What `bridge-cloud` and `bridge-pages` both need to act on an artifact. */
 export interface ActingWith extends Acting {
   env: WorkosEnv & Pick<Env, "DB">;
 }
 
-/**
- * Redeem an invite for the acting person (A3's rules; `bridge-pages` calls
- * this from `/invite/:token`). Every refusal is the same 404.
- */
 export async function acceptInvite(
   ctx: ActingWith,
   token: unknown,
@@ -763,7 +649,6 @@ export async function acceptInvite(
   const artifact = { ...loaded.artifact, org_id: governingOrg };
   const at = iso(ctx.now);
   const [, stamped] = await db.batch([
-    // The same guard as a share: no takedown or policy change since the checks.
     db
       .prepare(
         `SELECT CASE WHEN EXISTS (SELECT 1 FROM artifacts WHERE id = ?1 AND deleted_at IS NULL AND takedown_at IS NULL)
@@ -776,7 +661,6 @@ export async function acceptInvite(
          WHERE id = ?1 AND accepted_at IS NULL AND revoked_at IS NULL`,
       )
       .bind(invite.id, ctx.caller.personId, at),
-    // The invite's role, unless they already hold a higher grant.
     db
       .prepare(
         `INSERT INTO artifact_grants (artifact_id, principal_kind, principal_id, role, granted_by, granted_at)
@@ -795,24 +679,11 @@ export async function acceptInvite(
   return { artifact_id: artifact.id, page_id: artifact.page_id, role: invite.role };
 }
 
-// ---------------------------------------------------------------- access requests
-
-/**
- * POST /v1/artifacts/:id/access-requests `{role?, note?}`: a member of the
- * artifact's organization who cannot open it asks its owner. Anyone else,
- * and any artifact outside an organization, gets the generic 404. One pending
- * request per person; a denied person waits `denyCooldownMs`; each person
- * files at most `requestsPerHour`. The request is audited.
- */
 export async function requestAccessHandler(ctx: Context): Promise<Response> {
   const artifactId = parseArtifactId(ctx.params[0]);
   return json(202, await requestAccess(ctx, artifactId, await readJson(ctx.request)));
 }
 
-/**
- * File an access request for the acting person (A3's rules; `bridge-pages`
- * calls this from the viewer's Request access button).
- */
 export async function requestAccess(
   ctx: ActingWith,
   artifactId: string,
@@ -847,7 +718,6 @@ export async function requestAccess(
   if ((limits?.denied ?? 0) > 0 || (limits?.recent ?? 0) >= SHARE_LIMITS.requestsPerHour) {
     throw new HttpError(429, "rate_limited", "access_requests");
   }
-  // The address the owner sees is the one WorkOS verified, when it answers.
   const verified = workosConfigured(ctx.env) ? await getWorkosUser(ctx.env, ctx.caller.personId).catch(() => null) : null;
   const artifact = { ...loaded.artifact, org_id: orgId };
   const id = newArtifactScopedId("areq");
@@ -878,21 +748,12 @@ export async function requestAccess(
   return { request: { id: pending?.id ?? id, role: pending?.requested_role ?? role, status: "pending" } };
 }
 
-/** GET /v1/artifacts/:id/access-requests: owner only. */
 export async function listAccessRequestsHandler(ctx: Context): Promise<Response> {
   const access = await artifactAccess(ctx.env, ctx.caller.personId, parseArtifactId(ctx.params[0]), "owner");
   const view = await artifactView(ctx.env, access, { now: ctx.now });
   return json(200, { requests: view.access_requests });
 }
 
-/**
- * POST /v1/artifacts/:id/access-requests/:req_id:decide `{decision, role?}`.
- * Approving grants `role`, or `viewer` when none is given (never simply what
- * the requester asked for), after the same checks as any share, including
- * that the requester is still a member. A requester who left is answered
- * like a missing request and their request is closed. Both decisions are
- * audited.
- */
 export async function decideAccessRequestHandler(ctx: Context): Promise<Response> {
   const requestId = ctx.params[1] ?? "";
   if (!ACCESS_REQUEST_ID.test(requestId)) throw notFound();
@@ -923,7 +784,6 @@ export async function decideAccessRequestHandler(ctx: Context): Promise<Response
   }
   const existing = plan.grants.get(`person:${requester}`) ?? null;
   plan.statements.push(close("approved"));
-  // A higher grant they already hold stays.
   if (existing === null || RANK[existing] < RANK[role]) {
     await planGrant(plan, "person", requester, role, { access_request_id: requestId });
   }

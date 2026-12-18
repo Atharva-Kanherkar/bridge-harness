@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "TasteSignal": {
-      "description": "One decision behind a rule.",
       "properties": {
         "at": {
           "type": "string"
@@ -38,7 +37,6 @@
           ]
         },
         "source": {
-          "description": "`review_decision`, `review_fixed`, `review_thread` or `permission`.",
           "type": "string"
         },
         "title": {
@@ -48,11 +46,9 @@
           ]
         },
         "verdict": {
-          "description": "`kept`, `edited`, `dropped`, `fixed`, `resolved`, `ignored`, `allowed` or `declined`.",
           "type": "string"
         },
         "weight": {
-          "description": "How much this decision counts toward the rule.",
           "format": "double",
           "type": "number"
         }
@@ -67,7 +63,6 @@
       "type": "object"
     }
   },
-  "description": "The decisions behind a rule, oldest first.",
   "properties": {
     "signals": {
       "items": {
@@ -76,7 +71,6 @@
       "type": "array"
     },
     "swept": {
-      "description": "Links whose decision was swept after a year: counted, no longer shown.",
       "format": "uint32",
       "minimum": 0.0,
       "type": "integer"

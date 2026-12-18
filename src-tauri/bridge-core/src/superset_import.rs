@@ -1,21 +1,3 @@
-//! Superset (now Paradev) into Bridge (#1060): its workspaces as Bridge
-//! workspaces adopted in place ([`crate::import_worktrees`]), its chats and
-//! terminal agent sessions as chats, and the agent configurations you made
-//! as inert setup.
-//!
-//! Superset runs Claude Code, Codex, OpenCode and other agents, in chats and
-//! in terminals, and records the session each ran as
-//! ([`store::NativeSession`]). When that session's file is in Bridge's folders
-//! for the agent, the chat is read by the agent's own reader, so it is the
-//! same chat the agent's import makes. When it is gone, a chat is Superset's
-//! own copy, keeping the native identity.
-//!
-//! Built from Superset's source (`superset-sh/superset@17bbe650`) and its
-//! released 2.0.11 host service, run headless in a sandbox; the schemas are
-//! rebuilt with its own migrations (`testing/fixtures/import/superset/`).
-//! Only databases are opened, read-only, and only named columns of allowed
-//! tables; never [`store::DENIED_FILES`] or an agent configuration's values.
-
 pub mod store;
 
 #[cfg(test)]
@@ -40,7 +22,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use store::{AgentConfig, Body, Chat, Host, Item, Kind, NativeSession};
 
-/// The import id the Import page and the job use.
 pub const PROVIDER: &str = "superset";
 pub const ADAPTER_VERSION: &str = "1";
 pub const STORE_GATE: &str = "superset-sqlite";
@@ -48,15 +29,11 @@ pub const STORE_GATE: &str = "superset-sqlite";
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SupersetImporter;
 
-/// Superset's app homes on this Mac: `$SUPERSET_HOME_DIR` (or
-/// `$PARADEV_HOME_DIR`), else `~/.paradev` and the older `~/.superset`,
-/// each read once however they link.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
     pub homes: Vec<PathBuf>,
 }
 
-/// One organization's databases.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrgPaths {
     pub id: String,
@@ -69,8 +46,6 @@ impl Paths {
         Self { homes: vec![home.to_path_buf()] }
     }
 
-    /// For a home folder, honouring the overrides as Superset does: the
-    /// `SUPERSET_` name wins over the `PARADEV_` one.
     pub fn for_home(home: &Path, superset_home: Option<&Path>, paradev_home: Option<&Path>) -> Self {
         if let Some(dir) = superset_home.or(paradev_home) {
             return Self::at(dir);
@@ -84,14 +59,11 @@ impl Paths {
         Self { homes }
     }
 
-    /// This machine's, from the environment.
     pub fn from_env(home: &Path) -> Self {
         let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
         Self::for_home(home, var("SUPERSET_HOME_DIR").as_deref(), var("PARADEV_HOME_DIR").as_deref())
     }
 
-    /// Every organization with a host database, once each: the first home
-    /// that has it wins.
     pub fn organizations(&self) -> Vec<OrgPaths> {
         let mut out: BTreeMap<String, OrgPaths> = BTreeMap::new();
         for home in &self.homes {
@@ -115,7 +87,6 @@ impl Paths {
     }
 }
 
-/// One organization's data.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Organization {
     pub id: String,
@@ -145,7 +116,6 @@ fn read_org(org: &OrgPaths) -> Result<Organization, String> {
     Ok(Organization { id: org.id.clone(), host_path: org.host.clone(), chat_path: org.chat.clone(), host, chat_version, chats })
 }
 
-/// Read every organization, or say why not.
 pub fn read(paths: &Paths) -> Result<Store, String> {
     let orgs = paths.organizations();
     if orgs.is_empty() {
@@ -154,25 +124,20 @@ pub fn read(paths: &Paths) -> Result<Store, String> {
     Ok(Store { orgs: orgs.iter().map(read_org).collect::<Result<_, _>>()? })
 }
 
-/// The workspace a chat or terminal ran in, unless its project was deleted.
 fn workspace<'a>(org: &'a Organization, id: &str) -> Result<Option<&'a store::Workspace>, ()> {
     let Some(workspace) = org.host.workspaces.get(id) else { return Ok(None) };
     let deleted = workspace.project.as_deref().and_then(|project| org.host.projects.get(project)).is_some_and(|project| project.deleted);
     if deleted { Err(()) } else { Ok(Some(workspace)) }
 }
 
-/// A chat Bridge can bring over: an agent Bridge runs, not in a deleted project.
 pub fn is_live(org: &Organization, chat: &Chat) -> bool {
     store::harness_of_chat(&chat.harness).is_some() && workspace(org, &chat.workspace).is_ok()
 }
 
-/// A terminal session Bridge can bring over: an agent Bridge runs that
-/// reported its session, not in a deleted project.
 pub fn binding_is_live(org: &Organization, binding: &store::Binding) -> bool {
     binding.native.is_some() && workspace(org, &binding.workspace).is_ok()
 }
 
-/// The folder a chat or terminal ran in.
 pub fn folder(org: &Organization, workspace_id: &str) -> Option<PathBuf> {
     workspace(org, workspace_id).ok().flatten().map(|workspace| workspace.path.clone())
 }
@@ -181,12 +146,10 @@ pub fn is_archived(org: &Organization, workspace_id: &str) -> bool {
     workspace(org, workspace_id).ok().flatten().is_some_and(|workspace| workspace.archived)
 }
 
-/// Every live chat, with its organization.
 pub fn chats(store: &Store) -> impl Iterator<Item = (&Organization, &Chat)> {
     store.orgs.iter().flat_map(|org| org.chats.iter().filter(move |chat| is_live(org, chat)).map(move |chat| (org, chat)))
 }
 
-/// Every live terminal session whose session no live chat already names.
 pub fn bindings(store: &Store) -> impl Iterator<Item = (&Organization, &store::Binding)> {
     let in_chats: HashSet<NativeSession> = chats(store).filter_map(|(_, chat)| chat.native.clone()).collect();
     store
@@ -196,16 +159,12 @@ pub fn bindings(store: &Store) -> impl Iterator<Item = (&Organization, &store::B
         .filter(move |(_, binding)| binding.native.as_ref().is_some_and(|native| !in_chats.contains(native)))
 }
 
-/// Every worktree workspace, once each, named by Superset's name. Archived
-/// when Superset archived it. Main checkouts and session folders are not.
 pub fn worktree_candidates(store: &Store) -> Vec<Candidate> {
     let mut by_path: BTreeMap<PathBuf, Candidate> = BTreeMap::new();
     for org in &store.orgs {
         for workspace in org.host.workspaces.values().filter(|workspace| workspace.kind == Kind::Worktree) {
             let Ok(Some(_)) = self::workspace(org, &workspace.id) else { continue };
             let project = workspace.project.as_deref().and_then(|project| org.host.projects.get(project));
-            // Before workspaces had a type (0017), the project's own checkout
-            // was one too: it is a project, not a workspace.
             if project.is_some_and(|project| project.root == workspace.path) {
                 continue;
             }
@@ -224,7 +183,6 @@ pub fn worktree_candidates(store: &Store) -> Vec<Candidate> {
     by_path.into_values().collect()
 }
 
-/// What detection shows for Superset.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Counts {
     pub chats: u64,
@@ -238,14 +196,10 @@ pub fn counts(store: &Store) -> Counts {
     Counts { chats: (chats(store).count() + bindings(store).count()) as u64, projects: projects.len() as u64, workspaces: workspaces as u64 }
 }
 
-/// How the live chats and terminal sessions come over.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChatPlan {
-    /// Read by the agent's own importer, from these files.
     pub native: BTreeSet<NativeSession>,
-    /// Superset's own copy, by `(organization, session id)`.
     pub copies: Vec<(String, String)>,
-    /// Terminal sessions whose transcript is gone: Superset keeps no copy.
     pub gone: usize,
 }
 
@@ -270,19 +224,14 @@ pub fn plan_chats(store: &Store, found: &HashSet<NativeSession>) -> ChatPlan {
     plan
 }
 
-/// Every native session the live chats and terminals name.
 pub fn wanted(store: &Store) -> BTreeSet<NativeSession> {
     chats(store).filter_map(|(_, chat)| chat.native.clone()).chain(bindings(store).filter_map(|(_, binding)| binding.native.clone())).collect()
 }
 
-/// Folders the agents' importers should also read: the Claude Code folder a
-/// terminal's transcript is in, and Superset's default Claude Code folder and
-/// Codex home.
 pub fn extra_roots(store: &Store) -> Vec<(&'static str, PathBuf)> {
     let mut out = BTreeSet::new();
     for org in &store.orgs {
         for transcript in org.host.bindings.iter().filter(|binding| binding.agent == "claude").filter_map(|binding| binding.transcript.as_deref()) {
-            // `<root>/projects/<folder>/<session>.jsonl`.
             let root = transcript.parent().and_then(Path::parent).filter(|projects| projects.file_name().is_some_and(|name| name == "projects")).and_then(Path::parent);
             if let Some(root) = root {
                 out.insert(("claude", root.to_path_buf()));
@@ -298,8 +247,6 @@ pub fn extra_roots(store: &Store) -> Vec<(&'static str, PathBuf)> {
     out.into_iter().collect()
 }
 
-/// Agent configurations you made: a custom agent, or one you gave an
-/// environment. Superset's seeded built-ins are not.
 pub fn own_configs(store: &Store) -> impl Iterator<Item = (&Organization, &AgentConfig)> {
     store
         .orgs
@@ -308,7 +255,6 @@ pub fn own_configs(store: &Store) -> impl Iterator<Item = (&Organization, &Agent
         .filter(|(_, config)| !config.env_names.is_empty() || config.preset.as_deref().is_none_or(|preset| preset.starts_with("custom")))
 }
 
-/// `<database>#<id>`: a chat in `chat.db`, or `agent-config:<id>` in `host.db`.
 pub fn source_ref(database: &Path, id: &str) -> String {
     format!("{}#{id}", database.to_string_lossy())
 }
@@ -341,13 +287,11 @@ fn artifact(reference: String, label: String, kind: CandidateKind, title: Option
     }
 }
 
-/// The job's work item for one copied chat.
 pub fn copy_artifact(org: &Organization, chat: &Chat) -> Option<DiscoveredArtifact> {
     let path = org.chat_path.as_ref()?;
     Some(artifact(source_ref(path, &chat.id), format!("Superset/{}", chat.id), CandidateKind::Conversation, chat.title.clone(), folder(org, &chat.workspace), chat.updated_at.clone()))
 }
 
-/// The job's work item for one agent configuration.
 pub fn config_artifact(org: &Organization, config: &AgentConfig) -> DiscoveredArtifact {
     artifact(
         source_ref(&org.host_path, &format!("{CONFIG_PREFIX}{}", config.id)),
@@ -359,7 +303,6 @@ pub fn config_artifact(org: &Organization, config: &AgentConfig) -> DiscoveredAr
     )
 }
 
-/// A discovery holding one batch of work, for preview and commit.
 pub fn job_discovery(roots: &[PathBuf], artifacts: Vec<DiscoveredArtifact>) -> DiscoveryResult {
     DiscoveryResult {
         discovery_id: format!("job_{}", uuid::Uuid::new_v4().simple()),
@@ -373,8 +316,6 @@ pub fn job_discovery(roots: &[PathBuf], artifacts: Vec<DiscoveredArtifact>) -> D
     }
 }
 
-/// Superset's copy of a chat: its conversation, title, archived state,
-/// folder, and the native identity it ran as.
 pub fn copy_chat(org: &Organization, chat: &Chat, items: &[Item], reference: &str) -> BundleChat {
     let entries = items
         .iter()
@@ -439,9 +380,6 @@ pub fn copy_chat(org: &Organization, chat: &Chat, items: &[Item], reference: &st
     }
 }
 
-/// An agent configuration as an inert setup item: never its values, and
-/// never a flag that switches its permission checks off. Superset keeps a
-/// command with shell syntax whole in `command`, so that is read too.
 pub fn config_setup(config: &AgentConfig, reference: &str) -> BundleSetup {
     use crate::import_flags::{program, strip_args, strip_command, warning};
     let mut agents: Vec<&str> = config.preset.iter().map(String::as_str).collect();
@@ -510,8 +448,6 @@ fn unsupported_candidate(artifact: &DiscoveredArtifact, discovery: &DiscoveryRes
     }
 }
 
-/// The organization a database reference names, if it is under an approved
-/// root: `<home>/host/<organization>/host.db` or `chat.db`.
 fn approved_org(approved: &[PathBuf], database: &Path) -> Result<OrgPaths, String> {
     let real = database.canonicalize().map_err(|error| format!("Superset's data is unavailable: {error}"))?;
     let named = real.file_name().is_some_and(|name| name == store::HOST_DB || name == store::CHAT_DB);
@@ -525,8 +461,6 @@ fn approved_org(approved: &[PathBuf], database: &Path) -> Result<OrgPaths, Strin
     Ok(OrgPaths { id, host, chat })
 }
 
-/// Every selected chat's copy and agent configuration, read into one bundle
-/// and lowered to candidates. Each organization is read once.
 fn preview_items(approved: &[PathBuf], artifacts: &[&DiscoveredArtifact], discovery: &DiscoveryResult) -> Result<Vec<ImportCandidate>, BridgeError> {
     let mut out = Vec::new();
     if artifacts.is_empty() {
@@ -659,7 +593,6 @@ impl ExternalHarnessImporter for SupersetImporter {
     }
 }
 
-/// What applying Superset's titles and archived state changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Overlay {
     pub titled: usize,
@@ -671,15 +604,12 @@ fn session_for(transaction: &rusqlite::Transaction<'_>, native_key: &str) -> Res
         .query_row("SELECT session_id FROM import_native_sessions WHERE native_key=?1", params![native_key], |row| row.get(0))
         .optional()
         .or_else(|error| match error {
-            // No import has run yet: the table does not exist.
             rusqlite::Error::SqliteFailure(_, Some(message)) if message.contains("no such table") => Ok(None),
             other => Err(other),
         })
         .map_err(BridgeError::from)
 }
 
-/// Give chats that came over through their agent's import Superset's title
-/// (unless renamed in Bridge since) and archived state. Never unarchives.
 pub fn overlay(db: &Connection, store: &Store) -> Result<Overlay, BridgeError> {
     let mut out = Overlay::default();
     let transaction = db.unchecked_transaction()?;

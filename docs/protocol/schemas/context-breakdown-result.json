@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "ContextBreakdownConversation": {
-      "description": "The projected conversation state behind the breakdown, computed from `SessionForest::active_branch` followed by `ContextProjector`. This is compacted context, not the uncompacted active token estimate.",
       "properties": {
         "contextPressure": {
           "format": "int64",
@@ -56,7 +55,6 @@
       "type": "object"
     },
     "ContextBreakdownDelta": {
-      "description": "Change since the previous valid compaction snapshot on the active branch. `null` on the result when no valid compaction exists yet.",
       "properties": {
         "boundaryEntryId": {
           "type": "string"
@@ -97,7 +95,6 @@
       "type": "object"
     },
     "ContextBreakdownOrigin": {
-      "description": "Where a breakdown segment's numbers come from. Every segment names its source so clients never have to guess attribution.",
       "enum": [
         "conversation",
         "promptCompilation",
@@ -106,7 +103,6 @@
       "type": "string"
     },
     "ContextBreakdownSegment": {
-      "description": "One bounded, source-labelled slice of a session's context.",
       "properties": {
         "bytes": {
           "format": "uint64",
@@ -117,7 +113,6 @@
           ]
         },
         "capped": {
-          "description": "True when a value was clamped to the observation bounds upstream.",
           "type": "boolean"
         },
         "itemCount": {
@@ -129,7 +124,6 @@
           ]
         },
         "method": {
-          "description": "Estimation method when `state` is `estimated`.",
           "type": [
             "string",
             "null"
@@ -145,7 +139,6 @@
           "$ref": "#/definitions/ContextBreakdownOrigin"
         },
         "reason": {
-          "description": "Why nothing could be observed when `state` is `unavailable`.",
           "type": [
             "string",
             "null"
@@ -174,7 +167,6 @@
       "type": "object"
     },
     "ContextBreakdownState": {
-      "description": "Availability of one segment, mirroring the adapter inventory provenance vocabulary. `unavailable` segments carry a reason and contribute nothing to totals.",
       "enum": [
         "reported",
         "measured",
@@ -184,7 +176,6 @@
       "type": "string"
     },
     "ContextBreakdownTotals": {
-      "description": "Sums over available segments only. A unit is `None` when no available segment observed it — absence is preserved instead of zero-filling.",
       "properties": {
         "bytes": {
           "format": "uint64",
@@ -210,7 +201,6 @@
           ]
         },
         "unavailableSources": {
-          "description": "How many returned segments are `unavailable` — segments, not distinct sources: one silent source contributes one entry per class it covers.",
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
@@ -222,7 +212,6 @@
       "type": "object"
     }
   },
-  "description": "`sessions/get_context_breakdown`'s result: a capped, stably ordered breakdown merging conversation projection, Bridge prompt accounting, and live adapter context observations. Every segment preserves its source and availability state; nothing is fabricated when a source cannot report.",
   "properties": {
     "compactionDelta": {
       "anyOf": [

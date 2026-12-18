@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "properties": {
     "recorded": {
-      "description": "Minutes newly stored by this call.",
       "format": "int64",
       "type": "integer"
     }

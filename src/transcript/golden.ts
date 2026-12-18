@@ -1,11 +1,3 @@
-/**
- * Loading the golden streams.
- *
- * Separate from `golden.test.ts` so the jsdom render test can use the same
- * fixtures without duplicating the hydration, and so neither test has to know
- * that a fixture is JSON on disk.
- */
-
 import acpOther from "./fixtures/acp-other.json";
 import claude from "./fixtures/claude.json";
 import codex from "./fixtures/codex.json";
@@ -34,7 +26,6 @@ interface RawFixtureEvent {
 
 const STREAMS: Record<GoldenHarness, unknown> = { claude, codex, cursor, opencode };
 
-/** One harness's turn, as `bridgeApi.onAgentEvent` would deliver it. */
 export function harnessStream(harness: GoldenHarness): AgentEvent[] {
   return fixtureStream(harness, STREAMS[harness] as RawFixtureEvent[]);
 }
@@ -65,25 +56,10 @@ export function reduceHarness(harness: GoldenHarness): ConversationItem[] {
   return reduceTranscript(harnessStream(harness).map(normalizeAgentEvent));
 }
 
-/**
- * The same turn, as the durable writer would have stored it.
- *
- * Mirrors `store::session_event_in_transaction`: only frames with
- * `sequence > 0` are persisted (transient deltas, progress and turn markers
- * carry `sequence: 0` and are never written to the forest); a
- * `message.completed` is rewritten to `user.message`/`assistant.message` by
- * role; every other kind is stored unchanged. The payload carries the raw
- * event's `itemId`, `role`, `status`, `title`, `text` and `data`, exactly the
- * fields `normalizeSessionEntry` reads back out.
- */
 export function durableEntries(harness: GoldenHarness): SessionEntry[] {
   return durableEntriesFrom(harness, harnessStream(harness));
 }
 
-/**
- * The same rule over any live stream, so a test that generates its frames
- * rather than loading them can still ask what the forest would hold.
- */
 export function durableEntriesFrom(sessionId: string, events: AgentEvent[]): SessionEntry[] {
   const entries: SessionEntry[] = [];
   let parentEntryId: string | null = null;

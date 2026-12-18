@@ -1,7 +1,3 @@
-//! Notes over an in-memory Bridge Cloud: two installs of one person meet
-//! only through page rooms and an owner's change feed, as on the real cloud
-//! (`cloud/src/page-room.ts`, `cloud/src/owner-catalog.ts`).
-
 use std::collections::BTreeMap;
 
 use base64::Engine;
@@ -18,7 +14,6 @@ const OWNER: &str = "owner-ana";
 #[derive(Default)]
 struct Room {
     owner: String,
-    /// seq, update_id, bytes, hlc, actor
     rows: Vec<(u64, String, Vec<u8>, String, String)>,
     head: u64,
     snapshot: Option<(u64, Vec<u8>)>,
@@ -27,15 +22,12 @@ struct Room {
 #[derive(Default)]
 struct FakeCloud {
     rooms: BTreeMap<String, Room>,
-    /// owner -> page -> (feed_seq, head_seq)
     feeds: BTreeMap<String, BTreeMap<String, (u64, u64)>>,
     feed_seq: BTreeMap<String, u64>,
-    /// owner, sha256 -> (mime, bytes)
     assets: BTreeMap<(String, String), (String, Vec<u8>)>,
     pending: BTreeMap<String, (String, String, String)>,
     images_off: bool,
     calls: BTreeMap<&'static str, usize>,
-    /// page -> requests for the agent open on it (A8)
     open_requests: BTreeMap<String, u64>,
 }
 
@@ -55,7 +47,6 @@ impl FakeCloud {
         self.feeds.entry(owner.to_owned()).or_default().insert(page.to_owned(), (at, head));
     }
 
-    /// Fold every row into one snapshot, as `PageRoom` compaction does.
     fn compact(&mut self, page: &str) {
         let room = self.rooms.get_mut(page).unwrap();
         let mut parts: Vec<Vec<u8>> = room.snapshot.take().map(|(_, bytes)| bytes).into_iter().collect();
@@ -217,14 +208,12 @@ fn two_installs_meet_through_the_cloud_and_merge_offline_edits() {
     assert_eq!(report.pulled_pages, 1);
     assert_eq!(body(&b, &page), "alpha");
     assert_eq!(b.read(&page).unwrap().note.title.as_deref(), Some("Plan"));
-    // Pulled rows are logged under the cloud, so they never go back up.
     let from_cloud: i64 = b.with_db(|db| Ok(db.query_row("SELECT COUNT(*) FROM page_updates WHERE page_id=?1 AND device_id='cloud'", params![page], |row| row.get(0))?)).unwrap();
     assert!(from_cloud > 0);
     let pushes = cloud.calls("push");
     sync(&b, &mut cloud);
     assert_eq!(cloud.calls("push"), pushes, "nothing of B's own to send");
 
-    // Both edit while apart; each change survives on both.
     write(&a, &page, "alpha\n\nfrom a", "person");
     write(&b, &page, "beta\n\nalpha", "person");
     sync(&a, &mut cloud);
@@ -241,8 +230,6 @@ fn a_shared_copy_moves_into_its_owners_space_once_that_space_syncs_here() {
     let mut cloud = FakeCloud::default();
     let page = create(&a, "Plan", "alpha");
     sync(&a, &mut cloud);
-    // B edits the page as a shared page's copy (A5b) before its owner's
-    // space syncs there.
     let shared = b.shared_space().unwrap();
     assert_eq!(b.shared_space().unwrap(), shared, "one shared space");
     let mirror = SpaceTarget { space: shared.clone(), owner_id: OWNER.into() };
@@ -283,7 +270,6 @@ fn a_feed_row_with_open_requests_names_its_page_without_a_pull() {
     let mut cloud = FakeCloud::default();
     let page = create(&a, "Plan", "alpha");
     sync(&a, &mut cloud);
-    // A request moves the feed and not the head.
     cloud.open_requests.insert(page.clone(), 1);
     let head = cloud.rooms[&page].head;
     cloud.bump(OWNER, &page, head);
@@ -311,7 +297,6 @@ fn many_small_edits_go_up_merged_and_a_compacted_page_arrives_whole() {
     sync(&b, &mut cloud);
     assert_eq!(body(&b, &page), text);
     assert_eq!(cloud.calls("state"), 1);
-    // A later edit arrives on top of the snapshot.
     write(&a, &page, &format!("{text}\n\nlast"), "person");
     sync(&a, &mut cloud);
     sync(&b, &mut cloud);
@@ -335,8 +320,6 @@ fn local_links_and_chat_ids_never_reach_the_cloud() {
     assert_eq!((note.workspace_id, note.session_ids.len()), (None, 0));
 }
 
-/// Shared rows as an older Bridge wrote them, with the project and chats in
-/// the shared document, then moved out as v6 did.
 fn add_legacy_rows(notes: &NotesService, page: &str, moved_out: bool) {
     use yrs::updates::decoder::Decode;
     use yrs::{Map, ReadTxn, Transact};
@@ -395,7 +378,6 @@ fn a_page_from_before_v6_goes_up_once_as_a_clean_baseline() {
     assert!(!contains(&bytes, "ws-legacy-zz") && !contains(&bytes, "chat-legacy-1"));
     sync(&b, &mut cloud);
     assert_eq!(body(&b, &page), "ship it");
-    // Later edits go as ordinary rows.
     write(&a, &page, "ship it now", "person");
     sync(&a, &mut cloud);
     sync(&b, &mut cloud);
@@ -444,7 +426,6 @@ fn images_go_up_once_per_owner_and_come_down_checked() {
     assert_eq!(B64.decode(read.data).unwrap(), png);
     assert!(body(&b, &page).contains(&asset.path));
 
-    // No image storage: the page still syncs and the report says why.
     let (_c_dir, c) = service();
     let mut bare = FakeCloud { images_off: true, ..FakeCloud::default() };
     let part = c.put_asset_part(None, &B64.encode(&png)).unwrap();
@@ -464,22 +445,17 @@ fn images_that_missed_a_pass_follow_without_an_edit() {
     create(&a, "Pictures", &format!("![a]({})", asset.path));
     create(&a, "More pictures", &format!("![a]({})", asset.path));
 
-    // The text reaches Cloud, the image does not; a refused Cloud is asked
-    // once per pass, not once per page.
     sync(&a, &mut cloud);
     assert_eq!(cloud.calls("presign"), 1);
     sync(&a, &mut cloud);
     assert_eq!(cloud.calls("presign"), 2);
 
-    // The reader gets the page without its image and keeps asking.
     sync(&b, &mut cloud);
     assert!(b.read_asset(&asset.path).is_err());
     sync(&b, &mut cloud);
     let asked = cloud.calls("asset");
     assert!(asked >= 2, "the missing image is asked for again: {asked}");
 
-    // Image storage comes back: the writer uploads with no edit, the reader
-    // fetches it, and then both go quiet.
     cloud.images_off = false;
     sync(&a, &mut cloud);
     assert_eq!(cloud.assets.len(), 1);
@@ -532,9 +508,7 @@ fn targets_bind_the_personal_space_and_make_team_and_admin_org_spaces() {
     assert_eq!(targets[0].space, notes.space());
     let kinds: Vec<String> = notes.spaces().unwrap().into_iter().map(|space| space.kind).collect();
     assert_eq!(kinds, ["personal", "team", "org"]);
-    // Again: the same spaces. Then the team membership ends: its space goes.
     assert_eq!(notes_targets(&notes, &owners, &owners).unwrap(), targets);
-    // Seed sync watermarks for the team space and confirm dropping it clears them.
     let team_space = targets[1].space.clone();
     notes
         .with_db(|db| {
@@ -567,11 +541,7 @@ fn error_line_counts_pages() {
     assert_eq!(error_line(&[("p".into(), "Why.".into()), ("q".into(), "Other.".into())]).unwrap(), "2 pages did not sync. Why.");
 }
 
-/// Bytes Yjs wrote (`cloud/test/yjs-interop.test.ts` makes the same doc):
-/// the Worker's runtime and this one read each other's updates.
 const FROM_YJS: &str = "AQKSIQAEAQRib2R5DmhlbGxvIGZyb20geWpzKAEFcHJvcHMFdGl0bGUBdwtNYWRlIGluIHlqcwA=";
-/// Bytes yrs writes for "hello from yrs" with client id 4243, checked by
-/// that test with Yjs.
 pub(crate) const FROM_YRS: &str = "AQGTIQAEAQRib2R5DmhlbGxvIGZyb20geXJzAA==";
 
 #[test]
@@ -582,7 +552,6 @@ fn yrs_and_yjs_read_each_others_updates() {
     let page = doc::PageDoc::new();
     page.apply_scoped(doc::Scope::Shared, &bytes).unwrap();
     assert_eq!(page.body(), "hello from yjs");
-    // And the merged form the Worker's compaction writes.
     let merged = yrs::merge_updates_v1([bytes.as_slice(), B64.decode(FROM_YRS).unwrap().as_slice()]).unwrap();
     let both = yrs::Doc::new();
     let text = both.get_or_insert_text("body");

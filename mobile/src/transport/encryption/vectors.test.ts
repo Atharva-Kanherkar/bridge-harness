@@ -1,6 +1,4 @@
 /// <reference types="node" />
-// The golden vectors the Mac's crate generates (testing/phone-link/vectors.json):
-// the phone must produce and accept exactly the same bytes.
 
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
@@ -163,7 +161,6 @@ describe.each(vectors.handshakes)('handshake vector: $name', (vector) => {
     expect(keyRequest).toEqual(vector.auth.deviceKeyRequest)
     expect(toHex(hashTicket(vector.auth.ticket) ?? new Uint8Array())).toBe(vector.auth.ticketHashHex)
 
-    // The Mac-side checks accept the Rust-signed messages.
     const parsed = parseAuthRequest(JSON.stringify(vector.auth.ticketRequest))
     expect(parsed?.method).toBe('ticket')
     const proof = fromBase64(ticketRequest.proof, 64)

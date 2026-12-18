@@ -1,9 +1,6 @@
 import AppKit
 
-/// Key presses and clicks in every app, through a session event tap. Needs
-/// Accessibility. Bridge's own synthetic events carry a marker and pass.
 final class KeyTap {
-    /// A key: return true to swallow it.
     var onKey: (KeyStroke, CGEvent) -> Bool = { _, _ in false }
     var onClick: () -> Void = {}
     private var tap: CFMachPort?
@@ -77,7 +74,6 @@ final class KeyTap {
             control: flags.contains(.maskControl))
     }
 
-    /// The same reduction for an AppKit event (the practice field's local monitor).
     static func stroke(_ event: NSEvent) -> KeyStroke {
         let flags = event.modifierFlags
         let kind: KeyStroke.Kind

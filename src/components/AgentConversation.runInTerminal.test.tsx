@@ -9,8 +9,6 @@ import { asWireKind } from "../transcript/wire";
 import { MOCK_OUTGOING_ID, resetMockOutgoing } from "../outgoingMock";
 import type { AgentEvent } from "../types";
 
-// Contract: testing/feat-run-in-terminal.md §Functional Behavior. Run is a
-// command the agent offers the person, so only the agent's own reply has it.
 it("offers Run in the agent's reply but not in a thought or a draft for someone else", async () => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   MotionGlobalConfig.skipAnimations = true;

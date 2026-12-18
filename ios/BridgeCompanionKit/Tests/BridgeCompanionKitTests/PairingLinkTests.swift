@@ -12,7 +12,6 @@ func link(_ query: String) -> URL {
 }
 
 @Test func readsTheLinkTheMacShows() throws {
-    // As `bridge-core/src/companion/cloud.rs` builds it.
     let url = link("v=1&cloud=https%3A%2F%2Fbridge-cloud.agentclash.dev&hub=\(hub)&code=\(code)")
     let pairing = try #require(PairingLink(url: url))
     #expect(pairing.cloud.absoluteString == "https://bridge-cloud.agentclash.dev")

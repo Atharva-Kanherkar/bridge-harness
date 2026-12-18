@@ -1,6 +1,3 @@
-//! The `memory` collection (opt-in "About me" memory sync) between two Macs
-//! through the fake Cloud API.
-
 use super::*;
 use crate::cloud_sync::memory::Memory;
 use crate::events::CoreEvent;
@@ -16,7 +13,6 @@ use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, Connection};
 use std::collections::BTreeSet;
 
-/// One Mac with the `memory` collection enabled for `person`.
 struct Mac {
     _dir: tempfile::TempDir,
     core: Arc<BridgeCore>,
@@ -131,7 +127,6 @@ fn resolved_memory_model() -> MemoryModelSettings {
     }
 }
 
-/// Every row of a table as text, sorted.
 fn dump(db: &Connection, table: &str) -> Vec<Vec<String>> {
     let mut statement = db.prepare(&format!("SELECT * FROM {table}")).unwrap();
     let width = statement.column_count();
@@ -170,7 +165,6 @@ fn migration_119_adds_memory_triggers_and_synced_from_remote() {
         triggers,
         ["sync_log_memory_delete", "sync_log_memory_insert", "sync_log_memory_update"]
     );
-    // An existing install upgrading starts with `memory` off and an empty outbox.
     let dir = tempfile::tempdir().unwrap();
     let core = Arc::new(BridgeCore::for_tests(dir.path()));
     {
@@ -209,11 +203,9 @@ fn memory_change_log_catches_writes_and_ignores_local_only_columns() {
     assert!(memory_changes(&db).iter().any(|(id, _)| id == &saved.id));
 
     let after_save = store::latest_change(&db, "memory").unwrap();
-    // Local-only usage stamp (`last_used_at`) logs nothing.
     memory_retention::stamp_used(&db, [saved.id.as_str()], Utc::now()).unwrap();
     assert_eq!(store::latest_change(&db, "memory").unwrap(), after_save);
 
-    // Local-only columns (`confidence_bps`, `rationale`, `expires_at`) log nothing.
     db.execute(
         "UPDATE memory_records SET confidence_bps=9500, rationale='local note', expires_at='2099-01-01T00:00:00Z' WHERE id=?1",
         params![saved.id],
@@ -221,7 +213,6 @@ fn memory_change_log_catches_writes_and_ignores_local_only_columns() {
     .unwrap();
     assert_eq!(store::latest_change(&db, "memory").unwrap(), after_save);
 
-    // Taste writes and non-account scopes log nothing for `memory`.
     memory_ledger::save_taste_rule(&db, ACCOUNT_MEMORY_SCOPE, "review_prefer", "Keep functions short", None).unwrap();
     db.execute(
         "INSERT INTO memory_records(id, scope_key, kind, body, provenance, status, valid_from, created_at, updated_at, layer)
@@ -231,7 +222,6 @@ fn memory_change_log_catches_writes_and_ignores_local_only_columns() {
     .unwrap();
     assert_eq!(store::latest_change(&db, "memory").unwrap(), after_save);
 
-    // Approve, supersede, conflict group, retire, and forget all log for `memory`.
     let proposal = memory_ledger::insert_proposal(
         &db,
         ACCOUNT_MEMORY_SCOPE,
@@ -274,7 +264,6 @@ fn memory_change_log_catches_writes_and_ignores_local_only_columns() {
 #[test]
 fn memories_converge_save_approve_edit_retire_and_forget() {
     let (cloud, a, b) = two_macs();
-    // 1) Explicit save and approved proposal.
     let pinned = a.save("Use Tailwind CSS v4 only", Some("constraint"));
     let proposed = memory_ledger::insert_proposal(
         &a.db(),
@@ -294,7 +283,6 @@ fn memories_converge_save_approve_edit_retire_and_forget() {
     assert_eq!(b.record(&approved.id).unwrap().body, "I work on Bridge desktop");
     assert_eq!(b.active_memories().len(), 2);
 
-    // 2) Supersede (edit) preserves walkable as-of history across Macs.
     let before_edit = DateTime::parse_from_rfc3339(&pinned.valid_from).unwrap().with_timezone(&Utc)
         + Duration::milliseconds(1);
     std::thread::sleep(std::time::Duration::from_millis(5));
@@ -314,7 +302,6 @@ fn memories_converge_save_approve_edit_retire_and_forget() {
     assert!(as_of_after.records.iter().any(|record| record.id == edited.id));
     assert!(!as_of_after.records.iter().any(|record| record.id == pinned.id));
 
-    // 3) Retire lands in Retired on Mac B and is restorable.
     let retire_at = (Utc::now() + Duration::seconds(2)).to_rfc3339();
     assert!(memory_ledger::retire(&a.db(), &approved.id, &retire_at).unwrap());
     a.sync(&cloud);
@@ -325,7 +312,6 @@ fn memories_converge_save_approve_edit_retire_and_forget() {
     assert_eq!(restored.status, "active");
     assert_eq!(restored.body, "I work on Bridge desktop");
 
-    // 4) Forget removes from active, FTS search, and as-of reads on Mac B.
     memory_ledger::forget(&a.db(), &edited.id).unwrap();
     a.sync(&cloud);
     b.sync(&cloud);
@@ -455,8 +441,6 @@ fn memory_payload_contains_no_session_rationale_evidence_path_or_token() {
     ] {
         assert!(!raw.contains(forbidden), "payload leaked {forbidden}: {raw}");
     }
-    // The confidence and the outcome score are numbers, so they are checked as
-    // values: their digits can turn up inside a timestamp's fractional seconds.
     for forbidden in [9100.0, 4.5] {
         assert!(!holds_number(&payload, forbidden), "payload leaked {forbidden}: {raw}");
     }
@@ -480,16 +464,12 @@ fn a_timestamp_with_the_forbidden_digits_is_not_a_leak() {
     assert!(holds_number(&serde_json::json!({ "outcome_score": 4.5 }), 4.5));
     assert!(holds_number(&serde_json::json!({ "nested": ["9100"] }), 9100.0));
 
-    // Random timestamps, many with the forbidden digits in their fractional
-    // seconds, never count; the number buried at a random depth always does.
     let mut seed: u64 = 0x5eed;
     let mut next = |n: u64| {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         (seed >> 33) % n
     };
     for _ in 0..5000 {
-        // Seconds ending in 4 then a fraction starting with 5 spell "4.5", as
-        // in the run that failed ("…:24.557…").
         let (second, fraction) = match next(3) {
             0 => (4 + 10 * next(6), format!("5{:08}", next(100_000_000))),
             1 => (next(60), format!("{:02}9100{:03}", next(100), next(1000))),
@@ -520,7 +500,6 @@ fn applied_memory_is_not_pushed_back() {
     assert_eq!(b.outbox(), 0);
     assert_eq!(cloud.records(&owner_of("ana")).get(&mem.id).unwrap().rev, 1);
 
-    // Retiring on A and pulling on B also produces zero echoes.
     let retire_at = (Utc::now() + Duration::seconds(2)).to_rfc3339();
     assert!(memory_ledger::retire(&a.db(), &mem.id, &retire_at).unwrap());
     a.sync(&cloud);
@@ -543,8 +522,6 @@ fn pulled_memory_joins_local_conflict_group_and_closes_local_active() {
         &Utc::now().to_rfc3339(),
     )
     .unwrap();
-    // B has a local active memory in `primary_editor`; A writes a newer active
-    // member in the same conflict group and pushes it first.
     std::thread::sleep(std::time::Duration::from_millis(5));
     let newer_a = a.save("Primary editor is Neovim", Some("preference"));
     memory_ledger::assign_conflict_group(
@@ -557,7 +534,6 @@ fn pulled_memory_joins_local_conflict_group_and_closes_local_active() {
     .unwrap();
     a.sync(&cloud);
 
-    // B pulls A's active member in `primary_editor`: B's older local active member closes contiguously.
     b.sync(&cloud);
     let closed_b = b.record(&local_b.id).unwrap();
     let pulled_a = b.record(&newer_a.id).unwrap();
@@ -570,7 +546,6 @@ fn pulled_memory_joins_local_conflict_group_and_closes_local_active() {
     assert_eq!(superseded_by.as_deref(), Some(newer_a.id.as_str()));
     assert_eq!(pulled_a.status, "active");
 
-    // FTS search and memory packet on B see only Neovim, not Vim.
     let search_vim = memory_ledger::search(&b.db(), ACCOUNT_MEMORY_SCOPE, "Vim", None, 0).unwrap();
     assert!(!search_vim.iter().any(|r| r.id == local_b.id));
     let search_neovim = memory_ledger::search(&b.db(), ACCOUNT_MEMORY_SCOPE, "Neovim", None, 0).unwrap();
@@ -582,7 +557,6 @@ fn pulled_memory_joins_local_conflict_group_and_closes_local_active() {
     assert!(packet.text.contains("Neovim"));
     assert!(!packet.text.contains("Primary editor is Vim"));
 
-    // B's closure propagates back to A so both Macs converge.
     b.sync(&cloud);
     a.sync(&cloud);
     assert_eq!(a.record(&local_b.id).unwrap().status, "superseded");
@@ -604,7 +578,6 @@ fn pulled_memory_over_scope_budget_refuses_without_evicting() {
     .unwrap();
     assert!(memory_consolidation::scope_full(&b.db(), ACCOUNT_MEMORY_SCOPE).unwrap());
 
-    // A creates a brand-new unrelated active memory that would overflow B's budget of 1.
     let overflow = a.save("I drink espresso", Some("preference"));
     a.sync(&cloud);
     b.sync(&cloud);
@@ -616,8 +589,6 @@ fn pulled_memory_over_scope_budget_refuses_without_evicting() {
     assert!(err.contains("1 of 1"), "{err}");
     assert!(cloud.records(&owner_of("ana")).contains_key(&overflow.id), "cloud record left intact");
 
-    // On a page containing BOTH another overflow and a conflict-group replacement (does not grow scope),
-    // the overflow is refused while the replacement applies cleanly.
     let overflow2 = json!({
         "kind": "fact",
         "body": "Another overflow",
@@ -655,20 +626,16 @@ fn pulled_memory_over_scope_budget_refuses_without_evicting() {
     assert_eq!(b.record("retired_hist").unwrap().status, "expired", "retired record allowed at budget");
     assert_eq!(memory_consolidation::held_records(&b.db(), ACCOUNT_MEMORY_SCOPE).unwrap(), 1);
 
-    // Another pass while still full keeps the budget error visible instead of clearing it.
     b.sync(&cloud);
     assert!(b.record(&overflow.id).is_none());
     assert!(b.error("ana").is_some(), "budget refusal stays visible while deferred memories wait");
 
-    // Forgetting the active memory opens one slot: `overflow` arrives on the next pass,
-    // while `overflow_2` stays deferred until more space opens.
     memory_ledger::forget(&b.db(), "replace_city").unwrap();
     b.sync(&cloud);
     assert_eq!(b.record(&overflow.id).unwrap().status, "active", "deferred overflow memory arrives once space opens");
     assert!(b.record("overflow_2").is_none(), "second overflow still waits at budget 1");
     assert!(b.error("ana").is_some());
 
-    // Raising max_records lets `overflow_2` arrive and clears the collection error.
     memory_consolidation::update_settings(&b.db(), ACCOUNT_MEMORY_SCOPE, "off", Some(2), None, None).unwrap();
     b.sync(&cloud);
     assert_eq!(b.record("overflow_2").unwrap().status, "active", "second overflow arrives after budget raised");
@@ -777,8 +744,6 @@ fn pulled_memory_never_triggers_dream_or_consolidation_and_stays_out_of_dream_re
     assert!(!memory_consolidation::enqueue_when_full(&b.db(), now, &model).unwrap());
     assert!(memory_dream::dream_records(&b.db(), ACCOUNT_MEMORY_SCOPE).unwrap().is_empty());
 
-    // Record a settled dream in the past, then pull a third memory (after raising budget) and verify
-    // dream triggers still ignore pulled rows while including a newly created local memory.
     memory_consolidation::update_settings(&b.db(), ACCOUNT_MEMORY_SCOPE, "propose", Some(5), None, None).unwrap();
     let settled_at = (now - Duration::hours(24)).to_rfc3339();
     b.db()
@@ -795,7 +760,6 @@ fn pulled_memory_never_triggers_dream_or_consolidation_and_stays_out_of_dream_re
     assert!(!memory_consolidation::changed_since_last_dream(&b.db(), ACCOUNT_MEMORY_SCOPE).unwrap());
     assert!(!memory_consolidation::enqueue_nightly(&b.db(), &now, &model).unwrap());
 
-    // A local memory on B IS seen by `changed_since_last_dream` and `dream_records`, while m1/m2/m3 stay excluded.
     let local = b.save("Local memory on B", Some("preference"));
     assert!(memory_consolidation::changed_since_last_dream(&b.db(), ACCOUNT_MEMORY_SCOPE).unwrap());
     let dream_ids: Vec<String> = memory_dream::dream_records(&b.db(), ACCOUNT_MEMORY_SCOPE)
@@ -879,7 +843,6 @@ fn sweep_unused_ignores_pulled_memories_and_only_origin_retires_them() {
     assert_eq!(b.outbox(), 0);
     assert_eq!(store::latest_change(&b.db(), "memory").unwrap(), changes_before);
 
-    // An origin Mac's own 100-day-old model_proposal memory STILL retires locally and syncs.
     let prop = memory_ledger::insert_proposal(
         &a.db(),
         ACCOUNT_MEMORY_SCOPE,
@@ -932,8 +895,6 @@ fn origin_mac_memory_stays_dreamable_after_repeat_syncs_and_remote_updates() {
         .unwrap();
     assert_eq!(flag, 0);
 
-    // Even when Mac B updates metadata (conflict_group) on Mac A's memory and A pulls it back,
-    // A still owns the row (`synced_from_remote=0`) so it stays eligible for dreaming on A.
     b.sync(&cloud);
     let on_b = b.record(&saved.id).unwrap();
     memory_ledger::assign_conflict_group(
@@ -1154,7 +1115,6 @@ proptest::proptest! {
     }
 }
 
-/// An active memory this Mac keeps for a project, not for the account.
 fn insert_project_memory(db: &Connection, id: &str, body: &str) {
     db.execute(
         "INSERT INTO memory_records(id, scope_key, kind, body, provenance, status, valid_from, created_at, updated_at, layer)
@@ -1190,8 +1150,6 @@ fn pulled_memory_never_moves_overwrites_forgets_or_links_another_scopes_row() {
     insert_project_memory(&b.db(), "proj_gone", "Repo targets Node 20");
     assert_eq!(memory_consolidation::held_records(&b.db(), ACCOUNT_MEMORY_SCOPE).unwrap(), 1);
 
-    // At a full account budget, a pull sharing the project row's id must not
-    // move it into the account scope, and a tombstone must not forget one.
     let owner = owner_of("ana");
     cloud.seed_in(&owner, "memory", "proj_mem", "account", account_memory("Overwrite the project memory", "2026-11-02T00:00:00Z"));
     cloud.seed_in(&owner, "memory", "proj_gone", "account", account_memory("Soon gone", "2026-11-02T00:00:00Z"));
@@ -1211,8 +1169,6 @@ fn pulled_memory_never_moves_overwrites_forgets_or_links_another_scopes_row() {
     let error = b.error("ana").expect("the collision is shown on the collection");
     assert!(error.contains("same id"), "{error}");
 
-    // With room to spare, an account memory that names the project row as its
-    // predecessor leaves that row active and unlinked.
     memory_consolidation::update_settings(&b.db(), ACCOUNT_MEMORY_SCOPE, "off", Some(5), None, None).unwrap();
     let mut successor = account_memory("Repo uses yarn now", "2026-11-03T00:00:00Z");
     successor["supersedes"] = json!("proj_mem");

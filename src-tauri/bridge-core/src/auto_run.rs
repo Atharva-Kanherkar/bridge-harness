@@ -1,13 +1,3 @@
-//! Auto mode chat lifecycle and human plan-approval gate.
-//!
-//! An Auto mode chat shares the normal Bridge session table (`kind = 'direct'`
-//! or `'orchestrator'`) and runs with `auto_mode = 1`. Submitting a goal stops
-//! in [`AutoRunState::AwaitingPlanApproval`] with a persisted
-//! [`AutoPlanProposal`] so no mutating tool or sandbox starts until the human
-//! clicks **Approve & Run**. Once approved, `auto_non_interactive` flips to
-//! `true` and the run moves to [`AutoRunState::Running`] for unattended
-//! downstream execution.
-
 use std::sync::Arc;
 
 use bridge_protocol::messages::WorkspaceSessionKind;
@@ -27,32 +17,22 @@ use crate::model::{AgentEvent, Session};
 use crate::runtime::BridgeCore;
 use crate::store;
 
-/// Durable event kinds written to `session_entries` for Auto mode plans.
 pub const EVENT_PLAN_PLANNING: &str = "auto.plan_planning";
 pub const EVENT_PLAN_PROPOSED: &str = "auto.plan_proposed";
 pub const EVENT_PLAN_FAILED: &str = "auto.plan_failed";
 pub const EVENT_PLAN_APPROVED: &str = "auto.plan_approved";
 pub const EVENT_RUN_CANCELLED: &str = "auto.run_cancelled";
-/// The end of an approved run: `status` is `completed` or `failed` on the host
-/// path (the sandbox path also writes `timed_out` and `cancelled`).
 pub const EVENT_RUN_COMPLETED: &str = "auto.run_completed";
 
-/// Failure text when the user stops an in-flight read-only planning turn.
 pub const PLANNING_STOPPED: &str = "Planning stopped. Send a message or retry to draft a plan.";
 
-/// Failure text when the harness process ends while the run is still going.
 pub const HARNESS_EXITED: &str = "The harness exited before the run finished.";
-/// Failure text for a run Bridge finds still going when it starts.
 pub const INTERRUPTED_AT_CLOSE: &str = "Interrupted when Bridge closed.";
 
-/// Outcome of inspecting a `submit_input` call against an Auto mode session.
 #[derive(Debug)]
 pub enum AutoSubmitOutcome {
-    /// Normal chat (`auto_mode = 0`): caller proceeds unchanged.
     NotAuto,
-    /// Auto chat already past the planning gate (`running`, `verifying`, or terminal).
     Passthrough(AutoRunState),
-    /// Handled inside the planning / revision gate without launching an adapter.
     Handled {
         session: Session,
         proposal: AutoPlanProposal,
@@ -60,7 +40,6 @@ pub enum AutoSubmitOutcome {
     },
 }
 
-/// Core mutation output for `approve`, `revise`, and `cancel`.
 #[derive(Debug)]
 pub struct AutoActionOutcome {
     pub session: Session,
@@ -68,7 +47,6 @@ pub struct AutoActionOutcome {
     pub events: Vec<AgentEvent>,
 }
 
-/// Encode [`AutoRunState`] for `sessions.auto_run_state`.
 pub fn state_to_storage(state: AutoRunState) -> &'static str {
     match state {
         AutoRunState::Planning => "planning",
@@ -81,7 +59,6 @@ pub fn state_to_storage(state: AutoRunState) -> &'static str {
     }
 }
 
-/// Decode `sessions.auto_run_state`. Unknown values return `None`.
 pub fn state_from_storage(value: &str) -> Option<AutoRunState> {
     match value {
         "planning" => Some(AutoRunState::Planning),
@@ -95,7 +72,6 @@ pub fn state_from_storage(value: &str) -> Option<AutoRunState> {
     }
 }
 
-/// True for states that accept no further transitions.
 pub fn is_terminal(state: AutoRunState) -> bool {
     matches!(
         state,
@@ -103,18 +79,10 @@ pub fn is_terminal(state: AutoRunState) -> bool {
     )
 }
 
-/// True for states that can still be cancelled by the human.
 pub fn is_active(state: AutoRunState) -> bool {
     !is_terminal(state)
 }
 
-/// Enforce the Auto mode state machine:
-///
-/// Immediate runs start `Planning -> Running -> Verifying -> Completed | Failed | Cancelled`.
-/// Legacy plan-gated runs also support `Planning -> AwaitingPlanApproval -> Running`
-/// (with `AwaitingPlanApproval -> Planning` for revisions). Self-fix verification
-/// loops `Verifying -> Running`. Any active state may transition to `Failed` or
-/// `Cancelled`.
 pub fn can_transition(from: AutoRunState, to: AutoRunState) -> bool {
     match (from, to) {
         (AutoRunState::Planning, AutoRunState::Running) => true,
@@ -192,9 +160,6 @@ fn schema_installed(connection: &Connection) -> Result<bool, BridgeError> {
     Ok(has_runs_table)
 }
 
-/// Install the Auto mode columns on `sessions`, the `auto_plan_proposals`
-/// table, and the `auto_runs` table. Read-only when already present so
-/// concurrent openers never contend on a write lock.
 pub(crate) fn install_store(connection: &mut Connection) -> Result<(), BridgeError> {
     if schema_installed(connection)? {
         return Ok(());
@@ -260,8 +225,6 @@ pub(crate) fn install_store(connection: &mut Connection) -> Result<(), BridgeErr
     Ok(())
 }
 
-/// Persisted metadata for an Auto sandbox run, enabling follow-up resumption
-/// on the same task branch, cached snapshot digest, and pull request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutoRunRecord {
     pub run_id: String,
@@ -280,7 +243,6 @@ pub struct AutoRunRecord {
     pub updated_at: String,
 }
 
-/// Inserts or updates one row in `auto_runs`.
 pub fn upsert_auto_run(db: &Connection, record: &AutoRunRecord) -> Result<(), BridgeError> {
     let pr_number = record.pr_number.and_then(|n| i64::try_from(n).ok());
     db.execute(
@@ -321,7 +283,6 @@ pub fn upsert_auto_run(db: &Connection, record: &AutoRunRecord) -> Result<(), Br
     Ok(())
 }
 
-/// Loads the most recently created `auto_runs` record for `session_id`.
 pub fn latest_auto_run(
     db: &Connection,
     session_id: &str,
@@ -359,7 +320,6 @@ pub fn latest_auto_run(
     .map_err(Into::into)
 }
 
-/// Classify a free-text Auto goal into a default [`AutoGoalKind`].
 pub fn infer_goal_kind(goal: &str) -> AutoGoalKind {
     let lower = goal.to_ascii_lowercase();
     if [
@@ -459,9 +419,6 @@ fn evidence_req(
     }
 }
 
-/// Default structured deliverables, typed evidence requests, and resource
-/// limits proposed for a goal kind. Evidence requests are editable by the
-/// human before approval and are never Bridge-enforced verification gates.
 pub fn default_goal_spec(
     goal: &str,
     goal_kind: AutoGoalKind,
@@ -534,8 +491,6 @@ pub fn default_goal_spec(
     }
 }
 
-/// Validate that every workspace-relative deliverable path in `spec` stays
-/// contained inside the workspace root.
 pub fn validate_goal_spec(spec: &AutoGoalSpec) -> Result<(), BridgeError> {
     for deliverable in &spec.deliverables {
         if let Some(path) = deliverable.path.as_deref() {
@@ -588,8 +543,6 @@ fn spec_from_legacy_checklist(checklist: Vec<String>) -> AutoGoalSpec {
     }
 }
 
-/// Build a structured plan proposal for a goal (and any accumulated revision
-/// feedback). No files are modified and no sandbox or provider process starts.
 pub fn build_plan_proposal(
     goal: &str,
     feedback_history: &[String],
@@ -801,9 +754,6 @@ fn build_model_evidence(
         .collect()
 }
 
-/// Parse a structured [`AutoPlanProposal`] from the model's read-only planning
-/// turn reply. Returns a user-facing reason when the output is missing,
-/// malformed, or empty so the run stays retryable in `Planning`.
 pub fn parse_model_plan(
     assistant_text: &str,
     goal: &str,
@@ -978,7 +928,6 @@ fn read_feedback_history(db: &Connection, session_id: &str) -> Result<Vec<String
     Ok(rows)
 }
 
-/// Read the latest persisted [`AutoPlanProposal`] for a session, if any.
 pub fn latest_proposal(
     db: &Connection,
     session_id: &str,
@@ -1207,9 +1156,6 @@ fn load_session_required(db: &Connection, session_id: &str) -> Result<Session, B
         .ok_or_else(|| BridgeError::Invalid(format!("Unknown session {session_id}")))
 }
 
-/// Persist an explicit [`AutoPlanProposal`] for a session currently in
-/// [`AutoRunState::Planning`], transitioning it to
-/// [`AutoRunState::AwaitingPlanApproval`].
 pub fn propose_plan(
     db: &Connection,
     session_id: &str,
@@ -1239,9 +1185,6 @@ pub fn propose_plan(
     })
 }
 
-/// Handle a user message submitted to an Auto mode session while in
-/// [`AutoRunState::Planning`] (initial goal) or
-/// [`AutoRunState::AwaitingPlanApproval`] (inline plan revision).
 pub fn submit_goal_or_revision(
     db: &Connection,
     session_id: &str,
@@ -1317,9 +1260,6 @@ pub fn submit_goal_or_revision(
     }
 }
 
-/// Request changes to the currently active pending plan proposal. Transitions
-/// `AwaitingPlanApproval -> Planning -> AwaitingPlanApproval` with
-/// `revision + 1` and marks the superseded plan row.
 pub fn revise_plan(
     db: &Connection,
     session_id: &str,
@@ -1329,8 +1269,6 @@ pub fn revise_plan(
     revise_plan_with_spec(db, session_id, plan_id, feedback, None)
 }
 
-/// Request changes to the currently active pending plan proposal, optionally
-/// replacing its structured [`AutoGoalSpec`] with the human's edited copy.
 pub fn revise_plan_with_spec(
     db: &Connection,
     session_id: &str,
@@ -1400,7 +1338,6 @@ pub fn revise_plan_with_spec(
         "UPDATE auto_plan_proposals SET status='superseded', updated_at=?2 WHERE plan_id=?1",
         params![latest.proposal.plan_id, now],
     )?;
-    // Walk explicitly through Planning before re-entering AwaitingPlanApproval.
     set_session_state(&tx, session_id, AutoRunState::Planning, Some(false))?;
     let mut events = Vec::new();
     if let Some(note) = note_for_storage {
@@ -1440,9 +1377,6 @@ pub fn revise_plan_with_spec(
     })
 }
 
-/// The session and pending plan an approval of `plan_id` would act on. Fails
-/// for a normal chat, any state other than
-/// [`AutoRunState::AwaitingPlanApproval`], and a stale `plan_id`.
 fn approvable_plan(
     db: &Connection,
     session_id: &str,
@@ -1474,11 +1408,6 @@ fn approvable_plan(
     Ok((meta, latest))
 }
 
-/// The first message of an approved run on the host path: the goal in full
-/// (the plan card only carries a shortened one), then the plan and checklist
-/// the human approved. Sandbox-specific instructions live exclusively in
-/// `crate::auto::runner::build_sandbox_prompt` so host runs are never told they
-/// execute inside an isolated sandbox.
 pub fn run_prompt(goal: &str, proposal: &AutoPlanProposal) -> String {
     let mut prompt = format!(
         "Carry out this approved plan end to end. I reviewed and approved it, so do not stop to ask me to confirm it.\n\nGoal:\n{}\n\nPlan:\n",
@@ -1494,10 +1423,6 @@ pub fn run_prompt(goal: &str, proposal: &AutoPlanProposal) -> String {
     prompt.trim_end().to_owned()
 }
 
-/// Approve the active pending Auto plan proposal. Rejects any state other than
-/// [`AutoRunState::AwaitingPlanApproval`] or any stale `plan_id`. Transitions
-/// the run to [`AutoRunState::Running`], sets `auto_non_interactive = true`,
-/// and records `auto.plan_approved`.
 pub fn approve_plan(
     db: &Connection,
     session_id: &str,
@@ -1544,8 +1469,6 @@ pub fn approve_plan(
     })
 }
 
-/// Cancel an active Auto mode run (`Planning`, `AwaitingPlanApproval`,
-/// `Running`, or `Verifying`). Refuses terminal states.
 pub fn cancel_run(db: &Connection, session_id: &str) -> Result<AutoActionOutcome, BridgeError> {
     let meta = read_session_meta(db, session_id)?;
     if !meta.auto_mode {
@@ -1595,8 +1518,6 @@ pub fn cancel_run(db: &Connection, session_id: &str) -> Result<AutoActionOutcome
     })
 }
 
-/// Checked state transition helper for downstream Auto execution stages
-/// (`Running -> Verifying -> Completed | Failed`, `Verifying -> Running`).
 pub fn transition_state(
     db: &Connection,
     session_id: &str,
@@ -1624,16 +1545,12 @@ fn publish_events(core: &Arc<BridgeCore>, events: Vec<AgentEvent>) {
     core.events.publish(CoreEvent::StateChanged);
 }
 
-/// Stable prompt section id injected into every Auto mode session.
 pub const AUTO_MODE_SECTION_ID: &str = "auto_mode";
 
-/// True for repository default branches that unattended runs must never push to directly.
 pub fn is_protected_branch(branch: &str) -> bool {
     matches!(branch.trim(), "main" | "master")
 }
 
-/// Conservative check for shell commands that invoke `git push` targeting
-/// `main` or `master` (including refspecs like `HEAD:main` or `refs/heads/main`).
 pub fn is_protected_branch_push_command(command: &str) -> bool {
     let segments = command.split([';', '&', '|', '\n']);
     for segment in segments {
@@ -1695,9 +1612,6 @@ pub fn is_protected_branch_push_command(command: &str) -> bool {
     false
 }
 
-/// System instructions injected into the stable prompt for Auto mode sessions
-/// so the user's message bubble stays verbatim while the agent works end-to-end
-/// without stopping for confirmations.
 pub fn auto_mode_instructions(
     execution_mode: WorkspaceSessionKind,
     branch: Option<&str>,
@@ -1721,7 +1635,6 @@ pub fn auto_mode_instructions(
     )
 }
 
-/// System instructions injected during the read-only Auto planning phase.
 pub fn auto_planning_instructions(execution_mode: WorkspaceSessionKind) -> String {
     let mode_hint = match execution_mode {
         WorkspaceSessionKind::Orchestrator => {
@@ -1736,8 +1649,6 @@ pub fn auto_planning_instructions(execution_mode: WorkspaceSessionKind) -> Strin
     )
 }
 
-/// True while an Auto chat is drafting or waiting to approve a plan (`planning`
-/// or `awaiting_plan_approval`), when writes and auto-approvals are forbidden.
 pub fn is_planning_phase(db: &Connection, session_id: &str) -> bool {
     read_session_meta(db, session_id).is_ok_and(|meta| {
         meta.auto_mode
@@ -1748,7 +1659,6 @@ pub fn is_planning_phase(db: &Connection, session_id: &str) -> bool {
     })
 }
 
-/// Resolve the Auto mode stable prompt section for `session_id`, or `None` for normal chats.
 pub fn session_prompt_section(db: &Connection, session_id: &str) -> Option<String> {
     let meta = read_session_meta(db, session_id).ok()?;
     if !meta.auto_mode {
@@ -1768,8 +1678,6 @@ pub fn session_prompt_section(db: &Connection, session_id: &str) -> Option<Strin
     Some(auto_mode_instructions(mode, branch.as_deref()))
 }
 
-/// Wrap the user's message with a concise read-only plan-format contract for
-/// provider delivery while leaving the stored `user.message` bubble verbatim.
 pub fn planning_turn_provider_text(
     db: &Connection,
     session_id: &str,
@@ -1887,9 +1795,6 @@ fn read_latest_prior_plan_row(
     }))
 }
 
-/// True when `session_id` or any ancestor session is currently executing an
-/// active non-interactive Auto run (`running` or `verifying`). Clears
-/// automatically once the run settles or is cancelled.
 pub fn is_non_interactive_in_ancestry(
     db: &Connection,
     session_id: &str,
@@ -1922,9 +1827,6 @@ pub fn is_non_interactive_in_ancestry(
     Ok(false)
 }
 
-/// True when `session_id` should launch its provider adapter with `WriteMode::Full`
-/// for approved unattended Auto execution (never during `planning` or
-/// `awaiting_plan_approval`).
 pub fn launch_with_full_access(db: &Connection, session_id: &str) -> Result<bool, BridgeError> {
     let row: Option<(i64, Option<String>)> = db
         .query_row(
@@ -1952,9 +1854,6 @@ pub fn launch_with_full_access(db: &Connection, session_id: &str) -> Result<bool
     ))
 }
 
-/// Start tracking an in-flight read-only planning turn right before the message
-/// reaches the provider. Idempotent if a `status='planning'` row was already
-/// opened (e.g. by [`revise_with_events_and_spec`]).
 pub fn begin_planning_turn(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -2040,9 +1939,6 @@ pub fn begin_planning_turn(
     Ok(true)
 }
 
-/// Core-level `submit_input` hook: refuses image attachments while an Auto chat
-/// is still planning or awaiting approval, and routes messages typed while
-/// `AwaitingPlanApproval` into a fresh read-only model revision turn.
 pub fn handle_submit_input(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -2137,14 +2033,6 @@ fn finalize_approved_plan(
     })
 }
 
-/// Approve a pending plan, relaunch the provider with full unattended access,
-/// and start the run it describes.
-///
-/// The session provisionally switches to `Running` before `start_chat_session`
-/// so any warm read-only planning adapter is replaced by a `WriteMode::Full`
-/// execution runtime with the execution system prompt. If starting the harness
-/// fails, the session rolls back to `AwaitingPlanApproval` and the plan remains
-/// pending with no `auto.plan_approved` event written.
 pub fn approve_with_events(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -2207,14 +2095,11 @@ fn begin_revision_planning_turn(
     if let Some(spec) = &goal_spec {
         validate_goal_spec(spec)?;
     }
-    // Validate state & stale planId before starting the adapter.
     {
         let db = core.try_db()?;
         let (meta, latest) = approvable_plan(&db, session_id, plan_id)?;
         let _ = (meta, latest);
     }
-    // Start (or reuse the warm) read-only planning adapter while still pending
-    // so a launch failure leaves the previous plan intact for retry.
     crate::live_turn::start_chat_session(core, session_id.to_owned())?;
     let event = {
         let db = core.try_db()?;
@@ -2288,8 +2173,6 @@ pub fn revise_with_events_and_spec(
     feedback: &str,
     goal_spec: Option<AutoGoalSpec>,
 ) -> Result<(Session, Option<AutoPlanProposal>), BridgeError> {
-    // Pure structured spec edits (no text feedback) save synchronously without
-    // spending a model turn; text feedback launches a real read-only revision turn.
     if feedback.trim().is_empty() && goal_spec.is_some() {
         let outcome = {
             let db = core.try_db()?;
@@ -2301,8 +2184,6 @@ pub fn revise_with_events_and_spec(
     begin_revision_planning_turn(core, session_id, plan_id, feedback, goal_spec)
 }
 
-/// Re-enter `Running` from `Completed` when a follow-up reply in the same chat
-/// resumes the run on the existing task branch.
 pub fn resume_completed_run(db: &Connection, session_id: &str) -> Result<AutoRunState, BridgeError> {
     let meta = read_session_meta(db, session_id)?;
     if !meta.auto_mode {
@@ -2323,9 +2204,6 @@ pub fn resume_completed_run(db: &Connection, session_id: &str) -> Result<AutoRun
     Ok(AutoRunState::Running)
 }
 
-/// Resume a terminal (`Completed`, `Failed`, `Cancelled`) Auto chat into
-/// `Running` with `auto_non_interactive = true` on a follow-up message.
-/// Fresh `Planning` chats stay in `Planning` until a plan is approved.
 pub fn enter_running_state(db: &Connection, session_id: &str) -> Result<bool, BridgeError> {
     let meta = read_session_meta(db, session_id)?;
     if !meta.auto_mode {
@@ -2358,8 +2236,6 @@ pub fn cancel_with_events(
     Ok((outcome.session, outcome.proposal))
 }
 
-/// Host-observed facts collected from SQLite when an Auto run settles.
-/// Never fabricated from agent prose and never emitted as a `Verified` gate.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostProofSummary {
     pub branch: Option<String>,
@@ -2369,8 +2245,6 @@ pub struct HostProofSummary {
     pub commands_failed: u64,
 }
 
-/// Read branch, linked PR, and real `command.completed` exit-code counts for
-/// `session_id` since the prior Auto run boundary.
 pub fn collect_host_proof(db: &Connection, session_id: &str) -> HostProofSummary {
     let worktree_branch = crate::worktree_registry::owned_by_session(db, session_id)
         .ok()
@@ -2437,7 +2311,6 @@ fn count_command_outcomes(db: &Connection, session_id: &str, since_seq: i64) -> 
     (passed, failed)
 }
 
-/// How the end of a host turn leaves a running Auto chat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnOutcome {
     Completed,
@@ -2453,32 +2326,18 @@ impl TurnOutcome {
     }
 }
 
-/// What the live turn handler knows about a frame batch, as plain flags.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TurnEnd {
-    /// Session depth; workers sit below zero-depth chats.
     pub depth: i64,
-    /// The batch ended the turn (a `turn.completed` or a failed `error`).
     pub turn_completed: bool,
-    /// The turn ended in failure.
     pub turn_failed: bool,
-    /// The turn ended because a steer interrupted it; the steer runs next.
     pub redirected: bool,
-    /// The person pressed Stop; its fallout is not a failure.
     pub stop_requested: bool,
-    /// A compaction or checkpoint turn, not the run's own work.
     pub checkpoint_turn: bool,
-    /// A prompt-control turn waiting on a mutation decision.
     pub prompt_control_turn: bool,
-    /// The end names a turn other than the one now running: a late or
-    /// repeated boundary of an earlier turn.
     pub stale_turn: bool,
 }
 
-/// Decide whether a turn end settles an Auto run, and how. Pure, so every
-/// branch is testable without a store: only an Auto chat in `running`, at
-/// depth zero, whose current turn ended for a reason other than a steer, a
-/// stop, a checkpoint, or a successful prompt-control pause settles.
 pub fn turn_outcome(
     auto_mode: bool,
     state: Option<AutoRunState>,
@@ -2534,9 +2393,6 @@ fn attach_proof_fields(data: &mut serde_json::Value, proof: &HostProofSummary) {
     }
 }
 
-/// Move a `running` or `verifying` Auto chat to the outcome's terminal state
-/// and record `auto.run_completed`, in one transaction. A normal chat, or an
-/// Auto chat in any other state, is left alone and yields `None`.
 pub fn settle_turn(
     db: &Connection,
     session_id: &str,
@@ -2610,8 +2466,6 @@ pub fn settle_turn(
     Ok(Some(event))
 }
 
-/// Publish a follow-up `auto.run_completed` patch sharing `run_id` once
-/// host-side draft PR delivery opens or links a PR after turn end.
 #[allow(clippy::too_many_arguments)]
 pub fn record_pr_delivery_update(
     core: &Arc<BridgeCore>,
@@ -2712,8 +2566,6 @@ fn previous_superseded_plan_id(db: &Connection, session_id: &str, current_plan_i
     .flatten()
 }
 
-/// Mark an in-flight `status='planning'` proposal as `failed` while keeping
-/// the session in `AutoRunState::Planning` so the human can retry cleanly.
 pub fn fail_planning_turn(
     db: &Connection,
     session_id: &str,
@@ -2752,10 +2604,6 @@ pub fn fail_planning_turn(
     Ok(Some(event))
 }
 
-/// Complete an in-flight read-only planning turn when the provider reports turn
-/// end. Returns `auto.plan_proposed` (moving the session to
-/// `AwaitingPlanApproval`) or `auto.plan_failed` (keeping `Planning` so the
-/// person can retry).
 pub fn settle_planning_turn(
     db: &Connection,
     session_id: &str,
@@ -2848,7 +2696,6 @@ pub fn settle_planning_turn(
     }
 }
 
-/// Publish `auto.plan_failed` when a planning turn failed to reach the provider.
 pub fn fail_undelivered_planning(core: &Arc<BridgeCore>, session_id: &str, error: &str) {
     let event = core
         .try_db()
@@ -2859,9 +2706,6 @@ pub fn fail_undelivered_planning(core: &Arc<BridgeCore>, session_id: &str, error
     }
 }
 
-/// Settle the run a host turn belonged to, if it settles one. Called by the
-/// live turn handler with the database guard held; the caller publishes the
-/// returned event and releases `sleep_guard` once the guard is dropped.
 pub fn settle_host_turn(
     db: &Connection,
     session_id: &str,
@@ -2878,9 +2722,6 @@ pub fn settle_host_turn(
         })
 }
 
-/// Fail every Auto run left `running` or `verifying` (or any in-flight
-/// `planning` proposal) by a previous process.
-/// `is_live` names sessions something in this process still drives.
 pub fn fail_interrupted_runs(
     db: &Connection,
     is_live: impl Fn(&str) -> bool,
@@ -2928,10 +2769,6 @@ fn run_in_progress(db: &Connection, session_id: &str) -> bool {
     })
 }
 
-/// A person's Stop on a chat whose Auto run is going cancels the run (or marks
-/// an in-flight planning turn failed/retryable while keeping `planning`).
-/// Called once the stop holds the session, before it interrupts the provider,
-/// so the error frames the interrupt provokes cannot mark it failed twice.
 pub fn cancel_on_user_stop(core: &Arc<BridgeCore>, session_id: &str) {
     let planning_failed = {
         let Ok(db) = core.try_db() else { return };
@@ -2964,9 +2801,6 @@ pub fn cancel_on_user_stop(core: &Arc<BridgeCore>, session_id: &str) {
     }
 }
 
-/// Resume a terminal (`Completed`, `Failed`, `Cancelled`) Auto chat when a
-/// follow-up message is about to reach the provider. Holds `sleep_guard` until
-/// the turn settles or stops.
 pub fn resume_for_follow_up(core: &Arc<BridgeCore>, session_id: &str) -> Result<bool, BridgeError> {
     let entered = {
         let db = core.try_db()?;
@@ -2979,9 +2813,6 @@ pub fn resume_for_follow_up(core: &Arc<BridgeCore>, session_id: &str) -> Result<
     Ok(entered)
 }
 
-/// Input the run was waiting on never reached the provider: fail the run
-/// rather than leave it `running` with no turn behind it. Only a run still
-/// `running` or `verifying` is touched.
 pub fn fail_undelivered_follow_up(core: &Arc<BridgeCore>, session_id: &str, error: &str) {
     core.sleep_guard.release(session_id);
     let event = core.try_db().ok().and_then(|db| {
@@ -3025,7 +2856,6 @@ mod tests {
         assert_eq!(initial.auto_run_state, Some(AutoRunState::Planning));
         assert_eq!(initial.auto_non_interactive, None);
 
-        // Cannot approve before a plan exists.
         assert!(approve_plan(&db, "s-auto", "plan-none").is_err());
 
         let submitted = submit_goal_or_revision(&db, "s-auto", "Add dark mode toggle").unwrap();
@@ -3054,7 +2884,6 @@ mod tests {
         assert_eq!(approved.events[0].data["nonInteractive"], json!(true));
         assert_eq!(approved.events[0].data["planId"], json!(proposal.plan_id));
 
-        // Double approval is rejected because run is already Running.
         assert!(approve_plan(&db, "s-auto", &proposal.plan_id).is_err());
     }
 
@@ -3068,7 +2897,6 @@ mod tests {
         };
         approve_plan(&db, "s-auto", &proposal.plan_id).unwrap();
 
-        // Downstream transitions: Running -> Verifying -> Running -> Verifying -> Completed.
         assert_eq!(
             transition_state(&db, "s-auto", AutoRunState::Verifying).unwrap(),
             AutoRunState::Verifying
@@ -3103,7 +2931,6 @@ mod tests {
         assert_eq!(rev1.revision, 1);
         assert_eq!(rev1.execution_mode, WorkspaceSessionKind::Orchestrator);
 
-        // Explicit revise call increments to v2.
         let rev2 = revise_plan(&db, "s-orch", &rev1.plan_id, "Include CSV option")
             .unwrap()
             .proposal
@@ -3112,13 +2939,11 @@ mod tests {
         assert_ne!(rev2.plan_id, rev1.plan_id);
         assert!(rev2.steps.iter().any(|s| s.contains("Include CSV option")));
 
-        // Stale plan_id rejected for both approve and revise.
         let err = approve_plan(&db, "s-orch", &rev1.plan_id).unwrap_err();
         assert!(err.to_string().contains("stale"));
         let err = revise_plan(&db, "s-orch", &rev1.plan_id, "Another tweak").unwrap_err();
         assert!(err.to_string().contains("stale"));
 
-        // Replying inline while in AwaitingPlanApproval also revises to v3.
         let rev3 = match submit_goal_or_revision(&db, "s-orch", "Add Playwright test").unwrap() {
             AutoSubmitOutcome::Handled { proposal, .. } => proposal,
             _ => panic!("expected plan v3"),
@@ -3127,7 +2952,6 @@ mod tests {
         assert!(rev3.steps.iter().any(|s| s.contains("Include CSV option")));
         assert!(rev3.steps.iter().any(|s| s.contains("Add Playwright test")));
 
-        // Approving latest revision succeeds.
         let approved = approve_plan(&db, "s-orch", &rev3.plan_id).unwrap();
         assert_eq!(approved.session.auto_run_state, Some(AutoRunState::Running));
         assert_eq!(approved.events[0].data["revision"], json!(3));
@@ -3137,21 +2961,18 @@ mod tests {
     fn cancel_succeeds_from_every_active_state_and_fails_from_terminal_states() {
         let (_dir, db) = test_db();
 
-        // 1. Planning
         insert_session(&db, "s-plan", "direct", true);
         let cancelled = cancel_run(&db, "s-plan").unwrap();
         assert_eq!(cancelled.session.auto_run_state, Some(AutoRunState::Cancelled));
         assert_eq!(cancelled.events[0].kind, EVENT_RUN_CANCELLED);
         assert!(cancel_run(&db, "s-plan").is_err());
 
-        // 2. AwaitingPlanApproval
         insert_session(&db, "s-await", "direct", true);
         submit_goal_or_revision(&db, "s-await", "Goal").unwrap();
         let cancelled = cancel_run(&db, "s-await").unwrap();
         assert_eq!(cancelled.session.auto_run_state, Some(AutoRunState::Cancelled));
         assert!(cancel_run(&db, "s-await").is_err());
 
-        // 3. Running
         insert_session(&db, "s-run", "direct", true);
         let p = match submit_goal_or_revision(&db, "s-run", "Goal").unwrap() {
             AutoSubmitOutcome::Handled { proposal, .. } => proposal,
@@ -3162,7 +2983,6 @@ mod tests {
         assert_eq!(cancelled.session.auto_run_state, Some(AutoRunState::Cancelled));
         assert_eq!(cancelled.session.auto_non_interactive, None);
 
-        // 4. Verifying
         insert_session(&db, "s-verify", "orchestrator", true);
         let p = match submit_goal_or_revision(&db, "s-verify", "Goal").unwrap() {
             AutoSubmitOutcome::Handled { proposal, .. } => proposal,
@@ -3173,7 +2993,6 @@ mod tests {
         let cancelled = cancel_run(&db, "s-verify").unwrap();
         assert_eq!(cancelled.session.auto_run_state, Some(AutoRunState::Cancelled));
 
-        // 5. Completed / Failed refuse cancel.
         insert_session(&db, "s-done", "direct", true);
         let p = match submit_goal_or_revision(&db, "s-done", "Goal").unwrap() {
             AutoSubmitOutcome::Handled { proposal, .. } => proposal,
@@ -3354,51 +3173,42 @@ mod tests {
             running(TurnEnd { turn_failed: true, ..clean_end() }),
             Some(TurnOutcome::Failed)
         );
-        // A normal chat never settles, whatever the turn did.
         assert_eq!(turn_outcome(false, Some(AutoRunState::Running), clean_end()), None);
         assert_eq!(turn_outcome(false, None, clean_end()), None);
-        // Every state but running is left alone.
         for state in ALL_STATES.into_iter().filter(|s| *s != AutoRunState::Running) {
             assert_eq!(turn_outcome(true, Some(state), clean_end()), None, "{state:?}");
             let failed = TurnEnd { turn_failed: true, ..clean_end() };
             assert_eq!(turn_outcome(true, Some(state), failed), None, "{state:?}");
         }
         assert_eq!(turn_outcome(true, None, clean_end()), None);
-        // Workers and anything below the chat.
         assert_eq!(running(TurnEnd { depth: 1, ..clean_end() }), None);
         assert_eq!(running(TurnEnd { depth: -1, ..clean_end() }), None);
     }
 
     #[test]
     fn turn_outcome_skips_frames_that_do_not_end_the_run() {
-        // Mid-turn frames.
         assert_eq!(running(TurnEnd::default()), None);
         assert_eq!(running(TurnEnd { turn_failed: true, ..TurnEnd::default() }), None);
-        // A steer's interrupt ends the turn but the run goes on.
         assert_eq!(running(TurnEnd { redirected: true, ..clean_end() }), None);
         assert_eq!(
             running(TurnEnd { redirected: true, turn_failed: true, ..clean_end() }),
             None
         );
-        // A Stop is cancellation, never failure.
         assert_eq!(running(TurnEnd { stop_requested: true, ..clean_end() }), None);
         assert_eq!(
             running(TurnEnd { stop_requested: true, turn_failed: true, ..clean_end() }),
             None
         );
-        // Compaction turns are maintenance, failed or not.
         assert_eq!(running(TurnEnd { checkpoint_turn: true, ..clean_end() }), None);
         assert_eq!(
             running(TurnEnd { checkpoint_turn: true, turn_failed: true, ..clean_end() }),
             None
         );
-        // A late end of an earlier turn says nothing about the running one.
         assert_eq!(running(TurnEnd { stale_turn: true, ..clean_end() }), None);
         assert_eq!(
             running(TurnEnd { stale_turn: true, turn_failed: true, ..clean_end() }),
             None
         );
-        // A prompt-control pause waits for a decision; its failure is real.
         assert_eq!(running(TurnEnd { prompt_control_turn: true, ..clean_end() }), None);
         assert_eq!(
             running(TurnEnd { prompt_control_turn: true, turn_failed: true, ..clean_end() }),
@@ -3449,7 +3259,6 @@ mod tests {
         assert_eq!(TurnOutcome::Failed.state(), AutoRunState::Failed);
     }
 
-    /// An Auto chat whose plan was approved and is now `running`.
     fn approved_running(db: &Connection, id: &str) -> String {
         insert_session(db, id, "direct", true);
         let proposal = match submit_goal_or_revision(db, id, "Add dark mode toggle").unwrap() {
@@ -3549,7 +3358,6 @@ mod tests {
         let session = store::session(&db, "s-auto").unwrap().unwrap();
         assert_eq!(session.auto_run_state, Some(AutoRunState::Completed));
         assert_eq!(session.auto_non_interactive, None);
-        // Settling again finds a completed run and writes nothing more.
         assert!(settle_turn(&db, "s-auto", TurnOutcome::Failed, Some("late"), None)
             .unwrap()
             .is_none());
@@ -3558,7 +3366,6 @@ mod tests {
         assert_eq!(stored[0]["providerMeta"]["autoMode"], json!(true));
         assert_eq!(stored[0]["providerMeta"]["adapter"], json!("codex"));
         drop(db);
-        // The outcome is durable: a reopened store reads it back.
         let reopened = store::open(&dir.path().join("bridge.db")).unwrap();
         assert_eq!(state_of(&reopened, "s-auto"), Some(AutoRunState::Completed));
         assert_eq!(run_events(&reopened, "s-auto").len(), 1);
@@ -3683,7 +3490,6 @@ mod tests {
             .unwrap();
         assert_eq!(normal_state, "running");
         assert!(run_events(&db, "s-normal").is_empty());
-        // Only the live run is left for a later pass.
         let again = fail_interrupted_runs(&db, |_| false).unwrap();
         assert_eq!(again.len(), 1);
         assert_eq!(again[0].session_id, "s-live");
@@ -3718,13 +3524,11 @@ mod tests {
         assert!(session_prompt_section(&db, "s-normal").is_none());
 
         insert_session(&db, "s-auto", "direct", true);
-        // Planning phase gets read-only planning instructions with the auto-plan contract.
         let planning_section =
             session_prompt_section(&db, "s-auto").expect("auto planning prompt section");
         assert!(planning_section.contains("auto-plan"));
         assert!(planning_section.to_lowercase().contains("read-only"));
 
-        // Running phase gets unattended execution instructions.
         db.execute(
             "UPDATE sessions SET auto_run_state='running', auto_non_interactive=1 WHERE id='s-auto'",
             [],
@@ -3746,12 +3550,10 @@ mod tests {
         )
         .unwrap();
 
-        // Still in Planning -> not active yet, and enter_running_state must not bypass approval.
         assert!(!is_non_interactive_in_ancestry(&db, "root-auto").unwrap());
         assert!(!is_non_interactive_in_ancestry(&db, "worker-1").unwrap());
         assert!(!enter_running_state(&db, "root-auto").unwrap());
 
-        // Propose & approve moves to Running and enables non-interactive ancestry.
         let proposed = submit_goal_or_revision(&db, "root-auto", "Ship feature").unwrap();
         let plan_id = match proposed {
             AutoSubmitOutcome::Handled { proposal, .. } => proposal.plan_id,
@@ -3763,7 +3565,6 @@ mod tests {
         assert!(is_non_interactive_in_ancestry(&db, "root-auto").unwrap());
         assert!(is_non_interactive_in_ancestry(&db, "worker-1").unwrap());
 
-        // Settling clears non-interactive access for both root and worker.
         settle_turn(&db, "root-auto", TurnOutcome::Completed, None, Some("t1")).unwrap();
         assert!(!is_non_interactive_in_ancestry(&db, "root-auto").unwrap());
         assert!(!is_non_interactive_in_ancestry(&db, "worker-1").unwrap());
@@ -3777,18 +3578,15 @@ mod tests {
         assert!(!enter_running_state(&db, "s-normal").unwrap());
 
         insert_session(&db, "s-auto", "direct", true);
-        // Planning never launches with Full access or bypasses the plan approval gate.
         assert!(!launch_with_full_access(&db, "s-auto").unwrap());
         assert!(!enter_running_state(&db, "s-auto").unwrap());
         assert!(is_planning_phase(&db, "s-auto"));
 
-        // AwaitingPlanApproval also stays read-only and blocks direct entry.
         submit_goal_or_revision(&db, "s-auto", "Draft plan").unwrap();
         assert!(!launch_with_full_access(&db, "s-auto").unwrap());
         assert!(!enter_running_state(&db, "s-auto").unwrap());
         assert!(is_planning_phase(&db, "s-auto"));
 
-        // Terminal states (already approved once) allow Full launch and follow-up resume.
         for start in [
             AutoRunState::Completed,
             AutoRunState::Failed,
@@ -3829,7 +3627,6 @@ mod tests {
             )
             .unwrap();
         };
-        // Prior run command should be excluded after auto.run_completed boundary.
         record_cmd(1);
         db.execute(
             "UPDATE sessions SET auto_run_state='running', auto_non_interactive=1 WHERE id='s-proof'",
@@ -3838,7 +3635,6 @@ mod tests {
         .unwrap();
         settle_turn(&db, "s-proof", TurnOutcome::Completed, None, Some("t0")).unwrap();
 
-        // Current run commands (resumed from Completed).
         assert!(enter_running_state(&db, "s-proof").unwrap());
         record_cmd(0);
         record_cmd(0);
@@ -3883,7 +3679,6 @@ mod tests {
         assert_eq!(parsed.goal_spec.goal_kind, AutoGoalKind::CodeChange);
         assert_eq!(parsed.goal_spec.evidence.len(), 2);
 
-        // Falls back to ```json block with structured `evidence` items.
         let json_fence = r#"```json
 {"summary":"Train baseline","goalKind":"ml_model","steps":["Prepare dataset in scripts/prep.py"],"evidence":[{"criterion":"Validation F1 >= 0.85","kinds":["metrics"]}]}
 ```"#;
@@ -3899,7 +3694,6 @@ mod tests {
         assert_eq!(parsed_json.goal_spec.goal_kind, AutoGoalKind::MlModel);
         assert_eq!(parsed_json.goal_spec.evidence[0].criterion, "Validation F1 >= 0.85");
 
-        // Falls back to raw JSON object and picks last closed auto-plan when multiple exist.
         let multi = "```auto-plan\n{\"summary\":\"Old\",\"steps\":[\"Old step\"],\"verificationChecklist\":[\"Old check\"]}\n```\nUpdated:\n```auto_plan\n{\"summary\":\"Final\",\"steps\":[\"Final step\"],\"verificationChecklist\":[\"Final check\"]}\n```";
         let parsed_multi = parse_model_plan(
             multi,
@@ -3993,7 +3787,6 @@ mod tests {
         insert_session(&db, "s-plan", "direct", true);
         seed_planning_row(&db, "s-plan", "p-fail", "Add search");
 
-        // Missing plan JSON -> auto.plan_failed, session stays in Planning.
         record_assistant_reply(&db, "s-plan", "m-1", "Just prose without a plan block.");
         let clean_end = TurnEnd {
             depth: 0,
@@ -4013,7 +3806,6 @@ mod tests {
             Some(AutoRunState::Planning)
         );
 
-        // Retry at same revision=1 with valid plan -> rowid DESC selects new row and moves to AwaitingPlanApproval.
         seed_planning_row(&db, "s-plan", "p-ok", "Add search");
         record_assistant_reply(
             &db,
@@ -4033,7 +3825,6 @@ mod tests {
         assert_eq!(latest.summary, "Add trigram search");
         assert_eq!(latest.steps, vec!["Update src/search.rs"]);
 
-        // Pure goalSpec edit (empty feedback) preserves model summary and steps synchronously.
         let mut custom_spec = latest.goal_spec.clone();
         custom_spec.resources.max_wall_clock_secs = 1800;
         let edited = revise_plan_with_spec(&db, "s-plan", "p-ok", "", Some(custom_spec)).unwrap();

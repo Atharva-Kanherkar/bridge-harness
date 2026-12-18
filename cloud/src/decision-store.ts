@@ -1,15 +1,7 @@
-/**
- * The plan decision queue's tables and reads (#1435), in the organization's
- * telemetry store. The rules are pure (`decision-rules.ts`); this file reads
- * what they need from the rollups and keeps their proposals and the members'
- * requests in one queue that a person decides.
- */
-
 import { addDays } from "./seat-cost";
 import { PEAK_WEEKS, WINDOW_DAYS, type DecisionSettings, type RuleSeat, type SeatFacts, type SkipReason } from "./decision-rules";
 
 export const DECISION_SCHEMA = [
-  // One row per proposal or request. Decided rows stay: they are the history and the cooldown.
   `CREATE TABLE IF NOT EXISTS decisions (
     decision_id TEXT PRIMARY KEY,
     seat_id TEXT,
@@ -31,7 +23,6 @@ export const DECISION_SCHEMA = [
   )`,
   "CREATE INDEX IF NOT EXISTS decisions_status ON decisions (status, created_at)",
   "CREATE INDEX IF NOT EXISTS decisions_person ON decisions (person_id, harness, status)",
-  // At most one open request per person and harness.
   `CREATE UNIQUE INDEX IF NOT EXISTS decisions_open_request ON decisions (person_id, harness)
     WHERE source = 'request' AND status IN ('pending', 'held')`,
 ];
@@ -68,7 +59,6 @@ export type DecisionRecord = Omit<DecisionRow, "evidence"> & { evidence: Record<
 export const DECISION_COLUMNS =
   "decision_id, seat_id, person_id, harness, kind, evidence, reason_text, status, source, plan, plan_label, monthly_microusd, created_at, updated_at, decided_by, decided_at, comment";
 
-/** The organization's latest price on a plan: the default when a decision opens a seat on it. */
 export const latestPrice = (sql: SqlStorage, harness: string, plan: string): number | null =>
   sql
     .exec<{ monthly_microusd: number }>(
@@ -86,7 +76,6 @@ export function decisionRow(sql: SqlStorage, decisionId: string): DecisionRow | 
 
 export const newDecisionId = () => `dec_${crypto.randomUUID().replaceAll("-", "")}`;
 
-/** A seat the run skipped, and why. */
 export interface SkippedSeat {
   seat_id: string;
   person_id: string;
@@ -94,7 +83,6 @@ export interface SkippedSeat {
   reason: SkipReason;
 }
 
-/** One proposal of a run, and what the run does with it. */
 export interface ProposedItem {
   kind: DecisionKind;
   seat_id: string | null;
@@ -106,7 +94,6 @@ export interface ProposedItem {
   action: "create" | "update";
 }
 
-/** What a run proposed, skipped and changed. Skips are listed, not hidden. */
 export interface RunReport {
   at: string;
   today: string;
@@ -117,13 +104,11 @@ export interface RunReport {
   updated: number;
   expired: number;
   skipped_counts: Record<SkipReason, number>;
-  /** The first `SKIPPED_LISTED` skips; `skipped_counts` has them all. */
   skipped: SkippedSeat[];
 }
 
 export const SKIPPED_LISTED = 500;
 
-/** The latest day anyone sent anything for each harness: usage, a plan reading. */
 export function harnessLastDays(sql: SqlStorage): Map<string, string> {
   const latest = new Map<string, string>();
   const rows = sql
@@ -139,7 +124,6 @@ export function harnessLastDays(sql: SqlStorage): Map<string, string> {
   return latest;
 }
 
-/** What the rules need about one seat's person and harness as of `today`. */
 export function factsFor(sql: SqlStorage, seat: RuleSeat, today: string, seen: boolean, harnessLastDay: string | null): SeatFacts {
   const from30 = addDays(today, -(WINDOW_DAYS - 1));
   const fromPrev = addDays(today, -(2 * WINDOW_DAYS - 1));
@@ -193,7 +177,6 @@ export function factsFor(sql: SqlStorage, seat: RuleSeat, today: string, seen: b
     peak_30d: peakIn(from30, today),
     peak_prev_30d: peakIn(fromPrev, toPrev),
     cap_hits_30d: capHits,
-    // No telemetry event records a rate-limit error yet (#1435): unknown, never zero.
     rate_limit_days_30d: null,
     active_days_30d: recent.days,
     active_days_prev_30d: before.days,
@@ -202,5 +185,4 @@ export function factsFor(sql: SqlStorage, seat: RuleSeat, today: string, seen: b
   };
 }
 
-/** The settings as stored, over the defaults, so a setting added later has its default. */
 export const storedSettings = (stored: Partial<DecisionSettings> | undefined, defaults: DecisionSettings): DecisionSettings => ({ ...defaults, ...stored });

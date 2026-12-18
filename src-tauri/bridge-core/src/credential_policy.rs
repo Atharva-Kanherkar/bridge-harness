@@ -1,45 +1,19 @@
-//! Deployment credential policy: which credentials a harness may run on.
-//!
-//! Two independent dimensions, so location never decides billing:
-//! [`ExecutionTopology`] says where the runtime lives, [`CredentialPolicy`]
-//! says which credentials it accepts. A local company deployment may demand
-//! API keys; a remote runner may use an approved enterprise credential.
-//!
-//! The policy is enforced where a harness starts, not inside the
-//! `CredentialBroker`: Codex is asked which auth mode it is in (`account/read`)
-//! before its thread opens, and Claude's launch environment is checked before
-//! the sidecar spawns. A refusal is the stable [`BridgeError::CredentialPolicy`]
-//! (wire code `credential_policy_violation`) naming what the deployment
-//! requires. Harnesses whose credential source Bridge cannot yet classify are
-//! refused under any restrictive policy rather than waved through.
-//!
-//! The default, [`CredentialPolicy::UserManaged`], changes nothing: no extra
-//! round trip, no refusal.
-
 use crate::BridgeError;
 pub use bridge_protocol::messages::{CredentialPolicy, DeploymentInfo, ExecutionTopology};
 use serde_json::Value;
 use std::sync::RwLock;
 
-/// Overrides the environment when set by the host (`bridged --credential-policy`).
 static CONFIGURED: RwLock<Option<DeploymentInfo>> = RwLock::new(None);
 
 pub const POLICY_ENV: &str = "BRIDGE_CREDENTIAL_POLICY";
 pub const TOPOLOGY_ENV: &str = "BRIDGE_EXECUTION_TOPOLOGY";
 
-/// Where a harness's credential actually comes from, as far as Bridge can tell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthSource {
-    /// A metered API key.
     ApiKey,
-    /// A cloud-provider account (Bedrock, Vertex, Foundry): metered, and
-    /// provisioned by whoever runs the account.
     CloudProvider,
-    /// A consumer-subscription login (ChatGPT, Claude Pro/Max).
     Subscription,
-    /// The harness reports no credential.
     SignedOut,
-    /// A shape Bridge does not recognise.
     Unknown,
 }
 
@@ -55,7 +29,6 @@ impl AuthSource {
     }
 }
 
-/// Whether a harness running on `source` may start under `policy`.
 pub fn admits(policy: CredentialPolicy, source: AuthSource) -> bool {
     match policy {
         CredentialPolicy::UserManaged => true,
@@ -66,7 +39,6 @@ pub fn admits(policy: CredentialPolicy, source: AuthSource) -> bool {
     }
 }
 
-/// What the operator must configure, for the refusal message.
 fn requirement(policy: CredentialPolicy) -> &'static str {
     match policy {
         CredentialPolicy::UserManaged => "any sign-in",
@@ -77,16 +49,10 @@ fn requirement(policy: CredentialPolicy) -> &'static str {
     }
 }
 
-/// Pin the deployment for this process. Called once by the host before any
-/// harness starts.
 pub fn configure(deployment: DeploymentInfo) {
     *CONFIGURED.write().unwrap() = Some(deployment);
 }
 
-/// The deployment in force: the host's explicit configuration, else the
-/// environment, else the default (embedded, user-managed). An environment value
-/// that does not parse is ignored for the topology but never loosens the
-/// policy: an unparseable policy fails closed to `ApiKeyOnly`.
 pub fn active() -> DeploymentInfo {
     if let Some(configured) = *CONFIGURED.read().unwrap() {
         return configured;
@@ -115,7 +81,6 @@ fn violation(harness: &str, policy: CredentialPolicy, source: AuthSource) -> Bri
     ))
 }
 
-/// Refuse `harness` when its credential source is not allowed by `policy`.
 pub fn admit(harness: &str, policy: CredentialPolicy, source: AuthSource) -> Result<(), BridgeError> {
     if admits(policy, source) {
         Ok(())
@@ -124,9 +89,6 @@ pub fn admit(harness: &str, policy: CredentialPolicy, source: AuthSource) -> Res
     }
 }
 
-/// Classify Codex's `account/read` result. `{"account": null}` is signed out;
-/// anything with an unrecognised `type` is `Unknown`, which a restrictive
-/// policy refuses.
 pub fn codex_auth_source(account_read: &Value) -> AuthSource {
     let account = account_read.get("account").unwrap_or(&Value::Null);
     if account.is_null() {
@@ -140,9 +102,6 @@ pub fn codex_auth_source(account_read: &Value) -> AuthSource {
     }
 }
 
-/// Classify the credential Claude's sidecar will inherit from its launch
-/// environment. A cloud-provider switch wins; otherwise `ANTHROPIC_API_KEY`
-/// (which Claude Code prefers over a login); otherwise a subscription login.
 pub fn claude_auth_source(read: impl Fn(&str) -> Option<String>) -> AuthSource {
     let set = |key: &str| read(key).is_some_and(|value| !value.trim().is_empty());
     let truthy = |key: &str| {
@@ -160,9 +119,6 @@ pub fn claude_auth_source(read: impl Fn(&str) -> Option<String>) -> AuthSource {
     }
 }
 
-/// Gate a Claude launch on the environment it will actually run with, which
-/// for an extra account is the inherited one minus the credentials the account
-/// launch removes.
 pub fn admit_claude_environment(
     policy: CredentialPolicy,
     read: impl Fn(&str) -> Option<String>,
@@ -173,10 +129,6 @@ pub fn admit_claude_environment(
     admit("Claude", policy, claude_auth_source(read))
 }
 
-/// Harnesses Bridge can verify itself (Codex and Claude check their own
-/// credential at launch). Every other adapter is refused under a restrictive
-/// policy: its credential source is not something Bridge can classify yet, and
-/// a policy that quietly skipped it would be a promise nobody keeps.
 pub fn gate_adapter(adapter_id: &str) -> Result<(), BridgeError> {
     gate_adapter_under(active().credential_policy, adapter_id)
 }
@@ -289,7 +241,6 @@ mod tests {
         ]));
         assert_eq!(pinned.credential_policy, CredentialPolicy::ApiKeyOnly);
         assert_eq!(pinned.topology, ExecutionTopology::RemoteRunner);
-        // A typo must not silently become the permissive default.
         let typo = deployment_from_env(env(&[(POLICY_ENV, "apikey")]));
         assert_eq!(typo.credential_policy, CredentialPolicy::ApiKeyOnly);
         assert_eq!(deployment_from_env(env(&[(POLICY_ENV, "")])).credential_policy, CredentialPolicy::UserManaged);

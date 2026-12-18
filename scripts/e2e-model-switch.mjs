@@ -1,53 +1,20 @@
 #!/usr/bin/env node
-// Live end-to-end check of the model-switch handoff against the real app.
-//
-// Runs the branch-built `bridged` on a scratch data directory, with the real
-// Claude Code and Codex logins, and drives it through `bridge exec --method`,
-// the same protocol methods the desktop app calls. Three journeys:
-//
-//   tools    Claude writes a file and prints a PR URL. Its runtime is stopped
-//            (by the idle reaper, so no summary can be asked for), the chat
-//            switches to Codex, and Codex is asked what was written and linked.
-//            Asserts: the switch notice says "(no model summary)", the cold
-//            start is checkpoint_restored with a restoration_context section,
-//            and Codex names the file and the PR.
-//   history  A Claude chat is told a code word, then given more text than any
-//            handoff budget carries. After the switch to Codex, Codex is asked
-//            for the code word. Asserts: Codex called chats_history and
-//            answered with the word.
-//   carry    A Claude chat on your own login is told a code word, then
-//            switched to the `personal` account (~/.claude_personal). Asserts:
-//            the transcript was copied there, the thread id is unchanged, no
-//            resume failed, and the chat still knows the word. Then back to
-//            your own login, the same again. The scratch project folders are
-//            removed from both homes afterwards.
-//
-//   cargo build -p bridged -p bridge-client --bins
-//   E2E_BIN_DIR=<target>/debug node scripts/e2e-model-switch.mjs [tools|history|carry ...]
-//
-// Writes a JSON report to $E2E_REPORT (default <data dir>/report.json).
 
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-// E2E_BIN_DIR, else the cargo target's debug folder. Building the Tauri shell
-// stages placeholder sidecars over `bridged` there, so copying the built
-// binaries aside first is the safer habit.
 const target = process.env.CARGO_TARGET_DIR ?? join(process.cwd(), "src-tauri/target");
 const binDir = process.env.E2E_BIN_DIR ?? join(target, "debug");
 const bin = (name) => join(binDir, name);
 const data = process.env.E2E_DATA ?? join(homedir(), ".cache/bridge-e2e-model-switch", `run-${Date.now()}`);
 const reportPath = process.env.E2E_REPORT ?? join(data, "report.json");
-// Matched against the live catalog, which starts with aliases (`haiku`) and
-// is replaced by full ids (`claude-haiku-4-5-…`) once the CLI answers.
 const claudePattern = new RegExp(process.env.E2E_CLAUDE_MODEL ?? "haiku");
 const codexPattern = new RegExp(process.env.E2E_CODEX_MODEL ?? "gpt-5\\.6-luna");
 const journeys = process.argv.slice(2).length ? process.argv.slice(2) : ["tools", "history", "carry"];
 const report = { data, journeys: {} };
 
-/// One protocol method (`domain/command`), as the desktop app calls it.
 function call(method, params, timeout = 600) {
   const args = ["exec", "--json", "--data-dir", data, "--timeout", String(timeout), "--method", method];
   if (params !== undefined) args.push("--params", JSON.stringify(params));
@@ -73,14 +40,11 @@ function entries(sessionId) {
 
 const newest = (sessionId) => sql(`SELECT coalesce(max(sequence),0) AS n FROM session_entries WHERE session_id='${sessionId}'`)[0].n;
 
-/// The catalog's current id for a model matching `pattern`.
 function model(harness, pattern) {
   const adapter = (call("health/health").adapters ?? []).find((candidate) => candidate.id === harness);
   return adapter?.models.find((option) => option.available && pattern.test(option.id))?.id ?? null;
 }
 
-/// A switch, retried while another lifecycle operation (the idle release
-/// that just stopped the runtime) still holds the chat, as a person would.
 async function switchTo(params) {
   for (let tries = 0; ; tries += 1) {
     try {
@@ -92,8 +56,6 @@ async function switchTo(params) {
   }
 }
 
-/// Until the turn sent after `mark` ends: a turn.completed (or an error) after
-/// it, and the chat no longer working.
 async function waitTurn(sessionId, mark, label, timeoutMs = 900_000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
@@ -128,8 +90,6 @@ async function newChat(harness, model) {
 }
 
 async function untilReaped(sessionId) {
-  // The idle reaper stops a runtime after two minutes; after that no outgoing
-  // model is alive to summarise, which is the switch this change is for.
   const start = Date.now();
   while (Date.now() - start < 6 * 60_000) {
     const [row] = sql(`SELECT adapter_pid FROM sessions WHERE id='${sessionId}'`);
@@ -171,11 +131,8 @@ async function toolsJourney() {
 async function historyJourney() {
   const results = [];
   const sessionId = await newChat("claude", model("claude", claudePattern));
-  // The first ask rides in the handoff's `started with:` line, so the fact
-  // goes in the second message, where only chats_history can reach it.
   await say(sessionId, "Let's plan the Juniper release together. Reply only with 'ok'.", "first ask");
   await say(sessionId, "For the release notes: the staging port for Juniper is 8443. Reply only with 'ok'.", "the fact");
-  // More than any handoff budget carries (96 KB, 16 KB per message).
   const filler = (index) => `Log batch ${index} from the release dry run, no action needed, reply only with 'noted'.\n` + Array.from({ length: 220 }, (_, line) => `line ${index}.${line}: retry scheduler tick ok, queue depth nominal, nothing to report`).join("\n");
   for (let index = 0; index < 8; index += 1) await say(sessionId, filler(index), `filler ${index}`);
   await untilReaped(sessionId);
@@ -207,7 +164,6 @@ async function carryJourney() {
   const { thread, own, personal } = claudeFolders(sessionId);
   const ownFile = join(own, `${thread}.jsonl`);
   const personalFile = join(personal, `${thread}.jsonl`);
-  // A short, exact answer: a refusal that happens to quote the word is not one.
   const knows = (reply) => /\bBiscuit\b/.test(reply) && reply.length < 40;
   try {
     check(results, "the thread is on disk under your own login", existsSync(ownFile), ownFile);
@@ -240,8 +196,6 @@ async function carryJourney() {
 }
 
 mkdirSync(data, { recursive: true });
-// Your own login is what the desktop app inherits: no CLAUDE_CONFIG_DIR or
-// CODEX_HOME from a terminal that happens to set one.
 const env = { ...process.env, BRIDGE_VISUALIZE_MCP_BIN: bin("bridged") };
 delete env.CLAUDE_CONFIG_DIR;
 delete env.CODEX_HOME;
@@ -249,19 +203,12 @@ const daemon = spawn(bin("bridged"), ["--data-dir", data, "--health-addr", "none
 let failed = 0;
 try {
   for (let tries = 0; !existsSync(join(data, "bridged.sock")); tries += 1) {
-    // Without a daemon, `bridge exec` would host the runtime itself for one
-    // call and stop every turn when it exits.
     if (daemon.exitCode !== null || tries > 120) throw new Error(`bridged did not start (exit ${daemon.exitCode})`);
     await sleep(500);
   }
-  // Model catalogs are discovered in the background; a chat on a model the
-  // catalog does not list yet is refused.
   for (let tries = 0; ; tries += 1) {
     const adapters = call("health/health").adapters ?? [];
     const lists = (id, pattern) => adapters.some((adapter) => adapter.id === id && adapter.models.some((option) => pattern.test(option.id) && option.available));
-    // Wait for the settled catalog too: it starts with aliases and swaps them
-    // for full ids within minutes, and a chat created on an alias just before
-    // the swap is refused at its first send.
     const settled = adapters.some((adapter) => adapter.id === "claude" && adapter.models.some((option) => /^claude-/.test(option.id)));
     if (lists("claude", claudePattern) && lists("codex", codexPattern) && (settled || tries > 90)) break;
     if (tries > 120) throw new Error(`the catalog never listed claude ${claudePattern} and codex ${codexPattern}`);
@@ -282,8 +229,6 @@ try {
 } finally {
   writeFileSync(reportPath, JSON.stringify(report, null, 2));
   daemon.kill("SIGTERM");
-  // Claude Code filed this run's chats under a folder named after the scratch
-  // data directory, in each home: remove those, and nothing else.
   const slug = data.replace(/[^A-Za-z0-9]/g, "-");
   for (const home of [".claude", ".claude_personal"]) {
     const projects = join(homedir(), home, "projects");

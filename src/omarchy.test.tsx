@@ -46,7 +46,6 @@ describe("omarchy skin", () => {
   it("paints the payload's tokens and font and follows the theme's own mode", () => {
     receiveOmarchyTheme(ROSE_PINE);
     applySkin("omarchy");
-    // The OS prefers dark (matchMedia stub); rose-pine is light and wins.
     expect(applyTheme("system")).toBe("light");
     expect(root().classList.contains("dark")).toBe(false);
     expect(root().style.getPropertyValue("--background")).toBe("#faf4ed");
@@ -100,8 +99,6 @@ describe("startup", () => {
       seen = useThemePreference().skin;
       return null;
     }
-    // Layout effects run before passive ones, so this delivers the payload
-    // after render but before useThemePreference subscribes.
     function EarlyShell() {
       useLayoutEffect(() => receiveOmarchyTheme(ROSE_PINE), []);
       return null;

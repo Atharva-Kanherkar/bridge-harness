@@ -14,12 +14,6 @@ import { Heading, Notice } from "../ui";
 import { formatCost, formatCount, harnessName } from "../usage";
 import { TRACK } from "./OverviewScreen";
 
-/**
- * Plan decisions (#1435): the rules' suggestions to move a seat up, down or
- * out, and members' own seat requests, for org owners and admins to approve,
- * hold or dismiss. Approving writes the seat ledger; nothing else does.
- */
-
 const CELL = "px-3 py-2 align-top";
 const todayUtc = () => new Date().toISOString().slice(0, 10);
 
@@ -47,7 +41,6 @@ export const SKIP_LABELS: Record<SkipReason, string> = {
   cooldown: "started or decided in the last 30 days",
 };
 
-/** Evidence keys in words; any other key shows as it is. */
 const EVIDENCE_LABELS: Record<string, string> = {
   weekly_peaks: "Weekly peaks (%)",
   peak_weeks: "Weeks at the threshold",
@@ -78,7 +71,6 @@ const nameOf = (people: DecisionPeople, id: string | null) =>
   id === null ? "The organization" : isDeletedPerson(id) ? DELETED_PERSON : people[id]?.name || people[id]?.email || id;
 const planText = (harness: string | null, plan: string | null, label: string | null) => (plan === null ? null : planName({ harness: harness ?? "other", plan, plan_label: label }));
 
-/** What the decision proposes, in words. */
 export function proposalText(decision: Pick<Decision, "kind" | "harness" | "plan" | "plan_label" | "monthly_microusd">): string {
   const plan = planText(decision.harness, decision.plan, decision.plan_label);
   const price = decision.monthly_microusd === null ? "" : ` at ${formatCost(decision.monthly_microusd)} a month`;
@@ -144,7 +136,6 @@ function SeatCell({ decision }: { decision: Decision }) {
   );
 }
 
-/** The last applied run, or a preview: what it judged, proposed and skipped. */
 function RunSummary({ report, people, preview }: { report: DecisionRunReport; people: DecisionPeople; preview?: boolean }) {
   const skips = Object.entries(report.skipped_counts).filter(([, count]) => count > 0) as [SkipReason, number][];
   const totalSkipped = skips.reduce((sum, [, count]) => sum + count, 0);
@@ -183,7 +174,6 @@ function RunSummary({ report, people, preview }: { report: DecisionRunReport; pe
   );
 }
 
-/** Approve one decision: plan, price and day for a seat it opens, the end day for a cancel. */
 function ApproveDialog({
   api,
   orgId,
@@ -207,7 +197,6 @@ function ApproveDialog({
   const [planLabel, setPlanLabel] = useState(decision.plan_label ?? "");
   const startPrice = decision.monthly_microusd ?? null;
   const [price, setPrice] = useState(startPrice === null ? "" : microToDollars(startPrice));
-  // The proposal's price belongs to its plan: another plan starts blank.
   const proposedPrice = plan === proposedPlan && startPrice !== null;
   const changePlan = (next: string) => {
     setPlan(next);
@@ -368,7 +357,6 @@ function DismissDialog({ api, orgId, decision, people, onClose, onDone }: { api:
   );
 }
 
-/** "Check now": a dry run in a dialog, applied with "Run rules". */
 function PreviewDialog({ api, orgId, onClose, onDone }: { api: Api; orgId: string; onClose: () => void; onDone: (message: string) => void }) {
   const [preview, setPreview] = useState<{ report: DecisionRunReport; people: DecisionPeople } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -438,7 +426,6 @@ const NUMBER_FIELDS: { key: NumberKey; label: string; hint: string }[] = [
   { key: "budget_warning_percent", label: "Budget warning: seats reach (%) of the organization budget", hint: "Needs an organization budget." },
 ];
 
-/** What a field path in a 400's detail is called on the settings form. */
 function settingsError(error: unknown): unknown {
   if (!(error instanceof ApiError) || error.code !== "bad_request" || !error.detail) return error;
   const [path, ...rest] = error.detail.split(": ");

@@ -1,16 +1,6 @@
-/**
- * Clipboard → attachment extraction for the composer.
- *
- * Extracted from the paste handler so the interesting part — which clipboard
- * flavors become attachments — is unit-testable without synthesizing
- * ClipboardEvents. The handler owns the synchronous preventDefault; this
- * helper is only the mapping.
- */
-
 export interface ComposerAttachment {
   id: string;
   mediaType: string;
-  /** Full `data:<mime>;base64,…` URI, ready to render and to send. */
   dataUri: string;
 }
 
@@ -19,7 +9,6 @@ interface PasteFile {
   size?: number;
 }
 
-/** Image files hiding in clipboard items, in clipboard order. */
 export function imageFilesFromClipboard(
   items: ArrayLike<{ kind: string; type: string; getAsFile: () => PasteFile | null }>,
 ): PasteFile[] {
@@ -33,35 +22,22 @@ export function imageFilesFromClipboard(
   return files;
 }
 
-/** A file's media type, as Bridge's wire type wants it. */
 export function mediaTypeOf(file: PasteFile): string {
   return file.type || "application/octet-stream";
 }
 
-/**
- * Longest edge an attached image keeps. Claude refuses edges over 2000 px once
- * a request carries many images, and every provider downscales past roughly
- * that anyway, so nothing a model would see is lost.
- */
 export const MAX_IMAGE_EDGE = 2000;
 
-/**
- * Decoded bytes an attached image may carry. Base64 inflates this by 4/3,
- * which keeps it under Claude's 5 MB per-image cap with headroom.
- */
 export const MAX_IMAGE_BYTES = 3_500_000;
 
-/** Media types every provider accepts inline; anything else is re-encoded. */
 const SENDABLE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
-/** Decoded byte count of a base64 data URI's payload. */
 export function dataUriBytes(dataUri: string): number {
   const payload = dataUri.slice(dataUri.indexOf(",") + 1);
   const padding = payload.endsWith("==") ? 2 : payload.endsWith("=") ? 1 : 0;
   return Math.floor(payload.length * 3 / 4) - padding;
 }
 
-/** `width`×`height` scaled down so the longest edge is at most `maxEdge`. */
 export function fittedSize(width: number, height: number, maxEdge = MAX_IMAGE_EDGE): { width: number; height: number } {
   const longest = Math.max(width, height);
   if (longest <= maxEdge) return { width, height };
@@ -69,14 +45,8 @@ export function fittedSize(width: number, height: number, maxEdge = MAX_IMAGE_ED
   return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
 }
 
-/** Draws the image at a size and returns it as a data URI of `mediaType`. */
 export type ImageEncoder = (width: number, height: number, mediaType: string, quality?: number) => Promise<string>;
 
-/**
- * Re-encode an image until it fits the edge and byte budgets: PNG first when
- * the source is PNG, so a resized screenshot keeps crisp text; then JPEG at
- * falling quality, then smaller, so any paste ends up sendable.
- */
 export async function shrinkToFit(
   width: number,
   height: number,
@@ -106,7 +76,6 @@ function canvasEncoder(bitmap: ImageBitmap): ImageEncoder {
     canvas.height = height;
     const context = canvas.getContext("2d");
     if (!context) throw new Error("Could not resize the pasted image");
-    // JPEG has no alpha; transparent pixels would otherwise turn black.
     if (mediaType === "image/jpeg") {
       context.fillStyle = "#fff";
       context.fillRect(0, 0, width, height);
@@ -117,11 +86,6 @@ function canvasEncoder(bitmap: ImageBitmap): ImageEncoder {
   };
 }
 
-/**
- * A pasted image as an attachment every provider accepts: kept as-is when it
- * already fits, otherwise resized and re-encoded. Without a decoder (tests,
- * an undecodable format) the original bytes pass through unchanged.
- */
 export async function prepareImage(file: PasteFile): Promise<Pick<ComposerAttachment, "mediaType" | "dataUri">> {
   const mediaType = mediaTypeOf(file);
   const dataUri = await readAsDataUri(file);
@@ -143,7 +107,6 @@ export async function prepareImage(file: PasteFile): Promise<Pick<ComposerAttach
   }
 }
 
-/** `File` → data URI, resolved once the bytes are in hand. */
 export function readAsDataUri(file: PasteFile): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

@@ -1,6 +1,3 @@
-//! Create and start through the methods used by this revision's composer.
-//! CI keeps this file from each revision while sharing the timed workload.
-
 use crate::{api, BridgeCore, BridgeError};
 use bridge_protocol::messages::{
     ChatDefaults, ChatLaunchTarget, ChatModelChoice, CreateConfiguredChatParams,

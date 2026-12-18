@@ -1,5 +1,3 @@
-// Fake Claude sidecar: answers Bridge's no-turn usage probe from the login the
-// fake `claude auth login` left in CLAUDE_CONFIG_DIR.
 import fs from "node:fs";
 import path from "node:path";
 const request = JSON.parse(process.argv[2] ?? "{}");

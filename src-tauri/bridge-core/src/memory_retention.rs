@@ -1,12 +1,3 @@
-//! How the account memory scope cleans itself up, without a model.
-//!
-//! Proposals have their own allowance apart from the active budget, and expire
-//! after a short wait for review. Active memories that nothing has used for a
-//! while retire, except pins a person saved on purpose. Both are lifecycle
-//! transitions to `expired`, never deletions: every retired memory can be
-//! restored, and every sweep that changed something is logged for the Activity
-//! view.
-
 use crate::memory_ledger;
 use crate::BridgeError;
 use bridge_protocol::messages::{MemoryRecord, MemoryRetentionSettings, ACCOUNT_MEMORY_SCOPE};
@@ -25,8 +16,6 @@ const MAX_MAX_PROPOSALS: i64 = 1000;
 pub const SWEEP_PROPOSALS_EXPIRED: &str = "proposals_expired";
 pub const SWEEP_UNUSED_RETIRED: &str = "unused_retired";
 
-/// Migration 99: the settings row, the sweep log, and `last_used_at` on every
-/// record, backfilled from the packet audits that survive.
 pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS memory_retention_settings (
@@ -147,8 +136,6 @@ pub fn held_proposals(db: &Connection, scope_key: &str) -> Result<i64, BridgeErr
     )?)
 }
 
-/// Whether one more proposal would be refused. Extraction asks this before it
-/// spends anything; active space does not matter, since a run only proposes.
 pub fn proposals_full(db: &Connection, scope_key: &str) -> Result<bool, BridgeError> {
     if scope_key != ACCOUNT_MEMORY_SCOPE {
         return Ok(false);
@@ -171,7 +158,6 @@ pub(crate) fn enforce_proposal_cap(db: &Connection, scope_key: &str) -> Result<(
     )))
 }
 
-/// Record that the packet or a search handed these records to a model.
 pub(crate) fn stamp_used<'a>(
     db: &Connection,
     record_ids: impl IntoIterator<Item = &'a str>,
@@ -205,7 +191,6 @@ fn log_sweep(db: &Connection, kind: &str, ids: &[String], now: DateTime<Utc>) ->
     Ok(())
 }
 
-/// Expire proposals older than the configured wait, and log the sweep.
 pub fn sweep_stale_proposals(db: &Connection, now: DateTime<Utc>) -> Result<Vec<String>, BridgeError> {
     let ttl = settings(db)?.proposal_ttl_days;
     let expired = memory_ledger::sweep_proposals_older_than(db, now, Duration::days(ttl))?;
@@ -213,11 +198,6 @@ pub fn sweep_stale_proposals(db: &Connection, now: DateTime<Utc>) -> Result<Vec<
     Ok(expired)
 }
 
-/// Retire active memories nothing has used for the configured number of days.
-/// A pin a person saved on purpose never retires, and memories pulled from
-/// another Mac are left to their origin Mac so a quiet device cannot retire a
-/// memory another Mac uses daily. The interval closes now, so an as-of read
-/// before this instant still finds the memory.
 pub fn sweep_unused(db: &Connection, now: DateTime<Utc>) -> Result<Vec<String>, BridgeError> {
     let Some(days) = settings(db)?.retire_unused_after_days else {
         return Ok(Vec::new());
@@ -245,10 +225,6 @@ pub fn sweep_unused(db: &Connection, now: DateTime<Utc>) -> Result<Vec<String>, 
     Ok(ids)
 }
 
-/// Bring back a retired or expired memory: a new active record with the same
-/// body, kind and provenance that supersedes it, so history still says when
-/// it stopped and when it came back. A proposal that expired unreviewed never
-/// held, and is not restorable here.
 pub fn restore(db: &Connection, record_id: &str) -> Result<MemoryRecord, BridgeError> {
     let record_id = record_id.trim();
     let old = memory_ledger::load_record(db, record_id)?
@@ -292,9 +268,7 @@ pub fn restore(db: &Connection, record_id: &str) -> Result<MemoryRecord, BridgeE
         "UPDATE memory_records SET status='superseded', superseded_by=?1 WHERE id=?2",
         params![id, old.id],
     )?;
-    // The person wants this one: neither a dream nor a clean-up asks again.
     crate::memory_dream::hold(&transaction, &id, crate::memory_cleanup::HOLD_KEPT, &now)?;
-    // A group that gained an active member since keeps one, chosen as a pull would.
     memory_ledger::settle_conflict_group(&transaction, &id, &now)?;
     transaction.commit()?;
     memory_ledger::load_record(db, &id)?

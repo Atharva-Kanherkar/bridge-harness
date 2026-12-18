@@ -1,20 +1,11 @@
-/**
- * The plan decision rules (#1435), pure: given what the telemetry store knows
- * about one seat, propose an upgrade, a downgrade or a cancel, or say why the
- * seat is skipped. The inputs are plan pressure and activity; tokens and lines
- * of code never are. A person decides every proposal.
- */
-
 import { usd } from "./budgets";
 import { NEXT_PLAN_DOWN, NEXT_PLAN_UP, OTHER_PLAN, PLAN_NAMES, isSeatHarness, planRatio } from "./plans";
 import { addDays } from "./seat-cost";
 
-/** The windows are fixed; the thresholds are the organization's settings. */
 export const WINDOW_DAYS = 30;
 export const PEAK_WEEKS = 4;
 export const COOLDOWN_DAYS = 30;
 export const STALLED_DAYS = 7;
-/** The hour, in the organization's time zone, the nightly run starts. */
 export const NIGHTLY_HOUR = 4;
 
 export interface DecisionSettings {
@@ -43,7 +34,6 @@ export const DEFAULT_DECISION_SETTINGS: DecisionSettings = {
   budget_warning_percent: 80,
 };
 
-/** Each numeric setting's inclusive range. */
 const RANGES: Record<Exclude<keyof DecisionSettings, "time_zone">, [number, number]> = {
   upgrade_peak_percent: [1, 100],
   upgrade_peak_weeks: [1, PEAK_WEEKS],
@@ -58,7 +48,6 @@ const RANGES: Record<Exclude<keyof DecisionSettings, "time_zone">, [number, numb
 
 export const SETTING_KEYS = Object.keys(DEFAULT_DECISION_SETTINGS) as (keyof DecisionSettings)[];
 
-/** Whether `value` is a time zone this runtime knows by its IANA name. */
 export function isTimeZone(value: unknown): value is string {
   if (typeof value !== "string" || value.length === 0 || value.length > 64) return false;
   try {
@@ -68,10 +57,6 @@ export function isTimeZone(value: unknown): value is string {
   }
 }
 
-/**
- * `current` with the fields of `patch` that are given, or the first field
- * that is wrong. Unknown fields are the caller's to refuse.
- */
 export function mergeSettings(current: DecisionSettings, patch: Record<string, unknown>): { settings: DecisionSettings } | { field: string; reason: string } {
   const next: DecisionSettings = { ...current };
   for (const key of SETTING_KEYS) {
@@ -91,7 +76,6 @@ export function mergeSettings(current: DecisionSettings, patch: Record<string, u
   return { settings: next };
 }
 
-/** A seat as the rules see it. */
 export interface RuleSeat {
   seat_id: string;
   person_id: string;
@@ -102,26 +86,17 @@ export interface RuleSeat {
   started_on: string;
 }
 
-/** What the store knows about one seat's person and harness, as of today. */
 export interface SeatFacts {
-  /** Any event ever for this person and harness. */
   seen: boolean;
-  /** The latest day anyone sent an event for this harness. */
   harness_last_day: string | null;
-  /** The highest 7-day reading in each 7-day bucket, newest first; null for a bucket with none. */
   weekly_peaks: (number | null)[];
-  /** The highest 7-day reading in the last 30 days and the 30 before. */
   peak_30d: number | null;
   peak_prev_30d: number | null;
-  /** Distinct 5-hour slots that reached 100% in the last 30 days. */
   cap_hits_30d: number;
-  /** Days with a rate-limit error in the last 30 days; null while nothing records them. */
   rate_limit_days_30d: number | null;
-  /** Days with a session or turn in the last 30 days and the 30 before. */
   active_days_30d: number;
   active_days_prev_30d: number;
   sessions_30d: number;
-  /** The latest day a decision on this person and harness was approved or dismissed. */
   last_decided_on: string | null;
 }
 
@@ -130,7 +105,6 @@ export type RuleKind = "upgrade" | "downgrade" | "cancel";
 
 export interface Proposal {
   kind: RuleKind | "budget_warning";
-  /** The suggested plan, or null when the admin picks it. */
   plan: string | null;
   evidence: Record<string, unknown>;
   reason_text: string;
@@ -154,7 +128,6 @@ export const planName = (plan: string, label: string | null = null) => (plan ===
 const days = (n: number) => `${n} ${n === 1 ? "day" : "days"}`;
 const times = (n: number) => `${n} ${n === 1 ? "time" : "times"}`;
 
-/** Why the rules leave a seat alone today, if they do. */
 export function skipOf(seat: RuleSeat, facts: SeatFacts, today: string): SkipReason | null {
   if (!facts.seen) return "not_seen";
   if (facts.harness_last_day === null || facts.harness_last_day < addDays(today, -(STALLED_DAYS - 1))) return "stalled";
@@ -172,7 +145,6 @@ function cancelOf(seat: RuleSeat, facts: SeatFacts, settings: DecisionSettings):
     cancel_active_days: settings.cancel_active_days,
   };
   const name = harnessName(seat.harness);
-  // A turn on a session that started earlier counts as use too.
   if (facts.sessions_30d === 0 && facts.active_days_30d === 0) {
     return { kind: "cancel", plan: null, evidence, reason_text: `No ${name} sessions in the last 30 days.` };
   }
@@ -214,7 +186,6 @@ function upgradeOf(seat: RuleSeat, facts: SeatFacts, settings: DecisionSettings)
   };
 }
 
-/** The highest reading in a window projected onto the plan below, rounded to a tenth. */
 const projected = (peak: number, from: number, to: number) => Math.round(((peak * from) / to) * 10) / 10;
 
 function downgradeOf(seat: RuleSeat, facts: SeatFacts, settings: DecisionSettings): Proposal | null {
@@ -248,19 +219,16 @@ function downgradeOf(seat: RuleSeat, facts: SeatFacts, settings: DecisionSetting
   };
 }
 
-/** The rules for one open seat: a skip, a proposal, or nothing to say. Cancel comes before upgrade and downgrade. */
 export function judgeSeat(seat: RuleSeat, facts: SeatFacts, settings: DecisionSettings, today: string): Verdict {
   const skip = skipOf(seat, facts, today);
   if (skip) return { skip };
   return rulesOf(seat, facts, settings);
 }
 
-/** What the rules say about the facts as they stand, whatever would make them skip the seat today. */
 export function rulesOf(seat: RuleSeat, facts: SeatFacts, settings: DecisionSettings): Proposal | null {
   return cancelOf(seat, facts, settings) ?? upgradeOf(seat, facts, settings) ?? downgradeOf(seat, facts, settings);
 }
 
-/** The organization-wide warning: open seats' monthly total against the organization budget. */
 export function budgetWarningOf(seatsMonthly: number, budgetMonthly: number | null, settings: DecisionSettings): Proposal | null {
   if (budgetMonthly === null || budgetMonthly <= 0) return null;
   const percent = Math.floor((seatsMonthly * 100) / budgetMonthly);
@@ -297,7 +265,6 @@ function localParts(ms: number, timeZone: string): LocalParts {
   return { year: part("year"), month: part("month"), day: part("day"), hour: part("hour"), minute: part("minute"), second: part("second") };
 }
 
-/** The UTC instant of a wall-clock time in `timeZone`; two passes settle a DST change between the guess and the answer. */
 function zonedInstant(year: number, month: number, day: number, hour: number, timeZone: string): number {
   const wall = Date.UTC(year, month - 1, day, hour);
   let guess = wall;
@@ -309,7 +276,6 @@ function zonedInstant(year: number, month: number, day: number, hour: number, ti
   return guess;
 }
 
-/** The next `hour`:00 in `timeZone` strictly after `nowMs`. */
 export function nextLocalRun(nowMs: number, timeZone: string, hour = NIGHTLY_HOUR): number {
   const today = localParts(nowMs, timeZone);
   const atToday = zonedInstant(today.year, today.month, today.day, hour, timeZone);

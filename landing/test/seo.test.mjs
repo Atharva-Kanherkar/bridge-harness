@@ -27,7 +27,6 @@ function walk(dir) {
   });
 }
 
-// Route of every page.tsx on disk, e.g. "/", "/blog", "/blog/[slug]".
 function pageRoutesOnDisk() {
   return walk(appDir)
     .filter((file) => file.endsWith("/page.tsx"))

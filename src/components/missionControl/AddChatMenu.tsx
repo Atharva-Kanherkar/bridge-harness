@@ -8,18 +8,15 @@ import type { Session } from "../../types";
 import { HarnessMark } from "../harnessMarks";
 import { chatListTime, chatName, chatTimestamp, filterChats } from "../sidebarChats";
 
-/** Rows drawn at once. People keep hundreds of chats; search reaches the rest. */
 export const MAX_ADD_CHAT_ROWS = 50;
 
 type AddChatProps = {
-  /** The chats that can be added, newest first. */
   chats: readonly Session[];
   projectOf: (id: string) => string | null;
   now: number;
   onAdd: (id: string) => void;
 };
 
-/** Puts a chat on the board without a drag, whether or not it is running. */
 export function AddChatMenu({ onAdd, ...list }: AddChatProps) {
   const [open, setOpen] = useState(false);
   return <Popover open={open} onOpenChange={setOpen}>
@@ -39,7 +36,6 @@ function ChatPicker({ chats, projectOf, now, onAdd }: AddChatProps) {
   const named = new Set(filterChats([...chats], { query }));
   const matches = chats.filter(chat => named.has(chat) || projectOf(chat.id)?.toLowerCase().includes(needle));
   const shown = matches.slice(0, MAX_ADD_CHAT_ROWS);
-  // A chat can leave the list while it is open, so the choice is clamped.
   const current = Math.min(active, shown.length - 1);
   const optionId = (index: number) => `${listId}-${index}`;
   useEffect(() => {
@@ -70,7 +66,6 @@ function ChatPicker({ chats, projectOf, now, onAdd }: AddChatProps) {
         const project = projectOf(chat.id);
         const age = chatListTime(chatTimestamp(chat), now);
         return <RowButton key={chat.id} id={optionId(index)} role="option" tabIndex={-1} shape="app" data-add-chat={chat.id} aria-selected={index === current}
-          // Moving, not entering: rows that scroll under a still pointer must not take the choice from the keyboard.
           onMouseMove={() => setActive(index)} onClick={() => onAdd(chat.id)}>
           <HarnessMark harness={chat.harness} size={13} />
           <span className="min-w-0 flex-1 truncate">{chatName(chat)}</span>

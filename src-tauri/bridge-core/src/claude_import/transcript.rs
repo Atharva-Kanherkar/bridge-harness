@@ -1,15 +1,3 @@
-//! Claude Code transcripts (`<config>/projects/<slug>/<session>.jsonl`) read
-//! into transfer-bundle chats, at the fidelity the person saw them: text,
-//! thinking, tool calls with their results, images, compaction points, and
-//! each subagent's own transcript as a child chat.
-//!
-//! Shapes were taken from a real store of 81,567 transcripts (1.57 M lines):
-//! Claude Code writes one content block per `assistant` record, results come
-//! back as `tool_result` blocks inside `user` records, subagents live in
-//! `<session>/subagents/agent-<id>.jsonl` next to an `agent-<id>.meta.json`,
-//! and a compaction is a `system` record with subtype `compact_boundary`
-//! followed by a `user` record flagged `isCompactSummary`.
-
 use crate::import_bundle::{
     AgentRole, BundleAttachment, BundleChat, BundleEntry, BundleEntryKind, BundleTool,
     EntriesSource, NativeRef, TitleSource, ToolStatus,
@@ -21,15 +9,10 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
-/// Transcripts larger than this are reported, not read. Real stores reach
-/// 141 MB; the reader streams, so this is a guard, not the working limit.
 pub const MAX_TRANSCRIPT_BYTES: u64 = 512 * 1024 * 1024;
 
-/// One line larger than this is skipped and counted (a pasted binary blob).
 const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
 
-/// Record types that are Claude Code's own bookkeeping, not conversation.
-/// Expected in every real transcript, so they are skipped without a count.
 const BOOKKEEPING: &[&str] = &[
     "attachment",
     "queue-operation",
@@ -56,7 +39,6 @@ const BOOKKEEPING: &[&str] = &[
     "permission-mode",
 ];
 
-/// `system` subtypes that are UI plumbing rather than conversation.
 const SYSTEM_BOOKKEEPING: &[&str] = &[
     "local_command",
     "stop_hook_summary",
@@ -79,17 +61,12 @@ impl Skipped {
 pub struct ParsedTranscript {
     pub chat: BundleChat,
     pub skipped: Skipped,
-    /// Raw count of user and assistant content the person would have seen,
-    /// for the parity check: every one is either an entry or counted in `skipped`.
     pub source_items: u32,
-    /// Older transcripts keep subagent turns inline (`isSidechain` with an
-    /// `agentId`) instead of in `subagents/`. One reader per agent, by id.
     pub inline_subagents: Vec<(String, ParsedTranscript)>,
 }
 
 #[derive(Debug, Default)]
 struct Reader {
-    /// Set on a session's own file: sidechain records go to `sidechains`.
     split_sidechains: bool,
     sidechains: BTreeMap<String, Reader>,
     entries: Vec<BundleEntry>,
@@ -114,8 +91,6 @@ fn valid_timestamp(object: &Map<String, Value>) -> Option<String> {
     Some(at.to_owned())
 }
 
-/// `<command-name>/model</command-name><command-args>opus</command-args>` is
-/// how Claude Code stores a slash command; show it as the person typed it.
 fn tidy_user_text(text: &str) -> String {
     let tag = |name: &str| -> Option<String> {
         let open = format!("<{name}>");
@@ -149,7 +124,6 @@ fn tool_result_text(content: Option<&Value>) -> (String, u32) {
                         images += 1;
                         parts.push("[image]".into());
                     }
-                    // A tool search's reference list: names, not output.
                     Some("tool_reference") => {
                         if let Some(name) = item.get("tool_name").and_then(Value::as_str) {
                             parts.push(name.to_owned());
@@ -288,8 +262,6 @@ impl Reader {
         }
     }
 
-    /// A compaction summary fills the boundary just before it, or stands
-    /// alone as a boundary when the boundary record is missing.
     fn compact_summary(&mut self, uuid: String, at: String, content: Option<&Value>) {
         let (summary, _) = tool_result_text(content);
         let summary = match content {
@@ -316,8 +288,6 @@ impl Reader {
         }
     }
 
-    /// A user record made of blocks: text and images become one message,
-    /// tool results fill in the calls they answer.
     fn user_blocks(&mut self, uuid: String, at: String, blocks: &[Value]) {
         let mut texts = Vec::new();
         let mut attachments = Vec::new();
@@ -403,8 +373,6 @@ impl Reader {
             self.skipped.bump("missing_message_payload");
             return;
         };
-        // Each assistant record has its own uuid even when several share one
-        // API message, so a repeated uuid is a repeated record.
         if !self.seen.insert(uuid.clone()) {
             self.skipped.bump("duplicate_source_id");
             return;
@@ -439,8 +407,6 @@ impl Reader {
                 }
                 Some("thinking") => {
                     let text = block.get("thinking").and_then(Value::as_str).unwrap_or("");
-                    // Claude Code keeps only a signature for thinking it was not
-                    // allowed to show; an empty block has nothing to import.
                     if text.trim().is_empty() {
                         continue;
                     }
@@ -485,8 +451,6 @@ impl Reader {
     }
 }
 
-/// Skip the rest of the current line through the reader's own buffer,
-/// without collecting it: a rejected line never costs more than that buffer.
 fn discard_line<R: BufRead>(reader: &mut R) -> std::io::Result<u64> {
     let mut skipped = 0u64;
     loop {
@@ -508,7 +472,6 @@ fn discard_line<R: BufRead>(reader: &mut R) -> std::io::Result<u64> {
     }
 }
 
-/// Read one transcript file. `key` and `label` name it inside the bundle.
 pub fn read_transcript(path: &Path, key: &str, label: &str) -> std::io::Result<ParsedTranscript> {
     read_transcript_file(path, key, label, false)
 }
@@ -555,7 +518,6 @@ fn read_transcript_file(
     Ok(finish(reader, path, key, label))
 }
 
-/// Turn a finished reader into a chat. `path` is the file it was read from.
 fn finish(mut reader: Reader, path: &Path, key: &str, label: &str) -> ParsedTranscript {
     let inline_subagents = std::mem::take(&mut reader.sidechains)
         .into_iter()
@@ -565,8 +527,6 @@ fn finish(mut reader: Reader, path: &Path, key: &str, label: &str) -> ParsedTran
             (agent, finish(child, path, &child_key, &child_label))
         })
         .collect();
-    // Only Claude's own session id is a native identity. A file name is not:
-    // two unrelated exports called session.jsonl would merge into one chat.
     let session_id = reader.session_id.clone();
     let (title, title_source) = match (&reader.custom_title, &reader.ai_title) {
         (Some(title), _) if !title.trim().is_empty() => (Some(title.clone()), TitleSource::User),
@@ -623,7 +583,6 @@ fn finish(mut reader: Reader, path: &Path, key: &str, label: &str) -> ParsedTran
     }
 }
 
-/// A session's subagent transcripts: `<dir>/<session>/subagents/agent-*.jsonl`.
 pub fn subagent_files(main: &Path) -> Vec<PathBuf> {
     let Some(stem) = main.file_stem() else {
         return Vec::new();
@@ -647,23 +606,18 @@ pub fn subagent_files(main: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// A subagent transcript that was not brought over, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildFailure {
     pub label: String,
     pub reason: String,
 }
 
-/// A session and its subagents, plus every subagent that could not be read.
 #[derive(Debug, Clone)]
 pub struct SessionRead {
     pub chats: Vec<ParsedTranscript>,
     pub failures: Vec<ChildFailure>,
 }
 
-/// Read a session and its subagents: the main chat first, then one child chat
-/// per subagent, linked by `parent_chat_key`. Subagent files and their
-/// `.meta.json` are opened only when they resolve inside `approved_roots`.
 pub fn read_session(
     main: &Path,
     label: &str,
@@ -682,7 +636,6 @@ pub fn read_session(
         chats: vec![parsed],
         failures: Vec::new(),
     };
-    // Subagent files that were read, by agent name, to their place in `chats`.
     let mut from_files: HashMap<String, usize> = HashMap::new();
     for found in subagent_files(main) {
         let agent = found
@@ -715,9 +668,6 @@ pub fn read_session(
         from_files.insert(agent, read.chats.len());
         read.chats.push(child);
     }
-    // An agent kept both inline and in its own file appears once. The file
-    // wins only when it was read and holds at least as much; otherwise the
-    // inline copy is kept, so a failed or shorter file never loses turns.
     for (agent, mut child) in inline {
         let agent = format!("agent-{agent}");
         name_subagent(&mut child.chat, &key, &parent_session, &agent, None);
@@ -730,7 +680,6 @@ pub fn read_session(
     Ok(read)
 }
 
-/// A subagent's `agent-<id>.meta.json`, when it exists inside the approved folders.
 fn read_agent_meta(
     transcript: &Path,
     approved_roots: &[PathBuf],
@@ -754,7 +703,6 @@ fn read_agent_meta(
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
 }
 
-/// Link a subagent chat to its session and name it from its type and task.
 fn name_subagent(
     chat: &mut BundleChat,
     parent_key: &str,
@@ -797,9 +745,6 @@ fn name_subagent(
     }
 }
 
-/// What the review list shows for a session without reading all of it: the
-/// title (custom over grounded AI title over first message), the folder, and
-/// when it started. Reads at most the first and last 32 KiB.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionPeek {
     pub title: Option<String>,

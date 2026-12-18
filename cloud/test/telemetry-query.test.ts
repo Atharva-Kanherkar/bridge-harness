@@ -1,7 +1,3 @@
-// Ask the org's data (#1438): the one SQL tool. The statement check against a
-// hostile corpus and a fuzzed one run on a real store, the views per role, and
-// the budget, the row cap and the errors through the Worker.
-
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -30,7 +26,6 @@ afterEach(() => {
   QUERY_BUDGET.ms = QUERY_LIMITS.budgetMs;
 });
 
-/** The names a store holds, as the store reads them from sqlite_master. */
 async function storeNames(): Promise<Set<string>> {
   const stub = env.ORG_TELEMETRY.get(env.ORG_TELEMETRY.idFromName("query-schema-names"));
   return runInDurableObject(stub, (_instance: OrgTelemetry, state) =>
@@ -69,7 +64,6 @@ const ACCEPTED = [
   "SELECT person_id, SUM(turns) OVER w1, COUNT(*) OVER w2 FROM v_rollup_daily WINDOW w1 AS (PARTITION BY person_id), w2 AS (PARTITION BY harness)",
 ];
 
-/** The issue's list and what a determined agent would try next. */
 const HOSTILE = [
   "UPDATE seats SET plan = 'max'",
   "DELETE FROM events",
@@ -167,7 +161,6 @@ const HOSTILE = [
   `SELECT 1 FROM ${Array.from({ length: QUERY_LIMITS.maxRelations + 1 }, () => "v_people").join(", ")}`,
 ];
 
-/** Hostile only once the store's names are known: the Worker's early check cannot tell. */
 const HOSTILE_IN_STORE = [
   "SELECT * FROM v_people INDEXED BY events_at",
   "WITH events AS (SELECT * FROM v_people) SELECT * FROM events",
@@ -210,9 +203,6 @@ describe("checkSelect", () => {
   });
 });
 
-// ------------------------------------------------------------------ fuzzing
-
-/** A small, seeded PRNG so a failure replays. */
 function prng(seed: number) {
   let state = seed >>> 0;
   return () => {
@@ -263,7 +253,6 @@ const FRAGMENTS = [
   "ＦＲＯＭ",
 ];
 
-/** Mutate a seed: insert, delete, swap case, or wrap a span, a few times. */
 function mutate(seed: string, random: () => number): string {
   let text = seed;
   const steps = 1 + Math.floor(random() * 4);
@@ -290,7 +279,6 @@ describe("checkSelect under fuzzing, on a real store", () => {
     const orgId = "org_fuzz";
     const outcome = await runInDurableObject(stub, async (instance: OrgTelemetry, state) => {
       const sql = state.storage.sql;
-      // Rows the views never show: another person's, and text in a table no view reads.
       for (const who of ["user_inside", "user_outside"]) {
         sql.exec(
           `INSERT INTO events (event_id, kind, at, person_id, device_id, team_ids, session_id, text_inline, level)
@@ -339,20 +327,16 @@ describe("checkSelect under fuzzing, on a real store", () => {
     });
     expect(outcome.leaks).toEqual([]);
     expect(outcome.after).toEqual(outcome.before);
-    // The fuzzer reached the engine often enough to mean something.
     expect(outcome.accepted).toBeGreaterThan(300);
     expect(outcome.ran).toBeGreaterThan(100);
   });
 });
-
-// ------------------------------------------------------------- through the API
 
 async function patchPolicy(org: Org, body: Record<string, unknown>) {
   const response = await call(`/v1/organizations/${org.id}/policy`, { method: "PATCH", token: org.owner.token, device: org.owner.device, body });
   expect(response.status).toBe(200);
 }
 
-/** One session with a turn, for `who`, today. */
 async function work(who: Person, session: string) {
   const at = new Date(Date.now() - 60_000).toISOString();
   const event = (kind: string, extra: Record<string, unknown> = {}) => ({
@@ -445,7 +429,6 @@ describe("POST /v1/organizations/:org_id/telemetry/query", () => {
     expect(everyone).toEqual(expect.arrayContaining(managed));
     expect(everyone).toContain(w.guest.sub);
 
-    // Team names for joins, within the caller's view.
     const named = await ask(org, parentAdmin, `SELECT person_id, team_names FROM v_people WHERE person_id = '${subMember.sub}'`);
     expect(JSON.parse(String(named.body.rows[0]?.[1]))).toEqual(["Sub"]);
   });
@@ -490,7 +473,6 @@ describe("POST /v1/organizations/:org_id/telemetry/query", () => {
   it("answers a query past its budget with 422 query_timeout and no rows", async () => {
     const { org } = await world();
     QUERY_BUDGET.ms = 20;
-    // The store answers after the budget, as a long query would on its own machine.
     const get = env.ORG_TELEMETRY.get.bind(env.ORG_TELEMETRY);
     vi.spyOn(env.ORG_TELEMETRY, "get").mockImplementation((id) => {
       const stub = get(id);
@@ -624,7 +606,6 @@ describe("POST /v1/organizations/:org_id/telemetry/query", () => {
   it("hides out-of-scope team memberships from team admins while showing a member their own teams", async () => {
     const w = await world();
     const { org, parentAdmin, subMember } = w;
-    // parentAdmin administers Parent/Sub and is a plain member of Team B; subMember is in Sub and Team B.
     await join(org, parentAdmin, org.teamB, "member");
     await join(org, subMember, org.teamB, "member");
     await patchPolicy(org, { telemetry_member_visibility: "team_totals" });
@@ -635,7 +616,6 @@ describe("POST /v1/organizations/:org_id/telemetry/query", () => {
     expect(teamsByPerson.get(subMember.sub)).toEqual(["Sub"]);
     expect(teamsByPerson.get(parentAdmin.sub)).toEqual(expect.arrayContaining(["Parent", "B"]));
 
-    // Even with own-only visibility, a member still sees their own direct teams in v_people.
     await patchPolicy(org, { telemetry_member_visibility: "own" });
     const memberView = await ask(org, org.member, "SELECT team_names FROM v_people");
     expect(memberView.status).toBe(200);
@@ -648,7 +628,6 @@ describe("POST /v1/organizations/:org_id/telemetry/query", () => {
     expect(inf.status).toBe(200);
     expect(inf.body.rows).toEqual([[null]]);
 
-    // Nested replace produces a ~100 KB string per row across 40 rows (~4 MB > 2 MiB cap).
     const forty = `json_array(${Array.from({ length: 40 }, (_, i) => i).join(", ")})`;
     const bigStr = "replace(replace(replace(replace('aaaaaaaaaa','a','aaaaaaaaaa'),'a','aaaaaaaaaa'),'a','aaaaaaaaaa'),'a','aaaaaaaaaa')";
     const huge = await ask(org, org.owner, `SELECT ${bigStr} FROM json_each(${forty})`);
@@ -676,7 +655,6 @@ describe("POST /v1/organizations/:org_id/telemetry/query", () => {
     const slow = await ask(org, org.owner, "SELECT 1");
     expect(slow.status).toBe(422);
     expect(slow.body.error).toBe("query_timeout");
-    // Wait for the losing store promise to settle and verify no unhandled rejection occurs.
     await new Promise((resolve) => setTimeout(resolve, 80));
   });
 });

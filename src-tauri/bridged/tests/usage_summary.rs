@@ -1,7 +1,3 @@
-//! `usage/summary` over the socket against a seeded data directory: one
-//! Codex, one Claude, and one OpenCode session, plus an imported transcript
-//! that covers the Claude session.
-
 use bridged::{Daemon, DaemonConfig};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -12,7 +8,6 @@ use std::time::Duration;
 
 fn seed(data_dir: &Path) {
     let db = bridge_core::store::open(&data_dir.join("bridge.db")).unwrap();
-    // OpenCode discovery must fail fast rather than spawn a server.
     let mut opencode = bridge_core::agent_config::state(&db)
         .unwrap()
         .harnesses
@@ -133,7 +128,6 @@ fn usage_summary_reports_totals_cost_and_provenance_per_harness() {
     assert_eq!(result["importedRecords"], json!(0));
     assert_eq!(result["pricing"]["status"], json!("bundled"));
     assert_eq!(result["buckets"].as_array().unwrap().len(), 3);
-    // Sorted by day, hour, harness, model.
     let harnesses: Vec<&str> = result["buckets"]
         .as_array()
         .unwrap()
@@ -146,7 +140,6 @@ fn usage_summary_reports_totals_cost_and_provenance_per_harness() {
     assert_eq!(codex["model"], json!("gpt-5"));
     assert_eq!(codex["totals"], json!({"uncachedInputTokens": 100, "cacheReadTokens": 50, "cacheWriteTokens": 0, "outputTokens": 20, "reasoningTokens": 5}));
     assert_eq!(codex["costSource"], json!("model_priced"));
-    // 100 × $1.25/M + 50 × $0.125/M + 20 × $10/M = 125 + 6.25 + 200 µUSD, half-up.
     assert_eq!(codex["costMicrousd"], json!(331));
     assert_eq!(codex["cacheSavingsMicrousd"], json!(56));
     assert_eq!(codex["records"], json!(1));
@@ -164,7 +157,6 @@ fn usage_summary_reports_totals_cost_and_provenance_per_harness() {
     assert_eq!(opencode["costMicrousd"], json!(9_000));
     assert_eq!(opencode["totals"]["uncachedInputTokens"], json!(5));
 
-    // With imports, the Claude session's live row yields to its transcript.
     let merged = client.call(
         2,
         "usage/summary",
@@ -179,7 +171,6 @@ fn usage_summary_reports_totals_cost_and_provenance_per_harness() {
     assert_eq!(claude["costMicrousd"], json!(12_345));
     assert_eq!(merged["result"]["sources"][0]["id"], json!("src"));
 
-    // Unknown fields and a malformed window are client errors, not crashes.
     let refused = client.call(
         3,
         "usage/summary",
@@ -193,7 +184,6 @@ fn usage_summary_reports_totals_cost_and_provenance_per_harness() {
     );
     assert!(hourly["error"]["message"].as_str().unwrap().contains("sinceTime"), "{hourly}");
 
-    // Overrides round-trip and re-price the Codex bucket at read time.
     let set = client.call(
         5,
         "usage/set_price_override",
@@ -205,7 +195,6 @@ fn usage_summary_reports_totals_cost_and_provenance_per_harness() {
         "usage/summary",
         json!({"sinceDay": "2026-03-01", "untilDay": "2026-03-01", "resolution": "day", "includeImported": false}),
     );
-    // (100 + 50 + 0 + 20) tokens × $1/M.
     assert_eq!(bucket(&repriced, "codex")["costMicrousd"], json!(170));
     assert_eq!(repriced["result"]["pricing"]["overrides"], json!(1));
     let cleared = client.call(7, "usage/clear_price_override", json!({"model": "gpt-5"}));

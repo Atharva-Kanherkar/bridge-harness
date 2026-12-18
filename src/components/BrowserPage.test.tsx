@@ -52,7 +52,6 @@ const render = (initialUrl = "https://example.com/") => {
   const page = <BrowserPage sessionId="task" tabId="tab" initialUrl={initialUrl} visible onSnapshot={() => {}} onError={() => {}} />;
   act(() => { root.render(page); });
 };
-/** Point the rendered viewport host at a fake DOM rect and fire the observer. */
 const reportHostRect = async (rect: { left: number; top: number; right: number; bottom: number }) => {
   const host = container.querySelector<HTMLElement>("[data-browser-viewport]");
   if (!host) throw new Error("Missing browser viewport host");
@@ -94,8 +93,6 @@ afterEach(async () => {
 describe("BrowserPage native viewport bounds", () => {
   it("clamps a host rect that extends past the window", async () => {
     await reportHostRect({ left: 50, top: -20, right: 900, bottom: 700 });
-    // Window is 800×600: the frame may never exceed it, and never rise above
-    // its top edge — the old Math.max(1, …) floor is gone as well.
     expect(lastLayout()).toMatchObject({ x: 50, y: 0, width: 750, height: 600, visible: true });
   });
 
@@ -131,8 +128,6 @@ describe("BrowserPage native viewport bounds", () => {
 });
 
 describe("BrowserPage at a UI zoom other than 100%", () => {
-  // The reported bug: at 125% the page was drawn at 0.8x size and position,
-  // floating over the conversation instead of filling the pane.
   it("converts the host rect from CSS pixels to window points", async () => {
     harness.zoom = 1.25;
     await reportHostRect({ left: 400, top: 80, right: 760, bottom: 580 });
@@ -141,7 +136,6 @@ describe("BrowserPage at a UI zoom other than 100%", () => {
 
   it("clamps to the viewport in CSS pixels before scaling", async () => {
     harness.zoom = 1.25;
-    // Window is 800x600 CSS px, so 1000x750 points.
     await reportHostRect({ left: 400, top: 80, right: 900, bottom: 700 });
     expect(lastLayout()).toMatchObject({ x: 500, y: 100, width: 500, height: 650, visible: true });
   });

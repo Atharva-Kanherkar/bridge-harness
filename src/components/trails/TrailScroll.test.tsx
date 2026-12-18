@@ -30,7 +30,6 @@ afterEach(() => {
 
 const scroller = () => host.querySelector<HTMLDivElement>('[data-slot="app-page-scroll"]')!;
 
-/** jsdom has no layout: give the scroller a size and move it by hand. */
 function scrollTo(top: number, { height = 600, content = 2400 } = {}) {
   const node = scroller();
   Object.defineProperty(node, "clientHeight", { configurable: true, value: height });

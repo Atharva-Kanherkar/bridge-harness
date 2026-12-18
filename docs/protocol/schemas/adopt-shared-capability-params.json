@@ -4,39 +4,21 @@
   "additionalProperties": false,
   "definitions": {
     "SharedCapabilityKind": {
-      "oneOf": [
-        {
-          "enum": [
-            "skill",
-            "command",
-            "agent",
-            "outputStyle",
-            "mcpServer",
-            "plugin"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "`CLAUDE.md` or `AGENTS.md`.",
-          "enum": [
-            "instructions"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A Codex custom prompt.",
-          "enum": [
-            "prompt"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "skill",
+        "command",
+        "agent",
+        "outputStyle",
+        "instructions",
+        "mcpServer",
+        "plugin",
+        "prompt"
+      ],
+      "type": "string"
     }
   },
-  "description": "Add an item only one account has to the shared set, so every account of the agent gets it. A folder moves into the own login and is linked back; a definition is copied. Nothing is deleted.",
   "properties": {
     "account": {
-      "description": "The account's id in the harness's `advanced.accounts`.",
       "type": "string"
     },
     "harness": {

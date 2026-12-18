@@ -4,9 +4,6 @@ import { importNotice } from "../moveToBridge";
 import { importSourceLabel } from "../importSources";
 import { ToastCard, ToastGroup } from "./ToastCard";
 
-// Shown when a background import ends, wherever the person is in Bridge. The
-// card opens the Import page with the full summary; the X only dismisses.
-
 export const IMPORT_TOAST_TTL_MS = 15_000;
 
 export function ImportToast({ job, onOpen, onDismiss }: { job: ImportJob; onOpen: () => void; onDismiss: () => void }) {

@@ -38,7 +38,6 @@ const entries = () => Array.from(nav()?.querySelectorAll("button") ?? []);
 const active = () => nav()?.querySelector('[aria-current="location"]')?.textContent;
 const settle = () => act(async () => { await new Promise(done => requestAnimationFrame(() => setTimeout(done, 0))); });
 
-/** Where each heading sits, as if the page had been laid out. */
 function place(tops: Record<string, number>) {
   for (const heading of host.querySelectorAll<HTMLElement>(".note-editor > *")) {
     const top = tops[heading.textContent ?? ""];
@@ -83,7 +82,6 @@ describe("NoteOutline", () => {
     place({ First: -400, Detail: 60, Second: 700 });
     act(() => entries()[2].click());
     expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 668 }));
-    // The page is too short to bring it to the top, so it is still low down.
     host.querySelector("main")!.dispatchEvent(new Event("scroll"));
     await settle();
     expect(active()).toBe("Second");

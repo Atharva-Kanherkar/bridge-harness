@@ -4,10 +4,6 @@ import { APP_GLYPHS } from "@/apps/registry";
 import { ToastCard, ToastGroup, ToastOverflow, TOASTS_SHOWN } from "../ToastCard";
 import { Button } from "@/components/ui/button";
 
-// "Added to a trail": one card per automatic addition the core announced.
-// Undo takes the record off the trail, which the core remembers, so the
-// sweep never puts it back.
-
 export const TRAIL_TOAST_TTL_MS = 12_000;
 
 export type TrailToast = { key: string; added: TrailMemberAdded };

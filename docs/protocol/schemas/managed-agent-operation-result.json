@@ -3,56 +3,23 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "ManagedAgentBacking": {
-      "description": "What backs the runtime Bridge would launch.\n\nSeparate from lifecycle state because the two are independent: an agent can be `ready` backed by a managed payload or by the user's own copy, and only the first is Bridge's to remove.",
-      "oneOf": [
-        {
-          "description": "A Bridge-managed, receipt-bound payload.",
-          "enum": [
-            "managed"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A user-managed runtime Bridge can see but must never remove.",
-          "enum": [
-            "external"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A path the user configured explicitly.",
-          "enum": [
-            "explicit"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A copy shipped inside the app bundle.",
-          "enum": [
-            "bundled"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Nothing resolvable.",
-          "enum": [
-            "none"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "managed",
+        "external",
+        "explicit",
+        "bundled",
+        "none"
+      ],
+      "type": "string"
     },
     "ManagedAgentFailure": {
-      "description": "A bounded, redacted record of the last failure.",
       "properties": {
         "attempt": {
-          "description": "Which consecutive attempt this was, 1-based.",
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
         },
         "context": {
-          "description": "Already redacted and length-bounded by the lifecycle layer.",
           "type": "string"
         }
       },
@@ -63,7 +30,6 @@
       "type": "object"
     },
     "ManagedAgentOperationKind": {
-      "description": "Which lifecycle operation a progress stream belongs to.",
       "enum": [
         "install",
         "repair",
@@ -72,34 +38,16 @@
       "type": "string"
     },
     "ManagedAgentOperationOutcome": {
-      "description": "What an operation did.",
-      "oneOf": [
-        {
-          "enum": [
-            "installed",
-            "repaired",
-            "removed"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The payload was already installed at the pinned version.",
-          "enum": [
-            "already_current"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "There was nothing of Bridge's to remove.",
-          "enum": [
-            "already_absent"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "installed",
+        "repaired",
+        "removed",
+        "already_current",
+        "already_absent"
+      ],
+      "type": "string"
     },
     "ManagedAgentStatus": {
-      "description": "One integration's current state.",
       "properties": {
         "agentId": {
           "type": "string"
@@ -113,7 +61,6 @@
           "type": "integer"
         },
         "executable": {
-          "description": "The executable that would actually launch, when one resolves. Absent when nothing does.",
           "type": [
             "string",
             "null"
@@ -133,14 +80,12 @@
           ]
         },
         "pinnedVersion": {
-          "description": "The version Bridge keeps this agent at, when it has a recipe for this platform: the newest vendor release inside the agent's version window once Bridge has looked, and the version compiled into this build before that. Reported next to `version` so a client can say what an update moves to instead of only that one exists.",
           "type": [
             "string",
             "null"
           ]
         },
         "processId": {
-          "description": "Process id when one is running.",
           "format": "uint32",
           "minimum": 0.0,
           "type": [
@@ -149,30 +94,24 @@
           ]
         },
         "removable": {
-          "description": "True when Bridge holds a receipt for this agent's payload, so removing it is Bridge's to do. True for a payload that drifted as well: Bridge still owns those bytes and can still remove them, which is why this is not the same question as \"is it healthy\".",
           "type": "boolean"
         },
         "state": {
-          "description": "The lifecycle state's stable wire string.",
           "type": "string"
         },
         "updateAvailable": {
-          "description": "True when Bridge owns this payload and it is behind `pinned_version`.\n\nAn installed payload stays launchable and receipt-valid forever, so without this a runtime installed months ago silently keeps running, which is how a new provider model never appears. Only ever true for a Bridge-managed payload: a runtime the user installed is not Bridge's to version. Never true for a payload newer than the target, so it never offers a downgrade. Bridge applies the update itself; this says one is due, not that the person has to act.",
           "type": "boolean"
         },
         "updating": {
-          "description": "True while Bridge is installing a newer release of this agent in the background. The copy that runs keeps running until the new one has passed its check.",
           "type": "boolean"
         },
         "vendorMessage": {
-          "description": "A vendor-owned message, such as a login requirement, carried verbatim. Never a Bridge failure and never credential state.",
           "type": [
             "string",
             "null"
           ]
         },
         "version": {
-          "description": "The version of the copy that would actually launch, when known.",
           "type": [
             "string",
             "null"
@@ -191,7 +130,6 @@
       "type": "object"
     }
   },
-  "description": "The result of a completed operation.\n\nDeliberately not an \"accepted operation\" with a correlation id: these run to completion before the method returns, and handing back an id that no progress stream will ever reference would invite a client to wait forever. When these operations move to a background job, that is a new result shape with a real operation id, not a reinterpretation of this one.\n\nCarries the post-operation status so a client does not need a second round trip to learn what changed.",
   "properties": {
     "agentId": {
       "type": "string"

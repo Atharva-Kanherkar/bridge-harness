@@ -1,18 +1,7 @@
 import type { ConsoleConfig } from "./config";
 
-/**
- * Sign-in with AuthKit as a public client: authorization code with PKCE (S256).
- *
- * Only the verifier, the state and the page to come back to cross the
- * redirect, in `sessionStorage`, and the callback removes them. The access and
- * refresh tokens live in this module's memory and nowhere else: a reload signs
- * in again through AuthKit, which remembers the person on its own domain.
- */
-
 export const PENDING_KEY = "bridge-admin-sign-in";
-/** Where WorkOS sends the browser after sign-out. */
 export const SIGNED_OUT_PATH = "/signed-out";
-/** Refresh this long before the access token expires. */
 const REFRESH_MARGIN_MS = 60_000;
 
 export interface SignedInUser {
@@ -24,7 +13,6 @@ export interface SignedInUser {
 export interface Tokens {
   accessToken: string;
   refreshToken: string;
-  /** Milliseconds since the epoch. */
   expiresAt: number;
   sessionId: string;
   user: SignedInUser;
@@ -43,7 +31,6 @@ function randomString(bytes = 32): string {
   return base64url(crypto.getRandomValues(new Uint8Array(bytes)));
 }
 
-/** The S256 challenge for a verifier. */
 export async function challengeFor(verifier: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
   return base64url(new Uint8Array(digest));
@@ -63,12 +50,10 @@ export function authorizeUrl(config: ConsoleConfig, state: string, challenge: st
   return url.toString();
 }
 
-/** Only paths on this origin come back from the callback. */
 function safeReturn(path: string): string {
   return path.startsWith("/") && !path.startsWith("//") && path !== "/callback" && path !== SIGNED_OUT_PATH ? path : "/";
 }
 
-/** Send the browser to AuthKit, remembering where to come back to. */
 export async function beginSignIn(
   config: ConsoleConfig,
   returnTo: string,
@@ -82,10 +67,8 @@ export async function beginSignIn(
 
 export class SignInError extends Error {}
 
-/** WorkOS did not answer at all: the session may still be good. */
 export class WorkosUnreachable extends SignInError {}
 
-/** The token's claims, read as UTF-8 JSON. */
 export function decodeClaims(token: string): Record<string, unknown> {
   const part = token.split(".")[1];
   if (!part) throw new SignInError("The sign-in answer was not a token.");
@@ -142,7 +125,6 @@ async function authenticate(config: ConsoleConfig, body: Record<string, string>,
   return tokensFrom(await response.json());
 }
 
-/** Finish the redirect: check `state`, forget the pending sign-in, swap the code. */
 export async function completeSignIn(
   config: ConsoleConfig,
   search: URLSearchParams,
@@ -169,7 +151,6 @@ export async function completeSignIn(
   return { tokens, returnTo: safeReturn(pending.returnTo) };
 }
 
-/** The signed-in session: tokens in memory, refreshed before they expire. */
 export class Session {
   #tokens: Tokens;
   #refreshing: Promise<void> | null = null;
@@ -192,7 +173,6 @@ export class Session {
     return this.#tokens.accessToken;
   }
 
-  /** One refresh at a time; callers in flight share it. */
   refresh(): Promise<void> {
     this.#refreshing ??= authenticate(
       this.config,
@@ -208,11 +188,6 @@ export class Session {
     return this.#refreshing;
   }
 
-  /**
-   * WorkOS's sign-out, which ends the session and comes back to a page that
-   * waits for the person, so an identity provider that still remembers them
-   * cannot sign them straight back in.
-   */
   signOutUrl(): string {
     const url = new URL("/user_management/sessions/logout", this.config.workos);
     url.search = new URLSearchParams({

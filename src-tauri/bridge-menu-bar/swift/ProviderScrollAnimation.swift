@@ -1,7 +1,5 @@
 import AppKit
 
-// Animate the clip origin itself so visible tabs and their hit targets stay in
-// sync. The menu and viewport frames never change during arrow paging.
 final class ProviderScrollAnimation {
     private var timer: Timer?
     var isRunning: Bool { timer != nil }
@@ -28,7 +26,6 @@ final class ProviderScrollAnimation {
             if progress >= 1 { self.cancel() }
         }
         self.timer = timer
-        // NSMenu runs its own tracking mode. No nested loop or geometry update.
         RunLoop.main.add(timer, forMode: .eventTracking)
         RunLoop.main.add(timer, forMode: .default)
     }

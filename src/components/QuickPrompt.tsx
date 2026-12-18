@@ -1,8 +1,3 @@
-// The quick prompt window (src-tauri/src/quick_prompt.rs): one composer,
-// floating over whatever you are doing. It owns no session. Enter hands the
-// text to the main window, which starts the chat the way its welcome composer
-// does, and this window hides; Esc hides it without sending.
-
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp } from "lucide-react";
 import { BridgeGlyph } from "./BridgeGlyph";
@@ -23,8 +18,6 @@ export function QuickPrompt({ emit = emitToShell }: { emit?: (event: string, pay
   const [text, setText] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
 
-  // The window is shown and hidden rather than rebuilt, so take focus again
-  // every time it comes back.
   useEffect(() => {
     const focus = () => input.current?.focus();
     focus();

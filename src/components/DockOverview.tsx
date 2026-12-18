@@ -9,19 +9,14 @@ import { Tip } from "./ui/tooltip";
 import { PullRequestGlyph } from "./ChatPullRequests";
 import type { DockPaneDescriptor } from "./SessionDock";
 
-/** Panes that report on the chat's activity rather than open a tool: they
- *  close the card as count rows, under the pull requests. */
 export const OVERVIEW_ACTIVITY_PANES: readonly DockPaneId[] = ["work", "tasks"];
 
-/** Pull requests the card lists before "See all" hands off to the Work pane. */
 export const OVERVIEW_PR_LIMIT = 4;
 
 export type DockOverviewProps = {
   panes: DockPaneDescriptor[];
   onOpenPane: (pane: DockPaneId) => void;
-  /** This chat's pull requests, newest first. */
   pullRequests?: SessionPullRequest[];
-  /** Open the Work pane on one pull request. */
   onOpenPullRequest?: (number: number) => void;
   onHide: () => void;
 };
@@ -31,13 +26,6 @@ type Entry =
   | { kind: "pr"; pr: SessionPullRequest }
   | { kind: "all-prs" };
 
-/**
- * The session's overview (issue #1252): one floating card in place of the
- * toolbar's pane buttons and the dock's tab strip. The tool panes come
- * first, then this chat's pull requests, then the activity panes with their
- * counts. Every entry is one stop in a single roving focus order: the arrow
- * keys, Home and End move it, and Enter or a click opens the entry.
- */
 export function DockOverview({ panes, onOpenPane, pullRequests = [], onOpenPullRequest, onHide }: DockOverviewProps) {
   const tools = panes.filter(pane => !OVERVIEW_ACTIVITY_PANES.includes(pane.id));
   const activity = panes.filter(pane => OVERVIEW_ACTIVITY_PANES.includes(pane.id));
@@ -133,7 +121,6 @@ function PaneRow({ pane, stop, onOpen, chevron = false }: {
   return (
     <Tip label={pane.available ? undefined : pane.unavailableReason ?? "Unavailable here"} side="left">
       <RowButton {...stop} onClick={() => onOpen(pane.id)} aria-label={pane.label}>
-        {/* Unavailable panes stay reachable (they explain why) but recede. */}
         <Icon size={15} strokeWidth={1.7} aria-hidden="true" className={cn("shrink-0 text-muted-foreground", !pane.available && "opacity-40")} />
         <span className={cn("min-w-0 flex-1 truncate", !pane.available && "text-muted-foreground")}>{pane.label}</span>
         {!!badge && <span className="shrink-0 rounded-full bg-muted px-1.5 font-mono text-caption leading-4 tabular-nums text-muted-foreground">{dockBadgeText(badge)}</span>}
@@ -146,8 +133,6 @@ function PaneRow({ pane, stop, onOpen, chevron = false }: {
 
 const OVERVIEW_STORAGE_KEY = "bridge.dock.overview";
 
-/** Whether the Overview card shows while the dock is shut. On by default,
- *  remembered across launches once hidden or shown again. */
 export function useOverviewPreference(): [boolean, (next: boolean) => void] {
   const [shown, setShown] = useState(() => {
     try {
@@ -161,7 +146,6 @@ export function useOverviewPreference(): [boolean, (next: boolean) => void] {
     try {
       localStorage.setItem(OVERVIEW_STORAGE_KEY, next ? "shown" : "hidden");
     } catch {
-      // Storage refused: the choice lasts for this window only.
     }
   };
   return [shown, update];

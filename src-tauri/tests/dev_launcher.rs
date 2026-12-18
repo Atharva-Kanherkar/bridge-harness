@@ -1,5 +1,3 @@
-//! The public dev command must finish native preparation before starting
-//! Tauri's bounded wait for Vite, and must preserve CLI arguments and failures.
 #![cfg(unix)]
 
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};

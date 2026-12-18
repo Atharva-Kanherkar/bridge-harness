@@ -1,17 +1,6 @@
-//! Command-line entry points, for launchers, notifications and the bar.
-//!
-//! `bridge-deck --open <sessionId>` and friends reach the running app through
-//! the single-instance plugin: the second process hands its argv over and
-//! exits, and the first turns it into a `bridge-launch` event for the webview.
-//! A first launch with arguments keeps the request until the webview asks for
-//! it, since the window boots after the shell. `--omarchy setup|remove` never
-//! reach the window: they edit files and exit (see `omarchy_setup`).
-
 use serde::Serialize;
 
-/// Shell to webview: one parsed launch request.
 pub const LAUNCH_EVENT: &str = "bridge-launch";
-/// Webview to shell: "send me the launch request I booted with, if any".
 pub const LAUNCH_REQUEST_EVENT: &str = "bridge-launch-request";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -31,7 +20,6 @@ pub enum Launch {
     },
     NewChat {
         project: Option<String>,
-        /// Text to start the chat with (the quick prompt's submit).
         prompt: Option<String>,
     },
     Quick,
@@ -39,13 +27,10 @@ pub enum Launch {
     MissionControl,
     Omarchy {
         action: OmarchyAction,
-        /// `setup --hyprland`: also write the Hyprland rules and binding.
         hyprland: bool,
     },
 }
 
-/// The first launch request in `args` (program name excluded). Unknown flags
-/// are ignored so a launcher passing extra arguments still opens the app.
 pub fn parse<S: AsRef<str>>(args: &[S]) -> Option<Launch> {
     let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
     let value_after = |flag: &str| {
@@ -81,8 +66,6 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Option<Launch> {
     None
 }
 
-/// Is a desktop copy already running for this data dir? Reads the same
-/// advisory lock `DesktopLease` holds, without taking it.
 pub fn desktop_running(data_dir: &std::path::Path) -> bool {
     let Ok(file) = std::fs::File::open(data_dir.join("desktop.lock")) else { return false };
     match file.try_lock() {

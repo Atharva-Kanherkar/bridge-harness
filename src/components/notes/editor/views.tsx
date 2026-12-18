@@ -1,5 +1,3 @@
-// How images, child pages, embedded databases and wiki links draw inside the editor.
-
 import { createContext, useContext, useEffect, useRef, useState, type FocusEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
@@ -9,8 +7,6 @@ import Image from "@tiptap/extension-image";
 import CodeBlock from "@tiptap/extension-code-block";
 import { NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer, type ReactNodeViewProps } from "@tiptap/react";
 import { ArrowUpRight, FileText, Info, Lightbulb, MessageSquareWarning, OctagonAlert, Table2, TriangleAlert } from "lucide-react";
-// clsx rather than cn: tailwind-merge does not know the text-ui and
-// text-caption sizes, and drops them beside a text color.
 import { clsx } from "clsx";
 import { assetUrl } from "./assets";
 import { RichFence, richFenceKind, useDarkTheme } from "../../Markdown";
@@ -23,32 +19,23 @@ import { DrawingBlock, isDrawingFence, readsAsDrawing } from "./drawing";
 import { Callout, CALLOUT_KINDS, DatabaseEmbed, PageLink, WikiLink, type CalloutKind } from "./blocks";
 import { useResetOnChange } from "../../../useResetOnChange";
 
-/** What the views need from the page around the editor. */
 export interface EditorPages {
   title: (id: string) => string | undefined;
   open: (id: string) => void;
-  /** Open the page titled so, creating it first when none has that title. */
   openByTitle?: (title: string) => void;
-  /** The pages a [[ menu can suggest, newest first. */
   pages?: () => { id: string; title: string }[];
-  /** A database's live table, for a `<database>` block. */
   renderDatabase?: (id: string, view: string | null) => ReactNode;
-  /** Set once Bridge may run HTML blocks (A9): the page their state is kept
-   *  on, and who to ask before a `shared` write. Unset, they stay static. */
   interactiveBlocks?: { pageId: string; consent: (blockId: string) => SharedConsent | null };
 }
 export const EditorPagesContext = createContext<EditorPages>({ title: () => undefined, open: () => undefined });
 
 const IMAGE_MIN_PX = 120;
 
-/** The width the image's title holds ("420"), 0 or missing meaning natural. */
 export function imageWidthOf(title: unknown): number | null {
   const parsed = title == null ? null : /^\d{1,4}$/.exec(String(title).trim());
   return parsed && Number(parsed[0]) > 0 ? Math.max(IMAGE_MIN_PX, Number(parsed[0])) : null;
 }
 
-/** The width a drag with a left or right handle lands on, clamped between
- *  120px and the column the editor sits in. */
 export function draggedImageWidth(edge: "left" | "right", startX: number, width: number, x: number, available: number): number {
   const wanted = edge === "left" ? width + (startX - x) : width + (x - startX);
   return Math.round(Math.min(Math.max(wanted, IMAGE_MIN_PX), Math.max(IMAGE_MIN_PX, available)));
@@ -61,7 +48,6 @@ function ImageView({ node, updateAttributes, selected }: ReactNodeViewProps) {
   const [live, setLive] = useState<number | null>(null);
   const figure = useRef<HTMLElement>(null);
   const captionBox = useRef<HTMLElement>(null);
-  // A drag in progress, dropped without saving if the view goes first.
   const dragging = useRef<(() => void) | null>(null);
   useEffect(() => () => dragging.current?.(), []);
   useResetOnChange([src], () => setFailed(false));
@@ -70,20 +56,15 @@ function ImageView({ node, updateAttributes, selected }: ReactNodeViewProps) {
     assetUrl(src).then(next => { if (current) setUrl(next); }, () => { if (current) setFailed(true); });
     return () => { current = false; };
   }, [src]);
-  // The title holds the width; a title that is words stays the image's own,
-  // and that image keeps its natural size rather than lose it to a drag.
   const title = node.attrs.title == null ? "" : String(node.attrs.title);
   const resizable = !title.trim() || /^\d{1,4}$/.test(title.trim());
   const width = live ?? (resizable ? imageWidthOf(title) : null);
   const caption = String(node.attrs.alt ?? "");
-  // The browser edits the caption's text, so React never renders into it:
-  // the box takes the alt text only when it changes from outside.
   useEffect(() => {
     const box = captionBox.current;
     if (box && box.textContent !== caption) box.textContent = caption;
   }, [caption]);
   const commitCaption = (event: FocusEvent<HTMLElement>) => {
-    // `![…]` holds the caption unescaped, so a bracket would end the image.
     const text = (event.currentTarget.textContent ?? "").replace(/\n/g, " ").replace(/[[\]]/g, "");
     if (event.currentTarget.textContent !== text) event.currentTarget.textContent = text;
     if (text !== caption) updateAttributes({ alt: text });
@@ -135,7 +116,6 @@ function ImageView({ node, updateAttributes, selected }: ReactNodeViewProps) {
             // oxlint-disable-next-line bridge/no-native-title-tooltip -- the image's Markdown title, kept on the element as content
             title={resizable ? undefined : title}
             draggable={false}
-            // The width is the one computed thing a utility cannot say.
             style={width == null ? undefined : { width: `${width}px` }}
             className={clsx("mx-auto block max-h-[36rem] max-w-full rounded-lg", selected && "ring-2 ring-ring ring-offset-2 ring-offset-background")}
           />
@@ -155,7 +135,6 @@ function ImageView({ node, updateAttributes, selected }: ReactNodeViewProps) {
       aria-label="Caption"
       onKeyDown={event => {
         if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); }
-        // Select all means the caption, not the page around it.
         if (event.key === "a" && (event.metaKey || event.ctrlKey)) {
           event.preventDefault();
           getSelection()?.selectAllChildren(event.currentTarget);
@@ -163,15 +142,12 @@ function ImageView({ node, updateAttributes, selected }: ReactNodeViewProps) {
       }}
       onBlur={commitCaption}
       data-empty={caption ? undefined : ""}
-      // An empty caption shows while the image is selected or in use, with a
-      // prompt to type one.
       className={clsx("mt-1.5 text-center text-meta leading-relaxed text-muted-foreground outline-none empty:before:text-faint empty:before:content-['Add_a_caption']", !selected && "data-[empty]:hidden group-focus-within:data-[empty]:block")}
     />
   </NodeViewWrapper>;
 }
 
 export const NoteImage = Image.extend({
-  // The wrapper hugs the picture, so its handles and outline do too.
   addNodeView() { return ReactNodeViewRenderer(ImageView, { className: "mx-auto w-fit max-w-full" }); },
 });
 
@@ -218,7 +194,6 @@ function DatabaseEmbedView({ node, selected }: ReactNodeViewProps) {
 }
 
 export const NoteDatabaseEmbed = DatabaseEmbed.extend({
-  // The table takes its own clicks and keys; only the title bar selects the block.
   addNodeView() {
     return ReactNodeViewRenderer(DatabaseEmbedView, {
       stopEvent: ({ event }) => !!(event.target as HTMLElement | null)?.closest?.("[data-database-frame]"),
@@ -228,7 +203,6 @@ export const NoteDatabaseEmbed = DatabaseEmbed.extend({
 
 function WikiLinkView({ node }: ReactNodeViewProps) {
   const pages = useContext(EditorPagesContext);
-  // Spacing is kept in the Markdown, not in what the pill says or opens.
   const target = String(node.attrs.target ?? "").trim();
   const alias = node.attrs.alias == null ? null : String(node.attrs.alias).trim() || null;
   return <NodeViewWrapper as="span" className="inline">
@@ -238,7 +212,6 @@ function WikiLinkView({ node }: ReactNodeViewProps) {
       onClick={() => { if (target) pages.openByTitle?.(target); }}
     >
       <FileText size={13} strokeWidth={1.75} aria-hidden="true" className="relative top-[1px] shrink-0 text-muted-foreground" />
-      {/* On the sentence's baseline, not the icon's. */}
       <span className="min-w-0 self-baseline truncate">{alias ?? target}</span>
     </Button></Tip>
   </NodeViewWrapper>;
@@ -280,7 +253,6 @@ export const NoteCallout = Callout.extend({
   addNodeView() { return ReactNodeViewRenderer(CalloutView); },
 });
 
-/** Whether the editor is focused with the cursor inside the node at `getPos`. */
 function useCursorInside(editor: ReactNodeViewProps["editor"], getPos: ReactNodeViewProps["getPos"], size: number): boolean {
   const read = () => {
     const at = getPos();
@@ -300,10 +272,6 @@ function useCursorInside(editor: ReactNodeViewProps["editor"], getPos: ReactNode
   return inside;
 }
 
-// A fence chat draws as a figure (Mermaid, diagram, math, HTML) draws the same
-// way here, through the chat's own renderer. The source stays in the document,
-// hidden, and comes back while the cursor is in it.
-/** An HTML block that runs, keeping its state on the page's room. */
 function InteractiveFence({ html, blockId, blocks }: { html: string; blockId: string; blocks: NonNullable<EditorPages["interactiveBlocks"]> }) {
   const dark = useDarkTheme();
   return <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} />;
@@ -323,14 +291,12 @@ function CodeBlockView({ node, editor, getPos }: ReactNodeViewProps) {
   const app = blocks && blockKindOf(lang) === "app" ? appFenceBody(body) : null;
   const figure = drawing || ((!!richFenceKind(lang) || app !== null) && body.trim() !== "" && !inside);
   const edit = (event: React.MouseEvent) => {
-    // The figure's own buttons (copy, expand) keep their clicks.
     if ((event.target as Element).closest("button, a, iframe")) return;
     const at = getPos();
     if (typeof at !== "number") return;
     event.preventDefault();
     editor.chain().focus().setTextSelection(at + node.nodeSize - 1).run();
   };
-  // A drawing saves the whole scene back into the block's text.
   const save = (text: string) => {
     const at = getPos();
     const current = typeof at === "number" ? editor.state.doc.nodeAt(at) : null;

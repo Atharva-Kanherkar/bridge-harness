@@ -1,8 +1,3 @@
-/**
- * A1: images for synced pages. Presigned uploads sign the exact type, length
- * and `If-None-Match: *`; `:commit` checks size, magic bytes, hash and SVG
- * content before an image counts; dedupe never crosses owners.
- */
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { sha256Hex } from "../src/bytes";
@@ -51,7 +46,6 @@ async function commit(who: SignedIn, pageId: string, sha256: string) {
   });
 }
 
-/** Presign, then put the bytes where the presigned PUT would have. */
 async function upload(who: SignedIn, pageId: string, bytes: Uint8Array, mime: string, declaredSize = bytes.byteLength) {
   const sha256 = await sha256Hex(bytes);
   const signed = await presign(who, pageId, { sha256, mime, size_bytes: declaredSize });
@@ -116,7 +110,6 @@ describe("commit", () => {
     expect((await presign(alice, await pageFor(alice), { sha256, mime: "image/png", size_bytes: PNG.byteLength })).body.status).toBe(
       "exists",
     );
-    // Bob holding the same bytes does not learn Alice has them.
     expect((await presign(bob, await pageFor(bob), { sha256, mime: "image/png", size_bytes: PNG.byteLength })).body.status).toBe(
       "upload",
     );
@@ -158,7 +151,6 @@ describe("commit", () => {
     expect(served.headers.get("x-bridge-sha256")).toBe(sha256);
     expect(new Uint8Array(await served.arrayBuffer())).toEqual(svg);
     expect((await call(`/v1/pages/${pageId}/assets/${sha256}`, { token: bob.token, device: bob.device })).status).toBe(404);
-    // The short name a page's Markdown uses finds it too, with the full hash in a header.
     const short = await call(`/v1/pages/${pageId}/assets/${sha256.slice(0, 16)}`, { token: alice.token, device: alice.device });
     expect(short.status).toBe(200);
     expect(short.headers.get("x-bridge-sha256")).toBe(sha256);
@@ -193,7 +185,6 @@ describe("commit", () => {
     )
       .bind(created.body.artifact.id, bob.ownerId, alice.ownerId)
       .run();
-    // Without an artifact_assets row, Bob cannot fetch Alice's private page image.
     expect((await call(`/v1/pages/${sharedPage}/assets/${secretUp.sha256}`, { token: bob.token, device: bob.device })).status).toBe(404);
     await env.DB.prepare("INSERT INTO artifact_assets (artifact_id, sha256, owner_id, ref_count) VALUES (?, ?, ?, 1)")
       .bind(created.body.artifact.id, sharedUp.sha256, alice.ownerId)

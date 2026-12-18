@@ -1,12 +1,6 @@
 import { BILLING_SOURCES, isBillingSource, isPlanFor, isSeatHarness, OTHER_PLAN, plansFor, SEAT_HARNESSES } from "./plans";
 import { addDays } from "./seat-cost";
 
-/**
- * Seat fields as an admin writes them, from the JSON routes or a CSV import
- * (#1431): checked into the stored shape, or a list of plain reasons.
- */
-
-/** The columns a seat CSV has, in order. */
 export const SEAT_CSV_COLUMNS = [
   "email",
   "harness",
@@ -21,13 +15,11 @@ export const SEAT_CSV_COLUMNS = [
 
 export const CSV_LIMITS = { maxBytes: 1024 * 1024, maxRows: 2000 } as const;
 
-/** The highest monthly price a seat takes: $10,000. */
 export const MAX_MONTHLY_MICROUSD = 10_000_000_000;
 
 const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 const USD = /^(0|[1-9]\d{0,4})(?:\.(\d{1,2}))?$/;
 
-/** A real calendar day as YYYY-MM-DD. */
 export function isDay(value: unknown): value is string {
   if (typeof value !== "string") return false;
   const match = DAY.exec(value);
@@ -37,10 +29,8 @@ export function isDay(value: unknown): value is string {
   return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
-/** A day a seat may start or end on: from 2000-01-01 to a year after today. */
 export const dayInReach = (value: string, today: string) => value >= "2000-01-01" && value <= addDays(today, 366);
 
-/** Dollars with at most two decimals, as micro-dollars; null when not such a number. */
 export function usdToMicro(text: string): number | null {
   const match = USD.exec(text.trim());
   if (!match) return null;
@@ -48,7 +38,6 @@ export function usdToMicro(text: string): number | null {
   return cents * 10_000;
 }
 
-/** Printable text: no control characters, 1 to `max` characters. */
 function printable(value: string, max: number): boolean {
   if (value.length === 0 || value.length > max) return false;
   for (let i = 0; i < value.length; i += 1) {
@@ -82,7 +71,6 @@ export interface SeatFields {
   note: string | null;
 }
 
-/** Optional text: absent, null or blank is null; else printable up to `max`. */
 function optionalText(value: unknown, field: string, max: number, reasons: string[]): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== "string") {
@@ -95,10 +83,6 @@ function optionalText(value: unknown, field: string, max: number, reasons: strin
   return text;
 }
 
-/**
- * The fields checked, or the reasons they are not. `started_on` defaults to
- * `today`. Reasons name the field and the rule, never echo the value.
- */
 export function checkSeatFields(raw: SeatFieldsInput, today: string): { fields: SeatFields } | { reasons: string[] } {
   const reasons: string[] = [];
   const harness = raw.harness;
@@ -140,11 +124,6 @@ export function checkSeatFields(raw: SeatFieldsInput, today: string): { fields: 
   };
 }
 
-/**
- * RFC 4180 rows: quoted fields may hold commas, quotes ("") and line breaks;
- * CRLF or LF ends a row; a leading byte order mark is dropped; blank lines are
- * skipped. Null when a quote is left open or a quoted field runs into text.
- */
 export function parseCsv(text: string): string[][] | null {
   const source = text.startsWith("\uFEFF") ? text.slice(1) : text;
   const rows: string[][] = [];
@@ -202,22 +181,15 @@ export function parseCsv(text: string): string[][] | null {
   return rows;
 }
 
-/** A spreadsheet's formula guard (a leading apostrophe) undone, as the console's export writes it. */
 const unguard = (cell: string) => (/^'[=+\-@\t\r]/.test(cell) ? cell.slice(1) : cell);
 
 export interface CsvSeatRow {
-  /** The row's line in the file, the header being 1. */
   row: number;
   email: string;
   fields: SeatFieldsInput;
   reasons: string[];
 }
 
-/**
- * The rows of a seat CSV, each with its reasons so far (shape and values),
- * or a file-level reason: an unreadable file, a wrong header, no rows, or too
- * many.
- */
 export function readSeatCsv(text: string): { rows: CsvSeatRow[] } | { reason: string } {
   const table = parseCsv(text);
   if (table === null) return { reason: "The file is not valid CSV: a quoted field is not closed." };
@@ -237,7 +209,6 @@ export function readSeatCsv(text: string): { rows: CsvSeatRow[] } | { reason: st
       const micro = usdToMicro(usd.replace(/^\$/, ""));
       if (micro === null) reasons.push("monthly_usd: dollars with at most two decimals, such as 200 or 19.99");
       const planCell = cell("plan");
-      // `other:Label` names an other plan in one column.
       const [plan, planLabel] = planCell.toLowerCase().startsWith(`${OTHER_PLAN}:`)
         ? [OTHER_PLAN, planCell.slice(OTHER_PLAN.length + 1)]
         : [planCell.toLowerCase(), null];
@@ -248,7 +219,6 @@ export function readSeatCsv(text: string): { rows: CsvSeatRow[] } | { reason: st
           harness: cell("harness").toLowerCase(),
           plan,
           plan_label: planLabel,
-          // A bad price already has its reason; 0 keeps it from a second one.
           monthly_microusd: micro ?? 0,
           billing_source: cell("billing_source").toLowerCase(),
           payment_ref: cell("payment_ref"),

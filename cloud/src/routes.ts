@@ -189,33 +189,23 @@ export interface Context {
   request: Request;
   env: Env;
   url: URL;
-  /** Path segments captured by the route pattern. */
   params: string[];
   caller: Caller;
   deviceId: string;
-  /** The calling device's row; null when it has not registered yet. */
   device: Device | null;
   now: number;
-  /** The page token this call came with (A6); null for a WorkOS token. */
   pageToken?: PageToken | null;
 }
 
 export interface Route {
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   pattern: RegExp;
-  /** The template logged in place of the path, which carries ids. */
   name: string;
-  /** `registered`: the device header must name one of the caller's devices. */
   device: "any" | "registered";
-  /** A page token (A6) may call it, for its own page, instead of a WorkOS token. */
   pageToken?: true;
   handle: (ctx: Context) => Promise<Response>;
 }
 
-/**
- * A route a paired phone calls. No WorkOS token and no device header: the
- * handler checks the pairing code or the phone's credential itself.
- */
 export interface PublicRoute {
   method: "GET" | "POST" | "PUT" | "DELETE";
   pattern: RegExp;
@@ -230,11 +220,6 @@ function storeFor(env: Env, ownerId: string) {
   return env.OWNER_STORE.get(env.OWNER_STORE.idFromName(ownerId));
 }
 
-/**
- * What the caller may do with the owner in the path, or the same 404 a
- * nonexistent id gets, so someone with no access cannot tell the owner
- * exists. Checked before any storage is touched.
- */
 async function accessOwner(ctx: Context): Promise<OwnerAccess> {
   const ownerId = ctx.params[0] ?? "";
   if (!OWNER_ID.test(ownerId)) throw notFound();
@@ -261,8 +246,6 @@ async function getMe(ctx: Context): Promise<Response> {
 async function postDevice(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const input = parseDeviceInput(await readJson(ctx.request));
-  // A device registers itself. The header check already refused an id that is
-  // revoked or someone else's, so this closes the way around it.
   if (input.id !== ctx.deviceId) throw badRequest("body.id: must match X-Bridge-Device");
   const { DB } = ctx.env;
   await ensurePerson(DB, ctx.caller.personId, iso(ctx.now));
@@ -296,27 +279,18 @@ async function deleteDevice(ctx: Context): Promise<Response> {
   if (!DEVICE_ID.test(deviceId)) throw notFound();
   const device = await revokeDevice(ctx.env.DB, ctx.caller.personId, deviceId, iso(ctx.now));
   if (!device) throw notFound();
-  // Web tickets on the revoked sign-in end with their next request, not in 30 s.
   await purgePeople(ctx.env, [ctx.caller.personId]);
   return json(200, { device: deviceView(device) });
 }
 
-/**
- * Apply a push. A change the organization's policy keeps out of this owner is
- * refused here and never reaches the store; the rest apply, and the answers
- * come back in the order the changes were sent.
- */
 async function pushRecords(ctx: Context): Promise<Response> {
   const { owner, canWrite, policy } = await accessOwner(ctx);
-  // The caller can see this owner, so a 404 would be a lie: their role is
-  // what stops them.
   if (!canWrite) throw new HttpError(403, "role_required");
   strictQuery(ctx.url, []);
   const input = parsePushInput(await readJson(ctx.request));
   if (input.device_id !== ctx.deviceId) {
     throw badRequest("body.device_id: must match X-Bridge-Device");
   }
-  // A malformed change keeps its own reason; the store would give it anyway.
   const refusals = input.changes.map((change) =>
     refusalFor(change) ? null : policyRefusal(policy, owner.kind, change.collection),
   );
@@ -355,7 +329,6 @@ async function pullRecords(ctx: Context): Promise<Response> {
   if (limit < 1 || limit > LIMITS.maxPullLimit) {
     throw badRequest(`limit: 1 to ${LIMITS.maxPullLimit}`);
   }
-  // A managed person's own owner, with personal sync off: nothing comes down.
   if (owner.kind === "person" && policy?.personal_sync === "off") {
     return json(200, { records: [], next_after: after, has_more: false });
   }
@@ -364,11 +337,6 @@ async function pullRecords(ctx: Context): Promise<Response> {
   return json(200, null, pageJson(page));
 }
 
-/**
- * The page as JSON, each stored payload spliced in as the text it was stored
- * as. It was written by JSON.stringify, so it is valid JSON already, and a
- * full page (500 records of 64 KB) is not parsed and serialized a second time.
- */
 function pageJson(page: Page): string {
   const records = page.records.map(({ payload_json, ...meta }) => {
     const head = JSON.stringify(meta);
@@ -377,22 +345,13 @@ function pageJson(page: Page): string {
   return `{"records":[${records.join(",")}],"next_after":${page.next_after},"has_more":${page.has_more}}`;
 }
 
-/**
- * Delete my cloud data. Personal owner, by its sole member, only. Records go
- * first, then the directory entry, so a failure part way leaves an owner
- * whose delete can simply be retried rather than records no one can reach.
- */
 async function deleteOwner(ctx: Context): Promise<Response> {
   const { owner } = await accessOwner(ctx);
   strictQuery(ctx.url, []);
   if (owner.kind !== "person") throw new HttpError(403, "not_personal");
-  // A personal owner inside an organization belongs to what the
-  // organization's policy says (rule 11), which O3 decides. Until then it
-  // stays.
   if (owner.org_id !== null) throw new HttpError(403, "org_managed");
   if ((await countMembers(ctx.env.DB, owner.id)) !== 1) throw new HttpError(403, "not_sole_member");
   await storeFor(ctx.env, owner.id).wipe(iso(ctx.now));
-  // The person's paired phones and their last status go with their data.
   await hubForPerson(ctx.env, ctx.caller.personId).wipe();
   await markOwnerDeleted(ctx.env.DB, owner.id, iso(ctx.now));
   await purgePeople(ctx.env, [ctx.caller.personId]);
@@ -1104,7 +1063,6 @@ export const ROUTES: (Route | PublicRoute)[] = [
     device: "any",
     handle: postEvents,
   },
-  // Notes sync (A1) and published artifacts (A2): docs/artifacts.md.
   {
     method: "POST",
     pattern: /^\/v1\/pages\/([^/]+)\/updates:push$/,

@@ -49,11 +49,9 @@ export function WorkView({ board, error, refreshError, onRefresh, now, onOpenEvi
     : !configured ? "setup"
     : running ? "loading"
     : "empty";
-  // An empty board after a run that failed is not "no activity": it is unknown.
   const degraded = Boolean(refreshError) || board?.suggestions.state === "degraded";
 
   return <AppPage toolbar={<AppToolbar icon={CalendarRange} name="Work">
-    {/* Nothing to refresh until a briefing is set up: the page offers that instead. */}
     {state !== "setup" && state !== "error" && <Button variant="ghost" disabled={running} loading={running} onClick={refresh}><RefreshCw aria-hidden="true" />Refresh</Button>}
   </AppToolbar>}>
     <section aria-label="Work">

@@ -1,7 +1,3 @@
-//! Everywhere's reading of model replies on raw bytes: whatever a model
-//! writes, parsing never panics and never passes raw text through, only
-//! offered sources are cited, and the cleaned text keeps its promises (one
-//! line, the draft's spacing, within the cap).
 #![no_main]
 
 use bridge_core::everywhere::context::{self, MAX_CONTINUATION_CHARS};
@@ -23,7 +19,6 @@ fn offered() -> Vec<EverywhereSource> {
 }
 
 fuzz_target!(|data: &[u8]| {
-    // The draft and the reply, split at the first NUL; a byte picks the cap.
     let Some((&cap, rest)) = data.split_first() else { return };
     let text = String::from_utf8_lossy(rest);
     let (before, raw) = text.split_once('\0').unwrap_or(("", &text));
@@ -33,7 +28,6 @@ fuzz_target!(|data: &[u8]| {
         assert!(reply.sources.iter().all(|id| id.trim() == id), "untrimmed source id");
         let offered = offered();
         let cited = context::cited(&reply.sources, &offered);
-        // A subsequence of what was offered: no invented, reordered or repeated source.
         let mut rest = offered.iter();
         for source in &cited {
             assert!(rest.any(|candidate| candidate == source), "{} was not offered, or came twice", source.id);

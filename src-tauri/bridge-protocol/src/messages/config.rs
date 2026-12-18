@@ -1,6 +1,3 @@
-//! The configuration domain: harness defaults, agent definitions, and the
-//! OpenCode provider catalog.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -8,9 +5,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkerSettings {
     pub default_harness: Option<String>,
-    /// Workers running at once in this workspace. `0` means no limit.
     pub max_concurrent_workers: usize,
-    /// Workers one orchestrator message may start. `0` means no limit.
     pub max_workers_per_turn: usize,
     pub stall_timeout_seconds: u64,
     pub warm_retention_minutes: i64,
@@ -29,8 +24,6 @@ impl Default for WorkerSettings {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetWorkerSettingsParams { pub workspace_id: String }
 
-/// What the GitHub pull-request reviewer runs as on one harness. `None`
-/// falls through to the Reviewer model profile, then the harness default.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct ReviewerHarnessSettings {
@@ -38,17 +31,10 @@ pub struct ReviewerHarnessSettings {
     pub effort: Option<Effort>,
 }
 
-/// Global settings for the subagent that reviews pull requests from the
-/// GitHub pane: per-harness model and effort, and the instructions it is
-/// given. One record, not per workspace — a reviewer's shape is a preference
-/// about the reviewer, not about the repository.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct ReviewerSettings {
-    /// Keyed by harness id (`claude` | `codex` | `opencode`).
     pub harnesses: std::collections::BTreeMap<String, ReviewerHarnessSettings>,
-    /// Empty means Bridge's default review instructions. `{number}` expands
-    /// to the pull request number.
     pub system_prompt: String,
 }
 
@@ -56,8 +42,6 @@ pub struct ReviewerSettings {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveReviewerSettingsParams { pub settings: ReviewerSettings }
 
-/// The stored reviewer settings beside the default prompt they replace, so a
-/// client can show the text an empty prompt stands for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewerSettingsResult {
@@ -65,15 +49,10 @@ pub struct ReviewerSettingsResult {
     pub default_system_prompt: String,
 }
 
-/// How `sessions/search_chats` may use a model when the index is unsure.
-/// One record for the account. The model stage runs on Claude only, because
-/// it is the one harness that can enforce a turn with no tools.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct ChatSearchSettings {
-    /// Off means search never calls a model, even when asked to go deeper.
     pub deep_search: bool,
-    /// A Claude model id. `None` is the cheapest one Bridge knows.
     pub model: Option<String>,
 }
 
@@ -92,9 +71,6 @@ pub struct SaveChatSearchSettingsParams {
     pub settings: ChatSearchSettings,
 }
 
-/// Global toggle for hiding AI attribution in model-generated git and GitHub
-/// text. One record, not per workspace. When `hide_ai_attribution` is true,
-/// Bridge prepends a strict no-attribution rule to every prompt.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct AttributionSettings {
@@ -107,23 +83,15 @@ pub struct SaveAttributionSettingsParams {
     pub settings: AttributionSettings,
 }
 
-/// Which worker routing notices cost an orchestrator a model turn. Only
-/// changes what the orchestrator is told; the human transcript card is
-/// written at every level, and policy is never touched.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum DelegationNotifyLevel {
-    /// Every routing notice (the original behaviour).
     #[default]
     All,
-    /// Results, failures and anything the orchestrator must answer.
     Actionable,
-    /// Only worker results and stops.
     ResultsOnly,
 }
 
-/// The user's global opt-out level, applied to every orchestrator that has no
-/// override of its own.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct DelegationNotifySettings {
@@ -133,13 +101,9 @@ pub struct DelegationNotifySettings {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct GetDelegationNotifySettingsParams {
-    /// Orchestrator session whose effective level to resolve; absent returns
-    /// only the global level.
     pub session_id: Option<String>,
 }
 
-/// `level` is what delivery will use for `session_id` (its override, else the
-/// global level); `session_override` is the orchestrator's own choice, if any.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct DelegationNotifySettingsView {
@@ -151,8 +115,6 @@ pub struct DelegationNotifySettingsView {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveDelegationNotifySettingsParams {
-    /// Present: set (or, with a null `level`, clear) that orchestrator's
-    /// override. Absent: set the global level, which `level` must then carry.
     #[serde(default)]
     pub session_id: Option<String>,
     #[serde(default)]
@@ -162,29 +124,21 @@ pub struct SaveDelegationNotifySettingsParams {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct GetEarlyCompactionSettingsParams {
-    /// The chat to resolve. Absent returns only the global switch.
     pub session_id: Option<String>,
 }
 
-/// `enabled` is the global switch with the opt-out of `session_id` applied.
-/// A chat can only opt out, so it is never on while the global switch is off.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct EarlyCompactionSettingsView {
     pub enabled: bool,
     pub global_enabled: bool,
     pub session_opted_out: bool,
-    /// The rule covers the chat of `session_id`: it exists, it is a direct
-    /// chat with no parent at depth 0, and its harness is allowed. Only such
-    /// a chat can opt out. False when the request names no chat.
     pub session_eligible: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveEarlyCompactionSettingsParams {
-    /// Present: `false` opts that chat out, null removes the opt-out, and `true`
-    /// is refused. Absent: set the global switch, which `enabled` must then carry.
     #[serde(default)]
     pub session_id: Option<String>,
     #[serde(default)]
@@ -198,8 +152,6 @@ use serde_json::Value;
 
 use super::common::Effort;
 
-/// Per-harness defaults. Mirrors `bridge_core::agent_config::HarnessConfig`,
-/// including its refusal of unknown fields.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HarnessConfig {
@@ -212,20 +164,15 @@ pub struct HarnessConfig {
     pub effort: Option<Effort>,
     #[serde(default)]
     pub system_prompt: String,
-    /// Harness-specific settings passed through untouched.
     #[serde(default = "empty_object")]
     pub advanced: Value,
-    /// Set when this config overrides a built-in default.
     #[serde(default)]
     pub is_override: bool,
 }
 
-/// A configured agent. Mirrors `bridge_core::agent_config::AgentDefinition`,
-/// including its refusal of unknown fields.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentDefinition {
-    /// Empty when creating; the server assigns the id.
     #[serde(default)]
     pub id: String,
     pub name: String,
@@ -262,15 +209,12 @@ pub struct SaveHarnessConfigParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResetHarnessConfigParams {
-    /// The harness id to restore to its built-in defaults.
     pub id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RefreshOpencodeCatalogParams {
-    /// Working directory whose OpenCode configuration to read; omitted uses
-    /// the user-level configuration.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub directory: Option<String>,
 }
@@ -279,46 +223,31 @@ pub struct RefreshOpencodeCatalogParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetOpencodeProviderApiKeyParams {
     pub provider_id: String,
-    /// Stored by OpenCode's own auth file, never persisted by Bridge.
     pub api_key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub directory: Option<String>,
-    /// An extra OpenCode account (its id in the harness's `advanced.accounts`):
-    /// the key is connected inside that account's own data folder, and the
-    /// result is that account's catalog. Absent is the user's own login.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
 }
 
-/// Save the API key of an extra account on an agent whose accounts sign in
-/// with a key (Cursor). Bridge keeps it in the macOS Keychain, never in the
-/// settings record, and deletes it when the account is removed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetAccountApiKeyParams {
     pub harness: String,
-    /// The account's id in the harness's `advanced.accounts`.
     pub account: String,
     pub api_key: String,
 }
 
-/// Read the capability set every account of an agent shares, and what each
-/// account has on its own. Reads the disk only; writes nothing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetSharedCapabilitiesParams {
-    /// `claude` or `codex`: the agents whose accounts are folders.
     pub harness: String,
 }
 
-/// Add an item only one account has to the shared set, so every account of
-/// the agent gets it. A folder moves into the own login and is linked back; a
-/// definition is copied. Nothing is deleted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdoptSharedCapabilityParams {
     pub harness: String,
-    /// The account's id in the harness's `advanced.accounts`.
     pub account: String,
     pub kind: SharedCapabilityKind,
     pub name: String,
@@ -331,11 +260,9 @@ pub enum SharedCapabilityKind {
     Command,
     Agent,
     OutputStyle,
-    /// `CLAUDE.md` or `AGENTS.md`.
     Instructions,
     McpServer,
     Plugin,
-    /// A Codex custom prompt.
     Prompt,
 }
 
@@ -346,25 +273,18 @@ pub struct SharedCapabilityItem {
     pub name: String,
 }
 
-/// How an account sees the shared set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum SharedCapabilityLayout {
-    /// Bridge links and merges the shared set into the account's folder
-    /// before each launch.
     Linked,
-    /// A Codex shadow home: it links the whole shared home already.
     ShadowHome,
-    /// The account's folder is the own login's folder.
     OwnFolder,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum AccountCapabilityStatus {
-    /// Only this account has it; it can be added to the shared set.
     Adoptable,
-    /// The account has its own item under a shared name. Bridge leaves both.
     Conflict,
 }
 
@@ -381,14 +301,10 @@ pub struct AccountOnlyCapability {
 pub struct AccountCapabilities {
     pub id: String,
     pub label: String,
-    /// The folder the account reads its capabilities from.
     pub home: String,
     pub layout: SharedCapabilityLayout,
     pub only_here: Vec<AccountOnlyCapability>,
-    /// What the account keeps for itself, in plain words.
     pub kept: Vec<String>,
-    /// The email this account's login was last signed in with, when its CLI
-    /// recorded one. Says whose login it is, not whether it still works.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signed_in_as: Option<String>,
 }
@@ -397,12 +313,9 @@ pub struct AccountCapabilities {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SharedCapabilities {
     pub harness: String,
-    /// The own login's folder, which holds the shared set.
     pub shared_home: String,
     pub shared: Vec<SharedCapabilityItem>,
     pub accounts: Vec<AccountCapabilities>,
-    /// The email the own login was last signed in with, when its CLI recorded
-    /// one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signed_in_as: Option<String>,
 }
@@ -433,21 +346,11 @@ pub struct SetDefaultAgentParams {
     pub id: String,
 }
 
-/// How much Bridge asks before an agent acts. Mirrors
-/// `bridge_core::agent_config::PermissionPolicy`.
-///
-/// `default` on the container, not just the fields: a policy payload written by
-/// an older build must still read once slice 3 adds the graduated modes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PermissionPolicy {
-    /// Full access: auto-accept every provider approval, for every agent, and
-    /// authorize the write scope a worker proposes. Browser outward effects and
-    /// prompt changes still ask.
     #[serde(alias = "bypassAll")]
     pub auto_approve_provider_permissions: bool,
-    /// Allows these worker roles to propose guidance; each edit still requires
-    /// a separate human approval of its exact text.
     pub worker_prompt_proposal_roles: Vec<PromptProposalWorkerRole>,
     pub updated_at: String,
 }
@@ -468,8 +371,6 @@ pub struct SavePermissionPolicyParams {
     pub policy: PermissionPolicy,
 }
 
-/// The configuration snapshot every config mutation returns. Mirrors
-/// `bridge_core::agent_config::ConfigState`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigState {
@@ -479,10 +380,6 @@ pub struct ConfigState {
     pub permission_policy: PermissionPolicy,
 }
 
-// --- Prompt Studio (#241) -----------------------------------------------------
-
-/// Which compiled prompt stack a Prompt Studio method operates on. Wire values
-/// equal the storage keys the core prompt model uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum PromptTargetChoice {
     #[serde(rename = "orchestrator")]
@@ -501,11 +398,6 @@ pub enum PromptTargetChoice {
     DirectSession,
 }
 
-/// Every Prompt Studio method addresses one target; `depth` selects the worker
-/// topology depth for depth-sensitive worker contracts, is ignored by
-/// non-worker targets, and defaults to 0 when omitted. Each method repeats
-/// these fields because params types are named after their method.
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetPromptStackParams {
@@ -519,7 +411,6 @@ pub struct GetPromptStackParams {
 pub struct SavePromptSectionParams {
     pub target: PromptTargetChoice,
     pub section_id: String,
-    /// The replacement text; an empty override is refused — delete instead.
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth: Option<i64>,
@@ -539,8 +430,6 @@ pub struct ResetPromptSectionParams {
 pub struct RestorePromptRevisionParams {
     pub target: PromptTargetChoice,
     pub section_id: String,
-    /// The revision to restore; it must belong to this exact target and
-    /// section, and restoring appends a new revision rather than rewinding.
     pub revision_id: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth: Option<i64>,
@@ -554,7 +443,6 @@ pub struct PreviewCompiledPromptParams {
     pub depth: Option<i64>,
 }
 
-/// Mirrors `bridge_core::prompt_sections::PromptSectionState` exactly.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PromptSectionStatePayload {
@@ -563,8 +451,6 @@ pub enum PromptSectionStatePayload {
     Deleted,
 }
 
-/// The closed mutation vocabulary of a revision. Mirrors
-/// `bridge_core::prompt_sections::PromptSectionOperation`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PromptRevisionOperation {
@@ -574,22 +460,15 @@ pub enum PromptRevisionOperation {
     Restore,
 }
 
-/// How a provider-owned layer's byte count was obtained. Closed vocabulary —
-/// mirrors `bridge_core::prompt_studio::PromptLayerSource`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PromptLayerSource {
-    /// The provider reported the number itself.
     Reported,
-    /// Bridge observed the exact bytes.
     Measured,
-    /// A labelled approximation.
     Estimated,
-    /// Nothing defensible exists.
     Unavailable,
 }
 
-/// One append-only revision of a prompt section.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptRevisionView {
@@ -602,7 +481,6 @@ pub struct PromptRevisionView {
     pub attribution: Option<PromptRevisionAttribution>,
 }
 
-/// Host-stamped origin of an agent-proposed, human-approved prompt revision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptRevisionAttribution {
@@ -613,7 +491,6 @@ pub struct PromptRevisionAttribution {
     pub rationale: String,
 }
 
-/// A required-vocabulary warning over a section's effective text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptLintWarningView {
@@ -621,41 +498,27 @@ pub struct PromptLintWarningView {
     pub message: String,
 }
 
-/// One section of a resolved prompt stack. Mirrors
-/// `bridge_core::prompt_studio::PromptSectionView`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptSectionView {
     pub id: String,
     pub state: PromptSectionStatePayload,
-    /// The built-in text this section falls back to when its state is default.
     pub default_text: String,
-    /// The text the live compiler resolves to, or null when deleted.
     pub effective_text: Option<String>,
     pub bytes: u64,
-    /// Byte-derived estimate (`ceil(bytes / 4)`), labelled as an estimate.
     pub token_estimate: u64,
     pub lint_warnings: Vec<PromptLintWarningView>,
-    /// Append-only history, oldest first.
     pub revisions: Vec<PromptRevisionView>,
 }
 
-/// The full studio view of one target's stack. Mirrors
-/// `bridge_core::prompt_studio::PromptStackView`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptStackView {
-    /// Storage key of the target (`orchestrator`, `worker:<role>`,
-    /// `direct_session`) — same vocabulary the params enum accepts.
     pub target: String,
-    /// Worker topology depth the stack was resolved at.
     pub depth: i64,
     pub sections: Vec<PromptSectionView>,
 }
 
-/// What a mutation changed: the revision it appended plus the fresh stack for
-/// the target, so a client never mutates against a stale view. Mirrors
-/// `bridge_core::prompt_studio::PromptSectionMutation`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptSectionMutationResult {
@@ -663,32 +526,23 @@ pub struct PromptSectionMutationResult {
     pub stack: PromptStackView,
 }
 
-/// One provider-owned layer's honest standing inside a preview. Mirrors
-/// `bridge_core::prompt_studio::PromptProviderLayerStatus`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptProviderLayerStatus {
     pub layer: String,
     pub adapter: String,
     pub source: PromptLayerSource,
-    /// Exact byte size when actually readable; never invented.
     pub bytes: Option<u64>,
     pub detail: Option<String>,
 }
 
-/// The exact Bridge-authored envelopes for one target's resolved stack.
-/// Mirrors `bridge_core::prompt_studio::CompiledPromptPreview`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CompiledPromptPreviewResult {
     pub target: String,
     pub depth: i64,
     pub stack: PromptStackView,
-    /// Exact `<bridge-stable-prompt …>` bytes compiled from the resolved
-    /// sections alone — no project rules, tool schemas, or runtime variables.
     pub stable_prefix: String,
-    /// Exact `<bridge-variable-context>` bytes with an empty sections list;
-    /// runtime task/session/restoration content is never fabricated here.
     pub variable_suffix: String,
     pub schema_version: u32,
     pub prefix_id: String,
@@ -960,7 +814,6 @@ mod tests {
         );
         assert_eq!(round_trip(&save), save);
 
-        // Absent depth stays off the wire and defaults to None; core applies 0.
         let minimal: PreviewCompiledPromptParams = serde_json::from_value(json!({
             "target": "direct_session",
         }))
@@ -972,8 +825,6 @@ mod tests {
             "absent options stay off the wire"
         );
 
-        // Every method's params round-trips independently; sibling param types
-        // must refuse each other's shapes (deny_unknown_fields + required fields).
         let stack_params = GetPromptStackParams {
             target: PromptTargetChoice::Orchestrator,
             depth: None,
@@ -1087,7 +938,6 @@ mod tests {
         assert_eq!(wire["revision"]["operation"], json!("restore"));
         assert_eq!(round_trip(&mutation), mutation);
 
-        // Typed vocabularies serialize as their closed string sets.
         for (value, wire) in [
             (PromptRevisionOperation::Override, "override"),
             (PromptRevisionOperation::Delete, "delete"),
@@ -1113,9 +963,6 @@ mod tests {
         );
     }
 
-    /// `ReviewerSettings` and its result exactly as protocol 1.49 published
-    /// them, strict as they were. A 1.49 client still pairs with this host,
-    /// so it must decode what this host sends.
     #[derive(Debug, Default, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
     #[allow(dead_code)]

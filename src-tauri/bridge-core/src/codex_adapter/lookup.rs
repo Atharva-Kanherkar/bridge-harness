@@ -1,33 +1,7 @@
-//! A Codex lookup for Everywhere's Ask, which the person allowed at their own
-//! risk.
-//!
-//! Codex has no per-call tool gate (see `briefing_policy`), so Bridge cannot
-//! hold a Codex session to read-only connector tools. When the person allows
-//! Codex anyway, a lookup still runs with as little as Codex can be given:
-//!
-//! * only the MCP servers the person switched on. Every other server in the
-//!   config Codex reports for the lookup folder is turned off, and so are
-//!   apps, plugins, remote plugins and skill-installed servers;
-//! * none of Codex's own tools that reach the machine, the web or other
-//!   agents ([`TOOLS_OFF`]), and web search disabled;
-//! * a read-only sandbox, no approvals, and an ephemeral thread.
-//!
-//! The launch fails closed unless Codex's own config then shows every one of
-//! those switches, and once the thread starts no server outside the scope may
-//! offer a tool. Everywhere then reads every item of the turn and stops it on
-//! anything else (`everywhere::connectors::CodexObserver`).
-
 use serde_json::{json, Value};
 
 use crate::tool_selection::CODEX_CONNECTOR_FEATURES;
 
-/// Codex's own tools that reach the machine, the web or other agents, and the
-/// person's hooks, which run commands. A name an older Codex does not know is
-/// harmless: it is still set, and the config read must show it off.
-///
-/// `code_mode` (tools called from code the model writes) is off, but
-/// `code_mode_host` stays on: it hosts the MCP servers' tools themselves, and
-/// with it off Codex offers the model none (checked on Codex 0.172).
 pub const TOOLS_OFF: &[&str] = &[
     "shell_tool",
     "unified_exec",
@@ -48,17 +22,12 @@ pub const TOOLS_OFF: &[&str] = &[
     "plugin_sharing",
 ];
 
-/// Every Codex feature a lookup turns off: apps, the connector features the
-/// workflow launch turns off, and [`TOOLS_OFF`].
 pub fn features_off() -> impl Iterator<Item = &'static str> {
     std::iter::once("apps").chain(CODEX_CONNECTOR_FEATURES).chain(TOOLS_OFF.iter().copied())
 }
 
 const WEB_SEARCH_OFF: &str = "web_search=\"disabled\"";
 
-/// The root `-c` values of a lookup launch: each server of `servers` outside
-/// `scope` off, every feature of [`features_off`] off, and web search
-/// disabled. Nothing is turned on, and a server in the scope is not named.
 pub fn overrides(servers: &[String], scope: &[String]) -> Vec<String> {
     let mut values: Vec<String> =
         servers.iter().filter(|server| !scope.contains(server)).map(|key| format!("mcp_servers.{key}.enabled=false")).collect();
@@ -67,9 +36,6 @@ pub fn overrides(servers: &[String], scope: &[String]) -> Vec<String> {
     values
 }
 
-/// Does the launched process's own config show the lookup's switches? Every
-/// server outside the scope off, each server in it present and on, every
-/// feature of [`features_off`] off, and web search disabled.
 pub fn scope_holds(result: &Value, scope: &[String]) -> Result<(), String> {
     let config = result.get("config").and_then(Value::as_object).ok_or("Codex did not report its config")?;
     let servers = config.get("mcp_servers").and_then(Value::as_object);
@@ -96,8 +62,6 @@ pub fn scope_holds(result: &Value, scope: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The thread a lookup runs on: a read-only sandbox, never an approval, never
-/// saved, and the lookup's own instructions.
 pub fn thread_params(cwd: &str, model: Option<&str>, instructions: &str) -> Value {
     let mut params = json!({
         "cwd": cwd,
@@ -113,14 +77,10 @@ pub fn thread_params(cwd: &str, model: Option<&str>, instructions: &str) -> Valu
     params
 }
 
-/// The servers of an `mcpServerStatus/list` result outside the scope that
-/// still offer a tool. A reply Bridge cannot read counts as unsafe.
 pub fn outside_scope(result: &Value, scope: &[String]) -> Result<Vec<String>, String> {
     Ok(super::connectors_off::reachable_tools(result)?.into_iter().filter(|server| !scope.contains(server)).collect())
 }
 
-/// Bridge's refusal of one request Codex sent during a lookup: an approval is
-/// declined, an MCP elicitation is declined, anything else is an error reply.
 pub fn decline_frame(request: &Value) -> Value {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     match request.get("method").and_then(Value::as_str).unwrap_or_default() {
@@ -132,7 +92,6 @@ pub fn decline_frame(request: &Value) -> Value {
     }
 }
 
-/// Answer one request from Codex with [`decline_frame`].
 pub fn decline(runtime: &super::CodexRuntime, request: &Value) -> Result<(), crate::BridgeError> {
     super::write_value(&runtime.writer, &decline_frame(request))
 }
@@ -176,14 +135,11 @@ mod tests {
     fn scope_holds_only_when_codex_reports_every_switch() {
         let scope = vec!["railway".to_owned()];
         assert_eq!(scope_holds(&config(all_off(&["railway"], &["playwright"])), &scope), Ok(()));
-        // The scope's server must be there and on.
         assert!(scope_holds(&config(all_off(&[], &["playwright"])), &scope).unwrap_err().contains("no MCP server named `railway`"));
         assert!(scope_holds(&config(all_off(&[], &["railway"])), &scope).unwrap_err().contains("turned off in Codex"));
-        // Any other server still on refuses, also one the first read never saw.
         let mut late = all_off(&["railway"], &[]);
         late["mcp_servers"]["late"] = json!({ "url": "https://example.com/mcp" });
         assert!(scope_holds(&config(late), &scope).unwrap_err().contains("`late` is still on"));
-        // Each feature must say off; an unset one is on by default.
         for feature in features_off() {
             let mut unset = all_off(&["railway"], &[]);
             unset["features"].as_object_mut().unwrap().remove(feature);

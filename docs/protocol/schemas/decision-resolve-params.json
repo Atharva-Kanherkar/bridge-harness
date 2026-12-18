@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "properties": {
     "answer": {
-      "description": "One of the decision's options.",
       "type": "string"
     },
     "decisionId": {

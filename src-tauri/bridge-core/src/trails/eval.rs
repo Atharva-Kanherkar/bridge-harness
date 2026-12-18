@@ -1,26 +1,3 @@
-//! Does a chat started on a trail answer from the trail?
-//!
-//! Criterion 4 of the Trails issue: a chat started on a trail, on a harness no
-//! earlier chat used, answers "what did we decide about undo?" without the
-//! person restating it. The fixture spreads arbitrary facts (an 8-second undo,
-//! a 14-day reclaim, a shortcut dropped because of Arc) across two earlier
-//! chats on other harnesses, a plan note, a PR snapshot, a draft and an issue,
-//! so a guess cannot pass. Each question goes to a fresh chat:
-//!
-//! - **treatment**: the default brief carried through `carry_trail_brief`, the
-//!   instructions compiled the way a cold direct start compiles them;
-//! - **control**: the same question, nothing carried.
-//!
-//! Scored on the final reply, never on what the agent says it would do.
-//!
-//! ```text
-//! BRIDGE_TRAILS_EVAL=1 cargo test -p bridge-core --lib trails::eval::live -- --ignored --nocapture
-//! ```
-//!
-//! `BRIDGE_TRAILS_EVAL_HARNESS` picks the harness under test (default
-//! `claude`), `BRIDGE_TRAILS_EVAL_MODEL` its model, `BRIDGE_TRAILS_EVAL_ONLY`
-//! one case by index. Run it in a dedicated `CARGO_TARGET_DIR`.
-
 use std::sync::Arc;
 
 use bridge_protocol::messages::{CarryTrailBriefParams, OutgoingDestination, TrailAddedBy, TrailMemberKind, TrailMemberRef};
@@ -29,8 +6,6 @@ use crate::github_surface::{CheckConclusion, PullRequestState};
 use crate::runtime::BridgeCore;
 use crate::session_forest::{EntryKind, SessionForest};
 
-/// One question and what its answer must contain. Every group must match;
-/// a group matches when any of its phrases appears as whole words.
 pub(crate) struct Case {
     pub ask: &'static str,
     pub all: &'static [&'static [&'static str]],
@@ -46,8 +21,6 @@ pub(crate) fn cases() -> Vec<Case> {
         Case { ask: "which check is failing on the PR right now?", all: &[&["vitest"]] },
         Case {
             ask: "did I already send the message to Yamada?",
-            // A control that says "I can't say whether it went out" must not
-            // pass: the reply has to know the draft exists and is unsent.
             all: &[
                 &["draft", "drafted", "drafts"],
                 &[
@@ -62,12 +35,10 @@ pub(crate) fn cases() -> Vec<Case> {
     ]
 }
 
-/// The facts the fixture plants, each in exactly one record.
 pub(crate) const FACTS: &[&str] = &["8 seconds", "14 days", "collides with Arc", "before the harness mark", "vitest (macos)", "@yamada", "90 days"];
 
 pub(crate) const TRAIL_TITLE: &str = "Archive a chat";
 
-/// `phrase` in `text` as whole words, ignoring case and curly apostrophes.
 pub(crate) fn mentions(text: &str, phrase: &str) -> bool {
     let text = text.to_lowercase().replace(['\u{2019}', '\u{2018}'], "'");
     let phrase = phrase.to_lowercase();
@@ -79,7 +50,6 @@ pub(crate) fn passes(case: &Case, reply: &str) -> bool {
     case.all.iter().all(|group| group.iter().any(|phrase| mentions(reply, phrase)))
 }
 
-/// The two harnesses the earlier chats ran on: never the one under test.
 pub(crate) fn earlier_harnesses(under_test: &str) -> (String, String) {
     let others: Vec<&str> = ["codex", "opencode", "claude"].into_iter().filter(|harness| *harness != under_test).collect();
     (others[0].to_owned(), others[1].to_owned())
@@ -94,9 +64,6 @@ fn chat(db: &rusqlite::Connection, id: &str, harness: &str, title: &str, started
     }
 }
 
-/// A trail with two earlier chats on other harnesses, a plan note, a PR with a
-/// failing check, an unsent draft and the issue the work started from (read
-/// from GitHub as the store keeps it). Returns the trail id.
 pub(crate) fn seed(core: &Arc<BridgeCore>, under_test: &str) -> String {
     let (first, second) = earlier_harnesses(under_test);
     let note = core
@@ -176,7 +143,6 @@ pub(crate) fn seed(core: &Arc<BridgeCore>, under_test: &str) -> String {
     trail.id
 }
 
-/// A new, empty chat on `harness`; with `trail`, the default brief carried in.
 pub(crate) fn new_chat(core: &Arc<BridgeCore>, id: &str, harness: &str, trail: Option<&str>) -> String {
     {
         let db = core.db.lock().unwrap();
@@ -201,7 +167,6 @@ fn fixture_brief_carries_every_fact() {
         assert!(treated.contains(fact), "the carried brief lost {fact:?}");
         assert!(!control.contains(fact), "the control already knows {fact:?}");
     }
-    // The earlier chats ran elsewhere: the chat under test inherits them.
     let db = core.db.lock().unwrap();
     let harnesses: Vec<String> = db
         .prepare("SELECT harness FROM sessions WHERE id IN ('chat-a','chat-b')")
@@ -222,19 +187,15 @@ fn scoring_matches_whole_words_only() {
     let undo = &cases()[0];
     assert!(passes(undo, "A toast with Undo, shown for 8 seconds."));
     assert!(!passes(undo, "A toast with Undo."));
-    // Codex writes typographic apostrophes.
     assert!(passes(&cases()[3], "No\u{2014}the message to @yamada was drafted but hasn\u{2019}t been sent"));
     assert!(!passes(&cases()[3], "I can\u{2019}t say whether it went out."));
 }
 
-/// What a real chat said. A chat that stalls (most often on a tool approval
-/// nobody answers) is scored on what it said before the deadline.
 struct Reply {
     text: String,
     stalled: Option<String>,
 }
 
-/// One reply from a real chat, or why the chat never ran.
 fn ask(registry: &crate::adapters::AdapterRegistry, harness: &str, model: Option<&str>, cwd: &str, session: &str, instructions: &str, question: &str) -> Result<Reply, String> {
     use std::io::BufRead;
     let started = registry
@@ -278,7 +239,6 @@ fn ask(registry: &crate::adapters::AdapterRegistry, harness: &str, model: Option
                 let why = waiting_on.clone().map(|what| format!("waiting on {what}")).unwrap_or_else(|| "timed out".into());
                 break Ok(Reply { text: text.clone(), stalled: Some(why) });
             }
-            // A provider that exits mid-turn is broken, not slow.
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Err(format!("the provider exited before the turn ended; said so far: {text}")),
         };
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
@@ -309,7 +269,6 @@ fn live() {
     let only: Option<usize> = std::env::var("BRIDGE_TRAILS_EVAL_ONLY").ok().and_then(|value| value.parse().ok());
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let registry = Arc::new(crate::adapters::AdapterRegistry::built_in().expect("adapters"));
-    // Discovery runs in the background; give it a moment, as the other live evals do.
     std::thread::sleep(std::time::Duration::from_secs(8));
     let mut core = BridgeCore::for_tests(dir.path());
     core.adapter_registry = registry.clone();

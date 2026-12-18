@@ -1,12 +1,3 @@
-//! Codex setup (`AGENTS.md`, `rules/`, `prompts/`, `skills/`, `config.toml`)
-//! read into inert transfer-bundle setup and preference items.
-//!
-//! `config.toml` is parsed with an allowlist: only `model`,
-//! `model_reasoning_effort`, `[profiles.<name>]` (safe non-secret fields), and
-//! `[mcp_servers.<name>]` are extracted. MCP server `env`, `headers`,
-//! `http_headers`, and `env_http_headers` values are never read into the
-//! bundle — only their sorted key names are kept.
-
 use crate::external_import::CandidateKind;
 use crate::import_bundle::{BundlePreference, BundleSetup, BundleWarning};
 use crate::import_flags;
@@ -19,14 +10,12 @@ use std::path::Path;
 pub const CONFIG_GATE: &str = "codex-config-v1";
 const MAX_SETUP_BYTES: u64 = 10 * 1024 * 1024;
 
-/// Parsed items from a Codex `config.toml`.
 #[derive(Debug, Clone, Default)]
 pub struct ParsedConfig {
     pub setup: Vec<BundleSetup>,
     pub preferences: Vec<BundlePreference>,
 }
 
-/// Read one Markdown or rules text file into a `BundleSetup` item.
 pub fn read_text_setup(
     path: &Path,
     kind: CandidateKind,
@@ -87,9 +76,6 @@ fn setup_name_for(path: &Path, kind: &CandidateKind, source_label: &str) -> Stri
         .map_or_else(|| source_label.to_owned(), str::to_owned)
 }
 
-/// Read `<CODEX_HOME>/config.toml`, extracting only allowlisted preferences,
-/// profiles, and MCP server definitions with env and header values redacted to
-/// key names only.
 pub fn read_config(path: &Path) -> Result<ParsedConfig, BridgeError> {
     let size = fs::metadata(path)?.len();
     if size > MAX_SETUP_BYTES {
@@ -186,11 +172,6 @@ pub fn read_config(path: &Path) -> Result<ParsedConfig, BridgeError> {
     Ok(out)
 }
 
-/// Redact an MCP server table: keep only safe structural fields, and turn
-/// `env`, `env_vars`, `headers`, `http_headers`, and `env_http_headers` into
-/// sorted lists of key names only. Values are never copied. A server can be
-/// an agent run with a permission-bypass flag; the flag is left out, with the
-/// warning that says so.
 fn redacted_mcp_server(table: &toml::Table) -> (Value, Option<BundleWarning>) {
     let mut out = Map::new();
     let mut warning = None;
@@ -269,8 +250,6 @@ fn redacted_mcp_server(table: &toml::Table) -> (Value, Option<BundleWarning>) {
     (Value::Object(out), warning)
 }
 
-/// Remove userinfo (`user:pass@`), the query and the fragment from a URL so
-/// an embedded token or API key never survives into the bundle.
 fn strip_url_credentials(url: &str) -> String {
     let base = url.split(['?', '#']).next().unwrap_or(url);
     if let Some((scheme, rest)) = base.split_once("://") {
@@ -286,9 +265,6 @@ fn strip_url_credentials(url: &str) -> String {
     }
 }
 
-/// Allowlist of safe profile fields. Secret-bearing or unrecognized keys are
-/// dropped before entering the bundle, and so is `sandbox_mode =
-/// "danger-full-access"`, the setting form of Codex's bypass flag.
 fn safe_profile(table: &toml::Table) -> (Value, Option<BundleWarning>) {
     let mut out = Map::new();
     let mut warning = None;

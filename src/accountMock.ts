@@ -1,5 +1,3 @@
-// The Bridge account outside the desktop app (`bun run dev`, component tests):
-// a sign-in that needs no browser and lands on a demo person a moment later.
 import type { AccountStatus, BeginAccountSignIn, TeamTelemetryStatus } from "./protocol/generated/protocol";
 
 const DEMO_USER = { id: "user_demo", email: "ada@example.com", name: "Ada Lovelace" };
@@ -15,7 +13,6 @@ function move(next: AccountStatus) {
 }
 
 export function mockAccountStatus(): AccountStatus {
-  // The artifacts mock's pages host, so its web links open in Notes.
   return { ...status, pagesOrigin: "https://pages.bridge.test" };
 }
 
@@ -38,9 +35,6 @@ export function mockSignOutAccount(): AccountStatus {
   return mockAccountStatus();
 }
 
-/** No organization manages the demo person: nothing is recorded. With
- *  `?mockBudget=warning` or `?mockBudget=over` an organization records them
- *  and their own budget is at 82% or past it. */
 export function mockTelemetryStatus(search = typeof location === "undefined" ? "" : location.search): TeamTelemetryStatus {
   const budget = new URLSearchParams(search).get("mockBudget");
   if (budget !== "warning" && budget !== "over") return { level: 0, scope: {}, pending: 0 };

@@ -3,25 +3,10 @@ import { Send, X } from "lucide-react";
 import { Button } from "./ui/button";
 import { Dialog, DialogPopup } from "./ui/dialog";
 
-/**
- * Bridge's own approval chrome.
- *
- * `effect` is the sentence the host composed and refused on — it names the
- * destination and quotes the literal text. Rendering the host's sentence rather
- * than one assembled here is what keeps the dialog honest about what the second
- * call will actually do.
- *
- * With `modal` the sheet is the shared modal dialog: everything outside it is
- * inert, focus starts on Cancel and stays inside, Escape declines, and focus
- * goes back to where it was. Without it the sheet sits in its card and traps
- * Tab itself, as the cards that have only this one control to reach do.
- */
 export function ConnectorApprovalSheet({ effect, detail, busy, onApprove, onDeny, inFlow = false, modal = false }: {
   effect: string;
-  /** Exact payload shown verbatim under the sentence, e.g. the JSON a write sends. */
   detail?: string;
   inFlow?: boolean;
-  /** Render as a modal dialog over the window instead of inside the card. */
   modal?: boolean;
   busy: boolean;
   onApprove: () => void;
@@ -52,10 +37,8 @@ export function ConnectorApprovalSheet({ effect, detail, busy, onApprove, onDeny
       <Button size="sm" loading={busy} onClick={onApprove}><Send size={12} />Send</Button>
   </div>;
   const body = <>{heading}{request}{actions}</>;
-  // Escape asks to close; a send already on its way cannot be declined.
   if (modal) return <Dialog open disablePointerDismissal onOpenChange={open => { if (!open && !busy) onDeny(); }}>
     <DialogPopup showCloseButton={false} initialFocus={cancel} aria-label="Confirm connector action" className="max-h-[calc(100dvh-2rem)] max-w-md">
-      {/* The request scrolls; the heading and both buttons always stay in view. */}
       <div className="flex min-h-0 flex-1 flex-col p-3.5">
         {heading}
         <div data-approval-request className="min-h-0 flex-1 overflow-y-auto">{request}</div>

@@ -1,7 +1,3 @@
-// What the window shows while the settings chunk loads: the rail and a page in
-// the shapes they are about to take, so opening Settings does not flash a
-// centered line of text and then jump into a two-column layout.
-
 import { Skeleton, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { SETTINGS_COLUMN } from "./layout";

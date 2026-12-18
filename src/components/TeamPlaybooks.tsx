@@ -9,12 +9,6 @@ import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import type { CloudOwner, MemoryRecord, Playbook, PlaybookDraft } from "../protocol/generated/protocol";
 
-// Team playbooks (#1440) from Bridge: propose one of your own rules to a team
-// or the whole organization, where an admin decides it, and see what became
-// of your proposals. A chat can only leave a draft here; nothing reaches the
-// team until you press Send. An admin can also have their own agent draft a
-// rule from a team's last 28 days; it waits in the console as a candidate.
-
 export const STATUS_LABEL: Record<string, string> = {
   candidate: "Waiting for an admin",
   active: "Published",
@@ -26,7 +20,6 @@ export const STATUS_LABEL: Record<string, string> = {
 
 const MAX_TITLE = 120;
 
-/** A title from a rule's text: its first line, cut at a word within the limit. */
 export function titleFrom(body: string): string {
   const line = body.trim().split("\n")[0] ?? "";
   if (line.length <= 80) return line;
@@ -35,7 +28,6 @@ export function titleFrom(body: string): string {
   return `${(space > 40 ? cut.slice(0, space) : cut).trimEnd()}…`;
 }
 
-/** Where a person may propose: their organizations and teams, organization first. */
 export const proposeTargets = (owners: CloudOwner[]) => owners.filter(owner => (owner.kind === "org" || owner.kind === "team") && owner.orgId);
 
 const targetLabel = (owner: CloudOwner, owners: CloudOwner[]) =>
@@ -43,7 +35,6 @@ const targetLabel = (owner: CloudOwner, owners: CloudOwner[]) =>
 
 const isOrgAdmin = (role: string) => role === "org_owner" || role === "org_admin";
 
-/** Where a person may have an agent draft: organizations they administer and their teams, and teams they are an admin of. */
 export const draftTargets = (owners: CloudOwner[]) => {
   const adminOrgs = new Set(owners.filter(owner => owner.kind === "org" && owner.orgId && isOrgAdmin(owner.role)).map(owner => owner.orgId));
   return proposeTargets(owners).filter(owner => adminOrgs.has(owner.orgId) || (owner.kind === "team" && owner.role === "team_admin"));
@@ -71,7 +62,6 @@ function TargetPicker({ owners, value, onChange, disabled, label = "Propose to",
   </RadioGroup>;
 }
 
-/** Propose to my team: one personal rule, its text as is, for an admin to decide. */
 export function ProposeDialog({ rule, owners, onClose, onDone }: { rule: MemoryRecord | undefined; owners: CloudOwner[]; onClose: () => void; onDone: (message: string) => void }) {
   const targets = proposeTargets(owners);
   const [title, setTitle] = useState("");
@@ -132,7 +122,6 @@ export function ProposeDialog({ rule, owners, onClose, onDone }: { rule: MemoryR
 
 type DraftOutcome = { tone: "done" | "nothing" | "failed"; message: string };
 
-/** Draft with an agent: pick a team, and the admin's briefing agent drafts one rule from its last 28 days. */
 export function AgentDraftDialog({ open, owners, onClose }: { open: boolean; owners: CloudOwner[]; onClose: () => void }) {
   const targets = draftTargets(owners);
   const [target, setTarget] = useState("");
@@ -226,7 +215,6 @@ function ProposalRow({ playbook, owners }: { playbook: Playbook; owners: CloudOw
   </li>;
 }
 
-/** Drafts from chats and the person's own proposals, across their organizations. */
 export function TeamPlaybooks({ owners, refresh, onError }: { owners: CloudOwner[]; refresh: number; onError: (message: string) => void }) {
   const [drafts, setDrafts] = useState<PlaybookDraft[]>([]);
   const [proposals, setProposals] = useState<Playbook[]>([]);
@@ -247,7 +235,6 @@ export function TeamPlaybooks({ owners, refresh, onError }: { owners: CloudOwner
     if (!orgKey) return;
     // oxlint-disable-next-line react/set-state-in-effect -- load sets state only from its answers, after an await
     void load().catch(cause => onError(friendlyError(cause, "Couldn't load your team playbooks.")));
-    // onError is the parent's, often a new function each render; reading it must not reload.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load, orgKey, refresh]);
 

@@ -1,17 +1,3 @@
-//! The recovery record (`bridge.db.recovering`) on raw bytes, as a crash, a
-//! disk fault or a hand edit could leave it, in a data directory that holds a
-//! damaged store, its side files, a migration backup, history snapshots and
-//! files from an earlier recovery. The record's `store` identity is set to a
-//! real file when the input is a JSON object, so the undo runs for real.
-//!
-//! Whatever the record says, the prompt's snapshot lookup and a recovery
-//! never panic, never offer a snapshot from outside the data directory, never
-//! read, create or change anything outside it, and never delete what it held:
-//! every file's bytes are still somewhere in the data directory afterwards.
-//!
-//! The first input byte picks the choice (bit 0) and which file the record's
-//! identity names (bit 1: the store in place, or one an earlier attempt moved
-//! aside); the rest is the record.
 #![no_main]
 
 use std::cell::RefCell;
@@ -28,12 +14,10 @@ use sha2::{Digest, Sha256};
 const STAMP: &str = "20260101T000000000000Z";
 
 struct Fixture {
-    /// Holds `data/` and `outside/`, and nothing else ever.
     root: tempfile::TempDir,
     data: PathBuf,
     outside: PathBuf,
     lease: DataDirLease,
-    /// A valid snapshot pair: (database name, bytes), (manifest name, bytes).
     snapshot: [(String, Vec<u8>); 2],
     outside_before: BTreeMap<PathBuf, Vec<u8>>,
 }
@@ -43,7 +27,6 @@ thread_local! {
 }
 
 fn fixture() -> Fixture {
-    // Short paths: the store's lease and sockets live under this directory.
     let root = tempfile::tempdir_in("/tmp").unwrap();
     let data = root.path().join("data");
     let outside = root.path().join("outside");
@@ -55,8 +38,6 @@ fn fixture() -> Fixture {
         bridge_core::store::export_history_snapshot(&source, &source_dir.path().join("snapshots")).unwrap();
     let pair = |path: &Path| (path.file_name().unwrap().to_str().unwrap().to_owned(), std::fs::read(path).unwrap());
     let snapshot = [pair(&database), pair(&manifest)];
-    // A snapshot that would restore, and a file, outside the data directory:
-    // a record that escaped would find or move them.
     plant_snapshots(&outside.join(SNAPSHOT_DIR), &snapshot);
     std::fs::write(outside.join("victim"), b"not Bridge's").unwrap();
     let outside_before = contents(&outside);
@@ -70,7 +51,6 @@ fn plant_snapshots(directory: &Path, snapshot: &[(String, Vec<u8>); 2]) {
     }
 }
 
-/// Every regular file under `directory`, by path, with its bytes.
 fn contents(directory: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut found = BTreeMap::new();
     let mut pending = vec![directory.to_path_buf()];
@@ -90,9 +70,6 @@ fn contents(directory: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     found
 }
 
-/// Empty the data directory but for its lease, and plant a damaged store
-/// with side files, a migration backup, snapshots, and an earlier attempt's
-/// moved-aside files.
 fn plant(fixture: &Fixture) {
     for entry in std::fs::read_dir(&fixture.data).unwrap().flatten() {
         if entry.file_name() == LOCK_FILE_NAME {
@@ -115,7 +92,6 @@ fn plant(fixture: &Fixture) {
     plant_snapshots(&data.join(format!("{SNAPSHOT_DIR}.before-recovery-{STAMP}")), &fixture.snapshot);
 }
 
-/// The record's identity for the file at `path`, as recovery writes it.
 fn identity(path: &Path) -> Value {
     let metadata = std::fs::symlink_metadata(path).unwrap();
     let bytes = std::fs::read(path).unwrap();
@@ -170,8 +146,6 @@ fuzz_target!(|input: &[u8]| {
         let after: Vec<Vec<u8>> = contents(data).into_values().collect();
         for (path, bytes) in &before {
             let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-            // The record is removed after a finished recovery, and the lease
-            // file is rewritten by its owner; neither is the person's data.
             if name == RECOVERY_MARKER || name == LOCK_FILE_NAME {
                 continue;
             }

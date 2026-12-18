@@ -1,13 +1,3 @@
-//! GitHub issues on a trail: the reference a person pastes, the snapshot the
-//! trail keeps, and the hard links between issues and pull requests.
-//!
-//! An issue member's ref is the issue's canonical URL. The snapshot is what
-//! the last successful read said; nothing here calls `gh` while holding the
-//! database lock. Links come from both directions, the issue's
-//! `closedByPullRequestsReferences` and a pull request's
-//! `closingIssuesReferences`, so either record joining a trail can bring the
-//! other.
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -20,9 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::github_surface::{GithubRepository, IssueRead, IssueState};
 use crate::{BridgeCore, BridgeError};
 
-/// The most of an issue body the store keeps.
 pub const BODY_MAX_BYTES: usize = 32_000;
-/// The comments a snapshot keeps, newest last.
 pub const KEPT_COMMENTS: usize = 5;
 
 pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
@@ -60,7 +48,6 @@ pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// One issue, by repository and number.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueUrl {
     pub repository: GithubRepository,
@@ -75,8 +62,6 @@ impl IssueUrl {
 
 const FORMS: &str = "Paste the issue's link, or owner/repo#number";
 
-/// `https://<host>/<owner>/<name>/issues/<n>` with or without the scheme; a
-/// trailing slash, query or fragment is ignored. `None` for anything else.
 pub fn parse_url(raw: &str) -> Option<IssueUrl> {
     let raw = raw.trim();
     let raw = raw.strip_prefix("https://").or_else(|| raw.strip_prefix("http://")).unwrap_or(raw);
@@ -92,8 +77,6 @@ pub fn parse_url(raw: &str) -> Option<IssueUrl> {
     })
 }
 
-/// What a person pastes into "Add issue": the URL, `owner/repo#n`, or `#n`
-/// and `n` when the trail's project gives a repository.
 pub fn parse_reference(raw: &str, default: Option<&GithubRepository>) -> Result<IssueUrl, BridgeError> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -136,7 +119,6 @@ pub struct IssueComment {
     pub created_at: String,
 }
 
-/// An issue as the last successful read said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueSnapshot {
     pub url: String,
@@ -144,12 +126,10 @@ pub struct IssueSnapshot {
     pub number: u64,
     pub title: String,
     pub open: bool,
-    /// `COMPLETED`, `NOT_PLANNED`, ...; `None` while it never closed.
     pub state_reason: Option<String>,
     pub author: Option<String>,
     pub labels: Vec<String>,
     pub body: String,
-    /// The last [`KEPT_COMMENTS`], oldest first.
     pub comments: Vec<IssueComment>,
     pub comment_count: usize,
     pub closed_by: Vec<String>,
@@ -201,7 +181,6 @@ impl IssueSnapshot {
         })
     }
 
-    /// `open`, `closed`, `closed as not planned`.
     pub fn state_words(&self) -> &'static str {
         match (self.open, self.state_reason.as_deref()) {
             (true, _) => "open",
@@ -216,8 +195,6 @@ impl IssueSnapshot {
     }
 }
 
-/// Store a snapshot and the links it carries (replacing the issue side's old
-/// links, so an unlinked PR stops pulling the issue in).
 pub fn save(db: &Connection, snapshot: &IssueSnapshot) -> Result<(), BridgeError> {
     db.execute(
         "INSERT INTO issue_snapshots(url,repo_host,repo_owner,repo_name,number,title,state,state_reason,author,labels,body,comments,closed_by,created_at,closed_at,fetched_at)
@@ -285,11 +262,9 @@ pub fn get(db: &Connection, url: &str) -> Result<Option<IssueSnapshot>, BridgeEr
         .optional()?)
 }
 
-/// What a pull request says it closes, replacing what it said before.
 pub fn save_closing(db: &Connection, pr_url: &str, issue_urls: &[String], now: &str) -> Result<(), BridgeError> {
     db.execute("DELETE FROM trail_issue_links WHERE pr_url=?1 AND source='pr'", params![pr_url])?;
     for issue_url in issue_urls {
-        // gh answers with canonical URLs; keep the form members use.
         let issue_url = parse_url(issue_url).map(|issue| issue.url()).unwrap_or_else(|| issue_url.clone());
         db.execute("INSERT OR IGNORE INTO trail_issue_links(pr_url,issue_url,source) VALUES(?1,?2,'pr')", params![pr_url, issue_url])?;
     }
@@ -300,11 +275,6 @@ pub fn save_closing(db: &Connection, pr_url: &str, issue_urls: &[String], now: &
     Ok(())
 }
 
-// --- reading GitHub, outside the database lock --------------------------------
-
-/// Where `gh` runs for a trail's read: the project's folder, else any
-/// project's, else the home folder. `--repo` names the repository, so the
-/// folder only has to exist.
 pub fn cwd(core: &BridgeCore, workspace_id: Option<&str>) -> PathBuf {
     if let Some(path) = workspace_id.and_then(|id| core.workspace_path(id).ok()) {
         return PathBuf::from(path);
@@ -314,7 +284,6 @@ pub fn cwd(core: &BridgeCore, workspace_id: Option<&str>) -> PathBuf {
     any.map(PathBuf::from).filter(|path| path.is_dir()).unwrap_or_else(crate::live_turn::user_home)
 }
 
-/// The repository `#n` means on a trail: its project's.
 pub fn default_repository(core: &BridgeCore, workspace_id: Option<&str>) -> Option<GithubRepository> {
     let path = core.workspace_path(workspace_id?).ok()?;
     core.github_surface.resolve_repository(std::path::Path::new(&path)).ok()
@@ -328,8 +297,6 @@ pub fn fetch(core: &BridgeCore, issue: &IssueUrl, cwd: &std::path::Path) -> Resu
     IssueSnapshot::from_read(read, &chrono::Utc::now().to_rfc3339())
 }
 
-/// The issues a pull request closes, read from GitHub. `None` when the read
-/// failed (an older `gh` without the field, offline): nothing is stored then.
 pub fn fetch_closing(core: &BridgeCore, pr_url: &str) -> Option<Vec<String>> {
     let pull = crate::session_prs::parse_pull_request_url(pr_url)?;
     let workspace: Option<String> =
@@ -338,8 +305,6 @@ pub fn fetch_closing(core: &BridgeCore, pr_url: &str) -> Option<Vec<String>> {
     core.github_surface.pr_closing_issues(&cwd(core, workspace.as_deref()), &repository, pull.number).ok()
 }
 
-/// What the maintenance loop still has to read: issue members with no
-/// snapshot, PR members whose closing references were never read.
 pub fn missing(db: &Connection) -> Result<(Vec<(String, Option<String>)>, Vec<String>), BridgeError> {
     let issues = db
         .prepare(
@@ -358,17 +323,12 @@ pub fn missing(db: &Connection) -> Result<(Vec<(String, Option<String>)>, Vec<St
     Ok((issues, pulls))
 }
 
-/// What one batch of reads did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ReadOutcome {
-    /// A snapshot or a set of links was stored.
     pub stored: bool,
-    /// At least one read failed and waits for its retry.
     pub failed: bool,
 }
 
-/// Read what [`missing`] names and store it. Failures for records that are no
-/// longer missing are forgotten first, so their retries never come due.
 pub fn read_missing(core: &Arc<BridgeCore>) -> ReadOutcome {
     let Ok((issues, pulls)) = missing(&core.db.lock().unwrap()) else { return ReadOutcome::default() };
     let still: std::collections::HashSet<&str> = issues.iter().map(|(url, _)| url.as_str()).chain(pulls.iter().map(String::as_str)).collect();
@@ -376,8 +336,6 @@ pub fn read_missing(core: &Arc<BridgeCore>) -> ReadOutcome {
     read_some(core, &issues, &pulls, true)
 }
 
-/// Read every issue member and every PR member's closing references of one
-/// trail, for an explicit refresh.
 pub fn read_trail(core: &Arc<BridgeCore>, trail_id: &str) -> Result<ReadOutcome, BridgeError> {
     let (workspace, members) = {
         let db = core.db.lock().unwrap();
@@ -390,18 +348,14 @@ pub fn read_trail(core: &Arc<BridgeCore>, trail_id: &str) -> Result<ReadOutcome,
     Ok(read_some(core, &issues, &pulls, false))
 }
 
-/// How long a failed background read waits before it is tried again. An
-/// explicit refresh never waits.
 pub const RETRY_AFTER: Duration = Duration::from_secs(600);
 
-/// Records whose last GitHub read failed, and when; one per core.
 #[derive(Default)]
 pub struct ReadBackoff {
     failed: Mutex<HashMap<String, Instant>>,
 }
 
 impl ReadBackoff {
-    /// Whether a background read of `url` should wait.
     pub fn waiting(&self, url: &str) -> bool {
         self.failed.lock().unwrap().get(url).is_some_and(|at| at.elapsed() < RETRY_AFTER)
     }
@@ -415,13 +369,10 @@ impl ReadBackoff {
         }
     }
 
-    /// When the earliest failed read is due again, if any is waiting. The
-    /// trail loop wakes then even if no event arrives.
     pub fn next_retry(&self) -> Option<Instant> {
         self.failed.lock().unwrap().values().min().map(|at| *at + RETRY_AFTER)
     }
 
-    /// Keep only the failures of records still missing.
     pub fn retain(&self, missing: &std::collections::HashSet<&str>) {
         self.failed.lock().unwrap().retain(|url, _| missing.contains(url.as_str()));
     }
@@ -431,7 +382,6 @@ impl ReadBackoff {
         self.failed.lock().unwrap().get(url).copied()
     }
 
-    /// Pretend the failure of `url` happened `by` earlier.
     #[cfg(test)]
     pub fn backdate(&self, url: &str, by: Duration) {
         if let Some(at) = self.failed.lock().unwrap().get_mut(url) {
@@ -449,7 +399,6 @@ fn read_some(core: &Arc<BridgeCore>, issues: &[(String, Option<String>)], pulls:
         if waiting(url) {
             continue;
         }
-        // A failed read keeps the last snapshot; the page says how old it is.
         match fetch(core, &issue, &cwd(core, workspace.as_deref())) {
             Ok(snapshot) => {
                 backoff.record(url, true);
@@ -466,7 +415,6 @@ fn read_some(core: &Arc<BridgeCore>, issues: &[(String, Option<String>)], pulls:
         if waiting(pr_url) {
             continue;
         }
-        // An older `gh` without the field, or offline: nothing is stored.
         match fetch_closing(core, pr_url) {
             Some(closing) => {
                 backoff.record(pr_url, true);
@@ -589,7 +537,6 @@ pub(crate) mod tests {
         let db = database();
         save(&db, &snapshot(41, true, None, &["https://github.com/o/r/pull/12"])).unwrap();
         save_closing(&db, "https://github.com/o/r/pull/13", &["https://github.com/o/r/issues/41".into()], "t").unwrap();
-        // Idempotent, and a re-read replaces only its own side.
         save(&db, &snapshot(41, true, None, &["https://github.com/o/r/pull/12"])).unwrap();
         save_closing(&db, "https://github.com/o/r/pull/13", &["https://github.com/o/r/issues/41".into()], "t2").unwrap();
         let links = |db: &Connection| -> Vec<(String, String)> {
@@ -618,7 +565,6 @@ pub(crate) mod tests {
         backoff.backdate("https://github.com/o/r/issues/1", RETRY_AFTER);
         assert!(!backoff.waiting("https://github.com/o/r/issues/1"), "due again");
         backoff.record("https://github.com/o/r/pull/2", false);
-        // A record that is no longer missing never comes due.
         backoff.retain(&["https://github.com/o/r/pull/2"].into_iter().collect());
         assert!(backoff.failed_at("https://github.com/o/r/issues/1").is_none());
         backoff.record("https://github.com/o/r/pull/2", true);

@@ -22,8 +22,6 @@ run_smoke() {
   esac
 }
 
-# Opt-in only: these tests use the vendor runtimes and authentication already
-# configured on this machine. OpenCode also requires BRIDGE_OPENCODE_LIVE_BINARY.
 run_smoke claude_adapter::tests::live_stream_json_emits_a_structured_turn
 run_smoke claude_adapter::tests::live_claude_session_survives_process_restart
 run_smoke codex_adapter::tests::live_app_server_emits_a_structured_turn

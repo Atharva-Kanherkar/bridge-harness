@@ -1,17 +1,3 @@
-//! Agent-drafted team playbooks (#1440): a rule for a team, written by a model
-//! on an admin's Mac from a context Bridge Cloud mined.
-//!
-//! The cloud renders a digest of a target's last 28 days from structured
-//! telemetry only (tool failures, why turns failed, merged against abandoned
-//! sessions, open findings, live and declined rules), labels its evidence
-//! `E1`.. and live rules `L1`.., and keeps which label is which id. Here one
-//! tool-less hidden turn on the briefing harness reads it and answers one
-//! `playbook_proposal` v1, or `none`. The proposal is checked with the same
-//! rules the cloud applies again on arrival (`cloud/src/playbook-proposal.ts`;
-//! both read `testing/fixtures/org-playbooks/validator-cases.json`). A refused
-//! proposal gets one more turn with the reason; a second refusal ends the run.
-//! What is posted is a candidate: an admin still reviews and publishes it.
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -24,8 +10,6 @@ use crate::cloud_sync::insights::{self as cloud, Answer};
 use crate::org_insights::{has_email, js_space, labels_in};
 use crate::{usage_insights, BridgeCore, BridgeError};
 
-/// Bounds a proposal must fit, as the cloud's `PROPOSAL_LIMITS`. Lengths are
-/// in UTF-16 units, as JavaScript counts them.
 pub mod limits {
     pub const TITLE: usize = 80;
     pub const TEXT: usize = 600;
@@ -35,7 +19,6 @@ pub mod limits {
     pub const GLOB: usize = 200;
     pub const EVIDENCE: usize = 5;
     pub const TOOL: usize = 128;
-    /// A run of this many code points of an untrusted string, from a word start, may not reappear.
     pub const COPIED: usize = 12;
 }
 
@@ -49,7 +32,6 @@ pub struct Metric {
     pub tool: Option<String>,
 }
 
-/// One checked `playbook_proposal` v1.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Proposal {
     pub title: String,
@@ -62,17 +44,12 @@ pub struct Proposal {
     pub replaces: Option<String>,
 }
 
-/// What a model answered, once its shape is checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Checked {
     Proposal(Proposal),
-    /// Nothing worth proposing, and why.
     None(String),
 }
 
-// ------------------------------------------------------------------ the shape
-
-/// Printable text of 1 to `max` UTF-16 units after trimming, a newline allowed where `multiline`.
 fn text(value: Option<&Value>, max: usize, multiline: bool) -> Option<String> {
     let trimmed = value?.as_str()?.trim_matches(js_space);
     let units = trimmed.encode_utf16().count();
@@ -100,8 +77,6 @@ fn live_label(label: &str) -> bool {
     label.strip_prefix('L').is_some_and(|n| (1..=2).contains(&n.len()) && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// A proposal's shape and bounds (`checkProposal`), trimmed; `none` with why;
-/// or why it is refused.
 pub fn check_proposal(raw: &Value) -> Result<Checked, String> {
     if raw.as_object().is_some_and(|object| object.contains_key("none")) {
         return exactly(raw, &["none"], &[])
@@ -157,10 +132,6 @@ pub fn check_proposal(raw: &Value) -> Result<Checked, String> {
     Ok(Checked::Proposal(Proposal { title, text: body, rule_kind: rule_kind.to_owned(), path_globs, primary_metric, reason, evidence, replaces }))
 }
 
-// ------------------------------------------------------------------ the judge
-
-/// What a proposal is held against: the labels its context listed, every
-/// string a device sent, and the tools a `tool_failure_rate` metric may name.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 pub struct ProposalContext {
     pub evidence: Vec<String>,
@@ -197,7 +168,6 @@ impl RefusalKind {
     }
 }
 
-/// Lowercase with every run of JavaScript whitespace one space.
 fn normalized(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut space = false;
@@ -219,7 +189,6 @@ fn word(c: char) -> bool {
     c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'
 }
 
-/// `phrase` in `value` as words, as `hasPhrase` reads it.
 fn has_phrase(value: &str, phrase: &str, anywhere: bool) -> bool {
     value.match_indices(phrase).any(|(at, _)| {
         let before = value[..at].chars().next_back().unwrap_or(' ');
@@ -252,8 +221,6 @@ fn secret_in(value: &str) -> bool {
         .any(|token| token.encode_utf16().count() >= 20 && SECRET_PREFIXES.iter().any(|prefix| token.starts_with(prefix)))
 }
 
-/// Whether `value` (normalized) holds a run of [`limits::COPIED`] code points
-/// of `untrusted` that starts where one of its words starts.
 fn copied_from(untrusted: &str, value: &str) -> bool {
     let normal = normalized(untrusted);
     let points: Vec<char> = normal.trim_matches(' ').chars().collect();
@@ -262,8 +229,6 @@ fn copied_from(untrusted: &str, value: &str) -> bool {
         .any(|start| value.contains(&points[start..start + limits::COPIED].iter().collect::<String>()))
 }
 
-/// The proposal held against its context (`judgeProposal`): the first refusal
-/// in a fixed order, or `None` when it passes.
 pub fn judge_proposal(proposal: &Proposal, context: &ProposalContext) -> Option<(RefusalKind, String)> {
     let unknown: Vec<&str> = proposal.evidence.iter().filter(|label| !context.evidence.contains(label)).map(String::as_str).collect();
     if !unknown.is_empty() {
@@ -272,7 +237,6 @@ pub fn judge_proposal(proposal: &Proposal, context: &ProposalContext) -> Option<
     if let Some(replaces) = proposal.replaces.as_ref().filter(|label| !context.live.contains(label)) {
         return Some((RefusalKind::Label, format!("{replaces} is not one of the live rules in the context.")));
     }
-    // A metric's tool is a name the context listed, never free text.
     let tool = proposal.primary_metric.as_ref().filter(|metric| metric.kind == "tool_failure_rate").and_then(|metric| metric.tool.as_ref());
     if tool.is_some_and(|tool| !context.tools.contains(tool)) {
         return Some((RefusalKind::Label, "The metric's tool is not one of the tools in the context; name one of them, or another metric.".into()));
@@ -306,9 +270,6 @@ pub fn judge_proposal(proposal: &Proposal, context: &ProposalContext) -> Option<
     None
 }
 
-// ------------------------------------------------------------------ the prompt
-
-/// The instructions the hidden session starts with.
 pub fn instructions() -> String {
     "You are drafting one team playbook rule for Bridge, an app that runs coding agents for a company. \
 You will be given a digest of the last 28 days of agent sessions of a team or an organization: structured \
@@ -331,8 +292,6 @@ fn listed(labels: &[String]) -> String {
     }
 }
 
-/// The single turn: the digest, its labels and the shape of the answer, then
-/// why the last answer was refused when this is the second try.
 pub fn task_prompt(digest: &str, context: &ProposalContext, refused: Option<&str>) -> String {
     let mut task = format!(
         "{digest}\n\nEvidence labels: {evidence}.\nLive rule labels: {live}.\n\n\
@@ -369,7 +328,6 @@ or, when nothing is worth proposing:\n\
     task
 }
 
-/// The model's answer, checked: a proposal the judge passes, or none; else why it is refused.
 fn accept(answer: &str, context: &ProposalContext) -> Result<Checked, String> {
     let body = usage_insights::fenced_json(answer).unwrap_or_else(|| answer.trim().to_owned());
     let object = match (body.find('{'), body.rfind('}')) {
@@ -385,9 +343,6 @@ fn accept(answer: &str, context: &ProposalContext) -> Result<Checked, String> {
     Ok(checked)
 }
 
-// ------------------------------------------------------------------ the run
-
-/// What the model reads, from `GET .../playbooks/context`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DraftContext {
     pub context_id: String,
@@ -395,15 +350,10 @@ pub(crate) struct DraftContext {
     pub judge: ProposalContext,
 }
 
-/// Everything a run touches outside this module, so a test can script it.
 pub(crate) trait Backend {
-    /// The harness, model and effort that draft the rule, or why none can.
     fn harness(&mut self) -> Result<(String, String, Option<String>), String>;
-    /// The target's context, or why the run cannot start.
     fn context(&mut self, params: &wire::DraftOrgPlaybookParams) -> Result<DraftContext, String>;
-    /// One tool-less hidden turn, ended by `until` at the latest.
     fn turn(&mut self, harness: &str, model: &str, effort: Option<&str>, instructions: &str, task: &str, until: Instant) -> Result<String, String>;
-    /// Post the draft: the kept candidate, or why it was not kept.
     fn post(&mut self, org_id: &str, body: &Value) -> Result<wire::Playbook, String>;
 }
 
@@ -411,22 +361,18 @@ fn ended(status: wire::OrgPlaybookDraftStatus, detail: String) -> wire::UsageDra
     wire::UsageDraftOrgPlaybookResult { status, playbook: None, detail: Some(detail) }
 }
 
-/// The wall time of a whole run, both turns included.
 pub(crate) const RUN_WALL: Duration = Duration::from_secs(180);
 
 fn out_of_time() -> String {
     format!("The playbook was not drafted within {} seconds, so nothing was posted.", RUN_WALL.as_secs())
 }
 
-/// The run: harness, context, at most two turns, post, within [`RUN_WALL`].
 pub(crate) fn run_with(backend: &mut dyn Backend, params: &wire::DraftOrgPlaybookParams) -> wire::UsageDraftOrgPlaybookResult {
     run_until(backend, params, Instant::now() + RUN_WALL)
 }
 
-/// [`run_with`], ended at `until`: no turn starts and nothing is posted after it.
 pub(crate) fn run_until(backend: &mut dyn Backend, params: &wire::DraftOrgPlaybookParams, until: Instant) -> wire::UsageDraftOrgPlaybookResult {
     use wire::OrgPlaybookDraftStatus::{Failed, Nothing, Ready, Unavailable};
-    // The harness first: a run that cannot draft leaves no context behind.
     let (harness, model, effort) = match backend.harness() {
         Ok(selection) => selection,
         Err(detail) => return ended(Unavailable, detail),
@@ -435,7 +381,6 @@ pub(crate) fn run_until(backend: &mut dyn Backend, params: &wire::DraftOrgPlaybo
         Ok(context) => context,
         Err(detail) => return ended(Unavailable, detail),
     };
-    // Defense in depth: the cloud never puts an address in a context.
     if has_email(&context.digest) || context.judge.untrusted.iter().any(|value| has_email(value)) {
         return ended(Failed, "The context from Bridge Cloud held an email address, so it was not sent to a model.".into());
     }
@@ -517,7 +462,6 @@ fn finding_id(id: &str) -> bool {
     id.len() == 36 && id.starts_with("fnd_") && id[4..].bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Fetch a context as the signed-in person.
 pub(crate) fn fetch_context(core: &Arc<BridgeCore>, params: &wire::DraftOrgPlaybookParams) -> Result<DraftContext, String> {
     let org = cloud::segment(&params.org_id).ok_or("That is not an organization id.")?;
     let target = cloud::segment(&params.target_owner_id).ok_or("That is not a team id.")?;
@@ -528,7 +472,6 @@ pub(crate) fn fetch_context(core: &Arc<BridgeCore>, params: &wire::DraftOrgPlayb
     cloud::with_signed_in(core, NOT_SET_UP, SIGN_IN, |session| context_from(session.json(Method::GET, &path, None)?))?
 }
 
-/// Post a draft as the signed-in person.
 pub(crate) fn post_draft(core: &Arc<BridgeCore>, org_id: &str, body: &Value) -> Result<wire::Playbook, String> {
     let org = cloud::segment(org_id).ok_or("That is not an organization id.")?;
     let path = format!("/v1/organizations/{org}/playbooks/drafts");
@@ -538,7 +481,6 @@ pub(crate) fn post_draft(core: &Arc<BridgeCore>, org_id: &str, body: &Value) -> 
     })?
 }
 
-/// The real backend: Bridge Cloud, the briefing selection and a hidden turn.
 struct CoreBackend<'a> {
     core: &'a Arc<BridgeCore>,
 }
@@ -561,10 +503,6 @@ impl Backend for CoreBackend<'_> {
     }
 }
 
-/// A harness that cannot run (signed out, out of quota, the model gone)
-/// answers with its own message in place of the model's. That ends the run
-/// with what the harness said rather than a second turn and a refusal. An
-/// answer holding a JSON object is always the model's.
 pub(crate) fn harness_refusal(harness: &str, answer: &str) -> Option<String> {
     use wire::ProviderFailureCategory as Category;
     if answer.contains('{') {
@@ -580,9 +518,6 @@ pub(crate) fn harness_refusal(harness: &str, answer: &str) -> Option<String> {
     Some(format!("{harness} {what}. It said: {said}"))
 }
 
-/// `usage/draft_org_playbook`. Blocking: one or two harness turns. A run that
-/// could not start or kept no candidate is a result, not an error; malformed
-/// params are an error.
 pub fn run(core: &Arc<BridgeCore>, params: &wire::DraftOrgPlaybookParams) -> Result<wire::UsageDraftOrgPlaybookResult, BridgeError> {
     if cloud::segment(&params.org_id).is_none() {
         return Err(BridgeError::Invalid(format!("{:?} is not an organization id", params.org_id)));

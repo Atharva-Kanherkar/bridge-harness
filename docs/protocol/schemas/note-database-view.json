@@ -6,7 +6,6 @@
       "additionalProperties": false,
       "properties": {
         "dateBucket": {
-          "description": "Dates only: `day`, `week` or `month`.",
           "type": [
             "string",
             "null"
@@ -25,11 +24,9 @@
       "additionalProperties": false,
       "properties": {
         "direction": {
-          "description": "`asc` or `desc`.",
           "type": "string"
         },
         "property": {
-          "description": "A property id or a system property (`title`, `kind`, `state`, …).",
           "type": "string"
         }
       },
@@ -41,7 +38,6 @@
     },
     "NoteViewProperty": {
       "additionalProperties": false,
-      "description": "How a view shows one property.",
       "properties": {
         "id": {
           "type": "string"
@@ -64,7 +60,6 @@
       "type": "object"
     }
   },
-  "description": "One saved view of a database.",
   "properties": {
     "dateProperty": {
       "type": [
@@ -72,9 +67,7 @@
         "null"
       ]
     },
-    "filter": {
-      "description": "The filter tree: `{and: [...]}`, `{or: [...]}` or `{property, op, value?}`."
-    },
+    "filter": true,
     "groupBy": {
       "anyOf": [
         {
@@ -108,7 +101,6 @@
       "type": "array"
     },
     "type": {
-      "description": "`table`, `board`, `calendar` or `list`.",
       "type": "string"
     }
   },

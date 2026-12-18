@@ -40,7 +40,6 @@ const requestId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${M
 
 export { connectorTrouble } from "./workflows/WorkflowLibrary";
 
-/** Each queued run's place in line, oldest first. */
 export function queuePositions(runs: WorkflowRun[]): Map<string, number> {
   const queued = runs.filter(run => run.status === "queued" && !run.sessionId).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   return new Map(queued.map((run, index) => [run.id, index + 1]));
@@ -50,10 +49,8 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
   projects: Project[];
   onContinueInChat: (result: ForkSessionResult) => void;
   initialTab?: Tab;
-  /** A draft made elsewhere (Save as workflow), opened in the editor once. */
   initialDraft?: WorkflowDraft | null;
   onDraftOpened?: () => void;
-  /** A run to open on arrival (from Mission Control or a notification). */
   focusRun?: { workflowId: string; runId: string } | null;
   onRunFocused?: () => void;
 }) {
@@ -81,16 +78,12 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
   const describeField = useRef<HTMLInputElement>(null);
   const importToken = useRef(0);
   const importRun = useRef(0);
-  // A layout effect runs in the same commit as the change, before an import
-  // that was waiting can resolve and read the token.
   useLayoutEffect(() => {
     importToken.current += 1;
   }, [editing, selected?.id, tab]);
   const [refreshing, setRefreshing] = useState(false);
   const selectedId = useLatest(selected?.id ?? null);
   const now = useNow(60_000);
-  // The draft box's long example needs the wide layout; the scroll area is as
-  // wide as main, which the container queries below measure too.
   const scroller = useRef<HTMLDivElement>(null);
   const wide = useWiderThan(scroller, 760);
   const [owners, setOwners] = useState<CloudOwner[]>([]);
@@ -99,15 +92,9 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
   const [shareBusy, setShareBusy] = useState(false);
   const [shareFailure, setShareFailure] = useState<string | null>(null);
   const [shareNotice, setShareNotice] = useState<string | null>(null);
-  // Only teams whose workflows the person can edit and delete afterwards.
   const teams = writableTeams(owners);
-  // The workflow that was open when it left this Mac (a team removed the
-  // person, or the team deleted it): its open run stays readable.
   const [removedId, setRemovedId] = useState<string | null>(null);
 
-  // The teams a workflow can be shared with, read only while Workflows sync
-  // is on: with sync off, sharing is refused anyway and Bridge Cloud is not
-  // asked anything.
   useEffect(() => {
     let ticket = 0;
     const loadOwners = async () => {
@@ -168,21 +155,16 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
     const follow = () => {
       const id = selectedId.current;
       void refreshList().then(list => {
-        // Gone from the list: the open run keeps what it was last sent.
         if (id && list && !list.some(row => row.id === id)) setRemovedId(id);
         else if (id) void refreshSelected(id).catch(() => {});
       });
     };
-    // A run's change carries the whole run: the open one takes it at once,
-    // even if its workflow is deleted right after (a removed member's run).
     const followRun = ({ run }: { run: WorkflowRun }) => {
       setOpenRun(current => current?.id === run.id ? run : current);
       follow();
     };
     void bridgeApi.onWorkflowsChanged(follow).then(stop => disposed ? stop() : unlisten.push(stop));
     void bridgeApi.onWorkflowRunChanged(followRun).then(stop => disposed ? stop() : unlisten.push(stop));
-    // A team's workflows are there only for the signed-in person who belongs
-    // to the team: signing out, or in as someone else, changes the list.
     const account = bridgeApi.onAccountChanged(follow);
     return () => {
       disposed = true;
@@ -191,8 +173,6 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
     };
   }, [refreshList, refreshSelected, selectedId]);
 
-  // A drafted workflow opens in the editor before it paints; telling the
-  // parent it was taken is the parent's state, so that waits for the commit.
   useResetOnChange([initialDraft], () => {
     if (!initialDraft) return;
     setEditorError(null);
@@ -229,10 +209,6 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
     setEditing({ workflow: null, initial: draft.definition, notes: draft.notes });
   };
 
-  // An n8n or Zapier export becomes drafts; nothing is saved until Save.
-  // `importToken` moves on whenever the screen does (an editor opens, a
-  // workflow or tab is chosen) and when another import starts, so a result
-  // that arrives late is dropped instead of replacing what the person opened.
   const importFile = async (file: File | undefined) => {
     if (!file) return;
     const token = ++importToken.current;
@@ -272,15 +248,11 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
   };
 
   const open = (id: string) => void act(() => refreshSelected(id));
-  // Opening a run reads it (see the effect below): the inbox and the sidebar
-  // count stop asking.
   const openRunOf = useCallback(async (run: WorkflowRun) => {
     await refreshSelected(run.workflowId);
     setOpenRun(run);
   }, [refreshSelected]);
 
-  // A finished run that is open has been seen: opened from a list, or watched
-  // until it finished.
   useEffect(() => {
     if (!openRun?.unread || ACTIVE_RUN_STATUSES.includes(openRun.status)) return;
     const id = openRun.id;
@@ -306,10 +278,6 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
     setOpenRun(result.run);
   });
 
-  // "Copy to personal": the copy is the person's own, approved by nobody, and
-  // opens at once so they can review and approve it.
-  // Not through `act`: it would refresh the shared workflow again, by the id
-  // the screen held before this render.
   const copyToPersonal = async (workflowId: string) => {
     setBusy(true);
     setError(null);
@@ -358,8 +326,6 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
     }
   };
 
-  // Try a template: save it unapproved (nothing runs on its own) and dry-run
-  // it, so the person sees what it would do before approving anything.
   const tryTemplate = (template: WorkflowTemplate) => act(async () => {
     const saved = await bridgeApi.saveWorkflow(null, template.definition);
     let event = null;
@@ -549,7 +515,6 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
   </AppScreen>;
 }
 
-/** Whether `ref`'s element is at least `width` px wide, following resizes. */
 function useWiderThan(ref: RefObject<HTMLElement>, width: number): boolean {
   const [wider, setWider] = useState(true);
   useLayoutEffect(() => {

@@ -1,5 +1,3 @@
-//! Persisted Bridge prompt-section overrides and append-only revision history.
-
 use crate::{diagnostics, prompt_compiler::PromptCompiler, prompts, BridgeError};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -40,8 +38,6 @@ pub enum PromptSectionState {
     Deleted,
 }
 
-/// The closed mutation vocabulary; also the wire spelling of a revision's
-/// `operation` (`override` / `delete` / `reset` / `restore`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PromptSectionOperation {
@@ -113,8 +109,6 @@ pub fn resolve(
     worker_depth: i64,
 ) -> Result<ResolvedPromptStack, BridgeError> {
     let mut sections = Vec::new();
-    // Strict rule first when hiding is ON, so it cannot drift behind a long
-    // briefing. It is synthetic: never stored, never overridden, never deleted.
     if crate::attribution_settings::hide_enabled(db) {
         sections.push(ResolvedPromptSection {
             id: prompts::ATTRIBUTION_HIDING_SECTION_ID.into(),
@@ -158,8 +152,6 @@ pub fn current_state(
     let state: PromptSectionState = match serde_json::from_str(&payload) {
         Ok(state) => state,
         Err(error) => {
-            // A corrupt or forward-incompatible payload should not hard-fail
-            // every session launch. Fall back to the compiled default.
             diagnostics::record(&format!(
                 "bridge-core: falling back to default prompt section state for {:?}: {}",
                 key, error
@@ -422,7 +414,6 @@ fn append_attributed_revision(
     })
 }
 
-/// Caller owns the transaction together with proposal and approval settlement.
 pub(crate) fn save_attributed_override_tx(
     transaction: &Transaction<'_>,
     key: &PromptSectionKey,
@@ -584,15 +575,9 @@ pub(crate) fn install_revision_store(transaction: &Transaction<'_>) -> Result<()
     Ok(())
 }
 
-/// SQLite CHECK constraints cannot be widened with ALTER COLUMN. Rebuild the
-/// revision store without changing any historical ids, content, or restore
-/// references, then reinstate its immutable-history triggers.
 pub(crate) fn install_guidance_revision_store(
     transaction: &Transaction<'_>,
 ) -> Result<(), BridgeError> {
-    // Older-store repair paths may replay migrations over an already-current
-    // table. Leave that table in place: rebuilding it would erase attribution
-    // and rewrite foreign keys from durable proposals to the temporary name.
     let already_current: bool = transaction.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('prompt_section_revisions') WHERE name='attribution')",
         [], |row| row.get(0),

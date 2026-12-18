@@ -1,8 +1,3 @@
-//! The paired-phone routes of Bridge Cloud (`cloud/src/companion.ts`). Every
-//! call goes through sync's session, so an expired token is refreshed once
-//! and a change of signed-in person stops it. No token, pairing code or push
-//! token reaches an error string.
-
 use crate::cloud_sync::client::{CallError, Refusal};
 use crate::cloud_sync::engine::{Auth, PassError, Session};
 use crate::cloud_sync::Config;
@@ -12,7 +7,6 @@ use reqwest::Method;
 use serde::Deserialize;
 use serde_json::Value;
 
-/// Why a call did not go through, in a form the page and the relay can word.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Failure {
     Pass(PassError),
@@ -32,7 +26,6 @@ impl From<CallError> for Failure {
 }
 
 impl Failure {
-    /// In plain words. Never a token or a body.
     pub fn message(&self) -> String {
         match self {
             Self::Refused(Refusal { code, .. }) if code == "push_unavailable" => {
@@ -58,7 +51,6 @@ impl Failure {
         }
     }
 
-    /// Worth trying again on a timer.
     pub fn transient(&self) -> bool {
         match self {
             Self::Pass(error) => error.transient(),
@@ -67,7 +59,6 @@ impl Failure {
     }
 }
 
-/// One pairing code, as the cloud handed it out.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct PairingCode {
     pub hub: String,
@@ -76,7 +67,6 @@ pub(crate) struct PairingCode {
 }
 
 impl PairingCode {
-    /// Only plain ids go into a link the phone opens.
     fn plain(&self) -> bool {
         self.hub.len() == 64
             && self.hub.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -85,7 +75,6 @@ impl PairingCode {
     }
 }
 
-/// What the cloud did with one event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub(crate) struct Delivery {
     pub companions: u32,
@@ -133,7 +122,6 @@ fn plain_companion_id(id: &str) -> bool {
     id.len() == 36 && id.starts_with("cmp_") && id[4..].bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Bridge Cloud for one call: where it is and whose token to use.
 pub(crate) struct Cloud<'a> {
     pub config: &'a Config,
     pub auth: &'a dyn Auth,
@@ -158,8 +146,6 @@ impl Cloud<'_> {
         Ok(answer.companions.into_iter().map(Companion::from).collect())
     }
 
-    /// A pairing code. The route needs this Mac registered as the person's
-    /// device, so it asks `/v1/me` first, as a sync pass would.
     pub fn begin_pairing(&self, core: &BridgeCore) -> Result<PairingCode, Failure> {
         let _exclusive = core.sync.exclusive();
         let mut session = Session::open(core, self.config, self.auth)?;
@@ -186,7 +172,6 @@ impl Cloud<'_> {
     }
 }
 
-/// The link the phone opens: the cloud it pairs with, the hub, the code.
 pub(crate) fn pairing_url(config: &Config, code: &PairingCode) -> String {
     let query: String = reqwest::Url::parse_with_params(
         "https://query.invalid/",

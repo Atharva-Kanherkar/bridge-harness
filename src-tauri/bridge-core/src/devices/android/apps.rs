@@ -1,5 +1,3 @@
-//! Installing, launching and permissions.
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -19,14 +17,12 @@ pub fn install(runner: &dyn Runner, sdk: &AndroidSdk, serial: &str, apk: &Path, 
     }
     args.push(apk);
     let output = runner.run(&sdk.adb, &on_device(serial, &args), INSTALL_TIMEOUT).ensure_ok("adb install")?;
-    // adb install can exit 0 and print "Failure [...]".
     match output.stdout.lines().chain(output.stderr.lines()).map(str::trim).find(|line| line.starts_with("Failure") || line.starts_with("Error")) {
         Some(line) => Err(DeviceError::failed(format!("adb install failed: {line}"))),
         None => Ok(()),
     }
 }
 
-/// Launch as a tap on the app's icon does, or a named activity.
 pub fn launch(runner: &dyn Runner, sdk: &AndroidSdk, serial: &str, package: &str, activity: Option<&str>) -> Result<()> {
     let component = match activity.map(str::trim).filter(|activity| !activity.is_empty()) {
         Some(activity) => {
@@ -36,20 +32,15 @@ pub fn launch(runner: &dyn Runner, sdk: &AndroidSdk, serial: &str, package: &str
         None => launcher_activity(runner, sdk, serial, package),
     };
     match component {
-        // The launcher's own intent and flags, so a running app resumes.
         Some(component) => start(runner, sdk, serial, &["shell", "am", "start", "-a", "android.intent.action.MAIN", "-c", LAUNCHER, "--activity-reset-task-if-needed", "-n", &shell_quote(&component)]),
-        // Only a fallback: monkey resets rotation.
         None => start(runner, sdk, serial, &["shell", "monkey", "-p", &shell_quote(package), "-c", LAUNCHER, "--pct-syskeys", "0", "1"]),
     }
 }
 
 fn start(runner: &dyn Runner, sdk: &AndroidSdk, serial: &str, args: &[&str]) -> Result<()> {
-    // Older Android exits 0 after `am start` reports a failure.
     runner.run(&sdk.adb, &on_device(serial, args), DEFAULT_TIMEOUT).ensure_no_error_line("adb launch").map(|_| ())
 }
 
-/// `query-activities`, not `resolve-activity`: with two launcher activities
-/// the latter returns the system chooser.
 fn launcher_activity(runner: &dyn Runner, sdk: &AndroidSdk, serial: &str, package: &str) -> Option<String> {
     let args = ["shell", "cmd", "package", "query-activities", "--brief", "-a", "android.intent.action.MAIN", "-c", LAUNCHER, &shell_quote(package)];
     let output = runner.run(&sdk.adb, &on_device(serial, &args), Duration::from_secs(10));

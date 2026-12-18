@@ -1,5 +1,3 @@
-//! Running `adb` with a deadline and an output limit.
-
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -22,7 +20,6 @@ impl CommandOutput {
         Self { stdout: String::new(), stderr: message.into(), code: 1 }
     }
 
-    /// A nonzero exit is data until a caller needs the action to have worked.
     pub fn ensure_ok(self, label: &str) -> Result<Self> {
         if self.code == 0 {
             return Ok(self);
@@ -31,7 +28,6 @@ impl CommandOutput {
         Err(DeviceError::failed(format!("{label} failed: {}", if detail.is_empty() { "unknown error" } else { detail })))
     }
 
-    /// Some device commands report a failure as an `ERROR:` line and exit 0.
     pub fn ensure_no_error_line(self, label: &str) -> Result<Self> {
         let output = self.ensure_ok(label)?;
         let error = output.stdout.lines().chain(output.stderr.lines()).map(str::trim).find(|line| line.get(..6).is_some_and(|head| head.eq_ignore_ascii_case("error:")));
@@ -55,8 +51,6 @@ impl Runner for ProcessRunner {
             Ok(child) => child,
             Err(error) => return CommandOutput::failure(error.to_string()),
         };
-        // `adb` can leave its server holding these pipes, so the readers are
-        // never joined without a deadline.
         let stdout = read_pipe(child.stdout.take());
         let stderr = read_pipe(child.stderr.take());
         let deadline = Instant::now() + timeout;
@@ -93,7 +87,6 @@ fn read_pipe(pipe: Option<impl Read + Send + 'static>) -> std::sync::mpsc::Recei
     receive
 }
 
-/// `adb -s <serial> <args>`.
 pub fn on_device<S: AsRef<str>>(serial: &str, args: &[S]) -> Vec<String> {
     ["-s", serial].into_iter().chain(args.iter().map(AsRef::as_ref)).map(str::to_owned).collect()
 }

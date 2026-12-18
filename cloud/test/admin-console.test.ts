@@ -1,9 +1,3 @@
-/**
- * Slice O4: the admin console's hosting. The Worker serves the console's files
- * on its own origin with strict headers, never serves the API there or the
- * console on the API's origin, and lets the console's origin, and no other,
- * call the authenticated API from a browser.
- */
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { verifyCaller } from "../src/auth";
@@ -262,7 +256,6 @@ interface Org {
   teamId: string;
 }
 
-/** An organization with an owner, an org admin, a team admin and a member. */
 async function organization(): Promise<Org> {
   const owner = await person("owner");
   const created = await callJson<{ organization: { id: string }; owner: { id: string } }>("/v1/organizations", {
@@ -315,7 +308,6 @@ describe("people", () => {
     const managed = await person("managed");
     await addMembership(env.DB, { ownerId: org.ownerId, personId: managed.sub, role: "member", source: "manual" }, actor, stamp());
     await env.DB.prepare("UPDATE persons SET managed_org_id = ?2 WHERE id = ?1").bind(managed.sub, org.id).run();
-    // A deleted team's memberships are not listed.
     const gone = await createTeam(env.DB, { orgId: org.id, parentOwnerId: org.ownerId, name: "Gone" }, actor, stamp());
     if (!gone) throw new Error("no team");
     await addMembership(env.DB, { ownerId: gone, personId: org.member.sub, role: "member", source: "manual" }, actor, stamp());
@@ -330,7 +322,6 @@ describe("people", () => {
       const listed = await callJson<PeopleBody>(`/v1/organizations/${org.id}/people`, { token: who.token, device: who.device });
       expect(listed.status).toBe(200);
       const by = new Map(listed.body.people.map((row) => [row.person_id, row]));
-      // Joined within the same millisecond, ties order by person id.
       expect([...by.keys()].toSorted()).toEqual(
         [org.owner.sub, org.admin.sub, org.teamAdmin.sub, org.member.sub, synced.sub, managed.sub].toSorted(),
       );
@@ -343,7 +334,6 @@ describe("people", () => {
       expect(by.get(synced.sub)?.teams).toEqual([
         { owner_id: org.teamId, name: "Platform", role: "member", source: "directory", directory_managed: true },
       ]);
-      // SSO alone does not own Bridge roles: the role stays editable, removal does not.
     expect(by.get(managed.sub)).toMatchObject({ source: "manual", managed: true, directory_managed: false });
     }
     const outsider = await person("outsider");

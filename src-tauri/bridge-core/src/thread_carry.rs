@@ -1,18 +1,3 @@
-//! Carry a provider thread to another account on the same app.
-//!
-//! Two accounts of one app read their threads from different homes, so a
-//! switch between them used to hand over like a switch to another app: a
-//! summary, a projection, a fresh thread. That is the switch a person makes
-//! when one account runs out of quota, and it cost them the conversation even
-//! though the thread was a file on the same disk the whole time.
-//!
-//! Claude Code keeps a thread at `<config dir>/projects/<folder>/<id>.jsonl`,
-//! where the folder is named after the working directory. Codex keeps a
-//! rollout under its home's `sessions/` (or `archived_sessions/`), filed by
-//! date. Either way the thread is one file, and the new account resumes it if
-//! the file is where its own home would have put it. OpenCode keeps threads in
-//! a database of its own and is not carried.
-
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -20,11 +5,8 @@ use std::path::{Component, Path, PathBuf};
 use crate::provider_accounts::{self, HostHomes, ProviderAccount};
 use crate::BridgeError;
 
-/// The longest thread id a carry accepts.
 const MAX_THREAD_ID: usize = 128;
 
-/// Where a thread lives under one account's home, and where it goes under
-/// another's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Carry {
     pub thread: String,
@@ -32,20 +14,13 @@ pub struct Carry {
     pub destination: PathBuf,
 }
 
-/// What [`copy`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Copied {
-    /// The destination now holds the source's bytes.
     Written,
-    /// The destination was already newer than the source: it has the thread,
-    /// possibly further along, and is kept as it is.
     KeptNewer,
-    /// Both paths are one file.
     Same,
 }
 
-/// The home an account of `harness` reads its threads from. `None` for a
-/// harness whose threads are not files.
 pub fn home(harness: &str, account: Option<&ProviderAccount>, host: &HostHomes) -> Option<PathBuf> {
     match harness {
         "claude" => Some(provider_accounts::claude_home(account, host)),
@@ -54,22 +29,16 @@ pub fn home(harness: &str, account: Option<&ProviderAccount>, host: &HostHomes) 
     }
 }
 
-/// A provider thread id a carry will put in a path: letters, digits, `-` and
-/// `_`, so it can never name a parent folder or another file.
 pub fn valid_thread_id(thread: &str) -> bool {
     !thread.is_empty()
         && thread.len() <= MAX_THREAD_ID
         && thread.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// Claude Code's folder for a working directory: every character that is not
-/// a letter or a digit written as `-`.
 fn claude_folder(cwd: &str) -> String {
     cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
-/// Where Claude Code keeps `thread` under `home`: the working directory's
-/// folder first, then any project folder, in name order.
 fn find_claude(home: &Path, thread: &str, cwd: Option<&str>) -> Option<PathBuf> {
     let projects = home.join("projects");
     let file = format!("{thread}.jsonl");
@@ -89,8 +58,6 @@ fn find_claude(home: &Path, thread: &str, cwd: Option<&str>) -> Option<PathBuf> 
     folders.into_iter().map(|folder| folder.join(&file)).find(|candidate| candidate.is_file())
 }
 
-/// Where `thread` lives under `from` and where it would go under `to`, when
-/// `harness` keeps threads as files and `from` still has this one.
 pub fn locate(harness: &str, thread: &str, from: &Path, to: &Path, cwd: Option<&str>) -> Option<Carry> {
     if !valid_thread_id(thread) {
         return None;
@@ -100,8 +67,6 @@ pub fn locate(harness: &str, thread: &str, from: &Path, to: &Path, cwd: Option<&
         "codex" => crate::codex_import::find_rollout(from, thread)?,
         _ => return None,
     };
-    // The same place under the other home. Only plain names below the home:
-    // nothing a path could use to climb out of it.
     let relative = source.strip_prefix(from).ok()?;
     if relative.as_os_str().is_empty() || !relative.components().all(|part| matches!(part, Component::Normal(_))) {
         return None;
@@ -122,9 +87,6 @@ fn same_file(left: &Path, right: &Path) -> io::Result<bool> {
     }
 }
 
-/// Copy the thread's file into the other home: to a temp file beside the
-/// destination, then renamed over it, so a reader never sees half a
-/// transcript. A destination newer than the source is kept.
 pub fn copy(carry: &Carry) -> Result<Copied, BridgeError> {
     let fail = |what: &str, path: &Path, error: io::Error| {
         BridgeError::Invalid(format!("could not {what} {}: {error}", path.display()))
@@ -158,8 +120,6 @@ pub fn copy(carry: &Carry) -> Result<Copied, BridgeError> {
         .map_err(|error| fail("copy to", &temp, error))
         .and_then(|_| fs::rename(&temp, &carry.destination).map_err(|error| fail("move into", &carry.destination, error)));
     if let Err(error) = written {
-        // Best effort: a temp file that will not go is named for this carry
-        // and is never read as a transcript.
         if let Err(cleanup) = fs::remove_file(&temp) {
             if cleanup.kind() != io::ErrorKind::NotFound {
                 return Err(BridgeError::Invalid(format!("{error}; and could not remove {}: {cleanup}", temp.display())));
@@ -193,7 +153,6 @@ mod tests {
         assert_eq!(fs::read_to_string(&carry.destination).unwrap(), "{\"turn\":1}\n");
         let leftovers = fs::read_dir(carry.destination.parent().unwrap()).unwrap().count();
         assert_eq!(leftovers, 1, "no temp file left behind");
-        // Found without the working directory too, by scanning the projects.
         assert_eq!(locate("claude", thread, &own, &personal, None).unwrap(), carry);
         assert_eq!(locate("claude", thread, &own, &personal, Some("/elsewhere")).unwrap(), carry);
     }

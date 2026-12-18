@@ -1,5 +1,3 @@
-// Adapted from Orca's headless-emulator and terminal-history-session-writer.
-// Copyright (c) 2026 Lovecast Inc. MIT; see THIRD_PARTY_NOTICES.md.
 import headless from '@xterm/headless';
 import serialize from '@xterm/addon-serialize';
 import unicode from '@xterm/addon-unicode11';
@@ -15,22 +13,10 @@ import { serializeWithAbsoluteCursor, readSavedCursorRegister } from './orca/ter
 export const LOG_LIMIT = 512 * 1024;
 export const SNAPSHOT_LIMIT = 4 * 1024 * 1024;
 export const HISTORY_BUDGET = 128 * 1024 * 1024;
-/** How much saved output one search reads, newest terminals first. Every
- *  terminal's output passes through this one process, so a search must not
- *  hold it for long. */
 export const SEARCH_BUDGET = 32 * 1024 * 1024;
 export const SEARCH_LIMIT = 20;
 const SNIPPET_CONTEXT = 60;
-/** Written over a kept screen when a terminal starts again: cancel any
- *  half-received escape, leave the alternate screen if a full-screen program
- *  died in it, drop mouse reporting, bracketed paste and keyboard flags,
- *  soft-reset, then a dim rule. The old output stays above it.
- *
- *  `?1049l` also restores the cursor saved on entry, and outside the alternate
- *  screen nothing was saved: the cursor would jump home and the rule and the
- *  new shell would overwrite the old lines. So it is sent only when needed. */
 const restartSeparator = alternate => `\x18\x1b[0m${alternate ? '\x1b[?1049l' : ''}\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1016l\x1b[?2004l\x1b[=0u\x1b[!p\x1b[?25h\r\n\x1b[2m── restarted ──\x1b[0m\r\n`;
-// CSI, OSC (BEL or ST terminated), DCS/PM/APC strings and lone two-byte escapes.
 const ANSI = /\x1b\[[0-?]*[ -\/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[PX^_][^\x1b]*\x1b\\|\x1b[ -\/]*[0-~]|[\x00-\x08\x0b-\x1f\x7f]/g;
 export const plainText = text => text.replace(ANSI, '');
 const activity = record => Date.parse(record.lastActiveAt ?? record.createdAt ?? '') || 0;
@@ -56,13 +42,11 @@ export class TerminalStateStore {
     if (saved.pendingUtf8) state.decoder.write(Buffer.from(saved.pendingUtf8, 'base64'));
     state.partial = saved.partial ?? '';
     if (state.partial) await this.parse(state, state.partial);
-    // A checkpoint is installed before the journal is reset. Sequence numbers
-    // make a crash between those two writes safe to replay.
     const log = await readFile(join(dir, 'output.log'), 'utf8').catch(() => '');
     for (const line of log.split('\n')) {
       if (!line) continue;
       let event;
-      try { event = JSON.parse(line); } catch { break; } // torn final append
+      try { event = JSON.parse(line); } catch { break; }
       if (event.sequence <= state.sequence) continue;
       if (event.at) state.record.lastActiveAt = event.at;
       if (event.kind === 'resize') {
@@ -87,8 +71,6 @@ export class TerminalStateStore {
     terminal.unicode.activeVersion = '11';
     const state = { terminal, serializer, mouseModes: new TerminalMouseModeMirror(), record: { ...record }, sequence: 0, partial: '', decoder: new StringDecoder('utf8'), logBytes: 0 };
     terminal.onTitleChange(title => { state.title = title; });
-    // Host observes these values; terminal-controlled text never becomes a path
-    // to execute without the Rust launch boundary validating it.
     terminal.parser.registerOscHandler(7, data => {
       try { const url = new URL(data); if (url.protocol === 'file:' && (!url.hostname || ['localhost', hostname(), process.env.HOSTNAME].some(host => host?.toLowerCase() === url.hostname.toLowerCase()))) state.record.cwd = decodeURIComponent(url.pathname); } catch {}
       return false;
@@ -107,9 +89,6 @@ export class TerminalStateStore {
       scrollback = Math.floor(scrollback / 2);
     } while (Buffer.byteLength(ansi) > SNAPSHOT_LIMIT && scrollback > 0);
     if (Buffer.byteLength(ansi) > SNAPSHOT_LIMIT) throw new Error('Terminal snapshot exceeds its storage budget');
-    // SerializeAddon omits mouse encoding and Kitty keyboard negotiation.
-    // Follow Orca's mode mirror and private-core flags reader so a restored
-    // interactive CLI gets the same input protocol as its live terminal.
     if (state.mouseModes.sgrMouseMode) ansi += '\x1b[?1006h';
     if (state.mouseModes.sgrMousePixelsMode) ansi += '\x1b[?1016h';
     const flags = state.terminal._core?.coreService?.kittyKeyboard?.flags;
@@ -121,11 +100,8 @@ export class TerminalStateStore {
     await atomic(join(dir, 'checkpoint.json'), { record: state.record, sequence: state.sequence, ansi: this.serialize(state), partial: state.partial, pendingUtf8: state.decoder.lastNeed ? state.decoder.lastChar.subarray(0, state.decoder.lastTotal - state.decoder.lastNeed).toString('base64') : '' });
     await writeFile(join(dir, 'output.log'), '', { mode: 0o600 });
     state.logBytes = 0;
-    // The record alone, so listing history never parses whole screens.
     await atomic(join(dir, 'record.json'), state.record);
   }
-  /** Start a terminal under `key`. With `keep`, a saved screen survives: the
-   *  new process writes below the old output instead of over a blank one. */
   async create(key, record, { keep = false } = {}) {
     const previous = keep ? await this.ensure(key).catch(() => null) : null;
     if (!previous) this.states.get(key)?.terminal.dispose();
@@ -165,7 +141,6 @@ export class TerminalStateStore {
     await appendFile(join(this.directory(key), 'output.log'), line, { mode: 0o600 });
     state.logBytes += Buffer.byteLength(line);
     if (state.logBytes >= LOG_LIMIT) await this.checkpoint(key, state);
-    // The last window title this write set, for the host to read a topic from.
     return { generation: state.record.generation, sequence, data, title: state.title };
   }
   async describe(key) {
@@ -204,9 +179,6 @@ export class TerminalStateStore {
     }
     return state.record;
   }
-  /** Every saved record with its directory, the live copy winning. Reads
-   *  `record.json`, falling back to the checkpoint for terminals saved
-   *  before it existed. */
   async records() {
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     const found = [];
@@ -218,20 +190,17 @@ export class TerminalStateStore {
         record ??= (await readJson(join(dir, 'checkpoint.json'))).record;
         const live = [...this.states.values()].find(s => s.record.terminalId === record.terminalId && s.record.workspaceId === record.workspaceId);
         found.push({ dir, record: live ? live.record : record });
-      } catch {} // a damaged terminal does not hide the rest
+      } catch {}
     }
     return found;
   }
   async inventory(workspaceId) {
     return (await this.records()).map(f => f.record).filter(r => r.workspaceId === workspaceId && r.status !== 'closed');
   }
-  /** Every terminal, closed ones included, newest activity first. */
   async history(workspaceIds) {
     const scope = Array.isArray(workspaceIds) ? new Set(workspaceIds) : null;
     return (await this.records()).map(f => f.record).filter(r => !scope || scope.has(r.workspaceId)).sort(newestFirst);
   }
-  /** Bring a closed terminal back into its workspace, ended and with its
-   *  output, without starting a process. */
   async reopen(key) {
     const state = await this.ensure(key);
     if (state.record.status === 'closed') {
@@ -250,7 +219,6 @@ export class TerminalStateStore {
     await rm(this.directory(key), { recursive: true, force: true });
     return null;
   }
-  /** Saved output that contains `query`, one hit per terminal. */
   async search(query, workspaceIds, limit = SEARCH_LIMIT) {
     const needle = String(query ?? '').trim().toLowerCase();
     if (needle.length < 2) return [];

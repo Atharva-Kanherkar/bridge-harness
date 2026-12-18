@@ -4,8 +4,6 @@ use std::sync::mpsc;
 const REFRESH_1: &str = "rt_first_yAjhKk123NLIjdrBdGZPf8pLIDvK";
 const REFRESH_2: &str = "rt_second_Qw8xUu2mZk41TnPbVc7RyLs0HdEa";
 
-/// The test keychain is one map for the whole process, and this module keeps
-/// one item in it.
 fn keychain_guard() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     let guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -38,8 +36,6 @@ struct Seen {
     body: serde_json::Value,
 }
 
-/// A stand-in for WorkOS: answers each request with what `respond` returns
-/// and reports what it was sent.
 fn fake_workos(respond: impl Fn(&Seen) -> (u16, serde_json::Value) + Send + 'static) -> (Config, mpsc::Receiver<Seen>) {
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let port = server.server_addr().to_ip().unwrap().port();
@@ -65,7 +61,6 @@ fn fake_workos(respond: impl Fn(&Seen) -> (u16, serde_json::Value) + Send + 'sta
     (Config { client_id: "client_test".into(), api_base: format!("http://127.0.0.1:{port}") }, receiver)
 }
 
-/// Somewhere nothing is listening.
 fn dead_endpoint() -> Config {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     Config { client_id: "client_test".into(), api_base: format!("http://127.0.0.1:{port}") }
@@ -104,7 +99,6 @@ fn signed_in(core: &BridgeCore) {
 
 #[test]
 fn the_challenge_is_s256_of_the_verifier() {
-    // RFC 7636, appendix B.
     assert_eq!(code_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
     let verifier = random_token();
     assert!((43..=128).contains(&verifier.len()), "RFC 7636 verifier length");
@@ -214,7 +208,6 @@ fn signing_in_exchanges_the_code_with_the_verifier_and_keeps_tokens_out_of_every
     assert_eq!(keychain::read().as_deref().map(String::as_str), Some(REFRESH_1));
     assert_eq!(access_token(&core).as_deref().map(String::as_str), Some(access_token_for("session_1").as_str()));
 
-    // Nothing a client or the database holds carries either token.
     let wire = serde_json::to_string(&status).unwrap();
     let row: String = core
         .db
@@ -239,7 +232,6 @@ fn signing_in_exchanges_the_code_with_the_verifier_and_keeps_tokens_out_of_every
 fn a_code_workos_refuses_leaves_the_app_signed_out_with_a_readable_error() {
     let _keychain = keychain_guard();
     let (_scratch, core) = core();
-    // What WorkOS answers for a spent or forged code.
     let (config, _seen) = fake_workos(|_| (400, serde_json::json!({ "error": "invalid_grant", "error_description": "The code 'code_1' has expired or is invalid." })));
     let begun = begin_sign_in_with(&core, config.clone(), Duration::from_secs(30)).unwrap();
     let callback = format!("{}?code=code_1&state={}", query(&begun.authorization_url, "redirect_uri"), query(&begun.authorization_url, "state"));
@@ -475,8 +467,6 @@ fn concurrent_refreshes_spend_the_refresh_token_once() {
     let _keychain = keychain_guard();
     let (_scratch, core) = core();
     signed_in(&core);
-    // WorkOS refresh tokens are single-use: a second refresh with the spent
-    // one is refused, and a refused refresh signs the person out.
     let spent = Arc::new(Mutex::new(false));
     let seen_spent = spent.clone();
     let (config, seen) = fake_workos(move |request| {
@@ -504,7 +494,6 @@ fn concurrent_refreshes_spend_the_refresh_token_once() {
     assert_eq!(seen.try_iter().count(), 1, "one request to WorkOS, not four");
     assert_eq!(status_with(&core, Some(&config)).unwrap().state, AccountState::SignedIn, "nobody was signed out by a race");
 
-    // Refused by the cloud: that exact token is replaced, once.
     let current = access_token(&core).unwrap().to_string();
     let (config, seen) = fake_workos(|_| {
         let mut body = session_body(REFRESH_1);
@@ -533,7 +522,6 @@ fn notes_records_the_signed_in_account_and_forgets_it_on_sign_out() {
     sign_out_with(&core, Some(config)).unwrap();
     assert_eq!(core.notes.person(), None);
 
-    // A session WorkOS ended signs the install out, and Notes with it.
     signed_in(&core);
     core.notes.set_person(Some("user_1".into()));
     let (expired, _seen) = fake_workos(|_| (400, serde_json::json!({ "error": "invalid_grant" })));
@@ -578,7 +566,6 @@ fn org_scoped_refresh_sends_organization_id_and_falls_back_when_refused() {
     let (_scratch, core) = core();
     signed_in(&core);
 
-    // 1. When organization_id is provided, it is included in the refresh grant.
     let (config, seen) = fake_workos(|req| {
         if req.body.get("organization_id").and_then(|v| v.as_str()) == Some("org_workos_123") {
             let mut body = session_body(REFRESH_2);
@@ -593,7 +580,6 @@ fn org_scoped_refresh_sends_organization_id_and_falls_back_when_refused() {
     assert_eq!(first.body.get("organization_id").and_then(|v| v.as_str()), Some("org_workos_123"));
     assert_eq!(stored_user(&core.db.lock().unwrap()).unwrap().unwrap().organization_id.as_deref(), Some("org_workos_123"));
 
-    // 2. If WorkOS refuses the org-scoped refresh, fall back once to unscoped refresh.
     keychain::save(REFRESH_2).unwrap();
     let (fallback_cfg, seen_fb) = fake_workos(|req| {
         if req.body.get("organization_id").is_some() {
@@ -628,11 +614,9 @@ fn selecting_a_managing_organization_scopes_the_session_without_any_fallback() {
     assert_eq!(stored_user(&core.db.lock().unwrap()).unwrap().unwrap().organization_id.as_deref(), Some("org_workos_9"));
     assert_eq!(keychain::read().as_deref().map(String::as_str), Some(REFRESH_2));
 
-    // Already scoped: WorkOS is not asked again.
     assert!(matches!(select_organization_with(&core, &config, "user_1", "org_workos_9"), OrgSession::Token(_)));
     assert!(seen.try_recv().is_err());
 
-    // Someone else signed in: nothing is asked.
     assert!(matches!(select_organization_with(&core, &config, "user_other", "org_workos_1"), OrgSession::SignedOut));
     assert!(seen.try_recv().is_err());
 }

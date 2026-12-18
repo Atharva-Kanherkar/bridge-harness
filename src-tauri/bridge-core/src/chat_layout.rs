@@ -1,13 +1,3 @@
-//! The chat list's layout: the chats a person pinned, and the order they
-//! arranged chats in.
-//!
-//! Core keeps it, like the app pins, so every window and the web client draw
-//! the same sidebar. Both tables hold only what the person did: a chat with no
-//! row was never pinned or arranged, and a client lists those newest first.
-//! Rows reference `sessions(id) ON DELETE CASCADE`, so a deleted or erased
-//! chat takes its pin and its place with it. An archived chat keeps both, so
-//! unarchiving puts it back where it was.
-
 use std::collections::{HashMap, HashSet};
 
 use bridge_protocol::messages::{is_hidden_session_kind, ChatLayout, MAX_ORDERED_CHATS, MAX_PINNED_CHATS};
@@ -30,8 +20,6 @@ pub(crate) fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeE
     Ok(())
 }
 
-/// Ids in `table`, by position. The join drops any row whose chat is gone,
-/// in case a delete ran with foreign keys off.
 fn ids(db: &Connection, table: &str) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare(&format!(
         "SELECT layout.session_id FROM {table} layout JOIN sessions ON sessions.id = layout.session_id ORDER BY layout.position, layout.session_id"
@@ -40,14 +28,10 @@ fn ids(db: &Connection, table: &str) -> Result<Vec<String>, BridgeError> {
     Ok(ids)
 }
 
-/// The pinned chats and the manual order.
 pub fn layout(db: &Connection) -> Result<ChatLayout, BridgeError> {
     Ok(ChatLayout { pinned: ids(db, "chat_pins")?, order: ids(db, "chat_order")? })
 }
 
-/// The ids in `list` that name a top-level chat a person can see, in order,
-/// each once. Workers, imported subagents and Bridge's own background runs
-/// have no row in the chat list, so they cannot hold a place in it.
 fn chats_only(db: &Connection, list: &[String]) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare("SELECT kind, parent_session_id FROM sessions WHERE id=?1")?;
     let mut seen = HashSet::new();
@@ -68,11 +52,6 @@ fn chats_only(db: &Connection, list: &[String]) -> Result<Vec<String>, BridgeErr
     Ok(out)
 }
 
-/// Change the layout. `pinned` replaces the whole pinned list; `order` moves
-/// those chats to the front of the manual order, and every chat already
-/// arranged and not named keeps its order after them. `None` leaves that part
-/// alone. Returns the layout and whether it changed; nothing is written when
-/// it did not, or when a list is too long.
 pub fn arrange(db: &Connection, pinned: Option<&[String]>, order: Option<&[String]>, now: &str) -> Result<(ChatLayout, bool), BridgeError> {
     if pinned.is_some_and(|list| list.len() > MAX_PINNED_CHATS) {
         return Err(BridgeError::Invalid(format!("You can pin up to {MAX_PINNED_CHATS} chats.")));
@@ -85,7 +64,6 @@ pub fn arrange(db: &Connection, pinned: Option<&[String]>, order: Option<&[Strin
     if let Some(list) = pinned {
         let next = chats_only(&transaction, list)?;
         if next != before.pinned {
-            // A chat that stays pinned keeps the time it was first pinned.
             let pinned_at: HashMap<String, String> = {
                 let mut statement = transaction.prepare("SELECT session_id, pinned_at FROM chat_pins")?;
                 let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
@@ -163,7 +141,6 @@ mod tests {
         assert_eq!(pinned.pinned, strings(&["c", "a"]));
         assert!(pinned.order.is_empty(), "pinning never touches the order");
 
-        // Reordering pins keeps each pin's first pinned_at.
         db.execute("UPDATE chat_pins SET pinned_at='first' WHERE session_id='c'", []).unwrap();
         let (moved, _) = arrange(&db, Some(&strings(&["a", "c", "d"])), None, "later").unwrap();
         assert_eq!(moved.pinned, strings(&["a", "c", "d"]));
@@ -184,10 +161,8 @@ mod tests {
     fn arrange_moves_ordered_ids_to_the_front_and_keeps_the_rest() {
         let db = database();
         assert_eq!(arrange_order(&db, &["a", "b", "c"]).0.order, strings(&["a", "b", "c"]));
-        // Moving one group's chats leaves the others in their order, after.
         assert_eq!(arrange_order(&db, &["d"]).0.order, strings(&["d", "a", "b", "c"]));
         assert_eq!(arrange_order(&db, &["c", "a"]).0.order, strings(&["c", "a", "d", "b"]));
-        // Both lists in one call apply together.
         let (both, changed) = arrange(&db, Some(&strings(&["b"])), Some(&strings(&["b", "c"])), "now").unwrap();
         assert!(changed);
         assert_eq!(both, ChatLayout { pinned: strings(&["b"]), order: strings(&["b", "c", "a", "d"]) });
@@ -218,9 +193,7 @@ mod tests {
         assert!(arrange(&db, Some(&strings(&["a"])), Some(&strings(&["b", "c"])), "now").unwrap().1);
         assert!(!arrange(&db, Some(&strings(&["a"])), Some(&strings(&["b", "c"])), "now").unwrap().1);
         assert!(!arrange(&db, None, None, "now").unwrap().1);
-        // Naming an arranged chat again in its own place is no change either.
         assert!(!arrange_order(&db, &["b"]).1);
-        // Only unknown ids: the order stays, and so does the answer.
         assert!(!arrange_order(&db, &["ghost"]).1);
     }
 

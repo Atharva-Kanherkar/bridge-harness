@@ -1,9 +1,5 @@
-//! The picture size in an H.264 SPS (ITU-T H.264, 7.3.2.1.1). scrcpy 2.4
-//! states the size once; after a rotation only the next SPS carries it.
-
 use crate::devices::ScreenSize;
 
-/// Profiles whose SPS has chroma, bit depth and scaling fields.
 const HIGH_PROFILES: [u32; 13] = [100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135];
 
 struct Bits<'a> {
@@ -21,7 +17,6 @@ impl Bits<'_> {
     fn bits(&mut self, count: u32) -> Option<u32> {
         (0..count).try_fold(0u32, |value, _| Some(value << 1 | self.bit()?))
     }
-    /// Exp-Golomb ue(v).
     fn ue(&mut self) -> Option<u32> {
         let mut zeros = 0;
         while self.bit()? == 0 {
@@ -32,7 +27,6 @@ impl Bits<'_> {
         }
         Some((1u32 << zeros) - 1 + self.bits(zeros)?)
     }
-    /// Exp-Golomb se(v).
     fn se(&mut self) -> Option<i64> {
         let value = i64::from(self.ue()?);
         Some(if value % 2 == 1 { (value + 1) / 2 } else { -(value / 2) })
@@ -43,7 +37,6 @@ pub fn picture_size(annex_b: &[u8]) -> Option<ScreenSize> {
     read(&mut Bits { bytes: &sps_payload(annex_b)?, at: 0 })
 }
 
-/// The SPS after its header, without emulation prevention bytes (00 00 03).
 fn sps_payload(annex_b: &[u8]) -> Option<Vec<u8>> {
     let start = (0..annex_b.len().saturating_sub(3)).find(|&at| annex_b[at..at + 3] == [0, 0, 1] && annex_b[at + 3] & 0x1f == 7)?;
     let mut payload = Vec::new();
@@ -83,7 +76,7 @@ fn skip_scaling_lists(bits: &mut Bits<'_>, count: usize) -> Option<()> {
 fn skip_picture_order(bits: &mut Bits<'_>) -> Option<()> {
     match bits.ue()? {
         0 => {
-            bits.ue()?; // log2_max_pic_order_cnt_lsb_minus4
+            bits.ue()?;
         }
         1 => {
             bits.bit()?;
@@ -100,32 +93,32 @@ fn skip_picture_order(bits: &mut Bits<'_>) -> Option<()> {
 
 fn read(bits: &mut Bits<'_>) -> Option<ScreenSize> {
     let profile = bits.bits(8)?;
-    bits.bits(16)?; // constraint flags, level
-    bits.ue()?; // seq_parameter_set_id
+    bits.bits(16)?;
+    bits.ue()?;
     let (mut chroma, mut separate_planes) = (1, 0);
     if HIGH_PROFILES.contains(&profile) {
         chroma = bits.ue()?;
         if chroma == 3 {
             separate_planes = bits.bit()?;
         }
-        bits.ue()?; // bit_depth_luma_minus8
-        bits.ue()?; // bit_depth_chroma_minus8
-        bits.bit()?; // qpprime_y_zero_transform_bypass_flag
+        bits.ue()?;
+        bits.ue()?;
+        bits.bit()?;
         if bits.bit()? == 1 {
             skip_scaling_lists(bits, if chroma == 3 { 12 } else { 8 })?;
         }
     }
-    bits.ue()?; // log2_max_frame_num_minus4
+    bits.ue()?;
     skip_picture_order(bits)?;
-    bits.ue()?; // max_num_ref_frames
-    bits.bit()?; // gaps_in_frame_num_value_allowed_flag
+    bits.ue()?;
+    bits.bit()?;
     let width = u64::from(bits.ue()?) + 1;
     let height = u64::from(bits.ue()?) + 1;
     let frame_only = bits.bit()?;
     if frame_only == 0 {
-        bits.bit()?; // mb_adaptive_frame_field_flag
+        bits.bit()?;
     }
-    bits.bit()?; // direct_8x8_inference_flag
+    bits.bit()?;
     let fields = u64::from(2 - frame_only);
     let (mut crop_x, mut crop_y) = (0, 0);
     if bits.bit()? == 1 {
@@ -141,7 +134,6 @@ fn read(bits: &mut Bits<'_>) -> Option<ScreenSize> {
 mod tests {
     use super::*;
 
-    /// Builds a baseline SPS for a frame-only picture.
     fn sps(width: u32, height: u32) -> Vec<u8> {
         let mut bits = String::new();
         let ue = |bits: &mut String, value: u32| {

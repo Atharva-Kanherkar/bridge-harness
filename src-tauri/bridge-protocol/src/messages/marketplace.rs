@@ -1,11 +1,6 @@
-//! The marketplace domain: plugins installed into the harnesses' own plugin
-//! systems.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Whose plugin system a plugin lives in. Mirrors
-/// `bridge_core::marketplace::MarketplaceProvider`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum MarketplaceProvider {
@@ -13,8 +8,6 @@ pub enum MarketplaceProvider {
     Claude,
 }
 
-/// What to do to a plugin. Mirrors
-/// `bridge_core::marketplace::MarketplaceAction`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum MarketplaceAction {
@@ -31,8 +24,6 @@ pub enum MarketplaceAction {
 pub struct MarketplaceActionParams {
     pub provider: MarketplaceProvider,
     pub plugin_id: String,
-    /// The marketplace the plugin comes from; omitted uses the provider's
-    /// default marketplace.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub marketplace: Option<String>,
     pub action: MarketplaceAction,

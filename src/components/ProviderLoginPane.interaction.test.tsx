@@ -34,7 +34,6 @@ describe("ProviderLoginPane lifecycle", () => {
       root.render(<LoginHarness />);
     });
 
-
     const output = container.querySelector('[aria-label="Codex sign-in output"]');
     expect(output).not.toBeNull();
 
@@ -45,9 +44,6 @@ describe("ProviderLoginPane lifecycle", () => {
       setValue.call(input!, "123456");
       input!.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    // Enter forwards the line. The pane is intentionally not a <form> (it
-    // may render inside a parent form), so there is
-    // no submit event to dispatch — the key handler is the contract.
     await act(async () => {
       input!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });

@@ -18,9 +18,6 @@ import type { VoiceDraftSegments, VoiceView, VoiceState } from "@/voiceDictation
 import type { VoiceRecoveryAction } from "@/protocol/generated/protocol";
 import { shellCommand } from "@/transcript/shellRun";
 
-/// The model slot of a chat drawn without the model picker (an imported chat):
-/// the harness's name as plain text. It truncates like the picker's chip, so a
-/// narrow composer shortens the name instead of drawing it over the next control.
 export function ComposerHarnessLabel({ harness }: { harness: string }) {
   const label = harnessLabel(harness);
   return <span data-composer-harness-label="" className="inline-flex h-8 min-w-0 items-center rounded-full px-2.5 text-ui text-foreground/75"><span className="truncate">{label}</span></span>;
@@ -32,29 +29,18 @@ export type ComposerPillProps = {
   onSubmit: () => void;
   onSelectionChange?: (start: number, end: number) => void;
   onKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
-  /// Intercepts the paste before the textarea's default text insertion. The
-  /// handler decides whether the paste stays text or becomes attachments —
-  /// calling `preventDefault` there is what stops the default insertion.
   onPaste?: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
-  /// Present when this surface accepts image attachments; renders the preview
-  /// chips above the input and lets Enter send with no text at all.
   attachments?: ComposerAttachment[];
   browserSelections?: readonly BrowserSelectionContext[];
   onRemoveBrowserSelection?: (id: string) => void;
   onAttachFiles?: (files: File[]) => void;
   onRemoveAttachment?: (id: string) => void;
-  /// The earlier agent reply the next message answers, drawn as a banner
-  /// above the input. ✕ calls `onCancelReply`; the preview calls `onRevealReply`.
   replyTo?: ReplyTarget;
   onCancelReply?: () => void;
   onRevealReply?: () => void;
   placeholder?: string;
   disabled?: boolean;
   working?: boolean;
-  /// What submitting does while the agent is working. `steer` means the provider
-  /// takes the words into the turn in flight; `queue` means they are held and
-  /// delivered at its next phase boundary. Omitted keeps the composer read-only
-  /// during a turn, for surfaces that genuinely cannot be steered.
   activeAction?: "steer" | "queue";
   activeActionNote?: string;
   onStop?: () => void;
@@ -68,7 +54,6 @@ export type ComposerPillProps = {
   voiceNotice?: string;
   voiceError?: string;
   voiceUnavailableReason?: string;
-  /** What the provider says fixes it; nothing is offered for transient states. */
   voiceRecovery?: VoiceRecoveryAction;
   voiceProviderLabel?: string;
   onVoiceStart?: () => void;
@@ -77,60 +62,27 @@ export type ComposerPillProps = {
   onVoiceRetry?: () => void;
   onVoiceSetup?: () => void;
   onVoicePrewarm?: () => void;
-  /// Agents this chat started are still running while its own turn is idle.
-  /// Stop stays offered, but Send is a plain send: words go to the
-  /// orchestrator, never into an agent.
   agentsWorking?: boolean;
-  /// Immediate feedback after Stop until the turn actually clears.
   stopping?: boolean;
-  /// Lets the owner put the caret back in the composer after an action of its
-  /// own — opening the file picker is useless if the user then has to click
-  /// into the box to filter it.
   inputRef?: MutableRefObject<HTMLTextAreaElement | null>;
-  /// Optional control immediately after the attachment button.
   leading?: ReactNode;
   trailing?: ReactNode;
-  /// The model chip (ChatModelControl) that leads the controls row, below the
-  /// input. Restyle target 2a: the chip sits at the composer's leading edge with
-  /// the access control beside it, rather than riding the far-right `trailing`
-  /// slot. Optional so surfaces that keep the model picker on the right still work.
   modelControl?: ReactNode;
-  /// The chat's controls after `modelControl`, behind a hairline divider:
-  /// tools and chat options. The access mode lives in the model picker's
-  /// footer and only joins this row for a chat drawn without the picker.
   accessControl?: ReactNode;
-  /// The context strip, a row just below the composer frame. The hero leaves
-  /// more room above it, since the new-chat row carries the boxed mode toggle.
   footer?: ReactNode;
-  /// A line attached to the top of the frame, above the input, behind a
-  /// hairline: the work shelf. Absent by default; it never reserves height.
   header?: ReactNode;
   className?: string;
-  /// `inline` puts Stop and Send on the textarea's row, for surfaces that hold
-  /// several composers at once (Mission Control tiles).
   layout?: "hero" | "dock" | "inline";
   autocomplete?: { controls: string; activeDescendant?: string };
-  /// The inline typeahead's continuation of `value`, rendered as ghost text
-  /// right after it. Only ever shown while the caret sits at the end of the
-  /// draft — a suggestion for text the user has since moved away from would
-  /// be misleading, not helpful.
   suggestion?: string;
-  /// Accept `suggestion` — appends it to `value`. Bound to Tab, and only when
-  /// a suggestion is showing and the caret is still at the end of the draft.
   onAcceptSuggestion?: () => void;
-  /** Reference chips for `brio_…`/`@session:` tokens currently in the draft. */
   references?: ReferenceChipModel[];
-  /** Remove a chip: strip its token from the draft. */
   onRemoveReference?: (chip: ReferenceChipModel) => void;
-  /** Present when a leading `!` runs the line as a shell command, the way
-   *  Claude Code's CLI does. `folder` names where it runs. */
   shell?: { folder?: string };
 };
 
 const ACTIVE_ACTION_LABEL = { steer: "Steer", queue: "Queue" } as const;
 
-/** Keys an owner's `onKeyDown` acts on. Before one reaches it, the owner is
- *  handed the box's latest text, so a menu or a send never reads an older draft. */
 const OWNER_KEYS = new Set(["Enter", "Tab", "Escape", "ArrowUp", "ArrowDown"]);
 
 export function ComposerPill(props: ComposerPillProps) {
@@ -188,30 +140,20 @@ export function ComposerPill(props: ComposerPillProps) {
   onRemoveReference,
   shell,
   } = props;
-  // Typing stays local. A keystroke renders this component alone, and the
-  // owner hears of it in a transition: in a busy app the owner's render (all
-  // of App, with a long chat and others streaming) can take tens of
-  // milliseconds, and drawn first it made every keystroke wait for it. React
-  // renders a transition in slices and drops it for the next keystroke.
   const [draft, setDraft] = useState(value);
   const draftRef = useRef(value);
-  // Texts handed to `onChange` that the owner has not yet given back as `value`.
   const handedRef = useRef<string[]>([]);
   const propsRef = useRef(props);
   useLayoutEffect(() => { propsRef.current = props; });
   useLayoutEffect(() => {
     const handed = handedRef.current;
     if (value === draftRef.current) { handed.length = 0; return; }
-    // The owner caught up with an earlier keystroke; the box is still ahead.
     const at = handed.indexOf(value);
     if (at >= 0) { handed.splice(0, at + 1); return; }
-    // Anything else is the owner's own edit (a picked command, a send
-    // clearing the box, another chat's draft), and it wins.
     handed.length = 0;
     draftRef.current = value;
     setDraft(value);
   }, [value]);
-  /** Hand the owner the box's text now, before an action that reads it. */
   const catchUp = () => {
     const text = draftRef.current;
     if (propsRef.current.value === text) return;
@@ -221,11 +163,6 @@ export function ComposerPill(props: ComposerPillProps) {
   const reportedSelection = useRef<[number, number]>();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
-  // Ghost text only makes sense continuing from where typing left off. Selection
-  // changes do not re-render on their own, so a click into the middle of the
-  // draft would leave the overlay painted; `caretEpoch` exists only to force a
-  // render when the caret moves. Tab itself reads the caret live, so it cannot
-  // accept a suggestion the overlay has not yet had a chance to hide.
   const caretAtEnd = () => {
     const node = textareaRef.current;
     return !!node && node.selectionStart === draftRef.current.length && node.selectionEnd === draftRef.current.length;
@@ -245,15 +182,12 @@ export function ComposerPill(props: ComposerPillProps) {
   const shownProvisional = showVoiceOverlay ? smoothDictation.text.slice(finalizedLen) : "";
   const voicePrefix = voiceSegments ? voiceSegments.before + voiceSegments.lead : "";
   const voiceSuffix = voiceSegments ? voiceSegments.trail + voiceSegments.after : "";
-  // The live caret, read in render on purpose: `caretEpoch` re-renders when it moves.
-  // A suggestion continues the owner's text, so it waits until the owner has the box's.
   // oxlint-disable-next-line react/refs -- the caret position lives in the DOM, not in state
   const showSuggestion = !voiceBusy && !!suggestion && draft === value && caretAtEnd();
   const noteCaret = () => {
     setCaretEpoch(n => n + 1);
     const node = textareaRef.current;
     if (!node || !onSelectionChange) return;
-    // Every keyup and click lands here: only a caret that moved is news, and it is never urgent.
     const { selectionStart: start, selectionEnd: end } = node;
     const last = reportedSelection.current;
     if (last && last[0] === start && last[1] === end) return;
@@ -268,7 +202,6 @@ export function ComposerPill(props: ComposerPillProps) {
   const attachmentInput = useRef<HTMLInputElement>(null);
   const isHero = layout === "hero";
   const isInline = layout === "inline";
-  // Shell mode: the draft is a command line, not a message.
   const shellDraft = shell ? shellCommand(draft) : null;
   const shellActive = shellDraft !== null;
   const fieldMetrics = cn(
@@ -277,23 +210,15 @@ export function ComposerPill(props: ComposerPillProps) {
     isInline ? "text-sm" : "text-message",
     isHero ? "min-h-16 max-h-44 px-1 py-1" : "min-h-7 max-h-35 px-1 py-0.5",
   );
-  // A working agent is exactly when supervision is worth the most, so a turn in
-  // flight no longer locks the composer. Where an active turn cannot take input
-  // at all (`activeAction` omitted) the old behaviour stands.
   const steerable = !!working && !!activeAction;
   const locked = !!disabled || (!!working && !activeAction);
   const hasAttachments = !!attachments && attachments.length > 0;
-  // An image is a message on its own: a send with no text must stay possible.
-  // A bare `!` has nothing to run.
   const sendable = (text: string) => {
     const command = shell ? shellCommand(text) : null;
     return command !== null ? command.length > 0 : text.trim().length > 0 || hasAttachments;
   };
   const canSend = !locked && !voiceBusy && sendable(draft);
-  // The same, read from the box itself: a key typed in the frame Enter lands in has not rendered yet.
   const canSendNow = () => !locked && !voiceBusy && sendable(draftRef.current);
-  // Enter stops or sends only if the composer has focus. Dictation starts from
-  // a pointer press that may leave focus nowhere, so take it back at both ends.
   const formRef = useRef<HTMLFormElement | null>(null);
   const wasVoiceBusy = useRef(voiceBusy);
   useEffect(() => {
@@ -311,14 +236,11 @@ export function ComposerPill(props: ComposerPillProps) {
 
   return (
     <div className={cn("w-full", isHero ? "mx-auto max-w-3xl" : isInline ? "px-2 pb-2 pt-1.5" : "mx-auto max-w-conversation-frame px-4 pb-3 pt-2 sm:px-8 sm:pb-4", className)}>
-      {/* The pill's box also anchors any floating composer controls. */}
       <div data-composer-frame className="relative">
         <form
           ref={formRef}
           className={cn(
             "@container/composer relative flex flex-col rounded-composer",
-            // Resting surface: its own fill a step above the canvas, no blur,
-            // with the input tone as its hairline.
             "border border-composer-border bg-composer shadow-control",
             "transition-colors duration-200",
           )}
@@ -340,7 +262,6 @@ export function ComposerPill(props: ComposerPillProps) {
         >
           {header}
           {replyTo && <ComposerReplyBanner target={replyTo} onCancel={onCancelReply} onReveal={onRevealReply} />}
-          {/* Keep workspace metadata outside the writing surface. */}
           <div className={cn("flex flex-col gap-1", isHero ? "px-4 py-3.5 sm:px-5 sm:py-4" : isInline ? "py-1 pl-2.5 pr-1" : "px-3 py-2")}>
           {shellActive && <div data-shell-mode className="flex min-w-0 items-center gap-1.5 px-1 pt-0.5 text-meta text-muted-foreground">
             <APP_GLYPHS.terminals aria-hidden="true" className="size-3.5 shrink-0" />
@@ -412,8 +333,6 @@ export function ComposerPill(props: ComposerPillProps) {
           <div className={isInline ? "flex items-end gap-1.5" : "contents"}>
           <div className={cn("relative", isInline && "min-w-0 flex-1 self-center")}>
             <div aria-hidden="true" className={cn(fieldMetrics, "invisible select-none overflow-hidden")}>
-              {/* A zero-width space keeps a final newline in the measured height.
-                  It holds the placeholder as real text, so it never joins a selection. */}
               {displayValue || placeholder}{"\u200b"}
             </div>
             {showVoiceOverlay && (
@@ -472,19 +391,14 @@ export function ComposerPill(props: ComposerPillProps) {
               onScroll={syncOverlayScroll}
               onPaste={event => {
                 if (voiceBusy) { event.preventDefault(); return; }
-                // The owner owns the policy: intercept-and-become-attachments
-                // (preventDefault) or fall through to normal text insertion.
                 onPaste?.(event);
               }}
               onKeyDown={event => {
                 if (voiceBusy) return;
                 if (OWNER_KEYS.has(event.key) && !event.nativeEvent.isComposing) catchUp();
-                // The owner's handlers as of the catch-up, not this render's.
                 const owner = propsRef.current;
                 owner.onKeyDown?.(event);
                 if (event.defaultPrevented) return;
-                // Read the caret live: `showSuggestion` can lag a click that has
-                // not yet flushed through `onSelect`.
                 if (event.key === "Tab" && !event.shiftKey && !event.nativeEvent.isComposing && owner.suggestion && caretAtEnd() && owner.onAcceptSuggestion) {
                   event.preventDefault();
                   owner.onAcceptSuggestion();
@@ -506,16 +420,6 @@ export function ComposerPill(props: ComposerPillProps) {
           <VoiceStatus state={voiceState} startingPhase={voiceStartingPhase} audioLevel={voiceAudioLevel} providerLabel={voiceProviderLabel} error={voiceError} notice={voiceNotice} />
 
           <div className={cn("flex min-h-8 items-center gap-2", isInline ? "shrink-0" : "justify-between")}>
-            {/* Leading edge of the controls row: the model chip, then the chat's
-                controls behind a hairline divider. Pulled in by the field's own
-                inset so the chip's icon starts on the text column. It is the
-                side that gives way in a narrow composer: the model name
-                truncates so attach, mic and Send never wrap to a row of their
-                own. Truncating alone cannot make room once the name is gone,
-                so the row's labels also collapse by the composer's width
-                (42rem, 32rem, 28rem, 24rem; testing/fix-composer-zoom-overlap-1565.md)
-                and the controls never paint over each other (#1565).
-                scripts/check-composer-row.mjs measures it in a browser. */}
             {(!isInline || modelControl || accessControl) && <div className={cn("flex min-w-0 items-center gap-1.5", !isInline && "-ml-1 flex-1")}>
               {modelControl && <div className="flex min-w-0">{modelControl}</div>}
               {modelControl && accessControl ? <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border" /> : null}
@@ -536,9 +440,6 @@ export function ComposerPill(props: ComposerPillProps) {
               {onVoiceStart && onVoiceStop && <VoiceControls state={voiceState} available={voiceAvailable} disabled={locked}
                 unavailableReason={voiceUnavailableReason} providerLabel={voiceProviderLabel} error={voiceError} recovery={voiceRecovery}
                 onStart={onVoiceStart} onStop={onVoiceStop} onCancel={onVoiceCancel} onRetry={onVoiceRetry} onSetup={onVoiceSetup} onPrewarm={onVoicePrewarm} />}
-              {/* Stop and submit are separate actions, and while a turn is running
-                  both are present: sending guidance must never read as cancelling
-                  the work. */}
               {(working || stopping || agentsWorking) && onStop && (
                 <Button
                   variant="outline"

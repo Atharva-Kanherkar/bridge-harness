@@ -1,7 +1,3 @@
-// Terminals as things the person keeps: their titles, how the sidebar groups
-// them, and one signal that tells every list to read them again.
-// Contract: testing/feat-terminal-history.md.
-
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { bridgeApi } from "../api";
 import type { TerminalRecord, TerminalSearchHit } from "./types";
@@ -14,20 +10,14 @@ export const TERMINAL_AGENTS = [
   { id: "grok", label: "Grok" },
 ] as const;
 
-/** Agents whose terminal can pick its conversation up again on restart. */
 const RESUMABLE_AGENTS = new Set(["claude", "codex"]);
 
 export function terminalAgentLabel(agentId: string): string {
   return TERMINAL_AGENTS.find(agent => agent.id === agentId)?.label ?? agentId;
 }
 
-/** A terminal is born with its agent's id or "Shell" as its title. A shell
- *  keeps "Shell" when an agent is typed into it. */
 const isNamed = (record: TerminalRecord) => !!record.title && record.title !== "Shell" && record.title !== record.agentId;
 
-/** What to call a terminal. A name the person gave wins; an agent terminal
- *  is its conversation, or its agent until that has a topic; a shell is its
- *  first command, with the branch when known. */
 export function terminalTitle(record: TerminalRecord, branch?: string | null): string {
   if (isNamed(record)) return record.title;
   if (record.agentId) return record.agentTitle || terminalAgentLabel(record.agentId);
@@ -37,10 +27,8 @@ export function terminalTitle(record: TerminalRecord, branch?: string | null): s
 
 export const isClosedTerminal = (record: TerminalRecord) => record.status === "closed";
 
-/** A restart of this terminal resumes the agent's conversation. */
 export const resumesConversation = (record: TerminalRecord) => !!record.agentId && RESUMABLE_AGENTS.has(record.agentId);
 
-/** The agent was typed into this shell, so a plain restart opens the shell. */
 export const ranInShell = (record: TerminalRecord) => !record.agentId || !!record.agentStartedAt;
 
 export function terminalActivity(record: TerminalRecord): number {
@@ -49,8 +37,6 @@ export function terminalActivity(record: TerminalRecord): number {
 
 const byActivity = (a: TerminalRecord, b: TerminalRecord) => terminalActivity(b) - terminalActivity(a);
 
-/** Agent Fleet's history rail: every terminal of each workspace, open ones
- *  (running or ended) first, closed ones after, each part newest first. */
 export function terminalsByWorkspace(records: TerminalRecord[]): Map<string, TerminalRecord[]> {
   const sorted = [...records].sort(byActivity);
   const groups = new Map<string, TerminalRecord[]>();
@@ -60,7 +46,6 @@ export function terminalsByWorkspace(records: TerminalRecord[]): Map<string, Ter
   return groups;
 }
 
-/** A workspace's closed terminals, newest close first. */
 export function recentlyClosed(records: TerminalRecord[], workspaceId: string, limit = 10): TerminalRecord[] {
   return records
     .filter(record => record.workspaceId === workspaceId && isClosedTerminal(record))
@@ -68,8 +53,6 @@ export function recentlyClosed(records: TerminalRecord[], workspaceId: string, l
     .slice(0, limit);
 }
 
-/** The next unused `t<n>` id: past every id the workspace ever had, closed
- *  ones included, so a new shell never lands on saved history. */
 export function nextShellOrdinal(ids: Iterable<string>, floor = 0): number {
   let highest = floor;
   for (const id of ids) {
@@ -79,11 +62,8 @@ export function nextShellOrdinal(ids: Iterable<string>, floor = 0): number {
   return highest + 1;
 }
 
-// --- one change signal -------------------------------------------------------
-
 const listeners = new Set<() => void>();
 
-/** Something created, closed, reopened, renamed or deleted a terminal. */
 export function terminalHistoryChanged(): void {
   for (const listener of [...listeners]) listener();
 }
@@ -93,13 +73,8 @@ export function onTerminalHistoryChanged(listener: () => void): () => void {
   return () => { listeners.delete(listener); };
 }
 
-/** Output moves `lastActiveAt` and may name a shell; reading again on every
- *  frame would flood the runtime, so output refreshes at most this often. */
 export const OUTPUT_REFRESH_MS = 5_000;
 
-// One copy of the list for every surface that shows it (sidebar, Agent Fleet,
-// dock, Settings), read again after any change this app makes, when a
-// terminal exits, now and then while output flows, and on window focus.
 const EMPTY: TerminalRecord[] = [];
 let snapshot: TerminalRecord[] = EMPTY;
 const subscribers = new Set<() => void>();
@@ -168,13 +143,10 @@ function subscribe(notify: () => void): () => void {
 const noSubscription = () => () => undefined;
 const emptySnapshot = () => EMPTY;
 
-/** Every terminal of every listed workspace, closed ones included. Empty
- *  while `enabled` is false, and nothing is read then. */
 export function useTerminalHistory(enabled = true): TerminalRecord[] {
   return useSyncExternalStore(enabled ? subscribe : noSubscription, enabled ? () => snapshot : emptySnapshot);
 }
 
-/** Saved output matching `query`, read a moment after typing stops. */
 export function useTerminalSearch(query: string, enabled = true, delayMs = 250): TerminalSearchHit[] {
   const [hits, setHits] = useState<{ query: string; hits: TerminalSearchHit[] }>({ query: "", hits: [] });
   const needle = enabled ? query.trim() : "";
@@ -190,7 +162,6 @@ export function useTerminalSearch(query: string, enabled = true, delayMs = 250):
 }
 const EMPTY_HITS: TerminalSearchHit[] = [];
 
-/** Tests only: forget the shared list between cases. */
 export function resetTerminalHistoryForTests() {
   stopWatching?.();
   stopWatching = undefined;

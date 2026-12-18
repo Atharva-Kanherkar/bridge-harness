@@ -131,9 +131,6 @@ test("the rejection comment names every problem and the escape hatch", () => {
   assert.ok(comment.includes("## For agents"));
 });
 
-// A template cannot pass the content threshold — it has no content yet. What it
-// must do is put the two headings in the right order, so that a contributor who
-// fills it in top to bottom passes the gate without thinking about it.
 test("every shipped issue template carries both headings in order", () => {
   const templates = join(root, ".github/ISSUE_TEMPLATE");
   const files = readdirSync(templates).filter((name) => name.endsWith(".md"));

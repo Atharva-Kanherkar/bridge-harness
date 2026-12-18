@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-// Side-by-side sheets of the drawing bench, one per case: the same request
-// before and after, as the page shows them, with each side's defects.
-//
-//   node scripts/drawing-bench/compare.mjs <before dir> <after dir> <out dir> [run]
-//
-// Run score.mjs on both directories first.
 
 import fs from "node:fs";
 import path from "node:path";

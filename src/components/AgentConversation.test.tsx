@@ -72,14 +72,12 @@ describe("AgentConversation", () => {
       await act(async () => button("Edit in composer").click());
       expect(onEditTurn).toHaveBeenCalledWith(expect.objectContaining({ role: "user", text: "/rimo-bug-hunt pls use it now." }));
 
-      // The chat moved past the failure: an answer, or a newer message.
       const answer = event(3, "message.completed", { itemId: "a1", role: "assistant", status: "completed", text: "Recovered." });
       await render({ events: [ask, failure, answer] });
       expect(buttons()).not.toContain("Retry the same message");
       await render({ events: [ask, failure, event(3, "message.completed", { itemId: "u2", role: "user", status: "completed", text: "again" })] });
       expect(buttons()).not.toContain("Retry the same message");
 
-      // Still running, a resend already on its way, or a history nobody can send to.
       await render({ working: true });
       expect(buttons()).not.toContain("Retry the same message");
       await render({ pendingMessages: [{ text: "/rimo-bug-hunt pls use it now.", after: Date.parse(sentAt) }] });
@@ -92,8 +90,6 @@ describe("AgentConversation", () => {
       host.remove();
     }
   });
-  // The app shell is select-none, so a double click on empty canvas paints
-  // nothing. What was said opts back in; the controls around it do not.
   it("lets people select what was said, but not the chrome around it", async () => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const host = document.createElement("div");
@@ -105,7 +101,6 @@ describe("AgentConversation", () => {
     const answer = event(2, "message.completed", { itemId: "a1", role: "assistant", status: "completed", text: "The **retry** loop races the timer." });
     const failure = event(3, "error", { itemId: "e1", status: "failed", text: "Insufficient credits. Add more at https://example.test/billing" });
     const selectable = (el: Element) => el.closest(".select-none, .select-text")?.classList.contains("select-text") === true;
-    // The innermost element holding the text, even when markup splits it.
     const leaf = (text: string) => [...host.querySelectorAll("*")].find(el => el.textContent?.includes(text) && ![...el.children].some(child => child.textContent?.includes(text)));
     try {
       await act(async () => root.render(<AgentConversation session={chat} events={[ask, answer, failure]} onResolve={() => undefined} onRetryTurn={() => undefined} onEditTurn={() => undefined} />));
@@ -118,7 +113,6 @@ describe("AgentConversation", () => {
       const alert = host.querySelector('[role="alert"]');
       expect(alert).not.toBeNull();
       for (const p of alert!.querySelectorAll("p")) expect(selectable(p)).toBe(true);
-      // Every control stays out of a selection: copy, reply, retry, edit.
       const buttons = [...host.querySelectorAll("button")];
       expect(buttons.map(button => button.getAttribute("aria-label"))).toEqual(expect.arrayContaining(["Retry the same message", "Edit in composer"]));
       for (const button of buttons) expect(selectable(button), button.getAttribute("aria-label") ?? button.textContent ?? "").toBe(false);
@@ -131,7 +125,6 @@ describe("AgentConversation", () => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
-    // jsdom has no layout: a line of text is 25px, and a folded box shows 8.
     const drawn = (el: HTMLElement) => (el.textContent ?? "").split("\n").length;
     const tall = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return drawn(this) * 25; });
     const shown = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return (this.classList.contains("line-clamp-8") ? Math.min(drawn(this), 8) : drawn(this)) * 25; });
@@ -146,17 +139,13 @@ describe("AgentConversation", () => {
     const folded = () => [...host.querySelectorAll<HTMLElement>(".line-clamp-8")].filter(el => el.hasAttribute("data-clamped")).map(el => el.textContent);
     try {
       await act(async () => root.render(<AgentConversation session={chat} events={[ask(1, long("first"), { attachments: [{ dataUri: "data:image/png;base64,AA==" }] }), ask(2, "short"), ask(3, reply)]} pendingMessages={[{ text: long("sending"), after: 0 }]} onResolve={() => undefined} />));
-      // Every long prompt, the one still sending too, and never the short one.
       expect(folded()).toEqual([long("first"), long("reply"), long("sending")]);
       expect(toggles().map(button => button.textContent)).toEqual(["Show more", "Show more", "Show more"]);
-      // Nothing but the person's own words is inside the fold.
       expect(host.querySelector("[data-reply-card]")!.closest(".line-clamp-8")).toBeNull();
       expect(host.querySelector("img")!.closest(".line-clamp-8")).toBeNull();
-      // Each opens on its own.
       await act(async () => toggles()[0].click());
       expect(toggles().map(button => button.getAttribute("aria-expanded"))).toEqual(["true", "false", "false"]);
       expect(folded()).toEqual([long("reply"), long("sending")]);
-      // Copy takes the whole prompt, folded or open.
       const copies = [...host.querySelectorAll<HTMLButtonElement>('button[aria-label="Copy"]')];
       await act(async () => copies[0].click());
       expect(writeText).toHaveBeenLastCalledWith(long("first"));
@@ -178,7 +167,6 @@ describe("AgentConversation", () => {
     const cyber = "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. To get authorized for security work, join the Trusted Access for Cyber program: https://chatgpt.com/cyber";
     const failure = { category: "safety_block", reason: "cyber", code: "cyberPolicy", vendor: "openai", retryable: false, learnMoreUrl: "https://chatgpt.com/cyber", source: "typed" };
     const ask = event(1, "message.completed", { itemId: "u1", role: "user", status: "completed", text: "audit the auth flow" });
-    // Codex reports the failure twice: the error notification, then the failed turn.
     const notified = event(2, "error", { status: "failed", text: cyber, data: { error: { message: cyber, codexErrorInfo: "cyberPolicy" }, failure } });
     const turnFailed = event(3, "error", { status: "failed", title: "Codex turn failed", text: cyber, data: { turn: { status: "failed" }, failure } });
     try {
@@ -230,15 +218,12 @@ describe("AgentConversation", () => {
     expect(html).not.toContain("Used 1 tool");
     expect(html).toContain("declined the turn (cyber safeguards)");
     expect(html).toMatch(/→/);
-    // Codex's own reroute reads the same way.
     const codex = renderToStaticMarkup(<AgentConversation session={{ ...session, kind: "chat", status: "idle" }} events={[
       event(1, "message.completed", { itemId: "u1", role: "user", status: "completed", text: "scan it" }),
       event(2, "model.rerouted", { status: "completed", title: "Model rerouted", text: "Codex moved this turn from gpt-5.6-sol to gpt-5.6-terra because OpenAI flagged possible high-risk cyber activity.", data: { threadId: "t", turnId: "u", fromModel: "gpt-5.6-sol", toModel: "gpt-5.6-terra", reason: "highRiskCyberActivity" } }),
     ]} onResolve={() => undefined} />);
     expect(codex).toContain("OpenAI flagged possible high-risk cyber activity");
     expect(codex).not.toContain("Used 1 tool");
-    // A subagent-local refusal reroute names the subagent reply rather than the whole turn,
-    // and stored replay renders identically.
     const localStored: SessionEntry = {
       id: "e-reroute", sessionId: "s", parentEntryId: null, sequence: 2, semanticSchemaVersion: 2,
       kind: "model.rerouted",
@@ -344,10 +329,6 @@ describe("AgentConversation", () => {
     await unmount();
   });
 
-
-  // A session left on its adapter's default stores no model id. `modelLabel`
-  // renders that absence as an em dash, which the narration row would have
-  // read out as "— is reading your message…".
   it("copies a settled assistant reply as its Markdown and ticks", async () => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -386,7 +367,6 @@ describe("AgentConversation", () => {
     host.innerHTML = renderToStaticMarkup(<AgentConversation session={session} events={[ask]} onResolve={() => undefined} />);
     const bar = host.querySelector("[data-reply-actions]")!;
     expect(bar.querySelector('button[aria-label="Copy"]')).not.toBeNull();
-    // Out of flow: a hidden bar must not pad the bubble.
     expect(bar.className).toContain("absolute");
     expect(bar.className).toContain("opacity-0");
   });
@@ -429,8 +409,6 @@ describe("AgentConversation", () => {
     }
   });
 
-  // The startup row's whole job is to say *which* agent is starting and how
-  // long it has been. Contract: testing/feat-startup-mark-and-switch-checkpoint.md.
   it("wears the harness's own mark while starting, turning", () => {
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} working />);
     expect(html).toContain('data-harness="codex"');
@@ -475,8 +453,6 @@ describe("AgentConversation", () => {
     }
   });
 
-  // The card used to print the reason twice: once as body text and once as a raw
-  // <code> block, which is how a model switch read `before_downgrade` twice.
   it("states a compaction reason once, in English", () => {
     const requested: SessionEntry = { id: "e1", sessionId: "s", parentEntryId: null, sequence: 1, semanticSchemaVersion: 2, kind: "compaction.requested", payload: { reason: "before_downgrade", attempt: 0 }, providerEventId: null, contextVisibility: "eligible", tokenEstimate: null, createdAt: "now" };
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} forestEntries={[requested]} activeLeafId="e1" />);
@@ -529,9 +505,6 @@ describe("AgentConversation", () => {
     container.remove();
   });
 
-  // Lifecycle plumbing replayed as collapsed "Used tools" groups before and
-  // around the user's messages after a reload; a model change replayed as a
-  // group of one. Contract: fix-cross-harness-switch-and-shell-polish.md §3.
   it("keeps lifecycle entries out of a replayed transcript", () => {
     const machine = (id: string, kind: string, sequence: number, payload: Record<string, unknown> = {}): SessionEntry =>
       ({ id, sessionId: "s", parentEntryId: sequence === 1 ? null : `e${sequence - 1}`, sequence, semanticSchemaVersion: 2, kind, payload, providerEventId: null, contextVisibility: "eligible", tokenEstimate: null, createdAt: "now" });
@@ -556,9 +529,6 @@ describe("AgentConversation", () => {
   });
 
   it("renders a same-harness model change via the stable marker, not a tools group", () => {
-    // Same-harness switches are truthful — `freshProviderSession: false` —
-    // so the divider must key off `modelChanged: true`, the marker every
-    // model change carries.
     const changed: SessionEntry = { id: "e1", sessionId: "s", parentEntryId: null, sequence: 1, semanticSchemaVersion: 2, kind: "session.model_changed", payload: { role: "system", status: "ready", title: "Chat model changed", text: "Chat model changed.", data: { previousHarness: "codex", previousModel: "stub-fast", harness: "codex", model: "stub-standard", modelChanged: true, freshProviderSession: false } }, providerEventId: null, contextVisibility: "eligible", tokenEstimate: null, createdAt: "now" };
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} forestEntries={[changed]} activeLeafId="e1" />);
     expect(html).not.toContain("Used tools");
@@ -662,8 +632,6 @@ describe("AgentConversation", () => {
     expect(html).toContain("abcdef123456");
     expect(html).toContain("Browser unavailable");
     expect(html).toContain("Skipped");
-    // One even border, no side accents: a light 2px tick on each side drew
-    // the card as a pair of brackets.
     expect(html).not.toContain("border-x-2");
     expect(html).not.toContain("border-l-2");
   });
@@ -742,8 +710,6 @@ describe("AgentConversation", () => {
   ];
 
   it("does not offer a refresh a fast-forward cannot perform", () => {
-    // The reported case: a fresh worktree with one commit on it. `refresh` is a
-    // strict fast-forward, so the button could only ever produce an error.
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined}
       events={staleBase({ behind: 104, ahead: 1, baseRef: "origin/main", dirty: false })}
       onRefreshBase={async () => undefined}/>);
@@ -774,7 +740,6 @@ describe("AgentConversation", () => {
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} forestEntries={entries} activeLeafId="three"/>);
     expect(html).toContain("Durable checkpoint");
     expect(html).toContain("Reduced context");
-    // Raw provider telemetry is internal, not conversation — it must not render.
     expect(html).not.toContain("Provider frame");
     expect(html).not.toContain("secret");
   });
@@ -791,14 +756,11 @@ describe("AgentConversation", () => {
     expect(html).not.toContain("Allow for session");
     expect(html).not.toContain("Decline");
 
-    // A grant the person made in advance is not news: no card at all, as with
-    // Claude and Codex in Full access, which never ask.
     const automatic = event(42, "permission.requested", { status:"settling", title:"Run command", data:{resolvedBy:"policy",reason:"Auto-approve provider permissions",actions:[{decision:"accept",label:"Allow once"}]} });
     const policyHtml = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[automatic]}/>);
     expect(policyHtml).not.toContain("Run command");
     expect(policyHtml).not.toContain("by policy");
 
-    // One that could not be delivered is the person's to see, and stays inert.
     const undelivered = event(43, "permission.requested", { status:"failed", title:"Run command", data:{resolvedBy:"policy",reason:"agent exited",actions:[{decision:"accept",label:"Allow once"}]} });
     const failedHtml = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[undelivered]}/>);
     expect(failedHtml).toContain("Could not be delivered by policy");
@@ -844,7 +806,6 @@ describe("AgentConversation", () => {
     expect(html).toContain("Unknown variant");
     expect(html).toContain("Asked the orchestrator to fix and resend it.");
     expect(html).toContain('role="alert"');
-    // A policy rejection never reached the launch, so there is no launch track.
     expect(html).not.toContain("Launch progress");
 
     const exhausted = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[
@@ -865,7 +826,6 @@ describe("AgentConversation", () => {
     const steps = [...doc.querySelectorAll('ol[aria-label="Launch progress"] li')].map(step => step.textContent);
     expect(steps).toEqual(["Policy: passed", "Route: stopped", "Workspace: not reached", "Start: not reached"]);
     expect(doc.querySelector('[aria-current="step"]')?.textContent).toBe("Route: stopped");
-    // The raw reason waits behind Details; the card itself shows no wire ids.
     expect(doc.body.textContent).not.toContain("read_only");
     expect(doc.querySelector('button[aria-expanded="false"]')?.textContent).toContain("Details");
 
@@ -922,16 +882,11 @@ describe("AgentConversation", () => {
   it("shows the routing reason, remediation, and write scope on a delegation approval", () => {
     const entry: SessionEntry = { id:"approval",sessionId:"s",parentEntryId:null,sequence:5,semanticSchemaVersion:2,kind:"approval.requested",payload:{status:"pending",approvalType:"delegation_path_scope",title:"Approve delegation write scope",objective:"Render Mermaid inline",reason:"owned_path_provenance_required",remediation:"these write paths were proposed by the agent and were not explicitly authorized.",requestedOwnedPaths:["src/**","docs/**"]},providerEventId:null,contextVisibility:"eligible",tokenEstimate:null,createdAt:"now" };
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} forestEntries={[entry]} activeLeafId="approval"/>);
-    // A pending card labels its well with what accepting grants.
     const well = new DOMParser().parseFromString(html, "text/html").querySelector("code")!;
     expect(well.previousElementSibling?.textContent).toBe("Lets workers delegated in this turn write to these paths");
     expect(html).toContain("src/**");
     expect(html).toContain("docs/**");
     expect(html).toContain("owned_path_provenance_required");
-    // The raw policy code must live inside the collapsed "Policy" disclosure and
-    // nowhere else — counting occurrences would also pass if the disclosure
-    // vanished and the sole code moved back into the remediation body, so assert
-    // the structure: the code is within the <details> and absent once it is gone.
     const doc = new DOMParser().parseFromString(html, "text/html");
     const policy = Array.from(doc.querySelectorAll("details")).find(node => node.querySelector("summary")?.textContent === "Policy");
     expect(policy).toBeTruthy();
@@ -1008,7 +963,6 @@ describe("AgentConversation", () => {
     expect(blocked).toContain("write scope: src/**");
     expect(blocked).toContain("idle until you do");
     expect(blocked).toContain('role="alert"');
-    // A blocked child must never be presented as a failed launch.
     expect(blocked).not.toContain("Worker didn&#x27;t start");
     expect(blocked).not.toContain("Delegation request rejected");
 
@@ -1024,7 +978,6 @@ describe("AgentConversation", () => {
       event(1, "delegation.blocked", { role: "system", status: "waiting", title: "worker needs your approval", data })
     ]}/>);
     expect(actionable).toContain("Open worker to approve");
-    // Without a navigation handler the block stays a plain instruction, never a dead button.
     const inert = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[
       event(1, "delegation.blocked", { role: "system", status: "waiting", title: "worker needs your approval", data })
     ]}/>);
@@ -1067,7 +1020,6 @@ describe("AgentConversation", () => {
       },
     });
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[failed]} onRetryWorker={async () => undefined} onOpenSession={() => undefined}/>);
-    // The cause, not "Worker finished".
     expect(html).toContain("a check the worker ran failed: cargo test store");
     expect(html).toContain("Retry this task");
     expect(html).toContain('role="alert"');
@@ -1088,7 +1040,6 @@ describe("AgentConversation", () => {
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[unreadable]} onRetryWorker={async () => undefined}/>);
     expect(html).toContain("could not be read");
     expect(html).toContain("nothing below has been verified");
-    // The worker's own words survive, unverified.
     expect(html).toContain("the tests pass");
   });
 
@@ -1189,13 +1140,9 @@ describe("AgentConversation", () => {
       data: { childSessionId: "w3", delivered: true, status: "completed", canRetry: false },
     });
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[done]} onRetryWorker={async () => undefined}/>);
-    // A worker, never a "subagent": Bridge's own word for what it delegates to.
     expect(html).toContain("Worker finished");
     expect(html).not.toContain("Retry this task");
   });
-
-  /* ── A delegation in the orchestrator's transcript ─────────────────── */
-  // Contract: testing/feat-agents-pane-auto-open.md, orchestrator transcript.
 
   const spawned = event(30, "delegation.spawned", {
     itemId: "spawn-w1", role: "system", status: "working", title: "Delegated to Implementation · strong",
@@ -1207,9 +1154,6 @@ describe("AgentConversation", () => {
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[spawned]} onOpenSession={() => undefined} onOpenAgent={() => undefined}/>);
     expect(html).toContain("Delegated");
     expect(html).toContain("Fable · high");
-    // The worker is watched in the Agents pane: its row carries no status,
-    // feed or Stop. Counting the delegation's workers is the fan-out card's
-    // job (FanOutCard.test.tsx), and it offers Stop only when the host can.
     expect(html).not.toContain('aria-label="Worker ');
     expect(html).not.toContain("WORKING");
     expect(html).not.toContain(">Stop<");
@@ -1293,8 +1237,6 @@ describe("AgentConversation", () => {
   });
 
   it("marks a queued steer as landing at the next step, not as failed", () => {
-    // A provider that cannot take input mid-turn has the guidance durably
-    // queued. That is a success with a delay, not a failure.
     const queued = event(37, "delegation.steered", {
       itemId: "steer-3", role: "system", status: "next_turn_boundary", title: "You steered Implementation · strong",
       text: "use the existing store",
@@ -1363,7 +1305,6 @@ describe("AgentConversation", () => {
     await act(async () => root.render(<AgentConversation session={session} onResolve={() => undefined}
       forestEntries={forestEntries} activeLeafId="e-a" events={[]}
       onForkSession={onForkSession} onRewindEntry={onRewindEntry} leafEntryIds={["e-a"]} />));
-    // Fork is available on both rows; rewind only on the leaf.
     const forks = [...container.querySelectorAll("button")].filter(button => button.getAttribute("aria-label") === "Fork from here");
     expect(forks.length).toBe(2);
     expect([...container.querySelectorAll("button")].filter(button => button.getAttribute("aria-label") === "Rewind to here")).toHaveLength(1);
@@ -1401,14 +1342,6 @@ describe("AgentConversation", () => {
   });
 
   it("keeps one reply node when the swap runs on the unnamed text match", async () => {
-    // The swap above reduces a complete stream, so its terminal frame names the
-    // reply and the two projections meet on identity. A provider that only names
-    // a message when it finishes leaves the live window holding unnamed deltas
-    // and no terminal event, and the merge has to pair those with the stored
-    // reply by text instead. That pairing is a real match, so the row it hands
-    // the reader has to be the row they were already looking at: keying the
-    // survivor off the stored entry remounted it, and the exit/enter pair put
-    // the reply on screen twice all over again.
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const reply = "Here is what I found in the store.";
     const live = [event(0, "message.delta", { itemId: null, role: "assistant", status: "streaming", text: reply })];
@@ -1433,7 +1366,6 @@ describe("AgentConversation", () => {
       host.remove();
     }
   });
-
 
   it("streams prose at full ink", async () => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

@@ -64,8 +64,6 @@ test("contextUsageFrame aggregates MCP tools by server, largest first", () => {
 });
 
 test("contextUsageFrame counts only loaded MCP tools as a per-turn cost", () => {
-  // Tool search on: Notion's schemas are deferred until the model looks one up,
-  // so the 85k the SDK reports for them is not in the window.
   const frame = contextUsageFrame({
     ...response,
     mcpTools: [

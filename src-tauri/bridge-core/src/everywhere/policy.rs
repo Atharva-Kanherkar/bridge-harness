@@ -1,30 +1,12 @@
-//! Which apps Everywhere may read, and what it may keep from them.
-//!
-//! The native layer applies the same lists before it reads a field (they ride
-//! along in the settings snapshot as [`compiled`]), and core applies them again
-//! on every call, because text arriving here was read from another app and
-//! core is the only place that decides what reaches a model or the database.
-//!
-//! Order matters and is fixed: a secure field, a password manager and a
-//! private window are skipped whatever the settings say; then an explicit rule;
-//! then the built-in "off by default" category; then the default.
-
 use bridge_protocol::messages::{
     EverywhereAccess, EverywhereAccessReason, EverywhereCaptureLevel, EverywhereEffectiveAccess,
     EverywherePolicy, EverywhereSettings,
 };
 
-/// Bridge's own bundle identifier. Its windows are off by default: the
-/// composer has its own typeahead, and Settings is no place for one.
 pub const BRIDGE_BUNDLE_ID: &str = "dev.bridge.deck";
 
-/// The practice field in Bridge's own window (Settings → Everywhere → Open
-/// practice field). It is always suggested in while Everywhere is on, and
-/// nothing typed there is remembered: it is not work.
 pub const PRACTICE_BUNDLE_ID: &str = "dev.bridge.deck.practice";
 
-/// Password managers and the system keychain. Never read, and no setting can
-/// change that: a rule naming one of these is refused when it is saved.
 pub const HARD_SKIPPED_BUNDLES: &[&str] = &[
     "com.1password.1password",
     "com.agilebits.onepassword7",
@@ -46,8 +28,6 @@ pub const HARD_SKIPPED_BUNDLES: &[&str] = &[
     "me.proton.pass.electron",
 ];
 
-/// Terminals, code editors and Bridge: Tab already means something there, so
-/// these are off until the person turns one on.
 pub const DEFAULT_OFF_BUNDLES: &[&str] = &[
     BRIDGE_BUNDLE_ID,
     "com.apple.Terminal",
@@ -77,10 +57,8 @@ pub const DEFAULT_OFF_BUNDLES: &[&str] = &[
     "com.qvacua.VimR",
 ];
 
-/// Bundle id prefixes in the same category.
 pub const DEFAULT_OFF_PREFIXES: &[&str] = &["com.jetbrains.", "com.google.android.studio"];
 
-/// Lowercase window-title fragments that mark a private or incognito window.
 pub const PRIVATE_WINDOW_PATTERNS: &[&str] = &[
     "private browsing",
     "incognito",
@@ -91,10 +69,8 @@ pub const PRIVATE_WINDOW_PATTERNS: &[&str] = &[
     "- private",
 ];
 
-/// Accessibility roles and subroles of a password field.
 const SECURE_ROLES: &[&str] = &["AXSecureTextField"];
 
-/// The policy the native layer mirrors.
 pub fn compiled() -> EverywherePolicy {
     EverywherePolicy {
         hard_skipped_bundles: HARD_SKIPPED_BUNDLES.iter().map(|id| (*id).to_owned()).collect(),
@@ -133,8 +109,6 @@ pub fn is_secure_field(role: &str, subrole: Option<&str>) -> bool {
     SECURE_ROLES.iter().any(|secure| *secure == role.trim() || subrole.is_some_and(|sub| *secure == sub.trim()))
 }
 
-/// The access an app has, and why. `role` and `subrole` are the focused
-/// element's, or empty when the question is about the app as a whole.
 pub fn effective_access(
     settings: &EverywhereSettings,
     bundle_id: &str,
@@ -171,13 +145,10 @@ fn lift(access: EverywhereAccess) -> EverywhereEffectiveAccess {
     }
 }
 
-/// May Everywhere read this app at all (suggest, Ask, titles)?
 pub fn may_read(access: EverywhereEffectiveAccess) -> bool {
     matches!(access, EverywhereEffectiveAccess::Suggest | EverywhereEffectiveAccess::Remember)
 }
 
-/// May text from this app be kept in the local database: activity text,
-/// suggestion previews and writing samples. Titles follow [`may_read`].
 pub fn remembers_text(level: EverywhereCaptureLevel, access: EverywhereEffectiveAccess) -> bool {
     match level {
         EverywhereCaptureLevel::Titles => false,
@@ -200,7 +171,6 @@ mod tests {
     fn secure_fields_password_managers_and_private_windows_are_always_skipped() {
         let mut settings = default_settings();
         settings.default_access = EverywhereAccess::Remember;
-        // A rule cannot reach past a secure field or a private window either.
         settings.apps = vec![rule("com.google.Chrome", EverywhereAccess::Remember)];
         assert_eq!(
             effective_access(&settings, "com.apple.mail", "Inbox", "AXSecureTextField", None),
@@ -269,7 +239,6 @@ mod tests {
             effective_access(&settings, "com.1password.1password", "Vault", "AXTextField", None),
             (EverywhereEffectiveAccess::Skip, EverywhereAccessReason::PasswordManager)
         );
-        // Saving it is refused outright (see `settings::validate`).
         assert!(crate::everywhere::settings::validate(&settings).is_err());
     }
 
@@ -301,8 +270,6 @@ mod tests {
         assert!(!is_secure_field("AXTextArea", None));
     }
 
-    /// The native layer decides from the same fixture before it reads a
-    /// field (scripts/test-everywhere-native.sh); both sides must agree.
     #[test]
     fn the_native_policy_fixture_matches_core() {
         let fixture: serde_json::Value =

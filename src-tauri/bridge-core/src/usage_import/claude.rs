@@ -1,10 +1,3 @@
-//! Claude Code transcripts: `~/.claude/projects/**/*.jsonl`.
-//!
-//! Every assistant content block is written as its own record and each one
-//! repeats the parent message's complete `usage`, so the same `message.id`
-//! recurs several times per turn. Summing those overcounts by more than 2x;
-//! the first record per `message.id:requestId` wins and the rest are skipped.
-
 use super::scan::LineOutcome;
 use super::{
     json_count, location_fingerprint, microusd_from_usd, parse_rfc3339, ParsedUsage, SourceEnv,
@@ -34,8 +27,6 @@ pub fn discover(env: &SourceEnv) -> DiscoveredAnalyticsSource {
     }
 }
 
-/// Parses one transcript line. Only `type: "assistant"` records with a
-/// `message.usage` object carry usage; everything else is ignored.
 pub(crate) fn parse_line(line: &str) -> LineOutcome {
     if !line.contains("\"usage\"") {
         return LineOutcome::Ignored;
@@ -117,8 +108,6 @@ pub(crate) fn parse_line(line: &str) -> LineOutcome {
         .get("isSidechain")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    // A sidechain record's `sessionId` is already the parent session; the
-    // subagent has no session of its own, so its usage lands on the parent.
     let native_session_id = record
         .get("sessionId")
         .and_then(Value::as_str)
@@ -164,8 +153,6 @@ pub(crate) fn parse_line(line: &str) -> LineOutcome {
 
 #[cfg(test)]
 pub(crate) mod fixtures {
-    /// One assistant record in the shape Claude Code 2.x writes. `content` is
-    /// deliberately a placeholder: the importer must never read it.
     pub fn assistant_line(
         session_id: &str,
         message_id: &str,

@@ -1,7 +1,3 @@
-// The meter's readings, shared by the menu-bar panel and the chat's usage
-// card so both show the same thing the same way: a ring gauge per provider
-// for the window closest to biting, then one bar per quota window with its
-// reset and its pace in words. Series colour follows the harness.
 import { useEffect, useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
 import { formatReset, windowLabel, type RateWindow, type UsageProvider, type UsageSnapshot } from "../../usage";
@@ -19,19 +15,15 @@ export function providerSnapshots(usage: Partial<Record<UsageProvider, UsageSnap
 
 const clampPercent = (value: number) => Math.min(100, Math.max(0, value));
 
-/** The window a provider is closest to exhausting. */
 export function headlineWindow(windows: RateWindow[]): RateWindow | undefined {
   return windows.reduce<RateWindow | undefined>((worst, window) => (worst == null || window.usedPercent > worst.usedPercent ? window : worst), undefined);
 }
 
-/** Countdowns and pace go stale against a frozen clock, so tick while shown. */
 export function useMeterClock(): number {
   return useNow(30_000);
 }
 
-/** A ring gauge: the headline window's usage as an arc in the harness colour. */
 export function RingGauge({ provider, used, label }: { provider: UsageProvider; used: number; label: string }) {
-  // Draw from empty on mount so the arc sweeps to its value once, then rests.
   const [drawn, setDrawn] = useState(false);
   useEffect(() => { const frame = window.requestAnimationFrame(() => setDrawn(true)); return () => window.cancelAnimationFrame(frame); }, []);
   const radius = 17;
@@ -73,7 +65,6 @@ export function WindowRow({ provider, window, nowMs }: { provider: UsageProvider
   </div>;
 }
 
-/** Gauges, then one section per live provider. Renders nothing for an empty map. */
 export function MeterReadings({ usage, nowMs }: { usage: Partial<Record<UsageProvider, UsageSnapshot>>; nowMs: number }) {
   const live = providerSnapshots(usage);
   const gauges = live.map(({ provider, snapshot }) => ({ provider, window: headlineWindow(snapshot.windows) })).filter((entry): entry is { provider: UsageProvider; window: RateWindow } => entry.window != null);

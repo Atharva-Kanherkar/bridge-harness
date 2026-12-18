@@ -2,22 +2,18 @@ import type { LimitRecoveryView } from "./protocol/generated/protocol";
 import type { AdapterDescriptor } from "./types";
 import { friendlyError } from "./errors";
 
-/** What the chat banner says about a usage-limit recovery, or nothing. */
 export type LimitRecoveryNotice = {
   tone: "waiting" | "problem" | "switched";
   text: string;
-  /** Resume now and Cancel apply only while Bridge is still waiting. */
   actionable: boolean;
 };
 
-/** "Claude", from the catalog when it knows the harness. */
 export function harnessLabel(target: Pick<LimitRecoveryView["target"], "harness"> | null | undefined, adapters: AdapterDescriptor[]): string | null {
   const id = target?.harness?.trim();
   if (!id) return null;
   return adapters.find(item => item.id === id)?.label ?? id;
 }
 
-/** "Claude · Opus 4.7", from the catalog when it knows the model. */
 export function targetLabel(target: LimitRecoveryView["target"], adapters: AdapterDescriptor[]): string {
   const adapter = adapters.find(item => item.id === target.harness);
   const harness = adapter?.label ?? target.harness ?? "the backup";
@@ -25,7 +21,6 @@ export function targetLabel(target: LimitRecoveryView["target"], adapters: Adapt
   return `${harness} · ${model}`;
 }
 
-/** "in 3 h 20 min", "in 4 min", "in under a minute". */
 export function untilText(due: Date, now: Date): string {
   const minutes = Math.ceil((due.getTime() - now.getTime()) / 60_000);
   if (minutes <= 1) return "in under a minute";

@@ -1,11 +1,3 @@
-//! Pull-request reviews as stored background jobs.
-//!
-//! A review is a row in `review_jobs`, driven by Bridge's own runner with its
-//! own slots, never a worker of a chat: starting one creates no session and
-//! touches no conversation. See `state` for the job's lifecycle, `store` for
-//! the durable guarantees, `runner` for slots, leases, retries and fallback,
-//! and `steps` for the work a job does.
-
 pub mod auto;
 pub mod contract;
 pub mod handoff;
@@ -31,10 +23,8 @@ use crate::events::CoreEvent;
 use crate::runtime::BridgeCore;
 use crate::BridgeError;
 
-/// Harnesses a review falls back to, in order, when the settings name none.
 pub const DEFAULT_HARNESS_ORDER: [&str; 3] = ["claude", "codex", "opencode"];
 
-/// What the PR looks like right now, read before a job is queued.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrHead {
     pub repo_host: String,
@@ -44,14 +34,11 @@ pub struct PrHead {
     pub base_sha: Option<String>,
 }
 
-/// The store lock, through a poisoned mutex: one panicking job must not stop
-/// every other review.
 #[track_caller]
 pub(crate) fn lock_db(core: &BridgeCore) -> crate::runtime::DbGuard<'_> {
     core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Tell clients where a job is now.
 pub fn publish(core: &Arc<BridgeCore>, job_id: &str) {
     let job = {
         let db = lock_db(core);
@@ -62,13 +49,6 @@ pub fn publish(core: &Arc<BridgeCore>, job_id: &str) {
     }
 }
 
-/// The harnesses a job runs on: the ones asked for, else the settings'
-/// default, else the first available of Claude, Codex and OpenCode.
-///
-/// An asked-for pair is a second opinion and needs no setting: the Review
-/// menu's Second opinion button sends one. The Second opinion setting only
-/// decides whether the stored default (and so auto-review) is a pair, and
-/// `settings::save` enforces that.
 pub fn resolve_harnesses(core: &Arc<BridgeCore>, requested: Option<&[String]>) -> Result<Vec<String>, BridgeError> {
     let settings = {
         let db = lock_db(core);
@@ -95,12 +75,8 @@ pub fn resolve_harnesses(core: &Arc<BridgeCore>, requested: Option<&[String]>) -
         .ok_or_else(|| BridgeError::Invalid("No harness is available to review with".into()))
 }
 
-/// Queue a review of the PR as it is on GitHub now, or return the live job
-/// that already reviews that head with those harnesses. The head is read
-/// fresh, so the job reviews the PR's real head commit.
 pub fn start(core: &Arc<BridgeCore>, params: &wire::StartReviewParams) -> Result<wire::ReviewJob, BridgeError> {
     let path = core.workspace_path(&params.workspace_id)?;
-    // Refuse a bad harness list before spending a `gh` call on it.
     resolve_harnesses(core, params.harnesses.as_deref())?;
     let head = core
         .github_surface
@@ -119,20 +95,13 @@ pub fn start(core: &Arc<BridgeCore>, params: &wire::StartReviewParams) -> Result
     )
 }
 
-/// Queue a review of the PR at `head`, or return the live job that already
-/// reviews that head with those harnesses.
 pub fn start_with(core: &Arc<BridgeCore>, params: &wire::StartReviewParams, head: PrHead) -> Result<wire::ReviewJob, BridgeError> {
     start_gated(core, params, head, &|_, _, _| true)?
         .ok_or_else(|| BridgeError::Invalid("The review was not started".into()))
 }
 
-/// A last check before a job is inserted, made under the store lock with the
-/// settings as they are at that moment: nothing can change between it and
-/// the insert. False means no job.
 pub type StartGate<'a> = &'a dyn Fn(&rusqlite::Connection, &wire::ReviewJobSettings, store::PrKey<'_>) -> bool;
 
-/// [`start_with`], with `gate` deciding at insertion time. `None` means the
-/// gate refused.
 pub fn start_gated(
     core: &Arc<BridgeCore>,
     params: &wire::StartReviewParams,
@@ -150,8 +119,6 @@ pub fn start_gated(
         if !gate(&db, &settings, pr) {
             return Ok(None);
         }
-        // A re-review starts at the commit the PR's last posted review is
-        // on, when there is one and the PR has moved since.
         let incremental_from_sha = if settings.incremental {
             store::latest_posted_head(&db, pr)?.filter(|from| *from != head.head_sha)
         } else {
@@ -177,7 +144,6 @@ pub fn start_gated(
             },
             Utc::now(),
         )?;
-        // A push review replaces the queued push reviews of older heads.
         let superseded = if trigger == wire::ReviewTrigger::Push {
             store::supersede_queued_pushes(&db, pr, &head_sha, Utc::now())?
         } else {
@@ -216,8 +182,6 @@ pub fn get(core: &Arc<BridgeCore>, job_id: &str) -> Result<wire::ReviewJobDetail
     })
 }
 
-/// Cancel a job. A job this process is driving stops through its cancel
-/// token, and its runner cleans up; one nobody is driving is cleaned up here.
 pub fn cancel(core: &Arc<BridgeCore>, job_id: &str) -> Result<wire::ReviewJob, BridgeError> {
     {
         let db = lock_db(core);
@@ -231,7 +195,6 @@ pub fn cancel(core: &Arc<BridgeCore>, job_id: &str) -> Result<wire::ReviewJob, B
     store::to_wire(&db, &store::require_job(&db, job_id)?)
 }
 
-/// A new job with the same inputs as a failed, interrupted or cancelled one.
 pub fn retry(core: &Arc<BridgeCore>, job_id: &str) -> Result<wire::ReviewJob, BridgeError> {
     let (job, created) = {
         let db = lock_db(core);
@@ -245,8 +208,6 @@ pub fn retry(core: &Arc<BridgeCore>, job_id: &str) -> Result<wire::ReviewJob, Br
     Ok(job)
 }
 
-/// Store a person's decisions on a drafted job, all or none, and return
-/// every finding of the job.
 pub fn decide(core: &Arc<BridgeCore>, params: &wire::DecideReviewParams) -> Result<wire::ReviewFindingList, BridgeError> {
     let findings = {
         let db = lock_db(core);
@@ -257,8 +218,6 @@ pub fn decide(core: &Arc<BridgeCore>, params: &wire::DecideReviewParams) -> Resu
     Ok(wire::ReviewFindingList { findings })
 }
 
-/// Post a drafted job's kept and edited findings: the job moves to
-/// `posting`, and the runner posts it as one `COMMENT` review.
 pub fn post(core: &Arc<BridgeCore>, job_id: &str) -> Result<wire::ReviewJob, BridgeError> {
     let job = {
         let db = lock_db(core);
@@ -274,14 +233,11 @@ pub fn job_settings(core: &Arc<BridgeCore>) -> Result<wire::ReviewJobSettings, B
     settings::load(&lock_db(core))
 }
 
-/// Save how review jobs run, and let the runner pick up a wider pool now.
 pub fn save_job_settings(core: &Arc<BridgeCore>, next: &wire::ReviewJobSettings) -> Result<wire::ReviewJobSettings, BridgeError> {
     let saved = {
         let db = lock_db(core);
         let before = settings::load(&db)?;
         let saved = settings::save(&db, next)?;
-        // Under the same lock as the save: an auto-review start checks it
-        // under that lock too, so none starts from the settings before.
         if (before.auto_review, before.skip_draft_prs) != (saved.auto_review, saved.skip_draft_prs) {
             core.reviews.auto.settings_changed();
         }
@@ -360,15 +316,12 @@ mod tests {
             harnesses: Some(harnesses.iter().map(|harness| harness.to_string()).collect()),
             trigger: None,
         };
-        // The Review menu's Second opinion button: Second opinion is off in
-        // Settings, and the pair still runs as one job.
         assert!(!settings::load(&lock_db(&core)).unwrap().second_opinion);
         let both = start_with(&core, &params(&["claude", "codex"]), head()).unwrap();
         assert_eq!(both.harnesses, ["claude", "codex"]);
         let three = start_with(&core, &params(&["claude", "codex", "opencode"]), head()).unwrap_err().to_string();
         assert!(three.contains("at most 2"), "{three}");
 
-        // A pair stored before the setting existed runs as it did: both review.
         change(&core, |_| {});
         lock_db(&core)
             .execute(
@@ -379,4 +332,3 @@ mod tests {
         assert_eq!(resolve_harnesses(&core, None).unwrap(), ["claude", "codex"]);
     }
 }
-

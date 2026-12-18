@@ -1,13 +1,6 @@
 import type { AppStateDelta } from "./protocol/generated/protocol";
 import type { BridgeState } from "./types";
 
-/**
- * The app state after `delta`, applied to `held`, the document at
- * `delta.since`. Follows the wire contract (`AppStateDelta`): changed
- * sessions replace theirs in place, new ones are appended in order, removed
- * ids drop out, and a present list replaces its own. Sessions that did not
- * change keep their object, so memoized views of them stay valid.
- */
 export function applyAppStateDelta(held: BridgeState | undefined, delta: AppStateDelta): BridgeState {
   if (delta.full) return delta.full;
   if (!held) throw new Error("A state change arrived without the state it applies to.");
@@ -23,7 +16,6 @@ export function applyAppStateDelta(held: BridgeState | undefined, delta: AppStat
     sessions.push(next ?? session);
     if (next) changed.delete(session.id);
   }
-  // What is left was not held: new sessions, in the order the host sent them.
   for (const session of delta.sessions) if (changed.has(session.id)) sessions.push(session);
   return {
     projects: delta.projects ?? held.projects,
@@ -33,20 +25,10 @@ export function applyAppStateDelta(held: BridgeState | undefined, delta: AppStat
   };
 }
 
-/** Documents kept by revision. A read applies to the one it names, so two
- *  reads in flight at once never apply to each other's answer. */
 const KEPT = 4;
 
 export type AppStateReader = () => Promise<BridgeState>;
 
-/**
- * Reads the app state as changes since the last document this client holds.
- *
- * `readDelta` asks the host for a change since a revision; `readWhole` is the
- * plain read, used for good once the host turns out not to have the delta
- * method (a daemon from before it). `isMissingMethod` tells that rejection
- * apart from every other failure, which is passed on.
- */
 export function createAppStateReader(
   readDelta: (since: string | undefined) => Promise<AppStateDelta>,
   readWhole: () => Promise<BridgeState>,
@@ -73,8 +55,6 @@ export function createAppStateReader(
     }
     let held = delta.since ? kept.get(delta.since) : undefined;
     if (!delta.full && !held) {
-      // The document this change applies to is gone from here (it can only
-      // be when many reads overlapped): read it whole.
       delta = await readDelta(undefined);
       held = undefined;
     }

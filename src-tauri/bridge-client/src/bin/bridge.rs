@@ -1,34 +1,3 @@
-//! The `bridge` CLI.
-//!
-//! ```text
-//! bridge exec --json --harness <id> [flags] "<prompt>"   run one turn, stream JSONL events
-//!           [--wait finished,needsYou,...]               or wait server-side and exit by state
-//! bridge exec --json [flags] --method <m> [--params <json>]
-//!                                                        call one protocol method
-//! bridge bench --json --candidates [--workspace <id>]     list the chats that can be replayed
-//! bridge bench --json --harness <id> --model <id> --budget-cents <n>
-//!           [--workspace <id>] [--limit <n>] [--effort <level>]
-//!                                                        replay the newest of them and grade it
-//! bridge learning run --database <bridge.db> --trigger <...>
-//! bridge meter --json                                    print the menu-bar meter registry
-//! bridge tokens [--database <path> | --data-dir <dir>]   print the token report
-//!           [--cohort <orchestrator|direct> | --session <id>] [--since YYYY-MM-DD] [--top <n>] [--json]
-//! ```
-//!
-//! `meter` is the `codexbar serve` equivalent for scripts: the static provider
-//! registry (live vs planned) plus the adaptive cadence constants. Live quota
-//! windows ride the account-usage event channel, not this command.
-//!
-//! `exec` is the CI one-shot: it attaches to a running daemon when one owns
-//! the data directory, and otherwise hosts the runtime itself for exactly the
-//! duration of the command — CI never keeps a user daemon alive. Every event
-//! and result is a JSON line on stdout; diagnostics go to stderr. The
-//! `--timeout` budget covers the whole command, setup calls included.
-//!
-//! `bench` connects the same way. It prints the estimate, then a line for each
-//! step of each chat, then the finished run. It spends real tokens up to
-//! `--budget-cents`, and cancels the run when its `--timeout` is over.
-
 use bridge_client::{ClientError, DaemonClient, Endpoint, SessionEventStream};
 use bridge_core::token_report::{self, Cohort, NaiveDate, ReportOptions};
 use bridge_protocol::MethodName;
@@ -38,8 +7,6 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-/// After `turn.completed`, how long to keep draining for a trailing failure
-/// event — some providers report the turn's failure only after completing it.
 const FAILURE_GRACE: Duration = Duration::from_secs(2);
 
 fn main() -> ExitCode {
@@ -73,10 +40,6 @@ fn main() -> ExitCode {
     }
 }
 
-// --- meter --------------------------------------------------------------------
-
-/// Print the static meter registry as JSON: live vs planned providers plus the
-/// adaptive cadence constants CodexBar's `codexbar serve` exposes for bars.
 fn meter(args: &[String]) -> ExitCode {
     if args != ["--json"] {
         eprintln!("usage:\n  bridge meter --json");
@@ -94,14 +57,6 @@ fn meter(args: &[String]) -> ExitCode {
     }
 }
 
-// --- status, sessions, approval -------------------------------------------------
-//
-// Read-mostly commands for desktop surfaces such as the Omarchy bar. They
-// attach to a running `bridged` and never host one: a bar polling for counts
-// must not boot the whole runtime when Bridge is closed.
-
-/// The data dir the desktop app uses by default, so these commands need no
-/// flags when run from a bar or a launcher.
 fn default_data_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("BRIDGE_DATA_DIR") {
         return Some(PathBuf::from(dir));
@@ -148,10 +103,8 @@ fn attach(data_dir: &Path) -> Option<DaemonClient> {
     DaemonClient::connect_with_timeout(&endpoint, bridge_client::DEFAULT_CONNECT_TIMEOUT).ok()
 }
 
-/// Statuses that mean an agent is busy, and the one that means it waits on you.
 const WORKING: &[&str] = &["working", "starting", "resuming", "checkpointing"];
 
-/// The fleet summary a bar shows. Only live sessions count.
 fn summarize(state: &Value) -> Value {
     let live: Vec<&Value> = state["sessions"]
         .as_array()
@@ -195,8 +148,6 @@ fn status(args: &[String]) -> ExitCode {
         emit(&summary);
         return ExitCode::SUCCESS;
     }
-    // Watch: one line per change. Re-query on every daemon notification,
-    // and every few seconds regardless, so a missed event only delays.
     let mut last: Option<Value> = None;
     let mut publish = |summary: Value| {
         if last.as_ref() != Some(&summary) {
@@ -217,7 +168,6 @@ fn status(args: &[String]) -> ExitCode {
                 None => break,
             }
             let _ = notifications.recv_timeout(Duration::from_secs(5));
-            // Coalesce a burst (a streaming turn) into one re-query.
             while notifications.recv_timeout(Duration::from_millis(150)).is_ok() {}
         }
         publish(stopped_summary());
@@ -248,7 +198,6 @@ fn sessions(args: &[String]) -> ExitCode {
     }
 }
 
-/// `allow-once` / `allow-session` / `decline` to the wire's decision names.
 fn approval_decision(action: &str) -> Option<&'static str> {
     match action {
         "allow-once" => Some("accept"),
@@ -258,9 +207,6 @@ fn approval_decision(action: &str) -> Option<&'static str> {
     }
 }
 
-/// Resolve one approval through the same method the in-app button calls, so
-/// the policy engine stays the only authority and a second resolution of the
-/// same approval comes back as `alreadyResolved` rather than acting twice.
 fn approval(args: &[String]) -> ExitCode {
     let flags = match parse_surface_flags(args, false) {
         Ok(flags) => flags,
@@ -294,8 +240,6 @@ fn approval(args: &[String]) -> ExitCode {
     }
 }
 
-// --- exec ---------------------------------------------------------------------
-
 #[derive(Debug)]
 struct ExecFlags {
     data_dir: PathBuf,
@@ -305,12 +249,9 @@ struct ExecFlags {
     method: Option<String>,
     params: Option<Value>,
     prompt: Option<String>,
-    /// `sessions/wait` states, in wire spelling, for `--wait`.
     wait: Option<Vec<String>>,
 }
 
-/// `--wait finished,needs_you` to wire states. `needs_you` and `needsYou`
-/// both read as the request state.
 fn parse_wait_states(value: &str) -> Result<Vec<String>, String> {
     let states: Vec<String> = value
         .split(',')
@@ -328,8 +269,6 @@ fn parse_wait_states(value: &str) -> Result<Vec<String>, String> {
     Ok(states)
 }
 
-/// `bridge exec --wait` exit codes: 0 finished or idle, 3 waiting on the
-/// person, 1 failed or nothing matched. A timeout is an error, also 1.
 fn wait_exit_code(state: &str, matched: bool) -> u8 {
     match (state, matched) {
         ("finished" | "idle", true) => 0,
@@ -402,9 +341,6 @@ fn parse_exec_flags(args: &[String]) -> Result<ExecFlags, String> {
     Ok(ExecFlags { data_dir, harness, model, timeout, method, params, prompt, wait })
 }
 
-/// `--wait`: start the chat, pin the ledger, send, and let the daemon wait.
-/// The pin is read before the send, so the turn it sends is the one waited
-/// for, with no race against a fast turn.
 fn exec_turn_and_wait(client: &DaemonClient, session_id: &str, prompt: &str, until: &[String], budget: &Budget) -> Result<ExitCode, String> {
     budget.call(client, MethodName::StartChat, Some(json!({"sessionId": session_id})))?;
     let page = budget.call(client, MethodName::ListAttention, Some(json!({"limit": 1})))?;
@@ -422,7 +358,6 @@ fn exec_turn_and_wait(client: &DaemonClient, session_id: &str, prompt: &str, unt
     Ok(ExitCode::from(wait_exit_code(state, matched)))
 }
 
-/// The whole command's time budget, shared by every call.
 struct Budget {
     deadline: Instant,
 }
@@ -456,8 +391,6 @@ impl Budget {
     }
 }
 
-/// The daemon this exec talks to: an existing one, or one it hosts itself for
-/// the duration of the command.
 enum ExecHost {
     Attached,
     SelfHosted { daemon: std::sync::Arc<bridged::Daemon>, accept_loop: std::thread::JoinHandle<()> },
@@ -471,14 +404,12 @@ impl ExecHost {
                 .shutting_down
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             let _ = accept_loop.join();
-            // Graceful shutdown stops any adapter this one-shot started.
             daemon.shutdown(bridged::DEFAULT_DRAIN_TIMEOUT);
         }
     }
 }
 
 fn connect_or_host(data_dir: &Path, budget: &Budget) -> Result<(ExecHost, DaemonClient), String> {
-    // A running daemon owns the directory: attach.
     if let Ok(endpoint) = Endpoint::for_data_dir(data_dir) {
         if let Ok(client) = DaemonClient::connect_with_timeout(
             &endpoint,
@@ -487,8 +418,6 @@ fn connect_or_host(data_dir: &Path, budget: &Budget) -> Result<(ExecHost, Daemon
             return Ok((ExecHost::Attached, client));
         }
     }
-    // Otherwise host the runtime one-shot. The lease arbitrates the race:
-    // losing it means someone else owns the directory — report who.
     let (daemon, listener) = bridged::Daemon::start(bridged::DaemonConfig {
         data_dir: data_dir.to_path_buf(),
         socket_path: None,
@@ -558,7 +487,6 @@ fn exec(args: &[String]) -> ExitCode {
     }
 }
 
-/// One method call, result on stdout.
 fn exec_method(
     client: &DaemonClient,
     method: &str,
@@ -584,25 +512,18 @@ fn exec_method(
     }
 }
 
-/// Whether a `turn.completed` event itself reports the turn as failed.
 fn completed_turn_failed(payload: &Value) -> bool {
     payload["status"].as_str() == Some("failed")
 }
 
-/// Whether an event is a trailing turn failure (providers may report failure
-/// after completing the turn).
 fn is_failure_event(payload: &Value) -> bool {
     payload["kind"].as_str() == Some("error") && payload["status"].as_str() == Some("failed")
 }
 
-/// Codex-exec style: create a chat, run one turn, stream its durable events
-/// as JSON lines until the turn completes.
 fn exec_turn(client: &DaemonClient, flags: &ExecFlags, budget: &Budget) -> Result<ExitCode, String> {
     let prompt = flags.prompt.as_deref().expect("checked in parse");
     let harness = flags.harness.as_deref().expect("checked in parse");
 
-    // The harness must be an available structured adapter — anything else
-    // fails after creating a stray session; fail before instead.
     let health = budget.call(client, MethodName::Health, None)?;
     let adapter = health["adapters"]
         .as_array()
@@ -647,8 +568,6 @@ fn exec_turn(client: &DaemonClient, flags: &ExecFlags, budget: &Budget) -> Resul
         return exec_turn_and_wait(client, &session_id, prompt, until, budget);
     }
 
-    // Subscribe from cursor 0 before starting, so nothing between start and
-    // first poll can be missed; the stream discards replayed duplicates.
     let mut events = SessionEventStream::new(client, session_id.clone(), 0)
         .map_err(|error| error.to_string())?;
     budget.call(client, MethodName::StartChat, Some(json!({"sessionId": session_id})))?;
@@ -666,8 +585,6 @@ fn exec_turn(client: &DaemonClient, flags: &ExecFlags, budget: &Budget) -> Resul
                     "sessionId": session_id,
                     "cursor": events.cursor(),
                 }));
-                // Best-effort domain interrupt for the still-running turn; a
-                // failure to interrupt is reported, not swallowed.
                 if let Err(error) = client.call_with_timeout(
                     MethodName::InterruptTurn,
                     Some(json!({"sessionId": session_id})),
@@ -686,9 +603,6 @@ fn exec_turn(client: &DaemonClient, flags: &ExecFlags, budget: &Budget) -> Resul
                     if completed_turn_failed(&event.payload) {
                         return finish_turn(&session_id, &events, "failed");
                     }
-                    // Some providers complete the turn, then report its
-                    // failure: drain a short grace window, then let the
-                    // session's own status settle it.
                     let grace = Instant::now() + FAILURE_GRACE;
                     while let Some(trailing) =
                         events.next(grace).map_err(|error| error.to_string())?
@@ -718,10 +632,6 @@ fn exec_turn(client: &DaemonClient, flags: &ExecFlags, budget: &Budget) -> Resul
     }
 }
 
-/// Emit the summary and translate the outcome to an exit code. The session is
-/// deliberately left alone: an attached daemon owns it (it appears in the app
-/// like any chat), and a self-hosted run stops adapters on shutdown — the
-/// interactive `stop_session` checkpoint flow is not a one-shot's business.
 fn finish_turn(
     session_id: &str,
     events: &SessionEventStream,
@@ -736,10 +646,6 @@ fn finish_turn(
     Ok(if status == "failed" { ExitCode::FAILURE } else { ExitCode::SUCCESS })
 }
 
-// --- learning run (unchanged behavior, re-homed off the Tauri crate) ----------
-
-// --- bench --------------------------------------------------------------------
-
 const BENCH_USAGE: &str = "bridge bench --json [--data-dir <dir>] [--workspace <id>] \
     (--candidates | --harness <id> --model <id> --budget-cents <n> [--effort <level>] [--limit <n>] [--timeout <secs>])";
 const BENCH_POLL: Duration = Duration::from_secs(1);
@@ -749,7 +655,6 @@ struct BenchFlags {
     data_dir: PathBuf,
     workspace: Option<String>,
     timeout: Duration,
-    /// Absent when only the candidates are wanted.
     start: Option<BenchStart>,
 }
 
@@ -823,7 +728,6 @@ fn bench(args: &[String]) -> ExitCode {
     })
 }
 
-/// What changed about each chat since `seen`, oldest first.
 fn bench_steps(detail: &Value, seen: &mut HashMap<String, Value>) -> Vec<Value> {
     let results = detail["results"].as_array().map(Vec::as_slice).unwrap_or_default();
     let mut steps = Vec::new();
@@ -869,7 +773,6 @@ fn bench_run(client: &DaemonClient, flags: &BenchFlags, budget: &Budget) -> Resu
         let detail = match budget.call(client, MethodName::BenchRun, Some(run.clone())) {
             Ok(detail) => detail,
             Err(message) => {
-                // Nobody is left to read the result, so stop paying for it.
                 return Err(match client.call_with_timeout(MethodName::CancelBench, Some(run), Duration::from_secs(10)) {
                     Ok(_) => message,
                     Err(cancel) => format!("{message} The benchmark may still be running: {cancel}"),
@@ -919,11 +822,6 @@ fn learning_run(args: &[String]) -> ExitCode {
     }
 }
 
-// --- tokens -------------------------------------------------------------------
-//
-// An offline report of the main-window tokens of each chat. It opens the
-// database read-only and never attaches to a daemon.
-
 const TOKENS_USAGE: &str = "bridge tokens [--database <path> | --data-dir <dir>] \
     [--cohort <orchestrator|direct> | --session <id>] [--since YYYY-MM-DD] [--top <n>] [--json]\n\
     Use --database <path> to report on a backup copy.\n\
@@ -937,7 +835,6 @@ struct TokensFlags {
     json: bool,
 }
 
-/// The value after `flag`, or a usage error.
 fn flag_value<'a>(iter: &mut std::slice::Iter<'a, String>, flag: &str) -> Result<&'a str, String> {
     iter.next()
         .map(String::as_str)
@@ -945,7 +842,6 @@ fn flag_value<'a>(iter: &mut std::slice::Iter<'a, String>, flag: &str) -> Result
         .ok_or_else(|| format!("{flag} needs a value"))
 }
 
-/// Parses the flags of `bridge tokens`. Each error is a usage error.
 fn parse_tokens_flags(args: &[String], today: NaiveDate) -> Result<TokensFlags, String> {
     let mut database: Option<PathBuf> = None;
     let mut options = ReportOptions {
@@ -1009,7 +905,6 @@ fn parse_tokens_flags(args: &[String], today: NaiveDate) -> Result<TokensFlags, 
     })
 }
 
-/// The output of `bridge tokens`, or an exit code and a message for stderr.
 fn run_tokens(args: &[String]) -> Result<String, (u8, String)> {
     let flags = parse_tokens_flags(args, token_report::utc_today())
         .map_err(|error| (2, format!("bridge tokens: {error}\nusage:\n  {TOKENS_USAGE}")))?;
@@ -1055,7 +950,6 @@ mod tests {
         parse_tokens_flags(&strings(list), today)
     }
 
-    /// A migrated store with one recent orchestrator chat and one worker.
     fn seeded_database() -> (tempfile::TempDir, String) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bridge.db");
@@ -1131,7 +1025,6 @@ mod tests {
         let (code, message) = run_tokens(&strings(&["--cohort", "worker"])).unwrap_err();
         assert_eq!(code, 2);
         assert!(message.contains(TOKENS_USAGE), "{message}");
-        // An unknown flag and a top of 0 are usage errors too.
         for args in [&["--cohort"][..], &["--verbose"], &["extra"], &["--top", "0"], &["--top", "many"], &["--session", "--bogus"], &["--database", "--json"]] {
             let (code, message) = run_tokens(&strings(args)).unwrap_err();
             assert_eq!(code, 2, "{args:?}");
@@ -1211,7 +1104,6 @@ mod tests {
         assert!(output.contains("\n| 1 | chat-a | claude | 42 | 30 |"), "{output}");
         assert!(!output.contains("worker-1"), "{output}");
         assert!(!output.contains("Secret"), "{output}");
-        // A report error exits 1 with the error text.
         let absent = dir.path().join("absent.db").to_string_lossy().into_owned();
         let (code, message) = run_tokens(&strings(&["--database", &absent])).unwrap_err();
         assert_eq!(code, 1);
@@ -1282,14 +1174,12 @@ mod tests {
 
     #[test]
     fn turn_failures_are_recognized_in_both_provider_shapes() {
-        // Codex: the completion itself carries the failed status.
         assert!(completed_turn_failed(&json!({
             "kind": "turn.completed", "status": "failed",
         })));
         assert!(!completed_turn_failed(&json!({
             "kind": "turn.completed", "status": "completed",
         })));
-        // Claude: completion first, failure as a trailing error event.
         assert!(is_failure_event(&json!({"kind": "error", "status": "failed"})));
         assert!(!is_failure_event(&json!({"kind": "error", "status": "recovered"})));
         assert!(!is_failure_event(&json!({"kind": "message.completed", "status": "failed"})));

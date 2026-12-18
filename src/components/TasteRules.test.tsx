@@ -154,7 +154,6 @@ describe("TasteRules", () => {
     await act(async () => { button(host!, "Save rule").click(); await flush(); });
     expect(add).toHaveBeenCalledWith({ scopeKey: "project:octo/repo", kind: "code_prefer", body: "Prefer early returns", pathGlobs: ["src/**", "tests/**"] });
 
-    // The repository and kind stay for the next rule; this one is for every repository.
     await act(async () => { button(host!, "New rule").click(); await flush(); });
     expect(host!.querySelector<HTMLInputElement>('[aria-label="Repository"]')!.value).toBe("octo/repo");
     await act(async () => { button(host!, "Review · don't raise").click(); await flush(); });
@@ -406,7 +405,6 @@ describe("TasteRules", () => {
       await mount();
       expect(draftButton()).toBeDefined();
       await act(async () => { draftButton()!.click(); await flush(); });
-      // A team admin drafts for their own team only, not the organization or another team.
       const choices = [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] [role="radio"]')].map(item => item.textContent);
       expect(choices).toEqual(["Platform · Acme"]);
     });

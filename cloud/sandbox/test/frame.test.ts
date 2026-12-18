@@ -1,8 +1,3 @@
-/**
- * A9: the sandbox Worker's relay page. Checks from `testing/feat-artifacts.md`
- * (A9 part 1 test plan, `frame.test.ts`). The relay's behavior in a browser is
- * covered by the Playwright suite; here, what the Worker answers.
- */
 import { describe, expect, it } from "vitest";
 import { FRAME_POLICY, relayDocument, relayScript } from "../../../shared/interactive/frame";
 import worker, { hostOrigins } from "../src/index";

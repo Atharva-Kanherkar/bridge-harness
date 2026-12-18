@@ -7,7 +7,6 @@ import sys
 import tempfile
 import unittest
 
-
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MODULE_PATH = ROOT / "scripts" / "smoke-packaged-macos-app.py"
 SPEC = importlib.util.spec_from_file_location("smoke_packaged_macos_app", MODULE_PATH)
@@ -15,7 +14,6 @@ SMOKE = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
 sys.modules[SPEC.name] = SMOKE
 SPEC.loader.exec_module(SMOKE)
-
 
 class PackagedMacOSSmokeTests(unittest.TestCase):
     def fixture_bundle(self, root: pathlib.Path) -> pathlib.Path:
@@ -190,7 +188,6 @@ class PackagedMacOSSmokeTests(unittest.TestCase):
             owner = data_dir / "owner.lock"
             with owner.open("r+b") as held:
                 fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                # BSD and Linux both report a second open description as busy.
                 self.assertFalse(SMOKE.owner_lease_is_free(owner))
                 fcntl.flock(held.fileno(), fcntl.LOCK_UN)
             self.assertTrue(SMOKE.owner_lease_is_free(owner))
@@ -223,7 +220,6 @@ class PackagedMacOSSmokeTests(unittest.TestCase):
         self.assertIn("tauri.macos-smoke.conf.json", build_script)
         self.assertNotIn("release-dmg.sh", build_script)
         self.assertNotIn("notarize-dmg.sh", build_script)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -20,7 +20,6 @@ describe("settings pages", () => {
     expect(canonicalSection("harnesses")).toBe("codingAgents");
     expect(canonicalSection("history")).toBe("import");
     expect(canonicalSection("keys")).toBe("keys");
-    // Browser clones are off, so they are not a settings page.
     expect(ALL_PAGES as string[]).not.toContain("clones");
   });
 

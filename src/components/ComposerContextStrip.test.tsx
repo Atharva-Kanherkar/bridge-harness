@@ -62,7 +62,6 @@ describe("ComposerContextStrip", () => {
     const strip = container.querySelector('[aria-label="Chat context"]')!;
     expect(strip.className).toContain("min-w-0");
     const named = [...strip.querySelectorAll("button")].filter(button => /max-w-\[(?:16|12)rem\]/.test(button.className));
-    // Project, branch and agent.
     expect(named).toHaveLength(3);
     for (const chip of named) {
       expect(chip.className.split(" ")).toContain("shrink");
@@ -76,7 +75,6 @@ describe("ComposerContextStrip", () => {
     expect(text).toContain("bridge-harness");
     expect(text).toContain("feat/cursor-sidebar-dev");
     expect(text).toContain("Work on branch");
-    // No agent is the default, so the chip is an icon with an accessible name.
     expect(text).not.toContain("No agent");
     expect(container.querySelector('[aria-label="Agent: None"]')).toBeTruthy();
     expect(text).not.toContain("This computer");
@@ -217,8 +215,6 @@ describe("ComposerContextStrip", () => {
     const firstBranch = () => document.querySelector<HTMLButtonElement>(
       '[role="menu"][aria-label="Branch"] [role="menuitemradio"]',
     );
-    // Focus moves on an animation frame. Wait for it rather than for a fixed
-    // 20ms, which a loaded CI runner can outlast.
     for (let tries = 0; tries < 50 && (!firstBranch() || document.activeElement !== firstBranch()); tries += 1) {
       await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
     }

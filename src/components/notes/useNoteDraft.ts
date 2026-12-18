@@ -1,9 +1,3 @@
-// Your words, as the editor holds them. The draft always knows the version it
-// came from (`base`): a save sends the full text with that seq and the core
-// merges it with anything that landed since, so an agent writing to the open
-// page never loses the person's typing, and the person never overwrites the
-// agent. One save is in flight at a time.
-
 import { useCallback, useEffect, useRef, useState, useLayoutEffect } from "react";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
@@ -12,7 +6,6 @@ import type { NotePage } from "../../types";
 import { useLatest } from "../../useLatest";
 
 export const AUTOSAVE_MS = 800;
-/** On a live page someone else is waiting for the words. */
 export const AUTOSAVE_LIVE_MS = 150;
 
 export type DraftStatus = "saved" | "unsaved" | "saving";
@@ -20,13 +13,9 @@ export type DraftStatus = "saved" | "unsaved" | "saving";
 export interface NoteDraft {
   text: string;
   status: DraftStatus;
-  /** The page changed under unsaved typing; the typing merges on save. */
   changedUnderneath: boolean;
   setText: (text: string) => void;
-  /** Save now, and resolve once everything typed so far is stored: the save in
-   *  flight, then whatever was typed during it. False when a save failed. */
   flush: () => Promise<boolean>;
-  /** A fresh read of the page: adopted unless the person has unsaved typing. */
   load: (page: NotePage) => void;
 }
 
@@ -42,8 +31,6 @@ export function useNoteDraft(initial: NotePage, onSaved: (page: NotePage) => voi
   const [changedUnderneath, setChangedUnderneath] = useState(false);
   const callbacks = useLatest({ onSaved, onError });
   const delay = useLatest(live ? AUTOSAVE_LIVE_MS : AUTOSAVE_MS);
-  // The autosave timer reschedules the newest `save`, which is built below
-  // from `saveOnce`; it is synced after each commit, like `useLatest`.
   const saveRef = useRef<() => Promise<boolean>>(() => Promise.resolve(true));
 
   const show = useCallback((next: string) => { draft.current = next; setTextState(next); }, []);
@@ -55,8 +42,6 @@ export function useNoteDraft(initial: NotePage, onSaved: (page: NotePage) => voi
     try {
       await bridgeApi.editNotePage({ id, text: sent, baseSeq: base.current.seq, allowDeletingChildren: true });
       const page = await bridgeApi.readNotePage(id);
-      // Typing that happened during the round trip came from `sent`, which the
-      // core never stored as a version; replay it onto the merged text.
       const next = draft.current === sent ? page.markdown : rebaseDraft(sent, draft.current, page.markdown).text;
       base.current = { text: page.markdown, seq: page.seq };
       show(next);
@@ -85,8 +70,6 @@ export function useNoteDraft(initial: NotePage, onSaved: (page: NotePage) => voi
   useLayoutEffect(() => { saveRef.current = save; });
 
   const flush = useCallback(async (): Promise<boolean> => {
-    // A save can end with newer typing still pending; keep going until the
-    // stored text is the text on screen.
     while (inflight.current || draft.current !== base.current.text) {
       if (!(await save())) return false;
     }
@@ -103,7 +86,6 @@ export function useNoteDraft(initial: NotePage, onSaved: (page: NotePage) => voi
   }, [save, delay]);
 
   const load = useCallback((page: NotePage) => {
-    // Only newer versions: a late read of an older one must not roll back.
     if (page.note.id !== id || saving.current || page.seq <= base.current.seq) return;
     if (draft.current === base.current.text) {
       base.current = { text: page.markdown, seq: page.seq };
@@ -114,7 +96,6 @@ export function useNoteDraft(initial: NotePage, onSaved: (page: NotePage) => voi
     if (page.markdown !== base.current.text) setChangedUnderneath(true);
   }, [id, show]);
 
-  // Leaving the page (or the screen) saves what was typed.
   useEffect(() => () => {
     clearTimeout(timer.current);
     if (!saving.current && draft.current !== base.current.text) {

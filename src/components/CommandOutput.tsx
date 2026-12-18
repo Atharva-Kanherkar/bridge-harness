@@ -13,16 +13,8 @@ import { Button } from "@/components/ui/button";
 import { Tip } from "@/components/ui/tooltip";
 import { SkeletonDot } from "@/components/ui/skeleton";
 
-// A shell call, opened: the steps it chained, its output drawn when Bridge
-// knows the shape, and the command and raw output exactly as they ran. The
-// row above it already says what the call was for; this is the evidence.
-
 const GitHubMark = CONNECTOR_LOGOS.github;
 
-// The row is achromatic on purpose: the tool glyph identifies the action, and
-// colour is left to the things that carry meaning: diffstats and failures.
-// Brand marks (git, GitHub, a connector) are identity, not decoration, and
-// render in `currentColor`.
 const TOOL_ICON: Record<ToolGlyph, ReactNode> = {
   pencil: <Pencil size={12}/>,
   "file-plus": <FilePlus2 size={12}/>,
@@ -41,8 +33,6 @@ const TOOL_ICON: Record<ToolGlyph, ReactNode> = {
   mcp: <Wrench size={12}/>,
 };
 
-/// A call's icon: its glyph, or for an MCP call the server's connector logo
-/// when Bridge knows one.
 export function toolIcon(call: { glyph: ToolGlyph; server?: string }): ReactNode {
   if (call.glyph === "mcp" && call.server) {
     const Logo = logoForMcpServer(call.server);
@@ -53,8 +43,6 @@ export function toolIcon(call: { glyph: ToolGlyph; server?: string }): ReactNode
 
 const CHIP = "inline-flex shrink-0 items-center rounded-full border border-border px-1.5 py-px text-micro leading-4 text-muted-foreground";
 
-/// What a shell command does to the machine, as a neutral outlined chip. It is
-/// a fact to scan for, not an alarm, so it never takes a colour.
 export function EffectChip({ effect, className }: { effect: CommandEffect; className?: string }) {
   return <span data-effect={effect} className={cn(CHIP, className)}>{EFFECT_LABEL[effect]}</span>;
 }
@@ -78,8 +66,6 @@ export function CappedOutput({ text, className }: { text: string; className?: st
   );
 }
 
-/// A command the way a terminal shows one: a `❯` prompt line carrying what ran,
-/// and the output dimmed a step below it on the code ground.
 export function TerminalBlock({ command, output }: { command?: string; output?: string }) {
   return <div className="select-text bg-code font-mono text-meta leading-relaxed">
     {command && <div className="flex gap-2 px-3.5 pb-1 pt-2.5">
@@ -90,9 +76,6 @@ export function TerminalBlock({ command, output }: { command?: string; output?: 
   </div>;
 }
 
-/// The steps a command chained, numbered in the order they run. The plumbing
-/// each one carried (`2>/dev/null`, `| head -50`) is a note, not a word of the
-/// command the reader has to parse.
 function StepsList({ steps, live }: { steps: CommandStep[]; live: boolean }) {
   return <ol data-command-steps className="grid py-1">
     {steps.map((step, index) => (
@@ -117,18 +100,12 @@ function StepsList({ steps, live }: { steps: CommandStep[]; live: boolean }) {
 type View = "steps" | "rendered" | "output";
 const VIEW_LABEL: Record<View, string> = { steps: "Steps", rendered: "Rendered", output: "Output" };
 
-/// A shell call's body. One view is just that view; more than one is a tab
-/// bar, opening on the most readable: drawn output, else the steps, else the
-/// terminal. The command and its raw output are always one tab away.
 export function CommandPanel({ call, live }: { call: ToolCallDisplay; live: boolean }) {
-  // Detected only while the panel is open: never at ingestion, never per delta
-  // for a row nobody is looking at.
   const structured = useMemo(() => detectStructuredOutput(call.command, call.output), [call.command, call.output]);
   const steps = call.steps && call.steps.length > 1 ? call.steps : undefined;
   const views: View[] = [...(steps ? ["steps" as const] : []), ...(structured ? ["rendered" as const] : []), "output"];
   const [chosen, setChosen] = useState<View | null>(null);
   const active: View = chosen && views.includes(chosen) ? chosen : structured ? "rendered" : steps ? "steps" : "output";
-  // A diff read through the shell (`git diff`) still reads best as a diff.
   const diff = call.verb !== "run" && !!call.output && looksLikeDiff(call.output);
   const output = diff
     ? <PatchView patch={call.output ?? ""} path={call.path ?? ""} className="max-h-[320px] px-1" foldAfterHunks={2}/>
@@ -156,8 +133,6 @@ export function CommandPanel({ call, live }: { call: ToolCallDisplay; live: bool
   </div>;
 }
 
-/* ── Drawn output ─────────────────────────────────────────────────────── */
-
 function StructuredView({ structured }: { structured: StructuredOutput }) {
   return <div data-structured={structured.kind} className="max-h-[520px] overflow-auto">
     {structured.truncated && <p className="px-4 pt-3 text-caption text-muted-foreground">Output was cut off; showing what arrived.</p>}
@@ -168,8 +143,6 @@ function StructuredView({ structured }: { structured: StructuredOutput }) {
   </div>;
 }
 
-/// The dot a state wears: green for open or passing, red for closed or
-/// failing, the ink colour for merged or done, muted for anything else.
 function StateBadge({ state, draft }: { state?: string; draft?: boolean }) {
   if (!state && !draft) return null;
   const word = draft ? "draft" : state!.toLowerCase().replaceAll("_", " ");
@@ -186,7 +159,6 @@ function Section({ label, children }: { label: string; children: ReactNode }) {
 
 const SHOWN_FILES = 6;
 
-/// `CHANGES_REQUESTED` → "Changes requested".
 function sentence(word: string): string {
   const spaced = word.toLowerCase().replaceAll("_", " ");
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
@@ -271,8 +243,6 @@ function ListView({ data }: { data: unknown }) {
     </li>)}
   </ul>;
 }
-
-/* ── JSON tree ────────────────────────────────────────────────────────── */
 
 const SHOWN_ENTRIES = 200;
 const SHOWN_CHARS = 4000;

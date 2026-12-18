@@ -14,7 +14,6 @@
           "type": "string"
         },
         "note": {
-          "description": "One line for the person: what comes over, or why not yet.",
           "type": [
             "string",
             "null"
@@ -27,11 +26,9 @@
           "type": "array"
         },
         "supported": {
-          "description": "Bridge can import this tool's own data today.",
           "type": "boolean"
         },
         "tool": {
-          "description": "Bundle tool id: `claude_code`, `codex`, `opencode`, `conductor`, `t3code`, `orca`, `superset`.",
           "type": "string"
         }
       },
@@ -46,11 +43,9 @@
       "type": "object"
     },
     "ImportSourceCounts": {
-      "description": "What `imports/detect_import_sources` found for one tool. Detection takes no parameters and is read-only: it lists folders and counts files, and never opens a database or a transcript.",
       "properties": {
         "background": {
           "default": 0,
-          "description": "Sessions that ran in a temporary folder: SDK probes and background runs, not chats a person had. Listed, but not selected by default.",
           "format": "uint64",
           "minimum": 0.0,
           "type": "integer"

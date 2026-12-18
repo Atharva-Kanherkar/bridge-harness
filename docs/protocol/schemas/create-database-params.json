@@ -7,7 +7,6 @@
       "additionalProperties": false,
       "properties": {
         "dateBucket": {
-          "description": "Dates only: `day`, `week` or `month`.",
           "type": [
             "string",
             "null"
@@ -24,7 +23,6 @@
     },
     "NoteOptionInput": {
       "additionalProperties": false,
-      "description": "An option in a property being added or an options list being replaced.",
       "properties": {
         "color": {
           "default": null,
@@ -35,7 +33,6 @@
         },
         "group": {
           "default": null,
-          "description": "Status only: `todo`, `inProgress` or `done`.",
           "type": [
             "string",
             "null"
@@ -43,7 +40,6 @@
         },
         "id": {
           "default": null,
-          "description": "An existing option's id; absent for a new option.",
           "type": [
             "string",
             "null"
@@ -83,7 +79,6 @@
         },
         "relation": {
           "default": null,
-          "description": "A relation's target database id.",
           "type": [
             "string",
             "null"
@@ -103,11 +98,9 @@
       "additionalProperties": false,
       "properties": {
         "direction": {
-          "description": "`asc` or `desc`.",
           "type": "string"
         },
         "property": {
-          "description": "A property id or a system property (`title`, `kind`, `state`, …).",
           "type": "string"
         }
       },
@@ -119,7 +112,6 @@
     },
     "NoteViewInput": {
       "additionalProperties": false,
-      "description": "A view to save. Without `id` it is created; with one it is replaced.",
       "properties": {
         "dateProperty": {
           "default": null,
@@ -192,7 +184,6 @@
     },
     "NoteViewProperty": {
       "additionalProperties": false,
-      "description": "How a view shows one property.",
       "properties": {
         "id": {
           "type": "string"
@@ -215,7 +206,6 @@
       "type": "object"
     }
   },
-  "description": "Make a database. With no properties it gets a Status; with no views, one table.",
   "properties": {
     "parentId": {
       "default": null,
@@ -243,7 +233,6 @@
     },
     "views": {
       "default": null,
-      "description": "First views. They may name the properties being created, and their options, by name: the ids are made in the same write.",
       "items": {
         "$ref": "#/definitions/NoteViewInput"
       },

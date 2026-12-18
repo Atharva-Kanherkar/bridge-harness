@@ -1,5 +1,3 @@
-//! Workspace-local operational limits. Write-scope and independent verification
-//! remain policy invariants, not settings a user can accidentally disable.
 use crate::{policy::PolicyConfig, BridgeError};
 use bridge_protocol::messages::WorkerSettings;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -25,10 +23,6 @@ pub fn policy(db: &Connection, workspace: &str) -> Result<PolicyConfig, BridgeEr
         max_automatic_retries: usize::from(settings.automatic_retry), ..PolicyConfig::default() })
 }
 
-/// A stored limit of `0` is "no limit", the default: workers are separate
-/// processes in their own sandboxes or worktrees, so nothing about correctness
-/// needs a count cap. Writer conflicts and write scope are policy invariants
-/// enforced elsewhere, not by this number.
 pub const fn limit(stored: usize) -> usize {
     if stored == 0 { usize::MAX } else { stored }
 }

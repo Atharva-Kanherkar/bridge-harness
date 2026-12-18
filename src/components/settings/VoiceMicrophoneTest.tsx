@@ -8,7 +8,6 @@ import { SettingsBlockRow, TextButton } from "./kit";
 import { Textarea } from "@/components/ui/textarea";
 import { useLatest } from "../../useLatest";
 
-/** Uses production capture and transcription, without creating or sending a chat. */
 export function VoiceMicrophoneTest({
   onActiveChange,
   provider = "local",
@@ -56,9 +55,6 @@ export function VoiceMicrophoneTest({
     if (previousState.current === voice.state) return;
     previousState.current = voice.state;
     const focused = document.activeElement;
-    // Pointer presses prevent focus, while keyboard holds must keep button focus.
-    // Disabling the stop button can also blur it during finalization.
-    // Restore the transcript without stealing unrelated settings focus.
     if (focused === document.body || (!voice.active && container.current?.contains(focused) && focused?.hasAttribute("data-voice-control"))) {
       input.current?.focus({ preventScroll: true });
     }

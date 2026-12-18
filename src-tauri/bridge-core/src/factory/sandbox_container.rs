@@ -1,21 +1,3 @@
-//! The container sandbox provider: Docker or Podman, through the CLI.
-//!
-//! Each sandbox gets three things, all labelled `dev.bridge.factory.sandbox`:
-//!
-//! - an `--internal` network, which has no route out;
-//! - a forwarder sidecar (a pinned socat image) on that network and the
-//!   default one, relaying TCP from `egress:3128` to Bridge's egress proxy;
-//! - the task container, from the snapshot image, on the internal network
-//!   only, as uid 1000 with every capability dropped and no mounts.
-//!
-//! So the task's only way out is the proxy, which decides every connection,
-//! and its git remote is the proxy's gateway, which holds the token. A direct
-//! connection to any address fails for want of a route.
-//!
-//! Snapshots are images tagged and labelled by their key digest. A build
-//! runs on the same kind of network, with egress limited to the recipe's
-//! registries, and is committed as the snapshot.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr};
@@ -40,17 +22,11 @@ use super::sandbox::{
 
 pub const LABEL_SANDBOX: &str = "dev.bridge.factory.sandbox";
 pub const LABEL_SNAPSHOT: &str = "dev.bridge.factory.snapshot";
-/// Which Bridge started a sandbox. Orphan reaping only touches its own, so
-/// two Bridges on one engine never remove each other's live sandboxes.
 pub const LABEL_INSTANCE: &str = "dev.bridge.factory.instance";
-/// socat 1.8.1.3, the multi-arch index. Pinned: the forwarder sees every
-/// byte a sandbox sends.
 pub const DEFAULT_FORWARDER_IMAGE: &str =
     "alpine/socat:1.8.1.3@sha256:0e7fa20211dba39c1759e602901c4b0121a17ab626cdce7f2c001ad73a5f6771";
 pub const ENGINE_ENV: &str = "BRIDGE_FACTORY_CONTAINER_ENGINE";
-/// The port the forwarder listens on inside the sandbox network.
 pub const EGRESS_PORT: u16 = 3128;
-/// The forwarder's name on the sandbox network.
 pub const EGRESS_ALIAS: &str = "egress";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,7 +43,6 @@ impl Engine {
         }
     }
 
-    /// How a container reaches the host.
     pub fn host_alias(self) -> &'static str {
         match self {
             Self::Docker => "host.docker.internal",
@@ -76,7 +51,6 @@ impl Engine {
     }
 }
 
-/// One CLI invocation.
 pub struct CliCall<'a> {
     pub args: Vec<String>,
     pub stdin: Option<&'a [u8]>,
@@ -84,7 +58,6 @@ pub struct CliCall<'a> {
     pub max_output: usize,
 }
 
-/// The container engine's CLI. Tests substitute a recorder.
 pub trait ContainerCli: Send + Sync {
     fn engine(&self) -> Engine;
     fn run(&self, call: CliCall<'_>) -> std::io::Result<ProcessOutput>;
@@ -96,8 +69,6 @@ pub struct ProcessCli {
 }
 
 impl ProcessCli {
-    /// `BRIDGE_FACTORY_CONTAINER_ENGINE` (`docker`, `podman` or a path),
-    /// else `docker` on `PATH`, else `podman`.
     pub fn detect(read: impl Fn(&str) -> Option<String>) -> Option<Self> {
         let pick = |program: PathBuf| {
             let name = program.file_name().map(|name| name.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
@@ -126,7 +97,6 @@ impl ContainerCli for ProcessCli {
 #[derive(Debug, Clone)]
 pub struct ContainerConfig {
     pub forwarder_image: String,
-    /// The egress proxy's port on the host.
     pub proxy_port: u16,
     pub uid: u32,
     pub memory: String,
@@ -135,14 +105,9 @@ pub struct ContainerConfig {
     /// Where the git gateway forwards: `https://github.com`.
     pub git_upstream: String,
     pub exec_output_bytes: usize,
-    /// Housekeeping calls (create, rm, inspect).
     pub cli_timeout: Duration,
-    /// The snapshot install step.
     pub build_timeout: Duration,
-    /// How deep the task checkout fetches.
     pub fetch_depth: u32,
-    /// This Bridge's [`LABEL_INSTANCE`] value: stable across restarts so a
-    /// restart reaps what a crash left behind.
     pub instance: String,
 }
 
@@ -170,8 +135,6 @@ struct CacheEntry {
     last_used: u64,
 }
 
-/// Least-recently-used snapshot tags. The engine's image store is the truth
-/// for what exists; this only orders eviction.
 struct SnapshotCache {
     capacity: usize,
     clock: u64,
@@ -188,7 +151,6 @@ impl SnapshotCache {
         }
     }
 
-    /// Drop the least recently used tags beyond capacity, never one in use.
     fn evict(&mut self, in_use: &BTreeSet<String>) -> Vec<String> {
         let mut evicted = Vec::new();
         while self.entries.len() > self.capacity {
@@ -221,7 +183,6 @@ pub struct ContainerSandboxProvider {
     live: Mutex<BTreeMap<String, LiveContainer>>,
 }
 
-/// The names one sandbox's pieces go by.
 pub fn names(id: &str) -> (String, String, String) {
     (format!("bridge-fx-{id}"), format!("bridge-fx-{id}-egress"), format!("bridge-fx-{id}-net"))
 }
@@ -230,7 +191,6 @@ fn strings(parts: &[&str]) -> Vec<String> {
     parts.iter().map(ToString::to_string).collect()
 }
 
-/// A base ref git will take as a ref, not an option.
 fn valid_base_ref(base: &str) -> bool {
     !base.is_empty()
         && base.len() <= 200
@@ -244,10 +204,6 @@ fn already_gone(output: &ProcessOutput) -> bool {
     stderr.contains("no such") || stderr.contains("not found") || stderr.contains("does not exist")
 }
 
-/// Where the egress proxy must listen for the forwarder to reach it:
-/// loopback when the engine runs in a VM (Docker Desktop, a Podman machine),
-/// the default bridge's gateway for Docker on Linux. Rootless Podman on
-/// Linux reaches the host through pasta, which Bridge does not drive yet.
 pub fn proxy_bind_address(cli: &dyn ContainerCli) -> Result<IpAddr, SandboxError> {
     if !cfg!(target_os = "linux") {
         return Ok(IpAddr::V4(Ipv4Addr::LOCALHOST));
@@ -280,8 +236,6 @@ impl ContainerSandboxProvider {
         self.live.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect()
     }
 
-    /// How many snapshot images the engine holds for Bridge, and how many
-    /// the cache keeps before evicting.
     pub fn snapshot_counts(&self) -> (usize, usize) {
         self.load_cache();
         let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
@@ -309,8 +263,6 @@ impl ContainerSandboxProvider {
         }
     }
 
-    /// Pull `image` unless it is already present. Pulls get the build
-    /// timeout, not the housekeeping one: a first pull can be slow.
     fn ensure_image(&self, image: &str) -> Result<(), SandboxError> {
         let present = self.housekeeping(vec!["image".into(), "inspect".into(), "--format".into(), "{{.Id}}".into(), image.to_string()])?;
         if present.success() {
@@ -326,7 +278,6 @@ impl ContainerSandboxProvider {
         }
     }
 
-    /// Flags every container this provider starts carries.
     pub fn hardening(&self) -> Vec<String> {
         let mut flags = strings(&["--cap-drop", "ALL", "--security-opt", "no-new-privileges"]);
         flags.extend(["--pids-limit".into(), self.config.pids_limit.to_string(), "--memory".into(), self.config.memory.clone()]);
@@ -346,8 +297,6 @@ impl ContainerSandboxProvider {
         ]
     }
 
-    /// The environment a sandbox container starts with. Nothing else from the
-    /// host reaches it: the CLI passes only what `-e` names.
     fn sandbox_env(id: &str, pass: &str) -> Vec<String> {
         let proxy = format!("http://{id}:{pass}@{EGRESS_ALIAS}:{EGRESS_PORT}");
         let mut env = Vec::new();
@@ -356,7 +305,6 @@ impl ContainerSandboxProvider {
             ("HTTP_PROXY", proxy.as_str()),
             ("https_proxy", proxy.as_str()),
             ("http_proxy", proxy.as_str()),
-            // The gateway is spoken to directly, not through the proxy.
             ("NO_PROXY", EGRESS_ALIAS),
             ("no_proxy", EGRESS_ALIAS),
             ("GIT_TERMINAL_PROMPT", "0"),
@@ -368,8 +316,6 @@ impl ContainerSandboxProvider {
         env
     }
 
-    /// Create the internal network and the forwarder, and register the
-    /// proxy grant.
     fn open_network(&self, id: &str, run: &str, task: &str, grant: SandboxGrant) -> Result<(), SandboxError> {
         let (_, sidecar, network) = names(id);
         let mut create = strings(&["network", "create", "--internal"]);
@@ -399,8 +345,6 @@ impl ContainerSandboxProvider {
         Ok(())
     }
 
-    /// Remove a sandbox's containers and network. Missing pieces count as
-    /// removed.
     fn remove_pieces(&self, id: &str) -> Vec<String> {
         let (container, sidecar, network) = names(id);
         let mut failures = Vec::new();
@@ -432,8 +376,6 @@ impl ContainerSandboxProvider {
         args
     }
 
-    /// Run a step inside a container and require success. Output is
-    /// scrubbed before it can land in an error.
     fn step(&self, container: &str, argv: &[&str], timeout: Duration, redactor: &Redactor) -> Result<ProcessOutput, SandboxError> {
         let argv: Vec<String> = strings(argv);
         let output = self.call(self.exec_args(container, &BTreeMap::new(), WORKSPACE, &argv), None, timeout, 1024 * 1024)?;
@@ -480,8 +422,6 @@ impl ContainerSandboxProvider {
         self.live.lock().unwrap_or_else(PoisonError::into_inner).get(&handle.id).map(|live| live.redactor.clone()).ok_or_else(|| SandboxError::NotFound(handle.id.clone()))
     }
 
-    // -- snapshots --------------------------------------------------------
-
     fn load_cache(&self) {
         if self.cache.lock().unwrap_or_else(PoisonError::into_inner).loaded {
             return;
@@ -494,7 +434,6 @@ impl ContainerSandboxProvider {
         if let Some(listed) = listed {
             for tag in String::from_utf8_lossy(&listed.stdout).lines().map(str::trim).filter(|tag| tag.starts_with("bridge-factory-snapshot:")) {
                 if !cache.entries.iter().any(|entry| entry.tag == tag) {
-                    // Found on disk: older than anything used this session.
                     cache.entries.push(CacheEntry { tag: tag.to_string(), last_used: 0 });
                 }
             }
@@ -502,7 +441,6 @@ impl ContainerSandboxProvider {
         cache.loaded = true;
     }
 
-    /// The image id of `tag` if it is the snapshot for `digest`.
     fn inspect_snapshot(&self, tag: &str, digest: &str) -> Result<Option<String>, SandboxError> {
         let format = format!("{{{{.Id}}}} {{{{index .Config.Labels \"{LABEL_SNAPSHOT}\"}}}}");
         let output = self.housekeeping(vec!["image".into(), "inspect".into(), "--format".into(), format, tag.to_string()])?;
@@ -596,8 +534,6 @@ impl ContainerSandboxProvider {
             .ok_or_else(|| SandboxError::Runtime("the committed snapshot could not be inspected".into()))
     }
 
-    /// Remove labelled containers and networks no live sandbox owns, as a
-    /// crash leaves them. Returns how many pieces were removed.
     pub fn reap_orphans(&self) -> Result<usize, SandboxError> {
         let live: BTreeSet<String> = self.live_ids().into_iter().collect();
         let owner = |name: &str| -> Option<String> {
@@ -778,7 +714,6 @@ impl SandboxProvider for ContainerSandboxProvider {
         let id = new_sandbox_id()?;
         let pass = random_hex(32)?;
         let redactor = Arc::new(Redactor::for_sandbox(&id, &pass, secrets.git_token.as_deref()));
-        // Count the image in use before it boots, so eviction cannot race it.
         self.live.lock().unwrap_or_else(PoisonError::into_inner).insert(
             id.clone(),
             LiveContainer { image: snapshot.image.clone(), redactor: redactor.clone(), token: secrets.git_token.clone() },
@@ -792,7 +727,6 @@ impl SandboxProvider for ContainerSandboxProvider {
             created_at: Utc::now(),
         };
         if let Err(error) = self.prepare_inner(&id, &pass, task, secrets, egress, &redactor) {
-            // Whatever started is removed and the token revoked.
             self.teardown(&handle).ok();
             return Err(error);
         }
@@ -921,8 +855,6 @@ impl SandboxProvider for ContainerSandboxProvider {
     }
 }
 
-/// Regular files from a `cp ... -` tar stream. Links and anything that is
-/// not a file or directory are refused; sizes are bounded.
 pub fn read_artifact_tar(bytes: &[u8], total: &mut u64) -> Result<Vec<(String, Vec<u8>)>, SandboxError> {
     let refused = |reason: String| SandboxError::invalid("invalid_artifact_path", reason);
     let mut archive = tar::Archive::new(bytes);

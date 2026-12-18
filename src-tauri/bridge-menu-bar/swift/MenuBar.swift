@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-// Owns native presentation only. AppKit retains the status item until destroy;
-// Rust supplies data and handles all outward actions through the callback.
 private var controller: MenuBarController?
 
 final class ModelBreakdownMenu: NSObject, NSMenuDelegate {
@@ -21,9 +19,6 @@ final class ModelBreakdownMenu: NSObject, NSMenuDelegate {
     }
 
     func update() {
-        // Cancelling a child NSMenu also ends its parent's tracking session.
-        // Keep the open child intact; menuNeedsUpdate reads the latest state on
-        // its next open. No menu structure changes from open/close callbacks.
         guard !tracking else { return }
         item.isEnabled = !state.showingOverview && state.presentation.selectedUsage != nil && state.presentation.settings.showTokens
         guard !parentTracking else { return }
@@ -75,7 +70,6 @@ final class MenuController: NSObject, NSMenuDelegate {
     let item: NSStatusItem
     let menu = NSMenu()
     let callback: @convention(c) (Int32) -> Void
-    // A detached custom view must never reveal NSMenuItem's default title.
     let card = MenuCardItem(title: "", action: nil, keyEquivalent: "")
     let refresh = NSMenuItem(title: "Refresh usage", action: #selector(refreshUsage), keyEquivalent: "r")
     let refreshOptions = NSMenu(title: "Refresh interval")
@@ -145,7 +139,6 @@ final class MenuController: NSObject, NSMenuDelegate {
     }
 
     static func templateIcon() -> NSImage {
-        // The embedded foreground uses the same vector as the app icon.
         let image = NSImage(data: Data(BridgeIconArtwork.svg.utf8))!
         image.size = NSSize(width: 18, height: 18)
         image.isTemplate = true
@@ -246,7 +239,6 @@ final class MenuController: NSObject, NSMenuDelegate {
                 refreshOptions.items[index].state = presentation.settings.refreshSeconds == seconds ? .on : .off
             }
         }
-        // Avoid structural changes during menu tracking; data updates in place.
         if !tracking { rebuildCard() }
         else if let scroll = card.view as? MenuCardScrollView {
             if providerChanged || usageAvailabilityChanged {
@@ -285,13 +277,9 @@ final class MenuController: NSObject, NSMenuDelegate {
     @objc func refreshUsage() { callback(1) }
     @objc func changeRefreshInterval(_ sender: NSMenuItem) { callback(Int32(sender.tag)) }
     func openSettingsFromCard() {
-        // A SwiftUI button inside a hosted menu view does not end AppKit's
-        // tracking session automatically. Dismiss it before Bridge activates
-        // the Settings window, matching CodexBar's hosted-action boundary.
         menu.cancelTrackingWithoutAnimation()
         callback(2)
     }
-    // Unread chats are listed in Bridge, so their row in the card opens it.
     func openBridgeFromCard() {
         menu.cancelTrackingWithoutAnimation()
         callback(3)
@@ -311,8 +299,6 @@ public func createMenuBar(_ callback: @escaping @convention(c) (Int32) -> Void) 
 
 @_cdecl("bridge_menu_bar_update")
 public func updateMenuBar(_ bytes: UnsafePointer<UInt8>, _ count: Int) -> Bool {
-    // Thirty days of model-level history across four providers can exceed the
-    // old 1 MiB quota-only snapshot. Keep an explicit bound for the expanded UI.
     guard Thread.isMainThread, let controller = controller, count >= 0, count <= 8_388_608,
           let value = try? JSONDecoder().decode(Presentation.self, from: Data(bytes: bytes, count: count)),
           value.settings.schemaVersion == 1, value.usage == nil || value.usage?.schemaVersion == 1,
@@ -324,8 +310,6 @@ public func updateMenuBar(_ bytes: UnsafePointer<UInt8>, _ count: Int) -> Bool {
 @_cdecl("bridge_menu_bar_show")
 public func showMenuBar() {
     guard Thread.isMainThread else { return }
-    // An explicit Open Meter action can temporarily reveal a hidden item;
-    // dismissal restores the saved visibility preference.
     controller?.show()
 }
 

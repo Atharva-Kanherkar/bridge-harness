@@ -6,9 +6,6 @@ import type { SessionChangesResult, Workspace, WorkspaceChangesResult, Workspace
 import { CHANGES_POLL_MS, ChangesPanel, STATS_REFRESH_DEBOUNCE_MS, sameChangeset, sinceLabel } from "./ChangesPanel";
 import { bridgeApi } from "../api";
 
-// Contracts: testing/feat-dock-changes.md §1–§4 and
-// testing/fix-issue-191-changes-audit.md §Unit Tests.
-
 const workspace = (overrides: Partial<Workspace> = {}): Workspace => ({
   id: "demo-1",
   projectId: "demo-project",
@@ -330,8 +327,6 @@ describe("ChangesPanel in the dock", () => {
   });
 
   it("re-reads the changeset on a slow clock while on screen", async () => {
-    // An agent rewriting an already-changed line leaves the stats identical,
-    // so the drift signal alone never refreshed the diff.
     vi.useFakeTimers();
     const spy = vi.spyOn(bridgeApi, "workspaceChanges").mockResolvedValue(changesResult([fileChange("a.ts")]));
     await act(async () => { root.render(<ChangesPanel workspace={workspace()} visible />); });

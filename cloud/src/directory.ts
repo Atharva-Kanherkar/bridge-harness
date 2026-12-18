@@ -10,12 +10,6 @@ import {
 } from "./policy";
 import type { DisplayHints } from "./validate";
 
-/**
- * Directory reads and writes in D1. Access is decided here, by membership,
- * on every request: no query reaches an owner's records except through a
- * membership row for the calling person.
- */
-
 export interface Person {
   id: string;
   email: string | null;
@@ -33,12 +27,7 @@ export interface OwnerView {
   role: "org_owner" | "org_admin" | "team_admin" | "member";
   parent_owner_id?: string;
   workos_organization_id?: string;
-  /** On `org` owners: the organization's policy, so devices learn it each pass. */
   policy?: PublicPolicy;
-  /**
-   * On `org` owners: what the organization records of the calling person's
-   * agent work, after their teams' ceilings. Level 0 for a guest.
-   */
   telemetry?: EffectiveTelemetry;
 }
 
@@ -52,16 +41,10 @@ export interface Device {
   revoked_at: string | null;
 }
 
-/** A device as the API shows it: no owner id, no session id. */
 export type DeviceView = Omit<Device, "person_id" | "session_id">;
 
-/** How often `last_seen_at` is refreshed at most. */
 const LAST_SEEN_INTERVAL_MS = 5 * 60 * 1000;
 
-/**
- * Rule 3: an owner inside an organization is visible only to a person who is
- * also a member of that organization's own owner. `?1` is the person.
- */
 const VISIBLE_OWNER = `
   o.deleted_at IS NULL
   AND (
@@ -83,11 +66,6 @@ export function newOrgId(): string {
   return `org_${crypto.randomUUID().replace(/-/g, "")}`;
 }
 
-/**
- * Upsert the person and, on their first call, give them a personal owner with
- * them as its only member. D1 runs a batch as one transaction and serializes
- * writes, so two first calls at once still create exactly one owner.
- */
 export async function ensurePersonAndOwner(
   db: D1Database,
   personId: string,
@@ -99,7 +77,6 @@ export async function ensurePersonAndOwner(
     upsertPerson(db, personId, hints, now),
     db
       .prepare(
-        // A person the organization manages gets their own space inside it.
         `INSERT INTO owners (id, kind, name, org_id, created_at)
          SELECT ?1, 'person', 'Personal', (SELECT managed_org_id FROM persons WHERE id = ?3), ?2
          WHERE NOT EXISTS (
@@ -118,7 +95,6 @@ export async function ensurePersonAndOwner(
   ]);
 }
 
-/** Hints overwrite only the fields they carry. */
 function upsertPerson(
   db: D1Database,
   personId: string,
@@ -175,8 +151,6 @@ export async function listOwners(db: D1Database, personId: string): Promise<Owne
         parent_kind: string | null;
       }
     >();
-  // Each organization's teams this person is in, with the teams those sit in:
-  // a parent team's ceiling covers its sub-teams.
   const teamsByOrg = new Map<string, Set<string>>();
   for (const row of results) {
     if (row.kind !== "team" || !row.org_id) continue;
@@ -212,13 +186,6 @@ export async function listOwners(db: D1Database, personId: string): Promise<Owne
   });
 }
 
-/**
- * Whose telemetry a batch is, from the directory alone (#1424 rule 4): the
- * organization that manages the person, its stored policy, and the person's
- * teams in it with the teams those sit in. Null when no live organization
- * manages the person or they are no longer one of its members, the same
- * people `/v1/me` tells Off.
- */
 export interface TelemetrySource {
   orgId: string;
   policy: OrgPolicy;
@@ -260,7 +227,6 @@ export async function telemetrySource(db: D1Database, personId: string): Promise
 export type Role = OwnerView["role"];
 const ORG_ADMIN_ROLES: readonly Role[] = ["org_owner", "org_admin"];
 
-/** What a person may do with one owner. */
 export interface OwnerAccess {
   owner: {
     id: string;
@@ -269,28 +235,12 @@ export interface OwnerAccess {
     org_id: string | null;
     parent_owner_id: string | null;
   };
-  /** Their own membership in this owner; null when they reach it as an org admin. */
   role: Role | null;
-  /** Their membership role in the owner's organization, if any. */
   orgRole: Role | null;
-  /** May push to it. Reading is implied: no access at all is null. */
   canWrite: boolean;
-  /** The policy of the organization the owner sits in; null outside one. */
   policy: PublicPolicy | null;
 }
 
-/**
- * The owner if the person may use it, else null, which callers answer with
- * 404. Rule 4, on every request:
- *
- * - a member reads the owner they belong to;
- * - an organization's `org_owner` and `org_admin` also read its org owner
- *   and every team in it, but never a person's own owner (rule 5);
- * - a personal owner is written by its member, an org owner by its
- *   `org_owner` and `org_admin`, a team by its `team_admin` and the
- *   organization's `org_owner` and `org_admin`. A plain member only reads a
- *   team or organization.
- */
 export async function ownerAccess(
   db: D1Database,
   personId: string,
@@ -332,15 +282,11 @@ export async function ownerAccess(
   return { owner, role, orgRole, canWrite, policy };
 }
 
-// ---------------------------------------------------------------- org mode
-
-/** Who made a change, for its audit row. */
 export interface Actor {
   personId: string;
   deviceId: string | null;
 }
 
-/** An actor as an audit row holds it: no person for a change the directory made. */
 export interface AuditActor {
   personId: string | null;
   deviceId: string | null;
@@ -350,11 +296,6 @@ export function newAuditId(): string {
   return `aud_${crypto.randomUUID().replace(/-/g, "")}`;
 }
 
-/**
- * An audit row for `targetId`, an owner, taking its `org_id` from the owner.
- * `onlyIf` is SQL that decides, inside the same batch, whether the change it
- * records happened; it sees the row the previous statement wrote.
- */
 export function auditStatement(
   db: D1Database,
   event: { action: AuditAction; targetId: string; detail: Record<string, unknown> },
@@ -380,12 +321,6 @@ export function auditStatement(
     );
 }
 
-/**
- * Make a team under `parentOwnerId`, which must be the org owner or a live
- * team of `orgId`. The team takes its `org_id` from the parent, so a team
- * never sits in a different organization from its parent (rule 3). Null
- * when the parent does not qualify; nothing is written then.
- */
 export async function createTeam(
   db: D1Database,
   input: {
@@ -394,7 +329,6 @@ export async function createTeam(
     name: string;
     directoryGroupId?: string | null;
     shareRequiresApproval?: boolean;
-    /** The team's own telemetry ceiling; absent or null follows the organization. */
     telemetryLevel?: TelemetryLevel | null;
   },
   actor: Actor,
@@ -428,11 +362,6 @@ export async function createTeam(
   return inserted?.meta.changes === 1 ? id : null;
 }
 
-/**
- * Set or clear a team's telemetry ceiling, with its `policy.telemetry_changed`
- * row. `null` removes it (JSON merge patch), so the team follows the
- * organization again.
- */
 function teamTelemetryStatements(
   db: D1Database,
   orgId: string,
@@ -461,17 +390,11 @@ function teamTelemetryStatements(
   ];
 }
 
-/** The roles each kind of owner takes. A personal owner has one member, made on first sign-in. */
 const ROLES_FOR: Record<"org" | "team", readonly Role[]> = {
   org: ["org_owner", "org_admin", "member"],
   team: ["team_admin", "member"],
 };
 
-/**
- * Add a person to an organization or team owner. A team membership needs a
- * membership in the team's organization (rule 3), and the role must fit the
- * owner. False when refused or already a member; nothing is written then.
- */
 export async function addMembership(
   db: D1Database,
   input: { ownerId: string; personId: string; role: Role; source: "manual" | "directory" },
@@ -525,22 +448,10 @@ export function addMembershipStatements(
   ];
 }
 
-/**
- * End a person's membership in an organization or team owner. Leaving the
- * organization also ends their memberships in its teams, which need it
- * (rule 3). Their next request for any of those owners is a 404. False when
- * there was no such membership.
- */
-/**
- * Bump `persons.authz_epoch` so viewer tickets and page sockets minted before
- * a narrowing change are refused. Runs only when the statement before it in
- * the batch changed a row.
- */
 export function bumpAuthzEpoch(db: D1Database, personId: string): D1PreparedStatement {
   return db.prepare("UPDATE persons SET authz_epoch = authz_epoch + 1 WHERE id = ?1 AND changes() > 0").bind(personId);
 }
 
-/** Bump every member of an owner that is about to lose them all. */
 export function bumpMembersAuthzEpoch(db: D1Database, ownerId: string): D1PreparedStatement {
   return db
     .prepare("UPDATE persons SET authz_epoch = authz_epoch + 1 WHERE id IN (SELECT person_id FROM memberships WHERE owner_id = ?1)")
@@ -592,10 +503,6 @@ export async function countMembers(db: D1Database, ownerId: string): Promise<num
   return row?.n ?? 0;
 }
 
-/**
- * The owner is gone as a whole: mark it deleted and drop its memberships, so
- * no one is served it again. Its records were wiped before this runs.
- */
 export async function markOwnerDeleted(db: D1Database, ownerId: string, now: string): Promise<void> {
   await db.batch([
     db.prepare("UPDATE owners SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL").bind(ownerId, now),
@@ -617,7 +524,6 @@ export interface PendingInvite {
 export interface OrgPolicy {
   pending_invites?: PendingInvite[];
   team_share_approval?: Record<string, boolean>;
-  /** Each team's own telemetry ceiling (`0..4`); absent follows the organization. */
   team_telemetry_level?: Record<string, number>;
   [key: string]: unknown;
 }
@@ -630,7 +536,6 @@ export function parsePolicy(raw: string | null | undefined): OrgPolicy {
       return parsed as OrgPolicy;
     }
   } catch {
-    // Fall back to empty policy.
   }
   return {};
 }
@@ -752,9 +657,7 @@ export interface TeamView {
   org_id: string;
   parent_owner_id: string;
   share_requires_approval: boolean;
-  /** The team's own telemetry ceiling; `null` follows the organization. */
   telemetry_level: TelemetryLevel | null;
-  /** A directory group owns it: renames, deletions and invites go through the identity provider. */
   directory_managed: boolean;
   created_at: string;
 }
@@ -788,17 +691,12 @@ export type CreateTeamResult =
   | { kind: "created"; team: TeamView }
   | { kind: "invalid_parent" | "nesting_limit" };
 
-/**
- * Create a team with the 1-level nesting limit enforced: parent must be the
- * organization owner, or a team whose own parent is the organization owner.
- */
 export async function createTeamChecked(
   db: D1Database,
   input: {
     orgId: string;
     parentOwnerId: string;
     name: string;
-    /** Absent: the team follows the organization's default. */
     shareRequiresApproval: boolean | undefined;
     telemetryLevel?: TelemetryLevel | null;
     currentPolicy: OrgPolicy;
@@ -854,10 +752,6 @@ export async function createTeamChecked(
   };
 }
 
-/**
- * Set a team's own `share_requires_approval`. `false` is kept, not removed:
- * it is the team's own answer and outranks the organization's default.
- */
 function patchTeamApproval(db: D1Database, orgId: string, teamOwnerId: string, required: boolean): D1PreparedStatement {
   return db.prepare(
     `UPDATE organizations SET policy = json_set(policy, '$.team_share_approval',
@@ -874,7 +768,6 @@ export async function updateTeam(
     teamOwnerId: string;
     name?: string;
     shareRequiresApproval?: boolean;
-    /** `null` clears the ceiling. */
     telemetryLevel?: TelemetryLevel | null;
     currentPolicy: OrgPolicy;
   },
@@ -1051,22 +944,12 @@ export interface PersonView {
   name: string | null;
   role: Role;
   source: string;
-  /**
-   * The organization manages this person through its directory or SSO. Their
-   * removal is refused (`409 directory_managed`); their role is not.
-   */
   managed: boolean;
-  /** The directory owns this membership: role changes and removal are refused. */
   directory_managed: boolean;
   created_at: string;
   teams: { owner_id: string; name: string; role: Role; source: string; directory_managed: boolean }[];
 }
 
-/**
- * Every member of an organization's own owner, with their memberships in its
- * live teams, in two reads. For the org owner and org admins, who can already
- * read each of these lists one owner at a time.
- */
 export async function listOrgPeople(db: D1Database, orgId: string, orgOwnerId: string): Promise<PersonView[]> {
   const [people, teams] = await db.batch<Record<string, unknown>>([
     db
@@ -1104,7 +987,6 @@ export async function listOrgPeople(db: D1Database, orgId: string, orgOwnerId: s
   const rows = (people?.results ?? []) as (Omit<PersonView, "managed" | "directory_managed" | "teams"> & {
     managed: number;
   })[];
-  // The same rule `refuseDirectoryMembership` applies in `orgs.ts`.
   return rows.map((row) => ({
     ...row,
     managed: row.managed === 1,
@@ -1113,7 +995,6 @@ export async function listOrgPeople(db: D1Database, orgId: string, orgOwnerId: s
   }));
 }
 
-/** An organization's domains, verified or not. */
 export async function listOrgDomains(db: D1Database, orgId: string): Promise<{ domain: string; verified: boolean }[]> {
   const { results } = await db
     .prepare("SELECT domain, verified_at FROM organization_domains WHERE org_id = ?1 ORDER BY domain")
@@ -1215,10 +1096,6 @@ export async function recordPendingInvite(
   ]);
 }
 
-/**
- * An audit row about the organization itself. `onlyIf` decides, inside the
- * same batch, whether the change it records happened.
- */
 function orgAuditStatement(
   db: D1Database,
   event: { orgId: string; action: AuditAction; detail: Record<string, unknown> },
@@ -1235,10 +1112,6 @@ function orgAuditStatement(
     .bind(newAuditId(), event.orgId, actor.personId, actor.deviceId, event.action, JSON.stringify(event.detail), now);
 }
 
-/**
- * Take one invitation off the organization's pending list, with an audit row
- * when `action` is given. False when it was not pending there.
- */
 export async function dropPendingInvite(
   db: D1Database,
   input: { orgId: string; invitationId: string; action: "invitation.revoke" | null },
@@ -1268,12 +1141,10 @@ export async function dropPendingInvite(
   return dropped?.meta.changes === 1;
 }
 
-/** An invitation's email went out again. */
 export async function auditInviteResent(db: D1Database, orgId: string, invitationId: string, actor: Actor, now: string): Promise<void> {
   await orgAuditStatement(db, { orgId, action: "invitation.resend", detail: { invitation_id: invitationId } }, actor, now).run();
 }
 
-/** The organization and its own owner take `name`. False when the organization is gone. */
 export async function renameOrganization(
   db: D1Database,
   input: { orgId: string; name: string },
@@ -1290,19 +1161,12 @@ export async function renameOrganization(
   return renamed?.meta.changes === 1;
 }
 
-/** The organization an invitation was sent from. */
 export interface InvitingOrg {
   orgId: string;
   orgOwnerId: string;
   workosOrganizationId: string;
 }
 
-/**
- * The address WorkOS verified for this person, if Bridge Cloud has seen it,
- * and whether any organization has an invitation pending at all. `/v1/me`
- * reads this first, so a Cloud with no pending invitations asks WorkOS
- * nothing.
- */
 export async function inviteLookup(
   db: D1Database,
   personId: string,
@@ -1321,7 +1185,6 @@ export async function inviteLookup(
   return { verifiedEmail: row?.verified_email ?? null, anyPending: row?.any_pending === 1 };
 }
 
-/** Keep the address WorkOS verified for this person. */
 export async function rememberVerifiedEmail(db: D1Database, personId: string, email: string): Promise<void> {
   await db
     .prepare("UPDATE persons SET verified_email = ?2 WHERE id = ?1 AND verified_email IS NOT ?2")
@@ -1329,11 +1192,6 @@ export async function rememberVerifiedEmail(db: D1Database, personId: string, em
     .run();
 }
 
-/**
- * Invitations pending in any organization that were sent to `email`, newest
- * first, at most `limit`. The address only narrows which invitations to ask
- * WorkOS about; WorkOS still has to say this person accepted one.
- */
 export async function listPendingInvitesTo(
   db: D1Database,
   email: string,
@@ -1359,7 +1217,6 @@ export async function listPendingInvitesTo(
   }));
 }
 
-/** Apply and consume the exact verified invitation in one transaction. */
 export async function acceptPendingInvite(
   db: D1Database,
   org: InvitingOrg,
@@ -1419,8 +1276,6 @@ export async function getPersonalOwnerId(db: D1Database, personId: string): Prom
   return row?.id ?? null;
 }
 
-// ---------------------------------------------------------------- devices
-
 const DEVICE_COLUMNS = "id, person_id, name, platform, session_id, last_seen_at, revoked_at";
 
 export function deviceView(device: Device): DeviceView {
@@ -1428,11 +1283,6 @@ export function deviceView(device: Device): DeviceView {
   return view;
 }
 
-/**
- * True when the WorkOS session last used by a revoked device is calling. The
- * device id is the client's to choose; the session is not, so a revoked
- * laptop cannot come back under a new id with the same sign-in.
- */
 export async function sessionRevoked(db: D1Database, sessionId: string): Promise<boolean> {
   const row = await db
     .prepare("SELECT 1 AS hit FROM devices WHERE session_id = ?1 AND revoked_at IS NOT NULL LIMIT 1")
@@ -1460,7 +1310,6 @@ export type RegisterOutcome =
   | { kind: "created" | "updated"; device: Device }
   | { kind: "taken" | "revoked" };
 
-/** Idempotent on id. A device bound to another person, or revoked, is refused. */
 export async function registerDevice(
   db: D1Database,
   personId: string,
@@ -1495,7 +1344,6 @@ export async function registerDevice(
   return { kind: "updated", device };
 }
 
-/** Revoke one of the person's devices. Idempotent; null when it is not theirs. */
 export async function revokeDevice(
   db: D1Database,
   personId: string,
@@ -1515,11 +1363,6 @@ export async function revokeDevice(
   return revoked?.results[0] ?? null;
 }
 
-/**
- * Refresh `last_seen_at` when it is older than the interval, and record the
- * session when the device is used under a new one (signed out and back in),
- * so revoking the device ends the session it actually holds.
- */
 export async function touchDevice(
   db: D1Database,
   device: Device,
@@ -1535,9 +1378,6 @@ export async function touchDevice(
     .run();
 }
 
-// ---------------------------------------------------------------- directory-owned
-
-/** Where a membership came from, or null when there is none. */
 export async function getMembershipSource(
   db: D1Database,
   ownerId: string,
@@ -1550,7 +1390,6 @@ export async function getMembershipSource(
   return row?.source ?? null;
 }
 
-/** A live team that a directory group maps to. */
 export async function isDirectoryTeam(db: D1Database, ownerId: string): Promise<boolean> {
   const row = await db
     .prepare("SELECT directory_group_id FROM owners WHERE id = ?1 AND kind = 'team' AND deleted_at IS NULL")
@@ -1559,11 +1398,6 @@ export async function isDirectoryTeam(db: D1Database, ownerId: string): Promise<
   return typeof row?.directory_group_id === "string";
 }
 
-/**
- * True when `personId` is managed by the organization whose org owner is
- * `ownerId`: their membership there belongs to the company's directory or
- * sign-in, whatever its source says.
- */
 export async function managedHere(db: D1Database, ownerId: string, personId: string): Promise<boolean> {
   const row = await db
     .prepare(

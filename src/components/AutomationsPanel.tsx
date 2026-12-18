@@ -35,7 +35,6 @@ function relativeTime(epochMs: number | null, now: number): string | null {
 
 type DraftState = SaveAutomationParams & { mode: "create" | "edit" };
 
-/** The providers' own schedules, as a tab of the Workflows screen. */
 export function AutomationsPanel({ initialCatalog }: { initialCatalog?: AutomationCatalog } = {}) {
   const [catalog, setCatalog] = useState<AutomationCatalog | undefined>(initialCatalog);
   const [provider, setProvider] = useState<AutomationProvider | "all">("all");
@@ -77,7 +76,6 @@ export function AutomationsPanel({ initialCatalog }: { initialCatalog?: Automati
   const providerState = (owner: AutomationProvider) => catalog?.providers.find(state => state.provider === owner);
   const supports = (owner: AutomationProvider, capability: AutomationCapability) => {
     const state = providerState(owner);
-    // An unreadable store advertises its shape, not a working control.
     return !!state?.available && state.capabilities.includes(capability);
   };
   const canCreateClaude = supports("claude", "create");
@@ -166,7 +164,6 @@ export function AutomationsPanel({ initialCatalog }: { initialCatalog?: Automati
       <summary className="flex h-control w-fit cursor-default list-none items-center gap-2 rounded-control text-ui font-medium outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden"><ChevronDown size={14} strokeWidth={1.6} aria-hidden="true" className="-rotate-90 transition-transform group-open/support:rotate-0"/>Provider support</summary>
       <div aria-label="Automation provider capabilities" role="group">
         {(catalog?.providers ?? []).map(state => {
-          // An unreadable store's detail is the read error itself.
           const detail = state.available ? state.detail : friendlyError(state.detail, `${providerLabel(state.provider)}'s automations are unreadable.`);
           const can = state.available && state.capabilities.length ? state.capabilities.map(capabilityLabel).join(", ") : "No native automation controls";
           return <section key={state.provider} aria-label={`${providerLabel(state.provider)} automation support`}>

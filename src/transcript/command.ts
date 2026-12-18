@@ -1,38 +1,15 @@
-/**
- * A shell command read apart into the steps it chains, in words.
- *
- * A model's command is written for a shell, not for a reader:
- * `ls tools/ 2>/dev/null; git -C tools/vllm log -1; cat .gitignore | head -50`
- * is three things it wanted to know, wrapped in the plumbing that keeps the
- * output short. This module undoes the plumbing: it unwraps the harness's own
- * `zsh -lc "…"`, splits the script on its operators (never inside quotes,
- * substitutions or heredocs), names each pipeline as one step, turns the noise
- * (`2>/dev/null`, `| head -50`) into notes, and says what each step does to the
- * machine: reads, writes files, or runs code.
- *
- * Deterministic on purpose. Nothing here asks a model to summarise, and a
- * program it does not know is `exec`, never `read`: the effect chip is a claim
- * a reader may lean on.
- *
- * React-free, so it tests as data, and cached per command string because the
- * reducer re-reads a tool call on every output delta.
- */
-
 import type { ToolGlyph, ToolVerb } from "./toolCall";
 
-/** What a command does to the machine, weakest first. */
 export type CommandEffect = "read" | "write" | "exec";
 
 const EFFECT_RANK: Record<CommandEffect, number> = { read: 0, write: 1, exec: 2 };
 
-/** The chip a row wears for its command's effect. */
 export const EFFECT_LABEL: Record<CommandEffect, string> = {
   read: "read-only",
   write: "changes files",
   exec: "runs code",
 };
 
-/** One pipeline of a command, named. */
 export interface CommandStep {
   verb: ToolVerb;
   glyph: ToolGlyph;
@@ -41,30 +18,18 @@ export interface CommandStep {
   target?: string;
   path?: string;
   effect: CommandEffect;
-  /** The plumbing, in words: "errors hidden", "first 50 lines", "in tools/vllm". */
   notes: string[];
-  /** The pipeline as typed. */
   text: string;
 }
 
 export interface CommandReading {
-  /** The script once the harness's shell wrapper is gone. */
   script: string;
   steps: CommandStep[];
-  /** The strongest effect any step has. */
   effect: CommandEffect;
 }
 
-/* ── Unwrapping ─────────────────────────────────────────────────────────── */
-
 const WRAPPER = /^\s*(?:\S*\/)?(?:ba|z|da|k)?sh\s+-[a-zA-Z]*c\s+/;
 
-/**
- * The script inside a harness's shell wrapper. Codex runs nearly every command
- * as `/bin/zsh -lc "…"`; the wrapper is how it executes, not what the model
- * asked for. Anything that is not exactly one quoted script after `-c` (a
- * script file, trailing positional arguments) is returned as typed.
- */
 export function unwrapShell(command: string): string {
   const head = WRAPPER.exec(command);
   if (!head) return command;
@@ -85,7 +50,6 @@ export function unwrapShell(command: string): string {
     return index === rest.length - 1 ? out : command;
   }
   if (rest.startsWith("'")) {
-    // A single-quoted script splices its own quotes as '"'"' or '\''.
     let out = "";
     let index = 0;
     while (index < rest.length) {
@@ -109,22 +73,14 @@ export function unwrapShell(command: string): string {
   return /^\S+$/.test(rest) ? rest : command;
 }
 
-/* ── Splitting ──────────────────────────────────────────────────────────── */
-
 type Operator = ";" | "&&" | "||" | "|" | "&" | "\n";
 
 interface Piece {
   text: string;
-  /** The operator that ends this piece, if any. */
   op: Operator | null;
-  /** Bodies of unquoted heredocs opened here: the shell expands `$(…)` in them. */
   bodies?: string[];
 }
 
-/**
- * The script cut at its top-level operators. Quotes, `$(…)`, backticks,
- * subshells and heredoc bodies are opaque: `grep "a;b" f` is one piece.
- */
 export function splitShell(script: string): Piece[] {
   const pieces: Piece[] = [];
   let buffer = "";
@@ -180,7 +136,6 @@ export function splitShell(script: string): Piece[] {
     }
     if (ch === "\n") {
       if (heredocs.length) {
-        // The body belongs to the command that opened it; skip to its end tag.
         let cursor = index + 1;
         for (const doc of heredocs) {
           const lines: string[] = [];
@@ -192,7 +147,6 @@ export function splitShell(script: string): Piece[] {
             if ((doc.strip ? line.replace(/^\t+/, "") : line).trim() === doc.tag) break;
             lines.push(line);
           }
-          // A quoted delimiter (`<<'EOF'`) makes the body literal text.
           if (!doc.literal && lines.length) bodies.push(lines.join("\n"));
         }
         heredocs.length = 0;
@@ -212,9 +166,6 @@ export function splitShell(script: string): Piece[] {
   return pieces;
 }
 
-/* ── Nested commands ────────────────────────────────────────────────────── */
-
-/** Index just past the `)` that closes a `(` opened before `from`, or -1. */
 function closingParen(text: string, from: number): number {
   let depth = 1;
   let single = false;
@@ -232,12 +183,6 @@ function closingParen(text: string, from: number): number {
   return -1;
 }
 
-/**
- * The commands a piece of shell runs inside itself: `$(…)`, backticks, and
- * `<(…)`/`>(…)`, wherever the shell expands them (not inside single quotes;
- * process substitution not inside double quotes either). Arithmetic `$((…))`
- * is not a command. `null` when one is left open: whatever it is, it runs.
- */
 export function substitutions(text: string): string[] | null {
   const found: string[] = [];
   let single = false;
@@ -274,7 +219,6 @@ export function substitutions(text: string): string[] | null {
   return found;
 }
 
-/** Whether running these texts runs anything beyond reads. */
 function runsNestedCode(texts: string[]): boolean {
   for (const text of texts) {
     const nested = substitutions(text);
@@ -284,10 +228,7 @@ function runsNestedCode(texts: string[]): boolean {
   return false;
 }
 
-/** Env prefixes that load or run code before the program starts. */
 const RUNNING_ENV = /^(LD_PRELOAD|LD_LIBRARY_PATH|DYLD_[A-Z_]+|GIT_EXTERNAL_DIFF|GIT_PAGER|PAGER|GIT_SSH|GIT_SSH_COMMAND|GIT_ASKPASS|SSH_ASKPASS|GIT_EDITOR|EDITOR|VISUAL|BASH_ENV|ENV|PROMPT_COMMAND|PERL5OPT|PYTHONSTARTUP|NODE_OPTIONS|GIT_CONFIG_PARAMETERS|GIT_CONFIG_COUNT|GIT_PROXY_COMMAND)=/;
-
-/* ── Lexing one command ─────────────────────────────────────────────────── */
 
 interface Redirect {
   op: string;
@@ -299,7 +240,6 @@ interface Lexed {
   redirects: Redirect[];
 }
 
-/** Words with their quotes removed, and the redirections pulled out of them. */
 function lex(stage: string): Lexed {
   const words: string[] = [];
   const redirects: Redirect[] = [];
@@ -369,8 +309,6 @@ function closingDouble(text: string, from: number): number {
   return -1;
 }
 
-/* ── Naming a step ──────────────────────────────────────────────────────── */
-
 interface Phrase {
   verb: ToolVerb;
   glyph: ToolGlyph;
@@ -401,7 +339,6 @@ function isFlag(word: string): boolean {
   return /^--?[A-Za-z0-9]/.test(word);
 }
 
-/** Positional arguments, skipping each flag and, for `valued` flags, its value. */
 function positionals(args: string[], valued: Set<string> = new Set()): string[] {
   const out: string[] = [];
   for (let index = 0; index < args.length; index++) {
@@ -422,14 +359,12 @@ function flagValue(args: string[], names: string[]): string | undefined {
     for (const name of names) {
       if (arg === name) return args[index + 1];
       if (arg.startsWith(`${name}=`)) return arg.slice(name.length + 1);
-      // Short flags take their value glued on: `-n20`.
       if (name.length === 2 && arg.startsWith(name) && arg.length > 2 && !name.startsWith("--")) return arg.slice(2);
     }
   }
   return undefined;
 }
 
-/** Every value a flag was given: `-e a -e b` is two scripts. */
 function flagValues(args: string[], names: string[]): string[] {
   const out: string[] = [];
   for (let index = 0; index < args.length; index++) {
@@ -442,22 +377,15 @@ function flagValues(args: string[], names: string[]): string[] {
   return out;
 }
 
-/** A long option, bare or with its value attached: `--in-place`, `--in-place=.bak`. */
 function hasLong(args: string[], ...names: string[]): boolean {
   return args.some(arg => names.some(name => arg === name || arg.startsWith(`${name}=`)));
 }
 
-/** A short option, alone or in a cluster of boolean ones before it: `-x`, `-Hx`. */
 function hasShort(args: string[], letter: string, booleans = "a-zA-Z"): boolean {
   const cluster = new RegExp(`^-[${booleans}]*${letter}`);
   return args.some(arg => !arg.startsWith("--") && cluster.test(arg));
 }
 
-/**
- * What a sed script does beyond printing: `w file` and `s///w file` write,
- * `e` and `s///e` run the pattern space as a command. Walks the script's
- * commands so a `;` or `w` inside a regex or replacement is not mistaken for one.
- */
 function sedScriptEffect(script: string): CommandEffect {
   let effect: CommandEffect = "read";
   let index = 0;
@@ -472,7 +400,6 @@ function sedScriptEffect(script: string): CommandEffect {
   };
   while (index < script.length) {
     while (index < script.length && /[\s;{}!]/.test(at())) index++;
-    // Up to two addresses: a line number, `$`, or a /regex/ (or \cregexc).
     for (let address = 0; address < 2 && index < script.length; address++) {
       if (/\d/.test(at())) { while (index < script.length && /[\d~+]/.test(at())) index++; }
       else if (at() === "$") index++;
@@ -503,20 +430,16 @@ function sedScriptEffect(script: string): CommandEffect {
     } else if (command === "w" || command === "W") {
       effect = "write";
     }
-    // Whatever argument the command took runs to the end of its line or `;`.
     const toLineEnd = "wWaicrRe".includes(command) || (command === "s" && effect === "write");
     while (index < script.length && at() !== "\n" && (toLineEnd || (at() !== ";" && at() !== "}"))) index++;
   }
   return effect;
 }
 
-/** sed's effect: an in-place edit writes; its scripts may write or run. */
 function sedEffect(args: string[]): { effect: CommandEffect; inPlace: boolean; script?: string; paths: string[] } {
   const inPlace = hasLong(args, "--in-place") || hasShort(args, "i", "nErsuz");
-  // A script file could hold anything.
   const fromFile = hasLong(args, "--file") || hasShort(args, "f", "nErsuz");
   const scripts = flagValues(args, ["-e", "--expression"]);
-  // macOS spells an in-place edit with no backup as `-i ''`.
   const free = positionals(args, new Set(["-e", "--expression", "-f", "--file", "-l"])).filter(arg => arg !== "");
   const script = scripts[0] ?? free[0];
   const paths = scripts.length ? free : free.slice(1);
@@ -526,7 +449,6 @@ function sedEffect(args: string[]): { effect: CommandEffect; inPlace: boolean; s
   return { effect, inPlace, script, paths };
 }
 
-/** awk's effect: `-i inplace` writes; a script file, `system()`, or a pipe or redirect in the program runs or writes. */
 function awkEffect(args: string[]): CommandEffect {
   if (flagValues(args, ["-i", "--include"]).includes("inplace")) return "write";
   if (hasLong(args, "--file") || args.includes("-f")) return "exec";
@@ -536,7 +458,6 @@ function awkEffect(args: string[]): CommandEffect {
 
 const read = (doing: string, done: string, target?: string, extra: Partial<Phrase> = {}): Phrase =>
   ({ verb: "read", glyph: "file", doing, done, target, effect: "read", ...extra });
-/** A read-only step that is not a file read: it counts as a command, not a file. */
 const look = (doing: string, done: string, target?: string, extra: Partial<Phrase> = {}): Phrase =>
   ({ verb: "run", glyph: "terminal", doing, done, target, effect: "read", ...extra });
 const search = (target: string, path?: string): Phrase =>
@@ -586,7 +507,6 @@ const GH_VALUED = new Set(["-R", "--repo", "--json", "-q", "--jq", "-t", "--temp
 function ghPhrase(args: string[]): Phrase {
   const rest = positionals(args, GH_VALUED);
   const [noun, verb, subject] = rest;
-  // `--web` opens a browser instead of printing: that runs something.
   const web = hasLong(args, "--web") || (["pr", "issue", "repo", "release"].includes(noun ?? "") && args.includes("-w"));
   const github = (phrase: Phrase): Phrase => ({ ...phrase, glyph: "github", effect: web ? "exec" : phrase.effect });
   const pr = subject ? `PR #${subject.replace(/^#/, "")}` : "the current PR";
@@ -639,7 +559,6 @@ function ghPhrase(args: string[]): Phrase {
   return github(reads ? look("Running", "Ran", target) : exec("Running", "Ran", target));
 }
 
-/** `git -c` keys whose value is a program git will run. */
 const RUNNING_GIT_CONFIG = /^(core\.(pager|editor|sshcommand|fsmonitor|hookspath|gitproxy|askpass)|diff\.external|.*\.(textconv|command|driver|cmd)|alias\.|credential\.|pager\.|gpg\.|sequence\.editor|filter\.|uploadpack\.|protocol\.)/i;
 
 function gitPhrase(args: string[]): Phrase {
@@ -661,7 +580,6 @@ function gitPhrase(args: string[]): Phrase {
   const sub = args[index]?.toLowerCase();
   const rest = args.slice(index + 1);
   const free = positionals(rest, new Set(["-m", "--message", "-b", "-B", "-c", "-C", "--format", "--pretty", "-n", "--max-count", "--author", "--since", "--until", "-L", "-U", "--unified"]));
-  // Read subcommands that write a file or hand off to another program.
   if (hasLong(rest, "--ext-diff", "--open-files-in-pager") || (sub === "grep" && hasShort(rest, "O"))) runs = true;
   const writes = hasLong(rest, "--output");
   const escalate = (effect: CommandEffect): CommandEffect => (runs ? "exec" : writes ? stronger(effect, "write") : effect);
@@ -713,7 +631,6 @@ function gitPhrase(args: string[]): Phrase {
   }
 }
 
-/** Interpreters and runners: name the script, not the binary's path. */
 function runPhrase(bin: string, args: string[]): Phrase {
   const shown = args.slice(0, 2).map(arg => (arg.includes("/") && !isFlag(arg) ? basename(arg) : arg));
   return exec("Running", "Ran", clip([basename(bin), ...shown].join(" "), 56));
@@ -722,7 +639,6 @@ function runPhrase(bin: string, args: string[]): Phrase {
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const PREFIXES = new Set(["sudo", "time", "nohup", "exec", "builtin", "nice"]);
 
-/** The program and its arguments once env assignments and launch prefixes are gone. */
 function program(words: string[]): string[] {
   let rest = words;
   for (;;) {
@@ -732,7 +648,6 @@ function program(words: string[]): string[] {
     if (head === "env" && rest.length > 1) {
       let index = 1;
       while (index < rest.length && (ASSIGNMENT.test(rest[index]) || isFlag(rest[index]))) index++;
-      // Bare `env` (or `env -i`) prints the environment; keep it as the program.
       if (index < rest.length) { rest = rest.slice(index); continue; }
     }
     if (head === "timeout" && rest[1]) { rest = rest.slice(2); continue; }
@@ -741,7 +656,6 @@ function program(words: string[]): string[] {
   }
 }
 
-/** The step a command's first stage names, before its pipe stages add notes. */
 function phrase(words: string[]): Phrase | null {
   const [rawBin, ...args] = program(words);
   if (!rawBin) return null;
@@ -765,7 +679,6 @@ function phrase(words: string[]): Phrase | null {
       return read("Listing", "Listed", dir ? basename(dir) : "directory", { glyph: "folder", path: dir, effect });
     }
     case "rg":
-      // A preprocessor is a program rg runs on every file it searches.
       if (hasLong(args, "--pre")) return { ...grepPhrase(args), effect: "exec" };
       if (args.includes("--files")) {
         const dir = positionals(args, GREP_VALUED)[0];
@@ -782,7 +695,6 @@ function phrase(words: string[]): Phrase | null {
       return { ...search(name ? `“${clip(name, 48)}”` : "files", root), effect };
     }
     case "fd": case "fdfind": case "locate": {
-      // `-x`/`-X` run a command per match and take every argument after them.
       const execAt = bin === "locate" ? -1 : args.findIndex(arg => hasLong([arg], "--exec", "--exec-batch") || hasShort([arg], "[xX]", "HIuisgFaLlp0"));
       const runs = execAt >= 0;
       const pattern = positionals(runs ? args.slice(0, execAt) : args, new Set(["-e", "--extension", "-t", "--type", "-d", "--max-depth", "-E", "--exclude"]))[0];
@@ -800,7 +712,6 @@ function phrase(words: string[]): Phrase | null {
     case "echo": case "printf": return look("Printing", "Printed", positionals(args).length ? `“${clip(positionals(args).join(" "), 40)}”` : undefined);
     case "env": case "printenv": return look("Checking", "Checked", "the environment");
     case "date": case "hostname":
-      // Setting the clock or the host name is not a check.
       if (bin === "date" ? hasLong(args, "--set") || hasShort(args, "s", "uRj") : positionals(args).length > 0) return exec("Setting", "Set", bin === "date" ? "the date" : "the host name");
       return look("Checking", "Checked", bin);
     case "uname": case "whoami": case "id": case "sw_vers": case "arch": case "uptime": case "nproc":
@@ -828,7 +739,7 @@ function phrase(words: string[]): Phrase | null {
     case "curl": case "wget": case "http": case "xh": {
       const url = positionals(args, new Set(["-X", "-H", "-d", "--data", "-o", "--output", "-u", "-A", "--header", "-w", "-F", "--form"]))[0];
       let target = url;
-      try { if (url) { const parsed = new URL(url); target = `${parsed.host}${parsed.pathname === "/" ? "" : parsed.pathname}`; } } catch { /* not a URL */ }
+      try { if (url) { const parsed = new URL(url); target = `${parsed.host}${parsed.pathname === "/" ? "" : parsed.pathname}`; } } catch { }
       return exec("Fetching", "Fetched", target ? clip(target, 56) : undefined, { glyph: "globe" });
     }
     case "open": return exec("Opening", "Opened", positionals(args)[0] ? basename(positionals(args)[0]) : undefined);
@@ -838,7 +749,6 @@ function phrase(words: string[]): Phrase | null {
   }
 }
 
-/** What a pipe stage does to the stream it reads, in words. */
 function stageNote(words: string[]): { note?: string; effect: CommandEffect } {
   const [rawBin, ...args] = program(words);
   const bin = basename(rawBin ?? "").toLowerCase();
@@ -856,14 +766,12 @@ function stageNote(words: string[]): { note?: string; effect: CommandEffect } {
     case "awk": case "gawk": case "mawk": case "nawk": return { effect: awkEffect(args) };
     case "sort": return { effect: hasLong(args, "--output") || hasShort(args, "o", "bdfgiMhnRrVcCmsuz") ? "write" : "read" };
     case "base64": return { effect: hasLong(args, "--output") || args.includes("-o") ? "write" : "read" };
-    // `uniq in out` and `xxd in out` write their second argument.
     case "uniq": return { effect: positionals(args, new Set(["-f", "-s", "-w"])).length >= 2 ? "write" : "read" };
     case "xxd": return { effect: positionals(args, new Set(["-c", "-g", "-l", "-o", "-s", "-n"])).length >= 2 ? "write" : "read" };
     case "cut": case "tr": case "column": case "cat": case "less": case "more": case "nl": case "fmt": case "fold": case "rev": case "od": case "strings":
       return { effect: "read" };
     case "tee": { const path = positionals(args)[0]; return { note: path ? `writes ${basename(path)}` : undefined, effect: path ? "write" : "read" }; }
     case "xargs": {
-      // The command xargs runs once per line decides what the stage does.
       const valued = new Set(["-n", "-I", "-P", "-L", "-d", "-E", "-s"]);
       let start = 0;
       while (start < args.length && isFlag(args[start])) start += valued.has(args[start]) ? 2 : 1;
@@ -878,7 +786,6 @@ function stronger(a: CommandEffect, b: CommandEffect): CommandEffect {
   return EFFECT_RANK[b] > EFFECT_RANK[a] ? b : a;
 }
 
-/** Redirections in words, and whether one of them writes a file. */
 function redirectNotes(redirects: Redirect[]): { notes: string[]; writes: boolean } {
   const notes: string[] = [];
   let writes = false;
@@ -900,7 +807,6 @@ function redirectNotes(redirects: Redirect[]): { notes: string[]; writes: boolea
 const CACHE = new Map<string, CommandReading>();
 const CACHE_LIMIT = 500;
 
-/** Read a command into its steps. Cached: the same string is the same reading. */
 export function readCommand(command: string): CommandReading {
   const cached = CACHE.get(command);
   if (cached) return cached;
@@ -917,7 +823,6 @@ function readUncached(command: string): CommandReading {
   let directory: string | undefined;
   let previousOp: Operator | null = null;
   for (let index = 0; index < pieces.length;) {
-    // One pipeline: this piece and every piece joined to it by `|`.
     const stages = [pieces[index]];
     while (stages[stages.length - 1].op === "|" && index + stages.length < pieces.length) stages.push(pieces[index + stages.length]);
     index += stages.length;
@@ -927,8 +832,6 @@ function readUncached(command: string): CommandReading {
     const first = lex(stages[0].text);
     const words = program(first.words);
     const bin = basename(words[0] ?? "").toLowerCase();
-    // Whatever runs inside `$(…)`, backticks or a heredoc runs too, wherever
-    // it is written: a recognised read around it does not make it a read.
     const nested = runsNestedCode(stages.flatMap(stage => [stage.text, ...(stage.bodies ?? [])]));
     const loaded = first.words.some(word => RUNNING_ENV.test(word));
     if (!nested && (bin === "cd" || bin === "pushd") && stages.length === 1) {
@@ -964,7 +867,6 @@ function readUncached(command: string): CommandReading {
       if (redirected.writes) effect = stronger(effect, "write");
     }
     if (end === "&") notes.push("in the background");
-    // A read that writes a file is no longer a read the reader can skip.
     const verb = effect === "read" ? named.verb : "run";
     steps.push({ ...named, verb, effect, notes, text: stages.map(stage => stage.text).join(" | ") });
   }
@@ -972,18 +874,10 @@ function readUncached(command: string): CommandReading {
   return { script, steps, effect };
 }
 
-/**
- * The step a chain is named by: the first one with the strongest effect.
- * `cd app && bun run build` is a build, `git status && rm -rf x` a deletion.
- */
 export function leadStep(reading: CommandReading): CommandStep | undefined {
   return reading.steps.find(step => step.effect === reading.effect) ?? reading.steps[0];
 }
 
-/**
- * `gh <noun> <verb>` of the step a command is named by, read with the same
- * flag table as its phrase, so `gh -R owner/repo pr view 834` is `pr view`.
- */
 export function ghSubcommand(command: string): { noun?: string; verb?: string } {
   const lead = leadStep(readCommand(command));
   const first = lead ? splitShell(lead.text)[0] : undefined;
@@ -994,7 +888,6 @@ export function ghSubcommand(command: string): { noun?: string; verb?: string } 
   return { noun, verb };
 }
 
-/** The row-level shape of a whole command: its lead step, and how many more. */
 export function commandPhrase(reading: CommandReading): Omit<CommandStep, "notes" | "text"> | undefined {
   const lead = leadStep(reading);
   if (!lead) return undefined;

@@ -1,50 +1,29 @@
 import { getOrgAccess } from "./directory";
 import { publicPolicy, type PublicPolicy, type TelemetryLevel } from "./policy";
 
-/**
- * Who may read what of an organization's agent telemetry (#1428). Every
- * telemetry read route asks this one function and passes what it returns into
- * the store query; nothing is filtered after the fact.
- *
- * Roles decide, with two policy switches (#1425): org owners and admins see
- * the whole organization; a team admin sees their teams and every team inside
- * them; a member the organization manages sees themselves, and the totals
- * `telemetry_member_visibility` allows. A guest sees nothing. A person always
- * sees their own data, content included.
- */
-
 export type TotalsVisibility = PublicPolicy["telemetry_member_visibility"];
 
-/** Whose rows a read may name: `org`, a team subtree, the caller, or nobody. */
 export type TelemetryScope = "org" | { teams: string[] } | "self" | "none";
 
 export interface TelemetryAccess {
   orgId: string;
   selfId: string;
   scope: TelemetryScope;
-  /** Whether the content of others in scope may be read. The caller's own always may. */
   content: boolean;
   totals: TotalsVisibility;
-  /** People whose rows may be listed or opened by id; `null` is everyone. */
   people: string[] | null;
-  /** People whose rows the overview may add up; `null` is everyone. */
   summed: string[] | null;
-  /** Teams whose totals may be read; `null` is every team, `[]` none. */
   teams: string[] | null;
-  /** Whether the teams list is open to the caller at all. */
   teamsOpen: boolean;
-  /** The organization's capture level, so an empty read can say why. */
   level: TelemetryLevel;
 }
 
 const ORG_ADMIN = new Set(["org_owner", "org_admin"]);
 
-/** Nothing at all, for guests or callers whose eligibility could not be verified. */
 function noAccess(orgId: string, selfId: string, level: TelemetryLevel): TelemetryAccess {
   return { ...onlySelf(orgId, selfId, level), scope: "none", people: [], summed: [] };
 }
 
-/** Nothing of anyone else, for a caller whose directory reads failed or who is a member. */
 function onlySelf(orgId: string, selfId: string, level: TelemetryLevel, totals: TotalsVisibility = "own"): TelemetryAccess {
   return { orgId, selfId, scope: "self", content: false, totals, people: [selfId], summed: [selfId], teams: [], teamsOpen: false, level };
 }
@@ -54,7 +33,6 @@ async function ids(statement: D1PreparedStatement): Promise<string[]> {
   return results.map((row) => row.id);
 }
 
-/** The teams this person administers in the organization, with every team inside them. */
 function adminSubtree(db: D1Database, orgId: string, personId: string): Promise<string[]> {
   return ids(
     db
@@ -73,7 +51,6 @@ function adminSubtree(db: D1Database, orgId: string, personId: string): Promise<
   );
 }
 
-/** The teams this person is in, directly, in the organization. */
 function ownTeams(db: D1Database, orgId: string, personId: string): Promise<string[]> {
   return ids(
     db
@@ -86,7 +63,6 @@ function ownTeams(db: D1Database, orgId: string, personId: string): Promise<stri
   );
 }
 
-/** Everyone in these teams who is still a member of the organization. */
 function peopleIn(db: D1Database, orgId: string, teamIds: string[]): Promise<string[]> {
   if (teamIds.length === 0) return Promise.resolve([]);
   return ids(
@@ -105,12 +81,6 @@ function peopleIn(db: D1Database, orgId: string, teamIds: string[]): Promise<str
 
 const union = (...lists: string[][]): string[] => [...new Set(lists.flat())].toSorted();
 
-/**
- * What `personId` may read of `orgId`'s telemetry. Null when they are not in
- * the organization or it does not exist. A failed directory read never grants
- * wider access than already proven: `self` once managed status or team admin
- * ownership is verified, otherwise `none`.
- */
 export async function telemetryAccess(db: D1Database, personId: string, orgId: string): Promise<TelemetryAccess | null> {
   const access = await getOrgAccess(db, personId, orgId);
   if (!access) return null;
@@ -167,16 +137,10 @@ export async function telemetryAccess(db: D1Database, personId: string, orgId: s
       teamsOpen: totals !== "own",
     };
   } catch {
-    // Fail narrow: self only if already proven eligible, never wider for a guest.
     return confirmedSelf ? onlySelf(orgId, personId, level) : noAccess(orgId, personId, level);
   }
 }
 
-/**
- * A team of the organization with every team inside it, and the people in
- * them by today's directory (#1429's team filter). Null when the id is not a
- * live team of this organization.
- */
 export async function teamSubtree(
   db: D1Database,
   orgId: string,
@@ -198,17 +162,14 @@ export async function teamSubtree(
   return teams.length === 0 ? null : { teams, people: await peopleIn(db, orgId, teams) };
 }
 
-/** Whether the caller may see the content of `personId`'s work. */
 export function mayReadContent(access: TelemetryAccess, personId: string): boolean {
   return inScope(access, personId) && (personId === access.selfId || access.content);
 }
 
-/** Whether `personId` is someone the caller may name. */
 export function inScope(access: TelemetryAccess, personId: string): boolean {
   return access.people === null || access.people.includes(personId);
 }
 
-/** The access as the console reads it. */
 export function accessView(access: TelemetryAccess) {
   return { scope: access.scope, content: access.content, totals: access.totals, self_id: access.selfId, level: access.level };
 }

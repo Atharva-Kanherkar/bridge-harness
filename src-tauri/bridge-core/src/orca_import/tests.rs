@@ -18,14 +18,10 @@ fn rules() -> crate::import_placement::Rules {
     crate::import_placement::Rules { bridge_dirs: Vec::new(), home: PathBuf::from("/Users/me"), temp_dirs: Vec::new() }
 }
 
-/// What detection shows with no agent's own folders on this Mac.
 fn own_counts(store: &Store) -> Counts {
     counts(store, &rules(), &|_| Vec::new())
 }
 
-/// A data folder like the sandbox's: a repository with two worktrees, an
-/// OpenCode chat in one renamed in Orca, a coordinator chat in the main
-/// checkout, and a Claude Code chat that never started.
 struct Sandbox {
     _dir: tempfile::TempDir,
     base: PathBuf,
@@ -191,7 +187,6 @@ fn worktrees_are_candidates_once_without_main_checkouts_and_archived_when_orca_a
     sandbox.fixture.repos("work", &[(REPO, &sandbox.main), ("ssh-repo", Path::new("/remote/app"))]);
     let remote_tree = worktree_id("ssh-repo", Path::new("/remote/app-feat"));
     sandbox.fixture.worktree_meta("work", &[(worktree_id(REPO, &sandbox.contrib), "", true), (remote_tree, "Remote", false)]);
-    // The SSH repository is remote.
     let mut repos = json!([
         { "id": REPO, "path": sandbox.main, "displayName": "shop" },
         { "id": "ssh-repo", "path": "/remote/app", "connectionId": "c1" },
@@ -204,13 +199,11 @@ fn worktrees_are_candidates_once_without_main_checkouts_and_archived_when_orca_a
     assert_eq!(
         got,
         vec![
-            // Archived in one profile, not in the other: it is still used.
             (sandbox.contrib.clone(), Some("contrib".into()), false),
             (sandbox.login.clone(), Some("Login page".into()), false),
         ]
     );
     assert!(candidates.iter().all(|candidate| candidate.tool == PROVIDER && candidate.source_ref.starts_with("orca:")));
-    // Archived everywhere: archived.
     repos[0]["path"] = json!(sandbox.main);
     sandbox.fixture.worktree_meta("local-default", &[(worktree_id(REPO, &sandbox.contrib), "", true)]);
     let store = read_base(&sandbox.base);
@@ -246,14 +239,12 @@ fn orca_yaml_gives_setup_and_archive_scripts() {
 fn a_repositorys_orca_yaml_scripts_go_with_its_worktrees() {
     let sandbox = sandbox();
     std::fs::create_dir_all(&sandbox.main).unwrap();
-    // A long file (Orca reads up to 256 KiB) is still read.
     let padding = "# a comment line to make the file long\n".repeat(100);
     std::fs::write(sandbox.main.join("orca.yaml"), format!("{padding}scripts:\n  setup: |\n    echo setup\n")).unwrap();
     let store = read_base(&sandbox.base);
     let candidates = worktree_candidates(&store);
     assert!(!candidates.is_empty());
     assert!(candidates.iter().all(|candidate| candidate.scripts.as_ref().and_then(|scripts| scripts.setup.as_deref()) == Some("echo setup")));
-    // Past Orca's own limit, the file is not read.
     let huge = "# padding\n".repeat(30_000);
     std::fs::write(sandbox.main.join("orca.yaml"), format!("scripts:\n  setup: echo setup\n{huge}")).unwrap();
     let store = read_base(&sandbox.base);
@@ -287,7 +278,6 @@ fn the_copy_keeps_messages_reasoning_and_tool_calls_in_order() {
             message("a2", "assistant", "It only has a title.", 1_795_419_172_193),
         ],
     );
-    // An older epoch and a hidden row never come over.
     sandbox.fixture.items_at("16acf9ae", "e1", &[message("old", "user", "before /clear", 1)], false);
     sandbox.fixture.items_at("16acf9ae", "e2", &[message("hid", "user", "hidden", 1)], true);
     let items = store::items(&sandbox.fixture.chats, "16acf9ae").unwrap();
@@ -409,7 +399,6 @@ fn a_newer_database_with_everything_bridge_reads_is_read_and_one_without_is_name
                 let profile = sandbox.fixture.profile("local-default");
                 let conn = if chat { &sandbox.fixture.chats } else { &profile };
                 conn.execute_batch(&format!("PRAGMA user_version = 9; DROP TABLE IF EXISTS {table}_shadow;")).unwrap();
-                // Generated columns and triggers may name the column: drop the triggers, rebuild the table without it.
                 let triggers: Vec<String> =
                     conn.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'").unwrap().query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
                 for trigger in triggers {
@@ -456,7 +445,6 @@ fn newest_reads_is_exactly_what_the_readers_read_at_the_newest_checked_versions(
     crate::import_sqlite::assert_reads_match(&allowed, &sandbox.fixture.chats, store::CHAT_NEWEST_READS, &statements);
     assert!(!chats.is_empty());
 
-    // Current split parts, so the parts query runs too.
     sandbox.fixture.worktree_parts("local-default", &[(worktree_id(REPO, &sandbox.login), "From parts", false)], 7);
     let profile = sandbox.fixture.profile("local-default");
     store::read_profile(&profile, "local-default").unwrap();
@@ -555,7 +543,6 @@ fn only_allowed_tables_and_documents_are_queried_and_no_secret_reaches_the_outpu
         own_counts(&store),
     );
     assert!(!output.contains(CANARY), "a secret reached the output");
-    // The planted secret files are still unreadable: nothing needed them.
     for name in store::DENIED_FILES {
         let at = if matches!(*name, "account-session.json.enc" | "browser-passwords") { sandbox.base.join("profiles/local-default").join(name) } else { sandbox.base.join(name) };
         let file = if name.contains('.') { at } else { at.join("secret.json") };
@@ -650,7 +637,6 @@ fn only_orcas_own_safe_candidates_are_normalized() {
     other.source.provider = "t3code".into();
     assert!(OrcaImporter.normalize(other.clone()).is_err());
     assert!(!OrcaImporter.validate(&other, &SchemaGate { format: STORE_GATE.into(), allowed_versions: vec![STORE_GATE.into()] }).accepted);
-    // A reference outside the approved folders, or to another file, is refused.
     let outside = tempfile::tempdir().unwrap();
     let mut stray = discovery.clone();
     stray.approved_roots = vec![outside.path().to_string_lossy().into_owned()];
@@ -673,11 +659,6 @@ fn discover_lists_every_live_chat() {
     assert_eq!(OrcaImporter.fixture_manifest().provider, PROVIDER);
 }
 
-// Orca's sidebar: groups, order, folders, and repositories no longer listed.
-
-/// A home with `sidebar.json`'s profile, every folder it names present but
-/// `old-site`, and a chat in the worktree of a repository Orca no longer
-/// lists, one in the bot folder, and one in a deleted folder workspace.
 struct Sidebar {
     _dir: tempfile::TempDir,
     home: PathBuf,
@@ -697,7 +678,6 @@ fn sidebar() -> Sidebar {
     Sidebar { _dir: dir, home, store }
 }
 
-/// Every folder there but `old-site`.
 fn on_disk(path: &Path) -> tree::Usable {
     if path.ends_with("old-site") {
         tree::Usable::Gone
@@ -706,8 +686,6 @@ fn on_disk(path: &Path) -> tree::Usable {
     }
 }
 
-/// The tree as indented lines: groups (folded, colour), projects with their
-/// worktrees' folder names, folders.
 fn render(tree: &tree::Tree) -> Vec<String> {
     fn walk(tree: &tree::Tree, nodes: &[tree::Node], depth: usize, out: &mut Vec<String>) {
         let pad = "  ".repeat(depth);
@@ -779,16 +757,13 @@ fn the_tree_is_orcas_sidebar_in_orcas_order() {
     assert_eq!(
         render(&tree),
         vec![
-            // No root order sorts first; groups before repositories at a tie.
             "Personal",
             "  project blog",
             "project cli",
             "Work",
             "  Web",
-            // A group's folders, newest first, then its repositories, then its groups.
             "    folder Notes",
             "    project web-app",
-            // Newest first; the main checkout is the project itself.
             "      worktree search",
             "      worktree billing",
             "      worktree login",
@@ -796,12 +771,9 @@ fn the_tree_is_orcas_sidebar_in_orcas_order() {
             "    project API",
             "Bots",
             "  folder Helper bot",
-            // A repository in a group Orca does not have sits at the top level.
             "project docs",
         ]
     );
-    // The empty group, the archived bot, the gone and SSH repositories, and
-    // the removed repository's worktree are left out and counted.
     assert!(!tree.groups.iter().any(|group| group.name == "Archive"), "an empty group is left out");
     assert_eq!(
         tree.left_out,
@@ -850,7 +822,6 @@ fn nothing_is_removed_while_a_profile_was_not_read() {
     assert!(all.every_profile_read && all.notes.is_empty(), "a profile that was never used holds nothing: {:?}", all.notes);
     assert_eq!(archived(&all), [false, true, true], "the other profile lists legacy");
 
-    // Orca has not updated the second profile yet: it may list anything.
     let database = fixture.profile_path("work");
     std::fs::rename(&database, home.join("aside.db")).unwrap();
     let some = read_base(&base);
@@ -859,13 +830,11 @@ fn nothing_is_removed_while_a_profile_was_not_read() {
     assert_eq!(removed(&some), 0, "not counted as no longer in Orca");
     assert!(some.notes.iter().any(|note| note.contains("open Orca once")), "{:?}", some.notes);
 
-    // The same for one only its old file tells of.
     fixture.named_profiles(&[("local-default", "Personal")]);
     assert!(read_base(&base).every_profile_read, "a folder the index does not list, with nothing Orca keeps in it");
     std::fs::write(database.with_file_name(store::OLD_PROFILE_FILE), CANARY).unwrap();
     assert!(!read_base(&base).every_profile_read);
 
-    // With no profile at all, nothing is known to be removed.
     std::fs::remove_dir_all(base.join("profiles")).unwrap();
     let none = read_base(&base);
     assert!(!none.every_profile_read && none.notes.is_empty(), "{:?}", none.notes);
@@ -898,16 +867,12 @@ fn temporary_and_bridge_folders_are_never_places_and_gone_folders_are_counted() 
 fn counts_are_what_the_tree_makes() {
     let sidebar = sidebar();
     let store = &sidebar.store;
-    // Detection counts on disk: make every folder but `old-site`.
     for repo in store.profiles[0].repos.iter().filter(|repo| !repo.path.ends_with("old-site") && !repo.remote) {
         std::fs::create_dir_all(&repo.path).unwrap();
     }
     for path in ["Notes", ".orca/bots/helper", "orca/workspaces/web-app/login", "orca/workspaces/web-app/search", "orca/workspaces/web-app/billing"] {
         std::fs::create_dir_all(sidebar.home.join(path)).unwrap();
     }
-    // Claude Code in a terminal: in a repository, in a worktree, and where
-    // Orca never was. Codex: a thread in a folder, with a subagent's thread
-    // that comes over under it.
     let claude = sidebar.home.join(".claude");
     for (session, folder) in [("s1", "Code/api"), ("s2", "orca/workspaces/web-app/login"), ("s3", "Elsewhere")] {
         let folder = sidebar.home.join(folder);
@@ -952,7 +917,6 @@ fn groups_with_no_id_a_missing_parent_themselves_as_parent_or_a_cycle_are_kept_s
         vec![
             ("a", "A", None, 1.0, false, None),
             ("b", "B", None, 0.0, false, None),
-            // A cycle is broken at its first group.
             ("c", "C", None, 0.0, false, None),
             ("d", "D", Some("c"), 0.0, false, None),
             ("e", "E", Some("c"), 0.0, false, None),
@@ -962,8 +926,6 @@ fn groups_with_no_id_a_missing_parent_themselves_as_parent_or_a_cycle_are_kept_s
     assert_eq!(store::groups_of(&json!({ "not": "an array" })), Vec::new());
 }
 
-/// A store of one profile, built directly: `(group id, parent)` groups and
-/// `(repo id, folder, group)` repositories.
 fn profile(id: &str, name: &str, groups: &[(&str, Option<&str>)], repos: &[(&str, &str, Option<&str>)]) -> store::Profile {
     store::Profile {
         id: id.into(),
@@ -994,7 +956,6 @@ fn store_of(profiles: Vec<store::Profile>) -> Store {
     Store { chat_version: 2, chats: Vec::new(), profiles, runs: None, notes: Vec::new(), every_profile_read: true }
 }
 
-/// How deep each group sits, the top level being 1.
 fn depths(tree: &tree::Tree) -> Vec<usize> {
     let parents = tree.parents();
     (0..tree.groups.len())
@@ -1035,7 +996,6 @@ fn groups_deeper_than_bridge_keeps_sit_beside_their_parent() {
     let groups: Vec<(&str, Option<&str>)> = chain.iter().enumerate().map(|(index, id)| (id.as_str(), index.checked_sub(1).map(|parent| chain[parent].as_str()))).collect();
     let one = store_of(vec![profile("p1", "Personal", &groups, &[("r1", "/c/deep", Some("g23"))])]);
     let tree = tree::build(&one, &|_| tree::Usable::Yes);
-    // g15 and deeper sit beside g14, under g13; only g23 holds anything.
     assert_eq!(tree.groups.len(), 15, "{:?}", tree.groups.iter().map(|group| &group.orca_id).collect::<Vec<_>>());
     assert_eq!(depths(&tree).into_iter().max(), Some(tree::MAX_ORCA_GROUP_DEPTH));
     assert!(tree.groups.iter().any(|group| group.orca_id == "p1/g23" && group.children == [tree::Node::Project(0)]));
@@ -1056,7 +1016,6 @@ fn a_chain_of_groups_nested_the_other_way_round_comes_over_in_one_import() {
          INSERT INTO workspaces(id,project_id,city,title,path,status,created_at) VALUES('w','p','deep','deep','/c/deep','idle','t');",
     )
     .unwrap();
-    // `order` from the top down, the last holding a repository.
     let import = |order: &[&str]| -> layout::Written {
         let groups: Vec<(&str, Option<&str>)> = order.iter().enumerate().map(|(at, id)| (*id, at.checked_sub(1).map(|parent| order[parent]))).collect();
         let tree = tree::build(&store_of(vec![profile("p1", "Personal", &groups, &[("r", "/c/deep", order.last().copied())])]), &|_| tree::Usable::Yes);
@@ -1078,8 +1037,6 @@ fn a_chain_of_groups_nested_the_other_way_round_comes_over_in_one_import() {
     let order = ["a", "b", "c", "d", "e", "f", "g"];
     assert_eq!(import(&order).failed, Vec::<String>::new());
     assert_eq!(nested(), order);
-    // Everything under the first turned round: each group is asked to take in
-    // the one it was inside.
     let turned = ["a", "g", "f", "e", "d", "c", "b"];
     let written = import(&turned);
     assert_eq!(written.failed, Vec::<String>::new());

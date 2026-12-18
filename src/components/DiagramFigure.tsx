@@ -1,13 +1,5 @@
 import { useMemo } from "react";
 
-/**
- * Bridge's diagram format: a small node/edge grid, not a general-purpose
- * graphing language. `row`/`col` place nodes on a fixed grid (no auto-layout
- * to fight with); `emphasis: "active"` is the one accent color a diagram gets
- * — reserve it for the thing the reader should follow, everything else stays
- * achromatic. Out-degree (computed, not authored) decides which nodes draw
- * slightly heavier, so a fork point looks like one without a manual flag.
- */
 export type DiagramEmphasis = "default" | "muted" | "active";
 export type DiagramMarker = "none" | "checkpoint" | "tip" | "continues";
 
@@ -24,7 +16,6 @@ export interface DiagramNode {
 export interface DiagramEdge {
   from: string;
   to: string;
-  /** true peels the edge off to the side (a smooth S-curve); default is a straight line. */
   curve?: boolean;
   emphasis?: DiagramEmphasis;
 }
@@ -32,18 +23,11 @@ export interface DiagramEdge {
 export interface DiagramSpec {
   nodes: DiagramNode[];
   edges: DiagramEdge[];
-  /** The one claim this figure supports — rendered as the figcaption. */
   caption: string;
   ariaLabel: string;
 }
 
 const ROW_STEP = 56;
-// The floor for column pitch — widened per-diagram below when a label needs
-// more room than this to clear its neighbor. A fixed 66px works for the
-// common case (short labels, or nodes without one) but three consecutive
-// labeled nodes at that pitch collide regardless of which side the label
-// renders on — there's no label placement that rescues a gap that's just
-// too narrow, so the fix has to be the gap itself, not the placement.
 const COL_STEP_MIN = 66;
 const PAD = 20;
 const BELOW_LABEL_HEIGHT = 26;
@@ -52,13 +36,6 @@ const R_NORMAL = 5;
 const R_HEAVY = 6;
 const HALO_R = 11;
 
-// Geist Mono is monospace, so character count is a reliable width proxy —
-// no DOM measurement needed. A right-side label that would run into the next
-// same-row node is illegible, not just untidy, so this isn't an authoring
-// nicety: an authored spec (frequently model-generated, with no way to
-// preview its own output) gets a correctness fallback, not just a rule to
-// follow. LABEL_MAX_CHARS is a second, independent net for a label that's
-// simply too long regardless of neighbors.
 const MONO_CHAR_WIDTH = 6.6;
 const LABEL_RIGHT_OFFSET = 26;
 const LABEL_MIN_GAP = 10;
@@ -72,14 +49,6 @@ function estimateLabelWidth(label: string): number {
   return label.length * MONO_CHAR_WIDTH;
 }
 
-/**
- * A right-side label sits at the node's own y — exactly where a horizontal
- * edge to a same-row neighbor runs. No amount of column spacing rescues that:
- * the edge spans the whole gap, so the text renders struck-through. Any label
- * a same-row edge would cross drops below the line instead (safe, because
- * column pitch is already widened to fit the widest label). A label that
- * would run into the next node's text is the second, rarer trigger.
- */
 function computeLabelSides(
   spec: DiagramSpec,
   positions: Record<string, { x: number; y: number }>,
@@ -127,7 +96,6 @@ export interface DiagramLayout {
   labelSides: Record<string, "right" | "below">;
 }
 
-/** Pure grid → pixel layout, kept separate from rendering so the math is unit-testable on its own. */
 export function layoutDiagram(spec: DiagramSpec): DiagramLayout {
   const rows = spec.nodes.map(node => node.row);
   const cols = spec.nodes.map(node => node.col);
@@ -135,20 +103,12 @@ export function layoutDiagram(spec: DiagramSpec): DiagramLayout {
   const maxRow = Math.max(0, ...rows);
   const minCol = Math.min(0, ...cols);
 
-  // The column pitch widens once, for the whole diagram, to whatever its
-  // widest label needs — guaranteeing no two same-row neighbors can collide
-  // regardless of which side either label renders on. A single long label
-  // among otherwise-short ones costs some sparseness elsewhere in the grid;
-  // that's a cheaper price than a diagram that's illegible where it counts.
   const widestLabel = Math.max(
     0,
     ...spec.nodes.filter(node => node.label).map(node => estimateLabelWidth(truncateLabel(node.label!))),
   );
   const colStep = Math.max(COL_STEP_MIN, widestLabel + LABEL_RIGHT_OFFSET + LABEL_MIN_GAP);
 
-  // Collision detection only needs relative gaps between columns, which a
-  // uniform left-padding shift never changes — so it's safe to compute
-  // against this unpadded pass before the padding it depends on is known.
   const rawPositions: Record<string, { x: number; y: number }> = {};
   for (const node of spec.nodes) {
     rawPositions[node.id] = {
@@ -158,10 +118,6 @@ export function layoutDiagram(spec: DiagramSpec): DiagramLayout {
   }
   const labelSides = computeLabelSides(spec, rawPositions);
 
-  // Margins come from what each node actually draws — a centered below-label
-  // can overhang its node's x on both sides, a right-label extends only
-  // rightward — instead of fixed budgets, which either clip a wide label at
-  // the grid's edge or pad empty space the drawing never uses.
   let leftOverhang = 0;
   let rightExtent = 0;
   for (const node of spec.nodes) {
@@ -206,7 +162,6 @@ const EMPHASIS_VALUES = new Set<string>(["default", "muted", "active"]);
 const MARKER_VALUES = new Set<string>(["none", "checkpoint", "tip", "continues"]);
 const LABEL_SIDE_VALUES = new Set<string>(["right", "below"]);
 
-/** Guards against malformed LLM-authored JSON so a bad spec falls back to source, not a crash. */
 export function isValidDiagramSpec(value: unknown): value is DiagramSpec {
   if (typeof value !== "object" || value === null) return false;
   const spec = value as Record<string, unknown>;
@@ -243,15 +198,6 @@ function markColor(emphasis: DiagramEmphasis | undefined): string {
   return emphasis === "active" ? "var(--ring)" : "currentColor";
 }
 
-/**
- * Renders a locked DiagramSpec as inline SVG. No theme-tracking hook needed —
- * every mark is `currentColor` or `var(--ring)`, so it repaints for free when
- * the `dark` class flips, unlike the Mermaid output it replaces.
- */
-// Chat prose is 15px; the SVG's labels are drawn at 11px, so a 1:1 render
-// reads noticeably smaller than the text around it. Scaling the display
-// size (viewBox untouched, so all geometry scales together) lands the
-// labels at ~15px — the diagram reads at the same size as the prose.
 const DISPLAY_SCALE = 1.35;
 
 export function DiagramFigure({ spec }: { spec: DiagramSpec }) {
@@ -259,9 +205,6 @@ export function DiagramFigure({ spec }: { spec: DiagramSpec }) {
   const { positions, outDegree, labelSides } = layout;
 
   return (
-    // Sized to its own content via width/height attributes, not CSS —
-    // max-width only ever shrinks a diagram wider than its column back
-    // down to fit, it never stretches a small one to fill it.
     // oxlint-disable-next-line shadcn/no-arbitrary-values -- a diagram sits in prose of any size, so its spacing is in em
     <figure className="my-[0.9em] flex flex-col items-start gap-[0.6em] [&_svg]:h-auto [&_svg]:max-w-full">
       <svg

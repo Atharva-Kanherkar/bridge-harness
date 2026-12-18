@@ -4,7 +4,6 @@ import { applyVoiceTranscriptDraft, type VoiceChunk, type VoiceDraftTranscript }
 import { friendlyError } from "./errors";
 
 export type VoiceState = "idle" | "starting" | "recording" | "stopping" | "error";
-/** Exact parts of `draftPreview` so the composer can style finalized vs provisional words separately. */
 export type VoiceDraftSegments = {
   before: string;
   lead: string;
@@ -47,11 +46,7 @@ type Dependencies = {
   changed(view: VoiceView): void;
 };
 
-// Bounds include an in-flight frame. Never accumulate minutes of audio behind
-// a slow RPC or while the user/provider is still preparing a recording.
 export const VOICE_QUEUE_BYTES = 64_000;
-// The local engine loads a model before it is ready, which can take many
-// seconds. Audio spoken meanwhile is kept (bounded) so the first words survive.
 export const VOICE_PREROLL_BYTES = 640_000;
 export const VOICE_START_TIMEOUT_MS = 30_000;
 export const VOICE_RPC_TIMEOUT_MS = 10_000;
@@ -59,7 +54,6 @@ export const VOICE_DRAIN_TIMEOUT_MS = 30_000;
 export const VOICE_FINALIZE_TIMEOUT_MS = 35_000;
 export const VOICE_MAX_DURATION_MS = 120_000;
 
-/** Derive the mic tooltip/description from loaded config so cloud mode never claims audio stays local. */
 export function voiceProviderLabel(
   config?: Pick<VoiceConfigResult, "provider" | "cloudProvider" | "cloudProviders">,
 ): string | undefined {
@@ -82,7 +76,6 @@ type Take = {
   capture?: VoiceCaptureHandle;
   releasing?: Promise<void>;
   ready: boolean;
-  /** Released before the provider was ready: finish (not cancel) once it is. */
   stopRequested?: boolean;
   finishing?: Promise<void>;
   captureReleased?: boolean;
@@ -91,7 +84,6 @@ type Take = {
   startingPhase: "microphone" | "model";
   queue: VoiceChunk[];
   queuedBytes: number;
-  /** Previously admitted startup bytes are exempt from the live backlog cap. */
   prerollBytes: number;
   totalBytes: number;
   sequence: number;
@@ -107,7 +99,6 @@ function sameDraft(left: VoiceDraft, right: VoiceDraft): boolean {
   return left.ownerKey === right.ownerKey && left.sessionId === right.sessionId && left.revision === right.revision && left.text === right.text;
 }
 
-/** Preserve all surrounding text and replace exactly the captured selection. */
 export function insertDictation(draft: VoiceDraft, transcript: string): { text: string; caret: number } {
   const words = transcript.trim();
   if (!words) return { text: draft.text, caret: draft.selectionEnd };
@@ -120,7 +111,6 @@ export function insertDictation(draft: VoiceDraft, transcript: string): { text: 
   return { text: before + lead + words + trail + after, caret: before.length + lead.length + words.length };
 }
 
-/** Build the exact draft segments (surrounding text + finalized + provisional) for live overlay rendering. */
 export function buildVoiceDraftSegments(
   draft: VoiceDraft,
   transcript: VoiceDraftTranscript,
@@ -138,7 +128,6 @@ export function buildVoiceDraftSegments(
   return { before, lead, finalized, separator, provisional, trail, after };
 }
 
-/** A take object is its generation token. No continuation may act on a newer take. */
 export class VoiceDictationController {
   private take?: Take;
 
@@ -177,8 +166,6 @@ export class VoiceDictationController {
           started.maxChunkBytes <= 0 || started.maxSessionBytes <= 0) {
         throw new Error("The dictation provider returned an unsupported audio contract.");
       }
-      // A notification can arrive before the start RPC resolves. Buffer only a
-      // small amount, then correlate by the returned opaque ID before applying.
       const early = take.early;
       take.early = [];
       take.earlyChars = 0;
@@ -230,9 +217,6 @@ export class VoiceDictationController {
   async stop(): Promise<void> {
     const take = this.take;
     if (!take || take.stopRequested) return;
-    // A pending permission result has no capture to flush and must only clean
-    // itself up later. Once capture exists, release it now, even during model
-    // load: the final short frame may contain the take's only spoken words.
     if (!take.capture) { this.cancel(); return; }
     take.stopRequested = true;
     take.state = "stopping";
@@ -259,14 +243,12 @@ export class VoiceDictationController {
       const drainTimeout = this.timer(take, VOICE_DRAIN_TIMEOUT_MS, () => this.fail(take, "Dictation audio did not finish processing in time. Please retry."));
       try {
         await this.releaseCapture(take);
-        // Capture's tail and admitted preroll must drain before finalization.
         while (take.pumping && this.owns(take)) await take.pumping;
         if (!this.owns(take) || !take.id) return;
         clearTimeout(drainTimeout);
         take.timers.delete(drainTimeout);
         this.timer(take, VOICE_FINALIZE_TIMEOUT_MS, () => this.fail(take, "Dictation did not finish in time. Your draft is unchanged."));
         await this.deps.transport.stop(take.id);
-        // Completion is the terminal notification, not a pipe write.
       } catch (error) {
         this.fail(take, friendlyError(error, "Could not finish dictation."));
       } finally {

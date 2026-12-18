@@ -17,7 +17,6 @@ interface SentPush {
   body: { aps: Record<string, unknown>; bridge?: Record<string, unknown> };
 }
 
-/** APNs behind the same `fetch` stub. `answer` decides each response by device token. */
 class FakeApns {
   readonly sent: SentPush[] = [];
   answer: (token: string) => Response = () => new Response(null, { status: 200 });
@@ -158,7 +157,6 @@ describe("pairing", () => {
       notifications: true,
       live_activity: false,
     });
-    // Nothing secret in the view.
     expect(JSON.stringify(list.body)).not.toContain(APNS_TOKEN);
     expect(Object.keys(list.body.companions[0] ?? {})).not.toContain("secret_hash");
   });
@@ -197,7 +195,6 @@ describe("pairing", () => {
     expect((await pair(pairing, { owner_id: "own_x" })).status).toBe(400);
     expect((await pair(pairing, { platform: "android" })).status).toBe(400);
     expect((await pair(pairing, { apns_token: "not hex" })).status).toBe(400);
-    // The refusals did not spend the code.
     expect((await pair(pairing)).status).toBe(201);
   });
 
@@ -223,7 +220,6 @@ describe("the phone's credential", () => {
     expect(await asPhone({ ...phone, credential: "garbage" }, "/v1/companion")).toEqual(unauthorized);
     expect(await callJson("/v1/companion")).toEqual(unauthorized);
 
-    // Another person's phone cannot reach this hub, and this phone cannot use a WorkOS route.
     const other = await pairedPhone(await mac());
     const [, otherHub] = other.credential.split(".");
     expect(await asPhone({ ...phone, credential: `bcp1.${otherHub}.${id}.${secret}` }, "/v1/companion")).toEqual(unauthorized);
@@ -262,7 +258,6 @@ describe("the phone's credential", () => {
     });
     expect(removed).toMatchObject({ status: 200, body: { companion: { id: phone.companion.id } } });
     expect((await asPhone(phone, "/v1/companion")).status).toBe(401);
-    // Another person cannot remove it, and a second remove is a 404.
     const again = await call(`/v1/companions/${phone.companion.id}`, { method: "DELETE", token: who.token, device: who.device });
     expect(again.status).toBe(404);
   });
@@ -295,7 +290,6 @@ describe("events", () => {
     const loud = apns.sent[0] as SentPush;
     expect(loud.headers["apns-priority"]).toBe("10");
     expect(loud.body.aps.alert).toEqual({ title: "Claude needs you", body: "Allow writing to src/app.ts?", sound: "default" });
-    // The stored status carries the headline's title, never the body.
     expect(loud.body.aps["content-state"]).toMatchObject({
       running: 2,
       headline: { kind: "needs_you", title: "Claude needs you" },
@@ -339,7 +333,6 @@ describe("events", () => {
       token === ACTIVITY_TOKEN ? new Response(null, { status: 410 }) : Response.json({ reason: "TooManyRequests" }, { status: 429 });
     const result = await sendEvent(who, { notification: { kind: "finished", title: "Done" } });
     expect(result.body).toEqual({ companions: 1, delivered: 0 });
-    // The dead activity token went; the alert push was tried and failed, and that token stays.
     expect(apns.sent.map((push) => push.token)).toEqual([ACTIVITY_TOKEN, APNS_TOKEN]);
     const read = await asPhone(phone, "/v1/companion");
     expect(read.body).toMatchObject({ companion: { notifications: true, live_activity: false } });

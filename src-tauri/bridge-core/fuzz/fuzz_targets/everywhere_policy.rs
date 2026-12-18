@@ -1,8 +1,3 @@
-//! Everywhere's app access on arbitrary bundle ids, window titles, roles and
-//! rules: password fields, password managers and private windows are never
-//! read whatever the rules say, the practice field is always readable, a
-//! rule matches regardless of case and padding, and text is only kept from
-//! apps that may be read.
 #![no_main]
 
 use bridge_core::everywhere::{policy, settings};
@@ -14,7 +9,6 @@ use libfuzzer_sys::fuzz_target;
 const ACCESS: [EverywhereAccess; 3] = [EverywhereAccess::Off, EverywhereAccess::Suggest, EverywhereAccess::Remember];
 const LEVELS: [EverywhereCaptureLevel; 3] =
     [EverywhereCaptureLevel::Titles, EverywhereCaptureLevel::Shared, EverywhereCaptureLevel::Everything];
-/// Bundles the policy names, so the fuzzer reaches every branch.
 const KNOWN: [&str; 6] = [
     "com.1password.1password",
     policy::PRACTICE_BUNDLE_ID,
@@ -24,7 +18,6 @@ const KNOWN: [&str; 6] = [
     "com.apple.mail",
 ];
 
-/// Case and padding a person or the system might give the same bundle.
 fn disguise(bundle: &str, flags: u8) -> String {
     let cased = match flags % 3 {
         0 => bundle.to_owned(),
@@ -47,7 +40,6 @@ fuzz_target!(|data: &[u8]| {
     let mut settings = settings::default_settings();
     settings.enabled = true;
     settings.default_access = ACCESS[usize::from(c) % 3];
-    // A rule for this very app (in another case), or for whatever the bytes name.
     let rule_for = if d & 0x80 != 0 { disguise(&bundle, d >> 2) } else { rule_bundle };
     settings.apps.push(EverywhereAppRule { bundle_id: rule_for.clone(), name: "App".into(), access: ACCESS[usize::from(d) % 3] });
 
@@ -70,7 +62,6 @@ fuzz_target!(|data: &[u8]| {
             EverywhereAccessReason::SecureField | EverywhereAccessReason::PasswordManager | EverywhereAccessReason::PrivateWindow
         ));
     }
-    // The same app asked in another case reads the same.
     let again = policy::effective_access(&settings, &bundle.to_ascii_uppercase(), &title, &role, subrole.as_deref());
     assert_eq!(again, (access, reason), "case changed the access of {bundle:?}");
     for level in LEVELS {

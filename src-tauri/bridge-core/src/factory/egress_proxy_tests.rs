@@ -10,8 +10,6 @@ impl Resolver for FakeResolver {
     }
 }
 
-/// Sends every checked connection to a local server, remembering what the
-/// proxy asked for.
 struct RedirectDialer {
     target: SocketAddr,
     dialed: Arc<Mutex<Vec<SocketAddr>>>,
@@ -84,7 +82,6 @@ impl Reply {
     }
 }
 
-/// Send raw bytes and read one response head (and a Content-Length body).
 fn exchange(addr: SocketAddr, raw: &[u8]) -> Reply {
     let mut stream = TcpStream::connect(addr).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -263,9 +260,6 @@ fn chunked_bodies_decode_and_bad_framing_is_an_error() {
     assert!(ChunkedReader::new(long_line.as_bytes()).read_to_end(&mut Vec::new()).is_err());
 }
 
-// ---------------------------------------------------------------------------
-// Gateway
-
 #[derive(Debug, Clone)]
 struct Seen {
     method: String,
@@ -401,7 +395,6 @@ fn a_push_elsewhere_another_repo_or_a_bad_body_never_reaches_github() {
     let no_auth = exchange(h.proxy.addr(), b"GET /git/acme/app.git/info/refs?service=git-upload-pack HTTP/1.1\r\n\r\n");
     assert_eq!(no_auth.status, 401);
     assert_eq!(no_auth.header("www-authenticate"), Some("Basic realm=\"Bridge git gateway\""));
-    // A sandbox with no git route reaches no repository.
     let plain = exchange(
         h.proxy.addr(),
         format!("GET /git/acme/app.git/info/refs?service=git-upload-pack HTTP/1.1\r\nAuthorization: {}\r\n\r\n", basic("sbx-1", PASS)).as_bytes(),
@@ -431,9 +424,6 @@ fn a_gzipped_push_is_checked_after_decompressing() {
     assert_eq!(exchange(h.proxy.addr(), &raw).header("x-bridge-egress-denied"), Some("ref_not_granted"));
     assert!(seen.lock().unwrap().is_empty());
 }
-
-// ---------------------------------------------------------------------------
-// Real git through the gateway, against `git http-backend`
 
 use super::super::test_git::{git, git_backend, seed_repo};
 
@@ -468,7 +458,6 @@ fn real_git_clones_and_pushes_its_branch_and_cannot_push_main() {
 
     let codes: Vec<&str> = h.proxy.denials("sbx-git").0.iter().map(|denial| denial.code).collect();
     assert_eq!(codes, ["ref_not_granted", "ref_delete_refused"]);
-    // GitHub saw the token on every call and never the sandbox's pass.
     let expected = format!("Basic {}", STANDARD.encode("x-access-token:ghs_gateway_token"));
     let auths = auths.lock().unwrap();
     assert!(!auths.is_empty());

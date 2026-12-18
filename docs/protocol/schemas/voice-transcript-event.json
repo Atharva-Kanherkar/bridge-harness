@@ -11,28 +11,17 @@
       "type": "string"
     },
     "VoiceTranscriptKind": {
-      "oneOf": [
-        {
-          "enum": [
-            "started",
-            "delta",
-            "final",
-            "error",
-            "closed"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A complete, revisable hypothesis, not an append-only delta.",
-          "enum": [
-            "partial"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "started",
+        "partial",
+        "delta",
+        "final",
+        "error",
+        "closed"
+      ],
+      "type": "string"
     }
   },
-  "description": "Live-only dictation state. The ids make stale frames harmless after a chat switch, retry, or cancellation.",
   "properties": {
     "error": {
       "type": [

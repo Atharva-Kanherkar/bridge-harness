@@ -9,14 +9,12 @@ function Probe({ total, sessionKey = "session", ready = true, full = false, keys
   sessionKey?: string;
   ready?: boolean;
   full?: boolean;
-  /** Row keys, oldest first. When given, `total` should be their count. */
   keys?: readonly string[];
 }) {
   const { start, instantBefore } = useTranscriptWindow(total, sessionKey, full, ready, keys && (index => keys[index]));
   return <div data-start={start} data-instant={instantBefore} />;
 }
 
-/** Rows `from`..`to` (exclusive) as keys, like a forest's sequences. */
 const rows = (from: number, to: number) => Array.from({ length: to - from }, (_, index) => `row-${from + index}`);
 
 describe("useTranscriptWindow", () => {
@@ -51,7 +49,6 @@ describe("useTranscriptWindow", () => {
     act(() => root!.render(<Probe total={1500} />));
     expect(start()).toBe(1468);
     act(() => root!.render(<Probe total={100} />));
-    // Not clamped to the row count: a start of 100 would render nothing.
     expect(start()).toBe(68);
   });
 
@@ -66,12 +63,9 @@ describe("useTranscriptWindow", () => {
     act(() => root!.render(<Probe total={10} sessionKey="a" />));
     expect(start()).toBe(0);
 
-    // The session switches first; the old forest is still in props.
     act(() => root!.render(<Probe total={10} sessionKey="b" ready={false} />));
     expect(start()).toBe(0);
 
-    // The new forest arrives with 300 rows. Seeding from the ten-row chat
-    // leaves a start of 0, so all 300 rows would mount on the first commit.
     act(() => root!.render(<Probe total={300} sessionKey="b" />));
     expect(start()).toBe(268);
   });
@@ -79,8 +73,6 @@ describe("useTranscriptWindow", () => {
   it("drains hydration to the first row after a shrink past the stored start", async () => {
     act(() => root!.render(<Probe total={600} sessionKey="b" />));
     expect(start()).toBe(568);
-    // A rewind shrinks the same chat. The stored start stays 568 while the
-    // visible clamp is 168, so an idle slice must advance from the clamp.
     act(() => root!.render(<Probe total={200} sessionKey="b" />));
     expect(start()).toBe(168);
 
@@ -94,9 +86,6 @@ describe("useTranscriptWindow", () => {
     act(() => root!.render(<Probe total={600} sessionKey="a" />));
     expect(start()).toBe(568);
 
-    // The next chat has a remembered position, so its window will be full.
-    // Until its forest arrives, `full` describes a chat that is not on screen;
-    // applying it now would mount every row of the old chat.
     act(() => root!.render(<Probe total={600} sessionKey="b" ready={false} full />));
     expect(start()).toBe(568);
 
@@ -108,28 +97,21 @@ describe("useTranscriptWindow", () => {
     act(() => root!.render(<Probe total={300} />));
     expect(instant()).toBe(268);
     act(() => root!.render(<Probe total={340} />));
-    // The newest 40 rows joined below the opening window; the boundary that
-    // decides which rows arrive instantly does not move with them.
     expect(instant()).toBe(268);
   });
 
   it("keeps the mounted rows when the full window arrives above a first page", async () => {
-    // A first page of 120 rows: the newest 32 mount, then the rest hydrate.
     const page = rows(880, 1000);
     act(() => root!.render(<Probe total={page.length} keys={page} />));
     expect(start()).toBe(88);
     await act(async () => { vi.advanceTimersByTime(16); });
     expect(start()).toBe(40);
 
-    // The full window brings 880 older rows above them. The 80 rows already
-    // mounted stay mounted: the start follows them to index 920, instead of
-    // staying at 40 and mounting 960 rows in one commit.
     const whole = rows(0, 1000);
     act(() => root!.render(<Probe total={whole.length} keys={whole} />));
     expect(start()).toBe(920);
     expect(instant()).toBe(88 + 880);
 
-    // Hydration carries on toward the head from there, one slice at a time.
     await act(async () => { vi.advanceTimersByTime(16); });
     expect(start()).toBe(872);
   });
@@ -138,8 +120,6 @@ describe("useTranscriptWindow", () => {
     const page = ["seam-short", ...rows(901, 1000)];
     act(() => root!.render(<Probe total={page.length} keys={page} />));
     expect(start()).toBe(68);
-    // The first row of the page was the tail of a group that now starts
-    // earlier, so its key is gone; the next anchor still places the window.
     const whole = [...rows(0, 900), "seam-long", ...rows(901, 1000)];
     act(() => root!.render(<Probe total={whole.length} keys={whole} />));
     expect(start()).toBe(68 + 900);
@@ -149,7 +129,6 @@ describe("useTranscriptWindow", () => {
     const before = rows(0, 1500);
     act(() => root!.render(<Probe total={before.length} keys={before} />));
     expect(start()).toBe(1468);
-    // A long chat at the 1,500-entry cap: each new row pushes the oldest out.
     const after = rows(2, 1502);
     act(() => root!.render(<Probe total={after.length} keys={after} />));
     expect(start()).toBe(1466);

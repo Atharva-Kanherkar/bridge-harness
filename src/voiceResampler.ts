@@ -6,11 +6,6 @@ function pcm16(value: number): number {
   return clamped < 0 ? Math.round(clamped * -PCM16_MIN) : Math.round(clamped * PCM16_MAX);
 }
 
-/**
- * Stateful mono resampler used by both the AudioWorklet and its compatibility
- * fallback. Keeping the fractional source position across render quanta is
- * what prevents 44.1/48 kHz buffers from dropping or duplicating their tails.
- */
 export class ContinuousPcm16Resampler {
   private readonly ratio: number;
   private input: number[] = [];
@@ -36,8 +31,6 @@ export class ContinuousPcm16Resampler {
   flush(): void {
     const before = this.pending.length;
     this.drain(true);
-    // A take shorter than one target interval still represents intentional
-    // speech input. Preserve its final sample instead of flushing nothing.
     if (this.input.length && this.pending.length === before) this.pending.push(pcm16(this.input.at(-1)!));
     this.input = [];
     this.position = 0;

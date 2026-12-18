@@ -1,7 +1,3 @@
-// Budgets (#1434) in the org store, driven directly with a fake clock: billed
-// spend only, each threshold once a month, deliveries that retry and record
-// their failure, the alarm's schedule, and channel URLs sealed at rest.
-
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -20,7 +16,6 @@ const eventId = () => `00000000-0000-7000-8b0d-${(events += 1).toString(16).padS
 const NOW = Date.now();
 const TODAY = new Date(NOW).toISOString().slice(0, 10);
 const MONTH_START = `${TODAY.slice(0, 7)}-01`;
-/** Noon UTC on the 1st of next month. */
 const NEXT_MONTH = (() => {
   const day = new Date(NOW);
   return Date.UTC(day.getUTCFullYear(), day.getUTCMonth() + 1, 1, 12);
@@ -46,7 +41,6 @@ function turn(costMicrousd: number, billing: "api_key" | "subscription", at = ne
   };
 }
 
-/** An `api_key` turn with exactly these prices. */
 const priced = (cost: { reported_microusd?: number; estimated_microusd?: number }): TelemetryEvent => ({ ...turn(0, "api_key"), cost });
 
 async function spend(orgId: string, personId: string, ...turns: TelemetryEvent[]) {
@@ -71,7 +65,6 @@ interface Sent {
   body: string;
 }
 
-/** Stub outbound fetch: every request is recorded and answered with `status`. */
 function hooks(status: (url: string, n: number) => number = () => 200) {
   const sent: Sent[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -83,7 +76,6 @@ function hooks(status: (url: string, n: number) => number = () => 200) {
   return sent;
 }
 
-/** Stub outbound fetch so the first request waits until `release()`; every request answers `status`. */
 function heldHooks(status: number) {
   const urls: string[] = [];
   const gate: { open?: () => void } = {};
@@ -138,10 +130,8 @@ describe("billed spend and thresholds", () => {
     expect(slack.text).toContain("has used 82% of the agent budget");
     expect(slack.text).toContain("$41.00 of $50.00");
 
-    // The same spend an hour later fires nothing more.
     expect(await storeOf(orgId).runBudgets(orgId, NOW + 3_600_000)).toEqual({ queued: 0, sent: 0, failed: 0 });
     expect(sent).toHaveLength(2);
-    // 50% was reached, 80% was sent.
     const listed = (await storeOf(orgId).budgetList(orgId, NOW, { org: true, teams: null, people: null })) as BudgetStatus[];
     expect(listed[0]).toMatchObject({ fired: [50, 80], sent: [80] });
   });
@@ -154,7 +144,6 @@ describe("billed spend and thresholds", () => {
     await storeOf(orgId).runBudgets(orgId, NOW);
     await spend(orgId, "user_ada", priced({ reported_microusd: 4 * USD }));
     await spend(orgId, "user_ada", priced({ reported_microusd: 3 * USD, estimated_microusd: 5 * USD }));
-    // One rollup row holds all three turns.
     expect(await rows(orgId, "SELECT COUNT(*) AS n FROM rollup_daily")).toEqual([{ n: 1 }]);
 
     const [listed] = (await storeOf(orgId).budgetList(orgId, NOW, { org: true, teams: null, people: null })) as BudgetStatus[];
@@ -176,7 +165,6 @@ describe("billed spend and thresholds", () => {
     await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry, state) => {
       const sql = state.storage.sql;
       sql.exec("ALTER TABLE rollup_daily DROP COLUMN cost_microusd");
-      // A row whose events are gone keeps its old figure.
       sql.exec("DELETE FROM events WHERE person_id = 'user_ben'");
       state.storage.kv.delete("rollup_cost_v1");
       (instance as unknown as { fillRollupCost(): void }).fillRollupCost();
@@ -252,7 +240,6 @@ describe("billed spend and thresholds", () => {
     expect(status?.spent.api_key_microusd).toBe(7 * USD);
     expect(status?.days.at(-1)).toEqual({ day: TODAY, total_microusd: status?.spent.total_microusd });
     expect(status?.days[0]?.day).toBe(MONTH_START);
-    // The whole month of the seat, plus a week's pace of $1 a day for each day left.
     const daysInMonth = Number(new Date(Date.UTC(Number(TODAY.slice(0, 4)), Number(TODAY.slice(5, 7)), 0)).getUTCDate());
     const left = daysInMonth - Number(TODAY.slice(8, 10));
     expect(status?.forecast_microusd).toBe(200 * USD + 7 * USD + Math.round(USD * left));
@@ -285,7 +272,6 @@ describe("billed spend and thresholds", () => {
       { month, threshold: 80 },
     ]);
     expect(JSON.parse(sent[0]?.body ?? "{}")).toMatchObject({ month, threshold: 80, percent: 82 });
-    // A retry of the same run, and the next hour's, send nothing more.
     expect(await store.runBudgets(orgId, midnight)).toMatchObject({ queued: 0 });
     expect(await store.runBudgets(orgId, midnight + 3_600_000)).toMatchObject({ queued: 0 });
     expect(sent).toHaveLength(1);
@@ -361,7 +347,6 @@ describe("deliveries", () => {
     status = 500;
     expect(await store.runBudgets(orgId, NOW + 2000)).toMatchObject({ queued: 1, sent: 0, failed: 1 });
     expect(await listed()).toMatchObject({ percent: 82, fired: [50, 80], sent: [] });
-    // The first crossing's delivery is kept.
     expect(await rows(orgId, "SELECT threshold, status FROM budget_deliveries ORDER BY created_at")).toEqual([
       { threshold: 80, status: "delivered" },
       { threshold: 80, status: "pending" },
@@ -386,7 +371,6 @@ describe("deliveries", () => {
       error: "The webhook answered 500.",
     });
 
-    // Not before its wait is over.
     await store.runBudgets(orgId, NOW + 30_000);
     expect(sent).toHaveLength(1);
     let at = NOW;
@@ -494,7 +478,6 @@ describe("deliveries", () => {
       };
       Object.assign(instance, { mailer: () => ({ sender, from: "alerts@bridge.test" }) });
     });
-    // user_ada is not in the directory as a member of this org: nobody to send to.
     expect(await storeOf(orgId).runBudgets(orgId, NOW)).toEqual({ queued: 1, sent: 0, failed: 1 });
     expect(mail).toEqual([]);
     expect(await rows(orgId, "SELECT last_failure_error FROM budgets")).toEqual([
@@ -538,7 +521,6 @@ describe("alarm and secrets", () => {
     const at = NOW + 60_000;
     const run = store.runBudgets(orgId, at);
     await vi.waitFor(() => expect(gate.reading).toBe(true));
-    // The run read $41 of $50; the amount changes before it records anything.
     await store.updateBudget(orgId, made.budget.budget_id, { month_microusd: 45 * USD }, at);
     gate.open?.();
     expect(await run).toEqual({ queued: 0, sent: 0, failed: 0 });

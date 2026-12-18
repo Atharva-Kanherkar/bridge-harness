@@ -1,12 +1,3 @@
-// The launcher: every app, the chats you were just in, and what is waiting on
-// you, behind ⌘K and the sidebar's Apps row. Typing also finds actions: the
-// keymap's commands, each with its chord, run through the same dispatcher the
-// chord does.
-//
-// One flat list of items drives the keyboard, whatever section an item is
-// drawn in, so ArrowDown always means "the next thing on screen". The apps are
-// a grid for the eye and still a single step for the keys.
-
 import { createElement, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronRight, CircleStop, FolderPlus, Fullscreen, Keyboard, Maximize2, MessageSquare, MessageSquareText, PanelLeft, PanelRight, PanelsRightBottom, Search, Settings, SquarePen, TextSearch, type LucideIcon } from "lucide-react";
 import { Pin, PinOff, Pinned } from "./pinIcons";
@@ -29,54 +20,35 @@ export type LauncherDockPane = { id: DockPaneId; label: string; icon: LucideIcon
 export type AppLauncherProps = {
   open: boolean;
   onClose: () => void;
-  /** The apps that are on, in launcher order. An app that is off is not here. */
   apps: readonly BuiltinApp[];
-  /** The person's own apps that are on ("My apps"). */
   personal?: readonly LaunchEntry[];
   badges: AppBadges;
   pins: readonly AppKey[];
-  /** Top-level chats, most recent first. The launcher shows at most five. */
   chats: readonly LauncherChat[];
-  /** A chat is on screen, so "Search this chat" means something. */
   chatOpen: boolean;
   onOpenApp: (key: AppKey) => void;
   onOpenChat: (id: string) => void;
   onSearchThisChat: () => void;
-  /** Hand the query to the sidebar's chat search, deep stage included. */
   onSearchChats: (query: string) => void;
   onTogglePin: (key: AppKey) => Promise<PinResult>;
-  /** Run a keymap command through the dispatcher its chord uses. Without it
-   *  the launcher lists no actions. `index` picks a member of a digit family. */
   onRunCommand?: (id: CommandId, index?: number) => void;
-  /** The dock panes the app offers, in strip order, for Open dock pane. */
   dockPanes?: readonly LauncherDockPane[];
-  /** The chats ⌘1-9 open, in that order, for Jump to chat. */
   numberedChats?: readonly LauncherChat[];
 };
 
-/** Recent chats at rest, so the panel fits without scrolling; a query lists more. */
 const RESTING_CHATS = 3;
 const MAX_CHATS = 5;
 const PIN_CHORD = formatShortcut({ meta: true }, "P");
 const NONE: readonly never[] = [];
-
-// ── Actions ──────────────────────────────────────────────────────────────────
-// The keymap says what a command is called and which chord runs it; this table
-// only adds what the launcher needs to draw and find it. A command lands here or
-// in LAUNCHER_SKIPPED with a reason, and the types refuse anything in between.
 
 export type SubmenuId = "dock-panes" | "chats";
 
 type LauncherCommand = {
   id: CommandId;
   icon: LucideIcon;
-  /** More words that find it. Its label always does. */
   keywords?: readonly string[];
-  /** Listed only while a chat is on screen: the dock and the turn live there. */
   needsChat?: boolean;
-  /** Listed only when there is a chat to move to. */
   needsChats?: boolean;
-  /** A digit family: opens a list of its members rather than running. */
   submenu?: SubmenuId;
 };
 
@@ -99,28 +71,22 @@ export const LAUNCHER_COMMANDS = [
 
 export type LauncherCommandId = (typeof LAUNCHER_COMMANDS)[number]["id"];
 
-/** Every keymap command the launcher leaves out, and why. */
 export const LAUNCHER_SKIPPED: Record<Exclude<CommandId, LauncherCommandId>, string> = {
   "open-launcher": "It is the launcher.",
   "open-recall": "The Search section already offers it as Search this chat.",
   "open-projects": "Projects is an app in the grid, under the same name.",
   "open-notes": "Notes is an app in the grid, under the same name.",
   "toggle-notes-list": "Only the Notes view answers it, and that view has its own button for it.",
-  // Zoom is a repeat gesture: one step per trip through the launcher is slower
-  // than the chord. Outside the desktop shell the browser owns zoom, and that
-  // check sits in the window listener, ahead of the dispatcher this would call.
   "zoom-in": "A repeat gesture the chord does better; the browser owns it outside the shell.",
   "zoom-out": "A repeat gesture the chord does better; the browser owns it outside the shell.",
   "zoom-reset": "Belongs with zoom in and out, which the launcher leaves to their chords.",
 };
 
-// The header already names the command, so the list under it names its members.
 const SUBMENUS: Record<SubmenuId, { command: LauncherCommandId; section: string; placeholder: string; empty: string }> = {
   "dock-panes": { command: "open-dock-pane", section: "Dock panes", placeholder: "Search panes…", empty: "No pane matches" },
   chats: { command: "jump-to-chat", section: "Chats", placeholder: "Search chats…", empty: "No chat matches" },
 };
 
-/** What a row runs. A member of a digit family carries its index. */
 export type LauncherAction = {
   id: CommandId;
   index?: number;
@@ -133,15 +99,11 @@ export type LauncherAction = {
 
 type ActionContext = { dockPanes: readonly LauncherDockPane[]; numberedChats: readonly LauncherChat[] };
 
-/** The sheet's wording minus the digit range the chord column already shows:
- *  "Open dock pane 1-9" reads "Open dock pane", next to ⌥⌘1-9. */
 function commandLabel(id: CommandId): string {
   const shortcut = shortcutFor(id);
   return shortcut.digits && shortcut.displayKey ? shortcut.label.replace(` ${shortcut.displayKey}`, "") : shortcut.label;
 }
 
-/** A command is found from the start of any of its words, so two letters do
- *  not list every command that happens to contain them. */
 function wordMatch(text: string, needle: string): boolean {
   return ` ${text.toLowerCase()}`.includes(` ${needle}`);
 }
@@ -177,8 +139,6 @@ type Section = { id: string; label: string; items: Item[] };
 
 const commandItem = (action: LauncherAction): Item => ({ key: `command:${action.id}${action.index === undefined ? "" : `:${action.index}`}`, kind: "command", action });
 
-/** Actions and Help for a typed query. Empty when nothing is typed: the
- *  launcher's resting layout is apps and chats. */
 function actionSections(needle: string, chatOpen: boolean, context: ActionContext): Section[] {
   if (!needle) return [];
   const actions: LauncherAction[] = [];
@@ -192,7 +152,6 @@ function actionSections(needle: string, chatOpen: boolean, context: ActionContex
     if (command.submenu) {
       const children = submenuItems(command.submenu, context);
       if (!children.length) continue;
-      // A pane or chat name finds its parent, and the detail says which.
       const named = children.filter(child => child.label.toLowerCase().includes(needle));
       if (!own && !named.length) continue;
       actions.push({ ...action, submenu: command.submenu, detail: (own ? children : named).map(child => child.label).join(", ") });
@@ -201,8 +160,6 @@ function actionSections(needle: string, chatOpen: boolean, context: ActionContex
     if (shortcutFor(command.id).menu === "Help") help.push({ action, own });
     else if (own) actions.push(action);
   }
-  // The sheet lists every chord, so it answers any query that found an action;
-  // the detail says where in it to look.
   const first = actions[0];
   const shown = help.flatMap(({ action, own }) => {
     if (own) return [action];
@@ -230,8 +187,6 @@ export function launcherSections({ query, apps: available, personal = [], badges
   const actions: Item[] = [];
   if (chatOpen && (!needle || "search this chat".includes(needle))) actions.push({ key: "search-chat", kind: "search-chat" });
   if (needle.length >= CHAT_SEARCH_MIN_CHARS) actions.push({ key: "search-all", kind: "search-all", query: query.trim() });
-  // Typed actions sit after the apps, so ⌘K, an app's name and ↵ still opens
-  // that app, and before the chats, which a name only narrows.
   const [commands, help] = context ? actionSections(needle, chatOpen, context) : [];
   return [
     { id: "needs", label: "Needs you", items: needs },
@@ -259,7 +214,6 @@ function LauncherPanel({ onClose, apps, personal, badges, pins, chats, chatOpen,
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const [status, setStatus] = useState<string | null>(null);
-  // An open submenu remembers the list it came from, to go back to it.
   const [submenu, setSubmenu] = useState<{ id: SubmenuId; query: string; active: number } | null>(null);
 
   const context = useMemo(() => (onRunCommand ? { dockPanes, numberedChats } : undefined), [onRunCommand, dockPanes, numberedChats]);
@@ -275,7 +229,6 @@ function LauncherPanel({ onClose, apps, personal, badges, pins, chats, chatOpen,
     if (typeof element?.scrollIntoView === "function") element.scrollIntoView({ block: "nearest" });
   });
 
-  // A new query starts from the top: the old index points at nothing useful.
   const search = (value: string) => {
     setQuery(value);
     setActive(0);
@@ -283,7 +236,6 @@ function LauncherPanel({ onClose, apps, personal, badges, pins, chats, chatOpen,
   };
 
   const enter = (action: LauncherAction & { submenu: SubmenuId }) => {
-    // Found by a pane or chat name: land on that one, with the list cleared.
     const needle = query.trim().toLowerCase();
     const children = context ? submenuItems(action.submenu, context) : [];
     const named = needle ? children.findIndex(child => child.label.toLowerCase().includes(needle)) : -1;
@@ -327,9 +279,6 @@ function LauncherPanel({ onClose, apps, personal, badges, pins, chats, chatOpen,
     });
   };
 
-  // A key the launcher acts on is the launcher's alone. Window listeners
-  // underneath (the Code pane answers ⌘P with its file palette) must not
-  // also act on it, and some never check defaultPrevented.
   const take = (event: React.KeyboardEvent) => {
     event.preventDefault();
     event.stopPropagation();
@@ -340,8 +289,6 @@ function LauncherPanel({ onClose, apps, personal, badges, pins, chats, chatOpen,
     const atEnd = event.currentTarget.selectionStart === query.length;
     const atStart = event.currentTarget.selectionStart === 0;
     const modified = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey;
-    // → on a row with a submenu opens it; ← from the start of the box, or ⌫ in
-    // an empty one, comes back. Anywhere else the arrows keep moving.
     if (event.key === "ArrowRight" && atEnd && !modified && current?.kind === "command" && current.action.submenu) {
       take(event);
       run(current);
@@ -380,15 +327,12 @@ function LauncherPanel({ onClose, apps, personal, badges, pins, chats, chatOpen,
     onClick: () => run(item),
   });
 
-  // The footer names what the keys do to the highlighted item, and only that.
   const hints = footerHints(current, pins, Boolean(submenu));
 
   return (
     <DialogPopup surface="launcher" showCloseButton={false} initialFocus={inputRef} aria-label="Apps" className="max-h-[min(640px,80dvh)] max-w-[680px] overflow-hidden">
       <div className="flex h-14 shrink-0 items-center gap-3 border-b border-foreground/8 px-5 text-message">
         <Search size={17} strokeWidth={1.6} className="shrink-0 text-foreground/68" aria-hidden="true" />
-        {/* Where the submenu came from, and the pointer's way back to it. The
-            box keeps focus: ⌫ is the keyboard's way. */}
         {submenu && <Button variant="ghost" className="-mx-1 shrink-0" tooltip="Back"
           tabIndex={-1}
           aria-label={`Back from ${submenuLabel}`}
@@ -424,8 +368,6 @@ function LauncherPanel({ onClose, apps, personal, badges, pins, chats, chatOpen,
           : !sections.some(section => section.id !== "actions") && <p className="px-3 py-2 text-center text-ui text-foreground/65">No app or chat matches “{query.trim()}”.</p>}
         {sections.map((section, index) => {
           const grid = section.id === "apps" || section.id === "mine";
-          // Needs you has no heading: its rows say what waits. The grid's
-          // heading carries the pin legend; every later list sits under a rule.
           return (
             <div key={section.id} role="group" aria-labelledby={section.id === "needs" ? undefined : `${baseId}-${section.id}`} aria-label={section.id === "needs" ? section.label : undefined} data-launcher-section={section.id}
               className={cn(index > 0 && (grid ? "mt-6" : "mt-5"), section.id === "needs" && "flex flex-col gap-1.5")}>
@@ -444,8 +386,6 @@ function LauncherPanel({ onClose, apps, personal, badges, pins, chats, chatOpen,
       </div>
 
       <div className="flex h-12 shrink-0 items-center gap-2 border-t border-foreground/10 px-6 text-meta text-foreground/65">
-        {/* One live region for the life of the panel, so a pin result is
-            announced; the key hints step aside while it speaks. */}
         <p role="status" className={status ? "min-w-0 flex-1 truncate text-foreground" : "sr-only"}>{status}</p>
         {!status && <>
           <Kbd>↑</Kbd><Kbd>↓</Kbd><span>Move</span>
@@ -459,8 +399,6 @@ function LauncherPanel({ onClose, apps, personal, badges, pins, chats, chatOpen,
   );
 }
 
-/** The keys the footer offers for the highlighted item: Return's action, and
- *  the one other key that does something to it. */
 export function footerHints(item: Item | undefined, pins: readonly AppKey[], inSubmenu: boolean): { primary?: string; secondary?: { key: string; label: string } } {
   if (!item) return {};
   switch (item.kind) {
@@ -476,7 +414,6 @@ export function footerHints(item: Item | undefined, pins: readonly AppKey[], inS
   }
 }
 
-/** An app's mark; createElement keeps the looked-up icon a static component. */
 function AppGlyph({ app, size, className }: { app: LaunchEntry; size: number; className?: string }) {
   return createElement(app.icon, { size, strokeWidth: 1.6, className, "aria-hidden": true });
 }
@@ -484,14 +421,10 @@ function AppGlyph({ app, size, className }: { app: LaunchEntry; size: number; cl
 type OptionProps = { id: string; role: "option"; "aria-selected": boolean; "data-active"?: string; onMouseMove: () => void; onClick: () => void };
 
 function AppTile({ app, pinned, badge, active, onPin, ...option }: { app: LaunchEntry; pinned: boolean; badge?: BadgeText; active: boolean; onPin: () => void } & OptionProps) {
-  // The count lives once, on the app's Needs you row; the name still says it.
   return (
     <div {...option} aria-label={`${app.name}${app.distinction ? `, ${app.distinction}` : ""}${pinned ? ", pinned" : ""}${badge ? `, ${badge.label}` : ""}`} className={cn("group/tile relative flex h-[42px] min-w-0 cursor-default items-center gap-3 rounded-app px-3.5 transition-colors", active ? "bg-selection font-medium text-foreground ring-1 ring-inset ring-foreground/15" : "text-foreground/90 hover:bg-foreground/4")}>
       <AppGlyph app={app} size={17} className={cn("shrink-0", !active && "text-foreground/75")} />
       <span className="min-w-0 truncate">{app.name}{app.distinction && <span data-app-distinction className="ml-1.5 text-foreground/60">{app.distinction}</span>}</span>
-      {/* The pin for a pointer, where the pinned mark sits. The tile stays the
-          listbox option and ⌘P the keyboard path, so the button is no tab
-          stop, keeps focus in the search box, and never opens the app. */}
       <span className={cn("ml-auto -mr-[5.5px] flex shrink-0 transition-opacity", pinned || active ? "opacity-100" : "opacity-0 group-hover/tile:opacity-100")}><Button
         variant="ghost"
         size="icon-compact"
@@ -549,7 +482,6 @@ function Row({ item, active, ...option }: { item: Item; active: boolean } & Opti
     return <div {...option} data-command={action.id} className={base}>
       <Icon size={15} strokeWidth={1.6} className="shrink-0 text-foreground/60" aria-hidden="true" />
       <span className="min-w-0 truncate">{action.label}</span>
-      {/* Zero basis: the detail takes what the label leaves and truncates first. */}
       {action.detail && <span className="min-w-0 flex-1 truncate text-meta text-foreground/65">{action.detail}</span>}
       {(action.chord || action.submenu) && <span className="ml-auto flex shrink-0 items-center gap-1.5">
         {action.chord && <Kbd>{action.chord}</Kbd>}

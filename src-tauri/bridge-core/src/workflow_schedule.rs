@@ -1,33 +1,13 @@
-//! When a workflow fires: a 5-field cron expression read in an IANA timezone.
-//!
-//! Five fields because Claude Code's native schedules use the same form, so a
-//! later hand-off to its scheduler is a copy rather than a translation. The
-//! timezone is explicit because "9 in the morning" means a wall clock, and a
-//! laptop that travels must not quietly move the brief to the middle of the
-//! night.
-//!
-//! Daylight saving is decided here, once, so the trigger engine never has to:
-//! a local time that does not exist (spring forward) fires once at the first
-//! valid instant after the gap, and a local time that occurs twice (fall back)
-//! fires once, at its first occurrence. One fire per intended occasion, never
-//! zero and never two.
-
 use std::collections::BTreeSet;
 use std::str::FromStr;
 
 use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 
-/// The shortest allowed gap between two consecutive fire times. The same floor
-/// Work briefings and the learning schedule use: a background model run every
-/// minute is a subscription drain, not a cadence.
 pub const MIN_GAP_MINUTES: u32 = 15;
 
-/// How far ahead `next_after` looks before deciding an expression never fires.
-/// Four years and a day covers every leap-day schedule.
 const SEARCH_DAYS: i64 = 4 * 366 + 1;
 
-/// The longest daylight-saving gap any zone has, with room to spare.
 const MAX_GAP_MINUTES: i64 = 180;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,7 +21,6 @@ struct CronSpec {
     dow_restricted: bool,
 }
 
-/// A parsed, validated schedule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Schedule {
     spec: CronSpec,
@@ -49,7 +28,6 @@ pub struct Schedule {
 }
 
 impl Schedule {
-    /// Parse and validate. Every refusal names what was wrong.
     pub fn parse(cron: &str, timezone: &str) -> Result<Self, String> {
         let timezone = Tz::from_str(timezone.trim())
             .map_err(|_| format!("`{timezone}` is not an IANA timezone, such as Europe/London"))?;
@@ -72,11 +50,6 @@ impl Schedule {
         self.timezone
     }
 
-    /// The smallest gap between two consecutive fire times on the wall clock.
-    ///
-    /// Computed from the times of day alone. Days that do not match only make
-    /// gaps longer, so this is a lower bound and never lets a too-frequent
-    /// schedule through.
     pub fn min_gap_minutes(&self) -> u32 {
         let times: Vec<u32> = self
             .spec
@@ -94,8 +67,6 @@ impl Schedule {
         gap
     }
 
-    /// The first fire time strictly after `after`, or `None` when the
-    /// expression cannot fire in the next four years.
     pub fn next_after(&self, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let start = after.with_timezone(&self.timezone).date_naive();
         for offset in 0..SEARCH_DAYS {
@@ -116,8 +87,6 @@ impl Schedule {
         None
     }
 
-    /// Every fire time in `(after, until]`, oldest first. Bounded by `limit`
-    /// so a caller asking about a long sleep cannot allocate without end.
     pub fn fires_between(&self, after: DateTime<Utc>, until: DateTime<Utc>, limit: usize) -> Vec<DateTime<Utc>> {
         let mut fires = Vec::new();
         let mut cursor = after;
@@ -139,7 +108,6 @@ impl Schedule {
         }
         let dom = self.spec.days_of_month.contains(&day.day());
         let dow = self.spec.days_of_week.contains(&day.weekday().num_days_from_sunday());
-        // Vixie cron: when both day fields are restricted, either may match.
         match (self.spec.dom_restricted, self.spec.dow_restricted) {
             (true, true) => dom || dow,
             (true, false) => dom,
@@ -148,18 +116,13 @@ impl Schedule {
         }
     }
 
-    /// The instant a wall-clock time means here, with the DST rules above.
     fn resolve(&self, naive: NaiveDateTime) -> Option<DateTime<Utc>> {
         match self.timezone.from_local_datetime(&naive) {
             LocalResult::Single(instant) => Some(instant.with_timezone(&Utc)),
-            // Fall back: the first occurrence only.
             LocalResult::Ambiguous(first, _) => Some(first.with_timezone(&Utc)),
-            // Spring forward: the first valid instant after the gap.
             LocalResult::None => (1..=MAX_GAP_MINUTES).find_map(|minutes| {
                 let later = naive + Duration::minutes(minutes);
                 match self.timezone.from_local_datetime(&later) {
-                    // Gaps start and end on whole minutes, so the first
-                    // minute that exists is the gap's end.
                     LocalResult::Single(instant) => Some(instant.with_timezone(&Utc)),
                     LocalResult::Ambiguous(first, _) => Some(first.with_timezone(&Utc)),
                     LocalResult::None => None,
@@ -182,7 +145,6 @@ fn parse_cron(expression: &str) -> Result<CronSpec, String> {
     let hours = parse_field(fields[1], 0, 23, "hour")?;
     let days_of_month = parse_field(fields[2], 1, 31, "day of month")?;
     let months = parse_field(fields[3], 1, 12, "month")?;
-    // 7 is Sunday too.
     let days_of_week: BTreeSet<u32> = parse_field(fields[4], 0, 7, "day of week")?
         .into_iter()
         .map(|day| if day == 7 { 0 } else { day })
@@ -218,7 +180,6 @@ fn parse_field(field: &str, low: u32, high: u32, name: &str) -> Result<BTreeSet<
             (number(start, low, high, name)?, number(end, low, high, name)?)
         } else {
             let start = number(range, low, high, name)?;
-            // `5/15` means from 5 to the end, every 15.
             (start, if item.contains('/') { high } else { start })
         };
         if start > end {
@@ -247,7 +208,6 @@ mod tests {
     #[test]
     fn weekdays_at_nine_in_kolkata() {
         let schedule = Schedule::parse("0 9 * * 1-5", "Asia/Kolkata").unwrap();
-        // Friday 2026-10-30 10:00 IST is after that day's slot; next is Monday.
         let next = schedule.next_after(at("2026-10-30T04:30:00Z")).unwrap();
         assert_eq!(next, at("2026-11-02T03:30:00Z"));
     }
@@ -263,9 +223,7 @@ mod tests {
 
     #[test]
     fn day_fields_match_either_when_both_are_restricted() {
-        // The 13th, or any Friday.
         let schedule = Schedule::parse("0 12 13 * 5", "UTC").unwrap();
-        // Thursday 2026-10-29: next is Friday the 30th, not the 13th of November.
         assert_eq!(schedule.next_after(at("2026-10-29T13:00:00Z")).unwrap(), at("2026-10-30T12:00:00Z"));
     }
 
@@ -293,7 +251,6 @@ mod tests {
     fn the_gap_floor_counts_the_wrap_across_midnight() {
         assert_eq!(Schedule::parse("*/15 * * * *", "UTC").unwrap().min_gap_minutes(), 15);
         assert!(Schedule::parse("0,50 23 * * *", "UTC").is_ok());
-        // 23:55 then 00:05 the next day is ten minutes apart.
         assert!(Schedule::parse("5,55 0,23 * * *", "UTC").unwrap_err().contains("10 minutes"));
     }
 

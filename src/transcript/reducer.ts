@@ -1,27 +1,8 @@
-/**
- * The one conversation reducer: typed events in, conversation items out.
- *
- * There used to be two of these — a live one branching on kind prefixes and a
- * durable one branching on entry kinds — and they disagreed, quietly, about
- * what a replayed patch was, whether a worker result was a delegation, and
- * which reasoning card a summary belonged to. A reader watching a turn stream
- * and the same reader after a reload were looking at two different programs.
- *
- * This is pure: state in, state out, no clock, no I/O, no provider names, no
- * wire kinds. Both projections run it, so a divergence between live and replay
- * has to be a divergence in the codec, where it is one table to read.
- */
-
 import { stripBridgeFences } from "../humanize";
 import { orderTranscript, type TranscriptEvent } from "./events";
 import { itemIdentity, type ConversationItem, type ConversationItemType } from "./item";
 import { readToolCall } from "./toolCall";
 
-/**
- * Defense in depth for a backend-tagged maintenance frame. Content shape is
- * deliberately irrelevant: a user may legitimately ask for the checkpoint
- * schema, while a malformed maintenance reply or refusal is still internal.
- */
 export function isInternalCompactionEnvelope(
   _text: string,
   data: Record<string, unknown> = {},
@@ -49,9 +30,6 @@ export function stripWorkerResultBlocks(text: string): string {
   return kept.join("\n").trim();
 }
 
-/** Strip closed ```auto-plan / ```auto_plan fenced blocks whose content is
- *  rendered by `AutoPlanCard`. Unclosed fences stay visible so streaming or
- *  malformed output is never silently swallowed. */
 export function stripAutoPlanBlocks(text: string): string {
   const lines = text.split("\n");
   const kept: string[] = [];
@@ -84,12 +62,6 @@ class StreamingCandidates {
   private order = new WeakMap<ConversationItem, number>();
   private nextOrder = 0;
 
-  /// Only the thinking set keeps `inProgress`. The codec spells a
-  /// `thinking.started` frame "streaming", but a provider or an older durable
-  /// entry may label it "inProgress", and `settleThinking` below has to find it
-  /// when the turn ends without walking the whole fold. Assistant candidates
-  /// answer a different question ("what is still arriving?") and must not grow
-  /// with rows whose only remaining claim is their label.
   constructor(private readonly retainInProgress = false) {}
 
   register(item: ConversationItem): void { this.order.set(item, this.nextOrder++); }
@@ -125,51 +97,20 @@ class StreamingCandidates {
   }
 }
 
-/** Working state. One object so every step is visibly a fold over it. */
 interface Fold {
   items: Map<string, ConversationItem>;
   assistantCandidates: StreamingCandidates;
   thinkingCandidates: StreamingCandidates;
-  /** Requests an answer can name, keyed `<scope>:<requestEventId>`. */
   requests: Map<string, ConversationItem>;
-  /** Rows a later lifecycle half can join, keyed by provider item id. */
   byItemId: Map<string, ConversationItem>;
-  /** Tool calls that are a question a card already shows. */
   askedBy: Set<string>;
-  /** Assistant prose emitted inside a compaction maintenance window. */
   internal: Set<ConversationItem>;
   compacting: boolean;
-  /** The turn every row created from here on belongs to. */
   turn: number;
-  /** Whether the current turn was opened by a user message. */
   userOpenedTurn: boolean;
-  /** Whether any row has been created since the current turn opened. */
   turnHasContent: boolean;
 }
 
-/**
- * Reduce a transcript, stamping every row with the turn that produced it.
- *
- * Turn boundaries are derived from what both projections can see. The live
- * window is told when a turn starts; the forest is not — a turn marker is
- * transient, carries sequence zero, and the durable writer refuses to store
- * it. Counting those alone would give a replayed session a different set of
- * turns than the one the reader just watched. So a completed **user** message
- * opens a turn, and a turn marker opens one only when no user message has
- * already opened it, which is what keeps a live boundary from being counted
- * twice.
- *
- * The two frames arrive in either order — one runtime announces the turn and
- * then echoes the prompt inside the turn it just opened, another sends the
- * prompt first — so the pairing is decided by whether the open turn has
- * produced anything yet, not by which frame came first. A user message that lands in a
- * turn no row has been created in yet joins that turn instead of opening
- * another, and `turn.completed` releases the pairing so the next marker counts.
- *
- * The one case the two cannot agree on is a turn nothing durable records — an
- * auto-continuation with no user message of its own. The replay keeps the
- * previous index there rather than inventing a boundary the forest never saw.
- */
 export function reduceTranscript(events: TranscriptEvent[]): ConversationItem[] {
   const fold: Fold = {
     items: new Map(),
@@ -198,7 +139,6 @@ export function reduceTranscript(events: TranscriptEvent[]): ConversationItem[] 
       : item)
     .filter(item => item.type !== "reasoning" || item.text.trim().length > 0)
     .filter(item => item.type !== "message" || item.text.trim().length > 0);
-  // Stable, so items that share a sequence keep the order they were folded in.
   reduced.sort((left, right) => left.sequence - right.sequence);
   return reduced.map(withIdentity);
 }
@@ -206,18 +146,11 @@ export function reduceTranscript(events: TranscriptEvent[]): ConversationItem[] 
 function applyEvent(fold: Fold, event: TranscriptEvent): void {
   const envelope = event.envelope;
 
-  // Ahead of everything else, including this event's own key: the user's
-  // message belongs to the turn it opens, not to the one it ended.
   if (event.type === "message.completed" && event.role === "user") {
-    // Unless a turn marker has already opened a turn nothing has landed in:
-    // that turn is this message's, and counting it again would number one real
-    // turn twice wherever the marker precedes the echoed prompt.
     if (fold.turn === 0 || fold.turnHasContent || fold.userOpenedTurn) openTurn(fold);
     fold.userOpenedTurn = true;
   }
 
-  // The compaction maintenance window. A checkpoint round trip is Bridge
-  // talking to the model on the user's behalf; its prose is not conversation.
   if (event.type === "compaction" && event.phase === "requested") fold.compacting = true;
   const internalProse = (event.type === "message.delta" || event.type === "message.completed")
     && (fold.compacting || isInternalCompactionEnvelope("", envelope.providerData));
@@ -227,23 +160,16 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
     case "usage":
     case "runtime.state":
       return;
-    // Evidence for the status row, not a row: `compactionInFlight` reads it
-    // from the live window, and the boundary that ends it is what is kept.
     case "context.compacting":
       return;
     case "session.lifecycle":
       if (event.settles) settleThinking(fold);
       return;
     case "turn.started":
-      // Only when the user's message has not already opened this turn —
-      // otherwise the live window counts one boundary twice and stops
-      // agreeing with the replay.
       if (!fold.userOpenedTurn) openTurn(fold);
       fold.userOpenedTurn = false;
       return;
     case "turn.completed":
-      // The pairing above is spent: whatever opened this turn, the next marker
-      // opens a turn of its own.
       fold.userOpenedTurn = false;
       settleThinking(fold);
       return;
@@ -267,9 +193,6 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
     case "message.completed": {
       const key = envelope.key ?? `message:live:${fold.turn}`;
       const held = fold.items.get(key);
-      // A provider that only names a message when it finishes leaves the
-      // streamed chunks under a turn-scoped key. Adopting them keeps one bubble
-      // instead of a ghost above the real reply.
       const adopted = held ? undefined : adoptStreamingAssistant(fold, event.role, event.text);
       const target = held ?? adopted;
       if (!event.text && !target) return;
@@ -277,8 +200,6 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
         key, type: "message", eventId: envelope.eventId, role: event.role,
         status: event.status, title: event.title, text: "", data: {},
         sequence: envelope.sequence, entryId: envelope.entryId,
-        // When the row was written: a repeated message ("yes") is told apart
-        // from the identical turn before it by this stamp alone.
         createdAt: envelope.createdAt,
       });
       item.eventId = envelope.eventId;
@@ -375,7 +296,6 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
       item.status = event.status;
       item.title = event.title;
       item.text = event.text;
-      // A plan is a snapshot, not an accumulation: the newest one is the plan.
       item.data = envelope.providerData;
       return;
     }
@@ -461,7 +381,6 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
         item.sequence = envelope.sequence;
         item.entryId = envelope.entryId;
       }
-      // Preserve a terminal status if a later settlement already ran on this plan.
       if (!held || wasPlanning || item.status === "pending") item.status = event.status;
       item.data = {
         ...item.data,
@@ -611,9 +530,6 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
         ...(event.commandsFailed !== undefined ? { commandsFailed: event.commandsFailed } : {}),
       };
       const runKey = event.runId ? `auto-run:${event.runId}` : undefined;
-      // Match an existing standalone card for the same runId (e.g. async draft
-      // PR delivery update), else the run's named plan, else the latest
-      // approved plan (never overwriting an unrelated standalone run card).
       let target = (runKey ? fold.items.get(runKey) : undefined)
         ?? (event.planId ? fold.items.get(`auto-plan:${event.planId}`) : undefined);
       if (!target) {
@@ -645,7 +561,6 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
         };
         return;
       }
-      // No plan on this branch: a compact run marker keyed by runId when available.
       const key = runKey ?? `auto-run:${envelope.sequence || envelope.eventId}`;
       place(fold, {
         key,
@@ -687,8 +602,6 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
       const target = event.requestEventId === undefined
         ? undefined
         : fold.requests.get(`approval:${event.requestEventId}`);
-      // An answer whose request is not on this branch, or has already scrolled
-      // out of the live window, has nothing to say on its own.
       if (!target) return;
       target.status = event.decision ?? event.status ?? "resolved";
       target.data = { ...target.data, resolution: event.resolution };
@@ -758,8 +671,6 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
     }
 
     case "model.change": {
-      // The switch milestone: its own item type, so grouping and rendering
-      // never branch on a payload field to find it.
       const item = upsert(fold, event, "model-change", { title: event.title, status: event.status });
       item.status = event.status ?? item.status;
       item.title = event.title || item.title;
@@ -778,10 +689,6 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
     }
 
     case "unknown": {
-      // Loud rather than lost. A kind nothing here has a name for used to fold
-      // into a generic wrench row, which made a new provider frame look like an
-      // anonymous tool call. It gets the raw surface instead: collapsed, but
-      // present and inspectable.
       const item = upsert(fold, event, "raw", { title: `Unrecognized event: ${event.wireKind}` });
       item.title = `Unrecognized event: ${event.wireKind}`;
       item.data = { ...event.raw, wireKind: event.wireKind, collapsed: true, inspectable: true };
@@ -790,13 +697,6 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
   }
 }
 
-/* ── Fold helpers ──────────────────────────────────────────────────────── */
-
-/**
- * The tool rows a question card already stands for (`askingCall`). Read after
- * the fold because the two halves arrive in either order: the question can
- * land before the call it is when the model thinks first.
- */
 function questionCalls(fold: Fold): Set<ConversationItem> {
   const rows = new Set<ConversationItem>();
   for (const callId of fold.askedBy) {
@@ -806,11 +706,6 @@ function questionCalls(fold: Fold): Set<ConversationItem> {
   return rows;
 }
 
-/**
- * The one place a row comes into existence — and therefore the one place the
- * turn is stamped. Every row the reducer returns passed through here, so no
- * variant can quietly grow an item with no turn on it.
- */
 function place(fold: Fold, seed: Omit<ConversationItem, "turn">): ConversationItem {
   const item: ConversationItem = { ...seed, turn: fold.turn };
   fold.items.set(item.key, item);
@@ -822,27 +717,15 @@ function place(fold: Fold, seed: Omit<ConversationItem, "turn">): ConversationIt
     fold.assistantCandidates.register(item);
     if (item.role !== "user") fold.assistantCandidates.update(item);
   }
-  // What tells a turn marker's empty turn apart from a turn that has run.
   fold.turnHasContent = true;
   return item;
 }
 
-/** Advance to the next turn. The content flag is per turn, so it resets here. */
 function openTurn(fold: Fold): void {
   fold.turn += 1;
   fold.turnHasContent = false;
 }
 
-/**
- * Register a row under its provider item id, so a later lifecycle half finds
- * it, and stamp the id when the row is keyed by it.
- *
- * The stamp is conditional because an approval, a permission and a question
- * carry the item id of the call they are about, not an identity of their own:
- * stamping it would give the permission row the same identity as the command
- * it guards, and the live/durable merge would then treat one as a duplicate of
- * the other.
- */
 function index(fold: Fold, item: ConversationItem, itemId: string, ownsId: boolean): void {
   if (ownsId) item.itemId = itemId;
   fold.byItemId.set(itemId, item);
@@ -862,14 +745,6 @@ function rekey(fold: Fold, item: ConversationItem, key: string): void {
   candidates.update(item);
 }
 
-/**
- * The row this frame belongs to: the one under its own key, the one an earlier
- * lifecycle half registered under the same provider item id, or a new one.
- *
- * The two lookups are what makes a replayed `tool.started`/`tool.completed`
- * pair one row: they are separate forest entries with separate entry keys, and
- * only the item id says they are the same call.
- */
 function upsert(
   fold: Fold,
   event: TranscriptEvent,
@@ -886,23 +761,12 @@ function upsert(
     createdAt: envelope.createdAt, ...seed,
   });
   item.eventId = envelope.eventId;
-  // First writer wins: a row is attributed to the runtime that opened it, not
-  // to whichever one happened to send its last update.
   if (!item.harness && envelope.adapter) item.harness = envelope.adapter;
-  // A row keyed by its own item id owns that id; a row that merely mentions one
-  // (an approval about a tool call) does not.
   if (envelope.itemId && envelope.key === envelope.itemId) item.itemId = envelope.itemId;
   if (envelope.itemId && join) index(fold, item, envelope.itemId, envelope.key === envelope.itemId);
   return item;
 }
 
-/**
- * Re-read the tool facet from the row as it now stands, not from one frame.
- *
- * A single frame is not enough: a command's arguments arrive on the start and
- * its exit code on the completion, and ACP does not repeat the tool category on
- * the update at all. The surface is the row's own, for the same reason.
- */
 function restat(item: ConversationItem): void {
   item.tool = readToolCall({
     title: item.title,
@@ -914,14 +778,6 @@ function restat(item: ConversationItem): void {
 }
 
 function settleThinking(fold: Fold): void {
-  // Both spellings are recognized defensively: the codec defaults a
-  // `thinking.started` frame to "streaming", but a provider or an older
-  // durable entry may still label it "inProgress".
-  //
-  // Walk the candidates, never `items`: a long turn-heavy replay ends a turn
-  // hundreds of times, and scanning every row each time made the fold
-  // quadratic. Candidates are drained into an array first because deleting
-  // during `reverse()` would break the linked list it is walking.
   const settled: ConversationItem[] = [];
   for (const candidate of fold.thinkingCandidates.reverse()) {
     if (candidate.type === "reasoning" && (candidate.status === "streaming" || candidate.status === "inProgress")) {
@@ -957,19 +813,8 @@ function adoptStreamingAssistant(
   return undefined;
 }
 
-/** Rows that ask the reader something about a call rather than being one. */
 const INTERACTION_TYPES = new Set<ConversationItemType>(["approval", "permission", "question"]);
 
-/**
- * The identity an interaction row shares with its twin on the other projection.
- *
- * Not the call's item id: that is the tool row's identity, and the stored
- * payload flattens it into `data` while the live frame keeps it on the
- * envelope, so reading it off `data` gave the stored card the tool's identity
- * and the live card its request id, and the merge drew both. Not the request id
- * alone either, which restarts at 1 with every sidecar. The pair is what both
- * projections carry and what no other row has.
- */
 function interactionIdentity(item: ConversationItem): string | undefined {
   const request = ["requestId", "approvalId", "questionId"]
     .map(key => item.data[key])

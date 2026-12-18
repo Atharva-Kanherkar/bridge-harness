@@ -18,8 +18,6 @@ extension Presentation {
     }
 }
 
-// CodexBar-style stable per-provider status items. All instances consume the
-// same backend snapshot; switching a detail tab never changes an icon's owner.
 final class MenuBarController {
     let combined: MenuController
     private(set) var providers: [String: MenuController] = [:]
@@ -42,8 +40,6 @@ final class MenuBarController {
     func update(_ presentation: Presentation) {
         guard !destroyed else { return }
         latest = presentation
-        // Creation/configuration may synchronously re-enter. This guard is set
-        // before constructing any item, so a provider cannot be vended twice.
         guard !reconciling else { return }
         reconciling = true
         defer { reconciling = false }
@@ -59,7 +55,6 @@ final class MenuBarController {
                 item.didClose = { [weak self] in self?.scheduleReconcile() }
             }
         }
-        // Keep topology/visibility stable until every tracking menu has closed.
         combined.update(presentation, visible: tracking ? combined.visibilityRequested : presentation.settings.enabled && ids.isEmpty)
         for (id, item) in providers {
             item.update(presentation, visible: tracking ? item.visibilityRequested : ids.contains(id))
@@ -67,7 +62,6 @@ final class MenuBarController {
     }
 
     private func scheduleReconcile() {
-        // Do not release the delegate while AppKit is still returning from close.
         DispatchQueue.main.async { [weak self] in
             guard let self = self, let latest = self.latest else { return }
             self.update(latest)

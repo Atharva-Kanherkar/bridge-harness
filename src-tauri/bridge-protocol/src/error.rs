@@ -1,27 +1,10 @@
-//! Stable error codes. Codes are part of the contract: they never change
-//! meaning and are never reused. Clients branch on `code`, not on message
-//! text.
-//!
-//! Ranges:
-//! - `-32700..=-32600` — JSON-RPC 2.0 reserved envelope errors.
-//! - `1000..=1999` — runtime errors, mirroring `bridge_core::BridgeError`
-//!   variant for variant so the host mapping is total and obvious.
-//! - `2000..=2999` — protocol lifecycle errors.
-//! - `3000..=3099` — managed agent runtime lifecycle. One code per condition a
-//!   caller must be able to act on differently, so distinguishing them never
-//!   requires matching on message text.
-//! - `3100..=3199`: artifacts (shared pages). The error's `data` carries the
-//!   typed `ArtifactErrorDetail` for the same condition.
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorCode {
-    // JSON-RPC 2.0 envelope errors.
     ParseError,
     InvalidRequest,
     MethodNotFound,
     InvalidParams,
     InternalError,
-    // Runtime errors (one per BridgeError variant).
     Invalid,
     Git,
     Database,
@@ -30,13 +13,11 @@ pub enum ErrorCode {
     Pty,
     CredentialPolicyViolation,
     WorktreeMissing,
-    // Protocol lifecycle errors.
     IncompatibleProtocol,
     Unauthorized,
     Cancelled,
     ShuttingDown,
     Overloaded,
-    // Managed agent runtime lifecycle.
     UnsupportedPlatform,
     IntegrityFailure,
     ExternalNotManaged,
@@ -45,7 +26,6 @@ pub enum ErrorCode {
     VendorPrerequisiteMissing,
     UninstallNotPermitted,
     UnknownAgent,
-    // Artifacts.
     ArtifactNotAvailable,
     ArtifactStale,
     ArtifactQuotaExceeded,
@@ -128,7 +108,6 @@ impl ErrorCode {
         ErrorCode::ALL.into_iter().find(|candidate| candidate.code() == code)
     }
 
-    /// Stable machine-readable name, used in generated artifacts.
     pub const fn name(self) -> &'static str {
         match self {
             ErrorCode::ParseError => "parse_error",
@@ -165,7 +144,6 @@ impl ErrorCode {
         }
     }
 
-    /// Human-oriented summary of when the code is emitted.
     pub const fn summary(self) -> &'static str {
         match self {
             ErrorCode::ParseError => "The payload was not valid JSON",
@@ -224,10 +202,6 @@ mod tests {
 
     #[test]
     fn runtime_code_values_are_pinned() {
-        // The 1000-range is variant-for-variant with bridge_core::BridgeError.
-        // The compiler-enforced guard is the exhaustive `From<&BridgeError>`
-        // impl in bridge-core (this crate cannot depend on bridge-core); this
-        // test only pins the numeric values as contract.
         let runtime: Vec<_> = ErrorCode::ALL
             .into_iter()
             .filter(|entry| (1000..2000).contains(&entry.code()))

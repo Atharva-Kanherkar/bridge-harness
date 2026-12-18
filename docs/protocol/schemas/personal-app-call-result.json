@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "oneOf": [
     {
-      "description": "The tool ran; its MCP result.",
       "properties": {
         "kind": {
           "enum": [
@@ -20,7 +19,6 @@
       "type": "object"
     },
     {
-      "description": "A write that waits for the person. `arguments_json` is the exact canonical JSON that approving `token` sends, byte for byte. `account` and `cwd` name the connection it goes through, absent for the person's own login and a user-wide server.",
       "properties": {
         "account": {
           "type": [

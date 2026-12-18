@@ -1,8 +1,3 @@
-//! Sending the outbox to `POST /v1/telemetry:ingest`, oldest first, through
-//! the same session cloud sync uses (a token refreshed once on 401, and a
-//! check that the same person is still signed in). No database lock is held
-//! across a request.
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,51 +11,33 @@ use crate::BridgeError;
 
 use super::outbox::{self, Uploaded};
 
-/// The server takes at most 500 events and 1 MiB a batch.
 pub(crate) const MAX_BATCH_EVENTS: usize = 500;
 pub(crate) const MAX_BATCH_BYTES: usize = 900 * 1024;
 const FAILURE_BASE: Duration = Duration::from_secs(60);
 const FAILURE_CAP: Duration = Duration::from_secs(30 * 60);
-/// How long a busy Cloud's `Retry-After` may hold the outbox, and the wait
-/// when it gives none.
 const BUSY_MIN: Duration = Duration::from_secs(5);
 const BUSY_MAX: Duration = Duration::from_secs(10 * 60);
 const BUSY_DEFAULT: Duration = Duration::from_secs(30);
-/// Each request's limit when no flush deadline sets one: the client's own
-/// (30 s), or a short one in tests so a timeout can be waited out.
 const REQUEST_TIMEOUT: Option<Duration> = if cfg!(test) { Some(Duration::from_secs(3)) } else { None };
-/// Said while Bridge Cloud is too busy to take a batch (#1541).
 pub(crate) const BUSY: &str = "Bridge Cloud is busy, so agent telemetry is waiting. Bridge will send it shortly.";
 
-/// How a run of uploads ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Ended {
-    /// The outbox is empty, or the batch limit was reached.
     Done { sent: usize },
-    /// The server said capture is off for this person.
     Paused,
-    /// A failure that may pass; the next attempt waits.
     Backoff,
 }
 
-/// Who and what one run sends for.
 pub(crate) struct Upload<'a> {
     pub core: &'a Arc<BridgeCore>,
     pub config: &'a Config,
     pub auth: &'a dyn Auth,
     pub person_id: &'a str,
     pub org_id: &'a str,
-    /// Every row and state change of this run belongs to this capture.
     pub capture_id: &'a str,
-    /// The stored policy's `updated_at`, kept on a pause.
     pub policy_at: &'a str,
-    /// When a flush (quit, sign-out) must be done: no batch starts after
-    /// it, and each request may take only what is left.
     pub deadline: Option<Instant>,
     pub max_batches: usize,
-    /// Read the policy again when the server says capture is off. A tick
-    /// may; the quit and sign-out flushes never do, so they start no request
-    /// of their own while the app or the sign-in is going away.
     pub read_policy_when_off: bool,
 }
 
@@ -70,10 +47,7 @@ enum Answer {
     Bad(String),
     TooLarge,
     NotRegistered,
-    /// Cloud turned the batch away before storing any of it: wait this long.
     Busy(Option<Duration>),
-    /// Connected, but no answer in time. Cloud may still store the batch;
-    /// sending it again is harmless, as every event id is stored once.
     TimedOut,
     Transient(String),
 }
@@ -88,8 +62,6 @@ fn answer_of(result: Result<Result<serde_json::Value, Refusal>, CallError>) -> A
             (403, "device_not_registered") => Answer::NotRegistered,
             (413, _) => Answer::TooLarge,
             (400, code) => Answer::Bad(format!("Bridge Cloud refused a batch of agent telemetry ({}).", if code.is_empty() { "bad_request" } else { code })),
-            // Anything else (a timeout, a proxy's 403, a 404 mid-deploy, a
-            // 5xx) may pass: the batch waits rather than going.
             (status, code) => Answer::Transient(format!(
                 "Bridge Cloud could not take agent telemetry (error {status}{}). Bridge will try again.",
                 if code.is_empty() { String::new() } else { format!(", {code}") }
@@ -99,8 +71,6 @@ fn answer_of(result: Result<Result<serde_json::Value, Refusal>, CallError>) -> A
     }
 }
 
-/// Limits for the next request: half and all of what a flush deadline
-/// leaves, else the short test limit; `None` keeps the client's own.
 fn request_limits(deadline: Option<Instant>) -> Option<(Duration, Duration)> {
     match deadline {
         Some(deadline) => {
@@ -111,8 +81,6 @@ fn request_limits(deadline: Option<Instant>) -> Option<(Duration, Duration)> {
     }
 }
 
-/// When a batch a busy Cloud turned away goes again: its `Retry-After`,
-/// kept between 5 s and 10 min, else 30 s.
 fn busy_until(now: DateTime<Utc>, retry_after: Option<Duration>) -> DateTime<Utc> {
     let wait = retry_after.unwrap_or(BUSY_DEFAULT).clamp(BUSY_MIN, BUSY_MAX);
     now + chrono::Duration::from_std(wait).unwrap_or_else(|_| chrono::Duration::seconds(30))
@@ -124,8 +92,6 @@ fn next_attempt(core: &BridgeCore, person_id: &str, now: DateTime<Utc>) -> DateT
     now + chrono::Duration::from_std(wait).unwrap_or_else(|_| chrono::Duration::minutes(30))
 }
 
-/// Send batches until the outbox is empty, `max_batches` went, or a batch
-/// fails. Every outcome is recorded for `account/telemetry_status`.
 pub(crate) fn run(upload: &Upload<'_>) -> Result<Ended, BridgeError> {
     let core = upload.core;
     let mut session = match Session::open(core, upload.config, upload.auth) {
@@ -158,8 +124,6 @@ pub(crate) fn run(upload: &Upload<'_>) -> Result<Ended, BridgeError> {
         }
         let (ids, events, broken) = parsed(rows);
         if !broken.is_empty() {
-            // Never written by this code; a row that does not read back
-            // would otherwise stop every upload behind it.
             let db = core.try_db()?;
             outbox::delete(&db, &broken)?;
         }
@@ -180,8 +144,6 @@ pub(crate) fn run(upload: &Upload<'_>) -> Result<Ended, BridgeError> {
                 sent += ids.len();
             }
             Answer::Off => {
-                // Everything of this capture goes, cursors too: nothing from
-                // the time it is off is sent when it comes back.
                 let db = core.try_db()?;
                 if outbox::pause(&db, upload.person_id, upload.capture_id, upload.policy_at, now)? {
                     drop(db);
@@ -191,12 +153,8 @@ pub(crate) fn run(upload: &Upload<'_>) -> Result<Ended, BridgeError> {
                 }
                 return Ok(Ended::Paused);
             }
-            // One event the server refuses fails its whole batch: halve
-            // until it is alone, so it never takes the others with it.
             Answer::Bad(_) | Answer::TooLarge if ids.len() > 1 => size = (ids.len() / 2).max(1),
             Answer::Bad(error) => {
-                // An event the server will never take: drop it rather than
-                // retry it forever, and say so.
                 core.try_db().and_then(|db| outbox::delete(&db, &ids))?;
                 dropped = Some(error);
                 size = MAX_BATCH_EVENTS;
@@ -207,7 +165,6 @@ pub(crate) fn run(upload: &Upload<'_>) -> Result<Ended, BridgeError> {
                 size = MAX_BATCH_EVENTS;
             }
             Answer::NotRegistered if !registered_again => {
-                // A Mac whose sync never ran: register it as a pass would, once.
                 registered_again = true;
                 if let Err(error) = session.me() {
                     return fail_batch(upload, &ids, &error.message());
@@ -215,9 +172,6 @@ pub(crate) fn run(upload: &Upload<'_>) -> Result<Ended, BridgeError> {
             }
             Answer::NotRegistered => return fail_batch(upload, &ids, "Bridge Cloud does not know this Mac yet. Bridge will try again."),
             Answer::Busy(retry_after) => return fail_batch_at(upload, &ids, BUSY, busy_until(now, retry_after)),
-            // A batch Cloud could not finish in time goes again at half the
-            // size, once a run; a second timeout waits like any failure. A
-            // flush's own short deadline is not Cloud being busy.
             Answer::TimedOut if upload.deadline.is_some() => {
                 return fail_batch(upload, &ids, &PassError::TimedOut.message());
             }
@@ -230,16 +184,11 @@ pub(crate) fn run(upload: &Upload<'_>) -> Result<Ended, BridgeError> {
         }
     }
     if let Some(error) = dropped {
-        // Said after the batches that went, so a later one does not hide it.
         outbox::record(&*core.try_db()?, upload.person_id, upload.capture_id, Uploaded::Dropped { error: &error })?;
     }
     Ok(Ended::Done { sent })
 }
 
-/// The server says capture is off while the stored policy says on: read the
-/// policy now, through this session, instead of at sync's next pass. Level 0
-/// wakes the collector, whose next tick ends the capture; a level above 0
-/// resumes it there. A read that fails leaves it to sync's next pass.
 fn read_policy(session: &mut Session<'_>) {
     let read = session.who_am_i().and_then(|me| session.sync_owners(&me));
     if let Err(error) = read {
@@ -249,8 +198,6 @@ fn read_policy(session: &mut Session<'_>) {
     }
 }
 
-/// The rows that read back as JSON, their events, and the ids of any that
-/// do not.
 fn parsed(rows: Vec<outbox::Row>) -> (Vec<String>, Vec<serde_json::Value>, Vec<String>) {
     let mut ids = Vec::with_capacity(rows.len());
     let mut events = Vec::with_capacity(rows.len());

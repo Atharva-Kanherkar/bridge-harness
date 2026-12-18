@@ -1,7 +1,3 @@
-// The page's headings in the empty margin beside a note: where you are, and a
-// click to anywhere else. It reads the drawn page rather than its Markdown, so
-// the editor and the read-only copies of a note share it.
-
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { clsx } from "clsx";
 import { RowButton } from "@/components/ui/row";
@@ -9,11 +5,8 @@ import { RowButton } from "@/components/ui/row";
 interface OutlineEntry { text: string; depth: number }
 interface Outline { entries: OutlineEntry[]; active: number }
 
-/** Fewer headings than this and the page is its own outline. */
 const MIN_HEADINGS = 3;
-/** How far below the top of the view a heading still counts as the one being read. */
 const READING_LINE_PX = 120;
-/** The room left above a heading that a click brings to the top. */
 const LANDING_GAP_PX = 32;
 
 const HEADINGS = [".note-editor", ".note-md > .md"].flatMap(page => ["h1", "h2", "h3"].map(level => `${page} > ${level}`)).join(", ");
@@ -35,7 +28,6 @@ function entriesOf(headings: HTMLElement[]): OutlineEntry[] {
   return headings.map((heading, index) => ({ text: heading.textContent!.trim(), depth: levels[index] - top }));
 }
 
-/** The last heading at or above the reading line; the last of all at the end of the page. */
 function headingInView(headings: HTMLElement[], scroller: HTMLElement | null): number {
   if (!scroller) return 0;
   if (scroller.scrollTop > 0 && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2) return headings.length - 1;
@@ -48,12 +40,9 @@ function headingInView(headings: HTMLElement[], scroller: HTMLElement | null): n
 const same = (a: Outline, b: Outline) => a.active === b.active && a.entries.length === b.entries.length
   && a.entries.every((entry, index) => entry.text === b.entries[index].text && entry.depth === b.entries[index].depth);
 
-/** `area` holds the page; it has to be positioned, and the outline goes inside it. */
 export function NoteOutline({ area }: { area: RefObject<HTMLElement> }) {
   const [outline, setOutline] = useState<Outline>({ entries: [], active: 0 });
   const scroller = useRef<HTMLElement | null>(null);
-  // A click near the end of a page cannot bring its heading to the top, so the
-  // clicked one stays marked until the reader scrolls for themselves.
   const chosen = useRef<number | null>(null);
 
   const read = useCallback(() => {
@@ -100,8 +89,6 @@ export function NoteOutline({ area }: { area: RefObject<HTMLElement> }) {
   };
 
   if (!outline.entries.length) return null;
-  // The layer spans the page, so the outline shows only when the margin itself
-  // has room for it, whatever else is open beside the page.
   return <div className="pointer-events-none absolute inset-0 @container/outline">
     <div className="hidden h-full w-[calc((100%-var(--container-note))/2)] justify-center @min-[1240px]/outline:flex">
       <nav aria-label="On this page" className="pointer-events-auto sticky top-10 mt-20 max-h-[70vh] w-50 self-start overflow-y-auto">

@@ -10,7 +10,6 @@
   },
   "properties": {
     "autoMode": {
-      "description": "Start the chat in Auto mode (plan-approval gate before execution).",
       "type": [
         "boolean",
         "null"
@@ -26,7 +25,6 @@
       ]
     },
     "purpose": {
-      "description": "What the chat is for. `storage` adds the Storage page's brief to its system prompt; absent is an ordinary chat.",
       "type": [
         "string",
         "null"

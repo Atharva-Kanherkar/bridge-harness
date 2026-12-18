@@ -25,12 +25,6 @@ import { formatCost, formatCount, harnessName } from "../usage";
 import { TRACK } from "./OverviewScreen";
 import { SeatRoiPanel } from "./SeatRoi";
 
-/**
- * The seat ledger (#1431): every paid agent seat in the organization, one per
- * person per harness. Seats end, they are never deleted; History keeps them.
- * Org owners and org admins only.
- */
-
 const todayUtc = () => new Date().toISOString().slice(0, 10);
 const defaultSeatDay = (startedOn?: string) => {
   const today = todayUtc();
@@ -114,7 +108,6 @@ function Empty({ children }: { children: ReactNode }) {
   return <p className="rounded-card border border-dashed border-border px-4 py-6 text-center text-ui text-muted-foreground">{children}</p>;
 }
 
-/** What the add dialog starts from: blank, or a detected seat's person, plan and price. */
 interface SeatPreset {
   person_id?: string;
   harness?: string;
@@ -140,7 +133,6 @@ function Field({ id, label, hint, children }: { id?: string; label: string; hint
   );
 }
 
-/** Add a seat, or change an open one's plan, price or payer from a day on. */
 function SeatDialog({
   api,
   orgId,
@@ -375,7 +367,6 @@ function EndDialog({ api, orgId, seat, onClose, onDone }: { api: Api; orgId: str
   );
 }
 
-/** A picked file's strict UTF-8 text, capped before reading into memory. */
 function readText(file: Blob): Promise<string> {
   if (file.size > MAX_CSV_BYTES) return Promise.reject(new ApiError(413, "body_too_large"));
   return new Promise((resolve, reject) => {
@@ -392,7 +383,6 @@ function readText(file: Blob): Promise<string> {
   });
 }
 
-/** Whether a preview row's price was unreadable: the Worker then carries 0, which is not the file's price. */
 const badPrice = (errors: string[]) => errors.some((reason) => reason.startsWith("monthly_usd:"));
 
 function ImportDialog({ api, orgId, onClose, onDone }: { api: Api; orgId: string; onClose: () => void; onDone: (message: string) => void }) {
@@ -460,7 +450,6 @@ function ImportDialog({ api, orgId, onClose, onDone }: { api: Api; orgId: string
             <code className="text-meta">other:Cursor Business</code>.
           </p>
           <div className="flex flex-wrap items-center gap-3">
-            {/* The native control's own text fails contrast in dark, so a Button opens it. */}
             <input
               ref={picker}
               id="seat-csv"

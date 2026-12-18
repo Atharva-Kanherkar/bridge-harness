@@ -7,7 +7,6 @@ import type { ScreenProps } from "../Console";
 import { ORG_NAME_MAX } from "../CreateOrganization";
 import { AppLink, ConfirmDialog, Heading, Notice } from "../ui";
 
-/** The organization itself: its name, and leaving it. */
 export function SettingsScreen({ api, org, reload }: ScreenProps) {
   const [name, setName] = useState(org.name);
   const [saving, setSaving] = useState(false);
@@ -33,7 +32,6 @@ export function SettingsScreen({ api, org, reload }: ScreenProps) {
       setSaving(false);
       return;
     }
-    // The header and picker read the name from the person's organizations.
     await reload().catch((failure: unknown) => setNameError(failure));
     setName(renamed.name);
     setSaved(`Renamed to ${renamed.name}.`);
@@ -117,7 +115,6 @@ export function SettingsScreen({ api, org, reload }: ScreenProps) {
             setLeaveBusy(false);
             return;
           }
-          // The organization drops out of the list, and the console opens the next one.
           await reload().catch((failure: unknown) => setLeaveError(failure));
         }}
       />

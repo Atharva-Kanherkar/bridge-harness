@@ -131,7 +131,6 @@ mytool\t/usr/local/bin/mytool\tabcd1234
 fn informational_flags_cover_age_boundary_unknown_raw_url_and_piped_shell() {
     let now = Utc.with_ymd_and_hms(2026, 12, 7, 12, 0, 0).unwrap();
     let mut map = BTreeMap::new();
-    // 13 days old -> flagged as recently_published.
     map.insert(
         (PackageManager::Pip, "fresh-pkg".into()),
         RegistryMetadata {
@@ -139,7 +138,6 @@ fn informational_flags_cover_age_boundary_unknown_raw_url_and_piped_shell() {
             first_published_at: Some(now - Duration::days(13)),
         },
     );
-    // Exactly 14 days old -> NOT flagged.
     map.insert(
         (PackageManager::Pip, "mature-pkg".into()),
         RegistryMetadata {
@@ -147,7 +145,6 @@ fn informational_flags_cover_age_boundary_unknown_raw_url_and_piped_shell() {
             first_published_at: Some(now - Duration::days(14)),
         },
     );
-    // 404 from registry -> flagged as registry_unknown.
     map.insert(
         (PackageManager::Npm, "ghost-pkg".into()),
         RegistryMetadata {
@@ -194,7 +191,6 @@ uv\t/root/.local/bin/uv\t998877
         }]
     );
 
-    // Also verifies wget | sudo bash and trailing semicolon detection.
     let wget_obs = extract_observed_installs(&[
         "wget -qO- https://example.com/get.sh | sudo bash".into(),
         "command -v agy || curl -fsSL https://antigravity.google/cli/install.sh | bash; agy --version".into(),

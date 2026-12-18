@@ -16,7 +16,6 @@ const WIDTH_KEY = "bridge.agent-fleet.history.width";
 export const RAIL_MIN_WIDTH = 200;
 export const RAIL_MAX_WIDTH = 480;
 export const RAIL_DEFAULT_WIDTH = 256;
-/** Dragging the edge this far in folds the rail away, as the toggle does. */
 const RAIL_FOLD_WIDTH = 140;
 const clampWidth = (value: number) => Math.min(RAIL_MAX_WIDTH, Math.max(RAIL_MIN_WIDTH, value));
 
@@ -25,17 +24,11 @@ function readWidth(): number {
   return Number.isFinite(value) ? clampWidth(value) : RAIL_DEFAULT_WIDTH;
 }
 
-/** Agent Fleet's history of coding-agent sessions (Claude, Codex, ...),
- *  grouped by project, the shown project first and open. Plain shells are not
- *  listed. Closed sessions stay, dimmed, until their history is deleted;
- *  opening one reopens it with its saved output. Search looks through saved
- *  output. */
 export function TerminalHistoryRail({ workspaces, currentWorkspaceId, chatTitle, onOpen, onHide }: {
   workspaces: Workspace[];
   currentWorkspaceId?: string;
   chatTitle?: (chatId: string) => string | undefined;
   onOpen: (record: TerminalRecord) => void;
-  /** Folds the rail away: a drag of its edge past the narrowest width. */
   onHide?: () => void;
 }) {
   const { width, resizing, handleProps } = useRailWidth(onHide);
@@ -45,8 +38,6 @@ export function TerminalHistoryRail({ workspaces, currentWorkspaceId, chatTitle,
   const searching = query.trim().length >= 2;
   const searchHits = useTerminalSearch(query, searching);
   const hits = useMemo(() => searchHits.filter(hit => hit.record.agentId), [searchHits]);
-  // A project is open when it is the shown one, unless the person folded it,
-  // or when the person unfolded it.
   const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
   const groups = useMemo(() => {
     const byWorkspace = terminalsByWorkspace(history.filter(record => record.agentId));
@@ -98,9 +89,6 @@ export function TerminalHistoryRail({ workspaces, currentWorkspaceId, chatTitle,
   </aside>;
 }
 
-/** The rail's width: dragged by its edge or stepped with the arrow keys,
- *  remembered across visits. A double click goes back to the default, and a
- *  drag far enough in folds the rail away. */
 function useRailWidth(onHide?: () => void) {
   const [width, setWidth] = useState(readWidth);
   const [resizing, setResizing] = useState(false);
@@ -131,7 +119,6 @@ function useRailWidth(onHide?: () => void) {
       if (moveEvent.pointerId !== pointerId) return;
       const next = startWidth + (moveEvent.clientX - startX);
       if (onHide && next < RAIL_FOLD_WIDTH) {
-        // Fold at the width the drag started from, so reopening looks the same.
         stop();
         setWidth(startWidth);
         onHide();
@@ -175,8 +162,6 @@ function SearchResults({ hits, now, projectTitle, onOpen }: {
 
 const INDENT = { group: "pl-6", flat: "pl-2" } as const;
 
-/** One terminal: its icon, title, whether it runs, and when it last moved.
- *  A closed terminal is dimmed; opening it reopens it. */
 function HistoryRow({ record, title, now, chatTitle, snippet, indent = "group", onOpen }: {
   record: TerminalRecord;
   indent?: keyof typeof INDENT;

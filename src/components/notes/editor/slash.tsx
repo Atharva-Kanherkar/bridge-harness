@@ -1,6 +1,3 @@
-// The `/` menu: every block the page can hold, filtered as you type, the way
-// Notion's works. Also opened by a block handle's `+`.
-
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Extension, type Editor, type Range } from "@tiptap/core";
@@ -10,13 +7,11 @@ import { ChevronRight, Code2, FileText, Heading1, Heading2, Heading3, Image as I
 import { newDrawingBody } from "./drawingScene";
 import { RowButton } from "@/components/ui/row";
 
-/** What a block choice needs from the page around the editor. */
 export interface BlockHost {
   pickImage: (at: number) => void;
   editMath: (kind: "inline" | "block", at: number) => void;
   createPage: (at: number) => void;
   createDatabase: (at: number) => void;
-  /** Pick one of the person's apps to put in the page (A9). */
   pickApp: (at: number) => void;
 }
 
@@ -31,10 +26,6 @@ export interface BlockChoice {
 
 const icon = (Icon: typeof TextIcon) => <Icon size={16} strokeWidth={1.75} aria-hidden="true" />;
 
-/** A drawing shows as its JSON while the cursor is inside the fence, so the
- *  cursor goes to the block below it: the new drawing then reads "Click to
- *  draw" instead of a page of scene JSON. A paragraph is added only when no
- *  text block follows. */
 function insertDrawing(editor: Editor) {
   editor.chain().focus()
     .insertContent({ type: "codeBlock", attrs: { language: "excalidraw" }, content: [{ type: "text", text: newDrawingBody() }] })
@@ -89,7 +80,6 @@ export interface SlashState {
 
 export const slashKey = new PluginKey("noteSlash");
 
-/** The `/` trigger. The menu itself is React, fed through `onState`. */
 export function slashCommand(onState: (state: SlashState | null) => void, onKey: (event: KeyboardEvent) => boolean, host: () => BlockHost) {
   return Extension.create({
     name: "noteSlash",
@@ -146,7 +136,6 @@ export const SlashMenu = forwardRef<SlashMenuHandle, { state: SlashState }>(func
   const rect = state.rect;
   if (!rect) return null;
   const below = rect.bottom + 320 < window.innerHeight;
-  // In the body: a transformed pane would make `fixed` relative to itself.
   return createPortal(<div
     ref={list}
     role="listbox"

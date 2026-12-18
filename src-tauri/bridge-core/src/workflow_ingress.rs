@@ -1,18 +1,3 @@
-//! Event triggers for apps with no in-app Inbox: Gmail, Linear and Notion
-//! (#964).
-//!
-//! A hidden, bounded, read-only turn on the app's own connector lists the
-//! app's newest items (the newest inbox emails, the open issues assigned to
-//! the owner, the newest pages of a Notion database). One read serves every
-//! workflow listening to the same app and scope. Each workflow then records the
-//! read like a GitHub source: its first read after its listener starts is a
-//! baseline (seen, never run), and afterwards an item it has not seen becomes a
-//! pending event in its ledger, which the trigger engine claims like any other.
-//!
-//! An app is read only while a workflow listens for it, at most every five
-//! minutes, never once the quota reserve is reached, and on a background
-//! thread so the workflow tick never waits for a model turn.
-
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -29,18 +14,12 @@ use crate::workflow_events::{self, EventSource, EventTrigger};
 use crate::workflow_trigger;
 use crate::BridgeError;
 
-/// How often one app (and scope) is read while something listens for it.
 pub const POLL_EVERY: Duration = Duration::minutes(5);
-/// How long the per-app store keeps what it read.
 pub const KEEP_DAYS: i64 = 30;
-/// The fence an ingress turn answers in.
 pub const FENCE: &str = "bridge-workflow-events";
-/// The longest text an item keeps.
 const MAX_TEXT: usize = 600;
-/// The apps this module reads.
 pub const FAMILIES: [ConnectorFamily; 3] = [ConnectorFamily::Gmail, ConnectorFamily::Linear, ConnectorFamily::Notion];
 
-/// Migration 94.
 pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS workflow_ingress_items (
@@ -68,7 +47,6 @@ pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// The event an app's read reports.
 pub fn event_kind(family: ConnectorFamily) -> Option<wire::WorkflowEventKind> {
     match family {
         ConnectorFamily::Gmail => Some(wire::WorkflowEventKind::GmailMessageReceived),
@@ -78,20 +56,13 @@ pub fn event_kind(family: ConnectorFamily) -> Option<wire::WorkflowEventKind> {
     }
 }
 
-/// What one read of an app covers: nothing for Gmail and Linear (the owner's
-/// own inbox and assignments), the database for Notion.
 fn scope_of(trigger: &EventTrigger<'_>) -> String {
     match trigger.event {
-        // Lowercase, so listeners that spell the database differently share
-        // one read and one cadence.
         wire::WorkflowEventKind::NotionPageCreated => trigger.channel.unwrap_or_default().trim().to_lowercase(),
         _ => String::new(),
     }
 }
 
-// --- the read -----------------------------------------------------------------------
-
-/// The ingress prompt for one app and scope.
 pub fn prompt(family: ConnectorFamily, scope: &str) -> String {
     let app = family.display_name();
     let (task, id, title, author, extra) = match family {
@@ -152,12 +123,8 @@ pub fn prompt(family: ConnectorFamily, scope: &str) -> String {
     )
 }
 
-/// The event samples in an ingress turn's answer. An item without the
-/// provider's id or a readable time is dropped, never guessed.
 pub fn parse(family: ConnectorFamily, scope: &str, output: &str) -> Result<Vec<wire::WorkflowEventSample>, String> {
     let kind = event_kind(family).ok_or_else(|| format!("{} has no event ingress", family.display_name()))?;
-    // Without the block the turn says why in its own words (a database it
-    // could not find), and that is what the person needs to read.
     let payload = crate::connector_runs::extract_fenced(output, FENCE).ok_or_else(|| match short(output.trim(), 200) {
         reason if reason.is_empty() => "the read returned nothing".to_owned(),
         reason => reason,
@@ -190,7 +157,6 @@ pub fn parse(family: ConnectorFamily, scope: &str, output: &str) -> Result<Vec<w
                 payload["team"] = json!(text(item, "team").unwrap_or_default());
             }
             if family == ConnectorFamily::Notion {
-                // The trigger's own name for the database, so its filter matches.
                 payload["database"] = json!(scope);
             }
             Some(wire::WorkflowEventSample { key, kind, title, url, occurred_at, payload })
@@ -212,21 +178,14 @@ fn clip(text: &str, limit: usize) -> String {
     cut
 }
 
-/// Something that runs an ingress turn. A trait so tests and the daemon
-/// journeys can answer without a model.
 pub trait IngressTurn: Send + Sync {
     fn read(&self, core: &Arc<BridgeCore>, family: ConnectorFamily, prompt: &str) -> Result<String, String>;
 }
 
-/// The person's own connector, read under the ingress policy.
 pub struct LiveTurn;
 
 impl IngressTurn for LiveTurn {
     fn read(&self, core: &Arc<BridgeCore>, family: ConnectorFamily, prompt: &str) -> Result<String, String> {
-        // The workflow surfaces' own answer, probed from a neutral folder like
-        // the one this read runs in. Claude Code keeps "disabled for this
-        // project" per folder: probed from wherever Bridge runs, a connected
-        // Gmail read as signed out (live, from a daemon started in /tmp).
         let configuration = crate::marketplace::connectors_now();
         let harnesses = [HarnessConnectors { harness: "claude".into(), health: configuration.connector_health }];
         let connection = connection(&harnesses, family)?;
@@ -234,8 +193,6 @@ impl IngressTurn for LiveTurn {
     }
 }
 
-/// The signed-in connector for an app. The Inbox's resolver skips apps
-/// without an Inbox, so this one reads the same health directly.
 pub fn connection(harnesses: &[HarnessConnectors], family: ConnectorFamily) -> Result<ConnectorAvailability, String> {
     let mut matched: Vec<(&str, &str, Option<bool>)> = harnesses
         .iter()
@@ -256,14 +213,10 @@ pub fn connection(harnesses: &[HarnessConnectors], family: ConnectorFamily) -> R
     }
 }
 
-// --- the store ------------------------------------------------------------------------
-
 fn kind_text(kind: wire::WorkflowEventKind) -> String {
     serde_json::to_value(kind).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default()
 }
 
-/// Keep what a read found, for the preview. Returns nothing: every listener
-/// decides what is new for it from its own ledger.
 fn store(db: &Connection, family: ConnectorFamily, scope: &str, samples: &[wire::WorkflowEventSample], now: DateTime<Utc>) -> Result<(), BridgeError> {
     for sample in samples {
         db.execute(
@@ -291,15 +244,12 @@ fn record_attempt(db: &Connection, family: ConnectorFamily, scope: &str, error: 
     Ok(())
 }
 
-/// How an app's reads have gone, for the preview's note.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadState {
     pub last_success_at: Option<String>,
     pub last_error: Option<String>,
 }
 
-/// The last 7 days of what reads of an app found, newest first, and how its
-/// reads have gone (none if it was never read).
 pub fn history(db: &Connection, family: ConnectorFamily, since: DateTime<Utc>) -> Result<(Vec<wire::WorkflowEventSample>, Option<ReadState>), BridgeError> {
     let Some(kind) = event_kind(family) else { return Ok((Vec::new(), None)) };
     let mut statement = db.prepare(
@@ -330,7 +280,6 @@ pub fn history(db: &Connection, family: ConnectorFamily, since: DateTime<Utc>) -
     Ok((samples, state))
 }
 
-/// The preview's note for an app: never read, a failed read, or nothing yet.
 pub fn preview_note(family: ConnectorFamily, read: Option<ReadState>) -> Option<String> {
     let app = family.display_name();
     match read {
@@ -341,16 +290,12 @@ pub fn preview_note(family: ConnectorFamily, read: Option<ReadState>) -> Option<
     }
 }
 
-// --- polling --------------------------------------------------------------------------
-
-/// The listeners of one app and scope.
 struct Listeners {
     family: ConnectorFamily,
     scope: String,
     workflows: Vec<wire::Workflow>,
 }
 
-/// Every app and scope something listens for, with its listeners.
 fn listeners(db: &Connection) -> Result<Vec<Listeners>, BridgeError> {
     let mut groups: Vec<Listeners> = Vec::new();
     for workflow in workflow_events::listening_workflows(db)? {
@@ -365,15 +310,11 @@ fn listeners(db: &Connection) -> Result<Vec<Listeners>, BridgeError> {
     Ok(groups)
 }
 
-/// Whether one app and scope should be read now: a listener still needs its
-/// first read, or the last read was at least [`POLL_EVERY`] ago.
 fn due(db: &Connection, group: &Listeners, now: DateTime<Utc>) -> Result<bool, BridgeError> {
     for workflow in &group.workflows {
         let Some(trigger) = EventTrigger::of(&workflow.definition.trigger) else { continue };
         let digest = workflow_events::source_digest(&trigger, workflow_trigger::listener_anchor(db, workflow)?);
         if workflow_events::source_is_fresh(db, &workflow.id, &digest) {
-            // A listener's first read waits for no cadence, but still for a
-            // read already under way (the in-flight guard) and the quota.
             let last: Option<String> = db
                 .query_row("SELECT last_attempt_at FROM workflow_ingress_polls WHERE family=?1 AND scope=?2", params![group.family.as_str(), group.scope], |row| row.get(0))
                 .ok();
@@ -392,8 +333,6 @@ fn due(db: &Connection, group: &Listeners, now: DateTime<Utc>) -> Result<bool, B
         .is_none_or(|at| now - at.with_timezone(&Utc) >= POLL_EVERY))
 }
 
-/// The quota verdict for a read now: a poll spends the person's plan, so it
-/// waits like a run does.
 fn quota(core: &Arc<BridgeCore>) -> crate::workflow_run::QuotaVerdict {
     let reserve = workflow_trigger::read_settings(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
         .map(|snapshot| snapshot.settings.quota_reserve_percent)
@@ -402,8 +341,6 @@ fn quota(core: &Arc<BridgeCore>) -> crate::workflow_run::QuotaVerdict {
     crate::workflow_run::quota_for_provider(overviews.as_ref(), "claude", reserve)
 }
 
-/// The reads to start now: the due ones, or none at all once the quota reserve
-/// is reached.
 pub fn reads_to_start(db: &Connection, now: DateTime<Utc>, quota: &crate::workflow_run::QuotaVerdict) -> Result<Vec<(ConnectorFamily, String)>, BridgeError> {
     if matches!(quota, crate::workflow_run::QuotaVerdict::Wait) {
         return Ok(Vec::new());
@@ -411,9 +348,6 @@ pub fn reads_to_start(db: &Connection, now: DateTime<Utc>, quota: &crate::workfl
     due_reads(db, now)
 }
 
-/// Read one app and scope now and record what it found for each listener.
-/// Returns how many events were recorded across them. The turn runs with the
-/// store unlocked.
 pub fn poll_scope(core: &Arc<BridgeCore>, family: ConnectorFamily, scope: &str, turn: &dyn IngressTurn, now: DateTime<Utc>) -> Result<usize, BridgeError> {
     let scope = &scope.trim().to_lowercase();
     let read = turn.read(core, family, &prompt(family, scope)).and_then(|output| parse(family, scope, &output));
@@ -440,7 +374,6 @@ fn in_flight() -> &'static Mutex<HashSet<(&'static str, String)>> {
     READS.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-/// The reads that are due, as (app, scope). Pure: no read starts.
 pub fn due_reads(db: &Connection, now: DateTime<Utc>) -> Result<Vec<(ConnectorFamily, String)>, BridgeError> {
     let mut due_now = Vec::new();
     for group in listeners(db)? {
@@ -451,11 +384,7 @@ pub fn due_reads(db: &Connection, now: DateTime<Utc>) -> Result<Vec<(ConnectorFa
     Ok(due_now)
 }
 
-/// Start every due read on its own thread, unless one for the same app and
-/// scope is under way or the quota reserve is reached. Called by the workflow
-/// maintenance pass; returns at once.
 pub fn poll_due(core: &Arc<BridgeCore>, now: DateTime<Utc>) {
-    // Nothing listens: no quota read, no turn.
     if !due_reads(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), now).is_ok_and(|due_now| !due_now.is_empty()) {
         return;
     }

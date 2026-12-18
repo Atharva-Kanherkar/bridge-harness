@@ -7,9 +7,6 @@ import type { ApiKeysSnapshot } from "../../types";
 import { KeysPage } from "./KeysPage";
 import { chooseMenuItem } from "../../testing/controls";
 
-// Contract: testing/feat-credential-vault.md, UI. Most cases drive the mock api
-// itself, so a key that is still listed after a remount proved the round trip.
-
 let host: HTMLDivElement;
 let root: Root;
 const onError = vi.fn();

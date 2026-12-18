@@ -1,9 +1,3 @@
-// What an organization does with its recorded agent work beyond reading it
-// (#1436): export it, delete one person's, or erase it all. Org owners only,
-// except that a person may delete their own content when the policy allows.
-// Each is one audit row: an export's written here before its first byte, a
-// deletion's and an erase's by the store in the same step as the deletion.
-
 import { csvCell } from "./audit";
 import { auditStatement, getOrgAccess, type OrgAccess } from "./directory";
 import { badRequest, HttpError, json, notFound } from "./http";
@@ -20,15 +14,12 @@ import type { Context } from "./routes";
 import { parseRange, textKindsAt } from "./telemetry-read";
 import { ORG_ID, readJson, strictObject, strictQuery } from "./validate";
 
-/** The longest range one export covers, in days. */
 export const EXPORT_MAX_DAYS = 400;
-/** The largest body an erase reads: its confirmation, the organization's name. */
 const ERASE_BODY_BYTES = 4096;
 const PERSON_ID = /^[A-Za-z0-9_.:|-]{1,255}$/;
 
 type Answer<K extends keyof OrgTelemetry> = OrgTelemetry[K] extends (...args: never[]) => Promise<infer R> ? Exclude<R, OtherOrganization> : never;
 
-/** The store's answer, typed as the store declares it: RPC types the events' free-form objects as `never`. */
 async function answered<K extends keyof OrgTelemetry>(pending: Promise<unknown>): Promise<Answer<K>> {
   const result = await pending;
   if (typeof result === "object" && result !== null && "refused" in result) {
@@ -47,23 +38,14 @@ async function orgAccess(ctx: Context): Promise<OrgAccess> {
   return access;
 }
 
-/** The organization, for its org owner. Anyone else gets 404, as for the other admin-only lists. */
 async function ownerAccess(ctx: Context): Promise<OrgAccess> {
   const access = await orgAccess(ctx);
   if (access.role !== "org_owner") throw notFound();
   return access;
 }
 
-/** A rollup cell: numbers as they are, text as an audit export writes it, so opening the file in a spreadsheet runs nothing. */
 const rollupCell = (value: string | number | null) => (typeof value === "number" ? String(value) : csvCell(value));
 
-/**
- * `GET /v1/organizations/{org_id}/telemetry/export?data=events|rollups`: the
- * recorded events as JSON lines, or the daily rollups as CSV, for `from`
- * through `to`, streamed page by page from the store. `kinds` and `text`
- * shape an events export. The export is an audit row, written before the
- * first byte.
- */
 export async function telemetryExportHandler(ctx: Context): Promise<Response> {
   const access = await ownerAccess(ctx);
   const query = strictQuery(ctx.url, ["data", "from", "to", "kinds", "text"]);
@@ -81,7 +63,6 @@ export async function telemetryExportHandler(ctx: Context): Promise<Response> {
     if (kinds.some((kind) => !(EVENT_KINDS as readonly string[]).includes(kind))) throw badRequest("query.kinds: event kinds, comma-separated");
   }
   if (textRaw !== undefined && textRaw !== "true" && textRaw !== "false") throw badRequest("query.text: true or false");
-  // Text only of the kinds both asked for and shown by the organization's level today, whatever was recorded under an earlier one.
   const levelTextKinds = textRaw === "true" ? textKindsAt(publicPolicy(access.org.policy).telemetry_level) : [];
   const textKinds = kinds === null ? levelTextKinds : levelTextKinds.filter((kind) => kinds.includes(kind));
   const orgId = access.org.id;
@@ -153,13 +134,6 @@ export async function telemetryExportHandler(ctx: Context): Promise<Response> {
   });
 }
 
-/**
- * `DELETE /v1/organizations/{org_id}/telemetry/people/{person_id}`: delete one
- * person's recorded agent work. Org owners may delete anyone's, everything;
- * a person their own content, when `telemetry_self_delete` is on, keeping
- * the daily totals budgets and seats rest on. Anyone else gets 404. A large
- * deletion answers `pending` and finishes in the background.
- */
 export async function telemetryPersonDeleteHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const access = await orgAccess(ctx);
@@ -187,11 +161,6 @@ export async function telemetryPersonDeleteHandler(ctx: Context): Promise<Respon
   return json(200, { deleted: counts, tombstone, scope, pending });
 }
 
-/**
- * `POST /v1/organizations/{org_id}/telemetry:erase` `{ "confirm": "<organization name>" }`:
- * erase every recorded event, body and rollup of the organization, its
- * content key first. Seats, budgets and decisions stay. Org owners only.
- */
 export async function telemetryEraseHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const access = await ownerAccess(ctx);

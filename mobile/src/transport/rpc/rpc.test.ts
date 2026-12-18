@@ -92,7 +92,6 @@ describe('request tracker', () => {
     for (const error of await outcomes) {
       expect(isRequestError(error, 'disconnected')).toBe(true)
     }
-    // A reconnect keeps counting: the new request cannot collide with an old reply.
     const three = tracker.start('c/c', 1000)
     const late = three.reply.catch((error: unknown) => error)
     expect(three.id).toBeGreaterThan(two.id)

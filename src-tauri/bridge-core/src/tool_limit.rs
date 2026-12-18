@@ -1,36 +1,15 @@
-//! The size ceiling of a Bridge tool reply.
-//!
-//! The `bridge` MCP server passes each `tools/call` reply through
-//! [`bound_reply`] before the harness reads it. A reply above the ceiling of
-//! its tool is cut on a boundary of its structure and says so in `cut`. A tool
-//! with pages also gets `next`, the `offset` of the call that returns the rest.
-//! The tool applies that offset. The limiter only cuts and says where the next
-//! call starts.
-//!
-//! The size of a reply is the byte length of its text block, so each measure
-//! here counts the output of `serde_json::to_string_pretty`, escapes included.
-//! Each search is a binary search over a count with a monotone size, so the
-//! work grows as n log n, never as n squared.
-//!
-//! Pure: no I/O, no clock, no database.
-
 use std::collections::HashSet;
 use std::io;
 
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
-/// The values are provisional. Each class has its own constant, so one class
-/// can change when the size distribution of a large database is known.
 pub const LIST_CEILING: usize = 32 * 1024;
 pub const DOCUMENT_CEILING: usize = 32 * 1024;
 pub const BOUNDED_CEILING: usize = 32 * 1024;
 pub const WRITE_CEILING: usize = 32 * 1024;
-/// The ceiling of the text of an error reply, for each tool.
 pub const ERROR_CEILING: usize = 8 * 1024;
 
-/// The smallest ceiling that holds each fallback. The last fallback needs
-/// about 15 bytes, and the fallback of a list about 45 bytes.
 const MIN_CEILING: usize = 1024;
 const _: () = assert!(LIST_CEILING >= MIN_CEILING);
 const _: () = assert!(DOCUMENT_CEILING >= MIN_CEILING);
@@ -38,26 +17,17 @@ const _: () = assert!(BOUNDED_CEILING >= MIN_CEILING);
 const _: () = assert!(WRITE_CEILING >= MIN_CEILING);
 const _: () = assert!(ERROR_CEILING >= MIN_CEILING);
 
-/// The fewest bytes that a shortened text keeps.
 const MIN_TEXT: usize = 256;
-/// The most shortened parts that `cut` names one by one.
 const NAMED_PARTS: usize = 8;
-/// The longest pointer that `cut` names. A key can be of any length.
 const POINTER_BYTES: usize = 80;
-/// Measures of a page after its notice is added. The notice length changes
-/// with its numbers, so a page can need a second measure.
 const ROUNDS: usize = 8;
 const UNCAPPED: usize = usize::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Class {
-    /// Whole items of the array under `key`. `offset` counts items.
     List { key: &'static str },
-    /// A start of the string under `key`. `offset` counts characters.
     Document { key: &'static str },
-    /// No pages: a narrower call gets a smaller reply.
     Bounded,
-    /// No pages: the reply reports a change that is already made.
     Write,
 }
 
@@ -84,7 +54,6 @@ impl Limit {
     }
 }
 
-/// Every tool of the `bridge` and `bridge-org` servers and its class.
 const TABLE: [(&str, Class); 48] = [
     ("notes_search", Class::List { key: "pages" }),
     ("memory_search", Class::List { key: "records" }),
@@ -116,11 +85,7 @@ const TABLE: [(&str, Class); 48] = [
     ("notes_publish", Class::Write),
     ("notes_share", Class::Write),
     ("artifacts_list", Class::List { key: "artifacts" }),
-    // Paged at 24 KiB (`artifacts_agent::MAX_OPEN_BYTES`) and fenced by the
-    // tool itself, so one reply always stays under `BOUNDED_CEILING` with its
-    // closing `<untrusted_artifact>` marker intact.
     ("artifacts_open", Class::Bounded),
-    // At most 1,000 threads of 200 replies: bounded by Cloud, not by size.
     ("notes_comments_read", Class::Bounded),
     ("notes_comment_reply", Class::Write),
     ("memory_propose", Class::Write),
@@ -140,20 +105,15 @@ const TABLE: [(&str, Class); 48] = [
     ("device_shut_down", Class::Write),
 ];
 
-/// The limit of `tool`, or `None` for a name that is not a Bridge tool.
 pub fn limit_of(tool: &str) -> Option<Limit> {
     TABLE.iter().find(|(name, _)| *name == tool).map(|(_, class)| Limit::of(*class))
 }
 
-/// The reply that the harness gets for the MCP reply of one `tools/call`. A
-/// tool with no entry gets the `Write` limit, so no reply goes out unbounded.
 pub fn bound_reply(tool: &str, arguments: &Value, reply: Value) -> Value {
     let limit = limit_of(tool).unwrap_or(Limit::of(Class::Write));
     bound_reply_within(tool, limit, ERROR_CEILING, arguments, reply)
 }
 
-/// [`bound_reply`] with the ceilings given, so that a test can use small ones.
-/// A ceiling below 1024 bytes is not supported.
 pub fn bound_reply_within(tool: &str, limit: Limit, error_ceiling: usize, arguments: &Value, mut reply: Value) -> Value {
     let ceiling = if reply.get("isError").and_then(Value::as_bool) == Some(true) { error_ceiling } else { limit.ceiling };
     let Some(size) = reply.pointer("/content/0/text").and_then(Value::as_str).map(str::len) else {
@@ -178,8 +138,6 @@ pub fn bound_reply_within(tool: &str, limit: Limit, error_ceiling: usize, argume
     reply
 }
 
-/// A text with no structure: its longest start that fits, then one last line
-/// with the full size.
 fn bound_text(text: &str, ceiling: usize) -> String {
     let last = format!("Cut at the ceiling of {ceiling} bytes. The full text has {} bytes.", text.len());
     let kept = cut_text(text, ceiling.saturating_sub(last.len() + 1), 0);
@@ -190,12 +148,10 @@ fn bound_text(text: &str, ceiling: usize) -> String {
     format!("{kept}{separator}{last}")
 }
 
-/// A structured value above `ceiling`, bounded by its class.
 fn bound_value(tool: &str, class: Class, ceiling: usize, offset: u64, value: Value) -> Value {
     if pretty_len(&value) <= ceiling {
         return value;
     }
-    // `cut` needs an object to live in.
     let value = match value {
         object @ Value::Object(_) => object,
         other => json!({"result": other}),
@@ -208,7 +164,6 @@ fn bound_value(tool: &str, class: Class, ceiling: usize, offset: u64, value: Val
     }
 }
 
-/// The first items that fit. The other parts get at most half of the ceiling.
 fn bound_list(mut pager: Pager<'_>, mut rest: Value) -> Value {
     let key = pager.key;
     let items = match rest.get_mut(key).map(|slot| std::mem::replace(slot, Value::Array(Vec::new()))) {
@@ -225,14 +180,10 @@ fn bound_list(mut pager: Pager<'_>, mut rest: Value) -> Value {
     if let Some(page) = search(1, items_within(&items, ceiling) + 1, probe) {
         return page;
     }
-    // The first item alone is above the ceiling: it goes out shortened, so
-    // the next call still moves on.
     let Some(first) = items.first() else { return pager.none_fits() };
     pager.single(&with_part(without_removed(rest, &parts), key, Value::Array(vec![first.clone()])), &parts).unwrap_or_else(|| pager.too_large(settled, &parts))
 }
 
-/// The longest start of the text that fits. The other parts get at most half
-/// of the ceiling.
 fn bound_document(mut pager: Pager<'_>, mut rest: Value) -> Value {
     let key = pager.key;
     let text = match rest.get_mut(key).map(|slot| std::mem::replace(slot, Value::String(String::new()))) {
@@ -248,16 +199,11 @@ fn bound_document(mut pager: Pager<'_>, mut rest: Value) -> Value {
     pager.single(&with_part(without_removed(rest, &parts), key, Value::String(first)), &parts).unwrap_or_else(|| pager.none_fits())
 }
 
-/// The page of the longest start that fits. The notice length depends on the
-/// count of kept characters, so each round measures the notice for the count
-/// of the round before. With the exact count, the measure is exact.
 fn document_page(pager: &Pager<'_>, settled: &Value, text: &str, parts: &[Part]) -> Option<Value> {
     let mut guess = pager.full;
     let mut slack = 0;
     let mut best: Option<(usize, Value)> = None;
     for _ in 0..ROUNDS {
-        // `settled` holds an empty string under the key, so this is the page
-        // with no text and the notice for `guess` characters.
         let overhead = pretty_len(&pager.finish(settled.clone(), guess, parts));
         let Some(room) = pager.ceiling.checked_sub(overhead + slack) else { break };
         let end = prefix_end(text, room);
@@ -271,12 +217,8 @@ fn document_page(pager: &Pager<'_>, settled: &Value, text: &str, parts: &[Part])
             if kept == guess {
                 return Some(page);
             }
-            // The notice of `guess` can be longer than the notice of `kept`,
-            // so a round with the exact count can keep more.
             best = Some((kept, page));
         } else if kept == guess {
-            // Not reached while the measure is exact. The slack keeps the
-            // rounds from a loop in any case.
             slack += size - pager.ceiling;
         }
         guess = kept;
@@ -284,7 +226,6 @@ fn document_page(pager: &Pager<'_>, settled: &Value, text: &str, parts: &[Part])
     best.map(|(_, page)| page)
 }
 
-/// A tool with no pages: the whole result, shortened.
 fn bound_whole(tool: &str, class: Class, ceiling: usize, value: &Value) -> Value {
     let notice = |parts: &[Part]| format!("Cut at the ceiling of {ceiling} bytes.{}{}{}", after_cut(tool, class), shortened(parts), other_source(tool));
     let shrunk = shrink(value, None, ceiling, &|candidate, parts| pretty_len(&finish(candidate.clone(), notice(parts), None)) <= ceiling);
@@ -294,7 +235,6 @@ fn bound_whole(tool: &str, class: Class, ceiling: usize, value: &Value) -> Value
     only_cut(format!("Cut at the ceiling of {ceiling} bytes: the whole result was left out.{}", after_cut(tool, class)), None, ceiling)
 }
 
-/// What the agent does after a cut of a tool with no pages.
 fn after_cut(tool: &str, class: Class) -> &'static str {
     match class {
         Class::Write => " The change itself is complete: do not send it again.",
@@ -305,15 +245,10 @@ fn after_cut(tool: &str, class: Class) -> &'static str {
     }
 }
 
-/// Where the agent gets a part with no pages that a paged tool shortened.
-/// `notes_read` shows the first rows of a database, and `notes_search` pages
-/// each row.
 fn other_source(tool: &str) -> &'static str {
     if tool == "notes_read" { " For the rows of a database, call notes_search with database." } else { "" }
 }
 
-/// The parts with no pages, shortened to half of the ceiling when they are
-/// above it. The part with pages under `key` gets the remaining space.
 fn settle(rest: &Value, key: &str, ceiling: usize) -> (Value, Vec<Part>) {
     let half = ceiling / 2;
     if pretty_len(rest) <= half {
@@ -325,10 +260,6 @@ fn settle(rest: &Value, key: &str, ceiling: usize) -> (Value, Vec<Part>) {
     if shrunk.fits {
         return (shrunk.value, shrunk.parts);
     }
-    // Some parts are too large even with each text and list empty. Whole
-    // parts go, so that the part with pages keeps its room. `shrunk` holds
-    // each part at the size that it cannot go below, and the largest of those
-    // goes first. A part that only had a long text stays.
     let floor = |name: &String| shrunk.value.get(name.as_str()).map_or(0, pretty_len);
     let mut order: Vec<(usize, &String)> = map.keys().filter(|name| *name != key).map(|name| (floor(name), name)).collect();
     order.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
@@ -343,12 +274,9 @@ fn settle(rest: &Value, key: &str, ceiling: usize) -> (Value, Vec<Part>) {
             (shrunk.value, parts)
         })
     };
-    // `search` gives the largest count that fits, and the fewest removed parts
-    // are wanted, so it counts the parts that stay.
     search(0, order.len(), |kept| probe(order.len() - kept)).unwrap_or((shrunk.value, shrunk.parts))
 }
 
-/// `value` with each part that [`settle`] removed left out.
 fn without_removed(mut value: Value, parts: &[Part]) -> Value {
     if let Some(map) = value.as_object_mut() {
         let gone: HashSet<&str> = parts.iter().filter_map(|part| if let Part::Removed { key } = part { Some(key.as_str()) } else { None }).collect();
@@ -357,8 +285,6 @@ fn without_removed(mut value: Value, parts: &[Part]) -> Value {
     value
 }
 
-/// The count of leading items whose compact size fits in `ceiling`. The
-/// pretty form is never smaller, so more items never fit.
 fn items_within(items: &[Value], ceiling: usize) -> usize {
     let mut total = 0usize;
     items
@@ -376,7 +302,6 @@ struct Pager<'a> {
     unit: &'static str,
     ceiling: usize,
     offset: u64,
-    /// Units of the part with pages in the reply of this call.
     full: usize,
 }
 
@@ -397,8 +322,6 @@ impl Pager<'_> {
         )
     }
 
-    /// A page of `kept` units. When the part with pages is whole, only other
-    /// parts are shortened, and a next call has nothing more to return.
     fn finish(&self, value: Value, kept: usize, parts: &[Part]) -> Value {
         if kept == self.full {
             let notice = format!("Cut at the ceiling of {} bytes: this reply holds all {}, and no call with offset returns more.{}{}", self.ceiling, count(kept, self.unit), shortened(parts), other_source(self.tool));
@@ -411,21 +334,14 @@ impl Pager<'_> {
         finish(value, self.notice(kept, parts), Some(self.next(kept)))
     }
 
-    /// One unit of the part with pages, with the whole reply shortened
-    /// around it. `settled` names the parts that [`settle`] removed, and
-    /// `candidate` is already without them.
     fn single(&self, candidate: &Value, settled: &[Part]) -> Option<Value> {
         let removed: Vec<Part> = settled.iter().filter(|part| matches!(part, Part::Removed { .. })).cloned().collect();
         let all = |parts: &[Part]| [parts, &removed].concat();
-        // The reply gets a next only when it leaves out units of this call.
-        // A lone unit has nothing after it, shortened or not.
         let page = |value: Value, parts: &[Part]| self.finish(value, 1, &all(parts));
         let shrunk = shrink(candidate, Some(self.key), self.ceiling, &|value, parts| pretty_len(&page(value.clone(), parts)) <= self.ceiling);
         shrunk.fits.then(|| page(shrunk.value, &shrunk.parts))
     }
 
-    /// The first item is above the ceiling even with each of its texts and
-    /// lists empty. The reply names it and the next call starts after it.
     fn too_large(&self, settled: Value, parts: &[Part]) -> Value {
         let notice = |parts: &[Part]| {
             format!(
@@ -482,7 +398,6 @@ fn with_part(mut value: Value, key: &str, part: Value) -> Value {
     value
 }
 
-/// `value` with `cut` and `next` as its last keys.
 fn finish(value: Value, cut: String, next: Option<u64>) -> Value {
     let mut map = match value {
         Value::Object(map) => map,
@@ -497,22 +412,16 @@ fn finish(value: Value, cut: String, next: Option<u64>) -> Value {
     Value::Object(map)
 }
 
-/// The last fallback: an object that holds only `cut` (and `next` for a
-/// tool with pages).
 fn only_cut(text: String, next: Option<u64>, ceiling: usize) -> Value {
     let room = ceiling.saturating_sub(pretty_len(&finish(Value::Object(Map::new()), String::new(), next)));
     let end = fitting_end(&text, room);
     finish(Value::Object(Map::new()), text[..end].to_owned(), next)
 }
 
-/// A part with no pages that the limiter shortened, by JSON pointer. `cut`
-/// names only the first [`NAMED_PARTS`], so the parts after them have an empty
-/// pointer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Part {
     Items { pointer: String, kept: usize, full: usize },
     Text { pointer: String, kept: usize, full: usize },
-    /// A top-level part that is left out whole.
     Removed { key: String },
 }
 
@@ -527,17 +436,13 @@ impl Part {
     }
 }
 
-/// One step of a JSON pointer for an object key.
 fn escape_key(key: &str) -> String {
     format!("/{}", key.replace('~', "~0").replace('/', "~1"))
 }
 
-/// How much of each part with no pages a candidate keeps.
 #[derive(Debug, Clone, Copy)]
 struct Caps {
-    /// The most items of each list.
     items: usize,
-    /// The most bytes of each text.
     bytes: usize,
 }
 
@@ -547,17 +452,8 @@ struct Shrunk {
     fits: bool,
 }
 
-/// Shorten the parts with no pages of `value` until `fits` holds: whole items
-/// from the end of the longest lists (one stays in each), then the longest
-/// texts (at least [`MIN_TEXT`] bytes stay), then the remaining items, then
-/// each text below [`MIN_TEXT`] bytes, down to empty. The top-level key
-/// `protected` keeps all of its own items or text. When nothing fits, the
-/// result has `fits` false and the caller falls back.
 fn shrink(value: &Value, protected: Option<&str>, ceiling: usize, fits: &dyn Fn(&Value, &[Part]) -> bool) -> Shrunk {
     let (longest_list, longest_text) = extent(value, protected);
-    // A list item takes at least four bytes in the pretty form, and a text
-    // longer than the ceiling never fits. So larger caps never fit, and each
-    // probe stays near the size of the ceiling.
     let list_high = longest_list.min(ceiling / 4 + 1);
     let text_high = longest_text.min(ceiling.saturating_add(8));
     let probe = |items: usize, bytes: usize| {
@@ -576,8 +472,6 @@ fn shrink(value: &Value, protected: Option<&str>, ceiling: usize, fits: &dyn Fn(
         })
 }
 
-/// The largest `n` in `low..high` for which `probe` gives a value, if
-/// `probe(low)` gives one. The caller knows that `probe(high)` gives none.
 fn search<T>(low: usize, high: usize, probe: impl Fn(usize) -> Option<T>) -> Option<T> {
     if low >= high {
         return None;
@@ -597,7 +491,6 @@ fn search<T>(low: usize, high: usize, probe: impl Fn(usize) -> Option<T>) -> Opt
     Some(best)
 }
 
-/// The longest list and the longest text in bytes, outside `protected`.
 fn extent(value: &Value, protected: Option<&str>) -> (usize, usize) {
     fn walk(value: &Value, exempt: bool, extent: &mut (usize, usize)) {
         match value {
@@ -631,8 +524,6 @@ enum Step<'a> {
     Index(usize),
 }
 
-/// Copies a value with its caps applied, and records each part it shortens
-/// in document order.
 struct Cutter<'a> {
     caps: Caps,
     protected: Option<&'a str>,
@@ -645,7 +536,6 @@ impl<'a> Cutter<'a> {
         matches!((self.path.as_slice(), self.protected), ([Step::Key(key)], Some(protected)) if *key == protected)
     }
 
-    /// The pointer of the next part, or an empty one when `cut` only counts it.
     fn named(&self) -> String {
         if self.parts.len() >= NAMED_PARTS {
             return String::new();
@@ -695,11 +585,6 @@ impl<'a> Cutter<'a> {
     }
 }
 
-/// The longest start of `text` of at most `max_bytes` bytes. It ends just
-/// after a line break when one keeps at least `min_keep` bytes, else at a
-/// character boundary. When `max_bytes` is at least `min_keep`, the start
-/// keeps at least `min_keep` bytes, so it can end up to 3 bytes after
-/// `max_bytes` in a text of wide characters.
 fn cut_text(text: &str, max_bytes: usize, min_keep: usize) -> &str {
     if text.len() <= max_bytes {
         return text;
@@ -715,8 +600,6 @@ fn cut_text(text: &str, max_bytes: usize, min_keep: usize) -> &str {
     }
 }
 
-/// The longest start of `text` of at most `max_bytes` bytes that ends at a
-/// character boundary.
 fn char_start(text: &str, max_bytes: usize) -> &str {
     let mut end = max_bytes.min(text.len());
     while !text.is_char_boundary(end) {
@@ -725,8 +608,6 @@ fn char_start(text: &str, max_bytes: usize) -> &str {
     &text[..end]
 }
 
-/// The byte end of the longest start of `text` whose JSON escape fits in
-/// `room` bytes.
 fn fitting_end(text: &str, room: usize) -> usize {
     let mut used = 0usize;
     for (at, character) in text.char_indices() {
@@ -738,8 +619,6 @@ fn fitting_end(text: &str, room: usize) -> usize {
     text.len()
 }
 
-/// [`fitting_end`], moved back to just after the last line break of that
-/// start when it does not hold the whole text.
 fn prefix_end(text: &str, room: usize) -> usize {
     let end = fitting_end(text, room);
     if end == text.len() {
@@ -748,7 +627,6 @@ fn prefix_end(text: &str, room: usize) -> usize {
     text[..end].rfind('\n').map_or(end, |at| at + 1)
 }
 
-/// Bytes of one character inside a JSON string, as serde_json writes it.
 fn escaped_len(character: char) -> usize {
     match character {
         '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
@@ -770,11 +648,9 @@ impl io::Write for Counter {
     }
 }
 
-/// The byte length of `serde_json::to_string_pretty(value)`, with no buffer.
 fn pretty_len(value: &Value) -> usize {
     let mut counter = Counter(0);
     let mut serializer = serde_json::Serializer::with_formatter(&mut counter, serde_json::ser::PrettyFormatter::new());
-    // A counter never fails, and a `Value` always serializes.
     let written = value.serialize(&mut serializer).is_ok();
     debug_assert!(written);
     counter.0

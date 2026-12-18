@@ -113,7 +113,6 @@ describe("ChatOverviewView", () => {
     const row = host.querySelector("[data-overview-turn='3']")!;
     expect(row.textContent).toContain("Working");
     expect(row.textContent).not.toContain("no changes");
-    // Without a reveal handler the row is not a button.
     expect(row.querySelector("button")).toBeNull();
   });
 
@@ -165,7 +164,6 @@ describe("WorkPane overview slot", () => {
     const pane = host.querySelector("[data-work-pane]")!;
     expect(pane.firstElementChild!.hasAttribute("data-chat-overview")).toBe(true);
     expect(pane.textContent).toContain("Attach a pull request");
-    // A working chat's overview must not sit above "Nothing running".
     expect(pane.textContent).not.toContain("Nothing running");
     expect(pane.textContent).toContain("Pull requests this chat opens");
   });

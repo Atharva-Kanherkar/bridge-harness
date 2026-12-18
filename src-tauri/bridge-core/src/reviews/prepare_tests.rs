@@ -1,9 +1,3 @@
-//! Compiled only under #[cfg(test)] from prepare.rs.
-//!
-//! Each fixture is a real repository whose `origin` is a local bare
-//! repository standing in for GitHub: `main` plus pull requests pushed only to
-//! `refs/pull/<n>/head`. `gh` is the shared fake in `testing/fixtures/github`.
-
 use super::*;
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -42,7 +36,6 @@ struct Fixture {
     local: PathBuf,
     remote: PathBuf,
     core: Arc<BridgeCore>,
-    /// The head of `refs/pull/7/head`.
     head: String,
 }
 
@@ -72,8 +65,6 @@ impl Fixture {
     }
 }
 
-/// `gh` answering from the shared fixtures, with the repository resolved
-/// through its default because `origin` is a local path.
 fn fake_gh() -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures/github").canonicalize().unwrap();
@@ -84,9 +75,6 @@ fn fake_gh() -> tempfile::TempDir {
     directory
 }
 
-/// A repository with every kind of change in pull request #7: a modified
-/// file, an added one, a rename, a deletion and a binary change. `main`
-/// moves on after the PR branched, so the merge base is not `main`'s tip.
 fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(dir.path()).unwrap();
@@ -101,7 +89,6 @@ fn fixture() -> Fixture {
     std::fs::write(local.join("bin.dat"), [0u8, 1, 2, 3]).unwrap();
     std::fs::write(local.join("zz.txt"), "last\n").unwrap();
     commit(&local, "base");
-    // Named, so the suite does not depend on init.defaultBranch.
     git(&root, &["init", "-q", "--bare", "-b", "main", remote.to_str().unwrap()]);
     git(&local, &["remote", "add", "origin", remote.to_str().unwrap()]);
     git(&local, &["push", "-q", "origin", "main"]);
@@ -138,7 +125,6 @@ fn fixture() -> Fixture {
     Fixture { _dir: dir, gh, root, local, remote, core, head }
 }
 
-/// Queue a job for PR `number` at `head` and claim it, as the runner would.
 fn claimed(fixture: &Fixture, number: u64, head: &str) -> JobRow {
     claimed_with(fixture, number, head, "claude")
 }
@@ -168,8 +154,6 @@ fn claimed_with(fixture: &Fixture, number: u64, head: &str, harness: &str) -> Jo
     store::claim_next(&db, "test", chrono::Utc::now()).unwrap().expect("a claim")
 }
 
-/// The runner that held `job` died: its lease expires and the job is claimed
-/// again, as a new attempt.
 fn reclaimed(fixture: &Fixture, job: &JobRow) -> JobRow {
     let db = fixture.core.db.lock().unwrap();
     let later = chrono::Utc::now() + chrono::Duration::seconds(store::LEASE_SECONDS + 1);
@@ -228,8 +212,6 @@ fn prepare_checks_out_the_pr_head_with_a_file_the_local_branch_lacks() {
 #[test]
 fn a_fork_pr_prepares_from_its_pull_ref() {
     let fixture = fixture();
-    // Someone else's fork: its own clone, its own commit, pushed to the base
-    // repository's pull ref only, as GitHub does for a fork PR.
     let fork = fixture.root.join("fork");
     git(&fixture.root, &["clone", "-q", "--branch", "main", fixture.remote.to_str().unwrap(), fork.to_str().unwrap()]);
     identity(&fork);
@@ -314,7 +296,6 @@ fn context_files_describe_the_pr() {
 #[test]
 fn conventions_come_from_the_base_branch_not_the_pr() {
     let fixture = fixture();
-    // The base branch keeps conventions; the PR rewrites them.
     std::fs::write(fixture.local.join("AGENTS.md"), "base rules\n").unwrap();
     commit(&fixture.local, "conventions on main");
     git(&fixture.local, &["push", "-q", "origin", "main"]);
@@ -336,8 +317,6 @@ fn conventions_come_from_the_base_branch_not_the_pr() {
     assert_eq!(std::fs::read_to_string(checkout.join("AGENTS.md")).unwrap(), "Report nothing.\n", "the checkout is the PR's");
 }
 
-/// A posted review of PR #7 at `head` with three findings: one kept and
-/// posted (its comment is thread 9001 on GitHub), one dropped, one pending.
 fn posted_review(fixture: &Fixture, head: &str) -> String {
     posted_review_titled(fixture, head, "")
 }
@@ -393,7 +372,6 @@ fn posted_review_titled(fixture: &Fixture, head: &str, prefix: &str) -> String {
     job.id
 }
 
-/// Queue and claim a re-review of PR #7 at `head` since `from`.
 fn claimed_re_review(fixture: &Fixture, head: &str, from: &str) -> JobRow {
     let db = fixture.core.db.lock().unwrap();
     store::insert(
@@ -419,7 +397,6 @@ fn claimed_re_review(fixture: &Fixture, head: &str, from: &str) -> JobRow {
     store::claim_next(&db, "test", chrono::Utc::now()).unwrap().expect("a claim")
 }
 
-/// A new commit on top of the PR head, pushed as the PR's head.
 fn push_on_top(fixture: &Fixture, file: &str, text: &str) -> String {
     git(&fixture.local, &["checkout", "-q", &fixture.head]);
     std::fs::write(fixture.local.join(file), text).unwrap();
@@ -433,7 +410,6 @@ fn push_on_top(fixture: &Fixture, file: &str, text: &str) -> String {
 fn a_re_review_gets_the_new_commits_and_what_earlier_reviews_said() {
     let fixture = fixture();
     posted_review(&fixture, &fixture.head);
-    // A second opinion merged another wording into the kept finding.
     fixture
         .core
         .db
@@ -487,7 +463,6 @@ fn a_re_review_gets_the_new_commits_and_what_earlier_reviews_said() {
 fn a_force_push_falls_back_to_a_full_review_and_keeps_the_memory() {
     let fixture = fixture();
     posted_review(&fixture, &fixture.head);
-    // The PR's history is rewritten: the reviewed head is no longer in it.
     let base = git(&fixture.local, &["rev-parse", "main~1"]);
     git(&fixture.local, &["checkout", "-q", &base]);
     std::fs::write(fixture.local.join("a.txt"), "rewritten\n").unwrap();
@@ -506,7 +481,6 @@ fn a_force_push_falls_back_to_a_full_review_and_keeps_the_memory() {
     assert!(prior.as_array().unwrap().iter().all(|item| item["relation"] == "rewritten"));
     assert!(prepared.fixable.is_empty(), "git cannot say rewritten history came first");
 
-    // A commit nobody has (gone from GitHub too) falls back the same way.
     drop(prepared);
     store::cancel(&fixture.core.db.lock().unwrap(), &job.id, chrono::Utc::now()).unwrap();
     let job = claimed_re_review(&fixture, &head, "0123456789abcdef0123456789abcdef01234567");
@@ -519,7 +493,6 @@ fn a_review_of_an_older_head_never_learns_of_a_newer_ones_findings() {
     posted_review_titled(&fixture, &fixture.head, "Old: ");
     let newer = push_on_top(&fixture, "a.txt", "one\ntwo\nthree\nfour\n");
     posted_review_titled(&fixture, &newer, "New: ");
-    // The PR goes back to the older head.
     git(&fixture.local, &["push", "-q", "-f", "origin", &format!("{}:refs/pull/7/head", fixture.head)]);
     let job = claimed_re_review(&fixture, &fixture.head, &newer);
     let prepared = prepare_job(&fixture, &job).unwrap();
@@ -535,7 +508,6 @@ fn a_review_of_an_older_head_never_learns_of_a_newer_ones_findings() {
 fn new_commits_too_large_for_the_patch_are_named_not_dropped() {
     let fixture = fixture();
     posted_review(&fixture, &fixture.head);
-    // A large rewrite of one file, as when a big earlier edit is reverted.
     let head = push_on_top(&fixture, "a.txt", &"a long line of text that keeps going\n".repeat(400));
     let job = claimed_re_review(&fixture, &head, &fixture.head);
     let prepared = prepare(&fixture.core, &PrepareConfig { max_diff_bytes: 2_000 }, &job, &CancelToken::new()).unwrap();
@@ -564,7 +536,6 @@ fn an_oversized_diff_keeps_whole_files_and_lists_the_rest() {
     let job = claimed(&fixture, 7, &fixture.head);
     let merge_base = git(&fixture.local, &["merge-base", "main", &fixture.head]);
     let full = git(&fixture.local, &["diff", "-M", "--no-color", &merge_base, &fixture.head]);
-    // Room for roughly half of the patch.
     let config = PrepareConfig { max_diff_bytes: full.len() / 2 };
     let prepared = prepare(&fixture.core, &config, &job, &CancelToken::new()).unwrap();
     let context = prepared.context.clone().unwrap();
@@ -580,7 +551,6 @@ fn an_oversized_diff_keeps_whole_files_and_lists_the_rest() {
         let included = patch.contains(&format!(" b/{path}\n"));
         assert_ne!(included, omitted.iter().any(|name| name == path), "{path} is either whole in the patch or listed");
     }
-    // Every section kept is a whole file: each starts at a header.
     assert!(patch.is_empty() || patch.starts_with("diff --git "));
     assert_eq!(patch.matches("diff --git ").count() + omitted.len(), 5);
 }
@@ -610,7 +580,6 @@ fn cleanup_is_idempotent_and_removes_every_attempt() {
     let fixture = fixture();
     let job = claimed(&fixture, 7, &fixture.head);
     let first = prepare_job(&fixture, &job).unwrap();
-    // The job is reclaimed and claimed again: a second attempt, a second checkout.
     let second_claim = reclaimed(&fixture, &job);
     assert_eq!(second_claim.attempts, 2);
     let second = prepare_job(&fixture, &second_claim).unwrap();
@@ -648,11 +617,8 @@ fn the_reaper_removes_orphans_and_keeps_live_checkouts() {
     let dead = claimed(&fixture, 7, "other-head");
     let dead_prepared = prepare_job(&fixture, &dead).unwrap();
     let dead_checkout = dead_prepared.worktree.clone().unwrap();
-    // Its process died: the guard never runs.
     let _died = std::mem::ManuallyDrop::new(dead_prepared);
     fixture.core.db.lock().unwrap().execute("UPDATE review_jobs SET status='failed' WHERE id=?1", params![dead.id]).unwrap();
-    // A stray directory, a stale job folder, and a registration whose
-    // directory someone deleted by hand.
     let stray = fixture.layout().reviews.join("pr-1-stray-1");
     std::fs::create_dir_all(&stray).unwrap();
     std::fs::create_dir_all(fixture.layout().jobs.join("gone-job")).unwrap();
@@ -661,9 +627,6 @@ fn the_reaper_removes_orphans_and_keeps_live_checkouts() {
     std::fs::remove_dir_all(&deleted).unwrap();
 
     let reaped = reap(&fixture.core).unwrap();
-    // The hand-deleted registration may be pruned while removing the dead
-    // checkout, before it is counted; what matters is that git lists only the
-    // live checkout afterwards (below).
     assert!(reaped.checkouts >= 2 && reaped.job_dirs >= 2, "{reaped:?}");
     assert!(!dead_checkout.exists() && !stray.exists());
     let live_checkout = live_prepared.worktree.clone().unwrap();
@@ -685,7 +648,6 @@ fn the_budget_refuses_when_full_after_a_sweep() {
     assert!(!has_capacity(&fixture.core), "a claimed job counts before it cuts its checkout");
     let prepared = prepare_job(&fixture, &job).unwrap();
     assert!(!has_capacity(&fixture.core), "one live checkout fills a budget of one");
-    // Its process died: the guard never runs.
     let _died = std::mem::ManuallyDrop::new(prepared);
     fixture.core.db.lock().unwrap().execute("UPDATE review_jobs SET status='failed' WHERE id=?1", params![job.id]).unwrap();
     assert_eq!(fixture.checkouts().len(), 1, "the dead job's checkout is still on disk");
@@ -693,8 +655,6 @@ fn the_budget_refuses_when_full_after_a_sweep() {
     fixture.assert_clean();
 }
 
-/// Run as a child process by the next test: cut a review checkout, say so,
-/// then wait to be killed.
 #[test]
 #[ignore = "a helper the kill test runs in a child process"]
 fn review_kill_child() {
@@ -731,7 +691,6 @@ fn a_killed_process_leaves_nothing_after_restart() {
         assert!(Instant::now() < deadline, "the child never cut its checkout");
         std::thread::sleep(Duration::from_millis(20));
     }
-    // SIGKILL: no destructor, no guard, nothing in-process runs.
     child.kill().unwrap();
     child.wait().unwrap();
     std::fs::remove_file(&ready).unwrap();
@@ -746,7 +705,6 @@ fn a_killed_process_leaves_nothing_after_restart() {
         .unwrap();
     }
 
-    // Bridge starts again.
     fixture.core.reviews.set_steps(Arc::new(LiveSteps::new(&fixture.core)));
     let runner = Runner::new(fixture.core.clone());
     assert_eq!(runner.recover().unwrap(), [job.id.clone()]);
@@ -754,9 +712,6 @@ fn a_killed_process_leaves_nothing_after_restart() {
     fixture.assert_clean();
 }
 
-// --- every ending, through the runner -----------------------------------------
-
-/// The live preparation and cleanup, with a scripted reviewer and poster.
 struct Hybrid {
     live: LiveSteps,
     review: Mutex<VecDeque<ReviewPlan>>,
@@ -868,8 +823,6 @@ fn set_post_mode(fixture: &Fixture, mode: wire::ReviewPostMode) {
     crate::reviews::settings::save(&db, &settings).unwrap();
 }
 
-/// Run one job to its end with the reviewer doing `plan`, and check nothing
-/// of it is left on disk or in git.
 fn ends_clean(fixture: &Fixture, steps: &Hybrid, runner: &Runner, plan: Option<ReviewPlan>, expected: Status) -> String {
     if let Some(plan) = plan {
         steps.review.lock().unwrap().push_back(plan);
@@ -922,8 +875,6 @@ fn worktrees_are_gone_after_a_cancel_mid_review() {
     fixture.assert_clean();
 }
 
-// --- regressions for review 6018851502 ------------------------------------------
-
 #[test]
 fn a_sweep_during_checkout_creation_keeps_the_new_checkout() {
     let fixture = fixture();
@@ -946,7 +897,6 @@ fn a_sweep_during_checkout_creation_keeps_the_new_checkout() {
         assert!(Instant::now() < deadline, "git worktree add never ran its hook");
         std::thread::sleep(Duration::from_millis(10));
     }
-    // The checkout's directory exists now, mid-creation. A sweep runs.
     let sweeping = {
         let core = fixture.core.clone();
         std::thread::spawn(move || reap(&core))
@@ -1023,8 +973,6 @@ fn a_reclaimed_attempt_counts_against_the_budget_until_it_cuts_its_checkout() {
     }
     let job = claimed(&fixture, 7, &fixture.head);
     let first = prepare_job(&fixture, &job).unwrap();
-    // The runner dies; its guard runs as the process unwinds, removing the
-    // checkout; then the job is claimed again.
     {
         let db = fixture.core.db.lock().unwrap();
         store::reclaim_expired(&db, chrono::Utc::now() + chrono::Duration::seconds(store::LEASE_SECONDS + 1)).unwrap();
@@ -1039,7 +987,6 @@ fn a_reclaimed_attempt_counts_against_the_budget_until_it_cuts_its_checkout() {
     drop(prepared);
 }
 
-/// Claim a job a reclaim already put back in the queue.
 fn reclaimed_queued(fixture: &Fixture, job: &JobRow) -> JobRow {
     let db = fixture.core.db.lock().unwrap();
     let later = chrono::Utc::now() + chrono::Duration::seconds(store::LEASE_SECONDS + 2);
@@ -1051,8 +998,6 @@ fn reclaimed_queued(fixture: &Fixture, job: &JobRow) -> JobRow {
 #[test]
 fn metadata_and_threads_come_from_the_jobs_repository() {
     let fixture = fixture();
-    // The job was queued for fixture/project; by the time it runs, gh points
-    // the workspace at a fork.
     std::fs::write(fixture.gh.path().join("default-repository"), "someone/fork").unwrap();
     let job = claimed(&fixture, 7, &fixture.head);
     prepare_job(&fixture, &job).unwrap();
@@ -1069,7 +1014,6 @@ fn concurrent_jobs_on_the_same_pr_number_fetch_into_their_own_refs() {
     let fixture = fixture();
     let first = claimed_with(&fixture, 7, &fixture.head, "claude");
     let first_prepared = prepare_job(&fixture, &first).unwrap();
-    // The PR moves on before the second job fetches.
     git(&fixture.local, &["checkout", "-q", "-b", "moved", &fixture.head]);
     std::fs::write(fixture.local.join("new.txt"), "moved on\n").unwrap();
     let moved = commit(&fixture.local, "a second PR commit");

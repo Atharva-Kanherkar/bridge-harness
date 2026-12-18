@@ -183,9 +183,6 @@ export function resolveProductionRelease({
   );
   const isBootstrapRelease = currentReleasePleaseConfig["bootstrap-sha"] === tagSha;
 
-  // Only the explicitly configured bootstrap release predates Release Please
-  // provenance. It is already public and immutable from this workflow, but an
-  // incomplete asset set must still fail closed.
   if (!release.isDraft && isBootstrapRelease) {
     if (!completePublishedAssetSet(release.assets || [], state.packageVersion)) {
       throw new Error(`Published release ${tag} is missing required macOS or updater assets`);

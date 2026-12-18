@@ -29,8 +29,6 @@ describe("workflow format", () => {
   });
 });
 
-// The library's sample clock: Friday 10 January 2025, 16:24, read in the
-// runner's own zone so a local "today" is the same day the times are built in.
 const NOW = new Date(2025, 0, 10, 16, 24).getTime();
 const at = (days: number, hour: number, minute = 0) => new Date(2025, 0, 10 + days, hour, minute).toISOString();
 const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();

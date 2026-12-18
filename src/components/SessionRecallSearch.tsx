@@ -17,14 +17,9 @@ export type SessionRecallSearchProps = {
   sessionId: string;
   search?: (sessionId: string, query: string, limit?: number | null, offset?: number | null) => Promise<SearchSessionEntriesResult>;
   onClose: () => void;
-  /** Reveal the entry in the open chat. Resolves false when its row cannot
-   *  be shown there (not loaded, or on another branch); the chat and branch
-   *  are never changed to reach it. */
   onJump: (entryId: string) => boolean | void | Promise<boolean | void>;
 };
 
-/** One page. A long forest is paged rather than truncated, so a match late in
- *  a thousand-turn session is reachable instead of merely absent. */
 export const RECALL_PAGE_SIZE = 20;
 
 export const RECALL_UNAVAILABLE = "That message isn't loaded in this view.";
@@ -38,8 +33,6 @@ const ROLE_NAMES: Record<string, string> = {
   "branch.summary": "Branch summary",
 };
 
-/** Who said it, in words: the entry kinds recall indexes, and a plain name
- *  for any kind a newer daemon adds. */
 export function recallRole(kind: string): string {
   return ROLE_NAMES[kind] ?? "Event";
 }
@@ -53,7 +46,6 @@ const UNITS: Array<[Intl.RelativeTimeFormatUnit, number]> = [
   ["minute", 60_000],
 ];
 
-/** "12 minutes ago", in the reader's language. Empty for a bad timestamp. */
 export function recallTime(iso: string, now: number, locale?: string): string {
   const at = Date.parse(iso);
   if (!Number.isFinite(at)) return "";
@@ -65,16 +57,12 @@ export function recallTime(iso: string, now: number, locale?: string): string {
   return format.format(0, "second");
 }
 
-/** "2 of 3", "2 of 20 loaded" while more pages exist, or a plain count
- *  before any match is current. */
 export function recallPosition(active: number, loaded: number, hasMore: boolean): string {
   const total = hasMore ? `${loaded} loaded` : String(loaded);
   if (active < 0) return hasMore ? total : `${loaded} ${loaded === 1 ? "match" : "matches"}`;
   return `${active + 1} of ${total}`;
 }
 
-// One function for every render: a default made inline was a new `search`
-// each render, which re-ran the search effect after every state change.
 const searchEntries: NonNullable<SessionRecallSearchProps["search"]> = (id, query, limit, offset) => bridgeApi.searchSessionEntries(id, query, limit, offset);
 
 export function SessionRecallSearch({
@@ -89,13 +77,8 @@ export function SessionRecallSearch({
   const [loadingMore, setLoadingMore] = useState(false);
   const [status, setStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
-  // The current match, by entry: a page appended below never moves it.
   const [activeId, setActiveId] = useState<string | null>(null);
   const [unavailable, setUnavailable] = useState(false);
-  // Bumped whenever the query or session changes. A page request captures it
-  // and drops its answer if it is no longer current: clicking Show more and
-  // then editing the query used to append the old query's hits to the new
-  // results, which reads as a search finding things it did not find.
   const generation = useRef(0);
   const listRef = useRef<HTMLUListElement>(null);
   const now = useNow(60_000);
@@ -110,9 +93,6 @@ export function SessionRecallSearch({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  // A new query or chat retires the old matches before they paint: no row,
-  // Show more or error of the old words stays to be clicked. The page counter
-  // moves in the same commit, so a late Show more lands nowhere.
   useResetOnChange([query, search, sessionId], () => {
     setHits([]);
     setHasMore(false);
@@ -132,8 +112,6 @@ export function SessionRecallSearch({
         .then(result => {
           if (cancelled) return;
           setHits(result.hits);
-          // An older daemon does not send the flag; no flag means no further
-          // page, which is exactly the behavior before paging existed.
           setHasMore(result.hasMore ?? false);
           setStatus("ready");
           setError(null);
@@ -157,8 +135,6 @@ export function SessionRecallSearch({
     listRef.current?.querySelector(`[data-recall-index="${active}"]`)?.scrollIntoView?.({ block: "nearest" });
   }, [active]);
 
-  // Make a match current and reveal it in the chat. A row the chat cannot
-  // show is reported, never reached by switching chat or branch.
   const goTo = (hit: SessionRecallHit) => {
     const requested = generation.current;
     setActiveId(hit.entryId);
@@ -168,16 +144,12 @@ export function SessionRecallSearch({
     });
   };
 
-  // The next page, appended. Resolves with the new hits, or null when the
-  // query moved on or the page failed; the current match stays either way.
   const loadMore = async (): Promise<SessionRecallHit[] | null> => {
     const requested = generation.current;
     setLoadingMore(true);
     try {
       const result = await search(sessionId, query.trim(), RECALL_PAGE_SIZE, hits.length);
       if (requested !== generation.current) return null;
-      // Append rather than replace: paging is reading further, not
-      // searching again.
       setHits(current => [...current, ...result.hits]);
       setHasMore(result.hasMore ?? false);
       setError(null);
@@ -186,8 +158,6 @@ export function SessionRecallSearch({
       if (requested === generation.current) setError(friendlyError(cause, "Couldn't load more results."));
       return null;
     } finally {
-      // Always cleared: a superseded request leaves no page in flight for
-      // the new query, so holding the button disabled would strand it.
       setLoadingMore(false);
     }
   };
@@ -202,8 +172,6 @@ export function SessionRecallSearch({
       goTo(hits[active + 1]);
       return;
     }
-    // Past the last loaded match: read one more page when there is one,
-    // otherwise wrap to the first.
     if (!hasMore) {
       goTo(hits[0]);
       return;

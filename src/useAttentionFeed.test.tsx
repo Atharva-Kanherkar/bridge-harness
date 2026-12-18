@@ -35,8 +35,6 @@ describe("useAttentionFeed", () => {
     vi.restoreAllMocks();
   });
 
-  // A real read is asynchronous; make the mock one wait a tick too, so a
-  // read sees every change made in the same act() block.
   function deferReads() {
     return vi.spyOn(bridgeApi, "listAttention").mockImplementation(async params => {
       await new Promise(resolve => setTimeout(resolve, 0));
@@ -58,7 +56,6 @@ describe("useAttentionFeed", () => {
     await settle();
     expect(arrived.map(item => item.sessionId)).toEqual(["a"]);
 
-    // A hint with nothing new behind it (someone marked a chat seen).
     await act(async () => { mockMarkAttentionSeen("before"); });
     await settle();
     expect(arrived).toHaveLength(1);
@@ -78,7 +75,6 @@ describe("useAttentionFeed", () => {
     pushMockAttention({ kind: "finished", sessionId: "before", title: "Turn completed" });
     await act(async () => { root.render(<Probe onArrive={item => arrived.push(item)} />); });
     await settle(5);
-    // Written after launch, announced while the launch read is still out.
     await act(async () => { pushMockAttention({ kind: "finished", sessionId: "after", title: "Turn completed" }); });
     await act(async () => { releaseLaunch(); });
     await settle(30);
@@ -96,7 +92,6 @@ describe("useAttentionFeed", () => {
     });
     await mount();
     expect(reads).toHaveBeenCalledTimes(1);
-    // The backend is back; the next hint must not fall on deaf ears.
     await act(async () => { pushMockAttention({ kind: "finished", sessionId: "a", title: "Turn completed" }); });
     await settle(30);
     await act(async () => { pushMockAttention({ kind: "failed", sessionId: "b", title: "Turn failed" }); });

@@ -1,19 +1,3 @@
-//! The production dream: one hidden bounded session per batch on the memory
-//! model.
-//!
-//! Same shape as the live extraction and evaluation runs, and bounded the same
-//! way: each session is `kind = 'consolidation'` so no surface lists it; the
-//! briefing policy is compiled with an empty scope so every tool call is
-//! denied; each batch is exactly one turn with no repair; and every exit is a
-//! settled run row with observed tokens, spend and the report. The plan is
-//! read and each answer gated under short database locks — a model call holds
-//! none. The learning router is never consulted.
-//!
-//! The expiry sweep runs on this thread rather than the model's, because it is
-//! deterministic and has to happen whether or not a scope ever configures a
-//! consolidation profile: a record with an expiry stops applying on time in
-//! every install, and only the reorganising half is opt-in.
-
 use std::io::BufRead;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration as StdDuration, Instant};
@@ -39,11 +23,6 @@ use crate::runtime::BridgeCore;
 const MAX_WALL_SECONDS: i64 = 240;
 const POLL_SECONDS: u64 = 60;
 
-/// The cadence loop, started once per host beside the other maintenance
-/// threads. Every tick sweeps expiries and stale proposals, queues the nightly
-/// dream once its hour has passed (or a dream for a scope that reached its
-/// budget), and then claims at most one due run — so the deterministic half
-/// keeps working in a scope that turns dreaming off.
 pub fn start_consolidation_maintenance(core: Arc<BridgeCore>) {
     std::thread::spawn(move || loop {
         std::thread::sleep(StdDuration::from_secs(POLL_SECONDS));
@@ -72,20 +51,12 @@ pub fn start_consolidation_maintenance(core: Arc<BridgeCore>) {
     });
 }
 
-/// Queue tonight's dream or a full scope's, then lease at most one due run,
-/// all on the memory model as it resolves now.
-///
-/// The model is resolved on a read connection (it builds adapter
-/// descriptors, which can run a harness's `--version` or read the
-/// Keychain); scheduling and the claim share one hold of the writer.
 pub(crate) fn schedule_and_claim(
     core: &BridgeCore,
     now: chrono::DateTime<Utc>,
 ) -> Result<Option<ClaimedConsolidation>, BridgeError> {
     let memory = core.with_read(|db| crate::memory_model::resolve(db, &core.adapter_registry))?;
     let db = core.db.lock().unwrap();
-    // The local clock decides the night; a failed check is logged
-    // and the tick still claims whatever is already due.
     if let Err(error) = memory_consolidation::enqueue_nightly(&db, &chrono::Local::now(), &memory)
         .and_then(|_| memory_consolidation::enqueue_when_full(&db, now, &memory))
     {
@@ -94,8 +65,6 @@ pub(crate) fn schedule_and_claim(
     memory_consolidation::claim_due(&db, now, &memory)
 }
 
-/// Taste rules are rescored from what happened, at most once an hour: their
-/// trust decays and noisy learned rules pause (#1203).
 fn rescore_taste_hourly(core: &Arc<BridgeCore>) {
     static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
     {
@@ -118,9 +87,6 @@ fn rescore_taste_hourly(core: &Arc<BridgeCore>) {
     }
 }
 
-/// The taste learner's nightly turn (#1201): at most one repository a tick,
-/// on the memory model, when dreaming is on. Its proposals wait for the
-/// person like any other.
 fn learn_taste_if_due(core: &Arc<BridgeCore>) {
     let (scope, model) = match taste_learning_due(core) {
         Ok(Some(due)) => due,
@@ -141,9 +107,6 @@ fn learn_taste_if_due(core: &Arc<BridgeCore>) {
     }
 }
 
-/// The repository the taste learner should look at now, with the memory
-/// model to run it on, or `None` when nothing is due or nothing can run.
-/// Only reads, so it never holds the writer.
 pub(crate) fn taste_learning_due(
     core: &BridgeCore,
 ) -> Result<Option<(String, wire::ResolvedMemoryModel)>, BridgeError> {
@@ -155,7 +118,6 @@ pub(crate) fn taste_learning_due(
     })
 }
 
-/// The core's store, locked only for each step of a dream.
 struct Locked<'a>(&'a Arc<BridgeCore>);
 
 impl DreamDb for Locked<'_> {
@@ -165,7 +127,6 @@ impl DreamDb for Locked<'_> {
     }
 }
 
-/// One hidden bounded turn per batch on the memory model.
 struct LiveDream<'a> {
     core: &'a Arc<BridgeCore>,
     harness: &'a str,
@@ -181,8 +142,6 @@ impl ConsolidationModel for LiveDream<'_> {
 pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedConsolidation) {
     let ClaimedConsolidation { run_id, scope_key, lease_owner, harness, model, .. } = claimed;
     let mut live = LiveDream { core, harness: &harness, model: model.as_deref() };
-    // The report is stored after every batch, which also renews the lease;
-    // a worker that lost its lease stops instead of writing over the next.
     let outcome = memory_dream::drive(
         &Locked(core),
         &mut live,
@@ -210,14 +169,10 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedConsolidation) {
         settle(core, &run_id, &lease_owner, status, detail, &harness, model.as_deref(), outcome);
     };
     match outcome {
-        // Nothing to tidy. A Mac that only holds memories from another one
-        // still sorts them, and that run has a cost to record.
         Ok(outcome) if outcome.sha256.is_none() => {
             let sorted = outcome.output.spend_microusd > 0 || outcome.report.topics.is_some();
             finish(STATUS_COMPLETED, "no_candidates", sorted.then_some(&outcome))
         }
-        // Every batch answered with nothing the gate could read: a failure,
-        // not a quiet night.
         Ok(outcome) if outcome.report.failed_batches == outcome.report.batches => {
             finish(STATUS_FAILED, &outcome.report.detail(), Some(&outcome))
         }
@@ -226,8 +181,6 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedConsolidation) {
     }
 }
 
-/// The dream's last turn: sort what has no topic yet. It shares the dream's
-/// spend cap, and nothing it does can fail the dream.
 fn sort_topics(
     core: &Arc<BridgeCore>,
     model: &mut dyn ConsolidationModel,
@@ -243,7 +196,6 @@ fn sort_topics(
     let renew = |db: &rusqlite::Connection| {
         memory_consolidation::heartbeat(db, run_id, lease_owner, Utc::now()).unwrap_or(false)
     };
-    // The batches may have used most of the lease; the turn starts with a full one.
     if !Locked(core).with(renew) {
         return;
     }
@@ -313,8 +265,6 @@ fn settle(
     }
 }
 
-/// Spawn the hidden session, send the prompt as its one turn, and read the
-/// stream to the result marker under a wall-clock deadline.
 fn one_bounded_turn(
     core: &Arc<BridgeCore>,
     harness: &str,
@@ -522,7 +472,6 @@ mod tests {
             let scratch = tempfile::tempdir().unwrap();
             let core = memory_core(scratch.path(), read_pool, claude);
             let case = format!("read pool {read_pool}, claude {claude}");
-            // No review signals yet: nothing is due either way.
             assert!(taste_learning_due(&core).unwrap().is_none(), "{case}");
             {
                 let db = core.db.lock().unwrap();
@@ -534,8 +483,6 @@ mod tests {
                 let db = core.db.lock().unwrap();
                 memory_consolidation::update_settings(&db, memory_ledger::account_memory_scope(), "propose", None, None, None).unwrap();
             }
-            // Dreaming on and a grown group waiting: the repository is due,
-            // on the memory model when there is one.
             let due = taste_learning_due(&core).unwrap();
             if claude {
                 let (scope, model) = due.unwrap_or_else(|| panic!("{case}: due"));

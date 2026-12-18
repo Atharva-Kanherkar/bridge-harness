@@ -1,11 +1,3 @@
-//! A draft's Markdown as its destination takes it.
-//!
-//! Slack's connector takes standard Markdown and converts it itself, so a
-//! Slack channel, thread or DM gets the body as written. Text pasted into
-//! Slack by hand is different: Slack speaks mrkdwn (`*bold*`, `_italic_`, `<url|text>`, no headings),
-//! GitHub speaks Markdown, and a plain destination gets the words with the
-//! markup taken out. Code spans and fences pass through untouched.
-
 use std::sync::OnceLock;
 
 use bridge_protocol::messages::OutgoingFormat;
@@ -13,7 +5,6 @@ use regex::Regex;
 
 use super::lint::{fenced_lines, map_prose};
 
-/// The fence character of a fence line, if `line` is one.
 fn fence_marker(line: &str) -> Option<String> {
     let trimmed = line.trim();
     let marker = trimmed.chars().next().filter(|c| *c == '`' || *c == '~')?;
@@ -35,8 +26,6 @@ fn patterns() -> &'static Patterns {
     PATTERNS.get_or_init(|| Patterns {
         bold: Regex::new(r"\*\*([^*\n]+?)\*\*|__([^_\n]+?)__").unwrap(),
         italic_star: Regex::new(r"\*([^*\s][^*\n]*?)\*").unwrap(),
-        // Only a whole word in underscores: `snake_case` and `my_file_v2`
-        // keep theirs, as Markdown keeps them.
         italic_underscore: Regex::new(r"(^|[^\w])_([^_\s](?:[^_\n]*[^_\s])?)_([^\w]|$)").unwrap(),
         strike: Regex::new(r"~~([^~\n]+?)~~").unwrap(),
         link: Regex::new(r"\[([^\]\n]+)\]\(([^)\s]+)\)").unwrap(),
@@ -45,7 +34,6 @@ fn patterns() -> &'static Patterns {
     })
 }
 
-/// Marks a converted bold run while single-star italics are rewritten.
 const BOLD: char = '\u{1}';
 
 fn slack_prose(text: &str) -> String {
@@ -71,7 +59,6 @@ fn plain_prose(text: &str) -> String {
     p.strike.replace_all(&text, "$1").into_owned()
 }
 
-/// `body` as `format` shows it.
 pub fn render(body: &str, format: OutgoingFormat) -> String {
     if matches!(format, OutgoingFormat::Github | OutgoingFormat::SlackMarkdown) {
         return body.to_owned();
@@ -80,7 +67,6 @@ pub fn render(body: &str, format: OutgoingFormat) -> String {
     let mut out = Vec::new();
     for (line, code, fence) in fenced_lines(body) {
         if fence {
-            // Slack fences take no language tag; plain text drops fences.
             if format == OutgoingFormat::Slack {
                 out.push(fence_marker(line).unwrap_or_else(|| "`".into()).repeat(3));
             }

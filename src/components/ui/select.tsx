@@ -15,7 +15,6 @@ import { useLook } from "@/components/ui/look";
 
 export const Select: typeof SelectPrimitive.Root = SelectPrimitive.Root;
 
-/** A select outside chat is the standard's outline button with a chevron. */
 const selectTriggerStandard = cva(
   "relative inline-flex h-control w-full min-w-0 cursor-default select-none items-center justify-between gap-2 rounded-control border border-foreground/14 px-3 text-left font-medium text-foreground text-ui outline-none transition-[color,background-color,border-color,box-shadow] duration-150 hover:bg-foreground/5 data-pressed:bg-foreground/5 data-popup-open:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background aria-invalid:border-destructive/60 data-disabled:pointer-events-none data-disabled:opacity-40 pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11 [&_svg:not([class*='size-'])]:size-3.5 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_.lucide]:stroke-[1.6]",
   { defaultVariants: { size: "default" }, variants: { size: { default: "", lg: "", sm: "h-control-sm gap-1.5 px-2 text-meta" } } },
@@ -37,7 +36,6 @@ const selectTriggerChat = cva(
   },
 );
 
-/** The mark at a select's end: a chevron outside chat, the double one in it. */
 function SelectMark(): React.ReactElement {
   return useLook() === "chat"
     ? <ChevronsUpDownIcon className="-me-1 size-4.5 opacity-80 sm:size-4" />
@@ -281,15 +279,9 @@ export type SelectFieldOption = {
   value: string;
   label: React.ReactNode;
   disabled?: boolean;
-  /** Options sharing a group are listed under that label. */
   group?: string;
 };
 
-/**
- * The everyday select: a value, its options, a change handler. Use it where a
- * native `<select>` would go; compose the parts above only when an option
- * needs more than a label.
- */
 export function SelectField({
   label,
   value,
@@ -300,7 +292,6 @@ export function SelectField({
   size,
   className,
 }: {
-  /** Names the control for assistive tech. */
   label: string;
   value: string;
   options: readonly SelectFieldOption[];

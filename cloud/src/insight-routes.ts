@@ -39,16 +39,6 @@ import {
 } from "./telemetry-read";
 import { ORG_ID, queryInt, readJson, strictObject, strictQuery } from "./validate";
 
-/**
- * Org insights (#1437) through the Worker. A person fetches a context (the
- * digest a model reads, people only as `Person N`), a model on their own
- * Bridge writes a report, and the report is posted back, checked against that
- * context and stored. Who may use and read a scope is the telemetry access of
- * TD4: org admins any, a team admin their subtree and its people, a managed
- * member only themselves. Anything else is the 404 an unknown organization
- * gets.
- */
-
 const CONTEXT_ID = /^ictx_[0-9a-f]{32}$/;
 
 function answered<R>(result: R): Exclude<R, OtherOrganization> {
@@ -84,7 +74,6 @@ async function opened(ctx: Context) {
 
 const isOrgAdmin = (access: TelemetryAccess) => access.scope === "org";
 
-/** Whether the caller may generate or read this scope (C4, C8). Unknown teams and non-members are no. */
 async function mayUse(db: D1Database, orgId: string, access: TelemetryAccess, scope: InsightScope): Promise<boolean> {
   if (scope.kind === "org") return isOrgAdmin(access);
   if (scope.kind === "team") {
@@ -94,7 +83,6 @@ async function mayUse(db: D1Database, orgId: string, access: TelemetryAccess, sc
   return inScope(access, scope.person_id) && (await isOrgMember(db, orgId, scope.person_id));
 }
 
-/** The scope keys a reader may list, or every one. */
 function readableScopes(access: TelemetryAccess): InsightFilter {
   if (isOrgAdmin(access)) return { all: true };
   const teams = typeof access.scope === "object" ? access.scope.teams.map((id) => `team:${id}`) : [];
@@ -103,9 +91,6 @@ function readableScopes(access: TelemetryAccess): InsightFilter {
 
 const mayRead = (filter: InsightFilter, scope: string) => filter.all || filter.scopes.includes(scope);
 
-// ------------------------------------------------------------------- figures
-
-/** Sum what is known; null when nothing was. */
 const knownSum = (values: (number | null)[]) => values.reduce<number | null>((sum, value) => (value === null ? sum : (sum ?? 0) + value), null);
 
 function periodOf(board: Board): PeriodFigures {
@@ -142,11 +127,6 @@ const teamFigures = (row: { sessions: number; tokens: number | null; billed_micr
   api_equivalent_microusd: row.api_equivalent_microusd,
 });
 
-/**
- * Everything a scope's digest says, read from the store and the directory
- * with the caller's own access, and the label each person in it gets. People
- * leave here only as labels.
- */
 async function gather(
   ctx: Context,
   orgId: string,
@@ -176,7 +156,6 @@ async function gather(
     answered(await store.board(orgId, period, { ...filter, coverage: managed === null ? null : managedIds })),
     answered(await store.board(orgId, previous, { ...filter, coverage: null })),
   ];
-  // As the People list: everyone with usage, plus the managed people who should report.
   const roster = answered(await store.roster(orgId, period, people, scope.kind === "person" ? [scope.person_id] : managedIds));
 
   const statuses: Record<InsightPersonStatus, number> = { active: 0, quiet: 0, not_reporting: 0, never_reported: 0 };
@@ -291,8 +270,6 @@ async function gather(
       .toSorted((a, b) => b.percent - a.percent || a.name.localeCompare(b.name)),
     ...(open.length === 0 ? {} : { findings: open.map((item) => ({ severity: item.severity, ...digestText(item, item.person_id === null ? null : labelOf(item.person_id), ctx.now) })) }),
   };
-  // Only the labels the digest prints. A label past the people listed would
-  // let a model name `Person 20` off a date and still resolve to a real person.
   const printed = new Set([
     ...listed.slice(0, INSIGHT_LIMITS.peopleListed).map((row) => row.person_id),
     ...(scope.kind === "person" ? [scope.person_id] : []),
@@ -302,9 +279,6 @@ async function gather(
   return { figures, labels: new Map([...labels].filter(([personId]) => printed.has(personId))) };
 }
 
-// -------------------------------------------------------------------- routes
-
-/** GET /v1/organizations/:org_id/telemetry/insights_context?scope&from&to */
 export async function insightContextHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["scope", "from", "to"]);
   const scope = parseInsightScope(query.get("scope"));
@@ -326,7 +300,6 @@ export async function insightContextHandler(ctx: Context): Promise<Response> {
   );
 }
 
-/** Names a reader may see: each label whose person is in their scope, the scope itself, and who generated it. */
 async function viewsOf(db: D1Database, orgId: string, access: TelemetryAccess, insights: InsightRecord[]) {
   const people = new Set<string>();
   const teams = new Set<string>();
@@ -378,7 +351,6 @@ function printable(value: unknown, max: number): string | null {
 
 const contextNotFound = () => new HttpError(404, "insight_context_not_found", "Fetch a new context and run the insight again.");
 
-/** POST /v1/organizations/:org_id/insights */
 export async function postInsightHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const { access, orgId, store } = await opened(ctx);
@@ -388,11 +360,8 @@ export async function postInsightHandler(ctx: Context): Promise<Response> {
   if (typeof body.harness !== "string" || !HARNESS_NAME.test(body.harness)) throw new HttpError(400, "bad_request", "body.harness: a harness name");
   const model = printable(body.model, INSIGHT_LIMITS.model);
   if (model === null) throw new HttpError(400, "bad_request", `body.model: 1 to ${INSIGHT_LIMITS.model} printable characters`);
-  // The scope is the context's; the caller must still be allowed it now,
-  // before anything about the report is answered.
   const scope = answered(await store.insightContextScope(orgId, contextId, ctx.caller.personId, ctx.now));
   if (scope === null || !(await mayUse(ctx.env.DB, orgId, access, parseInsightScope(scope)))) throw contextNotFound();
-  // Telemetry turned off since the context was fetched: store and send nothing.
   if (access.level === 0) throw new HttpError(409, "insight_telemetry_off", "Agent telemetry is off for this organization.");
   const checked = checkReport(body.report);
   if ("error" in checked) return json(422, { error: "insight_unsupported", numbers: [], people: [], reason: checked.error }, undefined, NO_STORE);
@@ -421,7 +390,6 @@ export async function postInsightHandler(ctx: Context): Promise<Response> {
   return json(201, { insight: view, delivering: posted.queued }, undefined, NO_STORE);
 }
 
-/** GET /v1/organizations/:org_id/insights?scope&cursor&limit */
 export async function listInsightsHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["scope", "cursor", "limit"]);
   const limit = queryInt(query.get("limit"), 20, "query.limit");
@@ -446,7 +414,6 @@ export async function listInsightsHandler(ctx: Context): Promise<Response> {
   );
 }
 
-/** GET /v1/organizations/:org_id/insights/:insight_id */
 export async function getInsightHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const insightId = ctx.params[1] ?? "";
@@ -464,7 +431,6 @@ async function settingsStore(ctx: Context) {
   return open;
 }
 
-/** GET /v1/organizations/:org_id/insights/settings */
 export async function insightSettingsHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const { access, orgId, store } = await settingsStore(ctx);
@@ -473,7 +439,6 @@ export async function insightSettingsHandler(ctx: Context): Promise<Response> {
   return json(200, { ...settings, choices: { people: choices.people } }, undefined, NO_STORE);
 }
 
-/** PUT /v1/organizations/:org_id/insights/settings */
 export async function updateInsightSettingsHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const { access, orgId, store } = await settingsStore(ctx);

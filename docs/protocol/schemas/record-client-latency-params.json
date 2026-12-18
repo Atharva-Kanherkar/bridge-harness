@@ -22,10 +22,8 @@
       "type": "object"
     }
   },
-  "description": "`sessions/record_client_latency`: what one send cost as the person saw it, measured in the webview: milliseconds from the Send click to each boundary it crossed (each request answered, the first frame, the first output painted). The daemon cannot see any of these, so they arrive here and land in the latency ledger beside its own rows. Durations and names only.",
   "properties": {
     "flow": {
-      "description": "`new_chat` when the click created the chat, `send` otherwise.",
       "type": "string"
     },
     "sessionId": {

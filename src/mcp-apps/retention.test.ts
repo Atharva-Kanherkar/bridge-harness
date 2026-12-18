@@ -3,9 +3,7 @@ import { forgetView, holdView, isRetained, reportView, resetRetention, RETAINED_
 
 afterEach(() => resetRetention());
 
-/** A view that came near and then scrolled away. */
 const seen = (key: string) => { reportView(key, true); reportView(key, false); };
-/** Views mounted at this moment: retained off screen (none of these is near). */
 const mounted = (keys: string[]) => keys.filter(isRetained).length;
 
 describe("personal view retention", () => {
@@ -35,8 +33,6 @@ describe("personal view retention", () => {
     old.forEach(seen);
     expect(isRetained("reading")).toBe(true);
     expect(old.filter(isRetained)).toEqual(old.slice(-RETAINED_VIEWS));
-    // Leaving now makes it the most recent offscreen view, and the oldest
-    // retained one makes room.
     reportView("reading", false);
     expect(isRetained("reading")).toBe(true);
     expect(old.filter(isRetained)).toEqual(old.slice(-(RETAINED_VIEWS - 1)));

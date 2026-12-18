@@ -11,19 +11,6 @@ import {
 } from "./settings/kit";
 import { cn } from "@/lib/utils";
 
-// Prompts: one target at a time, its sections as rows, one section open at a
-// time.
-//
-// The old Prompt Studio drew a third sidebar with targets and their sections
-// nested inside it, so the editor started 440px into the window and the column
-// moved every time Settings changed page. Target is now a select in the page
-// header, sections are rows, and a row opens the editor in the same column.
-//
-// The compiled preview stays on the *list* page. It describes the target, not
-// any one section, and a direct session compiles a prompt while having no
-// section to open — gating the preview on a selected section would hide the
-// most relevant fact on that target's page.
-
 const TARGETS: { id: PromptTargetChoice; label: string }[] = [
   { id: "orchestrator", label: "Orchestrator" },
   { id: "worker:research", label: "Research" },
@@ -35,9 +22,6 @@ const TARGETS: { id: PromptTargetChoice; label: string }[] = [
 ];
 const TARGET_IDS = new Set(TARGETS.map(item => item.id));
 
-// Same vocabulary the compiler/mock lint requires: a draft that drops one of
-// these markers still compiles, but the behavior the marker names quietly
-// stops working.
 const REQUIRED_MARKERS: Record<string, string[]> = {
   delegation_protocol: ["bridge-delegate"],
 };
@@ -58,12 +42,8 @@ function docKeyFor(target: PromptTargetChoice, sectionId: string): string {
   return `${target}:${sectionId}`;
 }
 
-/** A problem with an import file, worded for the person who chose the file. */
 class ImportFileError extends Error {}
 
-/** Structural validation only — every entry that survives this pass is
- *  guaranteed to be a `{ target, sectionId, text }` triple, so applying it
- *  later can never encounter a shape surprise mid-import. */
 function parseOverridesFile(raw: unknown, stacksByTarget: Record<PromptTargetChoice, PromptStackView>): { target: PromptTargetChoice; sectionId: string; text: string }[] {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     throw new ImportFileError("Import file must be a JSON object keyed by prompt target.");
@@ -92,7 +72,6 @@ function parseOverridesFile(raw: unknown, stacksByTarget: Record<PromptTargetCho
   return entries;
 }
 
-/** jsdom's File predates Blob.text(); every real webview has it. */
 function readFileText(file: File): Promise<string> {
   if (typeof file.text === "function") return file.text();
   return new Promise((resolve, reject) => {
@@ -115,20 +94,12 @@ export function PromptStudio() {
   const [previewError, setPreviewError] = useState<string>();
   const [prefixChanged, setPrefixChanged] = useState(false);
   const [importResults, setImportResults] = useState<{ key: string; ok: boolean; message?: string }[]>();
-  // Discarding drops the draft without changing the stored text, so nothing in
-  // the editor's own key would move and CodeEditor would keep showing the text
-  // that was just thrown away. This counter is the reseed signal.
   const [discards, setDiscards] = useState(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previousPrefixHashByTarget = useRef<Partial<Record<PromptTargetChoice, string>>>({});
 
   const stack = stacks[target];
 
-  // One load of every stack at mount so each target option can carry an honest
-  // "has overrides" note. This only fills gaps: any target already populated
-  // by the per-target effect or a mutation handler by the time this resolves
-  // keeps its (fresher) entry, so a save/reset/restore/import that lands
-  // before this promise settles can never be clobbered by a stale snapshot.
   useEffect(() => {
     let active = true;
     void Promise.all(TARGETS.map(item => bridgeApi.promptStack(item.id))).then(all => {
@@ -152,8 +123,6 @@ export function PromptStudio() {
     return () => { active = false; };
   }, [target]);
 
-  // Reloads whenever the target changes or a mutation replaces this target's
-  // stack, so the preview never drifts from what Save/Reset/Restore just did.
   useEffect(() => {
     if (!stack) return;
     let active = true;
@@ -171,11 +140,6 @@ export function PromptStudio() {
   const section = stack?.sections.find(item => item.id === sectionId);
   const sectionLabel = section?.id === "additional_guidance" ? "Additional guidance" : section?.id;
   const docKey = sectionId ? docKeyFor(target, sectionId) : undefined;
-  // CodeEditor only re-seeds its document when `docKey` changes (by design —
-  // it owns undo history and cursor state otherwise). A save, reset, or
-  // restore must still force a fresh seed, so the revision count rides along
-  // in the key the editor actually sees; the stable `docKey` above is what
-  // dirty tracking keys off, per the drafts-survive-navigation contract.
   const editorInstanceKey = docKey !== undefined ? `${docKey}:${section?.revisions.length ?? 0}:${discards}` : undefined;
   const draftText = docKey !== undefined && docKey in drafts ? drafts[docKey] : seedFor(section);
   const isDirty = docKey !== undefined && docKey in drafts;
@@ -273,8 +237,6 @@ export function PromptStudio() {
       const stacksByTarget = Object.fromEntries(
         await Promise.all(TARGETS.map(async item => [item.id, await bridgeApi.promptStack(item.id)] as const)),
       ) as Record<PromptTargetChoice, PromptStackView>;
-      // Every entry is validated against the current stacks before anything
-      // is applied — a single bad entry rejects the whole file untouched.
       const entries = parseOverridesFile(parsed, stacksByTarget);
 
       const results = await Promise.all(entries.map(async entry => {
@@ -470,8 +432,6 @@ export function PromptStudio() {
   </SettingsPage>;
 }
 
-/** What Bridge actually sends, split into the bytes it owns and the layers it
- *  can only describe. A property of the target, so it stays on the list page. */
 function CompiledPreview({ preview, previewError, prefixChanged }: {
   preview?: CompiledPromptPreviewResult;
   previewError?: string;

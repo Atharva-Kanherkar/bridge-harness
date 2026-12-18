@@ -13,8 +13,6 @@ function executable(path, body) {
   chmodSync(path, 0o755);
 }
 
-// A checkout with the real ad-hoc script, a stubbed smoke build and stubbed
-// macOS tools, so the packaging logic runs on any host.
 function fixture(t, { os = "Darwin", bundleVersion = "1.2.3" } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "bridge-adhoc-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -32,7 +30,6 @@ case "$1" in -s) echo ${os} ;; -m) echo arm64 ;; esac
 `);
   executable(join(dir, "bin/plutil"), `#!/bin/sh\necho ${bundleVersion}\n`);
   executable(join(dir, "bin/ditto"), '#!/bin/sh\ncp -R "$1" "$2"\n');
-  // create: write the source folder's listing as the "image"; verify: succeed.
   executable(join(dir, "bin/hdiutil"), `#!/bin/sh
 if [ "$1" = create ]; then
   for out; do :; done

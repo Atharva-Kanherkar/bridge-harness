@@ -1,17 +1,3 @@
-//! Drafting a workflow from a sentence or from a chat.
-//!
-//! A draft is never saved and never approved: it prefills the editor, and a
-//! person reads it before anything can run. Two sources:
-//!
-//! * **A sentence.** A tool-less Claude turn proposes a JSON draft; a
-//!   deterministic validator decides what survives. The model may only name
-//!   servers Claude is configured with, may only grant writes when the
-//!   sentence asks to change something, and a schedule it cannot spell is
-//!   dropped to Run now. Whatever it got wrong becomes a note, not a grant.
-//! * **A chat.** No model at all: the chat's first request becomes the
-//!   instructions, and its grants are exactly the servers whose tools the chat
-//!   actually called, read or write as they were used.
-
 use std::io::BufRead;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -29,12 +15,9 @@ use crate::workflow_schedule::Schedule;
 use crate::workflows::{self, ToolClass};
 use crate::BridgeError;
 
-/// Hidden from chat lists, search and memory, like every session Bridge runs for itself.
 pub const DRAFT_SESSION_KIND: &str = "workflow_draft";
 const DRAFT_WALL_SECONDS: u64 = 60;
 
-/// Words that ask a workflow to change something. A draft grants writes only
-/// when the sentence carries one (F32a).
 pub const WRITE_INTENT_WORDS: &[&str] = &[
     "post", "send", "reply", "respond", "create", "file", "open", "update", "add", "comment", "draft",
     "label", "archive", "delete", "write", "publish", "assign", "close", "merge", "move", "notify", "message",
@@ -43,13 +26,10 @@ pub const WRITE_INTENT_WORDS: &[&str] = &[
 pub const INSTRUCTIONS: &str = "You turn one person's description of a repeatable job into a JSON draft for a \
 workflow that an AI agent will run for them. Reply with exactly one JSON object and nothing else.";
 
-/// The model behind a text draft. A trait so tests can script it.
 pub trait DraftModel {
     fn answer(&mut self, prompt: &str) -> Result<String, String>;
 }
 
-/// What drafting may know: the connector servers Claude holds, the person's
-/// timezone, and the agent a draft defaults to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftContext {
     pub servers: Vec<wire::WorkflowServerOption>,
@@ -111,12 +91,6 @@ struct ModelGrant {
     write: bool,
 }
 
-/// The configured server a model's name refers to, or `None`.
-///
-/// Models often answer with the family ("slack") or drop the prefix
-/// ("google calendar") instead of the exact id. Each step still resolves only
-/// to a server Claude holds, and a family only when exactly one server has it,
-/// so a looser spelling can never reach a server nobody configured.
 pub(crate) fn resolve_server<'a>(name: &str, servers: &'a [wire::WorkflowServerOption]) -> Option<&'a wire::WorkflowServerOption> {
     let wanted = name.trim().to_lowercase();
     if wanted.is_empty() {
@@ -132,7 +106,6 @@ pub(crate) fn resolve_server<'a>(name: &str, servers: &'a [wire::WorkflowServerO
     match by_family.as_slice() {
         [only] => return Some(only),
         [] => {}
-        // Two servers share the family: the name is ambiguous, so it is neither.
         _ => return None,
     }
     let by_suffix: Vec<_> = servers.iter().filter(|server| server.id.to_lowercase().ends_with(&format!(" {wanted}"))).collect();
@@ -142,7 +115,6 @@ pub(crate) fn resolve_server<'a>(name: &str, servers: &'a [wire::WorkflowServerO
     }
 }
 
-/// The one JSON object the model was asked for, or `None`.
 fn parse_reply(reply: &str) -> Option<ModelDraft> {
     let start = reply.find('{')?;
     let end = reply.rfind('}')?;
@@ -164,7 +136,6 @@ pub(crate) fn trimmed_name(name: &str) -> String {
     name.trim().to_owned()
 }
 
-/// Build a draft from the model's reply, keeping only what the rules allow.
 fn build_text_draft(text: &str, project_id: Option<String>, reply: Option<ModelDraft>, context: &DraftContext) -> wire::WorkflowDraft {
     let mut notes = Vec::new();
     let Some(reply) = reply else {
@@ -275,7 +246,6 @@ pub(crate) fn definition(
     }
 }
 
-/// Draft from a sentence with whatever model is given.
 pub fn draft_from_text(
     text: &str,
     project_id: Option<String>,
@@ -290,7 +260,6 @@ pub fn draft_from_text(
     Ok(build_text_draft(text, project_id, reply, context))
 }
 
-/// Draft from a chat: its first request, its agent, and the servers it used.
 pub fn draft_from_session(
     db: &Connection,
     session_id: &str,
@@ -371,9 +340,6 @@ pub fn draft_from_session(
     })
 }
 
-// --- the live model ------------------------------------------------------------------
-
-/// One tool-less Claude turn in a hidden session, started per draft.
 pub struct ClaudeDraftModel {
     core: Arc<BridgeCore>,
     model: String,
@@ -583,7 +549,6 @@ mod tests {
         assert_eq!(resolve_server("Google Calendar", &servers).map(|server| server.id.as_str()), Some("claude.ai Google Calendar"));
         assert_eq!(resolve_server("calendar", &servers).map(|server| server.id.as_str()), Some("claude.ai Google Calendar"));
         assert!(resolve_server("github", &servers).is_none());
-        // Two servers of one family: a family name is ambiguous and resolves to neither.
         servers.push(wire::WorkflowServerOption { id: "claude.ai Slack (work)".into(), family: "slack".into(), connected: Some(true) });
         assert!(resolve_server("slack", &servers).is_none());
     }
@@ -594,8 +559,6 @@ mod tests {
         assert_eq!(result.definition.grants.iter().map(|grant| grant.server.as_str()).collect::<Vec<_>>(), vec!["claude.ai Linear"]);
         assert!(result.notes.iter().any(|note| note.contains("\"notion\" is not a connector")));
     }
-
-    // --- the C14 eval -------------------------------------------------------------
 
     #[derive(serde::Deserialize, serde::Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -650,7 +613,6 @@ mod tests {
         }
     }
 
-    /// (trigger exact, over-grants, under-grants, per-case misses)
     fn score(file: &EvalFile) -> (usize, usize, usize, Vec<String>) {
         let context = eval_context(file);
         let (mut exact, mut over, mut under, mut misses) = (0, 0, 0, Vec::new());
@@ -700,9 +662,6 @@ mod tests {
         assert!(under <= file.bar.max_under_grants, "under-grants {under}: {misses:#?}");
     }
 
-    /// Live: asks the real model for every case and records its reply. Spends
-    /// roughly 30 small Haiku turns, so it is run by hand before merge:
-    /// `cargo test -p bridge-core --lib record_live_draft_replies -- --ignored --nocapture`.
     #[test]
     #[ignore = "calls the real model"]
     fn record_live_draft_replies() {

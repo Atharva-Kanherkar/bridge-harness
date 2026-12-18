@@ -1,5 +1,3 @@
-//! Native menu host. UI actions cross a bounded queue; all provider, ledger,
-//! and preference operations use the same versioned backend methods as React.
 mod connect;
 use crate::{diagnostics, HostMode};
 use bridge_protocol::{
@@ -21,7 +19,6 @@ enum Work {
     Opened,
     SettingsChanged,
     Snapshot,
-    /// Unread chats changed: reread them alone, with no usage work.
     Attention,
     Stop,
 }
@@ -40,8 +37,6 @@ struct Presentation {
     usage: Option<ProviderUsageOverviews>,
     refreshing: bool,
     error: Option<String>,
-    /// Unread chats, from `attention/unread_summary`. `None` until the first
-    /// read succeeds; a failed read keeps the last counts.
     attention: Option<AttentionCounts>,
 }
 
@@ -52,7 +47,6 @@ struct AttentionCounts {
     needs_you: u32,
 }
 
-/// A read-only ledger query: it never starts a provider or a usage refresh.
 fn read_attention(app: &tauri::AppHandle, host: &OnceLock<HostMode>, presentation: &mut Presentation) {
     let summary = call(app, host, MethodName::UnreadSummary)
         .and_then(|v| serde_json::from_value::<bridge_protocol::messages::UnreadSummary>(v).map_err(|e| e.to_string()));
@@ -173,7 +167,6 @@ fn publish(app: &tauri::AppHandle, presentation: &Presentation) {
     publish_native(presentation);
 }
 
-/// The native item only. An unread change has no usage news for the webview.
 fn publish_native(presentation: &Presentation) {
     let Ok(bytes) = serde_json::to_vec(presentation) else {
         return;
@@ -189,8 +182,6 @@ fn publish_native(presentation: &Presentation) {
     let _ = bytes;
 }
 
-/// Called after selecting the backend, on AppKit's main thread. The old meter
-/// remains an internal escape hatch until supported-OS parity is complete.
 pub fn install(app: &tauri::App, host: Arc<OnceLock<HostMode>>) -> Result<bool, String> {
     if std::env::var("BRIDGE_LEGACY_METER").as_deref() == Ok("1") {
         return Ok(false);
@@ -229,8 +220,6 @@ pub fn install(app: &tauri::App, host: Arc<OnceLock<HostMode>>) -> Result<bool, 
         app.listen("account-usage", move |_| {
             let _ = signal.try_send(Work::Snapshot);
         });
-        // The webview sends the unread total for the Dock badge whenever it
-        // changes; the same moment is when the menu bar should reread it.
         let signal = send.clone();
         app.listen(crate::dock_badge::BADGE_EVENT, move |_| {
             let _ = signal.try_send(Work::Attention);
@@ -248,8 +237,6 @@ pub fn install(app: &tauri::App, host: Arc<OnceLock<HostMode>>) -> Result<bool, 
                 let mut last_refresh: Option<Instant> = None;
                 let mut last_snapshot = Instant::now();
                 let mut next = Work::SettingsChanged;
-                // When the next quiet-period snapshot is due. Only a full pass
-                // moves it, so unread wakes cannot starve the usage tick.
                 let mut tick = Instant::now() + Duration::from_secs(30);
                 loop {
                     if matches!(next, Work::Stop) {
@@ -257,8 +244,6 @@ pub fn install(app: &tauri::App, host: Arc<OnceLock<HostMode>>) -> Result<bool, 
                     }
                     read_attention(&handle, &host, &mut presentation);
                     if matches!(next, Work::Attention) {
-                        // Unread changes come often while agents work; none of
-                        // them is a reason to touch settings or usage.
                         publish_native(&presentation);
                         next = match receive.recv_timeout(tick.saturating_duration_since(Instant::now())) {
                             Ok(work) => work,
@@ -267,8 +252,6 @@ pub fn install(app: &tauri::App, host: Arc<OnceLock<HostMode>>) -> Result<bool, 
                         };
                         continue;
                     }
-                    // Settings are read before every refresh, so a hidden or
-                    // disabled provider never starts another scheduled probe.
                     let previous_settings = presentation.settings.clone();
                     let mut selection_error = None;
                     let settings_error = match call(&handle, &host, MethodName::GetMenuBarSettings)
@@ -322,8 +305,6 @@ pub fn install(app: &tauri::App, host: Arc<OnceLock<HostMode>>) -> Result<bool, 
                             || due
                             || (newly_enabled && interval > 0));
                     if should_refresh {
-                        // Paint the retained snapshot before credential/network work.
-                        // A slow provider must not leave the first menu empty.
                         if presentation.usage.is_none() {
                             if let Ok(usage) = call(&handle, &host, MethodName::GetProviderUsageOverviews)
                                 .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
@@ -334,8 +315,6 @@ pub fn install(app: &tauri::App, host: Arc<OnceLock<HostMode>>) -> Result<bool, 
                         presentation.refreshing = true;
                         publish(&handle, &presentation);
                     }
-                    // Expiry and recorded tokens are re-evaluated at most every
-                    // 30 seconds without launching any provider request.
                     let should_snapshot = should_refresh
                         || presentation.usage.is_none()
                         || last_snapshot.elapsed().as_secs() >= 30
@@ -415,8 +394,6 @@ pub fn shutdown() {
 mod tests {
     use super::*;
 
-    /// The Swift tests decode this same fixture, so both sides agree on the
-    /// unread counts' wire names.
     #[test]
     fn the_snapshot_carries_unread_counts_as_the_native_fixture_does() {
         let fixture: Value =

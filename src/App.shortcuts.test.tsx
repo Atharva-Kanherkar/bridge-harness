@@ -5,10 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { bridgeApi } from "./api";
 
-// The keymap's own suite proves what a chord means. This one proves the app
-// is listening: the bindings are only worth anything mounted, dispatching
-// through the real handlers and the api layer's mock backend.
-
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     options: Record<string, unknown> = {};
@@ -63,8 +59,6 @@ afterEach(() => {
   document.documentElement.removeAttribute("data-fullscreen");
 });
 
-// Dispatched on the body rather than the window so the event travels the
-// path a real keystroke does: overlays listening on the document see it too.
 async function press(init: KeyboardEventInit) {
   await act(async () => {
     document.body.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
@@ -77,7 +71,6 @@ const composerField = () => [...container.querySelectorAll<HTMLTextAreaElement>(
 const addProject = () => Array.from(container.querySelectorAll("button")).find(button => button.textContent?.trim() === "Add project") ?? null;
 const onWelcome = () => addProject() !== null;
 
-// Turn an open draft into a real chat by sending its first message.
 async function sendFirst(text: string) {
   const composer = composerField()!;
   const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
@@ -130,8 +123,6 @@ describe("keyboard shortcuts inside the app", () => {
     expect(onWelcome(), "the app mounted on the welcome surface").toBe(true);
     await press({ key: "n", code: "KeyN", metaKey: true });
     await settle();
-    // #350: the new-chat shortcut opens a draft — the composer is ready, but no
-    // session is created, so the welcome/draft surface is still what's showing.
     expect(composerField(), "the draft composer is focused").not.toBeUndefined();
     expect(onWelcome(), "still an unstarted draft, not a created chat").toBe(true);
   });
@@ -139,7 +130,6 @@ describe("keyboard shortcuts inside the app", () => {
   it("opens the shortcuts sheet on ⌘/ and closes it again", async () => {
     await press({ key: "/", code: "Slash", metaKey: true });
     expect(document.body.textContent).toContain("Keyboard shortcuts");
-    // Every command is written down, not just the one that opened the sheet.
     expect(document.body.textContent).toContain("Toggle the sidebar");
 
     await press({ key: "Escape", code: "Escape" });
@@ -162,7 +152,6 @@ describe("keyboard shortcuts inside the app", () => {
 
     await press({ key: "b", code: "KeyB", metaKey: true });
     await settle();
-    // Gone, not shrunk to a strip of icons.
     expect(rail().style.getPropertyValue("--sidebar-w")).toBe("0px");
     expect(rail().hasAttribute("inert"), "nothing inside the rail is reachable").toBe(true);
 
@@ -184,8 +173,6 @@ describe("keyboard shortcuts inside the app", () => {
       setValue.call(composer, "b/n plans, then k");
       composer.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    // Bare letters that spell three different commands, typed where they are
-    // text and nothing else.
     for (const key of ["b", "n", "k", "/"]) {
       await act(async () => composer.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
     }
@@ -195,17 +182,12 @@ describe("keyboard shortcuts inside the app", () => {
   });
 
   it("keeps the dock and fullscreen chords working from the table", async () => {
-    // ⌘N now opens a draft (#350); send a first message so a real chat — with a
-    // dock — actually exists for the dock/fullscreen chords to act on.
     await press({ key: "n", code: "KeyN", metaKey: true });
     await settle();
     await sendFirst("open the dock");
-    // The dock rail is always mounted; the pane tablist is what open means.
     const docked = () => container.querySelector('[role="tablist"][aria-label="Dock panes"]') !== null;
     const before = docked();
 
-    // ⌥ rewrites the printed character on macOS, so the chord arrives as a
-    // symbol and only the code still says which key it was.
     await press({ key: "º", code: "Digit0", metaKey: true, altKey: true });
     await settle();
     expect(docked(), "⌥⌘0 flipped the dock").toBe(!before);
@@ -220,8 +202,6 @@ describe("keyboard shortcuts inside the app", () => {
   });
 });
 
-// Contract: testing/feat-t3-inspired-chat-ui.md §G. An action typed into ⌘K
-// lands on the handler its chord runs, not on a copy of it.
 describe("actions in the launcher", () => {
   const launcherInput = () => document.body.querySelector<HTMLInputElement>('input[role="combobox"]');
 

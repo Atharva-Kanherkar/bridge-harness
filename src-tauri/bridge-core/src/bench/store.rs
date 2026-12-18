@@ -1,9 +1,3 @@
-//! Benchmark tasks, runs and results in SQLite.
-//!
-//! A task belongs to the chat it came from: deleting the chat deletes the
-//! task and every result on it. At most one run is `running`, which a partial
-//! unique index holds however many processes ask.
-
 use bridge_protocol::messages::{
     self as wire, BenchFamily, BenchModel, BenchOutcomeSource, BenchPhase, BenchRunStatus, BenchTier, BenchTierResult, BenchVerdict,
 };
@@ -14,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use super::report;
 use crate::BridgeError;
 
-/// `bench/list_bench_runs` returns at most this many runs.
 pub const LIST_LIMIT: i64 = 50;
 pub const ALREADY_RUNNING: &str = "A benchmark is already running. Wait for it or cancel it first.";
 pub const RESTARTED: &str = "Bridge stopped during the run";
@@ -93,11 +86,9 @@ pub(crate) fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeE
     Ok(())
 }
 
-/// Tokens the original chat recorded, as `usage_ledger` splits them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OriginalUsage {
-    /// Input read at full price.
     pub input: u64,
     pub cache_read: u64,
     pub cache_write: u64,
@@ -110,13 +101,11 @@ impl OriginalUsage {
     }
 }
 
-/// A chat that can be replayed, with everything a replay needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Task {
     pub id: String,
     pub session_id: String,
     pub workspace_id: String,
-    /// The checkout whose object store holds the commits.
     pub repository: String,
     pub title: String,
     pub family: BenchFamily,
@@ -124,9 +113,7 @@ pub struct Task {
     pub pull_request: Option<u64>,
     pub start_commit: String,
     pub reference_commit: String,
-    /// Limits the reference change to these paths. Empty means all of it.
     pub reference_paths: Vec<String>,
-    /// The person's messages, redacted, in order.
     pub messages: Vec<String>,
     pub original: Option<BenchModel>,
     pub original_usage: Option<OriginalUsage>,
@@ -179,7 +166,6 @@ fn model_of(harness: Option<String>, model: Option<String>) -> Option<BenchModel
     harness.zip(model).map(|(harness, model)| BenchModel { harness, model })
 }
 
-/// Columns in [`TASK_COLUMNS`] order, starting at `at`.
 fn task_at(row: &Row<'_>, at: usize) -> rusqlite::Result<Task> {
     Ok(Task {
         id: row.get(at)?,
@@ -206,9 +192,6 @@ fn json<T: Serialize>(value: &T) -> Result<String, BridgeError> {
     serde_json::to_string(value).map_err(|error| BridgeError::Invalid(error.to_string()))
 }
 
-/// Remember mined tasks. The id names the chat and the commits, so mining the
-/// same chat again refreshes what can drift (its title, its usage) and keeps
-/// the stored reference patch.
 pub fn save_tasks(db: &Connection, tasks: &[Task], now: &str) -> Result<(), BridgeError> {
     let transaction = db.unchecked_transaction()?;
     for task in tasks {
@@ -256,7 +239,6 @@ pub fn task(db: &Connection, id: &str) -> Result<Option<Task>, BridgeError> {
         .optional()?)
 }
 
-/// Every named task, in the order asked, each once. An unknown id is refused.
 pub fn require_tasks(db: &Connection, ids: &[String]) -> Result<Vec<Task>, BridgeError> {
     let mut seen = std::collections::HashSet::new();
     ids.iter()
@@ -265,8 +247,6 @@ pub fn require_tasks(db: &Connection, ids: &[String]) -> Result<Vec<Task>, Bridg
         .collect()
 }
 
-/// Keep the accepted change, so a result stays readable after Git drops the
-/// commits.
 pub fn save_reference_patch(db: &Connection, task_id: &str, patch: &[u8]) -> Result<(), BridgeError> {
     db.execute("UPDATE bench_tasks SET reference_patch=?2 WHERE id=?1", params![task_id, patch])?;
     Ok(())
@@ -276,7 +256,6 @@ pub fn reference_patch(db: &Connection, task_id: &str) -> Result<Option<Vec<u8>>
     Ok(db.query_row("SELECT reference_patch FROM bench_tasks WHERE id=?1", params![task_id], |row| row.get(0)).optional()?.flatten())
 }
 
-/// A run as it is started.
 #[derive(Debug, Clone)]
 pub struct NewRun {
     pub id: String,
@@ -291,7 +270,6 @@ pub struct NewRun {
     pub task_ids: Vec<String>,
 }
 
-/// Insert a running run with one queued result per task, all or nothing.
 pub fn insert_run(db: &Connection, run: &NewRun, now: &str) -> Result<(), BridgeError> {
     let transaction = db.unchecked_transaction()?;
     let inserted = transaction.execute(
@@ -330,13 +308,10 @@ pub fn insert_run(db: &Connection, run: &NewRun, now: &str) -> Result<(), Bridge
     Ok(())
 }
 
-/// The run in flight.
 pub fn running(db: &Connection) -> Result<Option<String>, BridgeError> {
     Ok(db.query_row("SELECT id FROM bench_runs WHERE status='running'", [], |row| row.get(0)).optional()?)
 }
 
-/// Move a running run to a terminal status. False when it already ended, so
-/// the first ending wins.
 pub fn finish_run(db: &Connection, id: &str, status: BenchRunStatus, error: Option<&str>, now: &str) -> Result<bool, BridgeError> {
     Ok(db.execute(
         "UPDATE bench_runs SET status=?2, error=?3, completed_at=?4 WHERE id=?1 AND status='running'",
@@ -344,8 +319,6 @@ pub fn finish_run(db: &Connection, id: &str, status: BenchRunStatus, error: Opti
     )? == 1)
 }
 
-/// End every run a stopped Bridge left running. A task that was in the middle
-/// is an infra error: it says nothing about the model.
 pub fn interrupt_running(db: &Connection, now: &str) -> Result<usize, BridgeError> {
     let transaction = db.unchecked_transaction()?;
     transaction.execute(
@@ -361,8 +334,6 @@ pub fn interrupt_running(db: &Connection, now: &str) -> Result<usize, BridgeErro
     Ok(runs)
 }
 
-/// Add to a task's spend and its run's. Negative when a provider's final
-/// figure is below the running estimate it replaces.
 pub fn add_spend(db: &Connection, run_id: &str, task_id: &str, microusd: i64) -> Result<(), BridgeError> {
     let transaction = db.unchecked_transaction()?;
     transaction.execute("UPDATE bench_runs SET spent_microusd=spent_microusd+?2 WHERE id=?1", params![run_id, microusd])?;
@@ -379,8 +350,6 @@ pub fn set_phase(db: &Connection, run_id: &str, task_id: &str, phase: BenchPhase
     Ok(())
 }
 
-/// What a finished task writes. Its cost is already there, added as it was
-/// spent.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Finished {
     pub verdict: Option<BenchVerdict>,
@@ -463,7 +432,6 @@ pub fn results(db: &Connection, run_id: &str) -> Result<Vec<wire::BenchResult>, 
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Everything behind one result.
 pub fn result_detail(db: &Connection, run_id: &str, task_id: &str) -> Result<wire::BenchResultDetail, BridgeError> {
     let found = db
         .query_row(
@@ -522,8 +490,6 @@ pub fn run(db: &Connection, id: &str) -> Result<wire::BenchRunDetail, BridgeErro
     Ok(wire::BenchRunDetail { run, results })
 }
 
-/// Runs, newest first: all of them, or those with a task in one of
-/// `workspaces`.
 pub fn runs(db: &Connection, workspaces: Option<&[String]>) -> Result<Vec<wire::BenchRun>, BridgeError> {
     let mut statement = db.prepare_cached(
         "SELECT id FROM bench_runs b WHERE ?1 IS NULL OR EXISTS(

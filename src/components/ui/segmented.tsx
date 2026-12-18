@@ -2,10 +2,6 @@ import * as React from "react";
 import { cn } from "@/lib/utils";
 import { Tip } from "@/components/ui/tooltip";
 
-/**
- * Two to four short choices, all visible at once. The track and the raised
- * active item come from `.u-segmented` in index.css.
- */
 export function Segmented<T extends string | number>({
   value,
   options,
@@ -18,7 +14,6 @@ export function Segmented<T extends string | number>({
   options: readonly { value: T; label: React.ReactNode; disabled?: boolean }[];
   onChange: (next: T) => void;
   disabled?: boolean;
-  /** Names the group for assistive tech. */
   label: string;
   className?: string;
 }): React.ReactElement {
@@ -40,7 +35,6 @@ export function Segmented<T extends string | number>({
   );
 }
 
-/** The track, for a segmented control whose items need more than a label. */
 export function SegmentedGroup({
   label,
   className,
@@ -49,7 +43,6 @@ export function SegmentedGroup({
   ...props
 }: Omit<React.ComponentProps<"div">, "role"> & {
   label: string;
-  /** Section switcher: a tablist whose items are tabs. */
   tabs?: boolean;
 }): React.ReactElement {
   return (
@@ -67,11 +60,8 @@ export function SegmentedGroup({
 
 type SegmentedItemProps = Omit<React.ComponentProps<"button">, "type"> & {
   active: boolean;
-  /** Inside a `tabs` group: a tab, selected rather than pressed. */
   tab?: boolean;
-  /** Inside a `SegmentedRadio`: a radio, checked rather than pressed. */
   radio?: boolean;
-  /** A square, icon-only item. */
   icon?: boolean;
 };
 
@@ -95,11 +85,6 @@ export const SegmentedItem = React.forwardRef<HTMLButtonElement, SegmentedItemPr
   );
 });
 
-/**
- * A segmented control that is a radio group: one tab stop (the checked item,
- * or the first when none is), arrows wrap and pick, Home and End jump. Each
- * option may carry a hover hint and extra data attributes.
- */
 export function SegmentedRadio<T extends string>({
   label,
   value,

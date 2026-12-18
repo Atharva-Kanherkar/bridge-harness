@@ -1,10 +1,3 @@
-//! Autonomous toolchain inventory and post-run diff ledger.
-//!
-//! At the start and end of every Auto sandbox run, Bridge executes
-//! [`INVENTORY_SCRIPT`] inside the VM and diffs the resulting package and
-//! executable inventories into a canonical [`ToolchainLedger`]. Flags are
-//! strictly informational and never block or fail a run.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Duration, Utc};
@@ -12,13 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::factory::canonical::{canonical_json, sha256_hex};
 
-/// Packages first published strictly fewer than this many days before the run
-/// timestamp carry [`ToolchainFlag::RecentlyPublished`].
 pub const RECENTLY_PUBLISHED_WINDOW_DAYS: i64 = 14;
 
-/// Host-supplied POSIX shell script that inventories installed packages and
-/// executables on `PATH`. Outputs `SECTION:<kind>` markers followed by
-/// tab-separated rows.
 pub const INVENTORY_SCRIPT: &str = r#"set +e
 printf 'SECTION:dpkg\n'
 if command -v dpkg-query >/dev/null 2>&1; then
@@ -69,7 +57,6 @@ for dir in $scan_path; do
 done | LC_ALL=C sort -u
 "#;
 
-/// Package manager or executable source represented in the ledger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PackageManager {
@@ -100,8 +87,6 @@ impl PackageManager {
     }
 }
 
-/// Informational-only supply-chain annotations on a [`ToolchainEntry`].
-/// Flags never block installation or fail an Auto run.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ToolchainFlag {
@@ -118,7 +103,6 @@ pub enum ToolchainFlag {
     },
 }
 
-/// One newly installed or version-changed package or `PATH` binary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolchainEntry {
@@ -133,7 +117,6 @@ pub struct ToolchainEntry {
     pub flags: Vec<ToolchainFlag>,
 }
 
-/// Complete post-run toolchain delta with a deterministic canonical digest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolchainLedger {
@@ -142,7 +125,6 @@ pub struct ToolchainLedger {
 }
 
 impl ToolchainLedger {
-    /// Builds a ledger with canonically sorted entries and computes its SHA-256 digest.
     pub fn from_entries(mut entries: Vec<ToolchainEntry>) -> Self {
         for entry in &mut entries {
             entry.flags.sort();
@@ -162,49 +144,36 @@ impl ToolchainLedger {
     }
 }
 
-/// Parsed output of [`INVENTORY_SCRIPT`] at a single point in time.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolchainInventory {
-    /// `(manager, name) -> (version, optional source URL)`
     pub packages: BTreeMap<(PackageManager, String), (String, Option<String>)>,
-    /// `binary_name -> (full_path, optional sha256)`
     pub path_bins: BTreeMap<String, (String, Option<String>)>,
 }
 
-/// Registry publication metadata for informational flagging.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistryMetadata {
-    /// `false` when the registry returned HTTP 404 for the package name.
     pub known: bool,
-    /// When the package or release was first published, if known.
     pub first_published_at: Option<DateTime<Utc>>,
 }
 
-/// Optional host-side registry metadata lookup (PyPI, npm, crates.io).
-/// Returning `None` indicates offline/error and adds no flag.
 pub trait RegistryMetadataLookup: Send + Sync {
     fn lookup(&self, manager: PackageManager, name: &str, version: &str) -> Option<RegistryMetadata>;
 }
 
-/// Kind of notable install command observed during a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObservedInstallKind {
     RawUrl,
     PipedShell,
 }
 
-/// One raw-URL or piped-shell install command extracted from exec history.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservedInstall {
     pub kind: ObservedInstallKind,
     pub url: Option<String>,
-    /// Optional package or output binary name inferred from the command line.
     pub target: Option<String>,
     pub command: String,
 }
 
-/// Parses stdout emitted by [`INVENTORY_SCRIPT`]. Unknown or malformed lines
-/// are skipped so partial output from minimal images never aborts collection.
 pub fn parse_inventory(stdout: &str) -> ToolchainInventory {
     let mut inv = ToolchainInventory::default();
     let mut section: Option<&str> = None;
@@ -250,16 +219,12 @@ pub fn parse_inventory(stdout: &str) -> ToolchainInventory {
                 }
             }
             Some("npm") => {
-                // `npm list -g --depth=0 --parseable --long` emits:
-                // `/usr/local/lib/node_modules/@scope/pkg:@scope/pkg@1.2.3:OVERWRITTEN`
-                // Also accept simple `name@version` or `name\tversion` lines.
                 if let Some((name, ver)) = parse_npm_line(trimmed) {
                     inv.packages.insert((PackageManager::Npm, name), (ver, None));
                 }
             }
             Some("cargo") => {
                 // `cargo install --list` emits `ripgrep v14.1.0:` or `foo v0.1.0 (https://...):`
-                // Indented lines are binary names inside that crate.
                 if !line.starts_with(char::is_whitespace) && trimmed.ends_with(':') {
                     let header = trimmed.trim_end_matches(':');
                     let mut parts = header.splitn(3, ' ');
@@ -278,7 +243,6 @@ pub fn parse_inventory(stdout: &str) -> ToolchainInventory {
                 }
             }
             Some("conda") => {
-                // `conda list --export` emits `numpy=1.26.4=py311_0`
                 let mut parts = trimmed.split('=');
                 if let (Some(name), Some(ver)) = (parts.next(), parts.next()) {
                     if !name.is_empty() && !ver.is_empty() {
@@ -307,8 +271,6 @@ fn normalize_pkg_name(raw: &str) -> String {
 }
 
 fn split_apk_name_version(token: &str) -> Option<(String, String)> {
-    // apk info -v prints `busybox-1.36.1-r29` or `ca-certificates-bundle-20240226-r0`.
-    // Find the first `-` followed by an ASCII digit.
     let bytes = token.as_bytes();
     for i in 1..bytes.len().saturating_sub(1) {
         if bytes[i] == b'-' && bytes[i + 1].is_ascii_digit() {
@@ -340,8 +302,6 @@ fn parse_npm_line(line: &str) -> Option<(String, String)> {
     Some((name.to_string(), ver.to_string()))
 }
 
-/// Scans executed shell commands for raw-URL downloads/installs and piped shell
-/// installs (`curl ... | sh`, `wget ... | bash`). Informational only.
 pub fn extract_observed_installs(commands: &[String]) -> Vec<ObservedInstall> {
     let mut found = Vec::new();
     for cmd in commands {
@@ -502,10 +462,6 @@ fn apply_observed_installs(
     }
 }
 
-/// Computes the canonical [`ToolchainLedger`] representing packages and `PATH`
-/// executables added or changed between `base` and `after`.
-///
-/// All flags attached to entries are informational only and never fail the run.
 pub fn diff_inventories(
     base: &ToolchainInventory,
     after: &ToolchainInventory,
@@ -572,9 +528,6 @@ pub fn diff_inventories(
         });
     }
 
-    // Any piped-shell installer that did not match a specific package/binary name
-    // still gets recorded as an informational annotation (attached to new PATH
-    // binaries if present, or as a standalone PATH entry when nothing matched).
     for (idx, obs) in observed.iter().enumerate() {
         if obs.kind != ObservedInstallKind::PipedShell || matched_piped.contains(&idx) {
             continue;

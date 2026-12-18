@@ -1,14 +1,3 @@
-//! Zapier's account export ("Export Zap data" in settings): `{ zaps: [{ id,
-//! title, nodes }] }`, where `nodes` is a map (or an array) of steps with
-//! `id`, `parent_id`, `root_id`, `type_of` (`read`, `write`, `search`),
-//! `selected_api` (`SlackCLIAPI@1.17.0`), `action` (`new_mention`), `params`,
-//! `authentication_id` and `title`. The trigger is the step with no parent;
-//! each later step names the step before it.
-//!
-//! Read: `title`, each node's `id`, `parent_id`, `type_of`, `selected_api`,
-//! `action`, `title`, `paused` and the allowlisted `params` below. Never read:
-//! `authentication_id`, `meta`, and every other parameter.
-
 use std::collections::HashMap;
 
 use bridge_protocol::messages as wire;
@@ -17,7 +6,6 @@ use serde_json::Value;
 use super::catalog::{self, Access};
 use super::{and_also, credential_setting, label, phrase, plain_text, sensitive, set, wider, ActionPlan, ImportPlan, TriggerPlan, MAX_CONDITION_CHARS, MAX_NODES, MAX_WORKFLOWS, NOT_AN_EXPORT};
 
-/// `{ zaps: [ {..}, .. ] }`.
 pub(crate) fn is_export(value: &Value) -> bool {
     value.get("zaps").and_then(Value::as_array).is_some_and(|zaps| zaps.iter().all(Value::is_object))
 }
@@ -36,7 +24,6 @@ pub(crate) fn parse(value: &Value) -> Result<Vec<ImportPlan>, String> {
 struct Step<'a> {
     id: String,
     parent: Option<String>,
-    /// A `parent_id` that is there but is no step id.
     bad_parent: bool,
     api: String,
     action: String,
@@ -48,7 +35,6 @@ struct Step<'a> {
 
 static NULL: Value = Value::Null;
 
-/// A Zapier id: a number or a short string.
 fn id_of(value: Option<&Value>) -> Option<String> {
     match value? {
         Value::Number(number) => Some(number.to_string()),
@@ -69,7 +55,6 @@ impl Step<'_> {
         self.params.get(key)
     }
 
-    /// The step's own title, else "Slack: send channel message".
     fn name(&self) -> String {
         if let Some(title) = &self.title {
             return title.clone();
@@ -85,7 +70,6 @@ impl Step<'_> {
 }
 
 fn read_step<'a>(value: &'a Value, fallback_id: String) -> Step<'a> {
-    // Scrubbed whole before anything is cut: a cut token no longer looks like one.
     let text = |key: &str| super::secrets::scrub(value.get(key).and_then(Value::as_str).unwrap_or_default().trim()).0;
     let api: String = text("selected_api").chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '_' | '-')).take(80).collect();
     let action: String = text("action").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(60).collect();
@@ -103,8 +87,6 @@ fn read_step<'a>(value: &'a Value, fallback_id: String) -> Step<'a> {
     }
 }
 
-/// Each step's children and the roots, from `parent_id`. A parent that isn't
-/// a step, a repeated id or a loop refuses the Zap.
 fn link(steps: &[Step], number: usize) -> Result<(Vec<Vec<usize>>, Vec<usize>), String> {
     let mut by_id: HashMap<&str, usize> = HashMap::new();
     for (index, step) in steps.iter().enumerate() {
@@ -125,7 +107,6 @@ fn link(steps: &[Step], number: usize) -> Result<(Vec<Vec<usize>>, Vec<usize>), 
             }
         }
     }
-    // Every chain of parents must end at a root within `steps.len()` hops.
     for index in 0..steps.len() {
         let mut at = index;
         let mut hops = 0;
@@ -140,8 +121,6 @@ fn link(steps: &[Step], number: usize) -> Result<(Vec<Vec<usize>>, Vec<usize>), 
     Ok((children, roots))
 }
 
-/// The condition the steps under a Filter or a path carry, with a note when
-/// it couldn't be written out.
 fn filter_below(step: &Step, condition: Option<&str>, notes: &mut Vec<String>) -> Option<String> {
     let name = label(&step.name());
     let read = filter_criteria(step.param("filter_criteria"));
@@ -162,8 +141,6 @@ fn filter_below(step: &Step, condition: Option<&str>, notes: &mut Vec<String>) -
     below
 }
 
-/// `number` is the Zap's 1-based place in the file. A refusal names the Zap
-/// and its steps only by number: it never quotes the export.
 fn parse_zap(zap: &Value, number: usize) -> Result<ImportPlan, String> {
     let source_name = plain_text(zap.get("title")).or_else(|| plain_text(zap.get("name"))).unwrap_or_else(|| "Untitled Zap".to_owned());
     let mut steps: Vec<Step> = match zap.get("nodes") {
@@ -205,8 +182,6 @@ fn parse_zap(zap: &Value, number: usize) -> Result<ImportPlan, String> {
             notes.push(format!("A Bridge workflow starts from one trigger, so \"{}\" was left out.", label(&steps[other].name())));
         }
     }
-    // With a trigger, the walk starts at it alone: steps under another root
-    // are left out and named. With none, every root is a first step.
     let starts: Vec<usize> = match trigger_step {
         Some(index) => vec![index],
         None => roots.clone(),
@@ -229,13 +204,11 @@ fn parse_zap(zap: &Value, number: usize) -> Result<ImportPlan, String> {
         let is_trigger = Some(index) == trigger_step || (roots.contains(&index) && step.type_of != "write");
         let mut below = condition.clone();
         if is_trigger {
-            // Accounted for above.
         } else if step.paused {
             notes.push(format!("\"{}\" is turned off in Zapier, so it was left out.", label(&step.name())));
         } else if matches!(api, "FilterAPI" | "FilterCLIAPI") || (matches!(api, "BranchingAPI" | "BranchingCLIAPI") && step.action == "path") {
             below = filter_below(step, condition.as_deref(), &mut notes);
         } else if matches!(api, "BranchingAPI" | "BranchingCLIAPI") {
-            // Paths: each child path carries its own condition.
         } else if let Some(action) = action_of(step, condition.clone()) {
             actions.push(action);
         } else {
@@ -281,9 +254,6 @@ fn action_of(step: &Step, condition: Option<String>) -> Option<ActionPlan> {
     })
 }
 
-// --- filters ---------------------------------------------------------------------------
-
-/// `{{1__text}}`, `{{1.text}}` or `text`: the field name.
 fn filter_field(value: Option<&Value>) -> Option<String> {
     let text = value?.as_str()?.trim();
     let inner = match text.strip_prefix("{{").and_then(|rest| rest.strip_suffix("}}")) {
@@ -331,17 +301,13 @@ fn filter_value(value: Option<&Value>) -> Option<String> {
     }
 }
 
-/// Why a filter's condition wasn't written out, least to worst.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Unwritten {
     TooLong,
     Unreadable,
-    /// A key names a header, cookie, query string or credential.
     Sensitive,
 }
 
-/// One filter condition. A key, or a `{{..}}` value, that names anything off
-/// limits is never written: it would copy a header or credential into the steps.
 fn filter_condition(condition: &Value) -> Result<String, Unwritten> {
     let key = condition.get("key").and_then(Value::as_str);
     let value_reference = condition.get("value").and_then(Value::as_str).filter(|text| text.contains("{{"));
@@ -353,9 +319,6 @@ fn filter_condition(condition: &Value) -> Result<String, Unwritten> {
     Ok(if unary { format!("{field} {words}") } else { format!("{field} {words} {}", filter_value(condition.get("value")).ok_or(Unwritten::Unreadable)?) })
 }
 
-/// `filter_criteria`: groups joined by "or", each a list of conditions joined
-/// by "and". Written only when every part is readable, none is sensitive,
-/// and the whole fits [`MAX_CONDITION_CHARS`].
 fn filter_criteria(value: Option<&Value>) -> Result<String, Unwritten> {
     let groups = value.and_then(Value::as_array).ok_or(Unwritten::Unreadable)?;
     let mut worst: Option<Unwritten> = None;
@@ -392,9 +355,6 @@ fn filter_criteria(value: Option<&Value>) -> Result<String, Unwritten> {
     Ok(text)
 }
 
-// --- triggers --------------------------------------------------------------------------
-
-/// A whole number from a number or a numeric string.
 fn whole(value: Option<&Value>) -> Option<i64> {
     match value? {
         Value::Number(number) => number.as_i64(),
@@ -403,7 +363,6 @@ fn whole(value: Option<&Value>) -> Option<i64> {
     }
 }
 
-/// `09:30`, `9am` or `9:30pm` as (hour, minute).
 fn time_of_day(value: Option<&Value>) -> Option<(i64, i64)> {
     let Some(text) = value.and_then(Value::as_str) else {
         return value.is_none().then_some((9, 0));
@@ -518,7 +477,6 @@ fn trigger_of(step: &Step) -> (TriggerPlan, Vec<String>) {
                 _ => wire::WorkflowEventKind::GithubReviewRequested,
             };
             let repo = github_repo(step);
-            // A repository the person must fill in is asked for, not widened.
             let (notes, unread) = match (&repo, kind) {
                 (Some(_), _) => (Vec::new(), Vec::new()),
                 (None, wire::WorkflowEventKind::GithubReviewRequested) => (Vec::new(), vec!["repo"]),
@@ -538,9 +496,6 @@ fn trigger_of(step: &Step) -> (TriggerPlan, Vec<String>) {
         }
         _ => return unmapped(""),
     };
-    // Any other setting (or a carried one Bridge couldn't read) narrowed which
-    // events started the Zap; the draft's trigger is wider. Credentials are
-    // not filters.
     let lost = step.params.as_object().is_some_and(|params| {
         params.iter().any(|(key, value)| set(value) && !credential_setting(key) && (!carried.contains(&key.as_str()) || unread.contains(&key.as_str())))
     });

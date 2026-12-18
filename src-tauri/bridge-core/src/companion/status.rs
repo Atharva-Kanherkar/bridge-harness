@@ -1,8 +1,3 @@
-//! What the Live Activity shows: running chats, chats waiting on the person,
-//! the tightest limit per provider the menu bar shows, and the newest thing
-//! still waiting. Its JSON is the activity's content state; the iPhone app
-//! decodes these exact snake_case keys.
-
 use crate::attention::{self, AttentionKind};
 use crate::BridgeError;
 use bridge_protocol::messages::{CompanionNotifyKind, CompanionSettings, MenuBarProvider, UsageMetricStatus};
@@ -10,11 +5,9 @@ use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
-/// The cloud refuses more.
 pub(crate) const MAX_LIMITS: usize = 6;
 pub(crate) const MAX_TITLE: usize = 120;
 pub(crate) const MAX_BODY: usize = 400;
-/// A headline older than this is no longer news on the island.
 const HEADLINE_HOURS: i64 = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -27,7 +20,6 @@ pub(crate) struct Status {
 }
 
 impl Status {
-    /// The same picture, whenever it was taken.
     pub fn same_view(&self, other: &Self) -> bool {
         self.running == other.running && self.waiting == other.waiting && self.limits == other.limits && self.headline == other.headline
     }
@@ -42,7 +34,6 @@ pub(crate) struct Limit {
     pub provider: String,
     pub label: String,
     pub window: String,
-    /// Whole percent used, 0 to 100.
     pub used: u8,
     pub resets_at: Option<i64>,
 }
@@ -64,7 +55,6 @@ pub(crate) fn provider_label(provider: MenuBarProvider) -> &'static str {
     }
 }
 
-/// At most `max` characters, printable, cut on a character boundary.
 pub(crate) fn clip(text: &str, max: usize) -> String {
     let clean: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let trimmed = clean.trim();
@@ -92,9 +82,6 @@ pub(crate) fn build(db: &Connection, settings: &CompanionSettings, now: DateTime
     })
 }
 
-/// The fullest current window of each enabled provider, favorites first in
-/// the menu bar's order. A window whose reading is stale or missing is left
-/// out: an unknown limit is never shown as 0%.
 pub(crate) fn limits(db: &Connection, now: i64) -> Result<Vec<Limit>, BridgeError> {
     let pinned = crate::menu_bar::load(db)?.pinned_providers;
     let mut found: Vec<(usize, Limit)> = Vec::new();
@@ -124,7 +111,6 @@ pub(crate) fn limits(db: &Connection, now: i64) -> Result<Vec<Limit>, BridgeErro
     Ok(found.into_iter().map(|(_, limit)| limit).take(MAX_LIMITS).collect())
 }
 
-/// The newest unanswered, unseen row of a kind the person forwards.
 fn headline(db: &Connection, kinds: &[CompanionNotifyKind], now: DateTime<Utc>) -> Result<Option<Headline>, BridgeError> {
     if kinds.is_empty() {
         return Ok(None);

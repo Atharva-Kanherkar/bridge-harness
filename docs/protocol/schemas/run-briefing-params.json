@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "WorkBriefTrigger": {
-      "description": "What started a briefing run.",
       "enum": [
         "manual",
         "focus",

@@ -1,32 +1,13 @@
-//! One pre-started model session, so Enter pays for model turns, not for a
-//! provider cold start.
-//!
-//! Measured on the Claude adapter, starting a session took 12 to 21 seconds
-//! and a model turn one to three. A search that started its own session on
-//! Enter could not finish inside any reasonable budget, so the index's
-//! "unsure" answer to a typed query starts one in the background instead.
-//!
-//! The slot holds at most one session, is single-use (a search takes it, and
-//! nothing carries from one search's context into the next), and empties
-//! itself after [`IDLE`] unused. A search that arrives while a start is in
-//! flight waits for that start rather than beginning a second one.
-
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-/// How long a started, unused session is kept.
 pub const IDLE: Duration = Duration::from_secs(180);
-/// How long a search waits for a start already in flight.
 pub const WAIT_FOR_START: Duration = Duration::from_secs(30);
 
 struct Slot<T> {
-    /// Which model the warm session runs, so a settings change is not served
-    /// a session on the old model.
     key: Option<String>,
     ready: Option<(Instant, T)>,
     starting: bool,
-    /// Bumped whenever the slot is filled, so an expiry timer only clears
-    /// the session it was set for.
     generation: u64,
 }
 
@@ -48,8 +29,6 @@ impl<T: Send + 'static> Pool<T> {
         }
     }
 
-    /// Start a session for `key` in the background unless one is ready or
-    /// starting. Returns whether a start began.
     pub fn prewarm(
         self: &Arc<Self>,
         key: &str,
@@ -68,7 +47,6 @@ impl<T: Send + 'static> Pool<T> {
             }
             slot.starting = true;
             slot.key = Some(key.to_owned());
-            // Stopping a provider can block; never do it under the pool lock.
             slot.ready.take()
         };
         let pool = Arc::clone(self);
@@ -102,8 +80,6 @@ impl<T: Send + 'static> Pool<T> {
         true
     }
 
-    /// Take the warm session for `key`, waiting up to `wait` for a start in
-    /// flight. `None` means the caller starts its own.
     pub fn take(&self, key: &str, wait: Duration) -> Option<T> {
         let deadline = Instant::now() + wait;
         let mut slot = self.slot.lock().unwrap();
@@ -188,8 +164,6 @@ mod tests {
         impl Drop for Session {
             fn drop(&mut self) {
                 if let Some(pool) = self.0.upgrade() {
-                    // Another thread (the test's `take`) may hold the lock for a
-                    // moment; only a lock held by this thread never frees.
                     let deadline = Instant::now() + Duration::from_secs(5);
                     while pool.slot.try_lock().is_err() {
                         assert!(Instant::now() < deadline, "provider shutdown must not hold the slot lock");

@@ -1,4 +1,3 @@
-//! Build/preview authority. The model can draft; only the native client locks.
 use super::{
     personal::{self, Manifest},
     registry,
@@ -64,10 +63,6 @@ fn check_inventory(manifest: &Manifest, inventory: &Value) -> Result<(), BridgeE
     if inventory["status"] != "connected" {
         return Err(invalid("Connect the app's MCP server in this chat first"));
     }
-    // OpenCode reports a server's status and nothing about its tools. Such
-    // an app's tools are unverified: reads are held to Bridge's read words
-    // (checked in `personal::validate`) and every call to the courier's exact
-    // match. Only an inventory that says so explicitly skips this.
     if inventory["verified"] == false && inventory["tools"].is_null() {
         return Ok(());
     }
@@ -90,11 +85,6 @@ fn check_inventory(manifest: &Manifest, inventory: &Value) -> Result<(), BridgeE
     Ok(())
 }
 
-/// The server's real tools, for a chat that guessed a name: a chat on one
-/// agent cannot see the tools of a server another agent holds, so the
-/// refusal is how it learns them. Names and read/write only, capped.
-/// What the app is about, for putting a bundled server's matching
-/// connector first: its name, intent and the tools it guessed.
 fn listing_hint(manifest: &Manifest) -> String {
     let mut hint = format!("{} {}", manifest.name, manifest.intent);
     for tool in manifest.reads.iter().chain(&manifest.writes) {
@@ -106,8 +96,6 @@ fn listing_hint(manifest: &Manifest) -> String {
 
 fn tool_listing(tools: &[Value], hint: &str) -> String {
     const SHOWN: usize = 60;
-    // A bundled server (`<connector>.<tool>`) can hold hundreds of tools;
-    // the connector the app is about comes first, so it is never cut off.
     let mut ordered: Vec<&Value> = tools.iter().collect();
     ordered.sort_by_key(|tool| {
         let prefix = tool["name"].as_str().and_then(|name| name.split_once('.')).map(|(prefix, _)| prefix.to_lowercase());
@@ -117,9 +105,6 @@ fn tool_listing(tools: &[Value], hint: &str) -> String {
         .into_iter()
         .filter_map(|tool| {
             let name = tool["name"].as_str()?;
-            // What a draft may list it as: a read needs a read word and no
-            // write or destructive annotation, as `check_inventory` and
-            // `personal::validate` require.
             let read = super::personal::is_app_read_tool(name) && tool["readOnly"] != false && tool["destructive"] != true;
             let kind = if read { "read" } else { "write" };
             Some(format!("{name} ({kind})"))
@@ -138,7 +123,6 @@ pub fn create(core: &Arc<BridgeCore>, session: &str, args: Value) -> Result<Valu
     let mut manifest = Manifest {
         name: input.name,
         intent: input.intent,
-        // Replaced below by the connection the router finds the server on.
         harness: "claude".into(),
         account: None,
         cwd: None,
@@ -152,8 +136,6 @@ pub fn create(core: &Arc<BridgeCore>, session: &str, args: Value) -> Result<Valu
     if let Some(id) = &input.app_id {
         personal::validate_id(id).map_err(invalid)?;
     }
-    // The chat's own agent first, then the person's Claude Code and Codex
-    // logins: the app is bound to whichever has the server connected.
     let (connection, inventory) = router::choose(core, session, &manifest.server)?;
     check_inventory(&manifest, &inventory)?;
     manifest.harness = connection.harness;
@@ -182,7 +164,6 @@ fn store(
     now: DateTime<Utc>,
 ) -> Result<personal::Draft, BridgeError> {
     let tx = db.unchecked_transaction()?;
-    // Retain bindings only while a draft or its exact locked content exists.
     tx.execute("DELETE FROM personal_app_draft_sessions WHERE created_at < ?1
         AND NOT EXISTS(SELECT 1 FROM personal_app_versions v WHERE v.app_id=personal_app_draft_sessions.app_id AND v.content_hash=personal_app_draft_sessions.content_hash)", [(now - Duration::hours(24)).to_rfc3339()])?;
     let draft = personal::create_draft(&tx, app_id, manifest, now)?;
@@ -202,13 +183,10 @@ pub fn get(
 
 const APP_OFF: &str = "This app is turned off. Turn it on in the Store to use its preview";
 
-/// Whether the preview belongs to a locked app that is turned off. A draft
-/// for a new app has nothing locked under its id, so it is never off.
 fn app_off(db: &Db, app_id: &str) -> Result<bool, BridgeError> {
     Ok(personal::generation(db, app_id)?.is_some() && !registry::is_enabled(db, app_id)?)
 }
 
-/// The draft card's content and the connection it reads through.
 fn load(
     db: &Db,
     p: &GetPersonalAppDraftParams,
@@ -304,8 +282,6 @@ pub fn preview(
         },
         Utc::now(),
     )?;
-    // Off covers every surface of the app: the preview keeps its design and
-    // makes no call, live or simulated, until the app is on again.
     if draft.app_off {
         return Err(invalid(APP_OFF));
     }
@@ -500,8 +476,6 @@ mod tests {
 
     #[test]
     fn a_guessed_tool_name_is_answered_with_the_servers_real_tools() {
-        // A chat on one agent cannot see a server another agent holds; the
-        // refusal is how it learns the names, marked as it may list them.
         let inventory = json!({"status":"connected","tools":[
             {"name":"search_openai_docs","readOnly":true,"destructive":null},
             {"name":"fetch_openai_doc","readOnly":null,"destructive":null},
@@ -517,7 +491,6 @@ mod tests {
         let many: Vec<Value> = (0..70).map(|i| json!({"name": format!("get_{i}")})).collect();
         let error = check_inventory(&guessed, &json!({"status":"connected","tools":many})).unwrap_err().to_string();
         assert!(error.ends_with("get_59 (read) and 10 more"), "capped: {error}");
-        // A bundled server: the connector the app is about comes first.
         let mut bundle: Vec<Value> = (0..80).map(|i| json!({"name": format!("gmail.get_{i}")})).collect();
         bundle.push(json!({"name":"notion.search","readOnly":true}));
         let mut notion = manifest();
@@ -551,7 +524,6 @@ mod tests {
             assert!(!registry::is_enabled(&db, &locked.app_id).unwrap());
             (locked, revision)
         };
-        // The original locked preview and an unlocked revision of the app.
         for draft in [&locked, &revision] {
             let card = get(&core.db.lock().unwrap(), &params(draft), now).unwrap();
             assert!(card.app_off, "the design stays readable and says it is off");
@@ -582,7 +554,6 @@ mod tests {
             personal::lock(&db, &fresh.id, &fresh.content_hash, None, now).unwrap();
             registry::set_enabled(&db, &fresh.app_id, false, "t").unwrap();
             personal::delete(&db, &fresh.app_id).unwrap();
-            // The same id, made again and on: the old preview stays gone.
             let again = store(&db, "chat", Some(&fresh.app_id), &manifest(), now).unwrap();
             personal::lock(&db, &again.id, &again.content_hash, None, now).unwrap();
             assert!(registry::is_enabled(&db, &fresh.app_id).unwrap());
@@ -613,8 +584,6 @@ mod tests {
             preview(&core, &p).unwrap()["structuredContent"]["preview"],
             true
         );
-        // With no live chat a read needs a warm runtime, which the test core
-        // cannot start: it fails cleanly instead of running a model turn.
         p.tool = "slack_search_users".into();
         assert!(preview(&core, &p).is_err());
     }
@@ -686,8 +655,6 @@ mod tests {
             true
         );
         let calls = calls.lock().unwrap();
-        // Two drafting inventories, then the read rechecks the current
-        // inventory before it is sent.
         assert_eq!(calls.len(), 4);
         assert_eq!(calls[2]["kind"], "inventory");
         assert_eq!(calls[3]["kind"], "read");

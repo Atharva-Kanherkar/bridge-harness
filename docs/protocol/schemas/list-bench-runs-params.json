@@ -5,7 +5,6 @@
   "properties": {
     "workspaceId": {
       "default": null,
-      "description": "Runs with a task from this workspace's project. Every run when absent.",
       "type": [
         "string",
         "null"

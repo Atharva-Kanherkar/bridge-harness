@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// Organization insights (#1437, D5 and D6): who sees the panel, which scopes
-// they pick from, Generate now and its outcomes, and a bridge://insights link
-// choosing the scope without starting a run.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

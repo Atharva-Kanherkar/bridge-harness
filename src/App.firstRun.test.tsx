@@ -4,16 +4,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ManagedAgentStatus } from "./protocol/generated/protocol";
 
-// The first-run guide through the real App and the api layer's mock backend.
-// `?mockFirstRun` starts the mock empty, the way a new install starts, and the
-// flag is read when the api module loads, so every case loads App afresh.
-// `?mockFirstRun=plain` makes the default demo folder a plain folder and any
-// other folder a repository.
-//
-// Loading App afresh transforms its whole tree on a cold cache, which took
-// over five seconds on a loaded macOS runner. A test that times out keeps
-// running in the background and drives the next test's container, so one
-// slow load failed every case in the file: give each case room instead.
 vi.setConfig({ testTimeout: 30_000 });
 
 const ONBOARDING = "bridge.agent-onboarding.v1";
@@ -24,7 +14,6 @@ let container: HTMLDivElement | undefined;
 let root: Root | undefined;
 let store: Map<string, string>;
 let api: typeof import("./api");
-/** What the next folder picks answer, in order; the demo folder once empty. */
 let picks: string[] = [];
 
 const settle = (ms = 40) => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
@@ -110,17 +99,14 @@ async function chooseWorkMode(label: string) {
   await click(item);
 }
 
-/** Past the setup wizard, with the guide armed the way finishing it arms it. */
 const armed = { [ONBOARDING]: "complete", [FIRST_RUN]: "armed" };
 
-/** The guide's own "Add project", or the Projects list's once a folder exists. */
 async function addProject() {
   await click(button("Add project"), 80);
 }
 const newChat = () => click(byLabel("New Chat"), 80);
 const settingsButton = () => [...container!.querySelectorAll<HTMLButtonElement>("button")].find(item => item.getAttribute("aria-label")?.startsWith("Open settings for"));
 const leaveForSettings = () => click(settingsButton(), 80);
-/** No turn runs, so the guide stays on its review step. */
 const noTurns = () => vi.spyOn(api.bridgeApi, "submitInput").mockResolvedValue({ disposition: "startedNewTurn", interceptions: [] });
 const changesCallsFor = (spy: { mock: { calls: unknown[][] } }, sessionId: string) => spy.mock.calls.filter(call => call[0] === sessionId).length;
 const firstChatId = () => api.bridgeApi.state().then(state => state.sessions[0]?.id);
@@ -176,14 +162,12 @@ describe("the guide's first step", () => {
     await addProject();
     expect(guide()?.dataset.firstRunGuide).toBe("project");
     expect(guide()?.textContent).toContain("The folder project is not a Git repository. Bridge opened it, but an isolated worktree needs a Git repository.");
-    // One sentence in one flow element: the description is a flex column, so loose text and the name would stack.
     const notice = guide()?.querySelector("[data-slot=alert-description]");
     expect(notice?.childNodes).toHaveLength(1);
     expect(notice?.children).toHaveLength(1);
     expect(notice?.firstElementChild?.textContent).toBe("The folder project is not a Git repository. Bridge opened it, but an isolated worktree needs a Git repository.");
     const name = [...guide()!.querySelectorAll("span")].find(span => span.textContent === "project");
     expect(name?.className).toContain("text-foreground");
-    // The guide's own button is gone; the Projects list keeps the screen's one.
     expect(buttons("Add project")).toHaveLength(1);
     expect(document.activeElement, "focus goes to the composer once the guide's button is gone").toBe(composerField());
 
@@ -208,7 +192,6 @@ describe("the guide's first step", () => {
     expect(guide()?.dataset.firstRunGuide).toBe("project");
     expect(guide()?.textContent).toContain("The folder project is not a Git repository.");
     expect(guide()?.textContent).not.toContain("Added another-project.");
-    // The live region follows the guide back: no stale "Step 1 done".
     const live = container!.querySelector('[aria-live="polite"]')?.textContent;
     expect(live).not.toContain("Step 1 done");
     expect(live).toBe("The folder project is not a Git repository. An isolated worktree needs a Git repository.");
@@ -281,7 +264,6 @@ describe("the first chat's work mode", () => {
     await settle();
     await type(composerField()!, "keep these words");
 
-    // The Projects list's Add project; the default demo folder is plain here.
     await addProject();
     expect(guide()?.dataset.firstRunGuide).toBe("project");
     expect(guide()?.textContent).toContain("The folder project is not a Git repository.");
@@ -422,7 +404,6 @@ describe("the guide's changes poll", () => {
     await send(composerField()!);
     const id = (await firstChatId())!;
     const changes = vi.spyOn(api.bridgeApi, "sessionChanges");
-    // Faked before the poll starts, so its next ticks are under the test's clock.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await act(async () => byLabel("New Chat")!.click());
     await act(async () => { await vi.advanceTimersByTimeAsync(100); });

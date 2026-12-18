@@ -1,8 +1,3 @@
-//! The organization insight check on raw bytes: a digest, a zero byte, then
-//! the report a model wrote. Whatever arrives, the check never panics; a
-//! report it accepts checks the same again; a report it passes names only
-//! figures and `Person N` labels the digest holds and no email; and a figure
-//! the digest lacks, added to a passing report, is always refused.
 #![no_main]
 
 use bridge_core::org_insights::{check_report, has_email, judge_report, labels_in, numbers_in};

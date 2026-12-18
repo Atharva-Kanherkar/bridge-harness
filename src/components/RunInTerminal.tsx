@@ -5,11 +5,6 @@ import type { TerminalRunResult } from "../terminal/runQueue";
 import { friendlyError } from "../errors";
 import { Button } from "@/components/ui/button";
 
-// A shell block an agent wrote, run in the chat's own terminal with one
-// click. Only a host that owns a terminal provides the context: notes,
-// previews and worker feeds render the block with Copy alone.
-// Contract: testing/feat-run-in-terminal.md.
-
 export type RunInTerminal = (command: string) => Promise<TerminalRunResult>;
 
 export const RunInTerminalContext = createContext<RunInTerminal | null>(null);
@@ -19,7 +14,6 @@ const FAILED_MS = 3_000;
 
 type RunState = { kind: "idle" } | { kind: "running" } | { kind: "sent"; shell: string } | { kind: "failed"; message: string };
 
-/** The block's Run action, or nothing when this block cannot run here. */
 export function RunButton({ lang, body, closed }: { lang: string; body: string; closed: boolean }) {
   const run = useContext(RunInTerminalContext);
   const [state, setState] = useState<RunState>({ kind: "idle" });
@@ -30,7 +24,6 @@ export function RunButton({ lang, body, closed }: { lang: string; body: string; 
     return () => { live.current = false; window.clearTimeout(reset.current); };
   }, []);
 
-  // A fence still streaming is half a command: it never gets a Run.
   const command = run && closed ? commandFromFence(lang, body) : null;
   if (!run || command === null) return null;
 

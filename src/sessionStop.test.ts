@@ -110,7 +110,6 @@ it("keeps a Stop pressed during startup of a previously stopped chat until that 
   const next = stops.beginSend("a");
   let released = false;
   void next.ready!.then(() => { released = true; });
-  // The previous turn's `stopped` is not news about this request.
   stops.reconcile([session("a", "stopped")], new Set(["a"]));
   expect(stops.has("a")).toBe(true);
   starting.stopIfCancelled();
@@ -132,7 +131,6 @@ it("treats stopped as settlement once the chat has been seen live since Stop", (
   stops.request(session("a", "stopped"));
   stops.reconcile([session("a", "idle")], new Set(["a"]));
   starting.stopIfCancelled(); starting.finish();
-  // The interrupt never answers, but the durable state says the launch is stopped.
   stops.reconcile([session("a", "stopped")], new Set());
   expect(stops.has("a")).toBe(false);
 });

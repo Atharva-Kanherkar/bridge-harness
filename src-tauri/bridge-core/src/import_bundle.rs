@@ -1,17 +1,3 @@
-//! The transfer bundle: one format every import source converts into.
-//!
-//! Adapters (Claude Code, Codex, OpenCode, and the ADEs that wrap them) read
-//! their own storage and emit a [`TransferBundle`]. Nothing else. The
-//! [`resolve`] step merges bundles from several tools so one native session
-//! becomes one Bridge chat however many tools point at it, and [`lower`]
-//! turns the merged result into the existing [`ImportCandidate`] pipeline,
-//! which owns consent, the ledger, provenance and the atomic write.
-//!
-//! The three Bridge hierarchies stay separate here as everywhere else:
-//! projects and workspaces (the workspace tree), `parent_chat_key` and
-//! `agent_role` (the agent tree, always historical), and `entries` (the
-//! conversation tree of one chat).
-
 use crate::BridgeError;
 use crate::external_import::{
     content_hash, deterministic_identity, path_fingerprint, sanitize_import_payload,
@@ -23,14 +9,10 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
-/// The only bundle version this build reads. A newer bundle fails closed.
 pub const BUNDLE_VERSION: u32 = 1;
 
-/// Images bigger than this stay out of the stored chat and are reported.
 pub const MAX_INLINE_ATTACHMENT_BYTES: usize = 5 * 1024 * 1024;
 
-/// Tool output kept per call. The rest is cut with a visible marker so one
-/// enormous `cat` does not make a chat unloadable.
 pub const MAX_TOOL_OUTPUT_CHARS: usize = 20_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -72,7 +54,6 @@ impl TransferBundle {
         }
     }
 
-    /// Record something that did not come over, merging repeat categories.
     pub fn exclude(&mut self, category: &str, source_label: &str, count: u32, reason: &str) {
         if count == 0 {
             return;
@@ -95,7 +76,6 @@ impl TransferBundle {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BundleSource {
-    /// Stable tool id: `claude_code`, `codex`, `opencode`, `conductor`, `t3code`, `orca`, `superset`.
     pub tool: String,
     pub tool_version: Option<String>,
     pub schema_version: Option<String>,
@@ -131,7 +111,6 @@ pub struct BundleWorkspace {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeRef {
-    /// The harness that wrote the transcript: `claude`, `codex`, `opencode`, `cursor`.
     pub harness: String,
     pub session_id: String,
     pub config_root: Option<String>,
@@ -144,9 +123,6 @@ impl NativeRef {
     }
 }
 
-/// Where a chat's title came from, strongest first. A title the person typed
-/// in any tool beats one a tool generated, which beats the harness's own
-/// guess, which beats one Bridge derived from the first message.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum TitleSource {
@@ -159,9 +135,7 @@ pub enum TitleSource {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum EntriesSource {
-    /// Read from the harness that wrote the conversation.
     Native,
-    /// The wrapping tool's own copy, used when the native transcript is gone.
     ToolCopy,
     None,
 }
@@ -174,20 +148,16 @@ pub enum AgentRole {
     Subagent,
 }
 
-/// The other tool's transcript a copied chat came from.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportedFrom {
     pub source_ref: String,
-    /// Someone typed into the copy after it was made, so it holds turns the
-    /// original does not: never a mere duplicate of it.
     pub continued: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BundleChat {
-    /// Unique inside one bundle.
     pub key: String,
     pub workspace_key: Option<String>,
     pub cwd: Option<String>,
@@ -199,26 +169,17 @@ pub struct BundleChat {
     pub archived: bool,
     #[serde(default)]
     pub pinned: bool,
-    /// `claude`, `codex`, `opencode`, `cursor` or `other`.
     pub harness: String,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub native_ref: Option<NativeRef>,
     pub parent_chat_key: Option<String>,
-    /// The parent's native identity (`codex:<thread>`), for a parent read in
-    /// another import batch: the writer finds it in the store by that key.
     #[serde(default)]
     pub parent_native_key: Option<String>,
-    /// The chat this conversation was forked from (a conversation-tree branch,
-    /// not a delegated subagent): stays top-level with `fork_parent_session_id`.
     #[serde(default)]
     pub fork_parent_chat_key: Option<String>,
-    /// The fork parent's native identity (`codex:<thread>`), for a parent read
-    /// in another import batch.
     #[serde(default)]
     pub fork_parent_native_key: Option<String>,
-    /// Another tool's chat this one is a copy of (Codex's
-    /// `external_agent_session_imports.json`), so importing both is one chat.
     #[serde(default)]
     pub imported_from: Option<ImportedFrom>,
     pub agent_role: Option<AgentRole>,
@@ -227,15 +188,11 @@ pub struct BundleChat {
     pub entries: Vec<BundleEntry>,
     #[serde(default)]
     pub pull_requests: Vec<String>,
-    /// The identity an older version of this adapter recorded for the same
-    /// chat (its native key and content hash), so an upgrade recognises it.
     #[serde(default)]
     pub legacy_native_id: Option<String>,
     #[serde(default)]
     pub legacy_content_hash: Option<String>,
-    /// The file or row the chat was read from; provenance and identity key off it.
     pub source_ref: String,
-    /// A short, safe label for the report (never raw content).
     pub source_label: String,
 }
 
@@ -247,10 +204,8 @@ pub enum BundleEntryKind {
     AssistantMessage,
     #[serde(rename = "reasoning")]
     Reasoning,
-    /// A tool call with its result, merged into one row.
     #[serde(rename = "tool.call")]
     ToolCall,
-    /// The harness compacted the conversation here; `text` is its summary.
     #[serde(rename = "compaction.boundary")]
     CompactionBoundary,
 }
@@ -272,7 +227,6 @@ pub struct BundleEntry {
 pub enum ToolStatus {
     Completed,
     Failed,
-    /// The call has no recorded result (the session ended mid-call).
     Unknown,
 }
 
@@ -292,7 +246,6 @@ pub struct BundleTool {
 pub struct BundleAttachment {
     pub media_type: String,
     pub name: Option<String>,
-    /// Base64 bytes for images small enough to keep inline.
     pub data_base64: Option<String>,
     pub bytes: u64,
 }
@@ -301,7 +254,6 @@ pub struct BundleAttachment {
 #[serde(rename_all = "camelCase")]
 pub struct BundleMemory {
     pub key: String,
-    /// `global` or `project`.
     pub scope: String,
     pub project_key: Option<String>,
     pub kind: String,
@@ -322,7 +274,6 @@ pub struct BundleWarning {
 pub struct BundleSetup {
     pub key: String,
     pub kind: CandidateKind,
-    /// `global` or `project`.
     pub scope: String,
     pub project_key: Option<String>,
     pub name: String,
@@ -353,8 +304,6 @@ pub struct BundleExclusion {
     pub reason: String,
 }
 
-/// One source that pointed at a merged chat, with the identity an older
-/// adapter version recorded for it (so any copy can match an earlier import).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Contributor {
     pub tool: String,
@@ -374,14 +323,11 @@ impl Contributor {
     }
 }
 
-/// One chat after merging, with every source that pointed at it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedChat {
-    /// `harness:sessionId` when the chat has a native session, else `tool:key`.
     pub identity: String,
     pub chat: BundleChat,
     pub primary: BundleSource,
-    /// Every `(tool, source_ref)` that contributed, primary first.
     pub contributors: Vec<Contributor>,
     pub parent_identity: Option<String>,
     pub fork_parent_identity: Option<String>,
@@ -392,7 +338,6 @@ pub struct ResolvedImport {
     pub sources: Vec<BundleSource>,
     pub projects: Vec<BundleProject>,
     pub workspaces: Vec<BundleWorkspace>,
-    /// Parents always come before their children.
     pub chats: Vec<ResolvedChat>,
     pub memories: Vec<(BundleSource, BundleMemory)>,
     pub setup: Vec<(BundleSource, BundleSetup)>,
@@ -401,8 +346,6 @@ pub struct ResolvedImport {
     pub excluded: Vec<BundleExclusion>,
 }
 
-/// Lexical normalization for paths that may no longer exist: resolves `.`
-/// and `..` and trailing slashes, and uses the real path when it exists.
 pub fn normalize_path(raw: &str) -> String {
     let path = Path::new(raw);
     if let Ok(real) = path.canonicalize() {
@@ -446,8 +389,6 @@ fn entry_count_for_merge(chat: &BundleChat) -> (u8, usize) {
     (rank, chat.entries.len())
 }
 
-/// Merge `incoming` into `existing`. Entries are never interleaved: the whole
-/// list comes from one source, native over a tool's copy, longer on a tie.
 fn merge_chat(existing: &mut ResolvedChat, incoming: BundleChat, incoming_source: &BundleSource) {
     existing
         .contributors
@@ -507,7 +448,6 @@ fn merge_chat(existing: &mut ResolvedChat, incoming: BundleChat, incoming_source
     }
 }
 
-/// Merge every bundle into one import. Fails closed on an unknown bundle version.
 pub fn resolve(bundles: Vec<TransferBundle>) -> Result<ResolvedImport, BridgeError> {
     let mut resolver = Resolver::default();
     for bundle in bundles {
@@ -516,23 +456,18 @@ pub fn resolve(bundles: Vec<TransferBundle>) -> Result<ResolvedImport, BridgeErr
     Ok(resolver.finish())
 }
 
-/// The state `resolve` keeps while it folds bundles together.
 #[derive(Default)]
 struct Resolver {
     out: ResolvedImport,
     chat_index: HashMap<String, usize>,
-    /// (tool, bundle chat key) -> identity, for parent links.
     local_identity: HashMap<(String, String), String>,
-    /// (tool, child identity, parent key in that tool's bundle).
     pending_parent: Vec<(String, String, String)>,
-    /// (tool, fork identity, fork parent key in that tool's bundle).
     pending_fork_parent: Vec<(String, String, String)>,
     workspace_by_path: HashMap<String, usize>,
     workspace_key_map: HashMap<(String, String), String>,
     project_by_root: HashMap<String, usize>,
     project_key_map: HashMap<(String, String), String>,
     memory_seen: HashSet<(String, Option<String>, String)>,
-    /// (kind, name, scope, project, body hash): one item per project.
     setup_seen: HashSet<(String, String, String, Option<String>, String)>,
     preference_seen: HashSet<String>,
 }
@@ -688,8 +623,6 @@ impl Resolver {
         preferences: Vec<BundlePreference>,
     ) {
         for mut memory in memories {
-            // Deduplicate by the real destination project: two tools can both
-            // call unrelated projects "1".
             memory.project_key = memory
                 .project_key
                 .and_then(|key| self.project_key_map.get(&(tool.to_owned(), key)).cloned());
@@ -735,8 +668,6 @@ impl Resolver {
     fn finish(mut self) -> ResolvedImport {
         for (tool, child_identity, parent_key) in std::mem::take(&mut self.pending_parent) {
             let found = self.local_identity.get(&(tool.clone(), parent_key)).cloned();
-            // Not in this batch: a parent named by its native identity is
-            // found in the store when the chat is written.
             let by_native = || {
                 self.chat_index
                     .get(&child_identity)
@@ -848,14 +779,12 @@ fn order_parents_first(chats: &mut Vec<ResolvedChat>) {
         }
         remaining = rest;
         if remaining.len() == before {
-            // Unreachable after cycle breaking; keep everything rather than loop.
             ordered.append(&mut remaining);
         }
     }
     *chats = ordered;
 }
 
-/// Human name for a source tool, for badges and the report.
 pub fn tool_label(tool: &str) -> &str {
     match tool {
         "claude_code" => "Claude Code",
@@ -878,8 +807,6 @@ fn truncate_chars(text: &str, limit: usize) -> (String, bool) {
     (kept, true)
 }
 
-/// Lower one bundle entry to the message shape `external_import` stores.
-/// Returns `None` (and counts it) when the entry has nothing to show.
 fn lower_entry(
     entry: &BundleEntry,
     sequence: usize,
@@ -896,8 +823,6 @@ fn lower_entry(
     }
 }
 
-/// The size of the bytes a base64 string encodes: the cap is on the image,
-/// not on its encoding, which is a third larger.
 fn decoded_len(base64: &str) -> usize {
     let trimmed = base64.trim_end();
     let padding = trimmed.bytes().rev().take_while(|byte| *byte == b'=').count().min(2);
@@ -998,8 +923,6 @@ fn lower_tool(
         "input": tool.input,
     });
     if let Some(output) = tool.output.as_deref() {
-        // Redact first: a detector that needs both ends of a secret (a PEM
-        // block) cannot see a secret the cap has already cut in half.
         let (redacted, _) = sanitize_import_payload(&Value::String(output.to_owned()));
         let (kept, cut) = truncate_chars(redacted.as_str().unwrap_or_default(), MAX_TOOL_OUTPUT_CHARS);
         data["aggregatedOutput"] = Value::String(if cut {
@@ -1025,9 +948,6 @@ fn lower_tool(
     }))
 }
 
-/// The harness compacted its own context here. Stored the way live chats
-/// record it (`context.compacted`, drawn as "Context compacted"), never as a
-/// Bridge checkpoint, which is a different fact.
 fn lower_compaction(entry: &BundleEntry, sequence: usize, harness: &str) -> Value {
     let summary = entry.text.clone().filter(|text| !text.trim().is_empty());
     let mut data = json!({ "harness": harness });
@@ -1118,8 +1038,6 @@ fn build_candidate(
     }
 }
 
-/// What lowering produced: candidates for the existing pipeline, plus what did
-/// not come over, for the report.
 #[derive(Debug, Clone, Default)]
 pub struct LoweredImport {
     pub candidates: Vec<ImportCandidate>,
@@ -1127,10 +1045,6 @@ pub struct LoweredImport {
     pub diagnostics: Vec<ImportDiagnostic>,
 }
 
-/// Turn a resolved import into candidates. Chats come out parents first, and a
-/// child carries its parent's candidate id so the writer can link them.
-/// A chat's entries as stored messages, numbered from 1, with anything left
-/// out counted against the chat's label.
 fn lower_messages(chat: &BundleChat, out: &mut LoweredImport) -> Vec<Value> {
     let mut excluded: BTreeMap<&'static str, u32> = BTreeMap::new();
     let messages: Vec<Value> = chat
@@ -1167,8 +1081,6 @@ fn chat_payload(
         .imported_from
         .as_ref()
         .map(|copy| path_fingerprint(Path::new(&normalize_path(&copy.source_ref))));
-    // What the conversation says, independent of which tool delivered it:
-    // the same session through Conductor and through Claude Code compares equal.
     let transcript_hash = content_hash(&Value::Array(messages.clone()));
     let mut payload = json!({
         "messages": messages,
@@ -1191,8 +1103,6 @@ fn chat_payload(
         "effort": chat.effort,
         "agentRole": chat.agent_role,
         "parentCandidateId": parent_candidate,
-        // When the parent is skipped (already imported, or changed), the
-        // writer finds its existing chat through its native identity.
         "parentNativeKey": resolved_chat.parent_identity,
         "legacyNativeId": chat.legacy_native_id,
         "legacyContentHash": chat.legacy_content_hash,
@@ -1220,8 +1130,6 @@ fn chat_payload(
     payload
 }
 
-/// Lower one resolved chat into a conversation candidate, or count it as
-/// excluded when nothing in it can be shown.
 fn lower_chat(
     resolved_chat: &ResolvedChat,
     workspace_by_key: &HashMap<&str, &BundleWorkspace>,
@@ -1292,13 +1200,11 @@ fn lower_chat(
     );
     candidate.created_at = chat.created_at.clone();
     candidate.updated_at = chat.updated_at.clone();
-    // The payload was redacted above; the hint must be the same redacted value.
     candidate.project_hint = candidate.normalized_payload["cwd"].as_str().map(str::to_owned);
     candidate_by_identity.insert(resolved_chat.identity.clone(), candidate.candidate_id.clone());
     out.candidates.push(candidate);
 }
 
-/// Lower memories, setup and preferences: each becomes one inert candidate.
 fn lower_items(resolved: &ResolvedImport, out: &mut LoweredImport) {
     for (source, memory) in &resolved.memories {
         if memory.body.trim().is_empty() {

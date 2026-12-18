@@ -1,9 +1,6 @@
-// Adapted from Orca's pane-webgl-renderer.ts at f2d5711b2d32e9f11277cd63805c76b0b5f9ddf7.
-// Copyright (c) 2026 Lovecast Inc. MIT; see THIRD_PARTY_NOTICES.md.
 import type { Terminal } from "@xterm/xterm";
 import { WebglAddon } from "@xterm/addon-webgl";
 
-// Inactive tabs unmount presentation, retaining zero hidden GPU contexts.
 const MAX_CONTEXTS = 8;
 let contexts = 0;
 
@@ -20,7 +17,7 @@ export function attachWebgl(terminal: Terminal, refit: () => void): () => void {
         renderer?._gl?.getExtension("WEBGL_lose_context")?.loseContext();
         if (renderer?._canvas) { renderer._canvas.width = 0; renderer._canvas.height = 0; }
         addon.dispose();
-      } catch { /* A failed GPU context must still fall back to DOM. */ }
+      } catch { }
       addon = null;
     }
     if (counted) { contexts--; counted = false; }

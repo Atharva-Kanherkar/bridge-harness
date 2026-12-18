@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "ArtifactStorageItem": {
-      "description": "One key of a block's state.",
       "properties": {
         "key": {
           "type": "string"
@@ -25,7 +24,6 @@
       "type": "object"
     }
   },
-  "description": "A page of keys; `cursor` asks for the next one, `null` when there is none.",
   "properties": {
     "cursor": {
       "type": [

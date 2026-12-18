@@ -1,6 +1,3 @@
-// The desktop's design tokens (src/index.css on the Mac), light and dark, so
-// the phone reads as the same product.
-
 export type Palette = {
   background: string
   card: string

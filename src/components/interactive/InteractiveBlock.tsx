@@ -1,19 +1,3 @@
-/**
- * An HTML block that runs (A9, `docs/artifacts.md` D10).
- *
- * The block's frame has `sandbox="allow-scripts"` and nothing else: an
- * opaque origin with no cookies, storage or parent page. It holds the relay
- * (`shared/interactive/frame.ts`): on the web, the `bridge-sandbox` Worker's
- * `/frame/v1`, whose policy is a response header; in Bridge, the same relay
- * as a srcdoc document with the policy as a meta tag.
- *
- * The host listens on `window` for one thing only: the relay's `ready`,
- * from this frame's own window. It answers once, with the block's document
- * and one end of a `MessageChannel`, and stops listening. From then on every
- * request comes on its port, so another frame on the page cannot speak for
- * the block. `rpc.ts` checks and answers each request.
- */
-
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -25,10 +9,8 @@ import { appDocument, isJsonRpc, startAppHost, type AppHooks, type AppHost } fro
 import { answer, type BlockFile, type BlockStorage, type HostHooks } from "./rpc";
 import { widgetDocument, type FrameTheme } from "./widget";
 
-/** Where the relay comes from: the sandbox Worker's origin, or Bridge's srcdoc shell. */
 export type BlockFrame = { origin: string } | "local";
 
-/** Whether this reader already agreed to share on this block, kept per surface. */
 export interface SharedConsent {
   given(): boolean;
   remember(): void;
@@ -39,17 +21,13 @@ interface Props {
   blockId: string;
   frame: BlockFrame;
   storage: BlockStorage;
-  /** Asked before the first `shared` write; null when nobody needs asking (the owner). */
   consent: SharedConsent | null;
   theme: "light" | "dark";
-  /** Saves a file the block offered; the browser's download by default. */
   save?: (file: BlockFile) => Promise<boolean>;
-  /** An app block's view and its MCP Apps host; absent for an HTML block, which can never call a tool. */
   app?: AppHooks;
   className?: string;
 }
 
-/** How long the relay has to say it is ready before the block shows it could not start. */
 export const START_TIMEOUT_MS = 15_000;
 
 export const SHARE_PROMPT = "Other people with access to this page will see what you save here.";
@@ -73,7 +51,6 @@ function sizeLabel(bytes: number): string {
 
 export function InteractiveBlock(props: Props) {
   const relay = props.frame === "local" ? null : props.frame.origin;
-  // A new document, block or relay is a new frame: nothing carries over.
   return <BlockFrameView key={`${relay ?? "local"}\n${props.blockId}\n${props.app ? "app" : "html"}\n${props.app?.view ?? props.html}`} relay={relay} {...props} />;
 }
 
@@ -82,7 +59,6 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
   const port = useRef<MessagePort | null>(null);
   const [height, setHeight] = useState(120);
   const [failed, setFailed] = useState(false);
-  // Hidden until the relay has the theme, so it never paints a backdrop in the wrong scheme.
   const [started, setStarted] = useState(false);
   const [asking, setAsking] = useState(false);
   const [offer, setOffer] = useState<BlockFile | null>(null);
@@ -130,7 +106,6 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
       },
       offerDownload: file =>
         new Promise<boolean>(resolve => {
-          // One offer at a time: a newer one replaces the one on screen.
           offerWaiter.current?.(false);
           offerWaiter.current = resolve;
           setOffer(file);
@@ -138,7 +113,6 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
       resize: setHeight,
     };
     const initial: FrameTheme = { theme: latest.current.theme, variables: styleVariables(node) };
-    // An app block's host must listen before its view loads; an HTML block has none.
     const hostReady: Promise<AppHost | null> | null = isApp
       ? startAppHost({
           post: message => { if (live) channel.port1.postMessage(message); },
@@ -161,7 +135,6 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
       if (isJsonRpc(event.data)) {
         if (isApp) appHost.current?.deliver(event.data);
         else {
-          // An HTML block has no MCP host: a request is refused, never run.
           const request = event.data as { id?: unknown; method?: unknown };
           if (live && (typeof request.id === "number" || typeof request.id === "string") && typeof request.method === "string") {
             channel.port1.postMessage({ jsonrpc: "2.0", id: request.id, error: { code: -32601, message: "HTML blocks cannot call tools" } });
@@ -187,12 +160,10 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
         clearTimeout(timer);
         const now: FrameTheme = { theme: latest.current.theme, variables: styleVariables(node) };
         const document = isApp ? appDocument(view, now) : widgetDocument(view, now);
-        // The relay's origin is opaque, so "*"; the port goes to this frame's window only.
         target.postMessage({ type: "bridge-frame-init", v: FRAME_VERSION, html: document, title: `Interactive block ${blockId}`, theme: now.theme }, "*", [channel.port2]);
         port.current = channel.port1;
         setStarted(true);
       };
-      // An HTML block starts at once; an app block once its host listens.
       if (!isApp) start(null);
       else void hostReady?.then(start, () => undefined);
     };

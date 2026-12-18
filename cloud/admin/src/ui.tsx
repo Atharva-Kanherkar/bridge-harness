@@ -16,7 +16,6 @@ import { ApiError } from "./api";
 import { GENERIC_MESSAGE } from "./errors";
 import { navigate } from "./router";
 
-/** A refusal or failure in words. */
 export function wordsFor(error: unknown): string {
   return error instanceof ApiError ? error.message : GENERIC_MESSAGE;
 }
@@ -30,7 +29,6 @@ export function Notice({ error, tone = "error" }: { error: unknown; tone?: "erro
   );
 }
 
-/** A screen's title and the one line under it. */
 export function Heading({
   id,
   title,
@@ -55,7 +53,6 @@ export function Heading({
   );
 }
 
-/** Asks before something that cannot be taken back, then runs it once. */
 export function ConfirmDialog({
   open,
   title,
@@ -75,7 +72,6 @@ export function ConfirmDialog({
   confirmLabel: string;
   destructive?: boolean;
   busy?: boolean;
-  /** Holds the confirm button until something in `children` is done, such as typing a word. */
   confirmDisabled?: boolean;
   error?: unknown;
   children?: ReactNode;
@@ -120,7 +116,6 @@ export const ROLE_LABELS: Record<string, string> = {
   member: "Member",
 };
 
-/** A link inside the console: a real `href`, opened in place unless a modifier asks for a new tab. */
 export function AppLink({ href, className, children }: { href: string; className?: string; children: ReactNode }) {
   return (
     <a

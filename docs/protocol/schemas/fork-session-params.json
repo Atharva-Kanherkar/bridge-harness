@@ -9,7 +9,6 @@
       "type": "string"
     }
   },
-  "description": "`sessions/fork_session`'s request: branch a session's conversation at an entry into a new, independent session that begins with the parent's history up to that point. The parent is never modified.",
   "properties": {
     "entryId": {
       "type": "string"
@@ -22,11 +21,9 @@
         {
           "type": "null"
         }
-      ],
-      "description": "Inherits the parent's harness when omitted."
+      ]
     },
     "model": {
-      "description": "Inherits the parent's model when omitted.",
       "type": [
         "string",
         "null"
@@ -42,7 +39,6 @@
       ]
     },
     "worktreePolicy": {
-      "description": "`\"shared\"` — both sessions work the same repo path (default). `\"new\"` — the fork gets its own Git worktree and branch.",
       "type": "string"
     }
   },

@@ -1,9 +1,3 @@
-//! Claude Code source adapter for the shared external-import pipeline.
-//!
-//! Discovery is deliberately filesystem-only and requires explicit roots.
-//! Documented Markdown/configuration surfaces are stable; auto memory and
-//! transcripts are parsed only when the caller supplies the named schema gate.
-
 use crate::external_import::{
     canonicalize_approved_path, content_hash, deterministic_identity, sanitize_import_payload,
     source_now, validate_schema_version, CandidateKind, DiscoveredArtifact, DiscoveryRequest,
@@ -24,8 +18,6 @@ pub const PROVIDER: &str = "claude_code";
 pub const ADAPTER_VERSION: &str = "2";
 pub const AUTO_MEMORY_GATE: &str = "claude-auto-memory-v1";
 pub const TRANSCRIPT_GATE: &str = "claude-jsonl-v2";
-/// The gate the v1 reader wrote into its payloads; kept so v2 can recompute
-/// a v1 import's identity exactly.
 const LEGACY_TRANSCRIPT_GATE: &str = "claude-jsonl-v1";
 pub const SETTINGS_GATE: &str = "claude-settings-v1";
 const MAX_SOURCE_BYTES: u64 = 10 * 1024 * 1024;
@@ -34,9 +26,6 @@ const MAX_DISCOVERY_DEPTH: usize = 20;
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ClaudeCodeImporter;
 
-/// The only format versions this adapter build can actually parse, keyed by
-/// gate id. `preview()`'s schema-version gate checks a candidate's declared
-/// version against this map — never against anything a wire caller supplied.
 fn supported_format_versions() -> std::collections::BTreeMap<String, String> {
     std::collections::BTreeMap::from([
         (AUTO_MEMORY_GATE.to_string(), AUTO_MEMORY_GATE.to_string()),
@@ -46,9 +35,6 @@ fn supported_format_versions() -> std::collections::BTreeMap<String, String> {
 }
 
 impl ClaudeCodeImporter {
-    /// Discovery that knows this machine's config homes up front. A folder
-    /// detection found is a config home whatever its layout, even before
-    /// Claude Code has saved a project in it.
     pub fn discover_with_homes(
         &self,
         request: &DiscoveryRequest,
@@ -110,8 +96,6 @@ impl ClaudeCodeImporter {
         }
         artifacts.sort_by(|left, right| left.source_label.cmp(&right.source_label));
         artifacts.dedup_by(|left, right| left.canonical_source_ref == right.canonical_source_ref);
-        // The review list shows each chat by title and folder; read only the
-        // first and last few KiB of each transcript for that.
         for artifact in artifacts
             .iter_mut()
             .filter(|artifact| artifact.kind == CandidateKind::Conversation)
@@ -124,10 +108,6 @@ impl ClaudeCodeImporter {
             artifact.started_at = peek.started_at;
         }
         Ok(DiscoveryResult {
-            // Opaque server-side cache key: the caller can no longer hand-build
-            // a `DiscoveryResult` at `preview`/`commit` time and have it
-            // accepted, because those calls look this id up in the daemon's own
-            // discovery cache instead of trusting a client-supplied blob.
             discovery_id: format!("disc_{}", uuid::Uuid::new_v4().simple()),
             provider: PROVIDER.into(),
             approved_roots: approved_roots
@@ -135,11 +115,6 @@ impl ClaudeCodeImporter {
                 .map(|path| path.to_string_lossy().into_owned())
                 .collect(),
             source_version: request.source_version.clone(),
-            // The set of format versions *this adapter build* can parse, not
-            // whatever the caller claims — the wire request's `format_versions`
-            // is intentionally not read here. Echoing it back would make the
-            // schema-version gate in `preview()` compare the caller's claim
-            // against itself, which can never fail closed.
             format_versions: supported_format_versions(),
             artifacts,
             diagnostics,
@@ -174,10 +149,6 @@ impl ExternalHarnessImporter for ClaudeCodeImporter {
             .partition(|artifact| artifact.kind == CandidateKind::Conversation);
         candidates.extend(preview_conversations(&approved_roots, &conversations, discovery)?);
         for artifact in others {
-            // Each artifact previews independently: one unreadable file, one
-            // unsupported record inside a transcript that turned out to carry
-            // nothing else, or one schema-gate rejection must not blank out
-            // every other artifact the caller selected in the same batch.
             match preview_one_artifact(&approved_roots, artifact, discovery) {
                 Ok(items) => candidates.extend(items),
                 Err(error) => {
@@ -327,12 +298,6 @@ fn preview_one_artifact(
     })
 }
 
-/// A diagnostic-only stand-in for an artifact whose preview failed — an
-/// unreadable file, a rejected schema gate, or (most commonly) a transcript
-/// that, after skipping every record type Bridge does not carry into
-/// history, had nothing importable left. `validate_candidate_integrity`
-/// refuses to commit a `CandidateKind::Unsupported` candidate, so this can
-/// only ever surface as information in the preview list.
 fn unsupported_candidate(
     artifact: &DiscoveredArtifact,
     discovery: &DiscoveryResult,
@@ -400,12 +365,6 @@ fn canonical_roots(roots: &[String]) -> Result<Vec<PathBuf>, BridgeError> {
     Ok(canonical)
 }
 
-/// A Claude config home, whatever it is called (`~/.claude`, or the folder
-/// `CLAUDE_CONFIG_DIR` or an account names). A folder this machine uses as a
-/// config home is one by identity, even before Claude Code has saved a
-/// project in it. Any other folder is recognised by its layout: a
-/// `projects/` folder of Claude's project folders, which are named after a
-/// path with `/` written as `-`, so they start with `-`.
 fn is_claude_home(root: &Path, known_homes: &[PathBuf]) -> bool {
     if known_homes.iter().any(|home| home == root)
         || root.file_name().and_then(|name| name.to_str()) == Some(".claude")
@@ -555,8 +514,6 @@ fn discover_root(
     Ok(())
 }
 
-/// A session's own transcript is `projects/<slug>/<session>.jsonl`. Files
-/// under `<session>/subagents/` belong to that session and are read with it.
 fn is_session_transcript(path: &Path) -> bool {
     path.extension().and_then(|part| part.to_str()) == Some("jsonl")
         && !path
@@ -569,10 +526,6 @@ fn is_session_transcript(path: &Path) -> bool {
             .is_some_and(|name| name == "projects")
 }
 
-/// The identity the v1 reader recorded for this transcript: its first
-/// message id, and its content hash recomputed by the retained v1 reader.
-/// v1 refused files over 10 MB, so a file that has grown past that since it
-/// was imported keeps its key but has no comparable hash: it has changed.
 fn legacy_identity(
     approved_roots: &[PathBuf],
     artifact: &DiscoveredArtifact,
@@ -586,8 +539,6 @@ fn legacy_identity(
     Some((v1.source_native_id?, Some(v1.content_hash)))
 }
 
-/// The key v1 gave a transcript: the id of the first record it accepted as a
-/// message, found by streaming, with v1's own record rules.
 fn v1_first_message_id(path: &Path) -> Option<String> {
     use std::io::BufRead;
     let file = fs::File::open(path).ok()?;
@@ -613,13 +564,6 @@ fn v1_first_message_id(path: &Path) -> Option<String> {
     None
 }
 
-/// Every selected transcript, read at full fidelity into one transfer bundle,
-/// merged and lowered to candidates. A transcript that cannot be read becomes
-/// a diagnostic-only candidate; the others still import.
-/// Read one selected transcript and its subagents, after the path and the
-/// schema gate check out.
-/// One chat among the selected transcripts: its file and its native session
-/// (or bundle key). A file can hold several chats: inline subagents.
 type ChatKey = (String, String);
 
 fn chat_key(chat: &crate::import_bundle::BundleChat) -> ChatKey {
@@ -631,7 +575,6 @@ fn chat_key(chat: &crate::import_bundle::BundleChat) -> ChatKey {
     (chat.source_ref.clone(), id)
 }
 
-/// The same key for a lowered candidate, whose native id is the session id or key.
 fn candidate_key(candidate: &ImportCandidate) -> ChatKey {
     (
         candidate.source.canonical_source_ref.clone(),
@@ -668,7 +611,6 @@ fn subagent_failure_diagnostic(failure: &transcript::ChildFailure) -> ImportDiag
     }
 }
 
-/// One diagnostic per kind of record the reader skipped, with its count.
 fn skipped_diagnostics(item: &transcript::ParsedTranscript) -> Vec<ImportDiagnostic> {
     item.skipped
         .0
@@ -684,8 +626,6 @@ fn skipped_diagnostics(item: &transcript::ParsedTranscript) -> Vec<ImportDiagnos
         .collect()
 }
 
-/// Put each thing lowering left out on the chat it came from, or on a
-/// diagnostic-only stand-in when the whole chat was left out.
 fn attach_exclusions(
     out: &mut Vec<ImportCandidate>,
     excluded: Vec<crate::import_bundle::BundleExclusion>,
@@ -757,8 +697,6 @@ fn preview_conversations(
                             item.chat.legacy_content_hash = content_hash;
                         }
                     }
-                    // An inline subagent shares its parent's file: key by the
-                    // chat itself and add, so neither overwrites the other.
                     skipped_by_ref.entry(chat_key(&item.chat)).or_default().extend(skipped_diagnostics(&item));
                     ref_by_label.insert(item.chat.source_label.clone(), chat_key(&item.chat));
                     bundle.chats.push(item.chat);
@@ -1031,11 +969,6 @@ fn mcp_candidates(
         .collect()
 }
 
-/// Real Claude Code transcripts interleave `user`/`assistant` turns with
-/// bookkeeping records Bridge has no destination for. These are expected,
-/// documented shapes (`session_titles.rs` already treats `summary` and
-/// `custom-title` as normal Claude output) — skipped silently, not treated as
-/// an anomaly worth a diagnostic.
 fn is_ignorable_transcript_record(record_type: &str) -> bool {
     matches!(
         record_type,
@@ -1173,11 +1106,6 @@ fn preview_transcript(
     Ok(result)
 }
 
-/// Parses one `user`/`assistant` transcript record into its imported message
-/// shape. Anything malformed about this *specific* record — a missing id or
-/// timestamp, an unparsable timestamp, a role that disagrees with the record
-/// type — is recorded in `skipped` and the record is dropped, rather than
-/// failing the whole transcript over one bad line.
 fn parse_transcript_record(
     object: &Map<String, Value>,
     record_type: &str,
@@ -1223,11 +1151,6 @@ fn parse_transcript_record(
     ))
 }
 
-/// Content blocks Bridge does not carry into imported text — reasoning
-/// traces and inline images are known, expected shapes in a real transcript,
-/// dropped rather than surfaced as an anomaly. Anything else unrecognized is
-/// dropped too, but counted, so one exotic block does not cost the whole
-/// message.
 fn parse_message_content(
     content: Option<&Value>,
     role: &str,
@@ -1282,13 +1205,6 @@ fn candidate(
 ) -> Result<ImportCandidate, BridgeError> {
     let (safe_payload, redaction_summary) = sanitize_import_payload(&payload);
     let hash = content_hash(&safe_payload);
-    // `canonical_source_ref` (below) is already the file's stable absolute
-    // path, so identity only needs a native suffix to disambiguate multiple
-    // candidates carved out of one file (e.g. several MCP servers in one
-    // `.mcp.json`). Falling back to the root-relative `source_label` here
-    // would make identity depend on which approved root the user picked,
-    // breaking dedup and revision detection for the same file re-approved
-    // under a different root.
     let source_native_id = native_suffix.map(str::to_owned);
     let schema_version = artifact
         .required_schema_gate
@@ -1384,19 +1300,12 @@ fn unsupported_diagnostic(
     }
 }
 
-/// What a background import reads, in the order it reads them: setup first,
-/// then every transcript by project folder. Built from file listings and
-/// sizes only; no transcript is opened. Chats Claude Code ran in the OS temp
-/// folder are background runs: counted, and left out. Claude Code's memory
-/// files are not imported: Claude Code in Bridge keeps reading them itself.
 pub struct JobWork {
     pub roots: Vec<PathBuf>,
     pub artifacts: Vec<DiscoveredArtifact>,
     pub left_out: u64,
 }
 
-/// The order a job reads in, and its resume cursor: setup and memories, then
-/// transcripts, each by path.
 pub fn job_key(artifact: &DiscoveredArtifact) -> String {
     let rank = u8::from(artifact.kind == CandidateKind::Conversation);
     format!("{rank}:{}", artifact.canonical_source_ref)
@@ -1425,11 +1334,6 @@ pub fn job_work(roots: &[PathBuf]) -> Result<JobWork, BridgeError> {
     })
 }
 
-/// The job's work for named sessions only (T3 Code knows its threads'
-/// sessions by id): each one's own transcript, `<root>/projects/<slug>/<session>.jsonl`.
-/// Folders are listed but only the named files are opened, so this stays
-/// fast however many chats Claude Code holds. Background runs are left out
-/// as in [`job_work`].
 pub fn job_work_for_sessions(roots: &[PathBuf], sessions: &HashSet<&str>) -> Result<JobWork, BridgeError> {
     let mut artifacts = Vec::new();
     for root in roots {
@@ -1463,14 +1367,8 @@ pub fn job_work_for_sessions(roots: &[PathBuf], sessions: &HashSet<&str>) -> Res
     Ok(JobWork { roots: roots.to_vec(), artifacts, left_out: 0 })
 }
 
-/// [`job_work_for_sessions`] for every transcript whose chat ran in a folder
-/// `wanted` accepts, instead of by id. Only project folders named after a
-/// folder under one of `prefixes` (Claude Code's slug for it) are opened, and
-/// only their transcripts' first few KiB are read to learn the folder.
-/// `wanted` decides alone which folders count: temporary ones included.
 pub fn job_work_in_folders(roots: &[PathBuf], prefixes: &[PathBuf], wanted: &dyn Fn(&str) -> bool) -> Result<JobWork, BridgeError> {
     let slugs: Vec<String> = prefixes.iter().map(|prefix| crate::import_placement::claude_slug(prefix)).collect();
-    // Claude Code shortens a long folder's name, so those are read anyway.
     let maybe = |name: &str| name.len() > 180 || slugs.iter().any(|slug| name == slug || name.strip_prefix(slug.as_str()).is_some_and(|rest| rest.starts_with('-')));
     let mut artifacts = Vec::new();
     for root in roots {
@@ -1506,7 +1404,6 @@ pub fn job_work_in_folders(roots: &[PathBuf], prefixes: &[PathBuf], wanted: &dyn
     Ok(JobWork { roots: roots.to_vec(), artifacts, left_out: 0 })
 }
 
-/// A discovery holding one batch of a job's work, for preview and commit.
 pub fn job_discovery(roots: &[PathBuf], artifacts: Vec<DiscoveredArtifact>) -> DiscoveryResult {
     DiscoveryResult {
         discovery_id: format!("job_{}", uuid::Uuid::new_v4().simple()),
@@ -1520,29 +1417,21 @@ pub fn job_discovery(roots: &[PathBuf], artifacts: Vec<DiscoveredArtifact>) -> D
     }
 }
 
-/// The folder a transcript's chat ran in, from its first few KiB.
 pub fn transcript_folder(path: &Path) -> Option<String> {
     transcript::peek_session(path).cwd
 }
 
-/// Where this daemon's Claude Code keeps its config: the home folder and
-/// `CLAUDE_CONFIG_DIR`. Detection and discovery both read it from here, so a
-/// folder detection advertises is one discovery treats as a config home.
 pub fn claude_env() -> Option<(PathBuf, Option<PathBuf>)> {
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
     Some((home, std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from)))
 }
 
-/// The config homes detection reports on this machine.
 pub fn machine_config_roots() -> Vec<PathBuf> {
     claude_env()
         .map(|(home, config_dir)| config_roots(&home, config_dir.as_deref(), &[]))
         .unwrap_or_default()
 }
 
-/// Every Claude Code config folder on this machine: `~/.claude`, the folder
-/// named by `CLAUDE_CONFIG_DIR`, and each provider account's folder. Missing
-/// folders are left out and the same folder reached twice is listed once.
 pub fn config_roots(home: &Path, config_dir_env: Option<&Path>, account_homes: &[PathBuf]) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     let mut roots = Vec::new();
@@ -1603,8 +1492,6 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures/import/claude/v2/demo")
     }
 
-    /// A real Claude Code 2.1.325 session (sanitized): an Explore subagent,
-    /// signature-only thinking, tool calls, a failing read and an image result.
     #[test]
     fn a_real_session_imports_with_its_subagent_tools_thinking_and_image() {
         let root = tempfile::tempdir().unwrap();
@@ -1639,7 +1526,6 @@ mod tests {
         assert_eq!((harness.as_str(), label.as_str(), cwd.as_deref()), ("claude", "Imported from Claude Code", Some("/work/invoice-app")));
         let child_title: String = db.query_row("SELECT title FROM sessions WHERE parent_session_id IS NOT NULL", [], |r| r.get(0)).unwrap();
         assert!(child_title.starts_with("Explore: "), "{child_title}");
-        // Parity: every item the reader saw is a stored entry.
         let main_path = PathBuf::from(&conversations[0].canonical_source_ref);
         let read = transcript::read_session(&main_path, "x", &[claude.canonicalize().unwrap()]).unwrap().chats;
         let expected: i64 = read.iter().map(|item| item.chat.entries.len() as i64).sum();
@@ -1655,8 +1541,6 @@ mod tests {
         for kind in ["user.message", "tool.completed", "assistant.message"] {
             assert!(kinds.iter().any(|k| k == kind), "{kind} missing from {kinds:?}");
         }
-        // Claude Code 2.1.325 keeps thinking as an empty, signature-only block:
-        // there is no text to show, so none is imported (and none is invented).
         assert!(!kinds.iter().any(|k| k == "reasoning"));
         let golden_path = fixture_v2().join("golden-kinds.txt");
         let actual = kinds.join("\n") + "\n";
@@ -1666,7 +1550,6 @@ mod tests {
         assert_eq!(fs::read_to_string(&golden_path).unwrap(), actual, "entry sequence drifted from the golden file");
         let image_read: i64 = db.query_row("SELECT COUNT(*) FROM session_entries WHERE kind='tool.completed' AND payload LIKE '%[image]%'", [], |r| r.get(0)).unwrap();
         assert!(image_read >= 1, "the logo read keeps an [image] marker");
-        // Idempotent: the same import again writes nothing.
         let again = crate::external_import::commit_import(&db, &normalized, &plan).unwrap();
         assert_eq!((again.imported, again.skipped), (0, 2));
     }
@@ -1702,7 +1585,6 @@ mod tests {
         fs::create_dir_all(&subagents).unwrap();
         std::os::unix::fs::symlink(outside.join("private.jsonl"), subagents.join("agent-private.jsonl")).unwrap();
         std::os::unix::fs::symlink(outside.join("private.meta.json"), subagents.join("agent-private.meta.json")).unwrap();
-        // An inside child whose meta escapes: the transcript is read, the meta is not.
         write(&subagents.join("agent-inside.jsonl"), &session_lines("sess-1", "inside child"));
         std::os::unix::fs::symlink(outside.join("private.meta.json"), subagents.join("agent-inside.meta.json")).unwrap();
         let preview = preview_all(&claude);
@@ -1758,18 +1640,15 @@ mod tests {
         let path = claude.join("projects/p/sess-1.jsonl");
         write(&path, &session_lines("sess-1", "imported by the old reader"));
         let db = crate::store::open(Path::new(":memory:")).unwrap();
-        // What the v1 reader wrote: one chat keyed by its first message.
         let discovery = ClaudeCodeImporter.discover(&request(&claude)).unwrap();
         let artifact = discovery.artifacts.iter().find(|a| a.kind == CandidateKind::Conversation).unwrap().clone();
         let v1 = preview_transcript(&path.canonicalize().unwrap(), &artifact, &discovery).unwrap();
         assert_eq!(commit_all(&db, &[v1]).imported, 1);
-        // The same file through v2 is recognised, and the native mapping is filled in.
         let v2: Vec<_> = preview_all(&claude).into_iter().filter(|c| c.kind == CandidateKind::Conversation).collect();
         let again = commit_all(&db, &v2);
         assert_eq!((again.imported, again.skipped), (0, 1), "{again:?}");
         let mapped: i64 = db.query_row("SELECT COUNT(*) FROM import_native_sessions WHERE native_key='claude:sess-1'", [], |r| r.get(0)).unwrap();
         assert_eq!(mapped, 1);
-        // A changed file asks first instead of importing a second chat.
         let root = tempfile::tempdir().unwrap();
         let claude = root.path().join(".claude");
         let path = claude.join("projects/p/sess-2.jsonl");
@@ -1787,7 +1666,6 @@ mod tests {
         assert_eq!((changed.imported, changed.changed), (0, 1), "{changed:?}");
     }
 
-    /// Import `path` with the retained v1 reader, as an earlier Bridge did.
     fn import_with_v1(db: &rusqlite::Connection, claude: &Path, path: &Path) -> crate::external_import::ImportCommit {
         let discovery = ClaudeCodeImporter.discover(&request(claude)).unwrap();
         let canonical = path.canonicalize().unwrap();
@@ -1808,7 +1686,6 @@ mod tests {
         write(&path, &session_lines("sess-big", "small when v1 imported it"));
         let db = crate::store::open(Path::new(":memory:")).unwrap();
         assert_eq!(import_with_v1(&db, &claude, &path).imported, 1);
-        // Claude keeps appending: the file passes the 10 MiB v1 limit.
         let long = json!({"type":"assistant","uuid":"later","sessionId":"sess-big","timestamp":"2026-11-02T10:00:00Z","message":{"role":"assistant","content":[{"type":"text","text":"x".repeat(MAX_SOURCE_BYTES as usize + 1024)}]}}).to_string();
         std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(format!("\n{long}").as_bytes()).unwrap();
         assert!(fs::metadata(&path).unwrap().len() > MAX_SOURCE_BYTES);
@@ -1825,7 +1702,6 @@ mod tests {
         write(&claude.join("projects/a/sess-twin.jsonl"), &lines);
         write(&claude.join("projects/b/sess-twin.jsonl"), &lines);
         let db = crate::store::open(Path::new(":memory:")).unwrap();
-        // v1 imported the copy in b; v2 resolves both and makes a the primary.
         assert_eq!(import_with_v1(&db, &claude, &claude.join("projects/b/sess-twin.jsonl")).imported, 1);
         let v2: Vec<_> = preview_all(&claude).into_iter().filter(|c| c.kind == CandidateKind::Conversation).collect();
         assert_eq!(v2.len(), 1, "the two copies resolve to one chat");
@@ -1844,7 +1720,6 @@ mod tests {
         let db = crate::store::open(Path::new(":memory:")).unwrap();
         assert_eq!(import_with_v1(&db, &claude, &path).imported, 1);
         let existing: String = db.query_row("SELECT id FROM sessions WHERE kind='imported'", [], |r| r.get(0)).unwrap();
-        // The parent grows and gains a subagent.
         let later = json!({"type":"user","uuid":"later","sessionId":"sess-parent","timestamp":"2026-11-02T10:00:00Z","message":{"role":"user","content":"spawn a helper"}}).to_string();
         std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(format!("\n{later}").as_bytes()).unwrap();
         write(&claude.join("projects/p/sess-parent/subagents/agent-h.jsonl"), &session_lines("sess-parent", "helper task"));
@@ -1887,7 +1762,6 @@ mod tests {
         let found = crate::import_sources::detect(home.path(), Some(&custom), &[]);
         let claude = &found[0];
         assert_eq!(claude.counts.chats, 1, "detection counts the custom folder's chat");
-        // Review discovers exactly what detection counted, from the same roots.
         let request = DiscoveryRequest {
             provider: PROVIDER.into(),
             approved_roots: claude.roots.clone(),
@@ -1902,9 +1776,6 @@ mod tests {
         assert_eq!(kinds.iter().filter(|k| ***k == CandidateKind::Memory).count(), 1, "{kinds:?}");
     }
 
-    /// A config folder detection found, before Claude Code has saved a
-    /// project in it (no `projects/`, then an empty one): review lists the
-    /// setup items detection counted.
     #[test]
     fn a_detected_config_home_with_only_setup_is_listed() {
         let home = tempfile::tempdir().unwrap();
@@ -1933,8 +1804,6 @@ mod tests {
         }
     }
 
-    /// Only the folders this machine uses as config homes are trusted by
-    /// identity: an unrelated folder with the same files is still a project.
     #[test]
     fn an_unrelated_folder_is_not_a_config_home_by_identity() {
         let root = tempfile::tempdir().unwrap();
@@ -2076,7 +1945,6 @@ mod tests {
         let messages = preview[0].normalized_payload["messages"]
             .as_array()
             .unwrap();
-        // v2 keeps the tool call and its result, between the two user turns.
         assert_eq!(messages.len(), 4);
         assert_eq!(messages[0]["role"], "user");
         assert_eq!(messages[1]["role"], "assistant");
@@ -2109,9 +1977,6 @@ mod tests {
                 .iter()
                 .find(|item| item.kind == CandidateKind::Conversation)
                 .unwrap();
-            // The batch itself still succeeds — this artifact just surfaces
-            // as an uncommittable, diagnostic-only candidate instead of
-            // aborting every other selected artifact.
             let preview = ClaudeCodeImporter
                 .preview(
                     &discovery,
@@ -2125,9 +1990,6 @@ mod tests {
         }
     }
 
-    /// A duplicate source message id drops the second occurrence with a
-    /// diagnostic rather than failing the whole transcript: one repeated line
-    /// in an otherwise-good export should not cost every other message in it.
     #[test]
     fn duplicate_source_id_drops_the_repeat_and_keeps_the_rest() {
         let root = tempfile::tempdir().unwrap();
@@ -2159,10 +2021,6 @@ mod tests {
             .any(|diagnostic| diagnostic.message.contains("duplicate_source_id")));
     }
 
-    /// The reviewer's core complaint: a real transcript interleaves
-    /// `user`/`assistant` turns with metadata records (`ai-title`, `system`,
-    /// ...) and messages carrying `thinking`/`image` blocks. None of that
-    /// should abort the import — only the unsupported pieces are dropped.
     #[test]
     fn tolerates_interleaved_metadata_records_and_unsupported_content_blocks() {
         let root = tempfile::tempdir().unwrap();
@@ -2205,9 +2063,6 @@ mod tests {
             .unwrap();
         assert_eq!(preview.len(), 1);
         let messages = preview[0].normalized_payload["messages"].as_array().unwrap();
-        // v2 imports thinking as a reasoning entry, the way Claude Code showed
-        // it; an image block from the assistant is not a shape Claude writes,
-        // so it is counted and dropped.
         assert_eq!(messages.len(), 3);
         assert_eq!(messages[1]["kind"], "reasoning");
         assert_eq!(messages[1]["text"], "reasoning that must not leak");
@@ -2279,12 +2134,6 @@ mod tests {
             &claude.join("projects/demo/session.jsonl"),
             include_str!("../../../testing/fixtures/import/claude/transcripts/simple.jsonl"),
         );
-        // `discover()` stamps `format_versions` from this build's own known-
-        // supported map — a wire caller cannot influence it (that tautology is
-        // exactly what let a forged discovery bypass the gate before). To
-        // simulate a future artifact gated on a version this build never
-        // learned about, mutate the *returned* discovery rather than the
-        // request.
         let mut discovery = ClaudeCodeImporter.discover(&request(&claude)).unwrap();
         discovery
             .format_versions
@@ -2294,10 +2143,6 @@ mod tests {
             .iter()
             .find(|item| item.kind == CandidateKind::Conversation)
             .unwrap();
-        // A rejected artifact no longer aborts the whole preview batch — it
-        // surfaces as a diagnostic-only, uncommittable candidate instead, so
-        // one gate rejection cannot blank out everything else selected in the
-        // same call.
         let preview = ClaudeCodeImporter
             .preview(
                 &discovery,

@@ -1,55 +1,28 @@
 import type { OrgPolicy } from "./directory";
 
-/**
- * An organization's policy as admins set it and devices read it. It is
- * stored in `organizations.policy` beside internal keys (`pending_invites`,
- * `team_share_approval`) that are never shown or overwritten through it.
- *
- * It governs the owners inside the organization: the org owner, its teams,
- * and the personal owner of each person it manages. A guest's own owner has
- * no `org_id` and is never governed. A missing key reads as its default,
- * which allows everything.
- */
 export interface PublicPolicy {
   version: 1;
-  /** Collections that may sync into governed owners; `null` allows all. */
   collections_allowed: string[] | null;
-  /** `off` keeps `memory` out of a managed person's own owner. */
   about_me_memory: "allowed" | "off";
-  /** `off` keeps everything out of a managed person's own owner. */
   personal_sync: "allowed" | "off";
-  /** Default for teams that have no `share_requires_approval` of their own. */
   share_needs_team_admin: boolean;
-  /** How much of a managed person's agent work is recorded. Off by default. */
   telemetry_level: TelemetryLevel;
-  /** Repositories levels 2 to 4 apply in; `null` is every one. Level 1 is never scoped. */
   telemetry_scope: TelemetryScope;
-  /** What a member may see beyond their own usage. */
   telemetry_member_visibility: "own" | "team_totals" | "org_totals";
-  /** Who may read prompts and transcripts. */
   telemetry_content_readers: "org_admins" | "org_and_team_admins";
-  /** Days recorded telemetry is kept. */
   telemetry_retention_days: number;
-  /** Whether a person may delete their own recorded agent work (#1436). Off by default. */
   telemetry_self_delete: boolean;
-  /** `off` refuses creating, sharing, publishing and web reads of artifacts. */
   artifacts: "on" | "off";
-  /** Who an artifact may be shared with beyond its own space. */
   artifact_audiences: ArtifactAudience[];
-  /** Whether an artifact may invite an email outside the organization. */
   artifact_people_outside_org: boolean;
-  /** When an agent's publish asks first: `ask` asks only when it widens. */
   artifact_agent_publish: "ask" | "always_ask" | "allowed" | "off";
-  /** Agent comments on artifacts (A8). */
   artifact_agent_comments: "off" | "owner_approve" | "page_only";
 }
 
 export type ArtifactAudience = "people" | "team" | "organization" | "public_link";
 export const ARTIFACT_AUDIENCES: readonly ArtifactAudience[] = ["people", "team", "organization", "public_link"];
-/** An organization's default: everything inside it, nothing outside. */
 export const DEFAULT_ARTIFACT_AUDIENCES: readonly ArtifactAudience[] = ["people", "team", "organization"];
 
-/** The artifact keys; a change to any bumps `organizations.policy_epoch`. */
 export const ARTIFACT_KEYS = [
   "artifacts",
   "artifact_audiences",
@@ -58,25 +31,17 @@ export const ARTIFACT_KEYS = [
   "artifact_agent_comments",
 ] as const;
 
-/**
- * 0 Off, 1 Usage, 2 Activity, 3 Prompts, 4 Transcripts. Each level records
- * everything the one below it does.
- */
 export type TelemetryLevel = 0 | 1 | 2 | 3 | 4;
 export const TELEMETRY_LEVELS: readonly TelemetryLevel[] = [0, 1, 2, 3, 4];
 
 export interface TelemetryScope {
-  /** `owner/name` globs, lowercased; `null` is every repository. */
   repositories: string[] | null;
 }
 
 export const TELEMETRY_RETENTION = { min: 30, max: 730, default: 180 } as const;
-/** Most repository globs a scope takes. */
 export const MAX_SCOPE_REPOSITORIES = 50;
-/** One side of a repository glob: GitHub's owner and name characters, plus `*`. */
 export const REPOSITORY_GLOB_SIDE = /^[a-z0-9._*-]{1,100}$/;
 
-/** The keys a `PATCH` may change. */
 export const POLICY_KEYS = [
   "collections_allowed",
   "about_me_memory",
@@ -91,7 +56,6 @@ export const POLICY_KEYS = [
   ...ARTIFACT_KEYS,
 ] as const;
 
-/** The keys that govern agent telemetry; a change to any is audited as `policy.telemetry_changed`. */
 export const TELEMETRY_KEYS = [
   "telemetry_level",
   "telemetry_scope",
@@ -109,7 +73,6 @@ function isTelemetryLevel(value: unknown): value is TelemetryLevel {
   return typeof value === "number" && (TELEMETRY_LEVELS as readonly number[]).includes(value);
 }
 
-/** A glob is `owner/name`: one `/`, each side 1 to 100 allowed characters, no `**`. */
 export function isRepositoryGlob(value: string): boolean {
   const sides = value.split("/");
   return (
@@ -119,11 +82,6 @@ export function isRepositoryGlob(value: string): boolean {
   );
 }
 
-/**
- * The stored scope. Absent is every repository, the default; anything stored
- * that is not a valid scope reads as no repository, so a damaged value never
- * widens what is recorded.
- */
 function storedScope(raw: unknown): TelemetryScope {
   if (raw === undefined) return { repositories: null };
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { repositories: [] };
@@ -139,10 +97,6 @@ function storedScope(raw: unknown): TelemetryScope {
   return { repositories: [] };
 }
 
-/**
- * A stored artifact key: absent reads as its default, anything malformed as
- * its narrowest value, so a damaged policy never widens who sees a page.
- */
 function storedAudiences(raw: unknown): ArtifactAudience[] {
   if (raw === undefined) return [...DEFAULT_ARTIFACT_AUDIENCES];
   if (!Array.isArray(raw) || !raw.every((item) => (ARTIFACT_AUDIENCES as readonly unknown[]).includes(item))) return [];
@@ -154,7 +108,6 @@ function storedChoice<T extends string>(raw: unknown, allowed: readonly T[], fal
   return (allowed as readonly unknown[]).includes(raw) ? (raw as T) : narrowest;
 }
 
-/** The public view of a stored policy, every default filled in. */
 export function publicPolicy(stored: OrgPolicy): PublicPolicy {
   const allowed = stored.collections_allowed;
   return {
@@ -197,7 +150,6 @@ export function publicPolicy(stored: OrgPolicy): PublicPolicy {
   };
 }
 
-/** Only the artifact keys of a policy. */
 export function artifactPart(policy: PublicPolicy): Pick<PublicPolicy, (typeof ARTIFACT_KEYS)[number]> {
   return Object.fromEntries(ARTIFACT_KEYS.map((key) => [key, policy[key]])) as Pick<
     PublicPolicy,
@@ -205,22 +157,16 @@ export function artifactPart(policy: PublicPolicy): Pick<PublicPolicy, (typeof A
   >;
 }
 
-/** Only the telemetry keys of a policy, for the audit row's before and after. */
 export function telemetryPart(policy: PublicPolicy): Pick<PublicPolicy, TelemetryKey> {
   return Object.fromEntries(TELEMETRY_KEYS.map((key) => [key, policy[key]])) as Pick<PublicPolicy, TelemetryKey>;
 }
 
-/** Only the keys that are not telemetry, for the `policy.update` row. */
 export function nonTelemetryPart(policy: PublicPolicy): Omit<PublicPolicy, TelemetryKey> {
   const out: Record<string, unknown> = { ...policy };
   for (const key of TELEMETRY_KEYS) delete out[key];
   return out as Omit<PublicPolicy, TelemetryKey>;
 }
 
-/**
- * A team's own telemetry ceiling: the most it records, whatever the
- * organization says. `null` when it follows the organization.
- */
 export function teamTelemetryCeiling(stored: OrgPolicy, teamOwnerId: string): TelemetryLevel | null {
   const own = stored.team_telemetry_level?.[teamOwnerId];
   return isTelemetryLevel(own) ? own : null;
@@ -228,17 +174,9 @@ export function teamTelemetryCeiling(stored: OrgPolicy, teamOwnerId: string): Te
 
 export interface EffectiveTelemetry {
   level: TelemetryLevel;
-  /** Repositories levels 2 to 4 apply in; `null` is every one. */
   repositories: string[] | null;
 }
 
-/**
- * What is recorded for one person in one organization: the organization's
- * level, lowered by the ceiling of every team in `teamIds`. Callers pass the
- * person's teams and the teams those sit in, so a parent's ceiling covers its
- * sub-teams. A person the organization does not manage (a guest) is never
- * recorded.
- */
 export function effectiveTelemetry(
   stored: OrgPolicy,
   teamIds: Iterable<string>,
@@ -261,10 +199,6 @@ function sidePattern(side: string): string {
     .join("[^/]*");
 }
 
-/**
- * Whether `repository` (`owner/name`, any case) falls in `globs`. `null`
- * takes every repository; a missing repository is in no list.
- */
 export function repositoryMatches(globs: readonly string[] | null, repository: string | null | undefined): boolean {
   if (globs === null) return true;
   if (!repository) return false;
@@ -280,24 +214,13 @@ export function samePolicy(a: PublicPolicy, b: PublicPolicy): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-/**
- * Whether sharing into a team needs its team admin: the team's own setting
- * when it has one, else the organization's default.
- */
 export function teamShareNeedsAdmin(stored: OrgPolicy, teamOwnerId: string): boolean {
   const own = stored.team_share_approval?.[teamOwnerId];
   return typeof own === "boolean" ? own : publicPolicy(stored).share_needs_team_admin;
 }
 
-/** Why a policy keeps a change out of an owner. */
 export type PolicyRefusal = "policy_personal_sync" | "policy_collections_allowed" | "policy_about_me_memory";
 
-/**
- * Whether `policy` keeps `collection` out of an owner of `kind` inside the
- * organization. Pass `null` for an owner outside any organization (a guest's
- * own owner): nothing is refused. A personal owner inside an organization is
- * a managed person's own owner.
- */
 export function policyRefusal(
   policy: PublicPolicy | null,
   kind: "person" | "team" | "org",
@@ -313,7 +236,6 @@ export function policyRefusal(
   return null;
 }
 
-/** Whether `policy` could keep anything at all out of an owner of `kind`. */
 export function policyRestricts(policy: PublicPolicy, kind: "person" | "team" | "org"): boolean {
   if (policy.collections_allowed) return true;
   return kind === "person" && (policy.personal_sync === "off" || policy.about_me_memory === "off");

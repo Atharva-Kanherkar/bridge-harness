@@ -1,19 +1,3 @@
-//! Editable copies of pages shared with this person (artifacts A5b,
-//! `docs/artifacts.md`).
-//!
-//! An `editor` or `owner` who opens a shared page that is in none of this
-//! install's own spaces gets a copy in the one `shared` space. The copy syncs
-//! its one room when it is opened and while it stays open (Notes calls
-//! [`sync`] every 15 s while the window is focused), never through the
-//! owner's feed. In the background a pass sends a copy's unsent edits and
-//! keeps pinned copies (at most 25) in step every 5 minutes; an unpinned copy
-//! nobody edited costs no request at all.
-//!
-//! When access ends (`404` or `403` from the artifact or its room, or a role
-//! below `editor`), an organization's page is wiped from this Mac and a
-//! person's page is locked read only, so unsent edits can still be saved as a
-//! personal copy.
-
 use std::sync::Arc;
 
 use bridge_protocol::messages as wire;
@@ -32,11 +16,8 @@ use crate::notes::service::{CreatePage, NotesService, PERSON};
 use crate::runtime::BridgeCore;
 use crate::BridgeError;
 
-/// Pinned copies per Mac.
 pub(crate) const MAX_PINNED: i64 = 25;
-/// How often a pass pulls a pinned copy.
 pub(crate) const PINNED_EVERY_SECS: i64 = 5 * 60;
-/// At most this many copies are asked about per `shared_with_me` list.
 pub(crate) const UNLISTED_CHECKS: usize = 10;
 
 const PIN_LIMIT: &str = "You can keep up to 25 shared pages offline. Unpin one first.";
@@ -48,7 +29,6 @@ const UNREACHABLE: &str = "Bridge could not reach Bridge Cloud to open this page
 const EMPTY: &str = "This shared page has nothing in it yet.";
 const SIGN_IN: &str = "Sign in to Bridge to open pages shared with you.";
 
-/// A copy in the `shared` space, as `page_sync` records it.
 #[derive(Debug, Clone)]
 struct Mirror {
     page_id: String,
@@ -110,8 +90,6 @@ fn answer(artifact_id: &str, mirror: &Mirror, role: wire::ArtifactRole, state: w
     }
 }
 
-/// The role a copy answers with when Cloud could not say: only an editor or
-/// an owner ever gets a copy, and a locked one can only be read.
 fn last_role(mirror: &Mirror) -> wire::ArtifactRole {
     if mirror.revoked {
         wire::ArtifactRole::Viewer
@@ -128,8 +106,6 @@ fn changed(core: &BridgeCore, artifact_id: &str, page_id: &str) {
     }));
 }
 
-/// Access to a copy's page ended: wipe an organization's page, lock a
-/// person's. Answers whether the copy was wiped.
 fn end_access(core: &BridgeCore, mirror: &Mirror) -> std::result::Result<bool, BridgeError> {
     let wiped = if mirror.org_id.is_some() {
         core.notes.remove_mirror(&mirror.page_id)?;
@@ -148,7 +124,6 @@ fn end_access(core: &BridgeCore, mirror: &Mirror) -> std::result::Result<bool, B
     Ok(wiped)
 }
 
-/// What one `sync` answers once access has ended.
 fn ended(core: &BridgeCore, artifact_id: &str, mirror: &Mirror) -> Result<wire::SharedPage> {
     if end_access(core, mirror)? {
         return Err(invalid(WIPED));
@@ -157,12 +132,9 @@ fn ended(core: &BridgeCore, artifact_id: &str, mirror: &Mirror) -> Result<wire::
     Ok(answer(artifact_id, &locked, wire::ArtifactRole::Viewer, wire::SharedPageState::Revoked))
 }
 
-/// The artifact as the caller sees it now.
 enum Fetched {
     Artifact(Box<wire::Artifact>),
-    /// `404`: no such artifact for this person any more.
     Gone,
-    /// No answer from Bridge Cloud.
     Offline,
 }
 
@@ -170,7 +142,6 @@ fn fetch(cloud: &mut Cloud<'_>, id: &str) -> Result<Fetched> {
     let path = format!("/v1/artifacts/{id}");
     let call = |session: &mut Session<'_>| session.call(|client, token, device| client.json_call(Method::GET, &path, token, device, None));
     let mut answer = call(&mut cloud.session);
-    // A Mac that never synced opens shared pages too: register it once.
     if matches!(&answer, Ok(Err(refusal)) if refusal.status == 403 && refusal.code == "device_not_registered") {
         match cloud.session.me() {
             Ok(_) => answer = call(&mut cloud.session),
@@ -184,7 +155,6 @@ fn fetch(cloud: &mut Cloud<'_>, id: &str) -> Result<Fetched> {
             Ok(Fetched::Artifact(Box::new(parse(value.get("artifact"))?)))
         }
         Ok(Err(refusal)) if refusal.status == 404 => Ok(Fetched::Gone),
-        // The cloud's own trouble (5xx, or 429): keep working on the copy.
         Ok(Err(refusal)) if refusal.status >= 500 || refusal.status == 429 => Ok(Fetched::Offline),
         Ok(Err(refusal)) => Err(refused(&refusal, 0)),
         Err(CallError::Unreachable | CallError::TimedOut | CallError::Server(_)) => Ok(Fetched::Offline),
@@ -196,16 +166,11 @@ fn editable(role: wire::ArtifactRole) -> bool {
     matches!(role, wire::ArtifactRole::Editor | wire::ArtifactRole::Owner)
 }
 
-// ---------------------------------------------------------------- sync
-
 pub fn sync(core: &Arc<BridgeCore>, params: &wire::SyncSharedPageParams) -> Result<wire::SharedPage> {
     let (config, auth) = open(core)?;
     sync_with(&reach(core, &config, &auth), params)
 }
 
-/// Open a shared page for editing: its page when it lives in one of this
-/// install's own spaces, else its copy in the `shared` space, brought up to
-/// date with at most one push and one pull of that page's room.
 pub(crate) fn sync_with(at: &Reach<'_>, params: &wire::SyncSharedPageParams) -> Result<wire::SharedPage> {
     let id = artifact_id(&params.artifact_id)?.to_owned();
     let notes = &at.core.notes;
@@ -273,7 +238,6 @@ pub(crate) fn sync_with(at: &Reach<'_>, params: &wire::SyncSharedPageParams) -> 
                 return Err(invalid(GONE));
             }
             if let Some((_, error)) = pushed.page_errors.iter().chain(&pulled.page_errors).find(|(page, _)| page == &artifact.page_id) {
-                // The copy stays usable; the next sync tries again.
                 eprintln!("[shared pages] {}: {error}", artifact.page_id);
             }
         }
@@ -295,8 +259,6 @@ pub(crate) fn sync_with(at: &Reach<'_>, params: &wire::SyncSharedPageParams) -> 
     }
 }
 
-/// A sync row for a copy that never got a page (its room was empty or out of
-/// reach) would hide nothing but would linger: drop it.
 fn forget_empty(notes: &NotesService, page_id: &str) -> Result<()> {
     notes.with_db(|db| {
         db.execute(
@@ -308,8 +270,6 @@ fn forget_empty(notes: &NotesService, page_id: &str) -> Result<()> {
     })?;
     Ok(())
 }
-
-// ---------------------------------------------------------------- pin, remove, copy
 
 pub fn pin(core: &Arc<BridgeCore>, params: &wire::PinSharedPageParams) -> Result<wire::SharedPage> {
     pin_with(core, params)
@@ -346,15 +306,11 @@ pub fn copy(core: &Arc<BridgeCore>, params: &wire::CopySharedPageParams) -> Resu
     copy_with(core, params)
 }
 
-/// A new personal page from a copy's text as it is on this Mac, unsent edits
-/// included, with every image it shows stored in the personal space. It has
-/// no link back.
 pub(crate) fn copy_with(core: &BridgeCore, params: &wire::CopySharedPageParams) -> Result<wire::CopySharedPageResult> {
     let notes = &core.notes;
     let mirror = by_page(notes, &params.page_id)?.ok_or_else(|| invalid(NOT_A_COPY))?;
     let page = notes.read(&mirror.page_id)?;
     let space: String = notes.with_db(|db| Ok(db.query_row("SELECT space_id FROM pages WHERE id=?1", params![mirror.page_id], |row| row.get(0))?))?;
-    // Every image first, so a missing one leaves no page behind.
     let mut names = Vec::new();
     for (hash, ext) in asset_refs(&page.markdown) {
         let stored: Option<(String, Vec<u8>, Option<String>)> = notes.with_db(|db| {
@@ -384,19 +340,10 @@ pub(crate) fn copy_with(core: &BridgeCore, params: &wire::CopySharedPageParams) 
     Ok(wire::CopySharedPageResult { page_id: note.id })
 }
 
-// ---------------------------------------------------------------- background
-
-/// Whether a pass has any copy to send or pull, so a quick pass with no
-/// owner spaces still runs for them.
 pub(crate) fn has_work(notes: &NotesService, now: DateTime<Utc>) -> std::result::Result<bool, BridgeError> {
     Ok(!due(notes, now)?.is_empty())
 }
 
-/// A complete `shared_with_me` list that no longer names a copy's artifact:
-/// ask Cloud about that one (one metadata request, never a page room) and end
-/// access if it is gone or no longer editable. So a copy nobody opens or pins
-/// still leaves this Mac once its access ends. Best effort: any trouble
-/// leaves the copy for the next list, open or pass.
 pub(super) fn check_unlisted(core: &BridgeCore, cloud: &mut Cloud<'_>, listed: &[&str]) {
     let copies = core.notes.with_db(|db| {
         let mut statement = db.prepare(&format!(
@@ -421,8 +368,6 @@ pub(super) fn check_unlisted(core: &BridgeCore, cloud: &mut Cloud<'_>, listed: &
     }
 }
 
-/// Copies a pass touches: those with edits this Mac has not sent, and pinned
-/// ones not pulled for 5 minutes. Locked copies never.
 fn due(notes: &NotesService, now: DateTime<Utc>) -> std::result::Result<Vec<(Mirror, String, bool, bool)>, BridgeError> {
     let stale = (now - Duration::seconds(PINNED_EVERY_SECS)).to_rfc3339();
     let device = notes.device().to_owned();
@@ -443,8 +388,6 @@ fn due(notes: &NotesService, now: DateTime<Utc>) -> std::result::Result<Vec<(Mir
     })
 }
 
-/// A pass's work on copies: send unsent edits, pull pinned copies that are
-/// due, and end access where the room refused. Answers whether anything moved.
 pub(crate) fn sync_due(core: &BridgeCore, cloud: &mut dyn PageCloud, now: DateTime<Utc>) -> std::result::Result<bool, CallError> {
     let local = |error: BridgeError| {
         eprintln!("[shared pages] local error: {error}");

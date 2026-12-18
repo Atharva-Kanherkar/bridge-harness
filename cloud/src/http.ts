@@ -1,11 +1,8 @@
-/** A request the API refuses on purpose. `code` is the stable, loggable reason. */
 export class HttpError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
-    /** Names a field or rule for the client. Never a client-supplied value. */
     readonly detail?: string,
-    /** Headers the answer carries, such as `retry-after`. */
     readonly headers?: Record<string, string>,
   ) {
     super(code);
@@ -21,7 +18,6 @@ const BASE_HEADERS = {
   "cache-control": "no-store",
 };
 
-/** A JSON response. Pass `raw` to send JSON text that is already serialized. */
 export function json(
   status: number,
   body: unknown,

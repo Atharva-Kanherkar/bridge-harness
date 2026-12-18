@@ -1,13 +1,4 @@
 #!/usr/bin/env node
-// The Reviews section end to end, in the browser preview linked to a real
-// `bridged --listen` (testing/feat-review-pane.md, E2E). Fully offline: GitHub
-// is a local bare repository holding PR #103 plus the shared fake `gh`
-// (testing/fixtures/github), and the reviewer is Bridge's real Claude sidecar
-// against the fake SDK (testing/fixtures/workflow-e2e). Everything lives in a
-// scratch folder with its own HOME.
-//
-//   BRIDGED_BIN=<path to bridged> BRIDGE_PLAYWRIGHT_MODULE=<playwright> \
-//     node scripts/e2e-review-pane.mjs [--out <screenshot dir>]
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -32,7 +23,6 @@ const waitFor = async (check, what, ms = 30_000) => {
   throw new Error(`timed out waiting for ${what}`);
 };
 
-// A repository whose origin stands in for GitHub, with PR #103 changing README.md line 2.
 const repo = path.join(scratch, "repo");
 const github = path.join(scratch, "github.git");
 fs.mkdirSync(repo);
@@ -49,7 +39,6 @@ git(repo, "commit", "-q", "-am", "the PR");
 git(repo, "push", "-q", "origin", "HEAD:refs/pull/103/head");
 git(repo, "checkout", "-q", "main");
 
-// The shared fake gh, first on PATH, resolving the repository by its default.
 const gh = path.join(scratch, "gh");
 fs.mkdirSync(gh);
 const fixtures = path.join(repoRoot, "testing/fixtures/github");
@@ -77,7 +66,6 @@ const children = [];
 const stopAll = () => { for (const child of children) child.kill("SIGTERM"); };
 process.on("exit", stopAll);
 
-// The first start creates the store; then a project, its workspace and a chat.
 let first = daemon();
 await waitFor(() => fs.existsSync(path.join(data, "daemon.token")) && fs.existsSync(path.join(scratch, "d.sock")), "the first daemon start");
 first.kill("SIGTERM");
@@ -107,7 +95,6 @@ try {
     const errors = [];
     page.on("pageerror", error => errors.push(String(error)));
     await page.goto(`${origin}/#bridge-daemon=${encodeURIComponent(`ws://127.0.0.1:${daemonPort}`)}&bridge-token=${encodeURIComponent(token)}`);
-    // Open the seeded chat, then its GitHub pane.
     await page.getByText("New chat", { exact: true }).first().click({ timeout: 30_000 });
     await page.getByRole("button", { name: "GitHub", exact: true }).first().click({ timeout: 30_000 });
     const pane = page.locator("[data-gh-pane-root]");
@@ -118,8 +105,6 @@ try {
       await pane.screenshot({ path: path.join(out, `${scheme}-${name}.png`) });
     };
 
-    // Review with Claude: a job appears in Reviews and runs on its own. Jobs
-    // an earlier pass left load first, so the new one can be told apart.
     if (results.length) await pane.locator("[data-review-job]").first().waitFor({ timeout: 30_000 });
     const before = await pane.locator("[data-review-job]").evaluateAll(rows => rows.map(row => row.getAttribute("data-review-job")));
     await pane.getByRole("button", { name: "Review", exact: true }).click();
@@ -138,7 +123,6 @@ try {
     assert.match(await row.innerText(), /Draft ready/);
     await shot("2-drafted");
 
-    // Keep it from the keyboard, then post.
     await finding.focus();
     await page.keyboard.press("k");
     await page.waitForFunction(id => document.querySelector(`[data-review-draft="${id}"] [data-finding]`)?.getAttribute("data-decision") === "kept", jobId);
@@ -155,14 +139,11 @@ try {
     assert.equal(posted.comments.length, 1);
     assert.equal(posted.comments[0].path, "README.md");
     results.push({ scheme, posted: { event: posted.event, comments: posted.comments.length }, errors: [...errors] });
-    // The whole window: the review's toasts reach the person wherever they are.
     await page.screenshot({ path: path.join(out, `${scheme}-4-window.png`) });
     if (scheme === "light") {
-      // Reviews → Settings: the Review jobs group, every behaviour a visible control.
       await page.getByText("Apps", { exact: true }).first().click();
       await page.getByText("Reviews", { exact: true }).first().click({ timeout: 15_000 });
       await page.getByRole("radio", { name: "Settings", exact: true }).click({ timeout: 15_000 });
-      // The group itself, or the run fails: no silent fallback to a wider shot.
       const group = page.locator('[data-settings-row="review-jobs"]');
       await group.waitFor({ timeout: 15_000 });
       assert.equal(await group.count(), 1, "the Review jobs settings group");
@@ -171,7 +152,6 @@ try {
       await group.screenshot({ path: path.join(out, "light-5-settings.png") });
     }
     await page.close();
-    // The second pass reviews afresh: the first job is posted (terminal).
   }
 } finally {
   await browser.close();

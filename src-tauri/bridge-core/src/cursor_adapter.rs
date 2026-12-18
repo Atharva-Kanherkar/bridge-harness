@@ -1,67 +1,3 @@
-//! The Cursor harness: finding the vendor's CLI, proving it speaks the
-//! protocol, and running a session through the shared ACP client.
-//!
-//! **This is the first harness Bridge adopts without writing a provider
-//! adapter.** Codex, Claude and OpenCode each needed a private wire format
-//! learned by hand; Cursor ships an ACP server inside its own CLI, so
-//! everything after the handshake — turns, streaming, permissions, cancel,
-//! replay — is [`crate::acp_session`] and [`crate::acp_events`] unchanged. What
-//! remains is Cursor-specific and is all that lives here: where the executable
-//! is, whether it is really the one Bridge means, whether this build of it
-//! speaks the protocol at all, and where a credential may and may not appear.
-//!
-//! **Two names, one executable, and only one of them is evidence.** The
-//! installer puts `agent` on PATH; the published registry entry and the vendor's
-//! own documentation use `cursor-agent`. The bare name is shared with an
-//! unrelated vendor's CLI, so resolving it proves nothing on its own. Bridge
-//! prefers `cursor-agent`, and when only `agent` is found it requires the
-//! executable to identify itself as Cursor during the handshake before the
-//! harness is offered. Discovery never installs, downloads, or modifies
-//! anything: this is a vendor CLI the user chose to install, exactly like the
-//! other three.
-//!
-//! **The protocol is confirmed, never assumed.** `acp` is a hidden subcommand —
-//! it is absent from `--help`, so support cannot be established by reading help
-//! output. Worse, a build that predates it does not reject it: it treats `acp`
-//! as a prompt, starts an interactive terminal session, and paints control
-//! sequences onto stdout while a client waits forever for a handshake. Reading
-//! `--version` narrows the question and does not answer it, because the version
-//! string is a bare date and hash with no name in it and no published cutover.
-//! So the only sound test is the handshake itself, under a timeout, with
-//! non-protocol output treated as a failed probe rather than as noise to skip
-//! past. The shared client already separates the two: a stdout line that is not
-//! shaped like a JSON message never reaches the parser and lands in the bounded
-//! noise tail, which is what makes a terminal-painting build legible here
-//! instead of merely silent.
-//!
-//! **A probe costs a process, so it is taken once per build.** The result is
-//! cached against the path and version it was taken against. Reading adapter
-//! availability is a hot path — the descriptor is rebuilt on every state read —
-//! and re-probing there would spawn a child per keystroke. A version that moved
-//! invalidates the cache, because the whole point of the probe is that support
-//! is a property of the build.
-//!
-//! **Authentication stays the vendor's.** Bridge never reads, copies, or stores
-//! Cursor's credentials, profile, or cookies: an existing login made with the
-//! vendor's own command is used as it stands, and a session that needs one is
-//! reported as needing sign-in with that command named. Where a key is
-//! configured it is passed in the launched process environment and nowhere
-//! else — never on the command line, where `--api-key` would put it in every
-//! process listing on the machine, and never in a descriptor, an availability
-//! reason, or a failure report.
-//!
-//! **Capabilities are read off the session.** Models and modes are whatever the
-//! agent advertised when the session opened, and their identifiers are echoed
-//! back byte for byte. That is not fastidiousness: Cursor's model identifiers
-//! live in namespaces that differ per picker mode and match neither the
-//! command-line spelling nor the display label, and sending a reconstructed one
-//! fails *every* model with an invalid-params error that reads to a user like a
-//! lapsed subscription. Bridge therefore never derives an identifier from a
-//! label, and it never asks for the richer picker: opting into it means sending
-//! a client `_meta` flag whose exact spelling is not published, and a guessed
-//! key would silently select the wrong namespace. The default picker is what
-//! the session reports and what Bridge offers.
-
 use crate::{
     acp_session::{AcpCapabilities, AcpError, AcpLaunch, AcpSession, AcpSessionState},
     adapters::{
@@ -101,63 +37,28 @@ use std::{
 pub const HARNESS_ID: &str = "cursor";
 pub const HARNESS_LABEL: &str = "Cursor";
 
-/// The vendor's published executable name, and the one the installer also puts
-/// on PATH. Order is preference order, and the preference is the whole point:
-/// `agent` is a name an unrelated vendor's CLI also claims.
 const PUBLISHED_EXECUTABLE: &str = "cursor-agent";
 const AMBIGUOUS_EXECUTABLE: &str = "agent";
 
-/// The protocol server is a subcommand, not a flag, and global flags precede
-/// it. Nothing else is ever appended: an argument vector is world-readable.
 const ACP_SUBCOMMAND: &str = "acp";
 
-/// Environment variables the vendor reads a key from, in the order it does.
-/// Forwarded explicitly at the launch site rather than left to inheritance, so
-/// the one place a credential may travel is stated in the code that travels it.
 const KEY_VARIABLES: [&str; 2] = ["CURSOR_API_KEY", "CURSOR_AUTH_TOKEN"];
 
-/// The vendor's own sign-in command, named in the reason a signed-out harness
-/// gives. Bridge cannot perform this login and does not try to.
 const SIGN_IN_COMMAND: &str = "cursor-agent login";
 
-/// How long the probe waits for a handshake. Shorter than a session's own
-/// budget on purpose: a probe is a question about the build, asked while the
-/// user is waiting to see whether the harness is selectable at all, and a
-/// pre-protocol build answers it by never answering.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(12);
 
-/// What an agent has to say about itself before the ambiguous name counts as
-/// evidence. Matched case-insensitively against the agent's own reported name
-/// rather than pinned to a spelling: the string is the vendor's, and it has no
-/// published stability guarantee.
 const VENDOR_MARKER: &str = "cursor";
 
-/// How often the event pump moves the session's queue onto the reader.
-///
-/// The shared client buffers events for a caller that drains them, which is the
-/// right shape for a caller that owns a thread and the wrong one for Bridge's
-/// reader contract, so this module bridges the two. The interval is short
-/// enough to be invisible beside a model's own token cadence and long enough
-/// that an idle session is not a busy loop.
 const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(15);
 
-/// Where the vendor's CLI was found, and under which of its two names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CursorExecutable {
     pub path: PathBuf,
-    /// True when the name that resolved was the ambiguous one, which is what
-    /// makes self-identification during the handshake load-bearing rather than
-    /// decorative.
     pub ambiguous_name: bool,
     pub version: String,
 }
 
-/// Why the harness is not on offer, stated so a user can act on it.
-///
-/// Each variant names a different remedy — install it, upgrade it, sign in,
-/// look at what it printed — and they are kept apart because collapsing them
-/// into one "unavailable" is what makes a missing binary read as a billing
-/// problem.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CursorUnavailable {
     NotInstalled,
@@ -182,9 +83,6 @@ pub enum CursorUnavailable {
 }
 
 impl CursorUnavailable {
-    /// The sentence shown on the descriptor. Never carries a credential: every
-    /// value interpolated here is a path, a version, or text that has already
-    /// been through [`redact`].
     pub fn reason(&self) -> String {
         match self {
             Self::NotInstalled => format!(
@@ -227,9 +125,6 @@ impl CursorUnavailable {
         }
     }
 
-    /// Signing in repairs a signed-out Cursor; nothing a person does in
-    /// Cursor repairs a build that is missing, unreadable, not the agent
-    /// protocol, not Cursor, or that failed to open a session.
     pub const fn kind(&self) -> UnavailableKind {
         match self {
             Self::NeedsSignIn { .. } => UnavailableKind::NotReady,
@@ -241,9 +136,6 @@ impl CursorUnavailable {
         }
     }
 
-    /// Whether the vendor, not Bridge, is the thing that needs attention. Kept
-    /// distinct from availability: a signed-out Cursor is installed and working,
-    /// and reporting it as absent would send the user to the wrong place.
     const fn auth_state(&self) -> AuthState {
         match self {
             Self::NeedsSignIn { .. } => AuthState::SignedOut,
@@ -252,36 +144,23 @@ impl CursorUnavailable {
     }
 }
 
-/// What one completed probe established about a build.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CursorProfile {
     pub executable: PathBuf,
     pub version: String,
-    /// The agent's own name, as it reported it.
     pub agent_name: Option<String>,
-    /// `session/load` — history replay. Advertised by Cursor.
     pub load_session: bool,
-    /// `session/resume` — reconnecting without replay. Not advertised by
-    /// Cursor, and never inferred from `load_session`: they are separate
-    /// capabilities answering separate questions.
     pub resume_session: bool,
     pub additional_directories: bool,
     pub prompt_images: bool,
-    /// Authentication methods the agent advertised, by the ids it used.
     pub auth_methods: Vec<String>,
-    /// `initialize` proves protocol support, not an authenticated provider
-    /// session. This becomes true only after a real `session/new` succeeds.
     pub session_opened: bool,
-    /// Session modes, in the order advertised, with the current one first in
-    /// [`Self::current_mode`].
     pub modes: Vec<String>,
     pub current_mode: Option<String>,
-    /// Models the session reported, with their identifiers exactly as received.
     pub models: Vec<ModelOption>,
     pub default_model: Option<String>,
 }
 
-/// One probe, and the build it was taken against.
 #[derive(Debug, Clone)]
 struct CachedProbe {
     executable: PathBuf,
@@ -290,26 +169,11 @@ struct CachedProbe {
 }
 
 impl CachedProbe {
-    /// Whether this result still describes the executable in front of us. Both
-    /// halves matter: a version bump is a different build of the same install,
-    /// and a different path is a different install altogether.
     fn describes(&self, executable: &CursorExecutable) -> bool {
         self.executable == executable.path && self.version == executable.version
     }
 }
 
-/// Find the vendor's CLI, preferring a Bridge-managed payload and then the name
-/// that identifies it.
-///
-/// A managed payload outranks PATH for the reason it does in every other
-/// adapter: it is the copy the user asked Bridge to install, and searching PATH
-/// first would leave an installed payload unusable. It is never the ambiguous
-/// name — Bridge extracted it from its own digest-pinned recipe.
-///
-/// `managed` and `resolve` are lookups rather than hardcoded calls so the
-/// preference order can be exercised against a controlled search path;
-/// production passes [`crate::binary::resolve`], which is also what finds a CLI
-/// when Bridge is launched as a macOS bundle without a login shell's PATH.
 fn locate_with(
     managed: &dyn Fn() -> Option<PathBuf>,
     resolve: &dyn Fn(&str) -> Option<PathBuf>,
@@ -320,9 +184,6 @@ fn locate_with(
         .or_else(|| resolve(PUBLISHED_EXECUTABLE).map(|path| (path, false)))
         .or_else(|| resolve(AMBIGUOUS_EXECUTABLE).map(|path| (path, true)))
         .ok_or(CursorUnavailable::NotInstalled)?;
-    // A version Bridge cannot read is reported as such rather than treated as
-    // new enough. The string is a bare date and hash with no name in it, so
-    // there is nothing here to parse beyond "the executable answered".
     let version = version_at(&path)
         .map(|version| version.trim().to_owned())
         .filter(|version| !version.is_empty())
@@ -342,24 +203,10 @@ pub fn locate() -> Result<CursorExecutable, CursorUnavailable> {
     )
 }
 
-/// The copy of the vendor's CLI on PATH, under either of the names [`locate`]
-/// accepts.
-///
-/// Exported so surfaces that describe a user's own install — the managed
-/// runtimes card, and the uninstall guard behind it — resolve the same file this
-/// adapter would launch. Looking only for the published name there reported a
-/// working install as absent and offered to download a second copy of it.
 pub fn system_executable() -> Option<PathBuf> {
     binary::resolve(PUBLISHED_EXECUTABLE).or_else(|| binary::resolve(AMBIGUOUS_EXECUTABLE))
 }
 
-/// The executable a sign-in may be spawned against.
-///
-/// Narrower than [`locate`] on purpose. A login is an interactive vendor process
-/// in a Bridge-owned PTY labelled Cursor, and nothing has asked the ambiguous
-/// name who it is at that point — the identity check lives in [`probe`], which a
-/// login never reaches. So a managed payload or the vendor's own published name,
-/// and otherwise the same remedy an unidentified build already names.
 pub fn login_executable() -> Result<PathBuf, CursorUnavailable> {
     login_executable_of(locate()?)
 }
@@ -374,11 +221,6 @@ fn login_executable_of(executable: CursorExecutable) -> Result<PathBuf, CursorUn
     Ok(executable.path)
 }
 
-/// A configured key, read from Bridge's own environment.
-///
-/// Returned rather than stored, and never cached: a key belongs to the launch
-/// that uses it. The variables are the vendor's own, so a user who has already
-/// exported one for the CLI does not export a second one for Bridge.
 fn configured_key() -> Option<String> {
     KEY_VARIABLES.iter().find_map(|name| {
         std::env::var(name)
@@ -388,13 +230,6 @@ fn configured_key() -> Option<String> {
     })
 }
 
-/// Build the launch for one Cursor process.
-///
-/// The credential boundary is this function. A key travels in the environment
-/// of the child and nowhere else: the vendor also accepts `--api-key`, and
-/// Bridge deliberately does not use it, because an argument vector is readable
-/// by every process on the machine and is recorded by Bridge's own process
-/// ledger. The argument list is the subcommand alone.
 fn launch_for(executable: &Path, cwd: &Path, key: Option<&str>, timeout: Duration) -> AcpLaunch {
     let mut launch = AcpLaunch::new(executable, cwd)
         .arg(ACP_SUBCOMMAND)
@@ -405,13 +240,6 @@ fn launch_for(executable: &Path, cwd: &Path, key: Option<&str>, timeout: Duratio
     launch
 }
 
-/// Remove a configured key from text that is about to be reported.
-///
-/// Failure context is a bounded tail of whatever the agent wrote, and an agent
-/// that echoes its own configuration into a diagnostic would otherwise put a
-/// credential into an event, a log line, and a session row. Redaction happens
-/// at the reporting boundary rather than at the capture boundary because the
-/// capture belongs to the shared client, which has no idea what is secret.
 fn redact(text: &str, key: Option<&str>) -> String {
     match key.filter(|key| !key.is_empty()) {
         Some(key) => text.replace(key, "[redacted]"),
@@ -419,11 +247,6 @@ fn redact(text: &str, key: Option<&str>) -> String {
     }
 }
 
-/// Confirm that this build speaks ACP without opening a provider session.
-///
-/// `session/new` can boot every MCP server the provider has configured. That
-/// work belongs to a requested setup or chat session, not an availability
-/// refresh. Models and modes are learned there and cached for the same build.
 fn probe(
     executable: &CursorExecutable,
     timeout: Duration,
@@ -448,9 +271,6 @@ fn probe(
     };
     let profile = read_profile(executable, &capabilities, &AcpSessionState::default());
     let profile = profile?;
-    // The bare name resolves an unrelated vendor's CLI too, so it only counts
-    // once the executable has said who it is. The published name needs no such
-    // corroboration: it is the vendor's own, and nothing else claims it.
     if executable.ambiguous_name && !identifies_as_cursor(profile.agent_name.as_deref()) {
         return Err(CursorUnavailable::Unidentified {
             version: executable.version.clone(),
@@ -460,8 +280,6 @@ fn probe(
     Ok(profile)
 }
 
-/// User-requested setup opens a temporary session to learn actual auth and models.
-/// No prompt is sent. The shared ACP client bounds startup and reaps failures.
 fn setup_profile(executable: &CursorExecutable) -> Result<CursorProfile, CursorUnavailable> {
     let profile = probe(executable, PROBE_TIMEOUT)?;
     let directory = tempfile::tempdir().map_err(|error| CursorUnavailable::ProbeFailed {
@@ -497,7 +315,6 @@ fn setup_and_record(
         }
         Err(reason) => (PathBuf::new(), String::new(), Err(reason)),
     };
-    // A failed setup must clear any previous sign-in/catalog proof.
     *cache.write().unwrap() = Some(CachedProbe {
         executable,
         version,
@@ -510,14 +327,6 @@ fn identifies_as_cursor(agent_name: Option<&str>) -> bool {
     agent_name.is_some_and(|name| name.to_ascii_lowercase().contains(VENDOR_MARKER))
 }
 
-/// Turn a failed handshake into the reason a user sees.
-///
-/// Pure, and separate from [`probe`], because every one of these arms is a
-/// different remedy and each has to be reachable in a test without arranging a
-/// process that fails in exactly that way. A build that answered with terminal
-/// output is distinguished from one that answered with nothing at all: the
-/// shared client keeps non-protocol stdout in a bounded tail precisely so that
-/// distinction survives to here.
 fn classify_probe_failure(version: &str, error: &AcpError, key: Option<&str>) -> CursorUnavailable {
     match error {
         AcpError::Launch { reason } => CursorUnavailable::ProbeFailed {
@@ -540,11 +349,6 @@ fn classify_probe_failure(version: &str, error: &AcpError, key: Option<&str>) ->
     }
 }
 
-/// Build a profile from an initialize-only discovery handshake.
-///
-/// ACP agents report model selectors and modes only after `session/new`; those
-/// fields stay empty until [`profile_after_session`] refreshes the cache after
-/// a requested setup or chat session.
 fn read_profile(
     executable: &CursorExecutable,
     capabilities: &AcpCapabilities,
@@ -586,9 +390,6 @@ fn read_profile(
     })
 }
 
-/// Refresh the parts an agent only reports after opening a real session.
-/// Discovery remains `initialize`-only; this profile is cached after the
-/// first user-owned launch so later model pickers stay fully populated.
 fn profile_after_session(profile: &CursorProfile, session: &AcpSession) -> CursorProfile {
     let mut refreshed = profile.clone();
     refreshed.session_opened = true;
@@ -615,28 +416,10 @@ fn profile_after_session(profile: &CursorProfile, session: &AcpSession) -> Curso
     refreshed
 }
 
-/// Which advertised authentication method Bridge would use.
-///
-/// Read off the advertisement rather than hardcoded, so a build that renames
-/// its method is followed rather than second-guessed, and a build that
-/// advertises none leaves the harness with no way to sign in from here — which
-/// is reported, not papered over. Bridge performs no authentication itself;
-/// this is what it would name if it did.
 pub fn advertised_auth_method(profile: &CursorProfile) -> Option<&str> {
     profile.auth_methods.first().map(String::as_str)
 }
 
-/// Turn the session's model selector into Bridge's model options.
-///
-/// Identifiers are copied, never built. Cursor's picker exposes two mutually
-/// exclusive identifier namespaces and neither matches the spelling its command
-/// line takes, so a label-derived id is rejected for every model with an
-/// invalid-params error that reads like a lapsed subscription. Labels are the
-/// agent's too.
-///
-/// ACP does not rank models by capability. Keep the catalog deliberately
-/// unranked (represented by Bridge's neutral Standard tier) instead of turning
-/// vendor display order into a false Fast/Standard/Strong claim.
 fn model_options(options: &[SessionConfigOption]) -> Vec<ModelOption> {
     let Some(select) = model_selector(options) else {
         return Vec::new();
@@ -681,12 +464,6 @@ fn model_options(options: &[SessionConfigOption]) -> Vec<ModelOption> {
     )
 }
 
-/// The selector that offers models.
-///
-/// Chosen by the category the agent declared, not by the option's id: the id is
-/// the agent's namespace and an agent that names its model selector something
-/// else is still declaring what it is. An agent that declares no category at
-/// all offers no models here rather than having one guessed for it.
 fn model_selector(options: &[SessionConfigOption]) -> Option<&SessionConfigSelect> {
     options.iter().find_map(|option| {
         matches!(option.category, Some(SessionConfigOptionCategory::Model))
@@ -698,8 +475,6 @@ fn model_selector(options: &[SessionConfigOption]) -> Option<&SessionConfigSelec
     })
 }
 
-/// Flatten grouped and ungrouped selector values into (id, label) pairs,
-/// preserving the order the agent advertised them in.
 fn flatten_options(options: &SessionConfigSelectOptions) -> Vec<(String, String)> {
     match options {
         SessionConfigSelectOptions::Ungrouped(values) => values
@@ -721,15 +496,6 @@ fn flatten_options(options: &SessionConfigSelectOptions) -> Vec<(String, String)
     }
 }
 
-/// What Bridge can and cannot see of the context Cursor presents to the model.
-///
-/// Every class is unavailable, and the reason is the protocol rather than a
-/// gap in this adapter: ACP carries a prompt, session updates, and permission
-/// round trips, and has no message in which an agent declares the instructions,
-/// tool schemas, connectors, skills, or sub-agent definitions it assembled
-/// behind them. Recorded as stated absences rather than omitted, because a
-/// missing observation and an empty one mean different things to the accounting
-/// that reads this.
 pub(crate) fn cursor_context_inventory(
     lifecycle_phase: ContextLifecyclePhase,
 ) -> Result<Vec<AdapterContextInventory>, BridgeError> {
@@ -779,29 +545,12 @@ pub(crate) fn cursor_context_inventory(
     Ok(inventories)
 }
 
-/// One approval the agent is waiting on, as Bridge saw it go past on the event
-/// stream.
-///
-/// Both halves are the agent's: the id is what must be echoed back, and the
-/// kind is the protocol's own classification of what that id means. Cursor
-/// spells its ids `allow-once` and `reject-once` — deliberately not the
-/// protocol's snake_case kind names — which is exactly why the two are recorded
-/// separately and why the id is never derived from the kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OfferedOption {
     id: String,
     kind: String,
 }
 
-/// Choose which offered option answers a Bridge approval decision.
-///
-/// Selection is by kind, because that is the protocol's shared vocabulary;
-/// the return value is the id, because that is the agent's. Fallbacks only
-/// ever narrow: Bridge's `acceptForSession` settles for the single-use allow
-/// where no standing one was offered, but a one-time `accept` is never
-/// widened into `allow_always` — a user's Allow-once click must not become a
-/// standing grant that silences every later request. A decision with no
-/// matching kind is refused rather than answered with the nearest thing.
 fn option_for_decision<'a>(decision: &str, options: &'a [OfferedOption]) -> Option<&'a str> {
     let by_kind = |wanted: &str| {
         options
@@ -817,29 +566,12 @@ fn option_for_decision<'a>(decision: &str, options: &'a [OfferedOption]) -> Opti
     }
 }
 
-/// A running Cursor session.
-///
-/// Every method here is a thin translation onto [`AcpSession`]; nothing about
-/// the protocol is re-implemented. The two pieces of state that are genuinely
-/// Bridge's are the turn label the supervisor reads and the approvals seen on
-/// the way past, which is the only place the offered option ids exist by the
-/// time a user answers one.
 pub struct CursorRuntime {
     session: Arc<AcpSession>,
     provider_session_id: String,
     current_turn: Arc<Mutex<Option<String>>>,
     approvals: Arc<Mutex<BTreeMap<u64, Vec<OfferedOption>>>>,
-    /// `None` once the runtime has stopped or the pump has ended. Dropping
-    /// this sender is what lets the reader reach end of file: the supervisor's
-    /// reader thread — the thread that removes this runtime and settles the
-    /// session — blocks until every sender is gone, and a sender held for the
-    /// runtime's whole lifetime would park it forever on a provider that died
-    /// on its own. Shared with the pump so provider death clears it too.
     events: Arc<Mutex<Option<Arc<crate::frame_queue::FrameSender>>>>,
-    /// The compiled instruction stack, delivered as the preamble of the first
-    /// turn. ACP has no system-prompt channel, so the first prompt is the one
-    /// place the delegation protocol, memory packet, and restoration context
-    /// can actually reach the agent.
     pending_instructions: Mutex<Option<String>>,
     pumping: Arc<AtomicBool>,
     context_inventory: Mutex<Vec<AdapterContextInventory>>,
@@ -871,10 +603,6 @@ impl AdapterRuntime for CursorRuntime {
         self.current_turn.clone()
     }
 
-    /// The shared client's queue depth and eviction count, on the same seam
-    /// every other harness reports through. Without it a Cursor stream
-    /// shortened under pressure is exactly the silent hole the queue's own
-    /// eviction counter exists to prevent.
     fn event_queue_metrics(&self) -> Option<crate::frame_queue::QueueMetricsSnapshot> {
         Some(self.session.queue_metrics())
     }
@@ -883,21 +611,10 @@ impl AdapterRuntime for CursorRuntime {
         self.context_inventory.lock().unwrap().clone()
     }
 
-    /// A turn is dispatched to its own thread because the protocol's prompt is
-    /// a request that does not return until the agent has finished answering,
-    /// and this method's caller is a command handler that must.
-    ///
-    /// The outcome is not returned here: it reaches the session the same way
-    /// every other piece of the turn does, as an event. A prompt that fails
-    /// outright is published as a runtime failure rather than dropped, because
-    /// a turn that neither streams nor ends is indistinguishable from a hang.
     fn send_turn(&self, text: &str) -> Result<(), BridgeError> {
         self.send_turn_with_context(text, crate::adapters::TurnContext::default())
     }
 
-    /// ACP has no system channel: the compiled prompt already reaches the
-    /// agent folded into the first user message. Bridge's per-turn context
-    /// joins that same preamble, which is the only channel there is.
     fn send_turn_with_context(
         &self,
         text: &str,
@@ -922,11 +639,6 @@ impl AdapterRuntime for CursorRuntime {
             .unwrap()
             .clone()
             .ok_or_else(|| self.closed())?;
-        // ACP has no turn identifiers, so the turn.started every other harness
-        // emits is synthesized here with Bridge's own id. The supervisor's
-        // turn.started arm is the only writer of active_turn_id, the prompt
-        // binding, and the per-turn delegation budget key — a harness that
-        // never emits one leaves every per-turn ceiling unbound.
         let turn_id = format!("turn-{}", uuid::Uuid::new_v4());
         let mut started = NormalizedEvent::new("turn.started");
         started.data = json!({"turnId": turn_id});
@@ -939,8 +651,6 @@ impl AdapterRuntime for CursorRuntime {
         thread::Builder::new()
             .name("cursor-turn".into())
             .spawn(move || {
-                // Backpressure must not park send_turn while its caller holds
-                // the adapter map: the reader may need that map to drain.
                 if events.send_durable(encode_event(&started)).is_err() { return; }
                 if let Err(error) = session.prompt_with_images(&text, &images) {
                     let reason = redact(&error.to_string(), configured_key().as_deref());
@@ -962,12 +672,6 @@ impl AdapterRuntime for CursorRuntime {
             .map_err(|error| BridgeError::Invalid(error.to_string()))
     }
 
-    /// Answer a permission with one of the ids the agent offered.
-    ///
-    /// The offered ids come from the request Bridge already saw; nothing is
-    /// reconstructed from the decision word. An agent that offers a decision no
-    /// option covers is told nothing rather than told the wrong thing — the
-    /// approval stays outstanding and the error names the decision.
     fn respond(&self, request_id: Value, decision: &str) -> Result<(), BridgeError> {
         self.respond_with_option(request_id, decision, None)
     }
@@ -1027,13 +731,7 @@ impl AdapterRuntime for CursorRuntime {
         }
         self.stopped = true;
         self.session.shutdown(reason);
-        // The pump keeps running until the shutdown's own terminal event has
-        // been delivered; clearing the flag only tells it to stop looking for
-        // more once the queue is empty.
         self.pumping.store(false, Ordering::Release);
-        // Release the runtime's own sender so the reader can reach end of
-        // file: the pump's clone goes when the pump returns, and this one must
-        // not outlive the stop that made further events impossible.
         drop(self.events.lock().unwrap().take());
     }
 }
@@ -1044,14 +742,6 @@ impl Drop for CursorRuntime {
     }
 }
 
-/// The session's event queue, as the newline-delimited stream every adapter
-/// hands back.
-///
-/// Bridge's reader contract is a `BufRead` a supervisor thread blocks on, and
-/// the shared client's is a queue a caller drains. This is the join between
-/// them: a channel whose receiving end reads as lines, so nothing downstream
-/// has to know that this harness produces typed events rather than parsing
-/// them.
 struct CursorEventReader {
     lines: crate::frame_queue::FrameReceiver,
     pending: Vec<u8>,
@@ -1080,7 +770,6 @@ impl BufRead for CursorEventReader {
                     self.pending.push(b'\n');
                     self.consumed = 0;
                 }
-                // Every sender is gone, which is this stream's end of file.
                 Err(_) => {
                     self.pending.clear();
                     self.consumed = 0;
@@ -1095,12 +784,6 @@ impl BufRead for CursorEventReader {
     }
 }
 
-/// One normalized event, as a line.
-///
-/// A private encoding rather than a serde derive on [`NormalizedEvent`]: the
-/// type is Bridge's internal shape and giving it a wire format would invite
-/// every other adapter to grow one. Only this module writes these lines and
-/// only this module reads them back.
 fn encode_event(event: &NormalizedEvent) -> String {
     json!({
         "kind": event.kind,
@@ -1128,9 +811,6 @@ fn decode_event(value: &Value) -> Option<NormalizedEvent> {
 }
 
 fn send_cursor_event(sender: &crate::frame_queue::FrameSender, event: &NormalizedEvent) -> Result<(), crate::frame_queue::Disconnected> {
-    // Prose is lossless at this boundary: a slow reader backpressures its
-    // producer instead of relying on a later assembled message to repair it.
-    // Thinking has an authoritative completion supplied by AcpThoughtRun.
     if event.kind == "reasoning.delta" {
         sender.send_transient(encode_event(event)).map(|_| ())
     } else {
@@ -1138,12 +818,6 @@ fn send_cursor_event(sender: &crate::frame_queue::FrameSender, event: &Normalize
     }
 }
 
-/// Move the session's events onto the reader until the session is done.
-///
-/// The offered options of every permission are recorded on the way past. This
-/// is the only point at which they exist: the request arrives, becomes an
-/// event, and is answered later by a user, by which time nothing else holds the
-/// ids the agent actually offered.
 fn pump_events(
     session: Arc<AcpSession>,
     events: Arc<crate::frame_queue::FrameSender>,
@@ -1162,9 +836,6 @@ fn pump_events(
         }
         if idle {
             if session.is_closed() || !pumping.load(Ordering::Acquire) {
-                // One last pass: the terminal event is pushed before the
-                // connection marks itself closed, so a drain after observing
-                // closed cannot miss it.
                 for event in session.drain() {
                     record_approval(&approvals, &event);
                     if send_cursor_event(&events, &event).is_err() {
@@ -1176,10 +847,6 @@ fn pump_events(
             thread::sleep(EVENT_POLL_INTERVAL);
         }
     }
-    // The pump ending means no further events can exist. Releasing the
-    // runtime's sender here — not only on an explicit stop — is what lets the
-    // reader reach end of file when the provider dies on its own, and it is
-    // the reader's thread that removes the runtime and settles the session.
     drop(runtime_sender.lock().unwrap().take());
 }
 
@@ -1221,7 +888,6 @@ fn record_approval(
     }
 }
 
-/// Start one Cursor session in `cwd`.
 fn launch(
     profile: &CursorProfile,
     cwd: &str,
@@ -1232,9 +898,6 @@ fn launch(
     bridge_server: Option<crate::mcp_apps::ServerLaunch>,
     sandbox: Option<&crate::worker_sandbox::ReadOnlySandbox>,
 ) -> Result<(StartedAdapter, CursorProfile), BridgeError> {
-    // An extra account brings its own key, which wins over any inherited one;
-    // the account's other changes (blanking an inherited auth token) ride
-    // along in the same launch.
     let key = match account {
         Some(account) => account.value(KEY_VARIABLES[0]).map(str::to_owned),
         None => configured_key(),
@@ -1251,7 +914,6 @@ fn launch(
     for (name, value) in crate::provider_accounts::account_env(account) {
         spawn = spawn.env(name, value);
     }
-    // Bridge's own chat tools, as Claude, Codex and OpenCode chats get them.
     if let Some(server) = bridge_server {
         for entry in server.acp_entries() {
             spawn = spawn.mcp_server(entry);
@@ -1315,9 +977,6 @@ fn launch(
                 pending: Vec::new(),
                 consumed: 0,
             }),
-            // Nothing is emitted ahead of the reader: the pump starts holding the
-            // same queue the handshake filled, so anything the agent said before
-            // this point arrives on the stream like everything else.
             startup_messages: Vec::new(),
             skills_dropped: false,
         },
@@ -1325,13 +984,6 @@ fn launch(
     ))
 }
 
-/// Select a model on a session that has just opened.
-///
-/// The identifier travels exactly as the agent advertised it, and a model the
-/// agent did not advertise never reaches the wire. Both halves matter: Cursor
-/// answers an identifier from the wrong namespace with an invalid-params error
-/// for every model, which a user reads as their subscription having lapsed
-/// rather than as Bridge having invented a name.
 fn apply_model(session: &AcpSession, model: &str) -> Result<(), BridgeError> {
     let models = model_options(&session.session_state().config_options);
     let advertised = models
@@ -1358,13 +1010,6 @@ fn apply_model(session: &AcpSession, model: &str) -> Result<(), BridgeError> {
         .map_err(|error| BridgeError::Invalid(error.to_string()))
 }
 
-/// The id of the selector [`model_selector`] read the models from.
-///
-/// The same predicate on purpose: an agent that declares a non-select option
-/// under the model category — an "auto-select" toggle, say — must not receive
-/// a model identifier addressed to it while the models came from somewhere
-/// else, because Cursor answers a value from the wrong namespace with an
-/// invalid-params error for every model at once.
 fn model_selector_id(options: &[SessionConfigOption]) -> Option<String> {
     options
         .iter()
@@ -1375,11 +1020,6 @@ fn model_selector_id(options: &[SessionConfigOption]) -> Option<String> {
         .map(|option| option.id.0.to_string())
 }
 
-/// A launch that never got as far as a session, as the error a caller sees.
-///
-/// An agent that wants a sign-in is reported as wanting one, with its own
-/// command named. Everything else keeps the shared client's own wording, minus
-/// any configured key that turned up in the output it captured.
 fn launch_error(error: &AcpError, key: Option<&str>) -> BridgeError {
     match error {
         AcpError::AuthenticationRequired { .. } => {
@@ -1389,21 +1029,9 @@ fn launch_error(error: &AcpError, key: Option<&str>) -> BridgeError {
     }
 }
 
-/// The registered harness.
-///
-/// Discovery runs off-thread at construction for the same reason OpenCode's
-/// does: it spawns a child and reads a handshake, and construction happens
-/// during application setup where nothing may block. Every read of the
-/// descriptor after that is a cache lookup.
 pub struct CursorAdapter {
     probe: Arc<RwLock<Option<CachedProbe>>>,
-    /// Held for the length of one probe. A probe costs a vendor process and a
-    /// handshake, and the background pass and a caller that arrived before it
-    /// landed both reach for one — without this they race and spawn two.
     probing: Arc<Mutex<()>>,
-    /// Fired after any off-thread probe lands — the startup pass and every
-    /// refresh — so the host can tell the frontend to re-read availability.
-    /// Kept rather than consumed: a probe is not a once-per-process event.
     notify: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -1428,9 +1056,6 @@ impl CursorAdapter {
         adapter
     }
 
-    /// The cached probe, taking one if the background pass has not landed or
-    /// the build underneath has changed. Blocking, and therefore never called
-    /// from [`crate::adapters::HarnessAdapter::descriptor`].
     fn profile(&self) -> Result<CursorProfile, CursorUnavailable> {
         let executable = locate()?;
         if let Some(cached) = self.probe.read().unwrap().as_ref() {
@@ -1444,8 +1069,6 @@ impl CursorAdapter {
 
 #[cfg(test)]
 impl CursorAdapter {
-    /// An adapter holding one already-taken probe and no discovery thread, so a
-    /// descriptor can be read without a machine that has the vendor installed.
     fn with_probe(outcome: Result<CursorProfile, CursorUnavailable>) -> Self {
         let executable = outcome
             .as_ref()
@@ -1467,13 +1090,6 @@ impl CursorAdapter {
     }
 }
 
-/// Locate, probe, and record. Shared by the background pass and by a caller
-/// that arrived before it finished.
-///
-/// One probe at a time, and whoever waits behind one re-reads the cache first:
-/// the answer the holder just wrote is the answer the waiter came for, and
-/// spawning a second vendor process to ask the same question again would cost
-/// another handshake for a result already on the shelf.
 fn store_probe(
     cache: &Arc<RwLock<Option<CachedProbe>>>,
     gate: &Arc<Mutex<()>>,
@@ -1490,14 +1106,6 @@ fn store_probe(
     probe_and_record(cache, located)
 }
 
-/// Probe again even though the build looks unchanged.
-///
-/// [`store_probe`]'s shortcut answers from the cache whenever the recorded
-/// probe describes the executable in front of it — which is exactly wrong after
-/// a sign-in, because logging in changes what a probe answers without changing
-/// the binary's path or version. This is the same probe with the shortcut left
-/// out; the recorded answer stays on the shelf until the fresh one replaces it,
-/// so nothing ever reads an emptied cache mid-refresh.
 fn refresh_probe(
     cache: &Arc<RwLock<Option<CachedProbe>>>,
     gate: &Arc<Mutex<()>>,
@@ -1513,9 +1121,6 @@ fn probe_and_record(
     let (executable, version, outcome) = match located {
         Ok(executable) => {
             let mut outcome = probe(&executable, PROBE_TIMEOUT);
-            // Initialize-only discovery cannot rediscover session facts. Retain
-            // them only after a successful probe of the same path and version.
-            // Changed builds and failed probes replace the old proof entirely.
             {
                 let previous = cache.read().unwrap();
                 if let (Ok(fresh), Some(cached)) = (&mut outcome, previous.as_ref()) {
@@ -1559,13 +1164,6 @@ impl crate::adapters::HarnessAdapter for CursorAdapter {
             .map_err(|reason| BridgeError::Invalid(reason.reason()))
     }
 
-    /// Take the probe again, off-thread, and say so when it lands.
-    ///
-    /// The recorded probe is keyed on the binary's path and version, and a
-    /// sign-in changes neither — so without this, a user who signs in through
-    /// Bridge's own pane keeps reading "not signed in" until the process
-    /// restarts. The caller returns immediately; the fresh answer arrives
-    /// through the same notify the startup discovery uses.
     fn refresh_availability(&self) {
         let probe = self.probe.clone();
         let probing = self.probing.clone();
@@ -1585,7 +1183,6 @@ impl crate::adapters::HarnessAdapter for CursorAdapter {
         let outcome = cached.as_ref().map(|cached| &cached.outcome);
         let profile = outcome.and_then(|outcome| outcome.as_ref().ok());
         let unavailable = outcome.and_then(|outcome| outcome.as_ref().err());
-        // The kind comes from the same match as the sentence.
         let blocked = profile.is_none().then(|| match unavailable {
             Some(reason) => (reason.kind(), reason.reason()),
             None if binary::resolve(PUBLISHED_EXECUTABLE).is_none()
@@ -1599,10 +1196,6 @@ impl crate::adapters::HarnessAdapter for CursorAdapter {
             id: HARNESS_ID.into(),
             label: HARNESS_LABEL.into(),
             available: profile.is_some(),
-            // `initialize` proves the binary speaks ACP but deliberately does
-            // not authenticate. A successful setup or chat session proves login;
-            // discovery therefore stays honest rather than showing a false
-            // signed-in state.
             auth_state: match (profile, unavailable) {
                 (Some(profile), _) if profile.session_opened => AuthState::SignedIn,
                 (Some(_), _) => AuthState::Unknown,
@@ -1613,19 +1206,8 @@ impl crate::adapters::HarnessAdapter for CursorAdapter {
                 .as_ref()
                 .filter(|cached| !cached.version.is_empty())
                 .map(|cached| cached.version.clone()),
-            // What the harness can do, in Bridge's capability vocabulary.
-            // The published contract owns this list; the descriptor mirrors
-            // it, and a conformance test compares the two. `history` is here
-            // because the agent advertises `session/load`, and `interrupt`
-            // because a cancel is a real protocol notification the runtime
-            // sends. `steering` is not, because a second prompt against a live
-            // turn would be a second turn. Images are sent through the shared
-            // client only when the session advertises image support.
             capabilities: crate::builtin_compatibility::acp_descriptor_capabilities(),
             sandbox_modes: crate::builtin_compatibility::CURSOR_SANDBOXES.to_vec(),
-            // Every unavailable state names a reason. Discovery that has not
-            // landed yet is distinguished from an absent binary without
-            // spawning anything: the descriptor is rebuilt on every state read.
             unavailable_kind: blocked.as_ref().map(|(kind, _)| *kind),
             unavailable_reason: blocked.map(|(_, reason)| reason),
             models: profile
@@ -1642,15 +1224,6 @@ impl crate::adapters::HarnessAdapter for CursorAdapter {
         }
     }
 
-    /// Start a session, refusing anything this harness cannot actually hold.
-    ///
-    /// An adapter that quietly drops an isolation request runs an agent with
-    /// more authority than the policy engine granted it, and Bridge has already
-    /// logged that the isolation was prepared — so a scope Cursor cannot
-    /// enforce is refused at the boundary, the way OpenCode refuses a read-only
-    /// worker its transport cannot sandbox. The vendor CLI is spawned by the
-    /// protocol crate rather than through `worker_sandbox`, so there is no
-    /// seatbelt to put around it here.
     fn start(&self, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
         if request.read_only_sandbox.is_some()
             || matches!(request.write_mode, Some(WriteMode::ReadOnly))
@@ -1695,9 +1268,6 @@ impl crate::adapters::HarnessAdapter for CursorAdapter {
         Ok(started)
     }
 
-    /// A hidden PR reviewer: the one read-only start Cursor accepts, because
-    /// the agent runs inside the offline sandbox the reviewer hands it
-    /// ([`crate::acp_harness::reviewer_sandbox`]) and gets no Bridge tools.
     fn start_reviewer(&self, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
         let sandbox = crate::acp_harness::reviewer_sandbox("Cursor", &request)?;
         let profile = self
@@ -1716,43 +1286,22 @@ impl crate::adapters::HarnessAdapter for CursorAdapter {
         Ok(started)
     }
 
-    /// Unreachable while [`Self::supports_native_resume`] is false — the
-    /// registry refuses the call before it gets here — and stated rather than
-    /// left to a panic, so the reason a Cursor session comes back through a
-    /// checkpoint is legible at the place a reader looks for it.
     fn resume(&self, _request: ResumeRequest<'_>) -> Result<StartedAdapter, BridgeError> {
         Err(BridgeError::Invalid(RESUME_UNAVAILABLE.into()))
     }
 
-    /// Cursor is never resumed natively, and the reason is two independent
-    /// facts rather than a policy.
-    ///
-    /// The agent advertises `session/load` — history replay — and does not
-    /// advertise `session/resume`; the two are separate capabilities and replay
-    /// is not resumption, so treating one as the other would claim a continuity
-    /// nothing offered. And a replay would not be enough on its own: the shared
-    /// client scopes every turn to the session its handshake opened, so
-    /// reconnecting to an earlier one would leave the conversation visible and
-    /// the prompts going somewhere else. Bridge hands the session over at a
-    /// checkpoint instead, which is what it can actually do.
     fn supports_native_resume(&self) -> bool {
         false
     }
 
-    /// The events arrive already normalized, written by this module's own pump
-    /// and read straight back. Nothing about the protocol is re-derived from
-    /// JSON here: [`crate::acp_events`] did that against the protocol crate's
-    /// typed enums before the line was ever written.
     fn normalize(&self, value: &Value) -> Vec<NormalizedEvent> {
         decode_event(value).into_iter().collect()
     }
 }
 
-/// Why a Cursor session comes back through a checkpoint rather than a resume.
 const RESUME_UNAVAILABLE: &str =
     "Cursor advertises history replay and not resumption, so Bridge restores its sessions from \
      a checkpoint rather than resuming them natively";
-
 
 #[cfg(test)]
 mod tests {
@@ -1761,11 +1310,6 @@ mod tests {
     use crate::adapters::HarnessAdapter;
     use agent_client_protocol::schema::v1::{SessionConfigSelectGroup, SessionConfigSelectOption};
 
-    /// A shim on the search path that behaves like one build of the vendor CLI.
-    ///
-    /// The behaviour lives in a checked-in fixture and the shim only chooses
-    /// which of it to run, so the tests exercise real executables found by real
-    /// path resolution rather than a mock of either.
     struct FakeCli {
         mode: &'static str,
         version: &'static str,
@@ -1800,9 +1344,6 @@ mod tests {
             let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("../../testing/fixtures/cursor-fake-cli.sh");
             let path = directory.join(name);
-            // Publish a link to a stable executable only after its per-test
-            // data is complete. Freshly written executable wrappers can race
-            // other tests' process launches on Linux.
             std::fs::write(
                 directory.join(format!("{name}.fixture-config")),
                 format!("{}\n{}\n{}\n", self.version, self.mode, self.agent_name),
@@ -1814,8 +1355,6 @@ mod tests {
         }
     }
 
-    /// Resolution over one directory and nothing else, so a CLI that happens to
-    /// be installed on the machine running the tests cannot be found instead.
     fn search_path(directory: &Path) -> impl Fn(&str) -> Option<PathBuf> + '_ {
         move |name| {
             let path = directory.join(name);
@@ -2018,9 +1557,6 @@ mod tests {
         let directory = temp_directory();
         FakeCli::speaking_protocol().install(directory.path(), PUBLISHED_EXECUTABLE);
         let executable = locate_in(directory.path()).expect("the fake resolves");
-        // Signing in changes neither the path nor the version, so the recorded
-        // probe still describes this exact build — which is the shortcut
-        // store_probe takes, and the reason a refresh must not.
         let stale = CachedProbe {
             executable: executable.path.clone(),
             version: executable.version.clone(),
@@ -2138,8 +1674,6 @@ mod tests {
         );
         assert!(reason.reason().contains(PUBLISHED_EXECUTABLE));
 
-        // The published name is the vendor's own and nothing else claims it, so
-        // the same executable found under it is taken at its word.
         let published = temp_directory();
         FakeCli::speaking_protocol()
             .agent_name("Other Vendor Agent")
@@ -2160,8 +1694,6 @@ mod tests {
         assert!(!profile.session_opened);
     }
 
-    /// Vendor requests are handled only on actual sessions. Discovery must not
-    /// reach one, so this fixture's session-new traffic is never triggered.
     #[test]
     fn discovery_never_reaches_vendor_session_traffic() {
         let directory = temp_directory();
@@ -2319,7 +1851,6 @@ mod tests {
                 "{error:?}"
             );
         }
-        // Every remedy reads differently, or the reason is not one.
         let sentences: Vec<String> = [
             CursorUnavailable::NotInstalled,
             CursorUnavailable::UnreadableVersion {
@@ -2350,9 +1881,6 @@ mod tests {
 
     #[test]
     fn model_identifiers_are_echoed_and_never_rebuilt_from_a_label() {
-        // The two picker modes use disjoint namespaces and neither matches the
-        // command-line spelling, so an identifier derived from anything but the
-        // wire is rejected for every model at once.
         let options = model_options(&[model_selector_option(
             "composer-1",
             vec![
@@ -2367,7 +1895,6 @@ mod tests {
                 .iter()
                 .map(|model| (model.id.as_str(), model.label.as_str()))
                 .collect::<Vec<_>>(),
-            // Newest first: versioned families by version, unversioned last.
             [
                 ("claude-4.5-sonnet", "Claude 4.5 Sonnet"),
                 ("composer-1", "Composer 1"),
@@ -2403,7 +1930,6 @@ mod tests {
             1
         );
 
-        // A single advertised model is a standard model, not a third of one.
         let single = model_options(&[model_selector_option(
             "only",
             vec![select_option("only", "Only")].into(),
@@ -2414,8 +1940,6 @@ mod tests {
 
     #[test]
     fn a_selector_that_is_not_the_model_selector_offers_no_models() {
-        // Modes and thought levels arrive through the same mechanism. Reading
-        // any selector as a model list would offer "plan" as something to run.
         let mut mode_selector = SessionConfigOption::new(
             "mode".to_owned(),
             "Mode".to_owned(),
@@ -2489,9 +2013,6 @@ mod tests {
 
     #[test]
     fn an_approval_is_answered_with_the_identifier_the_vendor_offered() {
-        // Cursor spells its option ids with hyphens, deliberately not matching
-        // the protocol's snake_case kinds. Selection reads the kind; the answer
-        // is the id, byte for byte.
         let offered_options = [
             offered("allow-once", "allow_once"),
             offered("allow-always", "allow_always"),
@@ -2520,8 +2041,6 @@ mod tests {
         let only_rejection = [offered("reject-once", "reject_once")];
         assert_eq!(option_for_decision("accept", &only_rejection), None);
 
-        // A standing allow the agent did not offer falls back to the single-use
-        // one; nothing widens a decision the other way.
         let single_use = [offered("allow-once", "allow_once")];
         assert_eq!(
             option_for_decision("acceptForSession", &single_use),
@@ -2529,10 +2048,6 @@ mod tests {
         );
         assert_eq!(option_for_decision("shipit", &single_use), None);
 
-        // The widening direction stays closed: an agent that offers only a
-        // standing allow gets no answer to a one-time Accept, because turning
-        // one approval into a session-wide grant is a decision the user did
-        // not make.
         let standing_only = [
             offered("allow-always", "allow_always"),
             offered("reject-once", "reject_once"),
@@ -2543,8 +2058,6 @@ mod tests {
             Some("allow-always")
         );
 
-        // An option whose kind this build has no name for is never selected by
-        // its id looking familiar.
         let unknown_kind = [offered("allow-once", "some_future_kind")];
         assert_eq!(option_for_decision("accept", &unknown_kind), None);
     }
@@ -2612,8 +2125,6 @@ mod tests {
             for index in 4..1000 { send_cursor_event(&sender, &chunk(index)).unwrap(); }
             done_tx.send(()).unwrap();
         });
-        // A stalled consumer must backpressure prose, never evict it. No
-        // fabricated message.completed can conceal a lost chunk in this test.
         assert!(matches!(done_rx.recv_timeout(Duration::from_millis(100)), Err(mpsc::RecvTimeoutError::Timeout)));
         assert!(metrics.snapshot().bytes <= 4096);
         let mut received = Vec::new();
@@ -2707,10 +2218,6 @@ mod tests {
         );
     }
 
-    /// A vendor notification Bridge has no handler for is reported, not
-    /// dropped: a dropped frame is indistinguishable from one that never
-    /// arrived. The fixture sends it during the handshake, so it has been
-    /// through the connection by the time the session is open.
     #[test]
     fn a_vendor_notification_is_recorded_as_an_unknown_event() {
         let directory = temp_directory();
@@ -2750,12 +2257,6 @@ mod tests {
         probed_in(temp_directory().path())
     }
 
-    /// Read lines off a started session until one of `kind` arrives.
-    ///
-    /// The reader blocks on the next event rather than polling, so this waits
-    /// on delivery without assuming anything about how long it takes; an agent
-    /// that never produces the event ends the stream instead, and the assertion
-    /// says what did arrive.
     fn read_until(reader: &mut dyn BufRead, kind: &str) -> Vec<NormalizedEvent> {
         let mut seen = Vec::new();
         loop {
@@ -2833,7 +2334,6 @@ mod tests {
             let descriptor = CursorAdapter::with_probe(Err(reason.clone())).descriptor();
             assert!(!descriptor.available, "{reason:?}");
             assert_eq!(descriptor.unavailable_reason, Some(reason.reason()));
-            // A kind exactly when a reason: signing in repairs only a sign-in.
             let kind = if matches!(reason, CursorUnavailable::NeedsSignIn { .. }) { UnavailableKind::NotReady } else { UnavailableKind::CannotStart };
             assert_eq!(descriptor.unavailable_kind, Some(kind), "{reason:?}");
             assert!(descriptor.models.is_empty(), "{reason:?}");
@@ -2845,10 +2345,6 @@ mod tests {
 
     #[test]
     fn a_scope_this_harness_cannot_enforce_is_refused_rather_than_run_without_it() {
-        // The policy engine admits a read-only worker and Bridge records that
-        // isolation was prepared. Starting the vendor CLI outside the sandbox
-        // anyway would give the agent authority nobody granted it, so the
-        // refusal happens at the boundary — the way OpenCode refuses one.
         let adapter = CursorAdapter::with_probe(Ok(probed_profile()));
         let request = |write_mode, briefing| StartRequest {
             session_id: None,
@@ -2917,8 +2413,6 @@ mod tests {
         };
         assert!(error.to_string().contains("refusing to start without isolation"), "{error}");
         if crate::worker_sandbox::ACP_READ_ONLY_SUPPORTED {
-            // `start_reviewer` re-locates the installed CLI; the launch it
-            // makes is this one, on the fake CLI's profile.
             let (mut started, _) = launch(&profile, &cwd, None, None, None, None, None, Some(&sandbox))
                 .expect("the fake CLI starts inside the sandbox");
             started.runtime.stop(ShutdownReason::Completed);
@@ -2990,9 +2484,6 @@ mod tests {
             Some(AcpTurnOutcome::EndTurn.as_str())
         );
 
-        // Dropping the runtime stops the session and releases the last sender,
-        // which is what ends the stream: a reader that outlived its runtime
-        // would otherwise block on an event nothing can produce.
         drop(started.runtime);
         let mut trailing = String::new();
         while reader
@@ -3054,8 +2545,6 @@ mod tests {
 
     #[test]
     fn a_descriptor_never_carries_a_configured_key() {
-        // Every string on the descriptor comes from a path, a version, an
-        // identifier the agent advertised, or a reason built from those.
         let profile = probed_profile();
         for descriptor in [
             CursorAdapter::with_probe(Ok(profile)).descriptor(),

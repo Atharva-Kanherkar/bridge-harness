@@ -1,19 +1,3 @@
-//! The reviews domain over the daemon socket (testing/feat-review-job-runner.md):
-//! start is idempotent, list, get, cancel and retry answer in their documented
-//! shapes, and `reviews/job_updated` reaches the connection as the daemon's own
-//! runner drives a job.
-//!
-//! Fully offline. GitHub is a local bare repository holding `main` and
-//! `refs/pull/103/head`, and the shared `fake-gh.sh` (first on `PATH`) answers
-//! `gh`, resolving the repository through its default. The daemon's runner
-//! prepares a real review checkout and runs the hidden reviewer through
-//! Bridge's real Claude sidecar against the fake SDK in
-//! `testing/fixtures/workflow-e2e`, so the job drafts a real finding. A
-//! drafted job (which the runner never claims) gives the idempotency checks a
-//! job that holds still. The drafted retry is then triaged and posted
-//! (testing/feat-review-draft-post.md), with `gh` keeping the review it got.
-
-// A test harness: a failed unwrap or expect in a helper is the test failing.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use bridge_protocol::messages::{ReviewSeverity, ReviewSide};
@@ -30,7 +14,6 @@ fn git(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// `gh` that answers from `testing/fixtures/github`, first on `PATH`.
 fn fake_gh() -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures/github").canonicalize().unwrap();
@@ -44,8 +27,6 @@ fn fake_gh() -> tempfile::TempDir {
     directory
 }
 
-/// Bridge's real Claude sidecar against the fake SDK, and a fake `claude` CLI
-/// first on `PATH`: everything in the reviewer but the model is real.
 fn fake_claude() {
     let e2e = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures/workflow-e2e").canonicalize().unwrap();
     let mut paths = vec![e2e.join("bin")];
@@ -54,8 +35,6 @@ fn fake_claude() {
     std::env::set_var("BRIDGE_CLAUDE_SIDECAR", e2e.join("sidecar.mjs"));
 }
 
-/// A project and workspace on a repository whose origin is the fixture repo,
-/// and a drafted review of PR 103 at the fixture's head.
 fn seed(data_dir: &Path, repo: &Path) -> String {
     let db = bridge_core::store::open(&data_dir.join("bridge.db")).unwrap();
     db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','Demo',?1,'now')", [repo.to_string_lossy()])
@@ -166,8 +145,6 @@ impl Client {
         }
     }
 
-    /// The first `reviews/job_updated` for `job_id` that `matches`, from what
-    /// already arrived or what arrives next.
     fn job_update(&mut self, job_id: &str, matches: impl Fn(&Value) -> bool) -> Value {
         let wanted = |frame: &Value| {
             frame["method"] == json!("reviews/job_updated") && frame["params"]["job"]["id"] == json!(job_id) && matches(&frame["params"]["job"])
@@ -188,10 +165,6 @@ impl Client {
     }
 }
 
-/// Retry queues a linked job; the daemon's runner claims it, prepares a real
-/// checkout of the PR head, and runs the hidden reviewer through Bridge's real
-/// Claude sidecar (the model is the fake SDK). The job drafts the reviewer's
-/// finding inline, the shell it tried was refused, and no checkout is left.
 fn retry_reviews_offline_and_drafts(client: &mut Client, data_dir: &Path, repo: &Path, seeded: &str) -> String {
     let retried = client.call("reviews/retry_review", json!({"jobId": seeded}));
     let retry = &retried["result"]["job"];
@@ -210,7 +183,6 @@ fn retry_reviews_offline_and_drafts(client: &mut Client, data_dir: &Path, repo: 
     assert_eq!((finding["path"].clone(), finding["line"].clone(), finding["outsideDiff"].clone()), (json!("README.md"), json!(2), json!(false)), "{detail}");
     assert!(finding["body"].as_str().unwrap().contains("Shell was refused"), "the read-only boundary refused the shell: {detail}");
     assert_eq!(finding["fingerprint"].as_str().map(str::len), Some(64));
-    // Cleanup follows the drafted notification by a moment.
     let reviews = data_dir.join("worktrees").join("reviews");
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
@@ -225,10 +197,6 @@ fn retry_reviews_offline_and_drafts(client: &mut Client, data_dir: &Path, repo: 
     retry_id
 }
 
-/// Triage and post the drafted retry over the socket: the finding is edited,
-/// the post moves the job through `posting` to `posted`, and `gh` received
-/// exactly one `COMMENT` review at the reviewed commit, with the edited body
-/// inline.
 fn decide_and_post(client: &mut Client, gh: &Path, job_id: &str) {
     let detail = client.call("reviews/get_review", json!({"jobId": job_id}));
     let finding_id = detail["result"]["findings"][0]["id"].as_str().unwrap().to_owned();
@@ -251,7 +219,6 @@ fn decide_and_post(client: &mut Client, gh: &Path, job_id: &str) {
 
     let posting = client.call("reviews/post_review", json!({"jobId": job_id}));
     assert_eq!(posting["result"]["job"]["status"], json!("posting"), "{posting}");
-    // Posted, failed, or back in the draft with the reason a post failed.
     let posted = client.job_update(job_id, |job| match job["status"].as_str() {
         Some("posted" | "failed") => true,
         Some("drafted") => job["error"].is_string(),
@@ -277,8 +244,6 @@ fn decide_and_post(client: &mut Client, gh: &Path, job_id: &str) {
     assert!(finding["postedAt"].is_string(), "{detail}");
 }
 
-/// A repository whose `origin` is a local bare repository standing in for
-/// GitHub, with `main` and pull request #103.
 fn repository_with_a_pull_request(repo: &Path, github: &Path) {
     git(repo, &["init", "-q", "-b", "main"]);
     git(repo, &["config", "user.email", "t@example.invalid"]);
@@ -321,8 +286,6 @@ fn reviews_methods_round_trip_through_the_daemon() {
     });
     let mut client = Client::connect(&daemon.socket_path, &daemon.state.auth_token);
 
-    // Start is idempotent: the PR head (read from gh) and harness set match the
-    // drafted job, so it comes back instead of a new one.
     let started = client.call("reviews/start_review", json!({"workspaceId": "w", "number": 103, "harnesses": ["claude-code"]}));
     let job = &started["result"]["job"];
     assert_eq!(job["id"], json!(seeded), "{started}");
@@ -343,7 +306,6 @@ fn reviews_methods_round_trip_through_the_daemon() {
     assert_eq!((finding["path"].clone(), finding["side"].clone()), (json!("src/lib.rs"), json!("RIGHT")));
     assert_eq!(finding["decision"], json!("pending"));
 
-    // Cancel settles the draft now and tells the connection.
     let cancelled = client.call("reviews/cancel_review", json!({"jobId": seeded}));
     assert_eq!(cancelled["result"]["job"]["status"], json!("cancelled"), "{cancelled}");
     client.job_update(&seeded, |job| job["status"] == json!("cancelled"));
@@ -356,7 +318,6 @@ fn reviews_methods_round_trip_through_the_daemon() {
     let ids: Vec<&str> = listed["result"]["jobs"].as_array().unwrap().iter().map(|job| job["id"].as_str().unwrap()).collect();
     assert_eq!(ids, [retry_id.as_str(), seeded.as_str()], "newest first");
 
-    // Bad requests are refused without a job.
     let unknown = client.call("reviews/start_review", json!({"workspaceId": "w", "number": 103, "sessionId": "s"}));
     assert_eq!(unknown["error"]["code"], json!(-32602), "{unknown}");
     let bugbot = client.call("reviews/start_review", json!({"workspaceId": "w", "number": 103, "harnesses": ["bugbot"]}));
@@ -364,9 +325,6 @@ fn reviews_methods_round_trip_through_the_daemon() {
     let missing = client.call("reviews/get_review", json!({"jobId": "missing"}));
     assert!(missing["error"].is_object(), "{missing}");
 
-    // Other maintenance (the connector poller, once Claude is available) may
-    // start sessions of its own. No review may: no chat, orchestrator or
-    // worker, and nothing in a review checkout.
     let review_sessions: Vec<String> = daemon
         .core
         .db

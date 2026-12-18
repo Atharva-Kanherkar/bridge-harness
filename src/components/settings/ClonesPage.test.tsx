@@ -5,10 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../../api";
 import { ClonesPage } from "./ClonesPage";
 
-// Contract: testing/feat-dock-clone.md §4. The api is NOT mocked here: the
-// page reads and writes through the mock api's own reader and writer, so a value
-// that survives a remount proves the round trip rather than a stubbed one.
-
 let host: HTMLDivElement;
 let root: Root;
 const onError = vi.fn();
@@ -21,7 +17,6 @@ async function mount() {
 const unmount = async () => { await act(async () => root.unmount()); };
 
 const trigger = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
-/** Open a select and pick an option by its visible label. */
 async function pick(label: string, option: string) {
   await act(async () => trigger(label).click());
   const choice = [...document.querySelectorAll<HTMLElement>(`[role="listbox"][aria-label="${label}"] [role="option"]`)]
@@ -45,7 +40,6 @@ afterEach(async () => {
   await unmount();
   host.remove();
   vi.restoreAllMocks();
-  // The mock api keeps its state for the life of the module.
   await bridgeApi.writeCloneSettings({ defaultSignInPath: "import", ttlMinutes: 30, agentVision: true });
 });
 
@@ -79,12 +73,10 @@ describe("Clones settings", () => {
     await pick("How to sign in", "Blank browser");
     await pick("Close browser copy after", "1 hour");
 
-    // The writer reached the store: the reader sees both values.
     expect((await bridgeApi.readCloneSettings()).settings).toEqual({ defaultSignInPath: "sign_in_inside", ttlMinutes: 60, agentVision: true });
     expect(trigger("How to sign in").textContent).toContain("Blank browser");
     expect(host.textContent).toContain("Saved");
 
-    // And the page's own reader restores them from a cold mount.
     await unmount();
     root = createRoot(host);
     await mount();

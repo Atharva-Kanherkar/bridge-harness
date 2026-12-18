@@ -1,11 +1,5 @@
-// A database's views as tabs: switch, make a new one, and from each tab's
-// menu rename, duplicate, change type, move or delete it. Dragging a tab onto
-// another moves it there. The last view cannot be deleted.
-
 import { useRef, useState, type ReactNode } from "react";
 import { CalendarDays, Kanban, List, MoreHorizontal, Plus, Table2 } from "lucide-react";
-// clsx rather than cn: tailwind-merge does not know the text-ui and
-// text-caption sizes, and drops them beside a text color.
 import { clsx } from "clsx";
 import type { NoteDatabaseView } from "../../../types";
 import { MenuDivider, MenuLabel } from "../NotesUi";
@@ -28,7 +22,6 @@ export interface ViewActions {
   duplicate: (view: NoteDatabaseView) => void;
   changeType: (view: NoteDatabaseView, type: string) => void;
   remove: (view: NoteDatabaseView) => void;
-  /** Put `view` at `index` in the shown order. */
   move: (view: NoteDatabaseView, index: number) => void;
 }
 
@@ -70,7 +63,6 @@ function Tab({ view, index, count, active, onSelect, actions, onDragStart, onDro
     <Button variant="ghost" role="tab" aria-selected={active} onClick={onSelect}>
       {viewIcon(view.type)}<span className={clsx(active && "font-medium")}>{view.name}</span>
     </Button>
-    {/* The view's menu waits for hover unless the view is open. */}
     <span className={clsx("transition-opacity", active || menu ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100")}><Button variant="ghost" size="icon-compact" aria-label={`${view.name} view menu`} aria-expanded={!!menu} onClick={() => { setName(view.name); setMenu(menu ? null : "main"); }}>
       <MoreHorizontal aria-hidden="true" />
     </Button></span>

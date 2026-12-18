@@ -24,10 +24,6 @@ use uuid::Uuid;
 
 pub(crate) mod failure;
 
-/// Where the Node module-compile cache for the Claude sidecar lives, so its
-/// SDK module load warms across launches (Node 22+; `NODE_COMPILE_CACHE`).
-/// Unregistered (e.g. in tests) means every launch skips the env var —
-/// warm compilation is an optimization, never a launch requirement.
 static NODE_COMPILE_CACHE_ROOT: RwLock<Option<PathBuf>> = RwLock::new(None);
 
 pub fn register_node_compile_cache_root(root: impl Into<PathBuf>) {
@@ -36,13 +32,9 @@ pub fn register_node_compile_cache_root(root: impl Into<PathBuf>) {
         .expect("the node compile cache root lock is never poisoned") = Some(root.into());
 }
 
-/// Single source of truth for the Claude adapter's default model id.
-/// Referenced by the catalog in `adapters.rs` and by the runtime fallback below.
 pub const DEFAULT_MODEL: &str = "sonnet";
 
-/// The effort level Bridge offers for Claude Code's ultracode.
 pub const ULTRACODE_EFFORT: &str = "ultracode";
-/// The speed tier id for Claude Code's fast mode.
 pub const FAST_MODE_SPEED: &str = "fast";
 
 pub fn discover_models() -> Result<Vec<crate::adapters::DiscoveredModel>, BridgeError> {
@@ -66,7 +58,6 @@ pub fn discover_models() -> Result<Vec<crate::adapters::DiscoveredModel>, Bridge
         let _ = send.send(result);
     });
     let result = receive.recv_timeout(std::time::Duration::from_secs(15));
-    // Also cleans up the SDK child on success or a malformed/oversized response.
     crate::adapters::terminate_process_group(child.id());
     let _ = child.kill();
     let _ = child.wait();
@@ -88,8 +79,6 @@ pub(crate) fn parse_discovered_models(output: &str) -> Result<Vec<crate::adapter
                 .filter(|name| ["Opus ", "Sonnet ", "Haiku ", "Fable "].iter().any(|prefix| name.starts_with(prefix))
                     && name.chars().any(|character| character.is_ascii_digit()));
             let label = description_name.unwrap_or(display);
-            // Absent or empty supportedEffortLevels means no effort knob (e.g.
-            // haiku); the picker then hides the effort control for the model.
             let mut supported_effort_levels: Vec<String> = model.get("supportedEffortLevels")
                 .and_then(Value::as_array)
                 .map(|levels| levels.iter().filter_map(|level| {
@@ -97,14 +86,9 @@ pub(crate) fn parse_discovered_models(output: &str) -> Result<Vec<crate::adapter
                 }).collect::<Vec<_>>())
                 .unwrap_or_default();
             if model.get("supportsEffort").and_then(Value::as_bool) == Some(false) { supported_effort_levels.clear(); }
-            // Claude Code runs ultracode (standing workflow orchestration) on
-            // exactly the models that take `xhigh` effort, and offers it as an
-            // effort level (`/effort ultracode`). The sidecar launches it as the
-            // `ultracode` setting.
             if supported_effort_levels.iter().any(|level| level == "xhigh") {
                 supported_effort_levels.push(ULTRACODE_EFFORT.to_owned());
             }
-            // Fast mode is a speed, not an effort: same model, faster output.
             let speed_tiers = if model.get("supportsFastMode").and_then(Value::as_bool) == Some(true) {
                 vec![crate::model::SpeedTier {
                     id: FAST_MODE_SPEED.to_owned(),
@@ -114,14 +98,10 @@ pub(crate) fn parse_discovered_models(output: &str) -> Result<Vec<crate::adapter
             } else {
                 Vec::new()
             };
-            // "default" is the CLI's alias for whatever it currently prefers,
-            // not a model; Bridge tracks its own per-tier defaults instead.
             (!id.is_empty() && !label.is_empty() && id != "default").then(|| crate::adapters::DiscoveredModel {
                 id: id.to_owned(),
                 label: label.to_owned(),
-                // Canonicalizing the default alias preserves provider preference.
                 is_default: alias == "default",
-                // Claude treats a missing ladder as "no knob", not "unknown".
                 supported_effort_levels: Some(supported_effort_levels),
                 speed_tiers,
             })
@@ -180,25 +160,14 @@ pub fn resume(request: ResumeRequest<'_>) -> Result<StartedClaude, BridgeError> 
     )
 }
 
-/// `start` for an interactive chat, with the tool launch of the chat.
 pub fn start_chat(request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<StartedClaude, BridgeError> {
     launch(request, None, tools)
 }
 
-/// `resume` for an interactive chat, with the tool launch of the chat.
 pub fn resume_chat(request: ResumeRequest<'_>, tools: Option<&ToolLaunch>) -> Result<StartedClaude, BridgeError> {
     launch(request.as_start(), Some(request.provider_session_id), tools)
 }
 
-/// The discovery parts one launch needs, from the authority it runs under.
-///
-/// - A chat is handed its plugin paths and no explicit connector list.
-/// - A briefing is handed connectors and no plugins (`strictMcpConfig` means
-///   the compiled list is the only route it has).
-/// - A networked read-only worker is handed connectors, like a briefing; a
-///   non-networked one has no route to any server and is handed neither.
-/// - A briefing that can reach nothing (toolless, or a worktree workflow) is
-///   handed neither, so nothing is probed for it.
 fn launch_discovery(
     restricted: bool,
     briefing: bool,
@@ -211,14 +180,6 @@ fn launch_discovery(
     }
 }
 
-/// A briefing launch with no connector to discover or hand over: a toolless run
-/// or a worktree workflow reaches none, and a launch with native connectors
-/// (a direct call, the Outgoing resolver) has Claude Code load them itself with
-/// the account's own sign-in.
-///
-/// Native loading covers `claude.ai` connectors only. A read scope that also
-/// names one of the person's own servers (a plugin's, or one they added) still
-/// discovers, so that server's explicit copy is handed over beside them.
 fn skips_connector_discovery(policy: &crate::briefing_policy::BriefingRuntimePolicy) -> bool {
     policy.toolless()
         || policy.workflow_worktree()
@@ -231,15 +192,11 @@ fn sdk_configuration_for_launch(
     discover: impl FnOnce(crate::marketplace::ClaudeDiscovery) -> crate::marketplace::ClaudeSdkConfiguration,
 ) -> crate::marketplace::ClaudeSdkConfiguration {
     if !discovery.plugins && !discovery.connectors {
-        // There can be no plugin or connector in this run. Discovery invokes
-        // CLI commands and connection probes; skip it rather than discarding
-        // its output after paying for it on every search.
         return crate::marketplace::ClaudeSdkConfiguration::default();
     }
     discover(discovery)
 }
 
-/// The inputs of the sidecar config of one launch.
 struct SidecarConfig<'a> {
     session_id: &'a str,
     model: &'a str,
@@ -257,12 +214,9 @@ struct SidecarConfig<'a> {
     effort: Option<&'a str>,
     speed: Option<&'a str>,
     tools: Option<&'a ToolLaunch>,
-    /// An incognito chat (`crate::incognito`): Claude Code writes no
-    /// transcript for it.
     incognito: bool,
 }
 
-/// The config JSON that the sidecar reads from its first argument.
 fn sidecar_config(launch: &SidecarConfig<'_>) -> Value {
     let top_level_chat = launch.interactive && !launch.read_only && launch.briefing.is_none();
     let mut config = json!({
@@ -270,35 +224,17 @@ fn sidecar_config(launch: &SidecarConfig<'_>) -> Value {
         "model": launch.model,
         "cwd": launch.cwd,
         "resume": launch.resume,
-        // Bridge injects the delegation protocol + worker brief as an appended
-        // system prompt so the child agent knows its single typed task.
         "instructions": launch.instructions.map(str::trim).filter(|value| !value.is_empty()),
         "writeMode": launch.write_mode.map(write_mode_label),
         "networkAllowed": launch.network_allowed,
-        // Only a read-only worker has an assigned output directory. It is the
-        // one place an offline (shell-less) worker may create its declared
-        // artifact, so the sidecar policy scopes Write to exactly this root.
         "outputDir": launch.output_dir,
         "plugins": launch.plugins,
         "mcpServers": launch.mcp_servers,
-        // Absent for every non-briefing session, so the sidecar's existing
-        // write-mode handling is reached by exactly the same path as before.
         "briefing": launch.briefing,
-        // A chat the person is waiting on reports where each turn spent its
-        // time (`latency.harness`). Background runs keep their exact frames.
         "timing": top_level_chat,
-        // The routed reasoning effort. The Claude Agent SDK takes this natively
-        // (Options.effort), so low/medium are honoured instead of being silently
-        // dropped the way the old thinking-budget mapping dropped them. The
-        // sidecar sanitizes it to the levels the SDK accepts.
         "effort": launch.effort.map(str::trim).filter(|value| !value.is_empty()),
-        // Fast mode, already checked against the model's catalog row. The
-        // sidecar opts in through the SDK's flag settings.
         "speed": launch.speed.map(str::trim).filter(|value| !value.is_empty()),
     });
-    // Only a top-level chat applies its tool choice, and a launch that has to
-    // run without connectors. The key goes last, so a launch without a choice
-    // keeps the config bytes of a chat with none.
     let selection = launch
         .tools
         .filter(|tools| top_level_chat || tools.connectors_off)
@@ -306,8 +242,6 @@ fn sidecar_config(launch: &SidecarConfig<'_>) -> Value {
     if let (Some(selection), Some(fields)) = (selection, config.as_object_mut()) {
         fields.insert("toolSelection".into(), selection);
     }
-    // Only for an incognito chat, so every other launch keeps its bytes. The
-    // sidecar turns it into `persistSession: false`.
     if let (true, Some(fields)) = (launch.incognito, config.as_object_mut()) {
         fields.insert("incognito".into(), Value::Bool(true));
     }
@@ -324,21 +258,16 @@ fn launch(
     spawn_prepared(prepared, on_progress)
 }
 
-/// A warm chat launch: the command [`start_chat`] would spawn for `request`,
-/// spawned with no startup narration and sent nothing, and its fingerprint.
 pub fn prewarm_chat(
     request: StartRequest<'_>,
     tools: Option<&ToolLaunch>,
 ) -> Result<(StartedClaude, crate::adapters::LaunchFingerprint), BridgeError> {
-    // `prepare_command` ignores `on_progress`; the spawn gets none below.
     let prepared = prepare_command(request, None, tools)?;
     let fingerprint = launch_fingerprint(&prepared.command, request.account, Path::new(request.cwd));
     let started = spawn_prepared(prepared, None)?;
     Ok((started, fingerprint))
 }
 
-/// The fingerprint of the launch [`start_chat`] would make for `request`.
-/// Prepares the command and spawns nothing.
 pub fn chat_fingerprint(
     request: StartRequest<'_>,
     tools: Option<&ToolLaunch>,
@@ -347,23 +276,13 @@ pub fn chat_fingerprint(
     Ok(launch_fingerprint(&prepared.command, request.account, Path::new(request.cwd)))
 }
 
-/// The sidecar config keys a chat launch writes. Each is its own fingerprint
-/// component; `sessionId` is not one, because it is the provider id a launch
-/// mints at random.
 const CONFIG_COMPONENTS: &[&str] = &[
     "model", "cwd", "resume", "instructions", "writeMode", "networkAllowed", "outputDir", "plugins",
     "mcpServers", "briefing", "timing", "effort", "speed", "toolSelection",
 ];
 
-/// The variable that picks the SDK module: its own component, `sdk`.
 const SDK_ENV: &str = "BRIDGE_CLAUDE_SDK_ENTRY";
 
-/// What a prepared sidecar command runs, component by component: `program`
-/// (node, or the watchdog wrapper and its arguments), `sidecar`, `sdk`, one
-/// component per config key, `account` (the variables the account sets and
-/// removes), `env` (every other variable the command sets or removes),
-/// `currentDir`, and `settingsStamp` (the Claude settings files the CLI
-/// reads at boot).
 pub(crate) fn launch_fingerprint(
     command: &Command,
     account: Option<&crate::provider_accounts::AccountLaunch>,
@@ -380,8 +299,6 @@ pub(crate) fn launch_fingerprint(
     for key in CONFIG_COMPONENTS {
         fingerprint.insert(key, config.get(*key).map_or_else(|| "absent".to_owned(), Value::to_string));
     }
-    // A key this list does not name still counts, so a new config field can
-    // never make two different launches look the same.
     if let Some(fields) = config.as_object() {
         for (key, value) in fields.iter().filter(|(key, _)| key.as_str() != "sessionId" && !CONFIG_COMPONENTS.contains(&key.as_str())) {
             fingerprint.insert(&format!("config.{key}"), value.to_string());
@@ -429,10 +346,6 @@ pub(crate) fn launch_fingerprint(
     fingerprint
 }
 
-/// The size and modification time of each Claude settings file the CLI
-/// reads when it boots: `settings.json` and `settings.local.json` in the
-/// config folder and in the project's `.claude/`, and the project's
-/// `.mcp.json`. `~/.claude.json` is left out: the CLI rewrites it constantly.
 pub(crate) fn settings_stamp(cwd: &Path, config_dir: Option<&Path>) -> String {
     let config_dir = config_dir
         .map(Path::to_path_buf)
@@ -462,8 +375,6 @@ pub(crate) fn settings_stamp(cwd: &Path, config_dir: Option<&Path>) -> String {
         .collect()
 }
 
-/// One Claude launch, built and not yet spawned: the sidecar command, and
-/// what the spawn hands back beside the process.
 pub(crate) struct PreparedCommand {
     command: Command,
     session_id: String,
@@ -474,9 +385,6 @@ pub(crate) struct PreparedCommand {
     diagnostics: Vec<crate::marketplace::CapabilityDiscoveryDiagnostic>,
 }
 
-/// Everything a launch decides before it spawns: the credential admission,
-/// the sidecar config, the argv, the cwd and the environment. Spawns nothing
-/// and never calls `on_progress`.
 pub(crate) fn prepare_command(
     request: StartRequest<'_>,
     resume_session_id: Option<&str>,
@@ -496,16 +404,6 @@ pub(crate) fn prepare_command(
         account,
         on_progress: _,
     } = request;
-    // Claude runs through the Claude Agent SDK, driven by a Node sidecar. One
-    // long-lived streaming query serves every turn on a single session (fixing
-    // the `claude -p` "exit after one turn" behaviour). Provider discovery
-    // supplies enabled plugins and credential-free connector endpoints while
-    // the sidecar remains isolated from unrelated global hooks and permissions.
-    // A restrictive credential policy is checked against the environment the
-    // sidecar will inherit, before anything spawns.
-    // An account launch signs in from its folder alone (see
-    // `provider_accounts::apply_account`), so the policy judges the
-    // environment after the overrides it removes are gone.
     crate::credential_policy::admit_claude_environment(
         crate::credential_policy::active().credential_policy,
         |key| crate::provider_accounts::launch_variable("claude", account.is_some(), key, |key| std::env::var(key).ok()),
@@ -519,10 +417,6 @@ pub(crate) fn prepare_command(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or(DEFAULT_MODEL);
-    // A briefing run's authority, if this is one. The boundary refuses rather than
-    // ignoring: an adapter that dropped this on the floor would run a briefing
-    // with a coding agent's full toolset, which is the one outcome the policy
-    // exists to prevent.
     let briefing_config = match briefing {
         Some(policy) => {
             crate::briefing_policy::adapter_may_brief("claude")
@@ -532,14 +426,7 @@ pub(crate) fn prepare_command(
             Some(json!({
                 "allowedTools": policy.allowed_wire_names(),
                 "allowedServers": policy.allowed_servers(),
-                // Servers whose read-verb tools are allowed without per-identity
-                // review — the harness-run briefing's mode, where the harness's
-                // own MCP configuration decides what exists. Empty for an
-                // exact-review policy, and the gate treats empty as no scope.
                 "readScopeServers": policy.read_scope_servers(),
-                // The single approved write, when this run carries one. Absent
-                // for every briefing and every connector read; present only
-                // after a human approved the literal text being sent.
                 "actionScope": policy.action_scope_config().map(|(server, intent, permitted)| json!({
                     "server": server,
                     "intent": intent,
@@ -547,27 +434,14 @@ pub(crate) fn prepare_command(
                     "forbiddenWords": crate::briefing_policy::BriefingRuntimePolicy::action_forbidden_words(),
                 })),
                 "exactAction": policy.exact_action_config(),
-                // No model turn: the sidecar honours one `mcp_call` frame for
-                // the exact action, and Claude Code loads the connector itself.
                 "directCall": policy.direct_call(),
-                // Claude Code loads claude.ai connectors itself, signed in;
-                // the explicit copies below would come up needing auth.
                 "nativeConnectors": policy.native_connectors(),
-                // A hidden one-turn run nobody resumes: no transcript.
                 "ephemeral": policy.ephemeral(),
-                // Its turn and cost ceilings, enforced by the SDK itself so a
-                // run that wanders stops instead of spending on.
                 "budget": policy.limits(),
-                // A personal-app connection runtime: app control on this one
-                // server, no model turn, no tools. Absent otherwise.
                 "appRuntime": policy.app_runtime().map(|server| json!({"server": server})),
                 "deniedBuiltins": crate::briefing_policy::BriefingRuntimePolicy::denied_builtin_names(),
                 "maxArgumentBytes": policy.max_argument_bytes(),
-                // No tool definitions and no coding preset. Present only for a
-                // policy compiled toolless, whose scope is empty by construction.
                 "toolless": policy.toolless(),
-                // A workflow run: the sidecar asks Bridge before any call that
-                // is not a read on a read-granted server. Absent otherwise.
                 "workflow": policy.workflow_servers().map(|servers| json!({
                     "servers": servers, "worktree": policy.workflow_worktree(), "budget": policy.limits(),
                 })),
@@ -582,7 +456,6 @@ pub(crate) fn prepare_command(
             briefing.is_some_and(skips_connector_discovery),
             read_only_sandbox.is_some_and(|sandbox| sandbox.network_allowed()),
         ),
-        // An account chat lists its own folder's plugins and connector health.
         |discovery| crate::marketplace::cached_claude_sdk_configuration_on(discovery, account),
     );
     let lifecycle_phase = if resume_session_id.is_some() {
@@ -599,14 +472,6 @@ pub(crate) fn prepare_command(
     } else {
         sdk_configuration.plugins.clone()
     };
-    // Briefings and networked read-only workers both run under `strictMcpConfig:
-    // true` (see read-only.mjs / briefing.mjs), so on-disk MCP config never
-    // reaches them — the discovered/connected server map below is the only way
-    // they ever see a connector. A non-networked read-only sandbox has no route
-    // to reach any MCP server anyway, so it gets none.
-    // An interactive chat also gets Bridge's own `bridge` server. It is a
-    // local stdio process with no sign-in, so it carries none of the
-    // connector handshake cost described on `sidecar_mcp_servers`.
     let bridge_server = crate::mcp_apps::server_for(bridge_session_id, interactive, write_mode, read_only_sandbox, briefing);
     let launch_mcp_servers = sidecar_mcp_servers(
         briefing_config.is_some() || (read_only_sandbox.is_some() && network_allowed),
@@ -656,9 +521,6 @@ pub(crate) fn prepare_command(
     })
 }
 
-/// The sidecar command of one launch: the program and argv, the cwd, the
-/// pipes and the environment delta, applied in the order a launch has always
-/// applied them.
 fn sidecar_command(
     node: &Path,
     sidecar: &Path,
@@ -679,58 +541,35 @@ fn sidecar_command(
         )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        // Piped and tail-captured: when the sidecar dies before producing a
-        // typed result, its last words are the failure context the parent
-        // sees instead of a generic "ended without reporting".
         .stderr(Stdio::piped());
-    // Which copy of the SDK the sidecar loads applies to every launch, not just
-    // sandboxed ones: an interactive turn runs the same sidecar. The variable is
-    // also cleared when there is no managed payload, so a stale value inherited
-    // from the environment can never point the sidecar at something Bridge does
-    // not own.
     configure_sdk_environment(&mut command);
     let subscription_allowed = crate::credential_policy::admits(
         crate::credential_policy::active().credential_policy,
         crate::credential_policy::AuthSource::Subscription,
     );
     if !subscription_allowed {
-        // An inherited subscription token must not win over the API key the
-        // policy was satisfied by.
         command.env_remove("CLAUDE_CODE_OAUTH_TOKEN");
     }
-    // An extra account signs in from its own config directory. A read-only
-    // sandbox below replaces it with its own isolated one.
     crate::provider_accounts::apply_account(&mut command, account);
     if let Some(sandbox) = read_only_sandbox {
         let config_dir = prepare_isolated_claude_config(sandbox)?;
-        // Read-only workers cannot read or write Bridge's data directory.
         command.env_remove("NODE_COMPILE_CACHE");
         command
             .env("CLAUDE_CONFIG_DIR", config_dir)
             .env("CLAUDE_CODE_TMPDIR", sandbox.output_dir())
             .env("TMPDIR", sandbox.output_dir())
             .env("BRIDGE_WORKER_OUTPUT_DIR", sandbox.output_dir());
-        // The keychain login is a subscription credential: a deployment that
-        // forbids those does not inject it.
         if subscription_allowed && std::env::var_os("CLAUDE_CODE_OAUTH_TOKEN").is_none() {
             if let Some(token) = claude_oauth_token()? {
                 command.env("CLAUDE_CODE_OAUTH_TOKEN", token);
             }
         }
-        // The redirected config dir leaves `gh` with no credentials or keychain;
-        // a networked worker (e.g. a PR review) needs the host token or every
-        // `gh` call 401s.
         if sandbox.network_allowed() {
             if let Some(token) = crate::worker_sandbox::github_cli_token() {
                 command.env("GH_TOKEN", token);
             }
         }
     }
-    // Reasoning effort is passed to the SDK natively through the sidecar config
-    // (Options.effort) rather than the deprecated MAX_THINKING_TOKENS budget, so
-    // every level — low and medium included — reaches the model.
-    // See the note in `codex_adapter`: shared per-repository caches, and never
-    // for a read-only worker.
     if read_only_sandbox.is_none() {
         crate::build_cache::apply(&mut command, std::path::Path::new(cwd));
     }
@@ -741,8 +580,6 @@ fn sidecar_command(
     Ok(command)
 }
 
-/// Spawn a prepared launch and hand back its process, pipes and startup
-/// messages. Returns at once: it never waits on the sidecar's boot.
 pub(crate) fn spawn_prepared(
     prepared: PreparedCommand,
     on_progress: Option<crate::adapters::StartupProgress<'_>>,
@@ -758,11 +595,6 @@ pub(crate) fn spawn_prepared(
         ))
     })?;
     if let Some(on_progress) = on_progress {
-        // The sidecar is now booting the Claude Agent SDK. This launch never
-        // waits on that boot — it hands the caller a reader and returns — so
-        // `handshake` is the last phase Claude can honestly report. No
-        // `session_open` follows: nothing here observes one, and the contract
-        // is that an unobserved phase is not emitted rather than guessed.
         on_progress(crate::adapters::StartupPhase::Handshake);
     }
     let stderr_tail = crate::adapters::StderrTail::capture(&mut child);
@@ -791,8 +623,6 @@ pub(crate) fn spawn_prepared(
             "diagnostics": diagnostics,
         }));
     }
-    // Boundary named honestly: this is the fork plus the pipe handoff, not the
-    // sidecar becoming usable, which this call never waits for.
     crate::process_ledger::log_spawn_to_ready("claude", "process_spawned", spawned_at);
     Ok(StartedClaude {
         runtime: ClaudeRuntime {
@@ -855,9 +685,6 @@ fn claude_oauth_token() -> Result<Option<String>, BridgeError> {
     Ok(None)
 }
 
-/// Whether Claude's own credential store holds a usable credential. A
-/// presence check only — Bridge never reads the token value out of the
-/// Keychain entry, only whether the entry exists.
 pub fn auth_state() -> AuthState {
     auth_state_from_environment(
         std::env::var_os("HOME").map(PathBuf::from),
@@ -915,8 +742,6 @@ fn claude_keychain_present() -> AuthState {
     AuthState::SignedOut
 }
 
-/// The write-mode label passed to the sidecar, which maps it to SDK permission
-/// options (see `permissionOptions` in sidecar/claude-agent/index.mjs).
 fn write_mode_label(mode: WriteMode) -> &'static str {
     match mode {
         WriteMode::Full => "Full",
@@ -926,15 +751,10 @@ fn write_mode_label(mode: WriteMode) -> &'static str {
     }
 }
 
-/// The folder the sidecar and its runtime load from. A sandbox that hides the
-/// checkout around it has to leave this readable.
 pub(crate) fn sidecar_directory() -> Option<PathBuf> {
     sidecar_entry().ok()?.parent().map(Path::to_path_buf)
 }
 
-/// Locate the Claude Agent SDK sidecar entrypoint. Honours an explicit
-/// `BRIDGE_CLAUDE_SIDECAR` override, then a bundled copy next to the executable
-/// (production), then the in-repo path (development).
 pub(crate) fn sidecar_entry() -> Result<PathBuf, BridgeError> {
     if let Ok(path) = std::env::var("BRIDGE_CLAUDE_SIDECAR") {
         let candidate = PathBuf::from(path);
@@ -966,14 +786,7 @@ pub(crate) fn sidecar_entry() -> Result<PathBuf, BridgeError> {
         })
 }
 
-/// Query Claude Code's subscription usage via the headless `/usage` command.
-/// This is a read-only, zero-cost account query (no turn, no quota). Returns a
-/// `{ "rateLimits": { ... } }` snapshot shaped like the Codex payload so the UI
-/// can render both providers uniformly, or None when nothing parses.
 pub fn read_usage_snapshot(cwd: &str) -> Option<Value> {
-    // Headless `/usage` only includes the "% used" windows once its network fetch
-    // resolves, which is racy. Retry a few times; the frontend keeps the last good
-    // snapshot, so returning None just means "no fresh windows this poll".
     for attempt in 0..3 {
         if attempt > 0 {
             std::thread::sleep(std::time::Duration::from_millis(1200));
@@ -1012,7 +825,6 @@ fn read_usage_once(cwd: &str) -> Option<Value> {
     Some(json!({ "rateLimits": rate_limits }))
 }
 
-/// Best-effort extraction of the single JSON object printed by `--output-format json`.
 fn parse_json_object(stdout: &str) -> Option<Value> {
     if let Ok(value) = serde_json::from_str::<Value>(stdout.trim()) {
         return Some(value);
@@ -1022,8 +834,6 @@ fn parse_json_object(stdout: &str) -> Option<Value> {
     serde_json::from_str::<Value>(&stdout[start..=end]).ok()
 }
 
-/// Parse Claude's `/usage` report into labeled rate-limit windows. Lines look like:
-/// `Current session: 38% used · resets Jul 13 at 7:09pm (Asia/Calcutta)`
 fn parse_usage_text(text: &str) -> Value {
     let mut map = serde_json::Map::new();
     let mut order = 1usize;
@@ -1097,19 +907,12 @@ pub fn supports_native_resume() -> bool {
     node_executable().is_some() && sidecar_entry().is_ok()
 }
 
-/// The stream-json user frame for a turn: one text block, then one Anthropic
-/// image block per attachment, in order. Pure so the exact wire bytes are
-/// unit-testable without a provider process.
 fn user_turn_frame(
     text: &str,
     context: TurnContext<'_>,
     images: &[bridge_protocol::messages::TurnImage],
 ) -> serde_json::Value {
     let mut content = Vec::with_capacity(1 + images.len());
-    // Bridge's own words first, as their own blocks, so they are never folded
-    // into the user's text. This is the tail delivery that lets the compiled
-    // prompt — Claude's `systemPrompt.append`, and therefore the head of the
-    // cached prefix — stay byte-stable across restarts.
     content.extend(
         context
             .entries()
@@ -1149,10 +952,6 @@ impl ClaudeRuntime {
         self.start_turn_with_images(text, context, &[])
     }
 
-    /// Start a turn whose user message carries image attachments beside the
-    /// text. The stream-json input frame already speaks Anthropic content
-    /// blocks, so an image is a `{"type":"image"}` block with a base64
-    /// source — the sidecar forwards blocks untouched.
     pub fn start_turn_with_images(
         &self,
         text: &str,
@@ -1206,14 +1005,10 @@ impl ClaudeRuntime {
     }
 
     pub fn respond(&self, request_id: Value, decision: &str) -> Result<(), BridgeError> {
-        // `decision` keeps the duration the person chose. The sidecar uses it to
-        // attach the SDK's scoped permission update for "Allow for session";
-        // collapsing both accepts to the same frame made that button a one-shot.
         write_value(&self.writer, &approval_response(request_id, decision))
     }
 }
 
-/// The `control_response` frame for one approval decision.
 fn approval_response(request_id: Value, decision: &str) -> Value {
     let behavior = match decision {
         "accept" | "acceptForSession" => "allow",
@@ -1229,13 +1024,6 @@ fn approval_response(request_id: Value, decision: &str) -> Value {
     })
 }
 
-/// The `control_response` that answers an `AskUserQuestion` prompt.
-///
-/// `reply` carries `answers` (question text → chosen label, several joined
-/// with ", " the way Claude Code joins a multi-select) and optional
-/// `annotations`. The sidecar folds both into the tool's `updatedInput`, which
-/// is how the SDK expects a host to answer this tool; a bare allow would run
-/// it with no answers at all.
 fn question_response(request_id: Value, reply: &Value) -> Value {
     let mut response = json!({"behavior": "allow", "decision": "accept"});
     response["answers"] = reply.get("answers").cloned().unwrap_or_else(|| json!({}));
@@ -1248,8 +1036,6 @@ fn question_response(request_id: Value, reply: &Value) -> Value {
     })
 }
 
-/// A declined `AskUserQuestion`: the tool is denied with a message Claude
-/// reads as the person choosing not to answer, not as silence.
 fn question_decline(request_id: Value) -> Value {
     json!({
         "type": "control_response",
@@ -1265,10 +1051,6 @@ fn question_decline(request_id: Value) -> Value {
     })
 }
 
-/// The `/compact` line a harness reads off its input stream.
-///
-/// A blank focus is dropped rather than sent as a trailing space, so a bare
-/// `/compact` and `/compact "   "` are the same request.
 fn compact_command(focus: Option<&str>) -> String {
     match focus.map(str::trim).filter(|value| !value.is_empty()) {
         Some(focus) => format!("/compact {focus}"),
@@ -1292,17 +1074,12 @@ impl AdapterRuntime for ClaudeRuntime {
     fn send_turn(&self, text: &str) -> Result<(), BridgeError> {
         self.start_turn(text, TurnContext::default())
     }
-    /// See `sidecar/claude-agent/mcp-call.mjs`: the sidecar sends the SDK's
-    /// `mcp_call` control request, with the briefing gate applied.
     fn call_tool(&self, id: &str, tool: &str, arguments: &Value) -> Result<(), BridgeError> {
         write_value(&self.writer, &mcp_call_frame(id, tool, arguments))
     }
     fn app_control(&self, id: &str, request: &Value) -> Result<(), BridgeError> {
         write_value(&self.writer, &serde_json::json!({"type": "app_control", "id": id, "request": request}))
     }
-    /// The streaming-input frame is an array of content blocks, so Bridge's
-    /// trusted context rides as its own blocks ahead of the user's text —
-    /// the tail channel that keeps `systemPrompt.append` byte-stable.
     fn send_turn_with_context(
         &self,
         text: &str,
@@ -1310,19 +1087,12 @@ impl AdapterRuntime for ClaudeRuntime {
     ) -> Result<(), BridgeError> {
         self.start_turn(text, context)
     }
-    /// Claude Code reads slash commands off its own input stream, and its
-    /// `/compact` takes a focus instruction.
     fn native_compaction(&self) -> crate::adapters::NativeCompaction {
         crate::adapters::NativeCompaction::WithFocus
     }
-    /// The command travels as an ordinary user frame: the streaming-input
-    /// `query()` the sidecar feeds is exactly where the SDK expects to find a
-    /// slash command, which is why this needs no control channel of its own.
     fn compact_native(&self, focus: Option<&str>) -> Result<(), BridgeError> {
         self.send_turn(&compact_command(focus))
     }
-    /// Vision-capable transport: the SDK message content is a content-block
-    /// array, so image blocks ride beside text natively.
     fn supports_images(&self) -> bool {
         true
     }
@@ -1334,9 +1104,6 @@ impl AdapterRuntime for ClaudeRuntime {
     ) -> Result<(), BridgeError> {
         self.start_turn_with_images(text, context, images)
     }
-    /// The sidecar feeds one long-lived streaming-input `query()`, so a user
-    /// message written while a turn is running is picked up by that turn — the
-    /// SDK's own steering path — instead of starting a competing one.
     fn supports_active_turn_steering(&self) -> bool {
         true
     }
@@ -1376,20 +1143,6 @@ impl AdapterRuntime for ClaudeRuntime {
     }
 }
 
-/// The connector list a sidecar session is handed explicitly.
-///
-/// A chat session gets none. Claude Code already loads every claude.ai
-/// connector natively, with the account's own sign-in. A copy handed through
-/// `options.mcpServers` is a separate, SDK-scoped instance that never shares
-/// that sign-in: the CLI reports it as needing authentication, re-attaches it
-/// on every turn, and gives it a 30-second handshake window before the turn may
-/// start — a flat 30 seconds of silence after every Send, even for connectors
-/// `mcp list` calls connected. Only a briefing run keeps the explicit list: it
-/// runs under `strictMcpConfig`, so the declared servers are the only ones it
-/// can reach at all.
-///
-/// `bridge_server` is Bridge's own server, passed only for interactive chats; it
-/// never joins a briefing's list.
 fn sidecar_mcp_servers(
     briefing: bool,
     discovered: &std::collections::BTreeMap<String, Value>,
@@ -1492,9 +1245,6 @@ impl Drop for ClaudeRuntime {
     }
 }
 
-/// The installed Claude Agent SDK's own version, from its package manifest.
-/// The managed payload wins when present, then the bundled sidecar — the same
-/// order the sidecar uses to resolve the module it imports.
 fn installed_sdk_version() -> Option<String> {
     let package_manifest = managed_sdk_module()
         .and_then(|module| Some(module.parent()?.join("package.json")))
@@ -1515,13 +1265,8 @@ fn sdk_version_from_manifest(manifest: &Path) -> Option<String> {
     (!version.is_empty()).then(|| version.to_owned())
 }
 
-/// The first Agent SDK whose `mcp_call` takes `check_permissions` (Claude Code
-/// runs the briefing gate on the call, as for a model's own call) and
-/// `result_not_for_model`. 0.3.284 has `mcp_call` without either.
 const DIRECT_TOOL_CALL_MIN_SDK: (u64, u64, u64) = (0, 3, 322);
 
-/// Whether the installed SDK can run an approved tool call with no model turn.
-/// Decided before anything is sent; an older payload keeps the hidden turn.
 pub(crate) fn supports_direct_tool_calls() -> bool {
     sdk_supports_direct_tool_calls(installed_sdk_version().as_deref())
 }
@@ -1532,8 +1277,6 @@ fn sdk_supports_direct_tool_calls(version: Option<&str>) -> bool {
         .is_some_and(|version| version >= DIRECT_TOOL_CALL_MIN_SDK)
 }
 
-/// `major.minor.patch`, ignoring build metadata. A pre-release is refused: it
-/// may predate the feature its release number promises.
 fn release_version(version: &str) -> Option<(u64, u64, u64)> {
     let version = version.trim().split('+').next()?;
     if version.contains('-') {
@@ -1552,27 +1295,18 @@ fn mcp_call_frame(id: &str, tool: &str, arguments: &Value) -> Value {
     json!({"type": "mcp_call", "id": id, "tool": tool, "arguments": arguments})
 }
 
-/// The managed Claude SDK module to import, if a managed payload is installed.
-///
-/// Derived from the payload's receipt entrypoint — the platform binary — by
-/// walking back to the payload root, so the module and the binary always come
-/// from the same installation.
 pub fn managed_sdk_module() -> Option<PathBuf> {
     let entrypoint = crate::managed_runtime::managed_entrypoint("claude")?;
     let payload_root = entrypoint
         .components()
         .collect::<Vec<_>>()
         .iter()
-        // rposition, not position: the managed root itself may sit under a path
-        // containing `node_modules`, and taking the first boundary would re-root
-        // onto an unrelated project's SDK.
         .rposition(|component| component.as_os_str() == "node_modules")
         .map(|index| entrypoint.components().take(index).collect::<PathBuf>())?;
     let module = payload_root.join(crate::managed_runtime::claude_sdk_module());
     module.is_file().then_some(module)
 }
 
-/// The oldest Node major the Agent SDK sidecar runs on.
 const MINIMUM_NODE_MAJOR: u64 = 18;
 
 pub(crate) const SIDECAR_MISSING: &str = "Claude Agent SDK sidecar not found (set BRIDGE_CLAUDE_SIDECAR or ship sidecar/claude-agent/index.mjs next to the app)";
@@ -1586,14 +1320,10 @@ pub(crate) fn node_too_old_message(node: &Path, version: &str) -> String {
     format!("Claude Code needs Node.js 18 or newer. The node at {} is {version}.", node.display())
 }
 
-/// The `node` every Claude process runs under: chats, resume, model discovery,
-/// the usage probe, and the availability check. One resolver, so the check
-/// describes the executable that will run.
 pub(crate) fn node_executable() -> Option<PathBuf> {
     binary::resolve("node")
 }
 
-/// Whether Claude can start, and the version to report, decided once.
 pub fn availability() -> crate::agent_availability::AgentAvailability {
     availability_from(
         sidecar_entry().map_err(|error| error.to_string()),
@@ -1603,9 +1333,6 @@ pub fn availability() -> crate::agent_availability::AgentAvailability {
     )
 }
 
-/// [`availability`] with its inputs passed in. Checks stop at the first
-/// failure: the sidecar, then `node` present, readable, and 18 or newer.
-/// Sign-in is not checked; that is `auth_state`.
 pub(crate) fn availability_from(
     sidecar: Result<PathBuf, String>,
     sdk_version: impl FnOnce() -> Option<String>,
@@ -1616,9 +1343,6 @@ pub(crate) fn availability_from(
     if let Err(reason) = sidecar {
         return AgentAvailability::blocked(reason, None);
     }
-    // The version is the certification subject: the Agent SDK actually
-    // installed. The Node string is only the fallback for an install whose SDK
-    // package cannot be read, where staying uncertified is the right reading.
     let sdk = sdk_version();
     let Some(node) = node else {
         return AgentAvailability::blocked(NODE_MISSING, sdk);
@@ -1633,8 +1357,6 @@ pub(crate) fn availability_from(
     AgentAvailability::ready(version)
 }
 
-/// The major of `node --version` output (`v22.3.0`, `v18.0.0-pre`), as a
-/// number. `None` when the output does not start with one.
 fn node_major(version: &str) -> Option<u64> {
     let digits: String = version.trim().strip_prefix('v').unwrap_or(version.trim()).chars().take_while(char::is_ascii_digit).collect();
     digits.parse().ok()
@@ -1653,12 +1375,10 @@ pub(crate) fn node_version_with(memo: &binary::VersionCache, node: &Path, probe:
     memo.read_with(node, probe)
 }
 
-/// Invalidate even an in-flight probe when setup asks to check Node again.
 pub(crate) fn forget_node_version() {
     node_probe().clear();
 }
 
-/// Run `<node> --version`, bounded at ten seconds.
 pub(crate) fn probe_node_version(node: &Path) -> Option<String> {
     let mut command = Command::new(node);
     command.arg("--version").env_remove("NODE_OPTIONS");
@@ -1671,8 +1391,6 @@ pub(crate) fn probe_node_version(node: &Path) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// The sidecar stops a background process with the same SDK call a
-/// subagent Stop uses, but reports a refusal as the process's own failure.
 fn stop_background_task_frame(task: &crate::adapters::BackgroundTaskTarget) -> Value {
     json!({"type":"stop_background_task","task_id":task.provider_id})
 }
@@ -1702,14 +1420,10 @@ mod tests {
     use crate::context_inventory::ContextObservationProvenance;
     #[test]
     fn compact_forwards_the_focus_on_the_input_stream() {
-        // The SDK reads slash commands off the same streaming-input query that
-        // carries user turns, which is why forwarding needs no control frame.
         assert_eq!(compact_command(None), "/compact");
         assert_eq!(compact_command(Some("the auth refactor")), "/compact the auth refactor");
-        // A blank focus is the same request as no focus, not a trailing space.
         assert_eq!(compact_command(Some("   ")), "/compact");
         assert_eq!(compact_command(Some("")), "/compact");
-        // Surrounding whitespace is the user's typing, not part of the focus.
         assert_eq!(compact_command(Some("  keep the failing test  ")), "/compact keep the failing test");
     }
 
@@ -1766,10 +1480,6 @@ mod tests {
 
     #[test]
     fn chat_sessions_get_no_explicit_connectors_but_briefings_keep_theirs() {
-        // An SDK-scoped connector copy never shares the account sign-in and
-        // costs every turn a 30-second handshake timeout; the CLI already
-        // loads the same connectors natively for a chat. A briefing runs under
-        // strictMcpConfig and would otherwise reach nothing.
         let discovered = std::collections::BTreeMap::from([(
             "claude.ai Notion".to_string(),
             json!({"type": "http", "url": "https://mcp.example/notion"}),
@@ -1805,9 +1515,7 @@ mod tests {
             "claude.ai Notion".to_string(),
             json!({"type": "http", "url": "https://mcp.example/notion"}),
         )]);
-        // A briefing's list is exactly its discovered connectors.
         assert_eq!(sidecar_mcp_servers(true, &discovered, Some(&bridge_server_launch())), discovered);
-        // Workers never resolve a launch: the attach rule refuses them first.
         assert!(!crate::mcp_apps::attaches_to(false, Some(WriteMode::Isolated), None, None));
         assert!(!crate::mcp_apps::attaches_to(false, Some(WriteMode::Shared), None, None));
     }
@@ -1921,8 +1629,6 @@ mod tests {
             content[1],
             json!({"type": "text", "text": "trusted broker capability"})
         );
-        // The user's own words are untouched and still precede the images they
-        // reference positionally.
         assert_eq!(
             content[2],
             json!({"type": "text", "text": "verify [secret:sec_reference]"})
@@ -1962,9 +1668,6 @@ mod tests {
 
     #[test]
     fn the_reported_version_is_the_sdks_own_not_the_node_runtimes() {
-        // The certification subject is the installed Agent SDK. A manifest
-        // saying 0.3.209 must surface exactly that, because certify_briefing
-        // compares it against the certified 0.3 line component-wise.
         let dir = std::env::temp_dir().join(format!("bridge-sdk-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let manifest = dir.join("package.json");
@@ -2228,8 +1931,6 @@ mod tests {
         );
     }
 
-    /// The sidecar config of a launch: a top-level chat unless the flags say
-    /// otherwise.
     fn launch_config(tools: Option<&ToolLaunch>, interactive: bool, read_only: bool, briefing: Option<&Value>) -> Value {
         let plugins = vec!["/plugins/review".to_owned()];
         let servers = std::collections::BTreeMap::from([(
@@ -2273,7 +1974,6 @@ mod tests {
 
     #[test]
     fn a_chat_without_a_selection_writes_the_same_sidecar_config() {
-        // The bytes of the config of this launch before tool choices existed.
         let today = r#"{"sessionId":"claude-session-1","model":"claude-sonnet-5","cwd":"/work/repo","resume":true,"instructions":"Answer briefly.","writeMode":"Shared","networkAllowed":true,"outputDir":null,"plugins":["/plugins/review"],"mcpServers":{"bridge":{"type":"stdio","command":"/bin/bridged"}},"briefing":null,"timing":true,"effort":"high","speed":null}"#;
         assert_eq!(launch_config(None, true, false, None).to_string(), today);
         let worker = r#"{"sessionId":"claude-session-1","model":"claude-sonnet-5","cwd":"/work/repo","resume":true,"instructions":"Answer briefly.","writeMode":"Shared","networkAllowed":true,"outputDir":"/out","plugins":["/plugins/review"],"mcpServers":{"bridge":{"type":"stdio","command":"/bin/bridged"}},"briefing":null,"timing":false,"effort":"high","speed":null}"#;
@@ -2293,24 +1993,19 @@ mod tests {
                 "skills": ["chrome-devtools-mcp:a11y-debugging", "review"],
             })
         );
-        // The choice is the last key, and each other key keeps its bytes.
         assert_eq!(chosen.as_object().unwrap().keys().last().map(String::as_str), Some("toolSelection"));
         let mut rest = chosen.clone();
         rest.as_object_mut().unwrap().shift_remove("toolSelection");
         assert_eq!(rest.to_string(), launch_config(None, true, false, None).to_string());
 
-        // Every skill: no list. No skill: an empty list, distinct from every skill.
         let all = launch_config(Some(&chosen_launch(None)), true, false, None);
         assert_eq!(all["toolSelection"], json!({"deniedMcpServers": ["chrome-devtools", "claude.ai Gmail"]}));
         let none = launch_config(Some(&chosen_launch(Some(Vec::new()))), true, false, None);
         assert_eq!(none["toolSelection"]["skills"], json!([]));
 
-        // The deny list never names the Bridge server, even in a launch built by hand.
         let forged = ToolLaunch { servers_off: vec!["bridge".into(), " Bridge".into(), "github".into()], ..tools.clone() };
         assert_eq!(launch_config(Some(&forged), true, false, None)["toolSelection"]["deniedMcpServers"], json!(["github"]));
 
-        // A background run, a read-only worker and a briefing apply no choice,
-        // and neither does a launch for another harness.
         let briefing = json!({"allowedTools": ["mcp__notion__search"]});
         let codex = ToolLaunch { harness: "codex".into(), ..tools.clone() };
         for config in [
@@ -2323,13 +2018,11 @@ mod tests {
         }
         assert_eq!(launch_config(Some(&tools), false, true, None), launch_config(None, false, true, None));
 
-        // An unattended run in a sandbox is told to start no connector.
         let off = ToolLaunch::connectors_off("claude");
         assert_eq!(launch_config(Some(&off), false, true, None)["toolSelection"], json!({"deniedMcpServers": [], "connectorsOff": true}));
         assert!(chosen["toolSelection"].get("connectorsOff").is_none());
     }
 
-    /// The `bridge` server of one top-level chat, with its notes URL and token.
     fn chat_bridge_server() -> crate::mcp_apps::ServerLaunch {
         crate::mcp_apps::ServerLaunch {
             command: std::path::PathBuf::from("/Applications/Bridge.app/Contents/MacOS/bridged"),
@@ -2342,10 +2035,6 @@ mod tests {
         }
     }
 
-    /// The config of a fresh top-level direct chat, built the way `launch`
-    /// builds it: discovered plugins, the `bridge` server alone in the server
-    /// map, no briefing, no sandbox. An account is not an input of the config:
-    /// it changes only the environment of the launch.
     fn top_level_chat_config(speed: Option<&str>, tools: Option<&ToolLaunch>) -> Value {
         let discovered = std::collections::BTreeMap::from([(
             "claude.ai Notion".to_string(),
@@ -2382,8 +2071,6 @@ mod tests {
     fn top_level_chat_config_golden() {
         let today = r#"{"sessionId":"provider-1","model":"claude-sonnet-5","cwd":"/data/chats/chat-1","resume":false,"instructions":"Bridge prompt.","writeMode":"Shared","networkAllowed":true,"outputDir":null,"plugins":["/plugins/review"],"mcpServers":{"bridge":{"type":"stdio","command":"/Applications/Bridge.app/Contents/MacOS/bridged","args":["--bridge-mcp-visualize"],"env":{"BRIDGE_NOTES_URL":"http://127.0.0.1:4318/notes-tool/chat-1","BRIDGE_NOTES_TOKEN":"token-1"}}},"briefing":null,"timing":true,"effort":"high","speed":null}"#;
         assert_eq!(top_level_chat_config(None, None).to_string(), today);
-        // Fast mode only changes the `speed` value; a tool choice only adds the
-        // last key.
         let fast = top_level_chat_config(Some("fast"), None).to_string();
         assert_eq!(fast, today.replace(r#""speed":null"#, r#""speed":"fast""#));
         let tools = chosen_launch(None);
@@ -2394,7 +2081,6 @@ mod tests {
         );
     }
 
-    /// The environment a command sets (`Some`) and removes (`None`).
     fn env_delta(command: &Command) -> std::collections::BTreeMap<String, Option<String>> {
         command
             .get_envs()
@@ -2402,8 +2088,6 @@ mod tests {
             .collect()
     }
 
-    /// The prepared command of the golden chat: argv, cwd and the environment
-    /// delta, with and without an account.
     #[test]
     fn top_level_chat_command_golden() {
         let scratch = tempfile::tempdir().unwrap();
@@ -2433,8 +2117,6 @@ mod tests {
         let own = sidecar_command(node, sidecar, &config, &cwd, None, None).unwrap();
         let signed = sidecar_command(node, sidecar, &config, &cwd, Some(&account), None).unwrap();
         for command in [&own, &signed] {
-            // The node sidecar with the config as its one argument, run directly
-            // or under the parent-death watchdog.
             let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
             let tail = [sidecar.to_string_lossy().into_owned(), config.to_string()];
             if command.get_program() == node.as_os_str() {
@@ -2447,8 +2129,6 @@ mod tests {
             assert_eq!(command.get_current_dir(), Some(Path::new(&cwd)));
         }
 
-        // The user's own login: the SDK module choice and the proxy pass, the
-        // hydrated PATH and the compile cache when they apply, nothing else.
         let delta = env_delta(&own);
         assert!(delta.contains_key("BRIDGE_CLAUDE_SDK_ENTRY"), "{delta:?}");
         assert_eq!(delta.get(crate::credential_broker::PROXY_PASS_ENV), Some(&Some(crate::credential_broker::proxy_pass().to_owned())));
@@ -2459,8 +2139,6 @@ mod tests {
             );
         }
 
-        // An account adds exactly its own variables: the removed overrides,
-        // then its config folder.
         let mut expected = delta.clone();
         for name in account.removed() {
             expected.insert((*name).to_owned(), None);
@@ -2475,8 +2153,6 @@ mod tests {
         );
     }
 
-    /// A3: changing one input of a launch changes exactly the component that
-    /// carries it; the provider session id changes none.
     #[test]
     fn fingerprint_diff_is_exact() {
         let scratch = tempfile::tempdir().unwrap();
@@ -2489,8 +2165,6 @@ mod tests {
         let sidecar = Path::new("/opt/bridge/sidecar/claude-agent/index.mjs");
         let fingerprint = |config: &Value, node: &Path, sidecar: &Path, cwd: &str, account: Option<&crate::provider_accounts::AccountLaunch>| {
             let mut command = sidecar_command(node, sidecar, config, cwd, account, None).unwrap();
-            // Pin where the CLI reads its settings, so the stamp only follows
-            // the files this test touches.
             if account.is_none() {
                 command.env("CLAUDE_CONFIG_DIR", &config_dir);
             }
@@ -2501,12 +2175,10 @@ mod tests {
         assert_ne!(base, crate::adapters::LaunchFingerprint::default());
         let changed = |other: &crate::adapters::LaunchFingerprint| base.diff(other);
 
-        // The provider session id is random per launch: never a component.
         let mut other_session = base_config.clone();
         other_session["sessionId"] = json!("provider-2");
         assert!(changed(&fingerprint(&other_session, node, sidecar, &cwd, None)).is_empty());
 
-        // Each config key is its own component.
         for (key, value) in [
             ("model", json!("claude-opus-5")),
             ("instructions", json!("Another prompt.")),
@@ -2528,16 +2200,13 @@ mod tests {
             changed(&fingerprint(&top_level_chat_config(None, Some(&tools)), node, sidecar, &cwd, None)),
             ["toolSelection"]
         );
-        // A key no list names is still a component.
         let mut extra = base_config.clone();
         extra["future"] = json!(1);
         assert_eq!(changed(&fingerprint(&extra, node, sidecar, &cwd, None)), ["config.future"]);
 
-        // The program and the sidecar entry.
         assert_eq!(changed(&fingerprint(&base_config, Path::new("/usr/bin/node"), sidecar, &cwd, None)), ["program"]);
         assert_eq!(changed(&fingerprint(&base_config, node, Path::new("/elsewhere/index.mjs"), &cwd, None)), ["sidecar"]);
 
-        // The settings the CLI reads at boot.
         std::fs::write(config_dir.join("settings.json"), "{}").unwrap();
         assert_eq!(changed(&fingerprint(&base_config, node, sidecar, &cwd, None)), ["settingsStamp"]);
         let base = fingerprint(&base_config, node, sidecar, &cwd, None);
@@ -2546,7 +2215,6 @@ mod tests {
         assert_eq!(base.diff(&fingerprint(&base_config, node, sidecar, &cwd, None)), ["settingsStamp"]);
         let base = fingerprint(&base_config, node, sidecar, &cwd, None);
 
-        // The SDK module and any other variable.
         let mut sdk = sidecar_command(node, sidecar, &base_config, &cwd, None, None).unwrap();
         sdk.env("CLAUDE_CONFIG_DIR", &config_dir).env(SDK_ENV, "/elsewhere/sdk.mjs");
         assert_eq!(base.diff(&launch_fingerprint(&sdk, None, Path::new(&cwd))), ["sdk"]);
@@ -2554,8 +2222,6 @@ mod tests {
         env.env("CLAUDE_CONFIG_DIR", &config_dir).env("EXTRA", "1");
         assert_eq!(base.diff(&launch_fingerprint(&env, None, Path::new(&cwd))), ["env"]);
 
-        // An account sets its own variables, and moves the settings folder the
-        // CLI reads with them.
         let account = crate::provider_accounts::prepare_launch(
             "claude",
             &crate::provider_accounts::ProviderAccount {
@@ -2577,7 +2243,6 @@ mod tests {
             launch_fingerprint(&command, None, Path::new(&cwd))
         };
         assert_eq!(own.diff(&fingerprint(&base_config, node, sidecar, &cwd, Some(&account))), ["account", "settingsStamp"]);
-        // Equal launches have equal fingerprints.
         assert!(fingerprint(&base_config, node, sidecar, &cwd, Some(&account))
             .diff(&fingerprint(&base_config, node, sidecar, &cwd, Some(&account)))
             .is_empty());
@@ -2611,8 +2276,6 @@ mod briefing_boundary_tests {
 
     #[test]
     fn a_briefing_run_may_not_also_hold_a_writable_tree() {
-        // The check the adapter performs before it will start one, pinned here so
-        // the refusal cannot be lost from the boundary without a test noticing.
         for mode in [WriteMode::Shared, WriteMode::Isolated, WriteMode::Full] {
             assert!(
                 BriefingRuntimePolicy::check_write_mode(Some(mode)).is_err(),
@@ -2622,9 +2285,6 @@ mod briefing_boundary_tests {
         assert!(BriefingRuntimePolicy::check_write_mode(Some(WriteMode::ReadOnly)).is_ok());
     }
 
-    /// A chat reads its plugin paths and nothing else: its connectors arrive
-    /// natively, so probing their health is a subprocess whose answer is thrown
-    /// away. This is the launch-time cost that made every cold send wait.
     #[test]
     fn claude_mcp_discovery_is_skipped_for_a_chat_launch() {
         assert_eq!(
@@ -2636,8 +2296,6 @@ mod briefing_boundary_tests {
         );
     }
 
-    /// A launch that did not probe connectors must not report anything about
-    /// them: no servers, no health, and no failure it did not have.
     #[test]
     fn connector_health_is_empty_when_not_probed() {
         let discovery = super::launch_discovery(false, false, false, false);
@@ -2655,8 +2313,6 @@ mod briefing_boundary_tests {
             .all(|diagnostic| diagnostic.stage != "mcp"));
     }
 
-    /// A briefing is handed connectors and no plugins, because `strictMcpConfig`
-    /// makes the compiled list its only route to them.
     #[test]
     fn briefing_launch_keeps_connector_discovery() {
         assert_eq!(
@@ -2677,7 +2333,6 @@ mod briefing_boundary_tests {
                 connectors: true
             }
         );
-        // Without network there is no route to a connector at all.
         assert_eq!(
             super::launch_discovery(true, false, false, false),
             crate::marketplace::ClaudeDiscovery {
@@ -2707,12 +2362,9 @@ mod briefing_boundary_tests {
             super::launch_discovery(true, true, super::skips_connector_discovery(&direct), false),
             crate::marketplace::ClaudeDiscovery { plugins: false, connectors: false }
         );
-        // The Outgoing resolver is a read-only turn with native connectors.
         let read = BriefingRuntimePolicy::compile_scoped(vec!["claude.ai Slack".into()], limits).unwrap();
         assert!(!super::skips_connector_discovery(&read));
         assert!(super::skips_connector_discovery(&read.with_native_connectors()));
-        // A native read that also scopes one of the person's own servers still
-        // discovers it: native loading brings only the claude.ai connectors.
         let mixed = BriefingRuntimePolicy::compile_scoped(vec!["claude.ai Slack".into(), "railway".into()], limits).unwrap();
         assert!(!super::skips_connector_discovery(&mixed.with_native_connectors()));
     }
@@ -2725,7 +2377,6 @@ mod briefing_boundary_tests {
             max_output_tokens: None, cost_ceiling_microusd: None,
         }).unwrap();
         let worktree = BriefingRuntimePolicy::compile_worktree_workflow(*ordinary.limits()).unwrap();
-        // The two runs that can reach nothing are skipped outright.
         for briefing in [&toolless, &worktree] {
             let discovery = super::launch_discovery(
                 true,
@@ -2748,8 +2399,6 @@ mod briefing_boundary_tests {
                 Vec::<String>::new()
             );
         }
-        // An ordinary briefing does discover, and asks once, with the parts it
-        // can actually use.
         let discovery = super::launch_discovery(
             true,
             true,
@@ -2775,14 +2424,10 @@ mod briefing_boundary_tests {
 
     #[test]
     fn the_sidecar_is_handed_the_allowlist_the_denylist_and_the_argument_ceiling() {
-        // What the adapter serializes, asserted on the policy's own accessors so a
-        // change to either side has to change this test too.
         let policy = policy();
         assert_eq!(policy.allowed_wire_names(), vec!["mcp__notion__search"]);
         assert_eq!(policy.allowed_servers(), vec!["notion"]);
         assert!(policy.max_argument_bytes() > 0);
-        // The exact identities the provider uses. Lowercase would match nothing in
-        // an SDK deny-list, which is how this went wrong the first time.
         let denied = BriefingRuntimePolicy::denied_builtin_names();
         for expected in ["Bash", "Read", "Write", "WebFetch", "Task", "Skill"] {
             assert!(denied.contains(&expected), "{expected} must be denied explicitly");
@@ -2810,7 +2455,6 @@ mod catalogue_tests {
     }
     #[test]
     fn the_fable_5_2_catalog_resolves_aliases_to_new_releases() {
-        // Rows as the 0.3.322 SDK reports them, trimmed to the fields Bridge reads.
         let models = parse_discovered_models(&serde_json::from_str::<Value>(r#"{"models":[
             {"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)","description":"Opus 5.5 · Best for everyday, complex tasks","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},
             {"value":"fable","resolvedModel":"claude-fable-5-2","displayName":"Fable 5.2","description":"For your toughest challenges","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},
@@ -2826,14 +2470,11 @@ mod catalogue_tests {
         ]);
         for model in &models[1..] {
             assert!(!model.is_default);
-            // Every xhigh-capable model also runs ultracode.
             assert_eq!(model.supported_effort_levels.clone().unwrap(), ["low", "medium", "high", "xhigh", "max", ULTRACODE_EFFORT]);
         }
     }
     #[test]
     fn fast_mode_and_ultracode_come_from_the_live_catalog() {
-        // Shapes from the 0.3.322 catalog: fast mode on Opus, not on Sonnet;
-        // ultracode wherever `xhigh` is.
         let models = parse_discovered_models(&serde_json::from_str::<Value>(r#"{"models":[
             {"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus","description":"Opus 5.5 · Best","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"],"supportsFastMode":true},
             {"value":"sonnet","resolvedModel":"claude-sonnet-5-5","displayName":"Sonnet","description":"Sonnet 5.5 · Fast","supportsEffort":true,"supportedEffortLevels":["low","high","max"]}

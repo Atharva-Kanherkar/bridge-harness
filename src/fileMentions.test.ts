@@ -14,14 +14,10 @@ describe("file mentions", () => {
   });
 
   it("appends a picked file without disturbing the draft", () => {
-    // The user chose this from a dialog, so nothing is being replaced — their
-    // words stay and the reference is added.
     expect(appendFileMention("look at this", "/Users/me/notes.md"))
       .toBe("look at this @/Users/me/notes.md ");
-    // Spacing is handled rather than doubled.
     expect(appendFileMention("look at this ", "/tmp/a.txt")).toBe("look at this @/tmp/a.txt ");
     expect(appendFileMention("", "/tmp/a.txt")).toBe("@/tmp/a.txt ");
-    // Several files in one pick, each a separate reference.
     const two = ["/tmp/a.txt", "/Users/me/My Notes/b.md"].reduce(appendFileMention, "compare");
     expect(two).toBe(`compare @/tmp/a.txt @${JSON.stringify("/Users/me/My Notes/b.md")} `);
   });

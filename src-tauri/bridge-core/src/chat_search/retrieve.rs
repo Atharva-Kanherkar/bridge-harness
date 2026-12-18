@@ -1,13 +1,3 @@
-//! T1: which chats the index thinks you mean, with no model.
-//!
-//! Two bounded MATCH queries, both across every chat: one over entries
-//! (`session_entry_fts`, whose rows already carry a `session_id`, so going
-//! global needed no reindex) and one over the per-chat digests. Each costs the
-//! posting lists of the chosen terms plus a `LIMIT`, independent of how many
-//! chats exist. The two ranked lists are fused per chat by reciprocal rank,
-//! with a small bonus for several matching entries and a smaller one for
-//! recency, which only breaks ties.
-
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
@@ -17,31 +7,19 @@ use super::index::HIDDEN_KINDS_SQL;
 use super::parse::{ParsedQuery, Term};
 use crate::BridgeError;
 
-/// Entry hits read per query. Bounds the group step whatever the corpus size.
 pub const ENTRY_LIMIT: i64 = 200;
-/// Digest hits read per query.
 pub const DIGEST_LIMIT: i64 = 50;
-/// Fewer chats than this under AND relaxes the query to OR.
 pub const RELAX_BELOW: usize = 4;
-/// The reciprocal-rank constant from the RRF paper; large enough that rank 1
-/// and rank 2 are close, which is the point.
 const RRF_K: f64 = 60.0;
-/// A digest match says the chat is *about* the terms, which one passing entry
-/// does not.
 const DIGEST_WEIGHT: f64 = 2.0;
 const ENTRY_WEIGHT: f64 = 1.0;
 const MULTI_HIT_WEIGHT: f64 = 0.25;
-/// After relaxing to OR, a chat that matched every term under the AND is
-/// worth more than one that matched a single common word; rank fusion alone
-/// cannot see that, since it only reads positions.
 const COVERAGE_WEIGHT: f64 = 2.0;
 const RECENCY_WEIGHT: f64 = 0.1;
 const RECENCY_DAYS: f64 = 30.0;
-/// Top score over second must reach this for the index to call itself sure.
 pub const CONFIDENCE_RATIO: f64 = 1.5;
 pub const SNIPPET_CHARS: usize = 160;
 
-/// One chat the index ranked, with everything a card or the model needs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {
     pub session_id: String,
@@ -51,13 +29,9 @@ pub struct Candidate {
     pub workspace_title: Option<String>,
     pub last_active_at: String,
     pub started_at: Option<String>,
-    /// The chat's best-ranked matching entry, so a model-bound snippet can be
-    /// cut from a redacted whole body rather than from an FTS fragment.
     pub best_entry_id: Option<String>,
     pub entry_matches: u32,
     pub digest_match: bool,
-    /// Matched every searched term, in one entry or in its digest. After an
-    /// OR relaxation only some candidates have.
     pub covered_all: bool,
     pub snippet: String,
     pub score: f64,
@@ -66,8 +40,6 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    /// Entry matches plus one for a digest match: a chat whose title says
-    /// the words counts as a match even when no single message does.
     pub fn match_count(&self) -> u32 {
         self.entry_matches + u32::from(self.digest_match)
     }
@@ -91,19 +63,12 @@ impl Candidate {
 pub struct Retrieval {
     pub candidates: Vec<Candidate>,
     pub terms: Vec<Term>,
-    /// Whether the AND query found too little and OR was used.
     pub relaxed: bool,
-    /// Typed words the index has never seen, set by the caller from
-    /// [`super::parse::rank_terms_counted`].
     pub unknown_terms: usize,
 }
 
 impl Retrieval {
-    /// The gate that decides whether a model could add anything.
     pub fn confident(&self) -> bool {
-        // An answer to part of the question is not a clear answer: a word
-        // the index never saw, or a winner that matched only some terms,
-        // leaves the rest to the model.
         if self.unknown_terms > 0 || self.candidates.first().is_some_and(|first| !first.covered_all) {
             return false;
         }
@@ -118,9 +83,6 @@ impl Retrieval {
     }
 }
 
-/// SQL filter shared by both queries: top-level, visible chats in the
-/// harness and window asked for. `?2` harness, `?3` since, `?4` until. An
-/// incognito chat is never found: nothing of it reaches another chat.
 fn chat_filter() -> String {
     format!(
         "s.parent_session_id IS NULL
@@ -159,11 +121,6 @@ fn entry_hits(
     expression: &str,
     parsed: &ParsedQuery,
 ) -> Result<Vec<EntryHit>, BridgeError> {
-    // The window applies to the matching entry's own time: "the stall, last
-    // week" means the stall was discussed last week, whatever the chat did
-    // afterwards.
-    // Without a window the entry row is not needed, and skipping the join
-    // saves one primary-key lookup per posting.
     let windowed = parsed.since.is_some() || parsed.until.is_some();
     let sql = format!(
         "SELECT f.session_id, f.entry_id, bm25(session_entry_fts), snippet(session_entry_fts, 3, '', '', '…', 24)
@@ -196,7 +153,6 @@ fn entry_hits(
             Ok(EntryHit {
                 session_id: row.get(0)?,
                 entry_id: row.get(1)?,
-                // bm25 is negative, better is lower.
                 strength: -row.get::<_, f64>(2)?,
                 snippet: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
             })
@@ -205,7 +161,6 @@ fn entry_hits(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// When a chat was last active: its newest entry, else when it started.
 const LAST_ACTIVE_SQL: &str = "coalesce(
     (SELECT e.created_at FROM session_entries e WHERE e.session_id = s.id ORDER BY e.sequence DESC LIMIT 1),
     s.started_at, '')";
@@ -215,8 +170,6 @@ fn digest_hits(
     expression: &str,
     parsed: &ParsedQuery,
 ) -> Result<Vec<DigestHit>, BridgeError> {
-    // A digest has no single time, so the window asks whether the chat was
-    // alive during it: started before it ended, last active after it began.
     let sql = format!(
         "SELECT d.session_id, snippet(chat_digest_fts, 0, '', '', '…', 24)
          FROM chat_digest_fts
@@ -249,8 +202,6 @@ fn digest_hits(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Chats active in the window, newest first: the answer to a query that was
-/// only a time or a harness ("yesterday in codex").
 fn recent_chats(db: &Connection, parsed: &ParsedQuery, limit: usize) -> Result<Vec<String>, BridgeError> {
     let sql = format!(
         "SELECT s.id FROM sessions s
@@ -261,8 +212,6 @@ fn recent_chats(db: &Connection, parsed: &ParsedQuery, limit: usize) -> Result<V
          LIMIT ?5",
         filter = chat_filter()
     );
-    // `?1` (the MATCH in the other queries) is unused here; binding it keeps
-    // one numbering for the shared filter.
     let mut statement = db.prepare(&sql)?;
     let rows = statement.query_map(
         params![
@@ -277,7 +226,6 @@ fn recent_chats(db: &Connection, parsed: &ParsedQuery, limit: usize) -> Result<V
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Card fields for one chat. `None` when the chat is gone or not searchable.
 pub fn describe(db: &Connection, session_id: &str) -> Result<Option<Candidate>, BridgeError> {
     let sql = format!(
         "SELECT s.id, coalesce(nullif(s.title, ''), s.label), s.harness, s.workspace_id, w.title,
@@ -325,8 +273,6 @@ fn age_days(last_active_at: &str, now: DateTime<Utc>) -> f64 {
         .unwrap_or(365.0)
 }
 
-/// Rank chats for `terms` (already ranked by the parser) under `parsed`'s
-/// filters. Returns at most `limit` candidates.
 pub fn retrieve(
     db: &Connection,
     parsed: &ParsedQuery,
@@ -366,17 +312,10 @@ pub fn retrieve(
     };
     let mut covered: HashSet<String> = chats(&entries, &digests).into_iter().collect();
     if terms.len() > 1 && covered.len() < RELAX_BELOW {
-        // Rare terms still dominate an OR through their IDF in bm25, so the
-        // relaxed list stays led by what the AND would have found.
         let or = match_expression(terms, " OR ");
         entries = entry_hits(db, &or, parsed)?;
         digests = digest_hits(db, &or, parsed)?;
         relaxed = true;
-        // A chat can say every term without any one row saying them all:
-        // the product name in its title, the symptom in a message. Coverage
-        // is a property of the chat, so it is checked term by term. Each
-        // check keeps the same row limit, so a very common term can only
-        // under-report coverage, which errs toward asking the model.
         let mut per_term: Option<HashSet<String>> = None;
         for term in terms {
             let expression = term.to_match();
@@ -393,7 +332,6 @@ pub fn retrieve(
         covered.extend(per_term.unwrap_or_default());
     }
 
-    // Group entry hits by chat, preserving bm25 order for the rank.
     let mut entry_rank: Vec<String> = Vec::new();
     let mut per_chat: HashMap<String, (Vec<f64>, String, String)> = HashMap::new();
     for hit in &entries {
@@ -567,7 +505,6 @@ mod tests {
         say_at(&db, "old", "migration plan", "2026-08-01T10:00:00+00:00");
         say_at(&db, "new", "migration plan", "2026-09-27T10:00:00+00:00");
         say_at(&db, "other", "migration plan", "2026-09-27T11:00:00+00:00");
-        // Digest matches are dated by the chat's span; start them in the window.
         db.execute("UPDATE sessions SET started_at='2026-09-27T00:00:00+00:00' WHERE id IN ('new','other')", []).unwrap();
         db.execute("UPDATE sessions SET started_at='2026-08-01T00:00:00+00:00' WHERE id='old'", []).unwrap();
         assert_eq!(ids(&search(&db, "migration a few days ago in codex")), vec!["new"]);
@@ -642,7 +579,6 @@ mod tests {
         say(&db, "only", "user.message", "axolotl");
         assert!(search(&db, "axolotl").confident(), "exactly one hit is clear");
         assert!(!search(&db, "nothing-matches-this").confident());
-        // One hit on one of three typed words is a guess, not a clear answer.
         assert!(!search(&db, "axolotl printout zzzunknown").confident(), "an unknown word leaves the rest unanswered");
 
         let (_dir, db) = fresh();

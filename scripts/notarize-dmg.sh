@@ -1,5 +1,4 @@
 #!/bin/sh
-# Notarize and verify this exact DMG and the app inside it. No publishing.
 set -eu
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$project_root/scripts/release-common.sh"
@@ -34,7 +33,6 @@ fi
 
 hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount_path" -quiet
 sh "$project_root/scripts/verify-macos-app.sh" "$mount_path/Bridge.app"
-# A ticket on the enclosing DMG does not staple the app inside it.
 xcrun stapler validate "$mount_path/Bridge.app"
 spctl --assess --type execute --verbose=2 "$mount_path/Bridge.app"
 hdiutil detach "$mount_path" -quiet

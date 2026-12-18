@@ -1,25 +1,9 @@
-//! Whether a coding agent can start, decided in one place per adapter.
-//!
-//! A descriptor's `available` and `unavailable_reason` used to come from two
-//! separate checks, so `available: true` could sit beside a reason saying the
-//! agent cannot run. Each adapter now answers once, with an
-//! [`AgentAvailability`], and the descriptor copies it. Sign-in is not part of
-//! this answer: a signed-out agent can start and is still available; its
-//! `auth_state` says it needs a sign-in.
-//!
-//! The answer also says which kind of problem the reason names
-//! ([`UnavailableKind`]), set in the same call that writes the sentence, so a
-//! screen deciding whether signing in can help never reads the English.
-
 pub use crate::model::UnavailableKind;
 
-/// What an adapter knows about starting its agent: the version it found, and
-/// the reason it cannot start, if there is one, with that reason's kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentAvailability {
     pub version: Option<String>,
     pub unavailable_reason: Option<String>,
-    /// Set exactly when `unavailable_reason` is.
     pub unavailable_kind: Option<UnavailableKind>,
 }
 
@@ -28,17 +12,14 @@ impl AgentAvailability {
         Self { version, unavailable_reason: None, unavailable_kind: None }
     }
 
-    /// It cannot start whatever the person signs in to.
     pub fn blocked(reason: impl Into<String>, version: Option<String>) -> Self {
         Self { version, unavailable_reason: Some(reason.into()), unavailable_kind: Some(UnavailableKind::CannotStart) }
     }
 
-    /// It starts but is not ready to chat yet; signing in may help.
     pub fn not_ready(reason: impl Into<String>, version: Option<String>) -> Self {
         Self { version, unavailable_reason: Some(reason.into()), unavailable_kind: Some(UnavailableKind::NotReady) }
     }
 
-    /// Able to start: no reason was found against it.
     pub fn available(&self) -> bool {
         self.unavailable_reason.is_none()
     }
@@ -46,9 +27,6 @@ impl AgentAvailability {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    //! Provider by state. Fake executables live in a temporary directory each
-    //! row creates; the environment (which `node`, which runtime, which home)
-    //! is passed in, so nothing here changes the process `PATH` or `HOME`.
     use super::{AgentAvailability, UnavailableKind};
     use crate::model::AuthState;
     use serde_json::Value;
@@ -59,7 +37,6 @@ pub(crate) mod tests {
         serde_json::from_str(&std::fs::read_to_string(path).expect("reasons fixture")).expect("reasons fixture is JSON")
     }
 
-    /// The fixture's sentence for `key`, with its placeholders filled in.
     pub(crate) fn reason(key: &str, path: Option<&Path>, version: Option<&str>) -> String {
         let fixture = reasons();
         let template = fixture["reasons"][key]["text"].as_str().unwrap_or_else(|| panic!("no fixture sentence {key}"));
@@ -78,12 +55,10 @@ pub(crate) mod tests {
         reason(key, None, None)
     }
 
-    /// The fixture's kind for `key`.
     fn kind(key: &str) -> UnavailableKind {
         serde_json::from_value(reasons()["reasons"][key]["kind"].clone()).unwrap_or_else(|_| panic!("no fixture kind for {key}"))
     }
 
-    /// What a row expects for a fixture sentence: the sentence and its kind.
     fn why(key: &str, path: Option<&Path>, version: Option<&str>) -> Option<(String, UnavailableKind)> {
         Some((reason(key, path, version), kind(key)))
     }
@@ -92,7 +67,6 @@ pub(crate) mod tests {
         why(key, None, None)
     }
 
-    /// A shell script that prints `stdout` and exits with `code`.
     #[cfg(unix)]
     pub(crate) fn script(directory: &Path, name: &str, stdout: &str, code: i32) -> PathBuf {
         let path = directory.join(name);
@@ -100,7 +74,6 @@ pub(crate) mod tests {
         path
     }
 
-    /// A home with the credential file at `credential` when `signed_in`.
     fn home(directory: &Path, signed_in: bool, credential: &str) -> PathBuf {
         let home = directory.join("home");
         let file = home.join(credential);
@@ -114,16 +87,12 @@ pub(crate) mod tests {
     struct Row {
         name: &'static str,
         available: bool,
-        /// The reason and its kind, or `None` for an agent that can start.
         reason: Option<(String, UnavailableKind)>,
-        /// `None` where the rows' inputs do not decide it.
         auth: Option<AuthState>,
         version: Option<String>,
     }
 
     fn check(row: Row, availability: AgentAvailability, auth: Option<AuthState>) {
-        // The invariant: available exactly when there is no reason, a reason
-        // is a sentence, and a kind comes exactly with a reason.
         match &availability.unavailable_reason {
             None => assert!(availability.available(), "{}", row.name),
             Some(reason) => {
@@ -145,7 +114,6 @@ pub(crate) mod tests {
     fn codex_availability_by_state() {
         struct Case {
             name: &'static str,
-            /// `--version` output and exit code; `None` for no runtime at all.
             runtime: Option<(&'static str, i32)>,
             signed_in: bool,
             expect: fn(&Path) -> (bool, Option<(String, UnavailableKind)>, Option<String>),
@@ -188,7 +156,6 @@ pub(crate) mod tests {
         struct Case {
             name: &'static str,
             sidecar_missing: bool,
-            /// `node --version` output and exit code; `None` for no `node`.
             node: Option<(&'static str, i32)>,
             sdk_readable: bool,
             signed_in: bool,
@@ -238,7 +205,6 @@ pub(crate) mod tests {
             check(
                 Row { name: case.name, available, reason: why, auth: Some(auth), version },
                 availability,
-                // No Keychain entry in a test: the credential file decides.
                 Some(crate::claude_adapter::auth_state_from_home(Some(home), AuthState::SignedOut)),
             );
         }
@@ -249,9 +215,6 @@ pub(crate) mod tests {
     fn opencode_availability_by_state() {
         use crate::adapters::opencode_availability;
         use crate::opencode_adapter::{choose_executable, runtime_availability_of};
-        // OpenCode's sign-in state comes from its live catalog (connected
-        // providers) and is covered by `opencode_adapter`'s own tests; its
-        // signed-out state is the "no connected models" row here.
         enum Runtime {
             Missing,
             ConfiguredGone,
@@ -301,8 +264,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// The sentences the code builds are the fixture's, word for word, so the
-    /// frontend tests that read the fixture test what the backend sends.
     #[test]
     fn built_sentences_match_the_fixture() {
         let path = Path::new("/opt/agents/bin/tool");
@@ -321,8 +282,6 @@ pub(crate) mod tests {
         assert_eq!(crate::adapters::OPENCODE_STARTING, reason_text("opencode_starting"));
     }
 
-    /// Every sentence in the fixture is one the code above builds, so the
-    /// fixture cannot carry a stale sentence the backend no longer sends.
     #[test]
     fn the_fixture_holds_only_the_built_sentences() {
         let fixture = reasons();
@@ -336,8 +295,6 @@ pub(crate) mod tests {
         ]);
     }
 
-    /// Signing in can only help with OpenCode's two readiness sentences; every
-    /// other sentence in the fixture is one the agent cannot start past.
     #[test]
     fn the_fixture_gives_every_sentence_its_kind() {
         let fixture = reasons();
@@ -366,7 +323,6 @@ pub(crate) mod tests {
         memo.clear();
         crate::claude_adapter::node_version_with(&memo, &node, probe);
         assert_eq!(runs.get(), 2, "a dropped memo reads the version again");
-        // A replaced `node` is read again without a refresh.
         std::fs::write(&node, "#!/bin/sh\nprintf 'v22.1.0\\n'\n").unwrap();
         crate::claude_adapter::node_version_with(&memo, &node, probe);
         assert_eq!(runs.get(), 3);

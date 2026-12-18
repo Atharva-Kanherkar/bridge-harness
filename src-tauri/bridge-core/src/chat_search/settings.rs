@@ -1,5 +1,3 @@
-//! Whether search may call a model, and which one.
-
 use bridge_protocol::messages::{ChatSearchSettings, SaveChatSearchSettingsParams};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -10,8 +8,6 @@ const KIND: &str = "chat_search_settings";
 const ID: &str = "global";
 const MAX_MODEL_CHARS: usize = 200;
 
-/// The cheapest Claude model the adapter accepts by alias. Search spends a
-/// few hundred tokens a query, so the smallest model is the right default.
 pub const DEFAULT_MODEL: &str = "haiku";
 
 pub fn load(db: &Connection) -> Result<ChatSearchSettings, BridgeError> {
@@ -54,7 +50,6 @@ pub fn save(db: &Connection, params: &SaveChatSearchSettingsParams) -> Result<Ch
     Ok(settings)
 }
 
-/// The model a deep search runs on.
 pub fn model(settings: &ChatSearchSettings) -> String {
     settings.model.clone().unwrap_or_else(|| DEFAULT_MODEL.to_owned())
 }

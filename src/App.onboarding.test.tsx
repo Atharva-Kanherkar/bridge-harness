@@ -52,7 +52,6 @@ describe("fresh-install agent onboarding", () => {
     const sentence = "Reconnecting to Bridge's background service. A message you send now can fail until the connection is back.";
     const region = container.querySelector('[role="status"]');
     expect(region).not.toBeNull();
-    // In flow inside the wizard, above its header row: no fixed ancestor, so nothing floats over the header.
     const main = container.querySelector("main")!;
     const header = main.querySelector("header")!;
     expect(main.contains(region)).toBe(true);

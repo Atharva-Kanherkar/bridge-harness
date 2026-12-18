@@ -1,6 +1,5 @@
 import { useLayoutEffect, useState, type RefObject } from "react";
 
-// the board's real size, so the tile count follows the window, the sidebar and zoom.
 export function useMeasuredSize(ref: RefObject<HTMLElement | null>) {
   const [size, setSize] = useState({ width: 0, height: 0 });
   useLayoutEffect(() => {

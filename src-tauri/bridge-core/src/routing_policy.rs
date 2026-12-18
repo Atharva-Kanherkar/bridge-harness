@@ -1,9 +1,3 @@
-//! Immutable learned routing policies and realized-outcome replay.
-//!
-//! This module consumes only typed routing decisions, normalized metrics, and
-//! evidence identifiers. It never reads prompt or transcript text and it never
-//! widens the deterministic eligibility decisions recorded by the router.
-
 use crate::{learning_router::RouterDecision, BridgeError};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -13,9 +7,6 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MIN_EVIDENCE_SAMPLES: i64 = 5;
 const MAX_REPLAY_EVIDENCE_ROWS: i64 = 5_000;
 const MIN_GROUP_SAMPLES: i64 = 2;
-/// The learning gate is keyed to the named unknown-acceptance bucket rather
-/// than a free-floating floor: an outcome whose acceptance is unknown must
-/// not pass, whatever number encodes it.
 const MIN_CONFIDENCE_BPS: i64 = crate::learning_router::CONFIDENCE_UNKNOWN_ACCEPTANCE_BPS + 1;
 const MIN_REPLAY_COVERAGE_BPS: i64 = 8_000;
 
@@ -196,9 +187,6 @@ impl Aggregate {
         (self.confidence_reported > 0).then(|| self.confidence_total / self.confidence_reported)
     }
 
-    /// The weakest row in the group. Learning eligibility asks whether every
-    /// outcome cleared the bar, not whether they averaged over it — a mean
-    /// lets a test-backed row carry an unknown-acceptance one into training.
     fn weakest_confidence_bps(&self) -> Option<i64> {
         self.confidence_minimum
     }
@@ -227,15 +215,6 @@ impl Aggregate {
     }
 }
 
-/// The rows a candidate policy is built and replayed against.
-///
-/// A completed bounded evaluation supplies the score and the confidence for a
-/// decision whose own outcome said nothing; a queued, running, failed, or
-/// skipped one supplies neither, so a policy can never be promoted on the
-/// strength of a verdict that has not been reached. The test-backed exception
-/// and the precedence rule itself belong to
-/// [`crate::learning_router::resolved_confidence_bps`] — this repeats them in
-/// SQL only so the replay reads the same number the online histories do.
 pub(crate) fn load_evidence(
     db: &Connection,
     workspace_id: &str,
@@ -295,9 +274,6 @@ pub(crate) fn load_evidence(
     )?;
     let mut evidence = rows.collect::<Result<Vec<_>, _>>().map_err(BridgeError::from)?;
     evidence.reverse();
-    // The same recency rule as the online histories, beside the row cap: rows
-    // older than the evidence window before the newest row are not evidence.
-    // A row whose timestamp does not parse stays, like legacy history.
     let anchor = evidence
         .iter()
         .filter_map(|row| {
@@ -311,9 +287,6 @@ pub(crate) fn load_evidence(
         evidence.retain(|row| match chrono::DateTime::parse_from_rfc3339(&row.recorded_at) {
             Err(_) => true,
             Ok(recorded) => {
-                // Fractional days, like the online decay: integer days would
-                // keep a row the prediction has already dropped, so the same
-                // outcome would be training evidence and not history.
                 let age_days = (anchor - recorded.with_timezone(&chrono::Utc)).num_seconds() as f64
                     / 86_400.0;
                 age_days <= window_days as f64
@@ -323,9 +296,6 @@ pub(crate) fn load_evidence(
     Ok(evidence)
 }
 
-/// A fingerprint key is a 64-hex SHA-256; a family key never is. Used by the
-/// migration that retires dead per-fingerprint preferences from stored
-/// policy weights, and by nothing else — new policies never publish one.
 pub(crate) fn strip_fingerprint_preferences(weights: &mut serde_json::Value) -> bool {
     let Some(preferred) = weights
         .get_mut("preferredCandidates")
@@ -389,11 +359,6 @@ pub fn build_candidate(
         held_out.push(training.pop().expect("evidence is non-empty"));
     }
 
-    // Fingerprints are effectively unique per task, so a per-fingerprint
-    // preference can never match a future request — publishing them only
-    // accumulated dead keys on every promotion. Only role families generalize,
-    // so only role families are published. The fingerprint itself stays for
-    // canary bucketing and the held-out split.
     let mut aggregate_by_exact = BTreeMap::<String, Aggregate>::new();
     for row in &training {
         aggregate_by_exact
@@ -480,8 +445,6 @@ pub fn build_candidate(
             row.fingerprint, row.profile_key, selected, row.effort
         );
         let stats = aggregate_by_exact.get(&exact).or_else(|| {
-            // A task-family fallback remains bound to the same profile/model/effort
-            // dimensions before it may influence replay.
             training
                 .iter()
                 .find(|candidate_row| {
@@ -495,9 +458,6 @@ pub fn build_candidate(
         let Some(stats) = stats.filter(|stats| stats.eligible_for_learning()) else {
             continue;
         };
-        // Replay the rates observed in the training partition without converting
-        // them into synthetic pass/fail or retry outcomes. The result remains an
-        // observational estimate, not a claim that an unexecuted model succeeded.
         candidate.add(stats);
         covered += 1;
     }
@@ -620,9 +580,6 @@ mod tests {
 
     #[test]
     fn one_unknown_acceptance_row_is_not_averaged_away() {
-        // The mean of a test-backed row and an unknown-acceptance one clears
-        // the floor while half the evidence is still unknown. Eligibility asks
-        // about the weakest row, not the average.
         let mut mixed = Aggregate::default();
         mixed.samples = 2;
         mixed.known_outcomes = 2;

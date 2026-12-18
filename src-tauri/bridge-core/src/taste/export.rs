@@ -1,13 +1,3 @@
-//! Taste rules out to plain instruction files and back (#1206).
-//!
-//! Export writes a section Bridge manages, between two markers, into a
-//! repository's `AGENTS.md` and `CLAUDE.md` (code rules, for any coding agent)
-//! and `.cursor/BUGBOT.md` (review rules, for Cursor's reviewer). Text outside
-//! the markers is never read on export or changed; a file without them gets
-//! the section at its end. Import reads the section back: a bullet that names
-//! a rule updates it, a new bullet becomes a rule the person wrote, and a rule
-//! missing from the file is reported, never deleted.
-
 use std::path::{Path, PathBuf};
 
 use bridge_protocol::messages::MemoryRecord;
@@ -19,7 +9,6 @@ use crate::BridgeError;
 pub const START: &str = "<!-- bridge:taste:start v1 -->";
 pub const END: &str = "<!-- bridge:taste:end -->";
 
-/// A file the rules go to, and which kinds it carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Target {
     #[serde(rename = "AGENTS.md")]
@@ -52,7 +41,6 @@ impl Target {
         }
     }
 
-    /// The kind a new bullet in this file is read as.
     fn default_kind(self) -> &'static str {
         match self {
             Target::Agents | Target::Claude => "code_prefer",
@@ -68,7 +56,6 @@ impl Target {
     }
 }
 
-/// The managed section for `rules`, markers included, ending in a newline.
 pub fn render(target: Target, rules: &[MemoryRecord]) -> String {
     let mut section = format!("{START}\n{}\n\n", target.heading());
     let mut carried = rules.iter().filter(|rule| target.carries(&rule.kind)).peekable();
@@ -89,8 +76,6 @@ pub fn render(target: Target, rules: &[MemoryRecord]) -> String {
     section
 }
 
-/// Where the managed section sits in `text`, as a byte range, when both
-/// markers are there in order.
 fn section_range(text: &str) -> Option<std::ops::Range<usize>> {
     let start = text.find(START)?;
     let end = text[start..].find(END)? + start + END.len();
@@ -98,8 +83,6 @@ fn section_range(text: &str) -> Option<std::ops::Range<usize>> {
     Some(start..end)
 }
 
-/// `existing` with its managed section replaced by `section`, or `section`
-/// appended after a blank line when it has none.
 pub fn merge(existing: &str, section: &str) -> String {
     match section_range(existing) {
         Some(range) => format!("{}{section}{}", &existing[..range.start], &existing[range.end..]),
@@ -108,7 +91,6 @@ pub fn merge(existing: &str, section: &str) -> String {
     }
 }
 
-/// One bullet of a managed section.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bullet {
     pub id: Option<String>,
@@ -117,8 +99,6 @@ pub struct Bullet {
     pub path_globs: Option<Vec<String>>,
 }
 
-/// The bullets of `text`'s managed section. A section with a start and no
-/// end is refused with the line it starts on, so nothing is half-read.
 pub fn parse(text: &str) -> Result<Vec<Bullet>, String> {
     let Some(start) = text.find(START) else { return Ok(Vec::new()) };
     let Some(range) = section_range(text) else {
@@ -148,7 +128,6 @@ pub fn parse(text: &str) -> Result<Vec<Bullet>, String> {
         .collect())
 }
 
-/// One file as export would leave it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileChange {
@@ -159,14 +138,10 @@ pub struct FileChange {
     pub changed: bool,
 }
 
-/// The active rules of `scope`, the ones export writes.
 fn rules_of(db: &Connection, scope: &str) -> Result<Vec<MemoryRecord>, BridgeError> {
     Ok(crate::memory_ledger::list_taste(db, None)?.into_iter().filter(|rule| rule.scope_key == scope).collect())
 }
 
-/// What export would do to each target in the checkout at `root`, and, when
-/// `write`, does it. A file that does not exist reads as empty; `.cursor/` is
-/// created for BUGBOT.md only when it is written.
 pub fn export(db: &Connection, scope: &str, root: &Path, targets: &[Target], write: bool) -> Result<Vec<FileChange>, BridgeError> {
     let rules = rules_of(db, scope)?;
     let mut changes = Vec::new();
@@ -189,21 +164,14 @@ pub fn export(db: &Connection, scope: &str, root: &Path, targets: &[Target], wri
     Ok(changes)
 }
 
-/// What import would do.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportPlan {
-    /// New bullets, which become rules the person wrote.
     pub added: Vec<String>,
-    /// Rules whose text the file changed: (id, new text).
     pub updated: Vec<(String, String)>,
-    /// Active rules of the scope the files no longer list. Reported, never
-    /// deleted: the person decides whether to pause them.
     pub missing: Vec<String>,
 }
 
-/// Read the managed sections of every target in `root` back into `scope`'s
-/// rules; when `apply`, write the changes.
 pub fn import(db: &Connection, scope: &str, root: &Path, apply: bool) -> Result<ImportPlan, BridgeError> {
     let rules = rules_of(db, scope)?;
     let mut plan = ImportPlan::default();
@@ -245,8 +213,6 @@ pub fn import(db: &Connection, scope: &str, root: &Path, apply: bool) -> Result<
             }
         }
     }
-    // Missing only from a file that would carry it: a review rule is not
-    // missing from AGENTS.md.
     plan.missing = rules
         .iter()
         .filter(|rule| read.iter().any(|target| target.carries(&rule.kind)) && !seen.contains(&rule.id))

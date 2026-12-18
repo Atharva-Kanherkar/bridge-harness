@@ -1,19 +1,3 @@
-//! Org insights (#1437): a report on an organization's, a team's or a
-//! person's agent usage, written by a model on this Mac from figures Bridge
-//! Cloud computed.
-//!
-//! The cloud renders a digest of a scope's usage in which people appear only
-//! as `Person N`, and keeps which label is whom. Here one tool-less hidden
-//! turn on the briefing harness reads that digest and writes prose: a
-//! headline, a summary, highlights, risks and recommendations. Before it is
-//! posted the report is checked with the same rules the cloud applies again
-//! on arrival (`cloud/src/insights.ts`; both read
-//! `testing/fixtures/org-insights/validator-cases.json`): every number must
-//! be one the digest holds, every `Person N` one of its labels, no email
-//! address anywhere, and each recommendation's target `org` or text from the
-//! digest. A refused report gets one more turn with the reason; a second
-//! refusal ends the run and nothing is posted.
-
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,8 +9,6 @@ use serde_json::{json, Value};
 use crate::cloud_sync::insights::{self as cloud, Answer};
 use crate::{usage_insights, BridgeCore, BridgeError};
 
-/// Bounds a report must fit, as the cloud's `INSIGHT_LIMITS`. Lengths are in
-/// UTF-16 code units, as JavaScript counts them.
 mod limits {
     pub const HEADLINE: usize = 80;
     pub const SUMMARY: usize = 600;
@@ -41,9 +23,6 @@ mod limits {
     pub const TARGET: usize = 60;
 }
 
-// ------------------------------------------------------------------ the check
-
-/// JavaScript's `\s` (and what `String.prototype.trim` removes).
 pub(crate) fn js_space(c: char) -> bool {
     matches!(
         c,
@@ -51,12 +30,10 @@ pub(crate) fn js_space(c: char) -> bool {
     )
 }
 
-/// JavaScript's `\w`, which `\b` is built on.
 fn word(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
-/// Printable text of 1 to `max` UTF-16 units after trimming, else `None`.
 fn text(value: Option<&Value>, max: usize) -> Option<String> {
     let trimmed = value?.as_str()?.trim_matches(js_space);
     let units = trimmed.encode_utf16().count();
@@ -74,8 +51,6 @@ fn object_with<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a serde_json::Ma
     (object.len() == keys.len() && keys.iter().all(|key| object.contains_key(*key))).then_some(object)
 }
 
-/// A report's shape and bounds (V4), trimmed. Unknown keys, missing keys, a
-/// string out of bounds or a list too long are each refused with a reason.
 pub fn check_report(raw: &Value) -> Result<wire::OrgInsightReport, String> {
     let Some(report) = object_with(raw, &["headline", "summary", "highlights", "risks", "recommendations"]) else {
         return Err("The report must have exactly headline, summary, highlights, risks and recommendations.".into());
@@ -133,8 +108,6 @@ pub fn check_report(raw: &Value) -> Result<wire::OrgInsightReport, String> {
     Ok(checked)
 }
 
-/// A number as written, compared by value: commas dropped, leading zeros and
-/// trailing decimal zeros removed. `1,234.50` is `1234.5`; `07` is `7`.
 pub fn canonical_number(raw: &str) -> String {
     let plain = raw.replace(',', "");
     let (whole, fraction) = plain.split_once('.').unwrap_or((&plain, ""));
@@ -150,7 +123,6 @@ pub fn canonical_number(raw: &str) -> String {
     }
 }
 
-/// Every number in `text` (`\d[\d,]*(\.\d+)?`), canonical, in order.
 pub fn numbers_in(text: &str) -> Vec<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
@@ -176,8 +148,6 @@ pub fn numbers_in(text: &str) -> Vec<String> {
     out
 }
 
-/// Every `Person N` in `text` (`\bperson\s+(\d+)\b`, any case), written
-/// `Person N`, in order.
 pub fn labels_in(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
@@ -205,7 +175,6 @@ pub fn labels_in(text: &str) -> Vec<String> {
     out
 }
 
-/// Whether `text` holds an email address (`[^\s@]+@[^\s@]+\.[^\s@]+`).
 pub fn has_email(text: &str) -> bool {
     let chars: Vec<char> = text.chars().collect();
     let part = |c: char| !js_space(c) && c != '@';
@@ -218,7 +187,6 @@ pub fn has_email(text: &str) -> bool {
     })
 }
 
-/// Every string of a report a reader sees.
 fn report_strings(report: &wire::OrgInsightReport) -> Vec<&str> {
     let mut strings = vec![report.headline.as_str(), report.summary.as_str()];
     for item in &report.highlights {
@@ -233,18 +201,13 @@ fn report_strings(report: &wire::OrgInsightReport) -> Vec<&str> {
     strings
 }
 
-/// The check's answer, as the cloud's `Verdict`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Verdict {
     pub ok: bool,
-    /// Numbers the digest does not hold, canonical, by value, each once.
     pub numbers: Vec<String>,
-    /// `Person N` labels the context does not have, by N, each once.
     pub people: Vec<String>,
     pub emails: bool,
-    /// Recommendation targets that are neither `org` nor in the digest.
     pub targets: Vec<String>,
-    /// What was wrong, in words a model can act on; `None` when ok.
     pub reason: Option<String>,
 }
 
@@ -254,7 +217,6 @@ fn sorted_unique(values: Vec<String>, key: impl Fn(&str) -> f64) -> Vec<String> 
     unique
 }
 
-/// V1 to V3 and the target rule, on a report that passed `check_report`.
 pub fn judge_report(report: &wire::OrgInsightReport, digest: &str, labels: &[String]) -> Verdict {
     let allowed: BTreeSet<String> = numbers_in(digest).into_iter().collect();
     let strings = report_strings(report);
@@ -292,9 +254,6 @@ pub fn judge_report(report: &wire::OrgInsightReport, digest: &str, labels: &[Str
     Verdict { ok: reasons.is_empty(), numbers, people, emails, targets, reason: (!reasons.is_empty()).then(|| reasons.join(" ")) }
 }
 
-// --------------------------------------------------------------- the prompt
-
-/// The instructions the hidden session starts with.
 pub fn instructions() -> String {
     "You are writing an organization insight for Bridge, an app that runs coding agents for a company. \
 You will be given a digest of the coding-agent usage of an organization, a team or one person over a period, \
@@ -311,8 +270,6 @@ nothing else."
         .to_owned()
 }
 
-/// The single turn: the digest, its labels and the shape of the answer, then
-/// why the last answer was refused when this is the second try.
 pub fn task_prompt(digest: &str, labels: &[String], refused: Option<&str>) -> String {
     let people = if labels.is_empty() { "none".to_owned() } else { labels.join(", ") };
     let mut task = format!(
@@ -350,7 +307,6 @@ Answer with one fenced ```json block holding an object of exactly this shape, wi
     task
 }
 
-/// The model's answer as a checked report, or why it is refused.
 fn accept(answer: &str, context: &Context) -> Result<wire::OrgInsightReport, String> {
     let body = usage_insights::fenced_json(answer).unwrap_or_else(|| answer.trim().to_owned());
     let object = match (body.find('{'), body.rfind('}')) {
@@ -365,9 +321,6 @@ fn accept(answer: &str, context: &Context) -> Result<wire::OrgInsightReport, Str
     }
 }
 
-// ------------------------------------------------------------------ the run
-
-/// What the model reads, from `GET .../telemetry/insights_context`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Context {
     pub context_id: String,
@@ -375,16 +328,10 @@ pub(crate) struct Context {
     pub labels: Vec<String>,
 }
 
-/// Everything a run touches outside this module, so a test can script it.
 pub(crate) trait Backend {
-    /// The scope's context, or why the run cannot start.
     fn context(&mut self, params: &wire::RunOrgInsightParams) -> Result<Context, String>;
-    /// The harness, model and effort that write the report, or why none can.
     fn harness(&mut self) -> Result<(String, String, Option<String>), String>;
-    /// One tool-less hidden turn, ended by `until` at the latest: the answer
-    /// text, or why there is none.
     fn turn(&mut self, harness: &str, model: &str, effort: Option<&str>, instructions: &str, task: &str, until: Instant) -> Result<String, String>;
-    /// Post the report: the kept insight, or why it was not kept.
     fn post(&mut self, org_id: &str, body: &Value) -> Result<wire::OrgInsight, String>;
 }
 
@@ -392,22 +339,18 @@ fn ended(status: wire::OrgInsightRunStatus, detail: String) -> wire::UsageRunOrg
     wire::UsageRunOrgInsightResult { status, insight: None, detail: Some(detail) }
 }
 
-/// The wall time of a whole run, both turns included.
 pub(crate) const RUN_WALL: Duration = Duration::from_secs(180);
 
 fn out_of_time() -> String {
     format!("The insight was not written within {} seconds, so nothing was posted.", RUN_WALL.as_secs())
 }
 
-/// The run (D2): harness, context, at most two turns, post, within [`RUN_WALL`].
 pub(crate) fn run_with(backend: &mut dyn Backend, params: &wire::RunOrgInsightParams) -> wire::UsageRunOrgInsightResult {
     run_until(backend, params, Instant::now() + RUN_WALL)
 }
 
-/// [`run_with`], ended at `until`: no turn starts and nothing is posted after it.
 fn run_until(backend: &mut dyn Backend, params: &wire::RunOrgInsightParams, until: Instant) -> wire::UsageRunOrgInsightResult {
     use wire::OrgInsightRunStatus::{Failed, Unavailable};
-    // The harness first: a run that cannot write leaves no context behind.
     let (harness, model, effort) = match backend.harness() {
         Ok(selection) => selection,
         Err(detail) => return ended(Unavailable, detail),
@@ -416,7 +359,6 @@ fn run_until(backend: &mut dyn Backend, params: &wire::RunOrgInsightParams, unti
         Ok(context) => context,
         Err(detail) => return ended(Unavailable, detail),
     };
-    // Defense in depth: the cloud never puts an address in a digest.
     if has_email(&context.digest) || context.labels.iter().any(|label| has_email(label)) {
         return ended(Failed, "The digest from Bridge Cloud held an email address, so it was not sent to a model.".into());
     }
@@ -452,7 +394,6 @@ pub(crate) fn valid_person_id(id: &str) -> bool {
     (1..=255).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.:|-".contains(&b))
 }
 
-/// The scope as the cloud writes it; a person scope without an id is `me`.
 pub(crate) fn scope_key(scope: &wire::OrgInsightScope, me: impl FnOnce() -> String) -> Result<String, String> {
     match scope {
         wire::OrgInsightScope::Org => Ok("org".into()),
@@ -495,7 +436,6 @@ fn posted(answer: Answer) -> Result<wire::OrgInsight, String> {
     value.get("insight").and_then(cloud::wire_insight).ok_or_else(|| "Bridge Cloud kept the report but answered with something this version of Bridge cannot read.".into())
 }
 
-/// The real backend: Bridge Cloud, the briefing selection and a hidden turn.
 struct CoreBackend<'a> {
     core: &'a Arc<BridgeCore>,
 }
@@ -529,9 +469,6 @@ impl Backend for CoreBackend<'_> {
     }
 }
 
-/// `usage/run_org_insight`. Blocking: one or two harness turns, each bounded
-/// like Usage insights. A run that could not start or did not produce a
-/// report is a result, not an error; malformed params are an error.
 pub fn run(core: &Arc<BridgeCore>, params: &wire::RunOrgInsightParams) -> Result<wire::UsageRunOrgInsightResult, BridgeError> {
     org_segment(&params.org_id)?;
     if !day(&params.from) || !day(&params.to) {
@@ -540,11 +477,6 @@ pub fn run(core: &Arc<BridgeCore>, params: &wire::RunOrgInsightParams) -> Result
     Ok(run_with(&mut CoreBackend { core }, params))
 }
 
-/// A workflow step's org insight (W1): the step's own harness and model,
-/// which must be one Bridge certifies for briefings, with each hidden turn's
-/// usage recorded on the step's session. `held` says whether the run is still
-/// the runner's: once it is stopped, no context is fetched, no turn starts
-/// and nothing is posted.
 pub(crate) fn run_for_step(
     core: &Arc<BridgeCore>,
     step: &wire::WorkflowStep,
@@ -561,11 +493,8 @@ pub(crate) fn run_for_step(
     run_with(&mut Held { inner: &mut inner, held }, &params)
 }
 
-/// Why a step's run stopped short: its workflow run was stopped.
 const STOPPED: &str = "The workflow run was stopped, so the insight was not written.";
 
-/// Any backend, cut off once `held` turns false: each call to Bridge Cloud
-/// or the harness first checks the run is still going.
 struct Held<'a> {
     inner: &'a mut dyn Backend,
     held: &'a dyn Fn() -> bool,
@@ -598,7 +527,6 @@ impl Backend for Held<'_> {
     }
 }
 
-/// The real backend, held to a workflow step's harness and model.
 struct StepBackend<'a> {
     inner: CoreBackend<'a>,
     step: &'a wire::WorkflowStep,
@@ -629,8 +557,6 @@ impl Backend for StepBackend<'_> {
     }
 }
 
-/// [`run_for_step`] against the real cloud with `script` answering each turn
-/// in place of the harness. Tests only.
 #[cfg(test)]
 pub(crate) fn run_for_step_with(
     core: &Arc<BridgeCore>,
@@ -662,7 +588,6 @@ pub(crate) fn run_for_step_with(
     run_with(&mut Scripted { inner: CoreBackend { core }, step, script }, &params)
 }
 
-/// `usage/list_org_insights`: the first page of reports the person may read.
 pub fn list(core: &Arc<BridgeCore>, params: &wire::ListOrgInsightsParams) -> Result<wire::UsageListOrgInsightsResult, BridgeError> {
     let org = org_segment(&params.org_id)?;
     let answer = cloud::with_cloud(core, |session| {
@@ -685,10 +610,6 @@ pub fn list(core: &Arc<BridgeCore>, params: &wire::ListOrgInsightsParams) -> Res
     }
 }
 
-/// The organizations the signed-in person owns or administers, for the
-/// weekly digest template (W3), each with its decision-settings time zone
-/// when Bridge Cloud answers with one. Reads the cached owner list; asks the
-/// cloud, over one session, only about those organizations.
 pub(crate) fn digest_orgs(core: &Arc<BridgeCore>) -> Vec<crate::workflow_templates::DigestOrg> {
     let owners = core
         .with_read(|db| match crate::bridge_account::stored_user(db)? {
@@ -699,13 +620,11 @@ pub(crate) fn digest_orgs(core: &Arc<BridgeCore>) -> Vec<crate::workflow_templat
     let mut orgs: Vec<crate::workflow_templates::DigestOrg> = owners
         .into_iter()
         .filter(|owner| owner.kind == "org" && crate::workflow_templates::offers_digest(&owner.role))
-        // An organization's owner id is not its organization id.
         .filter_map(|owner| Some(crate::workflow_templates::DigestOrg { org_id: owner.org_id?, name: owner.name, role: owner.role, timezone: None }))
         .collect();
     if orgs.is_empty() {
         return orgs;
     }
-    // Without Bridge Cloud the template falls back to the person's own time zone.
     cloud::with_cloud(core, |session| {
         for org in &mut orgs {
             let Some(segment) = cloud::segment(&org.org_id) else { continue };
@@ -820,7 +739,6 @@ mod tests {
         assert!(scope_key(&wire::OrgInsightScope::Person { person_id: Some("a b".into()) }, || unreachable!()).is_err());
     }
 
-    /// A scripted backend: the context, the answers each turn gives, and what was asked.
     struct Script {
         context: Result<Context, String>,
         harness: Result<(String, String, Option<String>), String>,
@@ -829,9 +747,7 @@ mod tests {
         turns: Vec<(String, String)>,
         posts: Vec<Value>,
         contexts: usize,
-        /// Each turn's deadline.
         until: Vec<Instant>,
-        /// How long each turn takes.
         takes: Duration,
     }
 
@@ -914,11 +830,9 @@ mod tests {
         assert_eq!(instructions, &super::instructions());
         assert_eq!(task, &task_prompt(digest, &strings(&fixture["labels"]), None));
         assert!(task.starts_with(&format!("{digest}\n\nPeople in this digest: Person 1, Person 2.\n\n")));
-        // The rest is the answer's shape: no data but the digest and its labels.
         let shape = &task[digest.len()..];
         assert!(!shape.contains('@') && !instructions.contains('@'));
         assert_eq!(labels_in(shape), ["Person 1", "Person 2"]);
-        // The posted report is the checked one, under the context it was written from.
         assert_eq!(script.posts.len(), 1);
         assert_eq!(script.posts[0]["context_id"], "ictx_1");
         assert_eq!(script.posts[0]["harness"], "claude");
@@ -931,7 +845,6 @@ mod tests {
         let mut script = Script::new(vec![Ok(fenced(&invented())), Ok(fenced(&invented())), Ok(fenced(&good()))]);
         let result = run_with(&mut script, &params());
         assert_eq!(result.status, wire::OrgInsightRunStatus::Failed);
-        // A label's number is a figure too, as the cloud reads it.
         let reason = "These figures are not in the digest: 9, 41, 90. These people are not in the digest: Person 9.";
         assert_eq!(result.detail.as_deref(), Some(format!("The model's report was refused twice. {reason}").as_str()));
         assert_eq!(script.turns.len(), 2, "one retry, no third turn");
@@ -1000,14 +913,12 @@ mod tests {
 
     #[test]
     fn a_run_past_its_wall_time_posts_nothing() {
-        // The first answer is refused and took the whole run: no retry.
         let mut script = Script::new(vec![Ok("not json at all".into()), Ok(fenced(&good()))]);
         script.takes = Duration::from_millis(60);
         let result = run_until(&mut script, &params(), Instant::now() + Duration::from_millis(30));
         assert_eq!((result.status, result.detail), (wire::OrgInsightRunStatus::Failed, Some(out_of_time())));
         assert_eq!(script.turns.len(), 1);
         assert!(script.posts.is_empty());
-        // A good answer that came too late is not posted either.
         let mut script = Script::new(vec![Ok(fenced(&good()))]);
         script.takes = Duration::from_millis(60);
         let result = run_until(&mut script, &params(), Instant::now() + Duration::from_millis(30));
@@ -1017,12 +928,10 @@ mod tests {
 
     #[test]
     fn a_stopped_step_posts_nothing() {
-        // Stopped before the run: no context, no turn.
         let mut script = Script::new(vec![Ok(fenced(&good()))]);
         let result = run_with(&mut Held { inner: &mut script, held: &|| false }, &params());
         assert_eq!((result.status, result.detail.as_deref()), (wire::OrgInsightRunStatus::Unavailable, Some(STOPPED)));
         assert_eq!((script.contexts, script.turns.len()), (0, 0));
-        // Stopped while the model wrote: the checked report is not posted.
         let asked = std::cell::Cell::new(0);
         let held = || {
             asked.set(asked.get() + 1);

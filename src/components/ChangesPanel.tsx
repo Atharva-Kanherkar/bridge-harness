@@ -17,19 +17,8 @@ import { GitActions } from "./GitActions";
 
 const InlineFileEditor = lazy(() => import("./editor/InlineFileEditor").then(module => ({ default: module.InlineFileEditor })));
 
-// The Changes pane: the live diff of the workspace, reviewed beside the
-// conversation rather than instead of it. It fills whatever width the dock
-// gives it, reloads in place when the workspace's stats drift under a running
-// turn, and hands its findings onward — a file or hunk quoted into the
-// composer, or a file opened in the Code pane.
-
-/** Stats drift arrives in bursts while an agent writes; one reload after the
- *  burst is worth ten during it. */
 export const STATS_REFRESH_DEBOUNCE_MS = 300;
 
-/** How often an on-screen Changes pane re-reads the changeset. The stats drift
- *  is the fast path; this catches the edits it cannot see: an agent rewriting
- *  an already-changed line leaves the "+1 −1" counts exactly as they were. */
 export const CHANGES_POLL_MS = 4000;
 
 const sameFile = (a: WorkspaceFileChange, b: WorkspaceFileChange) =>
@@ -38,8 +27,6 @@ const sameFile = (a: WorkspaceFileChange, b: WorkspaceFileChange) =>
   && a.lowSignal === b.lowSignal && a.patchTruncated === b.patchTruncated && a.previousPath === b.previousPath
   && a.labels.join("\0") === b.labels.join("\0");
 
-/** Which changes the pane shows: what this chat's own turns changed, or
- *  everything uncommitted in the folder. */
 export type ChangesScope = "chat" | "folder";
 
 const UNAVAILABLE: Record<SessionChangesUnavailable, { title: string; body: string }> = {
@@ -49,7 +36,6 @@ const UNAVAILABLE: Record<SessionChangesUnavailable, { title: string; body: stri
   no_folder: { title: "No folder", body: "This chat has no folder to measure." },
 };
 
-/** "42 minutes ago", coarse on purpose: it says when the baseline was taken. */
 export function sinceLabel(iso: string | null | undefined, now = Date.now()): string {
   const then = iso ? Date.parse(iso) : Number.NaN;
   if (Number.isNaN(then)) return "";
@@ -67,7 +53,6 @@ const sameChat = (a: SessionChangesResult | undefined, b: SessionChangesResult) 
   && a.since === b.since && a.additions === b.additions && a.deletions === b.deletions
   && (a.changes == null ? b.changes == null : b.changes != null && sameChangeset(a.changes, b.changes));
 
-/** A poll that found the same changeset must not re-render every open diff. */
 export function sameChangeset(a: WorkspaceChangesResult | undefined, b: WorkspaceChangesResult): boolean {
   return !!a && a.repositoryState === b.repositoryState && a.baseCommit === b.baseCommit
     && a.filesTruncated === b.filesTruncated && a.totalFiles === b.totalFiles
@@ -94,7 +79,6 @@ function FileDiffView({ patch, patchTruncated, binary, path, onQuoteHunk }: { pa
   </>;
 }
 
-/** Proportional add/delete bar. Silent when a file has no line changes. */
 function DiffStatBar({ additions, deletions, className }: { additions: number; deletions: number; className?: string }) {
   const total = additions + deletions;
   if (!total) return null;
@@ -115,17 +99,10 @@ function ChangeFileRow({ file, viewed, expanded, workspaceId, onToggleViewed, on
   onQuote?: (path: string, range?: HunkRange) => void;
   onOpenFile?: (path: string) => void;
 }) {
-  // Reading the diff and fixing what you just read are the same motion, so
-  // the row carries both. Diff stays the default: review first.
   const [mode, setMode] = useState<"diff" | "edit">("diff");
-  // Once a file has been edited the editor stays mounted — hidden behind the
-  // diff, and kept alive through a collapse while it still holds unsaved text.
-  // Unmounting it was the same data loss the tab switch used to cause.
   const [everEdited, setEverEdited] = useState(false);
   const [dirty, setDirty] = useState(false);
   const editable = !file.binary && file.changeKind !== "deleted";
-  // "Low" is the default state, so labelling it adds noise to every row. Only
-  // a file that actually wants attention gets a badge.
   const badge = file.importance === "low" ? undefined : IMPORTANCE_BADGE[file.importance];
   const cut = file.path.lastIndexOf("/") + 1;
   const kindLabel = file.changeKind === "mode_only" ? "mode" : file.changeKind;
@@ -194,16 +171,11 @@ function ChangeFileRow({ file, viewed, expanded, workspaceId, onToggleViewed, on
 
 export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false, onQuote, onOpenFile, onSaved, gitActions, turnActive = false, remoteReady, onRemoteChange, checkout }: {
   workspace: Workspace;
-  /** The chat on screen. With it the pane opens on what this chat's turns
-   *  changed; without it only the folder's uncommitted changes exist. */
   sessionId?: string;
-  /** Changes when the chat's own stats drift, like the workspace stats do. */
   chatSignal?: string;
-  /** On screen: poll the changeset as well as following the stats drift. */
   visible?: boolean;
   onQuote?: (path: string, range?: HunkRange) => void;
   onOpenFile?: (path: string) => void;
-  /** A file was saved from an inline editor, so the workspace stats are stale. */
   onSaved?: () => void;
   gitActions?: boolean;
   turnActive?: boolean;
@@ -212,21 +184,14 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
   checkout?: { branch?: string | null; dirtyFiles?: number | null };
 }) {
   const [scope, setScope] = useState<ChangesScope>(sessionId ? "chat" : "folder");
-  // What was loaded, and for which scope: switching scopes must never show
-  // one scope's files under the other's heading.
   const [loaded, setLoaded] = useState<{ scope: ChangesScope; changes?: WorkspaceChangesResult; chat?: SessionChangesResult }>();
   const [loadError, setLoadError] = useState<string>();
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(new Set());
-  // Viewed is a claim about *this* patch. Keyed by the patch text, so a file
-  // the agent changes again after you marked it comes back unviewed (as on
-  // GitHub) instead of hiding new work behind a faded row.
   const [viewedPatches, setViewedPatches] = useState<Map<string, string>>(new Map());
   const [showLowSignal, setShowLowSignal] = useState(false);
   const requestGeneration = useRef(0);
   const statsSeen = useRef<string>();
 
-  /** Re-read the changeset in place. Saving from an expanded row calls this,
-   *  so the diff under the editor catches up without collapsing the review. */
   const reloadChanges = useCallback(async () => {
     const generation = ++requestGeneration.current;
     try {
@@ -246,7 +211,6 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
     }
   }, [scope, sessionId, workspace.id]);
 
-  // Another chat or folder starts from nothing, before its first frame paints.
   useResetOnChange([scope, sessionId, workspace.id], () => {
     setLoaded(undefined); setLoadError(undefined); setExpandedPaths(new Set()); setViewedPatches(new Map()); setShowLowSignal(false);
   });
@@ -257,9 +221,6 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
     return () => { requestGeneration.current += 1; };
   }, [reloadChanges]);
 
-  // The workspace's own stats are the change signal: the runtime pushes them
-  // while an agent writes, so a drift re-reads the diff without a manual
-  // refresh — in place, after the burst settles.
   useEffect(() => {
     const stats = `${workspace.dirtyFiles}:${workspace.additions}:${workspace.deletions}:${chatSignal ?? ""}`;
     if (statsSeen.current === undefined) {
@@ -272,8 +233,6 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
     return () => window.clearTimeout(timer);
   }, [workspace.dirtyFiles, workspace.additions, workspace.deletions, chatSignal, reloadChanges]);
 
-  // While on screen, re-read on a slow serial clock (first read after one
-  // interval: mounting already loaded). A failed poll keeps the last good diff.
   useEffect(() => {
     if (!visible) return;
     let timer: number | undefined;
@@ -310,12 +269,7 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
     return next;
   });
 
-  // The switch is part of every state, so a chat with nothing to show can
-  // still reach the folder, and the folder can always come back to the chat.
   const scopeSwitch = sessionId ? <Segmented label="Which changes" className="mb-3 w-fit" value={scope} options={[{ value: "chat" as const, label: "This chat" }, { value: "folder" as const, label: "All uncommitted" }]} onChange={setScope} /> : null;
-  // The error, loading and loaded layouts place the row at different
-  // positions; the key keeps one instance across them, so a failed poll never
-  // drops a prepared approval or a half-typed message.
   const actions = gitActions && sessionId && current && current.changes?.repositoryState !== "not_git" && !["not_git", "no_folder"].includes(current.chat?.unavailableReason ?? "") ? <GitActions key="git-actions" sessionId={sessionId} branch={checkout?.branch} dirtyFiles={checkout?.dirtyFiles} turnActive={turnActive} remoteReady={remoteReady} onRemoteChange={onRemoteChange} onChanged={handleSaved} /> : null;
   const frame = (body: ReactNode) => <div className="@container/changes flex h-full w-full flex-col overflow-y-auto px-3 py-4 sm:px-4">
     <div className="text-meta font-medium text-muted-foreground">CHANGES</div>
@@ -333,8 +287,6 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
   if (changes.repositoryState === "not_git") return frame(<PaneState icon={FolderGit2} title="No Git repository">This folder is available in Code, but Changes needs a Git repository.</PaneState>);
   const chatScope = current.scope === "chat" ? current.chat : undefined;
 
-  // A chat reports totals across all its files; the folder's bounded window
-  // only has the files it carries, and says so below when it is cut.
   const totalAdditions = chatScope ? chatScope.additions : changes.files.reduce((sum, file) => sum + file.additions, 0);
   const totalDeletions = chatScope ? chatScope.deletions : changes.files.reduce((sum, file) => sum + file.deletions, 0);
   const totalsCoverShownOnly = !chatScope && changes.filesTruncated;
@@ -352,15 +304,10 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
     <div className="text-meta font-medium text-muted-foreground">CHANGES</div>
     <div className="mt-2">{scopeSwitch}</div>
     <h2 className="my-1.5 font-heading text-xl tracking-tight text-foreground">{changes.files.length ? `${fileCountLabel} file${reportedFileCount === 1 ? "" : "s"} changed` : emptyHeading}</h2>
-    {/* What this diff is measured against — with worktree isolation, "which
-        checkout am I looking at" should never be a question. */}
     <p className="mb-2 font-mono text-caption text-muted-foreground">
       {diffBasis}
     </p>
     {actions}
-    {/* The turn cards in the chat show what this chat's agent edited; this
-        pane is the folder's git state. Without the line, "3 files" in the
-        chat and "241 files" here read as the same claim disagreeing. */}
     {changes.files.length > 0 && <p className="mb-2 text-caption leading-relaxed text-muted-foreground">
       {chatScope
         ? "Only files this chat's turns changed, measured from before its first turn."
@@ -381,8 +328,6 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
             ? `Showing the first ${changes.files.length} files. Additional changed files exist beyond the scan limit.`
             : `Showing ${changes.files.length} of ${changes.totalFiles} changed files. Additional files were omitted from this bounded review.`}
         </p>}
-        {/* One list with dividers, not a stack of floating cards — a review
-            reads down a column of paths, and cards fight that. */}
         <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
           {visibleFiles.map(file => <ChangeFileRow
             key={file.path}

@@ -1,15 +1,3 @@
-//! Bridge Everywhere: autocomplete in every app the person types in, Tab twice
-//! to write the whole reply, hold Option and Command to ask, and the named
-//! work sessions both of them write from.
-//!
-//! The native layer (Accessibility, the key router, the overlay) lives in the
-//! desktop shell and calls the `everywhere/*` methods. Everything it sends was
-//! read from another app, so every entry point here re-applies the app policy
-//! before it reads, sends or stores any of it. Models run on the person's own
-//! harness: three warm hidden sessions (typeahead, writer, background naming)
-//! started lazily, and, for Ask, one bounded read-only turn through the
-//! connectors their harness already holds.
-
 pub mod connectors;
 pub mod context;
 #[cfg(test)]
@@ -43,8 +31,6 @@ use self::store::{parse_time, stamp, AssistRow};
 use crate::suggestion_engine::{SuggestionEngine, TurnLimits, WarmProfile};
 use crate::{BridgeCore, BridgeError};
 
-/// Typeahead and writer sessions carry other apps' text in their history, so
-/// they are recycled every few turns.
 pub const EVERYWHERE_PROFILE: WarmProfile = WarmProfile {
     label: "Everywhere",
     title: "Bridge Everywhere",
@@ -66,15 +52,11 @@ pub const NAMING_PROFILE: WarmProfile = WarmProfile {
     private: true,
 };
 
-/// Raw reply budgets. The JSON wrapper rides on top of the text's own cap,
-/// and a reply cut short does not parse, so these are generous.
 pub const CONTINUE_LIMITS: TurnLimits = TurnLimits { max_chars: 600, stop_at_blank_line: false, timeout: Duration::from_secs(10), cold_start: Duration::ZERO };
 pub const WRITE_LIMITS: TurnLimits = TurnLimits { max_chars: 4_000, stop_at_blank_line: false, timeout: Duration::from_secs(30), cold_start: Duration::ZERO };
 pub const ASK_LIMITS: TurnLimits = TurnLimits { max_chars: 4_500, stop_at_blank_line: false, timeout: Duration::from_secs(40), cold_start: Duration::ZERO };
 pub const NAMING_LIMITS: TurnLimits = TurnLimits { max_chars: 600, stop_at_blank_line: false, timeout: Duration::from_secs(30), cold_start: Duration::ZERO };
 
-/// Which warm session a turn runs on. Separate lanes so a reply being written
-/// never waits behind typeahead, and naming never delays either.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lane {
     Typeahead,
@@ -82,7 +64,6 @@ pub enum Lane {
     Background,
 }
 
-/// The warm sessions. Nothing starts until the first request on a lane.
 pub struct Engines {
     typeahead: SuggestionEngine,
     writer: SuggestionEngine,
@@ -108,7 +89,6 @@ impl Engines {
         }
     }
 
-    /// Stop every warm session: Everywhere was turned off, or the host is quitting.
     pub fn shutdown(&self, core: &Arc<BridgeCore>) {
         self.typeahead.shutdown(core);
         self.writer.shutdown(core);
@@ -116,9 +96,7 @@ impl Engines {
     }
 }
 
-/// A model turn. Production runs the warm sessions; tests answer from a script.
 pub trait Model: Send + Sync {
-    /// The reply and whether the fallback model served it.
     fn complete(
         &self,
         core: &Arc<BridgeCore>,
@@ -149,7 +127,6 @@ impl Model for WarmModel {
     }
 }
 
-/// What a request runs against.
 pub struct Deps<'a> {
     pub model: &'a dyn Model,
     pub inventory: &'a dyn connectors::Inventory,
@@ -167,7 +144,6 @@ fn read_settings(core: &BridgeCore) -> Result<(bool, EverywhereSettings), Bridge
     core.with_read(settings::read)
 }
 
-/// The stored provider and model, to tell a model change from any other save.
 pub fn stored_model(core: &BridgeCore) -> Result<(String, String), BridgeError> {
     read_settings(core).map(|(_, settings)| (settings.provider, settings.model))
 }
@@ -186,7 +162,6 @@ pub fn save_settings(core: &Arc<BridgeCore>, settings: &EverywhereSettings) -> R
         settings::write(&db, settings)?;
     }
     if !settings.enabled {
-        // Off means no process keeps another app's text in its history.
         core.everywhere.shutdown(core);
     }
     settings_snapshot(core)
@@ -209,7 +184,6 @@ fn access_words(reason: bridge_protocol::messages::EverywhereAccessReason) -> &'
     }
 }
 
-/// Today's, yesterday's or this week's sessions, when the question asks about a time.
 fn time_window(question: &str, now: DateTime<Utc>) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
     let lowered = question.to_lowercase();
     let day = overview::local_day_start(now);
@@ -234,8 +208,6 @@ fn family_label(family: crate::work_connectors::ConnectorFamily) -> &'static str
     }
 }
 
-/// Candidates from the database: remembered activity, Bridge memory and the
-/// connector inbox. Chats come separately because their search takes the lock.
 fn local_candidates(db: &Connection, query: &[String], now: DateTime<Utc>) -> Result<Vec<Candidate>, BridgeError> {
     let mut out = Vec::new();
     for row in store::recent_activity_text(db, &stamp(now - ChronoDuration::days(14)), 300)? {
@@ -252,7 +224,6 @@ fn local_candidates(db: &Connection, query: &[String], now: DateTime<Utc>) -> Re
     }
     if !query.is_empty() {
         let words = query.join(" ");
-        // A memory search that finds nothing to search for is no source, not an error.
         if let Ok(records) =
             crate::memory_ledger::search(db, bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE, &words, Some(8), 0)
         {
@@ -289,7 +260,6 @@ fn local_candidates(db: &Connection, query: &[String], now: DateTime<Utc>) -> Re
     Ok(out)
 }
 
-/// Bridge chats that match, from the index alone: never a model turn.
 fn chat_candidates(core: &BridgeCore, query: &[String], now: DateTime<Utc>) -> Vec<Candidate> {
     if query.is_empty() {
         return Vec::new();
@@ -314,7 +284,6 @@ fn chat_candidates(core: &BridgeCore, query: &[String], now: DateTime<Utc>) -> V
     }
 }
 
-/// Work sessions in a time window, for questions about a time.
 fn session_candidates(db: &Connection, window: (DateTime<Utc>, DateTime<Utc>)) -> Result<Vec<Candidate>, BridgeError> {
     let (from, to) = (stamp(window.0), stamp(window.1));
     let mut out = Vec::new();
@@ -348,7 +317,6 @@ fn session_candidates(db: &Connection, window: (DateTime<Utc>, DateTime<Utc>)) -
     Ok(out)
 }
 
-/// The chip's labels: each source's app once, in order.
 fn chip_labels(sources: &[EverywhereSource]) -> Vec<String> {
     let mut seen = HashSet::new();
     sources.iter().filter(|source| seen.insert(source.app.clone())).map(|source| source.app.clone()).collect()
@@ -363,18 +331,12 @@ fn kind_of(mode: EverywhereMode) -> EverywhereAssistKind {
     }
 }
 
-/// What the connector lookups found.
 #[derive(Debug, Default)]
 struct Looked {
-    /// The transcript to answer from. `None` sends the request down the local path.
     answer: Option<connectors::LookupTranscript>,
-    /// Every call a lookup without read-only limits made, for the Ask panel.
     unrestricted_calls: Vec<EverywhereToolCall>,
 }
 
-/// One turn through each harness whose connectors may be read for `purpose`,
-/// all at once. The answer comes from the lookup whose reply used the most of
-/// what its tools returned; a tie goes to the earlier one, read-only first.
 fn lookup(
     core: &Arc<BridgeCore>,
     deps: &Deps<'_>,
@@ -383,8 +345,6 @@ fn lookup(
     purpose: connectors::Purpose,
     query: &[String],
 ) -> Looked {
-    // Tab twice never runs a harness without read-only limits, so it does not
-    // even list one's connectors.
     let unrestricted: &[String] = if purpose == connectors::Purpose::Ask { &settings.unrestricted_harnesses } else { &[] };
     let rows = connectors::describe(&deps.inventory.found_now(unrestricted), settings);
     let scopes = connectors::lookup_scopes(&rows, purpose);
@@ -431,7 +391,6 @@ fn elapsed_ms(started: Instant) -> u32 {
     u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX)
 }
 
-/// `everywhere/everywhere_complete`.
 pub fn complete(core: &Arc<BridgeCore>, deps: &Deps<'_>, params: &EverywhereCompleteParams) -> Result<EverywhereCompleteResult, BridgeError> {
     let started = Instant::now();
     let (_, settings) = read_settings(core)?;
@@ -477,8 +436,6 @@ pub fn complete(core: &Arc<BridgeCore>, deps: &Deps<'_>, params: &EverywhereComp
     };
     let prompt = context::prompt(&task, &offered, &examples);
 
-    // Tab twice runs while the person writes, so it reads only connectors held
-    // to read-only tools, and only when they chose lookups for writing too.
     let looked_up = (params.mode != EverywhereMode::Continue
         && settings.connector_lookups == EverywhereConnectorLookups::AskAndWrite)
         .then(|| lookup(core, deps, &settings, &prompt, connectors::Purpose::Write, &query).answer)
@@ -536,7 +493,6 @@ pub fn complete(core: &Arc<BridgeCore>, deps: &Deps<'_>, params: &EverywhereComp
     Ok(EverywhereCompleteResult { assist_id, mode: params.mode, text, sources, used_fallback })
 }
 
-/// `everywhere/everywhere_ask`.
 pub fn ask(core: &Arc<BridgeCore>, deps: &Deps<'_>, params: &EverywhereAskParams) -> Result<EverywhereAskResult, BridgeError> {
     let started = Instant::now();
     let (_, settings) = read_settings(core)?;
@@ -550,8 +506,6 @@ pub fn ask(core: &Arc<BridgeCore>, deps: &Deps<'_>, params: &EverywhereAskParams
     if question.is_empty() {
         return Err(refuse("ask a question first"));
     }
-    // The per-question switch wins over whatever was sent, and an app
-    // Everywhere may not read is left out rather than refusing the question.
     let front: Option<(&EverywhereFieldSnapshot, bridge_protocol::messages::EverywhereEffectiveAccess)> = params
         .front_app
         .as_ref()
@@ -588,7 +542,6 @@ pub fn ask(core: &Arc<BridgeCore>, deps: &Deps<'_>, params: &EverywhereAskParams
     let looked_up = looked.answer;
     let (raw, used_fallback) = match &looked_up {
         Some(transcript) => (transcript.text.clone(), false),
-        // When no answer comes back, the error still names what Codex ran.
         None => deps
             .model
             .complete(core, Lane::Writer, &settings.provider, &settings.model, &prompt, ASK_LIMITS)
@@ -634,8 +587,6 @@ pub fn ask(core: &Arc<BridgeCore>, deps: &Deps<'_>, params: &EverywhereAskParams
     Ok(EverywhereAskResult { answer, sources, used_fallback, unrestricted_calls: looked.unrestricted_calls })
 }
 
-/// `everywhere/record_everywhere_activity`. Nothing is kept while Everywhere
-/// is off or paused.
 pub fn record_activity(core: &BridgeCore, deps: &Deps<'_>, params: &RecordEverywhereActivityParams) -> Result<RecordEverywhereActivityResult, BridgeError> {
     let (_, settings) = read_settings(core)?;
     if settings::refusal(&settings, deps.now).is_some() {
@@ -646,7 +597,6 @@ pub fn record_activity(core: &BridgeCore, deps: &Deps<'_>, params: &RecordEveryw
     Ok(RecordEverywhereActivityResult { recorded: recorded.recorded, skipped: recorded.skipped })
 }
 
-/// `everywhere/record_everywhere_assist`.
 pub fn record_assist(core: &BridgeCore, deps: &Deps<'_>, params: &RecordEverywhereAssistParams) -> Result<(), BridgeError> {
     let (_, settings) = read_settings(core)?;
     let db = core.try_db()?;
@@ -677,7 +627,6 @@ pub fn record_assist(core: &BridgeCore, deps: &Deps<'_>, params: &RecordEverywhe
     Ok(())
 }
 
-/// `everywhere/list_everywhere_sessions`.
 pub fn list_sessions(core: &BridgeCore, deps: &Deps<'_>, params: &ListEverywhereSessionsParams) -> Result<ListEverywhereSessionsResult, BridgeError> {
     let limit = params.limit.unwrap_or(60).clamp(1, 300) as usize;
     let query = params.query.as_deref().map(str::trim).filter(|query| !query.is_empty());
@@ -685,7 +634,6 @@ pub fn list_sessions(core: &BridgeCore, deps: &Deps<'_>, params: &ListEverywhere
     Ok(ListEverywhereSessionsResult { sessions })
 }
 
-/// `everywhere/delete_everywhere_history`.
 pub fn delete_history(core: &BridgeCore, scope: &EverywhereHistoryScope) -> Result<DeleteEverywhereHistoryResult, BridgeError> {
     let mut db = core.try_db()?;
     let transaction = db.transaction()?;
@@ -703,7 +651,6 @@ pub fn delete_history(core: &BridgeCore, scope: &EverywhereHistoryScope) -> Resu
     })
 }
 
-/// `everywhere/get_everywhere_overview`.
 pub fn get_overview(core: &BridgeCore, deps: &Deps<'_>) -> Result<EverywhereOverview, BridgeError> {
     core.with_read(|db| {
         let (_, settings) = settings::read(db)?;
@@ -711,15 +658,12 @@ pub fn get_overview(core: &BridgeCore, deps: &Deps<'_>) -> Result<EverywhereOver
     })
 }
 
-/// `everywhere/list_everywhere_connectors`.
 pub fn list_connectors(core: &BridgeCore, deps: &Deps<'_>, params: &ListEverywhereConnectorsParams) -> Result<ListEverywhereConnectorsResult, BridgeError> {
     let (_, settings) = read_settings(core)?;
     let found = deps.inventory.found(params.refresh);
     Ok(ListEverywhereConnectorsResult { lookups: settings.connector_lookups, connectors: connectors::describe(&found, &settings) })
 }
 
-/// Name the sessions that are due. The model names them while Everywhere is
-/// on; otherwise, or when the model fails, their own titles do.
 pub fn name_sessions(core: &Arc<BridgeCore>, deps: &Deps<'_>) -> Result<u32, BridgeError> {
     let (_, settings) = read_settings(core)?;
     let use_model = settings::refusal(&settings, deps.now).is_none();
@@ -731,7 +675,6 @@ pub fn name_sessions(core: &Arc<BridgeCore>, deps: &Deps<'_>) -> Result<u32, Bri
     sessions::name_due(core, &ask, use_model, deps.now)
 }
 
-/// The naming tick, once a minute, beside the other maintenance threads.
 pub fn start_everywhere_maintenance(core: Arc<BridgeCore>) {
     let spawned = std::thread::Builder::new().name("everywhere-maintenance".into()).spawn(move || loop {
         std::thread::sleep(Duration::from_secs(60));
@@ -757,7 +700,6 @@ pub(crate) mod tests {
     };
     use std::sync::Mutex;
 
-    /// Answers from a script and keeps every prompt it saw.
     pub(crate) struct ScriptedModel {
         pub replies: Mutex<Vec<Result<String, String>>>,
         pub prompts: Mutex<Vec<(Lane, String)>>,
@@ -793,7 +735,6 @@ pub(crate) mod tests {
     }
 
     pub(crate) struct ReplayedLookup {
-        /// Each harness's outcome; a harness not listed gets `outcome`.
         pub outcome: Result<LookupTranscript, String>,
         pub by_harness: Vec<(String, Result<LookupTranscript, String>)>,
         pub runs: Mutex<Vec<(String, Vec<String>, String)>>,
@@ -910,7 +851,6 @@ pub(crate) mod tests {
         assert_eq!(row.suggestion, "", "Mail is a suggest app: at `shared` its text is not kept");
         assert_eq!(row.sources, vec!["Numbers"]);
 
-        // Unparseable output never reaches the field.
         let model = ScriptedModel::new(vec![Ok("Sure! The total was $4,180.".into())]);
         let result = complete(
             &core,
@@ -920,7 +860,6 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!((result.text.as_str(), result.sources.len()), ("", 0));
 
-        // Write goes to the writer lane and returns the whole reply.
         let model = ScriptedModel::new(vec![Ok("```json\n{\"text\": \"Hi Tom,\\n\\nThe October total was $4,180.00.\\n\\nBest,\\nAtharva\", \"sources\": [\"S1\", \"S2\"]}\n```".into())]);
         let result = complete(
             &core,
@@ -948,8 +887,6 @@ pub(crate) mod tests {
             s.paused = true;
             s.paused_until = Some("2026-12-05T11:00:00Z".into());
         });
-        // A pause that ended at 11:00 no longer refuses: this one reaches the
-        // model, whose script is empty.
         assert_eq!(err(complete(&core, &deps, &params("com.apple.mail", EverywhereMode::Continue))), "Adapter: the script ran out");
         turn_on(&core, |s| s.apps = vec![EverywhereAppRule { bundle_id: "com.apple.mail".into(), name: "Mail".into(), access: EverywhereAccess::Off }]);
         assert!(err(complete(&core, &deps, &params("com.apple.mail", EverywhereMode::Continue))).contains("you turned it off"));
@@ -1038,12 +975,10 @@ pub(crate) mod tests {
         let overview = get_overview(&core, &deps(&model, &inventory, &lookup)).unwrap();
         assert_eq!(overview.recent[0].sources, vec!["Linear"]);
 
-        // `continue` never looks anything up, even with lookups on for writing.
         turn_on(&core, |s| s.connector_lookups = EverywhereConnectorLookups::AskAndWrite);
         let model = ScriptedModel::new(vec![Ok(r#"{"text": " first", "sources": []}"#.into())]);
         complete(&core, &deps(&model, &inventory, &lookup), &EverywhereCompleteParams { mode: EverywhereMode::Continue, field: field("com.apple.mail", "Mail", "Apple Pay ships") }).unwrap();
         assert_eq!(lookup.runs.lock().unwrap().len(), 1);
-        // Lookups off: Ask stays local.
         turn_on(&core, |s| s.connector_lookups = EverywhereConnectorLookups::Off);
         let model = ScriptedModel::new(vec![Ok(r#"{"text": "Not in your sources.", "sources": []}"#.into())]);
         ask(&core, &deps(&model, &inventory, &lookup), &EverywhereAskParams { question: "Which payment method?".into(), include_front_app: false, front_app: None }).unwrap();
@@ -1061,14 +996,12 @@ pub(crate) mod tests {
         assert_eq!(result.answer, "I could not find that in your sources.");
         assert_eq!(lookup.runs.lock().unwrap().len(), 1);
         assert_eq!(model.prompts().len(), 1, "the answer still arrives, from local context");
-        // A signed-out connector is never tried.
         let inventory = ListedConnectors(vec![Found { harness: "claude".into(), server: "claude.ai Slack".into(), status: EverywhereConnectorStatus::NeedsSignIn }]);
         let model = ScriptedModel::new(vec![Ok(r#"{"text": "No.", "sources": []}"#.into())]);
         ask(&core, &deps(&model, &inventory, &lookup), &EverywhereAskParams { question: "Anything?".into(), include_front_app: false, front_app: None }).unwrap();
         assert_eq!(lookup.runs.lock().unwrap().len(), 1);
     }
 
-    /// A Codex transcript: one search that returned `issues`, a reply, done.
     fn codex_transcript(server: &str, issues: serde_json::Value, reply: &str) -> LookupTranscript {
         let mut observer = connectors::CodexObserver::new(&[server.to_owned()]);
         let call = |started: bool, result: serde_json::Value| serde_json::json!({"method": if started { "item/started" } else { "item/completed" }, "params": {"item": {"type": "mcpToolCall", "id": "c1", "server": server, "tool": "search_issues", "status": if started { "inProgress" } else { "completed" }, "result": result, "error": null}}});
@@ -1096,18 +1029,15 @@ pub(crate) mod tests {
         let lookup = ReplayedLookup::answering(Ok(transcript));
         let local = r#"{"text": "Not in your sources.", "sources": []}"#;
 
-        // Not allowed: no Codex lookup, and nothing listed.
         let model = ScriptedModel::new(vec![Ok(local.into())]);
         let result = ask(&core, &deps(&model, &inventory, &lookup), &asked("When is the refund flow due?")).unwrap();
         assert!(lookup.runs.lock().unwrap().is_empty() && result.unrestricted_calls.is_empty());
 
-        // Allowed, but the connector is still off: the same.
         turn_on(&core, |s| s.unrestricted_harnesses = vec!["codex".into()]);
         let model = ScriptedModel::new(vec![Ok(local.into())]);
         ask(&core, &deps(&model, &inventory, &lookup), &asked("When is the refund flow due?")).unwrap();
         assert!(lookup.runs.lock().unwrap().is_empty(), "allowing Codex switches none of its connectors on");
 
-        // Allowed and switched on: Ask reads through Codex and lists what ran.
         turn_on(&core, |s| {
             s.unrestricted_harnesses = vec!["codex".into()];
             s.connectors = vec![bridge_protocol::messages::EverywhereConnectorRule { harness: "codex".into(), server: "linear".into(), enabled: true }];
@@ -1121,7 +1051,6 @@ pub(crate) mod tests {
         let runs = lookup.runs.lock().unwrap().clone();
         assert_eq!((runs[0].0.as_str(), runs[0].1.clone()), ("codex", vec!["linear".to_owned()]));
 
-        // A Codex run that failed still lists its calls, and Ask answers locally.
         let mut failed = codex_transcript("linear", serde_json::json!([]), "");
         failed.failure = Some("the lookup ran past 45 seconds".into());
         let lookup = ReplayedLookup::answering(Ok(failed));
@@ -1131,7 +1060,6 @@ pub(crate) mod tests {
         assert_eq!(result.unrestricted_calls.len(), 1, "what ran is listed even when the run failed");
         assert_eq!(model.prompts().len(), 1);
 
-        // And when nothing answers at all, the error still names what ran.
         let model = ScriptedModel::new(vec![Err("rate_limit".into())]);
         let error = ask(&core, &deps(&model, &inventory, &lookup), &asked("When is the refund flow due?")).unwrap_err().to_string();
         assert_eq!(error, "Adapter: rate_limit. Codex ran Linear search_issues.");
@@ -1189,7 +1117,6 @@ pub(crate) mod tests {
         assert_eq!(lookup.runs.lock().unwrap().len(), 2, "both lookups ran");
         assert_eq!(result.unrestricted_calls.len(), 1);
 
-        // When neither used anything, the read-only one answers.
         let codex_said = codex_transcript("linear", serde_json::json!([]), r#"{"text": "Codex found nothing.", "sources": []}"#);
         let lookup = ReplayedLookup {
             outcome: Err("unused".into()),
@@ -1248,7 +1175,6 @@ pub(crate) mod tests {
         assert!(model.prompts().iter().all(|(lane, _)| *lane == Lane::Background));
         assert!(model.prompts()[0].1.contains("09:10 Mail"));
         assert_eq!(name_sessions(&core, &deps(&model, &inventory, &lookup)).unwrap(), 0, "a named session is not named again");
-        // Off: the heuristic names them and no model is asked.
         turn_on(&core, |s| s.enabled = false);
         remember(&core, "Slack", "com.tinyspeck.slackmacgap", "general", "x", "2026-12-05T11:00:00Z");
         let quiet = ScriptedModel::new(vec![]);
@@ -1308,7 +1234,6 @@ pub(crate) mod tests {
         let not_kept: Option<String> = core.with_read(|db| db.query_row("SELECT accepted_text FROM everywhere_assists WHERE id=?1", [&safari.assist_id], |row| row.get(0))).unwrap();
         assert_eq!(not_kept, None, "Safari is a suggest app at `shared`: the accepted text is not kept");
         assert!(record_assist(&core, &deps, &RecordEverywhereAssistParams { assist_id: "made-up".into(), outcome: EverywhereAssistOutcome::Accepted, accepted_text: String::new(), final_text: None }).is_err());
-        // The next Mail request carries the sample as a style example.
         let model = ScriptedModel::new(vec![Ok(r#"{"text": " soon", "sources": []}"#.into())]);
         let deps = Deps { model: &model, ..deps };
         complete(&core, &deps, &EverywhereCompleteParams { mode: EverywhereMode::Continue, field: field("com.apple.mail", "Mail", "Talk") }).unwrap();

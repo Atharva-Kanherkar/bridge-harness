@@ -7,10 +7,6 @@ import { AccessControl } from "./AccessControl";
 import { MODEL_FAVORITES_STORAGE_KEY } from "../modelFavorites";
 import type { AdapterDescriptor } from "../types";
 
-// The single-column picker: a harness strip, the model list, and a thinking
-// row of level segments, with speed and access in the footer. The rail jumps between harness sections of one list, so every
-// harness stays one search away.
-
 const adapters: AdapterDescriptor[] = [
   {
     id: "claude", label: "Claude", available: true, authState: "signed_in", version: "test", capabilities: ["messages", "reasoning"], unavailableReason: null,
@@ -37,7 +33,6 @@ let original: PropertyDescriptor | undefined;
 
 beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  // Favorites live in localStorage; a stub keeps each case's stars its own.
   original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
@@ -66,7 +61,6 @@ const baseProps = (overrides: Partial<ChatModelControlProps> = {}): ChatModelCon
   adapters, harness: "claude", model: "opus", onChange: vi.fn(), effort: "high", onEffortChange: vi.fn(), ...overrides,
 });
 
-/** Mounts the control inside a composer frame, the way both composers host it. */
 async function mount(props: ChatModelControlProps) {
   await act(async () => root.render(
     <div data-composer-frame="">
@@ -109,16 +103,12 @@ describe("ChatModelControl columns", () => {
     expect(groups()).toEqual(["Claude", "Codex"]);
     expect(zone("thinking")!.textContent).toContain("Thinking");
     expect(zone("thinking")!.querySelector('[data-testid="effort-control"]')).not.toBeNull();
-    // One column: the strip is horizontal, the thinking row follows the list,
-    // and no keyboard-hint cell is drawn. With neither a speed tier nor an
-    // access control there is no footer at all.
     expect(zone("rail")!.getAttribute("aria-orientation")).toBe("horizontal");
     const listbox = zone("models")!.querySelector('[role="listbox"]')!;
     expect(listbox.compareDocumentPosition(zone("thinking")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(panel()!.className).toContain("flex-col");
     expect(zone("footer")).toBeNull();
     expect(panel()!.textContent).not.toContain("column");
-    // Typing filters at once: focus starts in the search box.
     expect(active()).toBe(search());
   });
 
@@ -211,7 +201,6 @@ describe("ChatModelControl column keys", () => {
     const onChange = vi.fn();
     await mount(baseProps({ onChange }));
     await act(async () => trigger().click());
-    // From the search box the arrows land on the chat's own model first.
     await press("ArrowDown");
     expect(active()).toBe(row("Claude Opus"));
     await press("ArrowDown");
@@ -227,7 +216,6 @@ describe("ChatModelControl column keys", () => {
     const enter = await press("Enter");
     expect(enter.defaultPrevented).toBe(true);
     expect(onChange).toHaveBeenCalledWith("codex", "gpt-terra", null);
-    // A surface that does effort stays open for the new model's thinking.
     expect(panel()).not.toBeNull();
   });
 
@@ -280,7 +268,6 @@ describe("ChatModelControl column keys", () => {
     expect(active()?.getAttribute("data-effort")).toBe("high");
     await press("ArrowDown");
     expect(onEffortChange).toHaveBeenLastCalledWith("xhigh");
-    // A segment that is only focused is chosen on Enter, then the picker closes.
     await act(async () => zone("thinking")!.querySelector<HTMLElement>('[data-effort="max"]')!.focus());
     await press("Enter");
     expect(onEffortChange).toHaveBeenLastCalledWith("max");
@@ -312,7 +299,6 @@ describe("ChatModelControl Thinking row", () => {
     expect(thinking.querySelectorAll('[role="radiogroup"]')).toHaveLength(1);
     expect([...group.querySelectorAll('[role="radio"]')].map(node => node.textContent)).toEqual(["Low", "Med", "High", "XHigh", "Max"]);
     expect(group.querySelector('[aria-checked="true"]')!.getAttribute("data-effort")).toBe("high");
-    // No slider, and no style to choose between.
     expect(thinking.querySelector('[role="slider"]')).toBeNull();
     expect(panel()!.querySelector("[data-effort-style]")).toBeNull();
   });
@@ -338,7 +324,6 @@ describe("ChatModelControl favorites", () => {
     expect(star("GPT Luna").getAttribute("aria-pressed")).toBe("true");
     expect(JSON.parse(store.get(MODEL_FAVORITES_STORAGE_KEY)!)).toEqual([{ harness: "codex", model: "gpt-luna", account: null }]);
 
-    // Still there on the next open of a fresh picker.
     await act(async () => root.unmount());
     root = createRoot(container);
     await mount(baseProps({ onChange }));
@@ -396,14 +381,12 @@ describe("ChatModelControl clean list", () => {
     expect(others.length).toBeGreaterThan(0);
     for (const row of selected) {
       expect(row.className).toContain("bg-selection");
-      // Selected rows keep the selection ground under the pointer.
       expect(row.className).toContain("aria-selected:hover:bg-selection");
       expect(row.querySelector("svg")).not.toBeNull();
     }
     for (const row of others) {
       expect(row.getAttribute("aria-selected")).toBe("false");
       expect(row.querySelector("svg")).toBeNull();
-      // The gutter is there, empty: labels line up with the checked row.
       expect(row.firstElementChild!.firstElementChild!.className).toContain("size-4");
       expect(row.firstElementChild!.firstElementChild!.childElementCount).toBe(0);
     }

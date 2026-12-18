@@ -1,23 +1,12 @@
-// The landing page's Omarchy mode: the whole site, the hero demo included,
-// retinted through the same token table the desktop app uses on Omarchy.
-//
-// Tokens are computed at build time, and an inline script applies the stored
-// choice before first paint so a reload never flashes Graphite. The script
-// also leaves a tiny controller on `window` that the header toggle and its
-// theme menu call; React never owns these attributes, so hydration never fights.
-
 import { DEFAULT_OMARCHY_THEME, OMARCHY_THEMES } from "../content/omarchyThemes";
 import { OMARCHY_TOKEN_NAMES, omarchyTokens } from "./omarchyTheme";
 
 export const SKIN_STORAGE_KEY = "bridge-site-skin";
 export const THEME_STORAGE_KEY = "bridge-site-omarchy-theme";
-/** Fired on `window` whenever the mode or the theme changes. */
 export const OMARCHY_CHANGE_EVENT = "bridge-omarchy-change";
 
 export type OmarchyController = {
-  /** The theme showing, or null when the site is in its Graphite skin. */
   current: () => string | null;
-  /** Turn Omarchy mode on with a theme, or off with null. Persists. */
   apply: (theme: string | null) => void;
 };
 
@@ -33,10 +22,6 @@ export function themeData(): Record<string, ThemeData> {
   return Object.fromEntries(OMARCHY_THEMES.map(theme => [theme.name, { mode: theme.mode, tokens: omarchyTokens(theme) }]));
 }
 
-/**
- * The pre-paint script. Plain ES5 so it runs before any bundle, and
- * self-contained so it can be serialised into the document head.
- */
 export function prepaintScript(data: Record<string, ThemeData> = themeData()): string {
   const config = {
     themes: data,

@@ -1,6 +1,3 @@
-// The chat list's layout outside the desktop app (the dev server, component
-// tests): pins and the manual order kept in memory for the page's life, with
-// the rule core applies.
 import { arrangeLayout, sameIds } from "./chatLayoutRules";
 import type { ArrangeChatsParams, ChatLayout } from "./protocol/generated/protocol";
 
@@ -25,7 +22,6 @@ export function onMockChatLayoutChanged(handler: () => void): () => void {
   return () => { listeners.delete(handler); };
 }
 
-/** Tests start from an empty layout. */
 export function resetMockChatLayout(): void {
   layout = { pinned: [], order: [] };
 }

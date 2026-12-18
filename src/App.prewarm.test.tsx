@@ -7,10 +7,6 @@ import { bridgeApi } from "./api";
 import type { PrewarmChatParams } from "./protocol/generated/protocol";
 import { PREWARM_DEBOUNCE_MS } from "./useChatPrewarm";
 
-// The new-chat draft's prewarm lifecycle (testing/perf-prewarm-claude-launch.md,
-// C5 and F1 to F12). C5 pins how a draft is submitted with no warm process, so
-// the prewarm wiring cannot alter what a Send with no reservation asks for.
-
 let container: HTMLDivElement | undefined;
 let root: Root | undefined;
 
@@ -102,14 +98,12 @@ async function pickModel(label: string) {
 const runMode = (mode: "normal" | "auto") =>
   container!.querySelector<HTMLButtonElement>(`[role="radiogroup"][aria-label="Run mode"] [data-auto-mode="${mode}"]`)!;
 
-/** The mock host's defaults pick Codex; these drafts resolve to Claude unless they pick a model. */
 function claudeByDefault() {
   const resolve = bridgeApi.resolveChatSettings;
   return vi.spyOn(bridgeApi, "resolveChatSettings").mockImplementation(params =>
     resolve(params.overrides?.model ? params : { ...params, overrides: { ...params.overrides, model: { harness: "claude", model: "sonnet" } } }));
 }
 
-/** A host that warms: the first call reserves `reserved-1`, later ones keep the id they name. */
 function warmingHost(reservedId = "reserved-1") {
   const prewarm = vi.spyOn(bridgeApi, "prewarmChat")
     .mockImplementation(async (params: PrewarmChatParams) => ({ outcome: "warming", reservedId: params.reservedId ?? reservedId }));
@@ -129,14 +123,11 @@ describe("new-chat draft submit before prewarm", () => {
 
     expect(configured).toHaveBeenCalledTimes(1);
     const [params] = configured.mock.calls[0];
-    // Today's keys, in today's order: no reservation, no tool choice, no
-    // Auto mode for a plain draft.
     expect(Object.keys(params)).toEqual(["workspaceId", "overrides", "expectedRevision", "title"]);
     expect(params).not.toHaveProperty("reservedId");
     expect(params.workspaceId ?? null).toBe(workspaceId);
     expect(params.title).toBeNull();
     expect(params.expectedRevision).toEqual(expect.objectContaining({ application: expect.any(Number), project: expect.any(Number) }));
-    // No draft speed was picked, so no speed call follows the create.
     expect(speed).not.toHaveBeenCalled();
   });
 });
@@ -155,9 +146,6 @@ describe("new-chat draft prewarm", () => {
     claudeByDefault();
     await mount("demo-1");
     const { prewarm } = warmingHost();
-    // The click arms the timer, so while less than the debounce has passed
-    // since it, nothing may have gone out. A slow runner can spend the whole
-    // window rendering the click; then there is nothing left to observe.
     const clicked = performance.now();
     await act(async () => byLabel("New Chat")!.click());
     await settle(200);

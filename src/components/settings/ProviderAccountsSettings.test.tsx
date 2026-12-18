@@ -8,7 +8,6 @@ import { HarnessesPage } from "./HarnessesPage";
 import { sameSignInAs } from "./ProviderAccountsSettings";
 import type { SharedCapabilities } from "../../protocol/generated/protocol";
 
-/** A `config/get_shared_capabilities` answer that only says who is signed in. */
 function signIns(own: string | undefined, accounts: Record<string, string | undefined>): SharedCapabilities {
   return {
     harness: "claude", sharedHome: "~/.claude", shared: [], ...(own ? { signedInAs: own } : {}),
@@ -105,7 +104,6 @@ describe("ProviderAccountsSettings", () => {
     expect(start).toHaveBeenCalledWith(id, "work");
     expect(view.container.querySelector("[data-stage]")).not.toBeNull();
 
-    // Another account's exit leaves this sign-in running.
     await act(async () => exit({ sessionId: "provider-login", terminalId: `${id}:account:other` }));
     expect(view.container.querySelector("[data-stage]")).not.toBeNull();
 
@@ -114,7 +112,6 @@ describe("ProviderAccountsSettings", () => {
     expect(view.container.textContent).toContain("Work is signed in");
     expect(refresh).toHaveBeenCalledTimes(1);
 
-    // A failed login says so and offers the retry.
     await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Sign in to Work"]')!.click());
     await act(async () => output({ sessionId: "provider-login", terminalId: `${id}:account:work`, data: "Error: login failed: access denied\n" }));
     await act(async () => exit({ sessionId: "provider-login", terminalId: `${id}:account:work` }));
@@ -133,7 +130,6 @@ describe("ProviderAccountsSettings", () => {
     expect(row("Your own login")).toContain("Signed in as Me@Gmail.com · Same sign-in as Personal");
     expect(row("Personal")).toContain("~/.claude_personal");
     expect(row("Personal")).toContain("Signed in as me@gmail.com · Same sign-in as Your own login");
-    // A row with no recorded sign-in looks as it did.
     expect(row("Work")).toBe("Work~/.claude_work");
     await view.unmount();
   });
@@ -143,7 +139,6 @@ describe("ProviderAccountsSettings", () => {
     const view = await mount(harness("claude", TWO));
     expect(read).toHaveBeenCalledWith("claude");
     expect(view.container.textContent).not.toContain("Signed in as");
-    // The shared-set panel below reports its own failed read; Accounts adds none.
     expect(view.container.querySelectorAll('[role="alert"]')).toHaveLength(1);
     expect(view.container.querySelector('[aria-label="Sign in to Personal"]')).not.toBeNull();
     await view.unmount();
@@ -162,17 +157,13 @@ describe("ProviderAccountsSettings", () => {
     vi.spyOn(bridgeApi, "onTerminal").mockResolvedValue(() => undefined);
     vi.spyOn(bridgeApi, "refreshProviderUsageOverviews").mockResolvedValue(null);
     const start = vi.spyOn(bridgeApi, "startProviderLogin").mockResolvedValue({ workspaceId: "provider-login", terminalId: "claude:account:personal" });
-    // Before: the own login holds the work account and Personal is signed out.
     const read = vi.spyOn(bridgeApi, "getSharedCapabilities").mockResolvedValue(signIns("me@work.com", { personal: undefined, work: undefined }));
     const view = await mount(harness("claude", TWO));
     const signIn = () => view.container.querySelector<HTMLButtonElement>('[aria-label="Sign in to Personal"]')!;
     const end = () => act(async () => exit({ sessionId: "provider-login", terminalId: "claude:account:personal" }));
 
-    // The browser was on the work account: Personal now holds it too.
     await act(async () => signIn().click());
     read.mockResolvedValue(signIns("me@work.com", { personal: "me@work.com", work: undefined }));
-    // The shared-set panel below reads the same method on mount; only the
-    // read a finished sign-in adds is counted.
     const before = read.mock.calls.length;
     await end();
     expect(read).toHaveBeenCalledTimes(before + 1);
@@ -181,7 +172,6 @@ describe("ProviderAccountsSettings", () => {
     expect(view.container.textContent).not.toContain("Personal is signed in");
     expect(view.button("Done")).toBeUndefined();
 
-    // Signing in again with the right account clears it.
     await act(async () => view.button("Sign in again")!.click());
     expect(start).toHaveBeenLastCalledWith("claude", "personal");
     read.mockResolvedValue(signIns("me@work.com", { personal: "me@gmail.com", work: undefined }));
@@ -191,7 +181,6 @@ describe("ProviderAccountsSettings", () => {
     await act(async () => view.button("Done")!.click());
     expect(view.container.querySelector('[role="status"]')).toBeNull();
 
-    // Keeping a shared sign-in is the person's call.
     await act(async () => signIn().click());
     read.mockResolvedValue(signIns("me@work.com", { personal: "ME@work.com", work: undefined }));
     await end();
@@ -207,13 +196,11 @@ describe("ProviderAccountsSettings", () => {
     vi.spyOn(bridgeApi, "onTerminal").mockResolvedValue(() => undefined);
     vi.spyOn(bridgeApi, "refreshProviderUsageOverviews").mockResolvedValue(null);
     vi.spyOn(bridgeApi, "startProviderLogin").mockResolvedValue({ workspaceId: "provider-login", terminalId: "claude:account:personal" });
-    // Before: Personal holds the work account, the same one as the own login.
     const read = vi.spyOn(bridgeApi, "getSharedCapabilities").mockResolvedValue(signIns("me@work.com", { personal: "me@work.com", work: "other@work.com" }));
     const view = await mount(harness("claude", TWO));
     const row = (label: string) => [...view.container.querySelectorAll("span")].find(item => item.textContent === label)!.parentElement!.textContent!;
     expect(row("Personal")).toContain("Signed in as me@work.com · Same sign-in as Your own login");
 
-    // Personal signs in again, and the read that follows fails.
     await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Sign in to Personal"]')!.click());
     read.mockRejectedValue(new Error("daemon is gone"));
     await act(async () => exit({ sessionId: "provider-login", terminalId: "claude:account:personal" }));
@@ -221,7 +208,6 @@ describe("ProviderAccountsSettings", () => {
     expect(view.container.textContent).toContain("Personal is signed in. Pick it from the model picker in any chat.");
     expect(view.container.textContent).not.toContain("Personal is signed in as");
     expect(row("Personal")).toBe("Personal~/.claude_personal");
-    // The rows that did not sign in keep what was read.
     expect(row("Your own login")).toContain("Signed in as me@work.com");
     expect(row("Your own login")).not.toContain("Same sign-in as");
     expect(row("Work")).toContain("Signed in as other@work.com");

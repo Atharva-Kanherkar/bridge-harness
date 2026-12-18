@@ -1,10 +1,5 @@
 import { act } from "react";
 
-/**
- * Drive the Select primitive from a jsdom test the way a pointer would. The
- * trigger is the element carrying the select's aria-label; values are the
- * SelectItem `value`s, which the primitive mirrors to `data-value`.
- */
 export function selectValue(trigger: HTMLElement): string {
   const hidden = document.getElementById(`${trigger.id}-hidden-input`) as HTMLInputElement | null;
   if (!hidden) throw new Error(`no Select behind ${trigger.outerHTML.slice(0, 120)}`);
@@ -14,7 +9,6 @@ export function selectValue(trigger: HTMLElement): string {
 const fire = (target: HTMLElement, type: string) =>
   target.dispatchEvent(new (type.startsWith("pointer") ? PointerEvent : MouseEvent)(type, { bubbles: true, pointerType: "mouse" } as PointerEventInit));
 
-/** The open listbox this trigger controls; a closing popup from an earlier select may still be mounted. */
 function listbox(trigger: HTMLElement): HTMLElement | null {
   if (trigger.getAttribute("aria-expanded") !== "true") return null;
   const id = trigger.getAttribute("aria-controls");
@@ -22,7 +16,6 @@ function listbox(trigger: HTMLElement): HTMLElement | null {
   return owned ?? [...document.querySelectorAll<HTMLElement>('[role="listbox"]')].find(box => !box.closest("[data-ending-style],[data-closed]")) ?? null;
 }
 
-/** Opens the popup; retries because the primitive ignores a press made while it settles. */
 export async function openSelect(trigger: HTMLElement): Promise<HTMLElement | null> {
   for (let tries = 0; tries < 20 && !listbox(trigger); tries += 1) {
     if (trigger.getAttribute("aria-expanded") !== "true") {

@@ -105,7 +105,6 @@ export function VoiceSettingsPage({ onError, onChanged }: {
       const next = await bridgeApi.voiceConfigGet();
       if (mounted.current) setConfig(next);
     } catch {
-      // Config is optional in older/mock environments.
     }
   }, []);
 

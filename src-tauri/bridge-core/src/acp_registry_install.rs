@@ -1,24 +1,3 @@
-//! Installing an ACP Registry agent onto this machine, and the receipt that
-//! says what was installed.
-//!
-//! **Bridge installs from the source the registry names and nowhere else.** A
-//! binary comes from its entry's HTTPS archive, an `npx` package from the npm
-//! registry through the user's own `npm`, a `uvx` package from PyPI through the
-//! user's own `uv`. Nothing is mirrored, re-hosted, or modified: what runs is
-//! the vendor's artifact, unmodified, which is also what vendor terms such as
-//! Antigravity's ask of a third-party harness.
-//!
-//! **The receipt is the source of truth.** An agent is installed when
-//! `<data>/acp-agents/<id>/receipt.json` names an executable inside its own
-//! directory, and not otherwise. The receipt is written last and atomically, so
-//! an install that fails at any step leaves the previous receipt, and the
-//! version it names, exactly as they were.
-//!
-//! **An archive is untrusted input.** Entries that would land outside the
-//! install root are refused rather than skipped, the declared command must
-//! resolve inside the root after symlinks are followed, a download is bounded
-//! in size, and a published SHA-256 is checked before anything is extracted.
-
 use crate::{
     acp_registry::{self, PlatformTarget, RegistryAgent},
     BridgeError,
@@ -36,13 +15,8 @@ use std::{
     time::Duration,
 };
 
-/// The largest archive Bridge will download. The biggest live build is a few
-/// hundred MiB; this bounds a broken or hostile URL, not a legitimate agent.
 pub const MAX_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024;
 
-/// The most an archive may expand to on disk, and the most entries it may
-/// hold. The download cap bounds compressed bytes only; these bound what a
-/// small compressed bomb could unpack into.
 pub const MAX_EXTRACTED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 pub const MAX_ARCHIVE_ENTRIES: usize = 200_000;
 
@@ -52,12 +26,8 @@ const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_SYMLINK_HOPS: usize = 40;
 const RECEIPT_SCHEMA: u32 = 1;
 
-/// Agent directories with an install, update, or removal in flight. One
-/// operation per agent at a time; a second is refused rather than queued
-/// behind the first.
 static BUSY: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-/// How an agent was installed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DistributionKind {
@@ -76,7 +46,6 @@ impl DistributionKind {
     }
 }
 
-/// What Bridge installed for one agent, and how to launch it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentReceipt {
@@ -86,15 +55,12 @@ pub struct AgentReceipt {
     pub version: String,
     pub description: String,
     pub distribution: DistributionKind,
-    /// The directory this version lives in.
     pub install_dir: PathBuf,
     pub executable: PathBuf,
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// Directories prepended to the agent's `PATH`: where the package
-    /// manager's runtime (`node`, `python`) was found at install time.
     #[serde(default)]
     pub path_prepend: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -105,12 +71,10 @@ pub struct AgentReceipt {
     pub package: Option<String>,
     pub platform: String,
     pub installed_at: String,
-    /// When the registry snapshot this install came from was fetched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry_fetched_at: Option<String>,
 }
 
-/// Where every registry agent lives under a data directory.
 pub fn agents_root(data_dir: &Path) -> PathBuf {
     data_dir.join("acp-agents")
 }
@@ -126,9 +90,6 @@ fn receipt_path(data_dir: &Path, id: &str) -> Result<PathBuf, BridgeError> {
     Ok(agent_dir(data_dir, id)?.join("receipt.json"))
 }
 
-/// The install method Bridge uses for an agent on this host: a binary build
-/// first, then `npx`, then `uvx` (the same order T3 Code uses). `None` when the
-/// agent offers nothing this host can run.
 pub fn choose_distribution(agent: &RegistryAgent) -> Option<DistributionKind> {
     choose_distribution_for(agent, PlatformTarget::current())
 }
@@ -148,10 +109,6 @@ fn choose_distribution_for(
     }
 }
 
-/// Read one agent's receipt. `None` for a missing, oversized, corrupt, or
-/// foreign receipt, and for one whose version directory or executable is gone
-/// or lies outside the agent's own directory: a receipt that does not describe
-/// a runnable install is not an install.
 pub fn read_receipt(data_dir: &Path, id: &str) -> Option<AgentReceipt> {
     let path = receipt_path(data_dir, id).ok()?;
     let mut raw = Vec::new();
@@ -178,7 +135,6 @@ pub fn read_receipt(data_dir: &Path, id: &str) -> Option<AgentReceipt> {
     .then_some(receipt)
 }
 
-/// Every installed registry agent, by id. Unreadable entries are skipped.
 pub fn read_receipts(data_dir: &Path) -> Vec<AgentReceipt> {
     let Ok(entries) = fs::read_dir(agents_root(data_dir)) else {
         return Vec::new();
@@ -230,13 +186,10 @@ impl Drop for BusyGuard {
     }
 }
 
-/// Fetches an archive. A trait so tests can install without a network.
 pub trait ArchiveSource {
-    /// Write the body at `url` into `sink`, refusing more than `limit` bytes.
     fn fetch(&self, url: &str, sink: &mut dyn Write, limit: u64) -> Result<u64, BridgeError>;
 }
 
-/// The real source: HTTPS only, redirects followed only to HTTPS.
 pub struct HttpsArchives;
 
 impl ArchiveSource for HttpsArchives {
@@ -283,13 +236,11 @@ impl ArchiveSource for HttpsArchives {
     }
 }
 
-/// Finds a package manager. A trait so tests can pretend one is missing.
 pub trait Toolchain {
     fn resolve(&self, name: &str) -> Option<PathBuf>;
     fn run(&self, command: &mut Command) -> Result<(), BridgeError>;
 }
 
-/// The user's own toolchain, found the way every Bridge adapter finds a CLI.
 pub struct SystemToolchain;
 
 impl Toolchain for SystemToolchain {
@@ -306,7 +257,6 @@ impl Toolchain for SystemToolchain {
         if output.status.success() {
             return Ok(());
         }
-        // npm and uv both print the actionable line last.
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
         let text = if stderr.trim().is_empty() { stdout } else { stderr };
@@ -326,7 +276,6 @@ impl Toolchain for SystemToolchain {
     }
 }
 
-/// Install `agent` from the registry onto this machine.
 pub fn install(
     data_dir: &Path,
     agent: &RegistryAgent,
@@ -366,10 +315,6 @@ pub fn install_with(
     })?;
     fs::create_dir_all(&root)?;
     let previous = read_receipt(data_dir, &agent.id);
-    // Every attempt gets a directory of its own. Nothing a running session
-    // uses is touched until the new receipt names the new directory, a failed
-    // attempt only ever removes its own directory, and a uv environment
-    // (whose scripts bake in their absolute path) never has to be moved.
     let version_dir = root.join(format!(
         "{}-{}-{}",
         path_safe(&agent.version),
@@ -409,16 +354,12 @@ pub fn install_with(
     Ok(receipt)
 }
 
-/// Remove an agent: its receipt and every installed version. Sessions that
-/// used it keep their history; they simply have no harness to resume on.
 pub fn uninstall(data_dir: &Path, id: &str) -> Result<(), BridgeError> {
     let root = agent_dir(data_dir, id)?;
     let _busy = BusyGuard::claim(&root, id)?;
     if !root.exists() {
         return Err(BridgeError::Invalid(format!("{id} is not installed")));
     }
-    // Receipt first: once it is gone the agent is not installed, even if a
-    // file below it is held open and the tree cannot be removed completely.
     drop(fs::remove_file(root.join("receipt.json")));
     fs::remove_dir_all(&root)?;
     Ok(())
@@ -438,9 +379,6 @@ fn path_safe(value: &str) -> String {
         .collect()
 }
 
-/// Keep the version just installed and the one it replaced (a running session
-/// may still be using it), and remove everything else under the agent's
-/// directory: older versions, and leftovers of an attempt that never finished.
 fn prune_versions(root: &Path, current: &AgentReceipt, previous: Option<&AgentReceipt>) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
@@ -541,9 +479,6 @@ fn hex_lower(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// What a download actually is, read from its first bytes rather than its URL:
-/// a redirecting or extensionless URL, or a format Bridge cannot unpack, must
-/// not be installed as if it were the agent's executable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ArchiveFormat {
     Gzip,
@@ -574,8 +509,6 @@ impl ArchiveFormat {
             [0xfd, b'7', b'z', b'X', b'Z', 0x00, ..] => unsupported("xz"),
             [0x28, 0xb5, 0x2f, 0xfd, ..] => unsupported("zstd"),
             [b'7', b'z', 0xbc, 0xaf, 0x27, 0x1c, ..] => unsupported("7-Zip"),
-            // ELF, Mach-O (thin and universal, either byte order), a script,
-            // and a Windows PE: the formats an agent's own executable can be.
             [0x7f, b'E', b'L', b'F', ..]
             | [0xfe, 0xed, 0xfa, 0xce | 0xcf, ..]
             | [0xce | 0xcf, 0xfa, 0xed, 0xfe, ..]
@@ -589,8 +522,6 @@ impl ArchiveFormat {
     }
 }
 
-/// The registry's `cmd` (`./bin/agent`) as a relative path that cannot leave
-/// the install root.
 fn relative_command(cmd: &str) -> Result<PathBuf, BridgeError> {
     let mut relative = PathBuf::new();
     for component in Path::new(cmd.trim()).components() {
@@ -610,7 +541,6 @@ fn relative_command(cmd: &str) -> Result<PathBuf, BridgeError> {
     Ok(relative)
 }
 
-/// The command inside `root`, after symlinks are followed.
 fn contained_command(root: &Path, relative: &Path, name: &str) -> Result<PathBuf, BridgeError> {
     let candidate = root.join(relative);
     let resolved = candidate.canonicalize().map_err(|_| {
@@ -634,8 +564,6 @@ fn contained_command(root: &Path, relative: &Path, name: &str) -> Result<PathBuf
     Ok(candidate)
 }
 
-/// Add execute bits to the command, through the resolved file so a symlinked
-/// command is checked by `contained_command` first and never chmod-ed blindly.
 #[cfg(unix)]
 fn make_executable(path: &Path) -> Result<(), BridgeError> {
     use std::os::unix::fs::PermissionsExt;
@@ -658,8 +586,6 @@ fn escapes(raw: &Path) -> BridgeError {
     ))
 }
 
-/// A path inside an archive as a relative path, or an error naming it when it
-/// is absolute or climbs out with `..`.
 fn archive_entry_path(raw: &Path) -> Result<PathBuf, BridgeError> {
     let mut relative = PathBuf::new();
     for component in raw.components() {
@@ -672,11 +598,6 @@ fn archive_entry_path(raw: &Path) -> Result<PathBuf, BridgeError> {
     Ok(relative)
 }
 
-/// A first, lexical check on a symlink target: relative, and not climbing
-/// above the root from the link's own directory. It is only sound because
-/// [`SafeTree`] guarantees the link's ancestors are real directories; the
-/// post-extraction walk in [`SafeTree::verify`] catches what a lexical check
-/// cannot (a target that climbs through another symlink).
 fn check_link_target(link: &Path, target: &Path) -> Result<(), BridgeError> {
     let refused = || {
         BridgeError::Invalid(format!(
@@ -703,21 +624,6 @@ fn check_link_target(link: &Path, target: &Path) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Writes an untrusted archive into one directory and nowhere else.
-///
-/// Three rules, each closing a way out of the root:
-///
-/// - **Never write through a symlink.** Every ancestor of an entry must be a
-///   real directory (missing ones are created as real directories), and an
-///   existing file or link at the entry's own path is removed before a new
-///   file is created exclusively, without following links. A chain of links
-///   that would carry a later entry outside the root is therefore refused at
-///   the first entry that tries to pass through one.
-/// - **Check every link after the fact.** Once everything is written, each
-///   symlink that resolves must resolve inside the root.
-/// - **Bound the expansion.** Total bytes and entry count are capped, so a
-///   small compressed bomb cannot fill the disk, and only permission bits are
-///   kept (never setuid, setgid or sticky).
 struct SafeTree {
     root: PathBuf,
     canonical_root: PathBuf,
@@ -754,8 +660,6 @@ impl SafeTree {
         Ok(())
     }
 
-    /// Ensure every directory between the root and `relative` is a real
-    /// directory, creating missing ones, and return the destination path.
     fn destination(&self, relative: &Path) -> Result<PathBuf, BridgeError> {
         let parts: Vec<_> = relative.components().collect();
         let mut current = self.root.clone();
@@ -777,8 +681,6 @@ impl SafeTree {
         Ok(self.root.join(relative))
     }
 
-    /// Remove whatever is at `destination` unless it is a directory, so a new
-    /// entry replaces a file or link rather than writing through it.
     fn clear(destination: &Path, relative: &Path) -> Result<(), BridgeError> {
         match fs::symlink_metadata(destination) {
             Ok(metadata) if metadata.is_dir() => Err(BridgeError::Invalid(format!(
@@ -849,8 +751,6 @@ impl SafeTree {
         Ok(())
     }
 
-    /// A hard link is copied from its target, which must be a regular file
-    /// already written inside the root.
     fn hard_link(&mut self, relative: &Path, target: &Path) -> Result<(), BridgeError> {
         let source = self.root.join(archive_entry_path(target)?);
         let metadata = fs::symlink_metadata(&source).map_err(|_| escapes(target))?;
@@ -868,8 +768,6 @@ impl SafeTree {
         self.file(relative, &mut input, mode)
     }
 
-    /// Every symlink — existing or dangling — must stay inside the root, and
-    /// symlink loops are refused.
     fn verify(&self) -> Result<(), BridgeError> {
         let mut pending = vec![self.root.clone()];
         while let Some(directory) = pending.pop() {
@@ -987,8 +885,6 @@ fn extract_tar(reader: impl Read, root: &Path) -> Result<(), BridgeError> {
         } else if kind.is_file() || kind == tar::EntryType::Continuous {
             tree.file(&relative, &mut entry, mode)?;
         }
-        // Devices, FIFOs and other special entries have no place in an agent
-        // build and are skipped.
     }
     tree.verify()
 }
@@ -1028,14 +924,12 @@ fn extract_zip(file: &mut fs::File, root: &Path) -> Result<(), BridgeError> {
     tree.verify()
 }
 
-/// `@scope/name@1.2.3` → (`@scope/name`, `1.2.3`).
 fn split_npm_spec(spec: &str) -> Option<(&str, &str)> {
     let at = spec.rfind('@').filter(|index| *index > 0)?;
     let (name, version) = (&spec[..at], &spec[at + 1..]);
     (!name.is_empty() && !version.is_empty()).then_some((name, version))
 }
 
-/// One npm name segment: no path syntax, no flag syntax.
 fn npm_segment(segment: &str) -> bool {
     !segment.is_empty()
         && segment.len() <= 214
@@ -1047,8 +941,6 @@ fn npm_segment(segment: &str) -> bool {
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '.' | '_' | '~'))
 }
 
-/// An exact version: `1.2.3`, optionally `v`-prefixed, with an optional
-/// pre-release or build suffix. Ranges, tags and URLs are refused.
 fn exact_version(version: &str) -> bool {
     let version = version.strip_prefix('v').unwrap_or(version);
     let core_end = version.find(['-', '+']).unwrap_or(version.len());
@@ -1061,9 +953,6 @@ fn exact_version(version: &str) -> bool {
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '+'))
 }
 
-/// A registry npm spec Bridge will hand to `npm`: a plain or scoped package
-/// name at an exact version, so neither a flag, a URL, a path nor a `..` can
-/// reach the command line or the `node_modules` path built from it.
 fn valid_npm_spec(spec: &str) -> Option<(&str, &str)> {
     let (name, version) = split_npm_spec(spec)?;
     let name_ok = match name.strip_prefix('@') {
@@ -1075,8 +964,6 @@ fn valid_npm_spec(spec: &str) -> Option<(&str, &str)> {
     (name_ok && exact_version(version)).then_some((name, version))
 }
 
-/// A registry Python spec Bridge will hand to `uv`: `name==version` or
-/// `name@version`, a PEP 508 name and a literal version.
 fn valid_python_spec(spec: &str) -> Option<&str> {
     let (name, version) = spec.split_once("==").or_else(|| spec.split_once('@'))?;
     let name_ok = name.starts_with(|first: char| first.is_ascii_alphanumeric())
@@ -1091,8 +978,6 @@ fn valid_python_spec(spec: &str) -> Option<&str> {
     (name_ok && version_ok).then_some(name)
 }
 
-/// The command an installed npm package exposes for an agent, read from its
-/// `package.json` `bin` field.
 fn npm_bin_name(manifest: &serde_json::Value, package: &str, agent_id: &str) -> Option<String> {
     let unscoped = package.rsplit('/').next().unwrap_or(package);
     match manifest.get("bin")? {
@@ -1176,9 +1061,6 @@ fn install_npm(
     Ok(())
 }
 
-/// The console script a uv tool install exposes for an agent. Python tools
-/// differ in how they spell it, so the package name is tried as written, with
-/// `_` and `-` swapped, and as the agent id, before a lone script is accepted.
 fn uv_script(bin: &Path, package: &str, agent_id: &str) -> Result<PathBuf, BridgeError> {
     let suffix = if cfg!(windows) { ".exe" } else { "" };
     let mut candidates = vec![
@@ -1387,8 +1269,6 @@ mod tests {
         writer.finish().unwrap().into_inner()
     }
 
-    /// A tar whose single entry is named with raw bytes, bypassing the
-    /// builder's own refusal of `..`, the way a hostile archive would be.
     fn hostile_tar_gz(name: &str) -> Vec<u8> {
         let body = b"pwned";
         let mut header = tar::Header::new_old();
@@ -1510,26 +1390,20 @@ mod tests {
         let first = tar_gz(&[("agent", b"one")]);
         let mut agent = binary_agent("goose", "https://example.com/g.tar.gz", "./agent", None);
         let one = install_fixed(data.path(), &agent, first).unwrap();
-        // A failed update keeps the working install and its receipt.
         agent.version = "2.0.0".into();
         agent.distribution.binary.get_mut(&PlatformTarget::DarwinAarch64).unwrap().sha256 = Some("f".repeat(64));
         assert!(install_fixed(data.path(), &agent, tar_gz(&[("agent", b"two")])).is_err());
         assert_eq!(read_receipt(data.path(), "goose"), Some(one.clone()));
         assert_eq!(fs::read(&one.executable).unwrap(), b"one");
-        // A good update moves the receipt and keeps the previous version for a
-        // session still running on it.
         agent.distribution.binary.get_mut(&PlatformTarget::DarwinAarch64).unwrap().sha256 = None;
         let two = install_fixed(data.path(), &agent, tar_gz(&[("agent", b"two")])).unwrap();
         assert_eq!(read_receipt(data.path(), "goose").unwrap().version, "2.0.0");
         assert_eq!(fs::read(&two.executable).unwrap(), b"two");
         assert!(one.executable.exists());
-        // A third version prunes the first.
         agent.version = "3.0.0".into();
         install_fixed(data.path(), &agent, tar_gz(&[("agent", b"three")])).unwrap();
         assert!(!one.install_dir.exists());
         assert!(two.install_dir.exists());
-        // Reinstalling the live version goes to a new directory and leaves
-        // the copy a running session uses alone until the receipt moves.
         let three = read_receipt(data.path(), "goose").unwrap();
         let again = install_fixed(data.path(), &agent, tar_gz(&[("agent", b"three-again")])).unwrap();
         assert_eq!(fs::read(&again.executable).unwrap(), b"three-again");
@@ -1623,9 +1497,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_symlink_chain_cannot_write_outside_the_root() {
-        // Each link passes the lexical check on its own; together they would
-        // turn `root/escape` into a link to `data/outside` and then write
-        // through it. The second link's parent is a symlink, so it is refused.
         let data = tempfile::tempdir().unwrap();
         let options = || zip::write::SimpleFileOptions::default();
         let bytes = zip_with(|writer| {
@@ -1651,13 +1522,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut tree = SafeTree::new(root.path()).unwrap();
         tree.dir(Path::new("a")).unwrap();
-        // `a/s` points at the root, so `a/s/..` is the root's parent, even
-        // though the second link looks contained when read lexically.
         tree.symlink(Path::new("a/s"), Path::new("..")).unwrap();
         tree.symlink(Path::new("x"), Path::new("a/s/..")).unwrap();
         let error = tree.verify().unwrap_err().to_string();
         assert!(error.contains("resolves outside"), "{error}");
-        // A file never replaces a link by writing through it.
         tree.symlink(Path::new("y"), Path::new("a")).unwrap();
         tree.file(Path::new("y"), &mut &b"data"[..], None).unwrap();
         assert!(fs::symlink_metadata(root.path().join("y")).unwrap().is_file());
@@ -1667,7 +1535,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn dangling_escaping_symlinks_and_loops_are_refused() {
-        // Dangling symlink that climbs outside the root through another link.
         let root = tempfile::tempdir().unwrap();
         let mut tree = SafeTree::new(root.path()).unwrap();
         tree.dir(Path::new("a")).unwrap();
@@ -1676,7 +1543,6 @@ mod tests {
         let error = tree.verify().unwrap_err().to_string();
         assert!(error.contains("resolves outside"), "{error}");
 
-        // Dangling symlink that stays inside the root is allowed.
         let root = tempfile::tempdir().unwrap();
         let mut tree = SafeTree::new(root.path()).unwrap();
         tree.dir(Path::new("a")).unwrap();
@@ -1684,7 +1550,6 @@ mod tests {
         tree.symlink(Path::new("a/dangling"), Path::new("s/missing_inside")).unwrap();
         tree.verify().unwrap();
 
-        // A symlink loop is refused rather than silently ignored.
         let root = tempfile::tempdir().unwrap();
         let mut tree = SafeTree::new(root.path()).unwrap();
         tree.dir(Path::new("a")).unwrap();
@@ -1693,15 +1558,12 @@ mod tests {
         let error = tree.verify().unwrap_err().to_string();
         assert!(error.contains("symlink loop"), "{error}");
 
-        // An absolute symlink on disk is also refused by verify() directly.
         let root = tempfile::tempdir().unwrap();
         let tree = SafeTree::new(root.path()).unwrap();
         std::os::unix::fs::symlink("/etc/passwd", root.path().join("abs")).unwrap();
         let error = tree.verify().unwrap_err().to_string();
         assert!(error.contains("resolves outside"), "{error}");
 
-        // Randomized symlink-chain fuzz: any chain whose resolved target stays
-        // within root passes, and any chain that climbs out is refused.
         let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
         let mut next = || {
             state ^= state << 13;
@@ -1774,8 +1636,6 @@ mod tests {
         assert!(xz.contains("xz"), "{xz}");
         assert!(ArchiveFormat::of_head(&[0x28, 0xb5, 0x2f, 0xfd]).is_err());
         assert!(ArchiveFormat::of_head(b"<html>").is_err());
-        // A URL that names one format and serves another is installed by
-        // what it served, and a non-executable is never installed as `cmd`.
         let data = tempfile::tempdir().unwrap();
         let agent = binary_agent("vtcode", "https://example.com/v", "./vtcode", None);
         let error = install_fixed(data.path(), &agent, b"not an executable".to_vec()).unwrap_err().to_string();
@@ -1809,7 +1669,6 @@ mod tests {
         for bad in ["--index-url=https://evil==1.0", "pkg==>=1.0", "pkg", "../pkg==1.0", "pkg==1.0 --pre"] {
             assert!(valid_python_spec(bad).is_none(), "{bad}");
         }
-        // Every package the live catalog publishes passes.
         let index = acp_registry::parse_index(include_str!("../../../testing/fixtures/acp-registry-v1.json")).unwrap();
         for agent in &index.agents {
             if let Some(npx) = &agent.distribution.npx {
@@ -1819,7 +1678,6 @@ mod tests {
                 assert!(valid_python_spec(&uvx.package).is_some(), "{}", uvx.package);
             }
         }
-        // A refused spec never reaches the package manager.
         let data = tempfile::tempdir().unwrap();
         let mut hostile = agent("hostile");
         hostile.distribution.npx = Some(PackageDistribution { package: "--prefix=/@1.0.0".into(), args: vec![], env: BTreeMap::new() });
@@ -1880,8 +1738,6 @@ mod tests {
         let corrupt = agents_root(data.path()).join("broken");
         fs::create_dir_all(&corrupt).unwrap();
         fs::write(corrupt.join("receipt.json"), b"{not json").unwrap();
-        // A receipt claiming another agent's id, or an executable outside its
-        // own directory, is not an install.
         let foreign = agents_root(data.path()).join("foreign");
         fs::create_dir_all(&foreign).unwrap();
         let mut lying = receipt.clone();

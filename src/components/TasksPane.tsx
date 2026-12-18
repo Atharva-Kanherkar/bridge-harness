@@ -23,32 +23,12 @@ import { RowButton } from "@/components/ui/row";
 import { SkeletonDot } from "@/components/ui/skeleton";
 import { useResetOnChange } from "../useResetOnChange";
 
-// The Agents pane: the agents this chat has running right now, and nothing
-// else, drawn as the agent tree they form: the orchestrator on top, each
-// worker indented under whoever started it. A row opens that agent's chat in
-// the pane, drawn the way every Bridge chat is, so you can watch it without
-// the orchestrator's chat being covered. The dock opens here on its own when
-// the orchestrator starts an agent, with that agent's chat showing. A pinned
-// agent stays listed after it finishes, until you unpin it. Finished, failed
-// and cancelled workers are not listed: the chat already carries their
-// results, and its fan-out card still counts them.
-//
-// This is the agent tree only. The conversation tree (forks, branches) and the
-// workspace tree (which worktree a worker writes in) are facts on a row, never
-// what decides where the row sits.
-
-/// Running, or waiting on you: the two states in which an agent is doing
-/// something now. Starting, resuming and restored resolve to `working`.
 export function isActiveTone(tone: WorkerTone): boolean {
   return tone === "working" || tone === "waiting";
 }
 
-/// Lifecycles with nothing left to stop.
 const TERMINAL_LIFECYCLES = ["completed", "cancelled", "stopped"];
 
-/// Every session under `rootId`, at any depth. The snapshot a chat reads holds
-/// the whole workspace's workers, so this is what keeps another chat's workers
-/// out of this one.
 export function descendantIds(rootId: string, sessions: readonly Session[]): Set<string> {
   const children = new Map<string, string[]>();
   for (const session of sessions) {
@@ -68,7 +48,6 @@ export function descendantIds(rootId: string, sessions: readonly Session[]): Set
 
 export type AgentRow = { runtime?: WorkerRuntimeRecord; session: Session; pinned: boolean };
 
-/// The rows the pane lists: this chat's active workers, plus any it pinned.
 export function activeAgentRows(chatId: string, sessions: readonly Session[], runtimes: readonly WorkerRuntimeRecord[], pinned: ReadonlySet<string>): AgentRow[] {
   const mine = descendantIds(chatId, sessions);
   const rows: AgentRow[] = runtimes.flatMap(runtime => {
@@ -90,11 +69,6 @@ export function activeAgentRows(chatId: string, sessions: readonly Session[], ru
 
 export type LineageRow = AgentRow & { depth: number };
 
-/// The listed agents as a tree under the orchestrator, depth 1 for the workers
-/// it started. Each row hangs from its nearest listed ancestor, so a worker's
-/// own workers sit one step further in, and a row whose parent is not listed
-/// (finished and unpinned) moves up to the nearest one that is. Siblings keep
-/// the list's order: pinned first, then by start.
 export function agentLineage(chatId: string, rows: readonly AgentRow[], sessions: readonly Session[]): LineageRow[] {
   const listed = new Set(rows.map(row => row.session.id));
   const byId = new Map(sessions.map(session => [session.id, session]));
@@ -120,13 +94,10 @@ export function agentLineage(chatId: string, rows: readonly AgentRow[], sessions
     }
   };
   visit(chatId, 1);
-  // Parent links that loop never reach the chat; the rows still show.
   for (const row of rows) if (!placed.has(row.session.id)) ordered.push({ ...row, depth: 1 });
   return ordered;
 }
 
-/// A worktree as a row can show it: from `.worktrees/` on when it lives in
-/// one, else its last segment. The full path is the row's tooltip.
 export function worktreeLabel(path: string | null | undefined): string | undefined {
   if (!path) return undefined;
   const at = path.indexOf(".worktrees/");
@@ -142,7 +113,6 @@ const STATE_ICON: Record<WorkerState, LucideIcon> = {
   stopped: Square,
 };
 
-/** Indent by depth: the orchestrator, then one step per generation. */
 const DEPTH_INDENT = ["pl-3", "pl-8", "pl-13", "pl-18"];
 
 function childStep(sessionId: string, events: readonly AgentEvent[]): string | undefined {
@@ -167,9 +137,6 @@ function queueReason(request: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-/// A request to show one agent's chat, or the lineage when `sessionId` is
-/// null. The nonce tells "show it again" apart from a re-render, so a second
-/// spawn or click reopens it after Back.
 export type AgentFocus = { sessionId: string | null; nonce: number };
 
 export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], terminalActivity, pinned, onTogglePin, focus, liveEvents, reasons, onOpenSession, onSteer, onStopWorker, onOpenTerminal }: {
@@ -181,7 +148,6 @@ export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], 
   pinned: ReadonlySet<string>;
   onTogglePin: (sessionId: string) => void;
   focus?: AgentFocus;
-  /** The global live stream; each worker's frames arrive under its own id. */
   liveEvents: AgentEvent[];
   reasons?: BridgeEvent[];
   onOpenSession: (sessionId: string) => void;
@@ -195,8 +161,6 @@ export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], 
   const mine = descendantIds(chatSessionId, sessions);
   const now = useTickingNow(rows.some(row => isActiveTone(workerStatus(row.session, row.runtime).tone)));
 
-  // An open agent stays open after it finishes, listed or not: it is what the
-  // person is reading. Only an id that is not this chat's is ignored.
   const open = selected && mine.has(selected) ? sessions.find(item => item.id === selected) : undefined;
   if (open) {
     const runtime = runtimes.find(item => item.sessionId === open.id);
@@ -207,7 +171,6 @@ export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], 
     const state = stateOfTone(status.tone);
     const StateIcon = STATE_ICON[state];
     const role = open.kind === "harness_subagent" ? "subagent" : agentRole(open.label);
-    // The task family usually is the role, lowercased: say it once.
     const family = runtime?.taskFamily?.replaceAll("_", " ");
     const meta = [
       harnessLabel(open.harness),
@@ -215,9 +178,6 @@ export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], 
       family && family.toLowerCase() !== role.toLowerCase() ? sentenceCase(family) : null,
     ].filter(Boolean).join(" · ");
     const elapsed = formatElapsed(open.startedAt, workerClock(open, runtime, now));
-    // Drawn as its lineage row is, so opening a worker does not change how it
-    // is described: name and role, then topic, then the state in its colour
-    // and the facts beside it, in the sans face the rest of the pane uses.
     return <div className="flex h-full flex-col">
       <div data-agent-header className="flex shrink-0 items-start gap-1.5 border-b border-border py-2 pl-1.5 pr-2">
         <Button
@@ -238,7 +198,6 @@ export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], 
               {state === "working" ? <SkeletonDot className="size-[11px]" /> : <StateIcon size={11} className="shrink-0" aria-hidden="true"/>}{sentenceCase(status.label)}
             </span>
             {meta && <span className="min-w-0 truncate text-faint"><span aria-hidden="true">· </span>{meta}</span>}
-            {/* The clock is the one fact that changes: it never truncates. */}
             {elapsed && <span className="shrink-0 tabular-nums text-faint"><span aria-hidden="true">· </span>{elapsed}</span>}
           </span>
         </span>
@@ -265,7 +224,6 @@ export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], 
   const lineage = agentLineage(chatSessionId, rows, sessions);
   const tones = new Map(rows.map(row => [row.session.id, workerStatus(row.session, row.runtime)]));
   const running = rows.filter(row => tones.get(row.session.id)?.tone === "working").length;
-  // What the orchestrator itself is waiting on: the live workers it started.
   const awaited = lineage.filter(row => row.depth === 1 && isActiveTone(tones.get(row.session.id)?.tone ?? "idle"));
   const awaitedSince = Math.min(...awaited.flatMap(row => {
     const at = Date.parse(row.session.startedAt ?? "");
@@ -313,8 +271,6 @@ export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], 
             const role = subagent ? "subagent" : agentRole(session.label);
             const worktree = worktreeLabel(runtime?.worktreePath);
             const meta = [topic ? role : null, worktree, session.model ? modelLabel(session.model) : null].filter(Boolean).join(" · ");
-            // A provider-owned subagent has no runtime record: its newest step
-            // (or its harness) says what it is doing.
             const detail = runtime?.waitingReason ? `waiting: ${runtime.waitingReason.replaceAll("_", " ")}` : runtime ? runtime.progressSummary : childStep(session.id, liveEvents) ?? harnessLabel(session.harness);
             const files = status.tone === "done" && runtime?.resultStatus === "reported" && Array.isArray(runtime.lastResult?.filesChanged) ? runtime.lastResult.filesChanged.length : 0;
             const label = files > 0 ? `Done · ${files} ${files === 1 ? "file" : "files"}` : sentenceCase(status.label);
@@ -343,8 +299,6 @@ export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], 
                     {Number.isFinite(started) && <span className="block text-caption tabular-nums text-faint">{formatWorkerClock(workerClock(session, runtime, now) - started)}</span>}
                   </span>
                 </span></RowButton>
-                {/* Actions take no room until the row is pointed at or
-                    focused, so states line up on the right edge. */}
                 <span className="hidden shrink-0 items-center gap-0.5 group-hover/agent:flex group-focus-within/agent:flex">
                   <PinButton name={name} pinned={isPinned} onToggle={() => onTogglePin(session.id)} />
                   {stoppable && <StopButton name={name} subagent={subagent} onStop={() => void onStopWorker(session.id)} />}

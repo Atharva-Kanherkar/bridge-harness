@@ -27,7 +27,6 @@ export type SimpleBrowserProps = {
 export function SimpleBrowser({ sessionId = "preview", initialUrl = "", visible = true, onAttachSelection, onInvalidateSelection }: SimpleBrowserProps) {
   const [workspace, dispatch] = useReducer(browserWorkspaceReducer, undefined, () => initialUrl ? defaultBrowserWorkspace(initialUrl) : readBrowserWorkspace(sessionId));
   const [snapshots, setSnapshots] = useState<Record<string, BrowserPageSnapshot>>({});
-  // The address field starts on the open tab's address.
   const [draft, setDraft] = useState(() => workspace.tabs.find(tab => tab.id === workspace.activeTabId)!.url);
   const [error, setError] = useState<string>();
   const [inspecting, setInspecting] = useState(false);
@@ -67,8 +66,6 @@ export function SimpleBrowser({ sessionId = "preview", initialUrl = "", visible 
   // oxlint-disable-next-line react-hooks/exhaustive-deps -- selectionRevision is a counter, not a DOM ref: unmount must bump its latest value
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; selectionRevision.current++; cancelAddressFocus(); }; }, [cancelAddressFocus]);
   useEffect(() => { writeBrowserWorkspace(sessionId, workspace); }, [sessionId, workspace]);
-  // Another tab or address starts clean before it paints; the selection
-  // counter moves in that commit, so a pending pick never lands on it.
   useResetOnChange([active.id, active.url], () => { setDraft(active.url); setError(undefined); setSelection(undefined); setInspecting(false); setAttaching(false); });
   useLayoutEffect(() => { selectionRevision.current++; }, [active.id, active.url]);
   useResetOnChange([active.id, live?.loading, live?.navigationId], () => setSlow(false));
@@ -84,7 +81,6 @@ export function SimpleBrowser({ sessionId = "preview", initialUrl = "", visible 
     setSelection(undefined); setInspecting(false); setAnnotation(""); setAttaching(false);
     void pages.current.get(stateRef.current.activeTabId)?.action("cancel_inspect").catch(() => {});
   }, [cancelAddressFocus, stateRef]);
-  // Hiding the browser also tells the page to stop inspecting, so it is an effect.
   // oxlint-disable-next-line react/set-state-in-effect -- cancelSelection signals the page as well as clearing the pick
   useEffect(() => { if (!visible) cancelSelection(); }, [visible, cancelSelection]);
   const invalidate = (tabId: string, navigationId?: number) => {
@@ -153,8 +149,6 @@ export function SimpleBrowser({ sessionId = "preview", initialUrl = "", visible 
     if (next.url && normalizeBrowserUrl(next.url) === next.url) {
       const requested = requestedNavigation.current.get(tabId);
       const tab = stateRef.current.tabs.find(item => item.id === tabId)!;
-      // A native Back/Forward triggered inside the page should move the saved
-      // cursor too. A normal link to an older URL has no forward branch.
       if (next.historyAction === "traverse") {
         dispatch({ type: "traverse", tabId, url: next.url });
         dispatch({ type: "update-title", tabId, title: next.title });
@@ -203,8 +197,6 @@ export function SimpleBrowser({ sessionId = "preview", initialUrl = "", visible 
         if (!mounted.current || revision !== selectionRevision.current) return;
         throw reason;
       }
-      // Cancellation is final even if an earlier snapshot resolves with the
-      // same navigation ID. It must not attach or disturb a newer selection.
       if (!mounted.current || revision !== selectionRevision.current) return;
       if (stateRef.current.activeTabId !== expected.tabId || pendingNavigation.current.has(expected.tabId) || !current || current.loading || current.error || current.navigationId !== expected.navigationId) {
         cancelSelection(); throw new Error("The page changed. Select the element again before attaching it.");

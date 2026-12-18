@@ -84,8 +84,6 @@ describe("AppTitleBar", () => {
   });
 
   it("shows the drawer toggle below sm only, where the rail is a drawer", () => {
-    // From sm up the rail sits on screen with its own panel button, so a
-    // second one here would be a duplicate that does nothing new.
     mount({ flush: true, hideBrand: true });
     const toggle = container.querySelector<HTMLButtonElement>('button[aria-label="Open navigation"]')!;
     expect(toggle.className.split(/\s+/)).toContain("sm:hidden");
@@ -100,12 +98,10 @@ describe("AppTitleBar", () => {
     });
     expect(header().className).toContain("u-traffic-inset");
     expect(header().className).toContain("pl-24");
-    // First in the row, and desktop-only — the drawer keeps its own toggle below sm.
     const cluster = header().firstElementChild as HTMLElement;
     expect(cluster.textContent).toBe("Show sidebar");
     expect(cluster.className).toContain("hidden");
     expect(cluster.className).toContain("sm:flex");
-    // Still the window's grab handle with a control sitting on it.
     expect(header().getAttribute("data-tauri-drag-region")).toBe("deep");
   });
 

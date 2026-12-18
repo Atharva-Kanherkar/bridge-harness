@@ -1,6 +1,3 @@
-// Time behind one seam so the transport's timers run under vitest's fake
-// timers. The system clock reads the globals at call time on purpose.
-
 export type TimerHandle = ReturnType<typeof globalThis.setTimeout>
 
 export type Clock = {

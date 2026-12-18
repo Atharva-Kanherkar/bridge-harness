@@ -4,14 +4,6 @@ import { durableEntriesFrom, HARNESSES, harnessStream } from "./golden";
 import { alignTurns, groupItems } from "./grouping";
 import type { ConversationItem, ConversationItemType } from "./item";
 
-/**
- * The folding rules, as data.
- *
- * One turn's tool work is one group. A thought inside the run travels with it;
- * a thought outside it stands alone; anything a reader has to read or answer
- * closes the run and keeps its place.
- */
-
 let sequence = 0;
 const item = (type: ConversationItemType, overrides: Partial<ConversationItem> = {}): ConversationItem => {
   sequence += 1;
@@ -32,8 +24,6 @@ describe("groupItems", () => {
       items.push(item("activity"));
     }
     const rendered = groupItems(items);
-    // The first thought came before any call, so it stands alone. Every other
-    // thought fell inside the run and travelled with it.
     expect(shape(items)).toEqual(["reasoning", "group"]);
     const group = rendered[1];
     expect(group.kind === "group" && group.items).toHaveLength(79);
@@ -79,7 +69,6 @@ describe("groupItems", () => {
   });
 
   it("lets a permission Bridge granted on its own neither draw nor split the run", () => {
-    // An ACP agent asks before nearly every call; auto-approve answers each.
     const items = [];
     for (let step = 0; step < 5; step += 1) {
       items.push(item("activity"));
@@ -108,8 +97,6 @@ describe("groupItems", () => {
   });
 
   it("draws any mix of asks exactly as if the standing grants were never there", () => {
-    // Seeded, so a failure replays: every actor and state the backend writes,
-    // across turns, with prose, thoughts and work in between.
     let seed = 0x5eed;
     const random = (n: number) => {
       seed = (seed * 1103515245 + 12345) % 2147483648;
@@ -142,7 +129,6 @@ describe("groupItems", () => {
   });
 
   it("leaves Bridge's own approvals alone, whoever settled them", () => {
-    // A delegation scope approval is a different surface with its own rules.
     expect(shape([
       item("activity"),
       item("approval", { status: "allowed_for_session", data: { resolvedBy: "policy" } }),
@@ -196,8 +182,6 @@ describe("groupItems", () => {
   });
 
   it("keeps a resumed model change out of the run just the same", () => {
-    // The milestone is a normalized item type, so grouping finds it however
-    // the switch went — natively resumed or freshly started.
     expect(shape([
       item("activity"),
       item("model-change", { data: { modelChanged: true, freshProviderSession: false } }),

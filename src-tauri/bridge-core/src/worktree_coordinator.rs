@@ -5,11 +5,8 @@ use std::path::{Path, PathBuf};
 
 pub struct WorktreeCoordinator;
 
-/// The outcome of checking a PR head branch out into a task worktree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullRequestCheckout {
-    /// The workspace node registered for the worktree — always a new node (or
-    /// the one a previous checkout registered), never the source workspace.
     pub workspace_id: String,
     pub path: PathBuf,
     pub branch: String,
@@ -35,10 +32,6 @@ impl WorktreeCoordinator {
                 owned_paths: serde_json::from_value(lease.owned_paths).unwrap_or_default(),
             })
             .collect::<Vec<_>>();
-        // A checkout is cheap to cut and expensive to forget. The gate is the
-        // policy engine's, so an over-budget repository queues the delegation
-        // rather than growing the disk; this refusal is the backstop for the
-        // paths that reach creation anyway.
         let repo_root = task_worktree.to_string_lossy().to_string();
         if let Some(reason) =
             worktree_registry::over_capacity(&db.lock().unwrap(), &repo_root, &WorktreeRetention::default())?
@@ -54,8 +47,6 @@ impl WorktreeCoordinator {
         }
         if let Some(parent) = intended.parent() { std::fs::create_dir_all(parent)?; }
         let canonical_path = worktree_registry::canonical_key(&intended);
-        // Claim the path before Git starts: a concurrent reconciliation can see
-        // the directory mid-creation and must not adopt it as expendable output.
         let reserved = db.lock().unwrap().execute(
             "UPDATE worker_runtime SET worktree_path=?2,worktree_branch=?3 WHERE session_id=?1 AND result_status='pending' AND lifecycle_state IN ('starting','working','resuming')",
             params![session_id, canonical_path, branch],
@@ -98,12 +89,6 @@ impl WorktreeCoordinator {
         Ok((worktree.path, worktree.branch))
     }
 
-    /// Whether a child worktree may be cut for this task checkout.
-    ///
-    /// This used to ask only whether the namespace root had a parent directory
-    /// — true for every path that is not the filesystem root, so the policy
-    /// engine's `ChildWorktreeUnavailable` refusal could never fire. It now
-    /// asks the inventory whether the repository is inside its budget.
     pub fn child_worktrees_available(
         db: &Connection,
         namespace_root: &Path,
@@ -120,14 +105,6 @@ impl WorktreeCoordinator {
         .unwrap_or(true)
     }
 
-    /// Check a PR head branch out into a task worktree of its own and register
-    /// it as a new workspace node. The source workspace is never mutated: the
-    /// worktree is cut beside it under the worktrees namespace, and repeating
-    /// the checkout reuses the node a previous call registered instead of
-    /// stacking duplicates.
-    ///
-    /// Takes the db mutex rather than a held connection so the network fetch
-    /// and worktree creation run outside any database lock.
     pub fn checkout_pull_request(
         db: &crate::runtime::DbLock,
         namespace_root: &Path,
@@ -157,8 +134,6 @@ impl WorktreeCoordinator {
         })?;
         if let Some(workspace_id) = existing {
             if !path.is_dir() {
-                // The node survived a reclaimed tree (cache wipe, manual rm):
-                // restore the worktree it names rather than failing the reuse.
                 git::fetch_branch(source_repo, remote, head_branch)?;
                 git::create_worktree_on_branch(source_repo, &path, head_branch, remote)?;
             }
@@ -183,8 +158,6 @@ impl WorktreeCoordinator {
         }
 
         if path.is_dir() {
-            // A worktree without its workspace row (a crash between the two
-            // steps). Adopt it only if it really is this PR's branch.
             if git::current_branch(&path).as_deref() != Some(head_branch) {
                 return Err(BridgeError::Invalid(format!(
                     "{path_text} exists but is not on {head_branch}; remove it and retry"
@@ -251,9 +224,6 @@ mod tests {
         );
     }
 
-    /// The cloned-repository shape the git tests use: a bare `origin` holding
-    /// `main` plus a PR head branch, and a working clone that plays the source
-    /// workspace.
     fn fixture() -> (tempfile::TempDir, PathBuf) {
         let fixture = tempfile::tempdir().unwrap();
         let origin = fixture.path().join("origin.git");

@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "Effort": {
-      "description": "A reasoning-effort level on the wire. Mirrors `bridge_core::delegation::Effort` variant for variant; a mirror test in bridge-core keeps the two from drifting.",
       "enum": [
         "low",
         "medium",
@@ -24,7 +23,6 @@
     },
     "WorkBriefLimits": {
       "additionalProperties": false,
-      "description": "Hard bounds on a briefing run. Reaching one terminates the run; a preflight estimate over one refuses it.",
       "properties": {
         "costCeilingMicrousd": {
           "format": "int64",
@@ -61,7 +59,6 @@
       "type": "object"
     },
     "WorkBriefRun": {
-      "description": "One briefing run's outcome.",
       "properties": {
         "completedAt": {
           "type": [
@@ -70,7 +67,6 @@
           ]
         },
         "failureCode": {
-          "description": "A stable code, not a message: `schema_invalid`, `budget_exceeded`, `provider_unsupported`, …",
           "type": [
             "string",
             "null"
@@ -92,14 +88,12 @@
           ]
         },
         "profileReference": {
-          "description": "The briefing configuration this run used, for provenance.",
           "type": [
             "string",
             "null"
           ]
         },
         "sessionId": {
-          "description": "The hidden briefing session, for **Inspect run**.",
           "type": [
             "string",
             "null"
@@ -134,28 +128,16 @@
       "type": "object"
     },
     "WorkBriefRunStatus": {
-      "description": "How a briefing run ended.",
-      "oneOf": [
-        {
-          "enum": [
-            "running",
-            "succeeded",
-            "failed",
-            "cancelled"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Refused before starting — over budget, no eligible provider, cooldown.",
-          "enum": [
-            "skipped"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "running",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "skipped"
+      ],
+      "type": "string"
     },
     "WorkBriefTrigger": {
-      "description": "What started a briefing run.",
       "enum": [
         "manual",
         "focus",
@@ -165,7 +147,6 @@
     },
     "WorkBriefingProfile": {
       "additionalProperties": false,
-      "description": "The briefing model, pinned explicitly. Not a `ProfilePurpose`: profile validation wants exactly one profile per purpose, and briefing permits no fallback at all.",
       "properties": {
         "effort": {
           "anyOf": [
@@ -191,10 +172,8 @@
       "type": "object"
     },
     "WorkEvidenceTarget": {
-      "description": "A Bridge-derived place a task's evidence can be opened. Never a model-authored URL: an external link exists here only after Bridge resolved it and matched it against its connector's host allowlist.",
       "oneOf": [
         {
-          "description": "A validated HTTPS permalink, with the host Bridge matched it against.",
           "properties": {
             "host": {
               "type": "string"
@@ -217,7 +196,6 @@
           "type": "object"
         },
         {
-          "description": "A local Bridge session.",
           "properties": {
             "kind": {
               "enum": [
@@ -238,17 +216,14 @@
       ]
     },
     "WorkFact": {
-      "description": "One deterministic thing that needs doing.",
       "properties": {
         "action": {
           "$ref": "#/definitions/WorkFactAction"
         },
         "actionableAt": {
-          "description": "When this became actionable — the board's secondary sort key, oldest first.",
           "type": "string"
         },
         "dedupeKey": {
-          "description": "Stable across reads for the same underlying condition, and the board's final tie-break so ordering never depends on SQLite row order.",
           "type": "string"
         },
         "detail": {
@@ -264,7 +239,6 @@
           "$ref": "#/definitions/WorkFactKind"
         },
         "observedAt": {
-          "description": "When Bridge last saw the state behind it.",
           "type": "string"
         },
         "severity": {
@@ -291,10 +265,8 @@
       "type": "object"
     },
     "WorkFactAction": {
-      "description": "The one thing a human can do about a fact, derived from the state the fact was projected from.\n\nThere is no `clear` variant on purpose. A fact stops existing when the state under it changes; offering to dismiss one would let the board disagree with the database.",
       "oneOf": [
         {
-          "description": "Open the failed check on its attempt. Only a new run or an explicit waiver changes a verdict, so this reviews — it does not resolve.",
           "properties": {
             "attemptId": {
               "type": "string"
@@ -321,7 +293,6 @@
           "type": "object"
         },
         {
-          "description": "Answer the approval holding this work. `approval_sequence` is the `session_entries` sequence of the request when the fact is the approval itself, and `None` when the fact is downstream of one.",
           "properties": {
             "approvalSequence": {
               "format": "int64",
@@ -347,7 +318,6 @@
           "type": "object"
         },
         {
-          "description": "Fast-forward the workspace onto its base ref — `worktrees/refresh_workspace_base`. Offered only for a live observation.",
           "properties": {
             "kind": {
               "enum": [
@@ -370,7 +340,6 @@
           "type": "object"
         },
         {
-          "description": "Measure the workspace against its base again. A stale or failed observation is not something to act on; it is something to re-observe.",
           "properties": {
             "kind": {
               "enum": [
@@ -395,92 +364,31 @@
       ]
     },
     "WorkFactFreshness": {
-      "description": "How current the observation behind a fact is.",
-      "oneOf": [
-        {
-          "description": "Projected from live SQLite state, or from an observation inside the staleness window.",
-          "enum": [
-            "live"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The observation is real but old. Its numbers describe the past.",
-          "enum": [
-            "stale"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The last attempt to observe this failed. Nothing is known.",
-          "enum": [
-            "unknown"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "live",
+        "stale",
+        "unknown"
+      ],
+      "type": "string"
     },
     "WorkFactKind": {
-      "description": "Which deterministic condition a fact describes.",
-      "oneOf": [
-        {
-          "description": "A required or optional completion check reported `failed` on an attempt that has not been verified, waived, or superseded.",
-          "enum": [
-            "failed_completion_check"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A queued worker is parked because an ancestor session is waiting on a human.",
-          "enum": [
-            "blocked_worker_queue_item"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "An approval request nobody has answered. Past the approval deadline it is expired; before it, it is merely waiting.",
-          "enum": [
-            "actionable_approval"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A workspace has drifted far enough behind its base branch to matter.",
-          "enum": [
-            "workspace_behind_base"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "failed_completion_check",
+        "blocked_worker_queue_item",
+        "actionable_approval",
+        "workspace_behind_base"
+      ],
+      "type": "string"
     },
     "WorkFactSeverity": {
-      "description": "How loudly a fact asks for attention — the board's primary sort key.",
-      "oneOf": [
-        {
-          "description": "Work is stopped until a human acts.",
-          "enum": [
-            "blocking"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Work continues, but something is wrong.",
-          "enum": [
-            "attention"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Worth knowing, not worth interrupting for.",
-          "enum": [
-            "info"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "blocking",
+        "attention",
+        "info"
+      ],
+      "type": "string"
     },
     "WorkFactTarget": {
-      "description": "What a fact is about, as an identity inside Bridge. Facts never carry an external link.",
       "oneOf": [
         {
           "properties": {
@@ -571,13 +479,11 @@
       ]
     },
     "WorkRunUsage": {
-      "description": "What a briefing run cost.",
       "properties": {
         "cachedInputTokens": {
           "$ref": "#/definitions/JsSafeU64"
         },
         "costMicrousd": {
-          "description": "Only when the provider exposes usage Bridge can trust.",
           "format": "int64",
           "type": [
             "integer",
@@ -610,7 +516,6 @@
     },
     "WorkSettings": {
       "additionalProperties": false,
-      "description": "Work's configuration.",
       "properties": {
         "briefing": {
           "anyOf": [
@@ -620,8 +525,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "`None` means Work is facts-only. There is no implicit model."
+          ]
         },
         "cooldownMinutes": {
           "format": "int64",
@@ -637,7 +541,6 @@
           "$ref": "#/definitions/WorkBriefLimits"
         },
         "refreshIntervalMinutes": {
-          "description": "`None` disables cadence refresh; manual still works.",
           "format": "int64",
           "type": [
             "integer",
@@ -657,7 +560,6 @@
       "type": "object"
     },
     "WorkSourceCoverage": {
-      "description": "One connector instance's coverage in a run.",
       "properties": {
         "connectorFamily": {
           "type": "string"
@@ -689,47 +591,17 @@
       "type": "object"
     },
     "WorkSourceStatus": {
-      "description": "How far a connector instance got in a briefing run. These are distinct states on purpose: \"available\" is not \"was read\".",
-      "oneOf": [
-        {
-          "enum": [
-            "failed",
-            "auth_required"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Installed, but no reviewed evidence resolver — never offered to a model.",
-          "enum": [
-            "ineligible"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Reviewed and offered to the model.",
-          "enum": [
-            "eligible"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The model called it.",
-          "enum": [
-            "consulted"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The call returned successfully and can back evidence.",
-          "enum": [
-            "succeeded"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "ineligible",
+        "eligible",
+        "consulted",
+        "succeeded",
+        "failed",
+        "auth_required"
+      ],
+      "type": "string"
     },
     "WorkSuggestions": {
-      "description": "The state of the suggested-work half, and a non-sensitive explanation.",
       "properties": {
         "detail": {
           "type": [
@@ -747,40 +619,16 @@
       "type": "object"
     },
     "WorkSuggestionsState": {
-      "description": "Why suggested work looks the way it does.",
-      "oneOf": [
-        {
-          "enum": [
-            "running",
-            "ready"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "No briefing profile. Facts are the whole board, which is a normal way to run Work — not an error.",
-          "enum": [
-            "not_configured"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A profile exists, but its provider has not passed the briefing policy conformance suite. Judgments stay off for it; nothing falls back.",
-          "enum": [
-            "provider_unsupported"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The last run failed or was refused; the previous board is preserved.",
-          "enum": [
-            "degraded"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "not_configured",
+        "provider_unsupported",
+        "running",
+        "degraded",
+        "ready"
+      ],
+      "type": "string"
     },
     "WorkTask": {
-      "description": "One model-suggested task, after Bridge validated its identity and evidence.",
       "properties": {
         "canonicalResourceId": {
           "type": [
@@ -821,18 +669,15 @@
           ]
         },
         "fingerprint": {
-          "description": "A versioned SHA-256 over length-prefixed connector and resource identities.",
           "type": [
             "string",
             "null"
           ]
         },
         "id": {
-          "description": "Durable row id. Ephemeral tasks have no fingerprint, so actions use this id.",
           "type": "string"
         },
         "missCount": {
-          "description": "Consecutive successful source-scoped misses. Two makes a task stale; a connector failure never increments it.",
           "format": "int64",
           "type": "integer"
         },
@@ -851,7 +696,6 @@
         },
         "sourceActivityAt": {
           "default": null,
-          "description": "Activity time reported by the source item, never the cache observation time.",
           "type": [
             "string",
             "null"
@@ -864,7 +708,6 @@
           "$ref": "#/definitions/WorkTaskState"
         },
         "title": {
-          "description": "Untrusted external text. Bounded, and never an instruction.",
           "type": "string"
         },
         "updatedAt": {
@@ -897,7 +740,6 @@
       "type": "object"
     },
     "WorkTaskState": {
-      "description": "Where a suggested task stands locally. `pinned` is orthogonal and lives on [`WorkTask`].",
       "enum": [
         "active",
         "snoozed",
@@ -908,7 +750,6 @@
       "type": "string"
     }
   },
-  "description": "`work/get_work_board`'s result.",
   "properties": {
     "facts": {
       "items": {

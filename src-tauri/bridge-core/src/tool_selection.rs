@@ -1,7 +1,3 @@
-//! The tool choice of a chat: the connectors and skills that its launches
-//! leave out. Bridge stores only the choice (kind `chat_tool_selection_v1`),
-//! never an inventory. A choice only removes items, so nothing here can add
-//! an allow rule, remove a deny or change a permission.
 use crate::session_forest::{self, EntryKind, SessionForest};
 use crate::{chat_defaults, provider_accounts, runtime::BridgeCore, BridgeError};
 use bridge_protocol::messages::{
@@ -17,15 +13,9 @@ use std::sync::{PoisonError, RwLockWriteGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 pub const KIND: &str = "chat_tool_selection_v1";
-/// Half of the 128 KiB cap of `chat_defaults::read`, so a stored row always
-/// reads back.
 pub const MAX_ROW_BYTES: usize = 64 * 1024;
 pub const CODEX_APPS: &str = "codex_apps";
-/// The one Codex value that turns off `codex_apps`, with each app inside it.
 pub const CODEX_APPS_OFF: &str = "features.apps=false";
-/// The Codex features that bring MCP servers no config entry names: plugins,
-/// account-level remote plugins that load after the thread starts, and MCP
-/// servers a skill installs. A connectors-off launch turns each off.
 pub const CODEX_CONNECTOR_FEATURES: [&str; 3] = ["plugins", "remote_plugin", "skill_mcp_dependency_install"];
 const MAX_ID_BYTES: usize = 128;
 const MAX_SERVERS: usize = 128;
@@ -54,7 +44,6 @@ const OPENCODE_SKILLS_REASON: &str = "OpenCode has no verified switch for one sk
 const OPENCODE_MARKER_REASON: &str =
     "This server name has { or }. OpenCode can expand it to another server, so Bridge cannot turn it off safely.";
 
-/// The stored row: the choice and its own revision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ToolSelectionRow {
@@ -102,10 +91,7 @@ fn is_bridge(id: &str) -> bool {
     trimmed.eq_ignore_ascii_case(BRIDGE) || trimmed.eq_ignore_ascii_case(crate::org_tools::SERVER_NAME)
 }
 
-/// The skill name rules of the Claude Agent SDK (`WXe` in sdk.mjs 0.3.322).
-/// The SDK refuses a list that holds a name that fails them.
 pub fn claude_sdk_accepts(name: &str) -> bool {
-    // JavaScript `trim` also removes U+FEFF, and Rust `trim` keeps it.
     let trimmed = name.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
     !(trimmed.is_empty()
         || trimmed != name
@@ -119,13 +105,10 @@ pub fn claude_sdk_accepts(name: &str) -> bool {
         || name.ends_with('\\'))
 }
 
-/// A Codex skill name that a `skills.config` value can hold.
 fn codex_skill_name_fits(name: &str) -> bool {
     !name.contains(['"', '\\'])
 }
 
-/// A Codex config key that a `-c mcp_servers.<key>.enabled=false` value can
-/// hold with no quotes.
 pub fn codex_key_is_safe(key: &str) -> bool {
     (1..=64).contains(&key.len())
         && key.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
@@ -154,8 +137,6 @@ fn check_ids(ids: &[String], max: usize, name: &str) -> Result<(), BridgeError> 
     Ok(())
 }
 
-/// Check a choice. The result holds the account in its stored form: the
-/// harness id means the own login of the user, the same as no account.
 pub fn check(choice: &ChatToolSelection) -> Result<ChatToolSelection, BridgeError> {
     let harness = choice.harness.as_str();
     if !matches!(harness, "claude" | "codex" | "opencode") {
@@ -216,8 +197,6 @@ pub fn check(choice: &ChatToolSelection) -> Result<ChatToolSelection, BridgeErro
     Ok(ChatToolSelection { account, ..choice.clone() })
 }
 
-/// OpenCode expands `{env:NAME}` and `{file:path}` in its config text, so a
-/// key with a brace can become the key of another server.
 fn has_substitution_marker(name: &str) -> bool {
     name.contains(['{', '}'])
 }
@@ -232,8 +211,6 @@ fn check_size(row: &ToolSelectionRow) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// The stored choice of a chat. A row that fails its checks is an error, so
-/// no launch runs on a choice that Bridge cannot read.
 pub fn read(db: &Connection, session_id: &str) -> Result<Option<ToolSelectionRow>, BridgeError> {
     let row = chat_defaults::read::<ToolSelectionRow>(db, KIND, session_id).map_err(|error| match error {
         BridgeError::Invalid(_) => unreadable(),
@@ -244,8 +221,6 @@ pub fn read(db: &Connection, session_id: &str) -> Result<Option<ToolSelectionRow
     Ok(Some(row))
 }
 
-/// The revision to compare with. A row that does not read counts as 0, so a
-/// save can replace it.
 fn stored_revision(db: &Connection, session_id: &str) -> Result<u32, BridgeError> {
     match chat_defaults::read::<Value>(db, KIND, session_id) {
         Ok(row) => Ok(row
@@ -257,9 +232,6 @@ fn stored_revision(db: &Connection, session_id: &str) -> Result<u32, BridgeError
     }
 }
 
-/// Check a choice against the stored revision (0 when no row exists) and
-/// write it as `revision + 1`. The caller owns the connection or the open
-/// transaction, so the write commits with the rest of its work.
 pub fn write_checked(
     db: &Connection,
     session_id: &str,
@@ -280,9 +252,6 @@ pub fn write_checked(
     Ok(row)
 }
 
-/// Save the first choice of a new chat inside its create transaction. A
-/// choice for another harness or account fails the create, so nothing
-/// commits.
 pub fn write_first(
     db: &Connection,
     session_id: &str,
@@ -301,15 +270,10 @@ pub fn write_first(
     write_checked(db, session_id, 0, &checked)
 }
 
-// --- save for a chat that exists --------------------------------------------------
-
-/// The statuses in which a chat takes a new choice. `failed` is in the list,
-/// so a person can roll a choice back after a failed launch.
 const SAVE_STATUSES: &[&str] = &["ready", "idle", "stopped", "failed"];
 const LEASE_RETRY: Duration = Duration::from_millis(50);
 const LEASE_WAIT: Duration = Duration::from_secs(2);
 
-/// The refusal while a send holds the input lease.
 pub const SEND_BUSY: &str = "A message is on its way. Try again when it lands.";
 const LIFECYCLE_BUSY: &str = "Another change to this chat runs now. Try again when it is done.";
 const TURN_BUSY: &str = "A turn of this chat runs now. Try again when it ends.";
@@ -322,25 +286,17 @@ const WORKER_BUSY: &str = "A worker result waits for this chat. Try again after 
 const SUBAGENT_BUSY: &str = "A subagent of this chat runs or waits for an answer. Try again when it is done.";
 const TASK_BUSY: &str = "A background task of this chat runs. Try again when it ends.";
 
-/// The result of [`save`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SaveOutcome {
-    /// The new row. Its revision is one more than the expected revision.
     Saved(ToolSelectionRow),
-    /// The chat is busy, and nothing changed. The text tells the person why.
     Busy(&'static str),
 }
 
-/// The global input lease in write mode. A send holds the read lease from
-/// its route to its provider write, so a save never lands between the two.
-/// `None` when a send still holds it after the wait.
 fn write_lease(core: &BridgeCore) -> Option<RwLockWriteGuard<'_, ()>> {
     let start = Instant::now();
     loop {
         match core.input_activity.try_write() {
             Ok(lease) => return Some(lease),
-            // The lease guards no data, so a panic under it left nothing half
-            // written.
             Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
             Err(TryLockError::WouldBlock) => {}
         }
@@ -352,7 +308,6 @@ fn write_lease(core: &BridgeCore) -> Option<RwLockWriteGuard<'_, ()>> {
     }
 }
 
-/// The text for a chat that the shared idle check does not pass.
 fn busy_reason(activity: &crate::runtime_budget::Activity) -> &'static str {
     if !activity.status_fits {
         return match activity.status.as_str() {
@@ -378,9 +333,6 @@ fn busy_reason(activity: &crate::runtime_budget::Activity) -> &'static str {
     }
 }
 
-/// The refusal of a save for a chat that is busy now, or `None` for an idle
-/// chat: the shared idle check under the database lock, then the turn of a
-/// warm runtime.
 fn busy_now(core: &BridgeCore, db: &Connection, session_id: &str) -> Result<Option<&'static str>, BridgeError> {
     let activity = crate::runtime_budget::activity(db, session_id, SAVE_STATUSES)?
         .ok_or_else(|| invalid("This chat does not exist"))?;
@@ -399,11 +351,6 @@ fn busy_now(core: &BridgeCore, db: &Connection, session_id: &str) -> Result<Opti
     Ok(turn_runs.then_some(TURN_BUSY))
 }
 
-/// Save a new choice for a chat that exists. The save takes the guard of the
-/// idle release in the same order: the input lease, the lifecycle claim of
-/// the session, then [`busy_now`]. A busy chat gets a refusal, and nothing
-/// changes. The save never stops the process: the next turn applies the new
-/// revision.
 pub fn save(
     core: &BridgeCore,
     session_id: &str,
@@ -414,8 +361,6 @@ pub fn save(
     let Some(lease) = write_lease(core) else {
         return Ok(SaveOutcome::Busy(SEND_BUSY));
     };
-    // A first check without the claim refuses a busy chat early, so a cancel
-    // of its turn never fails because a save waits for the database.
     if let Some(reason) = busy_now(core, &*core.try_db()?, session_id)? {
         return Ok(SaveOutcome::Busy(reason));
     }
@@ -429,8 +374,6 @@ pub fn save(
     let transaction = db.unchecked_transaction()?;
     let row = write_checked(&transaction, session_id, expected_revision, selection)?;
     transaction.commit()?;
-    // The claim goes before the lease, so a send that waits on the lease
-    // finds the session free when it starts the chat.
     drop(db);
     drop(claim);
     drop(lease);
@@ -450,8 +393,6 @@ fn describe(harness: &str, account: Option<&str>) -> String {
     }
 }
 
-/// Whether a stored choice applies to a launch on this harness and account.
-/// A choice that does not apply stays stored, with a label that says so.
 pub fn status(row: &ToolSelectionRow, harness: &str, account: Option<&str>) -> ChatToolSelectionStatus {
     let account = provider_accounts::normalize_choice(harness, account);
     let applies = row.harness == harness && row.account == account;
@@ -466,27 +407,16 @@ pub fn status(row: &ToolSelectionRow, harness: &str, account: Option<&str>) -> C
     }
 }
 
-/// What one launch leaves out. It travels beside the start or resume
-/// request. The lists are sorted, so equal sets compare equal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolLaunch {
     pub revision: u32,
     pub harness: String,
-    /// Never holds the Bridge server.
     pub servers_off: Vec<String>,
     pub codex_apps_off: bool,
-    /// `None` keeps every Claude skill. `Some` keeps only the listed skills.
     pub claude_skills: Option<Vec<String>>,
     pub codex_skills_off: Vec<String>,
-    /// Stable for equal effective sets. The revision is not part of it.
     pub effective_hash: String,
-    /// The hash of the stored choice. It differs from `effective_hash` when
-    /// the launch cannot apply a part of the choice.
     pub stored_hash: String,
-    /// Every MCP server off. On Codex they are found from its own config at
-    /// launch, with apps, plugins and skill-installed servers off too, and all
-    /// of it is checked before the agent works. Claude's sidecar starts none.
-    /// Never set from a stored chat choice.
     pub connectors_off: bool,
 }
 
@@ -515,9 +445,6 @@ impl ToolLaunch {
         }
     }
 
-    /// The launch of an unattended run on `harness` with every connector off.
-    /// The Codex adapter (`codex_adapter::connectors_off`) and Claude's sidecar
-    /// read it.
     pub fn connectors_off(harness: &str) -> Self {
         let effective_hash = hash_of(harness, &[], true, None, &[]);
         Self {
@@ -533,13 +460,10 @@ impl ToolLaunch {
         }
     }
 
-    /// True when the launch has a Codex skills part.
     pub fn has_codex_skills(&self) -> bool {
         self.harness == "codex" && !self.codex_skills_off.is_empty()
     }
 
-    /// The launch with no Codex skills part. The effective hash follows the
-    /// set that remains, and the stored hash stays.
     pub fn without_codex_skills(&self) -> Self {
         let codex_skills_off = Vec::new();
         let effective_hash =
@@ -547,9 +471,6 @@ impl ToolLaunch {
         Self { codex_skills_off, effective_hash, ..self.clone() }
     }
 
-    /// Keep the OpenCode servers choice only when the inherited config can
-    /// hold it. Otherwise the adapter keeps the config of today, so the launch
-    /// leaves no server out and claims none.
     pub fn with_opencode_config(self, existing: Option<&str>) -> Self {
         if self.harness != "opencode" || opencode_not_applied_reason(existing, &self.servers_off).is_none() {
             return self;
@@ -565,7 +486,6 @@ fn sorted<'a>(ids: impl Iterator<Item = &'a String>) -> Vec<String> {
     ids.cloned().collect::<BTreeSet<_>>().into_iter().collect()
 }
 
-/// The hash of an effective set. Each list must be sorted.
 fn hash_of(
     harness: &str,
     servers_off: &[String],
@@ -584,31 +504,18 @@ fn hash_of(
     format!("{:x}", Sha256::digest(canonical.to_string().as_bytes()))
 }
 
-/// The hash of a launch that leaves nothing out, the same as a chat with no
-/// stored choice.
 pub fn all_on_hash(harness: &str) -> String {
     hash_of(harness, &[], false, None, &[])
 }
 
-/// The target of one launch, as `live_turn` knows it.
 #[derive(Debug, Clone, Copy)]
 pub struct LaunchTarget<'a> {
-    /// The agent harness of the chat, as `sessions.harness` records it.
     pub harness: &'a str,
-    /// A top-level chat that a person reads.
     pub interactive: bool,
-    /// A workflow run, or a launch under a briefing policy.
     pub workflow: bool,
-    /// The `OPENCODE_CONFIG_CONTENT` that the launch inherits.
     pub opencode_config: Option<&'a str>,
 }
 
-/// The tool launch of a chat: `None` for a chat with no stored choice, and
-/// `None` unless the session is an interactive top-level chat outside a
-/// workflow and its stored choice applies. Workers, briefings and workflows
-/// never read the row. The Codex adapter checks the skills part in the
-/// process that it launches. An OpenCode servers choice applies only when the
-/// inherited config can hold it.
 pub fn launch_for(
     db: &Connection,
     session_id: &str,
@@ -629,8 +536,6 @@ pub fn launch_for(
     Ok(Some(ToolLaunch::from_row(&row).with_opencode_config(target.opencode_config)))
 }
 
-/// [`launch_for`] for a draft: the tool launch its created chat will have,
-/// from the first choice the create will write. A draft is a top-level chat.
 pub fn launch_for_draft(
     choice: Option<&ChatToolSelection>,
     account: Option<&str>,
@@ -647,43 +552,27 @@ pub fn launch_for_draft(
     Ok(Some(ToolLaunch::from_row(&row).with_opencode_config(target.opencode_config)))
 }
 
-// --- the choice that a warm runtime applies ---------------------------------------
-
-/// The entry kind that records a changed effective set.
 pub const CHANGED_KIND: &str = "session.tool_selection_changed";
 
-/// What the warm runtime of a chat launched with. Only `start_chat` writes an
-/// entry. `start_session` and the reader exit of the same launch remove one.
-/// The frame path only settles `pending` and `confirmed`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppliedTools {
-    /// The stored revision at the launch: 0 for a chat with no row.
     pub revision: u32,
     pub effective_hash: String,
-    /// False while a Claude event waits for its proof.
     pub confirmed: bool,
     pub pending: Option<PendingEvent>,
-    /// The `started_at` of the launch.
     pub started_at: String,
-    /// The launch dropped the Codex skills part, so each skill runs on.
     pub skills_dropped: bool,
 }
 
-/// A Claude event that waits for the first good turn on the same session id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingEvent {
     pub payload: Value,
     pub provider_session_id: String,
-    /// The `started_at` of the launch. A frame of another launch cannot
-    /// settle the event.
     pub started_at: String,
-    /// The session id of the last init frame of the launch.
     pub init_session_id: Option<String>,
 }
 
 impl PendingEvent {
-    /// `launch` is the `started_at` and the provider session id of the
-    /// launch of a frame. `None` is a frame with no launch to check.
     fn is_of(&self, launch: Option<(&str, &str)>) -> bool {
         launch.is_none_or(|(started_at, provider_session_id)| {
             self.started_at == started_at && self.provider_session_id == provider_session_id
@@ -691,7 +580,6 @@ impl PendingEvent {
     }
 }
 
-/// The effective set of one launch, read before the launch starts.
 #[derive(Debug, Clone)]
 pub struct LaunchRecord {
     revision: u32,
@@ -699,20 +587,13 @@ pub struct LaunchRecord {
     tools: Option<ToolLaunch>,
     effective_hash: String,
     changed: bool,
-    /// The stored choice differs from the last event too, so the person
-    /// changed the set. A launch that only drops a part that it cannot apply
-    /// is not a choice of the person.
     chosen: bool,
-    /// The effective hash of the last change event, or the "all on" hash.
     last_hash: String,
     prefix_rewritten: bool,
     skills_dropped: bool,
 }
 
 impl LaunchRecord {
-    /// "Changed" compares the effective hash with the last event of the chat
-    /// for the same harness, or with the "all on" hash when there is none.
-    /// `prefix_rewritten` is false only for the first launch of a chat.
     pub fn read(
         db: &Connection,
         session_id: &str,
@@ -750,10 +631,6 @@ impl LaunchRecord {
         })
     }
 
-    /// The record after a launch that succeeded. When the launch reports that
-    /// it dropped the Codex skills part, the record names the set that the
-    /// launch applied. `chosen` and the revision stay, so the dropped part
-    /// does not relaunch the chat.
     pub fn after_launch(self, skills_dropped: bool) -> Self {
         let Some(tools) = self.tools.as_ref().filter(|tools| skills_dropped && tools.has_codex_skills()) else {
             return self;
@@ -766,26 +643,18 @@ impl LaunchRecord {
         self.changed
     }
 
-    /// A failed native resume with a changed set keeps the thread on each
-    /// harness: no fork and no fresh start. A set that changed only because
-    /// the launch drops a part keeps the fallback, so a person can always
-    /// leave a failed chat.
     pub fn keeps_the_thread_on_failure(&self) -> bool {
         self.changed && self.chosen
     }
 
-    /// True when the last good launch ran with each item on: the last event
-    /// has the "all on" hash, or the chat has no event.
     pub fn last_all_on(&self) -> bool {
         self.last_hash == all_on_hash(&self.harness)
     }
 
-    /// Claude gives no proof at launch. The proof is the first good turn.
     pub fn waits_for_a_turn(&self) -> bool {
         self.changed && self.harness == "claude"
     }
 
-    /// The payload of the event, or `None` for an unchanged set.
     pub fn event(&self, provider_session_id: &str) -> Option<Value> {
         if !self.changed {
             return None;
@@ -809,8 +678,6 @@ impl LaunchRecord {
         }))
     }
 
-    /// Write the event of a changed set in the transaction of the `sessions`
-    /// update of a launch that succeeded. Claude waits for its first turn.
     pub fn write_launch_event(
         &self,
         transaction: &Transaction<'_>,
@@ -826,7 +693,6 @@ impl LaunchRecord {
         Ok(())
     }
 
-    /// The entry of a launch that succeeded at `started_at`.
     pub fn applied(&self, provider_session_id: &str, started_at: &str) -> AppliedTools {
         let pending = self
             .waits_for_a_turn()
@@ -849,7 +715,6 @@ impl LaunchRecord {
     }
 }
 
-/// Keep the entry of a launch that succeeded.
 pub fn record_applied(core: &BridgeCore, session_id: &str, applied: AppliedTools) {
     core.applied_tools
         .lock()
@@ -857,13 +722,10 @@ pub fn record_applied(core: &BridgeCore, session_id: &str, applied: AppliedTools
         .insert(session_id.to_owned(), applied);
 }
 
-/// Remove the entry of a chat whose new runtime launched with no tool choice.
 pub fn forget_applied(core: &BridgeCore, session_id: &str) {
     core.applied_tools.lock().unwrap_or_else(PoisonError::into_inner).remove(session_id);
 }
 
-/// Remove the entry of the launch at `started_at` when its runtime goes away.
-/// The entry of a newer launch stays.
 pub fn forget_applied_launch(core: &BridgeCore, session_id: &str, started_at: &str) {
     let mut applied = core.applied_tools.lock().unwrap_or_else(PoisonError::into_inner);
     if applied.get(session_id).is_some_and(|entry| entry.started_at == started_at) {
@@ -871,7 +733,6 @@ pub fn forget_applied_launch(core: &BridgeCore, session_id: &str, started_at: &s
     }
 }
 
-/// The revision that the warm runtime of a chat applies: 0 with no entry.
 pub fn applied_revision(core: &BridgeCore, session_id: &str) -> u32 {
     core.applied_tools
         .lock()
@@ -880,9 +741,6 @@ pub fn applied_revision(core: &BridgeCore, session_id: &str) -> u32 {
         .map_or(0, |applied| applied.revision)
 }
 
-/// True when the warm runtime of a chat applies another revision than the
-/// stored one. It reads one row and one map entry. A failed read keeps the
-/// warm runtime.
 pub fn stale(core: &BridgeCore, session_id: &str) -> bool {
     let Ok(stored) = core.try_db().and_then(|db| stored_revision(&db, session_id)) else {
         return false;
@@ -890,8 +748,6 @@ pub fn stale(core: &BridgeCore, session_id: &str) -> bool {
     applied_revision(core, session_id) != stored
 }
 
-/// Keep the session id of an init frame for the pending event of its launch.
-/// The frame path calls it, so the end of the turn reads no history.
 pub fn note_init(core: &BridgeCore, session_id: &str, launch: Option<(&str, &str)>, init_session_id: &str) {
     let mut applied = core.applied_tools.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(pending) = applied.get_mut(session_id).and_then(|entry| entry.pending.as_mut()) else { return };
@@ -900,15 +756,10 @@ pub fn note_init(core: &BridgeCore, session_id: &str, launch: Option<(&str, &str
     }
 }
 
-/// Settle the Claude event of the last launch at the end of a turn of that
-/// launch. A failed turn keeps the event in wait, and so does a turn of
-/// another launch. A good turn writes the event when the last init frame of
-/// the launch has the same session id, and drops it when not.
 pub fn settle_after_turn(core: &BridgeCore, session_id: &str, turn_failed: bool, launch: Option<(&str, &str)>) {
     if turn_failed {
         return;
     }
-    // The map lock comes before the database lock here and nowhere after it.
     let mut applied = core.applied_tools.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(entry) = applied.get_mut(session_id) else { return };
     if !entry.pending.as_ref().is_some_and(|pending| pending.is_of(launch)) {
@@ -931,9 +782,6 @@ pub fn settle_after_turn(core: &BridgeCore, session_id: &str, turn_failed: bool,
     }
 }
 
-/// Name the server key of a Codex launch that failed because the key left
-/// the config. Codex refuses `-c mcp_servers.<key>.enabled=false` for such a
-/// key with "invalid transport in mcp_servers.<key>" on stderr.
 pub fn explain_launch_error(tools: Option<&ToolLaunch>, error: BridgeError) -> BridgeError {
     let Some(tools) = tools.filter(|tools| tools.harness == "codex") else { return error };
     let text = error.to_string();
@@ -946,17 +794,9 @@ pub fn explain_launch_error(tools: Option<&ToolLaunch>, error: BridgeError) -> B
     }
 }
 
-/// The cause and the way out of a failed resume that keeps the thread of a
-/// chat with a changed tool set, when the last good launch ran all on.
 const KEPT_THREAD_ALL_ON_TEXT: &str = "The harness did not resume this chat with the changed tools. Turn all on, then send again.";
-/// The same, when the last good launch had an item off. An all-on choice
-/// then still differs from that set.
 const KEPT_THREAD_EARLIER_TEXT: &str = "The harness did not resume this chat with the changed tools. Turn the tools back to the earlier set, then send again.";
 
-/// The error of a failed resume that keeps the thread: the kept thread text,
-/// then the text of [`explain_launch_error`]. `last_all_on` is true when the
-/// last good launch ran with each item on. The kind of the error stays. A
-/// database error is not a refusal of the harness, so it stays as it is.
 pub fn kept_thread_error(tools: Option<&ToolLaunch>, last_all_on: bool, error: BridgeError) -> BridgeError {
     let text = if last_all_on { KEPT_THREAD_ALL_ON_TEXT } else { KEPT_THREAD_EARLIER_TEXT };
     let with_cause = |detail: String| format!("{text} {detail}");
@@ -987,12 +827,6 @@ fn names_codex_key(text: &str, key: &str) -> bool {
     })
 }
 
-// --- launch translations ----------------------------------------------------------
-
-/// The `toolSelection` value of the Claude sidecar config: the servers to
-/// deny and the skills to keep. The skill list is absent when the chat keeps
-/// every skill. The deny list never names the Bridge server. The sidecar
-/// adds the names to its deny list and never removes an entry.
 pub fn claude_sidecar_selection(tools: &ToolLaunch) -> Option<Value> {
     if tools.harness != "claude" {
         return None;
@@ -1009,8 +843,6 @@ pub fn claude_sidecar_selection(tools: &ToolLaunch) -> Option<Value> {
     Some(Value::Object(selection))
 }
 
-/// A TOML basic string. A quote, a backslash and each control character
-/// get an escape, so a name cannot close the string or add a key.
 fn toml_string(text: &str) -> String {
     let mut quoted = String::with_capacity(text.len() + 2);
     quoted.push('"');
@@ -1026,11 +858,6 @@ fn toml_string(text: &str) -> String {
     quoted
 }
 
-/// The root `-c` values of a Codex launch, in three forms only: one
-/// `mcp_servers.<key>.enabled=false` for each off server, `features.apps=false`,
-/// and one `skills.config` list of `enabled=false` entries. No value turns a
-/// thing on or names the Bridge server. A key outside the safe set gets no
-/// value, because the checks refuse it and a quote must never reach the key.
 pub fn codex_overrides(tools: &ToolLaunch) -> Vec<String> {
     if tools.harness != "codex" {
         return Vec::new();
@@ -1055,22 +882,14 @@ pub fn codex_overrides(tools: &ToolLaunch) -> Vec<String> {
     values
 }
 
-/// The picker reason for an OpenCode choice that a launch cannot apply.
 pub const OPENCODE_CONFIG_REASON: &str = "Not applied: the inherited OpenCode config is not valid JSON";
 
-/// The result of [`merge_opencode`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenCodeMerge {
-    /// The config content with each left-out server turned off.
     Applied(String),
-    /// The inherited content is not a JSON object, so the choice is not
-    /// applied and the launch keeps the content of today.
     NotApplied,
 }
 
-/// Set `mcp.<key>.enabled=false` for each server in `off` and keep each other
-/// key. No content counts as the empty object. Content that does not parse
-/// is never replaced, because it can hold a setting of the user.
 pub fn merge_opencode(existing: Option<&str>, off: &[String]) -> OpenCodeMerge {
     let mut config = match existing.map(serde_json::from_str::<Value>) {
         None => serde_json::Map::new(),
@@ -1091,15 +910,10 @@ pub fn merge_opencode(existing: Option<&str>, off: &[String]) -> OpenCodeMerge {
     OpenCodeMerge::Applied(Value::Object(config).to_string())
 }
 
-/// The reason that a launch does not apply these off servers with this
-/// inherited `OPENCODE_CONFIG_CONTENT`, or `None` when it applies them.
 pub fn opencode_not_applied_reason(existing: Option<&str>, off: &[String]) -> Option<&'static str> {
     (merge_opencode(existing, off) == OpenCodeMerge::NotApplied).then_some(OPENCODE_CONFIG_REASON)
 }
 
-// --- units ------------------------------------------------------------------------
-
-/// Token figures of one reading, by item id, with the name of their source.
 #[derive(Debug, Clone, Default)]
 pub struct TokenFigures {
     pub source: String,
@@ -1119,16 +933,11 @@ fn bytes_div4(bytes: usize) -> u64 {
     u64::try_from(bytes / 4).unwrap_or(u64::MAX)
 }
 
-/// The `bytes_div4_v1` figure of one server of a `mcpServerStatus/list`
-/// reply: a quarter of the bytes of its `tools` map. `None` for a server
-/// with no tools, such as a server that is off.
 pub fn codex_tools_tokens(server: &Value) -> Option<u64> {
     let tools = server.get("tools")?.as_object().filter(|tools| !tools.is_empty())?;
     Some(bytes_div4(serde_json::to_string(tools).ok()?.len()))
 }
 
-/// The `bytes_div4_v1` figure of one skill of a `skills/list` reply: a
-/// quarter of the bytes of its name and description.
 pub fn codex_skill_tokens(name: &str, description: &str) -> u64 {
     bytes_div4(name.len() + description.len())
 }
@@ -1162,8 +971,6 @@ fn unseen(item: ChatToolItem) -> ChatToolItem {
     ChatToolItem { seen: false, ..item }
 }
 
-/// A server on an off list: the Bridge server is fixed, and a server that
-/// the list does not name is on.
 fn server_state(item: ChatToolItem, off: &BTreeSet<&str>) -> ChatToolItem {
     if is_bridge(&item.id) {
         return fixed(item, BRIDGE_REASON);
@@ -1172,7 +979,6 @@ fn server_state(item: ChatToolItem, off: &BTreeSet<&str>) -> ChatToolItem {
     switch(item, on)
 }
 
-/// Saved off names that the source does not list stay visible.
 fn saved_servers(off: &BTreeSet<&str>, listed: &BTreeSet<&str>, group: fn(&str) -> &str) -> Vec<ChatToolItem> {
     off.iter()
         .filter(|name| !listed.contains(*name) && !is_bridge(name))
@@ -1184,8 +990,6 @@ fn off_set(row: Option<&ToolSelectionRow>, pick: fn(&ToolSelectionRow) -> &Vec<S
     row.map(|row| pick(row).iter().map(String::as_str).collect()).unwrap_or_default()
 }
 
-/// The names of the last Claude init of a chat, the connector catalog and
-/// the figures of the latest context reading.
 #[derive(Debug, Clone, Default)]
 pub struct ClaudeSource {
     pub servers: Vec<String>,
@@ -1196,7 +1000,6 @@ pub struct ClaudeSource {
 }
 
 impl ClaudeSource {
-    /// The server, skill and plugin names of the data of an init message.
     pub fn from_init(init: &Value) -> Self {
         let names = |key: &str| -> Vec<String> {
             init.get(key)
@@ -1235,8 +1038,6 @@ fn claude_skill_group(name: &str) -> &str {
     name.split_once(':').map_or("Skills", |(plugin, _)| plugin)
 }
 
-/// The listed skill that also keeps `name`: the SDK keeps a skill whose name
-/// is a kept name or ends with `:` and a kept name. The shortest one wins.
 fn claude_skill_leader<'a>(name: &str, skills: &'a [String]) -> Option<&'a str> {
     skills
         .iter()
@@ -1245,9 +1046,6 @@ fn claude_skill_leader<'a>(name: &str, skills: &'a [String]) -> Option<&'a str> 
         .min_by_key(|lead| lead.len())
 }
 
-/// Claude units: each MCP server and each skill. Servers use the off list,
-/// and skills use the allowlist, so a skill that appears later is left out.
-/// A skill that a shorter listed name also keeps follows that name.
 pub fn claude_units(source: &ClaudeSource, row: Option<&ToolSelectionRow>) -> Vec<ChatToolItem> {
     let row = row.filter(|row| row.harness == "claude");
     let off = off_set(row, |row| &row.servers_off);
@@ -1299,19 +1097,12 @@ pub fn claude_units(source: &ClaudeSource, row: Option<&ToolSelectionRow>) -> Ve
     items
 }
 
-/// The replies of the app-control path of a Codex chat, as
-/// `apps::codex::translate` gives them. `None` is a read that did not answer.
 #[derive(Debug, Clone, Default)]
 pub struct CodexSource {
-    /// The `servers` reply: `{servers:[{name, status, connectors, tokens}]}`.
     pub status: Option<Value>,
-    /// The `skills` reply: `{skills:[{name, enabled, tokens}]}`.
     pub skills: Option<Value>,
-    /// The `config` reply: `{userSkillsKey, plugins}`.
     pub config: Option<Value>,
-    /// When the runtime answered.
     pub at: Option<String>,
-    /// The launch of the runtime dropped the skills part of the choice.
     pub skills_dropped: bool,
 }
 
@@ -1319,15 +1110,11 @@ fn reply_list<'a>(reply: Option<&'a Value>, key: &str) -> &'a [Value] {
     reply.and_then(|reply| reply.get(key)).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default()
 }
 
-/// The apps inside `codex_apps`: the connectors of its reply entry.
 fn codex_apps_inside(server: Option<&Value>) -> Vec<String> {
     let names: BTreeSet<&str> = reply_list(server, "connectors").iter().filter_map(Value::as_str).collect();
     names.into_iter().map(str::to_owned).collect()
 }
 
-/// `None` when the skills are units. Otherwise the reason that they are
-/// fixed: a `skills` key of the user, a launch that dropped the skills part,
-/// or a config that Bridge has not read.
 fn codex_skill_reason(config: Option<&Value>, skills_dropped: bool) -> Option<&'static str> {
     match config.and_then(|reply| reply.get("userSkillsKey")).and_then(Value::as_bool) {
         Some(true) => Some(CODEX_SKILLS_TABLE_REASON),
@@ -1337,8 +1124,6 @@ fn codex_skill_reason(config: Option<&Value>, skills_dropped: bool) -> Option<&'
     }
 }
 
-/// Codex units: each MCP server of the effective config, `codex_apps` as one
-/// switch, and skills only when the config has no `skills` key of the user.
 pub fn codex_units(source: &CodexSource, row: Option<&ToolSelectionRow>) -> Vec<ChatToolItem> {
     let row = row.filter(|row| row.harness == "codex");
     let at = source.at.as_deref();
@@ -1356,8 +1141,6 @@ pub fn codex_units(source: &CodexSource, row: Option<&ToolSelectionRow>) -> Vec<
         if !listed.insert(name) {
             continue;
         }
-        // A server and `codex_apps` have no figure: the size of the status
-        // reply is not what the model receives.
         let item = unit(ChatToolKind::Server, name, name, "MCP servers");
         items.push(if is_bridge(name) || codex_key_is_safe(name) { server_state(item, &off) } else { fixed(item, CODEX_KEY_REASON) });
     }
@@ -1398,8 +1181,6 @@ pub fn codex_units(source: &CodexSource, row: Option<&ToolSelectionRow>) -> Vec<
     items
 }
 
-/// The reply of the warm OpenCode server of a chat: `GET /mcp` (V1, a map by
-/// key) or `/api/mcp` (V2, `{data:[{name}]}`).
 #[derive(Debug, Clone, Default)]
 pub struct OpenCodeSource {
     pub mcp: Option<Value>,
@@ -1413,8 +1194,6 @@ fn opencode_server_names(mcp: Option<&Value>) -> Vec<&str> {
     mcp.as_object().map(|servers| servers.keys().map(String::as_str).collect()).unwrap_or_default()
 }
 
-/// OpenCode units: each MCP server. Skills show as one fixed item, and no
-/// item has a token figure, because OpenCode reports none.
 pub fn opencode_units(source: &OpenCodeSource, row: Option<&ToolSelectionRow>) -> Vec<ChatToolItem> {
     let row = row.filter(|row| row.harness == "opencode");
     let off = off_set(row, |row| &row.servers_off);
@@ -1435,8 +1214,6 @@ pub fn opencode_units(source: &OpenCodeSource, row: Option<&ToolSelectionRow>) -
     items
 }
 
-/// One Codex value in one of the three forms that [`codex_overrides`] can
-/// emit. Tests read each value back through [`parse_codex_off`].
 #[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CodexOff {
@@ -1445,8 +1222,6 @@ pub(crate) enum CodexOff {
     Skills(Vec<String>),
 }
 
-/// The form of one Codex value, or `None` for any other value. The parse is
-/// strict: each skill entry is `{name="<TOML basic string>",enabled=false}`.
 #[cfg(test)]
 pub(crate) fn parse_codex_off(value: &str) -> Option<CodexOff> {
     if value == CODEX_APPS_OFF {

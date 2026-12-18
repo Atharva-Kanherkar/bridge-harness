@@ -17,13 +17,6 @@ import { levelName } from "./telemetry";
 import { AppLink, Notice } from "./ui";
 import { formatCost } from "./usage";
 
-/**
- * "Needs attention" (#1439): what stops people or costs more than usual, the
- * worst first, each with what happened and what to do. The API finds them and
- * writes the words; this only lists them, links to where they are fixed, and
- * lets an admin acknowledge one.
- */
-
 const SHOWN = 5;
 
 const SEVERITY: Record<Finding["severity"], { label: string; variant: "error" | "outline" | "muted" }> = {
@@ -47,7 +40,6 @@ function stateLabel(finding: Finding, now: number): string {
   return `First seen ${agoLabel(finding.first_seen, now)}`;
 }
 
-/** Where a finding is looked into or fixed. `linkPerson` is off where the page is already theirs. */
 function Links({ org, finding, linkPerson, admin }: { org: OrgView; finding: Finding; linkPerson: boolean; admin: boolean }) {
   const person = finding.person;
   const links: { key: string; label: string; href: string; outside?: boolean }[] = [];
@@ -110,7 +102,6 @@ function Row({
   linkPerson: boolean;
   admin: boolean;
   busy: boolean;
-  /** Left out where the reader may not acknowledge. */
   onAct?: (finding: Finding, status: "acknowledged" | "open") => void;
 }) {
   const severity = SEVERITY[finding.severity];
@@ -146,11 +137,6 @@ function Row({
 
 type View = "open" | "all";
 
-/**
- * The list. With `personId` it is that person's alone and stays out of the
- * way: nothing is drawn until there is something. `own` is the reader's own
- * page, which never offers to acknowledge.
- */
 export function FindingsPanel({ api, org, personId, own = false }: { api: Api; org: OrgView; personId?: string; own?: boolean }) {
   const admin = org.role === "org_owner" || org.role === "org_admin";
   const [view, setView] = useState<View>("open");
@@ -172,7 +158,6 @@ export function FindingsPanel({ api, org, personId, own = false }: { api: Api; o
       setLoaded({ key: subject, list, at: Date.now() });
       setError(null);
     } catch (failure) {
-      // Nobody here to read about: the page around this one says it.
       if (latest.current === turn && !(failure instanceof ApiError && failure.status === 404)) setError(failure);
     }
   }, [api, org.id, personId, subject, view]);
@@ -193,7 +178,6 @@ export function FindingsPanel({ api, org, personId, own = false }: { api: Api; o
       setUndo(status === "acknowledged" ? finding : null);
       await read();
     } catch (failure) {
-      // The list moved on under them: show it as it is now, and why.
       await read();
       setError(failure);
     } finally {
@@ -203,7 +187,6 @@ export function FindingsPanel({ api, org, personId, own = false }: { api: Api; o
 
   const current = loaded?.key === subject ? loaded : null;
   const list = current?.list ?? null;
-  // Off records nothing, and the page around this one already says so.
   if (list?.level === 0) return null;
   const quiet = personId !== undefined;
   if (quiet && (list === null ? !error : list.findings.length === 0 && view === "open" && undo === null)) return null;

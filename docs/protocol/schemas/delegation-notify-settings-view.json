@@ -4,33 +4,14 @@
   "additionalProperties": false,
   "definitions": {
     "DelegationNotifyLevel": {
-      "description": "Which worker routing notices cost an orchestrator a model turn. Only changes what the orchestrator is told; the human transcript card is written at every level, and policy is never touched.",
-      "oneOf": [
-        {
-          "description": "Every routing notice (the original behaviour).",
-          "enum": [
-            "all"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Results, failures and anything the orchestrator must answer.",
-          "enum": [
-            "actionable"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Only worker results and stops.",
-          "enum": [
-            "results-only"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "all",
+        "actionable",
+        "results-only"
+      ],
+      "type": "string"
     }
   },
-  "description": "`level` is what delivery will use for `session_id` (its override, else the global level); `session_override` is the orchestrator's own choice, if any.",
   "properties": {
     "globalLevel": {
       "allOf": [

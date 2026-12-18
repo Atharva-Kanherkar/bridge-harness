@@ -1,6 +1,3 @@
-// Budgets (#1434), the pure parts: forecast, which thresholds fire, retry
-// waits, the webhook signature, URL checks, masking and the alert text.
-
 import { describe, expect, it } from "vitest";
 import {
   alertMessage,
@@ -29,7 +26,6 @@ const USD = 1_000_000;
 
 describe("forecast", () => {
   it("adds the last 7 days' pace for each day left and the rest of the seats", () => {
-    // 10 Dec: 21 days left. $70 over 7 days is $10 a day.
     expect(daysLeftAfter("2026-12-10")).toBe(21);
     expect(forecastOf(40 * USD, 70 * USD, 15 * USD, "2026-12-10")).toBe((40 + 210 + 15) * USD);
   });
@@ -84,7 +80,6 @@ describe("retries and schedule", () => {
 
 describe("webhook signature", () => {
   it("is hex HMAC-SHA256 of t.body, as a receiver recomputes it", async () => {
-    // python3: hmac.new(b"whsec_test", b'1765000000.{"a":1}', hashlib.sha256).hexdigest()
     expect(await signatureOf("whsec_test", 1765000000, '{"a":1}')).toBe("bff821b803d16fd6792090a808f6943d2c920f931b611f5bc0a3299fb108c453");
     expect(await signatureHeader("whsec_test", 1765000000_999, '{"a":1}')).toBe(
       "t=1765000000,v1=bff821b803d16fd6792090a808f6943d2c920f931b611f5bc0a3299fb108c453",

@@ -34,15 +34,12 @@ fn every_shared_case_agrees_with_the_cloud() {
                 let verdict = judge_proposal(&proposal, &fixture.context);
                 assert_eq!(verdict.is_none(), case.ok.unwrap(), "{}: {verdict:?}", case.name);
                 assert_eq!(verdict.map(|(kind, _)| kind.as_str().to_owned()), case.kind.clone(), "{}", case.name);
-                // A checked proposal checks the same again.
                 let again = check_proposal(&serde_json::to_value(&proposal).unwrap()).unwrap();
                 assert_eq!(again, Checked::Proposal(proposal), "{}", case.name);
             }
         }
     }
 }
-
-// ------------------------------------------------------------------ the run
 
 struct Script {
     harness: Result<(String, String, Option<String>), String>,
@@ -174,8 +171,6 @@ fn two_refusals_end_the_run_with_nothing_posted() {
 
 #[test]
 fn a_harness_that_cannot_run_ends_the_run_with_what_it_said() {
-    // Found on staging: a Claude that was not signed in answered with its own
-    // message, which was then retried and reported as a refused rule.
     for (said, expected) in [
         ("Not logged in · Please run /login", "claude is not signed in on this Mac. Sign in to it, then draft again. It said: Not logged in · Please run /login"),
         ("Claude AI usage limit reached|1766000000", "claude cannot take a turn right now. Try again later. It said: Claude AI usage limit reached|1766000000"),
@@ -187,12 +182,10 @@ fn a_harness_that_cannot_run_ends_the_run_with_what_it_said() {
         assert_eq!(script.turns.len(), 1, "no second turn for {said}");
         assert!(script.posts.is_empty());
     }
-    // A rule that mentions signing in is still the model's answer.
     let mut about = good();
     about["text"] = json!("When a tool says please sign in, stop and ask before retrying.");
     let mut script = Script::new(vec![Ok(fenced(&about))]);
     assert_eq!(run_with(&mut script, &params()).status, wire::OrgPlaybookDraftStatus::Ready);
-    // Plain prose that is not a harness message is refused as before.
     assert_eq!(super::harness_refusal("claude", "I think the team should retry less."), None);
 }
 
@@ -248,7 +241,6 @@ fn out_of_time_posts_nothing() {
     assert_eq!(result.status, wire::OrgPlaybookDraftStatus::Failed);
     assert_eq!(result.detail.as_deref(), Some("The playbook was not drafted within 180 seconds, so nothing was posted."));
     assert!(script.posts.is_empty());
-    // A run already past its end starts no turn.
     let mut late = Script::new(vec![Ok(fenced(&good()))]);
     let result = run_until(&mut late, &params(), Instant::now());
     assert_eq!(result.status, wire::OrgPlaybookDraftStatus::Failed);

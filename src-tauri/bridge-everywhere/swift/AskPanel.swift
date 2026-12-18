@@ -1,8 +1,5 @@
 import AppKit
 
-/// Hold ⌥⌘ over any app: a question box that answers from the person's own
-/// work and links its sources. It takes the keyboard without bringing Bridge
-/// forward, so Esc hands focus straight back to the app underneath.
 final class AskPanel: NSObject, NSTextFieldDelegate, NSWindowDelegate {
     static let width: CGFloat = 600
     let panel = EverywherePanel(size: CGSize(width: AskPanel.width, height: 120), focusable: true)
@@ -10,7 +7,6 @@ final class AskPanel: NSObject, NSTextFieldDelegate, NSWindowDelegate {
     let include = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     let status = NSTextField(labelWithString: "")
     let answer = NSTextField(wrappingLabelWithString: "")
-    /// What a lookup without read-only limits ran, so the person sees it.
     let ran = NSTextField(wrappingLabelWithString: "")
     private let sources = NSStackView()
     private let stack = NSStackView()
@@ -71,7 +67,6 @@ final class AskPanel: NSObject, NSTextFieldDelegate, NSWindowDelegate {
 
     var open: Bool { panel.isVisible }
 
-    /// `front` names the app in front ("Mail · Re: October invoice"), or nil.
     func open(front: String?, include on: Bool) {
         question.stringValue = ""
         status.stringValue = ""
@@ -176,7 +171,6 @@ final class AskPanel: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         NSWorkspace.shared.open(links[sender.tag])
     }
 
-    // Return asks; Esc closes.
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         if selector == #selector(NSResponder.insertNewline(_:)) {
             submit()

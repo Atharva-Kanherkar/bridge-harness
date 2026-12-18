@@ -3,7 +3,6 @@ use crate::runtime::BridgeCore;
 use std::fs;
 
 pub(crate) fn git(dir: &Path, args: &[&str]) {
-    // Through the counted constructor, like every git Bridge starts.
     let out = crate::git::git_command(dir)
         .args(args)
         .env("GIT_AUTHOR_NAME", "t")
@@ -15,14 +14,10 @@ pub(crate) fn git(dir: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
-/// A repository with one commit, at `root/<name>`.
 pub(crate) fn repo(root: &Path, name: &str) -> PathBuf {
     let path = root.join(name);
     fs::create_dir_all(&path).unwrap();
     git(&path, &["init", "-q", "-b", "main"]);
-    // A commit starts `git maintenance run --auto --detach`, which can write
-    // into `.git` after the commit returns. Tests here compare snapshots of
-    // every file, so nothing may write in the background.
     git(&path, &["config", "maintenance.auto", "false"]);
     git(&path, &["config", "gc.auto", "0"]);
     fs::write(path.join("README.md"), "hello\n").unwrap();
@@ -31,7 +26,6 @@ pub(crate) fn repo(root: &Path, name: &str) -> PathBuf {
     real_path(&path)
 }
 
-/// A worktree of `repo` at `path` on a new branch.
 pub(crate) fn worktree(repo: &Path, path: &Path, branch: &str) -> PathBuf {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     git(repo, &["worktree", "add", "-q", "-b", branch, &path.to_string_lossy()]);
@@ -330,7 +324,6 @@ fn discovers_and_adopts_worktrees_across_every_ade_root_layout_and_skips_tool_ow
     let home = real_path(dir.path());
     let main = repo(&home.join("code"), "shop");
 
-    // Conductor: standard workspace + nested <repo>/.conductor/<ws> + skipped cloud/sync/repos clones.
     let cond_ws = worktree(&main, &home.join("conductor/workspaces/shop/tokyo"), "feat/tokyo");
     fs::write(cond_ws.join("dirty.txt"), "wip conductor\n").unwrap();
     let nested_repo = repo(&home.join("conductor/repos"), "nested");
@@ -338,14 +331,10 @@ fn discovers_and_adopts_worktrees_across_every_ade_root_layout_and_skips_tool_ow
     let cloud_ws = worktree(&main, &home.join("conductor/cloud-workspaces/shop/cloud-1"), "feat/cloud");
     let sync_ws = worktree(&main, &home.join("conductor/remote-workspace-sync/shop/sync-1"), "feat/sync");
 
-    // T3 Code: ~/.t3/worktrees/<repo>/<ws>
     let t3_ws = worktree(&main, &home.join(".t3/worktrees/shop/feat-t3"), "feat/t3");
-    // Orca: ~/orca/workspaces/<repo>/<ws>
     let orca_ws = worktree(&main, &home.join("orca/workspaces/shop/feat-orca"), "feat/orca");
-    // Superset: ~/.paradev/worktrees/<repo>/<ws> and legacy ~/.superset/worktrees/<repo>/<ws>
     let paradev_ws = worktree(&main, &home.join(".paradev/worktrees/shop/feat-paradev"), "feat/paradev");
     let legacy_superset_ws = worktree(&main, &home.join(".superset/worktrees/shop/feat-legacy"), "feat/legacy");
-    // Detached HEAD under T3 Code root: discovered on disk, reported as needing a branch, never adopted.
     let detached_ws = home.join(".t3/worktrees/shop/detached-one");
     fs::create_dir_all(detached_ws.parent().unwrap()).unwrap();
     git(&main, &["worktree", "add", "-q", "--detach", &detached_ws.to_string_lossy()]);
@@ -389,8 +378,6 @@ fn reclaim_and_sweep_never_delete_an_external_worktree_even_with_force_or_zero_c
     let dir = tempfile::tempdir().unwrap();
     let main = repo(dir.path(), "app");
     let namespace = dir.path().join("bridge-worktrees");
-    // Place one adopted worktree outside namespace and one even inside namespace
-    // to prove ownership=external blocks reclaim independent of path location.
     let outside = worktree(&main, &dir.path().join("conductor/workspaces/app/ext-out"), "ext-out");
     let inside_ns = worktree(&main, &namespace.join("orchestrators/ws/ext-in"), "ext-in");
     fs::write(outside.join("keep.txt"), "untouched outside\n").unwrap();
@@ -401,7 +388,6 @@ fn reclaim_and_sweep_never_delete_an_external_worktree_even_with_force_or_zero_c
     let report = adopt(&core.db, vec![candidate(&outside), candidate(&inside_ns)]).unwrap();
     assert_eq!(report.adopted.len(), 2);
 
-    // Both rows must be registered as `external` in the `worktrees` inventory.
     let records = {
         let db = core.db.lock().unwrap();
         worktree_registry::records(&db).unwrap()
@@ -419,7 +405,6 @@ fn reclaim_and_sweep_never_delete_an_external_worktree_even_with_force_or_zero_c
         assert_eq!(rec.state, worktree_registry::STATE_EXTERNAL);
     }
 
-    // Reconcile + aggressive sweep (0 TTL, 0 byte cap, 0 count cap) must remove nothing.
     let aggressive = WorktreeRetention {
         max_total_bytes: 0,
         max_per_repo: 0,
@@ -432,7 +417,6 @@ fn reclaim_and_sweep_never_delete_an_external_worktree_even_with_force_or_zero_c
     let swept = worktree_registry::sweep(&core.db, &namespace, &aggressive).unwrap();
     assert_eq!(swept.removed, 0);
 
-    // Explicit reclaim — both force=false and force=true — must refuse every external row.
     for rec in &ext_records {
         for force in [false, true] {
             let result = worktree_registry::reclaim(&core.db, &namespace, &rec.id, &aggressive, force).unwrap();
@@ -441,8 +425,6 @@ fn reclaim_and_sweep_never_delete_an_external_worktree_even_with_force_or_zero_c
         }
     }
 
-    // Even if a stale DB update tried to mark an adopted row `idle` with a Bridge kind,
-    // `is_external_path` still blocks sweep and forced reclaim.
     {
         let db = core.db.lock().unwrap();
         db.execute(
@@ -482,12 +464,10 @@ fn archive_warning_is_emitted_once_per_tool() {
     assert!(first.warnings[0].contains("Conductor"));
     assert!(first.warnings[0].contains("deletes the directory"));
 
-    // Second Conductor adoption: no repeat warning.
     let second = adopt(&core.db, vec![candidate(&c2)]).unwrap();
     assert_eq!(second.adopted.len(), 1);
     assert!(second.warnings.is_empty(), "warning is one-time per tool");
 
-    // First T3 Code adoption: emits T3 Code's warning once.
     let mut t3_cand = candidate(&t1);
     t3_cand.tool = "t3code";
     let third = adopt(&core.db, vec![t3_cand]).unwrap();
@@ -583,7 +563,6 @@ fn script_mapping_covers_every_tool_format_with_variable_diffs_and_conductor_por
     assert!(run.warnings[0].contains("no Bridge equivalent"));
     assert!(run.diff.contains("CONDUCTOR_PORT has no Bridge equivalent"));
 
-    // T3 Code's own names (`projectScriptRuntimeEnv` in its shared package).
     let t3_file = all.iter().find(|s| s.source_label == "t3.json").unwrap();
     let t3_setup = scripts::map_scripts(&t3_file.source_label, &t3_file.scripts)
         .into_iter()
@@ -696,7 +675,6 @@ fn conformance_suite_green_on_fixture_repos() {
         normalized.push(n1);
     }
 
-    // Rejects wrong provider and unapproved roots.
     let mut wrong_provider = discovery.clone();
     wrong_provider.provider = "codex".into();
     assert!(importer.preview(&wrong_provider, &selection).is_err());
@@ -705,7 +683,6 @@ fn conformance_suite_green_on_fixture_repos() {
     let refused = importer.preview(&outside, &selection).unwrap();
     assert!(refused.iter().all(|c| c.kind == CandidateKind::Unsupported));
 
-    // Commit through I0 writer: disabled/inert, idempotent on re-import.
     let scratch = tempfile::tempdir().unwrap();
     let core = core(scratch.path());
     let plan = ImportPlan {
@@ -745,8 +722,6 @@ fn a_script_the_tool_reads_from_a_project_file_is_offered_once() {
     let scratch = tempfile::tempdir().unwrap();
     let core = core(scratch.path());
 
-    // As the Orca and Superset adapters build their candidates: the scripts
-    // they carry are these same project files, read by the adapter.
     let mut from_orca = candidate(&orca);
     from_orca.tool = "orca";
     from_orca.scripts = crate::orca_import::store::yaml_scripts(yaml);
@@ -843,8 +818,6 @@ fn a_bridge_workspace_the_tool_also_lists_brings_no_scripts() {
     assert_eq!((report.already_in_bridge, report.script_candidates), (1, 0));
 }
 
-/// A workspace's row as opening a folder leaves it: title, path, branch,
-/// project name and folder, events.
 fn opened_row(db: &Connection, id: &str) -> (String, Option<String>, Option<String>, Option<(String, String)>, Vec<(String, String, String)>) {
     let (title, path, branch, project): (String, Option<String>, Option<String>, Option<String>) =
         db.query_row("SELECT title, path, branch, project_id FROM workspaces WHERE id=?1", [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).unwrap();
@@ -860,7 +833,6 @@ fn opening_a_repository_makes_what_opening_its_folder_makes_and_never_an_externa
     let main = repo(dir.path(), "web-app");
     let notes = dir.path().join("Notes");
     fs::create_dir_all(&notes).unwrap();
-    // Bridge's own flow, on one Bridge.
     let ours = tempfile::tempdir().unwrap();
     let ours = core(ours.path());
     let made = |title: &str, path: &Path| -> String {
@@ -872,7 +844,6 @@ fn opening_a_repository_makes_what_opening_its_folder_makes_and_never_an_externa
     };
     let expected_repo = made("web-app", &main);
     let expected_notes = made("Notes", &notes);
-    // The import's, on another.
     let scratch = tempfile::tempdir().unwrap();
     let core = core(scratch.path());
     let openings = [
@@ -895,11 +866,9 @@ fn opening_a_repository_makes_what_opening_its_folder_makes_and_never_an_externa
         assert_eq!(branch.as_deref(), Some("main"));
     }
 
-    // Again: the same workspaces, nothing new.
     let second = open_folders(&core.db, &openings).unwrap();
     assert_eq!(second[0].place().map(|(workspace, _)| workspace.to_owned()), Some(repo_ws.clone()));
     assert!(matches!(&second[1], Opened::Existing { workspace, project: None } if workspace == notes_ws));
-    // Archived in Bridge: left archived.
     core.db.lock().unwrap().execute("UPDATE workspaces SET archived_at='2026-01-01' WHERE id=?1", [notes_ws]).unwrap();
     let third = open_folders(&core.db, &openings).unwrap();
     assert_eq!(third[1], Opened::Archived { workspace: notes_ws.clone(), project: None });

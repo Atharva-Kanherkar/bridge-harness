@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "ConnectorCardBlock": {
-      "description": "One renderable block. A closed set: the harness picks from these, it never authors markup, so no connector message can become script or layout.\n\n**Adding a kind** is one variant here, one in `connector_surface::CardBlock`, one arm in the render prompt's block list, and one arm in the pane's renderer. Four edits, all of which the compiler or a test will demand — see `docs/connector-families.md`. The set stays closed on purpose: it is the reason a connector message can never become markup, and the reason this surface needs no iframe.\n\nClients render an unrecognised kind as plain text rather than dropping it, so a newer host talking to an older client degrades instead of going blank.",
       "oneOf": [
         {
           "properties": {
@@ -102,7 +101,6 @@
           "type": "array"
         },
         "harnessRendered": {
-          "description": "False when Bridge authored this card after refusing the harness's.",
           "type": "boolean"
         },
         "headline": {
@@ -112,7 +110,6 @@
           "type": "string"
         },
         "suggestedReplies": {
-          "description": "Drafts the user edits. Sending one still needs the same approval as any other reply.",
           "items": {
             "type": "string"
           },
@@ -168,7 +165,6 @@
           "type": "string"
         },
         "renderRejection": {
-          "description": "Why the harness's card was refused, when it was.",
           "type": [
             "string",
             "null"
@@ -184,7 +180,6 @@
           "$ref": "#/definitions/ConnectorItemState"
         },
         "text": {
-          "description": "The message body. Untrusted third-party content — display it as text.",
           "type": "string"
         }
       },
@@ -210,25 +205,14 @@
       "type": "string"
     },
     "ConnectorItemState": {
-      "oneOf": [
-        {
-          "enum": [
-            "rendered",
-            "resolved"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Announced, no card yet. The toast is already up.",
-          "enum": [
-            "pending"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "pending",
+        "rendered",
+        "resolved"
+      ],
+      "type": "string"
     },
     "ConnectorPollStatus": {
-      "description": "What the last ingress cycle did, per family. Present so the pane can say \"could not read\" instead of showing an empty inbox that isn't.",
       "properties": {
         "degraded": {
           "type": [
@@ -260,7 +244,6 @@
   },
   "properties": {
     "includeReadMentions": {
-      "description": "Carried on the read the pane already makes, so the toggle can render its stored state without a second round-trip that could disagree with this one.",
       "type": "boolean"
     },
     "items": {

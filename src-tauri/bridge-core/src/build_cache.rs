@@ -1,52 +1,3 @@
-//! Per-repository build caches, shared across every checkout of a repository.
-//!
-//! Bridge's worktrees are cheap to cut — about 30 MB — and expensive to keep,
-//! because agents build *inside* them. The single largest cost measured on a
-//! real machine was one stopped worker holding 3.9 GB: 3.4 GB of
-//! `src-tauri/target` and 508 MB of `node_modules`. Capping and reclaiming
-//! checkouts (see [`crate::worktree_registry`]) manages that cost. This module
-//! reduces it, by pointing what *can* be relocated at one cache per repository
-//! instead of one per checkout.
-//!
-//! ## What this does and does not move
-//!
-//! **Cargo's build directory moves** — `CARGO_TARGET_DIR` relocates the whole
-//! thing, which is the 3.4 GB.
-//!
-//! **JavaScript dependencies do not.** `BUN_INSTALL_CACHE_DIR` and
-//! `npm_config_cache` relocate the *download* caches only: bun documents
-//! `--cache-dir` as "store & load cached data", npm's `cache` likewise, and
-//! neither offers a supported way to put the installed tree anywhere but
-//! `<cwd>/node_modules`. So a second worker's install is fast, but the 508 MB
-//! tree is still created per checkout. Sharing it needs a different mechanism —
-//! a copy-on-write clone taken when the worktree is cut — with its own
-//! correctness question about a branch whose lockfile differs from its source.
-//! That is deliberately not attempted here.
-//!
-//! ## Why per repository, and what it costs
-//!
-//! Keying on the repository — not the checkout, not the branch — is what makes
-//! a second worker start warm: dependencies dominate a build directory and they
-//! are identical across branches of one project. Two consequences are worth
-//! stating plainly rather than discovering:
-//!
-//! - **Concurrent builds serialize.** Cargo takes a lock on its target
-//!   directory, so two workers building the same repository at once will wait
-//!   on each other instead of building in parallel. That is a real cost, paid
-//!   knowingly: the alternative is a multi-gigabyte target directory per
-//!   worker, and worker concurrency has no default cap.
-//! - **Switching branches churns.** Artifacts for changed crates are rebuilt.
-//!   Artifacts for unchanged dependencies — the bulk — are not.
-//!
-//! ## What is deliberately not here
-//!
-//! Only the variables this project's own toolchain reads: Cargo, Bun, npm.
-//! Redirecting caches for toolchains a repository may not use would be guessing,
-//! and every variable added here is one more piece of an agent's environment
-//! Bridge has taken over. `CARGO_HOME` is excluded specifically: it holds
-//! registry credentials, and relocating it is a security decision, not a disk
-//! one.
-
 use crate::git;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -54,24 +5,12 @@ use std::sync::RwLock;
 
 static BUILD_CACHE_ROOT: RwLock<Option<PathBuf>> = RwLock::new(None);
 
-/// Environment variables Bridge redirects, and the subdirectory each gets.
-///
-/// Two of these are download caches rather than installed trees; see the module
-/// docs on what that does and does not buy.
-///
-/// A variable already set in Bridge's own environment is left alone — an
-/// operator who has pointed `CARGO_TARGET_DIR` somewhere deliberately outranks
-/// this module.
 const REDIRECTED: &[(&str, &str)] = &[
     ("CARGO_TARGET_DIR", "cargo-target"),
     ("BUN_INSTALL_CACHE_DIR", "bun"),
     ("npm_config_cache", "npm"),
 ];
 
-/// Point the cache root at a directory, once, at startup. Mirrors the
-/// registration [`crate::claude_adapter::register_node_compile_cache_root`] and
-/// [`crate::process_ledger::register_ledger_root`] use: the spawn sites are deep
-/// in adapter code that has no route to the data directory.
 pub fn register_root(root: impl Into<PathBuf>) {
     *BUILD_CACHE_ROOT
         .write()
@@ -85,20 +24,10 @@ fn root() -> Option<PathBuf> {
         .clone()
 }
 
-/// The cache directory for whichever repository `cwd` belongs to, or `None` when
-/// no repository can be resolved — a scratch chat with no project gets no cache
-/// rather than sharing a wrong one.
-///
-/// Named from the repository's own directory plus a short digest of its full
-/// path, so two projects that happen to share a basename do not share a cache.
 pub fn repository_cache(cwd: &Path) -> Option<PathBuf> {
     repository_cache_in(&root()?, cwd)
 }
 
-/// [`repository_cache`] against an explicit root. The registered root is process
-/// global, which makes it awkward to reason about and impossible to test in
-/// parallel; every decision this module makes is expressed here, against
-/// arguments, and the global is read only at the edges.
 pub fn repository_cache_in(root: &Path, cwd: &Path) -> Option<PathBuf> {
     let repo = git::main_worktree_root(cwd)?;
     let name = repo
@@ -110,8 +39,6 @@ pub fn repository_cache_in(root: &Path, cwd: &Path) -> Option<PathBuf> {
     Some(root.join(format!("{name}-{}", path_digest(&repo))))
 }
 
-/// Short, stable digest of a path. Only needs to separate distinct repositories,
-/// so a truncated hash reads better in a directory listing than a full one.
 fn path_digest(path: &Path) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
@@ -119,7 +46,6 @@ fn path_digest(path: &Path) -> String {
     format!("{:x}", hasher.finalize())[..12].to_owned()
 }
 
-/// The variables to set for a process working in `cwd`, in order.
 pub fn env_for(cwd: &Path) -> Vec<(&'static str, PathBuf)> {
     let Some(root) = root() else {
         return Vec::new();
@@ -127,12 +53,6 @@ pub fn env_for(cwd: &Path) -> Vec<(&'static str, PathBuf)> {
     variables_in(&root, cwd, |key| std::env::var_os(key).is_some())
 }
 
-/// The decision, as a pure function.
-///
-/// `already_set` is injected rather than read from the process environment so
-/// this can be tested without mutating global state — which, besides being
-/// unsound in a threaded test binary, made concurrently running tests silently
-/// change each other's answers.
 pub fn variables_in(
     root: &Path,
     cwd: &Path,
@@ -148,11 +68,6 @@ pub fn variables_in(
         .collect()
 }
 
-/// Redirect a process's build and package caches out of its worktree.
-///
-/// Returns the cache directory when one was applied, for logging. Directory
-/// creation is best effort: a cache that cannot be created is not worth failing
-/// a session over, and every tool here creates its own directory anyway.
 pub fn apply(command: &mut Command, cwd: &Path) -> Option<PathBuf> {
     apply_in(command, &root()?, cwd, |key| std::env::var_os(key).is_some())
 }
@@ -187,7 +102,6 @@ mod tests {
         );
     }
 
-    /// A repository plus one linked worktree of it.
     fn repo_with_worktree(base: &Path, name: &str) -> (PathBuf, PathBuf) {
         let repo = base.join(name);
         std::fs::create_dir_all(&repo).unwrap();
@@ -215,19 +129,14 @@ mod tests {
         (repo, linked)
     }
 
-    /// Every test works against an explicit root. The registered root is
-    /// process global, so tests that set it would change each other's answers
-    /// as they run in parallel.
     fn root_for(dir: &tempfile::TempDir) -> PathBuf {
         dir.path().join("build-caches")
     }
 
-    /// Nothing is set: the honest default for the pure tests below.
     fn nothing_set(_: &str) -> bool {
         false
     }
 
-    /// The whole point: a second checkout of the same repository starts warm.
     #[test]
     fn the_cache_is_keyed_by_repository_not_by_checkout() {
         let dir = tempfile::tempdir().unwrap();
@@ -249,7 +158,6 @@ mod tests {
         );
     }
 
-    /// Two projects can share a basename; they must not share a cache.
     #[test]
     fn repositories_with_the_same_name_get_separate_caches() {
         let dir = tempfile::tempdir().unwrap();
@@ -300,7 +208,6 @@ mod tests {
         }
     }
 
-    /// An operator who has pointed a cache somewhere deliberately outranks this.
     #[test]
     fn an_operator_set_variable_is_never_overridden() {
         let dir = tempfile::tempdir().unwrap();
@@ -317,9 +224,6 @@ mod tests {
         assert!(keys.contains(&"BUN_INSTALL_CACHE_DIR"), "{keys:?}");
     }
 
-    /// Explicit roots avoid racing other BridgeCore instances in the suite.
-    /// The injected environment covers both a fresh install and a host that
-    /// already sets every cache variable (including Bridge itself).
     #[test]
     fn apply_sets_the_variables_and_creates_the_directories() {
         let dir = tempfile::tempdir().unwrap();

@@ -2,18 +2,9 @@ import { Dialog, DialogPopup } from "@/components/ui/dialog";
 import { ExternalLink, PanelRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
-// Where a GitHub link should open. Bridge can render a pull request, an issue
-// or the repository beside the conversation, and the browser can render all of
-// them — so when both are possible the reader picks, rather than the app
-// deciding for them. This only ever appears for a link the pane could actually
-// show; everything else has one destination and goes straight there.
-
 export type GithubLinkDestinationDialogProps = {
-  /** What the link points at, e.g. "Pull request #341 · Changes". */
   subject: string;
-  /** The repository it belongs to, as `owner/name`. */
   repository: string;
-  /** The full URL, shown so the choice is made against the real target. */
   url: string;
   onOpenInline: () => void;
   onOpenInBrowser: () => void;
@@ -34,9 +25,6 @@ export function GithubLinkDestinationDialog({
       <p className="text-xs text-muted-foreground">Open this in</p>
       <p className="mt-1 text-message font-medium leading-snug text-foreground">{subject}</p>
       <p className="mt-0.5 font-mono text-caption text-muted-foreground">{repository}</p>
-      {/* The URL is the thing being acted on, so it is shown rather than
-        * summarised — a link written by an agent is worth reading before it
-        * is followed. */}
       <p className="mt-3 break-all font-mono text-caption leading-relaxed text-muted-foreground">{url}</p>
 
       <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:justify-end">

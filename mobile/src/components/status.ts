@@ -1,5 +1,3 @@
-// The words for a connection state, a pairing failure and a bad code.
-
 import { t } from '../i18n'
 import type { OfferError } from '../pairing/pairing-offer'
 import type { PairError } from '../pairing/pair'

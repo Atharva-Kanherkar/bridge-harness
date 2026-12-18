@@ -1,11 +1,3 @@
-// `bun run mock-server`: a stand-in Mac for running the app without one.
-//
-// It speaks the real phone link with a fixed development host key, prints a
-// pairing link and its QR code, and keeps paired phones in .mock-mac/ so a
-// restart signs the same phone straight back in. Enter makes a new code.
-//
-//   bun run mock-server [--port 4320] [--host 0.0.0.0]
-
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -31,7 +23,6 @@ function loadDevices(): Record<string, PairedDevice> {
   }
 }
 
-/** Private LAN addresses this machine has, as the Mac's listener offers them. */
 function lanAddresses(): string[] {
   const addresses: string[] = []
   for (const entries of Object.values(networkInterfaces())) {
@@ -57,8 +48,6 @@ const mac = new MockMac({
 })
 
 const server = await serveMockMac(mac, { host, port })
-// The Simulator shares this machine's network, so loopback reaches it; a
-// phone on the same Wi-Fi uses a LAN address.
 const addresses = host === '0.0.0.0' ? [...lanAddresses(), '127.0.0.1'] : [host]
 const endpoints = addresses.slice(0, 8).map((address) => `ws://${address}:${server.port}`)
 

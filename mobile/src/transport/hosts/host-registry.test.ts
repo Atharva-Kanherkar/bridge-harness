@@ -32,7 +32,6 @@ describe('host registry', () => {
     await reach(entry.connection, 'online')
     expect(registry.list().map((host) => host.macName)).toEqual(['Studio'])
 
-    // A fresh launch reads the Keychain.
     entry.connection.stop()
     const relaunched = new HostRegistry(new CredentialStore(keychain), factory)
     await relaunched.load()
@@ -92,7 +91,6 @@ describe('host registry', () => {
     registry.setForeground(true)
     await vi.advanceTimersByTimeAsync(0)
     expect(registry.list().map((host) => host.hostId)).toEqual([credential.hostId])
-    // Loaded once: a later foreground does not start a second supervisor.
     registry.setForeground(false)
     registry.setForeground(true)
     await vi.advanceTimersByTimeAsync(0)

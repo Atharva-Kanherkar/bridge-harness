@@ -1,25 +1,3 @@
-//! The shared lifecycle every harness runs through: prepare, start, send,
-//! resolve the outcome, clean up.
-//!
-//! Bridge supervises six harnesses (Codex, Claude, OpenCode, Cursor, Grok,
-//! Pi). Each already had its launch verbs and its runtime; what was missing is
-//! one shape the host can drive without knowing which harness it is talking
-//! to. Failover is the reason it matters: moving a chat that hit a usage limit
-//! to another harness needs the host to ask "what can you do", "could you take
-//! this launch", "how did that turn end" and "let go of that session" in the
-//! same words for every harness. `docs/harness-lifecycle.md` describes the
-//! contract; this module holds its types.
-//!
-//! Ownership is fixed in one direction. The host decides authority (write
-//! mode, read-only sandbox, briefing, account), runs every gate and owns every
-//! approval. A [`PreparedLaunch`] is built only here, after the gates pass,
-//! and nothing outside this module can change it: an adapter reads it, may
-//! refuse it, and never widens it.
-//!
-//! The stages are default methods on [`HarnessAdapter`], each delegating to
-//! the behaviour Bridge had before the contract existed, so a harness that
-//! overrides none of them behaves exactly as it did.
-
 use crate::{
     adapters::{
         self, AdapterRuntime, HarnessAdapter, ResumeRequest, ShutdownReason, StartRequest,
@@ -40,41 +18,20 @@ use bridge_protocol::messages::{ProviderFailure, ProviderFailureCategory, TurnIm
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-/// What the host may rely on from one harness.
-///
-/// Advertised by the harness, read by the host: failover filters candidates
-/// on it, and nothing here grants authority. A harness that says it enforces
-/// a sandbox mode still goes through the host's sandbox gate on every launch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostCapabilities {
-    /// Can reopen a stored provider session in place.
     pub native_resume: bool,
-    /// Can fork a stored provider session into a new one.
     pub native_fork: bool,
-    /// Has a compaction command of its own.
     pub native_compaction: bool,
-    /// Accepts input into a turn that is still running.
     pub steering: bool,
-    /// `Some(true)` when every session of this harness takes image
-    /// attachments; `None` when a session states it at its handshake, and
-    /// only the live runtime's `supports_images` can answer.
     pub images: Option<bool>,
-    /// Can run an orchestrator briefing under its runtime policy.
     pub briefings: bool,
-    /// Routes permission requests to the host for an answer.
     pub approvals: bool,
-    /// The sandbox modes this harness can enforce.
     pub sandbox_modes: Vec<SandboxMode>,
-    /// Its failures carry machine-readable codes that
-    /// [`provider_failure::classify`] reads before the wording.
     pub typed_failure_codes: bool,
 }
 
 impl HostCapabilities {
-    /// The capabilities a harness has by what it already declares: its
-    /// descriptor and its `supports_native_*` answers. This is the default
-    /// every harness gets; an adapter overrides
-    /// [`HarnessAdapter::host_capabilities`] only to state more than that.
     pub fn derive(
         descriptor: &AdapterDescriptor,
         native_resume: bool,
@@ -83,7 +40,6 @@ impl HostCapabilities {
     ) -> Self {
         let has = |name: &str| descriptor.capabilities.iter().any(|value| value == name);
         let sandbox_modes = if descriptor.sandbox_modes.is_empty() {
-            // An empty list is "every mode" to `supports_sandbox`.
             SandboxMode::ALL.to_vec()
         } else {
             descriptor.sandbox_modes.clone()
@@ -106,31 +62,17 @@ impl HostCapabilities {
     }
 }
 
-/// Which of the seven launch verbs a launch uses.
 #[derive(Debug, Clone, Copy)]
 pub enum LaunchKind<'a> {
-    /// A plain start. Runs as a chat start with no tool launch, as
-    /// `AdapterRegistry::start` always has.
     Start,
-    /// An interactive chat, with its tool launch beside the request.
     Chat { tools: Option<&'a ToolLaunch> },
-    /// Reopen a stored provider session.
     Resume,
-    /// Reopen an interactive chat, with its tool launch.
     ResumeChat { tools: Option<&'a ToolLaunch> },
-    /// A hidden, read-only PR reviewer.
     Reviewer,
-    /// A text completion with no workspace tools.
     Completion,
-    /// A personal-app courier that may ask for exactly one MCP tool.
     AppCourier { permission: &'a str, server: &'a str },
 }
 
-/// A launch the host wants to make, before any gate has run.
-///
-/// Built through one constructor per verb, so the verb and its request always
-/// agree. Reuses [`StartRequest`] and [`ResumeRequest`] rather than restating
-/// their fields.
 #[derive(Debug, Clone, Copy)]
 pub struct LaunchPlan<'a> {
     repr: Plan<'a>,
@@ -182,8 +124,6 @@ impl<'a> LaunchPlan<'a> {
         }
     }
 
-    /// The launch as a start: a resume's every start field, the Bridge
-    /// session included.
     pub fn start_request(&self) -> StartRequest<'a> {
         match self.repr {
             Plan::Start(request)
@@ -195,7 +135,6 @@ impl<'a> LaunchPlan<'a> {
         }
     }
 
-    /// The resume request, for the two resume verbs.
     pub fn resume_request(&self) -> Option<ResumeRequest<'a>> {
         match self.repr {
             Plan::Resume(request) | Plan::ResumeChat(request, _) => Some(request),
@@ -208,8 +147,6 @@ impl<'a> LaunchPlan<'a> {
     }
 }
 
-/// The authority a launch carries. Decided by the host; an adapter reads it
-/// and never changes it.
 #[derive(Debug, Clone, Copy)]
 pub struct LaunchAuthority<'a> {
     pub write_mode: Option<WriteMode>,
@@ -229,8 +166,6 @@ impl<'a> LaunchAuthority<'a> {
     }
 }
 
-/// Equal when the write mode is equal and each reference is the very object
-/// the host prepared, not merely an equal-looking one.
 impl PartialEq for LaunchAuthority<'_> {
     fn eq(&self, other: &Self) -> bool {
         fn same<T>(a: Option<&T>, b: Option<&T>) -> bool {
@@ -249,19 +184,6 @@ impl PartialEq for LaunchAuthority<'_> {
 
 impl Eq for LaunchAuthority<'_> {}
 
-/// A launch that passed the host's gates.
-///
-/// Only [`crate::adapters::AdapterRegistry::prepare`] makes one. Its fields
-/// are private and it has no setters, so an adapter handed one in
-/// [`HarnessAdapter::prepare`] can read it and refuse it, never widen it.
-/// The effort and speed may differ from the plan: the host drops a choice the
-/// model does not list, which only ever narrows.
-///
-/// ```compile_fail
-/// fn widen(launch: &mut bridge_core::harness_lifecycle::PreparedLaunch<'_>) {
-///     launch.plan = bridge_core::harness_lifecycle::LaunchPlan::start(launch.start_request());
-/// }
-/// ```
 #[derive(Debug)]
 pub struct PreparedLaunch<'a> {
     adapter_id: String,
@@ -276,14 +198,12 @@ impl<'a> PreparedLaunch<'a> {
     pub fn kind(&self) -> LaunchKind<'a> {
         self.plan.kind()
     }
-    /// The descriptor the gates were run against.
     pub fn descriptor(&self) -> &AdapterDescriptor {
         &self.descriptor
     }
     pub fn authority(&self) -> LaunchAuthority<'a> {
         self.plan.authority()
     }
-    /// A copy of the start fields. Changing the copy changes nothing here.
     pub fn start_request(&self) -> StartRequest<'a> {
         self.plan.start_request()
     }
@@ -292,10 +212,6 @@ impl<'a> PreparedLaunch<'a> {
     }
 }
 
-/// The host gates for one launch, as `AdapterRegistry` has always run them,
-/// verb by verb. No provider process is started and no session is touched;
-/// a descriptor read and the cached `supports_native_*` probes are all an
-/// adapter is asked for.
 pub(crate) fn prepare_launch<'a>(
     id: &str,
     adapter: &dyn HarnessAdapter,
@@ -335,13 +251,9 @@ pub(crate) fn prepare_launch<'a>(
                     adapters::validate_start_compatibility(&descriptor, request)?;
                     narrow_effort_and_speed(&descriptor, request);
                 }
-                // The reviewer and completion defaults check compatibility
-                // inside the adapter, where an override (OpenCode) can apply
-                // its own rule.
                 Plan::Reviewer(request) | Plan::Completion(request) => {
                     narrow_effort_and_speed(&descriptor, request);
                 }
-                // A courier keeps its request as given.
                 Plan::AppCourier(..) | Plan::Resume(_) | Plan::ResumeChat(..) => {}
             }
             descriptor
@@ -359,12 +271,6 @@ fn narrow_effort_and_speed(descriptor: &AdapterDescriptor, request: &mut StartRe
     request.speed = adapters::supported_model_speed(descriptor, request.model, request.speed);
 }
 
-/// The start stage: hand a prepared launch to the adapter verb it names.
-///
-/// A plain resume must come back on the session it asked for. Anything else
-/// would carry the chat on in another conversation: stop it, and let the
-/// caller's fallback restore from Bridge's own history. A fork gets a new id
-/// by design, and an empty id is one reported later.
 pub(crate) fn start_prepared(
     adapter: &dyn HarnessAdapter,
     launch: PreparedLaunch<'_>,
@@ -394,7 +300,6 @@ pub(crate) fn start_prepared(
     Ok(started)
 }
 
-/// One user turn, as the send stage receives it.
 #[derive(Debug, Clone, Copy)]
 pub struct TurnInput<'a> {
     pub text: &'a str,
@@ -408,9 +313,6 @@ impl<'a> TurnInput<'a> {
     }
 }
 
-/// The send stage as it was before the contract: images through
-/// `send_turn_with_images`, trusted context through `send_turn_with_context`,
-/// plain text through `send_turn`.
 pub fn send_default(runtime: &dyn AdapterRuntime, input: TurnInput<'_>) -> Result<(), BridgeError> {
     if !input.images.is_empty() {
         runtime.send_turn_with_images(input.text, input.context, input.images)
@@ -421,8 +323,6 @@ pub fn send_default(runtime: &dyn AdapterRuntime, input: TurnInput<'_>) -> Resul
     }
 }
 
-/// The cleanup stage as it was before the contract: drop the normalization
-/// state kept for the session, then stop the process.
 pub fn cleanup_default<A: HarnessAdapter + ?Sized>(
     adapter: &A,
     runtime: &mut dyn AdapterRuntime,
@@ -435,32 +335,22 @@ pub fn cleanup_default<A: HarnessAdapter + ?Sized>(
     runtime.stop(reason);
 }
 
-/// The event or exit that ended a turn, as the host hands it to
-/// [`HarnessAdapter::resolve_outcome`].
 #[derive(Debug, Clone)]
 pub enum TerminalSignal<'a> {
-    /// A `turn.completed` event. `failure` is present when the status says
-    /// the turn failed.
     TurnCompleted {
         status: Option<&'a str>,
         data: &'a Value,
         failure: Option<ProviderFailure>,
     },
-    /// An `error` event that ended the turn, with its failure class.
     Error {
         text: Option<&'a str>,
         data: &'a Value,
         failure: ProviderFailure,
     },
-    /// The provider process went away before it said how the turn ended.
     ProcessExited { context: Option<&'a str> },
 }
 
 impl<'a> TerminalSignal<'a> {
-    /// The signal a normalized event carries, if it ends a turn. An `error`
-    /// ends one when its status is `failed` or absent, as `live_turn` reads
-    /// it. The failure class is the one the registry stamped on the event
-    /// (`data.failure`), or a fresh classification when nothing stamped it.
     pub fn from_event(adapter_id: &str, event: &'a NormalizedEvent) -> Option<Self> {
         match event.kind.as_str() {
             "error" if event.status.as_deref().unwrap_or("failed") == "failed" => Some(Self::error(
@@ -494,47 +384,30 @@ fn stamped_or_classified(adapter_id: &str, text: Option<&str>, data: &Value) -> 
         .unwrap_or_else(|| provider_failure::classify(adapter_id, text, data))
 }
 
-/// How a turn ended, in words the host can act on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnOutcome {
     Completed,
     Interrupted,
     Failed(ProviderFailure),
-    /// The provider said the account or the service is out.
     LimitReached {
         kind: LimitKind,
         reset_at: Option<DateTime<Utc>>,
-        /// The matched phrase, for the cooldown reason and the ledger.
         signal: String,
     },
-    /// The provider's own safety decision. Never retried, never rerouted.
     SafetyBlock(ProviderFailure),
     ProcessExited,
 }
 
 impl TurnOutcome {
-    /// Whether the host may move this chat to another harness on its own.
-    ///
-    /// Only a usage limit qualifies. A capacity limit clears in seconds and
-    /// is the provider's in-place retry to make, which is why
-    /// `limit_recovery::plan` ignores it too. A safety block is the
-    /// provider's decision and is never routed around.
     pub fn failover_eligible(&self) -> bool {
         matches!(self, Self::LimitReached { kind: LimitKind::Usage, .. })
     }
 }
 
-/// The resolve stage every harness gets: the limit
-/// [`provider_limit::detect_from_failure`] reads from the signal's failure
-/// class (the one the registry stamped on `data.failure`) and then the
-/// provider's wording, then a safety block, then the failure class. A safety
-/// block or a typed non-limit code never reads as a limit, so neither can
-/// reach cooldown or recovery.
 pub fn resolve_default(signal: &TerminalSignal<'_>) -> TurnOutcome {
     resolve_default_at(signal, Utc::now())
 }
 
-/// [`resolve_default`] with an explicit "now", for reset parsing in tests.
 pub fn resolve_default_at(signal: &TerminalSignal<'_>, now: DateTime<Utc>) -> TurnOutcome {
     match signal {
         TerminalSignal::Error { text, failure, .. } => {
@@ -567,15 +440,6 @@ pub fn resolve_default_at(signal: &TerminalSignal<'_>, now: DateTime<Utc>) -> Tu
     }
 }
 
-/// The resolve stage for a harness whose failures carry a typed limit code.
-///
-/// The default reading comes first, and a limit it finds stands as it is:
-/// same kind, reset and phrase. Only when it finds none does `typed_limit`,
-/// the harness's own reading of the failure class, get a say: a limit it
-/// names keeps that kind, and takes its reset and phrase from the wording
-/// when the wording states them. So a typed code can add a limit the default
-/// missed, and never drops one or changes its kind. A safety block is never
-/// read as a limit.
 pub fn resolve_with_typed_limit_at(
     signal: &TerminalSignal<'_>,
     now: DateTime<Utc>,
@@ -601,8 +465,6 @@ pub fn resolve_with_typed_limit_at(
     default
 }
 
-/// The phrase a typed limit is recorded under when the wording names none:
-/// the same words `provider_limit::detect` reports for each kind.
 fn typed_limit_signal(kind: LimitKind) -> &'static str {
     match kind {
         LimitKind::Usage => "usage limit",
@@ -628,8 +490,6 @@ mod tests {
 
     type Calls = Arc<Mutex<Vec<String>>>;
 
-    /// What a launch verb was handed, by identity: the write mode, and the
-    /// address of each authority object.
     type Seen = (Option<WriteMode>, usize, usize, usize);
 
     fn address<T>(value: Option<&T>) -> usize {
@@ -640,8 +500,6 @@ mod tests {
         (request.write_mode, address(request.read_only_sandbox), address(request.briefing), address(request.account))
     }
 
-    /// A harness that records every stage it is asked for and starts nothing:
-    /// each launch verb records its call and fails before any process.
     struct Recording {
         calls: Calls,
         seen: Arc<Mutex<Vec<Seen>>>,
@@ -685,8 +543,6 @@ mod tests {
         fn descriptor(&self) -> AdapterDescriptor {
             AdapterDescriptor {
                 sandbox_modes: self.sandbox_modes.clone(),
-                // An id every credential policy lets through, so a parallel
-                // test that restricts the policy cannot refuse this one.
                 id: "claude".into(),
                 label: "Recorder".into(),
                 available: self.available,
@@ -729,7 +585,6 @@ mod tests {
         }
         fn prepare(&self, launch: &PreparedLaunch<'_>) -> Result<(), BridgeError> {
             self.calls.lock().unwrap().push("prepare".into());
-            // All an adapter can do with a prepared launch is read it.
             assert_eq!(launch.authority(), LaunchAuthority::of(&launch.start_request()));
             assert_eq!(launch.descriptor().label, "Recorder");
             match self.refuse {
@@ -839,7 +694,6 @@ mod tests {
             assert_eq!(out, expected, "authority out equals authority in for {:?}", plan.kind());
         }
         assert_eq!(handed.lock().unwrap().len(), 7);
-        // A changed copy of the request changes nothing the host holds.
         let prepared = registry.prepare("claude", LaunchPlan::start(start_request(Some(WriteMode::ReadOnly), None))).unwrap();
         let mut copy = prepared.start_request();
         copy.write_mode = Some(WriteMode::Full);
@@ -965,7 +819,6 @@ mod tests {
         let (registry, _, _) = registered_with(Recording::new());
         let prepared = registry.prepare("claude", LaunchPlan::chat(start_request(None, None), None)).unwrap();
         assert_eq!((prepared.start_request().effort, prepared.start_request().speed), (None, None));
-        // A courier keeps its request as given, as it always has.
         let courier = registry.prepare("claude", LaunchPlan::app_courier(start_request(None, None), "read", "notion")).unwrap();
         assert_eq!(courier.start_request().effort, Some("high"));
         assert!(matches!(courier.kind(), LaunchKind::AppCourier { permission: "read", server: "notion" }));
@@ -1003,8 +856,6 @@ mod tests {
 
     #[test]
     fn the_default_reading_finds_codex_and_claude_limits_and_their_reset() {
-        // The frame provider_limit's tests recorded, on the user's wall clock.
-        // A typed class names the limit by its code; the words give the reset.
         let codex_text = "You've hit your usage limit. Try again at Sep 7th, 11:35 AM.";
         let data = codex_error("usageLimitExceeded", codex_text);
         let outcome = resolve_default_at(&TerminalSignal::error("codex", Some(codex_text), &data), now());
@@ -1012,18 +863,15 @@ mod tests {
         assert_eq!(outcome, TurnOutcome::LimitReached { kind: LimitKind::Usage, reset_at: reset, signal: "usageLimitExceeded".into() });
         assert!(outcome.failover_eligible());
 
-        // With no typed class, the words alone.
         let outcome = resolve_default_at(&TerminalSignal::error("cursor", Some(codex_text), &json!({})), now());
         assert_eq!(outcome, TurnOutcome::LimitReached { kind: LimitKind::Usage, reset_at: reset, signal: "usage limit".into() });
 
-        // Claude states its reset as an epoch.
         let reset = Utc.with_ymd_and_hms(2026, 9, 6, 15, 0, 0).unwrap();
         let claude_text = format!("{{\"type\":\"rate_limit_error\",\"message\":\"usage limit reached\",\"resets_at\":{}}}", reset.timestamp());
         let data = json!({"apiError": {"error": "rate_limit"}});
         let outcome = resolve_default_at(&TerminalSignal::error("claude", Some(&claude_text), &data), now());
         assert!(matches!(outcome, TurnOutcome::LimitReached { kind: LimitKind::Usage, reset_at: Some(at), .. } if at == reset), "{outcome:?}");
 
-        // A capacity frame is a limit, but not one to fail over on.
         let data = json!({"apiError": {"error": "overloaded"}});
         let outcome = resolve_default_at(&TerminalSignal::error("claude", Some("API Error: overloaded"), &data), now());
         assert!(matches!(outcome, TurnOutcome::LimitReached { kind: LimitKind::Capacity, .. }), "{outcome:?}");
@@ -1038,12 +886,10 @@ mod tests {
         assert!(matches!(&outcome, TurnOutcome::SafetyBlock(failure) if failure.reason.as_deref() == Some("cyber")), "{outcome:?}");
         assert!(!outcome.failover_eligible());
 
-        // The class the registry stamped wins, as live_turn reads it today.
         let stamped = json!({"failure": serde_json::to_value(failure(ProviderFailureCategory::SafetyBlock)).unwrap()});
         let outcome = resolve_default_at(&TerminalSignal::error("cursor", Some("usage limit reached"), &stamped), now());
         assert!(matches!(outcome, TurnOutcome::SafetyBlock(_)), "{outcome:?}");
 
-        // A failed turn whose class is a block is a block too.
         let data = json!({"turn": {"status": "failed", "error": {"message": "Blocked.", "codexErrorInfo": "cyberPolicy"}}});
         let event = agent::NormalizedEvent { kind: "turn.completed".into(), item_id: None, role: None, status: Some("failed".into()), title: None, text: None, data };
         let outcome = resolve_default_at(&TerminalSignal::from_event("codex", &event).unwrap(), now());
@@ -1060,16 +906,12 @@ mod tests {
 
     #[test]
     fn codex_reads_its_limit_from_codex_error_info() {
-        // The frame provider_limit's tests recorded: the code says usage, the
-        // words carry the reset, on the user's wall clock.
         let text = "You've hit your usage limit. Try again at Sep 7th, 11:35 AM.";
         let outcome = codex_native(text, &codex_error("usageLimitExceeded", text));
         let reset = Local.with_ymd_and_hms(2026, 9, 7, 11, 35, 0).single().map(|at| at.with_timezone(&Utc));
         assert_eq!(outcome, TurnOutcome::LimitReached { kind: LimitKind::Usage, reset_at: reset, signal: "usageLimitExceeded".into() });
         assert!(outcome.failover_eligible());
 
-        // The code alone is enough, and the default reading agrees: it reads
-        // the typed class before the words.
         let text = "Upgrade to Pro to keep going.";
         let data = codex_error("usageLimitExceeded", text);
         let outcome = codex_native(text, &data);
@@ -1077,18 +919,13 @@ mod tests {
         assert!(outcome.failover_eligible());
         assert_eq!(resolve_default_at(&TerminalSignal::error("codex", Some(text), &data), now()), outcome);
 
-        // A failed turn/completed carries the same code under `turn.error`.
         let data = json!({"turn": {"status": "failed", "error": {"message": text, "codexErrorInfo": "usageLimitExceeded"}}});
         assert!(matches!(codex_native(text, &data), TurnOutcome::LimitReached { kind: LimitKind::Usage, .. }));
 
-        // Busy for everyone: a limit, never a reason to fail over.
         let outcome = codex_native("Codex is busy right now.", &codex_error("serverOverloaded", "Codex is busy right now."));
         assert_eq!(outcome, TurnOutcome::LimitReached { kind: LimitKind::Capacity, reset_at: None, signal: "serverOverloaded".into() });
         assert!(!outcome.failover_eligible());
 
-        // A session budget is classed a usage limit, and the typed reading
-        // `provider_limit::detect_from_failure` gives it is the one the host
-        // has always acted on, so the resolve stage reads it the same way.
         let text = "This session reached its budget.";
         let outcome = codex_native(text, &codex_error("sessionBudgetExceeded", text));
         assert_eq!(outcome, TurnOutcome::LimitReached { kind: LimitKind::Usage, reset_at: None, signal: "sessionBudgetExceeded".into() });
@@ -1096,31 +933,24 @@ mod tests {
 
     #[test]
     fn claude_reads_its_limit_from_the_api_error_code() {
-        // The recorded session banner, on the synthetic message's
-        // `rate_limit` code. The reset names its own zone.
         let text = "You've hit your session limit · resets 6:20pm (Asia/Calcutta)";
         let outcome = claude_native(text, &json!({"apiError": {"error": "rate_limit", "text": text}}));
         let reset = Utc.with_ymd_and_hms(2026, 9, 6, 12, 50, 0).unwrap();
         assert_eq!(outcome, TurnOutcome::LimitReached { kind: LimitKind::Usage, reset_at: Some(reset), signal: "rate_limit".into() });
         assert!(outcome.failover_eligible());
 
-        // The epoch form of the reset, from the recorded frames.
         let text = "Claude usage limit reached|1788724800";
         let outcome = claude_native(text, &json!({"apiError": {"error": "rate_limit"}}));
         let reset = Utc.timestamp_opt(1_788_724_800, 0).single();
         assert!(matches!(outcome, TurnOutcome::LimitReached { kind: LimitKind::Usage, reset_at, .. } if reset_at == reset), "{outcome:?}");
 
-        // Overloaded is a capacity limit, not one to fail over on.
         let outcome = claude_native("API Error: The service is busy.", &json!({"apiError": {"error": "overloaded"}}));
         assert_eq!(outcome, TurnOutcome::LimitReached { kind: LimitKind::Capacity, reset_at: None, signal: "overloaded".into() });
         assert!(!outcome.failover_eligible());
 
-        // Out of credit is a billing matter: no wait or switch cures it.
         let outcome = claude_native("Credit balance is too low", &json!({"apiError": {"error": "billing_error"}}));
         assert!(matches!(outcome, TurnOutcome::Failed(_)), "{outcome:?}");
 
-        // A throttle the code does not call spent gets the default reading,
-        // so a typed code never drops a limit the words state.
         let text = "API Error: Request rejected (429) · too many requests";
         let data = json!({"apiError": {"error": "rate_limit"}});
         assert_eq!(claude_native(text, &data), resolve_default_at(&TerminalSignal::error("claude", Some(text), &data), now()));
@@ -1144,8 +974,6 @@ mod tests {
         serde_json::from_str(include_str!("../../../testing/fixtures/limit-recovery/frames.json")).unwrap()
     }
 
-    /// The recorded limit frames, and the strings the `provider_limit`,
-    /// `provider_failure` and lifecycle tests read.
     fn equivalence_texts() -> Vec<String> {
         let mut texts: Vec<String> = limit_corpus()["cases"]
             .as_array()
@@ -1197,8 +1025,6 @@ mod tests {
         texts
     }
 
-    /// Error `data` shapes: none, Codex and Claude typed codes, and failure
-    /// classes stamped by hand.
     fn equivalence_shapes() -> Vec<Box<dyn Fn(&str) -> Value>> {
         let stamped = |category: &str, code: Option<&str>, reason: Option<&str>, source: &str| {
             json!({"failure": {"category": category, "code": code, "reason": reason, "retryable": false, "source": source}})
@@ -1230,11 +1056,6 @@ mod tests {
         shapes
     }
 
-    /// The resolve stage never drops a limit `provider_limit::detect_event`
-    /// reads off an error frame, nor changes its kind, reset or phrase. The
-    /// frames are stamped first, as the registry stamps every error event
-    /// before the host sees it. Only Codex and Claude may add a limit the
-    /// event reading misses; every other harness reads exactly what it reads.
     #[test]
     fn every_limit_the_event_reading_finds_resolves_to_the_same_limit() {
         let corpus_now: DateTime<Utc> = limit_corpus()["now"].as_str().unwrap().parse().unwrap();
@@ -1295,7 +1116,6 @@ mod tests {
         let data = json!({"apiError": {"error": "overloaded"}});
         let signal = TerminalSignal::error("claude", Some("busy"), &data);
         assert!(matches!(registry.resolve_outcome("claude", &signal), TurnOutcome::LimitReached { kind: LimitKind::Capacity, .. }));
-        // A shim harness reads the words alone, as it always has.
         for id in ["opencode", "cursor", "grok", "pi", "nobody"] {
             let data = codex_error("usageLimitExceeded", text);
             let signal = TerminalSignal::error(id, Some(text), &data);
@@ -1313,7 +1133,6 @@ mod tests {
         assert_eq!(read(&event("turn.completed", None, None)), Some(TurnOutcome::Completed));
         assert_eq!(read(&event("turn.completed", Some("interrupted"), None)), Some(TurnOutcome::Interrupted));
         assert!(matches!(read(&event("error", None, Some("socket hang up"))), Some(TurnOutcome::Failed(_))));
-        // An error that does not end the turn is not a terminal signal.
         assert_eq!(read(&event("error", Some("retrying"), Some("usage limit"))), None);
         assert_eq!(read(&event("message.completed", None, None)), None);
         assert_eq!(resolve_default(&TerminalSignal::ProcessExited { context: None }), TurnOutcome::ProcessExited);
@@ -1340,7 +1159,6 @@ mod tests {
         assert_eq!(registry.host_capabilities("nobody"), None);
     }
 
-    /// A runtime that records what it was sent and how it was stopped.
     #[derive(Default)]
     struct Runtime {
         calls: Calls,
@@ -1386,4 +1204,3 @@ mod tests {
         assert_eq!(*adapter.calls.lock().unwrap(), ["forget thread-1"], "the session's state is forgotten before the stop");
     }
 }
-

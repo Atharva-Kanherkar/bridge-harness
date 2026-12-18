@@ -3,8 +3,6 @@ import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
 import { SettingsGroup, SettingsRow, Switch } from "./kit";
 
-/** The person's own opt-in for chats using Android devices. Off by default,
- *  on this Mac only, and a chat cannot change it. */
 export function DeviceToolsSetting() {
   const [allowed, setAllowed] = useState<boolean>();
   const [busy, setBusy] = useState(false);

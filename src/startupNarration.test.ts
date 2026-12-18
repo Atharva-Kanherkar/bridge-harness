@@ -44,8 +44,6 @@ describe("computeNarration", () => {
     expect(at.elapsedSeconds).toBe(10);
   });
 
-  // The switch state is Bridge's own activity: it mounts without pending
-  // work, outranks every phase label, and vanishes the moment it is cleared.
   it("narrates a model switch even with no pending work", () => {
     const view = computeNarration({ ...base, hasPendingWork: false, switchingToLabel: "Opus" });
     expect(view.mounted).toBe(true);
@@ -64,8 +62,6 @@ describe("computeNarration", () => {
     expect(at.elapsedSeconds).toBe(10);
   });
 
-  // A compaction is the harness's own work. Nothing is being thought or
-  // streamed while it runs, so the row must stop saying "Thinking".
   it("narrates a compaction as the one thing happening, not as thinking", () => {
     const view = computeNarration({ ...base, compactingSince: 0, latestPhase: "session_open" });
     expect(view.mounted).toBe(true);
@@ -85,8 +81,6 @@ describe("computeNarration", () => {
   });
 
   it("counts a compaction from its own start, not the turn's", () => {
-    // The turn began at 0, the compaction at 100s: an automatic one starts
-    // mid-turn, and must not open claiming it has run for 100s.
     const early = computeNarration({ ...base, compactingSince: 100_000, startedAt: 0, now: 105_000 });
     expect(early.showElapsed).toBe(false);
     const late = computeNarration({ ...base, compactingSince: 100_000, startedAt: 0, now: 112_400 });
@@ -114,9 +108,6 @@ describe("computeNarration", () => {
   });
 
   it("never remounts on hasPendingWork alone once streaming is lingering", () => {
-    // hasPendingWork stays true through the whole lingering window in
-    // practice; this pins that the mount decision comes from the lingering
-    // clock, not from streaming flipping true and false around it.
     const view = computeNarration({ ...base, hasPendingWork: true, streaming: true, streamStartedAt: 500, now: 1200 });
     expect(view.mounted).toBe(true);
   });
@@ -126,11 +117,9 @@ describe("computeNarration", () => {
     expect(view.reducedMotion).toBe(true);
   });
 
-  // Contract: testing/feat-tool-calls-in-chat.md, T6.
   it("stays and says Working while the turn works out of sight, and gives way to a drawn stream", () => {
     const hidden = computeNarration({ ...base, hiddenWork: true, now: 60_000 });
     expect([hidden.mounted, hidden.collapsed, hidden.label, hidden.showElapsed]).toEqual([true, false, "Working", true]);
-    // Prose was drawn and settled, and the turn went back to hidden calls.
     const again = computeNarration({ ...base, hiddenWork: true, streamStartedAt: 1_000, now: 60_000 });
     expect([again.mounted, again.collapsed, again.label]).toEqual([true, false, "Working"]);
     const drawn = computeNarration({ ...base, hiddenWork: true, streaming: true, streamStartedAt: 1_000, now: 60_000 });

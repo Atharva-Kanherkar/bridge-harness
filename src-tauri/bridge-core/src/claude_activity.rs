@@ -1,5 +1,3 @@
-//! Native task activity survives assistant turns. Launcher results and task
-//! results are different facts; only the latter can finish background work.
 use super::{ClaudeToolCall, NormalizedEvent};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -130,7 +128,6 @@ pub(super) fn normalize(
         let mut event = NormalizedEvent::new("tool.progress");
         event.item_id = Some(id.into());
         event.status = Some("inProgress".into());
-        // Do not overwrite the command's title with the tool's generic name.
         event.title =
             (!calls.contains_key(id)).then(|| text(message, "tool_name").unwrap_or("Tool").into());
         event.data = json!({"durationMs": message.get("elapsed_time_seconds").and_then(Value::as_f64).map(|s| (s.max(0.0) * 1000.0) as u64)});
@@ -160,7 +157,6 @@ pub(super) fn normalize(
                 continue;
             };
             let existed = state.tasks.contains_key(id);
-            // Subagents are child sessions, not processes.
             if !existed && text(member, "task_type") == Some("local_agent") {
                 continue;
             }
@@ -168,8 +164,6 @@ pub(super) fn normalize(
                 .tasks
                 .entry(id.into())
                 .or_insert_with(|| Task::new(id));
-            // A late level snapshot must not revive a task whose terminal
-            // notification already arrived. The bookends and level are unordered.
             if matches!(task.status.as_str(), "completed" | "failed" | "stopped") {
                 continue;
             }
@@ -208,8 +202,6 @@ pub(super) fn normalize(
         .tasks
         .get(id)
         .is_some_and(|task| !task.ambient || task.passive);
-    // A resumed task can reuse its id. Its new run must not display the old
-    // run's report, command, progress or duration as current work.
     if subtype == "task_started"
         && state
             .tasks
@@ -292,7 +284,6 @@ fn status_name(status: &str) -> &str {
     }
 }
 
-/// Uses the SDK's structured tool result, never its model-facing prose.
 pub(super) fn launched(
     message: &Value,
     tool_id: &str,
@@ -341,8 +332,6 @@ pub(super) fn launched(
                 .or_else(|| call.command.clone())
                 .unwrap_or_else(|| call.name.clone());
         }
-        // A watch does not mean the model or tests are busy. Its delivered
-        // notifications remain inspectable through the synthetic-message path.
         if call.name == "Monitor" {
             task.passive = true;
         }
@@ -374,8 +363,6 @@ pub(super) fn synthetic_notification(message: &Value) -> Option<NormalizedEvent>
     if output.is_empty() {
         return None;
     }
-    // Monitor delivers a documented task-notification envelope as text. Use
-    // only its output fields for presentation; never infer task status here.
     let body = ["event", "summary"]
         .into_iter()
         .find_map(|tag| {
@@ -408,7 +395,6 @@ mod tests {
     }
     fn task(subtype: &str) -> Value {
         let mut frame = json!({"type":"system","subtype":subtype,"task_id":"tests","tool_use_id":"launcher","description":"Rust tests","is_backgrounded":true});
-        // Only the start names the kind; later bookends inherit it.
         if subtype == "task_started" {
             frame["task_type"] = json!("local_bash");
         }

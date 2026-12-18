@@ -13,10 +13,8 @@ import { SkeletonRows } from "./ui/skeleton";
 
 const LIST_EVERY_MS = 5000;
 
-/** The device each chat had open, so leaving the pane and coming back keeps it. */
 const openIn = new Map<string, DeviceInfo>();
 
-/** Emulator names cannot hold spaces, so people write Pixel_8. */
 export function deviceLabel(device: Pick<DeviceInfo, "name">): string {
   return device.name.replaceAll("_", " ");
 }
@@ -86,8 +84,6 @@ function LiveDevice({ device, visible, onBack, onAttachPicture }: {
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [stopping, setStopping] = useState(false);
-  // Video runs only while it can be seen. The device stays on. Opening one
-  // that is shutting down would start it again.
   useEffect(() => {
     if (!visible || stopping) return;
     let current = true;

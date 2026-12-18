@@ -1,12 +1,5 @@
-// A database as a board: one column per group of the view's grouping, in the
-// planner's order, with its count. Moving a card to another column writes
-// the grouped value (drag, or "Move to…" from the keyboard); the move shows at
-// once and goes back if the write is refused. Cards follow the view's sorts.
-
 import { useMemo, useRef, useState, useLayoutEffect } from "react";
 import { ArrowRightLeft, Plus } from "lucide-react";
-// clsx rather than cn: tailwind-merge does not know the text-ui and
-// text-caption sizes, and drops them beside a text color.
 import { clsx } from "clsx";
 import type { DatabaseGroup, DatabaseRow } from "../../../types";
 import { Floating } from "./Floating";
@@ -22,8 +15,6 @@ import { useResetOnChange } from "../../../useResetOnChange";
 export const GROUP_LIMIT = 50;
 const MOVABLE = new Set(["select", "status", "multiSelect", "checkbox", "kind", "state", "project"]);
 
-/** The first and last day of a date bucket's key: a day, the week from its
- *  Monday, or a month (`YYYY-MM`). */
 export function bucketDays(key: string, bucket: string | null | undefined): [string, string] {
   if (bucket === "month" || key.length === 7) {
     const [year, month] = key.split("-").map(Number);
@@ -33,7 +24,6 @@ export function bucketDays(key: string, bucket: string | null | undefined): [str
   return [key, key];
 }
 
-/** A stored date's bucket key, as the planner buckets it. */
 export function bucketOf(raw: string, bucket: string | null | undefined): string {
   const day = placedDay(raw);
   if (bucket === "month") return day.slice(0, 7);
@@ -41,7 +31,6 @@ export function bucketOf(raw: string, bucket: string | null | undefined): string
   return day;
 }
 
-/** The conditions that pick one group's rows, for its next page. */
 export function groupConditions(column: FieldColumn, key: string, bucket?: string | null): Condition[] {
   if (column.type === "date" || column.type === "created" || column.type === "updated") {
     if (!key) return [{ property: column.id, op: "isEmpty" }];
@@ -53,7 +42,6 @@ export function groupConditions(column: FieldColumn, key: string, bucket?: strin
   return [key ? { property: column.id, op: "is", value: key } : { property: column.id, op: "isEmpty" }];
 }
 
-/** Whether a row sits in group `key`, as the planner buckets it. */
 export function inGroup(column: FieldColumn, key: string, row: DatabaseRow, bucket?: string | null): boolean {
   const value = cellValue(column, row.note, row.values);
   if (column.type === "date" || column.type === "created" || column.type === "updated") {
@@ -65,7 +53,6 @@ export function inGroup(column: FieldColumn, key: string, row: DatabaseRow, buck
   return key ? value === key : value === null || value === undefined || value === "";
 }
 
-/** The value a card takes when moved from group `from` to group `to`. */
 export function movedValue(column: FieldColumn, current: unknown, from: string, to: string): unknown {
   switch (column.type) {
     case "checkbox": return to === "true";
@@ -86,17 +73,13 @@ export function DatabaseBoard({ database, view, query, groups, run, host, onComm
   const [moves, setMoves] = useState<Move[]>([]);
   const [extra, setExtra] = useState<Record<string, { rows: DatabaseRow[]; cursor: string | null }>>({});
   const [dragging, setDragging] = useState<{ row: DatabaseRow; from: string } | null>(null);
-  // One page request per column at a time.
   const [loading, setLoading] = useState<Set<string>>(new Set());
   const inFlight = useRef(new Set<string>());
-  // A fresh answer from the server supersedes local moves and pages, and
-  // starts a new generation: a page asked for before it is dropped.
   const generation = useRef(0);
   useResetOnChange([groups], () => { setMoves([]); setExtra({}); });
   useLayoutEffect(() => { generation.current += 1; }, [groups]);
 
   if (!grouping || !groups) return <p role="status" className="m-0 rounded-lg bg-muted px-3 py-6 text-center text-ui text-muted-foreground">Choose a property to group by</p>;
-  // A date grouping is a bucket of days, which a move cannot write.
   const movable = MOVABLE.has(grouping.type);
 
   const columns: (DatabaseGroup & { cards: DatabaseRow[] })[] = groups.map(group => {
@@ -125,7 +108,6 @@ export function DatabaseBoard({ database, view, query, groups, run, host, onComm
       setLoading(new Set(inFlight.current));
     }
   };
-  /** Rows not already in the column, by id. */
   const unseen = (group: DatabaseGroup, held: DatabaseRow[], rows: DatabaseRow[]) => {
     const ids = new Set([...group.rows, ...held].map(row => row.note.id));
     return rows.filter(row => !ids.has(row.note.id) && ids.add(row.note.id));
@@ -136,8 +118,6 @@ export function DatabaseBoard({ database, view, query, groups, run, host, onComm
     const page = extra[group.key];
     const filter = composeFilter(query.filter, groupConditions(grouping, group.key, query.groupBy?.dateBucket));
     if (filter === null) {
-      // No composed filter fits the planner's limits: the column's rows from
-      // the view's own, all at once.
       const rows = (await readAll(run, { filter: query.filter ?? null, sorts: query.sorts })).filter(row => inGroup(grouping, group.key, row, query.groupBy?.dateBucket));
       if (!current()) return;
       setExtra(current => ({ ...current, [group.key]: { rows: unseen(group, [], rows), cursor: null } }));

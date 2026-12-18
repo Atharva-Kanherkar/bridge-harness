@@ -1,7 +1,3 @@
-// The phone link outside the desktop app (the dev server, component tests):
-// off at first, a listener that binds a second after it is turned on (the
-// save answers before the bind, as bridged's does), and a pairing code that
-// pairs a phone a few seconds after it is shown.
 import { fakeQr } from "./companionMock";
 import type { PhoneDevice, PhoneLinkSettings, PhoneLinkStatus, PhoneOffer } from "./protocol/generated/protocol";
 
@@ -10,7 +6,6 @@ let settings: PhoneLinkSettings = { enabled: false, port: PORT };
 let devices: PhoneDevice[] = [];
 let pairingTimer: ReturnType<typeof setTimeout> | undefined;
 let pendingDeviceId: string | undefined;
-/** When the listener "binds" after being turned on. */
 let boundAt: number | undefined;
 const BIND_DELAY_MS = 1_000;
 

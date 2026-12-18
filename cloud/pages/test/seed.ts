@@ -1,7 +1,6 @@
 import { env } from "cloudflare:workers";
 import { tokenHash } from "../../src/artifact-tokens";
 
-/** Minimal rows for a published artifact, written straight to D1 and R2. */
 let next = 0;
 const id = (prefix: string, length = 24) => `${prefix}${String(++next).padStart(length, "0")}`;
 const now = "2026-12-12T00:00:00.000Z";
@@ -50,11 +49,6 @@ export async function seedArtifact(options: { org?: boolean; policy?: Record<str
   return { artifactId, ownerId, personId, orgId, token, version, bundle };
 }
 
-/**
- * Add an image to the owner's store and, unless `listed` is false, to the
- * artifact and its current version's bundle (`inBundle: false` leaves the
- * bundle alone, as for an image only another version lists).
- */
 export async function seedAsset(seeded: Seeded, options: { mime?: string; listed?: boolean; inBundle?: boolean; status?: "committed" | "pending" } = {}): Promise<string> {
   const sha = hex(++next);
   await env.DB.prepare(
@@ -76,11 +70,6 @@ export async function seedAsset(seeded: Seeded, options: { mime?: string; listed
   return sha;
 }
 
-/**
- * Record another version listing these images (already in the owner's store),
- * as a publish does. It becomes current only with `current: true`; otherwise
- * it stays recorded but unpublished.
- */
 export async function seedVersion(seeded: Seeded, options: { images?: string[]; current?: boolean; markdown?: string } = {}): Promise<string> {
   const version = hex(++next);
   const images = options.images ?? [];
@@ -99,7 +88,6 @@ export async function seedVersion(seeded: Seeded, options: { images?: string[]; 
   return version;
 }
 
-/** A person with no space of their own yet, as a first web sign-in finds them. */
 export async function seedPerson(email?: string): Promise<string> {
   const personId = id("user_", 26);
   await env.DB.prepare("INSERT INTO persons (id, email, name, created_at) VALUES (?1, ?2, 'Cy', ?3)").bind(personId, email ?? `${personId}@example.org`, now).run();
@@ -114,7 +102,6 @@ export async function grant(artifactId: string, personId: string, role: "viewer"
     .run();
 }
 
-/** Make the person a member of the organization's own owner, creating it on first use. */
 export async function joinOrg(orgId: string, personId: string): Promise<void> {
   const ownerId = `own_${orgId.slice(-20).padStart(24, "0")}`;
   await env.DB.batch([
@@ -123,7 +110,6 @@ export async function joinOrg(orgId: string, personId: string): Promise<void> {
   ]);
 }
 
-/** A second published version, kept as history. */
 export async function seedOldVersion(seeded: Seeded): Promise<string> {
   const version = hex(++next);
   await env.PAGES_BUCKET.put(`artifacts/${seeded.artifactId}/versions/${version}.json`, JSON.stringify({ schema: 1, title: "Old", markdown: "old" }));

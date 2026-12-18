@@ -1,8 +1,3 @@
-//! How review jobs run: default and fallback harnesses, the runner's pool
-//! size, and whether findings wait for triage. One record for the account,
-//! stored apart from the reviewer's model and prompt (`reviewer_settings`) so
-//! saving either never touches the other.
-
 use bridge_protocol::messages::{ReviewJobSettings, MAX_CONCURRENT_REVIEWS_RANGE, MAX_REVIEW_WORKTREES_RANGE};
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -11,7 +6,6 @@ use crate::BridgeError;
 const KIND: &str = "review_job_settings";
 const ID: &str = "global";
 
-/// Reviewers one job may ask for: one, or two for a second opinion.
 pub const MAX_REVIEW_HARNESSES: usize = 2;
 
 pub fn load(db: &Connection) -> Result<ReviewJobSettings, BridgeError> {
@@ -25,9 +19,6 @@ pub fn load(db: &Connection) -> Result<ReviewJobSettings, BridgeError> {
     let mut settings: ReviewJobSettings = payload
         .map(|payload| serde_json::from_str(&payload).map_err(|error| BridgeError::Invalid(error.to_string())))
         .unwrap_or_else(|| Ok(ReviewJobSettings::default()))?;
-    // A pair of defaults stored before `second_opinion` existed was valid
-    // then and meant two reviewers. `save` refuses a new pair with it off, so
-    // only such a record has both: it loads as it ran.
     if settings.default_harnesses.len() > 1 && !settings.second_opinion {
         settings.second_opinion = true;
     }
@@ -76,9 +67,6 @@ pub fn save(db: &Connection, settings: &ReviewJobSettings) -> Result<ReviewJobSe
     load(db)
 }
 
-/// A list of harnesses a review job may run on, canonicalized and without
-/// repeats. Cursor Bugbot is refused: it reviews on GitHub, not as a pass.
-/// `label` names the list in errors ("reviewer", "default reviewer", ...).
 pub fn harnesses(ids: &[String], label: &str) -> Result<Vec<String>, BridgeError> {
     let mut harnesses: Vec<String> = Vec::new();
     for id in ids {
@@ -169,7 +157,6 @@ mod tests {
     fn a_stored_pair_from_before_second_opinion_still_loads_and_saves() {
         let (_scratch, db) = db();
         save(&db, &ReviewJobSettings::default()).unwrap();
-        // Valid when it was stored: the field did not exist yet.
         db.execute(
             "UPDATE configuration_entries SET payload=?1 WHERE kind=?2",
             params![r#"{"defaultHarnesses":["claude","codex"],"maxConcurrentReviews":2}"#, KIND],
@@ -178,7 +165,6 @@ mod tests {
         let loaded = load(&db).unwrap();
         assert!(loaded.second_opinion, "the pair meant two reviewers");
         assert_eq!(loaded.default_harnesses, ["claude", "codex"]);
-        // What the form sends when the person changes something unrelated.
         let saved = save(&db, &ReviewJobSettings { max_concurrent_reviews: 3, ..loaded }).unwrap();
         assert_eq!(saved.max_concurrent_reviews, 3);
         assert!(saved.second_opinion);
@@ -194,7 +180,6 @@ mod tests {
         let on = ReviewJobSettings { auto_review: wire::ReviewAutoMode::Mine, skip_draft_prs: false, incremental: true, ..Default::default() };
         assert_eq!(save(&db, &on).unwrap(), on);
         assert_eq!(load(&db).unwrap(), on);
-        // A record from before these fields loads them off.
         db.execute("UPDATE configuration_entries SET payload=?1 WHERE kind=?2", params![r#"{"postMode":"auto"}"#, KIND]).unwrap();
         let old = load(&db).unwrap();
         assert_eq!((old.auto_review, old.skip_draft_prs, old.incremental), (wire::ReviewAutoMode::Off, true, false));
@@ -240,7 +225,6 @@ mod tests {
             },
         )
         .unwrap();
-        // What the existing reviewer form sends: only the two fields it edits.
         let mut reviewer = ReviewerSettings { system_prompt: "Only security, PR {number}.".into(), ..Default::default() };
         reviewer
             .harnesses

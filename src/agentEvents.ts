@@ -9,11 +9,6 @@ const ADDITIVE_DELTAS = new Set([
 ]);
 const REPLACEABLE_SNAPSHOTS = new Set(["tool.progress"]);
 
-// The item cap alone bounded nothing: one merged command-output item could
-// grow without limit. Merged text keeps its tail — the end of a stream is
-// what the user is watching — and the batch as a whole keeps the newest
-// events that fit the total text budget. Durable history is unaffected; these
-// are the live, transient frames only.
 export const MAX_MERGED_EVENT_TEXT = 256_000;
 export const MAX_TOTAL_EVENT_TEXT = 2_000_000;
 export const MAX_TOTAL_EVENT_BYTES = 8 * 1024 * 1024;
@@ -52,15 +47,9 @@ function clearItemMergeIndexes(indexes: Map<string, number>, event: AgentEvent):
 
 export function appendAgentEventBatch(current: AgentEvent[], incoming: AgentEvent[], limit = 2_000): AgentEvent[] {
   if (!incoming.length) return current;
-  // Only positive ids identify durable events. Every transient provider frame
-  // deliberately has id=0, so treating it as globally unique discarded all
-  // but the first live item across every session.
   const ids = new Set(current.map(durableKey).filter((key): key is string => key !== undefined));
   const next = [...current];
   const mergeIndexes = new Map<string, number>();
-  // A transient frame is anchored to the newest durable sequence of its own
-  // session. One shared "last durable" anchored a delta to whichever session
-  // spoke last, and a replayed batch of older frames would pull it backwards.
   const newestDurable = new Map<string, number>();
   const noteDurable = (event: AgentEvent) => {
     if (event.sequence > 0) newestDurable.set(event.sessionId, Math.max(newestDurable.get(event.sessionId) ?? 0, event.sequence));
@@ -90,8 +79,6 @@ export function appendAgentEventBatch(current: AgentEvent[], incoming: AgentEven
         data: { ...previous.data, ...event.data },
         causalAnchor: previous.causalAnchor,
       };
-      // A merge is new activity. Move it to the tail so positional eviction
-      // removes the least-recently-touched item, not an actively updating one.
       next.splice(mergeIndex, 1);
       for (const [indexedKey, indexedPosition] of mergeIndexes) {
         if (indexedPosition > mergeIndex) mergeIndexes.set(indexedKey, indexedPosition - 1);
@@ -100,8 +87,6 @@ export function appendAgentEventBatch(current: AgentEvent[], incoming: AgentEven
       mergeIndexes.set(key, next.length - 1);
     } else {
       if (!key) clearItemMergeIndexes(mergeIndexes, event);
-      // Terminal/durable items keep their complete text. Only transient text
-      // that can accumulate between terminals needs the per-item live cap.
       const stamped = key && event.sequence <= 0 && lastDurableSeq !== undefined
         ? { ...event, causalAnchor: lastDurableSeq }
         : event;
@@ -120,9 +105,6 @@ export function appendAgentEventBatch(current: AgentEvent[], incoming: AgentEven
   return bounded;
 }
 
-/** Bounded pre-render accumulation. Calling this from the event listener keeps
- * a provider burst compact even when the browser cannot run the flush timer
- * promptly; React still receives a single batch update. */
 export function queueAgentEvent(current: AgentEvent[], incoming: AgentEvent): AgentEvent[] {
   return appendAgentEventBatch(current, [incoming], MAX_PENDING_AGENT_EVENTS);
 }

@@ -37,7 +37,6 @@ describe("reviewBadge", () => {
   it("falls back to the folder, labelled as such, when the chat cannot be measured", () => {
     const fresh = chat({ available: false, unavailableReason: "no_turns", changes: null, turns: 0 });
     expect(reviewBadge(fresh, true, folder)).toEqual({ scope: "folder", files: 1817, additions: 291222, deletions: 37 });
-    // An older daemon without the method: the poll failed, so nothing came back.
     expect(reviewBadge(undefined, true, folder)?.scope).toBe("folder");
     expect(reviewBadge(undefined, true, { dirtyFiles: 0, additions: 0, deletions: 0 })).toBeNull();
   });

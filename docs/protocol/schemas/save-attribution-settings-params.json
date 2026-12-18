@@ -5,7 +5,6 @@
   "definitions": {
     "AttributionSettings": {
       "additionalProperties": false,
-      "description": "Global toggle for hiding AI attribution in model-generated git and GitHub text. One record, not per workspace. When `hide_ai_attribution` is true, Bridge prepends a strict no-attribution rule to every prompt.",
       "properties": {
         "hideAiAttribution": {
           "default": false,

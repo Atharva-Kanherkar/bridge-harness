@@ -1,11 +1,3 @@
-// The storage agent's one way to change the disk: a ```storage-plan block it
-// writes into a reply, drawn here as a card the person approves. Paths go
-// through Bridge's own Trash mover (which refuses system folders, keychains,
-// and Bridge's data); commands go back to the agent as an explicit approval.
-//
-// Inside the Storage page the card can act. Anywhere else (the chat opened as
-// a full conversation) it is a read-only record of what was proposed.
-
 import { createContext, useContext, useMemo, useState } from "react";
 import { Check, FolderOpen, MousePointerClick, Terminal, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -16,31 +8,21 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 
-/** What the Storage page lends a plan card. */
 export interface StorageAgentHost {
   home: string | undefined;
   busy: boolean;
-  /** Paths already moved to the Trash this visit, so a re-drawn card stays honest. */
   trashed: ReadonlySet<string>;
-  /** Move to the Trash; resolves with a one-line outcome. */
   trash: (items: StoragePlanItem[]) => Promise<string>;
-  /** Add to the page's selection. */
   select: (items: StoragePlanItem[]) => void;
-  /** Show an item's folder in the explorer. */
   reveal: (path: string) => void;
-  /** Send a message to the storage agent. */
   reply: (text: string) => void;
 }
 
 export const StorageAgentContext = createContext<StorageAgentHost | null>(null);
 
-
 export function StoragePlanCard({ body }: { body: string }) {
   const host = useContext(StorageAgentContext);
   const plan = useMemo(() => parseStoragePlan(body, host?.home), [body, host?.home]);
-  // Only what rebuilds itself starts ticked; the person opts in to the rest.
-  // Kept as overrides because the plan can parse later than the first render
-  // (still streaming, or the page has not learned the home folder yet).
   const [overrides, setOverrides] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [approved, setApproved] = useState<Set<string>>(new Set());
   const [outcome, setOutcome] = useState<string | null>(null);

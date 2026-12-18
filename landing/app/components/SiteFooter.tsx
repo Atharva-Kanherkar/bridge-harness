@@ -10,7 +10,6 @@ const columns = [
       { label: "Changelog", href: changelogPath },
       { label: "Docs", href: docsPath },
       { label: "Blog", href: blogPath },
-      // A full load, not a client route: the pre-paint script reads ?omarchy.
       { label: "Omarchy mode", href: "/?omarchy", reload: true },
     ],
   },

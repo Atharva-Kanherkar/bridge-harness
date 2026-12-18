@@ -1,13 +1,4 @@
 #!/usr/bin/env node
-// Lint ratchet: no file may gain an oxlint violation. The rules in
-// .oxlintrc.json are all errors; the violations that existed when a rule was
-// adopted are recorded per rule and file in lint-baseline.json, and that
-// count may only go down. A file with no entry starts at zero.
-//
-//   node scripts/lint-ratchet.mjs              check against the baseline
-//   node scripts/lint-ratchet.mjs --update     rewrite the baseline
-//   node scripts/lint-ratchet.mjs --input f    read `oxlint -f json` output from a file
-//   node scripts/lint-ratchet.mjs --list rule  print every violation of one rule
 
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
@@ -20,11 +11,8 @@ const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const baselinePath = join(projectRoot, 'lint-baseline.json');
 const LINT_PATHS = ['src', 'scripts/oxlint-plugin-bridge', 'cloud/admin/src'];
 
-/** The admin console is drawn with the app's primitives, so it answers to
- *  Bridge's own rules. The general ones are not adopted there. */
 const ADMIN_CONSOLE = 'cloud/admin/';
 
-/** `shadcn(no-restyle)` as oxlint prints it, `shadcn/no-restyle` as the config names it. */
 export function ruleName(code) {
   const match = code?.match(/^([\w-]+)\((.+)\)$/);
   return match ? `${match[1]}/${match[2]}` : (code ?? 'unknown');
@@ -37,7 +25,6 @@ export function parseDiagnostics(oxlintJson) {
   return diagnostics.filter((d) => !d.filename?.startsWith(ADMIN_CONSOLE) || ruleName(d.code).startsWith('bridge/'));
 }
 
-/** Violations per rule and file. */
 export function collectCounts(diagnostics) {
   const counts = {};
   for (const diagnostic of diagnostics) {
@@ -53,7 +40,6 @@ export function collectCounts(diagnostics) {
   return sorted;
 }
 
-/** The violations in the files and rules that rose, so the fix is on screen. */
 export function risenDiagnostics(diagnostics, rises) {
   const risen = new Set(rises.map((entry) => `${entry.lint}\u0000${entry.file}`));
   return diagnostics.filter((d) => risen.has(`${ruleName(d.code)}\u0000${d.filename}`));
@@ -73,7 +59,6 @@ function runOxlint() {
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   if (result.error) throw result.error;
-  // oxlint exits 1 when it finds errors; anything else is a crash.
   if (result.status !== 0 && result.status !== 1) {
     console.error(`oxlint failed with exit code ${result.status}`);
     process.exit(result.status ?? 1);

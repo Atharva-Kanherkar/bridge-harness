@@ -100,7 +100,6 @@ describe("team usage", () => {
       "2",
     ]);
     expect(cells(host, "own_b").slice(3, 7)).toEqual(["None", "Not measured", "None", "None"]);
-    // The child team sits indented under its parent.
     expect(host.querySelector('tr[data-team="own_b"] td')?.className).toContain("pl-7");
     expect(host.querySelector('tr[data-team="own_a"] td')?.className).not.toContain("pl-7");
     expect(cells(host, "organization")[0]).toBe("Whole organization");

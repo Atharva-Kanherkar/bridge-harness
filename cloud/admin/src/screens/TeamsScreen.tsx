@@ -11,7 +11,6 @@ import { TeamScreen } from "./TeamScreen";
 
 type Editing = { kind: "create" } | { kind: "rename"; team: Team } | { kind: "delete"; team: Team } | null;
 
-/** Top-level teams in creation order, each followed by its child teams. */
 export function teamTree(teams: Team[], orgOwnerId: string): { team: Team; depth: 0 | 1 }[] {
   const tops = teams.filter((team) => team.parent_owner_id === orgOwnerId);
   return tops.flatMap((top) => [
@@ -47,7 +46,6 @@ function TeamList({ api, org }: ScreenProps) {
   }, [load]);
 
   const tree = useMemo(() => teamTree(teams ?? [], org.ownerId), [teams, org.ownerId]);
-  // The API refuses a child team under a team the directory owns.
   const tops = tree.filter((row) => row.depth === 0 && !row.team.directory_managed).map((row) => row.team);
   const memberCount = (teamId: string) => membersOf(people, teamId).length;
   const close = () => setEditing(null);

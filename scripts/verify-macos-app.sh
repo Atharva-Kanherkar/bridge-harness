@@ -1,5 +1,4 @@
 #!/bin/sh
-# Strict public-release gate. This intentionally rejects local ad-hoc builds.
 set -eu
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 app=${1:-}

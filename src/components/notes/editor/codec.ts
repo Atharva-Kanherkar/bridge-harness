@@ -1,7 +1,3 @@
-// The editor's side of `keepUntouched`: blocks split by the editor's own
-// Markdown lexer (so a toggle or callout is one block), and each block's
-// canonical form read through the editor's own parser and writer.
-
 import type { Editor } from "@tiptap/core";
 import type { BlockCodec } from "../../../notesBlocks";
 

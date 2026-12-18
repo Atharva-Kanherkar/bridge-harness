@@ -1,21 +1,3 @@
-//! Property tests for the model-switch handoff: the tool facts, the Bridge
-//! facts block, the tail and `chats_history`.
-//!
-//! Each property opens one database and clears the chat between cases. What
-//! they pin, for any branch of messages and tool calls with any text and any
-//! payload shape, and any window:
-//!
-//! - the handoff never panics, is byte-identical when built twice, stays
-//!   within the incoming model's budget (and the 96 KiB cap), keeps a model
-//!   summary as its first line, carries no more messages than were stored,
-//!   and every `tools:` line is at most 480 bytes;
-//! - tool-fact extraction survives any JSON and its lines stay bounded;
-//! - the facts block keeps its caps, and every link is a whole PR, MR or issue
-//!   URL with no query or fragment;
-//! - a `chats_history` page holds only the caller's entries before `before`,
-//!   oldest first, within the limit and the page size, and never a planted
-//!   credential.
-
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use rusqlite::{params, Connection};
@@ -30,7 +12,6 @@ use crate::tool_facts::{self, MAX_LINE_BYTES};
 const CHAT: &str = "chat";
 const OTHER: &str = "other";
 const ENVELOPE: &str = "Bridge checkpoint-restoration context (stored history, not native provider resume):\n";
-/// A credential of a shape every scrubber detects, planted in tool calls.
 const TOKEN: &str = "ghp_Zq9Xw8Vu7Ts6Rp5On4MlKj3Ih2Gf1Ed0CbAz";
 
 fn property_db() -> (tempfile::TempDir, Connection) {
@@ -46,7 +27,6 @@ fn property_db() -> (tempfile::TempDir, Connection) {
     (dir, db)
 }
 
-/// A new, empty top-level chat for one case.
 fn fresh_chat(db: &Connection) -> String {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let id = format!("case-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
@@ -62,8 +42,6 @@ fn runner(cases: u32) -> TestRunner {
     TestRunner::new(Config { cases, failure_persistence: None, ..Config::default() })
 }
 
-/// Text that is any Unicode, sometimes long, sometimes holding a link, a
-/// credential or a path.
 fn text() -> impl Strategy<Value = String> {
     prop_oneof![
         4 => ".{0,200}",
@@ -75,8 +53,6 @@ fn text() -> impl Strategy<Value = String> {
     ]
 }
 
-/// JSON shaped like adapter payloads: their keys, at any depth, holding any
-/// value.
 fn json_value() -> impl Strategy<Value = Value> {
     const KEYS: &[&str] = &[
         "data", "input", "command", "text", "title", "changes", "path", "file_path", "filePath", "state", "exitCode",
@@ -137,7 +113,6 @@ fn apply(db: &Connection, session: &str, steps: &[Step]) {
                 event.item_id = Some(item.clone());
                 event.text = data.get("text").and_then(Value::as_str).map(str::to_owned);
                 event.data = data.clone();
-                // An event the envelope refuses is one no adapter could write.
                 drop(crate::store::session_event(db, session, &event, &json!({})));
             }
             _ => {}

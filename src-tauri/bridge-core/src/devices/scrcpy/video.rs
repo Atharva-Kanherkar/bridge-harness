@@ -1,27 +1,20 @@
-//! scrcpy v2.4 video framing, with codec and frame metadata on.
-
 use crate::devices::{DeviceError, Result};
 
-/// A larger size means the stream is out of step; stop before buffering it.
 const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
-    /// Carries the SPS and PPS a decoder needs before any picture.
     pub config: bool,
     pub key: bool,
-    /// Microseconds.
     pub pts: u64,
     pub data: Vec<u8>,
 }
 
-/// Width and height from the 12 byte codec header.
 pub fn parse_meta(bytes: &[u8; 12]) -> (u32, u32) {
     let word = |at: usize| u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
     (word(4), word(8))
 }
 
-/// Read one frame, waiting for all of it.
 pub fn read_frame(input: &mut impl std::io::Read) -> Result<Frame> {
     let ended = |error: std::io::Error| DeviceError::failed(format!("The video stream ended: {error}"));
     let (mut stamp, mut size) = ([0; 8], [0; 4]);
@@ -32,7 +25,6 @@ pub fn read_frame(input: &mut impl std::io::Read) -> Result<Frame> {
     }
     let mut data = vec![0; size];
     input.read_exact(&mut data).map_err(ended)?;
-    // The top two bits are flags.
     Ok(Frame { config: stamp >> 63 == 1, key: (stamp >> 62) & 1 == 1, pts: stamp & ((1 << 62) - 1), data })
 }
 

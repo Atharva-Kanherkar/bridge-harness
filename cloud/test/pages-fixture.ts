@@ -1,23 +1,17 @@
-// Shared by the notes sync and artifact tests: Yjs updates shaped like the
-// ones `notes/doc.rs` makes, and calls against the page routes.
-
 import * as Y from "yjs";
 import { toBase64, updateIdOf } from "../src/bytes";
 import { callJson, type SignedIn } from "./helpers";
 
 let pageCounter = 0;
 
-/** A fresh UUIDv7-shaped page id, as `notes/ids.rs` makes them. */
 export function newPageId(): string {
   pageCounter += 1;
   const hex = (crypto.randomUUID().replace(/-/g, "") + pageCounter.toString(16)).slice(-32);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-7${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-/** An HLC stamp `notes/doc.rs` would write, at `ms`. */
 export const hlc = (ms = Date.now(), counter = 0) => `${ms}-${String(counter).padStart(6, "0")}-mac_a`;
 
-/** A doc whose `Y.Text("body")` the test edits, handing out each edit as one v1 update. */
 export class Page {
   readonly doc = new Y.Doc();
   private pending: Uint8Array[] = [];

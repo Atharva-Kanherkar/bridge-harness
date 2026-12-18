@@ -10,12 +10,6 @@ import { App } from "./App";
 import { bridgeApi } from "./api";
 import { installExternalLinkHandler } from "./externalLinks";
 
-// A GitHub link is only worth routing if the whole path works — the document
-// interceptor, the router App registers, the repository the workspace
-// resolves to, and the dock. So this exercises the real App against the api
-// layer's mock backend and clicks a real anchor, rather than reaching for the
-// router directly.
-
 class MockResizeObserver {
   observe() {}
   unobserve() {}
@@ -49,9 +43,6 @@ beforeEach(async () => {
     },
   });
   installExternalLinkHandler();
-  // This runs as a browser tab on mock data, where leaving the app is a new
-  // tab rather than the shell plugin. What these cases pin is whether a click
-  // leaves and with which URL, so both openers report to the same spy.
   vi.spyOn(window, "open").mockImplementation(url => { open(String(url)); return null; });
   open.mockClear();
   container = document.createElement("div");
@@ -75,7 +66,6 @@ const click = async (element: Element) => {
   await settle(2);
 };
 
-/** Click a link the way a reader would: an anchor in the document, left button. */
 async function clickLink(href: string) {
   const anchor = document.createElement("a");
   anchor.href = href;
@@ -85,7 +75,6 @@ async function clickLink(href: string) {
   await click(anchor);
 }
 
-/** Land on a chat that has a worktree — the only place the GitHub pane exists. */
 async function openWorkspaceSession() {
   for (const row of chatRows()) {
     await click(row);
@@ -95,12 +84,10 @@ async function openWorkspaceSession() {
 }
 
 const activePane = () => container.querySelector<HTMLElement>('aside[aria-label="Dock"] div[role="tablist"][aria-label="Dock panes"] button[aria-selected="true"]')?.getAttribute("aria-label");
-/** The chooser is a dialog, and dialogs portal out of the App container. */
 const chooser = () => document.querySelector<HTMLElement>('[aria-label="Open GitHub link"]');
 const chooserButton = (label: string) => [...(chooser()?.querySelectorAll("button") ?? [])]
   .find(button => button.textContent?.includes(label)) as HTMLButtonElement | undefined;
 
-// The mock backend resolves every workspace to this repository.
 const repo = "https://github.com/Atharva-Kanherkar/bridge-harness";
 
 describe("clicking a GitHub link", () => {
@@ -109,7 +96,6 @@ describe("clicking a GitHub link", () => {
 
     await clickLink(`${repo}/pull/42`);
 
-    // Nothing has opened yet — the question is the whole response to the click.
     expect(chooser(), "no chooser appeared").not.toBeNull();
     expect(chooser()!.textContent).toContain("Pull request #42");
     expect(chooser()!.textContent).toContain(`${repo}/pull/42`);
@@ -160,7 +146,6 @@ describe("clicking a GitHub link", () => {
   });
 
   it("still leaves from a chat with no worktree to route into", async () => {
-    // The default landing view has no workspace session selected.
     await clickLink(`${repo}/pull/42`);
 
     expect(chooser(), "a chat with no worktree should not ask").toBeNull();
@@ -174,9 +159,6 @@ describe("clicking a GitHub link", () => {
     await clickLink(`${repo}/pull/42`);
     await click(chooserButton("Open in Bridge")!);
 
-    // The dock dispatcher is memoized on the dock key, which is undefined
-    // until a session is selected — capturing it once would leave the pane
-    // open on screen but unwritten, so it would not come back after a restart.
     expect(activePane()).toBe("GitHub");
     const persisted = [...store.entries()].find(([key]) => key.startsWith("bridge.dock.v1."));
     expect(persisted, "the dock wrote nothing").toBeDefined();
@@ -189,10 +171,6 @@ describe("clicking a GitHub link", () => {
     await click(chooserButton("Open in Bridge")!);
     expect(activePane()).toBe("GitHub");
 
-    // The workspace is moved onto a different repository. The pane resolves
-    // its repository server-side at call time, so a remembered identity would
-    // route this link into a pane bound to the new repo and open the same
-    // number there — a different pull request entirely.
     vi.spyOn(bridgeApi, "githubStatus").mockResolvedValue({
       availability: { status: "available" },
       repository: { host: "github.com", owner: "someone", name: "elsewhere" },

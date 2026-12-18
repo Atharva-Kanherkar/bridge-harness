@@ -9,10 +9,6 @@ import { shortPath } from "../ProjectsScreen";
 import { GhostButton, SettingsGroup, TextButton } from "./kit";
 import { HarnessMark } from "../harnessMarks";
 
-// Closed terminals keep their output until the person deletes it or the
-// history budget trims the oldest. This is where they are kept.
-// Contract: testing/feat-terminal-history.md F10.
-
 const closedAt = (record: TerminalRecord) => Date.parse(record.closedAt ?? record.lastActiveAt ?? record.createdAt) || 0;
 
 export function ClosedTerminals({ query, onOpenTerminal }: { query: string; onOpenTerminal?: (workspaceId: string, terminalId: string) => void }) {

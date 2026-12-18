@@ -1,15 +1,3 @@
-//! Bounded transport for provider event frames.
-//!
-//! The OpenCode SSE reader used to feed an unbounded `std::sync::mpsc`
-//! channel; whenever normalization or the store fell behind, every serialized
-//! frame in between stayed resident with no cap, no counter, and no policy.
-//! This queue enforces an item capacity and a byte budget with a documented
-//! overload order: transient frames (streaming deltas whose terminal frame
-//! carries the full content) are evicted first and counted, durable frames
-//! (lifecycle, approvals, errors, completions, usage) are never dropped —
-//! once the backlog is all-durable and at capacity the producer blocks, which
-//! back-pressures the provider socket instead of buffering without bound.
-
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -34,9 +22,6 @@ pub struct QueueMetricsSnapshot {
     pub bytes: usize,
     pub high_water_bytes: usize,
     pub dropped_transient: u64,
-    /// Frames the producer read from the provider socket but refused to
-    /// queue because they belonged to no session this runtime owns. Counted
-    /// here so a filter that used to `continue` silently leaves evidence.
     pub dropped_foreign: u64,
 }
 
@@ -72,8 +57,6 @@ impl Shared {
             || state.bytes + incoming_bytes > self.budget.max_bytes
     }
 
-    /// Make room by discarding the oldest transient frames. Durable frames
-    /// are never touched; relative durable order is preserved.
     fn evict_transients(&self, state: &mut QueueState, incoming_bytes: usize) {
         while self.over_budget(state, incoming_bytes) {
             let Some(position) = state
@@ -116,7 +99,6 @@ pub struct FrameReceiver {
     shared: Arc<Shared>,
 }
 
-/// Read-only view of the queue for diagnostics.
 #[derive(Clone)]
 pub struct QueueMetrics {
     shared: Arc<Shared>,
@@ -155,10 +137,6 @@ pub fn bounded_frame_queue(budget: QueueBudget) -> (FrameSender, FrameReceiver, 
 }
 
 impl FrameSender {
-    /// Enqueue a frame that must not be lost. Evicts transient backlog first;
-    /// when the backlog is all-durable and at capacity this blocks until the
-    /// consumer drains or disconnects. A frame larger than the whole budget
-    /// is admitted alone rather than deadlocking.
     pub fn send_durable(&self, frame: String) -> Result<(), Disconnected> {
         let mut state = self
             .shared
@@ -182,9 +160,6 @@ impl FrameSender {
         }
     }
 
-    /// Enqueue a frame the pipeline may shed under pressure. Returns whether
-    /// the frame was queued; a `false` is counted, not an error, because the
-    /// terminal frame for the same item carries the complete content.
     pub fn send_transient(&self, frame: String) -> Result<bool, Disconnected> {
         let mut state = self
             .shared
@@ -204,8 +179,6 @@ impl FrameSender {
 }
 
 impl FrameSender {
-    /// Record a frame the producer declined to queue because it was not this
-    /// runtime's to forward. Nothing is enqueued; only the count moves.
     pub fn record_foreign_drop(&self) {
         let mut state = self
             .shared
@@ -229,8 +202,6 @@ impl Drop for FrameSender {
 }
 
 impl FrameReceiver {
-    /// Next frame in order, blocking on an empty queue. Errors only once the
-    /// sender is gone and the backlog is fully drained.
     pub fn recv(&self) -> Result<String, Disconnected> {
         let mut state = self
             .shared

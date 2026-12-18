@@ -16,10 +16,6 @@ export interface Sent {
 
 type Answer = unknown | ((sent: Sent) => Response | unknown);
 
-/**
- * A stand-in for Bridge Cloud: answers by `METHOD /path` (query left out) and
- * records every request. An unknown request fails the test loudly.
- */
 export class FakeCloud {
   readonly sent: Sent[] = [];
   readonly answers = new Map<string, Answer>();
@@ -44,13 +40,11 @@ export class FakeCloud {
     this.sent.push(sent);
     const answer = this.answers.get(`${sent.method} ${sent.path}`);
     if (answer === undefined) throw new Error(`unexpected request ${sent.method} ${sent.url}`);
-    // An answer may be a promise, so a test can hold it back and answer out of order.
     const value = await (typeof answer === "function" ? (answer as (s: Sent) => unknown)(sent) : answer);
     if (value instanceof Response) return value;
     return Response.json(value);
   };
 
-  /** Requests other than reads. */
   writes(): Sent[] {
     return this.sent.filter((sent) => sent.method !== "GET");
   }
@@ -60,7 +54,6 @@ export class FakeCloud {
   }
 }
 
-/** A JSON body as its value; any other body (a CSV) as its text. */
 function bodyOf(body: unknown, headers: Record<string, string>): unknown {
   if (!body) return undefined;
   const type = Object.entries(headers).find(([name]) => name.toLowerCase() === "content-type")?.[1] ?? "";
@@ -95,7 +88,6 @@ export async function cleanup(): Promise<void> {
   document.body.innerHTML = "";
 }
 
-/** Let pending promises and the renders they cause finish. */
 export async function settle(): Promise<void> {
   for (let i = 0; i < 5; i += 1) {
     await act(async () => {
@@ -123,7 +115,6 @@ export async function type(input: HTMLInputElement, value: string): Promise<void
   });
 }
 
-/** Pick `text` in the kit's select labelled `label`. */
 export async function choose(label: string, text: string): Promise<void> {
   const trigger = document.querySelector<HTMLElement>(`[aria-label="${label}"]`);
   if (!trigger) throw new Error(`no select "${label}"`);
@@ -137,12 +128,10 @@ export async function choose(label: string, text: string): Promise<void> {
   await settle();
 }
 
-/** A screen's `reload` when the test does not watch it. */
 export const noReload = async () => {};
 
 export const ORG = { id: "org_1", ownerId: "own_org1", name: "Acme", role: "org_owner" as const };
 
-/** A button inside the open dialog. */
 export function inDialog(text: string): HTMLButtonElement {
   return byText<HTMLButtonElement>(text, '[data-slot="dialog-popup"] button');
 }

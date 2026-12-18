@@ -1,72 +1,40 @@
-//! The workflows domain: repeatable jobs Bridge runs on the user's own harness.
-//!
-//! A workflow is a saved definition plus an approval. Every edit is a new,
-//! immutable revision; an edit that widens what the workflow may touch clears
-//! approval, and nothing runs unapproved. Connectors are granted per server
-//! (a harness presents its exact tools only once a session starts), and exact
-//! tool identities appear only in `alwaysAllow`, recorded when a person chose
-//! "always allow for this workflow" on a real call.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{HarnessId, OrgInsightScope, WorkBriefLimits, WorkBriefingModel};
 
-/// What starts a workflow.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkflowTrigger {
-    /// Only Run now.
     Manual,
-    /// A 5-field cron expression read in an IANA timezone.
     Schedule { cron: String, timezone: String },
-    /// Something happened in an app. Slack events come from the connector
-    /// Inbox's ledger; GitHub events from `gh`. Neither costs a model turn.
     Event {
         event: WorkflowEventKind,
-        /// `owner/name`. Needed by the GitHub pull-request and issue events,
-        /// optional for review requests.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repo: Option<String>,
-        /// Slack only: the channel's label must contain this, any case.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         channel: Option<String>,
-        /// Slack only: the author's name must contain this, any case.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<String>,
-        /// Collect events and run once at each slot of this schedule, instead
-        /// of once per event.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         batch: Option<WorkflowBatch>,
     },
 }
 
-/// The events a workflow can start on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkflowEventKind {
-    /// Someone @-mentioned the account owner in Slack.
     SlackMention,
-    /// A Slack direct message to the account owner.
     SlackDirectMessage,
-    /// A reply in a Slack thread the account owner is part of.
     SlackThreadReply,
-    /// A pull request was opened in `repo`.
     GithubPullRequestOpened,
-    /// An issue was opened in `repo`.
     GithubIssueOpened,
-    /// The person's review was requested on a pull request (in `repo`, if set).
     GithubReviewRequested,
-    /// A new email arrived in the Gmail inbox (`from` filters the sender).
     GmailMessageReceived,
-    /// A Linear issue was assigned to the person (`channel` filters the team).
     LinearIssueAssigned,
-    /// A page was added to a Notion database (`channel` names the database
-    /// and is required; `from` filters who created the page).
     NotionPageCreated,
 }
 
-/// Run collected events at each slot of a schedule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkflowBatch {
@@ -74,15 +42,11 @@ pub struct WorkflowBatch {
     pub timezone: String,
 }
 
-/// One event, as a run, a preview or a dry run carries it. `payload` is the
-/// source's own record and is untrusted: other people wrote it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkflowEventSample {
-    /// Stable across re-reads: how an event is recognised again.
     pub key: String,
     pub kind: WorkflowEventKind,
-    /// A short line for a person: `#eng · Alex: can you look at…`.
     pub title: String,
     #[serde(default)]
     pub url: Option<String>,
@@ -91,16 +55,12 @@ pub struct WorkflowEventSample {
     pub payload: serde_json::Value,
 }
 
-/// Whether a granted connector can be reached right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkflowConnectorState {
     Connected,
-    /// Configured, but Claude reports it needs the person to sign in again.
     NeedsSignIn,
-    /// Not in Claude's configuration any more.
     Missing,
-    /// Bridge has not been able to ask yet.
     Unknown,
 }
 
@@ -111,40 +71,28 @@ pub struct WorkflowConnectorStatus {
     pub state: WorkflowConnectorState,
 }
 
-/// Whether a granted server may be written to, and how.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkflowWriteAccess {
-    /// No write tool on this server is reachable.
     Never,
-    /// Every write asks a person first, unless its exact identity is in
-    /// `alwaysAllow`.
     Ask,
 }
 
-/// Which built-in file, shell and web tools a run gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkflowFiles {
-    /// None: built-in tool families are denied, as in a briefing run.
     None,
-    /// A fresh task worktree of the workflow's project, under the Isolated
-    /// write mode. Needs a project.
     Worktree,
 }
 
-/// One connector server a workflow may use.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkflowGrant {
-    /// The server's id in the harness's own configuration.
     pub server: String,
-    /// Read-verb tools on this server run without asking.
     pub read: bool,
     pub write: WorkflowWriteAccess,
 }
 
-/// One step of a workflow. Steps run in order, each in its own session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkflowStep {
@@ -153,26 +101,17 @@ pub struct WorkflowStep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     pub instructions: String,
-    /// The workflow's granted servers this step may use. Unset means every
-    /// grant, as in a single-step workflow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub servers: Option<Vec<String>>,
-    /// Whether this step works in the run's worktree. Unset means the
-    /// workflow's own `files`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<WorkflowFiles>,
-    /// What this step does instead of an agent turn. A step with an action
-    /// has empty `instructions` and runs on its harness without tools.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<WorkflowStepAction>,
 }
 
-/// A step Bridge runs itself rather than as an agent turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum WorkflowStepAction {
-    /// Write an organization insight, as `usage/run_org_insight` does, for
-    /// the step's harness and model.
     #[serde(rename_all = "camelCase")]
     OrgInsight { org_id: String, scope: OrgInsightScope },
 }
@@ -180,24 +119,20 @@ pub enum WorkflowStepAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkflowNotify {
-    /// Failures and approval requests always notify; successes only when set.
     #[serde(default)]
     pub on_success: bool,
 }
 
-/// Everything a person edits. Stored whole on every revision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkflowDefinition {
     pub name: String,
-    /// `None` runs the workflow in a private folder Bridge manages.
     #[serde(default)]
     pub project_id: Option<String>,
     pub steps: Vec<WorkflowStep>,
     pub trigger: WorkflowTrigger,
     #[serde(default)]
     pub grants: Vec<WorkflowGrant>,
-    /// Exact `mcp__<server>__<tool>` identities that never ask.
     #[serde(default)]
     pub always_allow: Vec<String>,
     pub files: WorkflowFiles,
@@ -208,60 +143,41 @@ pub struct WorkflowDefinition {
     pub notify: WorkflowNotify,
 }
 
-/// A workflow at its current revision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Workflow {
     pub id: String,
     pub enabled: bool,
-    /// Why Bridge turned it off, when it did (`project_removed`).
     pub disabled_reason: Option<String>,
     pub revision_id: String,
     pub revision: i64,
-    /// Whether the current revision is approved. Nothing runs unapproved.
     pub approved: bool,
     pub approved_at: Option<String>,
     pub definition: WorkflowDefinition,
     pub created_at: String,
     pub updated_at: String,
-    /// Relative path of the exported `.bridge/workflows/<slug>.toml` file in
-    /// the project's main checkout, when this workflow belongs to a project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_file_path: Option<String>,
-    /// Why the latest export to the repository failed, if it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_file_error: Option<String>,
-    /// Whether the person signed in on this Mac (or `local`, signed out)
-    /// approved the current revision. Approval is per person; `approved`
-    /// carries the same answer for older clients.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved_by_me: Option<bool>,
-    /// The tools this person always allows for this workflow. A definition's
-    /// own `alwaysAllow` is ignored for decisions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub my_always_allow: Option<Vec<String>>,
-    /// The team or organization this workflow is shared by. Absent for the
-    /// person's own workflows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<WorkflowOwner>,
-    /// True when this person may not change the definition: a shared
-    /// workflow whose owner's role check refuses them. Approving, turning on
-    /// and "always allow" stay per person and are never read-only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_only: Option<bool>,
 }
 
-/// The Bridge Cloud team or organization a shared workflow comes from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowOwner {
     pub id: String,
-    /// `team` or `org`.
     pub kind: String,
     pub name: String,
 }
 
-/// One row of the workflow list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowSummary {
@@ -276,29 +192,20 @@ pub struct WorkflowSummary {
     pub model: String,
     pub files: WorkflowFiles,
     pub updated_at: String,
-    /// The next scheduled fire time, when the workflow could run on one.
     pub next_run_at: Option<String>,
     pub last_run: Option<WorkflowRun>,
-    /// Each granted connector, and whether it can be reached.
     #[serde(default)]
     pub connectors: Vec<WorkflowConnectorStatus>,
-    /// The mean cost of its last finished runs with a known cost.
     #[serde(default)]
     pub average_run_cost_microusd: Option<i64>,
-    /// That mean times its expected runs in 30 days.
     #[serde(default)]
     pub monthly_cost_estimate_microusd: Option<i64>,
-    /// Relative path of the exported `.bridge/workflows/<slug>.toml` file in
-    /// the project's main checkout, when this workflow belongs to a project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_file_path: Option<String>,
-    /// Why the latest export to the repository failed, if it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_file_error: Option<String>,
-    /// The team or organization this workflow is shared by, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<WorkflowOwner>,
-    /// True when this person may not change the definition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_only: Option<bool>,
 }
@@ -319,37 +226,27 @@ pub struct WorkflowSnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct SaveWorkflowResult {
     pub workflow: Workflow,
-    /// True when this save widened authority and the workflow waits for
-    /// `approve_workflow`.
     pub needs_approval: bool,
 }
 
-/// What a harness may do as a workflow runner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowHarnessOption {
     pub id: String,
     pub label: String,
     pub available: bool,
-    /// Connector grants, and runs with no built-in tools, need an adapter that
-    /// can enforce exact tool identities.
     pub connectors_allowed: bool,
-    /// The gate's own reason when it refused.
     pub connectors_reason: Option<String>,
-    /// Project worktree jobs with no connector grants.
     pub worktree_allowed: bool,
     pub default_model: Option<String>,
     pub models: Vec<WorkBriefingModel>,
 }
 
-/// A connector server the harness's own configuration holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowServerOption {
     pub id: String,
-    /// `slack`, `gmail`, `github`, `linear`, `notion`, or `unknown`.
     pub family: String,
-    /// `None` when the harness did not report health for it.
     pub connected: Option<bool>,
 }
 
@@ -358,24 +255,19 @@ pub struct WorkflowServerOption {
 pub struct WorkflowOptions {
     pub harnesses: Vec<WorkflowHarnessOption>,
     pub servers: Vec<WorkflowServerOption>,
-    /// Why `servers` may be incomplete: Bridge could not ask Claude just now.
     #[serde(default)]
     pub connectors_error: Option<String>,
 }
 
-/// Why a run started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkflowTriggerKind {
     Manual,
     Schedule,
-    /// The latest of one or more slots missed while Bridge was not running.
     CatchUp,
-    /// One event, or a batch of them.
     Event,
 }
 
-/// Where a run is. The first four are active: at most one per workflow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkflowRunStatus {
@@ -384,11 +276,9 @@ pub enum WorkflowRunStatus {
     Running,
     WaitingApproval,
     Succeeded,
-    /// The session ended without the result block the workflow asks for.
     Unverified,
     Failed,
     Cancelled,
-    /// Recorded, never run: another run of this workflow was active.
     Skipped,
 }
 
@@ -398,7 +288,6 @@ impl WorkflowRunStatus {
     }
 }
 
-/// One firing of a workflow.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowRun {
@@ -412,7 +301,6 @@ pub struct WorkflowRun {
     pub failure_code: Option<String>,
     pub summary: Option<String>,
     pub session_id: Option<String>,
-    /// The provider reported no usage, so the quota reserve could not be checked.
     pub quota_unknown: bool,
     pub cost_microusd: Option<i64>,
     pub tokens: Option<i64>,
@@ -421,26 +309,20 @@ pub struct WorkflowRun {
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
     pub created_at: String,
-    /// The event that started it (the first, for a batch).
     #[serde(default)]
     pub event: Option<WorkflowEventSample>,
-    /// How many events it carries: 1 for one event, more for a batch.
     #[serde(default)]
     pub event_count: i64,
-    /// The steps that started, in order. Steps not listed have not started.
     #[serde(default)]
     pub steps: Vec<WorkflowRunStep>,
 }
 
-/// One started step of a run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowRunStep {
-    /// 0 for the first step.
     pub index: i64,
     pub harness: HarnessId,
     pub model: String,
-    /// `running` or `waiting_approval` while it works, then how it ended.
     pub status: WorkflowRunStatus,
     pub session_id: String,
     pub failure_code: Option<String>,
@@ -467,20 +349,14 @@ pub struct WorkflowRunList {
 #[serde(rename_all = "camelCase")]
 pub struct RunWorkflowResult {
     pub run: WorkflowRun,
-    /// False when this request's id, or an active run, already had a run.
     pub created: bool,
 }
 
-/// Settings for every workflow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkflowSettings {
-    /// No workflow starts while paused; active runs finish.
     pub paused: bool,
-    /// A run waits while its provider is above `100 - this` percent of any
-    /// usage window. 0 to 90.
     pub quota_reserve_percent: i64,
-    /// At most this many runs work at once; the rest wait in line. 1 to 5.
     #[serde(default = "default_max_concurrent_runs")]
     pub max_concurrent_runs: i64,
 }
@@ -495,7 +371,6 @@ fn default_max_concurrent_runs() -> i64 {
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowSettingsSnapshot {
     pub settings: WorkflowSettings,
-    /// False on a fresh install, where `settings` are the defaults.
     pub configured: bool,
 }
 
@@ -503,12 +378,9 @@ pub struct WorkflowSettingsSnapshot {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunWorkflowParams {
     pub workflow_id: String,
-    /// A client-chosen id: the same id twice is one run.
     pub request_id: String,
     #[serde(default)]
     pub dry_run: bool,
-    /// A past event to try a dry run on, from `preview_workflow_trigger`.
-    /// Refused on a real run.
     #[serde(default)]
     pub event: Option<WorkflowEventSample>,
 }
@@ -519,38 +391,27 @@ pub struct PreviewWorkflowTriggerParams {
     pub trigger: WorkflowTrigger,
 }
 
-/// What a trigger would have done lately.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowTriggerPreview {
-    /// False when Bridge cannot read this source now; `reason` says why.
     pub supported: bool,
     pub reason: Option<String>,
     pub window_days: i64,
-    /// Events in the window that would have started a run.
     pub matches: i64,
-    /// The newest few, for a dry run.
     pub samples: Vec<WorkflowEventSample>,
-    /// A caveat for the count, such as how far back Bridge has history.
     pub note: Option<String>,
 }
 
-/// A ready-made workflow a person can try, customise and approve.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowTemplate {
     pub id: String,
     pub name: String,
     pub description: String,
-    /// Connector families it reads or writes: `slack`, `gmail`, …
     pub needs: Vec<String>,
-    /// The ones the person has not connected in Claude.
     pub missing: Vec<String>,
-    /// It works on a project's code, so a project must be chosen.
     pub needs_project: bool,
-    /// Every connector is connected and nothing is left to choose.
     pub ready: bool,
-    /// A draft built with the person's own servers, model and timezone.
     pub definition: WorkflowDefinition,
 }
 
@@ -573,7 +434,6 @@ pub struct ListWorkflowRunsParams {
     pub workflow_id: Option<String>,
     #[serde(default)]
     pub unread_only: bool,
-    /// 1 to 200.
     pub limit: i64,
 }
 
@@ -589,13 +449,10 @@ pub struct MarkWorkflowRunsReadParams {
     pub run_ids: Vec<String>,
 }
 
-/// A prefilled, unsaved workflow and what drafting could not do for it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowDraft {
     pub definition: WorkflowDefinition,
-    /// Plain sentences for the person: an app to connect, writes held back,
-    /// a schedule that did not parse.
     pub notes: Vec<String>,
 }
 
@@ -619,18 +476,14 @@ pub struct DraftWorkflowFromSessionParams {
     pub session_id: String,
 }
 
-/// Draft workflows from an n8n or Zapier export. Nothing is saved, and the
-/// export's credentials are never read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DraftWorkflowFromImportParams {
-    /// The export file's text, at most 2 MiB.
     pub content: String,
     #[serde(default)]
     pub project_id: Option<String>,
 }
 
-/// Which tool an export came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkflowImportFormat {
@@ -638,11 +491,9 @@ pub enum WorkflowImportFormat {
     Zapier,
 }
 
-/// One workflow of the export, as an unsaved draft.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportedWorkflowDraft {
-    /// The workflow's name in the source tool.
     pub source_name: String,
     pub draft: WorkflowDraft,
 }
@@ -651,20 +502,15 @@ pub struct ImportedWorkflowDraft {
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowImportResult {
     pub format: WorkflowImportFormat,
-    /// One per workflow in the file, in file order.
     pub drafts: Vec<ImportedWorkflowDraft>,
 }
 
-/// "Always allow for this workflow" on a pending card.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AlwaysAllowToolParams {
     pub workflow_id: String,
-    /// The run's session, which holds the pending card.
     pub session_id: String,
-    /// The card's durable sequence.
     pub event_id: i64,
-    /// Must be the tool the card asks about.
     pub tool_identity: String,
 }
 
@@ -684,7 +530,6 @@ pub struct GetWorkflowParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveWorkflowParams {
-    /// Absent creates a workflow; present adds a revision to it.
     #[serde(default)]
     pub workflow_id: Option<String>,
     pub definition: WorkflowDefinition,
@@ -694,7 +539,6 @@ pub struct SaveWorkflowParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ApproveWorkflowParams {
     pub workflow_id: String,
-    /// The revision the person looked at. A stale id is refused.
     pub revision_id: String,
 }
 
@@ -711,10 +555,6 @@ pub struct SetWorkflowEnabledParams {
     pub enabled: bool,
 }
 
-/// Share one of the person's own, project-free workflows with a team they
-/// belong to. The team gets a copy of the current revision's definition with
-/// no "always allow" grants and no approvals; the personal workflow is
-/// unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ShareWorkflowParams {
@@ -725,28 +565,21 @@ pub struct ShareWorkflowParams {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ShareWorkflowResult {
-    /// The team copy's id, which is also its local workflow id once pulled.
     pub workflow_id: String,
     pub team_owner_id: String,
     pub team_name: String,
 }
 
-/// Save a shared workflow's current definition as a new personal workflow,
-/// approved by nobody and with no grants.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CopyWorkflowToPersonalParams {
     pub workflow_id: String,
 }
 
-/// Take back one of the current person's "always allow" grants on a workflow.
-/// Writes no revision and changes no approval; a grant that is not there is
-/// a no-op.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RevokeAlwaysAllowParams {
     pub workflow_id: String,
-    /// The exact tool, `mcp__<server>__<tool>`.
     pub tool_identity: String,
 }
 
@@ -829,7 +662,6 @@ mod tests {
         assert_eq!(parsed.steps[0].files, None);
         assert_eq!(parsed.steps[1].files, Some(WorkflowFiles::Worktree));
         assert_eq!(serde_json::to_value(&parsed).unwrap(), value);
-        // Unset is absent, so a Phase 1 step reads back as it was written.
         let plain: WorkflowDefinition = serde_json::from_value(definition()).unwrap();
         assert_eq!(serde_json::to_value(&plain).unwrap(), definition());
         let mut unknown = definition();

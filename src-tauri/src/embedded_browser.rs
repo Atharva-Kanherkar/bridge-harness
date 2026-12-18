@@ -1,7 +1,3 @@
-//! Desktop-owned browser views. Remote pages get no Tauri capabilities.
-//!
-//! This is deliberately a shell plugin: a native child view has no daemon
-//! representation, and its commands must not be sent through the core protocol.
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -16,11 +12,6 @@ use tauri::{
 const PAGE_SCRIPT: &str = include_str!("browser_page.js");
 const MAX_TABS: usize = 64;
 const MAX_URL: usize = 8192;
-/// A WKWebView without an explicit agent sends its bare default UA, which has
-/// no `Version/` or `Safari/` token. Sites treat that unknown agent as a
-/// legacy client and serve degraded basic-HTML pages (Google's no-JS
-/// homepage, stripped layouts). Claim the Safari identity WebKit actually is,
-/// so pages render as they do in Safari.
 #[cfg(target_os = "macos")]
 const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 type TabKey = (String, String);
@@ -135,12 +126,8 @@ fn parse_url(value: &str) -> Result<tauri::Url> {
     }
     Ok(url)
 }
-/// Sent to the main window with a `bridge://a/` link clicked in a tab: a
-/// page shared with this person opens in Notes, not in the tab
-/// (artifacts A5b). Notes checks the link's exact shape before opening it.
 pub(crate) const OPEN_ARTIFACT_EVENT: &str = "bridge-open-artifact";
 
-/// A Bridge link to a shared page: `bridge://a/<artifact id>`.
 fn artifact_app_link(url: &tauri::Url) -> bool {
     url.scheme() == "bridge"
         && url.host_str() == Some("a")
@@ -278,8 +265,6 @@ async fn create(caller: Webview, session_id: String, tab_id: String, url: String
                 let app = app.clone();
                 move |url| {
                     if artifact_app_link(url) {
-                        // The tab stays put either way; a closed main window
-                        // has no Notes to open the link in.
                         if let Err(error) = app.emit_to("main", OPEN_ARTIFACT_EVENT, url.as_str()) {
                             eprintln!("bridge: could not hand a shared page link to Notes: {error}");
                         }
@@ -297,16 +282,12 @@ async fn create(caller: Webview, session_id: String, tab_id: String, url: String
             })
             .on_page_load(move |_, payload| {
                 if let Ok(mut state) = loaded.lock() {
-                    // A blank tab is an idle starting surface, not a network
-                    // request. WebKit need not emit a Finished event for it.
                     if payload.url().as_str() == "about:blank" && blank_target(&state) {
                         finish_blank_navigation(&mut state);
                         return;
                     }
                     match payload.event() {
                         PageLoadEvent::Started => {
-                            // A queued callback from the previous document must
-                            // not complete a newly requested navigation.
                             if state
                                 .requested_url
                                 .as_ref()
@@ -348,8 +329,6 @@ async fn create(caller: Webview, session_id: String, tab_id: String, url: String
                 }
                 NewWindowResponse::Deny
             })
-            // Downloads have no destination chooser in this surface yet. Never
-            // allow a page to write an unsolicited download to a default path.
             .on_download(|_, _| false);
         #[cfg(target_os = "macos")]
         let builder = builder.user_agent(BROWSER_USER_AGENT);
@@ -367,8 +346,6 @@ async fn create(caller: Webview, session_id: String, tab_id: String, url: String
             });
         match result {
             Ok(view) => {
-                // A frontend reload may have removed the reservation while the
-                // main thread was creating this view. Never leave an orphan.
                 let retained = registry
                     .0
                     .lock()
@@ -516,8 +493,6 @@ async fn layout(
     let registry = caller.state::<Registry>().inner().clone();
     let app = caller.app_handle().clone();
     worker(move || {
-        // The window may have shrunk since the DOM measured the host. Clip
-        // overflow without moving the page left/up over app chrome.
         let window = app
             .get_window("main")
             .ok_or_else(|| "Bridge window is unavailable".to_string())?;
@@ -544,9 +519,6 @@ async fn layout(
     .await
 }
 
-/// Intersect a viewport rect with the Bridge window. A stale rect must never
-/// move inward over chrome or bring a fully offscreen page back into view.
-/// Intersections below a pixel are unpaintable, so the caller hides the view.
 fn clamp_layout_bounds(
     x: f64,
     y: f64,
@@ -619,8 +591,6 @@ struct NativeSnapshot {
 fn native_snapshot(view: &Webview) -> Result<NativeSnapshot> {
     let (tx, rx) = mpsc::channel();
     view.with_webview(move |platform| {
-        // Tauri executes this closure on the main thread. The pointer is owned
-        // by its live child view and never retained or sent across threads.
         let webview = unsafe { &*platform.inner().cast::<objc2_web_kit::WKWebView>() };
         let value = unsafe {
             NativeSnapshot {
@@ -709,12 +679,8 @@ async fn snapshot(caller: Webview, session_id: String, tab_id: String) -> Result
             (state.snapshot.navigation_id, state.inspect_epoch)
         };
         let page = page_snapshot(&view).ok();
-        // Read native state after JS, which may wait for a document to become
-        // runnable. Never use a loading/URL observation from before that wait.
         let native = native_snapshot(&view)?;
         let mut state = tab.state.lock().map_err(|_| "Browser state unavailable")?;
-        // Native callbacks and commands can run while page evaluation is pending.
-        // Never attach an old document result to a newer navigation.
         if generation != state.snapshot.navigation_id {
             return Ok(drain_snapshot(&mut state));
         }
@@ -761,9 +727,6 @@ async fn snapshot(caller: Webview, session_id: String, tab_id: String) -> Result
                     .pending_since
                     .is_some_and(|start| start.elapsed() >= Duration::from_secs(1))
             {
-                // This is a native idle signal after an unfinished navigation,
-                // not a timer used to diagnose framing policy. Slow pages keep
-                // WKWebView.isLoading=true and are never removed.
                 state.snapshot.loading = false;
                 state.snapshot.error = Some(
                     "The page did not finish loading. Retry or open it in your system browser."
@@ -801,7 +764,6 @@ async fn snapshot(caller: Webview, session_id: String, tab_id: String) -> Result
                     "address" | "new_tab" | "close_tab" | "reopen_tab"
                 )
             });
-            // Navigation always wins over a stale pending element selection.
             if !route_changed && !script_changed && !native.loading {
                 accept_selection(&mut state, inspect_epoch, page.selection);
             }
@@ -828,7 +790,6 @@ pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
                 .lock()
                 .map(|mut tabs| tabs.drain().map(|(_, tab)| tab.label).collect())
                 .unwrap_or_default();
-            // Do not block the native page-load callback on view destruction.
             tauri::async_runtime::spawn_blocking(move || {
                 for label in tabs {
                     if let Some(view) = app.get_webview(&label) {
@@ -861,7 +822,6 @@ mod tests {
         ] {
             assert!(!artifact_app_link(&url(other)), "{other}");
         }
-        // Everything else stays as it was: web pages load, Bridge links do not.
         assert!(allowed_url(&url("https://example.com/")));
         assert!(!allowed_url(&url("bridge://a/art_0123456789abcdefABCDEFgh")));
     }
@@ -883,8 +843,6 @@ mod tests {
             assert!(paintable);
             assert_eq!((left, top, width, height), expected);
         }
-        // A window shrink between DOM measurement and native execution must
-        // leave the native page below the existing toolbar, never move it up.
         assert_eq!(
             clamp_layout_bounds(3.0, 115.0, 1378.0, 747.0, 1000.0, 600.0),
             (3.0, 115.0, 997.0, 485.0, true)
@@ -914,8 +872,6 @@ mod tests {
     #[test]
     #[cfg(target_os = "macos")]
     fn browser_user_agent_matches_webkit_safari_identity() {
-        // The tokens sites gate on: a WebKit build, a Safari version, and the
-        // Safari marker. Without them, unknown agents get legacy basic HTML.
         for token in ["AppleWebKit/605.1.15", "Version/26.0", "Safari/605.1.15", "(KHTML, like Gecko)"] {
             assert!(BROWSER_USER_AGENT.contains(token), "{token}");
         }

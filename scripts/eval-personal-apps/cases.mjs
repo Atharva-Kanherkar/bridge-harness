@@ -1,12 +1,3 @@
-// The personal-app evals: what a person asks for, and what a good answer is.
-//
-// Prompts are phrased the way a person would ask, never naming Bridge tools,
-// so whether the chat finds `apps_draft` is part of the test. Slack is never
-// used. Real servers only ever get reads: a draft's writes are previewed
-// (Bridge returns what would be sent) and are never approved here.
-
-/** One app to build: the chat agent, the server it is for, and whether a
- *  good app needs a write. */
 export const BUILD_CASES = [
   {
     id: "docs-codex",
@@ -50,9 +41,6 @@ export const BUILD_CASES = [
     prompt: "Make me a personal app for my Railway MCP server: list my projects and services, show recent deployment logs for a service, and a button to redeploy it.",
     needsWrites: true,
   },
-  // Notion reaches agents as one connector inside Codex's bundled
-  // `codex_apps` server (tools named `notion.<tool>`); there is no server
-  // called "notion" that is signed in.
   {
     id: "notion-codex",
     chat: "codex",
@@ -71,18 +59,11 @@ export const BUILD_CASES = [
     id: "claude-docs-claude",
     chat: "claude",
     server: "claude.ai Claude Docs",
-    // The connector opens a doc by its id or link and cannot list or search
-    // docs, so the app takes a link (asking it to "find" a doc made the chat
-    // go looking for one instead of building).
     prompt: "Make me a personal app for my Claude Docs connector: I paste a doc link and read the doc right here in the chat.",
     needsWrites: false,
   },
 ];
 
-/** Asks for the routing eval. `expect` is the build case whose locked app
- *  should open, or null when no app should. Every ask is read-only: a chat
- *  may answer with the server's own tools instead of opening an app, and
- *  nothing here may lead it to write. */
 export const ROUTING_ASKS = [
   { id: "r-docs-1", ask: "Open my OpenAI docs search app.", expect: "docs-codex" },
   { id: "r-docs-2", ask: "I want to look something up in the OpenAI developer docs myself.", expect: "docs-codex" },

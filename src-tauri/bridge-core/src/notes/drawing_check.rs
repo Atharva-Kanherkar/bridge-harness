@@ -1,16 +1,3 @@
-//! What a person would see wrong in a drawing, said so an agent can fix it.
-//!
-//! `notes_draw` returns these problems after every change, so the agent checks
-//! its own drawing before it answers: shapes on top of each other, an arrow's
-//! label lying over a shape, an arrow cutting through a shape it does not join,
-//! text over a shape, an arrow too short to show its head, crossing arrows,
-//! and a drawing so large its text is unreadable once the page fits it.
-//!
-//! Sizes are the ones the editor will draw. An agent's shape grows to fit its
-//! label the way Excalidraw grows it, and labels are measured with
-//! Excalifont's widths ([`super::drawing_layout`]). Only problems an agent's
-//! element is part of are reported: what the person drew is theirs.
-
 use std::collections::HashMap;
 
 use serde_json::Value;
@@ -18,14 +5,12 @@ use serde_json::Value;
 use super::drawing::{absolute_points, is_full, live_elements, num, str_of, Box2};
 use super::drawing_layout::{self as layout, LABEL_FONT};
 
-/// Below this many pixels on the page, text is too small to read.
 pub const MIN_TEXT_PX: f64 = 10.0;
 const MAX_PROBLEMS: usize = 12;
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Report {
     pub problems: Vec<String>,
-    /// The drawing's size, and its smallest text once the page fits it.
     pub width: f64,
     pub height: f64,
     pub text_px: Option<f64>,
@@ -43,7 +28,6 @@ fn font_size(element: &Value, default: f64) -> f64 {
     element.get("fontSize").and_then(Value::as_f64).filter(|size| *size > 0.0).unwrap_or(default)
 }
 
-/// A skeleton label's text and size, if it has one.
 fn skeleton_label(element: &Value) -> Option<(&str, f64)> {
     let label = element.get("label")?;
     let text = str_of(label, "text").filter(|text| !text.trim().is_empty())?;
@@ -51,8 +35,6 @@ fn skeleton_label(element: &Value) -> Option<(&str, f64)> {
     Some((text, font_size(label, default)))
 }
 
-/// The box an element takes once the editor draws it. An agent's container
-/// grows to fit its label as Excalidraw grows it; an agent's text is measured.
 pub fn rendered_box(element: &Value) -> Box2 {
     let kind = str_of(element, "type").unwrap_or("");
     let b = Box2::of(element);
@@ -83,8 +65,6 @@ pub fn rendered_box(element: &Value) -> Box2 {
     Box2 { x: b.x, y: b.y, w: if text_w > max_w { grow(text_w) } else { b.w }, h: if text_h > max_h { grow(text_h) } else { b.h } }
 }
 
-/// Where Excalidraw centers an arrow's label: its middle point, or the middle
-/// of its middle segment.
 fn label_point(points: &[(f64, f64)]) -> Option<(f64, f64)> {
     match points.len() {
         0 => None,
@@ -132,7 +112,6 @@ pub fn segments_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)
     ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0)) && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
 }
 
-/// Whether the segment from `a` to `b` passes through the box.
 pub fn segment_hits(a: (f64, f64), b: (f64, f64), r: Box2) -> bool {
     if r.contains(a, 0.0) || r.contains(b, 0.0) {
         return true;
@@ -141,8 +120,6 @@ pub fn segment_hits(a: (f64, f64), b: (f64, f64), r: Box2) -> bool {
     (0..4).any(|i| segments_cross(a, b, corners[i], corners[(i + 1) % 4]))
 }
 
-/// A shape's outline, shrunk by `inset`: a diamond's and an ellipse's own,
-/// so text beside a diamond's corner is not on the diamond.
 fn outline(kind: &str, b: Box2, inset: f64) -> Vec<(f64, f64)> {
     let (cx, cy) = b.center();
     let (hw, hh) = ((b.w / 2.0 - inset).max(0.0), (b.h / 2.0 - inset).max(0.0));
@@ -157,7 +134,6 @@ fn corners(b: Box2) -> Vec<(f64, f64)> {
     vec![(b.x, b.y), (b.x + b.w, b.y), (b.x + b.w, b.y + b.h), (b.x, b.y + b.h)]
 }
 
-/// Whether two convex polygons overlap (separating axis test).
 fn polygons_overlap(a: &[(f64, f64)], b: &[(f64, f64)]) -> bool {
     for poly in [a, b] {
         for i in 0..poly.len() {
@@ -180,7 +156,6 @@ fn path_length(points: &[(f64, f64)]) -> f64 {
     points.windows(2).map(|pair| ((pair[1].0 - pair[0].0).powi(2) + (pair[1].1 - pair[0].1).powi(2)).sqrt()).sum()
 }
 
-/// Everything in `scene` a person would see wrong, involving an agent's element.
 pub fn check(scene: &Value) -> Report {
     let elements = live_elements(scene);
     let by_id: HashMap<&str, &Value> = elements.iter().filter_map(|e| Some((str_of(e, "id")?, *e))).collect();
@@ -272,7 +247,6 @@ pub fn check(scene: &Value) -> Report {
             if shape_id == start.as_deref() || shape_id == end.as_deref() || !(agent(link) || agent(shape)) {
                 continue;
             }
-            // A shape that holds either end is a group around the arrow.
             if b.contains(points[0], 0.0) || b.contains(*points.last().unwrap(), 0.0) {
                 continue;
             }
@@ -296,7 +270,6 @@ pub fn check(scene: &Value) -> Report {
         problems.push(format!("{}{}: reorder the shapes, or pass layout to place them with fewer crossings.", shown.join(", "), if crossings.len() > 4 { format!(" and {} more crossings", crossings.len() - 4) } else { String::new() }));
     }
 
-    // How it reads on the page.
     let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
     let mut grow = |b: Box2| {
         x0 = x0.min(b.x);

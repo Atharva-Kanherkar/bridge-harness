@@ -11,12 +11,7 @@
           "type": "string"
         },
         "value": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/UsageMetric"
-            }
-          ],
-          "description": "Amounts use micro-USD, like the shared ledger."
+          "$ref": "#/definitions/UsageMetric"
         }
       },
       "required": [
@@ -29,7 +24,6 @@
     "UsageDailyOverview": {
       "properties": {
         "day": {
-          "description": "Local calendar day in the same time zone as today/month aggregation.",
           "type": "string"
         },
         "usage": {
@@ -231,7 +225,6 @@
     "UsageResetCredits": {
       "properties": {
         "availableCount": {
-          "description": "None means the provider did not report a count; it is never zero.",
           "format": "uint32",
           "minimum": 0.0,
           "type": [
@@ -265,39 +258,33 @@
   },
   "properties": {
     "account": {
-      "description": "Public account identity returned by the provider; never a credential.",
       "type": [
         "string",
         "null"
       ]
     },
     "accountId": {
-      "description": "An extra account from Settings this reading belongs to. Absent for the user's own login, which every older client assumes.",
       "type": [
         "string",
         "null"
       ]
     },
     "accountLabel": {
-      "description": "The name the user gave that account.",
       "type": [
         "string",
         "null"
       ]
     },
     "accountMetrics": {
-      "description": "Provider-reported account amounts, separate from the device ledger.",
       "items": {
         "$ref": "#/definitions/UsageAccountMetric"
       },
       "type": "array"
     },
     "coverage": {
-      "description": "The ledger currently covers this device, not an entire billing account.",
       "type": "string"
     },
     "daily": {
-      "description": "Up to 30 local days with recorded usage. Missing days are not measured zero.",
       "items": {
         "$ref": "#/definitions/UsageDailyOverview"
       },
@@ -333,7 +320,6 @@
       "type": "string"
     },
     "quotaSource": {
-      "description": "Public collector name, not an account identity or authentication token.",
       "type": [
         "string",
         "null"

@@ -1,5 +1,3 @@
-// The seat CSV reader and the seat field checks (#1431).
-
 import { describe, expect, it } from "vitest";
 import { checkSeatFields, isDay, parseCsv, readSeatCsv, usdToMicro } from "../src/seat-csv";
 
@@ -110,7 +108,6 @@ describe("readSeatCsv", () => {
   });
 });
 
-/** A small seeded generator, so a failing case can be replayed from its seed. */
 function random(seed: number) {
   let state = seed >>> 0;
   const next = () => {
@@ -124,10 +121,8 @@ function random(seed: number) {
   return { next, int, pick: <T>(items: readonly T[]): T => items[int(items.length)] as T };
 }
 
-// The characters that matter to CSV, and a few that do not.
 const ALPHABET = ["a", "Z", "1", " ", ",", '"', "\r", "\n", "\uFEFF", "'", "=", "é", "😀", "\t"];
 
-/** Whether a cell has to be quoted to read back as itself. */
 const needsQuotes = (cell: string, row: string[], index: number) =>
   /[",\r\n]/.test(cell) || cell.startsWith("\uFEFF") || (row.length === 1 && cell === "") || (index === 0 && cell.startsWith('"'));
 

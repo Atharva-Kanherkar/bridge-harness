@@ -1,12 +1,7 @@
 import type { PresenceChat, RecordPresenceParams, ScreenTimeParams, UsageScreenTimeResult } from "./types";
 import { makeUsageWindow, resolveTimeZone } from "./usageReport";
 
-// Screen Time in the webview: the tracker that reports the minutes you spend
-// in Bridge, its opt-out, and the arithmetic the Time tab draws. Rules are in
-// testing/feat-usage-screen-time.md.
-
 export const SCREEN_TIME_PREFERENCES_KEY = "bridge.screenTime.v1";
-/** Fired on `window` when the preference changes, so the tracker and the tab agree at once. */
 export const SCREEN_TIME_PREFERENCES_EVENT = "bridge:screen-time-preferences";
 
 export interface ScreenTimePreferences { track: boolean }
@@ -17,7 +12,6 @@ export function readScreenTimePreferences(storage: Pick<Storage, "getItem"> | un
     const parsed: unknown = JSON.parse(storage?.getItem(SCREEN_TIME_PREFERENCES_KEY) ?? "null");
     if (parsed && typeof parsed === "object" && typeof (parsed as { track?: unknown }).track === "boolean") return { track: (parsed as ScreenTimePreferences).track };
   } catch {
-    // A malformed value means the default.
   }
   return { ...DEFAULT_SCREEN_TIME_PREFERENCES };
 }
@@ -26,16 +20,13 @@ export function writeScreenTimePreferences(preferences: ScreenTimePreferences, s
   try {
     storage?.setItem(SCREEN_TIME_PREFERENCES_KEY, JSON.stringify({ track: preferences.track }));
   } catch {
-    // Storage can be full or blocked; the in-memory choice still applies.
   }
   globalThis.dispatchEvent?.(new CustomEvent(SCREEN_TIME_PREFERENCES_EVENT, { detail: preferences }));
 }
 
-/** No input for this long and the minute stops counting, like a screen dimming. */
 export const IDLE_MS = 5 * 60_000;
 export const TICK_MS = 15_000;
 export const FLUSH_MS = 60_000;
-/** One day of minutes: what a single `usage/record_presence` call may carry. */
 export const MAX_PENDING_MINUTES = 1_440;
 
 export interface PresenceEnvironment {
@@ -43,29 +34,23 @@ export interface PresenceEnvironment {
   focused: () => boolean;
   visible: () => boolean;
   tracking: () => boolean;
-  /** The chat open in the window, or null on any other screen. */
   chat?: () => string | null;
   send: (presence: RecordPresenceParams) => Promise<unknown>;
 }
 
-/** Collects the minutes you were active, and the chat open in each, and sends them in batches. DOM-free, so tests drive it with a fake clock. */
 export class PresenceTracker {
   private lastInputAt: number;
-  /** Pending minute to the chat open at its last counting tick. */
   private readonly pending = new Map<number, string | null>();
   private sending = false;
 
   constructor(private readonly env: PresenceEnvironment) {
-    // Opening Bridge into a focused window is using it.
     this.lastInputAt = env.focused() ? env.now() : Number.NEGATIVE_INFINITY;
   }
 
-  /** Any pointer, key, wheel or touch input, or focusing the window. */
   input(): void {
     this.lastInputAt = this.env.now();
   }
 
-  /** Counts the current minute when every rule holds. */
   tick(): void {
     if (!this.env.tracking()) {
       this.pending.clear();
@@ -78,7 +63,6 @@ export class PresenceTracker {
     }
   }
 
-  /** Sends what is pending. A failed send keeps the minutes for the next flush. */
   async flush(): Promise<void> {
     if (!this.env.tracking()) {
       this.pending.clear();
@@ -91,7 +75,6 @@ export class PresenceTracker {
     try {
       await this.env.send(presenceParams(batch));
     } catch {
-      // A minute counted again while sending keeps its newer chat.
       for (const [minute, chat] of batch) if (!this.pending.has(minute)) this.pending.set(minute, chat);
       this.trim();
     } finally {
@@ -109,7 +92,6 @@ export class PresenceTracker {
   }
 }
 
-/** The minutes in order, and per chat the minutes it was open; `chats` only when there are any. */
 export function presenceParams(pending: ReadonlyMap<number, string | null>): RecordPresenceParams {
   const minutes = [...pending.keys()].sort((a, b) => a - b);
   const byChat = new Map<string, number[]>();
@@ -123,7 +105,6 @@ export function presenceParams(pending: ReadonlyMap<number, string | null>): Rec
 
 const INPUT_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"] as const;
 
-/** Wires a tracker to this window. `chat` names the chat open in it, if any. Returns the cleanup. */
 export function startPresenceTracking(send: (presence: RecordPresenceParams) => Promise<unknown>, target: Window = window, chat?: () => string | null): () => void {
   let tracking = readScreenTimePreferences().track;
   const doc = target.document;
@@ -178,7 +159,6 @@ export function screenTimeParams(days: ScreenTimeRange, now: Date = new Date(), 
   return { sinceDay: window.sinceDay, untilDay: window.untilDay, timeZone };
 }
 
-/** `0m`, `45m`, `3h 05m`, then whole hours past 100: `1,204h`. */
 export function formatDuration(seconds: number): string {
   const minutes = Math.max(0, Math.round(seconds / 60));
   if (minutes < 60) return `${minutes}m`;
@@ -192,9 +172,7 @@ export interface ScreenTimeSummary {
   humanSeconds: number;
   agentSeconds: number;
   dailyAverageSeconds: number;
-  /** Agent minutes per minute of yours, or null with none of yours in the range. */
   leverage: number | null;
-  /** Your all-time total at the end of each day in the range. */
   cumulative: number[];
 }
 
@@ -202,8 +180,6 @@ export function summarizeScreenTime(result: UsageScreenTimeResult): ScreenTimeSu
   const humanSeconds = result.days.reduce((sum, day) => sum + day.humanSeconds, 0);
   const agentSeconds = result.days.reduce((sum, day) => sum + day.agentSeconds, 0);
   const last = result.days[result.days.length - 1];
-  // Everything before the range, then each day added on. Clamped: a minute
-  // recorded between the two reads must not draw a negative start.
   let running = Math.max(0, result.allTime.humanSeconds - humanSeconds);
   const cumulative = result.days.map(day => (running += day.humanSeconds));
   return {

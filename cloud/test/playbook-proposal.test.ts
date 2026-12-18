@@ -31,7 +31,6 @@ describe("playbook proposal check (shared cases)", () => {
       if (!("proposal" in checked)) throw new Error("expected a proposal");
       const verdict = judgeProposal(checked.proposal, fixture.context);
       expect({ ok: verdict.ok, kind: verdict.kind }).toEqual({ ok: item.ok, kind: item.kind ?? null });
-      // A checked proposal checks the same again.
       expect(checkProposal(JSON.parse(JSON.stringify({ ...checked.proposal, replaces: checked.proposal.replaces ?? undefined, primary_metric: checked.proposal.primary_metric ?? undefined })))).toEqual(checked);
     });
   }

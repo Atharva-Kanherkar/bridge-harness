@@ -1,7 +1,4 @@
 #!/bin/sh
-# Build the packaged app used by routine macOS CI without release credentials.
-# The dedicated Tauri profile ad-hoc signs the bundle and disables updater
-# artifacts; public Developer ID signing and notarization stay release-only.
 set -eu
 
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -12,8 +9,6 @@ if [ "$(uname -s)" != "Darwin" ]; then
   exit 1
 fi
 
-# Never let a developer shell or future CI environment turn this into a release
-# build. The committed smoke profile supplies the credential-free `-` identity.
 unset APPLE_CERTIFICATE
 unset APPLE_CERTIFICATE_PASSWORD
 unset APPLE_SIGNING_IDENTITY
@@ -32,8 +27,6 @@ unset TAURI_PRIVATE_KEY
 unset TAURI_PRIVATE_KEY_PATH
 unset TAURI_PRIVATE_KEY_PASSWORD
 
-# Fix the output path so the smoke harness can never pick up a successful build
-# routed to another Cargo target directory while a stale default bundle remains.
 export CARGO_TARGET_DIR="$project_root/src-tauri/target"
 
 node "$project_root/node_modules/@tauri-apps/cli/tauri.js" build \

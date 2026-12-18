@@ -1,13 +1,3 @@
-//! T3 Code's database, read-only: projects, threads, the native session
-//! behind each thread, and its own copy of the messages.
-//!
-//! Two eras share one file format. Migrations 1 to 54 keep threads in
-//! `projection_threads`; from 55 on they live in
-//! `orchestration_v2_projection_threads`, and the v1 tables stay behind,
-//! frozen, in the same file (T3 Code makes `statev2.sqlite` as a copy of
-//! `state.sqlite`). A thread upgraded from v1 keeps its id, so its native
-//! session is still found in `provider_session_runtime`.
-
 use crate::import_sqlite::{int, missing_reason, text, Allowed, Gate, Reads, Row, Versions};
 use crate::import_worktrees::Scripts;
 use rusqlite::Connection;
@@ -15,15 +5,9 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
-/// The migration ids Bridge reads. 5 creates the thread tables; 121 is
-/// T3 Code's head at `pingdotgg/t3code@8d8409ed5`, the newest Bridge was
-/// checked against. A newer database is read while it has all of
-/// [`NEWEST_READS`].
 pub const MIGRATIONS: Versions = Versions { oldest: 5, newest_checked: 121 };
-/// The first migration of the v2 era.
 pub const FIRST_V2_MIGRATION: i64 = 55;
 
-/// The only tables Bridge reads from T3 Code's database.
 pub const ALLOWED_TABLES: &[&str] = &[
     "effect_sql_migrations",
     "projection_projects",
@@ -36,10 +20,6 @@ pub const ALLOWED_TABLES: &[&str] = &[
     "orchestration_v2_legacy_imports",
 ];
 
-/// Tables that hold credentials, webhooks, links to other machines or raw
-/// event logs. Never read. (From 110, `workflow_hooks` and `workflow_waits`
-/// hold webhook and wait tokens; `workflow_mail` and `workflow_store` hold
-/// whatever a workflow passed along.)
 pub const DENIED_TABLES: &[&str] = &[
     "auth_pairing_links",
     "auth_sessions",
@@ -66,8 +46,6 @@ pub const DENIED_TABLES: &[&str] = &[
     "workflow_store",
 ];
 
-/// Every column Bridge reads at [`MIGRATIONS`]`.newest_checked`. A newer
-/// database without one of them changed what Bridge reads, and is refused.
 pub const NEWEST_READS: Reads = &[
     ("effect_sql_migrations", &["migration_id"]),
     ("projection_projects", &["project_id", "title", "workspace_root", "scripts_json", "deleted_at", "archived_at"]),
@@ -89,7 +67,6 @@ const WHAT: &str = "T3 Code's database";
 
 const ALLOWED: Allowed = Allowed { tool: "T3 Code", tables: ALLOWED_TABLES };
 
-/// Which tables hold the threads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Era {
     V1,
@@ -106,8 +83,6 @@ pub struct Project {
     pub scripts: Option<Scripts>,
 }
 
-/// The agent session a thread ran as: `claude`, `codex` or `opencode`, and
-/// that agent's own id for it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NativeSession {
     pub harness: &'static str,
@@ -115,7 +90,6 @@ pub struct NativeSession {
 }
 
 impl NativeSession {
-    /// Bridge's key for it, as the importers record it (`claude:<id>`).
     pub fn key(&self) -> String {
         format!("{}:{}", self.harness, self.id)
     }
@@ -134,14 +108,10 @@ pub struct Thread {
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
     pub model: Option<String>,
-    /// The thread a subagent's thread belongs to.
     pub parent: Option<String>,
-    /// T3 Code's driver id (`claudeAgent`, `codex`, `cursor`, ...).
     pub driver: Option<String>,
     pub native: Option<NativeSession>,
     pub pull_requests: usize,
-    /// Upgraded from v1 and not yet copied over: its messages are still in
-    /// `projection_thread_messages`.
     pub legacy_messages: bool,
 }
 
@@ -159,7 +129,6 @@ pub enum Role {
     Assistant,
 }
 
-/// One message of T3 Code's own copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
     pub id: String,
@@ -168,8 +137,6 @@ pub struct Message {
     pub at: Option<String>,
 }
 
-/// The harness Bridge knows for a T3 Code driver id. Others (`cursor`,
-/// `grok`, ...) have no transcript Bridge reads.
 pub fn harness_of(driver: &str) -> Option<&'static str> {
     match driver.trim() {
         "claudeAgent" | "claude" | "claudeCode" => Some("claude"),
@@ -187,17 +154,12 @@ fn json_text(value: &Value, pointer: &str) -> Option<String> {
     value.pointer(pointer).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned)
 }
 
-/// An id that can stand in a path or a native key: no separators, no
-/// whitespace, not absurdly long.
 fn plain_id(id: &str) -> Option<String> {
     let id = id.trim();
     (!id.is_empty() && id.len() <= 200 && !id.contains(['/', '\\', ':', '#']) && !id.chars().any(char::is_whitespace) && id != "." && id != "..")
         .then(|| id.to_owned())
 }
 
-/// The native session in a v1 resume cursor. Claude keeps its session id in
-/// `resume` (older builds: `sessionId`) and T3 Code's own thread id in
-/// `threadId`; every other driver keeps the native id in `threadId`.
 pub fn native_from_cursor(provider: &str, cursor: &Value) -> Option<NativeSession> {
     let harness = harness_of(provider)?;
     let id = if harness == "claude" {
@@ -208,7 +170,6 @@ pub fn native_from_cursor(provider: &str, cursor: &Value) -> Option<NativeSessio
     Some(NativeSession { harness, id: plain_id(&id)? })
 }
 
-/// The native session in a v2 provider thread's payload.
 pub fn native_from_ref(driver: Option<&str>, payload: &Value) -> Option<NativeSession> {
     let driver = json_text(payload, "/nativeThreadRef/driver").or_else(|| driver.map(str::to_owned))?;
     let harness = harness_of(&driver)?;
@@ -216,8 +177,6 @@ pub fn native_from_ref(driver: Option<&str>, payload: &Value) -> Option<NativeSe
     Some(NativeSession { harness, id: plain_id(&id)? })
 }
 
-/// A project's scripts as Bridge keeps them: the ones T3 Code runs when it
-/// makes a worktree are the setup, the first other one is the run script.
 pub fn scripts_of(raw: &Value) -> Option<Scripts> {
     let list = raw.as_array()?;
     let command = |script: &Value| json_text(script, "/command");
@@ -238,10 +197,6 @@ fn fail(error: rusqlite::Error) -> String {
     format!("Bridge could not read T3 Code's database: {error}")
 }
 
-/// Read T3 Code's database, or say why not. Fails closed: a version older
-/// than [`MIGRATIONS`], a missing column Bridge needs (for a version newer
-/// than the newest checked: any column of [`NEWEST_READS`]), or any read
-/// error returns the reason instead of a partial store.
 pub fn read(conn: &Connection) -> Result<Store, String> {
     let version = ALLOWED
         .select(conn, "effect_sql_migrations", &["migration_id"])
@@ -296,7 +251,6 @@ fn read_projects(conn: &Connection) -> Result<BTreeMap<String, Project>, String>
     Ok(out)
 }
 
-/// Native sessions from v1 resume cursors, by thread id.
 fn read_cursors(conn: &Connection) -> Result<HashMap<String, NativeSession>, String> {
     let mut out = HashMap::new();
     for row in ALLOWED
@@ -349,8 +303,6 @@ fn read_v1_threads(conn: &Connection, cursors: &HashMap<String, NativeSession>) 
 }
 
 fn read_v2_threads(conn: &Connection, cursors: &HashMap<String, NativeSession>) -> Result<Vec<Thread>, String> {
-    // Each thread's provider threads, by id; the active one wins, else the
-    // one used last.
     let mut by_id: HashMap<String, (Option<String>, Option<String>, Option<NativeSession>)> = HashMap::new();
     let mut latest: HashMap<String, (String, Option<NativeSession>, Option<String>)> = HashMap::new();
     for row in ALLOWED
@@ -425,8 +377,6 @@ fn read_v2_threads(conn: &Connection, cursors: &HashMap<String, NativeSession>) 
     Ok(out)
 }
 
-/// T3 Code's own copy of a thread's messages, user and assistant text in
-/// order. Messages still streaming, empty ones and other roles are left out.
 pub fn messages(conn: &Connection, era: Era, thread: &Thread) -> Result<Vec<Message>, String> {
     let legacy = era == Era::V1 || thread.legacy_messages;
     let rows = if legacy {

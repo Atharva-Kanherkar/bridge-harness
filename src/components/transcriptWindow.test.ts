@@ -35,7 +35,6 @@ describe("transcript window", () => {
     expect(start).toBe(68);
     const first = Array.from({ length: 100 }, (_, index) => `row-${index}`);
     const grown = [...first, "streamed-1", "streamed-2"];
-    // The same leading rows stay unmounted; the new rows join the mounted tail.
     expect(grown.slice(0, start)).toEqual(first.slice(0, start));
     expect(grown.slice(start)).toHaveLength(34);
   });

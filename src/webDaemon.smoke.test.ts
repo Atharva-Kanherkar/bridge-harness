@@ -6,13 +6,7 @@ import { describe, expect, it } from "vitest";
 import { errorMessage } from "./errors";
 import { WebDaemonClient, type SocketLike } from "./webDaemon";
 
-// Against a real `bridged --listen`. Skipped unless pointed at one:
-//
 //   bridged --data-dir $D --health-addr none --listen 127.0.0.1:4319 --allowed-origin http://127.0.0.1:1420
-//   BRIDGE_WEB_SMOKE_URL=ws://127.0.0.1:4319 BRIDGE_WEB_SMOKE_TOKEN=$(cat $D/daemon.token) \
-//     bunx vitest run src/webDaemon.smoke.test.ts
-//
-// Use a scratch data directory: the last case adds a project to it.
 const url = process.env.BRIDGE_WEB_SMOKE_URL;
 const token = process.env.BRIDGE_WEB_SMOKE_TOKEN;
 

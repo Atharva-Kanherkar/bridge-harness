@@ -1,11 +1,3 @@
-// The Excalidraw half of a drawing block, loaded only when a page holds a
-// drawing: the package is large, and most pages never need it.
-//
-// `DrawingPreview` draws the scene as an SVG inside the page. `DrawingEditor`
-// is Excalidraw itself, full screen. It saves as the person draws, and when the
-// page's copy changes underneath (an agent's `notes_draw`, another window) it
-// merges that change into the open canvas rather than painting over it.
-
 import "./drawingAssets";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -24,9 +16,6 @@ const SAVE_MS = 800;
 export function DrawingPreview({ scene, dark }: { scene: SceneFile; dark: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState(false);
-  // Exporting the SVG takes a moment after the chunk loads (fonts, images).
-  // Until the first one lands the drawing's place shimmers; a later scene or
-  // theme keeps the last drawing up until its own SVG replaces it.
   const [drawn, setDrawn] = useState(false);
   useResetOnChange([scene, dark], () => setFailed(false));
   useEffect(() => {
@@ -39,9 +28,6 @@ export function DrawingPreview({ scene, dark }: { scene: SceneFile; dark: boolea
       exportPadding: 16,
     }).then((svg: SVGSVGElement) => {
       if (!current || !host.current) return;
-      // The node itself, never its markup re-parsed: labels are the person's text.
-      // At the size it was drawn, so its labels read like the words around it;
-      // only a drawing wider than the page is scaled down, by width alone.
       svg.removeAttribute("height");
       svg.setAttribute("class", "mx-auto block h-auto max-w-full");
       svg.setAttribute("role", "img");
@@ -53,13 +39,11 @@ export function DrawingPreview({ scene, dark }: { scene: SceneFile; dark: boolea
   if (failed) return <p className="m-0 p-4 text-ui text-muted-foreground">This drawing could not be drawn.</p>;
   return <>
     {!drawn && <SkeletonRegion label="Opening the drawing"><Skeleton className="h-40 w-full rounded-none" /></SkeletonRegion>}
-    {/* The SVG goes straight into this node, outside React's children. */}
     <div ref={host} data-drawing-host="" className={drawn ? "min-h-24" : "hidden"} />
   </>;
 }
 
 export function DrawingEditor({ body, dark, title, onSave, onClose }: {
-  /** The page's copy of the drawing, as it stands now. */
   body: string;
   dark: boolean;
   title?: string;
@@ -67,11 +51,6 @@ export function DrawingEditor({ body, dark, title, onSave, onClose }: {
   onClose: () => void;
 }) {
   const api = useRef<ExcalidrawImperativeAPI | null>(null);
-  // `loaded` once Excalidraw shows the opened scene, `dirty` once the person
-  // changed it: nothing is saved before both, so a canvas still loading (or
-  // React's StrictMode remount) never writes an empty drawing over the page.
-  // The scene as the page held it on open, parsed once for both the canvas
-  // and the record of what is on disk.
   const [opening] = useState(() => {
     const scene = parseScene(body) ?? parseScene("")!;
     return { scene, complete: completeScene(scene, convert), body };
@@ -97,7 +76,6 @@ export function DrawingEditor({ body, dark, title, onSave, onClose }: {
     onSave(text);
   };
 
-  // The page changed under the open canvas: fold that change in.
   useEffect(() => {
     const state = opened.current;
     const canvas = api.current;
@@ -113,7 +91,6 @@ export function DrawingEditor({ body, dark, title, onSave, onClose }: {
   }, [body]);
 
   useEffect(() => api.current?.updateScene({ appState: { theme: dark ? "dark" : "light" } as never, captureUpdate: CaptureUpdateAction.NEVER }), [dark]);
-  // Whatever is unsaved goes when the editor does.
   useEffect(() => () => flush(), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const changed = (elements: readonly unknown[]) => {
@@ -121,8 +98,6 @@ export function DrawingEditor({ body, dark, title, onSave, onClose }: {
     const version = getSceneVersion(elements as never);
     if (!state) return;
     if (!state.loaded) {
-      // Excalidraw restores the scene as it loads it, so its versions differ
-      // from ours; the opened elements all being there is the sign it is in.
       const live = (elements as { isDeleted?: boolean }[]).filter(element => !element.isDeleted).length;
       if (live !== state.base.complete.length) return;
       state.loaded = true;

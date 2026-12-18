@@ -1,10 +1,3 @@
-//! Chat-scoped changes over the socket (testing/feat-chat-scoped-changes.md):
-//! a chat sees only what its own turns changed, a chat with no folder says
-//! why it has no scope, and bad params are client errors.
-
-// A test harness: a failed unwrap or expect in a helper is the test failing,
-// which is the behavior wanted. Clippy's in-tests allowances cover `#[test]`
-// fns but not this file's helpers.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use bridge_core::chat_changes::{record, Phase};
@@ -84,7 +77,6 @@ impl Client {
         }
     }
 }
-
 
 #[test]
 fn a_chat_sees_only_its_own_turns_over_the_socket() {

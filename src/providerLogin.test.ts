@@ -18,8 +18,6 @@ describe("provider login recovery", () => {
     expect(needsProviderSignIn("codex", "The refresh token has been revoked")).toBe("codex");
   });
   it("does not offer subscription sign-in for a rejected API key", () => {
-    // The user had just swapped a Codex subscription for an API key in a
-    // terminal. Offering /login here offers to undo that.
     expect(needsProviderSignIn("codex", "authentication failed: invalid api key")).toBeNull();
     expect(needsProviderSignIn("codex", "OPENAI_API_KEY is not set")).toBeNull();
   });
@@ -34,8 +32,6 @@ describe("sign-in target", () => {
   const accounts = [{ harness: "claude" as const, id: "personal", label: "Personal" }];
 
   it("signs in the account a chat runs on, not the own login", () => {
-    // A chat on Claude · Personal hit "OAuth session expired"; signing in the
-    // own login left Personal expired and reopened the dialog on every retry.
     const target = signInTarget("claude", { harness: "claude", account: "personal" });
     expect(target).toEqual({ provider: "claude", account: "personal" });
     expect(signInLabel(target!, accounts)).toBe("Claude · Personal");
@@ -49,8 +45,6 @@ describe("sign-in target", () => {
   });
 
   it("opens no CLI sign-in for an account its CLI cannot sign in", () => {
-    // OpenCode accounts take a pasted key and Cursor accounts an API key; a
-    // CLI login would refresh the own login and loop the same way.
     expect(signInTarget("codex", { harness: "codex", account: "work" })).toEqual({ provider: "codex", account: "work" });
     expect(signInTarget("opencode", { harness: "opencode", account: "go" })).toBeNull();
     expect(signInTarget("cursor", { harness: "cursor", account: "team" })).toBeNull();

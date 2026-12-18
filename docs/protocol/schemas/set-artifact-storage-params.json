@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "BlockStorageScope": {
-      "description": "Whose state an interactive block's key is: the reader's own, or everyone's who can open the page.",
       "enum": [
         "personal",
         "shared"
@@ -12,7 +11,6 @@
       "type": "string"
     }
   },
-  "description": "Write one key. `ifRev` writes only over that revision; `0` only when the key is not set. A mismatch is `artifact_stale` with a `storage_conflict` detail.",
   "properties": {
     "blockId": {
       "type": "string"

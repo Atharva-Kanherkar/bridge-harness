@@ -5,7 +5,6 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { App } from "./App";
 import { bridgeApi } from "./api";
 
-// xterm paints to canvas, which jsdom lacks; the pane only needs to mount here.
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     options: Record<string, unknown> = {};
@@ -27,12 +26,6 @@ class MockResizeObserver {
   disconnect() {}
 }
 
-// Pressing Send must be felt at once. Before this, the user's bubble, the
-// working state, and the Stop control all waited on the first daemon
-// round-trip — on a slow turn start the app looked like it had ignored the
-// keystroke. These tests hold that round-trip open and check the UI reacted
-// anyway.
-
 let container: HTMLDivElement;
 let root: Root;
 
@@ -51,11 +44,9 @@ async function click(element: Element) {
   await settle(2);
 }
 
-/** Open the idle demo session (no turn in flight), identified by its dirty-file pill. */
 async function openIdleSession() {
   for (const row of chatRows()) {
     await click(row);
-    // demo-2's chats own one file in the browser mock (see mockSessionChanges).
     if (container.querySelector('button[aria-label="Review this chat\'s changes in 1 file"]')) return;
   }
   throw new Error("no idle session showed up");
@@ -69,11 +60,9 @@ async function send(text: string) {
     box.dispatchEvent(new Event("input", { bubbles: true }));
   });
   await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
-  // One microtask flush only: the daemon has not answered anything yet.
   await settle(1);
 }
 
-/** Live agent events reach the App through a 50 ms batching timer; wait it out. */
 async function waitForEvents() {
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 80)); });
   await settle(2);
@@ -131,7 +120,6 @@ describe("sending a message reacts before the daemon answers", () => {
     expect(composer()!.value).toBe("");
     await click(stopButton()!);
     expect(stopButton()).toBeNull();
-    // Never sent, so handed back rather than lost.
     expect(composer()!.value).toBe("cancel before launch");
     expect(container.textContent).not.toContain("cancel before launchcancel before launch");
     held.resolve({ text: "cancel before launch", interceptions: [] });
@@ -155,7 +143,6 @@ describe("sending a message reacts before the daemon answers", () => {
     await settle(4);
     expect(start).toHaveBeenCalledOnce();
     await click(stopButton()!);
-    // The previous turn's stopped state reconciles while startup is held.
     await settle(4);
     gate.resolve();
     await settle(6);
@@ -180,8 +167,6 @@ describe("sending a message reacts before the daemon answers", () => {
     await settle(4);
     await waitForEvents();
     expect(submit).toHaveBeenCalledOnce();
-    // Once the durable user turn lands, the optimistic bubble hands over: after
-    // its exit animation only one "are you there?" row remains in the transcript.
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
     const transcript = container.querySelector("[data-conversation-content]")!;
     expect(transcript.textContent!.split("are you there?").length - 1).toBe(1);
@@ -191,9 +176,7 @@ describe("sending a message reacts before the daemon answers", () => {
     vi.spyOn(bridgeApi, "prepareTurn").mockResolvedValue({ text: "hello [secret:sec_1]", interceptions: [] });
     await send("hello sk-live-secret");
     await settle(4);
-    // The bubble hands over to the delivered row through its exit, as in the test above.
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
-    // The placeholder draws as a chip, once: the rewrite replaced the bubble.
     expect(container.querySelectorAll('[aria-label="API key, kept by Bridge"]')).toHaveLength(1);
     expect(container.textContent).toContain("hello API key");
     expect(container.textContent).not.toContain("sk-live-secret");
@@ -212,15 +195,10 @@ describe("sending a message reacts before the daemon answers", () => {
     const stop = stopButton();
     expect(stop).not.toBeNull();
     await click(stop!);
-    // Nothing to interrupt yet: the request is held, not dropped, and the
-    // control says so instead of snapping back to Send.
     expect(interrupt).not.toHaveBeenCalled();
     expect(stopButton()?.getAttribute("aria-label")).toBe("Stopping");
     expect(stopButton()?.getAttribute("aria-busy")).toBe("true");
 
-    // The mock backend runs the whole turn inside submitInput, so the turn is
-    // acknowledged and completed in one step; the held request has nothing left
-    // to interrupt and the control must not stay stuck on "Stopping…".
     gate.resolve();
     await settle(6);
     await waitForEvents();
@@ -228,9 +206,6 @@ describe("sending a message reacts before the daemon answers", () => {
     expect(container.textContent).toContain("long task please");
   });
 
-  // "yes" and "continue" are said again and again. Matching the pending bubble
-  // on text alone counted the earlier turn as this send's delivery, so the
-  // composer cleared and nothing appeared until the daemon answered.
   it("shows a repeated message's bubble before the daemon answers", async () => {
     const occurrences = () => container.querySelector("[data-conversation-content]")!.textContent!.split("continue please").length - 1;
     await send("continue please");

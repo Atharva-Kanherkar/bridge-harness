@@ -1,23 +1,3 @@
-//! Incremental scanning and persistence shared by every importer.
-//!
-//! JSONL sources are walked file by file. Each file's cursor is the byte offset
-//! just past the last newline-terminated line consumed, a small hash of the
-//! bytes immediately before that offset, and the size and mtime seen at the
-//! time. Cursors are rows in `agent_usage_file_cursors`, one per transcript,
-//! so a pass reads and writes only the files that changed rather than one
-//! document covering every transcript. An unchanged file is skipped on the
-//! stat alone; an appended file
-//! resumes from its offset when the guard still matches; anything else —
-//! truncation, rotation, an in-place rewrite — fails the guard and the file is
-//! read from the start, where `INSERT OR IGNORE` on `(source_id,
-//! native_record_id)` keeps the rescan idempotent. The database source
-//! (OpenCode) instead upserts: its native record id is stable across edits,
-//! so a later scan must replace the earlier, possibly preliminary, row
-//! rather than ignore it. Antigravity's per-conversation databases keep a
-//! row cursor per file in the same table and upsert for the same reason. A bump of [`IMPORTER_VERSION`] invalidates every
-//! stored cursor and observation for a source so the next scan reparses its
-//! full history under the new interpretation.
-
 use super::{
     antigravity, claude, codex, cursor, opencode, sha256_hex, source_id_for, ParsedUsage, SourceEnv,
     IMPORTER_VERSION,
@@ -34,39 +14,24 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-/// 64 bytes of JSONL tail is ample to tell a replaced file from an appended one.
 pub const GUARD_LENGTH: u64 = 64;
 
-/// Where a parse of one transcript stopped.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FileCursor {
-    /// Byte offset just past the last newline-terminated line consumed.
     pub offset: u64,
-    /// Number of lines consumed so far; Codex record ids are line-addressed.
     pub line_no: u64,
-    /// FNV-1a 64 over the `min(64, offset)` bytes ending at `offset`, hex.
     pub guard_hash: String,
-    /// Size and mtime observed when the file was last read to its end. Only a
-    /// cursor that reached the end can short-circuit a later pass on stat.
     pub size: u64,
     pub mtime_ms: i64,
     #[serde(default)]
     pub complete: bool,
-    /// Codex reducer state as of `offset`; absent for stateless parsers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex: Option<codex::CodexScanState>,
 }
 
-/// One `.jsonl` file under a source root: path relative to the root, absolute
-/// path, size and mtime.
 pub(crate) type ListedFile = (String, PathBuf, u64, i64);
 
-/// The per-file cursor table. Size, mtime and completeness are columns so a
-/// pass can skip unchanged files without parsing any cursor; `cursor` holds
-/// the full [`FileCursor`] for the files that did change. Existing JSONL
-/// sources move their single cursor document into rows here, so upgrading
-/// keeps every file's position instead of rescanning history.
 pub(crate) fn install_file_cursors(tx: &Transaction<'_>) -> Result<(), BridgeError> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS agent_usage_file_cursors (
@@ -117,7 +82,6 @@ fn stored_files(db: &Connection, source_id: &str) -> Result<HashMap<String, Stor
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// A file's stored cursor as saved, before it is parsed.
 fn stored_cursor_text(db: &Connection, source_id: &str, relative: &str) -> Result<Option<String>, BridgeError> {
     Ok(db
         .query_row(
@@ -146,9 +110,6 @@ fn save_cursor(tx: &Transaction<'_>, source_id: &str, relative: &str, cursor: &F
     Ok(())
 }
 
-/// A short token that changes whenever any file's position moves. Callers
-/// compare it across batches to tell progress from a stuck scan; it does not
-/// carry the positions themselves.
 fn progress_token(tx: &Transaction<'_>, source_id: &str) -> Result<String, BridgeError> {
     let (files, bytes): (i64, i64) = tx.query_row(
         "SELECT COUNT(*), COALESCE(SUM(byte_offset),0) FROM agent_usage_file_cursors WHERE source_id=?1",
@@ -185,14 +146,10 @@ fn guard_matches(file: &mut File, cursor: &FileCursor, size: u64) -> bool {
     matches!(guard_hash_at(file, cursor.offset), Ok(hash) if hash == cursor.guard_hash)
 }
 
-/// What a line parser tells the scanner about one line.
 #[derive(Debug)]
 pub(crate) enum LineOutcome {
     Record(ParsedUsage),
-    /// A usage-bearing line that was deliberately dropped (duplicate, no
-    /// model, synthetic, fork copy). Counted as skipped.
     Skipped,
-    /// Not a usage line at all.
     Ignored,
 }
 
@@ -202,8 +159,6 @@ pub(crate) enum JsonlKind {
     Codex,
 }
 
-/// Whether any `.jsonl` file exists beneath `root`. Stops at the first one, so
-/// discovery stays cheap on a history of tens of thousands of transcripts.
 pub(crate) fn has_jsonl_file(root: &Path) -> bool {
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -222,14 +177,6 @@ pub(crate) fn has_jsonl_file(root: &Path) -> bool {
     false
 }
 
-/// Lists `.jsonl` files beneath `root` with their relative path, size and
-/// mtime, sorted by relative path so batches are deterministic. Entries that
-/// vanish mid-walk are skipped; a partial listing beats a failed scan.
-///
-/// A warm scan is almost all filesystem calls: Claude Code keeps one
-/// directory per working directory, and a machine can hold tens of
-/// thousands of them. Each level of the tree is read, and every file
-/// stat'd, across several threads.
 pub(crate) fn list_jsonl_files(root: &Path) -> Vec<ListedFile> {
     let mut paths = Vec::new();
     let mut level = vec![root.to_path_buf()];
@@ -249,7 +196,6 @@ pub(crate) fn list_jsonl_files(root: &Path) -> Vec<ListedFile> {
     found
 }
 
-/// Subdirectories and `.jsonl` files directly inside `dir`.
 fn read_level(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let (mut dirs, mut files) = (Vec::new(), Vec::new());
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -269,7 +215,6 @@ fn read_level(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     (dirs, files)
 }
 
-/// `items.iter().map(f)` split across up to eight scoped threads, in order.
 fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8);
     if items.len() < 64 || workers == 1 {
@@ -306,12 +251,9 @@ struct FileScan {
     cursor: FileCursor,
     records: Vec<ParsedUsage>,
     skipped: usize,
-    /// True when the record budget stopped the read before end of file.
     truncated: bool,
 }
 
-/// Reads one transcript from its cursor (or from the start when the guard
-/// fails) until end of file or until `budget` records are collected.
 fn scan_jsonl_file(
     path: &Path,
     kind: JsonlKind,
@@ -359,8 +301,6 @@ fn scan_jsonl_file(
             break;
         }
         if line.last() != Some(&b'\n') {
-            // A writer may still be appending to this line; leave it for the
-            // next pass so a half record is never counted twice.
             break;
         }
         offset += read as u64;
@@ -404,7 +344,6 @@ fn scan_jsonl_file(
     })
 }
 
-/// Dispatches one bounded batch for whatever source the request names.
 #[cfg(test)]
 pub(crate) fn run(
     db: &Connection,
@@ -414,8 +353,6 @@ pub(crate) fn run(
     run_listed(db, request, env, None)
 }
 
-/// [`run`] with a JSONL listing taken beforehand, so a caller can walk the
-/// transcript tree before it takes the database lock. `None` lists here.
 pub(crate) fn run_listed(
     db: &Connection,
     request: &AnalyticsScanRequest,
@@ -425,27 +362,18 @@ pub(crate) fn run_listed(
     run_planned(db, request, env, listing, None)
 }
 
-/// What a JSONL pass read from the store before it parsed anything: each
-/// file's stored stat, and the stored cursor text of every changed file it
-/// resumed from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct JsonlSeen {
     stored: HashMap<String, StoredFile>,
     cursors: HashMap<String, Option<String>>,
 }
 
-/// One JSONL pass worked out with no lock held: the stored state it read on
-/// a read connection, and what it parsed from the transcripts. The writer
-/// saves it only if the stored state is still exactly what the plan read;
-/// otherwise it parses again under its own transaction, as it always did.
 pub(crate) struct JsonlPlan {
     kind: JsonlKind,
     seen: JsonlSeen,
     batch: JsonlBatch,
 }
 
-/// What a JSONL pass saves: the records in file order, every cursor that
-/// moved, every cursor to drop, and the counts.
 struct JsonlBatch {
     records: Vec<(ParsedUsage, String)>,
     advanced: Vec<(String, FileCursor)>,
@@ -454,9 +382,6 @@ struct JsonlBatch {
     truncated: bool,
 }
 
-/// Plan the JSONL pass `request` asks for over `files`, reading the stored
-/// cursors on `db` (a read connection) and parsing the changed transcripts.
-/// `None` for a source that is not JSONL or not supported.
 pub(crate) fn plan_jsonl(
     db: &Connection,
     request: &AnalyticsScanRequest,
@@ -488,9 +413,6 @@ pub(crate) fn plan_jsonl(
     Ok(Some(JsonlPlan { kind, seen: JsonlSeen { stored, cursors }, batch }))
 }
 
-/// Whether the store, inside the writer's transaction, still holds exactly
-/// what `seen` read: then the plan's batch is the batch this transaction
-/// would parse.
 fn still_seen(db: &Connection, source_id: &str, seen: &JsonlSeen) -> Result<bool, BridgeError> {
     if stored_files(db, source_id)? != seen.stored {
         return Ok(false);
@@ -503,9 +425,6 @@ fn still_seen(db: &Connection, source_id: &str, seen: &JsonlSeen) -> Result<bool
     Ok(true)
 }
 
-/// [`run_listed`] with a JSONL plan made beforehand on a read connection
-/// ([`plan_jsonl`] over the same `listing`). A plan whose stored state moved
-/// meanwhile is thrown away and the pass is parsed here.
 pub(crate) fn run_planned(
     db: &Connection,
     request: &AnalyticsScanRequest,
@@ -581,7 +500,6 @@ pub(crate) fn run_planned(
             Ok(result)
         }
         Err(error) => {
-            // Record the failure on the source row and keep the cursor.
             let _ = finish_source(
                 &tx,
                 &source_id,
@@ -626,7 +544,6 @@ fn scan_jsonl_source(
     };
     let JsonlBatch { records, advanced, dropped, mut skipped, truncated } = batch;
 
-    // Records first: a cursor must never move past rows that were not saved.
     let persisted = persist_records(tx, source_id, &source.agent, records, false)?;
     skipped += persisted.ignored;
     for relative in &dropped {
@@ -665,9 +582,6 @@ fn scan_jsonl_source(
     })
 }
 
-/// Read every changed transcript in `files` from its stored cursor, until
-/// `max_records` records are collected. Needs no database beyond
-/// `cursor_text`, which returns a changed file's stored cursor as saved.
 fn read_jsonl_batch(
     files: &[ListedFile],
     kind: JsonlKind,
@@ -714,8 +628,6 @@ fn read_jsonl_batch(
             budget,
         ) {
             Ok(scan) => scan,
-            // A file that vanished or cannot be opened is left for the next
-            // pass; its cursor is dropped so it is read fresh then.
             Err(_) => {
                 if known.is_some() {
                     dropped.push(relative.clone());
@@ -742,7 +654,6 @@ fn read_jsonl_batch(
 
 pub(crate) struct Persisted {
     pub observations: Vec<AgentUsageObservation>,
-    /// Rows the unique constraint refused: already imported on an earlier pass.
     pub ignored: usize,
 }
 
@@ -750,12 +661,6 @@ fn now() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
-/// Inserts or refreshes the source row and returns its stored cursor.
-///
-/// When the stored row predates the running [`IMPORTER_VERSION`], its cursor
-/// and every observation and attribution already imported from it are wiped
-/// so the caller rescans the source's full history from scratch under the
-/// new parser instead of silently keeping rows a fix invalidated.
 pub(crate) fn ensure_source_row(
     tx: &Transaction<'_>,
     source_id: &str,
@@ -812,8 +717,6 @@ pub(crate) fn ensure_source_row(
     Ok(cursor)
 }
 
-/// Writes the batch outcome onto the source row: cursor, coverage, counters
-/// and the coverage window widened by what was just imported.
 pub(crate) fn finish_source(
     tx: &Transaction<'_>,
     source_id: &str,
@@ -869,14 +772,6 @@ fn project_label(path: &str) -> Option<String> {
         .filter(|name| !name.is_empty())
 }
 
-/// Persists a batch: session rows first, then observations.
-///
-/// `replace` is false for JSONL sources, where `INSERT OR IGNORE` keeps a
-/// rescan of a rewritten file from double counting a native record id it
-/// already has a row for. It is true for sources whose native record id can
-/// be revisited with different content — OpenCode's message id is stable
-/// across edits, so a later scan must overwrite the earlier (possibly
-/// preliminary) row instead of leaving it stale.
 pub(crate) fn persist_records(
     tx: &Transaction<'_>,
     source_id: &str,
@@ -1045,9 +940,6 @@ mod tests {
         );
     }
 
-    /// Codex finding: OpenCode keeps a stable message id while the assistant
-    /// turn is updated. A real incremental scan must revisit that id and
-    /// replace the preliminary observation without double counting it.
     #[test]
     fn opencode_scan_replaces_an_updated_message() {
         let dir = tempfile::tempdir().unwrap();
@@ -1101,10 +993,6 @@ mod tests {
         assert_eq!(cost, 25_000);
     }
 
-    /// A version reset is committed even when the first rebuild attempt
-    /// fails. The retry must start from an empty cursor and rebuild the whole
-    /// source across bounded batches, without reviving stale observations or
-    /// attributions and without wiping the first successful retry batch.
     #[test]
     fn importer_version_reset_survives_failure_and_rebuilds_in_batches() {
         let dir = tempfile::tempdir().unwrap();
@@ -1208,8 +1096,6 @@ mod tests {
         assert_eq!(fnv1a64(b"a"), 0xaf63_dc4c_8601_ec8c);
     }
 
-    /// Enough directories and files to take the threaded path: every
-    /// transcript is found once, nothing else is, and the order is stable.
     #[test]
     fn listing_a_wide_tree_finds_every_transcript_in_order() {
         let dir = tempfile::tempdir().unwrap();
@@ -1231,8 +1117,6 @@ mod tests {
         assert!(!has_jsonl_file(&root.join("p000/missing")));
     }
 
-    /// Upgrading moves a JSONL source's single cursor document into rows,
-    /// keeping every position, and leaves the database source's cursor alone.
     #[test]
     fn install_moves_a_cursor_document_into_file_rows() {
         let db = Connection::open_in_memory().unwrap();

@@ -1,13 +1,3 @@
-/**
- * The page an `html_render` call shows, as the chat frame loads it.
- *
- * The head (CSP, theme, base sheet, bootstrap) comes from the same files the
- * Rust preview reads, so the page the agent checked with `html_preview` and
- * the page the reader sees are built alike. The theme here is read live from
- * Bridge's tokens where the frame sits, so a skin or the classic look carry
- * into the page; the preview uses the stock values from `src/index.css`.
- */
-
 import csp from "./page-csp.txt?raw";
 import baseCss from "./page-base-css.txt?raw";
 import bootstrap from "./page-bootstrap.txt?raw";
@@ -15,7 +5,6 @@ import themeMap from "./theme-map.json";
 
 export const MIN_HEIGHT = 80;
 export const MAX_HEIGHT = 2000;
-/** The frame fits the live page up to here; past it the page scrolls. */
 export const MAX_FIT_HEIGHT = 20_000;
 export const MAX_TITLE_CHARS = 200;
 export const PAGE_CSP = csp.trim();
@@ -27,12 +16,10 @@ export interface RenderTheme {
   variables: Record<string, string>;
 }
 
-/** A value that cannot leave the declaration it is written into. */
 export function safeValue(value: string): boolean {
   return value.length > 0 && !/[;{}<>\\]/.test(value);
 }
 
-/** The page's theme, from Bridge's tokens as computed at `anchor`. */
 export function renderTheme(appearance: Appearance, anchor?: Element | null): RenderTheme {
   const variables: Record<string, string> = {};
   if (typeof document === "undefined") return { appearance, variables };
@@ -64,11 +51,6 @@ export function pageHead(theme: RenderTheme): string {
 
 const LEADING_DOCTYPE = /^\s*<!doctype[^>]*>/i;
 
-/**
- * The head goes before any model markup, right after a leading doctype, so the
- * CSP governs everything the page loads. The parser files it under an implied
- * `<head>` and merges the page's own `<html>` attributes.
- */
 export function pageDocument(html: string, theme: RenderTheme): string {
   const head = pageHead(theme);
   const doctype = LEADING_DOCTYPE.exec(html);
@@ -81,11 +63,6 @@ export function clampHeight(height: number): number {
   return Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, Math.round(height)));
 }
 
-/**
- * The frame's height: the agent's until the page reports its own, then the
- * page's, so a page never scrolls inside its frame and takes the reader's
- * scroll. Client fonts often wrap a page taller than the agent measured it.
- */
 export function frameHeight(agentHeight: number | undefined, contentHeight?: number): number {
   if (contentHeight !== undefined) return Math.min(MAX_FIT_HEIGHT, Math.max(MIN_HEIGHT, Math.ceil(contentHeight)));
   return clampHeight(Number.isFinite(agentHeight) ? agentHeight! : 320);
@@ -119,7 +96,6 @@ export interface ImageRequest {
   name: string;
 }
 
-/** An image the page asks the host to show large: an https or image data URL. */
 export function readImageRequest(data: unknown): ImageRequest | undefined {
   const params = rpc(data, "bridge/notifications/open-image");
   const src = params?.src;

@@ -1,21 +1,9 @@
-/**
- * Comments and agent requests on one page (A8), stored in its `PageRoom`'s
- * `comments` and `agent_dispatches` tables. Design in `docs/artifacts.md`.
- *
- * Everything here runs inside one room transaction and trusts its caller:
- * the Worker (`page-comments.ts`) or the web viewer's Worker has already
- * checked the person's role, the policy and the body. The room keeps the
- * rules that need its rows: caps, one winner per claim, a reply that lands
- * once, and the rate limit counted in the same transaction as the insert.
- */
-
 export const COMMENT_LIMITS = {
   maxBodyChars: 4000,
   maxRepliesPerThread: 200,
   maxOpenThreads: 1000,
   maxExactChars: 500,
   maxContextChars: 32,
-  /** A sticky index, base64; 256 bytes decoded. */
   maxStickyChars: 344,
   dispatchesPerHourPerPage: 60,
   dispatchesPerHourPerRequester: 10,
@@ -72,11 +60,9 @@ export interface ThreadView {
   resolved_by: string | null;
   resolved_at: string | null;
   comments: StoredComment[];
-  /** The thread's latest agent request, if any. */
   dispatch: DispatchView | null;
 }
 
-/** A refusal the Worker turns into an HTTP error. */
 export interface Refusal {
   ok: false;
   status: number;
@@ -97,16 +83,13 @@ export interface AddCommentInput {
   body: string;
   personId: string;
   actor: string;
-  /** Ask the agent to answer this comment (`send_to_agent`). */
   dispatch: { agentPersonId: string } | null;
-  /** A reply under a claimed request: lands once, marks it `replied`. */
   reply: { dispatchId: string; tokenHash: string } | null;
 }
 
 export interface AddCommentResult {
   comment: StoredComment;
   dispatch: DispatchView | null;
-  /** Set when the comment was saved but the request went over a cap. */
   rateLimited: { scope: "page" | "requester"; retry_after_seconds: number } | null;
 }
 
@@ -190,7 +173,6 @@ function dispatchView(row: DispatchRow): DispatchView {
   };
 }
 
-/** The room's comment rows. One instance per call; it holds no state of its own. */
 export class CommentStore {
   constructor(private readonly sql: SqlStorage) {}
 
@@ -202,7 +184,6 @@ export class CommentStore {
     return this.sql.exec<DispatchRow>("SELECT * FROM agent_dispatches WHERE id = ?", id).toArray()[0] ?? null;
   }
 
-  /** Requests past their 24 hours read as `expired`; written here, lazily, never by an alarm. */
   expire(now: number): number {
     const cutoff = iso(now - COMMENT_LIMITS.dispatchTtlMs);
     return this.sql.exec(
@@ -213,7 +194,6 @@ export class CommentStore {
     ).rowsWritten;
   }
 
-  /** Requests still open: the count the owner's feed carries. */
   pendingCount(): number {
     return Number(
       this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM agent_dispatches WHERE status IN ('queued', 'claimed', 'running')").one().n,
@@ -247,7 +227,6 @@ export class CommentStore {
       const thread = threads.get(threadId);
       if (thread) thread.dispatch = dispatchView(dispatch);
     }
-    // A root deleted with no replies left is gone from the page.
     return [...threads.values()].filter((thread) => thread.comments.some((comment) => !comment.deleted));
   }
 
@@ -259,7 +238,6 @@ export class CommentStore {
       const dispatch = this.dispatch(input.reply.dispatchId);
       if (!dispatch || dispatch.claim_token === null && dispatch.reply_comment_id === null) return refuse(409, "claim_lost");
       if (dispatch.status === "replied" && dispatch.reply_comment_id) {
-        // A retry of a reply that already landed: the same reply, nothing new.
         const existing = this.comment(dispatch.reply_comment_id);
         if (existing && dispatch.claim_token === input.reply.tokenHash) {
           return { ok: true, comment: commentView(existing), dispatch: dispatchView(dispatch), rateLimited: null };
@@ -350,7 +328,6 @@ export class CommentStore {
     if (!row || row.deleted_at !== null) return refuse(404, "comment_not_found");
     if (row.author_person_id !== personId) return refuse(403, "not_your_comment");
     this.sql.exec("UPDATE comments SET body = '', deleted_at = ?, updated_at = ? WHERE id = ?", iso(now), iso(now), id);
-    // A request on a comment that is gone has nothing left to answer.
     this.sql.exec(
       `UPDATE agent_dispatches SET status = 'canceled', error_code = 'comment_deleted', claim_token = NULL, lease_expires_at = NULL, updated_at = ?
        WHERE comment_id = ? AND status IN ('queued', 'claimed', 'running')`,
@@ -361,7 +338,6 @@ export class CommentStore {
     return updated ? { ok: true, comment: commentView(updated) } : refuse(404, "comment_not_found");
   }
 
-  /** Attach sticky indexes to a thread's anchor; an editor's Bridge does this once it matched the quote. */
   anchor(id: string, yjsStart: string, yjsEnd: string, now: number): Outcome<{ thread_id: string }> {
     const row = this.comment(id);
     if (!row || row.parent_id !== null || row.deleted_at !== null) return refuse(404, "thread_not_found");
@@ -384,18 +360,12 @@ export class CommentStore {
     return { ok: true, thread_id: threadId };
   }
 
-  /** Ask the agent about an existing comment (`.../dispatch`). */
   requestFor(commentId: string, requestedBy: string, agentPersonId: string, now: number): Outcome<{ dispatch: DispatchView }> {
     const comment = this.comment(commentId);
     if (!comment || comment.deleted_at !== null) return refuse(404, "comment_not_found");
     return this.request(comment, requestedBy, agentPersonId, now);
   }
 
-  /**
-   * One request, counted against the caps in this same transaction. Requests
-   * by the agent's own person are not counted and do not count. A thread
-   * with an open request answers that request instead of a second one.
-   */
   private request(comment: CommentRow, requestedBy: string, agentPersonId: string, now: number): Outcome<{ dispatch: DispatchView }> {
     this.expire(now);
     const open = this.sql
@@ -443,7 +413,6 @@ export class CommentStore {
     return row ? { ok: true, dispatch: dispatchView(row) } : refuse(500, "dispatch_lost");
   }
 
-  /** Open requests, oldest first, for the agent's person's Bridge. */
   openDispatches(now: number): DispatchView[] {
     this.expire(now);
     return this.sql
@@ -452,11 +421,6 @@ export class CommentStore {
       .map(dispatchView);
   }
 
-  /**
-   * Claim a request for `leaseMs`. One winner: a `queued` row, or a claimed
-   * or running row whose lease ran out, while it has attempts left and is
-   * under a day old.
-   */
   claim(id: string, deviceId: string, tokenHash: string, now: number): Outcome<{ dispatch: DispatchView }> {
     this.expire(now);
     const row = this.dispatch(id);
@@ -501,11 +465,6 @@ export class CommentStore {
     return updated ? { ok: true, dispatch: dispatchView(updated) } : refuse(404, "dispatch_not_found");
   }
 
-  /**
-   * End a request as `failed` or `canceled`. With the claim token, a claimed
-   * or running one; without, only a `queued` one, which is the agent's
-   * person dismissing it (the Worker checks who).
-   */
   finish(id: string, tokenHash: string | null, status: "failed" | "canceled", errorCode: string | null, now: number): Outcome<{ dispatch: DispatchView }> {
     this.expire(now);
     const row = this.dispatch(id);

@@ -1,14 +1,9 @@
-// The two choices Notes asks for before it hands work to an agent: which
-// harness runs a Structure or Turn into tasks pass, and where a chat started
-// from a note goes. Each is a popover on the action that needs it.
-
 import { useState, type ReactNode } from "react";
 import type { AdapterDescriptor, Workspace } from "../../types";
 import { harnessLabel } from "../../utils";
 import { HarnessMark } from "../harnessMarks";
 import { MenuDivider, MenuLabel, Option, OptionList, Pill, Popover, PrimaryButton } from "./NotesUi";
 
-/** Harnesses that can run a note pass: hidden, tool-less generations. */
 export const PASS_HARNESSES = ["claude", "codex", "opencode"];
 export const NO_PASS_HARNESS = "No harness can run this: sign in to Claude, Codex or OpenCode.";
 
@@ -35,10 +30,8 @@ function HarnessOptions({ label, choices, value, defaultHarness, onChange }: { l
   </OptionList>;
 }
 
-/** A pill that opens a popover; `children` renders inside it with a close. */
 export function PopoverAction({ label, triggerLabel, busy = false, panelLabel, align, width, children }: {
   label: ReactNode;
-  /** The trigger's accessible name, when its text alone is ambiguous. */
   triggerLabel?: string;
   busy?: boolean;
   panelLabel: string;
@@ -57,9 +50,7 @@ export function PopoverAction({ label, triggerLabel, busy = false, panelLabel, a
 }
 
 export function PassPicker({ label, what, adapters, defaultHarness, onRun }: {
-  /** The action's name, used for the Run button. */
   label: string;
-  /** One line on what the pass does. */
   what: string;
   adapters: AdapterDescriptor[];
   defaultHarness: string | null;
@@ -83,12 +74,10 @@ export function PassPicker({ label, what, adapters, defaultHarness, onRun }: {
 export interface StartChoice { workspaceId: string | null; harness: string }
 
 export function StartPicker({ subject = "task", adapters, workspaces, defaultHarness, suggestedWorkspaceId, busy = false, onStart }: {
-  /** What goes with the chat as its first message. */
   subject?: "task" | "note";
   adapters: AdapterDescriptor[];
   workspaces: Workspace[];
   defaultHarness: string | null;
-  /** The task's project, else its page's. "No project" when neither. */
   suggestedWorkspaceId: string | null;
   busy?: boolean;
   onStart: (choice: StartChoice) => void;

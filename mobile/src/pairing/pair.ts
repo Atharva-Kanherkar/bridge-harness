@@ -1,10 +1,3 @@
-// Pairing: sign in once with the offer's ticket and a fresh device key, and
-// turn the answer into a credential for the Keychain.
-//
-// The ticket works once, so the endpoints are tried one at a time and never
-// together. An endpoint that answers with another host key is some other
-// machine at a stale address; it is skipped, never trusted.
-
 import { DeviceKey, type RejectCode } from '../transport/encryption/auth'
 import { isDisplayName, toBase64 } from '../transport/encryption/bytes'
 import { MAX_DEVICE_NAME_CHARS } from '../transport/encryption/constants'
@@ -27,7 +20,6 @@ export type PairError =
 
 export type PairResult = { ok: true; credential: HostCredential } | { ok: false; error: PairError }
 
-/** A name the Mac accepts: the phone's model, trimmed and capped, or "iPhone". */
 export function deviceNameFor(candidate: string | null | undefined): string {
   const name = Array.from((candidate ?? '').trim()).slice(0, MAX_DEVICE_NAME_CHARS).join('')
   return isDisplayName(name, MAX_DEVICE_NAME_CHARS) ? name : 'iPhone'
@@ -76,8 +68,6 @@ export async function pairWithOffer(args: {
         onLine: () => {},
         onClose: () => {}
       })
-      // Paired. The supervisor signs in again with the device key; this
-      // socket's only job was to register it.
       session.close()
       const gate = gateSignIn(session.signIn)
       if (!gate.ok) {

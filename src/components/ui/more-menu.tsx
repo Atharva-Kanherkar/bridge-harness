@@ -5,22 +5,16 @@ import { MenuItem, MenuPanel, MenuSeparator, useMenuPanel } from "@/components/u
 
 export type MoreAction = {
   label: string;
-  /** Names the action when the visible label needs its subject. */
   ariaLabel?: string;
   icon?: LucideIcon;
   onSelect: () => void;
   destructive?: boolean;
   disabled?: boolean;
-  /** A setting that is on or off: shows a check instead of acting once. */
   checked?: boolean;
   hint?: string;
 };
 
-/** The actions a screen or row has but does not show. Falsy entries are
- *  skipped, so a caller lists them with their conditions. Anything destructive
- *  goes last, under a hairline. */
 export function MoreMenu({ label, actions, size = "icon", width = 208, tone = "ghost", className }: {
-  /** Names the button: "More for Release notes". */
   label: string;
   actions: readonly (MoreAction | false | null | undefined)[];
   size?: "icon" | "icon-compact";

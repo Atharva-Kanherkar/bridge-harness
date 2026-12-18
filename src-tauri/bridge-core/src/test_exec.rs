@@ -1,30 +1,8 @@
-//! Fake executables for tests, written so that starting one never fails with
-//! `ETXTBSY` ("Text file busy").
-//!
-//! The test binary runs tests on many threads, and many of them start
-//! processes. `fork` copies every open descriptor into the child, which keeps
-//! them until it `exec`s and `O_CLOEXEC` closes them. When one test writes a
-//! script with `std::fs::write` while another test forks, that child briefly
-//! holds the script's write descriptor, and Linux refuses to `exec` a file
-//! that is open for writing. The first test then fails to start its own
-//! script, or (where the caller maps a spawn error to a verdict) reads a
-//! wrong answer such as "gh is not signed in". macOS does not refuse, so this
-//! only ever failed on the Linux CI runner.
-//!
-//! [`write_executable`] writes the bytes from a short-lived `sh` instead, so
-//! the write descriptor never exists in this process for a fork to copy. The
-//! write is finished, and its descriptor closed, when the function returns.
-//! It removes the old file first: a descriptor a fork copied from an earlier
-//! `std::fs::write` of the same path points at the old inode, not the new one.
-
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-/// Write `contents` to `path` (replacing it) and make it executable (0755).
-/// Use it in place of `std::fs::write` plus `set_permissions` for any file a
-/// test later starts as a program.
 pub(crate) fn write_executable(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
     let path = path.as_ref();
     let mut child = Command::new("/bin/sh")
@@ -70,9 +48,6 @@ mod tests {
         assert!(write_executable(dir.path().join("missing/dir/tool"), "x").is_err());
     }
 
-    /// Forks on other threads while scripts are written and started: with
-    /// `std::fs::write` this fails with `ETXTBSY` on Linux within a few hundred
-    /// rounds; written through the helper it never does.
     #[test]
     fn scripts_start_while_other_threads_fork() {
         let dir = tempfile::tempdir().unwrap();

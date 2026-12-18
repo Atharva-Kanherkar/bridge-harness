@@ -60,12 +60,10 @@ describe("FileMentionMenu", () => {
     expect(folder.className).toContain("text-faint");
     expect(marked(folder)).toEqual([]);
 
-    // Case-insensitive, and wherever the name holds it.
     expect(marked(card.querySelector("[data-mention-name]"))).toEqual(["Pol"]);
     expect(marked(doc.querySelector("[data-mention-name]"))).toEqual(["pol"]);
     expect(doc.querySelector("[data-mention-name]")!.textContent).toBe("delegation-policy.md");
 
-    // A root file has a name and no folder.
     expect(rootFile.querySelector("[data-mention-name]")!.textContent).toBe("POLICY.md");
     expect(rootFile.querySelector("[data-mention-folder]")).toBeNull();
   });
@@ -142,7 +140,6 @@ describe("FileMentionMenu", () => {
 
     const press = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
     await act(async () => { options[2].dispatchEvent(press); });
-    // Keeps focus in the composer: the press never moves it to the row.
     expect(press.defaultPrevented).toBe(true);
     expect(props.onPick).toHaveBeenCalledWith("docs/delegation-policy.md");
   });

@@ -1,33 +1,11 @@
-//! The send path under background load: the maintenance work that used to
-//! hold the writer for tens to hundreds of milliseconds runs in tight loops
-//! beside timed sends, on a file-backed store whose read pool is real.
-//!
-//! The two timed tests are ignored like the latency benchmark: wall-clock
-//! bounds do not hold while the rest of the suite shares the CPU. Run them
-//! alone with `--release --ignored --nocapture --test-threads=1`. What does
-//! not depend on the clock, that the moved reads never take the writer, runs
-//! in the default suite.
-
 use super::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-/// Timed rounds per mode, after the warm-up.
 const ROUNDS: usize = 30;
-/// Transcript lines each usage import pass finds new.
 const LINES_PER_PASS: usize = 50;
 
-/// What the background load may add to the warm send's p95 over the same
-/// sends with no load. The quiet p95 is mostly work outside the database
-/// (the send's repository stamp walks a dirty checkout), so the bound is on
-/// what the load adds. The issue's target is 20 ms; on a developer Mac a
-/// release run added about 19 ms with the pool and 72 ms without it, and a
-/// debug run 15 ms and 215 ms. Three busy loops also compete for the CPU, so
-/// 20 ms sits too close to the noise for CI: the bound is 40 ms, which the
-/// pool clears and the writer-only path does not. The measured numbers are
-/// printed on every run.
 const ADDED_P95_BOUND: Duration = Duration::from_millis(40);
 
-/// Hold bound for a fixed site on the seeded store, debug or release.
 const HOLD_BOUND: Duration = Duration::from_millis(20);
 
 fn p(samples: &[Duration], percent: usize) -> Duration {
@@ -40,7 +18,6 @@ fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
-/// A Claude history home whose one transcript grows on every pass.
 struct History {
     env: crate::usage_import::SourceEnv,
     transcript: PathBuf,
@@ -85,7 +62,6 @@ impl History {
             writeln!(file, "{line}")?;
         }
         self.written += lines;
-        // A coarse filesystem clock must still see the file change.
         file.set_modified(std::time::SystemTime::now() + Duration::from_secs(self.written as u64))?;
         Ok(())
     }
@@ -96,7 +72,6 @@ impl History {
     }
 }
 
-/// One pass of every fixed holder, the way its loop runs it.
 fn background_pass(core: &Arc<BridgeCore>, history: &mut History, attention: &mut i64) -> TestResult {
     crate::memory_extraction_live::claim_next(core)?;
     crate::memory_consolidation_live::schedule_and_claim(core, Utc::now())?;
@@ -113,7 +88,6 @@ fn background_pass(core: &Arc<BridgeCore>, history: &mut History, attention: &mu
     Ok(())
 }
 
-/// The background loops, until stopped.
 struct Load {
     stop: Arc<AtomicBool>,
     passes: Arc<AtomicUsize>,
@@ -150,7 +124,6 @@ impl Load {
     }
 }
 
-/// Warm sends and persisted frames, `ROUNDS` of each.
 fn sample(fixture: &Fixture) -> TestResult<(Vec<Duration>, Vec<Duration>)> {
     let (mut sends, mut frames) = (Vec::new(), Vec::new());
     for _ in 0..ROUNDS {
@@ -177,8 +150,6 @@ fn measure(read_pool: bool) -> TestResult<(Duration, Duration, Duration, usize)>
 #[ignore = "timed contention benchmark, run with --release --ignored --nocapture --test-threads=1"]
 fn send_path_p95_under_background_load() -> TestResult {
     let (quiet, busy, frames, passes) = measure(true)?;
-    // The same load with the pool switched off: every read and every
-    // transcript parse back under the writer, close to the code before.
     let (off_quiet, off_busy, off_frames, off_passes) = measure(false)?;
     println!(
         "\nBRIDGE_CONTENTION {}",
@@ -200,15 +171,11 @@ fn send_path_p95_under_background_load() -> TestResult {
     Ok(())
 }
 
-/// The writer hold of every fixed site, on the seeded store with a real
-/// pool: reads never take it, and what still writes holds it briefly.
 #[test]
 #[ignore = "timed hold bounds, run with --release --ignored --nocapture --test-threads=1"]
 fn fixed_holders_hold_the_writer_briefly() -> TestResult {
     let fixture = Fixture::with_read_pool(SMALL, true)?;
     let core = &fixture.core;
-    // The first import of a large history saves every record in one
-    // transaction; that is a migration-sized write, reported, not bounded.
     let mut history = History::new(5_000)?;
     assert_eq!(history.scan(core)?, 5_000);
     let first_import = site_max(&core.db.take_site_holds(), "usage_history.rs");
@@ -232,8 +199,6 @@ fn fixed_holders_hold_the_writer_briefly() -> TestResult {
     moved_reads_take_no_writer(core)
 }
 
-/// Reads that moved to the pool never take the writer at all. Untimed, so it
-/// runs in the default suite.
 #[test]
 fn moved_reads_never_take_the_writer() -> TestResult {
     let fixture = Fixture::with_read_pool(SMALL, true)?;

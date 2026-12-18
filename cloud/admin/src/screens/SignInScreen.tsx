@@ -13,7 +13,6 @@ const PORTAL: { intent: PortalIntent; label: string }[] = [
 ];
 
 export const UNAVAILABLE = "WorkOS did not report this just now. Reload to try again.";
-/** How long an Admin Portal link works. */
 const LINK_LIFETIME_MS = 5 * 60_000;
 
 function StatusList({ title, empty, items }: { title: string; empty: string; items: SetupStatus[] | null }) {
@@ -44,7 +43,6 @@ export function SignInScreen({ api, org }: ScreenProps) {
   const [error, setError] = useState<unknown>(null);
   const [opening, setOpening] = useState<PortalIntent | null>(null);
   const [portalError, setPortalError] = useState<unknown>(null);
-  // The link stays on screen as well: Safari blocks a tab opened after a round trip.
   const [link, setLink] = useState<string | null>(null);
 
   useEffect(() => {

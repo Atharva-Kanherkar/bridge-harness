@@ -2,12 +2,6 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 
-/**
- * `0002_artifacts.sql`, the artifacts contract (docs/artifacts.md): the
- * columns A0 locks, the constraints every later slice relies on, and the
- * upgrade from a database that only had `0001_directory.sql`.
- */
-
 const NOW = "2026-12-10T00:00:00.000Z";
 const LATER = "2026-12-24T00:00:00.000Z";
 
@@ -111,7 +105,6 @@ async function columns(table: string): Promise<string[]> {
 
 const run = (sql: string, ...values: unknown[]) => env.DB.prepare(sql).bind(...values).run();
 
-/** One organization, its org owner, one person in it, and one synced page. */
 beforeAll(async () => {
   await env.DB.batch([
     env.DB.prepare("INSERT INTO organizations (id, name, created_at) VALUES ('org_a', 'Acme', ?1)").bind(NOW),
@@ -175,7 +168,6 @@ describe("artifacts migration", () => {
       public_token_hash: "hash_1",
       public_token_ciphertext: "ciphertext_1",
     });
-    // Turning the link off clears all three at once; clearing one alone is refused.
     await expect(run("UPDATE artifacts SET public_token_hash = NULL WHERE id = ?1", id)).rejects.toThrow(/CHECK/);
     await run(
       "UPDATE artifacts SET public_link_role = NULL, public_token_hash = NULL, public_token_ciphertext = NULL WHERE id = ?1",
@@ -254,7 +246,6 @@ describe("artifacts migration", () => {
       run("INSERT INTO owner_usage (owner_id, artifact_count, updated_at) VALUES ('own_team', -1, ?1)", NOW),
     ).rejects.toThrow(/CHECK/);
     await run("INSERT INTO owner_usage (owner_id, artifact_count, updated_at) VALUES ('own_team', 1, ?1)", NOW);
-    // A conditional decrement can never drive a counter below zero.
     await expect(run("UPDATE owner_usage SET artifact_count = artifact_count - 2 WHERE owner_id = 'own_team'")).rejects.toThrow(
       /CHECK/,
     );
@@ -312,7 +303,6 @@ describe("artifacts migration", () => {
     const [directory, artifactsMigration] = env.TEST_MIGRATIONS;
     expect(directory?.name).toBe("0001_directory.sql");
     expect(artifactsMigration?.name).toBe("0002_artifacts.sql");
-    // A scratch SQLite: a Durable Object of another class, by a name no test uses.
     const scratch = env.ORG_TELEMETRY.get(env.ORG_TELEMETRY.idFromName("migration-upgrade-scratch"));
     const after = await runInDurableObject(scratch, (_instance, state) => {
       const sql = state.storage.sql;
@@ -364,7 +354,6 @@ describe("artifacts migration", () => {
       };
     });
     expect(after.invites).toEqual([{ id: "ainv_old", token_hash: "hash_old" }]);
-    // A self-declared address never becomes a verified one.
     expect(after.person).toEqual([{ id: "per_old", email: "old@example.com", verified_email: null }]);
     expect(after.indexes).toEqual([{ name: "artifact_access_requests_requester" }, { name: "artifact_email_invites_inviter" }]);
   });

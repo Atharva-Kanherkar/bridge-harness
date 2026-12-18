@@ -1,8 +1,3 @@
-//! Session-safe composer dictation.
-//!
-//! Local speech is independent of coding sessions. The legacy Codex transport
-//! remains explicit and experimental; there is no cross-provider fallback.
-
 pub mod catalog;
 pub mod cloud;
 pub mod config;
@@ -18,9 +13,6 @@ use uuid::Uuid;
 
 pub const SAMPLE_RATE: u32 = 16_000;
 pub const CHANNELS: u16 = 1;
-// Codex realtime notifications identify only the reusable provider thread,
-// not an individual take. Until that lifecycle is correlated, a late frame
-// after cancellation could be attributed to the next draft's recording.
 const CODEX_DICTATION_ENABLED: bool = false;
 pub const MAX_CHUNK_BYTES: u32 = 64 * 1024;
 pub const MAX_SESSION_BYTES: u32 = 4 * 1024 * 1024;
@@ -190,8 +182,6 @@ pub fn capabilities(
     core: &BridgeCore,
     params: wire::VoiceCapabilitiesParams,
 ) -> Result<wire::VoiceCapabilitiesResult, BridgeError> {
-    // Missing/stale coding sessions affect only the experimental provider.
-    // The local probe must work before any session row or adapter exists.
     let codex = match params.session_id.as_deref() {
         Some(id) => match codex_capability(core, id) {
             Ok(capability) => capability,
@@ -209,7 +199,6 @@ pub fn capabilities(
     };
     Ok(wire::VoiceCapabilitiesResult {
         session_id: params.session_id,
-        // Probing cannot opt a user into a provider or an external account.
         selected_provider: None,
         providers: vec![
             core.voice.local.capability(),
@@ -280,16 +269,11 @@ pub fn start(
         ));
     }
     let _admission = core.voice.admission.lock().unwrap();
-    // Preserve the legacy transport's opportunistic expiry until its separate
-    // active-watchdog/correlated-close rework lands. Local takes expire actively.
     core.voice
         .sessions
         .lock()
         .unwrap()
         .retain(|_, voice| voice.created_at.elapsed() < std::time::Duration::from_secs(300));
-    // Local admission owns the bounded wait for a cancelled/finished helper
-    // to be reaped. Rejecting its busy flag here bypassed that wait for both
-    // daemon and desktop callers, so immediate retries still failed.
     if !core.voice.sessions.lock().unwrap().is_empty()
         || (params.provider != wire::VoiceProviderId::Local && core.voice.local.is_busy())
         || (params.provider != wire::VoiceProviderId::Cloud && core.voice.cloud.is_busy())
@@ -339,8 +323,6 @@ pub fn start(
             },
         );
     }
-    // Keep lookup failure inside the result: an early `?` here used to skip
-    // lease cleanup if the runtime disappeared after the capability check.
     let result = match core.adapters.lock().unwrap().get(session_id) {
         Some(runtime) => runtime.voice_start(),
         None => Err(BridgeError::Invalid(
@@ -355,8 +337,6 @@ pub fn start(
 }
 
 fn decode_audio(params: &wire::VoiceAppendParams) -> Result<Vec<u8>, BridgeError> {
-    // Bound the encoded input before allocating the decoded buffer. Transport
-    // limits should not rely on a well-behaved frontend.
     if params.data.len() > (MAX_CHUNK_BYTES as usize).div_ceil(3) * 4 {
         return Err(BridgeError::Invalid(
             "Voice audio chunk exceeds the negotiated limit".into(),
@@ -388,9 +368,6 @@ pub fn append(core: &BridgeCore, params: wire::VoiceAppendParams) -> Result<(), 
         return core.voice.cloud.append(params);
     }
     let bytes = decode_audio(&params)?;
-    // Serialize writes for one voice session and commit the sequence only
-    // after the provider accepted the frame. A failed or partial transport
-    // write makes the lease unusable rather than inviting an ambiguous retry.
     let mut sessions = core.voice.sessions.lock().unwrap();
     let (session_id, total) = {
         let voice = sessions
@@ -496,9 +473,6 @@ pub fn cancel(core: &BridgeCore, params: wire::VoiceCancelParams) -> Result<(), 
     Ok(())
 }
 
-/// Consume provider realtime frames before the ordinary conversation
-/// normalizer. Returns true even for a stale realtime frame so cancellation
-/// cannot turn a late provider error into a durable conversation error.
 pub fn handle_codex_notification(
     core: &BridgeCore,
     session_id: &str,
@@ -509,9 +483,6 @@ pub fn handle_codex_notification(
     };
     let kind = match method {
         "thread/realtime/started" => wire::VoiceTranscriptKind::Started,
-        // Codex also emits an item-scoped delta without a role. Consuming both
-        // would duplicate text and could admit assistant speech, so composer
-        // dictation uses only the flat role-bearing transcript stream.
         "thread/realtime/transcript/delta" => wire::VoiceTranscriptKind::Delta,
         "thread/realtime/transcript/done" => wire::VoiceTranscriptKind::Final,
         "thread/realtime/error" => wire::VoiceTranscriptKind::Error,

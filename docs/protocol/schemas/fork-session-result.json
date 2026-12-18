@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "AutoRunState": {
-      "description": "Lifecycle phase of an Auto mode chat.",
       "enum": [
         "planning",
         "awaiting_plan_approval",
@@ -16,7 +15,6 @@
       "type": "string"
     },
     "BridgeEvent": {
-      "description": "Mirrors `bridge_core::model::BridgeEvent` — the audit/event feed rows.",
       "properties": {
         "body": {
           "type": "string"
@@ -48,7 +46,6 @@
       "type": "object"
     },
     "BridgeState": {
-      "description": "Mirrors `bridge_core::model::BridgeState` — the aggregate snapshot most mutations return so clients render without a follow-up read.",
       "properties": {
         "events": {
           "items": {
@@ -84,7 +81,6 @@
       "type": "object"
     },
     "CapabilityTier": {
-      "description": "Mirrors `bridge_core::model::CapabilityTier`.",
       "enum": [
         "fast",
         "standard",
@@ -93,7 +89,6 @@
       "type": "string"
     },
     "CheckRun": {
-      "description": "One executed check reported back into a completion attempt. Mirrors `bridge_core::completion::CheckRun`.",
       "properties": {
         "artifactRefs": {
           "items": {
@@ -123,7 +118,6 @@
           "$ref": "#/definitions/EvalKind"
         },
         "outputDigest": {
-          "description": "Digest of the check's output; the output itself never crosses the wire.",
           "type": [
             "string",
             "null"
@@ -153,7 +147,6 @@
       "type": "object"
     },
     "CheckStatus": {
-      "description": "Where a check stands. Mirrors `bridge_core::completion::CheckStatus`.",
       "enum": [
         "pending",
         "running",
@@ -166,7 +159,6 @@
       "type": "string"
     },
     "CompletionSummary": {
-      "description": "Mirrors `bridge_core::completion::CompletionSummary` — the acceptance contract's live verdict, also the result of the completion mutations.",
       "properties": {
         "attemptId": {
           "type": "string"
@@ -226,7 +218,6 @@
       "type": "object"
     },
     "CompletionVerdict": {
-      "description": "Mirrors `bridge_core::completion::CompletionVerdict`.",
       "enum": [
         "verifying",
         "changes_requested",
@@ -238,7 +229,6 @@
       "type": "string"
     },
     "ContinuationFidelity": {
-      "description": "Mirrors `bridge_core::model::ContinuationFidelity`.",
       "enum": [
         "native",
         "projected_at_boundary",
@@ -247,7 +237,6 @@
       "type": "string"
     },
     "EvalKind": {
-      "description": "How a check earns its verdict. Mirrors `bridge_core::completion::EvalKind`.",
       "enum": [
         "deterministic",
         "scrutiny",
@@ -266,7 +255,6 @@
       "type": "integer"
     },
     "PolicyLimits": {
-      "description": "Mirrors `bridge_core::model::PolicyLimits`.",
       "properties": {
         "maxCapabilityUnitsPerTurn": {
           "$ref": "#/definitions/JsSafeI64"
@@ -286,7 +274,6 @@
       "type": "object"
     },
     "Project": {
-      "description": "Mirrors `bridge_core::model::Project`.",
       "properties": {
         "createdAt": {
           "type": "string"
@@ -310,7 +297,6 @@
       "type": "object"
     },
     "QueuedWorkerRequest": {
-      "description": "Mirrors `bridge_core::model::QueuedWorkerRequest`.",
       "properties": {
         "actualModel": {
           "type": "string"
@@ -388,7 +374,6 @@
       "type": "object"
     },
     "RepositoryDivergence": {
-      "description": "Mirrors `bridge_core::model::RepositoryDivergence`.",
       "properties": {
         "currentState": true,
         "selectedState": true,
@@ -403,7 +388,6 @@
       "type": "object"
     },
     "RepositoryStamp": {
-      "description": "Mirrors `bridge_core::completion::RepositoryStamp`.",
       "properties": {
         "dirtyDigest": {
           "type": "string"
@@ -419,28 +403,16 @@
       "type": "object"
     },
     "RestorationMode": {
-      "description": "Mirrors `bridge_core::model::RestorationMode`.",
-      "oneOf": [
-        {
-          "enum": [
-            "hot",
-            "native",
-            "checkpoint_restored",
-            "fresh"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The session forks a source provider thread on its first cold start instead of resuming it (Codex-native side chat).",
-          "enum": [
-            "native_fork"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "hot",
+        "native",
+        "native_fork",
+        "checkpoint_restored",
+        "fresh"
+      ],
+      "type": "string"
     },
     "ResumeEligibility": {
-      "description": "Mirrors `bridge_core::model::ResumeEligibility`.",
       "enum": [
         "native",
         "checkpoint_restored",
@@ -449,11 +421,9 @@
       "type": "string"
     },
     "Session": {
-      "description": "Mirrors `bridge_core::model::Session`.",
       "properties": {
         "account": {
           "default": null,
-          "description": "The extra Claude or Codex account this chat signs in with, by its id in the harness's `advanced.accounts`. Null is the user's own login.",
           "type": [
             "string",
             "null"
@@ -466,14 +436,12 @@
           ]
         },
         "autoMode": {
-          "description": "True when the chat runs in Auto mode (plan-approval gate followed by an unattended run). Absent on normal chats.",
           "type": [
             "boolean",
             "null"
           ]
         },
         "autoNonInteractive": {
-          "description": "True after the human approves the Auto plan so downstream execution runs without further confirmation prompts. Absent before approval and on normal chats.",
           "type": [
             "boolean",
             "null"
@@ -487,11 +455,9 @@
             {
               "type": "null"
             }
-          ],
-          "description": "Current lifecycle phase of an Auto mode chat. Absent on normal chats."
+          ]
         },
         "backgroundTasks": {
-          "description": "How many background tasks the chat's agent left running: a shell it backgrounded, a watcher it armed, a process it yielded. They outlive the turn, so a chat can be busy while `status` is `ready`. Absent when there are none.",
           "format": "uint32",
           "minimum": 0.0,
           "type": [
@@ -547,25 +513,18 @@
           ]
         },
         "forkParentSessionId": {
-          "description": "Conversation lineage, not agent lineage. A fork is a top-level chat: `parent_session_id` stays null and `depth` stays the source's, so these are what distinguishes a fork from a delegated worker.",
           "type": [
             "string",
             "null"
           ]
         },
         "harness": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/StoredHarnessId"
-            }
-          ],
-          "description": "Tolerant on purpose: a session whose agent this build cannot interpret still reports the id it was stored with. See [`StoredHarnessId`]."
+          "$ref": "#/definitions/StoredHarnessId"
         },
         "id": {
           "type": "string"
         },
         "incognito": {
-          "description": "True for an incognito chat: Bridge erases it when it ends. Absent on ordinary chats.",
           "type": [
             "boolean",
             "null"
@@ -612,7 +571,6 @@
           "$ref": "#/definitions/RestorationMode"
         },
         "speed": {
-          "description": "The chat's speed tier, by a `ModelOption::speed_tiers` id. Absent is the provider's standard speed.",
           "type": [
             "string",
             "null"
@@ -635,8 +593,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "Why a `stopped` chat stopped when nobody stopped it. Present only while `status` is `stopped`; absent for a chat a person stopped. The status itself stays `stopped`, so a client that ignores this field still shows a stopped chat."
+          ]
         },
         "title": {
           "type": [
@@ -645,7 +602,6 @@
           ]
         },
         "titleLadder": {
-          "description": "`title` at several lengths, shortest first, all naming the same task, so a list can show the longest one that fits. Empty when the chat has none, or its title changed since they were written.",
           "items": {
             "type": "string"
           },
@@ -681,7 +637,6 @@
       "type": "object"
     },
     "SessionEntry": {
-      "description": "Mirrors `bridge_core::model::SessionEntry` — one immutable node of the conversation tree. `payload` is the stored document; its inner schema is versioned by `semanticSchemaVersion`, not by this contract.",
       "properties": {
         "contextVisibility": {
           "type": "string"
@@ -741,7 +696,6 @@
       "type": "object"
     },
     "SessionEntryWindowSummary": {
-      "description": "Mirrors `bridge_core::model::SessionEntryWindowSummary`.",
       "properties": {
         "returned": {
           "$ref": "#/definitions/JsSafeI64"
@@ -761,11 +715,9 @@
       "type": "object"
     },
     "SessionForestSnapshot": {
-      "description": "Mirrors `bridge_core::model::SessionForestSnapshot`.",
       "properties": {
         "activeProcessEntries": {
           "default": [],
-          "description": "Latest running process snapshots, independent of the history window.",
           "items": {
             "$ref": "#/definitions/SessionEntry"
           },
@@ -822,7 +774,6 @@
           "type": "string"
         },
         "usage": {
-          "description": "The usage rows of this chat's latest turn (its active turn, else the newest turn it recorded), including workers' spawn charges on that turn. The workspace's full ledger is `usage/*`'s job, not the snapshot's.",
           "items": {
             "$ref": "#/definitions/UsageLedgerRow"
           },
@@ -863,7 +814,6 @@
       "type": "object"
     },
     "SessionHead": {
-      "description": "Mirrors `bridge_core::model::SessionHead`.",
       "properties": {
         "activeEntryId": {
           "type": [
@@ -905,7 +855,6 @@
       "type": "object"
     },
     "SessionStatus": {
-      "description": "Mirrors `bridge_core::model::SessionStatus`.",
       "enum": [
         "idle",
         "starting",
@@ -924,23 +873,16 @@
       "type": "string"
     },
     "SessionStopReason": {
-      "description": "Why a chat stopped without anyone stopping it.",
-      "oneOf": [
-        {
-          "description": "Bridge closed while the chat was working or waiting: the last turn did not finish, and files it was changing may be half-written. Bridge cannot tell a quit from a crash here.",
-          "enum": [
-            "interrupted"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "interrupted"
+      ],
+      "type": "string"
     },
     "StoredHarnessId": {
       "description": "The harness a session runs under. Usually a HarnessId, but unconstrained on purpose: a session persisted by a newer Bridge, or one whose agent was uninstalled, still reports the id it was stored with so its history stays readable. Such an id cannot be sent back as a parameter.",
       "type": "string"
     },
     "UsageLedgerRow": {
-      "description": "Mirrors `bridge_core::model::UsageLedgerRow`.",
       "properties": {
         "account": {
           "type": [
@@ -1192,7 +1134,6 @@
       "type": "object"
     },
     "WorkerLease": {
-      "description": "Mirrors `bridge_core::model::WorkerLease`.",
       "properties": {
         "capabilityTier": {
           "type": "string"
@@ -1244,14 +1185,12 @@
       "type": "object"
     },
     "WorkerRuntimeRecord": {
-      "description": "Mirrors `bridge_core::model::WorkerRuntimeRecord`.",
       "properties": {
         "compatibilityKey": {
           "type": "string"
         },
         "failureClass": {
           "default": null,
-          "description": "Bridge's own verdict on a failure: `stalled`, `protocol_invalid`, `transient` or `permanent`. Sent as a classification so surfaces do not each re-derive one by pattern-matching the summary.",
           "type": [
             "string",
             "null"
@@ -1271,7 +1210,6 @@
           "type": "string"
         },
         "progressSummary": {
-          "description": "One line of \"what it is doing right now\", derived from the worker's own event stream.",
           "type": [
             "string",
             "null"
@@ -1299,7 +1237,6 @@
           ]
         },
         "waitingSince": {
-          "description": "When the worker entered `waiting`, and why (e.g. `approval_requested`).",
           "type": [
             "string",
             "null"
@@ -1337,7 +1274,6 @@
       "type": "object"
     },
     "Workspace": {
-      "description": "Mirrors `bridge_core::model::Workspace`.",
       "properties": {
         "additions": {
           "$ref": "#/definitions/JsSafeI64"
@@ -1397,7 +1333,6 @@
       "type": "object"
     }
   },
-  "description": "`sessions/fork_session`'s result: app state (the sidebar can pick the fork up immediately), the exact committed fork id, and the fork's own forest snapshot so the UI can switch to it in one round trip.",
   "properties": {
     "fidelity": {
       "type": "string"

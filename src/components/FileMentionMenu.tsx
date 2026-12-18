@@ -7,20 +7,17 @@ import { glyphFor } from "./fileGlyph";
 import { Tip } from "@/components/ui/tooltip";
 import { RowButton } from "@/components/ui/row";
 
-/** Another composer trigger, taught in the footer: `#` agents, `/` commands. */
 export interface MentionTrigger {
   key: string;
   label: string;
 }
 
-/** The main composer's other triggers, as its placeholder names them. */
 export const COMPOSER_MENTION_TRIGGERS: readonly MentionTrigger[] = [
   { key: "#", label: "agents" },
   { key: "/", label: "commands" },
   { key: "$", label: "provider" },
 ];
 
-/** A side chat is pinned to its harness and dispatches no agents: only `/`. */
 export const SIDE_CHAT_MENTION_TRIGGERS: readonly MentionTrigger[] = [
   { key: "/", label: "commands" },
 ];
@@ -28,27 +25,15 @@ export const SIDE_CHAT_MENTION_TRIGGERS: readonly MentionTrigger[] = [
 const CHANGE_WORDS: Record<ChatFileChange, string> = { A: "added in this chat", M: "changed in this chat" };
 const CHANGE_INK: Record<ChatFileChange, string> = { A: "text-success", M: "text-info" };
 
-/**
- * The composer's `@` file menu. The main composer and the side chat share it,
- * so the two can never draw a file differently.
- *
- * Purely presentational. The host owns the query, the ranked matches, the
- * active row and every key; this draws them and reports hover and pick.
- */
 export function FileMentionMenu({ id, optionIdPrefix, files, query, activeIndex, changes, triggers = [], listRef, className, onActiveIndexChange, onPick }: {
-  /** The listbox id the composer's `aria-controls` names. */
   id: string;
-  /** Each row's id is this plus its index, for `aria-activedescendant`. */
   optionIdPrefix: string;
-  /** Already ranked and capped by the host. */
   files: readonly string[];
   query: string;
   activeIndex: number;
-  /** Files this chat has written to, keyed by workspace-relative path. */
   changes?: ReadonlyMap<string, ChatFileChange>;
   triggers?: readonly MentionTrigger[];
   listRef?: Ref<HTMLDivElement>;
-  /** Placement and height, which differ between hosts. */
   className?: string;
   onActiveIndexChange: (index: number) => void;
   onPick: (path: string) => void;
@@ -115,7 +100,6 @@ function FileMentionRow({ id, index, path, query, active, change, onHover, onPic
   </span></RowButton></Tip>;
 }
 
-/** The matched run underlined and weighted, never coloured: the row's ink stays its own. */
 function Marked({ text, range }: { text: string; range?: MatchRange }) {
   return <>{markSegments(text, range).map((segment, index) => segment.marked
     ? <mark key={index} className="bg-transparent font-semibold text-inherit underline decoration-muted-foreground/50 underline-offset-2">{segment.text}</mark>

@@ -73,8 +73,6 @@ describe("ModelsPage", () => {
     await view.unmount();
   });
 
-  // A row has to answer "what is this set to" without being opened, which the
-  // old six-field grid never did.
   it("states each profile's provider, model, and effort on its row", async () => {
     const view = await mount();
     expect(view.text()).toContain("Codex · GPT-5 · high");
@@ -114,8 +112,6 @@ describe("ModelsPage", () => {
     await view.unmount();
   });
 
-  // The orchestrator is chosen directly from the catalog, so it has no tier
-  // behavior to configure.
   it("gives the orchestrator a model and a thinking level, and no tier controls", async () => {
     const view = await mount();
     await view.click(view.button("Standard orchestrator settings"));

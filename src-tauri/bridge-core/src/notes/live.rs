@@ -1,10 +1,3 @@
-//! The production side of notes: the maintenance loop and the live backend.
-//!
-//! Two threads per host: one drains `model_jobs` (Structure and Turn into
-//! tasks, queued only when someone asked); the other retries Markdown mirrors
-//! and imports edits made to mirrored files outside Bridge. Model turns run through `title_jobs_live::one_hidden_turn`:
-//! tool-less, no `sessions` row, spend recorded on the job.
-
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -23,11 +16,8 @@ use crate::title_jobs::Generation;
 
 const POLL: Duration = Duration::from_secs(2);
 const IMPORT_EVERY: Duration = Duration::from_secs(5);
-/// Every note pass shares one scratch directory, as title runs do.
 const SCRATCH: &str = "note-runs";
 
-/// Whether a workspace (project) id exists, read from `bridge.db` on its own
-/// connection so a notes write never waits on the core database lock.
 pub fn project_check(bridge_db: PathBuf) -> ProjectCheck {
     Arc::new(move |workspace: &str| {
         rusqlite::Connection::open(&bridge_db)
@@ -47,7 +37,6 @@ impl LiveBackend {
         Self { core, scratch }
     }
 
-    /// Every agent this Mac has, as Settings lists them.
     pub(crate) fn descriptors(&self) -> Vec<crate::model::AdapterDescriptor> {
         self.core.adapter_registry.descriptors()
     }
@@ -85,7 +74,6 @@ impl ModelBackend for LiveBackend {
     }
 }
 
-/// Stops the maintenance threads; production never does.
 pub struct Maintenance {
     stop: Arc<AtomicBool>,
 }
@@ -96,10 +84,6 @@ impl Maintenance {
     }
 }
 
-/// The maintenance loops, on two threads: file upkeep (retry mirrors, import
-/// outside edits) every `every`, and model jobs. Separate because one model
-/// turn can take minutes, and imports must not wait behind it: open pages
-/// and the notes tools read what is on disk.
 pub(crate) fn spawn_loops(notes: Arc<NotesService>, backend: Arc<dyn ModelBackend + Send + Sync>, every: Duration) -> Maintenance {
     let stop = Arc::new(AtomicBool::new(false));
     let (files, flag) = (notes.clone(), stop.clone());
@@ -129,11 +113,9 @@ pub(crate) fn spawn_loops(notes: Arc<NotesService>, backend: Arc<dyn ModelBacken
     Maintenance { stop }
 }
 
-/// Started once per host beside the other maintenance loops.
 pub fn start_note_maintenance(core: Arc<BridgeCore>) {
     super::tool::install(&core);
     if let Err(error) = super::tool::serve_listener() {
-        // Chats then launch without notes tools rather than with broken ones.
         eprintln!("[notes] could not start the notes-tool listener: {error}");
     }
     let backend = Arc::new(LiveBackend::new(core.clone()));
@@ -149,7 +131,6 @@ mod tests {
     use std::sync::mpsc;
     use std::sync::Mutex;
 
-    /// A model that holds its turn until released.
     struct HeldBackend {
         entered: Mutex<mpsc::Sender<()>>,
         release: Mutex<mpsc::Receiver<()>>,
@@ -184,7 +165,6 @@ mod tests {
         let maintenance = spawn_loops(notes.clone(), backend, Duration::from_millis(50));
         entered.recv_timeout(Duration::from_secs(10)).expect("the model job started");
 
-        // While the model turn is held, someone edits the file.
         let path = notes.read(&page.id).unwrap().note.path.unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, text.replace("first line\n", "first line\nedited during the job\n")).unwrap();

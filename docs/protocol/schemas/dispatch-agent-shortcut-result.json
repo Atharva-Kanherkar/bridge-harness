@@ -11,13 +11,11 @@
       "type": "string"
     },
     "SecretInterception": {
-      "description": "Mirrors `bridge_core::secret_interception::SecretInterception` — one secret replaced by a broker reference before the turn left the machine.",
       "properties": {
         "detector": {
           "type": "string"
         },
         "reference": {
-          "description": "The broker reference substituted into the text; the secret itself never crosses the wire.",
           "type": "string"
         }
       },
@@ -28,7 +26,6 @@
       "type": "object"
     }
   },
-  "description": "The reservation outcome the composer can render without asking an orchestrator to interpret a worker lifecycle event.",
   "properties": {
     "agentId": {
       "type": "string"

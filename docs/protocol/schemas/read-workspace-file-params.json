@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "properties": {
     "path": {
-      "description": "Path relative to the workspace root. Absolute paths and `..` are refused.",
       "type": "string"
     },
     "workspaceId": {

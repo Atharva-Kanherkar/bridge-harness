@@ -1,14 +1,3 @@
-//! Exporting project workflows as repository files (`.bridge/workflows/<slug>.toml`).
-//!
-//! Phase 2b is export-only: Bridge writes the file into the project's main
-//! checkout whenever a project-bound workflow is saved, and removes it when
-//! the workflow leaves that project or is deleted. No-project workflows stay
-//! database-only.
-//!
-//! Two-way repo-to-Bridge sync is deferred to Phase 3, so the strict parser
-//! here exists to guarantee lossless round-trips today and reject unknown
-//! fields or unsupported schema versions before any future sync consumes it.
-
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -21,16 +10,12 @@ use uuid::Uuid;
 
 use crate::BridgeError;
 
-/// Current on-disk TOML schema version.
 pub const REPO_FILE_SCHEMA_VERSION: u32 = 1;
-/// Repository-relative folder holding exported workflow files.
 pub const REPO_WORKFLOWS_DIR: &str = ".bridge/workflows";
-/// Maximum length of the name-derived slug before collision suffixes.
 pub const MAX_SLUG_LEN: usize = 64;
 
 const HEADER: &str = "# Exported by Bridge. Edit this workflow in Bridge; edits here are not read back yet.\n";
 
-/// Adds the repository-file tracking columns to `workflows`. Idempotent.
 pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     for (column, definition) in [("repo_file_path", "TEXT"), ("repo_file_error", "TEXT")] {
         let present: bool = transaction.query_row(
@@ -44,8 +29,6 @@ pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     }
     Ok(())
 }
-
-// --- TOML schema --------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -180,7 +163,6 @@ impl From<RepoTrigger> for wire::WorkflowTrigger {
     }
 }
 
-/// Render a project-bound workflow definition to its deterministic TOML file.
 pub fn render(definition: &wire::WorkflowDefinition) -> Result<String, BridgeError> {
     if definition.project_id.is_none() {
         return Err(BridgeError::Invalid(
@@ -231,9 +213,6 @@ pub fn render(definition: &wire::WorkflowDefinition) -> Result<String, BridgeErr
     Ok(format!("{HEADER}{body}"))
 }
 
-/// Parse a repository workflow file strictly for `project_id`.
-///
-/// Unknown fields and unsupported schema versions are refused.
 pub fn parse(text: &str, project_id: &str) -> Result<wire::WorkflowDefinition, BridgeError> {
     if project_id.trim().is_empty() {
         return Err(BridgeError::Invalid("a repository workflow file requires a project id".into()));
@@ -288,9 +267,6 @@ pub fn parse(text: &str, project_id: &str) -> Result<wire::WorkflowDefinition, B
     })
 }
 
-// --- naming and path safety ---------------------------------------------------
-
-/// ASCII-lowercase slug for a workflow filename (`[a-z0-9-]`, max 64 chars).
 pub fn slug_for_name(name: &str) -> String {
     let mut slug = String::new();
     let mut last_dash = false;
@@ -324,8 +300,6 @@ fn short_id(workflow_id: &str) -> String {
     if id.is_empty() { "id".to_owned() } else { id }
 }
 
-/// Choose a repository-relative `.bridge/workflows/<slug>.toml` path that does
-/// not collide with `taken` paths or any existing entry on disk.
 pub fn choose_relative_path(
     project_root: &Path,
     workflow_id: &str,
@@ -354,7 +328,6 @@ pub fn choose_relative_path(
     unreachable!("u32 range is effectively unbounded for workflow filenames")
 }
 
-/// Ensure `relative` is strictly `.bridge/workflows/<safe-name>.toml`.
 pub fn validate_relative_path(relative: &str) -> Result<&str, BridgeError> {
     let parts: Vec<Component<'_>> = Path::new(relative).components().collect();
     let [Component::Normal(dot_bridge), Component::Normal(workflows), Component::Normal(file)] = parts.as_slice() else {
@@ -440,10 +413,6 @@ fn ensure_safe_workflows_dir(project_root: &Path) -> Result<PathBuf, BridgeError
     Ok(workflows_dir)
 }
 
-/// Atomically write `content` to `<project_root>/<relative_path>`.
-///
-/// Returns `Ok(true)` when the file was written, or `Ok(false)` when the
-/// existing file already had the exact same bytes.
 pub fn write_file(project_root: &Path, relative_path: &str, content: &str) -> Result<bool, BridgeError> {
     let filename = validate_relative_path(relative_path)?;
     let workflows_dir = ensure_safe_workflows_dir(project_root)?;
@@ -494,17 +463,12 @@ pub fn write_file(project_root: &Path, relative_path: &str, content: &str) -> Re
         });
 
     if let Err(error) = write_result {
-        // Best effort: a leftover temp file is hidden and never read back.
         fs::remove_file(&temp).ok();
         return Err(error);
     }
     Ok(true)
 }
 
-/// Safely remove an exported file from `<project_root>/<relative_path>`.
-///
-/// Returns `Ok(true)` when removed and `Ok(false)` when already absent.
-/// Refuses symlinks and invalid paths.
 pub fn remove_file(project_root: &Path, relative_path: &str) -> Result<bool, BridgeError> {
     let filename = validate_relative_path(relative_path)?;
     if !project_root.is_dir() {
@@ -554,7 +518,6 @@ pub fn remove_file(project_root: &Path, relative_path: &str) -> Result<bool, Bri
     }
     fs::remove_file(&destination)
         .map_err(|error| BridgeError::Invalid(format!("could not remove {}: {error}", destination.display())))?;
-    // Prune the folders only when empty; `remove_dir` refuses otherwise.
     fs::remove_dir(&workflows_dir).ok();
     fs::remove_dir(&dot_bridge).ok();
     Ok(true)
@@ -720,16 +683,13 @@ mod tests {
         let second = choose_relative_path(dir.path(), "33334444-bbbb", "Daily Triage", &taken);
         assert_eq!(second, ".bridge/workflows/daily-triage-33334444.toml");
 
-        // Non-alphanumeric workflow id falls back cleanly to "id".
         let fallback_id = choose_relative_path(dir.path(), "---", "Daily Triage", &taken);
         assert_eq!(fallback_id, ".bridge/workflows/daily-triage-id.toml");
 
-        // Pre-existing untracked file on disk also triggers disambiguation.
         write_file(dir.path(), &first, "unrelated").unwrap();
         let on_disk = choose_relative_path(dir.path(), "55556666-cccc", "Daily Triage", &BTreeSet::new());
         assert_eq!(on_disk, ".bridge/workflows/daily-triage-55556666.toml");
 
-        // Collision on both primary and short-id falls back to numeric suffix.
         let both_taken = BTreeSet::from([first, ".bridge/workflows/daily-triage-55556666.toml".into()]);
         let numbered = choose_relative_path(dir.path(), "55556666-cccc", "Daily Triage", &both_taken);
         assert_eq!(numbered, ".bridge/workflows/daily-triage-55556666-2.toml");
@@ -779,7 +739,6 @@ mod tests {
         assert!(!dir.path().join(".bridge").exists(), "empty .bridge dirs are cleaned up");
         assert!(!remove_file(dir.path(), path).unwrap(), "second remove is a no-op");
 
-        // Missing root, missing .bridge/workflows, and missing file all return Ok(false).
         assert!(!remove_file(&dir.path().join("no-such-root"), path).unwrap());
         fs::create_dir(dir.path().join(".bridge")).unwrap();
         assert!(!remove_file(dir.path(), path).unwrap());
@@ -789,26 +748,22 @@ mod tests {
 
     #[test]
     fn non_directory_parents_and_directory_targets_are_refused() {
-        // File at .bridge
         let repo1 = tempfile::tempdir().unwrap();
         fs::write(repo1.path().join(".bridge"), "not a dir").unwrap();
         assert!(write_file(repo1.path(), ".bridge/workflows/a.toml", "x").is_err());
         assert!(remove_file(repo1.path(), ".bridge/workflows/a.toml").is_err());
 
-        // File at .bridge/workflows
         let repo2 = tempfile::tempdir().unwrap();
         fs::create_dir(repo2.path().join(".bridge")).unwrap();
         fs::write(repo2.path().join(".bridge/workflows"), "not a dir").unwrap();
         assert!(write_file(repo2.path(), ".bridge/workflows/a.toml", "x").is_err());
         assert!(remove_file(repo2.path(), ".bridge/workflows/a.toml").is_err());
 
-        // Directory at target .toml path
         let repo3 = tempfile::tempdir().unwrap();
         fs::create_dir_all(repo3.path().join(".bridge/workflows/a.toml")).unwrap();
         assert!(write_file(repo3.path(), ".bridge/workflows/a.toml", "x").is_err());
         assert!(remove_file(repo3.path(), ".bridge/workflows/a.toml").is_err());
 
-        // Non-directory project root
         let repo4 = tempfile::tempdir().unwrap();
         let file_root = repo4.path().join("not-a-dir");
         fs::write(&file_root, "plain file").unwrap();
@@ -824,20 +779,17 @@ mod tests {
         let secret = outside.path().join("secret.toml");
         fs::write(&secret, "keep me").unwrap();
 
-        // 1. Symlink at .bridge
         let repo1 = tempfile::tempdir().unwrap();
         symlink(outside.path(), repo1.path().join(".bridge")).unwrap();
         assert!(write_file(repo1.path(), ".bridge/workflows/a.toml", "x").is_err());
         assert!(remove_file(repo1.path(), ".bridge/workflows/a.toml").is_err());
 
-        // 2. Symlink at .bridge/workflows
         let repo2 = tempfile::tempdir().unwrap();
         fs::create_dir(repo2.path().join(".bridge")).unwrap();
         symlink(outside.path(), repo2.path().join(".bridge/workflows")).unwrap();
         assert!(write_file(repo2.path(), ".bridge/workflows/a.toml", "x").is_err());
         assert!(remove_file(repo2.path(), ".bridge/workflows/a.toml").is_err());
 
-        // 3. Symlink at target file
         let repo3 = tempfile::tempdir().unwrap();
         fs::create_dir_all(repo3.path().join(".bridge/workflows")).unwrap();
         symlink(&secret, repo3.path().join(".bridge/workflows/a.toml")).unwrap();

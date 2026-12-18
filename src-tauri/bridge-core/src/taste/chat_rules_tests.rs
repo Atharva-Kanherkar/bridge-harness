@@ -10,8 +10,6 @@ fn open() -> (tempfile::TempDir, Connection) {
     (scratch, db)
 }
 
-/// A workspace at `path` and a chat in it; `reviewed` names its repository
-/// through a review of `octo/repo`.
 fn chat(db: &Connection, id: &str, workspace: &str, path: &str, reviewed: bool) {
     db.execute(
         "INSERT INTO workspaces(id,project_id,title,path,status,created_at) VALUES(?1,'p','T',?2,'idle','now')",
@@ -117,19 +115,6 @@ fn a_chat_in_an_unreviewed_checkout_is_placed_by_its_origin_remote() {
     assert_eq!(crate::taste::repository::scope_of_session(&db, "fresh").unwrap().as_deref(), Some("project:octo/repo"));
 }
 
-/// A real chat on a real harness, with and without an approved code rule for
-/// its repository (#1204). The rule reaches the chat the way every launch
-/// sends memory: the session context frame beside the first message. Run by
-/// hand:
-///
-/// ```text
-/// BRIDGE_TASTE_LIVE_HARNESS=claude \
-///   cargo test -p bridge-core --lib taste::chat_rules::tests::live_chat_follows_code_rules -- --ignored --nocapture
-/// ```
-///
-/// `BRIDGE_TASTE_LIVE_MODEL` picks a model (OpenCode Go: `opencode-go/glm-5.3`).
-/// Ana is signed in, in organization Acme and its team Platform, with team
-/// rules syncing.
 fn in_a_team(db: &Connection) {
     use crate::cloud_sync::store;
     crate::bridge_account::store_user(
@@ -154,7 +139,6 @@ fn in_a_team(db: &Connection) {
     store::track(db, "own_team", "team", "taste_rule", "ana").unwrap();
 }
 
-/// A rule an admin published: `minutes` ago, so the newest sorts first.
 fn team_rule(db: &Connection, owner: &str, id: &str, kind: &str, body: &str, locked: bool, globs: &[&str], minutes: i64) {
     let owner_kind = if owner == "own_org" { "org" } else { "team" };
     let at = (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339();
@@ -213,7 +197,6 @@ fn team_and_org_rules_of_every_kind_reach_the_chat_before_personal_ones() {
     assert!(team_items.iter().any(|item| item["id"] == "pbk_team_code" && item["owner_id"] == "own_team"));
     assert!(audit.as_array().unwrap().iter().filter(|item| item["reason"] != "your team's rule").all(|item| item.get("owner_id").is_none()));
 
-    // A newer packet compacts the older audit to bare ids; who set each rule stays.
     packet(&db, "reviewed").unwrap();
     let kept: Vec<String> = db
         .prepare("SELECT team_rules FROM memory_retrieval_audits ORDER BY created_at, rowid")
@@ -279,8 +262,6 @@ fn team_rules_left_out_for_space_are_counted_in_the_packet() {
 
 #[test]
 fn a_team_rule_too_long_for_the_budget_is_still_counted_in_the_packet() {
-    // Review of #1589: one 2,000-character Required rule and nothing else
-    // left no packet at all, so the agent never heard a rule was left out.
     let (_scratch, db) = open();
     chat(&db, "reviewed", "w1", "/tmp/taste-w1", true);
     in_a_team(&db);
@@ -302,8 +283,6 @@ fn a_team_rule_too_long_for_the_budget_is_still_counted_in_the_packet() {
         "{text}"
     );
 
-    // Multibyte text is counted in bytes, like the rest of the packet: 800
-    // characters of 2 bytes fit; 1,000 of 2 bytes do not, and are counted.
     let (_scratch, db) = open();
     chat(&db, "reviewed", "w1", "/tmp/taste-w1", true);
     in_a_team(&db);

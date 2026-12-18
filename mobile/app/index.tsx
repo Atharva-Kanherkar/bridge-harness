@@ -1,5 +1,3 @@
-// Home: the paired Macs and how each one is doing.
-
 import { Stack, useRouter } from 'expo-router'
 import { ClipboardPaste, Laptop, Plus, ScanLine, Settings } from 'lucide-react-native'
 import { StyleSheet, View } from 'react-native'

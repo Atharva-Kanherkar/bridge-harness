@@ -27,7 +27,6 @@ const place = (kind: "project" | "workspace", id: string, groupId: string | null
 
 const projects = [project("web-app"), project("api")];
 const workspaces = [
-  // web-app: its main checkout and two worktrees.
   workspace("web-feature", "web-app", "/code/wt/web-feature"),
   workspace("web-main", "web-app", "/code/web-app/"),
   workspace("web-fix", "web-app", "/code/wt/web-fix"),
@@ -37,7 +36,6 @@ const workspaces = [
 ];
 const EMPTY: ProjectLayout = { groups: [], places: [] };
 
-/** Each node as `key` with its children indented, for a readable shape. */
 function shape(nodes: readonly TreeNode[], indent = ""): string[] {
   return nodes.flatMap(node => [
     `${indent}${node.key}`,
@@ -75,7 +73,6 @@ describe("buildProjectTree", () => {
     const activity = (id: string) => ({ "api-main": 30, notes: 20, "web-fix": 10 } as Record<string, number>)[id] ?? Number.NEGATIVE_INFINITY;
     const tree = buildProjectTree({ layout, projects, workspaces, activity });
     expect(tree.map(node => node.key)).toEqual(["project:api", "workspace:notes", "project:web-app", "workspace:scratch"]);
-    // No activity at all: by name.
     expect(buildProjectTree({ layout: EMPTY, projects, workspaces }).map(node => node.key))
       .toEqual(["project:api", "workspace:notes", "workspace:scratch", "project:web-app"]);
   });
@@ -84,7 +81,6 @@ describe("buildProjectTree", () => {
     const groups = [group("work", null, 0)];
     const keys = (layout: ProjectLayout) => buildProjectTree({ layout, projects: [project("api"), project("fresh")], workspaces: [workspace("api-main", "api"), workspace("fresh-main", "fresh")] }).map(node => node.key);
     expect(keys({ groups, places: [] })).toEqual(["group:work", "project:api", "project:fresh"]);
-    // A drag ordered everything on screen; "fresh" was opened after it.
     expect(keys({ groups, places: [place("project", "api", null, 1)] })).toEqual(["project:fresh", "group:work", "project:api"]);
   });
 
@@ -167,11 +163,9 @@ describe("tree helpers", () => {
 
   it("labels a checkout with its title and keeps the branch for the hover, unless the title adds nothing", () => {
     expect(checkoutLabel({ title: "Login form", branch: "feat/login", path: "/code/wt/login" })).toEqual({ name: "Login form", branch: "feat/login" });
-    // A title that repeats the branch, or none at all, gives way to the branch.
     expect(checkoutLabel({ title: "feat/login", branch: "feat/login", path: "/code/wt/login" })).toEqual({ name: "feat/login", branch: null });
     expect(checkoutLabel({ title: "  ", branch: "feat/login", path: "/code/wt/login" })).toEqual({ name: "feat/login", branch: null });
     expect(checkoutLabel({ title: "Spike", branch: null, path: "/code/wt/spike" })).toEqual({ name: "Spike", branch: null });
-    // With neither, the folder's name.
     expect(checkoutLabel({ title: "", branch: null, path: "/code/wt/spike/" })).toEqual({ name: "spike", branch: null });
     const named = buildProjectTree({
       layout: EMPTY,

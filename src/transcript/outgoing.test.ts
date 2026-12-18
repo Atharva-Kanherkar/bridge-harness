@@ -12,8 +12,6 @@ const item = (data: Record<string, unknown>, overrides: Partial<ConversationItem
 const args = { to: { slack: { channel: "#dev" } }, body: "Deploy is done", reason: "tell the team" };
 const answer = { id: "o-1", state: "draft", destination: "Slack · #dev", rendered: "Deploy is done", lint: [], note: "..." };
 
-// The three shapes as each harness delivers a bridge tool call (captured live
-// from notes_search, which rides the same route).
 const claude = (output: string, overrides: Partial<ConversationItem> = {}) =>
   item({ type: "tool_use", id: "toolu_1", name: "mcp__bridge__outgoing_draft", input: args, tool_use_id: "toolu_1", content: output, aggregatedOutput: output }, { status: "completed", ...overrides });
 const codex = (result: Record<string, unknown>, overrides: Partial<ConversationItem> = {}) =>

@@ -1,4 +1,3 @@
-//! Correlated, bounded control replies, consumed before transcript handling.
 use crate::{runtime::BridgeCore, BridgeError};
 use serde_json::Value;
 use std::{
@@ -25,10 +24,6 @@ impl Drop for Registration {
     }
 }
 
-/// Whether sending a write to its server began. It is marked at the last
-/// point before the request leaves Bridge, so an error with it unmarked was a
-/// refusal (nothing was sent), and an error with it marked may have come after
-/// the call ran.
 #[derive(Debug, Default)]
 pub struct Dispatch(std::sync::atomic::AtomicBool);
 
@@ -50,7 +45,6 @@ pub fn request(
     request_tracked(core, session, request, None)
 }
 
-/// [`request`], marking `dispatch` once the request was written.
 pub fn request_tracked(
     core: &Arc<BridgeCore>,
     session: &str,
@@ -69,10 +63,6 @@ pub fn request_tracked(
     })
 }
 
-/// One correlated request to whatever process `owner` names: a chat's live
-/// runtime or a warm connection runtime. `send` writes the request carrying
-/// the id; the owner's reader hands the reply to [`deliver`] under the same
-/// owner, so a reply can never cross from one process to another.
 pub fn request_with(
     owner: &str,
     send: impl FnOnce(&str) -> Result<(), BridgeError>,
@@ -80,7 +70,6 @@ pub fn request_with(
     request_with_dispatch(owner, None, send)
 }
 
-/// [`request_with`], marking `dispatch` once `send` wrote the request.
 pub fn request_with_dispatch(
     owner: &str,
     dispatch: Option<&Dispatch>,
@@ -120,7 +109,6 @@ pub fn request_with_dispatch(
         .map_err(BridgeError::Invalid)
 }
 
-/// Always consume control frames, even unknown/stale ones; never persist them.
 pub fn deliver(session: &str, frame: &Value) -> bool {
     if frame["type"] != "app_control_result" {
         return false;

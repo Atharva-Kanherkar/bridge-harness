@@ -23,7 +23,7 @@ beforeAll(async () => {
   [key, rotated, attacker] = await Promise.all([
     makeKey("kid_current"),
     makeKey("kid_rotated"),
-    makeKey("kid_current"), // same kid as the real key, different key material
+    makeKey("kid_current"),
   ]);
 });
 
@@ -38,7 +38,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** Every refused token gets the same 401 and leaves the directory untouched. */
 async function expectRefused(token: string | null, authorization?: string) {
   const before = await directoryRowCount();
   const headers = authorization ? { authorization } : undefined;
@@ -157,10 +156,8 @@ describe("key caching", () => {
 
     workos.publish(CLIENT_ID, key, rotated);
     const next = await mintToken({ key: rotated, sub: "user_rotate" });
-    // Inside the cooldown an unknown kid is refused without a refetch.
     expect(await verifyCaller(`Bearer ${next}`, allow, start + 1_000)).toBeNull();
     expect(workos.jwksRequests()).toBe(1);
-    // After it, one refetch picks the rotated key up.
     expect(await verifyCaller(`Bearer ${next}`, allow, start + 31_000)).not.toBeNull();
     expect(workos.jwksRequests()).toBe(2);
   });

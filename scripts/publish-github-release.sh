@@ -1,5 +1,4 @@
 #!/bin/sh
-# Upload one verified artifact set to Release Please's draft, then make it public.
 set -eu
 
 for name in RELEASE_TAG RELEASE_VERSION RELEASE_SHA RELEASE_ARTIFACT_DIR GITHUB_REPOSITORY; do
@@ -118,7 +117,6 @@ gh release upload "$RELEASE_TAG" \
 fetch_remote_assets
 require_exact_remote_assets
 
-# Publication is deliberately last. Any earlier failure leaves a retryable draft.
 gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
 trap - EXIT
 rm -f "$notes_file" "$assets_file"

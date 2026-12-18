@@ -21,10 +21,8 @@ import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 
 export const APP_OFF_PREVIEW = "This app is turned off, so its preview makes no calls. Turn it on in the Store to try it.";
 const STALE_REVIEW = "This app changed while you were reviewing. This is what the version adds now.";
-/** How many simulated writes the card lists, newest first. */
 const SHOWN_SIMULATED = 5;
 
-/** One write the preview only simulated: the host's record of it. */
 type Simulated = { id: number; tool: string; argumentsJson: string };
 
 const FRAME_STATUS: Record<FrameState, string> = { loading: "Starting", waiting: "Starting", ready: "Ready", failed: "Didn't start" };
@@ -33,14 +31,10 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
   const [draft, setDraft] = useState<PersonalAppDraft>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  // Each Try again reads the draft afresh.
   const [attempt, setAttempt] = useState(0);
   const [wider, setWider] = useState<Extract<LockPersonalAppResult, { kind: "widens" }>>();
-  // The comparison the person was shown is no longer the one core would make.
   const [stale, setStale] = useState(false);
   const [lockedVersion, setLockedVersion] = useState<number>();
-  // Where the view's start stands, and whether a call from it ever answered:
-  // a view that initialized is ready, which says nothing about its tools.
   const [frameState, setFrameState] = useState<FrameState>("loading");
   const [tried, setTried] = useState(false);
   const [simulated, setSimulated] = useState<Simulated[]>([]);
@@ -49,12 +43,8 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
   const navigation = useAppNavigation();
   const saved = usePersonalApps().find(entry => entry.app.id === draft?.appId);
   const dark = useDarkTheme();
-  // Every preview call the view waits on holds the frame: it stays mounted
-  // wherever the card scrolls until the call answers.
   const [ref, live, hold] = useRetainedFrame<HTMLDivElement>();
   const [height, setHeight] = useState(320);
-  // Settled before the frame mounts: WebRTC must already be off when the view's
-  // document is created, or it keeps the constructor it started with.
   const [isolated, setIsolated] = useState<boolean>();
   useEffect(() => {
     let current = true;
@@ -67,15 +57,11 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
     return () => { current = false; };
   }, [sessionId, draftId, contentHash, attempt]);
 
-  // The catalogue knows first when the app is turned off or on again; the
-  // draft's own answer covers the time before the catalogue loads.
   const off = saved ? !saved.enabled : draft?.appOff === true;
   const ready = frameState === "ready";
 
   const lock = async (accept: boolean) => {
     if (readOnly || busy || !draft || draft.locked || !ready || (accept && !wider)) return;
-    // The acceptance names the comparison the person saw. An older daemon
-    // sends no review, and none goes back to it.
     const review = accept ? wider?.review : undefined;
     setBusy(true); setError("");
     try {
@@ -83,7 +69,6 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
       if (result.kind === "widens") { setStale(accept); setWider(result); }
       else { setDraft({ ...draft, locked: true }); setLockedVersion(result.app.version); setWider(undefined); setStale(false); }
     } catch (reason) {
-      // An acceptance core refused is spent: the next Lock compares afresh.
       if (accept) { setWider(undefined); setStale(false); }
       setError(friendlyError(reason, "Couldn't lock this version."));
     }
@@ -102,20 +87,14 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
     if (readOnly) throw new Error("Live tools are unavailable in history");
     if (off) throw new Error(APP_OFF_PREVIEW);
     const write = draft.writes.includes(tool);
-    // A write is a dry-run stub that echoes the view's own arguments. A read
-    // returns real data, so it needs a view that cannot reach the network.
     if (!write && isolated !== true) throw new Error(PREVIEW_READS_UNAVAILABLE);
     const result = await bridgeApi.previewPersonalAppTool({ sessionId, draftId, contentHash, tool, arguments: args });
     if (!result || typeof result !== "object" || !("content" in result) || !Array.isArray(result.content)) throw new Error("Invalid MCP preview result");
     setTried(true);
-    // Whatever the view makes of the stub ("Sent!"), the card says what happened.
     if (write) setSimulated(current => [{ id: (current[0]?.id ?? 0) + 1, tool, argumentsJson: JSON.stringify(args, null, 2) }, ...current].slice(0, SHOWN_SIMULATED));
     return result as CallToolResult;
   };
   const callTool = (tool: string, args: Record<string, unknown>) => hold(run(tool, args));
-  // Each part of the connection that changes, so an account or a project
-  // change reads differently even when the agent and server stay the same.
-  // An older daemon sends no connections and keeps its one sentence.
   const targetChanges = wider?.before && wider.after ? connectionChanges(wider.before, wider.after) : [];
   const revise = () => actions?.ask?.(draft.locked ? editAppRequest({ id: draft.appId, name: draft.name, version: lockedVersion }) : `Revise the personal app “${draft.name}” (app_id: ${draft.appId}), starting from the preview ${contentHash}. Keep its current server and tool access unless I ask to change them. `);
   const pinned = saved?.pinned !== null && saved?.pinned !== undefined;
@@ -185,7 +164,6 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
   </div>;
 }
 
-/** A personal-app call in the transcript: a draft's preview or an opened app. */
 export function PersonalAppDraftCall({ item, sessionId, readOnly = false }: { item: ConversationItem; sessionId?: string; readOnly?: boolean }) {
   const opening = personalAppTool(item) === "open";
   const reference = personalAppReference(item);

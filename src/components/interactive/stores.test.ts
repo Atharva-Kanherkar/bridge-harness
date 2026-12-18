@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import { BlockError } from "./rpc";
 import { apiStorage, LOCAL_BYTES, publicNamespace, publicStorage, sharedConsent } from "./stores";
 
-/** A `Storage` over a Map, as the browser's `localStorage` behaves. */
 function memoryStorage(): Storage {
   const map = new Map<string, string>();
   return {

@@ -1,12 +1,7 @@
-// Whether this phone and this Mac can work together, and if not, which one
-// to update. Checked twice: the phone link API in the sign-in reply, then the
-// JSON-RPC protocol in `protocol/handshake`.
-
 import * as z from 'zod'
 import { MIN_MAC_API_VERSION, PHONE_API_VERSION } from '../encryption/constants'
 import { RPC_CODES } from '../rpc/errors'
 
-/** The JSON-RPC protocol this app asks for: 1.113 added the phone link. */
 export const PHONE_RPC_VERSION = { major: 1, minor: 113 } as const
 
 export type Gate = { ok: true } | { ok: false; update: 'mac' | 'phone' }
@@ -34,7 +29,6 @@ export type MacInfo = { serverVersion: string; protocol: { major: number; minor:
 
 export type HandshakeGate = ({ ok: true } & MacInfo) | { ok: false; update: 'mac' | 'phone' } | { ok: false; update: null }
 
-/** The `protocol/handshake` result. `update: null` means the answer was unreadable. */
 export function gateHandshake(result: unknown): HandshakeGate {
   const parsed = HandshakeShape.safeParse(result)
   if (!parsed.success) {
@@ -51,13 +45,6 @@ const RefusalShape = z.looseObject({
   serverProtocolVersion: z.looseObject({ major: z.number().int(), minor: z.number().int() })
 })
 
-/**
- * A refused handshake, and which side is behind. The Mac puts its own version
- * in the error's `data`: older than this app asks for, the Mac needs
- * updating; as new or newer and still refusing (a new major, or a raised
- * minimum), this app does. No version to read: the Mac, which is the likelier
- * to lag.
- */
 export function gateHandshakeError(code: number | undefined, data?: unknown): Gate | null {
   if (code !== RPC_CODES.incompatibleProtocol) {
     return null

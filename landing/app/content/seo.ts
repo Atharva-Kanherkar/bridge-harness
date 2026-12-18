@@ -3,15 +3,12 @@ import { posts } from "./blog";
 import { docEntries } from "./docs";
 import { blogPath, changelogPath, comparePath, docsPath, downloadPath, macDownloadPath } from "./site";
 
-// The one place the live address is written down. Canonicals, the sitemap,
-// robots, card images and structured data all derive from it.
 export const siteUrl = "https://bridge.agentclash.dev";
 export const siteName = "Bridge";
 export const siteTitle = "Bridge · Delegate the coding. Keep the judgment.";
 export const siteDescription =
   "Bridge is a native desktop control room for supervised coding-agent work. It runs Codex, Claude Code, and OpenCode as one team, with a policy engine on every gate and a Git worktree for every worker.";
 
-// Served by app/og.png/route.tsx, rendered by the framework's own image API.
 export const cardImagePath = "/og.png";
 export const cardImageAlt = "Bridge: delegate the coding, keep the judgment.";
 export const cardImageSize = { width: 1200, height: 630 } as const;
@@ -20,8 +17,6 @@ export const cardImages = [{ url: cardImagePath, ...cardImageSize, alt: cardImag
 
 export type PublicPage = { path: string; title: string; description: string; published?: string };
 
-// Every page a visitor or crawler may land on. Redirect and API routes
-// (/download/macos, /download/linux) are deliberately absent.
 const staticPages: PublicPage[] = [
   { path: "/", title: siteTitle, description: siteDescription },
   {
@@ -71,11 +66,9 @@ export function pageByPath(path: string) {
   return page;
 }
 
-// Title, description, canonical, Open Graph and Twitter card for one page.
 export function pageMetadata(path: string): Metadata {
   const page = pageByPath(path);
   const home = path === "/";
-  // Cards carry the brand the same way the document title does.
   const cardTitle = home ? page.title : `${page.title} · ${siteName}`;
   const post = path.startsWith(`${blogPath}/`);
   return {
@@ -109,7 +102,6 @@ export function sitemapEntries(): MetadataRoute.Sitemap {
   }));
 }
 
-// Claims only what is true today: a macOS desktop app with a real download.
 export function softwareApplicationJsonLd() {
   return {
     "@context": "https://schema.org",

@@ -1,22 +1,3 @@
-//! How well each taste rule holds up (#1203).
-//!
-//! Scores are recomputed from what happened, never nudged in place, so they
-//! are reproducible and decay falls out of the sum: each event counts
-//! `0.5^(age / HALF_LIFE_DAYS)` of its weight.
-//!
-//! - A finding a rule shaped (it cites the rule): kept or edited `+1`, fixed
-//!   `+1`, dropped `-1`.
-//! - A posted review that was given a `review_avoid` rule: `+0.5`, or `-1`
-//!   when the person kept a finding like the rule's evidence anyway (they
-//!   raised what it avoids).
-//! - A finding the taste layer hid that the person brought back and kept:
-//!   `-2` for each rule whose evidence hid it.
-//!
-//! A learned rule pauses itself when its score reaches [`PAUSE_SCORE`] or
-//! when at least [`NOISY_MIN_EVENTS`] events in [`NOISY_WINDOW_DAYS`] are
-//! mostly against it, and expires after [`EXPIRE_DAYS`] without anything for
-//! it. Rules the person wrote, and rules they pinned, do neither.
-
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Duration, Utc};
@@ -30,12 +11,9 @@ pub const NOISY_WINDOW_DAYS: i64 = 30;
 pub const NOISY_MIN_EVENTS: usize = 3;
 pub const NOISY_SHARE: f64 = 0.6;
 pub const EXPIRE_DAYS: i64 = 90;
-/// Passes a rule must be given before "never used" means anything.
 pub const NEVER_USED_PASSES: i64 = 10;
 pub const STATUS_PAUSED: &str = "paused";
 
-/// Schema 111: a pin that keeps a learned rule from pausing or expiring, and
-/// why a rule paused.
 pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     use crate::store::add_column_if_missing;
     add_column_if_missing(transaction, "memory_records", "pinned", "INTEGER NOT NULL DEFAULT 0")?;
@@ -43,7 +21,6 @@ pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
     Ok(())
 }
 
-/// One thing that happened to a rule.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Event {
     pub rule_id: String,
@@ -59,14 +36,12 @@ fn ids(raw: Option<String>) -> Vec<String> {
     raw.and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok()).unwrap_or_default()
 }
 
-/// A rule as scoring needs it.
 struct Rule {
     id: String,
     kind: String,
     evidence: HashSet<String>,
 }
 
-/// Every event of every taste rule, from the review tables and the log.
 pub fn events(db: &Connection) -> Result<Vec<Event>, BridgeError> {
     let rules: Vec<Rule> = {
         let mut statement = db.prepare("SELECT id, kind FROM memory_records WHERE layer='taste' AND status IN ('active','paused')")?;
@@ -83,7 +58,6 @@ pub fn events(db: &Connection) -> Result<Vec<Event>, BridgeError> {
     let known: HashSet<&str> = rules.iter().map(|rule| rule.id.as_str()).collect();
     let mut events = Vec::new();
 
-    // Findings: who cited which rule, what became of them, what hid them.
     struct Finding {
         id: String,
         job_id: String,
@@ -142,7 +116,6 @@ pub fn events(db: &Connection) -> Result<Vec<Event>, BridgeError> {
         }
     }
 
-    // Posted reviews that were given an avoid rule.
     let posted: Vec<(String, String, Vec<String>)> = {
         let mut statement = db.prepare(
             "SELECT j.id, COALESCE(j.finished_at, j.created_at), p.taste_rule_ids
@@ -169,7 +142,6 @@ pub fn events(db: &Connection) -> Result<Vec<Event>, BridgeError> {
     Ok(events)
 }
 
-/// Whether a kept finding is like the decisions an avoid rule learned from.
 fn raised_what_it_avoids(db: &Connection, finding_id: &str, evidence: &HashSet<String>) -> bool {
     let Ok(Some(candidate)) = super::replay::candidate(db, finding_id) else { return false };
     evidence.iter().any(|signal| {
@@ -177,8 +149,6 @@ fn raised_what_it_avoids(db: &Connection, finding_id: &str, evidence: &HashSet<S
     })
 }
 
-/// A rule's score at `now`: each event's weight, halved every
-/// [`HALF_LIFE_DAYS`].
 pub fn score(events: &[&Event], now: DateTime<Utc>) -> f64 {
     events
         .iter()
@@ -189,7 +159,6 @@ pub fn score(events: &[&Event], now: DateTime<Utc>) -> f64 {
         .sum()
 }
 
-/// What a recompute changed.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Recomputed {
     pub scored: usize,
@@ -197,8 +166,6 @@ pub struct Recomputed {
     pub expired: Vec<String>,
 }
 
-/// Recompute every rule's score and confirmation, then pause and expire the
-/// learned, unpinned rules that call for it.
 pub fn recompute(db: &Connection, now: DateTime<Utc>) -> Result<Recomputed, BridgeError> {
     let all = events(db)?;
     let mut by_rule: HashMap<&str, Vec<&Event>> = HashMap::new();
@@ -235,9 +202,6 @@ pub fn recompute(db: &Connection, now: DateTime<Utc>) -> Result<Recomputed, Brid
     for row in rows {
         let events = by_rule.get(row.id.as_str()).cloned().unwrap_or_default();
         let value = score(&events, now);
-        // The last confirmation only moves forward: it may have come from
-        // another Mac (through sync) or from resuming the rule, neither of
-        // which this Mac's own events show.
         let stored = row.last_confirmed_at.as_deref().and_then(instant);
         let local = events.iter().filter(|event| event.delta > 0.0).map(|event| event.at).max();
         let confirmed = stored.max(local);
@@ -280,9 +244,6 @@ pub fn recompute(db: &Connection, now: DateTime<Utc>) -> Result<Recomputed, Brid
     Ok(done)
 }
 
-/// Rules given to at least [`NEVER_USED_PASSES`] passes and cited by none.
-/// Avoid rules shape a review by leaving things out, so they are never
-/// "unused" this way.
 pub fn never_used(db: &Connection) -> Result<HashSet<String>, BridgeError> {
     let mut given: HashMap<String, i64> = HashMap::new();
     let mut statement = db.prepare("SELECT taste_rule_ids FROM review_passes WHERE taste_rule_ids IS NOT NULL")?;
@@ -308,8 +269,6 @@ pub fn never_used(db: &Connection) -> Result<HashSet<String>, BridgeError> {
         .collect())
 }
 
-/// Pause, resume or pin a rule by hand. Resuming clears the reason; pinning
-/// keeps a learned rule from pausing or expiring on its own.
 pub fn set_state(db: &Connection, record_id: &str, state: Option<&str>, pinned: Option<bool>) -> Result<(), BridgeError> {
     crate::memory_ledger::require_writable_record(db, record_id)?;
     let status: Option<String> = db

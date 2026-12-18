@@ -22,7 +22,6 @@ afterEach(() => {
 
 const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(candidate => candidate.textContent?.trim().includes(label));
 
-/** The weekly org digest template's definition. */
 function digest(): WorkflowDefinition {
   return {
     name: "Weekly org digest",
@@ -47,7 +46,6 @@ describe("WorkflowEditor action steps", () => {
     expect(document.querySelector('[aria-label="Workflow instructions"]')).toBeNull();
     const action = document.querySelector("[data-action]");
     expect(action?.textContent).toBe("Writes the organization insight for the last 7 days and sends it to the organization's digest channels. It takes no instructions.");
-    // Saving refuses connectors and files for this workflow, so neither is offered.
     expect(document.querySelector('[aria-label^="Read "]')).toBeNull();
     expect(document.querySelector('[aria-label="Work in a worktree"]')).toBeNull();
     expect(document.body.textContent).toContain("uses no connectors and no project files");

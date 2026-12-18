@@ -84,20 +84,14 @@ const press = async (node: HTMLElement, key: string, init: KeyboardEventInit = {
 const blur = async (node: HTMLElement) => { await act(async () => { node.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); }); await settle(); };
 const rowTitles = () => [...host.querySelectorAll("ul[aria-label='Notes'] li button")].map(node => node.textContent ?? "");
 const openNote = async (title: string) => click(buttons(host.querySelector("ul[aria-label='Notes']")!).find(node => node.textContent?.startsWith(title)));
-/** The page editor. */
 const editor = () => (host.querySelector(".note-editor") as HTMLElement & { editor: Editor }).editor;
-/** Your words as the editor shows them, in its Markdown. */
 const shown = () => editor().getMarkdown().replace(/\s+$/, "");
-/** Replace Your words with `markdown`, as if typed. */
 const write = async (markdown: string) => { await act(async () => { editor().commands.setContent(markdown, { contentType: "markdown" }); }); };
-/** Leave the editor: what was typed goes to the draft, which saves. */
 const leave = async () => { await act(async () => { editor().view.dom.dispatchEvent(new FocusEvent("blur")); }); await settle(); };
 const optionLabels = (list: Element) => [...list.querySelectorAll("[role='option'] [data-option-label]")].map(node => node.textContent);
 const selectedLabel = (list: Element) => list.querySelector("[role='option'][aria-selected='true'] [data-option-label]")?.textContent;
 const pick = async (list: Element, label: string) => click([...list.querySelectorAll("[role='option']")].find(node => node.querySelector("[data-option-label]")?.textContent === label));
-/** Where the toolbar's trail ends: the open page. */
 const crumb = () => host.querySelector("header nav[aria-label='Breadcrumb'] [aria-current='page']")?.textContent;
-/** A page property: open its menu and hand back the listbox. */
 const property = async (label: string) => {
   if (!host.querySelector("article dl")) await click(button("Properties"));
   await click(button(label, host.querySelector("article dl")!));
@@ -195,7 +189,6 @@ describe("trails", () => {
     await openNote("Local-first sync libraries");
     await chooseMenuItem(host, "More", "Add to trail…");
     expect(onAddToTrail).toHaveBeenCalledWith(expect.objectContaining({ id: mockIdOf("Local-first sync libraries"), title: "Local-first sync libraries" }));
-    // The menu closed behind it.
     expect(menuItems()).toEqual([]);
   });
 
@@ -217,7 +210,6 @@ describe("open request", () => {
     await act(async () => { root.render(<NotesScreen {...props({ openRequest: { id: second.id, nonce: 2 } })} />); });
     await settle();
     expect(host.querySelector("main")?.textContent).toContain("Another page");
-    // The same page asked for again, after the person moved away, opens again.
     await openNote("Linked from chat");
     await act(async () => { root.render(<NotesScreen {...props({ openRequest: { id: second.id, nonce: 3 } })} />); });
     await settle();
@@ -225,8 +217,6 @@ describe("open request", () => {
   });
 
   it("shows the page when its read lands before the first renders settle", async () => {
-    // Outside `act`, so React schedules the mount as the app does: the toolbar
-    // slot renders once more before the link's own selection applies.
     const page = mockCreatePage({ title: "Linked from chat", content: "" });
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
     root.render(<NotesScreen {...props({ openRequest: { id: page.id, nonce: 1 } })} />);
@@ -362,7 +352,6 @@ describe("shared pages", () => {
     await settle(30);
     expect(host.querySelector("main")?.textContent).not.toContain("Read only");
     expect(host.querySelector("main article")?.getAttribute("aria-label")).toBe("Launch plan");
-    // The page of mine that is published carries the Shared badge in the list.
     await click(button("Refresh shared pages"));
     const row = [...host.querySelectorAll('ul[aria-label="Notes"] li')].find(item => item.textContent?.includes("Launch plan"));
     expect(row?.textContent).toContain("Shared");
@@ -404,7 +393,6 @@ describe("shared pages", () => {
 
   it("reloads the same artifact when reopened after a republish or revocation", async () => {
     resetArtifactsMock();
-    // A viewer's page: the reader reads it again on every open.
     const roadmap = "art_mockshared00000000000002";
     const original = await bridgeApi.readArtifact(roadmap);
     let version = 1;
@@ -442,7 +430,6 @@ describe("shared pages", () => {
     vi.spyOn(bridgeApi, "openArtifactLink").mockImplementation(url => new Promise(resolve => { pending.set(url, resolve); }));
 
     await render();
-    // Click A, then click B; B resolves first and A arrives late.
     const sharedButtons = [...host.querySelectorAll<HTMLButtonElement>('section[aria-label="Shared pages"] ul[aria-label="Shared with me"] button')];
     await act(async () => { sharedButtons[0].click(); });
     await act(async () => { sharedButtons[1].click(); });
@@ -454,7 +441,6 @@ describe("shared pages", () => {
     await settle(30);
     expect(host.querySelector("main article h1")?.textContent).toBe("Onboarding notes");
 
-    // Start resolving A again, then select a local note before A answers.
     pending.clear();
     await act(async () => { sharedButtons[0].click(); });
     await openNote(ONBOARDING);
@@ -484,7 +470,6 @@ describe("shared pages", () => {
     expect(childLink?.textContent).toBe("Q4 roadmap");
     await act(async () => { childLink!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })); });
     await settle(30);
-    // I edit that one, so it opens as its copy on this Mac.
     expect(host.querySelector("main article")?.getAttribute("aria-label")).toBe("Q4 roadmap");
     expect(host.querySelector('main [role="region"][aria-label="Shared page"]')).not.toBeNull();
   });
@@ -496,8 +481,6 @@ describe("shared page copies", () => {
   const openRoadmap = (nonce = 1) => render({ artifactOpenRequest: { url: `bridge://a/${ROADMAP}`, nonce } });
   beforeEach(() => { resetArtifactsMock(); });
   afterEach(() => { vi.useRealTimers(); });
-  // One poll tick, then real timers again: the copy closing or locking runs
-  // its teardown on real timers, as it would in the app.
   const tick = async () => {
     await act(async () => { vi.advanceTimersByTime(SHARED_SYNC_MS); vi.useRealTimers(); });
     await settle(30);
@@ -512,7 +495,6 @@ describe("shared page copies", () => {
     expect(bar()?.textContent).toContain("Editor");
     expect(bar()?.textContent).toContain("A team's page");
     expect(button("Pin offline", bar()!)?.getAttribute("aria-pressed")).toBe("false");
-    // The copy lives in the Shared space: never in my list, never shared again from here.
     expect(rowTitles().some(title => title.includes("Q4 roadmap"))).toBe(false);
     expect(button("Share")).toBeUndefined();
     expect(button("More")).toBeUndefined();
@@ -554,7 +536,6 @@ describe("shared page copies", () => {
     await act(async () => { vi.advanceTimersByTime(1); });
     expect(sync).toHaveBeenCalledTimes(1);
     expect(sync).toHaveBeenCalledWith(ROADMAP);
-    // Another page open: the copy stops syncing.
     await openNote(ONBOARDING);
     await act(async () => { vi.advanceTimersByTime(30_000); });
     expect(sync).toHaveBeenCalledTimes(1);
@@ -592,7 +573,6 @@ describe("shared page copies", () => {
     expect(rowTitles().some(title => title.includes("Q4 roadmap"))).toBe(true);
     expect(mockListNotes().notes.find(note => note.title === "Q4 roadmap")?.preview).toContain("Copied from Q4 roadmap");
 
-    // Back on the locked copy, Remove takes it off this Mac.
     await act(async () => { root.render(<NotesScreen {...props({ artifactOpenRequest: { url: `bridge://a/${ROADMAP}`, nonce: 2 } })} />); });
     await settle(30);
     await click(button("Remove from Shared", host.querySelector("main")!));
@@ -608,8 +588,6 @@ describe("list", () => {
     const held: { query: string; resolve: () => void }[] = [];
     vi.spyOn(bridgeApi, "listNotes").mockImplementation(async params => {
       const result = await realList(params);
-      // The whole list read beside each search answers at once; only the
-      // searches race.
       if (!params?.query) return result;
       await new Promise<void>(resolve => held.push({ query: params.query!, resolve }));
       return result;
@@ -635,7 +613,6 @@ describe("pages under pages", () => {
     const parentId = mockIdOf(ONBOARDING);
     mockCreatePage({ title: "Onboarding research", content: "what other apps do at step 3", parentId });
     await settle(60);
-    // Nested under its parent, closed until its chevron is pressed.
     await expandUnder(ONBOARDING);
     await settle(60);
     expect(rowTitles().some(title => title.includes("Onboarding research"))).toBe(true);
@@ -660,7 +637,6 @@ describe("pages under pages", () => {
     await expandUnder(ONBOARDING);
     expect(rowTitles().some(title => title.includes("Onboarding research"))).toBe(true);
     expect(JSON.parse(localStorage.getItem("bridge.notes.expandedPages") ?? "[]")).toContain(parentId);
-    // Still expanded after the list re-reads on a page change.
     await openNote(ONBOARDING);
     await settle(120);
     expect(rowTitles().some(title => title.includes("Onboarding research"))).toBe(true);
@@ -709,11 +685,9 @@ describe("pages under pages", () => {
     await click([...picker.querySelectorAll("button")].find(node => node.textContent?.trim() === "Holding page"));
     await settle(60);
     expect(mockReadPage(onboardId).note).toMatchObject({ parentId: mockIdOf("Holding page"), state: "open" });
-    // It now sits under its parent, opened down to it while it is open.
     expect(rowTitles().some(label => label.startsWith(ONBOARDING))).toBe(true);
     expect(button("Expand the pages under Holding page")?.getAttribute("aria-expanded")).toBe("true");
 
-    // Promote an inbox capture to a page.
     const capture = await bridgeApi.captureNote("inbox thought");
     await settle(60);
     expect(capture.state).toBe("inbox");
@@ -766,7 +740,6 @@ describe("history", () => {
     await leave();
     await chooseMenuItem(host, "More", "History");
     await settle(30);
-    // The restore is the person's too, minutes after their edit: one run.
     expect(entryLabels()).toEqual(["You", "Claude in Research sync engines"]);
     expect(versionsList().querySelector("button")?.textContent).toContain("2 edits");
   });
@@ -799,7 +772,6 @@ describe("Your words", () => {
     await openNote(ONBOARDING);
     const page = mockReadPage(mockIdOf(ONBOARDING));
     expect(editor().getText()).toContain("add a skip button");
-    // Opening and leaving changes nothing.
     await leave();
     await settle(900);
     expect(edit).not.toHaveBeenCalled();
@@ -807,7 +779,6 @@ describe("Your words", () => {
     await settle(300);
     expect(field("Save status").textContent).toBe("Unsaved");
     await settle(900);
-    // The person's own list style and line breaks are kept; only the new block is new.
     expect(edit).toHaveBeenCalledWith({ id: page.note.id, text: `${page.markdown}\n\nmore`, baseSeq: page.seq, allowDeletingChildren: true });
     expect(field("Save status").textContent).toBe("Edited just now");
     expect(mockReadPage(page.note.id).markdown).toBe(`${page.markdown}\n\nmore`);
@@ -862,14 +833,12 @@ describe("Your words", () => {
     await render();
     await openNote("Local-first sync libraries");
     expect(host.textContent).toContain("Written by Claude in Research sync engines");
-    // Drawn as a page, without its leading heading repeating the title.
     const rendered = host.querySelector(".note-editor")!;
     expect(rendered.querySelector("strong")?.textContent).toBe("Yjs");
     expect([...rendered.querySelectorAll("h1")].map(heading => heading.textContent)).not.toContain("Local-first sync libraries");
     expect(host.querySelector("ul[aria-label='Notes'] [aria-current]")?.closest("[data-slot='note-row']")?.querySelector("svg[data-harness='claude']") ?? null).not.toBeNull();
     await write("Mine now");
     await leave();
-    // The heading stays in the file; the words under it are yours now.
     expect(mockReadPage(mockIdOf("Local-first sync libraries")).markdown).toBe("# Local-first sync libraries\n\nMine now\n");
   });
 
@@ -901,10 +870,8 @@ describe("notes list", () => {
     await click(button("Show the notes list"));
     expect(list().className).toContain("md:flex");
 
-    // ⌘\ reaches the screen as a new request number.
     await act(async () => { root.render(<NotesScreen {...given} listToggleRequest={1} />); });
     expect(list().className).toContain("md:hidden");
-    // Collapsed, an open page offers the list back from its header.
     act(() => root.unmount());
     root = createRoot(host);
     await render();
@@ -937,9 +904,6 @@ describe("streaming passes", () => {
   });
 
   it("shows the tasks Turn into tasks is writing as drafts until it settles", async () => {
-    // The pass streams at 1/3 and 2/3 of its length and settles at the end.
-    // Poll inside that window rather than sample one instant of it: a loaded
-    // runner can stall a timer past a narrow window.
     setMockNotesPassDelay(1500);
     await render();
     await openNote(ONBOARDING);
@@ -1367,12 +1331,10 @@ describe("databases", () => {
     await settle(40);
     expect(tableTitles()).toEqual(["DDIA"]);
     expect(tableCell(0, 1)?.textContent).toBe("4");
-    // The rows are the table, not a list of pages, and a database has no Type.
     expect(host.querySelector("section[aria-label='Pages']")).toBeNull();
     await click(button("Properties"));
     expect(button("Status", host.querySelector("article dl")!)).toBeDefined();
     expect(button("Type", host.querySelector("article dl")!)).toBeUndefined();
-    // The description is one line until asked for.
     expect(host.querySelector<HTMLElement>(".note-editor")!.closest("[hidden]")).not.toBeNull();
     await click(button("Add a description"));
     expect(host.querySelector<HTMLElement>(".note-editor")!.closest("[hidden]")).toBeNull();
@@ -1422,7 +1384,6 @@ describe("the list's saved views", () => {
     return names;
   };
   const show = async (name: string) => { await chooseMenuItem(host, "Filter notes", name); await settle(); };
-  // The builders float in the page body, outside the screen's root.
   const floating = (name: string) => buttons(document.body).find(node => node.getAttribute("aria-label") === name || node.textContent?.trim() === name);
   const task = (title: string, state: string) => { const made = mockCreatePage({ title, kind: "task", parentId: mockIdOf(ONBOARDING) }); mockUpdateNote({ id: made.id, state }); return made.id; };
 
@@ -1430,7 +1391,6 @@ describe("the list's saved views", () => {
     task("Ship the skip button", "open");
     await render();
     expect(await viewNames()).toEqual(["All notes", "Inbox", "Pages", "Tasks", "Ideas", "In progress with an agent", "Archived"]);
-    // All leaves child tasks under their page, as it always has.
     expect(rowTitles().some(title => title.includes("Ship the skip button"))).toBe(false);
     await show("Tasks");
     expect(rowTitles()).toHaveLength(1);
@@ -1456,7 +1416,6 @@ describe("the list's saved views", () => {
     expect(rowTitles()[0]).toMatch(/^Shorten the welcome copy/);
     await click(button("Save for everyone"));
     expect(rowTitles()).toHaveLength(1);
-    // Saved: a fresh screen shows the narrowed tab.
     act(() => root.unmount());
     root = createRoot(host);
     await render();
@@ -1507,10 +1466,8 @@ describe("the list's saved views", () => {
     const gate = new Promise<void>(resolve => { release = resolve; });
     let first = true;
     vi.spyOn(bridgeApi, "queryDatabase").mockImplementation(async params => { if (first) { first = false; await gate; } return real(params); });
-    // Refresh A starts and holds on its tab read.
     mockNotesAgentWrite(parent, "a line from an agent");
     await settle(60);
-    // A child page arrives, and refresh B completes around A.
     mockCreatePage({ title: "Findings", parentId: parent });
     await settle(60);
     expect(host.querySelector("section[aria-label='Pages']")?.textContent).toContain("Findings");
@@ -1519,4 +1476,3 @@ describe("the list's saved views", () => {
     expect(host.querySelector("section[aria-label='Pages']")?.textContent).toContain("Findings");
   });
 });
-

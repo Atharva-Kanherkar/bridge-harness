@@ -14,12 +14,6 @@ import { Segmented } from "@/components/ui/segmented";
 import { HarnessesCard, HoursCard, ProjectsCard, PullRequestsCard } from "./UsageScreenTimeBreakdown";
 import { useResetOnChange } from "../useResetOnChange";
 
-// The Time tab: Screen Time for Bridge. Your time is minutes the window was
-// focused and in use; agent time is minutes your chats spent working, added
-// across chats. Rules are in testing/feat-usage-screen-time.md; the project,
-// pull request, hour and harness cards in testing/feat-screen-time-breakdown.md.
-
-/** How often the tab asks again while agent history is still being counted. */
 export const COUNTING_POLL_MS = 3_000;
 
 const RANGE_LABELS: Record<ScreenTimeRange, string> = { 7: "Week", 30: "Month" };
@@ -28,7 +22,6 @@ const CUMULATIVE: ChartGeometry = { width: 600, height: 88, plotTop: 6 };
 const YOU = "bg-foreground/80";
 const AGENTS = "bg-foreground/25";
 
-// Kept across visits so reopening the tab draws at once and refetches in place.
 const cache = new Map<ScreenTimeRange, UsageScreenTimeResult>();
 
 export function clearScreenTimeCacheForTests(): void {
@@ -109,7 +102,6 @@ function DailyChart({ result, range }: { result: UsageScreenTimeResult; range: S
           key={day.day}
           className={cn(
             "absolute top-0 whitespace-nowrap text-meta tabular-nums text-muted-foreground",
-            // A week centres a label under each day; a month pins its end labels to the edges.
             range === 30 && index === 0 ? "" : range === 30 && index === days.length - 1 ? "-translate-x-full" : "-translate-x-1/2",
             day.day === today && "text-foreground",
           )}
@@ -124,8 +116,6 @@ function CumulativeChart({ result, cumulative }: { result: UsageScreenTimeResult
   const gradient = `${useId().replace(/:/g, "")}-cumulative`;
   const start = Math.max(0, (cumulative[0] ?? 0) - (result.days[0]?.humanSeconds ?? 0));
   const end = cumulative[cumulative.length - 1] ?? 0;
-  // Drawn from where the range began, so the growth inside it reads; both
-  // ends are labelled with their real totals.
   const paths = seriesPaths(cumulative.map(value => value - start), end - start, CUMULATIVE);
   return <section aria-label="Your total time" className={LAYOUT_SECTION}>
     <div className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -160,7 +150,6 @@ export function UsageScreenTime({ onError, refreshKey = 0 }: { onError: (message
   const [loading, setLoading] = useState(true);
   const [poll, setPoll] = useState(0);
 
-  // A new range shows what the cache holds for it, marked loading, before it paints.
   useResetOnChange([range, refreshKey, poll, onError], () => {
     setLoading(true);
     const cached = cache.get(range);

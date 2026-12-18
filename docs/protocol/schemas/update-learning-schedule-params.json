@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "LearningSchedule": {
-      "description": "The learning job's cadence and per-run budget. Mirrors `bridge_core::learning_job::LearningSchedule`.",
       "properties": {
         "cadenceMinutes": {
           "format": "int64",
@@ -17,7 +16,6 @@
           "type": "string"
         },
         "mode": {
-          "description": "How far a run may go on its own: `manual` recommends, `ask` waits for approval, `automatic` promotes to a guarded canary.",
           "type": "string"
         },
         "nextRunAt": {

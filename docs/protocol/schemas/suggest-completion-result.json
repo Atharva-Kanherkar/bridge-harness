@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "SuggestionFallbackReason": {
-      "description": "Why the configured suggestion model was skipped in favour of the fallback.",
       "enum": [
         "unknown_model",
         "unauthorized",
@@ -24,7 +23,6 @@
       ]
     },
     "suggestion": {
-      "description": "The suggested continuation of `text`, or empty when the model had nothing to add. Never includes the draft itself.",
       "type": "string"
     },
     "usedFallback": {

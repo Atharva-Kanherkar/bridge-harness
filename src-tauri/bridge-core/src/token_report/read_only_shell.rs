@@ -38,7 +38,6 @@ enum Separator {
     End,
 }
 
-// Each separator belongs to the stage before it.
 fn stages(text: &str) -> Option<Vec<(&str, Separator)>> {
     if has_forbidden_chars(text) {
         return None;

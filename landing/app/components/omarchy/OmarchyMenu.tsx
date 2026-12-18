@@ -6,11 +6,6 @@ import { OMARCHY_THEMES } from "../../content/omarchyThemes";
 import { useOmarchy } from "../../lib/useOmarchy";
 import Swatch from "./Swatch";
 
-/*
- * The header control while Omarchy mode is on: one button naming the mode,
- * opening the theme list and the way back. In the Graphite site it renders
- * nothing; the promo card (OmarchyPromo) is how people find the mode.
- */
 export default function OmarchyMenu() {
   const [theme, setTheme] = useOmarchy();
   const [open, setOpen] = useState(false);

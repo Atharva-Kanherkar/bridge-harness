@@ -1,9 +1,4 @@
 #!/bin/sh
-# Build the bridged daemon and stage it as a Tauri external binary, so the
-# desktop app ships (and can later spawn/attach to) the daemon it shares its
-# data directory with. The `bridge` CLI is staged beside it as `bridge-cli`:
-# the Linux bundle ships it for desktop surfaces (the Omarchy bar widget), and
-# `/usr/bin/bridge` already belongs to iproute2's network bridge tool.
 set -eu
 
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)

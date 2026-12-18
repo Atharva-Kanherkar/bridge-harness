@@ -5,7 +5,6 @@
   "definitions": {
     "AgentDefinition": {
       "additionalProperties": false,
-      "description": "A configured agent. Mirrors `bridge_core::agent_config::AgentDefinition`, including its refusal of unknown fields.",
       "properties": {
         "createdAt": {
           "default": "",
@@ -26,7 +25,6 @@
         },
         "id": {
           "default": "",
-          "description": "Empty when creating; the server assigns the id.",
           "type": "string"
         },
         "isBuiltIn": {
@@ -69,7 +67,6 @@
       "type": "object"
     },
     "Effort": {
-      "description": "A reasoning-effort level on the wire. Mirrors `bridge_core::delegation::Effort` variant for variant; a mirror test in bridge-core keeps the two from drifting.",
       "enum": [
         "low",
         "medium",

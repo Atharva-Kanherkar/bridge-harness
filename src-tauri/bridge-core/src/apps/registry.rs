@@ -1,12 +1,3 @@
-//! Per-app state on this Mac: whether each app is on, and the sidebar pins.
-//!
-//! Built-in manifests are code, so the tables hold departures only: a row in
-//! `apps` exists once an app was turned off (or back on), and a missing row
-//! means on. An id is known when it is a built-in or a locked personal app
-//! (the two never share an id). Rows whose id is unknown (an app a newer
-//! build added, one an older build removed, or a deleted personal app) are
-//! ignored on read.
-
 use std::collections::BTreeSet;
 
 use bridge_protocol::messages::{AppSlot, MAX_APP_PINS};
@@ -32,12 +23,8 @@ pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// An app this Mac knows by id.
 enum Known {
     Builtin(&'static BuiltinApp),
-    /// A locked personal app. Its screen is the app surface, and it can be
-    /// turned off. One whose stored version cannot be read is still known by
-    /// its id, so its pin and its on/off state can be changed.
     Personal { name: String, readable: bool },
 }
 
@@ -59,7 +46,6 @@ fn known(db: &Connection, id: &str) -> Result<Known, BridgeError> {
         return Ok(Known::Builtin(app));
     }
     if personal_exists(db, id)? {
-        // Managing an app never depends on reading its content.
         return Ok(match super::personal::latest_locked(db, id) {
             Ok(Some(version)) => Known::Personal { name: version.manifest.name, readable: true },
             Ok(None) | Err(_) => Known::Personal { name: id.to_owned(), readable: false },
@@ -72,7 +58,6 @@ fn is_known(db: &Connection, id: &str) -> bool {
     builtin(id).is_some() || personal_exists(db, id).unwrap_or(false)
 }
 
-/// Ids of known apps that are off.
 pub fn disabled_ids(db: &Connection) -> Result<BTreeSet<String>, BridgeError> {
     let mut statement = db.prepare("SELECT id FROM apps WHERE enabled=0")?;
     let ids = statement.query_map([], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
@@ -87,15 +72,12 @@ pub fn is_enabled(db: &Connection, id: &str) -> Result<bool, BridgeError> {
     Ok(off.is_none())
 }
 
-/// Pinned known apps, in sidebar order.
 pub fn pins(db: &Connection) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare("SELECT app_id FROM app_pins ORDER BY position")?;
     let ids = statement.query_map([], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
     Ok(ids.into_iter().filter(|id| is_known(db, id)).collect())
 }
 
-/// A deleted personal app's on/off row and pin go with it, in the caller's
-/// transaction, so an app later made with the same id starts on and unpinned.
 pub fn forget(transaction: &Transaction<'_>, id: &str) -> Result<(), BridgeError> {
     transaction.execute("DELETE FROM apps WHERE id=?1", [id])?;
     if transaction.execute("DELETE FROM app_pins WHERE app_id=?1", [id])? > 0 {
@@ -104,14 +86,10 @@ pub fn forget(transaction: &Transaction<'_>, id: &str) -> Result<(), BridgeError
     Ok(())
 }
 
-/// Rewrite pin positions as 0..n in their current order, so unpinning never
-/// leaves a gap.
 fn compact(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     let mut statement = transaction.prepare("SELECT app_id FROM app_pins ORDER BY position")?;
     let ids = statement.query_map([], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
     drop(statement);
-    // Two passes, because positions are UNIQUE: move every row out of the
-    // way first, then into place.
     transaction.execute("UPDATE app_pins SET position = -1 - position", [])?;
     for (index, id) in ids.iter().enumerate() {
         transaction.execute("UPDATE app_pins SET position=?2 WHERE app_id=?1", params![id, index as i64])?;
@@ -119,8 +97,6 @@ fn compact(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Pin or unpin an app. Returns whether anything changed. A 4th pin and a pin
-/// on an app that is off are refused.
 pub fn set_pinned(db: &Connection, id: &str, pinned: bool, now: &str) -> Result<bool, BridgeError> {
     let transaction = db.unchecked_transaction()?;
     let app = known(&transaction, id)?;
@@ -129,9 +105,6 @@ pub fn set_pinned(db: &Connection, id: &str, pinned: bool, now: &str) -> Result<
         if current.iter().any(|pin| pin == id) {
             false
         } else {
-            // A pin is a sidebar row that opens the app. An app that only
-            // shows up as a chat card has nothing to open, so its pin would
-            // hold a slot no client can draw or undo.
             if let Known::Builtin(builtin) = &app {
                 if !builtin.manifest.views.iter().any(|view| matches!(view.slot, AppSlot::Screen | AppSlot::Dock)) {
                     return Err(BridgeError::Invalid(format!("{} has no screen to pin to the sidebar.", app.name())));
@@ -146,7 +119,6 @@ pub fn set_pinned(db: &Connection, id: &str, pinned: bool, now: &str) -> Result<
             if current.len() >= MAX_APP_PINS {
                 return Err(BridgeError::Invalid(format!("You can pin {MAX_APP_PINS} apps. Unpin one first.")));
             }
-            // Unknown leftovers would hold a position; clear them first.
             transaction.execute("DELETE FROM app_pins WHERE app_id NOT IN (SELECT value FROM json_each(?1))", [serde_json::to_string(&current).unwrap_or_default()])?;
             compact(&transaction)?;
             transaction.execute(
@@ -166,9 +138,6 @@ pub fn set_pinned(db: &Connection, id: &str, pinned: bool, now: &str) -> Result<
     Ok(changed)
 }
 
-/// Turn an app on or off. Turning it off also unpins it, in the same
-/// transaction; for a personal app it also revokes every write waiting on it
-/// and closes its Surface. Returns whether anything changed.
 pub fn set_enabled(db: &Connection, id: &str, enabled: bool, now: &str) -> Result<bool, BridgeError> {
     let transaction = db.unchecked_transaction()?;
     let app = known(&transaction, id)?;
@@ -182,7 +151,6 @@ pub fn set_enabled(db: &Connection, id: &str, enabled: bool, now: &str) -> Resul
     let was = is_enabled(&transaction, id)?;
     let mut changed = was != enabled;
     if enabled {
-        // Back to the default: the departure row goes away.
         transaction.execute("DELETE FROM apps WHERE id=?1", [id])?;
     } else {
         transaction.execute(
@@ -336,11 +304,9 @@ mod tests {
             }
             db.execute("UPDATE personal_app_versions SET manifest='{' WHERE app_id='slack-dm'", []).unwrap();
             assert_eq!(personal::catalogue(&db).unwrap().unreadable.len(), 1);
-            // It still holds the third slot, and says so instead of hiding it.
             assert_eq!(pins(&db).unwrap(), ["notes", "pulls", "slack-dm"]);
             assert!(set_pinned(&db, "usage", true, "t").unwrap_err().to_string().contains("Unpin one first"));
         }
-        // After a restart the slot is released by id, without the manifest.
         let db = crate::store::open(&path).unwrap();
         assert!(set_pinned(&db, "slack-dm", false, "t").unwrap());
         assert_eq!(pins(&db).unwrap(), ["notes", "pulls"]);

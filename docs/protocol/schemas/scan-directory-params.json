@@ -5,7 +5,6 @@
   "properties": {
     "path": {
       "default": null,
-      "description": "Absolute path. Omitted means the home folder.",
       "type": [
         "string",
         "null"
@@ -13,7 +12,6 @@
     },
     "refresh": {
       "default": false,
-      "description": "Measure everything under this path again. The last sizes keep showing, flagged `measuring`, until the new ones land.",
       "type": "boolean"
     }
   },

@@ -38,12 +38,10 @@ MUTANTS = [
     ("top-level-never-interactive", CORE, '"SELECT parent_session_id IS NULL AND NOT EXISTS(', '"SELECT 0 AND NOT EXISTS(', "rust"),
 ]
 
-
 def command(kind):
     if kind == "frontend":
         return ["bunx", "vitest", "run", "src/chatDefaults.test.ts"]
     return ["cargo", "test", "--manifest-path", "src-tauri/Cargo.toml", "-p", "bridge-core", "chat_defaults::tests", "--locked"]
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -73,7 +71,6 @@ def main():
                 with (logs / f"{name}.log").open("w") as output:
                     run = subprocess.run(command(kind), cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT, timeout=360)
                 output = (logs / f"{name}.log").read_text()
-                # A compile/runner failure is not evidence that a behavior test killed a mutant.
                 assertion_failed = "AssertionError" in output or ("test result: FAILED" in output and "panicked at" in output)
                 result.update(exit_code=run.returncode, verdict="killed" if run.returncode != 0 and assertion_failed else "survived" if run.returncode == 0 else "inconclusive")
             except subprocess.TimeoutExpired:
@@ -89,7 +86,6 @@ def main():
     finally:
         Path(args.report).write_text(json.dumps(report, indent=2) + "\n")
     return 0 if report["mutants"] and all(m["verdict"] == "killed" for m in report["mutants"]) else 1
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -1,6 +1,3 @@
-// A row page's properties: every property of its database, in schema order,
-// each with the same editor its table cell uses, above Your words.
-
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Plus } from "lucide-react";
 import { bridgeApi } from "../../../api";
@@ -19,7 +16,6 @@ import { useResetOnChange } from "../../../useResetOnChange";
 export interface RowPropertiesProps {
   page: NotePage;
   workspaces: Workspace[];
-  /** Every page in the space, to name related rows. */
   notes?: Note[];
   chatTitle?: (sessionId: string) => string | undefined;
   onOpenChat?: (sessionId: string) => void;
@@ -35,9 +31,7 @@ export function RowProperties({ page, workspaces, notes, chatTitle, onOpenChat, 
   const addAnchor = useRef<HTMLDivElement>(null);
   const fail = useCallback((error: unknown, fallback = "Couldn't save the change to this row.") => onError(friendlyError(error, fallback)), [onError]);
   useResetOnChange([page.values], () => setValues(page.values ?? {}));
-  // Schema reads and writes land newest first, whatever order they answer in.
   const schemaOrder = useLatestOnly();
-  // The schema moves without this row's seq: re-read it whenever the database changes.
   useEffect(() => {
     let alive = true;
     let stop: (() => void) | undefined;
@@ -94,8 +88,6 @@ export function RowProperties({ page, workspaces, notes, chatTitle, onOpenChat, 
 
   if (!database) return null;
   const properties = [...database.properties].sort((a, b) => a.order - b.order);
-  // Lines of the row's file the importer could not set, for properties the
-  // database still has. Each goes once the cell is set or the file is fixed.
   const notices = (page.notices ?? []).flatMap(notice => {
     const property = properties.find(candidate => candidate.id === notice.propertyId);
     return property ? [{ notice, property }] : [];

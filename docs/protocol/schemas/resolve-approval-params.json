@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "ApprovalDecision": {
-      "description": "What the operator decided about a pending approval. The command rejects anything outside this set, so the contract names it: a host validating params from the registry turns a typo into `invalid_params` instead of an application error.",
       "enum": [
         "accept",
         "acceptForSession",
@@ -19,12 +18,10 @@
       "$ref": "#/definitions/ApprovalDecision"
     },
     "eventId": {
-      "description": "The durable sequence of the `approval.requested` event being answered.",
       "format": "int64",
       "type": "integer"
     },
     "optionId": {
-      "description": "Exact provider option id when the permission protocol advertises one.",
       "type": [
         "string",
         "null"

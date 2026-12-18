@@ -1,7 +1,3 @@
-// A published page, drawn read-only. The Markdown goes through Bridge's own
-// renderer, so a page looks the way it does in Bridge; drawings use the notes
-// editor's Excalidraw preview, loaded only when the page has one.
-
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { ChevronRight, Code2, FileText, Table2 } from "lucide-react";
 import { Markdown, loadMath, useDarkTheme } from "@/components/Markdown";
@@ -29,11 +25,6 @@ function Drawing({ body }: { body: string }) {
   );
 }
 
-/**
- * An image of the page. Until its bytes arrive it is a shimmering block of its
- * own size (or a fixed height when the bundle has none), so the text around it
- * does not jump. A failed image drops the shimmer and shows its alt text.
- */
 function PageImage({ src, alt, width, height }: { src: string; alt: string; width?: number; height?: number }) {
   const [settled, setSettled] = useState(false);
   const sized = Boolean(width && height);
@@ -110,7 +101,6 @@ function Database({ database, title }: { database: BundleDatabase | undefined; t
   );
 }
 
-/** An HTML block, run in the sandbox host's frame. Comments quote around it, never inside. */
 function HtmlBlock({ blockId, html, blocks }: { blockId: string; html: string; blocks: Blocks }) {
   const dark = useDarkTheme();
   return (
@@ -120,11 +110,9 @@ function HtmlBlock({ blockId, html, blocks }: { blockId: string; html: string; b
   );
 }
 
-/** What a web reader is told about an app block's data. */
 export const APP_LIVE_IN_BRIDGE = "Live data runs only in the Bridge app, with your own connection.";
 export const APP_UNAVAILABLE = "This app isn't in this version of the page.";
 
-/** An app block: the published view, on the author's kept reads when they chose to keep any. Cloud never runs a tool. */
 function AppBlock({ blockId, bundle, blocks }: { blockId: string; bundle: Bundle; blocks: Blocks }) {
   const dark = useDarkTheme();
   const app = bundleApp(bundle, blockId);
@@ -213,14 +201,12 @@ export function Page({ bundle, asset, blocks = null }: { bundle: Bundle; asset: 
   const interactive = blocks !== null;
   const pieces = useMemo(() => splitPieces(bundle.markdown, interactive), [bundle.markdown, interactive]);
   useEffect(() => {
-    // Math's stylesheet and KaTeX itself load only for a page that has math.
     if (!bundle.features.includes("math")) return;
     void import("katex/dist/katex.min.css");
     void loadMath();
   }, [bundle.features]);
   return (
     <article className="flex flex-col gap-4 text-message">
-      {/* The title is not in the page's words, so comment quotes leave it out. */}
       {bundle.title && (
         <h1 data-comment-skip="" className="text-title font-semibold">
           {bundle.title}

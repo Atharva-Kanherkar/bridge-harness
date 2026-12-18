@@ -1,9 +1,5 @@
 import type { GithubChecksResult, GithubPullRequestsResult } from "./protocol/generated/protocol";
 
-// Pure logic for the GitHub surface: rollup classification, CI-finished
-// notification rendering, and the jump-to-diff fallback decision. Kept out of
-// the components so the routing rules are assertable without a DOM.
-
 export type PullRequestListItem = GithubPullRequestsResult["pullRequests"][number];
 
 export type RollupState = "failing" | "running" | "passing" | "none";
@@ -19,7 +15,6 @@ export function checksNeedPolling(checks: GithubChecksResult["checks"]): boolean
   return checks.some(check => check.status === "queued" || check.status === "inProgress");
 }
 
-/** The `github/ci_finished` wire payload. */
 export type GithubCiFinishedPayload = {
   workspaceId: string;
   number: number;
@@ -29,9 +24,6 @@ export type GithubCiFinishedPayload = {
   total: number;
 };
 
-/** One toast per terminal check set: the poller dedups server-side, and this
- * key keeps a re-delivered payload (reconnect, mock replays) from stacking a
- * duplicate client-side. */
 export function ciToastKey(payload: GithubCiFinishedPayload): string {
   return `${payload.workspaceId}#${payload.number}:${payload.failed}/${payload.total}`;
 }
@@ -51,9 +43,6 @@ export function ciNotificationText(payload: GithubCiFinishedPayload): {
   };
 }
 
-/** Jump-to-diff fallback: null when the PR head branch is what this workspace
- * has checked out (the jump lands on the right tree), otherwise the hint the
- * UI shows beside the read-only open. */
 export function jumpFallbackHint(
   workspaceBranch: string | null | undefined,
   headBranch: string,
@@ -63,13 +52,6 @@ export function jumpFallbackHint(
   return `${headBranch} isn’t checked out here — ${shown}.`;
 }
 
-// ── List filtering ──────────────────────────────────────────────────────────
-// The pane reads whatever `gh` returns for the repository, which on a busy
-// repository is more rows than anybody scans by eye. Filtering is client-side
-// and free: the list is already in memory, and a server round-trip per
-// keystroke would make the pane feel worse, not better.
-
-/** The facet chips above the pull-request list. */
 export type PullRequestFacet = "all" | "ready" | "draft" | "failing" | "approved";
 
 export const PULL_REQUEST_FACETS: ReadonlyArray<{ id: PullRequestFacet; label: string }> = [
@@ -90,8 +72,6 @@ function matchesFacet(pr: PullRequestListItem, facet: PullRequestFacet): boolean
   }
 }
 
-/** Case-insensitive substring match over the fields a reader would search by.
- * `#341` and `341` both find PR 341. */
 function matchesQuery(fields: Array<string | null | undefined>, query: string): boolean {
   const needle = query.trim().toLowerCase().replace(/^#/, "");
   if (!needle) return true;
@@ -120,9 +100,6 @@ export function filterIssues<T extends {
   ));
 }
 
-/** Checks grouped by the workflow that produced them, in first-seen order —
- * a flat list of forty rows named "test (18)" tells a reader nothing about
- * which workflow is red. */
 export function groupChecksByWorkflow(
   checks: GithubChecksResult["checks"],
 ): Array<{ workflow: string; checks: GithubChecksResult["checks"] }> {

@@ -1,10 +1,3 @@
-//! Every read that runs on the pool answers exactly as it did on the writer.
-//!
-//! Two cores share one store file: `pooled` reads through the read pool,
-//! `writer` has it switched off (`BRIDGE_READ_POOL=off`) and reads under the
-//! primary lock. Each case runs the same read on both and compares. Reads
-//! that take a connection are also run on one core's reader and writer.
-
 use std::fmt::Debug;
 use std::sync::Arc;
 
@@ -37,15 +30,12 @@ impl Pair {
         Self { pooled, writer: Arc::new(writer), chat, _scratch: (pooled_dir, writer_dir) }
     }
 
-    /// The same read on both cores; both must succeed alike and agree.
     fn agree<T: Debug>(&self, what: &str, read: impl Fn(&Arc<BridgeCore>) -> T) {
         let pooled = format!("{:?}", read(&self.pooled));
         let writer = format!("{:?}", read(&self.writer));
         assert_eq!(pooled, writer, "{what}: the pool and the writer disagree");
     }
 
-    /// The same read on the pooled core's reader and on its writer. Returns
-    /// what both answered.
     fn agree_on_connection<T: Debug>(&self, what: &str, read: impl Fn(&Connection) -> T) -> String {
         let pooled = self.pooled.with_read(|db| format!("{:?}", read(db)));
         let writer = format!("{:?}", read(&self.pooled.db.lock().unwrap()));
@@ -62,8 +52,6 @@ fn claude_registry() -> Arc<crate::adapters::AdapterRegistry> {
     Arc::new(registry)
 }
 
-/// A chat with a short conversation, a background run, usage, a trail with
-/// the chat in it, and an imported Claude transcript.
 fn seed(core: &Arc<BridgeCore>) -> String {
     let chat = core
         .create_chat_id(&crate::model::Harness::Claude, Some("sonnet"), Some("equivalence"))
@@ -186,7 +174,6 @@ fn chat_settings_resolution_agrees() {
     for params in [
         json!({"workspaceId": null, "overrides": {}, "expectedRevision": null}),
         json!({"workspaceId": null, "overrides": {"model": {"harness": "claude", "model": "haiku"}}, "expectedRevision": null}),
-        // Refused: a project-only target with no project.
         json!({"workspaceId": null, "overrides": {"target": {"kind": "orchestrator"}}, "expectedRevision": null}),
         json!({"workspaceId": "no-such-workspace", "overrides": {}, "expectedRevision": null}),
     ] {
@@ -247,7 +234,6 @@ fn queued_input_and_terminal_queue_reads_agree() {
     });
 }
 
-/// Reads that stamp the moment they were made cannot agree on it.
 fn without_clock(mut value: Value) -> Value {
     fn strip(value: &mut Value) {
         match value {

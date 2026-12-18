@@ -9,7 +9,6 @@ const check = (name: string, tone: "passed" | "failed" | "running" | "queued" | 
   conclusion: tone === "passed" ? "success" : tone === "failed" ? "failure" : tone === "skipped" ? "skipped" : null,
 });
 
-/** Counts follow the details, the way the server builds them. */
 const pr = (number: number, details: PullRequestCheck[], over: Partial<SessionPullRequest> = {}): SessionPullRequest => {
   const count = (status: string, conclusion?: string) => details.filter(c => c.status === status && (conclusion === undefined || c.conclusion === conclusion)).length;
   return {

@@ -1,7 +1,5 @@
 const CODEX_RELEASE_URL = "https://api.github.com/repos/openai/codex/releases/latest";
 
-/** Refresh is separate from installation; a stuck provider probe must not
- * keep the completed update busy or later overwrite its timeout message. */
 export async function withCodexRefreshDeadline<T>(refresh: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -41,7 +39,6 @@ export function isCodexVersionError(message: string): boolean {
   return /Codex .+ is incompatible with Bridge\. Upgrade to Codex /i.test(message);
 }
 
-/** The CLI release feed is optional; offline Bridge stays usable. */
 export async function latestCodexVersion(signal?: AbortSignal): Promise<string | undefined> {
   try {
     const response = await fetch(CODEX_RELEASE_URL, {

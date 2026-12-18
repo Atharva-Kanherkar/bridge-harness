@@ -1,7 +1,4 @@
 #!/bin/sh
-# Deterministic native checks for Bridge Everywhere: text rules, the key
-# router, overlay geometry and the policy mirror. No Accessibility, event tap,
-# network or onscreen window.
 set -eu
 if [ "$(uname -s)" != Darwin ]; then
   echo 'Native Everywhere checks require macOS; skipped.'

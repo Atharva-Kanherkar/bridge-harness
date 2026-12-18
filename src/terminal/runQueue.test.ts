@@ -2,8 +2,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onTerminalRun, requestTerminalRun, type TerminalRun } from "./runQueue";
 
-// Contract: testing/feat-run-in-terminal.md §Unit Tests (runQueue).
-
 let seq = 0;
 let ws = "";
 const offs: (() => void)[] = [];

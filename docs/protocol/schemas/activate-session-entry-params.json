@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "properties": {
     "entryId": {
-      "description": "The forest entry to become the conversation head; files are not changed.",
       "type": "string"
     },
     "sessionId": {

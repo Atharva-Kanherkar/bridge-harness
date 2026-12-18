@@ -1,5 +1,3 @@
-// Editing a formula: TeX in, a live preview below, Enter to keep it.
-
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import katex from "katex";
@@ -9,12 +7,10 @@ import { errorMessage, friendlyError } from "@/errors";
 
 export interface MathEdit {
   kind: "inline" | "block";
-  /** Where the formula is (editing) or goes (inserting). */
   pos: number;
   latex: string;
   existing: boolean;
   rect: DOMRect | null;
-  /** Selected text the new formula replaces. */
   replace?: { from: number; to: number };
 }
 
@@ -30,7 +26,6 @@ export function MathPopover({ edit, onSave, onRemove, onClose }: { edit: MathEdi
   const rect = edit.rect;
   const left = Math.max(12, Math.min(rect?.left ?? 120, window.innerWidth - 392));
   const top = Math.min((rect?.bottom ?? 160) + 8, window.innerHeight - 260);
-  // In the body: a transformed pane would make `fixed` relative to itself.
   return createPortal(<>
     <div aria-hidden="true" className="fixed inset-0 z-40" onMouseDown={onClose} />
     <form

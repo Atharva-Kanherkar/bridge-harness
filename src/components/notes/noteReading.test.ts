@@ -1,14 +1,11 @@
 // @vitest-environment jsdom
-// The reading scale lives in a stylesheet, and its one real bug was a cascade
-// bug: a rule that cleared margins outweighed the rule that spaced blocks. So
-// this runs the real rules and asks what each block ends up with.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const css = readFileSync(resolve(process.cwd(), "src/index.css"), "utf8");
-const from = css.indexOf("/* ── Markdown ──");
-const to = css.indexOf("/* ── Code ──");
+const from = css.indexOf("\n.md {\n");
+const to = css.indexOf("\n.code-block {\n");
 const blocks = "<h2>A</h2><p>One.</p><p>Two.</p><blockquote><p>Said.</p></blockquote><p>Three.</p><h2>B</h2><p>Four.</p><ul><li><p>x</p></li></ul>";
 
 let style: HTMLStyleElement;
@@ -41,7 +38,6 @@ describe.each([
     expect(top(second)).toBe("2.1em");
     expect(top(quote)).toBe("1.35em");
     expect(top(three)).toBe("1.35em");
-    // The page opens flush, and blocks add nothing of their own below.
     expect(["0", "0px"]).toContain(top(first));
     expect(["0", "0px"]).toContain(getComputedStyle(two).marginBottom);
     expect(["0", "0px"]).toContain(top(list.querySelector("p")));

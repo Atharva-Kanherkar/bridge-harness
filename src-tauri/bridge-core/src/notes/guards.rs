@@ -1,12 +1,8 @@
-//! Server-side guards shared by the model passes. A model's reply is a
-//! suggestion; these decide what of it may be shown or written.
-
 use serde_json::Value;
 
 use super::jobs::ProjectChoice;
 use super::service::KINDS;
 
-/// The first JSON object in a reply, tolerating prose or a code fence around it.
 pub fn json_object(text: &str) -> Option<serde_json::Map<String, Value>> {
     let start = text.find('{')?;
     let end = text.rfind('}')?;
@@ -23,20 +19,15 @@ pub fn string(value: Option<&Value>) -> String {
     value.and_then(Value::as_str).map(str::trim).unwrap_or_default().to_owned()
 }
 
-/// Collapse whitespace runs to one space and trim.
 pub fn normalize_space(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Whether `excerpt` appears in `body`, ignoring differences in whitespace.
-/// This is the grounding check: an item or task that cannot quote the page
-/// is something the model made up.
 pub fn quoted_in(excerpt: &str, body: &str) -> bool {
     let excerpt = normalize_space(excerpt);
     !excerpt.is_empty() && normalize_space(body).contains(&excerpt)
 }
 
-/// At most `max` characters, cut on a character boundary.
 pub fn clip(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         text.to_owned()
@@ -47,7 +38,6 @@ pub fn clip(text: &str, max: usize) -> String {
     }
 }
 
-/// A single-line title of 1..=`max` characters, or `None`.
 pub fn title(raw: &str, max: usize) -> Option<String> {
     let line = raw.trim().trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '*' | '#')).trim();
     if line.is_empty() || line.contains('\n') || line.chars().count() > max {
@@ -65,7 +55,6 @@ pub fn kind(raw: &str) -> String {
     }
 }
 
-/// Lowercase `[a-z0-9-]{1,24}` tags, deduplicated, at most `max`.
 pub fn tags(value: Option<&Value>, max: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for raw in value.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
@@ -88,14 +77,12 @@ pub fn tags(value: Option<&Value>, max: usize) -> Vec<String> {
     out
 }
 
-/// A project key (`p1`..) back to a workspace id, if it was listed.
 pub fn project(value: Option<&Value>, projects: &[ProjectChoice]) -> Option<String> {
     let key = value.and_then(Value::as_str)?.trim().to_lowercase();
     let index: usize = key.strip_prefix('p')?.parse().ok()?;
     projects.get(index.checked_sub(1)?).map(|project| project.id.clone())
 }
 
-/// The projects block of a prompt.
 pub fn projects_block(projects: &[ProjectChoice]) -> String {
     let mut block = String::from("<projects>\n");
     for (index, project) in projects.iter().take(30).enumerate() {

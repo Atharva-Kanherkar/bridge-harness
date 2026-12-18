@@ -1,29 +1,3 @@
-//! One page as a `yrs` document, and its change log in `notes.db`.
-//!
-//! `Y.Text("body")` holds Your words as Bridge Markdown; `Y.Map("props")`
-//! holds the page's properties. Every write returns the Yjs update it made,
-//! which the service appends to `page_updates` beside the index row. A doc is
-//! rebuilt by replaying that log from the newest snapshot at or before the
-//! wanted sequence.
-//!
-//! A page is two documents. The shared one is what another install or another
-//! person receives. The local one holds what only this install can resolve:
-//! the project and the chats a page is linked to ([`LOCAL_KEYS`]). Both are
-//! logged in `page_updates`, told apart by [`Scope`], and only shared rows
-//! ever leave the device.
-//!
-//! A person's save carries the full text and the `seq` the editor started
-//! from. [`merge_save`] replays the page to that `seq`, applies the text
-//! difference there as a fresh client, and returns that update; applied to the
-//! current doc it merges with whatever an agent wrote in the meantime instead
-//! of overwriting it. Every doc instance gets a random client id, so the
-//! rebuilt base and the live doc never share one.
-//!
-//! Database records are one map entry per property, per view and per value, so
-//! edits to different entries merge. A property's options live inside that
-//! property's entry: two people changing the same property at once are
-//! last-writer-wins, and the later update is the one a replay ends with.
-
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -37,37 +11,21 @@ use crate::BridgeError;
 
 pub const BODY: &str = "body";
 pub const PROPS: &str = "props";
-/// Database pages: one map entry per property, per view, and the scope.
 pub const DATABASE: &str = "database";
 pub const SCHEMA: &str = "schema";
 pub const VIEWS: &str = "views";
-/// A value a person cleared in Bridge, held until a projection has removed the
-/// stale line from the row's file. Keyed by property id.
 pub const CLEARED: &str = "cleared";
-/// Old property names a rename or a delete retired, mapping the name to the
-/// property id. Files still carrying the old line drop it on their next write.
 pub const RETIRED: &str = "retired";
-/// Row pages: one map entry per property id, holding its JSON value.
 pub const VALUES: &str = "values";
-/// The one entry of `Y.Map("database")`.
 pub const SCOPE: &str = "scope";
-/// The one map of the local document.
 pub const LOCAL: &str = "local";
-/// Properties that name things only this install has. They are written to the
-/// local document and never to the shared one.
 pub const LOCAL_KEYS: [&str; 2] = [key::WORKSPACE, key::SESSIONS];
-/// Updates between snapshots of one page.
 pub const SNAPSHOT_EVERY: i64 = 500;
-/// A replay that reads more than this many bytes of updates is checked for a
-/// snapshot that would make the next one cheaper.
 pub const HEAVY_REPLAY_BYTES: usize = 128 * 1024;
 
-/// Which of a page's two documents a logged change belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
-    /// Part of the page everyone with the page sees.
     Shared,
-    /// This install's own links. Never exported.
     Local,
 }
 
@@ -88,15 +46,11 @@ impl Scope {
     }
 }
 
-/// A change's identity on every install: a hash of its bytes. The same change
-/// delivered twice has the same id, and applying it twice changes nothing.
 pub fn update_id(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes).iter().take(16).map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// A page's properties as the doc holds them. Everything the index needs to
-/// rebuild a page lives here, so `pages` can be reconstructed from the log.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Props {
@@ -115,7 +69,6 @@ pub struct Props {
     pub deleted_at: Option<String>,
 }
 
-/// Property keys, as stored in `Y.Map("props")`. List values are JSON arrays.
 pub mod key {
     pub const SPACE: &str = "spaceId";
     pub const TITLE: &str = "title";
@@ -132,7 +85,6 @@ pub mod key {
     pub const DELETED_AT: &str = "deletedAt";
 }
 
-/// A change to properties: each key set to a value, or cleared with `None`.
 #[derive(Debug, Clone, Default)]
 pub struct PropsPatch(pub Vec<(&'static str, Option<String>)>);
 
@@ -149,20 +101,17 @@ impl PropsPatch {
         self.0.push((key, value));
         self
     }
-    /// A list value; an empty list clears the key.
     pub fn list(self, key: &'static str, values: &[String]) -> Self {
         let encoded = (!values.is_empty()).then(|| serde_json::to_string(values).unwrap_or_else(|_| "[]".into()));
         self.maybe(key, encoded)
     }
 
-    /// The patch as its shared part and its local part.
     fn split(&self) -> (Self, Self) {
         let (local, shared) = self.0.iter().cloned().partition(|(name, _)| LOCAL_KEYS.contains(name));
         (Self(shared), Self(local))
     }
 }
 
-/// A property's type. The wire and file spelling is camelCase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PropertyType {
@@ -208,14 +157,11 @@ impl PropertyType {
         .find(|kind| kind.as_str() == raw.trim())
     }
 
-    /// `select`, `multiSelect` and `status` hold options.
     pub fn options(self) -> bool {
         matches!(self, Self::Select | Self::MultiSelect | Self::Status)
     }
 }
 
-/// One choice of a `select`, `multiSelect` or `status` property. Ids are
-/// UUIDv7, so renaming an option touches no value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OptionDef {
@@ -223,19 +169,16 @@ pub struct OptionDef {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
-    /// `status` only: `todo`, `inProgress` or `done`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
 }
 
-/// A `relation` property points at another database.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RelationDef {
     pub database_id: String,
 }
 
-/// One column of a database.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PropertyDef {
@@ -290,7 +233,6 @@ impl ViewType {
 #[serde(rename_all = "camelCase")]
 pub struct SortDef {
     pub property: String,
-    /// `asc` or `desc`.
     pub direction: String,
 }
 
@@ -311,7 +253,6 @@ pub struct ViewPropertyDef {
     pub width: Option<i64>,
 }
 
-/// One saved view: how a database is shown, not what it holds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewDef {
@@ -319,7 +260,6 @@ pub struct ViewDef {
     #[serde(rename = "type")]
     pub kind: ViewType,
     pub order: i64,
-    /// Stored and validated only as JSON here; the grammar is #888's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -332,17 +272,13 @@ pub struct ViewDef {
     pub properties: Vec<ViewPropertyDef>,
 }
 
-/// A change to a page's record maps: each entry set to a JSON string, or
-/// removed with `None`. `scope` is `Some(None)` to clear it.
 #[derive(Debug, Clone, Default)]
 pub struct RecordsPatch {
     pub scope: Option<Option<String>>,
     pub schema: Vec<(String, Option<String>)>,
     pub views: Vec<(String, Option<String>)>,
     pub values: Vec<(String, Option<String>)>,
-    /// Retired property names, keyed by the name, holding the property id.
     pub retired: Vec<(String, Option<String>)>,
-    /// A cleared cell's property id, holding the value that was cleared.
     pub cleared: Vec<(String, Option<String>)>,
 }
 
@@ -372,32 +308,26 @@ impl RecordsPatch {
         self
     }
 
-    /// Remember an old property name so files stop writing it.
     pub fn retire(mut self, name: &str, prop: &str) -> Self {
         self.retired.push((name.to_owned(), Some(json_string(&prop))));
         self
     }
 
-    /// Forget a retired name once no schema uses it and no file should.
     pub fn restore_name(mut self, name: &str) -> Self {
         self.retired.push((name.to_owned(), None));
         self
     }
 
-    /// Hold the value a clear removed, so a stale file line goes even when the
-    /// write that cleared it could not project.
     pub fn clear_value(mut self, id: &str, value: &serde_json::Value) -> Self {
         self.cleared.push((id.to_owned(), Some(json_string(value))));
         self
     }
 
-    /// Drop the hold: the cell has a value again.
     pub fn settle_value(mut self, id: &str) -> Self {
         self.cleared.push((id.to_owned(), None));
         self
     }
 
-    /// Set (`Some`) or clear (`None`) one property's value.
     pub fn put_value(mut self, id: &str, value: Option<&serde_json::Value>) -> Self {
         self.values.push((id.to_owned(), value.map(json_string)));
         self
@@ -408,8 +338,6 @@ impl RecordsPatch {
     }
 }
 
-/// The byte index of a UTF-16 offset into `text`, or `None` past its end.
-/// An offset inside a surrogate pair rounds down to the character's start.
 pub(crate) fn byte_of_utf16(text: &str, utf16: usize) -> Option<usize> {
     let mut units = 0usize;
     for (byte, ch) in text.char_indices() {
@@ -424,7 +352,6 @@ pub(crate) fn byte_of_utf16(text: &str, utf16: usize) -> Option<usize> {
     (units >= utf16).then_some(text.len())
 }
 
-/// The UTF-16 offset of a byte index into `text`, clamped to its end.
 pub(crate) fn utf16_of_byte(text: &str, byte: usize) -> usize {
     let end = byte.min(text.len());
     let end = (0..=end).rev().find(|&index| text.is_char_boundary(index)).unwrap_or(0);
@@ -437,10 +364,7 @@ fn json_string(value: &impl Serialize) -> String {
 
 pub struct PageDoc {
     doc: Doc,
-    /// This install's links for the page. See [`LOCAL_KEYS`].
     local: Doc,
-    /// The local change made since the last [`PageDoc::take_local`], for the
-    /// write path to log beside the shared one.
     pending_local: std::sync::Mutex<Option<Vec<u8>>>,
 }
 
@@ -459,7 +383,6 @@ impl PageDoc {
         Self::default()
     }
 
-    /// Rebuild from an optional snapshot and the updates that follow it.
     pub fn load<'a>(snapshot: Option<&[u8]>, updates: impl IntoIterator<Item = &'a [u8]>) -> Result<Self, BridgeError> {
         let page = Self::new();
         if let Some(state) = snapshot {
@@ -471,12 +394,10 @@ impl PageDoc {
         Ok(page)
     }
 
-    /// Apply a change to the shared document.
     pub fn apply(&self, update: &[u8]) -> Result<(), BridgeError> {
         self.apply_scoped(Scope::Shared, update)
     }
 
-    /// Apply a logged change to the document its row names.
     pub fn apply_scoped(&self, scope: Scope, update: &[u8]) -> Result<(), BridgeError> {
         let update = Update::decode_v1(update).map_err(yrs_error)?;
         let target = match scope {
@@ -486,12 +407,10 @@ impl PageDoc {
         target.transact_mut().apply_update(update).map_err(yrs_error)
     }
 
-    /// The local change made by the edits since the last call, if any.
     pub fn take_local(&self) -> Option<Vec<u8>> {
         self.pending_local.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
     }
 
-    /// Change local properties and hold the update for [`Self::take_local`].
     fn change_local(&self, patch: &PropsPatch) -> Result<(), BridgeError> {
         if patch.0.is_empty() {
             return Ok(());
@@ -511,8 +430,6 @@ impl PageDoc {
         Ok(())
     }
 
-    /// Project and chat links an older build wrote to the shared document:
-    /// the raw `workspaceId` and `sessionIds` values still there.
     pub fn legacy_local(&self) -> Vec<(&'static str, String)> {
         let map = self.doc.get_or_insert_map(PROPS);
         let txn = self.doc.transact();
@@ -525,9 +442,6 @@ impl PageDoc {
             .collect()
     }
 
-    /// Move those links to the local document and take them out of the shared
-    /// one. Returns the shared update; the local one waits in
-    /// [`Self::take_local`]. `None` when the shared document holds neither.
     pub fn move_legacy_local(&self) -> Result<Option<Vec<u8>>, BridgeError> {
         let legacy = self.legacy_local();
         if legacy.is_empty() {
@@ -544,9 +458,6 @@ impl PageDoc {
         text.get_string(&txn)
     }
 
-    /// A position in the body that follows edits around it (a Yjs relative
-    /// position, v1 bytes), from a UTF-16 offset as the editor counts.
-    /// `None` past the end.
     pub fn sticky_at_utf16(&self, utf16: u32) -> Option<Vec<u8>> {
         use yrs::updates::encoder::Encode;
         use yrs::IndexedSequence;
@@ -554,8 +465,6 @@ impl PageDoc {
         let txn = self.doc.transact();
         let body = text.get_string(&txn);
         let byte = byte_of_utf16(&body, utf16 as usize)?;
-        // Ties to the character after the caret. At the very end there is
-        // none, so the position is the end of the text itself.
         let sticky = if byte < body.len() {
             text.sticky_index(&txn, u32::try_from(byte).ok()?, yrs::Assoc::After)?
         } else {
@@ -564,8 +473,6 @@ impl PageDoc {
         Some(sticky.encode_v1())
     }
 
-    /// Where a position from [`Self::sticky_at_utf16`] (from any install) is
-    /// in the body now, as a UTF-16 offset. `None` for bytes that are not one.
     pub fn utf16_of_sticky(&self, bytes: &[u8]) -> Option<u32> {
         let sticky = yrs::StickyIndex::decode_v1(bytes).ok()?;
         let text = self.doc.get_or_insert_text(BODY);
@@ -583,9 +490,6 @@ impl PageDoc {
             _ => None,
         };
         let list = |name: &str| string(name).and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default();
-        // The project and chat links are read from the local document alone:
-        // a shared document that names them (an older build's, or another
-        // install's) says nothing about this one.
         let local_map = self.local.get_or_insert_map(LOCAL);
         let local_txn = self.local.transact();
         let local = |name: &str| match local_map.get(&local_txn, name) {
@@ -609,17 +513,14 @@ impl PageDoc {
         }
     }
 
-    /// The whole shared document as one update, for a snapshot.
     pub fn encode_state(&self) -> Vec<u8> {
         self.doc.transact().encode_state_as_update_v1(&StateVector::default())
     }
 
-    /// The whole local document as one update, for a snapshot.
     pub fn encode_local_state(&self) -> Vec<u8> {
         self.local.transact().encode_state_as_update_v1(&StateVector::default())
     }
 
-    /// Run one transaction and return its update, or `None` if it changed nothing.
     fn change(&self, edit: impl FnOnce(&mut TransactionMut, &yrs::TextRef, &yrs::MapRef)) -> Result<Option<Vec<u8>>, BridgeError> {
         let text = self.doc.get_or_insert_text(BODY);
         let map = self.doc.get_or_insert_map(PROPS);
@@ -632,7 +533,6 @@ impl PageDoc {
         Ok((!empty).then_some(bytes))
     }
 
-    /// Replace the body with `next`, as the edits that turn one into the other.
     pub fn set_body(&self, next: &str) -> Result<Option<Vec<u8>>, BridgeError> {
         let current = self.body();
         if current == next {
@@ -652,10 +552,6 @@ impl PageDoc {
         self.edit(None, patch)
     }
 
-    /// Change the body (when `body` is given) and properties in one transaction.
-    ///
-    /// Only the shared update is returned. Local properties in `patch` change
-    /// the local document, and that update waits in [`Self::take_local`].
     pub fn edit(&self, body: Option<&str>, patch: &PropsPatch) -> Result<Option<Vec<u8>>, BridgeError> {
         let (patch, local) = patch.split();
         self.change_local(&local)?;
@@ -670,7 +566,6 @@ impl PageDoc {
         })
     }
 
-    /// The database page's scope: `children` or `space`.
     pub fn scope(&self) -> Option<String> {
         let map = self.doc.get_or_insert_map(DATABASE);
         let txn = self.doc.transact();
@@ -680,8 +575,6 @@ impl PageDoc {
         }
     }
 
-    /// One record map's entries as the JSON strings they are stored as,
-    /// keyed by property or view id. Unparseable entries are left out.
     fn records(&self, name: &str) -> std::collections::BTreeMap<String, String> {
         let map = self.doc.get_or_insert_map(name);
         let txn = self.doc.transact();
@@ -705,19 +598,14 @@ impl PageDoc {
         self.records(VALUES).into_iter().filter_map(|(id, json)| Some((id, serde_json::from_str(&json).ok()?))).collect()
     }
 
-    /// The old property names a rename or a delete retired.
     pub fn retired(&self) -> std::collections::BTreeMap<String, String> {
         self.records(RETIRED).into_iter().filter_map(|(name, json)| Some((name, serde_json::from_str(&json).ok()?))).collect()
     }
 
-    /// Values a clear removed, by property id, until a file has dropped them.
     pub fn cleared(&self) -> std::collections::BTreeMap<String, serde_json::Value> {
         self.records(CLEARED).into_iter().filter_map(|(id, json)| Some((id, serde_json::from_str(&json).ok()?))).collect()
     }
 
-    /// Change the scope, schema, views or values in one transaction. Maps a
-    /// patch does not touch are not created, so a plain page never grows empty
-    /// shared types.
     pub fn edit_records(&self, patch: &RecordsPatch) -> Result<Option<Vec<u8>>, BridgeError> {
         if patch.is_empty() {
             return Ok(None);
@@ -731,8 +619,6 @@ impl PageDoc {
         self.some_update(bytes)
     }
 
-    /// Change the body, properties and records in one transaction, for a page
-    /// created as a database with its seeded views.
     pub fn edit_page(&self, body: Option<&str>, patch: &PropsPatch, records: &RecordsPatch) -> Result<Option<Vec<u8>>, BridgeError> {
         let (patch, local) = patch.split();
         let patch = &patch;
@@ -846,12 +732,6 @@ fn apply_props(txn: &mut TransactionMut, map: &yrs::MapRef, patch: &PropsPatch) 
     }
 }
 
-/// Apply the difference between `old` (the text's current content) and `new`.
-///
-/// Each changed run is one operation. One operation per character would make
-/// one Yjs item per character: quadratic to build, quadratic to replay, and
-/// many times the size of the text in the log. The last edit goes first, so
-/// the offsets of the ones before it still hold.
 fn apply_text_diff(txn: &mut TransactionMut, text: &yrs::TextRef, old: &str, new: &str) {
     for edit in text_edits(old, new, DIFF_BUDGET).iter().rev() {
         let at = edit.old.start as u32;
@@ -864,30 +744,17 @@ fn apply_text_diff(txn: &mut TransactionMut, text: &yrs::TextRef, old: &str, new
     }
 }
 
-/// `old` bytes replaced by `new` bytes. Either side may be empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TextEdit {
     old: Range<usize>,
     new: Range<usize>,
 }
 
-/// How long one save may spend looking for a finer difference. Past it the
-/// rest of the text is compared more coarsely: still the right text, in
-/// larger pieces.
 const DIFF_BUDGET: Duration = Duration::from_millis(150);
-/// Changed text up to this many bytes, old and new together, is compared by
-/// character. More than that is compared by word.
 const CHAR_DIFF_BYTES: usize = 16 * 1024;
-/// A changed run of lines split into more pieces than this is a rewrite, and
-/// is kept in pieces only while that is the smaller update.
 const MAX_PIECES: usize = 64;
-/// Roughly what one more inserted piece adds to an update besides its text.
 const PIECE_BYTES: usize = 24;
 
-/// The edits that turn `old` into `new`, in order and not overlapping, on
-/// character boundaries of both. Lines are compared first, then the words or
-/// characters of the lines that changed, so a small fix stays a small edit
-/// and merges with someone else's on the same line.
 fn text_edits(old: &str, new: &str, budget: Duration) -> Vec<TextEdit> {
     let prefix = common_prefix(old, new);
     let suffix = common_suffix(&old[prefix..], &new[prefix..]);
@@ -925,7 +792,6 @@ fn text_edits(old: &str, new: &str, budget: Duration) -> Vec<TextEdit> {
     edits
 }
 
-/// The changed runs of a diff of `within`, as byte ranges of the full texts.
 fn changed_runs(diff: &TextDiff<'_, '_, '_, str>, within: &TextEdit) -> Vec<TextEdit> {
     let offsets = |start: usize, tokens: &[&str]| -> Vec<usize> {
         std::iter::once(start)
@@ -938,16 +804,12 @@ fn changed_runs(diff: &TextDiff<'_, '_, '_, str>, within: &TextEdit) -> Vec<Text
     let old = offsets(within.old.start, diff.old_slices());
     let new = offsets(within.new.start, diff.new_slices());
     let mut runs: Vec<TextEdit> = Vec::new();
-    // Positions are counted here, not read from the ops: once `similar` has
-    // shifted a delete or an insert, the index it gives for the side with
-    // nothing on it can be off.
     let (mut from, mut to) = (0, 0);
     for op in diff.ops() {
         let (next_from, next_to) = (from + op.old_range().len(), to + op.new_range().len());
         if op.tag() != DiffTag::Equal {
             let run = TextEdit { old: old[from]..old[next_from], new: new[to]..new[next_to] };
             match runs.last_mut() {
-                // A delete and an insert at the same place are one edit.
                 Some(last) if last.old.end == run.old.start && last.new.end == run.new.start => {
                     last.old.end = run.old.end;
                     last.new.end = run.new.end;
@@ -960,17 +822,14 @@ fn changed_runs(diff: &TextDiff<'_, '_, '_, str>, within: &TextEdit) -> Vec<Text
     runs
 }
 
-/// Bytes both texts start with, ending on a character boundary.
 fn common_prefix(a: &str, b: &str) -> usize {
     a.chars().zip(b.chars()).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum()
 }
 
-/// Bytes both texts end with, starting on a character boundary.
 fn common_suffix(a: &str, b: &str) -> usize {
     a.chars().rev().zip(b.chars().rev()).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum()
 }
 
-/// One row of the change log.
 #[derive(Debug, Clone)]
 pub struct LoggedUpdate {
     pub seq: i64,
@@ -978,22 +837,18 @@ pub struct LoggedUpdate {
     pub bytes: Vec<u8>,
 }
 
-/// A change about to be logged.
 #[derive(Debug, Clone, Copy)]
 pub struct NewUpdate<'a> {
     pub page_id: &'a str,
     pub bytes: &'a [u8],
     pub scope: Scope,
-    /// The space the page belongs to. The same on every row of a page.
     pub space: &'a str,
     pub actor: &'a str,
     pub hlc: &'a str,
     pub device: &'a str,
-    /// The Bridge account signed in where the change was made, if any.
     pub person: Option<&'a str>,
 }
 
-/// Append one update for its page and return its sequence number.
 pub fn append_update(db: &Connection, update: &NewUpdate<'_>) -> Result<i64, BridgeError> {
     let seq: i64 = db.query_row(
         "SELECT COALESCE(MAX(seq), 0) + 1 FROM page_updates WHERE page_id=?1",
@@ -1019,19 +874,12 @@ pub fn append_update(db: &Connection, update: &NewUpdate<'_>) -> Result<i64, Bri
     Ok(seq)
 }
 
-/// The space a page's log rows put it in, or `None` for a page with no rows.
 pub fn page_space(db: &Connection, page_id: &str) -> Result<Option<String>, BridgeError> {
     Ok(db
         .query_row("SELECT space_id FROM page_updates WHERE page_id=?1 ORDER BY seq LIMIT 1", params![page_id], |row| row.get(0))
         .optional()?)
 }
 
-/// Rebuild a page as of `upto` (inclusive; `None` = the latest).
-///
-/// A page whose log is much larger than the page itself, which is what builds
-/// that logged one item per character left behind, gets a snapshot here, so
-/// only the first load pays for it. The log rows stay as they are: their
-/// bytes are their identity on every other install.
 pub fn load_page(db: &Connection, page_id: &str, upto: Option<i64>) -> Result<(PageDoc, i64), BridgeError> {
     let limit = upto.unwrap_or(i64::MAX);
     let snapshot: Option<(i64, Vec<u8>, Option<Vec<u8>>)> = db
@@ -1063,7 +911,6 @@ pub fn load_page(db: &Connection, page_id: &str, upto: Option<i64>) -> Result<(P
     }
     let replayed: usize = updates.iter().map(|update| update.bytes.len()).sum();
     if replayed > HEAVY_REPLAY_BYTES {
-        // The page is loaded either way; a failure here costs only time.
         if let Err(error) = snapshot_if_smaller(db, page_id, last, &page, replayed) {
             eprintln!("[notes] could not store a snapshot of {page_id}: {error}");
         }
@@ -1071,8 +918,6 @@ pub fn load_page(db: &Connection, page_id: &str, upto: Option<i64>) -> Result<(P
     Ok((page, last))
 }
 
-/// Snapshot a page at `seq` when its state is at most half the `replayed`
-/// bytes of updates it took to rebuild it.
 fn snapshot_if_smaller(db: &Connection, page_id: &str, seq: i64, page: &PageDoc, replayed: usize) -> Result<bool, BridgeError> {
     let (state, local) = (page.encode_state(), page.encode_local_state());
     if (state.len() + local.len()) * 2 > replayed {
@@ -1090,7 +935,6 @@ fn write_snapshot(db: &Connection, page_id: &str, seq: i64, state: &[u8], local:
     Ok(())
 }
 
-/// Write a snapshot when `seq` crosses a [`SNAPSHOT_EVERY`] boundary.
 pub fn maybe_snapshot(db: &Connection, page_id: &str, seq: i64, page: &PageDoc) -> Result<bool, BridgeError> {
     if seq % SNAPSHOT_EVERY != 0 {
         return Ok(false);
@@ -1099,8 +943,6 @@ pub fn maybe_snapshot(db: &Connection, page_id: &str, seq: i64, page: &PageDoc) 
     Ok(true)
 }
 
-/// The update a person's save makes: `text` typed against the page as of
-/// `base_seq`. `None` when the text equals the page at that point.
 pub fn merge_save(db: &Connection, page_id: &str, base_seq: i64, text: &str) -> Result<Option<Vec<u8>>, BridgeError> {
     let (base, _) = load_page(db, page_id, Some(base_seq))?;
     base.set_body(text)
@@ -1130,7 +972,6 @@ mod tests {
         let shared = page.set_props(&patch).unwrap().expect("the title is shared");
         let local = page.take_local().expect("the project and the chat are local");
         assert!(page.take_local().is_none(), "a local change is handed over once");
-        // The shared update names neither; the local one names both.
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
         assert!(!text(&shared).contains("ws-1") && !text(&shared).contains("chat-1"));
         assert!(text(&local).contains("ws-1") && text(&local).contains("chat-1"));
@@ -1139,9 +980,7 @@ mod tests {
         let (replayed, seq) = load_page(&db, "p1", None).unwrap();
         assert_eq!((seq, replayed.props().workspace_id.as_deref(), replayed.props().session_ids.len()), (2, Some("ws-1"), 1));
         assert!(replayed.legacy_local().is_empty());
-        // Before the local row, the page had no project.
         assert_eq!(load_page(&db, "p1", Some(1)).unwrap().0.props().workspace_id, None);
-        // A local-only patch makes no shared update at all.
         assert!(replayed.set_props(&PropsPatch::default().clear(key::WORKSPACE)).unwrap().is_none());
         assert!(replayed.take_local().is_some());
         assert_eq!(page_space(&db, "p1").unwrap().as_deref(), Some("space"));
@@ -1160,7 +999,6 @@ mod tests {
             seq = log(&db, "p1", page.insert_body(page.body().len(), "x").unwrap());
         }
         assert!(maybe_snapshot(&db, "p1", seq, &page).unwrap());
-        // Replay starts at the snapshot, so the rows before it are not read.
         db.execute("UPDATE page_updates SET update_bytes=x'00' WHERE page_id='p1' AND seq<?1", params![seq]).unwrap();
         let (replayed, last) = load_page(&db, "p1", None).unwrap();
         assert_eq!((last, replayed.props().workspace_id.as_deref(), replayed.body().len()), (SNAPSHOT_EVERY, Some("ws-1"), (SNAPSHOT_EVERY - 1) as usize));
@@ -1174,7 +1012,6 @@ mod tests {
         let late = PageDoc::new();
         late.apply(&second).unwrap();
         assert_eq!(late.body(), "");
-        // A snapshot taken while it waits still carries it.
         let resumed = PageDoc::new();
         resumed.apply(&late.encode_state()).unwrap();
         resumed.apply(&first).unwrap();
@@ -1233,11 +1070,9 @@ mod tests {
         let live = PageDoc::new();
         let base_seq = log(&db, "p1", live.set_body("Plan\n- research sync libs\n").unwrap());
 
-        // An agent appends while the person is still typing against base_seq.
         let agent = live.insert_body(live.body().len(), "- agent: compare yrs and automerge\n").unwrap();
         log(&db, "p1", agent);
 
-        // The person's save, typed against the old version, fixes a word at the top.
         let save = merge_save(&db, "p1", base_seq, "Plan for Q4\n- research sync libs\n").unwrap().expect("a change");
         live.apply(&save).unwrap();
         log(&db, "p1", Some(save));
@@ -1248,7 +1083,6 @@ mod tests {
         }
     }
 
-    /// A long page with prose, lists and characters of every UTF-8 width.
     fn long_body(bytes: usize) -> String {
         let mut body = String::new();
         let mut line = 0;
@@ -1259,7 +1093,6 @@ mod tests {
         body
     }
 
-    /// What earlier builds logged for one save: an item for every character.
     fn one_item_per_character(body: &str) -> Vec<u8> {
         let page = PageDoc::new();
         let mut at = 0;
@@ -1290,7 +1123,6 @@ mod tests {
             assert!(update.len() < body.len() + body.len() / 20, "{} bytes logged for {}", update.len(), body.len());
             log(&db, id, Some(update));
             assert_eq!(load_page(&db, id, None).unwrap().0.body(), body);
-            // One item per character took minutes here in a debug build.
             assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
         }
         assert!(snapshot_seqs(&db).is_empty(), "a compact log needs no snapshot");
@@ -1324,15 +1156,12 @@ mod tests {
         assert_eq!(edits("all gone", ""), [pair("all gone", "")]);
         assert_eq!(edits("one\ntwo\nthree\n", "one\nthree\n").iter().map(|(old, new)| (old.len(), new.len())).collect::<Vec<_>>(), [(4, 0)]);
         assert_eq!(edits("a b c\nkeep\nd e f\n", "a X c\nkeep\nd Y f\n"), [pair("b", "X"), pair("e", "Y")]);
-        // These share their first three bytes, which are not a character.
         assert_eq!(edits("a 😀 b", "a 😁 b"), [pair("😀", "😁")]);
-        // A combining accent is added to the letter already there.
         assert_eq!(edits("cafe", "cafe\u{301}"), [pair("", "\u{301}")]);
     }
 
     #[test]
     fn a_shifted_delete_lands_where_it_belongs() {
-        // `similar` reports a wrong index for a delete in this pair.
         let old = "é字\na\n字漢\n\u{301}\n字\r漢字漢漢 漢\r 漢漢\u{301}\n 漢漢 😀a\na \u{301}字ß 字漢😁a\n\n漢é\né";
         let new = "\u{301}ßééé  漢漢\u{301}ß字é\néa\n漢漢 \n😀字😀";
         let page = PageDoc::new();
@@ -1348,7 +1177,6 @@ mod tests {
             old in "[ab \\n\\réß漢字😀😁\u{301}]{0,60}",
             new in "[ab \\n\\réß漢字😀😁\u{301}]{0,60}",
         ) {
-            // With time to spare, and with none at all.
             for budget in [DIFF_BUDGET, Duration::ZERO] {
                 let mut end = (0, 0);
                 for edit in text_edits(&old, &new, budget) {
@@ -1396,16 +1224,12 @@ mod tests {
         assert_eq!(snapshot_seqs(&db), [first]);
         let stored: i64 = db.query_row("SELECT length(state) FROM page_snapshots", [], |row| row.get(0)).unwrap();
         assert!((stored as usize) < body.len() + body.len() / 20, "{stored} bytes for {}", body.len());
-        // What another install has, or will be sent, is as it was.
         let (bytes, id): (Vec<u8>, String) = db.query_row("SELECT update_bytes, update_id FROM page_updates", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
         assert_eq!((&bytes, id), (&bloated, update_id(&bloated)));
 
-        // The next load starts from the snapshot: the row is not read again.
         db.execute("UPDATE page_updates SET update_bytes=x'00'", []).unwrap();
         let (healed, seq) = load_page(&db, "p1", None).unwrap();
         assert_eq!((seq, healed.body()), (first, body.clone()));
-        // A change made on the healed page fits a copy that never healed, and
-        // one made there fits the healed page.
         let other = PageDoc::load(None, [bloated.as_slice()]).unwrap();
         let here = healed.set_body(&format!("Top\n{body}")).unwrap().unwrap();
         let there = other.set_body(&format!("{body}End\n")).unwrap().unwrap();
@@ -1413,7 +1237,6 @@ mod tests {
         other.apply(&here).unwrap();
         assert_eq!(healed.body(), format!("Top\n{body}End\n"));
         assert_eq!(other.body(), healed.body());
-        // A small change after it does not store another.
         log(&db, "p1", Some(here));
         load_page(&db, "p1", None).unwrap();
         assert_eq!(snapshot_seqs(&db), [first]);
@@ -1449,9 +1272,6 @@ mod tests {
             relation: None,
             date_format: None,
         };
-        // Two devices, the same database: one renames a property, the other
-        // adds an option to a different one. Both start from the page as it
-        // stands, which is what a replay from `page_updates` gives each of them.
         let base = PageDoc::new();
         let base_update = base
             .edit_records(&RecordsPatch::default().scope("children").put_schema("rating", &number).put_schema("status", &status))

@@ -7,15 +7,11 @@ use crate::factory::test_git::seed_repo;
 const API_KEY: &str = "e2b_secret_key_1234567890";
 const ENVD_TOKEN: &str = "envd_token_super_secret_9876";
 
-/// A pretend VM: `/home/user` is a host directory and commands run on the
-/// host with every `/home/user` path rewritten. Enough to run the real git
-/// commands the provider sends, so the bundle round trip is tested for real.
 struct FakeVm {
     home: PathBuf,
     created: Mutex<Vec<E2bCreateRequest>>,
     deleted: Mutex<Vec<String>>,
     commands: Mutex<Vec<Vec<String>>>,
-    /// Fail the first command whose argv contains this.
     fail_on: Option<&'static str>,
 }
 
@@ -56,7 +52,6 @@ impl E2bTransport for FakeVm {
             return Ok(ProcessOutput { status: Some(1), stderr: format!("fatal: no ({API_KEY})").into_bytes(), ..ProcessOutput::default() });
         }
         let cwd = self.host(cwd);
-        // envd refuses a working directory that does not exist.
         if !cwd.is_dir() {
             return Err(SandboxError::Runtime(format!("E2B envd error: cwd {} does not exist", cwd.display())));
         }
@@ -223,7 +218,6 @@ fn the_repo_goes_in_as_a_bundle_and_only_the_task_branch_comes_back() {
     let head = sh(&provider, &handle, "git rev-parse HEAD && git symbolic-ref --short HEAD");
     assert_eq!(head.stdout, format!("{base}\nfactory/t1\n"));
 
-    // Nothing new yet: nothing to bring back, and no ref is written.
     let unchanged = provider.export_branch(&handle).unwrap();
     assert_eq!(unchanged.commits, 0);
     assert!(rev(&repo, &home, "refs/heads/factory/t1").is_none());
@@ -316,7 +310,6 @@ fn connect_rpc_stream_decoder_parses_stdout_stderr_and_exit_code() {
 
 #[test]
 fn a_clean_exit_has_no_exit_code_on_the_wire_and_still_succeeds() {
-    // envd's exit_code is a proto3 sint32: protobuf JSON omits it at 0.
     let mut stream = frame(json!({"event": {"end": {"exited": true, "status": "exit status 0"}}}));
     stream.extend(end_of_stream(b"{}"));
     assert_eq!(decode_connect_process_stream(&stream, 1024).unwrap().status, Some(0));

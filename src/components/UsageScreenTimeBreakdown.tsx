@@ -9,10 +9,6 @@ import { formatDuration } from "../screenTime";
 import { harnessChartFill } from "./harnessMarks";
 import { HarnessName, LAYOUT_SECTION, useScrub } from "./UsageLayoutParts";
 
-// Where the Time tab's range went: projects, pull requests, hours of the day
-// and harnesses. Rules 13 to 17 of testing/feat-screen-time-breakdown.md.
-
-/** Rows the Projects card shows before `Show all`. */
 export const PROJECT_ROWS = 6;
 const YOU = "bg-foreground/80";
 const AGENTS = "bg-foreground/25";
@@ -25,12 +21,10 @@ function plural(count: number, one: string, many = `${one}s`): string {
   return `${count.toLocaleString("en-US")} ${count === 1 ? one : many}`;
 }
 
-/** `12a`, `6a`, `12p`, `6p`. */
 function hourTick(hour: number): string {
   return `${hour % 12 === 0 ? 12 : hour % 12}${hour < 12 ? "a" : "p"}`;
 }
 
-/** `9 am`, `12 pm`, `11 pm`. */
 export function hourName(hour: number): string {
   return `${hour % 12 === 0 ? 12 : hour % 12} ${hour < 12 ? "am" : "pm"}`;
 }

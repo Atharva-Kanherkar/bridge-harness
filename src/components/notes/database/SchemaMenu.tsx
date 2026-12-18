@@ -1,12 +1,5 @@
-// A column's header menu and the "Add a property" form. Each action is one
-// call: a schema change (rename, retype, options, delete) or a view save
-// (sort, hide). The menu says what a retype keeps before it is chosen, and
-// how many rows lose a value before a delete.
-
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowDownAZ, ArrowLeft, ArrowUp, ArrowUpAZ, EyeOff, ListChecks, Trash2, Type, X } from "lucide-react";
-// clsx rather than cn: tailwind-merge does not know the text-ui and
-// text-caption sizes, and drops them beside a text color.
 import { clsx } from "clsx";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -20,7 +13,6 @@ import { OPTION_TYPES, PROPERTY_TYPES, STATUS_GROUPS, TYPE_LABELS, retypeNote, t
 export interface ColumnActions {
   rename: (property: NoteProperty, name: string) => void;
   retype: (property: NoteProperty, type: string) => void;
-  /** `seen`: the option ids the editor opened with, so options added since are kept. */
   setOptions: (property: NoteProperty, options: NoteOptionInput[], seen: string[]) => void;
   sort: (column: Column, direction: "asc" | "desc") => void;
   hide: (column: Column) => void;
@@ -34,9 +26,6 @@ function Item({ icon, destructive, onClick, children }: { icon?: ReactNode; dest
   </RowButton>;
 }
 
-
-/** The menu a column header opens. `rowsWithValue` counts loaded rows that
- *  hold a value, for the delete confirmation. */
 export function ColumnMenu({ column, rowsWithValue, actions, onClose }: { column: Column; rowsWithValue: number; actions: ColumnActions; onClose: () => void }) {
   const [page, setPage] = useState<"main" | "type" | "options" | "delete">("main");
   const property = column.property;
@@ -112,9 +101,6 @@ function Back({ onClick, children }: { onClick: () => void; children: ReactNode 
 
 interface Draft { key: string; id?: string; name: string; group?: string | null; color?: string | null }
 
-/** Every option of a select, multi-select or status, edited as one list:
- *  saved whole, in its order. A new option carries no id; a missing one is
- *  deleted, and its values cleared, by the core. */
 export function OptionsEditor({ property, onSave, onBack }: { property: NoteProperty; onSave: (options: NoteOptionInput[], seen: string[]) => void; onBack: () => void }) {
   const status = property.type === "status";
   const counter = useRef(0);
@@ -171,8 +157,6 @@ function IconButton({ label, disabled, onClick, children }: { label: string; dis
   return <Button variant="ghost" size="icon" aria-label={label} tooltip={label} disabled={disabled} onClick={onClick}>{children}</Button>;
 }
 
-/** The `+` at the end of the header: a new property's name and type, and the
- *  hidden columns to show again. */
 export function AddProperty({ hidden, onAdd, onShow }: { hidden: Column[]; onAdd: (name: string, type: string) => void; onShow?: (column: Column) => void }) {
   const [name, setName] = useState("");
   const [type, setType] = useState<string>("text");

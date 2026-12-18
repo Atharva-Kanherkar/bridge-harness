@@ -1,7 +1,3 @@
-// Bridge Cloud's two deployments, staging and production, must share nothing,
-// and production must never deploy by accident. These tests pin the Wrangler
-// environments in cloud/wrangler.jsonc. The deploy workflow and the live smoke
-// check are pinned further down.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -10,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-/** JSON with // and /* comments, as Wrangler reads it. Strings are left alone. */
 export function parseJsonc(text) {
   let out = '';
   for (let i = 0; i < text.length; i += 1) {
@@ -37,12 +32,10 @@ const ENVIRONMENTS = {
   staging: 'bridge-cloud-staging.agentclash.dev',
   production: 'bridge-cloud.agentclash.dev',
 };
-/** The admin console's hostname in each environment (cloud/src/console.ts). */
 const CONSOLES = {
   staging: 'bridge-admin-staging.agentclash.dev',
   production: 'bridge-admin.agentclash.dev',
 };
-/** The web viewer's hostname in each environment (cloud/pages/wrangler.jsonc). */
 const PAGES = {
   staging: 'bridge-pages-staging.agentclash.dev',
   production: 'bridge-pages.agentclash.dev',
@@ -139,15 +132,12 @@ test('no secret-looking value in wrangler.jsonc', () => {
   assert.doesNotMatch(text, /"(?:secret|password|token)"\s*:/i);
 });
 
-// ---------------------------------------------------------------- smoke check
-
 const { smokeCheck } = await import('../../cloud/scripts/smoke.mjs');
 
 function jsonResponse(status, body, headers = { 'cache-control': 'no-store' }) {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 }
 
-/** A stub deployment: answers /v1/me, the export and the unknown path as given. */
 function stubFetch({
   me = () => jsonResponse(401, { error: 'unauthorized' }),
   exported = () => jsonResponse(401, { error: 'unauthorized' }),
@@ -235,15 +225,12 @@ test('smoke retries until a new certificate comes up', async () => {
   assert.equal(log.length, 2);
 });
 
-// ---------------------------------------------------------------- deploy workflow
-
 const { spawnSync } = await import('node:child_process');
 const { mkdtempSync, rmSync } = await import('node:fs');
 const { tmpdir } = await import('node:os');
 
 const workflow = readFileSync(join(root, '.github', 'workflows', 'cloud-deploy.yml'), 'utf8');
 
-/** The `run: |` block of the step with this id, dedented, as bash will see it. */
 function runBlock(stepId) {
   const start = workflow.indexOf(`- id: ${stepId}`);
   assert.ok(start >= 0, `step ${stepId} exists`);
@@ -257,7 +244,6 @@ function runBlock(stepId) {
   return body.join('\n');
 }
 
-/** Run the target job's script as GitHub would, and read what it outputs. */
 function pickTarget(env) {
   const dir = mkdtempSync(join(tmpdir(), 'cloud-deploy-'));
   const output = join(dir, 'out');
@@ -272,7 +258,6 @@ function pickTarget(env) {
         readFileSync(output, 'utf8').trim().split('\n').filter(Boolean).map((line) => line.split('=')),
       );
     } catch {
-      // no output file: the script failed before writing
     }
     return { status: result.status, stdout: result.stdout, outputs };
   } finally {
@@ -299,7 +284,6 @@ test('a push deploys staging; production only from a manual run on main', () => 
       pages_url: 'https://bridge-pages-staging.agentclash.dev',
     },
   });
-  // A push never reaches production, even if an input were somehow set.
   assert.equal(
     pickTarget({ EVENT: 'push', REF: 'refs/heads/main', CHOSEN: 'production' }).outputs.environment,
     'staging',
@@ -329,7 +313,6 @@ test('the deploy job runs in the cloud- GitHub environment, apart from Vercel\'s
     /environment:\n\s+name: \$\{\{ needs\.target\.outputs\.github_environment \}\}\n\s+url: \$\{\{ needs\.target\.outputs\.url \}\}/,
   );
   assert.match(workflow, /needs: target/);
-  // GitHub matches environment names case-insensitively; Vercel owns Production and Preview.
   assert.doesNotMatch(workflow, /^\s+name: (production|preview|staging)\s*$/im);
 });
 
@@ -403,8 +386,6 @@ test('the viewer smoke check targets the hostnames cloud/pages/wrangler.jsonc ro
     );
   }
 });
-
-// ---------------------------------------------------------------- console smoke
 
 const { consoleSmokeCheck } = await import('../../cloud/scripts/console-smoke.mjs');
 const CONSOLE = 'https://bridge-admin-staging.agentclash.dev';

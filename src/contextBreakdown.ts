@@ -38,7 +38,6 @@ export interface RankedSegment {
   meta: SegmentClassMeta;
 }
 
-/** Available segments by size desc, unsized available next, unavailable last; stable within ties. */
 export function rankSegments(segments: ContextBreakdownSegment[]): RankedSegment[] {
   const bucket = (segment: ContextBreakdownSegment): 0 | 1 | 2 => {
     if (segment.state === "unavailable") return 2;
@@ -138,13 +137,6 @@ const defaultPollScheduler: PollScheduler = {
   cancel: handle => clearTimeout(handle),
 };
 
-/**
- * Serial, bounded, digest-gated reconciliation for one session's breakdown.
- * The full payload is fetched only when the opaque digest token changes;
- * failures never overlap (startSerialPoll) and give up after repeated misses
- * so an absent backend cannot be hammered. Changing the session discards all
- * prior state before the new loop starts.
- */
 export function useContextBreakdown(
   sessionId: string | null | undefined,
   enabled: boolean,
@@ -156,8 +148,6 @@ export function useContextBreakdown(
   const digestRef = useRef<string | null>(null);
   const failuresRef = useRef(0);
 
-  // Another chat starts from nothing before it paints; the poll's own
-  // counters restart in that commit.
   useResetOnChange([sessionId, enabled, intervalMs, fetchers, scheduler], () => setState({ result: null, reconciledAt: null, unavailable: false }));
   useLayoutEffect(() => {
     digestRef.current = null;

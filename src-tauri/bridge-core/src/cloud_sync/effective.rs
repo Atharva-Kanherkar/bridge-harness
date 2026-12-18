@@ -1,16 +1,3 @@
-//! Effective records: what applies to a person when their organization, their
-//! teams (including 1-level nested child teams) and they themselves each hold
-//! records of the same collection.
-//!
-//! Resolved on the device (rule 6 of the Bridge Cloud epic), in the order
-//! organization, then parent team (`team_depth = 0`), then child team
-//! (`team_depth = 1`), then personal. On the same collection and record id the
-//! more specific level wins within the same scope, except that a locked record holds against every
-//! level below it: a child team or a person can neither override nor hide a
-//! rule a higher level locked. Between two sibling teams, which are equally
-//! specific, the later `updated_at` wins, then the owner id, so the answer
-//! never depends on the order records were read in.
-
 use super::store::{self, CloudOwnerRow, SharedRecord};
 use crate::BridgeError;
 use bridge_protocol::messages::{MemoryRecord, ACCOUNT_MEMORY_SCOPE, TASTE_LAYER, TASTE_RULE_KINDS};
@@ -18,7 +5,6 @@ use rusqlite::Connection;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
-/// How specific a record is. Ordered from least to most specific.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
     Org,
@@ -29,8 +15,6 @@ pub enum Level {
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayeredRecord {
     pub level: Level,
-    /// Within `Level::Team`: `0` for a top-level team (parent is the org owner),
-    /// `1` for a child team nested inside another team. Always `0` for `Org` and `Person`.
     pub team_depth: u8,
     pub owner_id: String,
     pub collection: String,
@@ -67,8 +51,6 @@ impl LayeredRecord {
     }
 }
 
-/// Depth of a team inside its organization: `0` when its parent is the org owner
-/// (or unknown), `1` when its parent is another team.
 fn owner_team_depth(owner_id: &str, owners: &HashMap<String, CloudOwnerRow>) -> u8 {
     let Some(owner) = owners.get(owner_id) else {
         return 0;
@@ -79,16 +61,11 @@ fn owner_team_depth(owner_id: &str, owners: &HashMap<String, CloudOwnerRow>) -> 
     if let Some(parent) = owners.get(parent_id) {
         return u8::from(parent.kind == "team");
     }
-    // A member can belong directly to a child while its parent is absent
-    // from /me. Their organization is always present for a live membership.
     u8::from(owner.org_id.is_some() && owners.values().any(|org| {
         org.kind == "org" && org.org_id == owner.org_id && org.owner_id != parent_id
     }))
 }
 
-/// The records that apply, organization first, then parent team, then child
-/// team, then personal, each level in collection and record id order. One
-/// record per collection, scope and id.
 pub fn resolve(records: Vec<LayeredRecord>) -> Vec<LayeredRecord> {
     let mut by_specificity = records;
     by_specificity.sort_by(|a, b| {
@@ -112,9 +89,6 @@ pub fn resolve(records: Vec<LayeredRecord>) -> Vec<LayeredRecord> {
     effective
 }
 
-/// The effective records of one collection for a person: what their team and
-/// organization owners hold on this install, resolved with `personal`, their
-/// own records, which the collection reads from its own store.
 pub fn effective(db: &Connection, person_id: &str, collection: &str, personal: Vec<LayeredRecord>) -> Result<Vec<LayeredRecord>, BridgeError> {
     let owners: HashMap<String, CloudOwnerRow> = store::list_owners(db, person_id)?
         .into_iter()
@@ -157,8 +131,6 @@ fn shared_taste_fields(record: &LayeredRecord) -> Option<(&str, &str, &str)> {
     Some((body, kind, status))
 }
 
-/// Parse a shared `taste_rule` record from `sync_shared_records` into a `MemoryRecord`
-/// with visibility, owner metadata, lock state, and read-only status populated.
 fn shared_taste_to_memory_record(
     db: &Connection,
     person_id: &str,
@@ -238,7 +210,6 @@ fn shared_taste_to_memory_record(
     }))
 }
 
-/// Convert one shared rule for the result of a desktop mutation.
 pub(crate) fn shared_taste_result(
     db: &Connection,
     person_id: &str,
@@ -252,9 +223,6 @@ pub(crate) fn shared_taste_result(
     shared_taste_to_memory_record(db, person_id, &layered, &owners, Some(status))
 }
 
-/// Effective taste rules for the currently signed-in person, combining their
-/// local `personal` rules with organization and team rules in `sync_shared_records`.
-/// When signed out, returns `personal` unchanged.
 pub fn effective_taste_rules(
     db: &Connection,
     personal: Vec<MemoryRecord>,
@@ -267,9 +235,6 @@ pub fn effective_taste_rules(
         .into_iter()
         .map(|owner| (owner.owner_id.clone(), owner))
         .collect();
-    // A collection the managing company holds off the person's own owner is
-    // switched off on purpose, yet what the company shares in it still
-    // arrives and still applies.
     let held = store::held_collections(db, &user.id, [super::taste_rules::NAME])?.0;
     if !store::collection_enabled(db, &user.id, super::taste_rules::NAME)?
         && !held.contains(super::taste_rules::NAME)
@@ -329,7 +294,6 @@ pub fn effective_taste_rules(
     Ok(out)
 }
 
-/// One effective `account:local` memory candidate for prompt-packet injection.
 #[derive(Debug, Clone)]
 pub struct EffectiveMemory {
     pub id: String,
@@ -341,9 +305,6 @@ pub struct EffectiveMemory {
     pub updated_at: String,
 }
 
-/// Effective `account:local` memories combining personal rows with organization
-/// and team `memory` records in `sync_shared_records`. Signed-out callers get
-/// `personal` unchanged.
 pub fn effective_account_memories(
     db: &Connection,
     personal: Vec<EffectiveMemory>,

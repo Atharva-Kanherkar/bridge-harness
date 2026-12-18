@@ -1,17 +1,6 @@
-// The logic behind "Move to Bridge": what a found tool holds, and how far a
-// background import has got. The import itself runs in Bridge's own process
-// (bridge-core `import_job`), which also adds up what came over. Pure, so it
-// is tested without a DOM.
 import type { DetectedImportSource, ImportJob } from "./protocol/generated/protocol";
 import { friendlyError } from "./errors";
 
-/**
- * "312 chats in 14 projects · 1 setup item" for a found tool, or why it is
- * empty. Memories are not listed: the agent keeps using its own memory, so
- * the import leaves them where they are. When a tool Bridge imports keeps
- * chats in more than one folder (your own and an account's in Settings),
- * it says how many, so an account's chats are visibly included.
- */
 export function sourceSummary(source: DetectedImportSource): string {
   if (!source.installed) return "Not found on this Mac";
   const { chats, projects, workspaces, setup } = source.counts;
@@ -25,35 +14,27 @@ export function sourceSummary(source: DetectedImportSource): string {
   return parts.length > 0 ? parts.join(" · ") : "Found, but nothing to bring over yet";
 }
 
-/** A chat's folder as a short label: the last two path segments. */
 export function folderLabel(path: string | null | undefined): string {
   if (!path) return "Folder unknown";
   const parts = path.split("/").filter(Boolean);
   return parts.length <= 2 ? `/${parts.join("/")}` : `…/${parts.slice(-2).join("/")}`;
 }
 
-/** Whole percent of the files read; 0 until the job has counted them. */
 export function importPercent(job: Pick<ImportJob, "processed" | "total">): number {
   if (job.total <= 0) return 0;
   return Math.min(100, Math.floor((job.processed / job.total) * 100));
 }
 
-/**
- * The job to show: a live event and a status read can arrive in either
- * order, so the older report of the same job never replaces a newer one.
- */
 export function newerJob(current: ImportJob | null, next: ImportJob): ImportJob {
   if (!current || current.jobId !== next.jobId) return next;
   return next.updatedAt >= current.updatedAt ? next : current;
 }
 
-/** When a finished import ended, for the summary heading. */
 export function finishedLabel(job: ImportJob): string | undefined {
   if (!job.finishedAt) return undefined;
   return `Finished ${new Date(job.finishedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`;
 }
 
-/** What Bridge says when an import ends: in a toast, and as a system notification. */
 export function importNotice(job: ImportJob, toolLabel = "Claude Code"): { title: string; body: string; failed: boolean } {
   if (job.status === "failed") {
     return { title: "Import stopped", body: friendlyError(job.errors?.[0], `The import from ${toolLabel} could not finish.`), failed: true };
@@ -71,10 +52,6 @@ export function importNotice(job: ImportJob, toolLabel = "Claude Code"): { title
   return { title: "Import finished", body: `${parts.join(", ")}.${failed}`, failed: false };
 }
 
-/**
- * How long a running import has left, the way a file copy says it: from the
- * pace so far. Nothing until a few seconds of pace exist to go on.
- */
 export function timeLeft(job: Pick<ImportJob, "processed" | "total" | "startedAt">, nowMs: number): string {
   const elapsed = (nowMs - Date.parse(job.startedAt)) / 1000;
   if (job.total <= 0 || job.processed <= 0 || !(elapsed >= 3)) return "Working out the time left";

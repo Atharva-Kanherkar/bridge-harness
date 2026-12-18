@@ -89,10 +89,6 @@ pub fn retention_action_for_attributes(
 
 pub struct WorkerPool;
 
-/// Terminal queue items whose failure the parent has not been told yet.
-/// [`WorkerPool::has_terminal_queue_outcomes`] and
-/// [`WorkerPool::report_terminal_queue_outcomes`] share it, so the probe can
-/// never disagree with the pass it guards.
 const TERMINAL_UNREPORTED: &str = "FROM worker_queue q JOIN sessions s ON s.id=q.parent_session_id
              WHERE q.queue_status IN ('expired','dead_letter','rejected') AND s.status!='cancelled'
              AND NOT EXISTS(SELECT 1 FROM events e WHERE e.kind='worker.queue.terminal_reported' AND e.entity_id=q.id)";
@@ -167,9 +163,6 @@ impl WorkerPool {
         Ok(id)
     }
 
-    /// Whether [`Self::report_terminal_queue_outcomes`] has anything to
-    /// report. Read-only, so the once-a-second maintenance pass can ask on a
-    /// read connection and take the writer only when a row is due.
     pub fn has_terminal_queue_outcomes(db: &Connection) -> Result<bool, BridgeError> {
         Ok(db.query_row(
             &format!("SELECT EXISTS(SELECT 1 {TERMINAL_UNREPORTED})"),
@@ -178,8 +171,6 @@ impl WorkerPool {
         )?)
     }
 
-    /// Persist the visible failure and its parent notification together. The
-    /// audit receipt prevents every maintenance tick from announcing it again.
     pub fn report_terminal_queue_outcomes(db: &Connection) -> Result<Vec<String>, BridgeError> {
         let mut statement = db.prepare(&format!(
             "SELECT q.id,q.parent_session_id,q.turn_id,q.queue_status,COALESCE(q.last_error,'worker launch failed')
@@ -350,12 +341,6 @@ impl WorkerPool {
     ) -> Result<(), BridgeError> {
         let key = WorkerCompatibilityKey::for_request(workspace_id, request)?.encode()?;
         let now = Utc::now().to_rfc3339();
-        // A reused worker answers to the orchestrator that resumed it. Leaving
-        // the previous parent in place hides the worker from the new session's
-        // tree and routes its result to a parent that may no longer exist.
-        // A new task deserves the same one formatting-repair attempt as a fresh
-        // worker. Clearing the counter here (and only here) keeps the budget
-        // spent for duplicate frames of the result it was actually spent on.
         db.execute(
             "UPDATE worker_runtime SET result_status='pending',result_repair_count=0,failure_class=NULL,warm_until=NULL,compatibility_key=?2,parent_session_id=?4,updated_at=?3 WHERE session_id=?1",
             rusqlite::params![session_id, key, now, parent_session_id],
@@ -532,9 +517,6 @@ mod tests {
             suggested_task: None,
         };
         assert!(result.is_terminal_cancellation());
-        // Retry policy lives in `crate::worker_retry` now: this used to retry
-        // any typed failure once, without asking whether the cause could have
-        // changed. Keeping a second, laxer answer around was an invitation.
         assert!(!crate::worker_retry::decide(&result, 0, true, 0).is_retry());
     }
 
@@ -677,7 +659,6 @@ mod tests {
         assert_eq!(store::session_entries(&db, "parent").unwrap().len(), 1);
         db.execute("UPDATE worker_queue SET expires_at='2000-01-01T00:00:00Z' WHERE id=?1", [&id]).unwrap();
         WorkerPool::maintain_queue(&db, Utc::now()).unwrap();
-        // An enqueue failure must roll back both the receipt and the visible failure.
         db.execute_batch("CREATE TRIGGER fail_queue_notice BEFORE INSERT ON queued_session_input BEGIN SELECT RAISE(FAIL,'notice unavailable'); END;").unwrap();
         assert!(WorkerPool::report_terminal_queue_outcomes(&db).is_err());
         assert_eq!(store::session_entries(&db, "parent").unwrap().len(), 1);
@@ -695,7 +676,6 @@ mod tests {
     #[test]
     fn the_probe_agrees_with_the_locked_pass() {
         let db = store::open(std::path::Path::new(":memory:")).unwrap();
-        // Asks the probe, runs the pass, and checks they agree.
         let report = |db: &Connection| {
             let due = WorkerPool::has_terminal_queue_outcomes(db).unwrap();
             let reported = WorkerPool::report_terminal_queue_outcomes(db).unwrap();
@@ -732,7 +712,6 @@ mod tests {
         db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','Oslo','Task','bridge/task','/tmp/approval-queue','waiting','now')", []).unwrap();
         db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source) VALUES('parent','w','codex','Parent','working','reported')", []).unwrap();
         let id = WorkerPool::enqueue(&db, "parent", "w", "turn", &request(), "model").unwrap();
-        // The dispatcher has claimed the row and then needs an approval.
         db.execute("UPDATE worker_queue SET queue_status='dispatching' WHERE id=?1", [&id]).unwrap();
         assert!(store::cancel_worker_queue_for_approval(&db, &id, "approval-1").unwrap());
         let (status, error): (String, Option<String>) = db
@@ -744,17 +723,11 @@ mod tests {
             .unwrap();
         assert_eq!(status, "cancelled");
         assert_eq!(error.as_deref(), Some("awaiting_approval:approval-1"));
-        // A cancelled row is already explained by the live approval card, so no
-        // terminal "could not launch" notice is emitted beside it.
         assert!(WorkerPool::report_terminal_queue_outcomes(&db).unwrap().is_empty());
-        // A rejected row, by contrast, is still reported exactly once.
         db.execute("UPDATE worker_queue SET queue_status='rejected' WHERE id=?1", [&id]).unwrap();
         assert_eq!(WorkerPool::report_terminal_queue_outcomes(&db).unwrap(), vec!["parent"]);
         assert!(WorkerPool::report_terminal_queue_outcomes(&db).unwrap().is_empty());
 
-        // A dispatch whose launch failed already told the orchestrator the
-        // specific reason. Closing it as reported keeps the sweep from sending
-        // a second, reasonless "worker launch failed" for the same item.
         db.execute("UPDATE worker_queue SET queue_status='dispatching' WHERE id=?1", [&id]).unwrap();
         store::close_reported_worker_queue(&db, &id, "launch failed; reported at launch").unwrap();
         assert!(WorkerPool::report_terminal_queue_outcomes(&db).unwrap().is_empty(), "announced once, at launch");

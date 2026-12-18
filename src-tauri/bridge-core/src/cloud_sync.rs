@@ -1,18 +1,3 @@
-//! Bridge Cloud sync: the app half.
-//!
-//! Local first. A collection writes to the local store as it always has; this
-//! module then queues what changed, pushes it to Bridge Cloud, and pulls what
-//! other devices changed, without knowing what any record means. It is off
-//! until the person turns a collection on, and signed out, built without a
-//! cloud address, or with every collection off it never makes a request.
-//!
-//! Records are owned by an owner (a person, a team or an organization), never
-//! by a person directly: cursors, the outbox and record revs are all keyed by
-//! owner, and only the owners the signed-in person belongs to are touched.
-//! A team's or organization's records are pulled into a table of their own,
-//! never pushed, and dropped when the cloud stops listing that owner;
-//! `effective` resolves them with the person's own.
-
 pub(crate) mod artifacts;
 pub(crate) mod client;
 pub(crate) mod comments;
@@ -51,25 +36,20 @@ pub(crate) use worker::CloudAccess;
 use crate::events::CoreEvent;
 use crate::runtime::BridgeCore;
 
-/// Something `sync/sync_status` reports moved: tell clients to read it again.
 fn announce(core: &BridgeCore) {
     core.events.publish(CoreEvent::SyncChanged);
 }
 
-/// Entry points for the fuzz targets in `bridge-core/fuzz`. Not an API.
 #[doc(hidden)]
 pub mod fuzz_hooks {
     use crate::BridgeError;
     use bridge_protocol::messages as wire;
     use rusqlite::Connection;
 
-    /// The payload a workflow syncs as.
     pub fn workflow_payload(definition: &wire::WorkflowDefinition) -> serde_json::Value {
         super::workflows::fuzz_payload(definition)
     }
 
-    /// Make local shared workflows match `sync_shared_records`, as a pass does
-    /// after a shared page. Live runs are not stopped (there is no core).
     pub fn reconcile_shared_workflows(db: &mut Connection) -> Result<(), BridgeError> {
         let tx = db.transaction()?;
         super::workflows::reconcile_shared(&tx)?;
@@ -77,7 +57,6 @@ pub mod fuzz_hooks {
         Ok(())
     }
 
-    /// Forget an owner as `drop_departed` does, then reconcile.
     pub fn forget_owner(db: &mut Connection, owner_id: &str) -> Result<(), BridgeError> {
         let tx = db.transaction()?;
         super::store::forget_owner(&tx, owner_id)?;

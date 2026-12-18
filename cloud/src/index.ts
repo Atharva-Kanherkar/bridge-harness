@@ -33,20 +33,12 @@ function match(method: string, pathname: string): Match {
   return allow.length > 0 ? { allow } : null;
 }
 
-/**
- * Every request: route, then the token (401 before any read or write), then
- * the device header, then the handler. A phone route checks its own pairing
- * code or credential instead (`companion.ts`). Access to an owner is decided by the
- * handler against the directory, never by anything the client asserts.
- */
 async function handle(request: Request, env: Env, route: Route | PublicRoute, params: string[], now: number) {
   if ("public" in route) {
     return route.handle({ request, env, url: new URL(request.url), params, now });
   }
   const authorization = request.headers.get("authorization");
   const bearer = authorization?.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
-  // A page token (A6) is its own branch: only the routes that take one, only
-  // for its own page, and no device header. Anything else answers 401.
   if (isPageToken(bearer)) {
     if (!route.pageToken) throw unauthorized();
     const token = await verifyPageToken(env, bearer, now);
@@ -63,9 +55,6 @@ async function handle(request: Request, env: Env, route: Route | PublicRoute, pa
     workosApiBase(env),
   );
   if (!caller) throw unauthorized();
-  // The caller's own device or session was revoked: say so, so the app can
-  // tell the person why it stopped syncing. Someone else's device id is
-  // only ever `unauthorized`.
   if (await sessionRevoked(env.DB, caller.sessionId)) throw deviceRevoked();
 
   const deviceId = parseDeviceHeader(request.headers.get("x-bridge-device"));
@@ -81,7 +70,6 @@ async function handle(request: Request, env: Env, route: Route | PublicRoute, pa
   return route.handle(ctx);
 }
 
-/** The WorkOS-authenticated routes on this path: the ones a browser may call. */
 function browserRoutes(pathname: string): Route[] {
   return ROUTES.filter((route): route is Route => !("public" in route) && route.pattern.test(pathname));
 }
@@ -97,8 +85,6 @@ export default {
       return response;
     }
     const { pathname } = url;
-    // The console's origin, and only it, may call the authenticated API from a
-    // browser. Phone routes and webhooks never answer a browser.
     const cors = corsOrigin(request, env);
     const allowed = cors ? browserRoutes(pathname) : [];
     if (cors && allowed.length > 0 && request.method === "OPTIONS" && request.headers.has("access-control-request-method")) {
@@ -140,7 +126,6 @@ export default {
     return response;
   },
 
-  /** The hourly cron: wake this hour's organizations' telemetry stores (#1436). */
   async scheduled(controller, env, ctx): Promise<void> {
     ctx.waitUntil(wakeTelemetryStores(env, controller.scheduledTime));
   },

@@ -40,7 +40,6 @@ fn paths(changes: &SessionChanges) -> Vec<String> {
 
 #[test]
 fn leaves_out_everything_that_was_already_uncommitted() {
-    // The kairo shape: a checkout full of other work before the chat began.
     let repo = repository();
     write(repo.path(), "junk/notes.md", "old\n");
     write(repo.path(), "shared.txt", "someone else's edit\n");
@@ -198,7 +197,6 @@ fn says_why_there_is_no_scope() {
 
 #[test]
 fn an_end_with_no_recorded_start_measures_from_the_previous_snapshot() {
-    // Some harnesses report a turn's end without its start.
     let repo = repository();
     turn(repo.path(), "chat", || write(repo.path(), "a.txt", "1\n"));
     write(repo.path(), "b.txt", "2\n");

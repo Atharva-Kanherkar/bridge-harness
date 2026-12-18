@@ -1,17 +1,3 @@
-//! The taste replay: what would the taste layer have done with the reviews a
-//! person already triaged, and would they have been better off?
-//!
-//! Reviews are walked in the order they were started. Before each one, the
-//! judge sees only the signals written strictly before it, as they stood then
-//! (a decision later changed counts as it was), and only those of the same
-//! repository. It says, for each finding of that review, show or hide. The
-//! person's real outcome on the finding then scores the call: hiding what
-//! they kept, edited or fixed is a mistake, hiding a critical finding is never
-//! allowed, and the keep rate of what stays visible should rise.
-//!
-//! Nothing is written. Thresholds are the judge's parameters, so suppression
-//! (#1200) and the learner (#1201) can sweep them against the same history.
-
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
@@ -21,7 +7,6 @@ use serde::Serialize;
 use super::signals::{self, Signal};
 use crate::BridgeError;
 
-/// A finding as it appeared in its review, with what the person did with it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Candidate {
@@ -29,7 +14,6 @@ pub struct Candidate {
     pub job_id: String,
     pub scope_key: String,
     pub pr_number: u64,
-    /// When its review started: the judge sees signals strictly before this.
     pub reviewed_at: String,
     pub path: String,
     pub severity: String,
@@ -41,18 +25,15 @@ pub struct Candidate {
     pub outcome: Outcome,
 }
 
-/// What the person did with a finding, as it stands now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Outcome {
-    /// `pending`, `kept`, `edited` or `dropped`.
     pub decision: &'static str,
     pub posted: bool,
     pub fixed: bool,
 }
 
 impl Outcome {
-    /// The finding was worth raising: kept, edited, or fixed by the author.
     pub fn wanted(&self) -> bool {
         matches!(self.decision, "kept" | "edited") || self.fixed
     }
@@ -62,22 +43,16 @@ impl Outcome {
     }
 }
 
-/// A judge's call on one finding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Judgment {
     Show,
-    /// `evidence` names the signals that made the call.
     Hide { reason: String, evidence: Vec<String> },
 }
 
-/// What the taste layer would do with a finding, given only the past.
 pub trait Judge {
-    /// `past` holds the candidate's repository's signals from before its
-    /// review, one per subject and source, as each stood then, oldest first.
     fn judge(&self, past: &[Signal], candidate: &Candidate) -> Judgment;
 }
 
-/// The taste layer switched off: the baseline every judge is compared with.
 pub struct NeverHide;
 
 impl Judge for NeverHide {
@@ -86,11 +61,6 @@ impl Judge for NeverHide {
     }
 }
 
-/// A reference judge that hides a finding whose normalized title the person
-/// dropped at least `min_drops` times across at least `min_prs` pull
-/// requests, with nothing like it kept, edited or fixed since the last drop.
-/// Never hides a critical or security finding. Suppression (#1200) replaces
-/// the exact-title match with the reviewer's similarity measure.
 pub struct RepeatedDrops {
     pub min_drops: usize,
     pub min_prs: usize,
@@ -136,7 +106,6 @@ impl Judge for RepeatedDrops {
     }
 }
 
-/// A finding the judge hid that the person in fact wanted.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Miss {
@@ -149,7 +118,6 @@ pub struct Miss {
     pub outcome: Outcome,
 }
 
-/// What a replay found.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
@@ -157,20 +125,13 @@ pub struct Report {
     pub findings: usize,
     pub decided: usize,
     pub hidden: usize,
-    /// Kept plus edited over decided, for every finding: the baseline.
     pub keep_rate_all: Option<f64>,
-    /// The same for the findings left visible.
     pub keep_rate_visible: Option<f64>,
-    /// Hidden findings the person kept, edited or fixed, each in full.
     pub wrongly_hidden: Vec<Miss>,
-    /// Must be 0.
     pub critical_hidden: usize,
     pub posted: usize,
-    /// Posted findings later fixed, over posted.
     pub address_rate: Option<f64>,
-    /// Reviews where the judge hid at least one finding.
     pub reviews_affected: usize,
-    /// Every call, in review order: (finding id, hidden).
     #[serde(skip)]
     pub calls: Vec<(String, bool)>,
 }
@@ -179,17 +140,14 @@ fn ratio(numerator: usize, denominator: usize) -> Option<f64> {
     (denominator > 0).then(|| numerator as f64 / denominator as f64)
 }
 
-/// Every reviewed finding, in the order its review started.
 pub fn candidates(db: &Connection) -> Result<Vec<Candidate>, BridgeError> {
     candidates_where(db, "1", params![])
 }
 
-/// One finding, as [`candidates`] reads it.
 pub fn candidate(db: &Connection, finding_id: &str) -> Result<Option<Candidate>, BridgeError> {
     Ok(candidates_where(db, "f.id = ?1", params![finding_id])?.into_iter().next())
 }
 
-/// One review's findings, as [`candidates`] reads them.
 pub fn candidates_of_job(db: &Connection, job_id: &str) -> Result<Vec<Candidate>, BridgeError> {
     candidates_where(db, "f.job_id = ?1", params![job_id])
 }
@@ -234,8 +192,6 @@ fn candidates_where(db: &Connection, filter: &str, values: &[&dyn rusqlite::ToSq
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// The signals of `scope` as they stood just before `at`: for each subject
-/// and source, the latest one written before it.
 pub fn as_of<'a>(every: &'a [Signal], scope: &str, at: &str) -> Vec<&'a Signal> {
     let mut latest: HashMap<(&str, &str), &Signal> = HashMap::new();
     for signal in every.iter().filter(|signal| signal.scope_key == scope && before(&signal.at, at)) {
@@ -246,8 +202,6 @@ pub fn as_of<'a>(every: &'a [Signal], scope: &str, at: &str) -> Vec<&'a Signal> 
     past
 }
 
-/// `a` strictly before `b`, by the instant each names; text that is not an
-/// instant compares as text.
 fn before(a: &str, b: &str) -> bool {
     match (DateTime::parse_from_rfc3339(a), DateTime::parse_from_rfc3339(b)) {
         (Ok(a), Ok(b)) => a.with_timezone(&Utc) < b.with_timezone(&Utc),
@@ -255,15 +209,12 @@ fn before(a: &str, b: &str) -> bool {
     }
 }
 
-/// Replay every triaged review in `db` with `judge`.
 pub fn replay(db: &Connection, judge: &dyn Judge) -> Result<Report, BridgeError> {
     let every = signals::all(db)?;
     let candidates = candidates(db)?;
     Ok(score(&every, &candidates, judge))
 }
 
-/// Score `judge` on `candidates` against `every` signal. Pure, so the
-/// no-lookahead property can be checked by changing the future and replaying.
 pub fn score(every: &[Signal], candidates: &[Candidate], judge: &dyn Judge) -> Report {
     let mut report = Report::default();
     let mut reviews = std::collections::BTreeSet::new();
@@ -317,7 +268,6 @@ pub fn score(every: &[Signal], candidates: &[Candidate], judge: &dyn Judge) -> R
     report
 }
 
-/// One row of a threshold sweep.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SweepRow {
@@ -330,8 +280,6 @@ pub struct SweepRow {
     pub reviews_affected: usize,
 }
 
-/// Replay suppression ([`super::suppress::Suppressor`]) at every pair of
-/// thresholds in `grid`.
 pub fn sweep(db: &Connection, grid: &[(usize, usize)]) -> Result<Vec<SweepRow>, BridgeError> {
     let every = signals::all(db)?;
     let candidates = candidates(db)?;
@@ -353,7 +301,6 @@ pub fn sweep(db: &Connection, grid: &[(usize, usize)]) -> Result<Vec<SweepRow>, 
         .collect())
 }
 
-/// A report as a person reads it: counts and titles, never finding bodies.
 pub fn render(report: &Report) -> String {
     let percent = |rate: Option<f64>| rate.map(|rate| format!("{:.0}%", rate * 100.0)).unwrap_or_else(|| "n/a".into());
     let mut text = format!(

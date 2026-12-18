@@ -1,16 +1,3 @@
-//! Fuzzing T3 Code's import (property-based, with `proptest`).
-//!
-//! - **Store**: random rows, with random values and types, on every real
-//!   schema head. It reads, never panics, queries only allowed tables, never
-//!   yields a secret, and reads back what was written.
-//! - **Schema mutation**: the real schemas with columns renamed, tables
-//!   dropped, versions shifted and payloads of the wrong type. It fails
-//!   closed or reads correctly against an independent oracle; it never
-//!   panics.
-//! - **Plan**: random thread sets and random sets of transcripts found. Every
-//!   live thread's chat comes over exactly one way (or with its Claude
-//!   parent), deleted ones never, and each worktree is a candidate once.
-
 use super::fixture::{Fixture, ThreadRow, CANARY, VERSIONS};
 use super::store::{self, Era, NativeSession, Project, Thread, DENIED_TABLES, MIGRATIONS, NEWEST_READS};
 use super::*;
@@ -18,7 +5,6 @@ use crate::import_sqlite::STATEMENTS;
 use proptest::prelude::*;
 use rusqlite::types::Value as Sql;
 
-/// A random value of any SQLite type, garbage included.
 fn any_value() -> impl Strategy<Value = Sql> {
     prop_oneof![
         Just(Sql::Null),
@@ -80,8 +66,6 @@ fn fill(fixture: &Fixture, specs: &[Spec]) {
     }
     fixture.delete_project("p2");
     let ids: Vec<String> = specs.iter().map(|spec| spec.id.clone()).collect();
-    // One provider thread belongs to one app thread in T3 Code (its id is
-    // unique), so a later thread on the same driver and native id gets none.
     let mut natives = std::collections::HashSet::new();
     for (index, spec) in specs.iter().enumerate() {
         if ids[..index].contains(&spec.id) {
@@ -124,7 +108,6 @@ proptest! {
         let dir = tempfile::tempdir().unwrap();
         let fixture = Fixture::in_base(dir.path(), version);
         fill(&fixture, &specs);
-        // Garbage in the columns Bridge reads loosely.
         for (target, value) in &garbage {
             let sql = match target {
                 0 => "UPDATE projection_projects SET scripts_json=?1",
@@ -170,8 +153,6 @@ proptest! {
     }
 }
 
-/// One change to a real schema, as a newer, older or damaged T3 Code might
-/// leave it.
 #[derive(Debug, Clone)]
 enum Mutation {
     DropTable(&'static str),
@@ -182,7 +163,6 @@ enum Mutation {
     WrongTypes,
 }
 
-/// What [`store::read`] needs, per era.
 const REQUIRED_V1: &[(&str, &str)] = &[
     ("projection_threads", "thread_id"),
     ("projection_threads", "project_id"),
@@ -227,10 +207,8 @@ fn mutation() -> impl Strategy<Value = Mutation> {
     ]
 }
 
-/// Apply a mutation; `true` when it took effect.
 fn mutate(conn: &Connection, mutation: &Mutation) -> bool {
     let sql = match mutation {
-        // Triggers and indexes on a table go with it.
         Mutation::DropTable(table) => format!("DROP TABLE {table};"),
         Mutation::RenameColumn(table, column) => format!("ALTER TABLE {table} RENAME COLUMN \"{column}\" TO \"{column}_renamed\";"),
         Mutation::AddColumn(table) => format!("ALTER TABLE {table} ADD COLUMN surprise BLOB;"),
@@ -241,9 +219,6 @@ fn mutate(conn: &Connection, mutation: &Mutation) -> bool {
     conn.execute_batch(&sql).is_ok()
 }
 
-/// An independent look at whether the reader must read: a version no older
-/// than the oldest, and every column it needs for that version's era; for a
-/// version newer than the newest checked, every column it reads there.
 fn readable(conn: &Connection) -> bool {
     let version: Option<i64> = conn
         .query_row("SELECT max(migration_id) FROM effect_sql_migrations", [], |row| row.get(0))
@@ -279,7 +254,6 @@ proptest! {
             Ok(store) => {
                 prop_assert!(store.version >= MIGRATIONS.oldest);
                 for thread in &store.threads {
-                    // A table the messages live in may be gone: an error, never a panic.
                     store::messages(&fixture.conn, store.era, thread).unwrap_or_default();
                 }
             }
@@ -290,7 +264,6 @@ proptest! {
     }
 }
 
-/// A store built in memory, for the plan.
 fn store_of(threads: Vec<Thread>) -> Store {
     let projects = (0..3)
         .map(|index| {
@@ -345,7 +318,6 @@ proptest! {
         let plan = plan_chats(&store, &found);
         let by_id: HashMap<&str, &Thread> = store.threads.iter().map(|thread| (thread.id.as_str(), thread)).collect();
 
-        // Copies are unique and live.
         let copies: HashSet<&str> = plan.copies.iter().map(String::as_str).collect();
         prop_assert_eq!(copies.len(), plan.copies.len(), "a thread copied twice");
         for thread in &store.threads {
@@ -372,13 +344,11 @@ proptest! {
                 }
             }
         }
-        // Only sessions found are read natively, and only for live threads.
         for native in &plan.native {
             prop_assert!(found.contains(native));
             prop_assert!(store.threads.iter().any(|thread| is_live(&store, thread) && thread.native.as_ref() == Some(native)));
         }
 
-        // Worktrees: once each, from live top-level threads, archived only when all are.
         let candidates = worktree_candidates(&store);
         let paths: HashSet<&Path> = candidates.iter().map(|candidate| candidate.path.as_path()).collect();
         prop_assert_eq!(paths.len(), candidates.len());

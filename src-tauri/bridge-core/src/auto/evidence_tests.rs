@@ -50,7 +50,6 @@ fn prepare_local_sandbox(root: &Path) -> (LocalWorktreeSandboxProvider, SandboxH
     let handle = provider
         .prepare(&task, &EgressPolicy::guardrail(), &ScopedSecretGrant::default())
         .unwrap();
-    // Locate the prepared worktree by asking git via exec.
     let pwd = provider
         .exec(
             &handle,
@@ -280,14 +279,12 @@ fn missing_manifest_invalid_json_missing_file_and_path_escapes_become_not_provid
     let spec = sample_goal_spec();
     let redactor = Redactor::default();
 
-    // 1. Missing manifest -> all requests not_provided, run does not fail.
     let res_missing = collect_for_test(&provider, &handle, &data_dir, "run-missing", "codex", &redactor).unwrap();
     for req in &spec.evidence {
         let item = res_missing.manifest.items.iter().find(|i| i.request_id == req.id).unwrap();
         assert_eq!(item.status, HostEvidenceStatus::NotProvided);
     }
 
-    // 2. Invalid JSON manifest -> all requests not_provided + note recorded.
     std::fs::create_dir_all(wt.join(".bridge/evidence")).unwrap();
     std::fs::write(wt.join(AGENT_MANIFEST_PATH), "{ not valid json").unwrap();
     let res_bad = collect_for_test(&provider, &handle, &data_dir, "run-bad-json", "codex", &redactor).unwrap();
@@ -297,7 +294,6 @@ fn missing_manifest_invalid_json_missing_file_and_path_escapes_become_not_provid
         assert_eq!(item.status, HostEvidenceStatus::NotProvided);
     }
 
-    // 3. Path escapes & missing files refused without reading outside workspace or writing outside bundle_dir.
     std::fs::write(dir.path().join("outside-secret.txt"), "DO_NOT_READ").unwrap();
     let escape_manifest = serde_json::json!({
         "items": [

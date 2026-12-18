@@ -1,7 +1,3 @@
-// Transcript display preferences. Stored locally, read by the transcript and
-// by the Appearance page, and broadcast so flipping a switch applies to every
-// open conversation without a reload.
-
 import { useEffect, useState } from "react";
 import type { ToolCallsInChat } from "./protocol/generated/protocol";
 
@@ -24,7 +20,6 @@ export function writeShowThinking(value: boolean, storage: Pick<Storage, "setIte
   try {
     storage.setItem(SHOW_THINKING_STORAGE_KEY, value ? "true" : "false");
   } catch {
-    // A read-only storage should never stop the transcript from rendering.
   }
 }
 
@@ -40,18 +35,15 @@ export function writeAutoExpandEditActivity(value: boolean, storage: Pick<Storag
   try {
     storage.setItem(AUTO_EXPAND_EDIT_ACTIVITY_STORAGE_KEY, value ? "true" : "false");
   } catch {
-    // A read-only storage should never stop the transcript from rendering.
   }
 }
 
-/** Every mode, in the order the setting lists them. */
 export const TOOL_CALLS_IN_CHAT: readonly ToolCallsInChat[] = ["showAll", "hideSuccessful", "hideAll", "zen"];
 
 export function isToolCallsInChat(value: unknown): value is ToolCallsInChat {
   return TOOL_CALLS_IN_CHAT.includes(value as ToolCallsInChat);
 }
 
-/** A value this build does not know hides nothing. */
 export function readToolCallsInChat(storage: Pick<Storage, "getItem"> = localStorage): ToolCallsInChat {
   try {
     const stored = storage.getItem(TOOL_CALLS_IN_CHAT_STORAGE_KEY);
@@ -65,11 +57,9 @@ export function writeToolCallsInChat(value: ToolCallsInChat, storage: Pick<Stora
   try {
     storage.setItem(TOOL_CALLS_IN_CHAT_STORAGE_KEY, value);
   } catch {
-    // A read-only storage should never stop the transcript from rendering.
   }
 }
 
-/** Reads the stored preference and stays in sync with writes from any other mounted consumer. */
 export function useShowThinking(): [boolean, (next: boolean) => void] {
   const [value, setValue] = useState<boolean>(() => readShowThinking());
 
@@ -92,7 +82,6 @@ export function useShowThinking(): [boolean, (next: boolean) => void] {
   return [value, setShowThinking];
 }
 
-/** Keeps the edit-activity preference in sync across mounted consumers. */
 export function useAutoExpandEditActivity(): [boolean, (next: boolean) => void] {
   const [value, setValue] = useState<boolean>(() => readAutoExpandEditActivity());
 
@@ -115,7 +104,6 @@ export function useAutoExpandEditActivity(): [boolean, (next: boolean) => void] 
   return [value, setAutoExpandEditActivity];
 }
 
-/** How much of the agent's tool work chats draw, in sync across mounted consumers. */
 export function useToolCallsInChat(): [ToolCallsInChat, (next: ToolCallsInChat) => void] {
   const [value, setValue] = useState<ToolCallsInChat>(() => readToolCallsInChat());
 

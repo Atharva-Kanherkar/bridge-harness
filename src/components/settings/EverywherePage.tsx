@@ -1,11 +1,3 @@
-// Settings → Everywhere: the one place to see and manage Bridge Everywhere.
-//
-// Top to bottom it answers what a person asks in order: is it on, what has it
-// done today, what did it suggest and from where, then the keys, the model,
-// which apps it reads, what it remembers, which connectors it may read, and
-// how to delete what it kept. Every control persists on change through the
-// host, which re-checks every rule; the page only shows what it stored.
-
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -31,9 +23,7 @@ import {
   GhostButton, PrimaryButton, Select, SettingsGroup, SettingsPage, SettingsRow, StatusPill, Switch, TextButton, useSavedFlash,
 } from "./kit";
 
-/** How often the numbers refresh while the page is open. */
 const OVERVIEW_REFRESH_MS = 15_000;
-/** How often the last try refreshes: soon after a pause in another app. */
 const NATIVE_REFRESH_MS = 4_000;
 
 type Deleting = { scope: EverywhereHistoryScope; title: string; description: string };
@@ -51,7 +41,6 @@ export function EverywherePage({ adapters, onError }: {
   const [deleting, setDeleting] = useState<Deleting>();
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteApp, setDeleteApp] = useState("");
-  // The harness whose connectors the person is about to allow without read-only limits.
   const [allowing, setAllowing] = useState<string>();
   const [isFlashed, flash] = useSavedFlash();
   const [now, setNow] = useState(() => Date.now());
@@ -78,9 +67,6 @@ export function EverywherePage({ adapters, onError }: {
     return () => { active = false; window.clearInterval(timer); };
   }, [onError, refreshOverview]);
 
-  // The edge handle pauses from outside this page, Accessibility is granted
-  // in System Settings, and the last try happens in another app: follow all
-  // three while the page is open.
   useEffect(() => {
     let active = true;
     const readNative = () => void bridgeApi.everywhereNativeStatus()
@@ -102,8 +88,6 @@ export function EverywherePage({ adapters, onError }: {
     };
   }, []);
 
-  // Every write goes through here, so a row only claims "Saved" after the
-  // host stored it, and the page shows what the host kept, not what was sent.
   const persist = async (next: EverywhereSettings, key: string) => {
     if (!snapshot) return;
     setSnapshot({ ...snapshot, settings: next });

@@ -1,10 +1,3 @@
-//! Golden vectors: fixed inputs, every intermediate value, and the bytes on
-//! the wire. `testing/phone-link/vectors.json` is checked here and by the
-//! phone's vitest suite, so the Rust and TypeScript halves cannot drift.
-//!
-//! Regenerate after an intended contract change:
-//! `BRIDGE_PHONE_LINK_WRITE_VECTORS=1 cargo test -p bridge-phone-link vectors`
-
 use crate::encoding::{b64, b64url};
 use crate::frame::PayloadKind;
 use crate::handshake::{respond_with, ClientHandshake, HostKey, LinkContext};
@@ -43,8 +36,6 @@ fn handshake_case(name: &str, context: LinkContext) -> Value {
     let (ready_text, mut mac) = respond_with(&host, StaticSecret::from(host_ephemeral), host_nonce, &hello_text).expect("hello accepted");
     let mut phone = client.finish(&ready_text).expect("ready accepted");
 
-    // The same values computed step by step, so a mismatch on the phone
-    // points at the step that differs.
     let client_key = PublicKey::from(&StaticSecret::from(client_ephemeral)).to_bytes();
     let host_ephemeral_key = PublicKey::from(&StaticSecret::from(host_ephemeral)).to_bytes();
     let es = StaticSecret::from(client_ephemeral).diffie_hellman(&PublicKey::from(host.public_key())).to_bytes();
@@ -178,7 +169,6 @@ fn offer_cases() -> Value {
     json!({ "now": NOW, "valid": valid, "invalid": invalid })
 }
 
-/// The name both halves use for an offer error in the vectors.
 fn error_code(error: &OfferError) -> String {
     match error {
         OfferError::TooLarge => "too_large".into(),
@@ -201,9 +191,6 @@ fn vectors() -> Value {
     })
 }
 
-/// Keys in sorted order, all the way down. The workspace turns on serde_json's
-/// `preserve_order`, under which two maps that differ only in key order are
-/// unequal and serialize differently, so both sides are put in one order.
 fn sorted(value: Value) -> Value {
     match value {
         Value::Object(map) => {
@@ -239,7 +226,6 @@ fn vectors_match_the_checked_in_file() {
 
 #[test]
 fn a_random_conversation_survives_both_ways() {
-    // Seeded sizes and directions, so a failure reproduces.
     let host = HostKey::from_bytes(seed("host static"));
     let client = ClientHandshake::from_secret(seed("a"), seed("b"), host.public_key(), LinkContext::direct()).expect("ctx");
     let (ready, mut mac) = respond_with(&host, StaticSecret::from(seed("c")), seed("d"), &client.hello_text()).expect("hello");

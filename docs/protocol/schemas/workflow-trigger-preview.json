@@ -3,79 +3,23 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "WorkflowEventKind": {
-      "description": "The events a workflow can start on.",
-      "oneOf": [
-        {
-          "description": "Someone @-mentioned the account owner in Slack.",
-          "enum": [
-            "slack_mention"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A Slack direct message to the account owner.",
-          "enum": [
-            "slack_direct_message"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A reply in a Slack thread the account owner is part of.",
-          "enum": [
-            "slack_thread_reply"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A pull request was opened in `repo`.",
-          "enum": [
-            "github_pull_request_opened"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "An issue was opened in `repo`.",
-          "enum": [
-            "github_issue_opened"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The person's review was requested on a pull request (in `repo`, if set).",
-          "enum": [
-            "github_review_requested"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A new email arrived in the Gmail inbox (`from` filters the sender).",
-          "enum": [
-            "gmail_message_received"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A Linear issue was assigned to the person (`channel` filters the team).",
-          "enum": [
-            "linear_issue_assigned"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A page was added to a Notion database (`channel` names the database and is required; `from` filters who created the page).",
-          "enum": [
-            "notion_page_created"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "slack_mention",
+        "slack_direct_message",
+        "slack_thread_reply",
+        "github_pull_request_opened",
+        "github_issue_opened",
+        "github_review_requested",
+        "gmail_message_received",
+        "linear_issue_assigned",
+        "notion_page_created"
+      ],
+      "type": "string"
     },
     "WorkflowEventSample": {
       "additionalProperties": false,
-      "description": "One event, as a run, a preview or a dry run carries it. `payload` is the source's own record and is untrusted: other people wrote it.",
       "properties": {
         "key": {
-          "description": "Stable across re-reads: how an event is recognised again.",
           "type": "string"
         },
         "kind": {
@@ -88,7 +32,6 @@
           "default": null
         },
         "title": {
-          "description": "A short line for a person: `#eng · Alex: can you look at…`.",
           "type": "string"
         },
         "url": {
@@ -108,15 +51,12 @@
       "type": "object"
     }
   },
-  "description": "What a trigger would have done lately.",
   "properties": {
     "matches": {
-      "description": "Events in the window that would have started a run.",
       "format": "int64",
       "type": "integer"
     },
     "note": {
-      "description": "A caveat for the count, such as how far back Bridge has history.",
       "type": [
         "string",
         "null"
@@ -129,14 +69,12 @@
       ]
     },
     "samples": {
-      "description": "The newest few, for a dry run.",
       "items": {
         "$ref": "#/definitions/WorkflowEventSample"
       },
       "type": "array"
     },
     "supported": {
-      "description": "False when Bridge cannot read this source now; `reason` says why.",
       "type": "boolean"
     },
     "windowDays": {

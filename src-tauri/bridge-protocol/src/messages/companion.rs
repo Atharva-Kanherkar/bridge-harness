@@ -1,23 +1,14 @@
-//! Paired devices: an iPhone that gets Bridge's notifications and shows the
-//! agent limits in a Live Activity, through Bridge Cloud. Nothing here
-//! carries a token, a pairing secret or a push token: the pairing link is
-//! shown once as a QR code and never stored on the Mac.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// The person's paired devices and this Mac's forwarding settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CompanionList {
-    /// Signed in to Bridge, with a cloud address. False answers no request.
     pub available: bool,
-    /// Why it is not available, in words a person can act on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     pub companions: Vec<Companion>,
     pub settings: CompanionSettings,
-    /// What went wrong forwarding to the phones, in plain words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
 }
@@ -27,7 +18,6 @@ pub struct CompanionList {
 pub struct Companion {
     pub id: String,
     pub name: String,
-    /// `ios` today.
     pub platform: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -36,21 +26,15 @@ pub struct Companion {
     pub paired_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen_at: Option<String>,
-    /// The phone allowed notifications and gave Bridge Cloud its push token.
     pub notifications: bool,
-    /// The phone can show the Live Activity.
     pub live_activity: bool,
 }
 
-/// What reaches the phones. Kept on this Mac.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompanionSettings {
-    /// Forward Bridge's notifications.
     pub notifications: bool,
-    /// Show agent limits and running chats on the Dynamic Island.
     pub limits: bool,
-    /// Which notifications, when `notifications` is on.
     pub notify_kinds: Vec<CompanionNotifyKind>,
 }
 
@@ -60,19 +44,13 @@ impl Default for CompanionSettings {
     }
 }
 
-/// The attention ledger's kinds, as a person picks them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CompanionNotifyKind {
-    /// A chat waits on you: an approval or a question.
     NeedsYou,
-    /// An agent asked for you in its own words.
     Posted,
-    /// A turn ended in an error.
     Failed,
-    /// A turn finished.
     Finished,
-    /// Input waited too long for a chat whose agent is gone.
     Escalation,
 }
 
@@ -90,14 +68,10 @@ impl CompanionNotifyKind {
     }
 }
 
-/// A pairing link to show as a QR code. It works once, until `expiresAt`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CompanionPairing {
-    /// `bridge-companion://pair?...`: the iPhone's Camera opens the app with it.
     pub url: String,
-    /// The QR code of `url`, one string per row, `1` for a dark module. No
-    /// quiet zone: the page draws its own margin.
     pub qr: Vec<String>,
     pub expires_at: String,
 }
@@ -117,9 +91,7 @@ pub struct SaveCompanionSettingsParams {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CompanionTestResult {
-    /// Paired phones the test went to.
     pub companions: u32,
-    /// Phones Apple accepted it for.
     pub delivered: u32,
 }
 

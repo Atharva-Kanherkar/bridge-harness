@@ -29,7 +29,6 @@ const BANNER_COPY: Record<BannerPermissionStatus, { pill: string; tone: PillTone
 
 const COLUMNS = "@min-[580px]/settings:grid-cols-[minmax(0,1fr)_85px_85px_85px_52px] items-center";
 
-/** Whether macOS shows the banners at all: switched on below is not enough if macOS blocks them. */
 function MacBannersGroup({ permission, onAsk, onOpenSettings, onTest }: {
   permission: BannerPermission; onAsk: () => void; onOpenSettings: () => void; onTest: () => void;
 }) {
@@ -50,7 +49,6 @@ function MacBannersGroup({ permission, onAsk, onOpenSettings, onTest }: {
   </SettingsGroup>;
 }
 
-/** Which notices reach you, and how. Nothing is shown for the chat you are looking at. */
 export function NotificationsPage() {
   const settings = useAttentionSettings();
   const banners = useBannerPermission();
@@ -62,8 +60,6 @@ export function NotificationsPage() {
   };
   return <SettingsPage title="Notifications" description="Toasts appear in Bridge. Banners appear in macOS when Bridge is in the background. Nothing is shown for the chat you are looking at.">
     <section data-settings-row="notices" aria-label="Notices" className="scroll-mt-6">
-      {/* Names head the columns once there is room. Narrower, each switch
-          carries its own name again, so no switch is ever unlabelled. */}
       <div aria-hidden="true" className={`${COLUMNS} mb-1 hidden text-meta font-medium text-foreground/65 @min-[580px]/settings:grid`}>
         <span>Event</span>{CHANNELS.map(channel => <span key={channel.key}>{channel.label}</span>)}<span>Test</span>
       </div>

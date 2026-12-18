@@ -24,9 +24,6 @@ const KINDS: { kind: TrailMemberKind; label: string; plural: string; icon: Compo
   { kind: "issue", label: "Issue", plural: "issues", icon: CircleDot },
 ];
 
-
-/** One field: the issue's link, `owner/repo#12`, or `#12` when the trail has
- * a project. The core reads it from GitHub; a refusal shows here. */
 function AddIssueForm({ hasProject, onAdd }: { hasProject: boolean; onAdd: (reference: string) => Promise<void> }) {
   const [reference, setReference] = useState("");
   const [busy, setBusy] = useState(false);
@@ -59,7 +56,6 @@ function AddIssueForm({ hasProject, onAdd }: { hasProject: boolean; onAdd: (refe
   );
 }
 
-/** A title, then a page on the trail, opened in Notes. */
 function NewNoteForm({ onCreate }: { onCreate: (title: string) => Promise<void> }) {
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
@@ -107,15 +103,11 @@ function CandidateRow({ candidate, icon: Icon, busy, onPick }: { candidate: Trai
   );
 }
 
-/** Put a note, chat, pull request, draft or issue on the trail by hand, or
- * start a new note on it. Stays open so several can go on in a row. */
 export function TrailAddDialog({ trail, initialKind = "note", onAdd, onAddIssue, onCreateNote, onClose }: {
   trail: TrailSummary;
   initialKind?: TrailMemberKind;
-  /** Rejects with the core's reason, shown in the dialog. */
   onAdd: (member: TrailMemberRef) => Promise<void>;
   onAddIssue: (reference: string) => Promise<void>;
-  /** Make a page on the trail and open it; the dialog closes. */
   onCreateNote: (title: string) => Promise<void>;
   onClose: () => void;
 }) {
@@ -129,8 +121,6 @@ export function TrailAddDialog({ trail, initialKind = "note", onAdd, onAddIssue,
   const request = useRef(0);
   const meta = KINDS.find(item => item.kind === kind)!;
 
-  // A new list query clears the old list before it paints; the request
-  // counter moves in that commit, so an older answer never lands.
   useResetOnChange([trail.id, kind, query, reload], () => { if (kind !== "issue") setCandidates(null); });
   useLayoutEffect(() => { if (kind !== "issue") request.current += 1; }, [trail.id, kind, query, reload]);
   useEffect(() => {

@@ -2,10 +2,6 @@ import CornerTicks from "./CornerTicks";
 import HarnessMark from "./app/HarnessMark";
 import SectionHeader from "./SectionHeader";
 
-/*
- * The harnesses Bridge drives, as a logo grid. Marks are the vendors' own, drawn from
- * `app/HarnessMark`, which mirrors the app's `harnessMarks.tsx`.
- */
 const harnesses = [
   { id: "codex", name: "Codex" },
   { id: "claude", name: "Claude Code" },

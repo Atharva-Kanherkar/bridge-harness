@@ -1,8 +1,6 @@
 import AppKit
 import ApplicationServices
 
-/// What a field holds around the caret, bounded. Offsets are UTF-16, as
-/// Accessibility and AppKit count them.
 struct FieldText: Equatable {
     static let beforeLimit = 2000
     static let afterLimit = 500
@@ -15,7 +13,6 @@ struct FieldText: Equatable {
     var selection: NSRange
 
     var whole: String { before + selected + after }
-    /// Changes whenever the text or the caret does.
     var signature: String { "\(length):\(selection.location):\(selection.length):\(EverywhereText.tail(before, 80))" }
 
     static func slice(_ text: String, selection: NSRange) -> FieldText {
@@ -31,8 +28,6 @@ struct FieldText: Equatable {
     }
 }
 
-/// A text field Everywhere reads and writes: another app's over
-/// Accessibility, or the practice field in Bridge's own window.
 protocol EverywhereField: AnyObject {
     var bundleId: String { get }
     var appName: String { get }
@@ -41,18 +36,12 @@ protocol EverywhereField: AnyObject {
     var subrole: String? { get }
     var url: String? { get }
     func read() -> FieldText?
-    /// The whole text, when it is short enough to hold for an undo.
     func fullText(limit: Int) -> String?
-    /// The caret, in AppKit screen coordinates.
     func caretRect() -> CGRect?
-    /// Where text starts on the caret's line, and the field's right edge.
     func textLeft() -> CGFloat?
     func fieldRight() -> CGFloat?
-    /// Text visible around the field (the message being answered), bounded.
     func visibleText() -> String
-    /// Replace the selection, or insert at the caret.
     func insert(_ text: String) -> Bool
-    /// Replace one range, after checking it still holds `expected`.
     func replace(_ range: NSRange, expected: String?, with text: String) -> Bool
     func select(_ range: NSRange)
     func isSame(as other: EverywhereField) -> Bool
@@ -67,13 +56,9 @@ extension EverywhereField {
     }
 }
 
-/// Synthetic key events Bridge posts carry this in `eventSourceUserData`, so
-/// its own tap lets them through untouched.
 let everywhereEventMarker: Int64 = 0x4252_4447
 
 enum Typist {
-    /// Types text into an app as Unicode key events. A line break is
-    /// Shift+Return, which adds a line in chat apps instead of sending.
     static func type(_ text: String, pid: pid_t?) {
         let source = CGEventSource(stateID: .hidSystemState)
         let lines = text.components(separatedBy: "\n")
@@ -108,27 +93,16 @@ enum Typist {
     }
 }
 
-/// Which element a suggestion reads, from what Accessibility says about the
-/// focused one.
 enum FieldChoice: Equatable {
-    /// The focused element is itself a text field.
     case focused
-    /// The focused page is editable as a whole (Mail's compose): read it
-    /// through text markers.
     case page
-    /// The caret sits in an editable text element inside the focused page
-    /// (`contenteditable`).
     case ancestor
     case none
 
-    /// What holds the caret of a focused page: the nearest editable ancestor of
-    /// the element at the caret.
     enum Ancestor: Equatable {
         case thePage, textField, other
     }
 
-    /// `ancestor` is asked only for a page, so other fields cost no extra calls.
-    /// A page with no editable ancestor at its caret is read-only: no field.
     static func choose(focusedIsText: Bool, focusedRole: String, ancestor: () -> Ancestor?) -> FieldChoice {
         if focusedIsText { return .focused }
         guard focusedRole == "AXWebArea" else { return .none }
@@ -140,10 +114,8 @@ enum FieldChoice: Equatable {
     }
 }
 
-/// Another app's focused field, over Accessibility.
 final class AXField: EverywhereField {
     static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXSecureTextField"]
-    /// Accessibility calls are IPC into the other app; never wait long on one.
     static let messagingTimeout: Float = 0.25
 
     let element: AXUIElement
@@ -168,10 +140,6 @@ final class AXField: EverywhereField {
         self.url = window.flatMap { AX.string($0, kAXDocumentAttribute) }.flatMap { $0.hasPrefix("http") ? $0 : nil }
     }
 
-    /// The focused text field of the app in front, or nil when focus is not in one.
-    /// A web page reports itself focused while the caret sits in it: the caret's
-    /// editable element is the field then, or the whole page when the page
-    /// itself is editable (Mail's compose).
     static func focused() -> EverywhereField? {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, messagingTimeout)
@@ -179,7 +147,6 @@ final class AXField: EverywhereField {
         return field(at: element)
     }
 
-    /// The field for a focused element of another app.
     static func field(at element: AXUIElement) -> EverywhereField? {
         var pid: pid_t = 0
         AXUIElementGetPid(element, &pid)
@@ -205,7 +172,6 @@ final class AXField: EverywhereField {
         }
     }
 
-    /// A text role, or a selection and a value that can be set.
     static func isText(_ element: AXUIElement, role: String) -> Bool {
         textRoles.contains(role) || (AX.has(element, kAXSelectedTextRangeAttribute) && AX.settable(element, kAXValueAttribute))
     }
@@ -241,16 +207,12 @@ final class AXField: EverywhereField {
 
     func caretRect() -> CGRect? {
         guard let selection = AX.range(element, kAXSelectedTextRangeAttribute) else { return nil }
-        // Many apps give no frame for an empty range: measure the character before.
         let candidates = [NSRange(location: selection.location, length: 0), NSRange(location: max(selection.location - 1, 0), length: 1)]
         for (index, range) in candidates.enumerated() {
             guard let rect = AX.bounds(element, range), rect.height > 0, rect.origin != .zero || rect.width > 0 else { continue }
             let caret = index == 0 ? rect : CGRect(x: rect.maxX, y: rect.minY, width: 1, height: rect.height)
             return OverlayGeometry.cocoaRect(fromAX: caret, primaryHeight: AX.primaryHeight)
         }
-        // Chromium (Electron apps such as Slack) answers character bounds only
-        // for plain inputs. In a rich-text box, try its text markers, then the
-        // text run that ends the caret's line.
         if let markers = AX.selectedMarkerRange(element) {
             let start = AXTextMarkerRangeCopyStartMarker(markers)
             let previous = AX.previousMarker(element, before: start).flatMap { AX.bounds(element, from: $0, to: start) }
@@ -291,8 +253,6 @@ final class AXField: EverywhereField {
            after.length == before.length - before.selection.length + (text as NSString).length {
             return true
         }
-        // The app may ignore the write. If nothing changed, type it instead; if
-        // something did, it went in some other way and typing would double it.
         if let before, let after = read(), after.signature != before.signature { return true }
         Typist.type(text, pid: pid)
         return true
@@ -304,7 +264,6 @@ final class AXField: EverywhereField {
         }
         select(range)
         guard AX.range(element, kAXSelectedTextRangeAttribute) == range else {
-            // The app would not take the selection: select all and type, only for the whole field.
             guard range.location == 0, let text0 = read(), range.length == text0.length else { return false }
             Typist.key(0, flags: .maskCommand, pid: pid)
             Typist.type(text, pid: pid)
@@ -326,7 +285,6 @@ final class AXField: EverywhereField {
     }
 }
 
-/// Accessibility reads, typed.
 enum AX {
     static var primaryHeight: CGFloat { NSScreen.screens.first?.frame.height ?? 0 }
 
@@ -396,8 +354,6 @@ enum AX {
         return AXValueGetValue(raw as! AXValue, .cgRect, &rect) ? rect : nil
     }
 
-    // MARK: Text markers (WebKit and Chromium pages)
-
     static func parameterized(_ element: AXUIElement, _ attribute: String, _ parameter: CFTypeRef) -> CFTypeRef? {
         var out: CFTypeRef?
         guard AXUIElementCopyParameterizedAttributeValue(element, attribute as CFString, parameter, &out) == .success else { return nil }
@@ -449,8 +405,6 @@ enum AX {
         markerRange(parameterized(element, "AXLineTextMarkerRangeForTextMarker", marker)).map { AXTextMarkerRangeCopyStartMarker($0) }
     }
 
-    /// The nearest editable element holding a page's caret: the page itself
-    /// when the whole page is editable, nil when the caret is in read-only text.
     static func editableAncestorAtCaret(in page: AXUIElement) -> AXUIElement? {
         guard let range = selectedMarkerRange(page) else { return nil }
         let start = AXTextMarkerRangeCopyStartMarker(range)
@@ -458,8 +412,6 @@ enum AX {
         return element(raw as! AXUIElement, "AXEditableAncestor")
     }
 
-    /// The last run of text inside a field, depth first, with its frame:
-    /// where its text ends on screen when nothing reports the caret.
     static func lastTextRun(in field: AXUIElement) -> (text: String, frame: CGRect)? {
         var found: (text: String, frame: CGRect)?
         var visited = 0
@@ -483,9 +435,6 @@ enum AX {
         return element(app, kAXFocusedWindowAttribute).flatMap { string($0, kAXTitleAttribute) }
     }
 
-    /// Static text and other fields' text in a window: what the person is
-    /// looking at while they type. Bounded in nodes, depth, characters and
-    /// time, and never a password field's.
     static func visibleText(in window: AXUIElement, skipping focused: AXUIElement, limit: Int) -> String {
         let deadline = EverywhereMain.clock + 0.06
         var pieces: [String] = []

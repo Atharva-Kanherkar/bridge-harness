@@ -1,17 +1,3 @@
-//! Saved memories that are not worth keeping, and the one click that clears
-//! them.
-//!
-//! A pin is the person's own words, so a dream may not touch it and nothing
-//! retires it while chats keep reading it. That also protects the pins that
-//! were never their words: "Remember this" once saved an agent's whole reply,
-//! so status updates sit at the top of every packet. Only the person can clear
-//! those, and this module finds them.
-//!
-//! Both tests are exact enough to need no model. An agent reply is a pin that
-//! equals a message an agent wrote in the pin's own chat, and a repeat is what
-//! [`memory_similarity::near_duplicate`] already calls one claim. Nothing here
-//! acts alone: it suggests, and [`clean_up`] carries out what the person chose.
-
 use std::collections::{BTreeSet, HashSet};
 
 use bridge_protocol::messages::{
@@ -24,22 +10,17 @@ use crate::{memory_dream, memory_ledger, memory_similarity, BridgeError};
 
 pub const REASON_AGENT_REPLY: &str = "agent_reply";
 pub const REASON_DUPLICATE: &str = "duplicate";
-/// The `run_id` of a hold the person asked for here, rather than by an undo.
 pub(crate) const HOLD_KEPT: &str = "kept";
 const PROVENANCE_PIN: &str = "user_explicit";
-/// Active records compared at most. A repeat is found by comparing pairs.
 const MAX_COMPARED: i64 = 600;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Suggestion {
     pub record: MemoryRecord,
     pub reason: &'static str,
-    /// The memory that stays, for a repeat.
     pub duplicate_of: Option<String>,
 }
 
-/// Whether a pin is an agent's message rather than the person's words: the
-/// same text, in full, as one an agent wrote in the chat the pin came from.
 fn is_agent_reply(db: &Connection, record: &MemoryRecord) -> Result<bool, BridgeError> {
     if record.provenance != PROVENANCE_PIN {
         return Ok(false);
@@ -58,8 +39,6 @@ fn is_agent_reply(db: &Connection, record: &MemoryRecord) -> Result<bool, Bridge
     Ok(found.is_some())
 }
 
-/// Active memories this Mac wrote for the person alone and that nobody asked
-/// to keep, the ones a person saved first and then the oldest.
 fn candidates(db: &Connection) -> Result<Vec<MemoryRecord>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT id FROM memory_records
@@ -78,15 +57,11 @@ fn candidates(db: &Connection) -> Result<Vec<MemoryRecord>, BridgeError> {
     Ok(records)
 }
 
-/// Everything that repeats a record before it. `records` arrive with the ones
-/// that should stay first.
 fn duplicates(records: Vec<MemoryRecord>) -> Vec<Suggestion> {
     let mut stays: Vec<(MemoryRecord, BTreeSet<String>)> = Vec::new();
     let mut found = Vec::new();
     for record in records {
         let terms = memory_similarity::terms(&record.body);
-        // The overlap is a cheap half of `near_duplicate`, so most pairs never
-        // reach the rest. The same text in other words' order still does.
         let repeats = stays.iter().find(|(kept, kept_terms)| {
             (terms == *kept_terms
                 || memory_similarity::jaccard_bps(&terms, kept_terms) >= memory_similarity::NEAR_DUPLICATE_BPS)
@@ -103,7 +78,6 @@ fn duplicates(records: Vec<MemoryRecord>) -> Vec<Suggestion> {
     found
 }
 
-/// What the person could clear, agent replies first.
 pub fn suggestions(db: &Connection) -> Result<Vec<Suggestion>, BridgeError> {
     let mut replies = Vec::new();
     let mut rest = Vec::new();
@@ -118,7 +92,6 @@ pub fn suggestions(db: &Connection) -> Result<Vec<Suggestion>, BridgeError> {
     Ok(replies)
 }
 
-/// Ids of the agent replies, which no topic should be built around.
 pub(crate) fn agent_replies(db: &Connection) -> Result<HashSet<String>, BridgeError> {
     let mut ids = HashSet::new();
     for record in candidates(db)? {
@@ -137,12 +110,6 @@ fn clean(ids: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Carry out what the person chose: `retire` moves a suggestion to Retired,
-/// where it can be restored, and `keep` holds it so nothing asks again.
-///
-/// The suggestions are read again inside the transaction. A memory edited,
-/// forgotten or left as the only copy since the person looked is refused
-/// instead of cleared.
 pub fn clean_up(
     db: &Connection,
     retire: &[String],
@@ -224,7 +191,6 @@ mod tests {
         .unwrap();
     }
 
-    /// An active memory with full control over what makes it a suggestion.
     fn memory(db: &Connection, id: &str, body: &str, provenance: &str, session: Option<&str>, day: u32) {
         db.execute(
             "INSERT INTO memory_records(id,scope_key,kind,body,provenance,status,source_session_id,valid_from,created_at,updated_at)

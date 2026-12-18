@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "PromptTargetChoice": {
-      "description": "Which compiled prompt stack a Prompt Studio method operates on. Wire values equal the storage keys the core prompt model uses.",
       "enum": [
         "orchestrator",
         "worker:research",

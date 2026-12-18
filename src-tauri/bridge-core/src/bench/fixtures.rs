@@ -1,5 +1,3 @@
-//! Shared test data.
-
 #[cfg(test)]
 use bridge_protocol::messages::{self as wire, BenchFamily, BenchModel, BenchOutcomeSource, BenchPhase, BenchTier, BenchVerdict};
 use rusqlite::{params, Connection};
@@ -42,7 +40,6 @@ pub fn task(id: &str, session: &str) -> Task {
     }
 }
 
-/// A result as the store would return it.
 pub fn result(id: &str, verdict: Option<BenchVerdict>, tier: Option<BenchTier>, cost: u64) -> wire::BenchResult {
     wire::BenchResult {
         task: task(id, "s").to_wire(),
@@ -66,7 +63,6 @@ pub fn result(id: &str, verdict: Option<BenchVerdict>, tier: Option<BenchTier>, 
     }
 }
 
-/// A scratch repository with one commit on `main`.
 pub struct Repo {
     dir: tempfile::TempDir,
     clock: std::cell::Cell<i64>,
@@ -91,7 +87,6 @@ impl Repo {
         std::fs::write(path, text).unwrap();
     }
 
-    /// Move the commit clock on, in seconds.
     pub fn wait(&self, seconds: i64) {
         self.clock.set(self.clock.get() + seconds);
     }
@@ -116,7 +111,6 @@ impl Repo {
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
     }
 
-    /// Commit everything, a minute after the last commit.
     pub fn commit(&self, subject: &str) -> String {
         self.wait(60);
         self.git(&["add", "-A"]);
@@ -124,15 +118,12 @@ impl Repo {
         self.git(&["rev-parse", "HEAD"])
     }
 
-    /// Squash `branch` onto main the way GitHub does. Returns the commit.
     pub fn squash(&self, branch: &str, subject: &str) -> String {
         self.git(&["checkout", "-q", "main"]);
         self.git(&["merge", "-q", "--squash", branch]);
         self.commit(subject)
     }
 }
-
-// Scripted models.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -154,25 +145,18 @@ pub fn says(text: &str) -> NormalizedEvent {
     NormalizedEvent { role: Some("assistant".into()), item_id: Some("m".into()), text: Some(text.into()), ..event("message.completed", json!({})) }
 }
 
-/// One Codex usage report.
 pub fn used(input: u64, output: u64) -> NormalizedEvent {
     event("usage.updated", json!({"usage": {"input_tokens": input, "output_tokens": output}}))
 }
 
-/// What a scripted agent does with a message: work in its folder, then
-/// report. The number counts its turns from 0.
 pub type Act = dyn Fn(&Path, usize, &str) -> Vec<NormalizedEvent> + Send + Sync;
-/// What an advisor answers. Told its instructions, its turn and the message.
 pub type Advise = dyn Fn(&str, usize, &str) -> String + Send + Sync;
 
 pub struct Scripted {
     pub act: Arc<Act>,
     pub advise: Arc<Advise>,
-    /// Every message an agent or an advisor was sent.
     pub heard: Arc<Mutex<Vec<String>>>,
-    /// Folders agents worked in.
     pub folders: Arc<Mutex<Vec<PathBuf>>>,
-    /// `true` once per session that was told to stop.
     pub stopped: Arc<Mutex<Vec<bool>>>,
     pub installed: Vec<AdapterDescriptor>,
 }
@@ -194,7 +178,6 @@ impl Scripted {
     }
 }
 
-/// An advisor that has nothing to add and accepts everything.
 pub fn agreeable(instructions: &str, _turn: usize, _message: &str) -> String {
     if instructions.starts_with("You compare") {
         json!({"verdict": "accept", "reasons": ["It does what was asked."]}).to_string()
@@ -234,8 +217,6 @@ impl Session for Playing {
         Ok(())
     }
 
-    /// One event at a time, and nothing once they run out: an agent that
-    /// never reports `turn.completed` is still at work.
     fn next(&mut self, wait: Duration) -> Next {
         match self.waiting.pop_front() {
             Some(event) if event.kind == "process.ended" => Next::Ended,
@@ -291,8 +272,6 @@ impl Harnesses for Scripted {
     }
 }
 
-/// Whether this machine can isolate a replay. CI images without Landlock
-/// cannot, and Bridge refuses to benchmark there.
 pub fn can_isolate() -> bool {
     let root = tempfile::tempdir().unwrap();
     crate::worker_sandbox::ReadOnlySandbox::replay(&root.path().join("probe"), &[])
@@ -300,7 +279,6 @@ pub fn can_isolate() -> bool {
         .is_ok_and(|mut command| command.args(["-c", "exit 0"]).status().is_ok_and(|status| status.success()))
 }
 
-/// A task that starts at `start` and was accepted as `reference`.
 pub fn task_in(repo: &Repo, start: &str, reference: &str, messages: &[&str]) -> Task {
     Task {
         repository: repo.path().to_string_lossy().into_owned(),
@@ -311,8 +289,6 @@ pub fn task_in(repo: &Repo, start: &str, reference: &str, messages: &[&str]) -> 
     }
 }
 
-/// A repository where `double(2)` is wrong, and the accepted fix with its
-/// test. Returns the repository, the start and the fix.
 pub fn broken_double() -> (Repo, String, String) {
     let repo = Repo::new();
     repo.write("package.json", "{\"name\":\"demo\",\"type\":\"module\",\"scripts\":{\"test\":\"node --test\"}}\n");

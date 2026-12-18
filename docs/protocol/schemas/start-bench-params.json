@@ -5,7 +5,6 @@
   "definitions": {
     "BenchModel": {
       "additionalProperties": false,
-      "description": "A harness and the model it runs.",
       "properties": {
         "harness": {
           "type": "string"
@@ -21,35 +20,16 @@
       "type": "object"
     },
     "BenchTier": {
-      "description": "What the verdict rests on, weakest first.",
-      "oneOf": [
-        {
-          "description": "The repository's own checks for the changed files.",
-          "enum": [
-            "checks"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Test files from the accepted change, run on the replay.",
-          "enum": [
-            "hidden_tests"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A model of another family compared the replay with the accepted change.",
-          "enum": [
-            "reference_review"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "checks",
+        "hidden_tests",
+        "reference_review"
+      ],
+      "type": "string"
     }
   },
   "properties": {
     "budgetCents": {
-      "description": "The run stops when its spend reaches this, in US cents.",
       "format": "uint32",
       "minimum": 0.0,
       "type": "integer"
@@ -73,8 +53,7 @@
           "type": "null"
         }
       ],
-      "default": null,
-      "description": "Who reviews the results. Must be of another model family. Bridge picks one when absent."
+      "default": null
     },
     "model": {
       "type": "string"
@@ -87,7 +66,6 @@
     },
     "tiers": {
       "default": null,
-      "description": "Every tier when absent.",
       "items": {
         "$ref": "#/definitions/BenchTier"
       },

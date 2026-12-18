@@ -75,7 +75,6 @@ fn compaction_becomes_one_boundary_carrying_the_summary() {
         json!({"type":"system","subtype":"compact_boundary","uuid":"c1","timestamp":"2026-11-01T11:00:00Z","content":"Conversation compacted","compactMetadata":{"trigger":"auto","preTokens":180000}}),
         json!({"type":"user","uuid":"s1","timestamp":"2026-11-01T11:00:01Z","isCompactSummary":true,"isVisibleInTranscriptOnly":true,"message":{"role":"user","content":"This session is being continued. Summary: fixed auth."}}),
         user("u2", "2026-11-01T11:01:00Z", json!("carry on")),
-        // A summary with no boundary before it still becomes a boundary.
         json!({"type":"user","uuid":"s2","timestamp":"2026-11-01T12:00:01Z","isCompactSummary":true,"message":{"role":"user","content":[{"type":"text","text":"Second summary"}]}}),
     ]);
     let parsed = read_transcript(&path, "k", "label").unwrap();
@@ -216,8 +215,6 @@ fn a_huge_single_line_is_skipped_without_reading_it_into_one_string() {
 
 proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig { cases: 200, ..Default::default() })]
-    /// Fuzz: arbitrary bytes, arbitrary JSON values and mutated real-shaped
-    /// records never panic the reader, and every entry it emits is well formed.
     #[test]
     fn arbitrary_lines_never_panic(
         lines in proptest::collection::vec(
@@ -257,8 +254,6 @@ proptest::proptest! {
     }
 }
 
-/// Reads every transcript on this machine and prints aggregate numbers only.
-/// `BRIDGE_IMPORT_SWEEP=~/.claude/projects cargo test -p bridge-core --lib real_store_sweep -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn real_store_sweep() {
@@ -309,7 +304,6 @@ fn real_store_sweep() {
         let lowered = import_bundle::lower(&import_bundle::resolve(vec![bundle]).unwrap());
         lowered_candidates += lowered.candidates.len();
         excluded_total += lowered.excluded.iter().map(|item| u64::from(item.count)).sum::<u64>();
-        // Write every 40th session for real, to prove the forest accepts real payloads.
         if index % 40 == 0 && !lowered.candidates.is_empty() {
             let normalized: Vec<_> = lowered.candidates.iter().map(|candidate| crate::external_import::NormalizedImportCandidate { candidate: candidate.clone(), deterministic_bridge_id: candidate.candidate_id.clone() }).collect();
             let plan = crate::external_import::ImportPlan { selected_candidate_ids: lowered.candidates.iter().map(|c| c.candidate_id.clone()).collect(), conflict_policy: crate::external_import::ConflictPolicy::ImportAlongside, setup_activation_policy: crate::external_import::SetupActivationPolicy::Disabled, memory_scope: None, dry_run: false, created_at: "2026-11-17T00:00:00Z".into() };
@@ -331,7 +325,6 @@ fn real_store_sweep() {
     assert_eq!(commit_errors, 0);
 }
 
-/// Peak resident memory of this process, in bytes.
 fn peak_rss_bytes() -> u64 {
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
@@ -339,8 +332,6 @@ fn peak_rss_bytes() -> u64 {
     if cfg!(target_os = "macos") { raw } else { raw * 1024 }
 }
 
-/// Run in a child process by `discarding_a_line_never_holds_more_than_one_buffer`,
-/// so no other test's allocations share the measurement.
 #[test]
 #[ignore]
 fn oversized_line_child() {
@@ -358,7 +349,6 @@ fn discarding_a_line_never_holds_more_than_one_buffer() {
     let path = dir.path().join("projects/p/huge-line.jsonl");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     {
-        // One 256 MiB line with no newline in it, then one ordinary record.
         let mut file = File::create(&path).unwrap();
         let chunk = vec![b'a'; 4 * 1024 * 1024];
         for _ in 0..64 {
@@ -374,16 +364,12 @@ fn discarding_a_line_never_holds_more_than_one_buffer() {
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
-    // The harness prints "test … " before the test runs, so the figure can
-    // share that line.
     let growth: u64 = stdout
         .split("PEAK_GROWTH=")
         .nth(1)
         .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
         .and_then(|digits| digits.parse().ok())
         .expect("the child reports its peak");
-    // The 64 MiB line buffer is the only allowance; keeping the rest of the
-    // line would add another 192 MiB.
     assert!(growth < 128 * 1024 * 1024, "peak grew by {} MiB", growth / 1024 / 1024);
 }
 
@@ -452,7 +438,6 @@ fn files_without_a_session_id_never_merge() {
 
 #[test]
 fn an_inline_child_is_kept_when_its_file_is_unreadable_or_shorter() {
-    // The separate file is too big to read: the inline copy is kept.
     let dir = tempfile::tempdir().unwrap();
     let main = main_with_inline_sidechain(dir.path());
     let file = dir.path().join("projects/p/sess-1/subagents/agent-abc.jsonl");
@@ -463,7 +448,6 @@ fn an_inline_child_is_kept_when_its_file_is_unreadable_or_shorter() {
     assert_eq!(read.chats[1].chat.entries.len(), 2, "the inline answer survives");
     assert_eq!(read.failures.len(), 1, "the unreadable file is still reported");
 
-    // The separate file holds only the prompt: the longer inline copy wins.
     let dir = tempfile::tempdir().unwrap();
     let main = main_with_inline_sidechain(dir.path());
     write_lines(&dir.path().join("projects/p/sess-1/subagents/agent-abc.jsonl"), &[

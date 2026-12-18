@@ -11,15 +11,8 @@ import { GhostButton, StatusPill } from "./settings/kit";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { usePrefersReducedMotion } from "../motion";
 
-// "Move to Bridge": every tool found on this Mac in its own section, with its
-// mark, what it holds, and its own Import button. A tool's import runs in
-// Bridge's own process, a small batch at a time, and its progress and its last
-// result show in its own section; the page can close while it works, and
-// Bridge says when it is done. One import runs at a time.
-
 const ERRORS_SHOWN = 5;
 
-/** The marks Bridge draws for a tool; the others get their initial. */
 const TOOL_MARKS: Record<string, string> = { claude_code: "claude", codex: "codex", opencode: "opencode" };
 
 export function MoveToBridge({ onError }: { onError: (message: string) => void }) {
@@ -35,8 +28,6 @@ export function MoveToBridge({ onError }: { onError: (message: string) => void }
     bridgeApi.detectImportSources()
       .then(found => { if (!cancelled) setSources(found.sources); })
       .catch(error => { if (!cancelled) { setSources([]); report(error, "Couldn't look for other tools on this Mac."); } });
-    // The page may open in the middle of an import, or after earlier ones:
-    // each tool's section shows its own latest.
     bridgeApi.importStatus()
       .then(status => {
         if (cancelled) return;
@@ -83,7 +74,6 @@ function ToolMark({ tool, label }: { tool: string; label: string }) {
   </span>;
 }
 
-/** One tool: its mark, what it holds, its Import button, and its own import. */
 function ToolSection({ source, job, starting, otherRunning, onImport }: {
   source: DetectedImportSource;
   job?: ImportJob;
@@ -114,9 +104,7 @@ function ToolSection({ source, job, starting, otherRunning, onImport }: {
   </section>;
 }
 
-/** A number that glides to its new value instead of jumping. */
 function useGliding(target: number): number {
-  // Reduced motion (or no frames to draw on) shows the target as it is.
   const instant = usePrefersReducedMotion() || typeof requestAnimationFrame !== "function";
   const [shown, setShown] = useState(target);
   const from = useRef(target);
@@ -139,7 +127,6 @@ function useGliding(target: number): number {
   return instant ? target : shown;
 }
 
-/** The clock, once a second, so the time left keeps moving between batches. */
 function useNow(): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -148,7 +135,6 @@ function useNow(): number {
   }, []);
   return now;
 }
-
 
 function ImportProgress({ job }: { job: ImportJob }) {
   const counting = job.total === 0;
@@ -195,7 +181,6 @@ function Stat({ label, children }: { label: string; children: ReactNode }) {
 
 function ImportSummary({ job }: { job: ImportJob }) {
   const failed = job.status === "failed";
-  // One plain sentence per problem; the same sentence twice says nothing new.
   const errors = [...new Set((job.errors ?? []).map(error => friendlyError(error, "Part of the import didn't come over.")))];
   const warnings = [...new Set(job.warnings ?? [])];
   const notCarried = job.notCarried ?? [];

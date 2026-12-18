@@ -21,7 +21,6 @@ import {
 
 let key: SigningKey;
 let unique = 0;
-/** Storage is shared within a file, so every test uses its own people and devices. */
 const next = (prefix: string) => `${prefix}_${(unique += 1).toString().padStart(4, "0")}`;
 const person = () => next("user");
 const device = () => next("dev_api");
@@ -42,11 +41,9 @@ afterEach(() => {
 
 const NOW = "2026-11-29T00:00:00.000Z";
 
-/** The same 404 a random owner id gets: nothing tells a non-member it exists. */
 const NOT_FOUND = { status: 404, body: { error: "not_found" } };
 const randomOwnerId = () => `own_${crypto.randomUUID().replace(/-/g, "")}`;
 
-/** The same person on a second Mac: its own device id and its own WorkOS session. */
 async function secondDevice(who: SignedIn): Promise<SignedIn> {
   const other = device();
   const sub = (await callJson<MeBody>("/v1/me", { token: who.token, device: who.device })).body.person.id;
@@ -61,7 +58,6 @@ async function secondDevice(who: SignedIn): Promise<SignedIn> {
   return { ...who, token, device: other };
 }
 
-/** About 60 KB of UTF-8; the arrows make the string two bytes per character in V8. */
 const bigPayload = (i: number) => ({ i, text: "→".repeat(200) + "a".repeat(60 * 1024 - 700) });
 
 function base64Url(text: string): string {
@@ -192,7 +188,6 @@ describe("last_seen_at", () => {
     expect(refreshed).not.toBe(old);
     expect(Date.now() - Date.parse(refreshed ?? "")).toBeLessThan(60_000);
 
-    // A recent value is left alone: no write on every request.
     const recent = new Date(Date.now() - 60_000).toISOString();
     await env.DB.prepare("UPDATE devices SET last_seen_at = ?2 WHERE id = ?1").bind(who.device, recent).run();
     await call("/v1/devices", { token: who.token, device: who.device });
@@ -251,7 +246,6 @@ describe("devices", () => {
     expect(revoked.status).toBe(200);
     expect(revoked.body.device.revoked_at).toEqual(expect.any(String));
 
-    // Their own revoked device is told why, not just refused.
     const revokedAnswer = { status: 401, body: { error: "device_revoked" } };
     expect(await callJson("/v1/me", { token: who.token, device: who.device })).toEqual(revokedAnswer);
     expect(await callJson("/v1/devices", { token: who.token, device: who.device })).toEqual(revokedAnswer);
@@ -266,7 +260,6 @@ describe("devices", () => {
       }),
     ).toEqual(revokedAnswer);
 
-    // Even a session that still works cannot bring the revoked id back.
     expect(
       await callJson("/v1/devices", {
         method: "POST",
@@ -276,7 +269,6 @@ describe("devices", () => {
       }),
     ).toEqual(revokedAnswer);
 
-    // Revoking twice is fine and keeps the first timestamp.
     const again = await callJson<{ device: { revoked_at: string } }>(`/v1/devices/${who.device}`, {
       method: "DELETE",
       token: other.token,
@@ -284,13 +276,11 @@ describe("devices", () => {
     });
     expect(again.body.device.revoked_at).toBe(revoked.body.device.revoked_at);
 
-    // The list keeps it, marked revoked.
     const list = await callJson<{ devices: { id: string; revoked_at: string | null }[] }>(
       "/v1/devices",
       { token: other.token, device: other.device },
     );
     expect(list.body.devices.find((d) => d.id === who.device)?.revoked_at).toEqual(expect.any(String));
-    // Its records are untouched.
     const records = await pull(other);
     expect(records.body.records.map((r) => r.id)).toEqual(["before_revoke"]);
   });
@@ -318,7 +308,6 @@ describe("devices", () => {
     ).toEqual(revokedAnswer);
     expect(await pull({ ...who, device: fresh })).toEqual(revokedAnswer);
     expect(await count("devices", "id = ?1", fresh)).toBe(0);
-    // The other Mac's session is untouched.
     expect((await pull(other)).status).toBe(200);
   });
 
@@ -404,7 +393,6 @@ describe("push and pull", () => {
     expect(pulled.body.records.every((r) => r.updated_by_device === mac1.device)).toBe(true);
     expect(pulled.body).toMatchObject({ next_after: 3, has_more: false });
 
-    // Pulling after the cursor returns nothing new.
     const after = await pull(mac2, "?after=3");
     expect(after.body).toEqual({ records: [], next_after: 3, has_more: false });
   });
@@ -454,7 +442,6 @@ describe("push and pull", () => {
       deleted_at: expect.any(String),
       payload: null,
     });
-    // The tombstone's rev revives it.
     const revived = await push(mac2, [change({ id: "gone", base_rev: 2, payload: { v: 3 } })]);
     expect(revived.body.results[0]).toMatchObject({ status: "applied", rev: 3 });
   });
@@ -476,10 +463,9 @@ describe("push and pull", () => {
 
   it("refuses an oversize payload and accepts one exactly at the limit", async () => {
     const who = await signIn(key, person(), device());
-    // {"blob":"…"} is 11 bytes of envelope around the string.
     const atLimit = { blob: "a".repeat(64 * 1024 - 11) };
     const overLimit = { blob: "a".repeat(64 * 1024 - 10) };
-    const multiByte = { blob: "é".repeat(40 * 1024) }; // 80 KB in UTF-8, 40 K characters
+    const multiByte = { blob: "é".repeat(40 * 1024) };
     const response = await push(who, [
       change({ id: "at_limit", payload: atLimit }),
       change({ id: "over_limit", payload: overLimit }),
@@ -643,7 +629,6 @@ describe("tenancy", () => {
       env.DB.prepare(
         "INSERT INTO owners (id, kind, name, org_id, parent_owner_id, created_at) VALUES (?1, 'team', 'Store 12', ?2, ?3, ?4)",
       ).bind(team, orgId, orgOwner, NOW),
-      // A team membership without the organization membership rule 3 requires.
       env.DB.prepare(
         "INSERT INTO memberships (owner_id, person_id, role, source, created_at) VALUES (?1, ?2, 'member', 'manual', ?3)",
       ).bind(team, sub, NOW),
@@ -661,12 +646,10 @@ describe("tenancy", () => {
     expect(me.body.owners.map((o) => o.id).toSorted()).toEqual([ana.ownerId, orgOwner, team].toSorted());
     expect((await pull(ana, "", team)).status).toBe(200);
 
-    // A plain member reads a team and does not write to it.
     expect(await push(ana, [change({ id: "team_rule" })], team)).toEqual({
       status: 403,
       body: { error: "role_required" },
     });
-    // Only a personal owner can be deleted through this route.
     expect(
       await callJson(`/v1/owners/${team}`, { method: "DELETE", token: ana.token, device: ana.device }),
     ).toEqual({ status: 403, body: { error: "not_personal" } });
@@ -695,7 +678,6 @@ describe("DELETE /v1/owners/{id}", () => {
       member(orgOwner),
       member(managed),
     ]);
-    // Seed a record straight into the store.
     const stub = env.OWNER_STORE.get(env.OWNER_STORE.idFromName(managed));
     await stub.push({ personId: sub, deviceId: who.device, audit: null }, [change({ id: "kept" })]);
 
@@ -734,7 +716,6 @@ describe("DELETE /v1/owners/{id}", () => {
     expect(await count("memberships", "owner_id = ?1", mac1.ownerId)).toBe(0);
     expect(await count("owners", "id = ?1 AND deleted_at IS NOT NULL", mac1.ownerId)).toBe(1);
 
-    // The person and both devices stay; the next /me starts a fresh owner.
     const me = await callJson<MeBody>("/v1/me", { token: mac1.token, device: mac1.device });
     expect(me.body.devices.map((d) => d.id).toSorted()).toEqual([mac1.device, mac2.device].toSorted());
     expect(me.body.owners).toHaveLength(1);
@@ -758,13 +739,11 @@ describe("DELETE /v1/owners/{id}", () => {
     expect(personal).toHaveLength(1);
     const ownerId = personal[0]?.id ?? "";
     expect(ownerId).not.toBe(mac1.ownerId);
-    // The same device pushes again from rev 0, and the record starts over.
     const again = await push({ ...mac1, ownerId }, [change({ id: "a" })]);
     expect(again.status).toBe(200);
     expect(again.body.results[0]).toMatchObject({ status: "applied", rev: 1, seq: 1 });
     const pulled = await pull({ ...mac1, ownerId });
     expect(pulled.body.records.map((r) => r.id)).toEqual(["a"]);
-    // A second /me does not make yet another owner.
     const twice = await callJson<MeBody>("/v1/me", { token: mac1.token, device: mac1.device });
     expect(twice.body.owners.map((owner) => owner.id)).toEqual([ownerId]);
   });

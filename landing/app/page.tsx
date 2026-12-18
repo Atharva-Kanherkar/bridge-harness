@@ -29,7 +29,6 @@ export default function Home() {
 
         <div className="relative w-full px-4 pb-16 pt-10 sm:px-6 sm:pb-20 sm:pt-14">
           <div className="mx-auto w-full max-w-[780px] text-center">
-            {/* omarchy.org's bordered announcement line. Claims only what ships: theme and font sync. */}
             <p
               style={{ "--i": 0 } as React.CSSProperties}
               className="enter mb-7 hidden items-center gap-2 border border-border-card px-3 py-1.5 font-mono text-[12px] text-muted-foreground omarchy:inline-flex"

@@ -1,14 +1,3 @@
-//! Bridge Factory: the owner-scoped control plane that turns a goal into
-//! shipped work. See `testing/feat-factory-p1-core.md`.
-//!
-//! Models propose and Rust decides. `machine` is the pure reducer that owns
-//! every run state change, `policy_merge` the precedence lattice that caps a
-//! run's autonomy, `blueprint` the strict parser for what agents propose,
-//! `store` the owner-scoped tables with their outbox and audit chain, and
-//! `canonical` the hashing they share. This module is the service the hosts
-//! call: it resolves whose rows a call touches, maps the wire types, and
-//! drains the outbox.
-
 pub mod admission;
 pub mod blueprint;
 pub mod canonical;
@@ -41,28 +30,15 @@ use crate::BridgeError;
 use machine::{Actor, RunCommand};
 use store::{FactoryError, OutboxItem, OutboxStatus, OwnerScope};
 
-/// The owner of a person's solo runs while no Bridge account is signed in.
 pub const LOCAL_PERSONAL_OWNER: &str = "local:person";
-/// The person id used for a signed-out person.
 pub const LOCAL_PERSON: &str = "local";
 const OUTBOX_LEASE_SECONDS: i64 = 60;
 const OUTBOX_BATCH: usize = 32;
-/// Batches one drain takes before yielding, so a backlog drains without one
-/// pass holding the worker forever.
 const OUTBOX_MAX_BATCHES: usize = 16;
-/// How long an idle worker waits before looking for rows whose lease ran out.
 const OUTBOX_POLL_SECONDS: u64 = 5;
-/// How long finished rows are kept before they are pruned.
 const OUTBOX_KEEP_DONE_DAYS: i64 = 7;
-/// The Notes actor a materialized revision is written as.
 const NOTES_ACTOR: &str = "agent:factory";
 
-/// Whose rows a person's solo runs are: the personal owner Bridge Cloud gave
-/// the signed-in person (its organization when the company manages them),
-/// or [`LOCAL_PERSONAL_OWNER`] with no organization while signed out. A
-/// signed-in person whose personal owner has not synced yet gets
-/// `owner_pending` rather than the signed-out owner, so their runs never land
-/// where another account would see them.
 pub fn personal_scope(db: &Connection) -> Result<(OwnerScope, Actor), FactoryError> {
     let Some(user) = crate::bridge_account::stored_user(db)? else {
         return Ok((OwnerScope::new(LOCAL_PERSONAL_OWNER, None), Actor::Person(LOCAL_PERSON.into())));
@@ -78,9 +54,6 @@ fn lock(core: &BridgeCore) -> crate::runtime::DbGuard<'_> {
     core.db.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Run `body` with the database and the caller's personal scope, then wake
-/// the outbox worker. The worker performs the change's side effects on its
-/// own thread, so a call never waits on them.
 fn with_personal<T>(
     core: &BridgeCore,
     body: impl FnOnce(&Connection, &OwnerScope, &Actor) -> Result<T, FactoryError>,
@@ -90,7 +63,6 @@ fn with_personal<T>(
         let (scope, actor) = personal_scope(&db)?;
         body(&db, &scope, &actor)
     };
-    // A refusal is audited and may queue nothing, but waking costs one read.
     core.factory_outbox.wake();
     result
 }
@@ -135,8 +107,6 @@ pub fn read_initiative(
     })
 }
 
-/// Start a solo run under the platform policy. Organization, team and repo
-/// layers join the merge when those policies exist.
 pub fn start_run(core: &BridgeCore, params: &wire::RunStartParams) -> Result<wire::FactoryRunResult, FactoryError> {
     with_personal(core, |db, scope, actor| {
         let request = store::StartRun {
@@ -164,9 +134,6 @@ pub fn read_run(core: &BridgeCore, params: &wire::RunGetParams) -> Result<wire::
     })
 }
 
-/// `factory/sandbox_preflight`: each sandbox provider's readiness and, with
-/// a `runId`, whether that run may use it. Nothing is audited. The run is
-/// read under the database lock; the engine is asked after it is released.
 pub fn sandbox_preflight(core: &BridgeCore, params: &wire::SandboxPreflightParams) -> Result<wire::SandboxPreflightResult, FactoryError> {
     let record = match &params.run_id {
         Some(run_id) => Some(read_personal(core, |db, scope| require(store::get_run_record(db, scope, run_id)?, "run"))?),
@@ -231,9 +198,6 @@ pub fn resolve_decision(
     })
 }
 
-/// Record an agent's reply on one of the person's runs: a prototype take or
-/// a Blueprint, whichever `kind` names. Prose without the one fenced block
-/// is refused and audited; it never moves the run.
 pub fn record_agent_reply(
     core: &BridgeCore,
     run_id: &str,
@@ -250,20 +214,11 @@ pub fn record_agent_reply(
     })
 }
 
-// ---------------------------------------------------------------------------
-// Outbox worker
-
-/// The side effects the outbox performs. Each must be safe to repeat for the
-/// same row: the outbox delivers at least once.
 pub trait OutboxEffects {
     fn run_changed(&self, changed: wire::FactoryRunChanged);
     fn decision_created(&self, created: wire::FactoryDecisionCreated);
-    /// The Notes page carrying `tag`, if one exists.
     fn find_note(&self, tag: &str) -> Result<Option<String>, BridgeError>;
-    /// Create a Notes page carrying `tag`; returns its id.
     fn create_note(&self, title: &str, markdown: &str, tag: &str) -> Result<String, BridgeError>;
-    /// Remove a page this worker created but could not record, because its
-    /// claim was taken over or another attempt recorded a page first.
     fn discard_note(&self, page_id: &str) -> Result<(), BridgeError>;
 }
 
@@ -303,13 +258,10 @@ impl OutboxEffects for CoreEffects<'_> {
     }
 }
 
-/// The tag that marks a revision's Notes page, so a retry finds the page a
-/// crashed attempt already made instead of making a second one.
 pub fn note_tag(revision_id: &str) -> String {
     format!("factory-revision-{}", revision_id.to_lowercase())
 }
 
-/// A page title from a revision's Markdown heading, at most 80 characters.
 pub fn note_title(markdown: &str) -> String {
     let line = markdown.lines().next().unwrap_or_default();
     let heading = line.trim_start_matches('#').trim().replace("\\#", "#");
@@ -328,8 +280,6 @@ fn payload_str<'a>(payload: &'a Value, field: &str) -> Result<&'a str, FactoryEr
         .ok_or_else(|| FactoryError::Invalid(format!("outbox payload has no {field}")))
 }
 
-/// Perform one claimed row's side effect as `worker`. Idempotent per row,
-/// and fenced: a worker whose claim was taken over records nothing.
 pub fn handle_outbox_item<D: Deref<Target = Connection>>(
     lock: &dyn Fn() -> D,
     effects: &dyn OutboxEffects,
@@ -371,8 +321,6 @@ pub fn handle_outbox_item<D: Deref<Target = Connection>>(
             };
             let fence = store::OutboxFence { item_id: &item.id, worker, attempt: item.attempts };
             let recorded = store::set_revision_note(&lock(), &scope, &revision.id, &page, fence);
-            // A page this attempt made that did not end up on record is an
-            // orphan: the claim moved on, or an earlier attempt won.
             if created && !recorded.as_ref().is_ok_and(|kept| *kept == page) {
                 effects.discard_note(&page)?;
             }
@@ -382,20 +330,14 @@ pub fn handle_outbox_item<D: Deref<Target = Connection>>(
     }
 }
 
-/// What one drain did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DrainReport {
     pub done: usize,
     pub retried: usize,
     pub dead: usize,
-    /// Rows whose lease was taken over while this worker ran them.
     pub lost: usize,
 }
 
-/// Claim due rows as `worker`, perform each, and ack or retry it, batch
-/// after batch until none are due. The lock is never held while an effect
-/// runs, and each ack or retry is stamped when it happens, so a slow effect
-/// cannot shorten the next row's backoff.
 pub fn drain_outbox<D: Deref<Target = Connection>>(
     lock: &dyn Fn() -> D,
     effects: &dyn OutboxEffects,
@@ -446,14 +388,11 @@ fn settle<D: Deref<Target = Connection>>(
     }
 }
 
-/// This process's outbox worker id. A restarted daemon gets a new one, so
-/// its claims never pass the fence of the process that died.
 pub fn worker_id() -> &'static str {
     static ID: OnceLock<String> = OnceLock::new();
     ID.get_or_init(|| format!("outbox:{}:{}", std::process::id(), uuid::Uuid::now_v7()))
 }
 
-/// Drain the outbox for `core` once.
 pub fn drain(core: &BridgeCore) -> Result<DrainReport, FactoryError> {
     drain_outbox(&|| lock(core), &CoreEffects(core), worker_id(), &Utc::now)
 }
@@ -464,8 +403,6 @@ fn drain_logged(core: &BridgeCore) {
     }
 }
 
-/// Wakes the outbox worker: a change that queued a side effect calls
-/// [`wake`](Self::wake), and shutdown calls [`close`](Self::close).
 #[derive(Debug, Default)]
 pub struct OutboxSignal {
     state: Mutex<SignalState>,
@@ -484,13 +421,11 @@ impl OutboxSignal {
         self.changed.notify_all();
     }
 
-    /// Stop the worker after its current pass.
     pub fn close(&self) {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).closed = true;
         self.changed.notify_all();
     }
 
-    /// Wait for a wake or `timeout`. Returns `false` once closed.
     fn wait(&self, timeout: std::time::Duration) -> bool {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut state, _) = self
@@ -502,10 +437,6 @@ impl OutboxSignal {
     }
 }
 
-/// Drain the outbox now, whenever a change wakes the worker, and every few
-/// seconds otherwise, so rows left behind by a daemon that died are finished
-/// once their leases run out. Finished rows are pruned about hourly. Stops
-/// when the core's event bus closes or the signal is closed.
 pub fn start_outbox_maintenance(core: Arc<BridgeCore>) {
     let mut events = core.events.subscribe();
     std::thread::Builder::new()
@@ -524,7 +455,6 @@ pub fn start_outbox_maintenance(core: Arc<BridgeCore>) {
                 if !core.factory_outbox.wait(std::time::Duration::from_secs(OUTBOX_POLL_SECONDS)) {
                     break;
                 }
-                // Drop events seen meanwhile; stop once the bus is gone.
                 loop {
                     match events.poll() {
                         Ok(Some(_)) | Err(crate::events::ReceiveError::Lagged(_)) => {}

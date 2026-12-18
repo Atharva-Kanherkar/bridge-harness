@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "properties": {
     "directory": {
-      "description": "Working directory whose OpenCode configuration to read; omitted uses the user-level configuration.",
       "type": [
         "string",
         "null"

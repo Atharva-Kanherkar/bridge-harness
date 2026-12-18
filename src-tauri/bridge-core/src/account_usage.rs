@@ -1,15 +1,3 @@
-//! Limits for the extra accounts in Settings, beside the user's own login.
-//!
-//! Each account is read the way a chat on it runs: the provider's own
-//! collector, launched with the account's folder ([`provider_accounts`]) and
-//! none of the inherited credentials that would outrank it. Readings are cached
-//! next to the default ones under `<provider>:account:<id>`, the same id the
-//! account's sign-in terminal uses, so an account and its limits never share a
-//! row with the user's own login.
-//!
-//! Local token history has no account dimension, so an account row reports
-//! limits only; the device ledger stays on the default row.
-
 use crate::{
     provider_accounts::{self, HostHomes, ProviderAccount},
     provider_usage::AccountUsage,
@@ -24,20 +12,13 @@ use std::{
     time::Instant,
 };
 
-/// Providers whose extra accounts have limits Bridge can show, in the order
-/// the default rows appear. Antigravity has no extra accounts: its limits come
-/// only from the person's own `agy` sign-in.
 const PROVIDERS: [MenuBarProvider; 4] =
     [MenuBarProvider::Codex, MenuBarProvider::Claude, MenuBarProvider::Cursor, MenuBarProvider::OpenCode];
 
-/// The cache row for one account. Matches the account's sign-in terminal id.
 pub(crate) fn cache_id(provider: &str, account: &str) -> String {
     format!("{provider}:account:{account}")
 }
 
-/// The configured accounts of every enabled harness that has limits, in
-/// Settings order. A harness whose accounts fail validation contributes none:
-/// Settings refuses to save such a record, so it only comes from hand edits.
 pub(crate) fn configured<'a>(
     harnesses: impl IntoIterator<Item = (&'a str, bool, &'a serde_json::Value)>,
 ) -> Vec<(MenuBarProvider, ProviderAccount)> {
@@ -63,8 +44,6 @@ pub(crate) fn configured_in(db: &Connection) -> Vec<(MenuBarProvider, ProviderAc
     configured(state.harnesses.iter().map(|item| (item.id.as_str(), item.enabled, &item.advanced)))
 }
 
-/// A failed read cannot prove the cached quota still belongs to this account
-/// (its login may have been replaced), so nothing from before survives it.
 pub(crate) fn cache_result(result: Result<AccountUsage, String>) -> CachedProvider {
     match result {
         Ok(usage) => CachedProvider { usage: Some(usage), error: None },
@@ -72,7 +51,6 @@ pub(crate) fn cache_result(result: Result<AccountUsage, String>) -> CachedProvid
     }
 }
 
-/// The snapshot for one account, from its cached reading.
 pub(crate) fn snapshot(
     provider: MenuBarProvider,
     account: &ProviderAccount,
@@ -91,7 +69,6 @@ pub(crate) fn snapshot(
         observed_at: (quota.observed_at > 0).then_some(quota.observed_at),
         quota_source: quota.source,
         windows: quota.windows,
-        // Resets redeem against the default login only.
         reset_credits: None,
         account_metrics: quota.metrics,
         today: usage_overview::unavailable_account_period(),
@@ -108,8 +85,6 @@ pub(crate) fn snapshot(
     }
 }
 
-/// Every configured account of `provider`, for the overview that lists them
-/// right after that provider's own row.
 pub(crate) fn snapshots(db: &Connection, provider: &str, now: DateTime<Utc>) -> Vec<UsageOverviewSnapshot> {
     configured_in(db)
         .into_iter()
@@ -156,7 +131,6 @@ fn refresh_one(core: &BridgeCore, provider: MenuBarProvider, account: &ProviderA
     if last.should_skip(interactive, requested_at) {
         return Ok(());
     }
-    // Never hold the database across the provider process or network.
     let cache = cache_result(read(core, provider, account, interactive));
     core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).execute(
         "INSERT INTO configuration_entries(kind,id,payload,created_at,updated_at) VALUES('usage_overview',?1,?2,?3,?3) ON CONFLICT(kind,id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at",
@@ -166,8 +140,6 @@ fn refresh_one(core: &BridgeCore, provider: MenuBarProvider, account: &ProviderA
     Ok(())
 }
 
-/// Drop cached readings for accounts no longer in Settings, so a removed
-/// account's limits cannot reappear under a new account with its id.
 fn forget_removed(db: &Connection, keep: &[String]) -> Result<(), BridgeError> {
     let mut statement = db.prepare("SELECT id FROM configuration_entries WHERE kind='usage_overview' AND id LIKE '%:account:%'")?;
     let stale: Vec<String> = statement
@@ -181,15 +153,11 @@ fn forget_removed(db: &Connection, keep: &[String]) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Refresh every configured account whose provider the Menu Bar settings
-/// enable, each on its own thread and deadline: one rejected login cannot hold
-/// up another. Failures are cached per account, never returned.
 pub(crate) fn refresh_all(core: &BridgeCore, settings: &MenuBarSettings, interactive: bool) {
     let accounts = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let accounts = configured_in(&db);
         let keep: Vec<_> = accounts.iter().map(|(provider, account)| cache_id(provider.id(), &account.id)).collect();
-        // A failed cleanup only leaves rows nothing lists; the refresh goes on.
         if forget_removed(&db, &keep).is_err() {
             eprintln!("bridge: could not drop cached limits for removed accounts");
         }
@@ -198,8 +166,6 @@ pub(crate) fn refresh_all(core: &BridgeCore, settings: &MenuBarSettings, interac
     std::thread::scope(|scope| {
         for (provider, account) in accounts.iter().filter(|(provider, _)| settings.provider_enabled(*provider)) {
             scope.spawn(move || {
-                // Read failures are cached on the row; only a database write
-                // can fail here, and the next refresh retries it.
                 if refresh_one(core, *provider, account, interactive).is_err() {
                     eprintln!("bridge: could not store limits for {} account {}", provider.id(), account.id);
                 }
@@ -261,9 +227,6 @@ mod tests {
         assert_eq!(snap.account_label.as_deref(), Some("Label new"));
     }
 
-    /// Fuzz the Settings record the overview reads: arbitrary JSON in
-    /// `advanced` must never panic, and anything it yields is a valid account
-    /// whose cache id stays inside the account namespace.
     #[test]
     fn configured_survives_arbitrary_advanced_records() {
         let mut seed: u64 = 0x5eed_1234_abcd_0001;

@@ -76,7 +76,6 @@ describe("DatabaseBoard", () => {
     await settle();
     expect(mockReadPage(ddia).values).toEqual({ [status.id]: option("Read") });
     expect(columnLabels()).toEqual(["To read, 0", "Reading, 0", "Read, 1", "No value, 0"]);
-    // A refused write puts the card back.
     vi.spyOn(bridgeApi, "updateNote").mockRejectedValueOnce(new Error("refused"));
     fire(card("DDIA"), "dragstart");
     fire(column("Reading"), "drop");
@@ -196,7 +195,6 @@ describe("DatabaseBoard", () => {
     const base = { database, view, rows: [], run, version: 0, host: { addOption: vi.fn(async () => null), searchRows: vi.fn(async () => []), rowTitle: () => undefined, workspaces: [] }, onCommit: vi.fn(async () => true), onNewRow: vi.fn(async () => null), onOpenRow: vi.fn() };
     await act(async () => { root.render(<DatabaseBoard {...base} query={query(null)} groups={groupsFor(null)} />); });
     act(() => [...column("To read").querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.startsWith("Load more"))!.click());
-    // The filter changes while the page is out.
     const fresh = { and: [{ property: "title", op: "contains", value: "Fresh" }] };
     await act(async () => { root.render(<DatabaseBoard {...base} query={query(fresh)} groups={groupsFor(fresh)} />); });
     await act(async () => { release(); });
@@ -219,4 +217,3 @@ describe("DatabaseBoard", () => {
     expect(cardsIn(full60.label)).toHaveLength(60);
   });
 });
-

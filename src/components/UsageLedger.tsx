@@ -8,10 +8,6 @@ import { formatAxisUsd, formatPercent, formatPeriodLabel, formatTokens, formatUs
 import { harnessesByMetric, modelSeries, modelsOf, periodHarnessValue, stackColumns } from "../usageGeometry";
 import { AxisLabels, formatMetric, LAYOUT_SECTION, PeriodReadout, periodNoun, Sparkline, TokenComposition, useScrub, type UsageLayoutProps } from "./UsageLayoutParts";
 
-// Layout A: the ledger. Stacked columns show the window, then one row per
-// provider with its tokens, share and cost; a row opens to its models.
-
-/** Horizontal room the value axis keeps beside the plot. */
 const AXIS = "mr-12";
 
 function UsageBars({ report, window, metric }: UsageLayoutProps) {
@@ -53,7 +49,6 @@ function UsageBars({ report, window, metric }: UsageLayoutProps) {
   </section>;
 }
 
-/** One provider's models, inside its open row. */
 function ProviderModels({ report, harness, metric }: Pick<UsageLayoutProps, "report" | "metric"> & { harness: string }) {
   return <ul aria-label={`${harnessLabel(harness)} models`} className="col-span-full grid grid-cols-subgrid pt-1 pb-2">
     {modelsOf(report, harness, metric).map(model => <li key={model.model} className="col-span-full grid h-8 grid-cols-subgrid items-center text-right text-ui tabular-nums text-foreground/70">

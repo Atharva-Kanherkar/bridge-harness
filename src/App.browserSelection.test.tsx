@@ -12,7 +12,6 @@ vi.mock("./browserRuntime", () => ({ validateBrowserSelectionPage: vi.fn() }));
 const browser = vi.hoisted(() => ({ props: undefined as undefined | { sessionId: string; onAttachSelection: (context: BrowserSelectionContext) => void; onInvalidateSelection: (tabId: string, navigationId?: number) => void } }));
 vi.mock("./components/SimpleBrowser", () => ({ SimpleBrowser: (props: typeof browser.props) => { browser.props = props; return null; } }));
 
-// xterm paints to canvas, which jsdom lacks; the pane only needs to mount here.
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     options: Record<string, unknown> = {};
@@ -51,11 +50,9 @@ async function click(element: Element) {
   await settle(2);
 }
 
-/** Open the idle demo session (no turn in flight), identified by its dirty-file pill. */
 async function openIdleSession() {
   for (const row of chatRows()) {
     await click(row);
-    // demo-2's chats own one file in the browser mock (see mockSessionChanges).
     if (container.querySelector('button[aria-label="Review this chat\'s changes in 1 file"]')) return;
   }
   throw new Error("no idle session showed up");
@@ -69,7 +66,6 @@ async function send(text: string) {
     box.dispatchEvent(new Event("input", { bubbles: true }));
   });
   await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
-  // One microtask flush only: the daemon has not answered anything yet.
   await settle(1);
 }
 
@@ -119,7 +115,6 @@ afterEach(() => {
   act(() => root?.unmount());
   container?.remove();
 });
-
 
 function selectElement() {
   const props = browser.props!;

@@ -4,28 +4,23 @@
   "additionalProperties": false,
   "definitions": {
     "PersonalAppConnection": {
-      "description": "Which MCP server a personal app calls, through which agent sign-in, from which project folder. Ids and a path only: never a credential.",
       "properties": {
         "account": {
-          "description": "The account on that harness; absent for the person's own login.",
           "type": [
             "string",
             "null"
           ]
         },
         "cwd": {
-          "description": "The project folder the server is configured in; absent for a user-wide server.",
           "type": [
             "string",
             "null"
           ]
         },
         "harness": {
-          "description": "The harness whose MCP connection the app uses.",
           "type": "string"
         },
         "server": {
-          "description": "The MCP server as that harness configures it.",
           "type": "string"
         }
       },
@@ -36,7 +31,6 @@
       "type": "object"
     }
   },
-  "description": "The reader agrees to let this exact block (by its hash) call its tools through one of their own connections.",
   "properties": {
     "artifactId": {
       "type": "string"

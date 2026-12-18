@@ -1,18 +1,8 @@
-//! A small store of short-lived, single-use approvals issued by the host.
-//!
-//! The host records what a person agreed to (the payload) under a random id and
-//! hands back only the id. Spending it removes the entry *before* anything is
-//! checked, so a used, expired or foreign id can never be replayed, and the
-//! caller acts on the stored payload rather than on anything the client resends.
-
 use std::collections::HashMap;
 use std::sync::Mutex;
 use uuid::Uuid;
 
-/// How long an approval stays valid, in seconds.
 pub const APPROVAL_TTL_SECONDS: i64 = 120;
-/// How many live approvals one store keeps. When full, the entry closest to
-/// expiring is dropped to make room.
 pub const APPROVAL_CAPACITY: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,17 +35,14 @@ impl<T> ApprovalStore<T> {
         Self { entries: Mutex::new(HashMap::new()), capacity: capacity.max(1), ttl_seconds }
     }
 
-    /// Record `payload` for `subject` and return its id and expiry (unix seconds).
     pub fn issue(&self, subject: &str, payload: T) -> (String, i64) {
         self.issue_at(subject, payload, chrono::Utc::now().timestamp())
     }
 
-    /// Spend an approval: it is gone after this call whatever the answer.
     pub fn consume(&self, id: &str, subject: &str) -> Result<T, ApprovalRefusal> {
         self.consume_at(id, subject, chrono::Utc::now().timestamp())
     }
 
-    /// [`Self::issue`] at a given time, so a test can issue an approval that has already expired.
     pub(crate) fn issue_at(&self, subject: &str, payload: T, now: i64) -> (String, i64) {
         let mut entries = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         entries.retain(|_, entry| entry.expires_at > now);
@@ -132,7 +119,6 @@ mod tests {
         let store = ApprovalStore::new(2, 10);
         let (stale, _) = store.issue_at("s", 1, 0);
         let (first, _) = store.issue_at("s", 2, 5);
-        // `stale` expired at 10: the sweep removes it, leaving room.
         let (second, _) = store.issue_at("s", 3, 11);
         assert_eq!(store.len(), 2);
         assert_eq!(store.consume_at(&stale, "s", 12), Err(ApprovalRefusal::Unknown));

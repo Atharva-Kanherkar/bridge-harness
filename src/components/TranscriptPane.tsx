@@ -19,26 +19,12 @@ import {
   turnNumbersAreAbsolute,
   type TranscriptFacet,
 } from "./transcriptFacets";
-// The live view merges delta frames for readability; this pane must not —
-// the raw stream is the product. Dedupe by id, order by sequence, keep all.
 function mergeRaw(current: AgentEvent[], incoming: AgentEvent[]): AgentEvent[] {
   if (!incoming.length) return current;
   const byId = new Map(current.map(event => [event.id, event]));
   for (const event of incoming) if (!byId.has(event.id)) byId.set(event.id, event);
   return [...byId.values()].sort((a, b) => a.sequence - b.sequence);
 }
-
-// The transcript pane: the raw normalized event stream and the session forest
-// behind the rendered chat. The conversation is a lossy projection of this
-// data; when the two disagree — a tool that looked successful, a turn that
-// stopped for no visible reason — this is where the disagreement becomes
-// visible. It reads the same durable records the UI reads, adds no storage,
-// and changes nothing.
-//
-// A flat list of frames answers no question on its own, so every row carries
-// the bucket it belongs to, the turn it fell in, and whether it failed (see
-// `transcriptFacets.ts`). The failure count is always on screen: a failure
-// you have to go looking for is the one you ship.
 
 export const TRANSCRIPT_PAGE_SIZE = 200;
 
@@ -73,16 +59,12 @@ function CopyJson({ value, label }: { value: unknown; label: string }) {
 
 export function TranscriptPane({ sessionId, events, entries = [], head, leaves = [], loadOlder, onRevealEntry, exportTranscript = (id) => bridgeApi.exportSessionTranscript(id) }: {
   sessionId: string;
-  /** Live events, already session-scoped. Merged with loaded pages by id. */
   events: AgentEvent[];
   entries?: SessionEntry[];
   head?: SessionHead | null;
   leaves?: SessionEntry[];
-  /** Backed by replaySessionEvents: tail=true for the newest page, otherwise
-   *  the window before beforeSequence. */
   loadOlder?: TranscriptLoader;
   onRevealEntry?: (entryId: string) => void;
-  /** Writes the whole durable record to a JSONL file and says where. */
   exportTranscript?: (sessionId: string) => Promise<ExportSessionTranscriptResult>;
 }) {
   const [view, setView] = useState<"stream" | "entries">("stream");
@@ -113,16 +95,10 @@ export function TranscriptPane({ sessionId, events, entries = [], head, leaves =
   const rows = useMemo(() => buildTranscriptRows(stream), [stream]);
   const counts = useMemo(() => countFacets(rows), [rows]);
   const visible = useMemo(() => filterTranscriptRows(rows, facet, filter), [rows, facet, filter]);
-  // A window onto the newest page of a long session can only count the turns
-  // it loaded. Boundaries recorded since the ordinal was stamped carry the
-  // session's own number; where none does, the pane says the number is
-  // relative rather than quietly showing a different one from the export.
   const absoluteTurns = useMemo(() => turnNumbersAreAbsolute(rows, !canLoadEarlier), [rows, canLoadEarlier]);
 
   const selected = visible.find(row => row.event.id === selectedId);
 
-  // The active branch is the parent chain of the active entry; everything on
-  // it is context the next turn can see, everything off it is history.
   const activePath = useMemo(() => {
     const byId = new Map(entries.map(entry => [entry.id, entry]));
     const path = new Set<string>();
@@ -185,8 +161,6 @@ export function TranscriptPane({ sessionId, events, entries = [], head, leaves =
         aria-pressed={facet === option}
         onClick={() => setFacet(option)}
       >
-        {/* The one place this pane is not achromatic: a failure that reads
-            like every other chip is a failure nobody clicks. */}
         <span className={option === "problems" && counts.problems > 0 ? "font-mono text-destructive" : "font-mono"}>{FACET_LABELS[option]}</span>
         <span className="font-mono tabular-nums opacity-70">{counts[option]}</span>
       </Button>)}
@@ -281,8 +255,6 @@ export function TranscriptPane({ sessionId, events, entries = [], head, leaves =
 
     <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-2 border-t border-border px-2 font-mono text-caption text-muted-foreground">
       <span>{view === "stream" ? `${visible.length} of ${stream.length} events` : `${entries.length} entries`}</span>
-      {/* Always on screen, whichever facet is selected: a reader who never
-          clicks Problems still has to learn that there are some. */}
       {view === "stream" && <span className={cn(counts.problems > 0 && "text-destructive")}>
         {counts.problems} {counts.problems === 1 ? "problem" : "problems"}
       </span>}

@@ -1,6 +1,3 @@
-//! The extraction gate on raw bytes: whatever a model answers, the gate never
-//! panics, writes only `proposed` / `model_proposal` rows in review-first
-//! mode, and never takes the scope past its budget.
 #![no_main]
 
 mod common;

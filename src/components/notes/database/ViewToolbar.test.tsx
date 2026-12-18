@@ -81,7 +81,6 @@ describe("useViewOverride", () => {
     const gate = new Promise<void>(resolve => { release = resolve; });
     let saving!: Promise<void>;
     act(() => { saving = out.current!.save(VIEW, async () => { await gate; }); });
-    // Edited again while the save is out.
     act(() => out.current!.change(VIEW, { filter: { and: [{ property: "p-note", op: "contains", value: "x" }] } }));
     await act(async () => { release(); await saving; });
     expect(out.current!.dirty(VIEW)).toBe(true);
@@ -115,7 +114,6 @@ describe("FilterBuilder", () => {
     await choose(select("Filter 1 property"), "p-status");
     await choose(select("Filter 1 op"), "isAnyOf");
     click([...document.querySelectorAll('[aria-label="Filter 1 value"] button')].find(chip => chip.textContent === "Read")!);
-    // "is To read" became "is any of [To read]"; Read joins it.
     expect(onChange).toHaveBeenLastCalledWith({ and: [{ property: "p-status", op: "isAnyOf", value: ["o-todo", "o-done"] }] });
     await choose(select("Filter 1 op"), "inGroup");
     await choose(select("Filter 1 value"), "done");
@@ -136,7 +134,6 @@ describe("FilterBuilder", () => {
     click(button("Add a filter group"));
     click(button("Add to group"));
     expect(onChange).toHaveBeenLastCalledWith({ and: [{ property: "p-note", op: "contains", value: "x" }, { or: [{ property: "p-rating", op: "eq", value: 0 }, { property: "p-rating", op: "eq", value: 0 }] }] });
-    // Groups nest one deep: inside a group there is no "Add a filter group".
     expect([...document.querySelectorAll("li li button")].some(candidate => candidate.textContent === "Add a filter group")).toBe(false);
     click([...document.querySelectorAll("[role=group][aria-label=Match] button")].find(radio => radio.textContent === "Any")!);
     click([...document.querySelectorAll("[role=group][aria-label='Match in this group'] button")].find(radio => radio.textContent === "All")!);
@@ -223,7 +220,6 @@ describe("ViewToolbar", () => {
     await choose(select("Group by"), "p-status");
     click(button("Reset"));
     expect(button("Save for everyone")).toBeUndefined();
-    // The panel stays open through a reset; open it only if it closed.
     if (!select("Group by")) click(button("Group"));
     await choose(select("Group by"), "p-due");
     expect(selectValue(select("Date bucket"))).toBe("month");

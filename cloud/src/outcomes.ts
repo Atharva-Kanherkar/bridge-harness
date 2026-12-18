@@ -1,32 +1,17 @@
-// Outcomes (Team Dashboard 17): what the agent work the organization paid for turned into, read from the
-// pull requests Bridge linked to sessions. Pure, so the figures can be checked without a store: the Durable
-// Object reads the rows and this module counts them.
-//
-// A pull request is `repo#number`. Its state is the furthest any of its events saw (merged, then closed, then
-// open), its time to merge runs from the earliest start of the sessions linked to it to the first event that
-// saw it merged, and its cost is the turn cost of those sessions, billed and API-equivalent kept apart and
-// never added. Lines of code, commits and per-person figures are deliberately not reported.
-
-/** One `pr.linked` event, as the store holds it. */
 export interface OutcomeLink {
   repo: string;
   number: number;
-  /** RFC 3339, as stored. */
   at: string;
   state: string | null;
   findings: number | null;
-  /** The person and session the link came from, or null when it carried no session. */
   session: string | null;
   harness: string | null;
   team_ids: string[];
 }
 
-/** One linked session: when it started and what its turns cost, by billing mode. */
 export interface OutcomeSession {
   started_at: string | null;
-  /** `api_key` turn cost, or null when no such turn was priced. */
   billed_microusd: number | null;
-  /** `subscription` turn cost at list API prices, or null when no such turn was priced. */
   api_equivalent_microusd: number | null;
 }
 
@@ -68,10 +53,6 @@ interface PullRequestOutcome {
 
 const HOUR_MS = 3_600_000;
 
-/**
- * The outcome figures of the pull requests first linked in `[fromMs, toMs)`. `links` must hold every link of
- * those pull requests up to `toMs`, including ones before `fromMs`, so "first linked" is decided here.
- */
 export function outcomesOf(links: OutcomeLink[], sessions: Map<string, OutcomeSession>, fromMs: number, toMs: number): OutcomeCounts {
   const byPr = new Map<string, OutcomeLink[]>();
   for (const link of links) {
@@ -98,7 +79,6 @@ export function outcomesOf(links: OutcomeLink[], sessions: Map<string, OutcomeSe
   };
 }
 
-/** One pull request from its links, oldest (`first`) first. */
 function outcomeOf(first: OutcomeLink, links: OutcomeLink[], sessions: Map<string, OutcomeSession>): PullRequestOutcome {
   const states = new Set(links.map((link) => link.state));
   const state: State = states.has("merged") ? "merged" : states.has("closed") ? "closed" : "open";
@@ -110,7 +90,6 @@ function outcomeOf(first: OutcomeLink, links: OutcomeLink[], sessions: Map<strin
     if (link.session !== null) linked.add(link.session);
     for (const team of link.team_ids) teams.add(team);
     if (link.harness !== null) harnesses.add(link.harness);
-    // Sorted by time, so the last count seen is the latest review's.
     if (link.findings !== null) findings = link.findings;
   }
   let hours: number | null = null;
@@ -129,7 +108,6 @@ function outcomeOf(first: OutcomeLink, links: OutcomeLink[], sessions: Map<strin
 function figuresOf(prs: PullRequestOutcome[], sessions: Map<string, OutcomeSession>): OutcomeFigures {
   const merged = prs.filter((pr) => pr.state === "merged");
   const closed = prs.filter((pr) => pr.state === "closed").length;
-  // Each session once, however many merged pull requests it is linked to.
   const spent = new Set<string>();
   for (const pr of merged) for (const key of pr.sessions) spent.add(key);
   let billed: number | null = null;
@@ -174,7 +152,6 @@ function groupsOf(
     .toSorted((a, b) => b.prs - a.prs || a.key.localeCompare(b.key));
 }
 
-/** The median, to one decimal, or null for none. */
 export function median(values: number[]): number | null {
   if (values.length === 0) return null;
   const sorted = values.toSorted((a, b) => a - b);

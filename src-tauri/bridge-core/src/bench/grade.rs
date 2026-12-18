@@ -1,11 +1,3 @@
-//! Grading a replay: what can be run, what the accepted change's own tests
-//! say, and what a model of another family says.
-//!
-//! Commands only count when they first pass on the accepted change in the same
-//! sandbox, and the accepted tests only when they fail without any change:
-//! otherwise they say nothing about the replay. Passing is evidence, never
-//! proof, so a verdict always names the strongest tier behind it.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -21,11 +13,8 @@ use crate::check_runner::CommandOutcome;
 use crate::completion::{self, CheckStatus};
 use crate::BridgeError;
 
-/// Raised whenever a verdict could come out differently for the same replay.
-/// Runs graded by different versions are never compared.
 pub const GRADER_VERSION: u32 = 1;
 const COMMAND_LIMIT: Duration = Duration::from_secs(20 * 60);
-/// Longest patch a judge reads, in characters.
 const JUDGE_PATCH_CHARS: usize = 200_000;
 const EVIDENCE_CHARS: usize = 8_000;
 
@@ -41,9 +30,6 @@ pub struct Grade {
     pub error: Option<String>,
 }
 
-/// The verdict a set of tiers adds up to, and the strongest tier that ran. Any
-/// failure is a failure, a pass needs one tier that passed, and nothing usable
-/// is nobody's fault but the grader's.
 pub fn decide(tiers: &[BenchTierResult]) -> (BenchVerdict, Option<BenchTier>) {
     let strongest = |status: BenchTierStatus| tiers.iter().filter(|tier| tier.status == status).map(|tier| tier.tier).max();
     match (strongest(BenchTierStatus::Failed), strongest(BenchTierStatus::Passed)) {
@@ -53,50 +39,36 @@ pub fn decide(tiers: &[BenchTierResult]) -> (BenchVerdict, Option<BenchTier>) {
     }
 }
 
-// --- commands -----------------------------------------------------------------
-
-/// One command, and where it runs from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Planned {
-    /// What a person reads.
     pub label: String,
     pub directory: String,
     pub program: String,
     pub arguments: Vec<String>,
 }
 
-/// How a command went on one state of the repository.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ran {
     Passed,
     Failed,
-    /// It failed only because the tests name code the replay called something
-    /// else, which the request may never have said.
     NamesMissing,
-    /// It could not be run.
     Blocked,
 }
 
-/// One command on the states it ran on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Measured {
     pub label: String,
-    /// On the accepted change.
     pub accepted: Ran,
-    /// On the start commit with the accepted tests put in. Only for tests.
     pub unchanged: Option<Ran>,
-    /// On the replay. Absent when the command had already lost its meaning.
     pub replay: Option<Ran>,
 }
 
 impl Measured {
-    /// Whether the command tells a working change from a missing one.
     fn counts(&self) -> bool {
         self.accepted == Ran::Passed && self.unchanged != Some(Ran::Passed)
     }
 }
 
-/// What a tier's commands say together.
 pub fn weigh(tier: BenchTier, commands: &[Measured]) -> BenchTierResult {
     let result = |status: BenchTierStatus, summary: String| BenchTierResult { tier, status, summary };
     let unavailable = |summary: &str| result(BenchTierStatus::Unavailable, summary.into());
@@ -129,7 +101,6 @@ pub fn weigh(tier: BenchTier, commands: &[Measured]) -> BenchTierResult {
     result(BenchTierStatus::Passed, format!("Passed: {}.", passed.join(", ")))
 }
 
-/// Compiler and runtime words for "that name does not exist".
 const MISSING_NAMES: [&str; 20] = [
     "cannot find module",
     "failed to resolve import",
@@ -167,8 +138,6 @@ fn names_missing(output: &str) -> bool {
     MISSING_NAMES.iter().any(|words| output.contains(words))
 }
 
-// --- the accepted change's tests ------------------------------------------------
-
 fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
@@ -177,7 +146,6 @@ fn parent(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
-/// Every folder from `path`'s own up to the root, nearest first.
 fn folders(path: &str) -> impl Iterator<Item = &str> {
     let mut next = Some(parent(path));
     std::iter::from_fn(move || {
@@ -211,8 +179,6 @@ enum Language {
     Rust,
 }
 
-/// The language of a file that is nothing but tests. Tests written inside the
-/// code they test (most Rust ones) cannot be lifted out, so they do not count.
 fn test_language(path: &str) -> Option<Language> {
     let name = file_name(path);
     let (stem, extension) = name.rsplit_once('.')?;
@@ -223,18 +189,15 @@ fn test_language(path: &str) -> Option<Language> {
         }
         "py" => (stem.starts_with("test_") || stem.ends_with("_test")).then_some(Language::Python),
         "go" => stem.ends_with("_test").then_some(Language::Go),
-        // Only a crate's own `tests/` folder holds files that are tests whole.
         "rs" => (folder == "tests" && !path.contains("src/")).then_some(Language::Rust),
         _ => None,
     }
 }
 
-/// Files the tests need beside them.
 fn supports_tests(path: &str) -> bool {
     path.split('/').any(|part| matches!(part, "test" | "tests" | "__tests__" | "__snapshots__" | "fixtures" | "testdata" | "spec"))
 }
 
-/// The accepted change's files to put into a replay before its tests run.
 pub fn hidden_files(paths: &[String]) -> Vec<String> {
     if !paths.iter().any(|path| test_language(path).is_some()) {
         return Vec::new();
@@ -242,8 +205,6 @@ pub fn hidden_files(paths: &[String]) -> Vec<String> {
     paths.iter().filter(|path| test_language(path).is_some() || supports_tests(path)).cloned().collect()
 }
 
-/// The commands that run `files`, read from the repository at `root` while
-/// the accepted change is in it.
 pub fn plan_tests(root: &Path, files: &[String]) -> Vec<Planned> {
     let mut groups: BTreeMap<(String, String, Vec<String>), BTreeSet<String>> = BTreeMap::new();
     let mut add = |directory: &str, program: String, arguments: &[&str], file: String| {
@@ -256,7 +217,6 @@ pub fn plan_tests(root: &Path, files: &[String]) -> Vec<Planned> {
         match test_language(file) {
             Some(Language::JavaScript) => {
                 let Some((folder, program, arguments)) = javascript_runner(root, file) else { continue };
-                // A leading ./ makes every runner read it as a path.
                 add(&folder, program, arguments, format!("./{}", within(&folder, file)));
             }
             Some(Language::Python) => {
@@ -292,8 +252,6 @@ pub fn plan_tests(root: &Path, files: &[String]) -> Vec<Planned> {
         .collect()
 }
 
-/// Which runner a JavaScript test file wants: what it imports says so, and
-/// the nearest package that has a runner otherwise.
 fn javascript_runner(root: &Path, file: &str) -> Option<(String, String, &'static [&'static str])> {
     let text = std::fs::read_to_string(root.join(file)).ok()?;
     let imports = |module: &str| text.contains(&format!("\"{module}\"")) || text.contains(&format!("'{module}'"));
@@ -332,8 +290,6 @@ fn javascript_runner(root: &Path, file: &str) -> Option<(String, String, &'stati
     None
 }
 
-/// The repository's own checks for `paths`. Bridge's fallback, a whitespace
-/// check, is left out: it passes on anything.
 fn plan_checks(root: &Path, paths: &[String]) -> Vec<Planned> {
     let plan = completion::plan(completion::PlanInput {
         contract_id: "bench".into(),
@@ -353,9 +309,6 @@ fn plan_checks(root: &Path, paths: &[String]) -> Vec<Planned> {
         .collect()
 }
 
-// --- running them ---------------------------------------------------------------
-
-/// What the grading copy holds at a time.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     Accepted,
@@ -367,11 +320,8 @@ struct Bench<'a> {
     copy: &'a Copy,
     accepted: &'a Change,
     replay: &'a Change,
-    /// The accepted change's test files, put into every state but the
-    /// accepted one, which has them.
     hidden: Vec<String>,
     gate: &'a Gate<'a>,
-    /// The last state installed packages of its own.
     installed: bool,
 }
 
@@ -380,7 +330,6 @@ fn failed(error: BridgeError) -> Stop {
     Stop::Failed(format!("The result could not be graded: {error}"))
 }
 
-/// Whether a change asks for other packages.
 fn changes_packages(change: &Change) -> bool {
     change.paths.iter().any(|path| {
         matches!(file_name(path), "package.json" | "bun.lock" | "bun.lockb" | "package-lock.json" | "pnpm-lock.yaml" | "yarn.lock")
@@ -405,12 +354,10 @@ impl Bench<'_> {
     fn reset(&self) -> Result<(), BridgeError> {
         let repository = &self.copy.repository;
         self.copy.git_ok(repository, None, &["reset", "-q", "--hard", "refs/heads/main"])?;
-        // Ignored files stay: they are the build's cache.
         self.copy.git_ok(repository, None, &["clean", "-ffdq"])?;
         Ok(())
     }
 
-    /// Put the repository into `state`.
     fn enter(&mut self, state: State) -> Result<(), Stop> {
         self.check_cancelled()?;
         self.reset().map_err(failed)?;
@@ -430,7 +377,6 @@ impl Bench<'_> {
         Ok(())
     }
 
-    /// Put the accepted tests over whatever the state has of them.
     fn place_tests(&self) -> Result<(), Stop> {
         if self.hidden.is_empty() {
             return Ok(());
@@ -443,7 +389,6 @@ impl Bench<'_> {
 
     fn run(&self, command: &Planned) -> Result<CommandOutcome, Stop> {
         let directory = self.copy.repository.join(&command.directory);
-        // A runner installed in the repository is named from its root.
         let program = if command.program.contains('/') { self.copy.repository.join(&command.program) } else { PathBuf::from(&command.program) };
         let outcome = self.copy.run(&directory, &program, &command.arguments, COMMAND_LIMIT, self.gate.cancel);
         self.check_cancelled()?;
@@ -460,7 +405,6 @@ fn tail(text: &str) -> String {
     }
 }
 
-/// Run `commands` on `bench`'s current state, recording how each went.
 fn measure(
     bench: &Bench<'_>,
     tier: BenchTier,
@@ -470,7 +414,6 @@ fn measure(
     evidence: &mut Vec<BenchEvidence>,
 ) -> Result<(), Stop> {
     for (command, measured) in commands.iter().zip(measured.iter_mut()) {
-        // A command that lost its meaning is not run again.
         if state != State::Accepted && !measured.counts() {
             continue;
         }
@@ -490,7 +433,6 @@ fn measure(
                 ("", true)
             }
         };
-        // Only what explains the verdict is kept.
         if shown {
             evidence.push(BenchEvidence {
                 tier,
@@ -506,8 +448,6 @@ fn measure(
 fn unmeasured(commands: &[Planned]) -> Vec<Measured> {
     commands.iter().map(|command| Measured { label: command.label.clone(), accepted: Ran::Blocked, unchanged: None, replay: None }).collect()
 }
-
-// --- the judge --------------------------------------------------------------------
 
 const JUDGE_INSTRUCTIONS: &str = "You compare two changes to the same repository, made for the same request. ACCEPTED \
 was reviewed and shipped. CANDIDATE is new work by someone else. Decide whether CANDIDATE does what the person asked, \
@@ -539,9 +479,6 @@ struct Opinion {
     missing: Vec<String>,
 }
 
-/// Read the judge's reply: whether it accepts, and why. `None` when it is not
-/// the object asked for, gives no reason, or accepts while naming something
-/// missing.
 pub fn read_judge(reply: &str) -> Option<(bool, String)> {
     let opinion: Opinion = serde_json::from_str(json_object(reply)?).ok()?;
     let said = |lines: &[String]| lines.iter().map(|line| line.trim()).filter(|line| !line.is_empty()).map(str::to_owned).collect::<Vec<_>>();
@@ -557,8 +494,6 @@ pub fn read_judge(reply: &str) -> Option<(bool, String)> {
     Some((accepts, text))
 }
 
-/// A patch as a judge reads it: without credentials, binary data or lockfile
-/// bodies. `None` when it is still too long.
 pub fn readable_patch(patch: &[u8]) -> Option<String> {
     let patch = String::from_utf8_lossy(patch);
     let mut lines: Vec<&str> = Vec::new();
@@ -641,8 +576,6 @@ fn judge(harnesses: &dyn Harnesses, model: &BenchModel, task: &Task, accepted: &
     })
 }
 
-// --- all of it --------------------------------------------------------------------
-
 pub struct Grading<'a> {
     pub harnesses: &'a dyn Harnesses,
     pub judge: Option<&'a BenchModel>,
@@ -650,8 +583,6 @@ pub struct Grading<'a> {
     pub gate: &'a Gate<'a>,
 }
 
-/// Grade `replay` against `accepted`. `copy` is the grader's own, with the
-/// accepted commit in it; nothing has run there yet.
 pub fn grade(copy: &Copy, task: &Task, accepted: &Change, replay: &Change, grading: &Grading<'_>) -> Result<Grade, Stop> {
     let mut grade = Grade::default();
     if replay.paths.is_empty() {
@@ -665,7 +596,6 @@ pub fn grade(copy: &Copy, task: &Task, accepted: &Change, replay: &Change, gradi
     if copy.needs_install() {
         copy.install(true, grading.gate.cancel);
     }
-    // Stamp what is graded before any command has run on it.
     bench.enter(State::Replay)?;
     let stamp = completion::repository_stamp(&copy.repository).map_err(failed)?;
     (grade.repository_head, grade.dirty_digest) = (Some(stamp.head), Some(stamp.dirty_digest));
@@ -688,7 +618,6 @@ pub fn grade(copy: &Copy, task: &Task, accepted: &Change, replay: &Change, gradi
         bench.place_tests()?;
         measure(&bench, BenchTier::HiddenTests, State::Unchanged, &tests, &mut tested, evidence)?;
     }
-    // The checks run on the replay as it is; the accepted tests come after.
     if checked.iter().chain(&tested).any(Measured::counts) {
         bench.enter(State::Replay)?;
         measure(&bench, BenchTier::Checks, State::Replay, &checks, &mut checked, evidence)?;
@@ -701,7 +630,6 @@ pub fn grade(copy: &Copy, task: &Task, accepted: &Change, replay: &Change, gradi
     if wants(BenchTier::HiddenTests) {
         grade.tiers.push(weigh(BenchTier::HiddenTests, &tested));
     }
-    // A failed tier settles it, so the judge is not paid to agree.
     let settled = grade.tiers.iter().any(|tier| tier.status == BenchTierStatus::Failed);
     if wants(BenchTier::ReferenceReview) && !settled {
         match grading.judge {

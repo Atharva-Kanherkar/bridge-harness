@@ -38,7 +38,6 @@ fn the_block_hash_is_stable_ignores_tool_order_and_changes_with_each_field() {
     for changed in &changes {
         assert_ne!(hash(&base), hash(changed), "{changed:?}");
     }
-    // The name, intent and the author's connection are not what a reader approves.
     let cosmetic = Manifest { name: "Other".into(), intent: "Other".into(), harness: "claude".into(), account: None, cwd: None, ..manifest() };
     assert_eq!(hash(&base), hash(&cosmetic));
 }
@@ -75,13 +74,10 @@ fn publishing_uses_the_latest_locked_version_and_only_a_matching_chosen_snapshot
     assert_eq!(snapshot.calls.len(), 1, "an MCP error is not kept");
     assert_eq!(snapshot.calls[0].tool, "list_issues");
     assert!(published_block(&db, "page-1", &fence(false)).unwrap().unwrap().snapshot.is_none(), "without the choice, nothing is published");
-    // Kept for another version: left out.
     db.execute("UPDATE page_app_snapshots SET content_hash='other'", []).unwrap();
     assert!(published_block(&db, "page-1", &fence(true)).unwrap().unwrap().snapshot.is_none());
 }
 
-/// A block as an editor could write it into a bundle by hand, its hash
-/// recomputed so only the rule under test fails.
 fn forged(change: impl FnOnce(&mut PublishedAppBlock)) -> PublishedAppBlock {
     let mut block = project("board", "triage", 1, &manifest(), None);
     change(&mut block);
@@ -138,7 +134,6 @@ fn one_read_too_big_to_keep_is_skipped_and_every_kept_read_stays() {
     record_read(&db, "o", "triage", "h", "list_issues", &json!({"team": "huge"}), &text("x".repeat(MAX_SNAPSHOT_BYTES))).unwrap();
     assert_eq!(kept(), before, "the oversized read was skipped and nothing kept was dropped");
 
-    // A read that fits pushes out the oldest, as before.
     record_read(&db, "o", "triage", "h", "list_issues", &json!({"team": "big"}), &text("y".repeat(MAX_SNAPSHOT_BYTES - 200))).unwrap();
     let calls: Vec<PublishedAppCall> = serde_json::from_str(&kept()).unwrap();
     assert_eq!(calls.iter().map(|call| call.arguments["team"].as_str().unwrap()).collect::<Vec<_>>(), ["big"]);

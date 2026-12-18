@@ -22,7 +22,6 @@ it("fades the scrim by opacity alone and brings the panel in on the app's ease-o
   await open();
   expect(classes("dialog-backdrop")).toContain("transition-opacity");
   expect(classes("dialog-backdrop")).not.toContain("transition-all");
-  // An entrance must start fast: ease-in-out spends its first frames barely moving.
   expect(classes("dialog-popup")).toContain("ease-out-bridge");
   expect(classes("dialog-popup")).not.toContain("ease-in-out");
   expect(classes("dialog-popup")).toContain("transition-[scale,opacity,translate]");

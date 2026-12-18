@@ -278,7 +278,6 @@ fn a_new_take_waits_for_the_previous_engine_to_release() {
     let bus = EventBus::new();
     let first = service.start(params("draft"), bus.clone()).unwrap();
     service.cancel(&first.voice_session_id);
-    // No wait_idle: the next press arrives while the worker is still unwinding.
     let second = service.start(params("draft"), bus).unwrap();
     assert_ne!(first.voice_session_id, second.voice_session_id);
     service.cancel(&second.voice_session_id);
@@ -466,8 +465,6 @@ fn model_removal_waits_for_take_admission_and_preserves_an_active_engine() {
         .local
         .set_provider(Some(Arc::new(FakeProvider::default())));
     let core = Arc::new(core);
-    // Hold the same admission boundary as voice::start, before it reserves
-    // its worker slot. Removal must not clear the provider in this window.
     let admission = core.voice.admission.lock().unwrap();
     let removing = core.clone();
     let (sent, received) = mpsc::channel();
@@ -526,7 +523,6 @@ fn take_id_is_available_for_cancellation_while_the_model_is_loading() {
     if let Ok(Ok(take)) = &early {
         service.cancel(&take.voice_session_id);
     }
-    // Release the fake provider even if the regression fails, never strand it.
     gate.open();
     let result = if early.is_ok() {
         None

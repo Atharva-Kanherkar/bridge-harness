@@ -1,13 +1,6 @@
-//! The automations domain: scheduled jobs each harness keeps in its own
-//! native store (Claude Code's `scheduled_tasks.json`, Codex's automations
-//! database), read and minimally managed through one catalog. Bridge is not
-//! the scheduler — the owning app is.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Whose native automation store an entry lives in. Mirrors
-/// `bridge_core::automations::AutomationProvider`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum AutomationProvider {
@@ -17,8 +10,6 @@ pub enum AutomationProvider {
     OpenCode,
 }
 
-/// Native operations exposed by a provider's own automation surface. Clients
-/// must use these capabilities instead of assuming providers have parity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum AutomationCapability {
@@ -30,9 +21,6 @@ pub enum AutomationCapability {
     Delete,
 }
 
-/// What to do to an automation. Mirrors
-/// `bridge_core::automations::AutomationAction`. Pause/resume are only
-/// honored where the native format has a paused state (Codex).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum AutomationAction {
@@ -46,14 +34,10 @@ pub enum AutomationAction {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExecuteAutomationActionParams {
     pub provider: AutomationProvider,
-    /// The automation's id in its native store.
     pub id: String,
     pub action: AutomationAction,
 }
 
-/// Create a provider-native automation when `id` is absent, or edit the
-/// identified native automation when it is present. Capability checks remain
-/// authoritative in bridge-core.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveAutomationParams {

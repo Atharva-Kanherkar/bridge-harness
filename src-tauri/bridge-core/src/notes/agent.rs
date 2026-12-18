@@ -1,12 +1,3 @@
-//! The Notes page's standing chat.
-//!
-//! An ordinary direct chat created for one job: helping a person with their
-//! notes, beside the Notes page. Like the Storage chat, its brief is a stable
-//! system-prompt section rather than a first message, so it survives
-//! compaction and the person's bubble shows only what they typed. The open
-//! page is volatile and rides in each message as a ```notes-context fence the
-//! UI folds into a chip.
-
 pub const PURPOSE: &str = "notes";
 pub const SECTION_ID: &str = "notes_agent";
 
@@ -14,7 +5,6 @@ pub fn is_known_purpose(purpose: &str) -> bool {
     purpose == PURPOSE
 }
 
-/// The stable section a chat of this purpose compiles with, if any.
 pub fn section(purpose: Option<&str>) -> Option<&'static str> {
     (purpose == Some(PURPOSE)).then_some(PROMPT)
 }

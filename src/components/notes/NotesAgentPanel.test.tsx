@@ -32,7 +32,6 @@ const width = () => Number.parseInt(panel().style.getPropertyValue("--panel-w"),
 const pointer = (type: string, clientX: number, init: PointerEventInit = {}) =>
   act(() => { handle().dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, button: 0, clientX, ...init })); });
 const key = (name: string) => act(() => { handle().dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true })); });
-/** Lay the page and the panel out at these widths. */
 const layout = (page: number, drawn: number) => vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
   return { width: this.tagName === "MAIN" ? page : drawn } as DOMRect;
 });

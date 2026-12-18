@@ -1,51 +1,3 @@
-//! Throwaway browser clones: a Chrome or Brave process on a temporary profile
-//! that lives on a RAM disk and dies with it.
-//!
-//! This is deliberately not part of [`crate::browser_bridge`]. That supervisor
-//! attaches to a tab in the browser the user is already using; a clone is a
-//! separate process Bridge starts, owns, and destroys. Nothing here reaches the
-//! user's own browser or profile.
-//!
-//! What a clone guarantees, and how:
-//!
-//! - **No network surface.** The browser is driven over `--remote-debugging-pipe`
-//!   (file descriptors 3 and 4, NUL-delimited JSON). No TCP debugging port is
-//!   ever opened, and [`validate_launch_args`] refuses to launch if one is
-//!   requested, so another local process cannot reach the browser's DevTools.
-//! - **No inherited descriptors.** Before exec, the child marks every
-//!   descriptor above the pipe close-on-exec, so the browser starts holding
-//!   only stdio and fds 3/4, never a handle to Bridge's database, sockets, or
-//!   terminals that a library forgot to mark.
-//! - **Invisible volume.** The RAM disk is formatted without being mounted and
-//!   then mounted `nobrowse,nosuid,nodev` under the Bridge-owned dir, so it
-//!   never appears in Finder or on the Desktop.
-//! - **No disk residue.** The profile lives on an HFS+ RAM disk mounted under a
-//!   Bridge-owned temp dir. [`CloneSupervisor::destroy`] kills the browser's
-//!   whole process group, ejects the volume, and removes the mount point.
-//! - **Session cookies stay in memory while the clone runs, and the RAM disk is
-//!   the real boundary.** [`CloneSupervisor::load_session`] injects cookies with
-//!   `Storage.setCookies` and no `expires`, so they are session cookies: CDP's
-//!   input type has no `session` field, so the flag is achieved by omitting
-//!   `expires` and *proven* by reading each cookie back and requiring
-//!   `session: true`. While the browser runs these are never written to the
-//!   profile's `Cookies` file (verified against a real Chrome). They are *not*
-//!   guaranteed memory-only forever: modern Chromium flushes session cookies to
-//!   the profile `Cookies` database on shutdown (for session restore). That is
-//!   why the disk guarantee does not rest on cookie residence — it rests on the
-//!   RAM disk. [`CloneSupervisor::destroy`] SIGKILLs the whole process group (no
-//!   graceful flush) and then ejects the volume, so the profile and anything
-//!   Chromium may have flushed into it are gone with the RAM disk and never
-//!   reach the real disk.
-//! - **Crashes do not leak RAM.** Each clone is recorded (pid and mount path,
-//!   nothing else) in a small ledger before it exists.
-//!   [`CloneSupervisor::sweep_orphans`] runs at core boot, kills any recorded
-//!   clone that outlived its core, and ejects its volume.
-//!
-//! Where cookies come from is not decided here: [`CookieSpec`] is a plain value.
-//!
-//! Everything blocks (subprocesses, sleeps, pipe reads). Hosts call it from
-//! `spawn_blocking`, like the rest of the process-touching core.
-
 use crate::browser_clone_guard::{EgressProxy, GuardState};
 use crate::{adapters, browser_clone_guard, diagnostics};
 use serde::{Deserialize, Serialize};
@@ -72,11 +24,7 @@ use std::{
 use thiserror::Error;
 use uuid::Uuid;
 
-/// The only debugging transport a clone is ever launched with.
 const PIPE_FLAG: &str = "--remote-debugging-pipe";
-/// Largest single CDP message accepted from the browser. `Storage.getCookies`
-/// on a busy profile is the biggest thing Bridge asks for; anything past this
-/// is a misbehaving peer, not a reply.
 const FRAME_LIMIT_BYTES: usize = 32 * 1024 * 1024;
 const MOUNTS_DIR_NAME: &str = "bridge-clones";
 const PROFILE_DIR_NAME: &str = "profile";
@@ -84,17 +32,10 @@ const VOLUME_LABEL: &str = "BridgeClone";
 const DEFAULT_RAM_DISK_MIB: u64 = 256;
 const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(20);
 const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(10);
-/// Chromium's HTTP cache cap. The RAM disk is small on purpose, and a
-/// media-heavy site (YouTube) would otherwise fill it and fail writes mid-test.
 const DISK_CACHE_BYTES: u64 = 64 * 1024 * 1024;
-/// How long a SIGKILLed clone's process group gets to disappear.
 const KILL_WAIT: Duration = Duration::from_secs(2);
-/// Highest descriptor a clone's child scrubs before exec. `sysconf` can
-/// report an unbounded limit, and a loop to that is not free.
 const FD_SCRUB_CEILING: libc::c_int = 65_536;
 
-// System tools by absolute path: a daemon's PATH is not something to trust,
-// and these are the ones that mount, format, and inspect processes.
 const HDIUTIL: &str = "/usr/bin/hdiutil";
 const DISKUTIL: &str = "/usr/sbin/diskutil";
 const NEWFS_HFS: &str = "/sbin/newfs_hfs";
@@ -130,7 +71,6 @@ pub enum CloneError {
     Ledger(String),
 }
 
-/// `SameSite` in the spelling CDP uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SameSite {
     Strict,
@@ -148,9 +88,6 @@ impl SameSite {
     }
 }
 
-/// A cookie to load into a clone. A plain value: nothing here knows where it
-/// came from, and there is deliberately no expiry, because every cookie loaded
-/// into a clone is a session cookie.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CookieSpec {
@@ -164,7 +101,6 @@ pub struct CookieSpec {
 }
 
 impl fmt::Debug for CookieSpec {
-    /// The value is the secret; it never reaches a log line or a panic message.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CookieSpec")
             .field("name", &self.name)
@@ -187,8 +123,6 @@ impl CookieSpec {
         }
     }
 
-    /// Reject what Chromium would reject, before anything is sent, with a
-    /// message that names the cookie but never its value.
     fn validate(&self) -> Result<(), CloneError> {
         let invalid = |why: &str| {
             Err(CloneError::InvalidCookie(format!(
@@ -221,8 +155,6 @@ impl CookieSpec {
         Ok(())
     }
 
-    /// The `Network.CookieParam` for this cookie. There is no `expires` key:
-    /// that absence is what makes it a session cookie.
     fn to_cdp(&self) -> Value {
         let mut param = json!({
             "name": self.name,
@@ -241,21 +173,12 @@ impl CookieSpec {
 
 #[derive(Debug, Clone)]
 pub struct CloneConfig {
-    /// Browser executable to use. Wins over discovery.
     pub browser: Option<PathBuf>,
-    /// Executables to try, in order, when `browser` is unset. `None` means the
-    /// standard macOS install locations.
     pub search_paths: Option<Vec<PathBuf>>,
-    /// How long `spawn_clone` waits for the browser to answer over the pipe.
     pub ready_timeout: Duration,
-    /// Bound on every later CDP call.
     pub call_timeout: Duration,
     pub ram_disk_mib: u64,
     pub headless: bool,
-    /// Arm the leak guard: launch the clone behind the egress proxy and
-    /// intercept every request. The clone's [`GuardState`] starts empty
-    /// (default-deny), so a guarded clone reaches nothing until a caller allows
-    /// hosts on it. Part 3 turns this on whenever a real session is loaded.
     pub guarded: bool,
 }
 
@@ -274,8 +197,6 @@ impl Default for CloneConfig {
 }
 
 impl CloneConfig {
-    /// The default configuration plus `BRIDGE_CLONE_BROWSER`, an explicit
-    /// browser executable for machines where discovery would pick the wrong one.
     pub fn from_env() -> Self {
         Self {
             browser: std::env::var_os("BRIDGE_CLONE_BROWSER")
@@ -286,8 +207,6 @@ impl CloneConfig {
     }
 }
 
-/// What a caller learns about a running clone. The pid and mount path are also
-/// what the ledger keeps; the product string is the browser's own version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CloneInfo {
     pub id: String,
@@ -296,16 +215,11 @@ pub struct CloneInfo {
     pub product: String,
 }
 
-/// What a sweep did, for the boot log and for tests.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SweepReport {
-    /// Leader pids of process groups that were stopped.
     pub killed: Vec<u32>,
-    /// Mounts that are gone.
     pub ejected: Vec<PathBuf>,
-    /// Records whose mount was outside the clone mounts dir; dropped untouched.
     pub rejected: Vec<PathBuf>,
-    /// Records kept for the next boot, with why.
     pub failed: Vec<(PathBuf, String)>,
 }
 
@@ -318,7 +232,6 @@ impl SweepReport {
     }
 }
 
-/// The first supported browser installed in a standard location, if any.
 pub fn discover_browser() -> Option<PathBuf> {
     default_browser_candidates()
         .into_iter()
@@ -349,27 +262,17 @@ fn default_browser_candidates() -> Vec<PathBuf> {
     candidates
 }
 
-/// Poison is ignored: everything these locks guard is a plain map or a unit
-/// whose invariants a panic cannot leave half-written.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
-
-// ---------------------------------------------------------------- launch args
 
 fn launch_args(profile: &Path, headless: bool) -> Vec<String> {
     let mut args = vec![
         format!("--user-data-dir={}", profile.display()),
         PIPE_FLAG.to_owned(),
-        // Chromium enables AutomationControlled for the debugging pipe even
-        // in headed Chrome without --enable-automation (content/child/runtime_features.cc).
-        // Keep the native navigator behavior of normal Chrome without opening
-        // a TCP debugger or installing a JavaScript navigator override.
         "--disable-blink-features=AutomationControlled".to_owned(),
         "--no-first-run".to_owned(),
         "--no-default-browser-check".to_owned(),
-        // A clone must not read or write the user's Keychain: the profile is
-        // throwaway, and a Keychain prompt would block it.
         "--use-mock-keychain".to_owned(),
         "--password-store=basic".to_owned(),
         "--disable-sync".to_owned(),
@@ -377,10 +280,6 @@ fn launch_args(profile: &Path, headless: bool) -> Vec<String> {
         "--disable-component-update".to_owned(),
         "--disable-breakpad".to_owned(),
         format!("--disk-cache-size={DISK_CACHE_BYTES}"),
-        // Chrome 137 removed --load-extension from branded builds; loading the
-        // code under test into the clone goes through the Extensions.loadUnpacked
-        // CDP command instead, which this flag enables. It only affects this
-        // throwaway process, never the user's browser.
         "--enable-unsafe-extension-debugging".to_owned(),
     ];
     if headless {
@@ -390,8 +289,6 @@ fn launch_args(profile: &Path, headless: bool) -> Vec<String> {
     args
 }
 
-/// The launch invariants, checked immediately before every spawn so a future
-/// edit to [`launch_args`] cannot quietly open a network debugging surface.
 fn validate_launch_args(args: &[String]) -> Result<(), CloneError> {
     if args.iter().any(|arg| {
         matches!(arg.split('=').next(), Some("--enable-automation" | "--test-type"))
@@ -418,11 +315,6 @@ fn validate_launch_args(args: &[String]) -> Result<(), CloneError> {
     Ok(())
 }
 
-// ------------------------------------------------------------- CDP over a pipe
-
-/// One CDP connection over the browser's debugging pipe. The browser reads
-/// requests from its fd 3 and writes replies and events to its fd 4; each
-/// message is JSON followed by a NUL byte.
 pub(crate) type EventHandler = Arc<dyn Fn(&Value) + Send + Sync>;
 
 pub(crate) struct CdpPipe {
@@ -434,10 +326,6 @@ pub(crate) struct CdpPipe {
 }
 
 impl CdpPipe {
-    /// Start the reader thread. `from_browser` is the end the browser writes
-    /// to; `to_browser` the end it reads from. The thread ends, and every
-    /// waiting call fails with [`CloneError::BrowserExited`], when the browser
-    /// closes its end.
     fn start(from_browser: File, to_browser: File) -> Arc<Self> {
         let pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>> = Arc::default();
         let on_event: Arc<Mutex<Option<EventHandler>>> = Arc::default();
@@ -452,10 +340,6 @@ impl CdpPipe {
                     let Ok(message) = serde_json::from_slice::<Value>(&frame) else {
                         continue;
                     };
-                    // Events carry no id; only replies to our calls do. An event
-                    // goes to the handler if one is registered (the leak guard),
-                    // so Fetch.requestPaused can be adjudicated. The handler only
-                    // writes (send_no_wait); it never waits on this same reader.
                     let Some(id) = message.get("id").and_then(Value::as_u64) else {
                         if message.get("method").is_some() {
                             let handler = lock(&on_event).clone();
@@ -471,7 +355,6 @@ impl CdpPipe {
                     }
                 }
                 closed.store(true, Ordering::SeqCst);
-                // Dropping the senders wakes every waiter with a disconnect.
                 lock(&pending).clear();
             });
         }
@@ -498,8 +381,6 @@ impl CdpPipe {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (reply_tx, reply_rx) = mpsc::channel();
         lock(&self.pending).insert(id, reply_tx);
-        // Checked after registering: the reader sets `closed` before it clears
-        // `pending`, so a call can never register into a map nobody will drain.
         if self.closed.load(Ordering::SeqCst) {
             lock(&self.pending).remove(&id);
             return Err(CloneError::BrowserExited);
@@ -540,9 +421,6 @@ impl CdpPipe {
         }
     }
 
-    /// Send a command and do not wait for its reply. Used for a Fetch verdict
-    /// dispatched from the event thread, which must not block on a reply the
-    /// reader thread it is downstream of would have to deliver.
     fn send_no_wait(&self, session_id: Option<&str>, method: &str, params: Value) {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let mut message = json!({ "id": id, "method": method, "params": params });
@@ -555,9 +433,6 @@ impl CdpPipe {
         }
     }
 
-    /// Call `handler` for every event (a message with a `method` and no `id`).
-    /// The handler runs on the reader thread and must not block on a reply; it
-    /// may only `send_no_wait`. Replaces any previous handler.
     pub(crate) fn set_event_handler(&self, handler: EventHandler) {
         *lock(&self.on_event) = Some(handler);
     }
@@ -568,9 +443,6 @@ impl CdpPipe {
     }
 }
 
-/// Read one NUL-terminated frame. `Ok(None)` is a clean end of stream, or one
-/// that cut a frame short; an oversized frame is an error rather than a buffer
-/// that grows with whatever the peer sends.
 fn read_frame<R: BufRead>(reader: &mut R, limit: usize) -> io::Result<Option<Vec<u8>>> {
     let mut frame = Vec::new();
     let read = reader
@@ -593,32 +465,23 @@ fn read_frame<R: BufRead>(reader: &mut R, limit: usize) -> io::Result<Option<Vec
     Ok(None)
 }
 
-/// A pipe whose descriptors are at least 10 and close-on-exec. Keeping them
-/// clear of 3 and 4 is what lets the child `dup2` its ends onto exactly those
-/// numbers without ever colliding with (or being closed by) its own source.
 fn os_pipe() -> io::Result<(File, File)> {
     let mut fds = [0 as libc::c_int; 2];
-    // SAFETY: `fds` is a valid two-element buffer for pipe(2) to fill.
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: pipe(2) succeeded, so both descriptors are open and owned by us.
     let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
     Ok((File::from(lift_fd(&read)?), File::from(lift_fd(&write)?)))
 }
 
 fn lift_fd(fd: &OwnedFd) -> io::Result<OwnedFd> {
-    // SAFETY: fcntl(F_DUPFD_CLOEXEC) on a descriptor we own.
     let moved = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
     if moved < 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: fcntl returned a fresh descriptor nothing else holds.
     Ok(unsafe { OwnedFd::from_raw_fd(moved) })
 }
 
-/// Start the browser in its own process group with the debugging pipe on fd 3
-/// (its input) and fd 4 (its output), and connect to it.
 pub(crate) fn launch(binary: &Path, args: &[String]) -> Result<(Child, Arc<CdpPipe>), CloneError> {
     validate_launch_args(args)?;
     let launch_error = |error: io::Error| CloneError::Launch(error.to_string());
@@ -633,20 +496,10 @@ pub(crate) fn launch(binary: &Path, args: &[String]) -> Result<(Child, Arc<CdpPi
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     adapters::configure_process_group(&mut command);
-    // Rust opens its own files close-on-exec, but a library sharing this
-    // process may not (a SQLite handle, a PTY, a socket), and a clone must not
-    // leave holding a door into Bridge's own state. Computed before the fork:
-    // sysconf is not async-signal-safe.
-    // SAFETY: sysconf only reads a limit.
     let fd_limit = match unsafe { libc::sysconf(libc::_SC_OPEN_MAX) } {
         limit if limit > 0 && limit < FD_SCRUB_CEILING as libc::c_long => limit as libc::c_int,
         _ => FD_SCRUB_CEILING,
     };
-    // SAFETY: the closure runs between fork and exec and calls only dup2 and
-    // fcntl, which are async-signal-safe. The source descriptors are >= 10, so
-    // neither dup2 can clobber the other's source. Everything above 4 is marked
-    // close-on-exec rather than closed, so std's own exec-error pipe still
-    // reports a failed exec to the parent.
     unsafe {
         command.pre_exec(move || {
             if libc::dup2(read_fd, 3) < 0 || libc::dup2(write_fd, 4) < 0 {
@@ -661,16 +514,11 @@ pub(crate) fn launch(binary: &Path, args: &[String]) -> Result<(Child, Arc<CdpPi
     let child = command
         .spawn()
         .map_err(|error| CloneError::Launch(format!("{}: {error}", binary.display())))?;
-    // The parent must not keep the child's ends open, or a dead browser would
-    // never show up as end-of-file on the reply pipe.
     drop(browser_reads);
     drop(browser_writes);
     Ok((child, CdpPipe::start(we_read, we_write)))
 }
 
-// -------------------------------------------------------------------- cookies
-
-/// Inject `cookies` as session cookies and prove they were stored as such.
 fn load_session_over(
     pipe: &CdpPipe,
     cookies: &[CookieSpec],
@@ -685,9 +533,6 @@ fn load_session_over(
     let params = json!({ "cookies": cookies.iter().map(CookieSpec::to_cdp).collect::<Vec<_>>() });
     pipe.call("Storage.setCookies", params, timeout)?;
 
-    // Chromium silently drops a cookie it does not like inside a batch that
-    // otherwise succeeds, and a cookie given an expiry would be written to
-    // disk. Read everything back and require each to be present and session.
     let readback = pipe.call("Storage.getCookies", json!({}), timeout)?;
     let stored: &[Value] = readback
         .get("cookies")
@@ -723,14 +568,8 @@ fn load_session_over(
     Ok(())
 }
 
-// --------------------------------------------------------------------- volume
-
-/// The filesystem a clone's profile lives on. The real one is a RAM disk; tests
-/// substitute a plain directory so the lifecycle runs without `hdiutil`.
 trait VolumeBackend: Send + Sync {
-    /// Make `mount` a fresh, empty, writable filesystem.
     fn create(&self, mount: &Path, size_mib: u64) -> Result<(), CloneError>;
-    /// Make `mount` not exist. Idempotent: an absent mount is success.
     fn eject(&self, mount: &Path) -> Result<(), CloneError>;
 }
 
@@ -747,14 +586,8 @@ impl VolumeBackend for RamDisk {
             .map(str::to_owned)
             .ok_or_else(|| CloneError::Volume("hdiutil did not name a device".into()))?;
         let build = || -> Result<(), CloneError> {
-            // Format without mounting. `diskutil erasevolume` would mount the
-            // new volume under /Volumes, where Finder shows it, before it could
-            // be moved; the user should never see a clone's disk appear.
             run_tool(NEWFS_HFS, &["-v", VOLUME_LABEL, &device])?;
             create_private_dir(mount)?;
-            // nobrowse keeps it off the Desktop and out of Finder's sidebar;
-            // nothing in a browser profile needs setuid binaries or device
-            // nodes.
             run_tool(
                 DISKUTIL,
                 &[
@@ -766,17 +599,12 @@ impl VolumeBackend for RamDisk {
                     &device,
                 ],
             )?;
-            // Once mounted, the mount point shows the volume root's mode, not
-            // the 0700 given above. Tighten the root to match.
             fs::set_permissions(mount, fs::Permissions::from_mode(0o700))
                 .map_err(|error| CloneError::Volume(format!("{}: {error}", mount.display())))?;
-            // Best effort: keep Spotlight from indexing a volume that holds
-            // session data. It lives and dies with the volume.
             let _ = fs::write(mount.join(".metadata_never_index"), b"");
             Ok(())
         };
         if let Err(error) = build() {
-            // Detach by device: the mount may never have happened.
             let _ = run_tool(HDIUTIL, &["detach", &device, "-force"]);
             let _ = fs::remove_dir(mount);
             return Err(error);
@@ -827,7 +655,6 @@ fn create_private_dir(path: &Path) -> Result<(), CloneError> {
         .map_err(|error| CloneError::Volume(format!("{}: {error}", path.display())))
 }
 
-/// A directory on a different device than its parent is a mount point.
 fn is_mount_point(path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
@@ -841,8 +668,6 @@ fn is_mount_point(path: &Path) -> bool {
     fs::symlink_metadata(parent).is_ok_and(|parent_meta| parent_meta.dev() != meta.dev())
 }
 
-/// Remove what an ejected volume leaves behind. Callers check
-/// [`is_mount_point`] first; this never descends into a live volume.
 fn remove_leftover(path: &Path) -> Result<(), CloneError> {
     let removed = match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -853,17 +678,12 @@ fn remove_leftover(path: &Path) -> Result<(), CloneError> {
     removed.map_err(|error| CloneError::Volume(format!("{}: {error}", path.display())))
 }
 
-// --------------------------------------------------------------------- ledger
-
-/// The whole of what is persisted about a clone: which process, which mount.
-/// A `None` pid is a volume that exists (or is about to) with no browser yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct LedgerRecord {
     pid: Option<u32>,
     mount: PathBuf,
 }
 
-/// A JSON file of [`LedgerRecord`]s, rewritten atomically. Absent when empty.
 struct Ledger {
     path: PathBuf,
     write_lock: Mutex<()>,
@@ -877,8 +697,6 @@ impl Ledger {
         }
     }
 
-    /// A missing or unreadable ledger is an empty one: writes are atomic, so
-    /// an unreadable file is not a torn write, only damage worth a log line.
     fn load(&self) -> Vec<LedgerRecord> {
         let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
@@ -935,26 +753,15 @@ fn ledger_error(error: impl fmt::Display) -> CloneError {
     CloneError::Ledger(error.to_string())
 }
 
-// ----------------------------------------------------------------- supervisor
-
 struct LiveClone {
     child: Child,
     pipe: Arc<CdpPipe>,
     mount: PathBuf,
-    /// The leak guard's shared state, when this clone is guarded. Callers reach
-    /// it through [`CloneSupervisor::clone_guard`] to allow hosts and register
-    /// session secrets. The egress proxy shuts down when this clone drops.
     guard: Option<Arc<Mutex<GuardState>>>,
     _proxy: Option<Arc<EgressProxy>>,
-    /// The CDP session of the clone's primary page target, attached lazily the
-    /// first time a page-scoped command runs. Page commands (screenshot, input,
-    /// accessibility, navigate) need a page session; the browser endpoint cannot
-    /// serve them.
     page_session: Mutex<Option<String>>,
 }
 
-/// Owns every clone this process started. Independent of
-/// [`crate::browser_bridge::BrowserBridgeSupervisor`].
 pub struct CloneSupervisor {
     ledger: Ledger,
     mounts_dir: PathBuf,
@@ -964,11 +771,6 @@ pub struct CloneSupervisor {
 }
 
 impl CloneSupervisor {
-    /// `ledger_path` is where the pid + mount records live, next to the other
-    /// per-data-dir browser state. Mounts go under a Bridge-owned directory in
-    /// the system temp dir; only records in this ledger are ever acted on, so
-    /// two Bridge instances sharing that directory never touch each other's
-    /// clones.
     pub fn new(ledger_path: PathBuf) -> Arc<Self> {
         Self::with_parts(
             ledger_path,
@@ -978,9 +780,6 @@ impl CloneSupervisor {
         )
     }
 
-    /// A supervisor whose clones are always guarded: launched behind the egress
-    /// proxy with the request checker armed. This is what the orchestrator uses,
-    /// because a clone that will hold a real session must never be unguarded.
     pub fn guarded(ledger_path: PathBuf) -> Arc<Self> {
         Self::with_parts(
             ledger_path,
@@ -993,9 +792,6 @@ impl CloneSupervisor {
         )
     }
 
-    /// A supervisor on a real RAM disk with an explicit mounts dir and config.
-    /// For the orchestrator's live end-to-end test, which needs a guarded,
-    /// headless clone under a temp mounts dir it can assert on.
     #[doc(hidden)]
     pub fn with_ram_disk(
         ledger_path: PathBuf,
@@ -1020,12 +816,6 @@ impl CloneSupervisor {
         })
     }
 
-    /// Start a clone: mount a RAM disk, launch the browser on a profile inside
-    /// it, and wait until it answers over the pipe.
-    ///
-    /// Returns a ready clone or a typed error within roughly
-    /// `ready_timeout` plus teardown. On any error nothing is left behind: no
-    /// process, no mount, no ledger record.
     pub fn spawn_clone(&self) -> Result<CloneInfo, CloneError> {
         let binary = self.resolve_browser()?;
         let mut id = Uuid::new_v4().simple().to_string();
@@ -1033,8 +823,6 @@ impl CloneSupervisor {
         let mount = self.mounts_dir.join(&id);
 
         create_private_dir(&self.mounts_dir)?;
-        // Recorded before the volume exists: a crash between the two is then a
-        // volume-only record the next boot sweeps, not a leaked RAM disk.
         self.ledger.upsert(LedgerRecord {
             pid: None,
             mount: mount.clone(),
@@ -1044,9 +832,6 @@ impl CloneSupervisor {
             return Err(error);
         }
 
-        // A guarded clone gets its own shared state and an egress proxy it is
-        // launched behind. The state starts empty, so it can reach nothing until
-        // a caller allows a host on it.
         let (guard, proxy) = if self.config.guarded {
             let state = Arc::new(Mutex::new(GuardState::new()));
             match EgressProxy::start(Arc::clone(&state)) {
@@ -1094,11 +879,6 @@ impl CloneSupervisor {
         }
         match self.await_ready(&pipe) {
             Ok(product) => {
-                // Arm layer 1: intercept every request at the browser level and
-                // adjudicate it against the shared guard state. The handler runs
-                // on the pipe's reader thread and only writes its verdict, so it
-                // cannot deadlock; it holds a Weak so it never keeps the pipe
-                // (and thus the clone) alive.
                 if let Some(state) = &guard {
                     let weak = Arc::downgrade(&pipe);
                     let state = Arc::clone(state);
@@ -1135,16 +915,10 @@ impl CloneSupervisor {
         }
     }
 
-    /// The leak guard's shared state for a guarded clone: allow hosts on it and
-    /// register the session secrets that must not leave to other hosts. `None`
-    /// for an unguarded clone or an unknown id.
     pub fn clone_guard(&self, clone_id: &str) -> Option<Arc<Mutex<GuardState>>> {
         lock(&self.clones).get(clone_id).and_then(|clone| clone.guard.clone())
     }
 
-    /// Run one CDP command against a clone on behalf of the agent tool. The tool
-    /// (`clone_browser_tool`) is the only caller; it restricts the method set
-    /// and scrubs the result, so this stays crate-internal.
     pub(crate) fn tool_call(
         &self,
         clone_id: &str,
@@ -1154,10 +928,6 @@ impl CloneSupervisor {
         self.pipe(clone_id)?.call(method, params, self.config.call_timeout)
     }
 
-    /// Run a page-scoped CDP command against the clone's primary page target.
-    /// Attaches to a page target on first use (screenshot, input, accessibility,
-    /// navigate all need a page session; the browser endpoint cannot serve
-    /// them). The agent tool and the live frame go through here.
     pub(crate) fn page_call(
         &self,
         clone_id: &str,
@@ -1169,8 +939,6 @@ impl CloneSupervisor {
             .request(Some(&session), method, params, self.config.call_timeout)
     }
 
-    /// The clone's primary page-target session, created and attached the first
-    /// time it is needed.
     fn ensure_page_session(&self, clone_id: &str) -> Result<String, CloneError> {
         if let Some(existing) = self
             .clones
@@ -1219,19 +987,11 @@ impl CloneSupervisor {
         Ok(session)
     }
 
-    /// Inject `cookies` into the clone as session cookies. They are readable
-    /// in-page and stay out of the profile's `Cookies` file while the clone
-    /// runs; [`Self::destroy`] kills the browser without a graceful flush and
-    /// ejects the volume, so they never outlive it. Fails if any cookie is
-    /// invalid, dropped by the browser, or stored as persistent. Cookie values
-    /// never appear in an error.
     pub fn load_session(&self, clone_id: &str, cookies: Vec<CookieSpec>) -> Result<(), CloneError> {
         let pipe = self.pipe(clone_id)?;
         load_session_over(&pipe, &cookies, self.config.call_timeout)
     }
 
-    /// Kill the clone's whole process group, eject its RAM disk, and forget it.
-    /// When this returns `Ok`, the mount path no longer exists.
     pub fn destroy(&self, clone_id: &str) -> Result<(), CloneError> {
         let clone = lock(&self.clones)
             .remove(clone_id)
@@ -1239,15 +999,6 @@ impl CloneSupervisor {
         self.teardown(clone)
     }
 
-    /// Reap clones a previous core left behind: kill the process group of every
-    /// recorded clone that is still running, and eject its volume. Run at core
-    /// boot, before the core serves. Fails soft: a record that cannot be
-    /// resolved stays in the ledger for the next boot and is reported.
-    ///
-    /// Only the ledger's pid and mount path are trusted, and neither blindly:
-    /// a mount outside the clone mounts dir is refused, and a pid is only
-    /// killed while a process in that group still carries the mount path in its
-    /// command line, so a recycled pid is never signalled.
     pub fn sweep_orphans(&self) -> SweepReport {
         let mut report = SweepReport::default();
         let records = self.ledger.load();
@@ -1338,9 +1089,6 @@ impl CloneSupervisor {
             .ok_or_else(|| CloneError::UnknownClone(clone_id.to_owned()))
     }
 
-    /// A mount is ours only if it is a single alphanumeric component directly
-    /// under the mounts dir. The ledger is a file on disk; a damaged or edited
-    /// one must not be able to point `hdiutil detach -force` elsewhere.
     fn owns_mount(&self, mount: &Path) -> bool {
         mount.parent() == Some(self.mounts_dir.as_path())
             && mount
@@ -1351,16 +1099,12 @@ impl CloneSupervisor {
                 })
     }
 
-    /// Undo a volume that never got a browser.
     fn discard(&self, mount: &Path) {
         if self.backend.eject(mount).is_ok() {
             let _ = self.ledger.remove(mount);
         }
     }
 
-    /// Stop the browser, reap it, eject the volume, and drop the record. The
-    /// record is kept when the process or the volume could not be dealt with,
-    /// so the next boot's sweep retries.
     fn teardown(&self, mut clone: LiveClone) -> Result<(), CloneError> {
         let pid = clone.child.id();
         let stopped = kill_group_now(pid);
@@ -1369,7 +1113,6 @@ impl CloneSupervisor {
         } else {
             let _ = clone.child.try_wait();
         }
-        // Closing our end of the pipe also tells a survivor to exit.
         drop(clone.pipe);
         let ejected = self.backend.eject(&clone.mount);
         if ejected.is_ok() && stopped {
@@ -1393,14 +1136,7 @@ impl Drop for CloneSupervisor {
     }
 }
 
-/// SIGKILL a clone's whole process group at once, then wait for every live
-/// member to be gone. There is deliberately no SIGTERM first: a clone holds
-/// nothing worth a graceful shutdown, and a graceful shutdown is exactly when
-/// Chromium flushes session cookies into the profile's `Cookies` database.
 pub(crate) fn kill_group_now(pgid: u32) -> bool {
-    // SAFETY: killpg only delivers a signal. Callers pass a pgid that is either
-    // their own unreaped child (so it cannot have been recycled) or one the
-    // sweep has just matched against the clone's mount path.
     unsafe { libc::killpg(pgid as libc::pid_t, libc::SIGKILL) };
     let deadline = Instant::now() + KILL_WAIT;
     while group_has_live_members(pgid) {
@@ -1412,10 +1148,6 @@ pub(crate) fn kill_group_now(pgid: u32) -> bool {
     true
 }
 
-/// True while group `pgid` has a member that is not a zombie. A SIGKILLed
-/// child stays a zombie until its parent reaps it, and that is not a process
-/// that can touch the volume. Fails closed: if `ps` cannot be run, the group is
-/// treated as alive, so the ledger record survives for the next sweep.
 fn group_has_live_members(pgid: u32) -> bool {
     let Ok(output) = Command::new(PS)
         .args(["-ax", "-o", "pgid=", "-o", "stat="])
@@ -1434,7 +1166,6 @@ fn group_has_live_members(pgid: u32) -> bool {
     })
 }
 
-/// True while a process in group `pgid` has `needle` in its command line.
 fn process_group_mentions(pgid: u32, needle: &str) -> bool {
     let Ok(output) = Command::new(PS)
         .args(["-ax", "-ww", "-o", "pgid=", "-o", "command="])
@@ -1459,7 +1190,6 @@ impl CloneSupervisor {
             .map(|clone| clone.mount.join(PROFILE_DIR_NAME))
     }
 
-    /// A raw CDP call, for tests that need to see the browser itself.
     fn cdp(
         &self,
         clone_id: &str,
@@ -1477,8 +1207,6 @@ impl CloneSupervisor {
 pub(crate) mod tests {
     use super::*;
     use std::io::Cursor;
-
-    // ------------------------------------------------------------ test doubles
 
     struct DirBackend;
 
@@ -1513,10 +1241,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// A stand-in browser: speaks the pipe protocol on fd 3/4 and records what
-    /// it was launched with and its pid, so tests can assert on the real child.
-    /// read_page's script and the screenshot's viewport probe echo the last
-    /// `Input.insertText`, so a typed secret reaches the guard's scrubber.
     const FAKE_BROWSER: &str = r##"#!/usr/bin/perl
 use strict;
 use warnings;
@@ -1618,8 +1342,6 @@ while (defined(my $raw = <$in>)) {
         path
     }
 
-    /// Synthetic child and ordinary temporary directory; never a real browser,
-    /// RAM disk, Keychain item or user profile.
     pub(crate) fn synthetic_supervisor(dir: &Path, guarded: bool) -> Arc<CloneSupervisor> {
         CloneSupervisor::with_parts(
             dir.join("ledger.json"), dir.join("mounts"), Box::new(DirBackend),
@@ -1627,9 +1349,6 @@ while (defined(my $raw = <$in>)) {
         )
     }
 
-    /// A supervisor over the fake browser and a directory-backed volume. The
-    /// supervisor is declared first so it drops (and cleans up) before the
-    /// temp dir it lives in.
     struct Harness {
         supervisor: Arc<CloneSupervisor>,
         dir: tempfile::TempDir,
@@ -1681,7 +1400,6 @@ while (defined(my $raw = <$in>)) {
     }
 
     fn pid_alive(pid: u32) -> bool {
-        // SAFETY: signal 0 only probes for existence.
         unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
     }
 
@@ -1696,8 +1414,6 @@ while (defined(my $raw = <$in>)) {
         check()
     }
 
-    /// A long-lived process in its own group. With `mount`, its command line
-    /// carries `--user-data-dir=<mount>` the way a real clone's does.
     fn spawn_sleeper(mount: Option<&Path>) -> Child {
         let mut command = Command::new("perl");
         command.args(["-e", "sleep 300"]);
@@ -1715,7 +1431,6 @@ while (defined(my $raw = <$in>)) {
             .unwrap()
     }
 
-    /// The far end of a CDP pipe, run by a thread the test controls.
     struct FakePipe {
         pipe: Arc<CdpPipe>,
         requests: Arc<Mutex<Vec<Value>>>,
@@ -1757,8 +1472,6 @@ while (defined(my $raw = <$in>)) {
         }
     }
 
-    /// Answers like a browser that stores what it is given. `session` is what
-    /// it reports back for every cookie; `forget` makes it drop them all.
     fn cookie_store(session: bool, forget: bool) -> impl FnMut(&Value) -> Option<Value> {
         let mut stored: Vec<Value> = Vec::new();
         move |request| {
@@ -1803,8 +1516,6 @@ while (defined(my $raw = <$in>)) {
             same_site: Some(SameSite::Lax),
         }
     }
-
-    // ------------------------------------------------------ 1. launch arguments
 
     #[test]
     fn launch_args_use_the_pipe_and_the_temp_profile() {
@@ -1895,8 +1606,6 @@ while (defined(my $raw = <$in>)) {
         assert!(cap < DEFAULT_RAM_DISK_MIB * 1024 * 1024 / 2, "cap {cap} leaves no room");
     }
 
-    // ------------------------------------------------------ 2. CDP over a pipe
-
     #[test]
     fn requests_are_nul_terminated_json_and_replies_are_returned() {
         let fake = fake_pipe(|_| Some(json!({ "result": { "ok": true } })));
@@ -1982,8 +1691,6 @@ while (defined(my $raw = <$in>)) {
         let mut torn = Cursor::new(b"half".to_vec());
         assert_eq!(read_frame(&mut torn, 16).unwrap(), None);
     }
-
-    // -------------------------------------------------------- 3. session cookies
 
     #[test]
     fn cookies_are_sent_without_an_expiry() {
@@ -2082,14 +1789,8 @@ while (defined(my $raw = <$in>)) {
         assert!(matches!(error, CloneError::UnknownClone(id) if id == "nope"));
     }
 
-    // ----------------------------------------------------------- 4. lifecycle
-
     #[test]
     fn the_browser_inherits_no_descriptor_beyond_the_pipe() {
-        // A descriptor this process holds without close-on-exec, the way a
-        // library might. Placed high so nothing the fake browser opens for
-        // itself can land on the same number.
-        // SAFETY: F_DUPFD duplicates stdin; the copy is closed below.
         let leaked = unsafe { libc::fcntl(0, libc::F_DUPFD, 200) };
         assert!(leaked >= 200, "could not open the test descriptor");
         let harness = Harness::new(&format!("fdcheck:{leaked}"));
@@ -2098,7 +1799,6 @@ while (defined(my $raw = <$in>)) {
         assert!(wait_until(3000, || report.exists()), "the fake browser never reported");
         let seen = fs::read_to_string(&report).unwrap();
         harness.supervisor.destroy(&info.id).unwrap();
-        // SAFETY: closing the descriptor opened above.
         unsafe { libc::close(leaked) };
         assert_eq!(seen, "closed", "the browser inherited descriptor {leaked}");
     }
@@ -2131,11 +1831,6 @@ while (defined(my $raw = <$in>)) {
 
     #[test]
     fn a_browser_that_never_answers_is_a_typed_error_and_leaves_nothing() {
-        // The budget must comfortably clear the fake browser's own startup
-        // (a perl interpreter) so it records its pid before the deadline fires;
-        // otherwise cleanup kills it mid-startup and the pid file never lands.
-        // The point of the test is the typed timeout and clean teardown, not how
-        // tight the deadline is.
         let harness = Harness::with("silent", Box::new(DirBackend), |config| {
             config.ready_timeout = Duration::from_millis(1500);
         });
@@ -2251,8 +1946,6 @@ while (defined(my $raw = <$in>)) {
         assert_eq!(fs::read_dir(harness.mounts()).unwrap().count(), 0);
     }
 
-    // --------------------------------------------------------- 5. orphan sweep
-
     fn write_ledger(path: &Path, records: Value) {
         fs::write(path, serde_json::to_vec(&records).unwrap()).unwrap();
     }
@@ -2290,7 +1983,6 @@ while (defined(my $raw = <$in>)) {
         let dir = tempfile::tempdir().unwrap();
         let mount = dir.path().join("mounts/orphan0002");
         fs::create_dir_all(&mount).unwrap();
-        // Unrelated process: its command line does not mention the mount.
         let mut bystander = spawn_sleeper(None);
         let ledger = dir.path().join("browser-clones.json");
         write_ledger(&ledger, json!([{ "pid": bystander.id(), "mount": mount }]));
@@ -2381,20 +2073,15 @@ while (defined(my $raw = <$in>)) {
         harness.supervisor.destroy(&info.id).unwrap();
     }
 
-    // ------------------------------------------------ 6. real browser (env-gated)
-
     mod live {
         use super::*;
         use std::net::TcpListener;
 
-        /// `Some(browser)` only when the run opted in and a browser exists.
         fn live_browser() -> Option<PathBuf> {
             if std::env::var("BRIDGE_CLONE_LIVE").as_deref() != Ok("1") {
                 eprintln!("skipping live clone test: BRIDGE_CLONE_LIVE is not 1");
                 return None;
             }
-            // BRIDGE_CLONE_BROWSER runs the same checks against Brave or Chrome
-            // for Testing instead of whatever discovery finds first.
             let browser = CloneConfig::from_env().browser.or_else(discover_browser);
             if browser.is_none() {
                 eprintln!("skipping live clone test: no Chrome, Brave, or Chrome for Testing");
@@ -2402,7 +2089,6 @@ while (defined(my $raw = <$in>)) {
             browser
         }
 
-        /// A local page so `document.cookie` has an origin to answer for.
         fn serve_blank_page() -> u16 {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
@@ -2430,9 +2116,6 @@ while (defined(my $raw = <$in>)) {
             String::from_utf8_lossy(&output.stdout).into_owned()
         }
 
-        /// Every file called `Cookies` (or its journal) under the profile.
-        /// Chromium keeps it at `Default/Network/Cookies` these days and used
-        /// to keep it at `Default/Cookies`, so look under both.
         fn cookie_db_bytes(dir: &Path, found: &mut Vec<u8>) {
             let Ok(entries) = fs::read_dir(dir) else { return };
             for entry in entries.flatten() {
@@ -2504,12 +2187,9 @@ while (defined(my $raw = <$in>)) {
                 },
             );
 
-            // 6.1: a real clone on a real RAM disk, driven over the pipe.
             let info = supervisor.spawn_clone().expect("the clone starts");
             eprintln!("live clone: {} pid={} mount={}", info.product, info.pid, info.mount.display());
             assert!(is_mount_point(&info.mount), "the profile is not on its own volume");
-            // The volume is invisible: mounted nobrowse under the Bridge dir,
-            // never under /Volumes where Finder would show it.
             let canonical = fs::canonicalize(&info.mount).unwrap();
             let mounts = Command::new("/sbin/mount").output().unwrap();
             let mounts = String::from_utf8_lossy(&mounts.stdout);
@@ -2532,7 +2212,6 @@ while (defined(my $raw = <$in>)) {
                 "{command}"
             );
 
-            // 6.2: readable in-page.
             let suffix = &Uuid::new_v4().simple().to_string()[..8];
             let session_name = format!("bridge_clone_session_{suffix}");
             let session_value = format!("session-secret-{suffix}");
@@ -2549,9 +2228,6 @@ while (defined(my $raw = <$in>)) {
             supervisor
                 .load_session(&info.id, vec![session])
                 .expect("session cookies load and read back as session");
-            // A control cookie *with* an expiry: it must reach the database,
-            // which proves the flush below happened and the absence of the
-            // session cookie means something.
             let expires = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -2606,11 +2282,6 @@ while (defined(my $raw = <$in>)) {
             });
             assert!(read, "document.cookie was {in_page:?}");
 
-            // 6.3: while the clone runs, the session cookie is not in the
-            // on-disk Cookies file — the agent never has a disk-readable copy.
-            // (Chromium keeps session cookies in memory during a session; it may
-            // flush them to the profile database on shutdown, which is exactly
-            // why the guarantee below rests on the RAM disk, not on this.)
             let profile = supervisor.profile_dir(&info.id).unwrap();
             let on_disk_now = |needle: &str| {
                 let mut bytes = Vec::new();
@@ -2624,19 +2295,12 @@ while (defined(my $raw = <$in>)) {
                 "the session cookie's value is on disk while the clone is running"
             );
 
-            // 6.4: destroy is the real boundary. It SIGKILLs the process group —
-            // no graceful shutdown, so nothing is flushed on the way out — and
-            // ejects the RAM disk. The profile, and anything Chromium may ever
-            // flush into it, is gone with the volume. Assert the mount and the
-            // profile no longer exist at all.
             supervisor.destroy(&info.id).unwrap();
             assert!(!info.mount.exists(), "the RAM disk mount survived destroy");
             assert!(
                 supervisor.profile_dir(&info.id).is_none(),
                 "the clone's profile survived destroy"
             );
-            // Every Chrome helper (renderer, GPU, network service) died with
-            // the browser: none still names the profile in its command line.
             let processes = Command::new(PS).args(["-ax", "-ww", "-o", "command="]).output().unwrap();
             let survivors: Vec<String> = String::from_utf8_lossy(&processes.stdout)
                 .lines()
@@ -2644,8 +2308,6 @@ while (defined(my $raw = <$in>)) {
                 .map(str::to_owned)
                 .collect();
             assert!(survivors.is_empty(), "processes outlived destroy: {survivors:?}");
-            // The control cookie proved reachable (it read back and is a
-            // persistent cookie); it, too, is gone now that the volume is.
             let _ = control_name;
             let devices = Command::new(HDIUTIL).arg("info").output().unwrap();
             assert!(
@@ -2654,8 +2316,6 @@ while (defined(my $raw = <$in>)) {
             );
         }
 
-        /// A local server that records every path it is asked for, so a test can
-        /// prove a would-be leak never arrived. Returns its port and the log.
         fn serve_recording_page() -> (u16, Arc<Mutex<Vec<String>>>) {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
@@ -2681,10 +2341,6 @@ while (defined(my $raw = <$in>)) {
             (port, log)
         }
 
-        /// Both containment layers against a real browser: layer 1 fails a
-        /// same-origin request that carries a foreign session value, and layer 2
-        /// refuses a WebSocket to a host that is not allowed — the exact gap the
-        /// request checker cannot see.
         #[test]
         fn the_leak_guard_blocks_exfiltration_but_allows_the_task() {
             let Some(browser) = live_browser() else { return };
@@ -2703,9 +2359,6 @@ while (defined(my $raw = <$in>)) {
             let info = supervisor.spawn_clone().expect("the guarded clone starts");
             let (port, log) = serve_recording_page();
 
-            // The clone may reach its own origin (127.0.0.1). A secret owned by a
-            // host it never contacts is registered, so any request carrying that
-            // secret anywhere is a leak.
             let secret = "LEAKME_secret_1234567890";
             {
                 let guard = supervisor.clone_guard(&info.id).expect("guarded");
@@ -2727,7 +2380,6 @@ while (defined(my $raw = <$in>)) {
                 .unwrap();
             let sid = attached["sessionId"].as_str().unwrap().to_owned();
 
-            // Layer 2 lets the allowed origin load.
             supervisor
                 .cdp(&info.id, Some(&sid), "Page.navigate", json!({ "url": format!("http://127.0.0.1:{port}/") }))
                 .unwrap();
@@ -2736,8 +2388,6 @@ while (defined(my $raw = <$in>)) {
                 "the allowed page never loaded through the proxy"
             );
 
-            // Layer 1: a same-origin request that smuggles the foreign secret is
-            // failed before it leaves, even though 127.0.0.1 is allowed.
             let _ = supervisor.cdp(
                 &info.id,
                 Some(&sid),
@@ -2746,8 +2396,6 @@ while (defined(my $raw = <$in>)) {
                     "fetch('/collect?c={secret}').catch(()=>{{}})"
                 ) }),
             );
-            // Layer 2: a WebSocket to a host that is not allowed. The request
-            // checker never sees WebSockets; the proxy refuses the connection.
             let _ = supervisor.cdp(
                 &info.id,
                 Some(&sid),
@@ -2776,7 +2424,6 @@ while (defined(my $raw = <$in>)) {
                 "the leak reached the collector: {:?}",
                 lock(&log)
             );
-            // No secret value ever appears in the audit records.
             assert!(
                 guard.lock().unwrap().blocked().iter().all(|b| !b.reason.contains(secret)),
                 "a block record leaked the secret value"

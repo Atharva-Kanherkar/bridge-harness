@@ -11,18 +11,12 @@ import { SkeletonCards } from "@/components/ui/skeleton";
 
 const capitalized = (app: string) => app.replace(/\b\w/g, letter => letter.toUpperCase());
 
-/** Why a template cannot be tried yet, or null. */
 export function templateBlocker(template: WorkflowTemplate): string | null {
   if (template.missing.length > 0) return `Connect ${template.missing.map(capitalized).join(" and ")} in Claude first.`;
   if (template.needsProject) return "Choose a project with Customize.";
   return null;
 }
 
-/**
- * Ready-made workflows. Each is a draft: Try it saves it unapproved and runs
- * it dry (every write is a preview), Customize opens it in the editor. Nothing
- * runs for real until the person approves it.
- */
 export function WorkflowTemplates({ busy, onTry, onCustomize }: {
   busy: boolean;
   onTry: (template: WorkflowTemplate) => void;

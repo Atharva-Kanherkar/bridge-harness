@@ -10,14 +10,9 @@ use std::{
     time::SystemTime,
 };
 
-/// Where a person's tools live, as far as lookup needs to know. Read from the
-/// process environment in production; tests build one by hand so they never
-/// touch the real environment.
 #[derive(Debug, Clone)]
 struct UserEnvironment {
     home: Option<PathBuf>,
-    /// Homebrew and system directories, searched after the home directories.
-    /// Fixed outside tests.
     system_directories: Vec<PathBuf>,
 }
 
@@ -47,9 +42,6 @@ impl UserEnvironment {
     }
 }
 
-/// Install directories a desktop launch's `PATH` usually lacks: user package
-/// managers, Homebrew and the system. Child processes get these on their
-/// `PATH`.
 fn install_directories(user: &UserEnvironment) -> Vec<PathBuf> {
     let mut directories = Vec::new();
     if let Some(home) = user.home.as_deref() {
@@ -69,27 +61,12 @@ fn install_directories(user: &UserEnvironment) -> Vec<PathBuf> {
     directories
 }
 
-/// What [`resolve`] searches after the process `PATH`: the install
-/// directories, then the default locations of the Node version managers.
-///
-/// The version managers come last so that nothing found before they were
-/// searched resolves differently: a Homebrew `node` keeps winning over an old
-/// nvm install.
 fn known_directories(user: &UserEnvironment) -> Vec<PathBuf> {
     let mut directories = install_directories(user);
     directories.extend(node_version_manager_directories(user));
     directories
 }
 
-/// nvm's per-version `bin` directories (newest first), fnm's install and
-/// default-alias directories, then nodenv's shims, all at their default
-/// locations under the home directory. An agent installed with `npm -g` lands
-/// in the active version's `bin`, which only the rc file puts on `PATH`. nvm's
-/// `default` alias is not read: the newest version wins.
-///
-/// nodenv has a shim for every executable of every installed version, and a
-/// shim fails at run time when the selected version lacks that executable, so
-/// the shims come last and never shadow a copy that runs.
 fn node_version_manager_directories(user: &UserEnvironment) -> Vec<PathBuf> {
     let Some(home) = user.home.as_deref() else {
         return Vec::new();
@@ -107,8 +84,6 @@ fn node_version_manager_directories(user: &UserEnvironment) -> Vec<PathBuf> {
     directories
 }
 
-/// Every `<version>/bin` under nvm's `versions/node`, newest version first.
-/// Versions compare as numbers, so `v22.1.0` comes before `v9.11.2`.
 fn nvm_version_directories(versions: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(versions) else {
         return Vec::new();
@@ -122,9 +97,6 @@ fn nvm_version_directories(versions: &Path) -> Vec<PathBuf> {
     names.into_iter().map(|name| versions.join(name).join("bin")).collect()
 }
 
-/// Order nvm directory names by version. Only a plain numeric version
-/// (`v22.1.0`) counts as one; anything else (`system`, a prerelease) sorts
-/// below every version, and two such names fall back to text order.
 fn compare_node_versions(left: &str, right: &str) -> Ordering {
     fn parse(name: &str) -> Option<Vec<u64>> {
         let name = name.strip_prefix('v').unwrap_or(name);
@@ -138,19 +110,10 @@ fn compare_node_versions(left: &str, right: &str) -> Ordering {
     }
 }
 
-/// The PATH Bridge gives child processes when launched from a desktop shell.
-/// `portable_pty::CommandBuilder` is not a `std::process::Command`, so login
-/// PTYs need this value directly to share normal adapters' reachability.
 pub(crate) fn hydrated_command_path() -> Option<OsString> {
     hydrated_command_path_for(None)
 }
 
-/// [`hydrated_command_path`] for a child that runs `binary`: the directory the
-/// binary came from goes right after the process `PATH`, so a launcher's
-/// `#!/usr/bin/env node` finds the `node` installed next to it.
-///
-/// The login-shell directories are added only when a read has already
-/// finished. Building a child's `PATH` never starts one.
 fn hydrated_command_path_for(binary: Option<&Path>) -> Option<OsString> {
     hydrated_path_from(
         env::var_os("PATH").as_deref(),
@@ -160,13 +123,10 @@ fn hydrated_command_path_for(binary: Option<&Path>) -> Option<OsString> {
     )
 }
 
-/// The directory of an absolute executable path; `None` for a bare name.
 fn binary_directory(binary: &Path) -> Option<&Path> {
     binary.is_absolute().then(|| binary.parent()).flatten()
 }
 
-/// The process `PATH`, then the binary's directory, then the login-shell
-/// directories, then the install directories, each directory once.
 fn hydrated_path_from(
     existing: Option<&OsStr>,
     binary_directory: Option<&Path>,
@@ -186,9 +146,6 @@ fn hydrated_path_from(
     env::join_paths(directories).ok()
 }
 
-/// Give provider children the same executable reachability Bridge uses itself.
-/// Existing PATH order wins; the directory of the program being run and the
-/// standard GUI-missing locations are appended once.
 pub fn hydrate_command_path(command: &mut Command) {
     let program = PathBuf::from(command.get_program());
     if let Some(path) = hydrated_command_path_for(Some(&program)) {
@@ -196,9 +153,6 @@ pub fn hydrate_command_path(command: &mut Command) {
     }
 }
 
-/// Resolve a CLI binary even when Bridge is launched as a macOS .app without a
-/// login-shell PATH: the process `PATH` first, then the known install
-/// directories, and only when neither has it, the person's login-shell `PATH`.
 pub fn resolve(name: &str) -> Option<PathBuf> {
     if let Ok(path) = which::which(name) {
         return Some(path);
@@ -206,8 +160,6 @@ pub fn resolve(name: &str) -> Option<PathBuf> {
     resolve_in(name, &UserEnvironment::from_process(), || LOGIN_SHELL.get_or_read(read_login_shell))
 }
 
-/// The part of [`resolve`] after the process `PATH`, with its inputs passed in.
-/// `login` is called only when no known directory has `name`.
 fn resolve_in<'a>(name: &str, user: &UserEnvironment, login: impl FnOnce() -> &'a [PathBuf]) -> Option<PathBuf> {
     first_executable(&known_directories(user), name).or_else(|| first_executable(login(), name))
 }
@@ -219,16 +171,8 @@ fn first_executable(directories: &[PathBuf], name: &str) -> Option<PathBuf> {
         .find(|path| is_executable(path))
 }
 
-/// This process's login-shell `PATH`, read at most once.
 static LOGIN_SHELL: LoginShellRead = LoginShellRead::new();
 
-/// Read the login-shell `PATH` for this process.
-///
-/// Only a macOS build reads it, and only when the process `PATH` holds nothing
-/// but system directories, which is what a Finder or launchd start hands over.
-/// A start from a terminal, `tauri dev`, `bridge exec` or a test harness already
-/// carries a `PATH` a shell built, so the read is skipped there and no rc file
-/// runs. bridge-core's own unit tests never read it.
 fn read_login_shell() -> LoginShellOutcome {
     #[cfg(all(target_os = "macos", not(test)))]
     {
@@ -240,27 +184,14 @@ fn read_login_shell() -> LoginShellOutcome {
     }
 }
 
-/// What reading the login-shell `PATH` came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 enum LoginShellOutcome {
-    /// The directories of the login shell's `PATH`.
     Found(Vec<PathBuf>),
-    /// Not attempted: the `PATH` is already a shell's, or no allowed shell is
-    /// known. The reason, when there is one, becomes a diagnostics line.
     Skipped(Option<String>),
-    /// The shell ran and gave no `PATH`: it failed to start, timed out, or
-    /// printed no markers.
     Failed(String),
 }
 
-/// The login-shell directories of one process. The first lookup that misses
-/// every known directory reads them; whatever that read comes to, found,
-/// skipped or failed, is the answer until the process ends. Relaunching Bridge
-/// reads again.
-///
-/// Lookups that arrive while that first read runs wait for it; once it has
-/// finished nothing waits. [`Self::finished`] never waits and never reads.
 struct LoginShellRead {
     directories: OnceLock<Vec<PathBuf>>,
 }
@@ -289,27 +220,14 @@ impl LoginShellRead {
         })
     }
 
-    /// The directories if a read has finished, otherwise none.
     fn finished(&self) -> &[PathBuf] {
         self.directories.get().map_or(&[], Vec::as_slice)
     }
 }
 
-/// Reading `PATH` from the person's login shell. Compiled where it runs (the
-/// macOS app) and where it is tested.
 #[cfg(all(unix, any(target_os = "macos", test)))]
 mod login_shell;
 
-/// A build identity for an executable: FNV-1a-64 over the file's bytes,
-/// hex-encoded.
-///
-/// Exists because `ServerInfo.version` cannot tell two dev builds apart — the
-/// workspace version is a constant — and a desktop app attaching to a daemon
-/// built hours earlier silently runs stale code behind a fresh UI. Hand-rolled
-/// FNV rather than `DefaultHasher` because the comparison crosses process and
-/// toolchain boundaries, and `DefaultHasher` guarantees stability across
-/// neither. Not cryptographic on purpose: this distinguishes builds, it does
-/// not authenticate them (the socket token does that).
 pub fn file_identity(path: &Path) -> std::io::Result<String> {
     use std::io::Read;
     const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -330,9 +248,6 @@ pub fn file_identity(path: &Path) -> std::io::Result<String> {
     Ok(format!("{hash:016x}"))
 }
 
-/// [`file_identity`] of the running executable. Callers that outlive rebuilds
-/// (the daemon) must call this at startup, while the file at
-/// `current_exe()` is still the binary that is actually running.
 pub fn self_identity() -> std::io::Result<String> {
     file_identity(&env::current_exe()?)
 }
@@ -341,25 +256,12 @@ pub fn version(name: &str) -> Option<String> {
     version_at(&resolve(name)?)
 }
 
-/// Read `--version` from a specific executable.
-///
-/// Separate from [`version`] so a caller that already chose which copy to launch
-/// reports that copy's version rather than whatever happens to be on PATH.
-///
-/// Memoized per file version. Spawning the probe is not cheap: Codex and Claude
-/// are Node launchers, so one call is a process launch, and every adapter
-/// descriptor builds one. Health, new-chat resolution and model-profile saves all
-/// build descriptors, so an unmemoized probe was paid several times per new chat.
-/// A replaced binary has a new fingerprint and is probed again. Explicit
-/// refresh also invalidates successful probes: launchers and shims can keep
-/// the same file while the runtime they invoke changes.
 pub fn version_at(binary: &Path) -> Option<String> {
     version_probes().read_with(binary, |binary| {
         version_at_with_path(binary, hydrated_command_path_for(Some(binary)), VERSION_PROBE_TIMEOUT)
     })
 }
 
-/// Size and modification time notice replaced provider payloads.
 fn file_fingerprint(path: &Path) -> Option<(u64, Option<SystemTime>)> {
     let metadata = fs::metadata(path).ok()?;
     Some((metadata.len(), metadata.modified().ok()))
@@ -368,7 +270,6 @@ fn file_fingerprint(path: &Path) -> Option<(u64, Option<SystemTime>)> {
 struct VersionProbe {
     fingerprint: (u64, Option<SystemTime>),
     generation: u64,
-    // None is in flight; Some(None) is a completed, unreadable version.
     version: Option<Option<String>>,
 }
 
@@ -378,8 +279,6 @@ struct VersionCacheState {
     probes: HashMap<PathBuf, VersionProbe>,
 }
 
-/// Shared by agent and Node probes. No process runs under the cache lock, and
-/// a probe begun before a refresh cannot overwrite the refreshed observation.
 #[derive(Default)]
 pub(crate) struct VersionCache(Mutex<VersionCacheState>);
 
@@ -424,23 +323,16 @@ fn version_probes() -> &'static VersionCache {
     PROBES.get_or_init(VersionCache::default)
 }
 
-/// Re-probe this executable on its next check, including a successful but
-/// outdated version from an unchanged shim. Other agents keep their caches.
 pub(crate) fn forget_version(binary: &Path) {
     version_probes().forget(binary);
 }
 
-/// How long `--version` may take before it counts as unreadable.
 const VERSION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// `--version` from an executable that is not launched yet, such as a staged
-/// update, never cached: the file is about to move, and a cached answer for a
-/// path that later holds different bytes would be wrong.
 pub(crate) fn probe_version_uncached(binary: &Path, timeout: std::time::Duration) -> Option<String> {
     version_at_with_path(binary, hydrated_command_path_for(Some(binary)), timeout)
 }
 
-/// Run `binary --version` with `path` as the child's `PATH`, bounded by `timeout`.
 fn version_at_with_path(binary: &Path, path: Option<OsString>, timeout: std::time::Duration) -> Option<String> {
     let mut command = Command::new(binary);
     command.arg("--version");
@@ -535,8 +427,6 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let bin = home.path().join(".local/bin");
         fs::create_dir_all(&bin).unwrap();
-        // Mirrors npm's Codex launcher: the executable resolves, but its
-        // env-based interpreter does not exist on a desktop app's sparse PATH.
         let node = bin.join("node");
         crate::test_exec::write_executable(&node, "#!/bin/sh\nprintf 'codex-cli 1.2.3\\n'\n").unwrap();
         let launcher = home.path().join("codex");
@@ -567,8 +457,6 @@ mod tests {
         );
         crate::test_exec::write_executable(&binary, script("codex-cli 1.0.0")).unwrap();
 
-        // Descriptors are built several times per new chat; the probe must be
-        // paid once, not once per read.
         assert_eq!(version_at(&binary).as_deref(), Some("codex-cli 1.0.0"));
         assert_eq!(version_at(&binary).as_deref(), Some("codex-cli 1.0.0"));
         assert_eq!(fs::read_to_string(&counter).unwrap(), "x");
@@ -583,8 +471,6 @@ mod tests {
         crate::test_exec::write_executable(&binary, script("codex-cli 1.0.0")).unwrap();
         assert_eq!(version_at(&binary).as_deref(), Some("codex-cli 1.0.0"));
 
-        // An in-place upgrade replaces the payload; the new fingerprint has to
-        // win over the recorded answer.
         fs::write(&binary, script("codex-cli 2.0.0-beta")).unwrap();
         assert_eq!(version_at(&binary).as_deref(), Some("codex-cli 2.0.0-beta"));
     }
@@ -595,14 +481,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let answer = dir.path().join("answer");
         let binary = dir.path().join("codex-fixture");
-        // The executable's own file never changes; what it prints does.
         crate::test_exec::write_executable(&binary, format!("#!/bin/sh\ncat '{}' || exit 1\n", answer.display())).unwrap();
 
         assert_eq!(version_at(&binary), None);
         fs::write(&answer, "codex-cli 1.0.0\n").unwrap();
         forget_version(&binary);
         assert_eq!(version_at(&binary).as_deref(), Some("codex-cli 1.0.0"));
-        // A shim can switch versions without its own file changing.
         fs::write(&answer, "codex-cli 2.0.0\n").unwrap();
         assert_eq!(version_at(&binary).as_deref(), Some("codex-cli 1.0.0"));
         forget_version(&binary);
@@ -678,8 +562,6 @@ mod tests {
         assert_eq!(output.stdout, b"hydrated");
     }
 
-    /// The identity crosses process and toolchain boundaries, so it has to be
-    /// a pure function of the bytes — same content same id, one byte one id.
     #[test]
     fn file_identity_is_content_addressed() {
         let dir = tempfile::tempdir().unwrap();
@@ -701,7 +583,6 @@ mod tests {
         crate::test_exec::write_executable(path, "#!/bin/sh\n").unwrap();
     }
 
-    /// A login directory list for `resolve_in` that fails the test if read.
     fn never_read<'a>() -> &'a [PathBuf] {
         panic!("the login shell must not be read")
     }
@@ -773,9 +654,6 @@ mod tests {
         assert_eq!(resolve_in("bridge-old-only", &user, never_read), Some(versions.join("v9.11.2/bin/bridge-old-only")));
     }
 
-    /// The ordering the boot path depends on: a tool in a Homebrew-style known
-    /// directory (`gh`, `node`) is found there, ahead of an nvm copy and of a
-    /// login-shell copy, and no login shell is started to find it.
     #[cfg(unix)]
     #[test]
     fn a_known_directory_wins_and_no_login_shell_is_read() {
@@ -804,7 +682,6 @@ mod tests {
         assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0, "a known directory had it, so no shell ran");
         assert!(read.finished().is_empty());
 
-        // The real list keeps Homebrew and the system ahead of nvm.
         let directories = known_directories(&UserEnvironment::with_home(Some(&home)));
         let position = |directory: &Path| directories.iter().position(|candidate| candidate == directory).unwrap();
         let nvm = home.join(".nvm/versions/node/v16.0.0/bin");
@@ -836,7 +713,6 @@ mod tests {
         assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
-    /// A probe that counts its runs and answers `outcome`.
     fn counting(runs: &std::sync::atomic::AtomicU32, outcome: LoginShellOutcome) -> impl FnOnce() -> LoginShellOutcome + '_ {
         move || {
             runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -890,13 +766,10 @@ mod tests {
     fn building_a_child_path_never_starts_a_read() {
         let read = LoginShellRead::new();
         let user = UserEnvironment::with_home(Some(Path::new("/Users/test")));
-        // Before any read: the child PATH has no login directories, and
-        // building it left the read unstarted.
         let before = hydrated_path_from(Some(OsStr::new("/usr/bin:/bin")), None, read.finished(), &user).unwrap();
         assert!(!env::split_paths(&before).any(|directory| directory == Path::new("/login/bin")));
         assert!(read.directories.get().is_none(), "a child PATH started a read");
 
-        // After a read finished elsewhere, children get its directories.
         read.get_or_read(|| LoginShellOutcome::Found(vec![PathBuf::from("/login/bin")]));
         let after = hydrated_path_from(Some(OsStr::new("/usr/bin:/bin")), None, read.finished(), &user).unwrap();
         let directories = env::split_paths(&after).collect::<Vec<_>>();
@@ -950,8 +823,6 @@ mod tests {
     }
 }
 
-/// Installed Tauri Linux bundles put resources beside `usr/bin` in
-/// `usr/lib/Bridge`. The relative path also works inside an AppImage.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn linux_resource_path(executable: &Path, resource: &str) -> Option<PathBuf> {
     Some(executable.parent()?.join("../lib/Bridge").join(resource))
@@ -963,8 +834,6 @@ mod linux_resource_tests {
 
     #[test]
     fn installed_and_appimage_sidecars_resolve_without_the_source_checkout() {
-        // Tauri's Linux bundler uses productName for its resource directory,
-        // rather than Cargo's package or executable name.
         let config: serde_json::Value = serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
         assert_eq!(config["productName"], "Bridge");
         let root = tempfile::tempdir().unwrap();

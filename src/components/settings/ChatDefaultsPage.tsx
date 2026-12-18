@@ -17,7 +17,6 @@ function targetValue(target: ChatLaunchTarget | null | undefined) {
 }
 const modelValue = (model: NonNullable<ChatDefaults["model"]>) => JSON.stringify({ harness: model.harness, model: model.model ?? null });
 type Choice = { value: string; label: string; disabled?: boolean };
-/** The select value for a stored field, so inherited values read with the same labels as the menus. */
 function selectValue(field: keyof ChatDefaults, defaults: ChatDefaults): string {
   if (defaults[field] == null) return INHERIT;
   if (field === "target") return targetValue(defaults.target);
@@ -42,8 +41,6 @@ export function ChatDefaultsPage({ adapters, agents }: { adapters: AdapterDescri
   const [isFlashed, flash] = useSavedFlash();
   const [reload, setReload] = useState(0);
   const generation = useRef(0);
-  // Another scope (or a reload) starts from nothing before it paints; the
-  // generation moves in that commit, so an older answer never lands.
   useResetOnChange([scope, reload], () => { setBusy(true); setView(undefined); setError(undefined); });
   useLayoutEffect(() => { generation.current += 1; }, [scope, reload]);
   useEffect(() => {
@@ -57,8 +54,6 @@ export function ChatDefaultsPage({ adapters, agents }: { adapters: AdapterDescri
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- a request generation counter, not a DOM ref: cleanup must bump its latest value
     return () => { generation.current++; };
   }, [scope, reload]);
-  // Every control saves on change, against the revision it was loaded at, so
-  // a choice can never be lost by leaving the page.
   const change = (patch: ChatDefaults, key: keyof ChatDefaults) => { void save(layerChatDefaults(draft, patch), key); };
   const inherit = (field: keyof ChatDefaults) => { const next = { ...draft }; delete next[field]; void save(next, field); };
   const setField = <K extends keyof ChatDefaults>(field: K, value: string, parse: (value: string) => ChatDefaults[K]) => value === INHERIT ? inherit(field) : change({ [field]: parse(value) }, field);

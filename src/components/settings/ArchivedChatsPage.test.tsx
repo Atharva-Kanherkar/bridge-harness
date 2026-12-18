@@ -188,8 +188,6 @@ it("keeps a project listed and reports the error when its restore fails", async 
   expect(host.querySelector('[aria-label="Restore project harness"]')).toBeTruthy();
 });
 
-// A chat chosen from chat search opens here by its ID, even when it sits past
-// the list's first page, with a way back to that search.
 const launchNotes = { id: "launch", title: "Launch notes" };
 it("opens straight on a chosen chat by ID, without listing, restoring or starting anything", async () => {
   const list = vi.spyOn(bridgeApi, "listArchivedChats").mockImplementation(async (_query, _offset, root) => ({ chats: root ? [] : [archived], hasMore: true }));

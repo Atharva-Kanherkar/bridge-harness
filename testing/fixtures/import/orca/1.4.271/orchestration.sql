@@ -4,11 +4,7 @@ CREATE TABLE runs (
   home_database         TEXT NOT NULL DEFAULT 'this_database',
   coordinator_handle    TEXT,
   coordinator_pane_key  TEXT,
-  -- Bare Orca session id the coordinator is addressed by, when it has one (today only structured
-  -- sessions); for a /clear'd chat, its lineage root's.
   coordinator_orca_session_id TEXT,
-  -- The consumer_generation coordinator_orca_session_id was written at; the id counts only while they
-  -- are equal (run-coordinator-orca-session). So bump consumer_generation for a rebind or unbind only.
   coordinator_orca_session_id_generation INTEGER,
   consumer_generation   INTEGER NOT NULL DEFAULT 0,
   legacy                INTEGER NOT NULL DEFAULT 0,
@@ -61,7 +57,6 @@ END;
 CREATE TABLE deliveries (
   id                    TEXT PRIMARY KEY,
   run_id                TEXT NOT NULL,
-  -- Default keeps a downgraded binary's column-less INSERT working against a v34 database.
   mailbox_handle        TEXT NOT NULL DEFAULT '',
   consumer_generation   INTEGER NOT NULL,
   message_ids           TEXT NOT NULL,
@@ -157,7 +152,6 @@ CREATE TABLE worker_terminal_resources (
   auto_release_dispatch_id TEXT,
   created_at               TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at               TEXT NOT NULL DEFAULT (datetime('now')),
-  -- JSON: the agent conversation a closed worker reopens in (WorkerResumeSession).
   resume_session           TEXT
 );
 CREATE UNIQUE INDEX idx_worker_terminal_resources_owner
@@ -208,7 +202,6 @@ CREATE TABLE federated_dispatches (
   updated_at              TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE remote_dispatch_attachments (
-  -- DEFAULT: a rolled-back v1.4.198 host still inserts here without a home Run.
   home_run_id             TEXT NOT NULL DEFAULT '',
   dispatch_id             TEXT PRIMARY KEY,
   task_id                 TEXT NOT NULL,
@@ -230,10 +223,7 @@ CREATE TABLE remote_dispatch_attachments (
   effects                 TEXT NOT NULL DEFAULT '[]',
   residual_resources      TEXT NOT NULL DEFAULT '[]',
   to_worker_imported_sequence INTEGER NOT NULL DEFAULT 0,
-  -- Nesting depth of the worker this attachment represents. Propagated from the
-  -- Run home; absent from an old client means 1, which fails closed.
   depth                   INTEGER NOT NULL DEFAULT 1,
-  -- Its own counter: a federated worker host has no dispatch_contexts row to borrow one from.
   consumer_generation     INTEGER NOT NULL DEFAULT 0,
   last_error              TEXT,
   created_at              TEXT NOT NULL DEFAULT (datetime('now')),
@@ -319,45 +309,30 @@ CREATE TABLE dispatch_contexts (
   launch_token_hash   TEXT,
   assignee_handle     TEXT,
   assignee_pane_key   TEXT,
-  -- Bare Orca session id the agent is addressed by, when it has one (today only structured
-  -- sessions); for a /clear'd chat, its lineage root's. Not its orca_session_id:<id> address.
   assignee_orca_session_id TEXT,
   capability_hash     TEXT,
   process_incarnation TEXT,
   capability_revoked_at TEXT,
-  -- R1 identity facts; nullable when legacy provenance was never proven.
   retry_of_dispatch_id TEXT,
   creator_dispatch_id TEXT,
-  -- Who created this row. A row whose creator is its own assignee is bookkeeping, not delegation,
-  -- so it must not count as a nesting parent. Null on rows written before v37 and for Orca's loop.
   creator_handle      TEXT,
   creator_pane_key    TEXT,
-  -- Same form as assignee_orca_session_id: the id the creator is addressed by (a lineage root's).
   creator_orca_session_id TEXT,
-  -- 'connector' when the creator chat's turn was its connector conversation's, so reports go back there.
   creator_turn_source TEXT,
-  -- What its creator started it for, opaque here (bot items: bot-item:<uid>); retries inherit it.
   origin_ref          TEXT,
   host_scope          TEXT,
   status              TEXT NOT NULL DEFAULT 'pending'
     CHECK(status IN ('pending', 'dispatched', 'completed', 'failed', 'circuit_broken')),
   failure_count       INTEGER NOT NULL DEFAULT 0,
   last_failure        TEXT,
-  -- Why the process is gone, when Orca could establish it. See TerminalExitCause.
   termination_reason  TEXT,
-  -- Nesting depth: a root coordinator's worker is 1, its worker's worker is 2.
-  -- Defaults to 1 so an unstamped row fails closed rather than reading as a root.
   depth               INTEGER NOT NULL DEFAULT 1,
-  -- Bumped whenever the Dispatch is re-pointed at a pane/process, fencing the prior consumer's
-  -- outstanding dispatch mailbox Delivery.
   consumer_generation INTEGER NOT NULL DEFAULT 0,
   dispatched_at       TEXT,
   completed_at        TEXT,
   created_at          TEXT NOT NULL DEFAULT (datetime('now')),
   last_heartbeat_at   TEXT,
-  -- The settled Dispatch whose worker this one continues (a follow-up sent to it).
   follow_up_of_dispatch_id TEXT,
-  -- Set when the worker reported with coordinator mail unread; cleared once that mail continues it.
   follow_up_mail_at TEXT
 , for_message_id TEXT);
 CREATE INDEX idx_dispatch_task ON dispatch_contexts(task_id);
@@ -447,7 +422,6 @@ CREATE TABLE remote_run_links (
   home_fingerprint         TEXT NOT NULL,
   pairing_revision         INTEGER,
   peer_run_id              TEXT,
-  -- The server's name when the link was made, for a server removed from this Orca since.
   server_name              TEXT,
   state                    TEXT NOT NULL DEFAULT 'open'
     CHECK(state IN ('open', 'cancel_owed', 'closed')),
@@ -473,8 +447,6 @@ CREATE TABLE remote_placements (
   prior_task_status  TEXT NOT NULL,
   dispatch_id        TEXT,
   created_at         TEXT NOT NULL DEFAULT (datetime('now')),
-  -- Set when every send under request_key failed before leaving this Orca, so a cancel may retire
-  -- the reservation; a resend clears it first.
   never_sent_at      TEXT
 );
 CREATE INDEX idx_remote_placements_conversation ON remote_placements(conversation_id);
@@ -495,13 +467,8 @@ CREATE TABLE remote_dispatches (
   stop_retries       INTEGER NOT NULL DEFAULT 0,
   stop_retry_at      INTEGER,
   stop_last_error    TEXT,
-  -- This Orca already ran the Task half for the attempt: 1 for a stop the server did not answer,
-  -- 2 once it was abandoned here. The first result stands: later states from the server change
-  -- only this record. Abandoned here, the attempt is settled for a retry, as a local abandon is.
   task_settled_here  INTEGER NOT NULL DEFAULT 0,
   created_at         TEXT NOT NULL DEFAULT (datetime('now')),
-  -- When this Orca recorded the server's start answer or, after that, its latest state for the
-  -- Dispatch. Reports and this Orca's own stop bookkeeping leave it.
   updated_at         TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX idx_remote_dispatches_run ON remote_dispatches(run_id);
@@ -777,7 +744,7 @@ CREATE VIEW outstanding_deliveries AS
         SELECT 1 FROM json_each(deliveries.message_ids) AS member
         JOIN messages ON messages.id = member.value WHERE messages.read = 0
       )
-/* outstanding_deliveries(id,run_id,mailbox_handle,consumer_generation,message_ids,status,created_at,acknowledged_at) */;
+;
 CREATE TRIGGER trg_deliveries_one_outstanding
     AFTER INSERT ON deliveries
     WHEN NEW.mailbox_handle != '' AND EXISTS (
@@ -854,7 +821,7 @@ FROM dispatch_contexts d
 JOIN peer_runs pr ON pr.run_id = d.run_id
 JOIN tasks t ON t.id = d.task_id
 LEFT JOIN worker_dispatches w ON w.dispatch_id = d.id
-/* peer_run_dispatch_state(dispatch_id,conversation_id,home_run_id,peer_run_id,dispatch_json,task_json) */;
+;
 CREATE TRIGGER trg_peer_run_mail_insert AFTER INSERT ON messages
       WHEN NEW.to_handle LIKE 'run:%' AND NEW.type <> 'heartbeat'
       BEGIN INSERT INTO federation_relay_sequences (dispatch_id, direction, last_sequence)

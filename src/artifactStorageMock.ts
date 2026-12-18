@@ -1,7 +1,3 @@
-// Interactive blocks' state without a backend (A9): one in-memory room per
-// page, with the cloud's revisions and compare-and-set, so the plain-browser
-// app and tests behave like a synced page.
-
 import type {
   ArtifactStorageDeleted,
   ArtifactStorageList,
@@ -16,7 +12,6 @@ import type {
 const rows = new Map<string, { value: string; rev: number }>();
 const name = (page: string, block: string, scope: string, key: string) => JSON.stringify([page, block, scope, key]);
 
-/** Thrown as the backend would: `artifact_stale` with a `storage_conflict` detail. */
 function conflict(current: { value: string; rev: number } | undefined) {
   return Object.assign(new Error("This block's value changed since it was read."), {
     code: 3101,

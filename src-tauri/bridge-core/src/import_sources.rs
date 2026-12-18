@@ -1,29 +1,16 @@
-//! Which tools on this machine Bridge can import from, and how much each holds.
-//!
-//! Read-only and cheap: it lists folders and counts files, and reads only
-//! session tables (opened read-only) and, where a chat's folder decides
-//! whether it counts, the first lines of its transcript. It keeps no message,
-//! and never reads a credential file or table, so it is safe to run on every
-//! visit to the import screen.
-
 use bridge_protocol::messages as wire;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Where every known tool keeps its data, relative to the home folder.
 struct KnownTool {
     tool: &'static str,
     label: &'static str,
     supported: bool,
-    /// Folders whose existence means the tool was used here.
     markers: &'static [&'static str],
-    /// Folders of worktrees the tool created (`<root>/<repo>/<workspace>`).
     worktree_roots: &'static [&'static str],
     note: &'static str,
 }
 
-/// Tools found by their folders, before Bridge imports them. Every tool it
-/// knows imports today.
 const OTHER_TOOLS: &[KnownTool] = &[];
 
 fn subdirs(path: &Path) -> Vec<PathBuf> {
@@ -50,7 +37,6 @@ fn files_with(path: &Path, extension: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// Count rollout files under a date tree (`YYYY/MM/DD/*.jsonl`) without reading them.
 fn count_jsonl_tree(path: &Path, depth: usize) -> u64 {
     if depth == 0 {
         return files_with(path, "jsonl");
@@ -70,7 +56,6 @@ fn claude(
 ) -> wire::DetectedImportSource {
     let roots = crate::claude_import::config_roots(home, config_dir, accounts);
     let mut counts = wire::ImportSourceCounts::default();
-    // A project used from two accounts is one project.
     let mut projects = std::collections::HashSet::new();
     for root in &roots {
         for project in subdirs(&root.join("projects")) {
@@ -145,8 +130,6 @@ fn other(home: &Path, known: &KnownTool) -> wire::DetectedImportSource {
     }
 }
 
-/// Claude names a project folder after its path with `/` as `-`. Sessions
-/// that ran under the OS temp folder are SDK probes and background runs.
 pub(crate) fn is_temp_project(project: &Path) -> bool {
     project
         .file_name()
@@ -158,19 +141,14 @@ pub(crate) fn is_temp_project(project: &Path) -> bool {
         })
 }
 
-/// The account folders added in Settings, per tool: Claude config folders,
-/// Codex homes, and OpenCode data folders (`<data home>/opencode`).
 #[derive(Debug, Clone, Default)]
 pub struct AccountFolders {
     pub claude: Vec<PathBuf>,
     pub codex: Vec<PathBuf>,
     pub opencode: Vec<PathBuf>,
-    /// Bridge's own data folders: chats run there are Bridge's own runs,
-    /// counted as background runs, not chats.
     pub bridge_data: Vec<PathBuf>,
 }
 
-/// Every known tool, Claude Code first, then the rest in a fixed order.
 pub fn detect(
     home: &Path,
     claude_config_dir: Option<&Path>,
@@ -180,9 +158,6 @@ pub fn detect(
     detect_with(home, claude_config_dir, &accounts, None, None)
 }
 
-/// [`detect`], with the Codex home named (`CODEX_HOME`) instead of
-/// `~/.codex`, the data home (`XDG_DATA_HOME`) instead of `~/.local/share`,
-/// and each tool's account folders.
 pub fn detect_with(
     home: &Path,
     claude_config_dir: Option<&Path>,
@@ -206,9 +181,6 @@ pub fn detect_with(
         .collect()
 }
 
-/// Codex: each rollout is a chat, counted from its first line only. One that
-/// ran in the OS temp folder is a background run; a subagent's thread comes
-/// over under its parent and is not counted on its own.
 fn codex(home: &Path, codex_home: Option<&Path>, accounts: &[PathBuf]) -> wire::DetectedImportSource {
     let own = codex_home.map(Path::to_path_buf).unwrap_or_else(|| home.join(".codex"));
     let roots = crate::codex_import::existing_folders(std::iter::once(own).chain(accounts.iter().cloned()), |root| {
@@ -249,10 +221,6 @@ fn codex(home: &Path, codex_home: Option<&Path>, accounts: &[PathBuf]) -> wire::
     }
 }
 
-/// OpenCode: each session in its store is a chat, counted from the session
-/// table only. One that ran in the OS temp folder or in Bridge's title
-/// scratch folder is a background run; a subagent's session comes over under
-/// its parent and is not counted on its own.
 fn opencode(home: &Path, xdg_data_home: Option<&Path>, accounts: &[PathBuf]) -> wire::DetectedImportSource {
     let data_home = xdg_data_home.map_or_else(|| home.join(".local/share"), Path::to_path_buf);
     let own = crate::opencode_import::data_folder(&data_home);
@@ -281,10 +249,6 @@ fn opencode(home: &Path, xdg_data_home: Option<&Path>, accounts: &[PathBuf]) -> 
     }
 }
 
-/// Conductor: its workspaces, from its database when Bridge knows the
-/// version, else from the folders under `~/conductor/workspaces`. Archived
-/// workspaces are not counted. Reads the workspace tables only, never a
-/// message or a secret.
 fn conductor(home: &Path) -> wire::DetectedImportSource {
     let paths = crate::conductor_import::Paths::for_home(home);
     let installed = paths.installed();
@@ -307,10 +271,6 @@ fn conductor(home: &Path) -> wire::DetectedImportSource {
     }
 }
 
-/// T3 Code: its threads and the worktrees they ran in, from its database
-/// (opened read-only; projects and threads only, never a message or a
-/// secret). Deleted threads and subagents' threads are not counted, nor
-/// worktrees whose threads are all archived.
 fn t3code(paths: &crate::t3code_import::Paths) -> wire::DetectedImportSource {
     let installed = paths.installed();
     let mut counts = wire::ImportSourceCounts::default();
@@ -337,8 +297,6 @@ fn t3code(paths: &crate::t3code_import::Paths) -> wire::DetectedImportSource {
     }
 }
 
-/// The folders the import reads an agent's chats from, found from the same
-/// places the sources above are.
 fn agent_roots(
     source: crate::import_job::Source,
     home: &Path,
@@ -365,11 +323,6 @@ fn agent_roots(
     }
 }
 
-/// Orca: its chats, repositories and worktrees, from its databases (opened
-/// read-only; records and named profile documents only, never a message or
-/// a secret), and the Claude Code and Codex sessions run in a terminal in
-/// those places. Chats on another machine or with an agent Bridge does not
-/// run are not counted, nor archived worktrees or main checkouts.
 fn orca(
     paths: &crate::orca_import::Paths,
     home: &Path,
@@ -406,10 +359,6 @@ fn orca(
     }
 }
 
-/// Superset: its chats, terminal agent sessions, projects and worktree
-/// workspaces, from its databases (opened read-only; never a message, a
-/// secret or an agent configuration's values). Chats with an agent Bridge
-/// does not run, archived workspaces and main checkouts are not counted.
 fn superset(paths: &crate::superset_import::Paths) -> wire::DetectedImportSource {
     let installed = paths.installed();
     let mut counts = wire::ImportSourceCounts::default();
@@ -684,8 +633,6 @@ mod batch_tests {
     use crate::import_bundle::{lower, resolve, TransferBundle};
     use std::collections::HashSet;
 
-    /// 60 top-level chats, the first with two subagent children: batches stay
-    /// near 25, a parent and its children are never split, and nothing is lost.
     #[test]
     fn batches_keep_families_together_and_cover_every_selected_chat() {
         let mut bundle = TransferBundle::new(source("claude_code"));

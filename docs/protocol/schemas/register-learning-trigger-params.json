@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "ExternalLearningTriggerKind": {
-      "description": "A trigger backed by an external harness registration. Manual and in-app runs never have credentials, enablement, or scheduled-task instructions.",
       "enum": [
         "codex",
         "claude",
@@ -15,7 +14,6 @@
   },
   "properties": {
     "credentialRef": {
-      "description": "Reference to a stored credential; the credential itself never crosses the wire.",
       "type": [
         "string",
         "null"
@@ -28,12 +26,7 @@
       ]
     },
     "kind": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/ExternalLearningTriggerKind"
-        }
-      ],
-      "description": "Only the external harness triggers may be registered."
+      "$ref": "#/definitions/ExternalLearningTriggerKind"
     },
     "registrationId": {
       "type": "string"

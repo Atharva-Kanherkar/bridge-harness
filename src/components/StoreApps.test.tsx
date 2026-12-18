@@ -36,7 +36,6 @@ const click = (element: HTMLElement | null) => act(async () => { element!.click(
 const status = () => host.querySelector('[role="status"]')?.textContent;
 const corePins = async () => pinsOf((await bridgeApi.listApps()).apps);
 
-/** What an app's More menu offers, closing it again. */
 const offered = async (app: string) => {
   await openMenuItem(host, `More for ${app}`, "");
   const labels = menuItems().map(item => item.getAttribute("aria-label") ?? item.textContent ?? "");
@@ -198,7 +197,6 @@ describe("My apps", () => {
     const dialog = document.body.querySelector('[role="dialog"][aria-label="Delete Slack DM?"]')!;
     expect(host.contains(dialog), "a modal over the window, wherever the row is scrolled").toBe(false);
     expect(dialog.textContent).toContain("Every version of Slack DM is deleted");
-    // Cancel closes it and deletes nothing.
     await click(confirmButton("Slack DM", "Cancel"));
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
     expect(remove).not.toHaveBeenCalled();

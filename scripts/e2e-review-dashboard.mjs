@@ -1,13 +1,4 @@
 #!/usr/bin/env node
-// The Reviews dashboard end to end, in the browser preview linked to a real
-// `bridged --listen` (testing/feat-review-dashboard.md, E2E). The store is
-// seeded with reviews in two repositories as the runner leaves them; the
-// dashboard must list both, show the numbers the store holds, and keep and
-// post a draft through the real post path to the shared fake `gh`.
-// Everything lives in a scratch folder with its own HOME.
-//
-//   BRIDGED_BIN=<path to bridged> BRIDGE_PLAYWRIGHT_MODULE=<playwright> \
-//     node scripts/e2e-review-dashboard.mjs [--out <screenshot dir>]
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -32,7 +23,6 @@ const waitFor = async (check, what, ms = 30_000) => {
   throw new Error(`timed out waiting for ${what}`);
 };
 
-// A repository whose origin stands in for GitHub, with PR #103 changing README.md line 2.
 const repo = path.join(scratch, "repo");
 const github = path.join(scratch, "github.git");
 fs.mkdirSync(repo);
@@ -50,7 +40,6 @@ git(repo, "push", "-q", "origin", "HEAD:refs/pull/103/head");
 const prHead = git(repo, "rev-parse", "HEAD");
 git(repo, "checkout", "-q", "main");
 
-// The shared fake gh, first on PATH, resolving the repository by its default.
 const gh = path.join(scratch, "gh");
 fs.mkdirSync(gh);
 const fixtures = path.join(repoRoot, "testing/fixtures/github");
@@ -70,7 +59,6 @@ const env = {
   BRIDGE_CLAUDE_SIDECAR: path.join(e2e, "sidecar.mjs"),
 };
 
-
 const vitePort = await freePort();
 const daemonPort = await freePort();
 const origin = `http://127.0.0.1:${vitePort}`;
@@ -84,8 +72,6 @@ await waitFor(() => fs.existsSync(path.join(data, "daemon.token")) && fs.existsS
 first.kill("SIGTERM");
 await new Promise(resolve => first.on("exit", resolve));
 
-// Reviews as the runner leaves them, minutes apart, in two repositories:
-// fixture/project (this workspace) and octo/web (a second workspace).
 const ago = minutes => new Date(Date.now() - minutes * 60_000).toISOString();
 const sql = value => value === null ? "NULL" : `'${String(value).replace(/'/g, "''")}'`;
 const seeds = [];
@@ -145,7 +131,6 @@ try {
     await page.locator('[data-tile="Reviews"]').waitFor();
     await page.waitForFunction(() => document.querySelector('[data-tile="Reviews"]')?.textContent?.includes("4"));
 
-    // The numbers the store holds (the dark pass runs after the light pass posted).
     if (scheme === "light") {
       assert.match(await tileText(page, "Reviews"), /Reviews 4 .*2 posted · 1 waiting · 1 failed/);
       assert.match(await tileText(page, "Kept"), /Kept 67% 2 of 3 decided/);
@@ -162,13 +147,11 @@ try {
     await page.waitForTimeout(400);
     await page.screenshot({ path: path.join(out, `${scheme}-1-dashboard.png`), fullPage: true });
 
-    // One repository: only its reviews.
     await page.locator('select[aria-label="Repository"]').selectOption("octo/web");
     await page.waitForFunction(() => document.querySelector('[data-tile="Reviews"]')?.textContent?.match(/Reviews\s*2/));
     assert.deepEqual(await page.locator("[data-job-row]").evaluateAll(rows => rows.map(row => row.getAttribute("data-job-row"))), ["failed", "posted-web"]);
     await page.locator('select[aria-label="Repository"]').selectOption("");
 
-    // Findings, searchable.
     await page.getByRole("radio", { name: /^Findings/ }).click();
     await page.getByLabel("Search findings").fill("expires");
     assert.deepEqual(await page.locator("[data-finding-row]").evaluateAll(rows => rows.map(row => row.getAttribute("data-finding-row"))), ["posted-web-f0"]);
@@ -177,7 +160,6 @@ try {
     await page.getByRole("radio", { name: /^Reviews \d/ }).click();
 
     if (scheme === "light") {
-      // Triage from the dashboard: keep the agreed finding, post through gh.
       await page.locator('[aria-label="Needs you"] [data-open-job="draft"]').click();
       const sheet = page.locator('[data-review-detail="draft"]');
       await sheet.waitFor();
@@ -196,7 +178,6 @@ try {
       assert.equal(posted.event, "COMMENT");
       assert.equal(posted.comments.length, 1);
       await page.keyboard.press("Escape");
-      // Live: the dashboard moved the job out of Needs you on its own.
       await page.waitForFunction(() => !document.querySelector('[aria-label="Needs you"] [data-open-job="draft"]'), null, { timeout: 15_000 });
       assert.match(await tileText(page, "Reviews"), /3 posted · 1 failed/);
       results.push({ scheme, posted: posted.comments.length });

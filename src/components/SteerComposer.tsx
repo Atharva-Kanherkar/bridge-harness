@@ -6,16 +6,6 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 
-/// Guidance into a running worker, from the surface where you can see it going
-/// wrong.
-///
-/// Labelled as steering, not chatting: the worker still answers to the objective
-/// its orchestrator gave it, and what you type amends that objective rather than
-/// starting a conversation. Hidden once the worker has reported, because at that
-/// point the result is final and offering the box would be a lie.
-///
-/// One box per worker: the same slot can show a different worker next, and a
-/// draft, a steer still in flight, or a refusal must not carry over to it.
 export function SteerComposer(props: SteerComposerProps) {
   return <SteerBox key={props.sessionId} {...props}/>;
 }
@@ -23,18 +13,10 @@ export function SteerComposer(props: SteerComposerProps) {
 interface SteerComposerProps {
   sessionId: string;
   steerable: boolean;
-  /** Live but not yet taking steers (starting, resuming). Without it a
-   *  worker that cannot be steered reads as finished. */
   starting?: boolean;
   onSteer: (sessionId: string, text: string) => Promise<void>;
   label?: string;
-  /** Container chrome. The overlay wants a full-width divider; the docked
-   *  composer in a session pane is already inside its own gutter. */
   className?: string;
-  /** Rendered beside the Steer button (and beside the finished-worker notice) —
-   *  a worker view has no chat ComposerPill of its own, so anything that needs
-   *  to live "next to send" for every session, usage health included, has to
-   *  be threaded in here too. */
   trailing?: ReactNode;
 }
 
@@ -43,9 +25,6 @@ function SteerBox({ sessionId, steerable, starting = false, onSteer, label = "St
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string>();
   const field = useRef<HTMLTextAreaElement>(null);
-  // Grow with the draft up to a few lines, then scroll. A fixed one-row box
-  // shorter than its own line height scrolled from the first keystroke, and
-  // WebKit drew both scrollbars over the placeholder.
   useLayoutEffect(() => {
     const box = field.current;
     if (!box) return;
@@ -86,7 +65,6 @@ function SteerBox({ sessionId, steerable, starting = false, onSteer, label = "St
           value={draft}
           onChange={changed => setDraft(changed.target.value)}
           onKeyDown={pressed => {
-            // Enter that confirms an IME composition is not a send.
             if (pressed.key === "Enter" && !pressed.shiftKey && !pressed.nativeEvent.isComposing) { pressed.preventDefault(); send(); }
           }}
           rows={1}
@@ -94,8 +72,6 @@ function SteerBox({ sessionId, steerable, starting = false, onSteer, label = "St
           aria-label={label}
           className="my-1 min-w-0 flex-1 overflow-hidden"
         />
-        {/* Quiet until there is something to send: a disabled primary button
-            is a bright block in the dark theme. */}
         <Button type="submit" size="xs" variant={draft.trim() || busy ? "default" : "ghost"} loading={busy} disabled={!draft.trim()} className="shrink-0">
           <Navigation size={12} aria-hidden="true"/>
           Steer
@@ -108,5 +84,4 @@ function SteerBox({ sessionId, steerable, starting = false, onSteer, label = "St
   </form>;
 }
 
-/** About five lines of `text-meta` before the box scrolls. */
 const MAX_FIELD_HEIGHT = 112;

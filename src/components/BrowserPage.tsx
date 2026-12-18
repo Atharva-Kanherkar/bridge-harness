@@ -18,7 +18,6 @@ export type BrowserPageProps = {
   onError(message: string): void;
 };
 
-/** A page survives tab and dock switches. Only closing it destroys its engine. */
 export const BrowserPage = forwardRef<BrowserPageHandle, BrowserPageProps>(function BrowserPage(props, ref) {
   const container = useRef<HTMLDivElement>(null);
   const current = useRef(props);
@@ -34,7 +33,6 @@ export const BrowserPage = forwardRef<BrowserPageHandle, BrowserPageProps>(funct
   useEffect(() => {
     const host = container.current!;
     const { sessionId, initialUrl } = current.current;
-    // Each mount owns its native handle, including overlapping StrictMode cleanup.
     const tabId = `${current.current.tabId}-${crypto.randomUUID()}`;
     let disposed = false;
     const unregister = registerBrowserPageValidator(sessionId, current.current.tabId, async () => {
@@ -61,16 +59,10 @@ export const BrowserPage = forwardRef<BrowserPageHandle, BrowserPageProps>(funct
         const layout = createCoalescedRefresh(async () => {
           if (disposed) return;
           const rect = host.getBoundingClientRect();
-          // The native child paints above the DOM, so its frame must stay
-          // inside the app window: clamp the host rect to the viewport and
-          // never round a collapsed pane up to a visible one-pixel view.
           const left = Math.max(0, Math.min(rect.left, window.innerWidth));
           const top = Math.max(0, Math.min(rect.top, window.innerHeight));
           const width = Math.max(0, Math.min(rect.right, window.innerWidth) - left);
           const height = Math.max(0, Math.min(rect.bottom, window.innerHeight) - top);
-          // The DOM measures in CSS pixels; the shell places the page in window
-          // points. Bridge's UI zoom makes one CSS pixel cover `zoom` points, so
-          // without this the page lands at 1/zoom size and position.
           const zoom = appliedZoom();
           const paintable = width * zoom >= 1 && height * zoom >= 1;
           const bounds = { x: left * zoom, y: top * zoom, width: width * zoom, height: height * zoom, visible: paintable && browserViewportVisible(host, current.current.visible) };
@@ -105,12 +97,8 @@ export const BrowserPage = forwardRef<BrowserPageHandle, BrowserPageProps>(funct
           void browserCommand("close", sessionId, tabId).catch(() => {});
         };
       });
-      // Report initialization errors without converting readiness to a success:
-      // subsequent navigation must fail visibly instead of silently doing nothing.
       void ready.current.catch(error => fail(error, "Couldn't open the browser page."));
     } else {
-      // Web-only preview: browser security limits cross-origin iframe inspection.
-      // The desktop uses independent native pages and is not subject to framing.
       const frame = document.createElement("iframe");
       frame.title = "Browser page";
       frame.className = "h-full w-full border-0 bg-background";
@@ -122,7 +110,7 @@ export const BrowserPage = forwardRef<BrowserPageHandle, BrowserPageProps>(funct
           const url = frame.contentWindow?.location.href;
           if (url && url !== "about:blank") state.url = url;
           state.title = frame.contentDocument?.title ?? "";
-        } catch { /* Cross-origin DOM access is intentionally unavailable. */ }
+        } catch { }
         state.loading = false; state.error = undefined; publish();
       };
       frame.onerror = () => { state.loading = false; state.error = "Page could not load in this preview. Retry or open it in your browser."; publish(); };
@@ -130,7 +118,7 @@ export const BrowserPage = forwardRef<BrowserPageHandle, BrowserPageProps>(funct
         navigate: async url => { state = { ...state, url, loading: true, navigationId: state.navigationId + 1, error: undefined }; frame.src = url; publish(); },
         action: async action => {
           if (action === "reload") { state.loading = true; state.error = undefined; state.navigationId++; frame.src = state.url; publish(); }
-          else if (action === "stop") { try { frame.contentWindow?.stop(); } catch { /* cross-origin */ } state.loading = false; publish(); }
+          else if (action === "stop") { try { frame.contentWindow?.stop(); } catch { } state.loading = false; publish(); }
           else if (action === "inspect") throw new Error("Element selection is available in the Bridge desktop app. Web previews cannot inspect arbitrary cross-origin pages.");
           else if (action !== "cancel_inspect") throw new Error("Use address history in the web preview.");
         },
@@ -145,7 +133,7 @@ export const BrowserPage = forwardRef<BrowserPageHandle, BrowserPageProps>(funct
           if (url && url !== "about:blank" && url !== state.url) {
             state.url = url; state.navigationId++; publish();
           }
-        } catch { /* no cross-origin privileges in preview */ }
+        } catch { }
       }, 350);
       dispose = () => frame.remove();
     }

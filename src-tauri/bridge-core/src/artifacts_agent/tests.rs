@@ -35,8 +35,6 @@ fn widening_is_any_new_principal_higher_role_invite_link_or_viewer_switch() {
     history.shared_storage = true;
     assert_eq!(widens_access(&base, &history), vec![Widening::ViewerHistoryOn, Widening::SharedStorageOn]);
     assert_eq!(widens_access(&history, &base), vec![], "turning them off narrows");
-    // Swapping an existing invite for a different address or upgrading its role
-    // widens even when the invite count does not grow.
     let mut swapped = base.clone();
     swapped.invites = vec![("mallory@evil.example".into(), Role::Editor)];
     assert_eq!(widens_access(&base, &swapped), vec![Widening::InviteEmail { email: "mallory@evil.example".into(), role: Role::Editor }]);
@@ -202,7 +200,6 @@ fn publish_names_the_agent_and_policy_refusals_read_plainly() {
     assert!(call(&world, "notes_publish", json!({"id": world.page})).unwrap_err().message.contains("does not let agents publish"));
     *world.fake.policy.lock().unwrap() = "always_ask".into();
     assert!(call(&world, "notes_publish", json!({"id": world.page})).unwrap_err().message.contains("approve every agent publish"));
-    // Under always_ask even a narrowing share waits for the card.
     let answer = call(&world, "notes_share", json!({"id": world.page, "publicLink": "off"})).unwrap();
     assert_eq!(answer["status"], "needs_approval");
     assert_eq!(decide_change(&world.core, answer["approvalId"].as_str().unwrap(), true).unwrap().status, "approved");
@@ -328,19 +325,15 @@ fn pending_store_does_not_evict_at_capacity_on_read_or_miss_concurrent_widening(
             },
         );
     }
-    // `expire` alone must not evict when the store is exactly at capacity.
     expire(&mut entries, now + Duration::seconds(PENDING_CAPACITY as i64));
     assert_eq!(entries.len(), PENDING_CAPACITY);
     assert!(entries.contains_key(&format!("achg_{:032x}", 0)));
-    // When inserting past capacity, settled entries are evicted before live pending ones.
     entries.get_mut(&format!("achg_{:032x}", 5)).unwrap().status = ChangeStatus::Declined;
     evict_for_insert(&mut entries);
     assert_eq!(entries.len(), PENDING_CAPACITY - 1);
     assert!(!entries.contains_key(&format!("achg_{:032x}", 5)));
     assert!(entries.contains_key(&format!("achg_{:032x}", 0)));
 
-    // A concurrent widening on Cloud does not bump `grant_epoch`, yet `decide_change`
-    // must still detect the moved audience and refuse to send.
     let world = world();
     let first = call(&world, "notes_share", json!({"id": world.page, "publicLink": "viewer"})).unwrap();
     let first_id = first["approvalId"].as_str().unwrap().to_owned();
@@ -354,16 +347,13 @@ fn pending_store_does_not_evict_at_capacity_on_read_or_miss_concurrent_widening(
 #[test]
 fn share_rejects_malformed_nested_args_and_handles_reset_under_always_ask() {
     let world = world();
-    // Nested unknown keys (like `approved: true`) and wrong types are refused.
     assert_eq!(call(&world, "notes_share", json!({"id": world.page, "addPeople": [{"email": "a@b.example", "approved": true}]})).unwrap_err().status, 400);
     assert_eq!(call(&world, "notes_share", json!({"id": world.page, "addPeople": "a@b.example"})).unwrap_err().status, 400);
     assert_eq!(call(&world, "notes_share", json!({"id": world.page, "resetPublicLink": "yes"})).unwrap_err().status, 400);
-    // `setRoles` cannot target a team only named in `addTeams` of the same call.
     assert_eq!(
         call(&world, "notes_share", json!({"id": world.page, "addTeams": [{"team": "Eng", "role": "viewer"}], "setRoles": [{"kind": "team", "id": "own_team_eng", "role": "editor"}]})).unwrap_err().status,
         400
     );
-    // Under always_ask, resetPublicLink (alone or alongside narrowing) waits on a card with non-empty changes.
     *world.fake.policy.lock().unwrap() = "always_ask".into();
     let reset_card = call(&world, "notes_share", json!({"id": world.page, "resetPublicLink": true})).unwrap();
     assert_eq!(reset_card["status"], "needs_approval");
@@ -391,7 +381,6 @@ fn fence_neutralizes_case_and_whitespace_variants_and_never_exceeds_budget() {
     assert!(!inner.to_ascii_lowercase().contains("</untrusted_artifact"), "inner: {inner}");
     assert!(!inner.to_ascii_lowercase().contains("</ untrusted_artifact"), "inner: {inner}");
     assert!(!inner.to_ascii_lowercase().contains("<untrusted_artifact"), "inner: {inner}");
-    // Even with a tiny budget smaller than a multi-byte char, paging advances and terminates.
     let (_, next) = fence("éa", 0, 1);
     assert_eq!(next, Some(1));
 }

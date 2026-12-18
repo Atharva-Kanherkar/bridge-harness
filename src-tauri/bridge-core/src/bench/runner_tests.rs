@@ -6,8 +6,6 @@ use super::super::fixtures::{agreeable, broken_double, can_isolate, event, insta
 use super::*;
 use crate::agent::NormalizedEvent;
 
-/// A Bridge with one finished chat: it fixed `double` in a pull request that
-/// was squashed onto main.
 struct World {
     _scratch: tempfile::TempDir,
     core: Arc<BridgeCore>,
@@ -93,7 +91,6 @@ fn fixes(folder: &Path, _turn: usize, _message: &str) -> Vec<NormalizedEvent> {
     vec![says("Fixed."), used(1_000, 100), event("turn.completed", json!({}))]
 }
 
-/// Mine, estimate, start, replay, grade and report, on a real repository.
 #[test]
 fn a_finished_chat_is_replayed_graded_and_reported() {
     if !can_isolate() {
@@ -167,7 +164,6 @@ fn a_run_that_could_not_work_is_refused_before_it_starts() {
     assert!(candidates(&world.core, &wire::BenchCandidatesParams { workspace_id: Some("nowhere".into()), session_ids: None }).is_err());
 }
 
-/// Claude offers `sonnet` until its own list of models is in.
 struct LateCatalog(std::sync::atomic::AtomicUsize);
 
 impl Harnesses for LateCatalog {
@@ -198,7 +194,6 @@ impl AdapterDescriptorOff {
     }
 }
 
-/// An agent that never finishes its turn.
 fn hangs(_: &Path, _: usize, _: &str) -> Vec<NormalizedEvent> {
     vec![says("Working on it")]
 }

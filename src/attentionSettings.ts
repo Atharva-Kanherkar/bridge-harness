@@ -1,8 +1,5 @@
 import { useSyncExternalStore } from "react";
 
-// How each attention kind may reach the person, per client. Kept with the
-// other General preferences in localStorage; every window hears a change.
-
 export const ATTENTION_KINDS = ["needsYou", "posted", "escalation", "failed", "finished"] as const;
 export type AttentionSettingKind = (typeof ATTENTION_KINDS)[number];
 export type Channels = { toast: boolean; banner: boolean; sound: boolean };
@@ -15,7 +12,6 @@ export type AttentionSettings = {
 export const ATTENTION_SETTINGS_KEY = "bridge.attention.settings";
 const CHANGE_EVENT = "bridge:attention-settings";
 
-/** A sound for every finished turn is noise; requests are worth hearing. */
 export const DEFAULT_ATTENTION_SETTINGS: AttentionSettings = {
   kinds: {
     needsYou: { toast: true, banner: true, sound: true },
@@ -31,7 +27,6 @@ const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 const bool = (value: unknown, fallback: boolean) => (typeof value === "boolean" ? value : fallback);
 const time = (value: unknown, fallback: string) => (typeof value === "string" && TIME.test(value) ? value : fallback);
 
-/** Field by field, so one bad value never resets the rest. */
 export function normalizeAttentionSettings(raw: unknown): AttentionSettings {
   const value = (raw && typeof raw === "object" ? raw : {}) as Partial<Record<string, unknown>>;
   const kinds = (value.kinds && typeof value.kinds === "object" ? value.kinds : {}) as Record<string, unknown>;
@@ -57,7 +52,6 @@ let cached = DEFAULT_ATTENTION_SETTINGS;
 export function readAttentionSettings(): AttentionSettings {
   let raw: string | null = null;
   try { raw = localStorage.getItem(ATTENTION_SETTINGS_KEY); } catch { return DEFAULT_ATTENTION_SETTINGS; }
-  // useSyncExternalStore needs a stable snapshot between changes.
   if (raw === cachedRaw) return cached;
   cachedRaw = raw;
   try { cached = normalizeAttentionSettings(raw ? JSON.parse(raw) : null); } catch { cached = DEFAULT_ATTENTION_SETTINGS; }
@@ -84,7 +78,6 @@ export function useAttentionSettings(): AttentionSettings {
 
 const minutes = (value: string) => Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5));
 
-/** Whether `now` falls in quiet hours. A window may cross midnight. */
 export function isQuiet(quiet: QuietHours, now: Date): boolean {
   if (!quiet.enabled) return false;
   const start = minutes(quiet.start);

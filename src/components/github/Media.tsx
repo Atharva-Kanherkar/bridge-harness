@@ -9,20 +9,6 @@ import type { GithubMediaItem } from "../githubMarkdown";
 import { Tip } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 
-// Images and videos inside a GitHub body.
-//
-// Two rules decide how a piece of media loads:
-//
-// 1. Media on a GitHub-owned host loads on its own, as it does on github.com.
-//    Anything else waits for a click. A comment body is written by someone
-//    else, and an image on their server is a request that tells them who
-//    opened the pull request and when. GitHub hides that behind its proxy; the
-//    pane hides it behind a button.
-// 2. The webview tries the address first. When that fails (an attachment on a
-//    private repository, or a video served without a media type) the backend
-//    fetches it with the signed-in account and the pane plays the bytes.
-
-/** Which workspace the media belongs to, and which host counts as GitHub. */
 export const GithubMediaScope = createContext<{ workspaceId: string; host: string } | null>(null);
 
 export function isGithubHosted(url: string, repositoryHost = "github.com"): boolean {
@@ -43,8 +29,6 @@ const hostOf = (url: string): string => {
   try { return new URL(url).hostname; } catch { return "another site"; }
 };
 
-// One fetch per address for the life of the window: a re-render, a tab switch
-// or a second copy of the same screenshot must not download it again.
 const fetched = new Map<string, Promise<string>>();
 
 function fetchThroughBackend(workspaceId: string, url: string): Promise<string> {
@@ -57,7 +41,6 @@ function fetchThroughBackend(workspaceId: string, url: string): Promise<string> 
       for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
       return URL.createObjectURL(new Blob([bytes], { type: media.mimeType }));
     });
-    // A failure is not remembered, so Retry can actually retry.
     pending.catch(() => fetched.delete(key));
     fetched.set(key, pending);
   }
@@ -66,8 +49,6 @@ function fetchThroughBackend(workspaceId: string, url: string): Promise<string> 
 
 type Phase = "waiting" | "loading" | "ready" | "failed";
 
-/** The source to show and what happened to it. `direct` is the address as
- *  written; a load error swaps in the backend's copy once, then gives up. */
 function useMediaSource(url: string) {
   const scope = useContext(GithubMediaScope);
   const trusted = isGithubHosted(url, scope?.host);
@@ -213,8 +194,6 @@ function GithubVideo({ item }: { item: GithubMediaItem }) {
   return <div className={cn(FRAME, !ready && "min-h-40")}>
     {!ready && <Skeleton className="absolute inset-0 h-full w-full rounded-none" />}
     <video
-      // A new source is a new element: WebKit does not always re-probe a
-      // `src` swapped under a video that has already errored.
       key={media.source}
       src={media.source}
       controls
@@ -230,8 +209,6 @@ function GithubVideo({ item }: { item: GithubMediaItem }) {
 
 const COLUMNS = ["grid-cols-1", "grid-cols-1", "grid-cols-2", "grid-cols-3"] as const;
 
-/** One row of media: a lone screenshot at full width, a before/after pair
- *  side by side. */
 export function MediaRow({ items }: { items: GithubMediaItem[] }) {
   return <div className={cn("my-2 grid items-start gap-2", COLUMNS[Math.min(items.length, 3)])}>
     {items.map((item, index) => <figure key={`${index}-${item.url}`} className="min-w-0">

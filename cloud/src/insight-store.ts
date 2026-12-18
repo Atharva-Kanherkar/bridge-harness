@@ -1,19 +1,8 @@
-/**
- * Org insights (#1437) in an organization's telemetry store: the tables and
- * the rows they keep. Plain functions over the object's SQL, as for budgets,
- * so `OrgTelemetry` only adds what needs the network (secrets, delivery).
- *
- * A context is what one person fetched for a model to read: its digest and
- * which person each `Person N` label stands for. It is kept 24 hours and used
- * once. An insight is a checked report, at most one per scope and period.
- */
-
 import { channelView, type ChannelView, type StoredChannel } from "./budgets";
 import type { InsightReport } from "./insights";
 import type { DayRange } from "./org-telemetry";
 
 export const INSIGHT_SCHEMA = [
-  // What a model was given (#1437): the digest and the label map. Single use.
   `CREATE TABLE IF NOT EXISTS insight_contexts (
     context_id TEXT PRIMARY KEY,
     scope TEXT NOT NULL,
@@ -25,7 +14,6 @@ export const INSIGHT_SCHEMA = [
     created_at TEXT NOT NULL,
     expires_at INTEGER NOT NULL
   )`,
-  // Checked reports. A newer one for the same scope and period replaces it.
   `CREATE TABLE IF NOT EXISTS insights (
     insight_id TEXT PRIMARY KEY,
     scope TEXT NOT NULL,
@@ -40,7 +28,6 @@ export const INSIGHT_SCHEMA = [
   )`,
   "CREATE UNIQUE INDEX IF NOT EXISTS insights_scope_period ON insights (scope, period_from, period_to)",
   "CREATE INDEX IF NOT EXISTS insights_newest ON insights (period_to DESC, created_at DESC, insight_id)",
-  // One per digest channel per org insight, sent and retried as budget alerts are.
   `CREATE TABLE IF NOT EXISTS insight_deliveries (
     delivery_id TEXT PRIMARY KEY,
     insight_id TEXT NOT NULL,
@@ -57,7 +44,6 @@ export const INSIGHT_SCHEMA = [
   "CREATE INDEX IF NOT EXISTS insight_deliveries_due ON insight_deliveries (status, next_at)",
 ];
 
-/** The tables an erase empties. */
 export const INSIGHT_TABLES = ["insight_contexts", "insights", "insight_deliveries"] as const;
 
 export type InsightContextRow = {
@@ -99,7 +85,6 @@ export type InsightDeliveryRow = {
   last_error: string | null;
 };
 
-/** An insight as the store hands it to the Worker: `labels` maps each label to a person id. */
 export interface InsightRecord {
   insight_id: string;
   scope: string;
@@ -124,10 +109,8 @@ export const insightRecord = (row: InsightRow): InsightRecord => ({
   created_at: row.created_at,
 });
 
-/** The digest channels as kept: Slack and webhook URLs sealed. */
 export interface InsightSettings {
   channels: StoredChannel[];
-  /** The last delivery that failed, so the console can say so. */
   last_failure: { at: string; channel_id: string; kind: string; error: string } | null;
 }
 
@@ -143,13 +126,10 @@ export const insightSettingsView = (settings: InsightSettings): InsightSettingsV
   last_failure: settings.last_failure,
 });
 
-/** Why a post was refused, before anything is stored. */
 export type InsightRefusal = "context_not_found";
 
-/** Insights in scope for one reader: every one, or only these scope keys. */
 export type InsightFilter = { all: true } | { all: false; scopes: string[] };
 
-/** Remove `personId` from a label map, keeping every other entry. */
 export function withoutPerson(labels: Record<string, string>, personId: string): Record<string, string> {
   return Object.fromEntries(Object.entries(labels).filter(([, id]) => id !== personId));
 }

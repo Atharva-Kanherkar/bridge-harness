@@ -5,16 +5,6 @@ import type { Env } from "./env";
 import { policyRefusal, type PublicPolicy } from "./policy";
 import { LIMITS, refusalFor, sharedRefusalFor, type Change, type Refusal } from "./validate";
 
-/**
- * One owner's records: one SQLite-backed Durable Object per owner, addressed
- * by the owner id. It stores whatever collection it is handed and knows
- * nothing about what a collection means.
- *
- * It trusts its caller. The Worker checks membership in the directory before
- * it ever reaches a stub, so nothing here decides who may read or write.
- */
-
-/** Exported so a test can pin it: a new collection never changes it (rule 7). */
 export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS records (
     collection TEXT NOT NULL,
@@ -41,26 +31,17 @@ export const SCHEMA = [
   )`,
 ];
 
-/** The last `seq` handed out. Kept apart from the rows so it only goes up. */
 const SEQ_KEY = "seq";
-/** Set once the owner's storage is wiped; the store then refuses everything. */
 const WIPED_KEY = "wiped_at";
-/** Audit rows written here with the records and not yet in D1, by event id. */
 const AUDIT_PREFIX = "audit:";
-/** How long a failed audit delivery waits before the alarm tries again. */
 export const AUDIT_RETRY_MS = 30_000;
 
 export interface Writer {
   personId: string;
   deviceId: string;
-  /**
-   * Set for an owner inside an organization. A push that applies anything
-   * then leaves one `audit_events` row (rule 12).
-   */
   audit: { orgId: string; ownerId: string; share?: { sourceOwnerId: string; sourceRecordId: string } } | null;
 }
 
-/** One `audit_events` row, as it waits here for D1. */
 interface PendingAudit {
   id: string;
   org_id: string;
@@ -83,10 +64,6 @@ export interface StoredRecord {
   id: string;
   scope_key: string;
   schema_version: number;
-  /**
-   * The payload as the JSON text it was stored as; null on a tombstone. The
-   * Worker splices it into the response instead of parsing it again.
-   */
   payload_json: string | null;
   rev: number;
   seq: number;
@@ -98,7 +75,6 @@ export interface StoredRecord {
   updated_by_device: string;
 }
 
-/** A record's lock as `setLocked` answers it. */
 export interface LockState {
   collection: string;
   id: string;
@@ -113,7 +89,6 @@ export interface Page {
   has_more: boolean;
 }
 
-/** Answers from a store whose owner was deleted. The Worker maps it to 404. */
 export interface Gone {
   gone: true;
 }
@@ -153,13 +128,6 @@ export class OwnerStore extends DurableObject<Env> {
     return next;
   }
 
-  /**
-   * Apply changes in order. Each answers on its own; one bad change blocks
-   * none. For an owner inside an organization, the audit row for what
-   * applied commits here in the same transaction as the records, then goes
-   * to D1 before this answers. If D1 cannot take it, an alarm retries until
-   * it does, so no audited write is ever left without its row.
-   */
   async push(writer: Writer, changes: Change[], now = new Date().toISOString()): Promise<ChangeResult[] | Gone> {
     if (this.wiped()) return { gone: true };
     const results = this.ctx.storage.transactionSync(() => {
@@ -175,8 +143,6 @@ export class OwnerStore extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     return changes.map((change): ChangeResult => {
       const { collection, id } = change;
-      // An owner inside an organization is exactly one whose writes are
-      // audited, and only there are a workflow's grants refused (T3).
       const reason = refusalFor(change) ?? (writer.audit ? sharedRefusalFor(change) : null);
       if (reason) return { status: "refused", collection, id, reason };
 
@@ -213,7 +179,6 @@ export class OwnerStore extends DurableObject<Env> {
         id,
         change.scope_key,
         change.schema_version,
-        // A tombstone keeps no payload.
         change.deleted ? null : JSON.stringify(change.payload),
         rev,
         seq,
@@ -226,7 +191,6 @@ export class OwnerStore extends DurableObject<Env> {
     });
   }
 
-  /** Queue one audit row for the changes that applied. Never a payload. */
   private queueAudit(writer: Writer, changes: Change[], results: ChangeResult[], now: string): void {
     const audit = writer.audit;
     if (!audit) return;
@@ -256,10 +220,6 @@ export class OwnerStore extends DurableObject<Env> {
     this.ctx.storage.kv.put(`${AUDIT_PREFIX}${event.id}`, event);
   }
 
-  /**
-   * Write every queued audit row to D1, each idempotent on its id, and drop
-   * it here once D1 has it. On a failure the rest wait for the alarm.
-   */
   private async deliverAudit(): Promise<void> {
     const pending = [...this.ctx.storage.kv.list<PendingAudit>({ prefix: AUDIT_PREFIX })];
     for (const [key, event] of pending) {
@@ -290,18 +250,10 @@ export class OwnerStore extends DurableObject<Env> {
     }
   }
 
-  /** Retry audit rows D1 did not take, until it takes them all. */
   override async alarm(): Promise<void> {
     await this.deliverAudit();
   }
 
-  /**
-   * Records with `seq` greater than `after`, ascending, tombstones included.
-   * A page ends at `limit` records or once its payloads pass
-   * `LIMITS.maxPullBytes`, whichever comes first, and always holds at least
-   * one record when there is one. Sizes are read first, without payloads, so
-   * nothing past the page is loaded.
-   */
   pull(after: number, limit: number): Page | Gone {
     if (this.wiped()) return { gone: true };
     const sql = this.ctx.storage.sql;
@@ -352,10 +304,6 @@ export class OwnerStore extends DurableObject<Env> {
     return { records, next_after: records.at(-1)?.seq ?? after, has_more: hasMore };
   }
 
-  /**
-   * Read one live (non-deleted) record by collection and id, for sharing a
-   * copy to a team. Returns null when absent or already tombstoned.
-   */
   get(collection: string, id: string): StoredRecord | null | Gone {
     if (this.wiped()) return { gone: true };
     const row = this.ctx.storage.sql
@@ -385,13 +333,6 @@ export class OwnerStore extends DurableObject<Env> {
     };
   }
 
-  /**
-   * Lock or unlock one live record. A change bumps its rev and seq, so the
-   * next pull carries the flag, and queues one `record.lock` or
-   * `record.unlock` audit row in the same transaction. Setting the state it
-   * already has changes nothing and audits nothing. Null when the record is
-   * missing or deleted.
-   */
   async setLocked(
     writer: Writer,
     collection: string,
@@ -449,21 +390,11 @@ export class OwnerStore extends DurableObject<Env> {
     return outcome;
   }
 
-  /**
-   * Tombstone every live record in this store (used by cascading team delete),
-   * dropping payloads while preserving tombstones and advancing rev/seq.
-   */
   tombstoneAll(writer: Writer, now = new Date().toISOString()): number | Gone {
     if (this.wiped()) return { gone: true };
     return this.ctx.storage.transactionSync(() => this.tombstone(this.liveRows(), writer, now).length);
   }
 
-  /**
-   * Tombstone every live record `policy` keeps out of this owner, which is
-   * of `kind` inside the policy's organization. Each tombstone gets a new
-   * rev and seq, so devices drop the record on their next pull. Answers the
-   * count per collection.
-   */
   removeForbidden(
     writer: Writer,
     policy: PublicPolicy,
@@ -489,7 +420,6 @@ export class OwnerStore extends DurableObject<Env> {
       .toArray();
   }
 
-  /** Tombstone `rows`, in the caller's transaction. */
   private tombstone<Row extends { collection: string; id: string; rev: number }>(
     rows: Row[],
     writer: Writer,
@@ -515,11 +445,6 @@ export class OwnerStore extends DurableObject<Env> {
     return rows;
   }
 
-  /**
-   * Delete the owner as a whole: every record and blob, then the storage
-   * itself. A marker stays behind so a push racing the directory update
-   * cannot land in a fresh, empty store. Safe to call twice.
-   */
   async wipe(now = new Date().toISOString()): Promise<void> {
     if (!this.wiped()) {
       this.ctx.storage.transactionSync(() => {

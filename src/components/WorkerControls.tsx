@@ -5,17 +5,14 @@ export function canStopWorker(session: Session, runtime?: WorkerRuntimeRecord): 
   return !session.endedAt && !["completed", "cancelled", "stopped"].includes(runtime?.lifecycleState ?? session.status);
 }
 
-/** The typed result facts worth showing once a worker has reported. */
 export type ReportedResult = {
   status?: string;
   summary?: string;
   filesChanged: string[];
   tests: { command: string; status: string }[];
-  /** What the worker chose, what could go wrong, and what it left undone. */
   decisions: string[];
   risks: string[];
   remainingWork: string[];
-  /** The host's next action for this result, as the wire names it. Only a suggested role or task is the worker's own suggestion. */
   suggestedNextAction?: string;
   suggestedRole?: string;
   suggestedTask?: string;
@@ -38,8 +35,6 @@ function testList(value: unknown): { command: string; status: string }[] {
   });
 }
 
-/// A worker's result, once it has reported and not before: a `lastResult`
-/// left from a previous run is not this run's outcome.
 export function reportedResult(resultStatus: string | undefined, lastResult: WorkerRuntimeRecord["lastResult"] | undefined): ReportedResult | undefined {
   const last = resultStatus === "reported" ? lastResult : null;
   if (!last) return undefined;
@@ -84,8 +79,6 @@ export function workerDiagnostics(reasons: BridgeEvent[], sessionId: string) {
 export function WorkerDiagnostics({ reasons, sessionId }: { reasons: BridgeEvent[]; sessionId: string }) {
   const diagnostics = workerDiagnostics(reasons, sessionId);
   if (!diagnostics.length) return null;
-  // A quiet disclosure, drawn like the transcript's own: a chevron instead of
-  // the browser's triangle, and the newest reason with a count beside it.
   return <details data-worker-diagnostics className="group min-w-0 [&_summary::-webkit-details-marker]:hidden">
     <summary className="flex min-h-7 cursor-pointer list-none items-center gap-1.5 text-meta text-muted-foreground transition-colors hover:text-foreground">
       <ChevronRight size={12} className="shrink-0 transition-transform group-open:rotate-90" aria-hidden="true" />
@@ -96,9 +89,6 @@ export function WorkerDiagnostics({ reasons, sessionId }: { reasons: BridgeEvent
   </details>;
 }
 
-/// How a worker's checks went, in one wording for every surface. Passing is
-/// exactly "passed", failing exactly "failed", skipped exactly "skipped"; any
-/// other status is unknown and is never counted as passing.
 export type CheckSummary = { text: string; tone: "failing" | "passing" | "neutral" };
 
 export function summarizeChecks(tests: readonly { status: string }[]): CheckSummary | undefined {
@@ -116,7 +106,6 @@ export function summarizeChecks(tests: readonly { status: string }[]): CheckSumm
   if (failing > 0) head = `${failing} of ${checks(tests.length)} failing`;
   else if (passing > 0) head = `${checks(passing)} passing`;
   else {
-    // Nothing passed and nothing failed: lead with what there is, once.
     extras.shift();
     head = skipped > 0 ? `${checks(skipped)} skipped` : `${checks(unknown)} unknown`;
   }

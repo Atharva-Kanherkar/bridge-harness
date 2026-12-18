@@ -1,10 +1,3 @@
-//! Cost-and-quality routing that learns from durable worker outcomes.
-//!
-//! The learning layer ranks provider/model candidates, while [`crate::policy`]
-//! remains the non-bypassable authority for permissions, topology, worktrees,
-//! and budgets. Shadow mode is the default so recommendations can be measured
-//! before a workspace explicitly enables autonomous selection.
-
 use crate::{
     delegation::{
         DelegationRequest, Effort, TestStatus, WorkerResult, WorkerResultStatus, WorkerRole,
@@ -25,23 +18,12 @@ pub const MIN_SHADOW_OUTCOMES_FOR_AUTONOMY: i64 = 20;
 pub const LEGACY_GLOBAL_SCOPE: &str = "legacy:global";
 const PRIOR_WEIGHT: i64 = 4;
 
-/// The load-bearing learning constants, named in one place with their
-/// defaults, and readable per workspace from a `learning_tunables` row. A
-/// field outside its documented range falls back to the default — nonsense
-/// is never load-bearing. The confidence floor is deliberately absent: it is
-/// keyed to the named unknown-acceptance bucket, not a number to tune.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LearningTunables {
-    /// Completed shadow outcomes required before autonomous routing. 1..=1000.
     pub min_shadow_outcomes_for_autonomy: i64,
-    /// Bayesian prior weight in predictions. 1..=100. Zero is not "no prior":
-    /// with no history it leaves nothing to divide by.
     pub prior_weight: i64,
-    /// Exponential decay half-life for outcome history, in days. 1..=365.
     pub decay_half_life_days: f64,
-    /// Rows older than this before the newest evidence are not evidence. 7..=730.
     pub evidence_window_days: i64,
-    /// Canary traffic share, in buckets of 100. 1..=50.
     pub canary_share_buckets: i64,
 }
 
@@ -106,26 +88,10 @@ pub fn tunables(db: &Connection, workspace_id: &str) -> LearningTunables {
         ),
     }
 }
-/// Decay is anchored to the newest outcome, not the wall clock: an idle
-/// workspace keeps its history, while inside an active one fresh evidence
-/// outweighs stale volume. Providers change models in place; a candidate that
-/// was great in March is not evidence about August.
-/// Outcome confidence is three deterministic buckets, not a score. Only the
-/// test-backed bucket is knowledge; unknown acceptance is named as unknown so
-/// no gate can quietly treat it as known. The bounded evaluator, when it
-/// exists, is the only thing allowed to mint a real number between these.
 pub const CONFIDENCE_TEST_BACKED_BPS: i64 = 9_500;
 pub const CONFIDENCE_UNKNOWN_ACCEPTANCE_BPS: i64 = 7_000;
 pub const CONFIDENCE_NO_SIGNAL_BPS: i64 = 4_000;
 
-/// Which number the learner uses for one outcome.
-///
-/// The three constants are still the floor, and a workspace with no evaluator
-/// keeps exactly the behaviour it had. Where a bounded evaluation completed,
-/// its confidence replaces the middle constant, which is the whole point of
-/// running one. A test-backed outcome is the exception: a passing or failing
-/// test is knowledge, and a judge's opinion of it is not, so no verdict may
-/// move that row in either direction.
 pub const fn resolved_confidence_bps(deterministic_bps: i64, evaluated_bps: Option<i64>) -> i64 {
     match evaluated_bps {
         Some(evaluated) if deterministic_bps != CONFIDENCE_TEST_BACKED_BPS => evaluated,
@@ -133,9 +99,6 @@ pub const fn resolved_confidence_bps(deterministic_bps: i64, evaluated_bps: Opti
     }
 }
 
-/// The confidence of the newest completed bounded evaluation for a decision.
-/// Queued, running, failed, and skipped evaluations are not evidence and are
-/// invisible here.
 pub fn evaluated_confidence_bps(
     db: &Connection,
     decision_id: &str,
@@ -153,9 +116,6 @@ pub fn evaluated_confidence_bps(
     .map_err(BridgeError::from)
 }
 
-/// Fold a freshly recorded verdict into the outcome the online histories read.
-/// The deterministic row keeps the constant the outcome earned on its own, so
-/// this stays the same answer however many times it runs.
 pub fn refresh_outcome_confidence(
     db: &Connection,
     decision_id: &str,
@@ -201,16 +161,9 @@ pub(crate) fn decay_weight(
     }
     Some(0.5_f64.powf(age_days / half_life_days))
 }
-/// Sessions that can still report *current* quota/context. Ended, ready, and
-/// idle rows are stale snapshots: missing capacity is unknown, which stays
-/// eligible rather than permanently excluding the harness. This is the same
-/// live set the workspace-status rollup uses in live_turn.rs; the two must
-/// not drift.
 const LIVE_CAPACITY_STATUSES: &str =
     "'working','waiting','starting','checkpointing','resuming','warm','restored'";
 
-/// Stable learning-policy key for a workspace. Direct chats have no workspace
-/// and must not share a NULL/`legacy:global` bucket.
 pub fn workspace_learning_scope(workspace_id: &str) -> Result<String, BridgeError> {
     let workspace_id = workspace_id.trim();
     if workspace_id.is_empty() {
@@ -428,14 +381,6 @@ fn default_policy_version() -> i64 {
     1
 }
 
-/// Serialize a value with object keys in canonical (sorted) order.
-///
-/// `serde_json::Map` keeps insertion order whenever *any* workspace crate
-/// enables serde_json's `preserve_order` — the ACP protocol crate does — and
-/// sorts keys when none does. Bytes built from map iteration are therefore a
-/// build artifact, not a stable identity. Fingerprints and catalog hashes are
-/// lookup keys persisted across upgrades, so they hash canonical bytes: the
-/// sorted order every pre-existing row was hashed under.
 fn canonical_json(value: &serde_json::Value) -> serde_json::Value {
     match value {
         serde_json::Value::Object(object) => {
@@ -573,8 +518,6 @@ fn predict(
     prior_weight: i64,
 ) -> CandidatePrediction {
     let (prior_pass, prior_latency) = tier_prior(candidate.tier);
-    // Never zero. The tunable range already refuses a zero prior, and routing
-    // is not the place to discover that a future caller disagreed.
     let denominator = (prior_weight + history.samples).max(1);
     let pass_probability_bps =
         ((i64::from(prior_pass) * prior_weight + history.successes * 10_000) / denominator) as u16;
@@ -735,7 +678,6 @@ fn tier_rank(tier: CapabilityTier) -> u8 {
     }
 }
 
-/// A sandbox mode as a person reads it: `read_only` is "read-only".
 fn sandbox_label(mode: crate::model::SandboxMode) -> String {
     mode.as_str().replace('_', "-")
 }
@@ -766,14 +708,8 @@ fn build_candidates(
     descriptors
         .iter()
         .flat_map(|descriptor| {
-            // A harness that cannot start in the requested sandbox mode is not a
-            // candidate at all: reserving it would create a worker session that
-            // the adapter is guaranteed to reject at startup.
             let sandbox_supported = descriptor.supports_sandbox(sandbox_mode);
             descriptor.models.iter().filter_map(move |model| {
-                // The tier is a floor for routing, not for a model someone
-                // named: a pinned model below it is admitted, and only the
-                // pin can select it.
                 let is_pinned = pinned
                     .is_some_and(|key| key == format!("{}:{}", descriptor.id, model.id));
                 if tier_rank(model.tier) < minimum_rank && !is_pinned {
@@ -812,9 +748,6 @@ fn build_candidates(
 fn baseline_key(descriptors: &[AdapterDescriptor], request: &DelegationRequest) -> Option<String> {
     let harness = request.runtime_harness();
     let descriptor = descriptors.iter().find(|item| item.id == harness)?;
-    // A model hint reaching here has already been resolved to a catalog id, so
-    // it is honored at whatever tier it sits; the tier only picks a model when
-    // none was named.
     let floor = tier_rank(request.capability_tier);
     let model = request
         .model
@@ -827,8 +760,6 @@ fn baseline_key(descriptors: &[AdapterDescriptor], request: &DelegationRequest) 
                 .find(|model| model.tier == request.capability_tier && model.default_for_tier)
         })
         .or_else(|| {
-            // A harness pinned without a model and missing this tier gets its
-            // cheapest stronger default rather than no baseline at all.
             descriptor
                 .models
                 .iter()
@@ -838,12 +769,6 @@ fn baseline_key(descriptors: &[AdapterDescriptor], request: &DelegationRequest) 
     Some(format!("{}:{}", descriptor.id, model.id))
 }
 
-/// A harness or model the delegation named, resolved against what is installed.
-///
-/// A pin is a routing request, never a permission: it chooses among installed,
-/// eligible candidates and cannot revive an excluded one or cross a sandbox,
-/// budget, or independence gate. Anything it fails to name is dropped with a
-/// note and the request routes by tier, which stays the fallback.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct RoutePin {
     harness: Option<String>,
@@ -865,8 +790,6 @@ fn selectable(model: &ModelOption) -> bool {
     model.available && model.compatible
 }
 
-/// Letters and digits only, so `Claude Opus`, `claude-opus` and `claude_opus`
-/// compare equal.
 fn fold_model_name(value: &str) -> String {
     value
         .chars()
@@ -875,12 +798,6 @@ fn fold_model_name(value: &str) -> String {
         .collect()
 }
 
-/// The catalog entry a free-form model name refers to.
-///
-/// Strictest match wins: the exact id, then a folded id or label, then a family
-/// name inside an id (`opus` in `claude-opus-4-6`), then an id inside the name
-/// (`claude opus 5.5` naming the `opus` alias). Within a stage the tier default
-/// wins, then catalog order; entries arrive with available harnesses first.
 fn match_model<'a>(entries: &[(&'a str, &'a ModelOption)], hint: &str) -> Option<(&'a str, &'a ModelOption)> {
     let folded = fold_model_name(hint);
     if folded.is_empty() {
@@ -900,7 +817,6 @@ fn match_model<'a>(entries: &[(&'a str, &'a ModelOption)], hint: &str) -> Option
     for (stage, matches) in stages.iter().enumerate() {
         let mut found = entries.iter().filter(|(_, model)| matches(model)).collect::<Vec<_>>();
         if stage == 3 {
-            // The longest contained name is the most specific one.
             found.sort_by_key(|(_, model)| {
                 std::cmp::Reverse(names(model).iter().map(String::len).max().unwrap_or(0))
             });
@@ -923,10 +839,6 @@ fn match_model<'a>(entries: &[(&'a str, &'a ModelOption)], hint: &str) -> Option
 fn resolve_pin(descriptors: &[AdapterDescriptor], request: &DelegationRequest) -> RoutePin {
     let mut pin = RoutePin::default();
     let model_hint = request.model.as_deref().map(str::trim).filter(|hint| !hint.is_empty());
-    // A harness and a model named together are one constraint. If either side
-    // fails, both are dropped: keeping the surviving half would run a route
-    // nobody asked for (the harness's tier default, or the model on another
-    // harness) instead of the tier route the fallback promises.
     let dual = request.harness.is_some() && model_hint.is_some();
     if let Some(hint) = request.harness.as_deref() {
         match crate::delegation::normalize_harness(hint) {
@@ -945,9 +857,6 @@ fn resolve_pin(descriptors: &[AdapterDescriptor], request: &DelegationRequest) -
         }
     }
     let Some(hint) = model_hint else {
-        // A harness-only pin must have a model at or above the requested tier.
-        // Without one there is no baseline, and the unresolved pin would reach
-        // the adapter, which may run a weaker model under the stronger tier.
         if let Some(harness) = pin.harness.clone() {
             let mut probe = request.clone();
             probe.harness = Some(harness.clone());
@@ -1014,9 +923,6 @@ fn resolve_pin(descriptors: &[AdapterDescriptor], request: &DelegationRequest) -
     pin
 }
 
-/// Descriptors as routing may use them: a harness disabled in Settings is
-/// reported unavailable, so a pin or default at it takes the same tier-first
-/// substitution as a missing binary instead of failing after routing.
 pub fn enabled_descriptors(db: &Connection, descriptors: &[AdapterDescriptor]) -> Vec<AdapterDescriptor> {
     descriptors
         .iter()
@@ -1032,14 +938,8 @@ pub fn enabled_descriptors(db: &Connection, descriptors: &[AdapterDescriptor]) -
         .collect()
 }
 
-/// Selectable models listed per tier before the rest are summarized as a
-/// count; OpenCode alone can advertise hundreds.
 const INVENTORY_MODELS_PER_TIER: usize = 5;
 
-/// What an orchestrator can pin, as a short plain-text list.
-///
-/// Built from the same descriptors the router reads, so an id copied from here
-/// resolves exactly. Only harnesses a delegation may name are listed.
 pub fn routing_inventory(descriptors: &[AdapterDescriptor]) -> String {
     let mut lines = vec![
         "Worker routing inventory. `capabilityTier` alone routes by tier; to pin, add `harness` and/or `model` with an id below (* marks the tier default). A pin Bridge cannot serve falls back to the tier route.".to_owned(),
@@ -1113,8 +1013,6 @@ pub fn route(
     )
 }
 
-/// Route a delegation using a repository state snapshot measured outside the
-/// database lock.
 pub fn route_with_repository_state(
     db: &Connection,
     parent_session_id: &str,
@@ -1143,9 +1041,6 @@ pub fn route_with_repository_state(
     let budget = policy::load_request_budget(db, &workspace_id, turn_id)?;
     let remaining =
         PolicyConfig::default().max_capability_units_per_turn - budget.capability_units_used;
-    // Resolved once, up front: from here on "pinned" means the pin named
-    // something installed. A pin that named nothing was dropped with a note and
-    // this request routes exactly as if it had never carried one.
     let pin = resolve_pin(descriptors, request);
     let pin_key = pin.key();
     let mut pinned_request = request.clone();
@@ -1224,9 +1119,6 @@ pub fn route_with_repository_state(
         default_request.harness = default_harness.clone();
     }
     let baseline = profile_baseline.or_else(|| baseline_key(descriptors, &default_request));
-    // What this request would run with no pin at all. A pin that cannot be
-    // served falls back here first, so an unusable pin degrades to the tier
-    // route rather than to whatever happens to rank first.
     let tier_route = if pin.is_set() {
         let mut unpinned = request.clone();
         unpinned.harness = default_harness;
@@ -1235,23 +1127,14 @@ pub fn route_with_repository_state(
     } else {
         baseline.clone()
     };
-    // Only a pin can select a model below the requested tier. The router's own
-    // choices, including every fallback, stay at or above it.
     let floor = tier_rank(request.capability_tier);
     let routable = |evaluation: &CandidateEvaluation| {
         evaluation.eligible() && tier_rank(evaluation.candidate.tier) >= floor
     };
-    // Only role families are published as preferences, so only role families
-    // are consulted here. The fingerprint recurs in exactly one situation — a
-    // retry of the same task — and that is where escalation belongs: after a
-    // recorded failure, prefer sideways before spending a tier.
     let policy_preference = preferred_candidates
         .get(policy::role_name(request.role))
         .filter(|key| candidate_for_key(&evaluations, key).is_some_and(routable))
         .cloned();
-    // The *latest* outcome for this task, not the latest failure: a later
-    // success means the task is no longer failing, and steering away from a
-    // candidate that has since worked would outlive the reason for it.
     let failed_candidate: Option<String> = db
         .query_row(
             "SELECT o.candidate, o.succeeded
@@ -1376,28 +1259,11 @@ pub fn route_with_repository_state(
         actual_effort: None,
         created_at: Utc::now().to_rfc3339(),
     };
-    // Persisted once, at the bottom, after any substitution below has had a
-    // chance to update `executed_candidate` to the candidate that actually
-    // runs. `record_worker_outcome` later reads this column straight from
-    // the table to attribute the worker's outcome — persisting it here, still
-    // showing the original (unusable) pick, let a substituted harness's
-    // result train the wrong candidate's history.
     let mut routed = pinned_request.clone();
     if let Some(key) = executed {
         let mut selected = candidate_for_key(&decision.candidates, &key)
             .cloned()
             .ok_or_else(|| BridgeError::Invalid(format!("router selected unknown candidate {key}")))?;
-        // Supply gaps, explicit user exclusions and permission ceilings apply in
-        // every router mode. A default, manual override or locked profile cannot
-        // revive an excluded harness/model, nor start a harness in a sandbox
-        // mode it cannot hold. Substitution changes only the harness: the
-        // sandbox mode, write scope and approvals stay the request's own, so it
-        // never widens authority. Manual overrides and
-        // locked profiles used to skip straight past this and reserve a
-        // worker the adapter registry would refuse to start; substitute the
-        // best eligible alternative this workspace has installed, and only
-        // fail when there genuinely isn't one, so a single-harness setup gets
-        // a real answer instead of a launch failure two steps later.
         let requires_substitution = selected.exclusions.iter().any(|exclusion| {
             matches!(
                 exclusion,
@@ -1410,8 +1276,6 @@ pub fn route_with_repository_state(
             )
         });
         if requires_substitution {
-            // The tier route first, then the best routable candidate, and only
-            // then anything eligible at all.
             let alternative = tier_route
                 .as_deref()
                 .filter(|_| manual_override)
@@ -1490,11 +1354,6 @@ fn harness_capacity(
     db: &Connection,
     workspace_id: &str,
 ) -> Result<BTreeMap<String, (bool, bool)>, BridgeError> {
-    // Missing or stale observations are unknown, which stays eligible.
-    // Only a live session in this workspace can mark the harness exhausted —
-    // and any one live session at 100 is enough: electing the newest row let
-    // a just-starting session with no reading yet mask a sibling that is
-    // exhausted right now.
     let sql = format!(
         "SELECT harness,
                 MIN(CASE WHEN COALESCE(usage_percent,0) < 100 THEN 1 ELSE 0 END),
@@ -1518,11 +1377,6 @@ fn harness_capacity(
         let (harness, usage_ok, context_ok) = row?;
         result.insert(harness, (usage_ok == 1, context_ok == 1));
     }
-    // A quota cooldown outlives the session that earned it — the worker that
-    // hit the rate limit is usually the one about to end — so it is checked
-    // as its own durable source, independent of who else is live right now.
-    // Global cooldowns (`workspace_id = ''`) come from standalone chats on the
-    // same provider account.
     let now = Utc::now().to_rfc3339();
     let mut cooldowns = db.prepare(
         "SELECT harness FROM harness_quota_cooldowns
@@ -1539,27 +1393,10 @@ fn harness_capacity(
     Ok(result)
 }
 
-/// Sentinel workspace scope for quota cooldowns recorded by standalone chats
-/// (chats with `workspace_id IS NULL`), so their exhaustion is visible to
-/// compaction suppression, failover selection, and workspace routing.
 pub const GLOBAL_COOLDOWN_SCOPE: &str = "";
 
-/// How long a detected quota/rate-limit signal keeps its harness out of
-/// routing consideration when the provider gives no reset hint.
-///
-/// This is a floor, not a claim about when the limit clears. It used to be 15
-/// minutes, chosen to be conservative — but conservative in the wrong
-/// direction: Codex's own reset was roughly 40 hours away, so a 15-minute
-/// cooldown let the next delegation walk back into the same wall about 160
-/// times before it lifted. An hour is still short of any real reset window
-/// while staying well inside the blast radius of a false positive.
 const QUOTA_COOLDOWN_MINUTES: i64 = 60;
 
-/// Record that `harness` just told this workspace it is out of quota, so the
-/// next delegation routes around it instead of repeating the same failure.
-/// See [`harness_capacity`] for how this is consulted, and
-/// `worker_retry::is_quota_signal` for what counts as a quota failure rather
-/// than a generic transient one.
 pub fn mark_harness_quota_exhausted(
     db: &Connection,
     workspace_id: &str,
@@ -1570,12 +1407,6 @@ pub fn mark_harness_quota_exhausted(
     mark_harness_quota_exhausted_until(db, workspace_id, harness, reason, event_session_id, None)
 }
 
-/// [`mark_harness_quota_exhausted`] with the provider's own reset hint.
-///
-/// A hint is authoritative when it is longer than the floor — the provider
-/// knows when its window rolls over and Bridge does not. A hint shorter than
-/// the floor is not trusted down to the second, because the cost of believing
-/// an optimistic one is another paid turn into the same wall.
 pub fn mark_harness_quota_exhausted_until(
     db: &Connection,
     workspace_id: &str,
@@ -1611,11 +1442,6 @@ pub fn mark_harness_quota_exhausted_until(
     )
 }
 
-/// The active quota cooldown covering `session_id`'s harness, if any.
-///
-/// Exposed so paths that spend a provider turn without going through routing
-/// — compaction, most of all — can check the same durable fact the router
-/// checks, instead of discovering the limit by hitting it again.
 pub fn session_harness_cooldown(
     db: &Connection,
     session_id: &str,
@@ -1643,9 +1469,6 @@ pub fn session_harness_cooldown(
     Some((harness, until))
 }
 
-/// Active quota cooldowns across every harness as of `now`. A provider account
-/// limit affects every chat on that harness, so failover checks all unexpired
-/// cooldown rows across workspaces and standalone chats.
 pub fn active_harness_cooldowns(
     db: &Connection,
     now: chrono::DateTime<Utc>,
@@ -1757,10 +1580,6 @@ fn normalized_list(values: &[String]) -> Vec<String> {
 }
 
 fn persist_decision(db: &Connection, decision: &RouterDecision) -> Result<(), BridgeError> {
-    // The catalog is the fastest-growing bytes in an active workspace, and it
-    // was stored twice per decision: once in its own column and once embedded
-    // in the decision blob. It now lives once per distinct catalog, keyed by
-    // hash; decision rows carry the hash, and the blob omits the snapshot.
     let catalog_body = canonical_json(&decision.catalog_snapshot).to_string();
     let catalog_hash = {
         use sha2::{Digest, Sha256};
@@ -1923,8 +1742,6 @@ pub fn record_worker_outcome(
         WorkerResultStatus::Cancelled
         | WorkerResultStatus::Blocked
         | WorkerResultStatus::NeedsDelegation
-        // A transport error says nothing about the route that was chosen, so it
-        // must not train the router either way.
         | WorkerResultStatus::ProtocolInvalid => "unknown",
     };
     let has_failed_test = result
@@ -2056,9 +1873,6 @@ fn load_histories(
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    // Anchor on the newest parseable timestamp. A row whose timestamp does
-    // not parse counts at full weight — legacy evidence degrades to the old
-    // undecayed behavior instead of vanishing.
     let anchor = rows
         .iter()
         .filter_map(|row| {
@@ -2196,9 +2010,6 @@ pub fn next_escalation(
     failed: &RouteCandidate,
     evaluations: &[CandidateEvaluation],
 ) -> Option<RouteCandidate> {
-    // A harness-specific failure is cheapest to test sideways: same tier,
-    // different family, before any tier is spent. Only then up-tier; still
-    // deterministic, still terminal after the strongest tier.
     let lateral = evaluations
         .iter()
         .filter(|item| {
@@ -2339,9 +2150,6 @@ mod tests {
             .collect()
     }
 
-    /// Autonomous mode normally requires 20 completed shadow outcomes. These
-    /// tests exercise the sandbox constraint, not the activation gate, so the
-    /// preference row is written directly.
     fn force_autonomous(db: &Connection, workspace_id: &str) {
         db.execute(
             "INSERT INTO router_preferences(workspace_id,mode,preferences,updated_at) VALUES(?1,'autonomous',?2,'now')
@@ -3077,8 +2885,6 @@ mod tests {
             .all(|row| row.normalized_cost > 0 && row.latency_ms > 0));
     }
 
-    /// A harness that cannot start read-only must be excluded before a worker
-    /// session exists, not discovered when its adapter refuses to launch.
     #[test]
     fn sandbox_incompatible_harness_is_excluded_with_a_permission_ceiling() {
         let mut descriptors = descriptors();
@@ -3129,8 +2935,6 @@ mod tests {
             .eligible());
     }
 
-    /// Autonomous routing must pick the compatible harness rather than the
-    /// harness that would fail at startup.
     #[test]
     fn autonomous_routing_avoids_a_read_only_incompatible_harness() {
         let db = routing_db();
@@ -3142,9 +2946,6 @@ mod tests {
         assert_eq!(routed.request.harness.as_deref(), Some("claude"));
     }
 
-    /// A pin at a harness that cannot hold the requested sandbox runs on a
-    /// compatible harness instead of failing the delegation, says so on the
-    /// decision, and keeps the request's own sandbox mode.
     #[test]
     fn pinned_incompatible_harness_is_substituted_with_a_compatible_one() {
         let db = routing_db();
@@ -3182,8 +2983,6 @@ mod tests {
         assert_eq!(substituted, 1);
     }
 
-    /// With nothing installed that can hold the mode, a pinned route still
-    /// fails, and says which mode in plain words.
     #[test]
     fn pinned_incompatible_harness_without_any_alternative_names_the_mode() {
         let db = routing_db();
@@ -3227,12 +3026,6 @@ mod tests {
         );
     }
 
-    /// A user with only one harness installed must not have delegations
-    /// silently routed to (and fail on) the one they don't have. A manual
-    /// pin, or the plain default, at an unavailable harness must fall back to
-    /// whichever installed harness is actually eligible — the same as the
-    /// permission-ceiling substitution, but for supply rather than sandbox
-    /// compatibility.
     #[test]
     fn an_unavailable_harness_is_substituted_with_the_only_eligible_alternative() {
         let db = routing_db();
@@ -3250,9 +3043,6 @@ mod tests {
         );
     }
 
-    /// When nothing installed can serve the request, the caller needs an
-    /// actionable answer immediately — not a reservation that fails two steps
-    /// later inside `AdapterRegistry::start`.
     #[test]
     fn no_installed_harness_at_all_returns_an_actionable_error() {
         let db = routing_db();
@@ -3270,11 +3060,6 @@ mod tests {
         assert!(error.contains("no other installed harness"), "{error}");
     }
 
-    /// A worker that just reported a rate limit must not have the very next
-    /// delegation routed right back onto the same harness. This is the
-    /// durable half of the fix: the cooldown outlives the failed session, so
-    /// even after it ends the workspace keeps routing around the harness
-    /// until the cooldown clears.
     #[test]
     fn a_harness_marked_quota_exhausted_is_routed_around() {
         let db = routing_db();
@@ -3287,11 +3072,6 @@ mod tests {
         );
     }
 
-    /// `record_worker_outcome` attributes a finished worker's result back to
-    /// whatever `router_decisions.executed_candidate` says ran. If that
-    /// column still named the unavailable baseline after a substitution, a
-    /// successful run on the substitute harness would train the wrong
-    /// candidate's history.
     #[test]
     fn a_substituted_harness_is_the_one_persisted_for_outcome_attribution() {
         let db = routing_db();
@@ -3339,8 +3119,6 @@ mod tests {
             LearningTunables::default().prior_weight,
             "zero is out of range and falls back"
         );
-        // And the arithmetic answers rather than panicking even if a caller
-        // supplies zero directly with no history to divide by.
         let result = evaluated_with(
             vec![candidate("codex", "codex-standard", CapabilityTier::Standard, 4)],
             RouterPreferences::default(),
@@ -3448,9 +3226,6 @@ mod tests {
             insert(&format!("fresh-{index}"), true, "2026-08-01T00:00:00Z");
         }
         let history = &load_histories(&db, "w", "implementation").unwrap()["codex:codex-standard"];
-        // 8 failures at 60 days weigh 0.25 each; 5 at 212 days are outside the
-        // window entirely; 3 fresh successes weigh 1.0. Raw counting would say
-        // 3 passes in 16 samples — decayed, fresh evidence carries the day.
         assert_eq!(history.successes, 3);
         assert_eq!(history.samples, 5, "8*0.25 + 3, ancient rows gone");
         assert!(
@@ -3581,9 +3356,6 @@ mod tests {
         assert!(exclusions.contains(&CandidateExclusion::ContextExhausted));
     }
 
-    // -- Route pins: the orchestrator can name a harness and/or model as a
-    // fallback-preserving alternative to routing by tier alone. --
-
     fn model_opt(id: &str, label: &str, tier: CapabilityTier, default_for_tier: bool) -> ModelOption {
         ModelOption {
             id: id.into(),
@@ -3599,9 +3371,6 @@ mod tests {
         }
     }
 
-    /// Realistic multi-tier catalogs: Claude has haiku/sonnet/opus across all
-    /// three tiers, Codex only has a standard-tier model, so a pin that names
-    /// something only Claude has must select Claude even with no harness pin.
     fn tiered_descriptors() -> Vec<AdapterDescriptor> {
         vec![
             AdapterDescriptor {
@@ -3766,8 +3535,6 @@ mod tests {
         let routed = route(&db, "parent", "turn-1", &pinned, &tiered_descriptors()).unwrap();
         assert_eq!(routed.request.model.as_deref(), Some("haiku"));
 
-        // The very next unpinned request at the same tier must never recommend
-        // the below-floor candidate the pin admitted.
         let unpinned = route(&db, "parent", "turn-2", &request(), &tiered_descriptors()).unwrap();
         assert_ne!(
             unpinned.decision.recommended_candidate.as_deref(),
@@ -3813,7 +3580,6 @@ mod tests {
     fn conflicting_dual_pins_drop_together_to_the_tier_route() {
         let db = routing_db();
         let expected = unpinned_harness(&db, &tiered_descriptors());
-        // An installed harness with another harness's model.
         let mut mismatched = request();
         mismatched.harness = Some("codex".into());
         mismatched.model = Some("opus".into());
@@ -3821,7 +3587,6 @@ mod tests {
         assert_eq!(routed.request.harness, expected);
         assert!(!routed.decision.manual_override, "{}", routed.decision.explanation);
         assert!(routed.decision.explanation.contains("dropped together"), "{}", routed.decision.explanation);
-        // An uninstalled harness with a model that exists elsewhere.
         let mut uninstalled = request();
         uninstalled.harness = Some("cursor".into());
         uninstalled.model = Some("opus".into());
@@ -3843,9 +3608,6 @@ mod tests {
         assert_eq!(routed.request.capability_tier, CapabilityTier::Strong);
         assert!(!routed.decision.manual_override);
 
-        // With no strong route anywhere, the dropped pin leaves the request
-        // exactly where an unpinned one lands; it is never pinned to the
-        // standard-only harness under a strong label.
         let codex_only = tiered_descriptors().split_off(1);
         let pinned_route = route(&db, "parent", "turn-2", &pinned, &codex_only).unwrap();
         let mut unpinned = request();

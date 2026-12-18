@@ -1,12 +1,3 @@
-/**
- * Someone else's app block, on a shared page read in Bridge (A9). The block
- * is the published copy: its view and what it may call, never the author's
- * sign-ins. Nothing calls a tool until this reader picks one of their own
- * connections and approves this exact block; until then, and when they have
- * no connection, the view gets the author's kept reads if there are any.
- * A changed block has a new hash, finds no approval, and asks again.
- */
-
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import { bridgeApi } from "../../api";
@@ -38,7 +29,6 @@ interface Props {
 
 export function ReaderAppBlock({ block, ...rest }: Props) {
   if (!block) return <p role="note" className="my-3 rounded-md border border-dashed border-border px-3 py-2 text-meta text-muted-foreground">{UNAVAILABLE}</p>;
-  // A changed block is a new block: nothing approved for the old one carries over.
   return <ReaderApp key={block.blockContentHash} block={block} {...rest} />;
 }
 
@@ -102,7 +92,6 @@ function ReaderApp({ artifactId, pageId, blockId, block, consent, theme }: Props
 
   return (
     <AppBlockView
-      // The view starts again once live, so its first reads are live too.
       key={openId ?? "kept"}
       info={block}
       view={block.viewHtml}

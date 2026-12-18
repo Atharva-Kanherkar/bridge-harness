@@ -1,6 +1,5 @@
 import type { ITheme } from "@xterm/xterm";
 
-/** First design token that resolves on the live document, or undefined. */
 function token(styles: CSSStyleDeclaration, ...names: string[]): string | undefined {
   for (const name of names) {
     const value = styles.getPropertyValue(name).trim();
@@ -9,7 +8,6 @@ function token(styles: CSSStyleDeclaration, ...names: string[]): string | undefi
   return undefined;
 }
 
-/** Selection needs alpha, and xterm only parses hex/rgb — so derive it here. */
 function translucent(color: string | undefined, alpha: number): string | undefined {
   if (!color) return undefined;
   const hex = color.replace("#", "");
@@ -19,7 +17,6 @@ function translucent(color: string | undefined, alpha: number): string | undefin
   return `rgba(${(value >> 16) & 255}, ${(value >> 8) & 255}, ${value & 255}, ${alpha})`;
 }
 
-/** True for a light hex surface; falls back to the document's theme class. */
 function lightSurface(color: string | undefined): boolean {
   const hex = color?.replace("#", "") ?? "";
   const full = hex.length === 3 ? [...hex].map(digit => digit + digit).join("") : hex;
@@ -29,12 +26,6 @@ function lightSurface(color: string | undefined): boolean {
   return luminance > 0.5;
 }
 
-// xterm paints to a canvas and cannot read CSS variables, so the palette is
-// resolved from the tokens on <html> and rebuilt whenever the theme flips.
-//
-// ANSI black stays dark on a light surface: mapped to the muted page colour it
-// drew invisible text wherever a program asked for black. Yellow takes the
-// amber syntax token; `--warning` is achromatic and rendered yellow as gray.
 export function terminalTheme(): ITheme {
   const styles = getComputedStyle(document.documentElement);
   const surface = token(styles, "--code", "--background");
@@ -64,7 +55,6 @@ export function terminalTheme(): ITheme {
     brightWhite: foreground,
   };
 }
-
 
 export function terminalSearchDecorations() {
   const theme = terminalTheme();

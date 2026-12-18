@@ -6,8 +6,6 @@ import { AppWindow, ChartLine, Cpu, FileCheck2, FilePenLine, Folders, GitPullReq
 import { APP_GLYPHS, APPS_GLYPH, appForView, appMatches, appsBadge, appById, badgeText, builtinEntry, BUILTIN_APPS, CARD_APPS, isAppId, NON_APP_VIEWS, personalEntry } from "./registry";
 
 describe("built-in apps", () => {
-  // The launcher is the only way into these screens now. A new screen that
-  // lands without an app entry would be unreachable, so this fails first.
   it("makes every screen an app or names it as not one", () => {
     const appViews = new Set(BUILTIN_APPS.map(app => app.view));
     for (const view of APP_VIEWS) {
@@ -99,8 +97,6 @@ describe("app glyphs", () => {
     expect(personalEntry({ id: "dm", name: "Slack DM", intent: "Message a teammate", server: "Slack" }).icon).toBe(AppWindow);
   });
 
-  // The marks apps wore before #1490. Importing one again means a screen drew
-  // an app's icon by hand instead of reading APP_GLYPHS.
   it("has no screen still drawing a retired app mark", () => {
     const retired = /\b(Blocks|NotebookPen|Route|Library|LayoutGrid|TerminalSquare|SquareTerminal|ChartNoAxesColumn|BarChart3|Store)\b/;
     const offenders = readdirSync("src", { recursive: true, encoding: "utf8" })

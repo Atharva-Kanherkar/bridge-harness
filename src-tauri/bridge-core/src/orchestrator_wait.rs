@@ -1,16 +1,3 @@
-//! Orchestrator wait conditions: "wake me when my workers are done".
-//!
-//! Every worker result is otherwise its own orchestrator turn. A `bridge-wait`
-//! arms a wait for some of the orchestrator's live workers; while it is armed,
-//! their `bridge-worker-result` notices are held here instead of queued, and
-//! when the wait fires they reach the orchestrator together in one
-//! `bridge-worker-results` envelope through the ordinary input queue.
-//!
-//! Held results live in their own table rather than in
-//! `queued_session_input`, so the queue's delivery rules stay exactly as they
-//! were. Both tables are durable: a restart keeps an armed wait and what it
-//! holds, and the sweep fires an overdue one afterwards.
-
 use crate::delegation::{WaitBreak, WaitRequest, WaitUntil, WaitWorkers};
 use crate::session_input;
 use crate::BridgeError;
@@ -42,7 +29,6 @@ pub fn install_store(transaction: &rusqlite::Transaction<'_>) -> Result<(), Brid
     Ok(())
 }
 
-/// A result status that breaks a wait with `breakOn: ["failed"]`.
 const FAILING_STATUSES: [&str; 3] = ["failed", "blocked", "protocol_invalid"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,7 +63,6 @@ pub enum FireReason {
     Failed,
     NeedsYou,
     Timeout,
-    /// An essential routing notice arrived while the wait was armed.
     Notice,
 }
 
@@ -94,14 +79,8 @@ impl FireReason {
     }
 }
 
-/// The prefix a wait uses for a delegation still in `worker_queue`: it has no
-/// session id until it dispatches, and then `adopt_dispatched` swaps it in.
 pub const QUEUED_PREFIX: &str = "queue:";
 
-/// The orchestrator's delegations that are queued and not yet dispatched or
-/// closed, as `queue:<id>` wait entries. A queued worker is still coming: a
-/// wait over "all" workers that ignored it fired `all_done` while it waited for
-/// a slot, and its result then arrived as a stray turn after the summary.
 pub fn pending_queued(db: &Connection, orchestrator_session_id: &str) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT id FROM worker_queue
@@ -112,9 +91,6 @@ pub fn pending_queued(db: &Connection, orchestrator_session_id: &str) -> Result<
     rows.map(|row| row.map(|id| format!("{QUEUED_PREFIX}{id}")).map_err(BridgeError::from)).collect()
 }
 
-/// Where a wait entry stands: still coming (queued or running), or finished
-/// as far as the wait can tell. A dispatched queue entry resolves to its
-/// session, so a missed `adopt_dispatched` still waits for the real worker.
 fn entry_pending(db: &Connection, live: &[String], held: &[(String, String, String)], entry: &str) -> Result<bool, BridgeError> {
     let reported = |id: &str| held.iter().any(|(child, _, _)| child == id);
     let Some(queue_id) = entry.strip_prefix(QUEUED_PREFIX) else {
@@ -134,8 +110,6 @@ fn entry_pending(db: &Connection, live: &[String], held: &[(String, String, Stri
     })
 }
 
-/// Swap a queued wait entry for the session it dispatched as, so that
-/// worker's result is held by the wait like any other.
 pub fn adopt_dispatched(db: &Connection, orchestrator_session_id: &str, queue_id: &str, session_id: &str) -> Result<bool, BridgeError> {
     let Some(wait) = armed(db, orchestrator_session_id)? else { return Ok(false) };
     let entry = format!("{QUEUED_PREFIX}{queue_id}");
@@ -153,7 +127,6 @@ pub fn adopt_dispatched(db: &Connection, orchestrator_session_id: &str, queue_id
     Ok(true)
 }
 
-/// The orchestrator's live workers: its own children that have not reported.
 pub fn live_workers(db: &Connection, orchestrator_session_id: &str) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT session_id FROM worker_runtime
@@ -163,11 +136,6 @@ pub fn live_workers(db: &Connection, orchestrator_session_id: &str) -> Result<Ve
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Arm (or replace) the orchestrator's wait. Ownership is checked here: a
-/// model-supplied id that is not one of the caller's running workers refuses
-/// the whole wait. Results for the listed workers that are queued but not yet
-/// delivered move into the wait, so a result that raced the orchestrator's own
-/// turn is not delivered on its own. Run inside one transaction.
 pub fn arm(db: &Connection, orchestrator_session_id: &str, request: &WaitRequest, now: DateTime<Utc>) -> Result<ArmOutcome, BridgeError> {
     let live = live_workers(db, orchestrator_session_id)?;
     let queued = pending_queued(db, orchestrator_session_id)?;
@@ -181,7 +149,6 @@ pub fn arm(db: &Connection, orchestrator_session_id: &str, request: &WaitRequest
         WaitWorkers::Listed(ids) => {
             let mut workers = Vec::new();
             for id in ids {
-                // A queued worker is named by its queue id, with or without the prefix.
                 let entry = if live.contains(id) {
                     id.clone()
                 } else {
@@ -257,7 +224,6 @@ fn adopt_queued_results(db: &Connection, orchestrator_session_id: &str, workers:
     Ok(adopted)
 }
 
-/// The orchestrator's armed wait, if it has one.
 pub fn armed(db: &Connection, orchestrator_session_id: &str) -> Result<Option<ArmedWait>, BridgeError> {
     let row: Option<(String, String, String, String)> = db
         .query_row(
@@ -284,14 +250,12 @@ pub fn armed(db: &Connection, orchestrator_session_id: &str) -> Result<Option<Ar
     }))
 }
 
-/// Orchestrators with an armed wait, for the sweep.
 pub fn armed_orchestrators(db: &Connection) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare("SELECT orchestrator_session_id FROM orchestrator_waits ORDER BY armed_at")?;
     let rows = statement.query_map([], |row| row.get(0))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Hold one worker's result notice for the orchestrator's wait.
 pub fn hold(db: &Connection, orchestrator_session_id: &str, child_session_id: &str, status: &str, notice: &str, now: DateTime<Utc>) -> Result<(), BridgeError> {
     db.execute(
         "INSERT INTO orchestrator_wait_results(orchestrator_session_id,child_session_id,status,notice,received_at)
@@ -310,8 +274,6 @@ fn held(db: &Connection, orchestrator_session_id: &str) -> Result<Vec<(String, S
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Why the wait should fire now, if it should: a failure it breaks on, its
-/// condition, or its deadline, in that order.
 pub fn due(db: &Connection, wait: &ArmedWait, now: DateTime<Utc>) -> Result<Option<FireReason>, BridgeError> {
     let held = held(db, &wait.orchestrator_session_id)?;
     if wait.breaks_on(WaitBreak::Failed) && held.iter().any(|(_, status, _)| FAILING_STATUSES.contains(&status.as_str())) {
@@ -321,9 +283,6 @@ pub fn due(db: &Connection, wait: &ArmedWait, now: DateTime<Utc>) -> Result<Opti
         WaitUntil::AnyDone if !held.is_empty() => return Ok(Some(FireReason::AnyDone)),
         WaitUntil::AllDone => {
             let live = live_workers(db, &wait.orchestrator_session_id)?;
-            // Done: it reported into this wait, or it is no longer running or
-            // queued at all (stopped, archived, rejected); either way nothing
-            // more is coming.
             let mut all_done = true;
             for worker in &wait.workers {
                 if entry_pending(db, &live, &held, worker)? {
@@ -343,10 +302,6 @@ pub fn due(db: &Connection, wait: &ArmedWait, now: DateTime<Utc>) -> Result<Opti
     Ok(None)
 }
 
-/// Fire the orchestrator's wait: enqueue one `bridge-worker-results` envelope
-/// with everything held and clear the wait, in the caller's transaction.
-/// `None` when no wait is armed. The queue delivers the envelope at the next
-/// idle boundary, as it does any other input.
 pub fn fire(
     db: &Connection,
     orchestrator_session_id: &str,
@@ -449,8 +404,6 @@ mod tests {
             .unwrap()
     }
 
-    /// What the delivery path does with one worker result: hold it for an armed
-    /// wait that covers it, otherwise queue it as today; then fire if due.
     fn deliver(db: &Connection, child: &str, status: &str, now: DateTime<Utc>) {
         report(db, child);
         let text = notice(child, status);
@@ -485,8 +438,6 @@ mod tests {
 
     #[test]
     fn all_done_waits_for_a_worker_still_in_the_queue() {
-        // The reported failure: two workers ran, a third waited for a slot, and
-        // the wait fired all_done with stillRunning empty before it started.
         let (_scratch, db) = store();
         report(&db, "w3");
         enqueue_worker(&db, "q1");
@@ -497,7 +448,6 @@ mod tests {
         deliver(&db, "w2", "completed", now);
         assert!(queued(&db).is_empty(), "the queued worker is still coming");
 
-        // It dispatches as session w3, which the wait now holds for.
         db.execute("UPDATE worker_runtime SET result_status='pending' WHERE session_id='w3'", []).unwrap();
         db.execute("UPDATE worker_queue SET queue_status='dispatched',dispatched_session_id='w3' WHERE id='q1'", []).unwrap();
         assert!(adopt_dispatched(&db, "orch", "q1", "w3").unwrap());
@@ -671,8 +621,6 @@ mod tests {
     fn a_result_queued_before_the_wait_armed_moves_into_it() {
         let (_scratch, db) = store();
         let now = Utc::now();
-        // w1's result raced the orchestrator's own turn: it is queued, not yet
-        // delivered, and w1 is still pending in the runtime table.
         session_input::enqueue(&db, "orch", &notice("w1", "completed"), "result").unwrap();
         session_input::enqueue(&db, "orch", "the person typed this", "the person typed this").unwrap();
         assert_eq!(
@@ -692,7 +640,6 @@ mod tests {
         let now = Utc::now();
         arm(&db, "orch", &request("{}"), now).unwrap();
         deliver(&db, "w1", "completed", now);
-        // A new block replaces the wait's terms, not what it holds.
         arm(&db, "orch", &request(r#"{"workers":["w2"],"until":"any_done"}"#), now).unwrap();
         let wait = armed(&db, "orch").unwrap().unwrap();
         assert_eq!((wait.workers.clone(), wait.until), (vec!["w2".to_owned()], WaitUntil::AnyDone));

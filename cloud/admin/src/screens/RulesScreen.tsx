@@ -12,7 +12,6 @@ interface RulePayload {
   status?: unknown;
 }
 
-/** The organization's own live taste rules. */
 export function liveRules(records: CloudRecord[]): CloudRecord[] {
   return records.filter((record) => {
     if (record.collection !== "taste_rule" || record.deleted) return false;

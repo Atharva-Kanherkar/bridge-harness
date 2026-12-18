@@ -31,7 +31,6 @@ export function voiceIsBusy(state: VoiceState): boolean {
   return state === "starting" || state === "recording" || state === "stopping";
 }
 
-/** The same controls serve the composer and the settings microphone test. */
 export function VoiceControls({ state, available, disabled, unavailableReason, providerLabel, error, recovery,
   onStart, onStop, onCancel, onRetry, onSetup, onPrewarm }: {
   state: VoiceState;
@@ -56,7 +55,6 @@ export function VoiceControls({ state, available, disabled, unavailableReason, p
     if (!busy) { heldKey.current = false; pointer.current = undefined; }
   }, [busy]);
   useEffect(() => {
-    // A key released after focus moved must not leave the microphone running.
     const release = (event: KeyboardEvent) => {
       if (event.key === " " && heldKey.current) { heldKey.current = false; latest.current.onStop(); }
     };
@@ -77,8 +75,6 @@ export function VoiceControls({ state, available, disabled, unavailableReason, p
   const pending = state === "starting" || state === "stopping";
 
   return <>
-    {/* A narrow composer keeps the action as an icon, so the row never runs
-        its controls into each other (#1565). */}
     {!busy && recover && <Button variant="quiet" size="xs" aria-label={recover.label} tooltip={unavailableReason ?? recover.label} onClick={recover.run} disabled={disabled} className="@max-sm/composer:hidden"
      ><recover.icon aria-hidden="true" className="hidden size-3.5 @max-2xl/composer:block" /><span className="@max-2xl/composer:hidden">{recover.label}</span></Button>}
     <Button variant={state === "recording" ? "destructive-ghost" : "quiet"} size="icon-sm" data-voice-control disabled={disabled || (!available && !busy) || state === "stopping"}

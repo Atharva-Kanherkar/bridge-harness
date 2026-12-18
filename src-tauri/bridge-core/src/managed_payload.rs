@@ -1,44 +1,3 @@
-//! Receipt-owned payload storage for Bridge-managed agent runtimes.
-//!
-//! This module deliberately has no network, RPC, UI, or vendor-authentication
-//! concerns. Callers provide an already resolved artifact plus its expected
-//! integrity. Bridge stages and owns only what it can prove through receipts.
-//!
-//! # Integrity digest
-//!
-//! A payload's digest describes the *logical tree* that lands in
-//! `<installation>/payload`, so the same artifact digests identically on every
-//! host. Entries are sorted by their canonical relative path and folded in as
-//! `dir\0<path>\0` or `file\0<path>\0<len><bytes>`. Three properties matter:
-//!
-//!   * Paths are joined with `/` and must be valid UTF-8 — never the platform
-//!     separator, and never a lossy conversion that could collide.
-//!   * Directories are hashed too, so an added or removed empty directory is
-//!     drift rather than an invisible change.
-//!   * File bytes stream through the hasher, so memory stays flat regardless of
-//!     payload size. A real runtime tree is hundreds of megabytes.
-//!
-//! Permission bits are deliberately *not* hashed: they do not survive every
-//! transport a recipe may arrive over, and hashing them would make a digest
-//! platform-specific. The one bit that matters — is the entrypoint
-//! executable — is enforced on install and checked by [`ManagedPayloadStore::status`]
-//! instead.
-//!
-//! # Serialization
-//!
-//! Lifecycle operations serialize per managed root and agent through an
-//! in-process mutex. That is sufficient *because* [`crate::ownership`] already
-//! guarantees a single owner process per data directory; callers that place a
-//! managed root outside a leased data directory do not get cross-process
-//! exclusion. Promotion still tolerates a lost race: a rename onto an existing
-//! installation falls back to verifying and adopting it.
-//!
-//! Symlink rejection here is check-then-use rather than capability-based, and
-//! `sync_directory` is a no-op off Unix, so the durability half of atomic
-//! promotion is weaker on Windows. Both are recorded rather than hidden;
-//! migrating this module onto `cap-std` (already used by
-//! [`crate::workspace_files`]) is deliberately left out of this slice.
-
 use crate::BridgeError;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -54,12 +13,8 @@ use uuid::Uuid;
 
 pub const RECEIPT_SCHEMA_VERSION: u32 = 1;
 
-/// Staging subtree under the managed root, one directory per agent.
 const STAGING_DIR_NAME: &str = ".staging";
-/// Read granularity while streaming payload bytes through the hasher.
 const HASH_CHUNK_BYTES: usize = 128 * 1024;
-/// Ceiling on a receipt read. Receipts are small, fixed-shape JSON documents;
-/// bounding the read keeps a corrupt or hostile file from being loaded whole.
 const MAX_RECEIPT_BYTES: u64 = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,13 +115,6 @@ impl InstallOutcome {
 }
 
 impl ManagedPayloadReceipt {
-    /// The single installation directory this receipt authorizes, relative to
-    /// the managed root.
-    ///
-    /// `owned_paths` is a list for forward compatibility but is required to
-    /// hold exactly one entry (see [`validate_receipt_ownership`]). Reading it
-    /// through this accessor keeps a hand-written or truncated receipt from
-    /// panicking a caller that forgot to validate first.
     pub fn owned_root(&self) -> Result<&PathBuf, RepairReason> {
         match self.owned_paths.as_slice() {
             [owned] => Ok(owned),
@@ -214,10 +162,6 @@ impl ManagedPayloadStore {
         let recipe = recipe.validate()?;
         let lock = agent_lock(&self.root, &recipe.agent_id);
         let _guard = lock_agent(&lock);
-        // Defence in depth, under the agent lock that `status` also takes. Not
-        // currently load-bearing — an installation path is content-addressed, so a
-        // stale entry cannot describe different bytes — but cheap, and the thing
-        // that keeps this correct if identity stops being derived from content.
         forget_verified_payloads(&self.root, &recipe.agent_id);
         self.install_locked(&recipe)
     }
@@ -234,10 +178,6 @@ impl ManagedPayloadStore {
         let recipe = recipe.validate()?;
         let lock = agent_lock(&self.root, &recipe.agent_id);
         let _guard = lock_agent(&lock);
-        // A repair rewrites the same installation id in place, so the path alone
-        // does not change. Reaching that rewrite requires a non-`Installed` status,
-        // which already evicts, so this is belt-and-braces rather than the thing
-        // that makes repair correct.
         forget_verified_payloads(&self.root, &recipe.agent_id);
 
         if let ManagedPayloadStatus::Installed { receipt, .. } =
@@ -283,12 +223,6 @@ impl ManagedPayloadStore {
                 return Ok(RepairOutcome::Repaired(receipt));
             }
         }
-        // Replacing the deterministic path means deleting whatever sits there.
-        // A receipt proves Bridge *created* that path, but a corrupt embedded
-        // receipt means the directory itself is no longer self-describing — so
-        // require it to still look like a Bridge installation before removing
-        // it. Anything carrying foreign content fails closed rather than
-        // taking user files down with the repair.
         if path_exists_no_follow(&installation_root)? {
             ensure_directory_is_bridge_shaped(&installation_root)?;
         }
@@ -355,10 +289,6 @@ impl ManagedPayloadStore {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(BridgeError::Io(error)),
         }
-        // Superseded versions of this agent are Bridge-owned too, and nothing
-        // else can ever reach them once the active receipt is gone. Reclaim
-        // every installation whose own receipt proves Bridge installed it for
-        // this agent; unreceipted directories are left strictly alone.
         prune_owned_installations(&self.root, agent_id, None)?;
         remove_path_if_present(&active_path, false)?;
         Ok(UninstallOutcome::Uninstalled)
@@ -438,9 +368,6 @@ impl ManagedPayloadStore {
                 reason: RepairReason::UnsafeManagedPath,
             });
         }
-        // The leaf checks above only cover their own final component, so walk
-        // the entrypoint's own ancestry too: an intermediate directory swapped
-        // for a symlink would otherwise be resolved silently.
         if ensure_safe_managed_descendant(&self.root, &receipt.entrypoint).is_err() {
             return Ok(ManagedPayloadStatus::Repairable {
                 reason: RepairReason::UnsafeManagedPath,
@@ -461,17 +388,11 @@ impl ManagedPayloadStore {
                 reason: RepairReason::UnsafeManagedPath,
             });
         }
-        // Mode is outside the digest, so a stripped executable bit is drift the
-        // hash cannot see. Reporting `Installed` for a payload that can only
-        // fail with EACCES at spawn time would make the status meaningless.
         if !path_is_executable(&entrypoint) {
             return Ok(ManagedPayloadStatus::Repairable {
                 reason: RepairReason::EntrypointNotExecutable,
             });
         }
-        // May be served from this process's verification cache when the tree is
-        // stat-identical to one already read in full. The walk, and every check it
-        // performs, still happens on every call.
         match payload_matches_receipt(&payload, &receipt.integrity_sha256) {
             Ok(true) => {}
             Ok(false) | Err(_) => {
@@ -516,10 +437,6 @@ impl ManagedPayloadStore {
             });
         }
 
-        // Staging is per-agent so that reaping what a killed process left
-        // behind cannot touch another agent's in-flight staging directory. The
-        // agent lock already excludes a second staging attempt for *this*
-        // agent, and agent ids cannot contain `/`, so this subtree is ours.
         let staging_relative = PathBuf::from(STAGING_DIR_NAME).join(&recipe.agent_id);
         ensure_safe_managed_descendant(&self.root, &staging_relative)?;
         let staging_root = self.root.join(&staging_relative);
@@ -532,10 +449,6 @@ impl ManagedPayloadStore {
             armed: true,
         };
         let staged_payload = staging_path.join("payload");
-        // The source digest is deliberately *not* computed here: verifying the
-        // representation actually stored is what matters, and hashing the source
-        // as well would double every install's read and hash cost for no added
-        // guarantee.
         copy_payload(recipe, &staged_payload)?;
         sync_tree_files(&staged_payload)?;
         let staged_entrypoint = staged_payload.join(&recipe.entrypoint);
@@ -557,8 +470,6 @@ impl ManagedPayloadStore {
         let receipt = fresh_receipt(recipe);
         write_json_atomic(&staging_path.join("receipt.json"), &receipt)?;
         sync_directory(&staging_path)?;
-        // Created only once the staged tree has proven itself, so a rejected
-        // payload leaves no trace of the agent under the managed root.
         fs::create_dir_all(&installations_root)?;
         match fs::rename(&staging_path, &installation_root) {
             Ok(()) => {
@@ -585,10 +496,6 @@ impl ManagedPayloadStore {
         }
 
         write_json_atomic(&active_path, &receipt)?;
-        // An upgrade supersedes whatever version was active. Nothing can reach
-        // the old installation once this receipt is published, so reclaim it
-        // now rather than leaving hundreds of megabytes of unreferenced runtime
-        // on disk for every version the user ever installed.
         prune_owned_installations(&self.root, &recipe.agent_id, Some(&recipe.installation_id))?;
         Ok(InstallOutcome::Installed(receipt))
     }
@@ -612,13 +519,6 @@ fn verify_recipe_source_integrity(recipe: &ValidatedRecipe) -> Result<(), Bridge
     Ok(())
 }
 
-/// Serialization lock for one agent under one managed root.
-///
-/// `Path` hashes by component, so equivalent spellings of the same root share a
-/// lock. Poisoning is deliberately tolerated in both this registry and the
-/// per-agent lock below: the mutex guards no data, so a panic under it leaves
-/// nothing inconsistent, and mapping `PoisonError` to a hard error would brick
-/// every later install, repair, and uninstall for the rest of the process.
 fn agent_lock(root: &Path, agent_id: &str) -> Arc<Mutex<()>> {
     let key = root.join("agents").join(agent_id);
     let mut locks = AGENT_LOCKS
@@ -635,14 +535,6 @@ fn lock_agent(lock: &Arc<Mutex<()>>) -> std::sync::MutexGuard<'_, ()> {
     lock.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-/// Remove every installation of `agent_id` whose own embedded receipt proves
-/// Bridge installed it, except `keep`.
-///
-/// Ownership is re-proven per directory from its own receipt, so a directory
-/// Bridge did not write — a user's own folder, a hand-made sibling, an external
-/// runtime someone dropped in — is never a candidate. A single unreadable entry
-/// is skipped rather than failing the caller: reclaiming disk must never be the
-/// reason an install or uninstall reports failure.
 fn prune_owned_installations(
     root: &Path,
     agent_id: &str,
@@ -676,8 +568,6 @@ fn prune_owned_installations(
         let Ok(receipt) = read_receipt_strict(&path.join("receipt.json")) else {
             continue;
         };
-        // The receipt has to describe *this* directory for this agent, or it is
-        // not proof of anything.
         if validate_receipt_ownership(&receipt, agent_id).is_err()
             || receipt.installation_id != name
         {
@@ -688,11 +578,6 @@ fn prune_owned_installations(
     Ok(())
 }
 
-/// Discard staging directories a previous process left behind.
-///
-/// Called under the agent lock, immediately before staging, so nothing live for
-/// this agent can be in here. Without this, every crash between `create_dir`
-/// and promotion leaks a partial payload copy that nothing ever reclaims.
 fn reap_staging_root(staging_root: &Path) -> Result<(), BridgeError> {
     let children = match fs::read_dir(staging_root) {
         Ok(children) => children,
@@ -714,14 +599,6 @@ fn reap_staging_root(staging_root: &Path) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Refuse to treat a directory as a replaceable Bridge installation unless it
-/// still has the shape Bridge writes: a `payload` directory, and nothing at the
-/// top level except that and `receipt.json`.
-///
-/// This is the weaker sibling of a valid embedded receipt, used only on the
-/// repair path where the receipt itself is what went bad. It keeps a corrupt
-/// receipt recoverable without letting repair delete foreign content that
-/// happens to occupy the deterministic path.
 fn ensure_directory_is_bridge_shaped(path: &Path) -> Result<(), BridgeError> {
     let refuse = || {
         BridgeError::Invalid(format!(
@@ -833,16 +710,6 @@ fn validate_receipt_ownership(
     Ok(())
 }
 
-/// Digest of an installed `payload` directory.
-///
-/// Always the full tree, for both payload shapes. Hashing only the entrypoint
-/// for file-shaped payloads left everything else under `payload/` outside
-/// integrity, so a planted sibling — a dylib next to a binary, say — was
-/// invisible to drift detection. The tree walk is digest-compatible with the
-/// file-shaped source digest, which synthesizes the same entry set.
-///
-/// Reads every byte, every time. The write paths — install and repair — use this
-/// directly and are never served from the verification cache.
 fn payload_tree_digest(payload_root: &Path) -> Result<String, BridgeError> {
     validate_source_root(payload_root, PayloadShape::Directory)?;
     let mut entries = Vec::new();
@@ -850,17 +717,9 @@ fn payload_tree_digest(payload_root: &Path) -> Result<String, BridgeError> {
     hash_entries(entries)
 }
 
-/// One tree this process has already verified in full, and the cheap metadata it
-/// had at that moment.
 struct VerifiedPayload {
-    /// The receipt digest the full read was checked against.
     integrity: String,
-    /// The stat witness observed when that check passed.
     witness: String,
-    /// When the full read began, in nanoseconds since the Unix epoch.
-    ///
-    /// See [`verification_outran_the_mtime_bucket`] for what this is compared
-    /// against and why a bare "older than" comparison is not enough.
     started_at_nanos: u128,
 }
 
@@ -871,41 +730,14 @@ fn unix_nanos_now() -> Option<u128> {
         .map(|since| since.as_nanos())
 }
 
-/// An upper bound on any mtime granularity Bridge expects to run on.
-///
-/// FAT records modification times in two-second steps and HFS+ in one-second
-/// steps; APFS, ext4, NTFS and ZFS are all finer. Two seconds therefore covers the
-/// coarsest filesystem a managed payload is plausibly installed on. A filesystem
-/// coarser than this — some network mounts — falls outside the bound, and the
-/// consequence is stated in the module's contract rather than assumed away.
 const MAX_MTIME_GRANULARITY_NANOS: u128 = 2_000_000_000;
 
-/// Was the recorded verification late enough that a later write must have changed
-/// the mtime?
-///
-/// This is the load-bearing half of the freshness rule, and a strict `newest <
-/// started_at` is *not* sufficient. mtimes are truncated to the filesystem's
-/// granularity `g`, while the verification timestamp is nanosecond wall clock, so
-/// the two are not directly comparable.
-///
-/// Masking requires a post-verification write whose truncated mtime equals the one
-/// already in the witness — that is, `bucket(write) == bucket(previous write)`.
-/// Since the write happens at or after the verification, that is possible exactly
-/// when the verification itself fell inside the previous write's bucket. So the
-/// question is not "is the file older than the verification" but "did the
-/// verification happen at least one full bucket after the file was written".
-///
-/// With `g` unknown, [`MAX_MTIME_GRANULARITY_NANOS`] stands in for it. The cost is
-/// that a payload verified within two seconds of being written is re-digested on
-/// the next status read, which is noise next to a 15–32 second install.
 fn verification_outran_the_mtime_bucket(newest_modified: u128, started_at: u128) -> bool {
     newest_modified
         .checked_add(MAX_MTIME_GRANULARITY_NANOS)
         .is_some_and(|earliest_safe| earliest_safe <= started_at)
 }
 
-/// The most recent mtime among file entries, which is what a cache hit is checked
-/// against. `None` only when an entry set has no files at all.
 fn newest_modified_nanos(entries: &[PayloadEntry]) -> Option<u128> {
     entries
         .iter()
@@ -914,36 +746,15 @@ fn newest_modified_nanos(entries: &[PayloadEntry]) -> Option<u128> {
         .max()
 }
 
-/// Trees verified in this process, keyed by absolute payload root.
-///
-/// Memory only, and deliberately so. A persisted witness would have to live inside
-/// the installation root — where [`ensure_directory_is_bridge_shaped`] refuses
-/// foreign files, for good reason — and would be forgeable by exactly the actor a
-/// drift check exists to catch. Process memory is not.
 static VERIFIED_PAYLOADS: OnceLock<Mutex<HashMap<PathBuf, VerifiedPayload>>> = OnceLock::new();
 
-/// Enough for every agent across several versions in one process, and a bound so a
-/// long-lived host cannot accumulate entries for installations that no longer exist.
 const MAX_VERIFIED_PAYLOADS: usize = 64;
 
 fn verified_payloads() -> &'static Mutex<HashMap<PathBuf, VerifiedPayload>> {
     VERIFIED_PAYLOADS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Does a payload tree still match the digest its receipt claims?
-///
-/// The walk always happens, with every check [`collect_tree_entries`] performs — a
-/// symlink planted inside a payload is still an error here, not a cache hit. What
-/// the cache can skip is *reading the file bytes*, and only when all of:
-///
-/// - the tree's paths, lengths, mtimes and inodes are identical to those recorded
-///   when this same digest was last verified in full, and
-/// - that verification happened at least one mtime bucket after the newest file was
-///   written — see [`verification_outran_the_mtime_bucket`].
 fn payload_matches_receipt(payload_root: &Path, expected: &str) -> Result<bool, BridgeError> {
-    // Read before the walk, so the recorded time is never later than the bytes this
-    // call is about to read. A file written during the walk therefore cannot look
-    // like it predates the verification by a full mtime bucket.
     let started_at_nanos = unix_nanos_now();
     #[cfg(test)]
     record_tree_walk(payload_root);
@@ -976,13 +787,8 @@ fn payload_matches_receipt(payload_root: &Path, expected: &str) -> Result<bool, 
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     match (matches, witness, started_at_nanos) {
-        // Only a tree that actually matched is remembered, so drift is re-read on
-        // every call until it is repaired rather than being cached as a verdict.
         (true, Some(witness), Some(started_at_nanos)) => {
             if cache.len() >= MAX_VERIFIED_PAYLOADS && !cache.contains_key(payload_root) {
-                // Evict the least recently verified rather than whatever the map
-                // iterates first: an arbitrary key can drop a hot entry and keep a
-                // cold one, which costs a full digest for no reason.
                 let evict = cache
                     .iter()
                     .min_by_key(|(_, verified)| verified.started_at_nanos)
@@ -1007,13 +813,6 @@ fn payload_matches_receipt(payload_root: &Path, expected: &str) -> Result<bool, 
     Ok(matches)
 }
 
-/// How many times each payload root has been walked, cache hit or not.
-///
-/// Distinct from [`FULL_DIGESTS`] because the two costs are independent: the
-/// verification cache removes byte reads, while threading one observation through
-/// `resolve_runtime` removes whole redundant walks. A test that only counted
-/// digests would be satisfied by the cache alone and would not notice duplicate
-/// reads coming back.
 #[cfg(test)]
 static TREE_WALKS: OnceLock<Mutex<HashMap<PathBuf, u32>>> = OnceLock::new();
 
@@ -1027,7 +826,6 @@ fn record_tree_walk(payload_root: &Path) {
         .or_insert(0) += 1;
 }
 
-/// Walks performed for `payload_root` since this process started.
 #[cfg(test)]
 pub(crate) fn tree_walks_of(payload_root: &Path) -> u32 {
     TREE_WALKS
@@ -1039,11 +837,6 @@ pub(crate) fn tree_walks_of(payload_root: &Path) -> u32 {
         .unwrap_or(0)
 }
 
-/// How many times each payload root has been digested in full.
-///
-/// Keyed by path so each test observes only its own tempdir and the default
-/// parallel runner needs no serialization. A global counter would have made these
-/// assertions race every other test that touches a payload.
 #[cfg(test)]
 static FULL_DIGESTS: OnceLock<Mutex<HashMap<PathBuf, u32>>> = OnceLock::new();
 
@@ -1057,7 +850,6 @@ fn record_full_digest(payload_root: &Path) {
         .or_insert(0) += 1;
 }
 
-/// Full digests performed for `payload_root` since this process started.
 #[cfg(test)]
 pub(crate) fn full_digests_of(payload_root: &Path) -> u32 {
     FULL_DIGESTS
@@ -1069,11 +861,6 @@ pub(crate) fn full_digests_of(payload_root: &Path) -> u32 {
         .unwrap_or(0)
 }
 
-/// Drop every cached verification under one agent, by path prefix.
-///
-/// Called wherever Bridge itself writes or removes an installation. Prefix rather
-/// than an exact key so a caller never has to reconstruct an installation id to
-/// invalidate it.
 fn forget_verified_payloads(root: &Path, agent_id: &str) {
     let prefix = root.join("agents").join(agent_id);
     let mut cache = verified_payloads()
@@ -1204,17 +991,6 @@ fn verify_existing_installation(
     Ok(receipt)
 }
 
-/// Does this receipt describe the installation the recipe asks for?
-///
-/// `source` is excluded on purpose. It records where the bytes came from, not
-/// which bytes they are — `integrity_sha256` already pins that, and
-/// `installation_id` is derived from agent, version, platform, and integrity
-/// without it. Comparing it here meant that relabelling provenance for a
-/// byte-identical artifact (a mirror becoming a vendor CDN, say) mapped to the
-/// same installation directory and then failed its own ownership check: install
-/// and repair both errored while status still reported `Installed`, and only a
-/// full uninstall could clear it. The receipt keeps the provenance of the bytes
-/// as first installed, which is the accurate record.
 fn receipt_matches_recipe(
     receipt: &ManagedPayloadReceipt,
     expected: &ManagedPayloadReceipt,
@@ -1231,11 +1007,6 @@ fn receipt_matches_recipe(
         && receipt.payload_entrypoint == expected.payload_entrypoint
 }
 
-/// Is `path` executable by somebody?
-///
-/// Mirrors [`external_candidate_is_executable`] so a Bridge-managed entrypoint
-/// is held to the same standard as an external runtime. Off Unix there is no
-/// permission bit to read, so a regular file is as much as can be asserted.
 fn path_is_executable(path: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -1250,11 +1021,6 @@ fn path_is_executable(path: &Path) -> bool {
     }
 }
 
-/// Make a staged entrypoint executable.
-///
-/// A recipe's source may arrive from a transport that drops permission bits, and
-/// mode is outside the integrity digest by design, so install asserts the one
-/// bit that decides whether the installation can run at all.
 fn ensure_executable(path: &Path) -> Result<(), BridgeError> {
     #[cfg(unix)]
     {
@@ -1323,12 +1089,6 @@ impl PayloadRecipe {
     }
 }
 
-/// Digest of a payload source, as it will exist under `payload/` once installed.
-///
-/// For a file-shaped source that means the entry set of a tree containing the
-/// single file at `entrypoint`, including the directories `entrypoint` implies —
-/// so `source_digest` of the source and [`payload_tree_digest`] of the
-/// installation agree by construction.
 pub fn source_digest(
     source: &Path,
     shape: PayloadShape,
@@ -1417,29 +1177,16 @@ fn validate_source_root(source: &Path, shape: PayloadShape) -> Result<(), Bridge
     Ok(())
 }
 
-/// One entry of a payload tree: a directory, or a file to stream from `source`.
 struct PayloadEntry {
-    /// Canonical `/`-joined relative path.
     path: String,
-    /// `None` for a directory.
     source: Option<(PathBuf, u64)>,
-    /// Cheap metadata for the stat witness, when this entry came from a real walk.
-    ///
-    /// `None` for entries synthesized by [`file_shape_entries`], which describe a
-    /// tree that does not exist on disk yet. Never folded into the content digest
-    /// — [`hash_entries`] ignores this field, so the on-disk integrity hash is
-    /// unaffected by anything here.
     stat: Option<EntryStat>,
 }
 
-/// The metadata a stat witness commits to for one entry.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct EntryStat {
     len: u64,
-    /// Nanoseconds since the Unix epoch, or `None` if the platform would not say.
     modified_nanos: Option<u128>,
-    /// Unix inode, so a file replaced by `rename` is caught even if its mtime is
-    /// restored to the old value. Always `None` off Unix.
     inode: Option<u64>,
 }
 
@@ -1469,11 +1216,6 @@ fn entry_inode(_metadata: &fs::Metadata) -> Option<u64> {
     None
 }
 
-/// Render a relative path as the digest's canonical form.
-///
-/// Rejects non-UTF-8 rather than folding through `to_string_lossy`, where two
-/// distinct names both become `U+FFFD` and collide, and joins with `/` so a
-/// tree digests the same on Windows as it does on Unix.
 fn canonical_relative(label: &str, relative: &Path) -> Result<String, BridgeError> {
     validate_relative_path(label, relative)?;
     let mut parts = Vec::new();
@@ -1518,10 +1260,6 @@ fn collect_tree_entries(
             entries.push(PayloadEntry {
                 path: canonical,
                 source: None,
-                // A directory's own mtime changes when its children are added or
-                // removed, which the child entries already record. Committing to
-                // it as well would invalidate the witness on churn the digest
-                // cannot see.
                 stat: None,
             });
             collect_tree_entries(root, &path, entries)?;
@@ -1541,7 +1279,6 @@ fn collect_tree_entries(
     Ok(())
 }
 
-/// The entry set a single-file payload will have once staged under `payload/`.
 fn file_shape_entries(
     source: &Path,
     entrypoint: &Path,
@@ -1571,28 +1308,11 @@ fn file_shape_entries(
     entries.push(PayloadEntry {
         path,
         source: Some((source.to_path_buf(), length)),
-        // Synthesized: this describes where the file will land, not a tree that
-        // exists, so there is nothing to stat. A witness is never built from
-        // these — see `hash_stat_witness`.
         stat: None,
     });
     Ok(entries)
 }
 
-/// A digest of the tree's cheap metadata, for the status cache.
-///
-/// Committed to per file entry: canonical path, length, mtime in nanoseconds, and
-/// inode on Unix. Directory entries contribute their path only, so their own mtime
-/// churn does not invalidate a witness (their children's entries already describe
-/// any real change).
-///
-/// Returns `None` if any file entry lacks stat data — an unreadable mtime, or a
-/// synthesized entry set. Absence always means "verify properly": a caller that
-/// gets `None` must compute the real digest.
-///
-/// This is never a substitute for [`hash_entries`]. It answers only "is this the
-/// same tree I already read in full", and is compared against a witness recorded
-/// at a moment the content digest was verified.
 fn hash_stat_witness(entries: &[PayloadEntry]) -> Option<String> {
     let mut sorted: Vec<&PayloadEntry> = entries.iter().collect();
     sorted.sort_by(|left, right| left.path.cmp(&right.path));
@@ -1610,8 +1330,6 @@ fn hash_stat_witness(entries: &[PayloadEntry]) -> Option<String> {
                 digest.update(b"\0");
                 digest.update(stat.len.to_le_bytes());
                 digest.update(stat.modified_nanos?.to_le_bytes());
-                // Length-prefixed so a present inode cannot collide with an
-                // absent one that happens to be followed by matching bytes.
                 match stat.inode {
                     Some(inode) => {
                         digest.update(b"ino\0");
@@ -1620,7 +1338,6 @@ fn hash_stat_witness(entries: &[PayloadEntry]) -> Option<String> {
                     None => digest.update(b"no-ino\0"),
                 }
             }
-            // A file with no stat data: refuse to describe this tree at all.
             (Some(_), None) => return None,
         }
     }
@@ -1643,9 +1360,6 @@ fn hash_entries(mut entries: Vec<PayloadEntry>) -> Result<String, BridgeError> {
                 digest.update(b"\0");
                 digest.update(length.to_le_bytes());
                 let streamed = stream_file_into(path, &mut digest)?;
-                // The length is committed to before the bytes, so a file that
-                // changes size underneath the walk would otherwise produce a
-                // digest that describes neither the old nor the new content.
                 if streamed != *length {
                     return Err(BridgeError::Invalid(format!(
                         "managed payload file changed size while hashing: {}",
@@ -1658,7 +1372,6 @@ fn hash_entries(mut entries: Vec<PayloadEntry>) -> Result<String, BridgeError> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
-/// Fold a file's bytes into `digest` without holding them in memory.
 fn stream_file_into(path: &Path, digest: &mut Sha256) -> Result<u64, BridgeError> {
     let mut file = fs::File::open(path)?;
     let mut buffer = vec![0u8; HASH_CHUNK_BYTES];
@@ -1673,9 +1386,6 @@ fn stream_file_into(path: &Path, digest: &mut Sha256) -> Result<u64, BridgeError
     }
 }
 
-/// Derive the id for an installed payload. `pub(crate)` so the identity type
-/// that mirrors this grammar can be tested against the real derivation rather
-/// than against a hand-written example of it.
 pub(crate) fn installation_id(
     agent: &str,
     version: &str,
@@ -1733,13 +1443,6 @@ fn copy_directory(source: &Path, destination: &Path) -> Result<(), BridgeError> 
     Ok(())
 }
 
-/// Flush the staged tree, then its directories, in a pass of its own.
-///
-/// Deliberately separate from [`copy_payload`]: flushing each file immediately
-/// after writing it turns every file into its own disk barrier, which measured
-/// ~20x slower on a four-thousand-file payload than copying first and flushing
-/// after. The fsync count is the same either way — it is the cost of the
-/// durability the promotion relies on — but the ordering is not free.
 fn sync_tree_files(path: &Path) -> Result<(), BridgeError> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() {
@@ -1858,8 +1561,6 @@ mod tests {
         }
     }
 
-    /// Rewrites `path` as an executable through [`crate::test_exec`], on a
-    /// fresh inode, so starting it cannot fail with `ETXTBSY`.
     fn make_executable(path: &Path) {
         let bytes = fs::read(path).unwrap();
         crate::test_exec::write_executable(path, bytes).unwrap();
@@ -2307,10 +2008,6 @@ mod tests {
         assert!(external.exists());
     }
 
-    /// Provenance is not identity. Relabelling a byte-identical artifact used
-    /// to map onto the same installation and then fail its own ownership check,
-    /// leaving install and repair permanently erroring while status still said
-    /// `Installed`.
     #[test]
     fn relabelled_provenance_converges_instead_of_wedging_the_agent() {
         let fixture = tempfile::tempdir().unwrap();
@@ -2339,15 +2036,12 @@ mod tests {
             ManagedPayloadStatus::Installed { .. }
         ));
 
-        // The receipt keeps where the installed bytes actually came from.
         let active =
             read_receipt_if_valid(&store.root().join("agents/fixture-agent/active.json")).unwrap();
         assert_eq!(active.source, first.source);
         assert_eq!(active.source, "fixture://agent-bin");
     }
 
-    /// The digest describes the whole payload tree for both shapes, so nothing
-    /// planted beside a single-file entrypoint is invisible any more.
     #[test]
     fn integrity_covers_the_whole_payload_tree_for_both_shapes() {
         let fixture = tempfile::tempdir().unwrap();
@@ -2356,8 +2050,6 @@ mod tests {
         let receipt = store.install(&recipe).unwrap().receipt().clone();
         let payload = store.root().join(&receipt.owned_paths[0]).join("payload");
 
-        // Hashing the source and hashing the installed tree agree by
-        // construction, including the directories the entrypoint implies.
         assert_eq!(
             payload_tree_digest(&payload).unwrap(),
             receipt.integrity_sha256
@@ -2372,8 +2064,6 @@ mod tests {
             "a file planted beside a file-shaped entrypoint is drift"
         );
 
-        // Directories are hashed too, so losing an empty one is drift rather
-        // than an invisible change.
         let tree_fixture = tempfile::tempdir().unwrap();
         let mut tree = directory_recipe(tree_fixture.path());
         fs::create_dir_all(tree.source_path.join("plugins")).unwrap();
@@ -2396,9 +2086,6 @@ mod tests {
         );
     }
 
-    /// The digest is a wire format the moment a recipe ships an expected value,
-    /// so pin it: `/`-joined UTF-8 paths, directories included, no lossy
-    /// conversion that could let two different trees collide.
     #[test]
     fn digest_format_is_pinned_and_platform_independent() {
         let fixture = tempfile::tempdir().unwrap();
@@ -2421,8 +2108,6 @@ mod tests {
         {
             use std::ffi::OsStr;
             use std::os::unix::ffi::OsStrExt;
-            // Two distinct non-UTF-8 names both became U+FFFD under
-            // `to_string_lossy`, which let different trees share a digest.
             assert!(
                 canonical_relative("artifact path", Path::new(OsStr::from_bytes(b"bin/\xff")))
                     .is_err()
@@ -2430,8 +2115,6 @@ mod tests {
         }
     }
 
-    /// Mode is outside the digest by design, so install asserts the entrypoint
-    /// is runnable and status reports it when that stops being true.
     #[test]
     #[cfg(unix)]
     fn entrypoint_executability_is_enforced_and_reported() {
@@ -2439,7 +2122,6 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let store = ManagedPayloadStore::new(fixture.path().join("managed"));
         let recipe = file_recipe(fixture.path());
-        // Arrive over a transport that dropped the permission bits.
         fs::set_permissions(&recipe.source_path, fs::Permissions::from_mode(0o644)).unwrap();
 
         let receipt = store.install(&recipe).unwrap().receipt().clone();
@@ -2468,9 +2150,6 @@ mod tests {
         ));
     }
 
-    /// Superseded versions are Bridge-owned and unreachable once the active
-    /// receipt moves on, so both install and uninstall reclaim them — and
-    /// neither touches a directory whose ownership is unproven.
     #[test]
     fn superseded_installations_are_reclaimed_but_unproven_ones_are_not() {
         let fixture = tempfile::tempdir().unwrap();
@@ -2503,7 +2182,6 @@ mod tests {
             "unproven content is never pruned"
         );
 
-        // A receipt-owned installation that nothing points at is still ours.
         let orphan_recipe = v1.validate().unwrap();
         let orphan_root = installations.join(&orphan_recipe.installation_id);
         fs::create_dir_all(orphan_root.join("payload")).unwrap();
@@ -2523,8 +2201,6 @@ mod tests {
         );
     }
 
-    /// A process killed mid-install leaves a partial copy behind. The next
-    /// install for that agent discards it, and cannot reach another agent's.
     #[test]
     fn staging_orphans_are_reaped_without_crossing_agents() {
         let fixture = tempfile::tempdir().unwrap();
@@ -2533,8 +2209,6 @@ mod tests {
         store.install(&recipe).unwrap();
 
         let ours = store.root().join(".staging/fixture-agent/deadbeefcrash");
-        // A prefix-matching agent id must not be collateral: staging is keyed
-        // by directory, not by name prefix.
         let theirs = store.root().join(".staging/fixture-agent-sidecar/inflight");
         fs::create_dir_all(&ours).unwrap();
         fs::write(ours.join("payload-fragment"), b"partial").unwrap();
@@ -2547,8 +2221,6 @@ mod tests {
         assert!(theirs.join("payload-fragment").exists());
     }
 
-    /// The agent lock guards no data, so a panic under it must not brick every
-    /// later lifecycle call for the rest of the process.
     #[test]
     fn lifecycle_survives_a_poisoned_agent_lock() {
         let fixture = tempfile::tempdir().unwrap();
@@ -2583,9 +2255,6 @@ mod tests {
         );
     }
 
-    /// Repairing a corrupt embedded receipt means replacing the directory it
-    /// was supposed to describe. That is allowed only while the directory still
-    /// looks like a Bridge installation — never when it holds foreign content.
     #[test]
     fn repair_refuses_to_replace_a_directory_holding_foreign_content() {
         let fixture = tempfile::tempdir().unwrap();
@@ -2610,7 +2279,6 @@ mod tests {
         );
         assert!(installation.join("user-sentinel").exists());
 
-        // Without the foreign file, a corrupt receipt is still recoverable.
         fs::remove_file(installation.join("user-sentinel")).unwrap();
         assert!(matches!(
             store.repair(&recipe).unwrap(),
@@ -2622,8 +2290,6 @@ mod tests {
         ));
     }
 
-    /// Install verifies the bytes it actually stored, not the bytes it was
-    /// promised — the one check that survives a source swapped mid-copy.
     #[test]
     fn install_verifies_the_stored_representation() {
         let fixture = tempfile::tempdir().unwrap();
@@ -2639,7 +2305,6 @@ mod tests {
         );
         assert!(!managed.join("agents/fixture-agent/active.json").exists());
         assert!(!managed.join("agents/fixture-agent/installations").exists());
-        // Staging is discarded rather than left for the next install to find.
         assert!(
             fs::read_dir(managed.join(".staging/fixture-agent"))
                 .map(|entries| entries.count())
@@ -2648,8 +2313,6 @@ mod tests {
         );
     }
 
-    /// Receipt reads are bounded, and a receipt that does not name exactly one
-    /// owned path is a repair reason rather than an index panic.
     #[test]
     fn receipts_are_bounded_and_owned_paths_are_checked() {
         let fixture = tempfile::tempdir().unwrap();
@@ -2684,13 +2347,6 @@ mod tests {
         assert!(store.root().join(&receipt.owned_paths[0]).is_dir());
     }
 
-    /// Move every file's mtime in a tree an hour into the past.
-    ///
-    /// A freshly installed payload is younger than the granularity margin, so the
-    /// cache deliberately refuses it — see `verification_outran_the_mtime_bucket`.
-    /// The steady state the cache exists for is a payload installed some time ago,
-    /// and that is what these fixtures need to represent. Ageing explicitly rather
-    /// than sleeping keeps the suite fast and the intent visible.
     fn age_tree(root: &Path) {
         let backdated = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
         fn walk(path: &Path, backdated: std::time::SystemTime) {
@@ -2710,11 +2366,6 @@ mod tests {
         walk(root, backdated);
     }
 
-    /// Install a directory payload and return the store, the receipt, and the
-    /// `payload/` root the verification cache is keyed by.
-    ///
-    /// The tree is aged so the cache can engage at all; a test that needs a
-    /// freshly-written mtime sets one explicitly.
     fn installed_tree(fixture: &Path) -> (ManagedPayloadStore, ManagedPayloadReceipt, PathBuf) {
         let store = ManagedPayloadStore::new(fixture.join("managed"));
         let recipe = directory_recipe(fixture);
@@ -2728,12 +2379,6 @@ mod tests {
         (store, receipt, payload)
     }
 
-    /// Rewrite a payload file so its mtime is strictly newer than any prior
-    /// verification, which is what the cache's freshness rule keys on.
-    ///
-    /// Filesystem timestamp granularity is not guaranteed to be fine — so rather
-    /// than sleeping and hoping, set the mtime forward explicitly. A test that
-    /// depended on the clock ticking would pass or fail by luck.
     fn rewrite_payload_file(path: &Path, contents: &[u8]) {
         fs::write(path, contents).unwrap();
         let future = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
@@ -2748,8 +2393,6 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let (store, _, payload) = installed_tree(fixture.path());
 
-        // `install` itself verifies, so the count starts above zero; what matters
-        // is that repeated *reads* add nothing to it.
         let after_install = full_digests_of(&payload);
         assert!(matches!(
             store.status("directory-agent").unwrap(),
@@ -2779,14 +2422,6 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let (store, _, payload) = installed_tree(fixture.path());
 
-        // Warm the cache first, so this exercises the path where an entry exists
-        // and must be rejected — not a cold read that never consults one.
-        //
-        // The rewrite below changes the file's length, so what rejects it is the
-        // witness, before the freshness rule is reached. Coverage of the cases
-        // where the witness matches is elsewhere: same-length edits in
-        // `a_same_length_content_change_is_still_caught`, and the bucket window in
-        // `an_overwrite_inside_the_verification_mtime_bucket_is_still_caught`.
         assert!(matches!(
             store.status("directory-agent").unwrap(),
             ManagedPayloadStatus::Installed { .. }
@@ -2814,8 +2449,6 @@ mod tests {
             ManagedPayloadStatus::Installed { .. }
         ));
 
-        // Identical length, different bytes: length alone cannot see this, so the
-        // witness has to be committing to mtime as well.
         let after: Vec<u8> = before.iter().map(|byte| byte ^ 0x20).collect();
         assert_eq!(before.len(), after.len());
         rewrite_payload_file(&readme, &after);
@@ -2830,10 +2463,6 @@ mod tests {
 
     #[test]
     fn a_backdated_in_place_overwrite_is_still_caught() {
-        // The one case the freshness rule alone cannot see. Overwriting in place
-        // keeps the inode; identical length keeps the size; an mtime moved
-        // *backwards* satisfies "older than the last verification". Only the
-        // witness committing to mtime catches this, which is why it does.
         let fixture = tempfile::tempdir().unwrap();
         let (store, _, payload) = installed_tree(fixture.path());
         let readme = payload.join("README");
@@ -2843,9 +2472,6 @@ mod tests {
             fs::metadata(&readme).unwrap().ino()
         };
 
-        // A lower bound on the verification's own timestamp: it is read inside the
-        // call, so it is at or after this. Asserting the backdated mtime precedes
-        // *this* therefore proves it precedes the recorded verification too.
         let before_verification = std::time::SystemTime::now();
         assert!(matches!(
             store.status("directory-agent").unwrap(),
@@ -2861,9 +2487,6 @@ mod tests {
             .set_modified(backdated)
             .unwrap();
 
-        // Confirm the evasion is really set up, so this cannot pass because some
-        // other mechanism fired: same inode, same length, and an mtime far enough
-        // back that the freshness rule is satisfied and only the witness can object.
         use std::os::unix::fs::MetadataExt;
         let metadata = fs::metadata(&readme).unwrap();
         assert_eq!(metadata.ino(), original_inode, "must be an in-place write");
@@ -2894,24 +2517,11 @@ mod tests {
 
     #[test]
     fn an_overwrite_inside_the_verification_mtime_bucket_is_still_caught() {
-        // The hole a bare `newest_modified < started_at` left, reproduced without
-        // depending on the filesystem's real granularity.
-        //
-        // On a filesystem with one-second mtimes, a file written at S.1 carries
-        // mtime S.0. A verification beginning at S.3 records started_at = S.3. A
-        // same-length in-place overwrite at S.7 truncates to mtime S.0 again — the
-        // witness is unchanged and S.0 < S.3 still holds, so the old rule served a
-        // cache hit and reported a tampered payload as `Installed`.
-        //
-        // Setting the mtime explicitly reproduces "the overwrite landed in the same
-        // bucket the verification fell inside" on any filesystem.
         let fixture = tempfile::tempdir().unwrap();
         let (store, _, payload) = installed_tree(fixture.path());
         let readme = payload.join("README");
         let before = fs::read(&readme).unwrap();
 
-        // Put the file's mtime just barely in the past, so the verification that
-        // follows lands inside its bucket rather than a later one.
         let bucket = std::time::SystemTime::now() - std::time::Duration::from_millis(50);
         fs::File::open(&readme)
             .unwrap()
@@ -2922,8 +2532,6 @@ mod tests {
             ManagedPayloadStatus::Installed { .. }
         ));
 
-        // Same length, different bytes, and the mtime restored to the value the
-        // witness already holds — exactly what bucket truncation would produce.
         let after: Vec<u8> = before.iter().map(|byte| byte ^ 0x20).collect();
         assert_eq!(before.len(), after.len());
         fs::write(&readme, &after).unwrap();
@@ -2944,29 +2552,22 @@ mod tests {
 
     #[test]
     fn the_freshness_rule_requires_a_full_bucket_not_merely_an_older_mtime() {
-        // The predicate on its own, because the distinction is the entire finding:
-        // "older than the verification" and "at least one bucket older" are
-        // different questions, and only the second one is sound.
         let started = 10 * MAX_MTIME_GRANULARITY_NANOS;
 
-        // Older than the verification, but inside the same bucket: not safe.
         assert!(!verification_outran_the_mtime_bucket(started - 1, started));
         assert!(!verification_outran_the_mtime_bucket(
             started - MAX_MTIME_GRANULARITY_NANOS + 1,
             started
         ));
 
-        // A full bucket earlier: safe.
         assert!(verification_outran_the_mtime_bucket(
             started - MAX_MTIME_GRANULARITY_NANOS,
             started
         ));
 
-        // Not older at all, and in the future — neither is trustworthy.
         assert!(!verification_outran_the_mtime_bucket(started, started));
         assert!(!verification_outran_the_mtime_bucket(started + 1, started));
 
-        // A saturating add must fail closed rather than wrap into a hit.
         assert!(!verification_outran_the_mtime_bucket(u128::MAX, started));
     }
 
@@ -3002,8 +2603,6 @@ mod tests {
             ManagedPayloadStatus::Installed { .. }
         ));
 
-        // The fast path skips reading bytes, never the walk — so the walk's own
-        // symlink refusal must still fire.
         let readme = payload.join("README");
         fs::remove_file(&readme).unwrap();
         std::os::unix::fs::symlink(fixture.path().join("elsewhere"), &readme).unwrap();
@@ -3019,19 +2618,6 @@ mod tests {
 
     #[test]
     fn a_tree_reinstalled_at_the_same_path_is_read_in_full_again() {
-        // A reinstall of the same recipe lands on the same installation id, so the
-        // cache key is unchanged and the freshly-copied files are what must force
-        // the re-read.
-        //
-        // Note on the `forget_verified_payloads` calls in install, repair, and
-        // uninstall: deleting them does not break this test, or any other, and
-        // that is honest rather than a gap. A harmful stale entry is unreachable
-        // by two independent properties — an installation path is content-addressed
-        // through `installation_id`, so different bytes cannot share a path, and a
-        // cache hit re-checks the receipt's integrity anyway. The invalidation is
-        // kept as defence for a future where agent identity stops being derived
-        // from content (#163 moves in that direction), not because it is currently
-        // load-bearing.
         let fixture = tempfile::tempdir().unwrap();
         let (store, receipt, payload) = installed_tree(fixture.path());
         assert!(matches!(
@@ -3048,8 +2634,6 @@ mod tests {
         let recipe = directory_recipe(fixture.path());
         let reinstalled = store.install(&recipe).unwrap().receipt().clone();
         assert_eq!(reinstalled.installation_id, receipt.installation_id);
-        // Aged so freshness would permit a hit: the full read asserted below then
-        // proves the previous entry was not reused, not merely that files were new.
         age_tree(&payload);
 
         let before = full_digests_of(&payload);
@@ -3063,12 +2647,6 @@ mod tests {
         );
     }
 
-    /// Reads between two status calls must not cost a re-digest.
-    ///
-    /// Deliberately *not* named for atime: this machine's filesystem does not
-    /// update atime on read, so the test cannot prove the witness ignores it. What
-    /// it does prove is that an intervening read leaves the cache usable, which
-    /// fails immediately if the cache is removed.
     #[test]
     fn reads_between_status_calls_do_not_force_a_redigest() {
         let fixture = tempfile::tempdir().unwrap();
@@ -3079,8 +2657,6 @@ mod tests {
         ));
         let warm = full_digests_of(&payload);
 
-        // Reading files and listing directories can move atimes and directory
-        // atimes around. The witness must not commit to anything that churns.
         for entry in fs::read_dir(&payload).unwrap() {
             let path = entry.unwrap().path();
             if path.is_file() {

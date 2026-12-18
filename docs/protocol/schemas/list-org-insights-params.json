@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "OrgInsightScope": {
-      "description": "Whose usage an org insight reads (#1437): the organization, a team and every team inside it, or one person. A person scope without an id is the caller.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -64,7 +63,6 @@
       ]
     }
   },
-  "description": "Params for `usage/list_org_insights`: the reports the caller may read, newest period first, optionally for one scope.",
   "properties": {
     "orgId": {
       "type": "string"

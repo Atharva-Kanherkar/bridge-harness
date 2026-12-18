@@ -56,7 +56,6 @@ fn parses_one_blueprint_block_and_ignores_prose() {
     assert_eq!(pinned.document.tasks[0].risk, RiskClass::Low);
     assert_eq!(pinned.sha256, sha256_hex(pinned.canonical_json.as_bytes()));
     assert!(super::super::canonical::is_sha256_hex(&pinned.sha256));
-    // Prose that looks like JSON outside the fence changes nothing.
     let noisy = format!("{{\"tasks\": []}}\n{}\nversion: 2", reply(&value));
     assert_eq!(parse_blueprint(&noisy).unwrap().sha256, pinned.sha256);
 }
@@ -64,7 +63,6 @@ fn parses_one_blueprint_block_and_ignores_prose() {
 #[test]
 fn fences_follow_commonmark_rules() {
     let body = serde_json::to_string(&blueprint_json(vec![task("a", &[])])).unwrap();
-    // Tildes, longer runs, up to three spaces of indent, trailing spaces.
     for text in [
         format!("~~~{BLUEPRINT_FENCE}\n{body}\n~~~\n"),
         format!("````{BLUEPRINT_FENCE}\n{body}\n`````\n"),
@@ -74,7 +72,6 @@ fn fences_follow_commonmark_rules() {
     ] {
         assert!(parse_blueprint(&text).is_ok(), "{text:?}");
     }
-    // A shorter or different closing marker does not close the block.
     assert_eq!(
         extract_block(&format!("````{BLUEPRINT_FENCE}\n{body}\n```\n"), BLUEPRINT_FENCE),
         Err(BlueprintError::UnclosedBlock { fence: BLUEPRINT_FENCE })
@@ -83,12 +80,10 @@ fn fences_follow_commonmark_rules() {
         extract_block(&format!("```{BLUEPRINT_FENCE}\n{body}\n~~~\n"), BLUEPRINT_FENCE),
         Err(BlueprintError::UnclosedBlock { fence: BLUEPRINT_FENCE })
     );
-    // Four spaces of indent is a code block, not a fence.
     assert_eq!(
         extract_block(&format!("    ```{BLUEPRINT_FENCE}\n{body}\n    ```\n"), BLUEPRINT_FENCE),
         Err(BlueprintError::MissingBlock { fence: BLUEPRINT_FENCE })
     );
-    // The info string must be exactly the fence name.
     for info in [format!("{BLUEPRINT_FENCE}-v2"), format!("{BLUEPRINT_FENCE} extra"), "json".to_owned(), format!("x{BLUEPRINT_FENCE}")] {
         assert_eq!(
             extract_block(&format!("```{info}\n{body}\n```\n"), BLUEPRINT_FENCE),
@@ -96,20 +91,16 @@ fn fences_follow_commonmark_rules() {
             "{info}"
         );
     }
-    // A fence line inside another block is content, not a new block.
     let nested = format!("```markdown\n```{BLUEPRINT_FENCE}\n{body}\n```\n");
     assert_eq!(extract_block(&nested, BLUEPRINT_FENCE), Err(BlueprintError::MissingBlock { fence: BLUEPRINT_FENCE }));
-    // A backtick fence whose info string holds a backtick is not a fence.
     assert_eq!(
         extract_block(&format!("```{BLUEPRINT_FENCE}`\n{body}\n```\n"), BLUEPRINT_FENCE),
         Err(BlueprintError::MissingBlock { fence: BLUEPRINT_FENCE })
     );
-    // Two backticks are not a fence either.
     assert_eq!(
         extract_block(&format!("``{BLUEPRINT_FENCE}\n{body}\n``\n"), BLUEPRINT_FENCE),
         Err(BlueprintError::MissingBlock { fence: BLUEPRINT_FENCE })
     );
-    // An unclosed block of another kind does not hide or break ours.
     let other_open = format!("```{BLUEPRINT_FENCE}\n{body}\n```\n```json\n{{}}\n");
     assert!(extract_block(&other_open, BLUEPRINT_FENCE).is_ok());
     assert_eq!(extract_block("```\n```", BLUEPRINT_FENCE), Err(BlueprintError::MissingBlock { fence: BLUEPRINT_FENCE }));
@@ -133,7 +124,6 @@ fn missing_and_ambiguous_blocks_are_rejected() {
     );
     let twice = format!("{}{}", reply(&value), reply(&value));
     assert_eq!(parse_blueprint(&twice), Err(BlueprintError::AmbiguousBlock { fence: BLUEPRINT_FENCE, count: 2 }));
-    // A prototype block is not a Blueprint, and the reverse.
     let take = fenced(PROTOTYPE_FENCE, &prototype_json().to_string());
     assert_eq!(parse_blueprint(&take), Err(BlueprintError::MissingBlock { fence: BLUEPRINT_FENCE }));
     assert_eq!(parse_prototype(&reply(&value)), Err(BlueprintError::MissingBlock { fence: PROTOTYPE_FENCE }));
@@ -182,7 +172,6 @@ fn cyclic_dependencies_are_rejected_naming_the_cycle() {
     assert_eq!(error, BlueprintError::CyclicDependencies { cycle: vec!["a".into(), "b".into()] });
     assert_eq!(error.to_string(), "Tasks depend on each other in a cycle: a -> b -> a.");
 
-    // A cycle behind an acyclic prefix, with a task hanging off it.
     let three = blueprint_json(vec![
         task("root", &[]),
         task("x", &["root", "z"]),
@@ -198,7 +187,6 @@ fn cyclic_dependencies_are_rejected_naming_the_cycle() {
             assert_eq!(cycle[0], "x");
             let as_set: BTreeSet<&str> = cycle.iter().map(String::as_str).collect();
             assert_eq!(as_set, BTreeSet::from(["x", "y", "z"]));
-            // Each key depends on the next one around the cycle.
             let tasks: Vec<BlueprintTask> = serde_json::from_value(three["tasks"].clone()).unwrap();
             for (index, key) in cycle.iter().enumerate() {
                 let next = &cycle[(index + 1) % cycle.len()];
@@ -212,7 +200,6 @@ fn cyclic_dependencies_are_rejected_naming_the_cycle() {
     let self_edge = blueprint_json(vec![task("a", &["a"])]);
     assert_eq!(parse_blueprint(&reply(&self_edge)), Err(BlueprintError::SelfDependency { key: "a".into() }));
 
-    // Diamonds are fine.
     let diamond = blueprint_json(vec![task("a", &[]), task("b", &["a"]), task("c", &["a"]), task("d", &["b", "c"])]);
     assert!(parse_blueprint(&reply(&diamond)).is_ok());
 }
@@ -330,7 +317,6 @@ fn sha256_ignores_key_order_and_whitespace_but_not_values() {
     let pretty = parse_blueprint(&reply(&value)).unwrap();
     let compact = blueprint_from_json(&value.to_string()).unwrap();
     assert_eq!(pretty.sha256, compact.sha256);
-    // Hand-written with keys reversed and odd spacing.
     let reordered = r#"{ "tasks": [
         {"acceptance":["db works"],"dependsOn":[],"risk":"low","description":"Build the db part.","title":"Do db","key":"db"},
         {"acceptance":["api works"],"dependsOn":["db"],"risk":"low","description":"Build the api part.","title":"Do api","key":"api"}
@@ -339,20 +325,17 @@ fn sha256_ignores_key_order_and_whitespace_but_not_values() {
       "summary": "Three steps, one screen.", "goal": "New users reach a first chat in 60 seconds.",
       "title": "Ship onboarding", "version": 1 }"#;
     assert_eq!(blueprint_from_json(reordered).unwrap().sha256, pretty.sha256);
-    // Omitted defaults hash like explicit empty lists.
     let mut sparse = value.clone();
     sparse["tasks"][0].as_object_mut().unwrap().remove("dependsOn");
     sparse.as_object_mut().unwrap().remove("outOfScope");
     let mut explicit = value.clone();
     explicit["outOfScope"] = json!([]);
     assert_eq!(blueprint_from_json(&sparse.to_string()).unwrap().sha256, blueprint_from_json(&explicit.to_string()).unwrap().sha256);
-    // Any value change moves the hash, including task order.
     let mut changed = value.clone();
     changed["tasks"][1]["risk"] = json!("high");
     assert_ne!(blueprint_from_json(&changed.to_string()).unwrap().sha256, pretty.sha256);
     let swapped = blueprint_json(vec![task("api", &["db"]), task("db", &[])]);
     assert_ne!(blueprint_from_json(&swapped.to_string()).unwrap().sha256, pretty.sha256);
-    // The canonical JSON re-parses to the same document and hash.
     let again = blueprint_from_json(&pretty.canonical_json).unwrap();
     assert_eq!(again.document, pretty.document);
     assert_eq!(again.canonical_json, pretty.canonical_json);
@@ -415,7 +398,6 @@ fn agent_prose_cannot_forge_page_structure() {
         assert!(markdown.lines().any(|candidate| candidate == line), "{line} in {markdown}");
     }
     assert!(markdown.contains("- \\---\n- \\# heading\n- works\n"), "{markdown}");
-    // The page's own rule is the only one, right before the real hash.
     assert_eq!(markdown.lines().filter(|line| *line == "---").count(), 1, "{markdown}");
     assert!(markdown.ends_with(&format!("---\n\nBlueprint SHA-256: `{}`\n", pinned.sha256)));
 

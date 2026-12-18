@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "PromptLintWarningView": {
-      "description": "A required-vocabulary warning over a section's effective text.",
       "properties": {
         "marker": {
           "type": "string"
@@ -19,7 +18,6 @@
       "type": "object"
     },
     "PromptRevisionAttribution": {
-      "description": "Host-stamped origin of an agent-proposed, human-approved prompt revision.",
       "properties": {
         "actorRole": {
           "type": "string"
@@ -47,7 +45,6 @@
       "type": "object"
     },
     "PromptRevisionOperation": {
-      "description": "The closed mutation vocabulary of a revision. Mirrors `bridge_core::prompt_sections::PromptSectionOperation`.",
       "enum": [
         "override",
         "delete",
@@ -57,7 +54,6 @@
       "type": "string"
     },
     "PromptRevisionView": {
-      "description": "One append-only revision of a prompt section.",
       "properties": {
         "attribution": {
           "anyOf": [
@@ -99,7 +95,6 @@
       "type": "object"
     },
     "PromptSectionStatePayload": {
-      "description": "Mirrors `bridge_core::prompt_sections::PromptSectionState` exactly.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -153,7 +148,6 @@
       ]
     },
     "PromptSectionView": {
-      "description": "One section of a resolved prompt stack. Mirrors `bridge_core::prompt_studio::PromptSectionView`.",
       "properties": {
         "bytes": {
           "format": "uint64",
@@ -161,11 +155,9 @@
           "type": "integer"
         },
         "defaultText": {
-          "description": "The built-in text this section falls back to when its state is default.",
           "type": "string"
         },
         "effectiveText": {
-          "description": "The text the live compiler resolves to, or null when deleted.",
           "type": [
             "string",
             "null"
@@ -181,7 +173,6 @@
           "type": "array"
         },
         "revisions": {
-          "description": "Append-only history, oldest first.",
           "items": {
             "$ref": "#/definitions/PromptRevisionView"
           },
@@ -191,7 +182,6 @@
           "$ref": "#/definitions/PromptSectionStatePayload"
         },
         "tokenEstimate": {
-          "description": "Byte-derived estimate (`ceil(bytes / 4)`), labelled as an estimate.",
           "format": "uint64",
           "minimum": 0.0,
           "type": "integer"
@@ -209,10 +199,8 @@
       "type": "object"
     }
   },
-  "description": "The full studio view of one target's stack. Mirrors `bridge_core::prompt_studio::PromptStackView`.",
   "properties": {
     "depth": {
-      "description": "Worker topology depth the stack was resolved at.",
       "format": "int64",
       "type": "integer"
     },
@@ -223,7 +211,6 @@
       "type": "array"
     },
     "target": {
-      "description": "Storage key of the target (`orchestrator`, `worker:<role>`, `direct_session`) — same vocabulary the params enum accepts.",
       "type": "string"
     }
   },

@@ -1,19 +1,3 @@
-//! Paired iPhones: Bridge's notifications and the menu bar's agent limits on
-//! the phone, in its notifications and in a Live Activity on the Dynamic
-//! Island and the Lock Screen.
-//!
-//! The path is this Mac → Bridge Cloud → Apple's push service → the phone.
-//! The Mac never holds an Apple key, and the phone never holds a WorkOS
-//! token: pairing gives it a credential that can only manage its own push
-//! tokens, read the last status and unpair itself (`cloud/src/companion.ts`).
-//!
-//! Pairing is the person's: any Mac they are signed in on sees the same
-//! phones and forwards to them. The forwarding switches are this Mac's own.
-//!
-//! The phone app is the first companion, not the last: a companion has a
-//! `platform`, and what it may do grows by adding routes to the same pairing
-//! rather than by pairing again.
-
 mod cloud;
 pub(crate) mod qr;
 mod relay;
@@ -37,7 +21,6 @@ const NO_ADDRESS: &str = "This build of Bridge has no Bridge Cloud address, so i
 const NO_ACCOUNT: &str = "Connecting an iPhone needs a Bridge sign-in, which this build of Bridge does not have.";
 const SIGNED_OUT: &str = "Sign in to Bridge to connect your iPhone.";
 
-/// Why the cloud cannot be used now, or `None` when it can.
 fn unavailable(core: &BridgeCore, config: Option<&Config>, account_available: bool) -> Result<Option<&'static str>, BridgeError> {
     let signed_in = crate::bridge_account::stored_user(&*core.try_db()?)?.is_some();
     Ok(if config.is_none() {
@@ -91,8 +74,6 @@ pub fn send_test(core: &Arc<BridgeCore>) -> Result<CompanionTestResult, BridgeEr
     send_test_with(core, env.config.as_ref(), env.account_available, &env.auth)
 }
 
-/// The phones as the cloud lists them, and this Mac's switches. Unavailable
-/// answers at once, with the reason, and makes no request.
 pub(crate) fn list_with(core: &BridgeCore, config: Option<&Config>, account_available: bool, auth: &dyn Auth) -> Result<CompanionList, BridgeError> {
     let settings = settings::load(&*core.try_db()?)?;
     let last_error = core.companion.last_error();

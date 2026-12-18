@@ -1,6 +1,3 @@
-//! The collector against a real store and a fake ingest server: what it
-//! builds at each level and scope, what it never sends, and how uploads end.
-
 mod ingest;
 
 use std::path::{Path, PathBuf};
@@ -49,8 +46,6 @@ fn t(minutes: i64) -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 12, 9, 10, 0, 0).unwrap() + chrono::Duration::minutes(minutes)
 }
 
-/// One Mac: a core over a store on disk, a GitHub checkout of `acme/api`
-/// and one of `other/repo`.
 struct Mac {
     dir: tempfile::TempDir,
     core: Arc<BridgeCore>,
@@ -95,7 +90,6 @@ impl Mac {
         );
     }
 
-    /// The policy a sync pass would store for `person`.
     fn policy(&self, person: &str, level: u8, repositories: Option<&[&str]>, read_at: &str) {
         let repositories = repositories.map(|list| serde_json::to_string(list).unwrap());
         self.sql(
@@ -159,7 +153,6 @@ impl Mac {
         id
     }
 
-    /// A terminal session the importer found, with one turn.
     fn imported(&self, native: &str, agent: &str, at: DateTime<Utc>, output: i64) {
         self.sql(
             "INSERT OR IGNORE INTO agent_usage_sources (id, agent, provider, location_fingerprint, coverage_state, importer_version, created_at, updated_at)
@@ -184,7 +177,6 @@ impl Mac {
         tick(&self.core, cloud.map(|cloud| &cloud.config), &self.auth, now).unwrap()
     }
 
-    /// The outbox as it would be sent, oldest first.
     fn outbox(&self) -> Vec<Value> {
         let db = self.core.db.lock().unwrap();
         let mut statement = db.prepare("SELECT payload FROM telemetry_outbox ORDER BY id").unwrap();
@@ -200,13 +192,11 @@ impl Mac {
         self.core.with_read(|db| outbox::state(db, PERSON)).unwrap().unwrap()
     }
 
-    /// When the stored policy was last read, as a sync pass stamps it.
     fn policy_read_at(&self) -> String {
         self.core.db.lock().unwrap().query_row("SELECT updated_at FROM sync_telemetry WHERE person_id = ?1", [PERSON], |row| row.get(0)).unwrap()
     }
 }
 
-/// The capture level of an event as sent.
 fn level_of(event: &Value) -> u8 {
     let kind = event["kind"].as_str().unwrap();
     [
@@ -227,8 +217,6 @@ fn kinds(events: &[Value]) -> Vec<String> {
 fn of_kind<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
     events.iter().filter(|event| event["kind"] == kind).collect()
 }
-
-// Events.
 
 #[test]
 fn an_event_id_is_a_uuid_fixed_by_its_capture_and_source_row() {
@@ -258,8 +246,6 @@ fn ids_and_harnesses_go_out_as_the_server_takes_them() {
     assert_eq!(wire_harness("my-registry-agent"), Some("other"));
     assert_eq!(wire_harness("shell"), None);
 }
-
-// The filter.
 
 #[test]
 fn the_filter_builds_each_kind_only_at_its_level_and_in_scope() {
@@ -297,7 +283,7 @@ fn text_loses_its_secrets_and_paths_and_is_capped() {
     assert_eq!(plain.text, "nothing secret here");
     assert!(!plain.sanitized);
 
-    let long = "é".repeat(MAX_TEXT_BYTES); // two bytes each
+    let long = "é".repeat(MAX_TEXT_BYTES);
     let capped = clean_text(&long, None).unwrap().text;
     assert!(capped.len() <= MAX_TEXT_BYTES && capped.len() > MAX_TEXT_BYTES - 2);
     assert!(capped.chars().all(|char| char == 'é'));
@@ -330,8 +316,6 @@ fn tool_kinds_and_decisions_are_named_as_the_contract_names_them() {
     assert_eq!(decision(json!({ "decision": "accept", "failure": "gone" })), None);
 }
 
-// When it runs.
-
 #[test]
 fn signed_out_a_guest_or_level_0_builds_nothing_and_sends_nothing() {
     let cloud = FakeIngest::start();
@@ -344,11 +328,9 @@ fn signed_out_a_guest_or_level_0_builds_nothing_and_sends_nothing() {
     assert_eq!(mac.tick(Some(&cloud), t(0)), Tick::Off);
     busy(&mac, 1);
     assert_eq!(mac.tick(Some(&cloud), t(2)), Tick::Off);
-    // Signed in, but no organization manages them: a guest.
     mac.sign_in(PERSON);
     busy(&mac, 3);
     assert_eq!(mac.tick(Some(&cloud), t(4)), Tick::Off);
-    // Managed, at Off.
     mac.policy(PERSON, 0, None, "read-1");
     busy(&mac, 5);
     assert_eq!(mac.tick(Some(&cloud), t(6)), Tick::Off);
@@ -367,7 +349,6 @@ fn nothing_from_before_capture_turned_on_is_ever_sent() {
     mac.imported("terminal-old", "claude", t(1), 5);
     mac.policy(PERSON, 4, None, "read-1");
     assert!(matches!(mac.tick(None, t(10)), Tick::Capturing { enqueued: 0, .. }));
-    // A row written late with an old time is still from before capture.
     mac.turn("old", "claude", t(5), 10, None, None);
     mac.turn("old", "claude", t(11), 20, None, None);
     mac.tick(None, t(12));
@@ -376,7 +357,6 @@ fn nothing_from_before_capture_turned_on_is_ever_sent() {
     assert_eq!(events[0]["tokens"]["output"], 20);
 }
 
-/// A day's work on every harness, after capture started at `t(0)`.
 fn a_day(mac: &Mac) {
     for (index, harness) in ["claude", "codex", "opencode"].iter().enumerate() {
         let id = format!("chat-{harness}");
@@ -411,7 +391,6 @@ fn usage_sends_sessions_and_turns_on_every_harness_and_nothing_more() {
     assert_eq!(kinds(&terminal.iter().map(|event| (*event).clone()).collect::<Vec<_>>()), ["session.started", "turn.usage", "session.ended"]);
     assert_eq!(terminal[1]["session_id"], "terminal-1");
     assert_eq!(terminal[1]["tokens"], json!({ "uncached_input": 40, "output": 77 }));
-    // The importer stores no price: list price, 40 input at $2/M and 77 output at $10/M (#1540).
     assert_eq!(terminal[1]["cost"], json!({ "estimated_microusd": 850, "price_source": "model_priced" }));
     assert!(terminal.iter().all(|event| event.get("repo").is_none()));
 
@@ -436,7 +415,6 @@ fn a_turn_bridge_ran_is_never_counted_again_from_its_transcript() {
     mac.tick(None, t(0));
     mac.session("chat", "claude", Some(&mac.acme), t(1));
     mac.turn("chat", "claude", t(2), 50, None, None);
-    // The importer also read the transcript Bridge's own run wrote.
     mac.imported("native-chat", "claude", t(2), 50);
     mac.tick(None, t(10));
     let turns = of_kind(&mac.outbox(), "turn.usage").into_iter().cloned().collect::<Vec<_>>();
@@ -492,11 +470,9 @@ fn a_failed_turn_is_sent_once_with_why_and_nothing_else_is_a_failed_turn() {
     mac.tick(None, t(0));
     mac.session("codex", "codex", Some(&mac.acme), t(1));
     mac.session("claude", "claude", Some(&mac.acme), t(1));
-    // Codex writes one failure as an error and again as the failed turn.
     let typed = json!({ "message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded" });
     mac.entry("codex", "error", json!({ "status": "failed", "text": "You've hit your usage limit.", "data": { "error": typed, "willRetry": false, "threadId": "x", "turnId": "turn-1" } }), t(2));
     mac.entry("codex", "error", json!({ "status": "failed", "text": "You've hit your usage limit.", "data": { "threadId": "x", "turn": { "id": "turn-1", "error": typed } } }), t(2));
-    // An entry from before Bridge stamped the class is read by the classifier.
     mac.entry("claude", "error", json!({ "status": "failed", "text": "Invalid API key · Please run /login", "data": { "is_error": true } }), t(3));
     mac.entry("claude", "error", json!({ "status": "failed", "text": "Something odd", "data": { "failure": { "category": "a_class_from_the_future" } } }), t(4));
     let failure = |category: &str| json!({ "category": category });
@@ -747,14 +723,12 @@ fn a_reviewed_pull_request_carries_its_findings_and_an_unreviewed_one_none() {
             params![id, job, fingerprint, decision],
         );
     };
-    // PR 7: two finished reviews; one finding was found by both, one was dropped.
     job("j1", 7, "posted");
     job("j2", 7, "drafted");
     finding("f1", "j1", "same", "kept");
     finding("f2", "j2", "same", "pending");
     finding("f3", "j2", "other", "edited");
     finding("f4", "j2", "noise", "dropped");
-    // PR 8: a review that never finished counts as no review.
     job("j3", 8, "failed");
     finding("f5", "j3", "x", "kept");
     link(7, t(2));
@@ -768,7 +742,6 @@ fn a_reviewed_pull_request_carries_its_findings_and_an_unreviewed_one_none() {
             json!({ "repo": "acme/api", "number": 8, "state": "open" }),
         ]
     );
-    // A later review on PR 8 is a new event when Bridge next sees the PR.
     job("j4", 8, "posted");
     finding("f6", "j4", "y", "kept");
     link(8, t(4));
@@ -777,7 +750,6 @@ fn a_reviewed_pull_request_carries_its_findings_and_an_unreviewed_one_none() {
     assert_eq!(prs(&mac).len(), 3);
 }
 
-/// The person's directory: `owners` with the organization each belongs to.
 fn directory(mac: &Mac, owners: &[(&str, &str)]) {
     let rows: Vec<crate::cloud_sync::store::CloudOwnerRow> = owners
         .iter()
@@ -797,8 +769,6 @@ fn directory(mac: &Mac, owners: &[(&str, &str)]) {
     tx.commit().unwrap();
 }
 
-/// A memory packet that went to `session`, as its retrieval audit records it:
-/// `team` rules an admin set, then one of the person's own.
 fn packet_audit(mac: &Mac, id: &str, session: &str, team: usize, at: DateTime<Utc>) {
     let mut selected: Vec<Value> = (0..team)
         .map(|n| json!({ "id": format!("pbk_{n:03}"), "body": format!("Secret team body {n}"), "kind": "code_prefer", "reason": "your team's rule", "owner_id": "own_team" }))
@@ -835,8 +805,6 @@ fn a_packet_with_team_rules_sends_rule_delivered_at_level_two() {
 
 #[test]
 fn rule_delivered_names_only_this_organizations_rules_and_owners_still_in_the_directory() {
-    // Review of #1589: a person in two organizations got both's rules in one
-    // packet, and every id went to the managing organization's collector.
     let mac = Mac::managed(2);
     directory(&mac, &[("own_team", ORG), ("own_beta_team", "org_beta")]);
     mac.tick(None, t(0));
@@ -850,7 +818,6 @@ fn rule_delivered_names_only_this_organizations_rules_and_owners_still_in_the_di
            token_estimate, created_at, team_rules) VALUES ('audit-mixed', 'account:local', 'chat', 'h', 1, '[]', '[]', 10, ?1, ?2)",
         params![t(2).to_rfc3339(), Value::Array(rules).to_string()],
     );
-    // Only another organization's rules, or an owner since left: nothing to send.
     mac.sql(
         "INSERT INTO memory_retrieval_audits (id, scope_key, recipient_session_id, objective_hash, candidate_count, selected_ids, exclusions,
            token_estimate, created_at, team_rules) VALUES ('audit-theirs', 'account:local', 'chat', 'h', 1, '[]', '[]', 10, ?1, ?2)",
@@ -940,8 +907,6 @@ fn the_ledger_and_the_events_add_up_to_the_same_tokens_and_cost() {
     );
 }
 
-// Uploads.
-
 fn queued(mac: &Mac, n: usize) {
     mac.session("chat", "claude", Some(&mac.acme), t(1));
     for index in 0..n {
@@ -980,7 +945,6 @@ fn telemetry_off_clears_the_outbox_and_stops_until_the_policy_is_read_again() {
     assert_eq!(mac.count("telemetry_outbox"), 0);
     assert_eq!(mac.count("team_telemetry_entry_log"), 0, "nothing piles up while paused");
     assert_eq!(cloud.uploads(), 1, "nothing is sent while paused");
-    // The next sync pass reads the policy again: capture resumes from then.
     mac.policy(PERSON, 1, None, "read-2");
     mac.tick(Some(&cloud), t(8));
     queued_more(&mac, t(9));
@@ -1023,7 +987,6 @@ fn only_an_off_answer_reads_the_policy() {
         ("proxy 403", Some(Reply::Refuse(403, "forbidden"))),
         ("404", Some(Reply::Refuse(404, "not_found"))),
         ("401", Some(Reply::Refuse(401, "unauthorized"))),
-        // Registers the Mac through /v1/me, as before, and records nothing.
         ("device_not_registered", Some(Reply::Refuse(403, "device_not_registered"))),
     ];
     for (label, reply) in answers {
@@ -1042,7 +1005,6 @@ fn only_an_off_answer_reads_the_policy() {
         assert!(!mac.core.sync.take_woken(), "{label}: no sync pass for an upload");
     }
 
-    // Nobody answers at all.
     let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let nowhere = Config::parse(&format!("http://{}", closed.local_addr().unwrap())).unwrap();
     drop(closed);
@@ -1059,7 +1021,6 @@ fn only_an_off_answer_reads_the_policy() {
 
 #[test]
 fn an_early_read_happens_at_most_once_every_five_minutes() {
-    // The server's ingest says off while its /v1/me says on.
     let cloud = FakeIngest::start();
     cloud.me(1);
     let mac = Mac::managed(1);
@@ -1069,15 +1030,12 @@ fn an_early_read_happens_at_most_once_every_five_minutes() {
     assert_eq!(mac.tick(Some(&cloud), t(5)), Tick::Paused);
     assert_eq!(cloud.policy_reads(), 1);
     assert_ne!(mac.policy_read_at(), "read-1", "read again");
-    // It says on: capture resumes, and is refused again.
     assert!(matches!(mac.tick(Some(&cloud), t(6)), Tick::Capturing { .. }));
     queued_more(&mac, t(7));
     cloud.reply_next(Reply::Refuse(409, "telemetry_off"));
     assert_eq!(mac.tick(Some(&cloud), t(8)), Tick::Paused);
     assert_eq!(cloud.policy_reads(), 1, "no second read within five minutes of the first");
     assert_eq!(mac.tick(Some(&cloud), t(9)), Tick::Paused, "paused until the policy is read again");
-    // Sync's own pass reads it; five minutes after the first early read, a
-    // refusal may read again.
     mac.policy(PERSON, 1, None, "read-3");
     assert!(matches!(mac.tick(Some(&cloud), t(10)), Tick::Capturing { .. }));
     queued_more(&mac, t(11));
@@ -1110,7 +1068,6 @@ fn an_off_answer_for_an_old_capture_reads_nothing() {
     let current = mac.state().capture_id;
     let waiting = mac.count("telemetry_outbox");
     cloud.reply_next(Reply::Refuse(409, "telemetry_off"));
-    // The answer to an upload still out for a capture that has ended.
     let ended = upload::run(&upload::Upload {
         core: &mac.core,
         config: &cloud.config,
@@ -1171,8 +1128,6 @@ fn a_refused_batch_is_halved_until_only_the_event_at_fault_goes_and_a_too_large_
     let mac = Mac::managed(1);
     mac.tick(None, t(0));
     queued(&mac, 3);
-    // The server refuses the batch of 4 for one event, then its half, then
-    // that event alone: only it is dropped.
     for _ in 0..3 {
         cloud.reply_next(Reply::Refuse(400, "bad_request"));
     }
@@ -1236,14 +1191,12 @@ fn a_server_failure_keeps_the_rows_and_backs_off() {
     assert!(state.next_upload_at.unwrap() > Utc::now());
     let attempts: i64 = mac.core.db.lock().unwrap().query_row("SELECT MIN(attempt_count) FROM telemetry_outbox", [], |row| row.get(0)).unwrap();
     assert_eq!(attempts, 1);
-    // Still waiting out the backoff: no request.
     mac.tick(Some(&cloud), Utc::now());
     assert_eq!(cloud.requests(), 1);
 }
 
 #[test]
 fn a_busy_cloud_holds_the_batch_for_its_retry_after_and_says_it_is_busy() {
-    // Retry-After as given, none (30 s), and one past the cap (10 min).
     for (retry_after, waits) in [(Some(42), 42), (None, 30), (Some(3600), 600)] {
         let cloud = FakeIngest::start();
         let mac = Mac::managed(1);
@@ -1270,7 +1223,6 @@ fn a_batch_cloud_does_not_answer_in_time_goes_again_at_half_the_size() {
     let mac = Mac::managed(1);
     mac.tick(None, t(0));
     queued(&mac, 3);
-    // Stored, but answered after the Mac's timeout.
     cloud.reply_next(Reply::Slow(Duration::from_secs(5)));
     let ended = mac.tick(Some(&cloud), t(5));
     assert!(matches!(ended, Tick::Capturing { uploaded: Some(upload::Ended::Done { sent: 4 }), .. }), "{ended:?}");
@@ -1390,8 +1342,6 @@ fn my_usage_links_to_the_organization_that_records_the_person() {
     }
 }
 
-// The review of #1451.
-
 #[test]
 fn two_macs_whose_rows_share_local_ids_never_share_an_event_id() {
     let cloud = FakeIngest::start();
@@ -1416,8 +1366,6 @@ fn two_macs_whose_rows_share_local_ids_never_share_an_event_id() {
         mac.tick(Some(&cloud), t(62));
         assert_eq!(mac.count("telemetry_outbox"), 0);
     }
-    // Same ledger ids, entry ids, session ids and active minutes on both:
-    // a start, two turns, a prompt and two minutes each.
     assert_eq!(sent, 2 * 6);
     assert_eq!(i64::try_from(cloud.state.lock().unwrap().stored.len()).unwrap(), sent, "every event of both people is stored");
 }
@@ -1439,8 +1387,6 @@ fn nothing_done_while_signed_out_is_sent_after_signing_back_in() {
     assert_eq!(kinds(&events), ["turn.usage"], "only what came after the new capture");
     assert!(!serde_json::to_string(&events).unwrap().contains("PERSONAL"));
 
-    // Signed out without the sign-out call (the row just went): the next
-    // tick forgets everything too.
     mac.sql("DELETE FROM bridge_account", []);
     assert_eq!(mac.tick(None, t(6)), Tick::Off);
     for table in ["telemetry_outbox", "team_telemetry_cursors", "team_telemetry_state", "team_telemetry_entry_log"] {
@@ -1453,7 +1399,6 @@ fn a_second_person_never_inherits_or_leaves_behind_a_capture() {
     let mac = Mac::managed(3);
     mac.tick(None, t(0));
     let first = mac.state().capture_since;
-    // Ben signs in over Ada without a sign-out and works.
     mac.sign_in("user_ben");
     mac.policy("user_ben", 1, None, "read-1");
     mac.tick(None, t(5));
@@ -1461,7 +1406,6 @@ fn a_second_person_never_inherits_or_leaves_behind_a_capture() {
     mac.entry("bens", "user.message", json!({ "text": "BEN's prompt" }), t(6));
     mac.tick(None, t(7));
     assert_eq!(mac.core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM team_telemetry_state WHERE person_id = ?1", [PERSON], |row| row.get::<_, i64>(0)).unwrap(), 0);
-    // Ada comes back: a new capture from now, nothing of Ben's.
     mac.sign_in(PERSON);
     mac.tick(None, t(10));
     assert!(mac.state().capture_since > first);
@@ -1566,7 +1510,6 @@ fn deleting_the_newest_entries_never_hides_the_next_ones() {
     }
     mac.tick(None, t(2));
     assert_eq!(of_kind(&mac.outbox(), "prompt").len(), 5);
-    // Archiving the worktree deletes its entries, the newest in the table.
     mac.sql("DELETE FROM session_entries WHERE session_id = 'old'", []);
     mac.session("next", "claude", Some(&mac.acme), t(3));
     for n in 0..3 {
@@ -1580,8 +1523,6 @@ fn deleting_the_newest_entries_never_hides_the_next_ones() {
     assert_eq!(mac.count("team_telemetry_entry_log"), 0, "read log rows go");
 }
 
-/// A Claude Code transcript with one turn on each model, written where the
-/// importer looks, after the capture started.
 fn transcript_turns(dir: &Path, models: &[&str]) -> crate::usage_import::SourceEnv {
     let project = dir.join("claude/projects/proj");
     std::fs::create_dir_all(&project).unwrap();
@@ -1616,7 +1557,6 @@ fn transcript_turns(dir: &Path, models: &[&str]) -> crate::usage_import::SourceE
 fn a_turn_from_a_transcript_goes_at_list_price_whatever_the_persons_own_rates() {
     let mac = Mac::managed(1);
     mac.tick(None, t(0));
-    // The person priced this model themselves; their organization still sees list price.
     crate::usage_pricing::set_price_override(&mac.core.db.lock().unwrap(), "claude-sonnet-5", 1, 1, Some(1), Some(1)).unwrap();
     let transcripts = tempfile::tempdir().unwrap();
     let env = transcript_turns(transcripts.path(), &["claude-sonnet-5", "claude-not-a-real-model"]);
@@ -1625,7 +1565,6 @@ fn a_turn_from_a_transcript_goes_at_list_price_whatever_the_persons_own_rates() 
     let turns: Vec<Value> = mac.outbox().into_iter().filter(|event| event["kind"] == "turn.usage" && event["origin"] == "import").collect();
     assert_eq!(turns.len(), 2);
     let priced = turns.iter().find(|event| event["model"] == "claude-sonnet-5").unwrap();
-    // 10 input at $2/M, 100 cache writes at $2.50/M, 1,000 cache reads at $0.20/M, 50 output at $10/M.
     assert_eq!(priced["cost"], json!({ "estimated_microusd": 970, "price_source": "model_priced" }));
     let unknown = turns.iter().find(|event| event["model"] == "claude-not-a-real-model").unwrap();
     assert!(unknown.get("cost").is_none(), "no rate, no price: {unknown}");
@@ -1682,19 +1621,13 @@ fn the_transcript_scan_never_holds_the_database_long() {
     let longest = waiter.join().unwrap();
     eprintln!("scan imported {imported} in {took:?}; longest wait for the database {longest:?}");
     assert_eq!(imported, 10_000);
-    // Against the scan's own time, so a loaded machine does not fail it: one
-    // lock held for the whole scan would make a writer wait about all of it.
     assert!(longest < took / 4, "a writer waited {longest:?} of a {took:?} scan");
 }
-
-// The second review of #1451.
 
 #[test]
 fn a_capture_covers_everything_after_its_start_however_long_its_first_read_waits() {
     let mac = Mac::managed(4);
     {
-        // A tick starts the capture, then scans the transcript backlog
-        // before it first reads any source.
         let db = mac.core.db.lock().unwrap();
         let telemetry = effective_telemetry_in(&db).unwrap();
         assert!(begin_capture(&db, PERSON, &telemetry, t(0)).unwrap());
@@ -1714,12 +1647,10 @@ fn a_capture_covers_everything_after_its_start_however_long_its_first_read_waits
 #[test]
 fn signing_in_starts_the_capture_at_once_when_the_organization_already_records_them() {
     let mac = Mac::new();
-    // A guest: nothing starts, nothing is written.
     mac.sign_in(PERSON);
     assert!(!begin_on_sign_in(&mac.core, &mac.core.db.lock().unwrap(), t(0)).unwrap());
     assert_eq!(mac.count("team_telemetry_state"), 0);
     assert!(!mac.core.team_telemetry.signal().woken);
-    // Managed at level 3 here when they last signed in.
     mac.policy(PERSON, 3, None, "read-1");
     assert!(begin_on_sign_in(&mac.core, &mac.core.db.lock().unwrap(), t(1)).unwrap());
     assert!(mac.core.team_telemetry.signal().woken, "the collector reads it now, not after its idle wait");
@@ -1737,7 +1668,6 @@ fn a_tick_that_raced_a_sign_out_never_revives_its_capture() {
     let capture = mac.state().capture_id;
     let telemetry = effective_telemetry_in(&mac.core.db.lock().unwrap()).unwrap();
     crate::bridge_account::clear_user(&mac.core.db.lock().unwrap()).unwrap();
-    // The tick read the policy and a batch before the sign-out, and writes after it.
     let db = mac.core.db.lock().unwrap();
     assert!(!begin_capture(&db, PERSON, &telemetry, t(1)).unwrap(), "not signed in");
     let built = outbox::Built { event: super::event::Event::new(Kind::TurnUsage, "ledger:1", t(1)), sanitized: false };
@@ -1764,11 +1694,8 @@ fn absolute_paths_leave_in_no_shape_the_review_found() {
         ("open /Volumes/Client\\ Share/acme-merger/term-sheet.pdf", "open …/term-sheet.pdf"),
         ("in /Users/Shared/My Client Files/acme/a.pdf", "in …/a.pdf"),
         ("cat: /Volumes/Google Drive/acme/x.csv: No such file", "cat: …/x.csv: No such file"),
-        // Left alone: URLs, relative paths, prose and arithmetic.
         ("docs at https://example.com/a/b and http://localhost:8080/api/v1", "docs at https://example.com/a/b and http://localhost:8080/api/v1"),
         ("edit src/main.rs and ./tests/a.rs, 3/4 done, and/or later", "edit src/main.rs and ./tests/a.rs, 3/4 done, and/or later"),
-        // A spaced word may be prose: it goes with the path rather than
-        // leave a path behind.
         ("I edited /tmp/a/b and then src/c.rs", "I edited …/c.rs"),
         ("open /Volumes/client share/acme-merger/term-sheet.pdf now", "open …/term-sheet.pdf now"),
         ("open /Volumes/Client and Co/acme-merger/deck.pdf now", "open …/deck.pdf now"),
@@ -1792,7 +1719,6 @@ fn signing_out_sends_what_was_captured_first_within_its_budget() {
     mac.session("chat", "claude", Some(&mac.acme), t(1));
     mac.turn("chat", "claude", t(1), 7, None, None);
     mac.entry("chat", "user.message", json!({ "text": "TAIL-4410" }), t(1));
-    // An earlier upload failed: the next would wait half an hour.
     mac.sql("UPDATE team_telemetry_state SET next_upload_at = ?1", [super::event::wire_time(Utc::now() + chrono::Duration::minutes(30))]);
     assert_eq!(super::flush(&mac.core, Some(&cloud.config), &mac.auth, Duration::from_secs(2)).unwrap(), None, "the quit flush waits");
     let flushed = super::flush_signing_out(&mac.core, Some(&cloud.config), &mac.auth, Duration::from_secs(2), t(2)).unwrap();
@@ -1801,7 +1727,6 @@ fn signing_out_sends_what_was_captured_first_within_its_budget() {
     let sent = serde_json::to_string(&cloud.state.lock().unwrap().batches).unwrap();
     assert!(sent.contains("TAIL-4410"), "{sent}");
 
-    // A server that hangs never holds the sign-out past the budget.
     let slow = FakeIngest::start();
     let mac = Mac::managed(3);
     mac.tick(None, t(0));
@@ -1825,9 +1750,6 @@ fn a_crashed_workflow_step_sends_the_spend_its_progress_rows_kept() {
     let progress = |output: i64, at: DateTime<Utc>| {
         let data = json!({ "messageId": "m1", "requestId": "workflow-progress", "model": "claude-sonnet-5-5", "usage": { "input_tokens": 5, "output_tokens": output } });
         crate::workflow_run::record_claude_usage(&mac.core.db.lock().unwrap(), "step", Some("turn-1"), &data, true).unwrap();
-        // The ledger stamps the wall clock, but these passes run on `t()`. A
-        // row a day ahead of the pass is dropped as a bad clock, so the test
-        // would start failing 23 hours after `t(0)`.
         mac.sql("UPDATE usage_ledger SET created_at = ?1 WHERE session_id = 'step'", [at.to_rfc3339()]);
     };
     let turns = |mac: &Mac| of_kind(&mac.outbox(), "turn.usage").into_iter().map(|event| event["tokens"]["output"].clone()).collect::<Vec<_>>();
@@ -1836,7 +1758,6 @@ fn a_crashed_workflow_step_sends_the_spend_its_progress_rows_kept() {
     progress(60, t(3));
     mac.tick(None, t(3));
     assert!(turns(&mac).is_empty(), "nothing while the step runs");
-    // The step crashes: its result reports zeroes and keeps the progress row.
     let zero = json!({ "usage": { "input_tokens": 0, "output_tokens": 0 }, "totalCostUsd": 0 });
     assert!(!crate::workflow_run::record_claude_usage(&mac.core.db.lock().unwrap(), "step", Some("turn-1"), &zero, false).unwrap());
     mac.sql("UPDATE sessions SET status = 'failed', active_turn_id = NULL WHERE id = 'step'", []);
@@ -1866,8 +1787,6 @@ fn an_acp_tool_is_sent_under_its_protocol_kind_never_its_title() {
     assert!(!serde_json::to_string(&events).unwrap().contains("rm -rf"));
 }
 
-// The third review of #1451.
-
 #[test]
 fn a_batch_carries_at_most_64_long_texts_as_the_server_takes() {
     let cloud = FakeIngest::start();
@@ -1887,7 +1806,6 @@ fn a_batch_carries_at_most_64_long_texts_as_the_server_takes() {
 
 #[test]
 fn raising_the_level_or_widening_the_scope_never_reaches_back() {
-    // 1 to 4: nothing from level 1's time is read at level 4.
     let mac = Mac::managed(1);
     mac.tick(None, t(0));
     mac.session("chat", "claude", Some(&mac.acme), t(1));
@@ -1908,7 +1826,6 @@ fn raising_the_level_or_widening_the_scope_never_reaches_back() {
     assert_eq!(of_kind(&events, "prompt").iter().map(|event| event["text"].clone()).collect::<Vec<_>>(), [json!("after the raise")]);
     assert!(of_kind(&events, "reply").is_empty() && of_kind(&events, "pr.linked").is_empty());
 
-    // 2 to 3: what level 2 allowed then still goes; the prompt from then does not.
     let mac = Mac::managed(2);
     mac.tick(None, t(0));
     mac.session("chat", "claude", Some(&mac.acme), t(1));
@@ -1920,7 +1837,6 @@ fn raising_the_level_or_widening_the_scope_never_reaches_back() {
     assert_eq!(of_kind(&events, "tool.completed").len(), 1);
     assert!(of_kind(&events, "prompt").is_empty());
 
-    // A wider scope: a repository that came into scope sends only what follows.
     let mac = Mac::managed(2);
     mac.policy(PERSON, 2, Some(&["other/*"]), "read-1");
     mac.tick(None, t(0));
@@ -1941,7 +1857,6 @@ fn work_done_while_paused_never_leaves_whichever_upload_heard_it() {
     mac.tick(None, t(0));
     queued(&mac, 1);
     mac.tick(None, t(2));
-    // The quit flush is the one that hears it.
     cloud.reply_next(Reply::Refuse(409, "telemetry_off"));
     assert_eq!(super::flush(&mac.core, Some(&cloud.config), &mac.auth, Duration::from_secs(2)).unwrap(), Some(upload::Ended::Paused));
     assert_eq!(mac.count("team_telemetry_cursors"), 0);
@@ -1950,7 +1865,6 @@ fn work_done_while_paused_never_leaves_whichever_upload_heard_it() {
     mac.entry("chat", "user.message", json!({ "text": "PAUSED-WORK" }), t(3));
     mac.sql("INSERT INTO human_activity_chats (minute, session_id) VALUES (?1, 'chat')", [t(10).timestamp() / 60]);
     assert_eq!(mac.tick(None, t(15)), Tick::Paused);
-    // The policy is read again: capture starts over from then.
     mac.policy(PERSON, 3, None, "read-2");
     mac.tick(None, t(20));
     assert_eq!(mac.state().capture_since, t(20));
@@ -1973,7 +1887,6 @@ fn an_answer_for_an_old_capture_never_touches_the_next_ones_rows() {
         let mut statement = db.prepare("SELECT event_id, id FROM telemetry_outbox ORDER BY id").unwrap();
         statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))).unwrap().map(Result::unwrap).unzip()
     };
-    // Signed out mid-upload; the same person signs back in and works.
     crate::bridge_account::clear_user(&mac.core.db.lock().unwrap()).unwrap();
     mac.sign_in(PERSON);
     mac.tick(None, t(3));
@@ -1986,7 +1899,6 @@ fn an_answer_for_an_old_capture_never_touches_the_next_ones_rows() {
         statement.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
     };
     assert_eq!(new_rows, old_rows, "SQLite gave the new rows the old ids");
-    // The old upload's answers land now.
     let db = mac.core.db.lock().unwrap();
     assert_eq!(outbox::delete(&db, &old_ids).unwrap(), 0);
     assert!(!outbox::pause(&db, PERSON, &old, "read-1", t(60)).unwrap());
@@ -2013,7 +1925,6 @@ fn a_field_the_server_would_refuse_is_left_out_not_sent() {
     assert!(pr.conformed(t(0)).is_none(), "a pull request numbered 0 is not one");
     assert!(Event::new(Kind::TurnUsage, "k", t(0) + chrono::Duration::days(2)).conformed(t(0)).is_none());
 
-    // Through the collector, the turn still goes.
     let cloud = FakeIngest::start();
     let mac = Mac::managed(1);
     mac.tick(None, t(0));
@@ -2031,7 +1942,6 @@ fn a_terminal_session_found_by_a_later_scan_still_starts() {
     mac.tick(None, t(0));
     mac.imported("codex-later", "codex", t(5), 3);
     mac.tick(None, t(6));
-    // A later scan finds a session that started earlier.
     mac.imported("claude-earlier", "claude", t(1), 4);
     mac.tick(None, t(7));
     let events = mac.outbox();
@@ -2046,7 +1956,6 @@ fn setup_account_telemetry() -> (Mac, tempfile::TempDir, crate::provider_account
     let home = tempfile::tempdir().unwrap();
     let personal_dir = home.path().join(".claude_personal");
     std::fs::create_dir_all(&personal_dir).unwrap();
-    // Deliberately swapped emails relative to the labels.
     std::fs::write(home.path().join(".claude.json"), r#"{"oauthAccount":{"emailAddress":"Personal@Example.com"}}"#).unwrap();
     std::fs::write(personal_dir.join(".claude.json"), r#"{"oauthAccount":{"emailAddress":"work@rimo.app"}}"#).unwrap();
     let host = crate::provider_accounts::HostHomes {
@@ -2096,7 +2005,6 @@ fn telemetry_attributes_turns_per_account() {
     let id_acp = mac.turn("chat-acp", "acme-acp", t(6), 8, None, None);
     mac.sql("UPDATE usage_ledger SET account = 'team' WHERE id = ?1", [id_acp]);
 
-    // Store cached account email fallback for acme-acp:account:team.
     let acp_cache = serde_json::to_string(&crate::usage_overview::CachedProvider {
         usage: Some(crate::provider_usage::AccountUsage { account: Some("team@acme.dev".into()), observed_at: t(6).timestamp(), ..Default::default() }),
         error: None,
@@ -2187,9 +2095,6 @@ fn telemetry_attributes_quotas_per_account() {
     );
 }
 
-
-// Budgets (#1434).
-
 fn budget_answer(budgets: Value) -> Value {
     json!({ "month": "2026-12", "budgets": budgets })
 }
@@ -2221,7 +2126,6 @@ fn the_budget_is_read_with_an_upload_and_shown_from_80_percent() {
         },
         "the budget closest to its limit"
     );
-    // Below 80% there is nothing to say.
     cloud.budget(budget_answer(json!([budget_item("org", "Acme", 79, "ok")])));
     mac.tick(Some(&cloud), t(20));
     assert_eq!(cloud.budget_reads(), 2);
@@ -2244,7 +2148,6 @@ fn the_budget_is_read_at_most_every_15_minutes_and_a_failed_read_keeps_the_last(
     assert_eq!((budget.name.as_str(), budget.percent), ("Platform", 85));
     mac.tick(Some(&cloud), t(20));
     assert_eq!(cloud.budget_reads(), 2, "a failed read waits 15 minutes too");
-    // A body that does not read as an answer is not stored.
     cloud.budget(json!({ "budgets": "no" }));
     mac.tick(Some(&cloud), t(32));
     assert_eq!(cloud.budget_reads(), 3);
@@ -2256,7 +2159,6 @@ fn a_percent_past_u32_still_loads_the_other_budgets() {
     let cloud = FakeIngest::start();
     let mac = Mac::managed(1);
     mac.tick(None, t(0));
-    // A $0.000001 budget with $51 spent, and a fractional percent.
     let mut over = budget_item("person", "Ada", 0, "over");
     over["percent"] = json!(5_100_000_000_u64);
     let mut warning = budget_item("team", "Platform", 0, "warning");

@@ -65,14 +65,12 @@ it("holds backup mode as a draft until a backup is chosen, then saves model and 
   await press("When a usage limit stops a chat", "Backup model");
   expect(save).not.toHaveBeenCalled();
   expect(host.textContent).toContain("Choose a backup model to turn this on.");
-  // Unavailable harnesses are not offered.
   expect(await options("Backup model")).toEqual(["Claude · Opus", "Claude · Sonnet", "Codex · GPT-5.5"]);
   await choose("Backup model", "Codex · GPT-5.5");
   expect(save).toHaveBeenLastCalledWith({ mode: "backup", backup: { harness: "codex", model: "gpt-5.5", effort: null } });
   expect(await options("Backup effort")).toEqual(["Model default", "medium", "xhigh"]);
   await choose("Backup effort", "xhigh");
   expect(save).toHaveBeenLastCalledWith({ mode: "backup", backup: { harness: "codex", model: "gpt-5.5", effort: "xhigh" } });
-  // The effort row confirms its own save, like every other control here.
   const effortRow = host.querySelector<HTMLButtonElement>('[aria-label="Backup effort"]')!.closest("[data-settings-row]")!;
   expect(effortRow.textContent).toContain("Saved");
 });

@@ -2,10 +2,6 @@ import { Keyboard } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogPanel, DialogTitle } from "@/components/ui/dialog";
 import { formatChord, SHORTCUT_GROUPS, shortcutsInGroup, type Shortcut } from "../keymap";
 
-// The cheatsheet is rendered from the keymap, never from a second list. A
-// shortcut that exists but is not written down here would mean the table and
-// the sheet had drifted, which is the thing the table exists to prevent.
-
 function Chord({ shortcut }: { shortcut: Shortcut }) {
   return <kbd className="shrink-0 rounded-md border border-border bg-muted px-1.5 py-0.5 font-mono text-caption font-medium text-foreground">
     {formatChord(shortcut)}

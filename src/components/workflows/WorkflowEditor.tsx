@@ -33,7 +33,6 @@ const EVENT_CHOICES: ChoiceOption[] = EVENT_APPS.flatMap(app => EVENT_OPTIONS.fi
 
 export type EditorSubmit = { definition: WorkflowDefinition; approve: boolean; dryRun: boolean; event?: WorkflowEventSample | null };
 
-/** The event trigger the editor's fields describe. */
 export function composeEventTrigger(fields: { event: WorkflowEventKind; repo: string; channel: string; from: string; collect: boolean; batchCron: string | null; timezone: string }): WorkflowTrigger {
   const filters = eventFilters(fields.event);
   const text = (value: string) => value.trim() || null;
@@ -47,8 +46,6 @@ export function composeEventTrigger(fields: { event: WorkflowEventKind; repo: st
   };
 }
 
-/** "Would have run 4 times in the last 7 days." In batch mode the count is of
- * events, which are collected into one run per slot, not of runs. */
 export function previewSentence(preview: WorkflowTriggerPreview, collected = false): string {
   if (!preview.supported) return preview.reason ?? "Bridge cannot read this yet.";
   const atLeast = preview.note?.startsWith("At least") ? "at least " : "";
@@ -62,7 +59,6 @@ export function previewSentence(preview: WorkflowTriggerPreview, collected = fal
   return preview.matches === 0 ? `Would not have run ${days}.` : `Would have run ${times} ${days}.`;
 }
 
-/** The batch schedules the editor offers; a saved one keeps its own. */
 type BatchPreset = "daily" | "weekdays" | "weekly" | "hourly" | "custom";
 const BATCH_OPTIONS: Array<{ value: BatchPreset; label: string }> = [
   { value: "daily", label: "every day" },
@@ -92,39 +88,30 @@ function emptyDefinition(options: WorkflowOptions | null): WorkflowDefinition {
   };
 }
 
-/** Why a harness cannot run this shape of workflow, or null. */
 export function harnessRefusal(options: WorkflowOptions | null, harnessId: string, definition: Pick<WorkflowDefinition, "files" | "grants">): string | null {
   const harness = options?.harnesses.find(candidate => candidate.id === harnessId);
   if (!harness) return "not registered";
   const needsConnectorAuthority = (definition.grants ?? []).length > 0 || definition.files === "none";
   if (needsConnectorAuthority && !harness.connectorsAllowed) return harness.connectorsReason ?? "cannot limit a run to single connector tools";
-  // Core refuses worktree jobs by the same gate as connectors: a worktree run
-  // must still be kept from every connector. Its reason says why.
   if (definition.files === "worktree" && !harness.worktreeAllowed) return harness.connectorsReason ?? "cannot run worktree jobs";
   return null;
 }
 
-/** The most steps one workflow runs; the daemon holds the same limit. */
 export const MAX_STEPS = 5;
 
-/** The granted servers step `index` uses: its own list, or every grant. */
 export function stepServers(definition: WorkflowDefinition, index: number): string[] {
   return definition.steps[index]?.servers ?? (definition.grants ?? []).map(grant => grant.server);
 }
 
-/** Which files step `index` works on: its own choice, or the workflow's. */
 export function stepFiles(definition: WorkflowDefinition, index: number): WorkflowFiles {
   return definition.steps[index]?.files ?? definition.files;
 }
 
-/** Why `harnessId` cannot run step `index` as it is set up, or null. */
 export function stepRefusal(options: WorkflowOptions | null, definition: WorkflowDefinition, index: number, harnessId = definition.steps[index]?.harness ?? ""): string | null {
   const servers = stepServers(definition, index);
   return harnessRefusal(options, harnessId, { files: stepFiles(definition, index), grants: (definition.grants ?? []).filter(grant => servers.includes(grant.server)) });
 }
 
-/** What the steps' shares of connectors and files leave wrong, or null. One
- * step is checked too, as the daemon checks it. */
 export function stepsProblem(definition: WorkflowDefinition): string | null {
   const indexes = definition.steps.map((_, index) => index);
   const used = new Set(indexes.flatMap(index => stepServers(definition, index)));
@@ -136,15 +123,8 @@ export function stepsProblem(definition: WorkflowDefinition): string | null {
   return null;
 }
 
-/** A connector's name inside `mcp__<server>__<tool>`. */
 const wireServerName = (server: string) => server.replace(/[^A-Za-z0-9_-]/g, "_");
 
-/**
- * The workflow left with its first step alone. That step keeps exactly what
- * it had, with no settings of its own, since one step has no controls for
- * them: in the worktree, the worktree and no connectors; otherwise the grants
- * it used and their always-allowed tools.
- */
 export function asOneStep(definition: WorkflowDefinition): WorkflowDefinition {
   const files = stepFiles(definition, 0);
   const servers = files === "worktree" ? [] : stepServers(definition, 0);
@@ -154,13 +134,11 @@ export function asOneStep(definition: WorkflowDefinition): WorkflowDefinition {
   return { ...definition, files, grants, alwaysAllow, steps: [{ ...definition.steps[0], servers: null, files: null }] };
 }
 
-/** A new step: Claude when it may run one, with nothing granted yet. */
 function newStep(options: WorkflowOptions | null): WorkflowStep {
   const agent = options?.harnesses.find(harness => harness.id === "claude" && harness.connectorsAllowed) ?? options?.harnesses.find(harness => harness.connectorsAllowed);
   return { harness: agent?.id ?? "claude", model: agent?.defaultModel ?? agent?.models[0]?.id ?? "", instructions: "", servers: [], files: "none" };
 }
 
-/** Which of the granted connectors a step uses, and whether it works in the worktree. */
 function StepShare({ definition, index, onChange }: { definition: WorkflowDefinition; index: number; onChange: (change: Partial<WorkflowStep>) => void }) {
   const label = `Step ${index + 1}`;
   const servers = stepServers(definition, index);
@@ -181,19 +159,16 @@ function StepShare({ definition, index, onChange }: { definition: WorkflowDefini
   </div>;
 }
 
-/** What a step with an action writes, in place of its instructions. */
 export function actionText(action: WorkflowStepAction): string {
   if (action.scope.kind === "org") return "Writes the organization insight for the last 7 days and sends it to the organization's digest channels. It takes no instructions.";
   return `Writes ${action.scope.kind === "team" ? "the team's" : "the person's"} insight for the last 7 days. It takes no instructions.`;
 }
 
-/** A step's instructions box, or what its action writes. */
 function StepWork({ step, label, ariaLabel, onChange }: { step: WorkflowStep; label: string; ariaLabel: string; onChange: (change: Partial<WorkflowStep>) => void }) {
   if (step.action) return <div className={FIELD}>{label}<p data-action className="mt-1 text-ui text-foreground">{actionText(step.action)}</p></div>;
   return <label className={FIELD}>{label}<Textarea aria-label={ariaLabel} className="mt-1" value={step.instructions} onChange={event => onChange({ instructions: event.target.value })}/></label>;
 }
 
-/** Step 2 and later: its own agent, model, instructions and share. */
 function StepCard({ definition, index, options, onChange, onRemove }: { definition: WorkflowDefinition; index: number; options: WorkflowOptions | null; onChange: (change: Partial<WorkflowStep>) => void; onRemove: () => void }) {
   const step = definition.steps[index];
   const label = `Step ${index + 1}`;
@@ -230,11 +205,8 @@ function StepCard({ definition, index, options, onChange, onRemove }: { definiti
 
 export function WorkflowEditor({ open, workflow, initial, notes = [], options, projects, busy, error, onCancel, onSubmit, onRefreshConnectors, refreshing = false }: {
   open: boolean;
-  /** The workflow being edited, or null to create one. */
   workflow: Workflow | null;
-  /** A draft to start from (P1.5), when not editing. */
   initial?: WorkflowDefinition | null;
-  /** What drafting could not do, shown above the form. */
   notes?: string[];
   options: WorkflowOptions | null;
   projects: Project[];
@@ -242,7 +214,6 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
   error: string | null;
   onCancel: () => void;
   onSubmit: (submit: EditorSubmit) => void;
-  /** Ask Claude afresh which connectors it has. */
   onRefreshConnectors?: () => void;
   refreshing?: boolean;
 }) {
@@ -260,15 +231,11 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
   const [channel, setChannel] = useState(startEvent?.channel ?? "");
   const [from, setFrom] = useState(startEvent?.from ?? "");
   const [collect, setCollect] = useState(Boolean(startEvent?.batch));
-  // A saved batch keeps its own schedule until the person changes it (R10).
   const [batchPreset, setBatchPreset] = useState<BatchPreset>(batchPresetFor(startEvent?.batch?.cron));
-  // A preview belongs to the trigger it answered (R11).
   const [preview, setPreview] = useState<{ key: string; result: WorkflowTriggerPreview } | null>(null);
   const step = definition.steps[0];
   const grants = definition.grants ?? [];
   const multi = definition.steps.length > 1;
-  // A workflow that writes an organization insight grants no connectors and
-  // uses no files; saving refuses both, so neither is offered.
   const writesInsight = definition.steps.some(candidate => candidate.action);
   const harness = options?.harnesses.find(candidate => candidate.id === step.harness);
   const update = (change: Partial<WorkflowDefinition>) => setDefinition(current => ({ ...current, ...change }));
@@ -289,7 +256,6 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
     return { ...definition, name: definition.name.trim(), trigger: cron === null ? { kind: "manual" } : { kind: "schedule", cron, timezone } };
   }, [definition, preset, time, weekday, custom, timezone, eventKind, repo, channel, from, collect, batchPreset]);
 
-  // What this trigger would have done last week, refreshed as it is edited.
   const triggerKey = JSON.stringify(composed.trigger);
   const previewable = open && composed.trigger.kind === "event";
   const [previewing, setPreviewing] = useState(previewable);
@@ -311,13 +277,10 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, triggerKey]);
 
-  // Options can arrive after the editor opened (a cold start): take their
-  // default model instead of keeping an empty one the select would hide.
   useEffect(() => {
     if (!options || step.model.trim()) return;
     const candidate = options.harnesses.find(entry => entry.id === step.harness);
     const model = candidate?.defaultModel ?? candidate?.models[0]?.id;
-    // A model chosen here makes the next pass a no-op, so this settles at once.
     // oxlint-disable-next-line react/set-state-in-effect -- fills a model only while the step has none
     if (model) updateStepAt(0, { model });
   }, [options, step.harness, step.model]);
@@ -325,7 +288,6 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
   const grantFor = (server: string): WorkflowGrant | undefined => grants.find(grant => grant.server === server);
   const setGrant = (server: string, next: WorkflowGrant | null) => {
     const rest = grants.filter(grant => grant.server !== server);
-    // A connector that is no longer granted leaves every step that used it.
     setDefinition(current => ({
       ...current,
       grants: next ? [...rest, next] : rest,
@@ -335,18 +297,13 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
   const refusal = stepRefusal(options, composed, 0);
   const anyRefused = composed.steps.some((_, index) => stepRefusal(options, composed, index) !== null);
   const problem = stepsProblem(composed);
-  // A filter the event cannot run without: a GitHub repository, a Notion database.
   const filters = eventFilters(eventKind);
   const missingRepo = composed.trigger.kind === "event" && Boolean(filters.repo?.required) && !composed.trigger.repo;
   const missingChannel = composed.trigger.kind === "event" && Boolean(filters.channel?.required) && !composed.trigger.channel;
-  // An action step has no instructions by design.
   const stepsFilled = composed.steps.every(entry => (entry.action != null || entry.instructions.trim().length > 0) && entry.model.trim().length > 0);
   const ready = composed.name.length > 0 && stepsFilled && !anyRefused && !problem && !missingRepo && !missingChannel;
-  // Only the preview of the trigger as it is now: an older one's sample may be
-  // another event entirely.
   const shown = preview?.key === triggerKey ? preview.result : null;
   const previewPending = composed.trigger.kind === "event" && !shown;
-  // An event workflow's dry run is tried on the newest real event, when there is one.
   const tryOn = composed.trigger.kind === "event" ? shown?.samples[0] ?? null : null;
 
   return <Dialog open={open} onOpenChange={next => { if (!next && !busy) onCancel(); }}>
@@ -438,8 +395,6 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
         {writesInsight && <p className="text-meta text-muted-foreground">A workflow that writes an organization insight uses no connectors and no project files.</p>}
         {definition.projectId && !writesInsight && <label className="flex items-center gap-2 text-meta text-muted-foreground">
           <Checkbox aria-label="Work in a worktree" checked={definition.files === "worktree"} onCheckedChange={on => {
-            // One step: the worktree replaces connectors. Several: each step
-            // chooses, and the ones in the worktree use no connectors.
             if (!multi) update({ files: on ? "worktree" : "none", grants: on ? [] : grants });
             else setDefinition(current => ({
               ...current,

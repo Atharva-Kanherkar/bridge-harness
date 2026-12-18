@@ -1,5 +1,3 @@
-//! The devices this core has open, for the pane and for agents alike.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -11,7 +9,6 @@ use super::android::{apps, boot, input as adb_input, inventory, logcat, ui_tree}
 use super::scrcpy::{input, server, session::Session};
 use super::{stream, Device, DeviceError, DeviceErrorCode, Point, Result, ScreenSize};
 
-/// How long an unwatched device keeps streaming after its last use.
 const IDLE_LIMIT: Duration = Duration::from_secs(300);
 const KEPT_SCREENSHOTS: usize = 20;
 
@@ -19,12 +16,9 @@ pub struct Devices {
     runner: Arc<dyn Runner>,
     data_dir: PathBuf,
     sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
-    /// One boot or start at a time per device: a second launch of a booting
-    /// AVD exits on its lock.
     opening: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
-/// An open device and where its video is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenDevice {
     pub serial: String,
@@ -44,7 +38,6 @@ impl Devices {
         inventory::list(&*self.runner, &sdk::discover()?)
     }
 
-    /// Boot if needed, start the stream if needed, and offer one viewer its video.
     pub fn open(&self, device: &str) -> Result<OpenDevice> {
         let session = self.session(device)?;
         let (runner, sdk) = (self.runner.clone(), sdk::discover()?);
@@ -55,7 +48,6 @@ impl Devices {
         Ok(OpenDevice { serial: session.serial().to_owned(), stream_url: stream::offer(session, turn)? })
     }
 
-    /// The live session of `device`, booting and starting it when needed.
     pub fn session(&self, device: &str) -> Result<Arc<Session>> {
         if let Some(session) = self.live(device) {
             return Ok(session);
@@ -64,7 +56,6 @@ impl Devices {
         let _one = lock(&gate);
         let sdk = sdk::discover()?;
         let serial = boot::ensure_booted(&*self.runner, &sdk, device, &boot::launch_emulator, boot::BOOT_TIMEOUT, boot::POLL_INTERVAL)?;
-        // An AVD name and its serial are two names for one device.
         let gate = if serial == device { None } else { Some(lock(&self.opening).entry(serial.clone()).or_default().clone()) };
         let _same = gate.as_ref().map(|gate| lock(gate));
         if let Some(session) = self.live(&serial) {
@@ -96,7 +87,6 @@ impl Devices {
         });
     }
 
-    /// Stop streaming. The device stays on.
     pub fn close(&self, serial: &str) {
         let session = lock(&self.sessions).remove(serial);
         if let Some(session) = session {
@@ -109,7 +99,6 @@ impl Devices {
         sessions.into_iter().for_each(|(_, session)| session.close());
     }
 
-    /// Power off an emulator. A phone is the person's own and stays on.
     pub fn shut_down(&self, device: &str) -> Result<()> {
         let (sdk, serial) = self.running(device)?;
         if !serial.starts_with("emulator-") {
@@ -119,7 +108,6 @@ impl Devices {
         boot::power_off(&*self.runner, &sdk, &serial, boot::POWER_OFF_TIMEOUT, Duration::from_millis(500))
     }
 
-    /// The serial of a running device, named by serial or AVD.
     fn running(&self, device: &str) -> Result<(AndroidSdk, String)> {
         let sdk = sdk::discover()?;
         if self.live(device).is_some() {
@@ -131,7 +119,6 @@ impl Devices {
         Ok((sdk, serial))
     }
 
-    /// Input goes over the live stream, or through adb without one.
     fn input(&self, device: &str, live: impl FnOnce(&Session) -> Result<bool>, adb: impl FnOnce(&AndroidSdk, &str) -> Result<()>) -> Result<()> {
         let (sdk, serial) = self.running(device)?;
         if let Some(session) = self.live(&serial) {
@@ -142,7 +129,6 @@ impl Devices {
         adb(&sdk, &serial)
     }
 
-    /// A tap for one point, a swipe through more.
     pub fn touch(&self, device: &str, points: &[Point]) -> Result<()> {
         self.input(device, |session| Ok(input::gesture(session, points)), |sdk, serial| {
             let size = adb_input::screen_size(&*self.runner, sdk, serial)?;
@@ -178,12 +164,10 @@ impl Devices {
         apps::set_permission(&*self.runner, &sdk, &serial, grant, package, permission)
     }
 
-    /// What is on the screen, and the screen's size as its bounds count it.
     pub fn ui_tree(&self, device: &str) -> Result<(ui_tree::Node, ScreenSize)> {
         let (sdk, serial) = self.running(device)?;
         let tree = ui_tree::read(&*self.runner, &sdk, &serial)?;
         let size = adb_input::screen_size(&*self.runner, &sdk, &serial)?;
-        // `wm size` is the upright size. The stream knows how it is held.
         let wide = match self.live(&serial).and_then(|session| session.size()) {
             Some(shown) => shown.width > shown.height,
             None => tree.children.iter().filter_map(|node| node.bounds).any(|bounds| bounds.right > bounds.bottom && bounds.right > size.width as i32),
@@ -197,12 +181,10 @@ impl Devices {
         logcat::read(&*self.runner, &sdk, &serial, lines)
     }
 
-    /// A PNG of the screen, as a file. Only the newest few are kept.
     pub fn screenshot(&self, device: &str) -> Result<PathBuf> {
         let (sdk, serial) = self.running(device)?;
         let directory = self.data_dir.join("screenshots");
         std::fs::create_dir_all(&directory).map_err(|error| DeviceError::failed(format!("Could not save the screenshot: {error}")))?;
-        // v7 ids sort by time.
         let name = format!("{}.png", uuid::Uuid::now_v7().simple());
         let (remote, local) = (format!("/data/local/tmp/bridge-{name}"), directory.join(&name));
         let run = |args: &[&str], label: &str| self.runner.run(&sdk.adb, &on_device(&serial, args), DEFAULT_TIMEOUT).ensure_ok(label);

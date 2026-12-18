@@ -9,12 +9,10 @@ import { useLook } from "@/components/ui/look";
 
 export type TextareaProps = React.ComponentPropsWithoutRef<"textarea"> &
   React.RefAttributes<HTMLTextAreaElement> & {
-    /** `bare`: no box of its own, for a field drawn inside a composer or popover frame. */
     size?: "sm" | "default" | "lg" | "bare" | number;
     unstyled?: boolean;
   };
 
-// forwardRef: React 18 drops `ref` from a function component's props.
 export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(function Textarea({
   className,
   size = "default",

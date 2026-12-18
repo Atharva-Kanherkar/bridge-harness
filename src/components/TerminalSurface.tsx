@@ -10,17 +10,12 @@ import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
 
-/** One terminal on screen. The xterm, its checkpoint replay, and its input
- *  live in a `TerminalEngine`; this view gives it a host, a size, and the
- *  search and status chrome. Agent Fleet panes and the dock's shell tabs
- *  both render through here. */
 export function TerminalSurface({ record, focused, onRecord, onSearchHandled = () => {}, searchRequest = 0, onTerminal }: {
   record: TerminalRecord;
   focused: boolean;
   onRecord: (record: TerminalRecord) => void;
   onSearchHandled?: () => void;
   searchRequest?: number;
-  /** The live xterm, then null when this view lets go of it. */
   onTerminal?: (terminal: Terminal | null) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
@@ -50,13 +45,11 @@ export function TerminalSurface({ record, focused, onRecord, onSearchHandled = (
       engineRef.current = undefined;
       releaseTerminalEngine(engine);
     };
-    // Identity creates presentation. Mutable metadata must never remount xterm.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceId, terminalId, generation]);
 
   useEffect(() => { engineRef.current?.setFocused(focused && !searchOpen); }, [focused, searchOpen]);
   useResetOnChange([searchRequest], () => { if (searchRequest) setSearchOpen(true); });
-  // Telling the parent it was handled is its state, so it waits for the commit.
   useEffect(() => {
     if (searchRequest) latest.current.onSearchHandled();
   }, [searchRequest, latest]);
@@ -73,10 +66,6 @@ export function TerminalSurface({ record, focused, onRecord, onSearchHandled = (
       <Button variant="quiet" size="icon-xs" aria-label="Next match" onClick={() => find()}><ChevronDown size={13} /></Button>
       <Button variant="quiet" size="icon-xs" aria-label="Close search" onClick={() => setSearchOpen(false)}><X size={13} /></Button>
     </div>}
-    {/* Padding sits on this wrapper, never on the host the engine measures.
-        xterm 6 leaves its viewport at xterm.css's black instead of the theme
-        background, which showed as a black band under the last row; that
-        stylesheet is unlayered, so only an important utility outranks it. */}
     <div className="min-h-0 flex-1 overflow-hidden p-2">
       <div ref={host} aria-label={`${record.title} terminal`} className="h-full w-full overflow-hidden [&_.xterm]:h-full [&_.xterm-viewport]:bg-transparent! [&_.xterm-viewport]:scrollbar-thin" />
     </div>

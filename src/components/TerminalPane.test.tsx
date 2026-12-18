@@ -8,10 +8,6 @@ import type { TerminalRecord } from "../terminal/types";
 import { TerminalPane, type TerminalActivity } from "./TerminalPane";
 import { requestTerminalRun } from "../terminal/runQueue";
 
-// Contract: testing/feat-dock-terminal.md §3 and testing/fix-terminal-sweep.md
-// §6. Each shell renders the shared TerminalSurface, mocked here: its engine
-// has its own suite, and the pane's wiring is the subject.
-
 const written = new Map<string, string[]>();
 let terminalSeq = 0;
 let bracketedPaste = false;
@@ -138,7 +134,6 @@ describe("TerminalPane multi-shell", () => {
     expect(api.createTerminal).toHaveBeenCalledTimes(2);
     expect(opened()).toEqual(["t4", "t7"]);
 
-    // The counter learned from the live ids: "+" creates, never re-activates.
     await click(container.querySelector('button[aria-label="New shell"]')!);
     expect(opened().at(-1)).toBe("t8");
     expect(tabButtons()).toHaveLength(3);
@@ -164,8 +159,6 @@ describe("TerminalPane multi-shell", () => {
     const hostT1 = hostFor("t1")!;
     expect(hostT1.querySelector('[data-surface="t1"]')).not.toBeNull();
     await emitChunk("t2", "from-two");
-    // The surface draws from sequenced frames; a second write from the
-    // session-output stream is what used to print every byte twice.
     expect([...written.values()].flat()).toEqual([]);
 
     await click(tabButtons()[1]);
@@ -281,11 +274,7 @@ describe("TerminalPane multi-shell", () => {
   });
 });
 
-// Contract: testing/feat-run-in-terminal.md §Integration (TerminalPane).
 describe("TerminalPane runs from the chat", () => {
-  /** Let React render between awaits until the run settles: a run that opens
-   *  a shell needs that shell's host to mount, which never happens while a
-   *  single act scope is still awaiting the run. */
   async function settled<T>(run: Promise<T>): Promise<T> {
     let done = false;
     void run.then(() => { done = true; }, () => { done = true; });

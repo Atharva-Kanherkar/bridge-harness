@@ -34,7 +34,6 @@ test("the workflow gate allows a read, asks for a write, and denies everything e
   assert.match(declined.message, /slack_delete_message/);
   assert.deepEqual(asked, ["mcp__claude_ai_Slack__slack_send_message", "mcp__claude_ai_Slack__slack_delete_message"]);
 
-  // A write on a read-only server, an ungranted server, and a built-in are denied by name.
   for (const tool of ["mcp__claude_ai_Linear__create_issue", "mcp__claude_ai_Gmail__send_email", "Bash"]) {
     const denied = await gate(tool, {});
     assert.equal(denied.behavior, "deny", tool);
@@ -51,10 +50,8 @@ test("a granted connector with camelCase tool names asks for them instead of ref
   ];
   const gate = makeWorkflowGate({ servers: atlassian, ask: async (tool) => { asked.push(tool); return "allow"; } });
   assert.equal((await gate("mcp__claude_ai_Atlassian__createJiraIssue", { summary: "x" })).behavior, "allow");
-  // Not a read: its words are not trusted, so it asks rather than running unasked.
   assert.equal((await gate("mcp__claude_ai_Atlassian__getJiraIssue", {})).behavior, "allow");
   assert.deepEqual(asked, ["mcp__claude_ai_Atlassian__createJiraIssue", "mcp__claude_ai_Atlassian__getJiraIssue"]);
-  // On a read-only grant the same name is refused as a write, by name.
   const denied = await gate("mcp__claude_ai_Asana__getTask", {});
   assert.equal(denied.behavior, "deny");
   assert.match(denied.message, /is not granted to this workflow/);
@@ -81,11 +78,8 @@ test("workflow options never pre-approve, load account connectors natively, and 
     async () => "deny",
   );
   assert.equal(options.allowedTools, undefined);
-  // An explicit copy of a claude.ai connector has no sign-in: it reads
-  // needs-auth with no tools. Claude Code loads them itself instead.
   assert.equal(options.strictMcpConfig, false);
   assert.deepEqual(options.mcpServers, {});
-  // No built-in tool at all: several run without asking canUseTool.
   assert.deepEqual(options.tools, []);
   assert.deepEqual(options.disallowedTools, ["Bash", "Write"]);
   assert.deepEqual(options.settingSources, []);
@@ -113,11 +107,9 @@ test("buildOptions denies every configured server a connector workflow was not g
   assert.deepEqual(options.tools, []);
   assert.equal(options.strictMcpConfig, false);
 
-  // An ordinary chat is unchanged: no tool list, no denied servers.
   const chat = buildOptions({ writeMode: "Isolated", mcpServers: configured });
   assert.equal(chat.tools, undefined);
   assert.equal(chat.settings, undefined);
-  // A worktree workflow reaches no server, so it names none.
   const worktree = buildOptions({ writeMode: "Isolated", briefing: { workflow: { servers: [], worktree: true } }, mcpServers: configured });
   assert.equal(worktree.settings, undefined);
 });
@@ -200,9 +192,6 @@ test("worktree workflows retain user Bash allows and deny connectors and delegat
     assert.deepEqual(options.disallowedTools, ["mcp__*", "Task", "Agent"]);
     options.env = { CLAUDE_CONFIG_DIR: user };
 
-    // Exercise the options after the sidecar adds its child-permission wrapper.
-    // This fixture is a host that denies every prompt, so a call that reaches
-    // the channel resolves instead of waiting for an answer nobody sends.
     const permissions = childPermissions(async (frame) => {
       permissions.respond({ response: { request_id: frame.request_id, response: { behavior: "deny" } } });
     }, "root");
@@ -219,9 +208,6 @@ test("worktree workflows retain user Bash allows and deny connectors and delegat
       assert.ok(results.every((result) => result.hookSpecificOutput?.permissionDecision !== "deny"), tool_name);
     }
 
-    // This negative control executes the connector without the worktree guards:
-    // with the account's connectors loaded (no strict config), user settings
-    // bypass the root canUseTool denial, as they do in the SDK.
     const unguarded = { ...options, hooks: {}, disallowedTools: [], strictMcpConfig: false };
     assert.equal((await permissionDecision(unguarded, tool)).behavior, "allow");
     const projectOnly = { ...unguarded, settingSources: ["project"] };
@@ -278,7 +264,6 @@ test("an interrupt denies what is waiting but later asks still go out", async ()
   assert.equal(await later, "allow");
 });
 
-
 test("workflow budgets reach the SDK and ordinary chats have no query ceilings", () => {
   const base = { writeMode: "Isolated", briefing: { workflow: { servers: [], worktree: true, budget: { maxTurns: 24, costCeilingMicrousd: 12_345 } } } };
   const options = buildOptions(base);
@@ -334,7 +319,6 @@ test("an incognito chat writes no transcript; an ordinary chat still does", () =
   assert.equal(buildOptions({ writeMode: "Shared", incognito: "yes" }).persistSession, undefined, "only a real true counts");
 });
 
-/** Spawn the real sidecar over the fake SDK; return its frames once a result arrives. */
 async function runSidecar(config, env = {}) {
   const here = fileURLToPath(new URL(".", import.meta.url));
   const child = spawn(process.execPath, [join(here, "../index.mjs"), JSON.stringify(config)], {

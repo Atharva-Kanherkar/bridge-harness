@@ -5,7 +5,6 @@
   "properties": {
     "sessionId": {
       "default": null,
-      "description": "The chat to resolve. Absent returns only the global switch.",
       "type": [
         "string",
         "null"

@@ -1,5 +1,3 @@
-/** Browser page metadata belongs to a task, independently of the dock layout.
- * Runtime views, form contents and inspected page content never enter this record. */
 export type BrowserTabState = {
   id: string;
   url: string;
@@ -43,14 +41,11 @@ function httpUrl(value: string): URL | undefined {
   } catch { return undefined; }
 }
 
-/** Resolve an omnibox input without ever permitting executable URL schemes. */
 export function normalizeBrowserUrl(input: string): string | undefined {
   const value = input.trim();
   if (!value || value.length > MAX_BROWSER_URL_LENGTH) return undefined;
   if (/^https?:\/\//i.test(value)) return httpUrl(value)?.href;
 
-  // Ports are not schemes. Admit bracketed IPv6 and host:port before the
-  // explicit-scheme guard; URL validates IPv6 syntax and port range for us.
   const hostShaped = /^(?:\[[\da-f:.]+\]|localhost|(?:[\w-]+\.)+[\w-]+)(?::\d+)?(?:[/?#][^\s]*)?$/i.test(value);
   if (hostShaped) {
     const parsed = httpUrl(`https://${value}`);
@@ -133,7 +128,6 @@ export function browserWorkspaceReducer(state: BrowserWorkspaceState, action: Br
         } else if (action.type === "update-title") {
           next = { ...tab, title: action.title.slice(0, MAX_BROWSER_TITLE_LENGTH) };
         } else {
-          // Page events must contain URLs, never search-shaped strings.
           const url = action.type === "navigate" ? normalizeBrowserUrl(action.url) : httpUrl(action.url)?.href;
           if (url) next = navigateTab(tab, url, action.type === "committed-navigation" && action.replace, action.type === "committed-navigation" ? action.title : undefined);
         }
@@ -145,8 +139,6 @@ export function browserWorkspaceReducer(state: BrowserWorkspaceState, action: Br
   }
 }
 
-/** Credential-bearing or authorization URLs are omitted, not rewritten into a
- * different page. Ordinary query strings and anchors remain useful on restore. */
 function persistableUrl(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const url = httpUrl(value);
@@ -168,8 +160,6 @@ function restoreTab(value: unknown): BrowserTabState | undefined {
   if (!url) return blankTab(record.id);
   const rawHistory = Array.isArray(record.history) ? record.history : [];
   const rawIndex = typeof record.historyIndex === "number" && Number.isInteger(record.historyIndex) ? record.historyIndex : -1;
-  // Preserve a valid current entry and both directions. Malformed histories
-  // fall back to the known current page, never an unrelated indexed URL.
   let history = [url];
   let historyIndex = 0;
   if (rawIndex >= 0 && rawIndex < rawHistory.length && persistableUrl(rawHistory[rawIndex]) === url) {
@@ -206,7 +196,7 @@ export function readBrowserWorkspace(sessionId: string, storage?: Pick<Storage, 
       const restored = restoreWorkspace(JSON.parse(raw));
       if (restored) return restored;
     }
-  } catch { /* Corrupt or unavailable storage does not stop browsing. */ }
+  } catch { }
   return defaultBrowserWorkspace();
 }
 
@@ -214,5 +204,5 @@ export function writeBrowserWorkspace(sessionId: string, state: BrowserWorkspace
   try {
     const safe = restoreWorkspace(state);
     if (safe) (storage ?? localStorage).setItem(BROWSER_STORAGE_PREFIX + sessionId, JSON.stringify(safe));
-  } catch { /* Quota or read-only storage does not stop browsing. */ }
+  } catch { }
 }

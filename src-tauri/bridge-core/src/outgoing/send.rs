@@ -1,4 +1,3 @@
-//! Durable, one-use approvals. No network I/O happens while the database is held.
 use bridge_protocol::messages::{OutgoingMessage, OutgoingState};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -46,9 +45,6 @@ impl Target {
         }
     }
 
-    /// The `app.event` a successful send records: a summary naming the
-    /// destination and a payload of `{family, destination}`. The message text
-    /// is never part of it.
     pub(crate) fn app_event(&self) -> (String, serde_json::Value) {
         let (family, destination, summary) = match self {
             Self::Slack { channel, thread, label, .. } => {
@@ -208,8 +204,6 @@ pub fn offer(
     Ok(token)
 }
 
-/// The caller holds the shared database mutex across validation and the atomic
-/// state claim. The SQL predicate also protects against other database writers.
 pub fn claim(
     db: &Connection,
     id: &str,
@@ -241,7 +235,6 @@ pub fn claim(
             "this approval no longer matches the draft; review it again".into(),
         ));
     }
-    // Pin all image bytes again before any outward effect.
     for attachment in &item.attachments {
         super::attachments::read(attachment).map_err(BridgeError::Invalid)?;
     }
@@ -255,8 +248,6 @@ pub fn claim(
     Ok((super::get(db, id)?.expect("claimed row"), target))
 }
 
-/// A receipt means the outward effect happened. Even a later image-sharing
-/// failure retains that receipt and cannot turn a retry into a second text post.
 pub fn finish(
     db: &Connection,
     id: &str,
@@ -459,10 +450,6 @@ mod tests {
     }
 }
 
-/// The orchestration seam is shared by the real provider and offline tests.
-/// Resolver has read authority only; executor is reached after a durable claim.
-/// Log a send that already happened: the `outgoing.sent` audit entry, and
-/// beside it in the same transaction the app event memory may learn from.
 fn log_sent(db: &Connection, item: &OutgoingMessage, id: &str, revision: u32, target: &Target) -> Result<(), BridgeError> {
     let transaction = db.unchecked_transaction()?;
     let head: Option<String> = transaction
@@ -483,8 +470,6 @@ fn log_sent(db: &Connection, item: &OutgoingMessage, id: &str, revision: u32, ta
         "excluded",
         Some(0),
     )?;
-    // What memory may learn from: where the person sends, never what they
-    // wrote. Off or refused, the audit entry above still commits.
     let (summary, payload) = target.app_event();
     if let Err(error) = crate::apps::events::record_tx(&transaction, &item.session_id, "outgoing", "outgoing.sent", &summary, payload) {
         eprintln!("[outgoing] sent, but the app event was refused: {error}");
@@ -552,13 +537,9 @@ pub(crate) fn run(
             Err(error) => (None, Some(format!("{error}\nCheck the destination before retrying; the message may already have been posted."))),
         };
         let error = error.as_deref();
-        // Commit the provider outcome first. Transcript logging is optional and
-        // must never roll back a receipt for an effect that already happened.
         let item = {
             let db = core.db.lock().unwrap();
             let saved = finish(&db, id, revision, receipt, error, &now());
-            // A transient storage error deserves one more attempt with no
-            // forest transaction involved. Never execute the provider again.
             let item = saved.or_else(|_| finish(&db, id, revision, receipt, error, &now()))?;
             if receipt.is_some() {
                 if let Err(error) = log_sent(&db, &item, id, revision, &target) {
@@ -584,8 +565,6 @@ pub(crate) fn run(
     }
 }
 
-/// Recover after a process restart or an abandoned executor. A live action,
-/// however slow, keeps its claim and cannot be mistaken for a failed send.
 pub(crate) fn recover_interrupted(
     core: &std::sync::Arc<crate::runtime::BridgeCore>,
     session_id: &str,
@@ -598,8 +577,6 @@ pub(crate) fn recover_interrupted(
             if item.state == OutgoingState::Sending
                 && !core.connector_poller.action_in_progress(&key)
             {
-                // A crash can land between claiming the row and consuming
-                // its token. Recovery must revoke that leftover approval.
                 invalidate(&db, &item.id)?;
                 let item = finish(&db, &item.id, item.revision, None,
                     Some("Sending was interrupted. Check the destination before retrying; the message may already have been posted."),
@@ -628,8 +605,6 @@ fn github_host(
             .github_surface
             .outgoing_host(&workspace)
             .map_err(|e| e.to_string()),
-        // A folderless chat has no remote to infer. Show github.com explicitly
-        // in the approval; it is never an invisible default.
         None => Ok("github.com".into()),
     }
 }
@@ -663,9 +638,6 @@ pub fn resolve_target(
     }
 }
 
-/// The approved Slack post as the connector layer's authorized action. Only
-/// reached after `claim` matched the user's approval token for this exact text
-/// and destination.
 pub(crate) fn authorize_slack_post(
     item: &OutgoingMessage,
     target: &Target,
@@ -1053,7 +1025,6 @@ mod orchestration_tests {
             .unwrap();
         assert_eq!(active.state, OutgoingState::Sending);
         core.connector_poller.finish_action(&key);
-        // Simulate a crash after the state claim but before token consumption.
         core.db.lock().unwrap().execute(
             "INSERT INTO outgoing_send_approvals(token,outgoing_id,revision,digest,target,created_at) VALUES(?1,?2,1,?3,?4,?5)",
             params![token, item.id, digest(&item, &target(&item).unwrap()).unwrap(), serde_json::to_string(&target(&item).unwrap()).unwrap(), chrono::Utc::now().to_rfc3339()],

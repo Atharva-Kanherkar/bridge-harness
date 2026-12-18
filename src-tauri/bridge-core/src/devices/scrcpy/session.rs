@@ -1,6 +1,3 @@
-//! One device's live scrcpy session: deploy, connect, then fan video out and
-//! carry control messages back.
-
 use std::io::{BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::path::Path;
@@ -20,10 +17,7 @@ const DEVICE_JAR: &str = "/data/local/tmp/scrcpy-server.jar";
 const MAX_SIZE: u32 = 1280;
 const CONNECT_ATTEMPTS: u32 = 100;
 const CONNECT_PAUSE: Duration = Duration::from_millis(100);
-/// Frames replayed to a viewer that joins late, counted from a key frame.
 const MAX_REPLAY: usize = 120;
-/// How far a viewer may fall behind before it is cut off. It reconnects and
-/// gets the replay, which is better than decoding from a gap.
 const VIEWER_BACKLOG: usize = MAX_REPLAY * 2 + 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,8 +26,6 @@ pub enum VideoEvent {
     Frame(Arc<Frame>),
 }
 
-/// What viewers see: the size, decoder config and current picture group are
-/// kept for whoever joins late.
 #[derive(Default)]
 struct Hub {
     size: Option<ScreenSize>,
@@ -56,7 +48,6 @@ impl Hub {
     }
 
     fn push(&mut self, frame: Frame) {
-        // The encoder restarts with a new SPS when the device rotates.
         if let Some(size) = frame.config.then(|| sps::picture_size(&frame.data)).flatten() {
             self.resize(size);
         }
@@ -92,12 +83,9 @@ pub struct Session {
     serial: String,
     hub: Mutex<Hub>,
     control: Mutex<Option<TcpStream>>,
-    /// Held for one whole input, so a gesture and typed text never mix.
     pub(super) input: Mutex<Option<Instant>>,
-    /// Panes showing this device now, and when it was last used without one.
     pub(in crate::devices) viewers: AtomicUsize,
     used: Mutex<Instant>,
-    /// Both sockets and the server end together.
     teardown: Mutex<Option<Teardown>>,
 }
 
@@ -119,7 +107,6 @@ impl Session {
     pub fn start(runner: Arc<dyn Runner>, sdk: &AndroidSdk, serial: &str, jar: &Path) -> Result<Arc<Self>> {
         let jar = jar.to_str().ok_or_else(|| helper("The scrcpy server path is not valid text."))?;
         runner.run(&sdk.adb, &on_device(serial, &["push", jar, DEVICE_JAR]), DEFAULT_TIMEOUT).ensure_ok("scrcpy server push")?;
-        // scrcpy wants a 31 bit id as eight hex digits.
         let id = format!("{:08x}", uuid::Uuid::new_v4().as_u128() as u32 & 0x7fff_ffff);
         let forwarded = runner.run(&sdk.adb, &on_device(serial, &["forward", "tcp:0", &format!("localabstract:scrcpy_{id}")]), DEFAULT_TIMEOUT).ensure_ok("scrcpy port forward")?;
         let port: u16 = forwarded.stdout.trim().parse().map_err(|_| helper("adb did not return a local port for scrcpy."))?;
@@ -159,17 +146,12 @@ impl Session {
         }
     }
 
-    /// The first socket is video, the second control. adb accepts a
-    /// connection before scrcpy listens, so only the server's first byte
-    /// proves the video socket.
     fn connect(&self, port: u16) -> Result<BufReader<TcpStream>> {
         let video = self.first_byte(port)?;
         let control = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).map_err(|error| helper(format!("Could not open scrcpy's control channel: {error}")))?;
-        // Touches are tiny; Nagle would hold them back.
         control.set_nodelay(true).ok();
         control.set_write_timeout(Some(Duration::from_secs(5))).ok();
         if let Ok(mut unread) = control.try_clone() {
-            // Device messages are unused, but unread ones would back up.
             std::thread::spawn(move || std::io::copy(&mut unread, &mut std::io::sink()));
         }
         *lock(&self.control) = Some(control);
@@ -182,7 +164,6 @@ impl Session {
         video.read_exact(&mut name).and_then(|()| video.read_exact(&mut codec)).map_err(|error| helper(format!("scrcpy's video did not start: {error}")))?;
         let (width, height) = video::parse_meta(&codec);
         lock(&self.hub).resize(ScreenSize { width, height });
-        // A still screen sends nothing for as long as it is still.
         video.get_ref().set_read_timeout(None).ok();
         Ok(video)
     }
@@ -215,12 +196,10 @@ impl Session {
         &self.serial
     }
 
-    /// The size touches must carry: the server drops one sized for another frame.
     pub fn size(&self) -> Option<ScreenSize> {
         lock(&self.hub).size
     }
 
-    /// Video from the current key frame on. The channel ends with the session.
     pub fn watch(&self) -> Receiver<VideoEvent> {
         lock(&self.hub).watch()
     }
@@ -229,7 +208,6 @@ impl Session {
         *lock(&self.used) = Instant::now();
     }
 
-    /// No pane shows it, and nothing has used it for `limit`.
     pub fn is_idle(&self, limit: Duration) -> bool {
         self.viewers.load(Ordering::SeqCst) == 0 && lock(&self.used).elapsed() >= limit
     }
@@ -238,7 +216,6 @@ impl Session {
         !lock(&self.hub).closed
     }
 
-    /// False once the control channel is gone, so a caller can use adb.
     pub fn send(&self, message: &[u8]) -> bool {
         let mut control = lock(&self.control);
         let sent = control.as_mut().is_some_and(|socket| socket.write_all(message).is_ok());
@@ -274,7 +251,6 @@ fn server_args(serial: &str, id: &str) -> Vec<String> {
     let (class_path, scid, max_size) = (format!("CLASSPATH={DEVICE_JAR}"), format!("scid={id}"), format!("max_size={MAX_SIZE}"));
     on_device(serial, &[
         "shell", &class_path, "app_process", "/", "com.genymobile.scrcpy.Server", server::VERSION, &scid, "log_level=info", "tunnel_forward=true", "audio=false", "control=true", "cleanup=true",
-        // Off, so a copy on the device never replaces the person's clipboard.
         "clipboard_autosync=false", "video_codec=h264", &max_size,
     ])
 }

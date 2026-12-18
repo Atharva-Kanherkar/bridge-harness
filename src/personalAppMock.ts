@@ -44,7 +44,6 @@ export function mockPreviewPersonalAppTool(params: PreviewPersonalAppToolParams)
   throw new Error("This tool is outside the preview's read/write allowlist");
 }
 
-/** The locked demo app, opened in the demo chat: reads answer, writes ask first. */
 export function mockGetPersonalAppOpen(params: GetPersonalAppOpenParams): PersonalAppOpen {
   const inChat = params.sessionId === "session-1" && params.openId === MOCK_APP_OPEN_ID;
   const surface = params.sessionId === undefined && params.openId === MOCK_APP_SURFACE_ID;
@@ -53,7 +52,6 @@ export function mockGetPersonalAppOpen(params: GetPersonalAppOpenParams): Person
   return { openId: params.openId, appId: draft.appId, version: 1, contentHash: MOCK_APP_HASH, name: draft.name, intent: draft.intent, harness: draft.harness, server: draft.server, reads: draft.reads, writes: draft.writes, viewHtml: html, prefill: surface ? undefined : { query: "Ada" } };
 }
 
-/** The demo app opened by the person in its own pane. */
 export function mockOpenPersonalAppSurface(appId: string): PersonalAppSurfaceOpen {
   if (appId !== "slack-dm") throw new Error(`There is no personal app "${appId}"`);
   return { openId: MOCK_APP_SURFACE_ID, appId, version: 1, contentHash: MOCK_APP_HASH };

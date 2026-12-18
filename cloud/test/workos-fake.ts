@@ -3,11 +3,6 @@ import type { FakeWorkOS } from "./helpers";
 
 let fakeSeq = 0;
 
-/**
- * The WorkOS management API as enterprise sign-in uses it: organizations,
- * users found by email, organization memberships, and Admin Portal links.
- * Answers only requests made with the test API key, like WorkOS.
- */
 export class WorkosDirectoryFake {
   readonly orgs = new Map<string, { id: string; name: string }>();
   readonly users = new Map<string, { id: string; email: string; email_verified: boolean }>();
@@ -16,27 +11,21 @@ export class WorkosDirectoryFake {
     { id: string; user_id: string; organization_id: string; status: string; directory_managed: boolean }
   >();
   readonly portalRequests: Record<string, unknown>[] = [];
-  /** SSO connections and directories, as WorkOS lists them. */
   readonly connections: Record<string, unknown>[] = [];
   readonly directories: Record<string, unknown>[] = [];
   failNext = false;
-  /** Paths that answer 500 until cleared. */
   readonly failPaths = new Set<string>();
-  /** Runs when a user list by email is asked for: lets a test land a change mid-request. */
   onListUsers: (() => Promise<void>) | null = null;
 
-  /** Ids stay unique across a file's tests, which share one D1. */
   private next(prefix: string): string {
     fakeSeq += 1;
     return `${prefix}_${fakeSeq.toString().padStart(5, "0")}`;
   }
 
-  /** An AuthKit user. */
   addUser(id: string, email: string, emailVerified = true): void {
     this.users.set(id, { id, email, email_verified: emailVerified });
   }
 
-  /** A membership in a WorkOS organization, as Directory Provisioning or SSO makes one. */
   addMembership(userId: string, organizationId: string, status = "active", directoryManaged = true): string {
     const id = this.next("om");
     this.memberships.set(id, {
@@ -136,19 +125,14 @@ async function hmacHex(secret: string, message: string): Promise<string> {
 }
 
 export interface DeliverOptions {
-  /** Milliseconds since the epoch in the signature. */
   at?: number;
   secret?: string;
-  /** Replaces the whole header. */
   header?: string | null;
-  /** Sign this, but send `body`. */
   signedBody?: string;
 }
 
-/** What the Worker's `fetch` takes: a request as the edge hands it over. */
 type IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
 
-/** A webhook delivery signed the way WorkOS signs one. */
 export async function signedRequest(body: string, options: DeliverOptions = {}): Promise<IncomingRequest> {
   const at = options.at ?? Date.now();
   const mac = await hmacHex(options.secret ?? WEBHOOK_SECRET, `${at}.${options.signedBody ?? body}`);
@@ -160,7 +144,6 @@ export async function signedRequest(body: string, options: DeliverOptions = {}):
 
 let eventSeq = 0;
 
-/** A fresh, valid WorkOS event id. */
 export function eventId(): string {
   eventSeq += 1;
   return `event_test${Date.now().toString(36)}${eventSeq.toString().padStart(5, "0")}`;

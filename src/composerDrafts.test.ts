@@ -101,7 +101,6 @@ describe("restoreFailedTurn", () => {
 
   it("does not paste the message twice when asked twice", () => {
     const once = restoreFailedTurn({ text: "more", attachments: [] }, failed);
-    // A second read of the same turn: same words, same image, a fresh id.
     const twice = restoreFailedTurn(once, { ...failed, attachments: [{ ...image("shot"), id: "fresh" }] });
     expect(twice).toEqual(once);
   });

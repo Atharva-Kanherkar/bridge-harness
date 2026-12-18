@@ -1,5 +1,3 @@
-/** Byte helpers shared by the page transport and publishing. */
-
 export function toHex(bytes: ArrayBuffer | Uint8Array): string {
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   let out = "";
@@ -11,7 +9,6 @@ export async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return toHex(await crypto.subtle.digest("SHA-256", bytes));
 }
 
-/** A Yjs update id: the first 16 bytes of the update's SHA-256, lowercase hex. */
 export async function updateIdOf(bytes: Uint8Array): Promise<string> {
   return (await sha256Hex(bytes)).slice(0, 32);
 }
@@ -25,7 +22,6 @@ export function toBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-/** Standard base64 (padding optional). Null when the text is not base64. */
 export function fromBase64(text: string): Uint8Array | null {
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(text)) return null;
   try {

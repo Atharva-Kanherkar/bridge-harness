@@ -15,14 +15,8 @@ type State =
   | { phase: "stopped"; message: string }
   | { phase: "signed-out" };
 
-/** How long sign-out waits for Bridge Cloud before it goes to WorkOS anyway. */
 const REVOKE_WAIT_MS = 3_000;
 
-/**
- * Sign out: revoke this console's device (which also ends the WorkOS session
- * for Bridge Cloud, so the token in memory stops working at once), forget its
- * id, then end the WorkOS session. Revoking is best effort; sign-out goes on.
- */
 export async function signOut(
   api: Api,
   signOutUrl: string,
@@ -39,7 +33,6 @@ export async function signOut(
       }),
     ]);
   } catch {
-    // Already revoked, or Bridge Cloud is unreachable: WorkOS still ends the session.
   } finally {
     clearTimeout(timer);
   }
@@ -51,10 +44,6 @@ function Centered({ children }: { children: React.ReactNode }) {
   return <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center gap-4 px-6">{children}</main>;
 }
 
-/**
- * Boot: finish or start the AuthKit sign-in, register this tab as the
- * console's device, then hand over to the console.
- */
 export function App({ config }: { config: ConsoleConfig | null }) {
   const [state, setState] = useState<State>({ phase: "starting" });
 
@@ -76,7 +65,6 @@ export function App({ config }: { config: ConsoleConfig | null }) {
       const api = new Api(config, session, deviceId(session.user.id));
       let registered = false;
       api.onSignedOut = (code) => {
-        // A revoked device, or one never registered, starts over with a new id.
         if (code === "device_revoked" || !registered) forgetDevice();
         if (live) setState({ phase: "stopped", message: messageFor(code) });
       };

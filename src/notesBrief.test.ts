@@ -21,8 +21,6 @@ describe("taskBrief", () => {
   });
 
   it("never starts with something the composer or core would run", () => {
-    // The composer reads a leading / $ # or @ as a command, and so does the
-    // core's slash dispatch, so a note's title must never open the message.
     for (const title of ["/find syntax", "$codex hi", "#reviewer go", "@session:abc", "/note buy milk", "  /compact now"]) {
       for (const kind of ["task", "note"] as const) {
         const brief = taskBrief({ kind, title, body: "do it" });

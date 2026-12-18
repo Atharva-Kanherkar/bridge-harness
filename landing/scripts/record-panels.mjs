@@ -1,12 +1,3 @@
-// Records each feature panel on the landing page as a PNG frame sequence, one frame per
-// playback tick, so the README's animated WebPs match the site exactly.
-//
-//   bun run build && bun run start -p 3187 &
-//   bun scripts/record-panels.mjs            # frames land in /tmp/bridge-panels/<id>/
-//   python3 scripts/encode-panels.py         # writes ../docs/media/feature-<id>.webp
-//
-// The page's setInterval is swapped for a manual clock before any script runs, so a frame is
-// captured after exactly one tick no matter how slow the screenshot is.
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 
@@ -15,9 +6,7 @@ const chrome = process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/M
 const out = "/tmp/bridge-panels";
 const port = 9333;
 
-// Ticks per loop, matching each panel's `usePlayback` length.
 const all = { parallel: 150, "switch-harness": 150, browser: 160, history: 170, verify: 180, memory: 180, cost: 160 };
-// PANELS=browser,memory re-records just those.
 const only = process.env.PANELS?.split(",");
 const panels = Object.fromEntries(Object.entries(all).filter(([id]) => !only || only.includes(id)));
 

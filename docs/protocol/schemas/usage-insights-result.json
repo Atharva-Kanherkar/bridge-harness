@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "UsageInsightDay": {
-      "description": "Bridge-computed: one day's processed tokens, so the model's narrative can be checked against the shape it is describing.",
       "properties": {
         "day": {
           "type": "string"
@@ -25,7 +24,6 @@
       "type": "object"
     },
     "UsageInsightGithub": {
-      "description": "Bridge-computed from `gh`, for the workspaces Bridge knows. Absent when the GitHub CLI is missing or signed out.",
       "properties": {
         "awaitingReview": {
           "format": "int64",
@@ -58,7 +56,6 @@
       "type": "object"
     },
     "UsageInsightHarness": {
-      "description": "Bridge-computed, never model-authored: one harness's footprint in the window.",
       "properties": {
         "costMicrousd": {
           "format": "int64",
@@ -114,7 +111,6 @@
       "type": "object"
     },
     "UsageInsightHour": {
-      "description": "Bridge-computed: prompts sent per local hour of day, 24 entries.",
       "properties": {
         "hour": {
           "format": "int64",
@@ -132,7 +128,6 @@
       "type": "object"
     },
     "UsageInsightTheme": {
-      "description": "One theme the model found across the prompts it was shown. `share` is the model's estimate of the fraction of prompts it covers, 0–1.",
       "properties": {
         "example": {
           "type": [
@@ -155,7 +150,6 @@
       "type": "object"
     },
     "UsageInsightTone": {
-      "description": "Emphasis on a highlight card, chosen by the model from a closed set.",
       "enum": [
         "neutral",
         "good",
@@ -164,7 +158,6 @@
       "type": "string"
     },
     "UsageInsightsReport": {
-      "description": "The report the Insights tab renders. Numbers come from Bridge's own ledgers and are handed to the model as context; the prose comes from the model.",
       "properties": {
         "days": {
           "items": {
@@ -237,29 +230,17 @@
       "type": "object"
     },
     "UsageInsightsStatus": {
-      "description": "How a run ended. `unavailable` means no harness could be asked (nothing installed, or the one configured cannot run headless); `failed` names why the run that started did not produce a report.",
-      "oneOf": [
-        {
-          "enum": [
-            "ready",
-            "unavailable",
-            "failed"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "No report has ever been generated; nothing was attempted.",
-          "enum": [
-            "empty"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "ready",
+        "unavailable",
+        "failed",
+        "empty"
+      ],
+      "type": "string"
     }
   },
   "properties": {
     "detail": {
-      "description": "Why there is no report, when there is none.",
       "type": [
         "string",
         "null"
@@ -272,7 +253,6 @@
       ]
     },
     "harness": {
-      "description": "The harness and model that wrote the prose.",
       "type": [
         "string",
         "null"

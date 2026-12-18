@@ -4,14 +4,12 @@
   "additionalProperties": false,
   "properties": {
     "items": {
-      "description": "Brief item ids from `preview_trail_brief`.",
       "items": {
         "type": "string"
       },
       "type": "array"
     },
     "sessionId": {
-      "description": "A new chat, before its first message.",
       "type": "string"
     },
     "trailId": {

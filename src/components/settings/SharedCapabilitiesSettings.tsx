@@ -1,8 +1,3 @@
-// The capability set every account of an agent shares: the own login's
-// skills, plugins, MCP servers and instructions, which Bridge links into each
-// account's folder before a chat starts. An item only one account has is
-// listed with Share, which moves it into the shared set; nothing is deleted.
-
 import { useCallback, useEffect, useRef, useState } from "react";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
@@ -28,7 +23,6 @@ const KIND_LABEL: Record<SharedCapabilityKind, [string, string]> = {
 
 const SUMMARY_ORDER: SharedCapabilityKind[] = ["skill", "plugin", "mcpServer", "command", "agent", "outputStyle", "prompt"];
 
-/** "84 skills · 7 plugins · 3 MCP servers · CLAUDE.md" */
 export function sharedSummary(view: SharedCapabilities): string {
   const parts = SUMMARY_ORDER.flatMap(kind => {
     const count = view.shared.filter(item => item.kind === kind).length;
@@ -51,7 +45,6 @@ function accountLine(account: AccountCapabilities, agent: string): string {
 export function SharedCapabilitiesSettings({ harness, label, accountKey, api = bridgeApi }: {
   harness: "claude" | "codex";
   label: string;
-  /** Changes when the account list changes, so the view is read again. */
   accountKey: string;
   api?: SharedApi;
 }) {

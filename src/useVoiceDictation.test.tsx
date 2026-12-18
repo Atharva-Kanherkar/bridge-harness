@@ -29,7 +29,6 @@ function Harness({ harness = "codex", owner = "chat", provider = "codex", fresh 
     readDraft: () => ({ ownerKey: owner, sessionId: fresh ? undefined : owner, text: "draft", revision: 0, selectionStart: 5, selectionEnd: 5 }),
     commit,
   });
-  // Hand the hook to the test once React commits, never from render itself.
   useLayoutEffect(() => { voice = current; });
   return <span>{current.state}</span>;
 }

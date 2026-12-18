@@ -1,5 +1,3 @@
-//! Parsing what `adb` and `emulator` print.
-
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -9,7 +7,6 @@ use crate::devices::ScreenSize;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdbDevice {
     pub serial: String,
-    /// `device` when usable; also `offline`, `unauthorized`, `no permissions`.
     pub state: String,
     pub is_emulator: bool,
     pub model: Option<String>,
@@ -19,7 +16,6 @@ pub fn parse_devices(stdout: &str) -> Vec<AdbDevice> {
     stdout
         .lines()
         .map(str::trim)
-        // adb prints "* daemon started" lines when it starts its server.
         .filter(|line| !line.is_empty() && *line != "List of devices attached" && !line.starts_with('*'))
         .filter_map(|line| {
             let mut tokens = line.split_whitespace();
@@ -34,7 +30,6 @@ pub fn parse_devices(stdout: &str) -> Vec<AdbDevice> {
         .collect()
 }
 
-/// The override size is the active resolution when both are reported.
 pub fn parse_wm_size(stdout: &str) -> Option<ScreenSize> {
     static SIZE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"(Override|Physical) size:\s*(\d+)x(\d+)").ok());
     let size = SIZE.as_ref()?;
@@ -44,14 +39,12 @@ pub fn parse_wm_size(stdout: &str) -> Option<ScreenSize> {
     read("Override").or_else(|| read("Physical"))
 }
 
-/// The names in `emulator -list-avds`, without the log lines mixed into them.
 pub fn parse_avds(stdout: &str) -> Vec<String> {
     const LOG_LEVELS: [&str; 6] = ["INFO", "WARNING", "ERROR", "DEBUG", "VERBOSE", "PANIC"];
     stdout
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with("No AVD"))
-        // A whole first word, so a name such as PixelWARNINGTest survives.
         .filter(|line| !line.split_once(char::is_whitespace).is_some_and(|(first, _)| LOG_LEVELS.contains(&first)))
         .map(str::to_owned)
         .collect()

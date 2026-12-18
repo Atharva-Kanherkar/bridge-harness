@@ -91,7 +91,6 @@ it("shows a QR code, and closes it when a new iPhone pairs", async () => {
   await act(async () => button("Connect iPhone")?.click());
   const qr = container.querySelector('svg[aria-label="Pairing code for Bridge for iPhone"]');
   expect(qr).toBeTruthy();
-  // Three dark modules in the first row, two in the second: one square path each.
   expect(qr?.querySelector("path")?.getAttribute("d")?.match(/M/g)).toHaveLength(9);
   expect(container.textContent).toContain("Expires in 10:00");
 

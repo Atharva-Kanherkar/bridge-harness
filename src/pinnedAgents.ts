@@ -1,10 +1,5 @@
 import { useCallback, useState } from "react";
 
-// Which agents the person pinned in the Agents pane. Pinned is what makes an
-// agent sticky: it stays listed after it finishes, across chat switches and
-// restarts, until it is unpinned. Session ids are global, so one list serves
-// every chat; each chat only ever shows the ids that are its own.
-
 export const PINNED_AGENTS_KEY = "bridge.agents.pinned";
 
 export function readPinnedAgents(storage: Pick<Storage, "getItem"> = localStorage): Set<string> {
@@ -20,8 +15,6 @@ export function writePinnedAgents(ids: ReadonlySet<string>, storage: Pick<Storag
   try {
     storage.setItem(PINNED_AGENTS_KEY, JSON.stringify([...ids]));
   } catch {
-    // Storage can be full or unavailable; a pin that does not survive a reload
-    // is better than a pane that throws.
   }
 }
 

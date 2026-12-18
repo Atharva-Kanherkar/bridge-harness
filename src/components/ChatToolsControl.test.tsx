@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// The composer control for the tools of a chat: a chip with the count of
-// left-out items, and a panel that saves one switch at a time with the revision.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,7 +15,6 @@ const APP_REASON = "Codex attaches each app with the Apps switch.";
 const item = (patch: Partial<ChatToolItem> & Pick<ChatToolItem, "id">): ChatToolItem =>
   ({ kind: "server", label: patch.id, group: "MCP servers", state: "on", fixedReason: null, seen: true, tokens: null, ...patch });
 
-/** A warm Codex chat: the Bridge server and the apps stay, the rest can go. */
 function codexTools(off: string[] = [], revision = 3): ChatTools {
   const state = (id: string): ChatToolItem["state"] => off.includes(id) ? "off" : "on";
   return {
@@ -90,7 +87,6 @@ describe("ChatToolsControl", () => {
     expect(switchOf("github")?.getAttribute("aria-checked")).toBe("true");
   });
 
-  // Contract: testing/fix-composer-zoom-overlap-1565.md §Labels collapse in tiers.
   it("drops the word Tools, then its chevron, in a narrow composer but keeps its name for assistive tech", async () => {
     vi.spyOn(bridgeApi, "chatTools").mockResolvedValue(codexTools(["github"]));
     act(() => { root.render(<ChatToolsControl sessionId="s-1" harness="codex" />); });
@@ -100,7 +96,6 @@ describe("ChatToolsControl", () => {
     const chevron = chip()!.querySelector("svg.lucide-chevron-down")!;
     expect(chevron.getAttribute("class")!.split(/\s+/)).toContain("@max-md/composer:hidden");
     expect(chip()!.getAttribute("aria-label")).toBe("Tools: 1 left out");
-    // What the chip has to say stays visible at any width.
     expect(chip()!.textContent).toContain("1 off");
   });
 
@@ -136,7 +131,6 @@ describe("ChatToolsControl", () => {
       expectedRevision: 3,
       selection: expect.objectContaining({ harness: "codex", serversOff: ["linear"], codexSkillsOff: [] }),
     });
-    // The switch shows the new state, its row busy, until the host answers.
     expect(switchOf("github")!.getAttribute("aria-checked")).toBe("true");
     expect(switchOf("github")!.disabled).toBe(true);
     expect(switchOf("github")!.getAttribute("aria-busy")).toBe("true");
@@ -156,7 +150,6 @@ describe("ChatToolsControl", () => {
   });
 
   it("shows the busy refusal and keeps the old choice", async () => {
-    // The mock chat session-1 runs a turn, so the mock host refuses each save.
     const read = vi.spyOn(bridgeApi, "chatTools");
     const update = vi.spyOn(bridgeApi, "updateChatTools");
     act(() => { root.render(<ChatToolsControl sessionId="session-1" harness="codex" />); });
@@ -192,7 +185,6 @@ describe("ChatToolsControl", () => {
     expect(track("linear")?.dataset.state).toBe("on");
     expect(track("github")?.getAttribute("aria-hidden")).toBe("true");
     expect(track("bridge")).toBeNull();
-    // The old hand-drawn pill is gone: nothing in a switchable row is round.
     expect(row("linear")!.querySelector(".rounded-full")).toBeNull();
     expect(track("github")!.classList.contains("opacity-60")).toBe(false);
 
@@ -231,7 +223,6 @@ describe("ChatToolsControl", () => {
     expect(document.querySelector('[role="menu"] [role="note"]')?.textContent).toBe(reason);
     act(() => root.unmount());
 
-    // A draft keeps its choice locally, so the control finds the mismatch itself.
     root = createRoot(container);
     const onChoiceChange = vi.fn();
     const choice: ChatToolSelection = { harness: "claude", account: null, serversOff: ["chrome-devtools"] };
@@ -248,7 +239,6 @@ describe("ChatToolsControl", () => {
   it("shows and edits a choice of another account as no choice", async () => {
     const reason = "Chosen for Claude Code (account home), not applied";
     const choice: ChatToolSelection = { harness: "claude", account: "home", serversOff: ["chrome-devtools"], claudeSkills: { only: ["review"] } };
-    // The host sets the states from a saved choice of the same harness, whatever its account.
     const claudeTools = (saved: ChatToolSelection | null, states: Record<string, ChatToolItem["state"]>): ChatTools => ({
       harness: "claude",
       account: "work",
@@ -281,7 +271,6 @@ describe("ChatToolsControl", () => {
     });
     act(() => root.unmount());
 
-    // A draft keeps the choice of another account too, and a switch starts a new one.
     root = createRoot(container);
     vi.spyOn(bridgeApi, "chatTools").mockResolvedValue(claudeTools(null, {}));
     const onChoiceChange = vi.fn();
@@ -331,7 +320,6 @@ describe("ChatToolsControl", () => {
     act(() => { switchOf("github")!.click(); });
     expect(switchOf("github")!.disabled).toBe(true);
 
-    // The composer moves to chat b, which starts its own save.
     act(() => { root.render(<ChatToolsControl sessionId="b" harness="codex" />); });
     await settle();
     expect(switchOf("linear")!.disabled).toBe(false);
@@ -359,7 +347,6 @@ describe("ChatToolsControl", () => {
     await openPanel();
     act(() => { switchOf("github")!.click(); });
 
-    // The person moves to chat b and back to chat a before the save of a ends.
     act(() => { root.render(<ChatToolsControl sessionId="b" harness="codex" />); });
     await settle();
     act(() => { root.render(<ChatToolsControl sessionId="a" harness="codex" />); });
@@ -387,7 +374,6 @@ describe("ChatToolsControl", () => {
     vi.spyOn(bridgeApi, "updateChatTools").mockResolvedValue({ revision: 4, refusal: null });
     act(() => { root.render(<ChatToolsControl sessionId="s-1" harness="codex" />); });
     await settle();
-    // A reopen reads the chat again and keeps the last list on screen meanwhile.
     await openPanel();
     expect(read).toHaveBeenCalledTimes(2);
 
@@ -432,14 +418,12 @@ describe("ChatToolsControl", () => {
     const first = deferred<ChatTools>();
     const read = vi.spyOn(bridgeApi, "chatTools").mockReturnValueOnce(first.promise).mockResolvedValue(codexTools(["github"], 4));
     act(() => { root.render(<ChatToolsControl sessionId="s-1" harness="codex" />); });
-    // A warm Codex read asks its runtime three things, under a limit of four for each chat.
     act(() => { chip()!.click(); });
     expect(read).toHaveBeenCalledTimes(1);
     await act(async () => { first.resolve(codexTools()); await first.promise; });
     await settle();
     expect(switchOf("github")?.getAttribute("aria-checked")).toBe("true");
 
-    // An open after the read answered reads again.
     act(() => { chip()!.click(); });
     await openPanel();
     expect(read).toHaveBeenCalledTimes(2);
@@ -448,8 +432,6 @@ describe("ChatToolsControl", () => {
 
   it("keeps the focus on a focused switch that a click turned", async () => {
     const frames = () => act(async () => { await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
-    // A browser turns Enter or Space on a focused button into a click, but jsdom does not.
-    // So the test focuses the switch and clicks it, and the menu stays open.
     const press = async (target: HTMLButtonElement) => {
       act(() => { target.focus(); target.click(); });
       await frames();
@@ -464,7 +446,6 @@ describe("ChatToolsControl", () => {
     expect(document.activeElement).toBe(switchOf("linear"));
     act(() => root.unmount());
 
-    // A chat disables the switch while the save runs, and gives the focus back when it ends.
     root = createRoot(container);
     vi.spyOn(bridgeApi, "chatTools").mockResolvedValue(codexTools());
     const save = deferred<{ revision: number; refusal: null }>();
@@ -501,7 +482,6 @@ describe("ChatToolsControl", () => {
     const skill = switchIn("skill", "review")!;
     act(() => { skill.focus(); skill.click(); });
     await frames();
-    // Only the skill row shows the save in flight.
     expect(switchIn("skill", "review")!.getAttribute("aria-checked")).toBe("false");
     expect(switchIn("server", "review")!.getAttribute("aria-checked")).toBe("true");
     await act(async () => { save.resolve({ revision: 2, refusal: null }); await save.promise; });
@@ -522,7 +502,6 @@ describe("ChatToolsControl", () => {
     act(() => { linear.focus(); linear.click(); });
     await frames();
 
-    // Escape closes the menu while the save runs, and the person opens it again.
     act(() => { document.querySelector('[role="menu"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     await frames();
     await openPanel();
@@ -575,7 +554,6 @@ describe("ChatToolsControl", () => {
     expect(turnAllOn()).toBeUndefined();
     act(() => root.unmount());
 
-    // A Claude list that names each skill is not the set of no choice, so the action stays.
     root = createRoot(container);
     vi.spyOn(bridgeApi, "chatTools").mockResolvedValue(claudeTools({ harness: "claude", account: null, claudeSkills: { only: ["review", "simplify"] } }, 2, []));
     act(() => { root.render(<ChatToolsControl sessionId="s-1" harness="claude" />); });
@@ -585,7 +563,6 @@ describe("ChatToolsControl", () => {
     expect(turnAllOn()).toBeDefined();
     act(() => root.unmount());
 
-    // A draft drops its choice, which is the same set and fits each target.
     root = createRoot(container);
     vi.spyOn(bridgeApi, "chatTools").mockResolvedValue(codexTools([], 0));
     const onChoiceChange = vi.fn();
@@ -624,7 +601,6 @@ describe("ChatToolsControl", () => {
     await settle();
     await openPanel();
     expect(row("pdf")!.textContent).toContain("4,120 tokens · codex.skills/list bytes_div4_v1");
-    // The row cuts a long source, so the full text stays on the element.
     expect([...row("pdf")!.querySelectorAll("span")].some(span => span.textContent === "4,120 tokens · codex.skills/list bytes_div4_v1")).toBe(true);
     expect(row("linear")!.textContent).toBe("linear");
     expect(row("linear")!.textContent).not.toContain("tokens");

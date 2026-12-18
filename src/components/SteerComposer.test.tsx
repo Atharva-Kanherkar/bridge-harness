@@ -4,11 +4,6 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import { SteerComposer } from "./SteerComposer";
 
-/// Set a controlled textarea's value the way a keystroke would.
-///
-/// React tracks the last value it wrote and skips the change event when a test
-/// assigns `.value` directly, so the native setter is what makes the synthetic
-/// onChange actually fire.
 async function type(box: HTMLTextAreaElement, text: string) {
   const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
   await act(async () => {
@@ -44,7 +39,6 @@ describe("SteerComposer", () => {
     const submit = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     expect(submit.disabled).toBe(false);
     await act(async () => submit.click());
-    // Trimmed: leading whitespace is a typo, not guidance.
     expect(onSteer).toHaveBeenCalledWith("w1", "use the existing store");
     expect(container.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("");
     await unmount();
@@ -61,9 +55,6 @@ describe("SteerComposer", () => {
   });
 
   it("keeps the draft and shows why when the steer is refused", async () => {
-    // The backend gate can refuse between render and submit — the worker
-    // reported in the meantime. Losing the typed words on top of that would be
-    // the second insult.
     const onSteer = vi.fn().mockRejectedValue(new Error("This worker already reported its typed result"));
     const { container, unmount } = await mount(<SteerComposer sessionId="w1" steerable onSteer={onSteer}/>);
     const box = container.querySelector<HTMLTextAreaElement>("textarea")!;
@@ -94,7 +85,6 @@ describe("SteerComposer", () => {
     expect(box(container).value).toBe("");
     expect(container.textContent).not.toContain("Sending…");
     await type(box(container), "for worker two");
-    // The first worker's steer lands late; it must not clear the second's box.
     await act(async () => held.resolve());
     expect(box(container).value).toBe("for worker two");
 

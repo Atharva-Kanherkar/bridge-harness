@@ -1,15 +1,3 @@
-//! Codex's half of personal-app control, over `codex app-server` JSON-RPC.
-//!
-//! Inventory is `mcpServerStatus/list` and a read is `mcpServer/tool/call`;
-//! neither starts a model turn. Codex applies no approval policy to a direct
-//! call, so authority is decided before a frame is written here: by the
-//! router, which only sends allowlisted reads.
-//!
-//! Requests carry string ids in Bridge's own namespace, so their responses
-//! are recognised and consumed before transcript handling: [`translate`] turns
-//! one into the same `app_control_result` frame the Claude sidecar writes,
-//! and [`super::control::deliver`] does the rest.
-
 use crate::BridgeError;
 use serde_json::{json, Map, Value};
 
@@ -19,10 +7,7 @@ fn invalid(text: &str) -> BridgeError {
     BridgeError::Invalid(text.into())
 }
 
-/// The JSON-RPC request for one app-control request, or a refusal. `cwd` is
-/// the folder of the chat, for the reads that take no thread id.
 pub fn request_frame(id: &str, thread_id: &str, cwd: &str, request: &Value) -> Result<Value, BridgeError> {
-    // Every server's name and status, for correcting a misspelled name.
     if request["kind"] == "servers" {
         return Ok(json!({
             "id": format!("{ID_PREFIX}servers:{id}"),
@@ -30,8 +15,6 @@ pub fn request_frame(id: &str, thread_id: &str, cwd: &str, request: &Value) -> R
             "params": {"threadId": thread_id, "detail": "toolsAndAuthOnly"},
         }));
     }
-    // The tool picker of the chat reads its skills and its config. Both are
-    // reads: Bridge never sends a skills or config write.
     let cwd = Some(cwd).filter(|cwd| !cwd.is_empty());
     if request["kind"] == "skills" {
         return Ok(json!({
@@ -57,8 +40,6 @@ pub fn request_frame(id: &str, thread_id: &str, cwd: &str, request: &Value) -> R
             "method": "mcpServerStatus/list",
             "params": {"serverName": server, "threadId": thread_id, "detail": "toolsAndAuthOnly"},
         })),
-        // A write reaches here only from the router, after the person
-        // approved these exact arguments: Codex applies no approval itself.
         Some(kind @ ("read" | "write")) => {
             let tool = request["tool"]
                 .as_str()
@@ -78,9 +59,6 @@ pub fn request_frame(id: &str, thread_id: &str, cwd: &str, request: &Value) -> R
     }
 }
 
-/// An `app_control_result` frame for a response to one of our requests, or
-/// `None` for anything else. Server error text never crosses: it can carry
-/// configuration or credentials.
 pub fn translate(frame: &Value) -> Option<Value> {
     let rest = frame.get("id")?.as_str()?.strip_prefix(ID_PREFIX)?;
     let (kind, id) = rest.split_once(':')?;
@@ -106,12 +84,8 @@ pub fn translate(frame: &Value) -> Option<Value> {
     })
 }
 
-/// `{name, status, tools[{name, readOnly, destructive}]}` from a status list,
-/// the shape the router and the sidecar's inventory share.
 fn inventory(result: &Value) -> Option<Value> {
     let servers = result.get("data")?.as_array()?;
-    // `serverName` already narrowed the list; anything else is refused rather
-    // than guessed at, as an ambiguous match could be another account.
     let [server] = servers.as_slice() else {
         return None;
     };
@@ -154,7 +128,6 @@ fn inventory(result: &Value) -> Option<Value> {
     (value.to_string().len() <= 256 * 1024).then_some(value)
 }
 
-/// A tool result, kept to the MCP result shape.
 fn servers(result: &Value) -> Option<Value> {
     let listed: Vec<Value> = result
         .get("data")?
@@ -167,8 +140,6 @@ fn servers(result: &Value) -> Option<Value> {
                 Some(status) => status == "connected",
                 None => server.get("tools").and_then(Value::as_object).is_some_and(|tools| !tools.is_empty()),
             };
-            // A bundled server (Codex's connectors) names its tools
-            // `<connector>.<tool>`: its connectors let "notion" find it.
             let mut connectors: Vec<&str> = server
                 .get("tools")
                 .and_then(Value::as_object)
@@ -177,10 +148,7 @@ fn servers(result: &Value) -> Option<Value> {
             connectors.sort_unstable();
             connectors.dedup();
             connectors.truncate(50);
-            // Not yet connected keeps Codex's own word (`starting`), so the
-            // router can wait for a fresh runtime's slower servers.
             let status = if connected { "connected" } else { server.get("runtimeStatus").and_then(Value::as_str).unwrap_or("unavailable") };
-            // The figure leaves the reply in place of the tool schemas.
             let tokens = crate::tool_selection::codex_tools_tokens(server);
             Some(json!({"name": name, "status": status, "connectors": connectors, "tokens": tokens}))
         })
@@ -188,8 +156,6 @@ fn servers(result: &Value) -> Option<Value> {
     Some(json!({"servers": listed}))
 }
 
-/// `{skills:[{name, enabled, tokens}]}` from a `skills/list` reply. A name
-/// that a stored choice cannot hold is dropped, and no description crosses.
 fn skills(result: &Value) -> Option<Value> {
     let mut seen = std::collections::BTreeSet::new();
     let listed: Vec<Value> = result
@@ -214,12 +180,6 @@ fn skills(result: &Value) -> Option<Value> {
     (value.to_string().len() <= 256 * 1024).then_some(value)
 }
 
-/// True when the `result` of a `config/read` reply has a `skills` key of the
-/// user: a layer other than the `-c` values of the launch holds the key, so
-/// the own `skills.config` value of Bridge does not count. A layer config
-/// that is not an object counts as a key. Without layers, or with an empty
-/// list, the effective config decides, which can only count too much. `None`
-/// for a result with no `config` object.
 pub fn user_skills_key(result: &Value) -> Option<bool> {
     let effective = result.get("config")?.as_object()?;
     Some(match result.get("layers").and_then(Value::as_array).filter(|layers| !layers.is_empty()) {
@@ -231,9 +191,6 @@ pub fn user_skills_key(result: &Value) -> Option<bool> {
     })
 }
 
-/// `{userSkillsKey, plugins}` from a `config/read` reply. Only these facts
-/// cross: the config can hold credentials. [`user_skills_key`] gives the
-/// first fact.
 fn config(result: &Value) -> Option<Value> {
     let user_skills_key = user_skills_key(result)?;
     let effective = result.get("config")?.as_object()?;
@@ -346,7 +303,6 @@ mod tests {
             {"name": "starting", "status": "starting", "connectors": [], "tokens": null}
         ]}));
         assert!(reply["result"]["servers"][0]["tokens"].as_u64().is_some_and(|tokens| tokens > 0));
-        // The figure replaces the schemas: no tool text crosses.
         assert!(!reply.to_string().contains("Search the code"));
     }
 
@@ -356,14 +312,12 @@ mod tests {
         assert_eq!(skills, json!({"id": "bridge-app:skills:k1", "method": "skills/list", "params": {"cwds": ["/work/repo"]}}));
         let config = request_frame("c1", "thread", "/work/repo", &json!({"kind": "config"})).unwrap();
         assert_eq!(config, json!({"id": "bridge-app:config:c1", "method": "config/read", "params": {"cwd": "/work/repo", "includeLayers": true}}));
-        // Extra fields cannot turn either request into a write.
         for kind in ["skills", "config"] {
             let frame = request_frame("x", "thread", "/w", &json!({"kind": kind, "method": "skills/config/write", "edits": [{"name": "a"}]})).unwrap();
             assert!(matches!(frame["method"].as_str(), Some("skills/list" | "config/read")), "{frame}");
             assert!(!frame.to_string().contains("write"), "{frame}");
         }
 
-        // Each reply is consumed as an app-control result, so it never reaches the transcript.
         let listed = translate(&json!({"id": "bridge-app:skills:k1", "result": {"data": [
             {"cwd": "/work/repo", "errors": [], "skills": [
                 {"name": "review", "description": "Review a diff", "enabled": true, "path": "/h/.codex/skills/review/SKILL.md", "scope": "user"},
@@ -387,7 +341,6 @@ mod tests {
             }
             translate(&json!({"id": "bridge-app:config:c1", "result": result})).unwrap()
         };
-        // The own `-c` skills value of Bridge is in the session flags layer: it is not a key of the user.
         let ours = read(Some(json!([layer("sessionFlags", json!({"skills": {"config": []}})), layer("user", json!({"model": "gpt"}))])));
         assert_eq!(ours["result"], json!({"userSkillsKey": false, "plugins": ["github@openai-curated", "visualize@openai-bundled"]}));
         assert!(!ours.to_string().contains("sk-secret"));

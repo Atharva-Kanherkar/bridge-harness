@@ -88,7 +88,6 @@ fn the_budget_left_subtracts_what_earlier_steps_spent() {
     ] {
         assert_eq!(remaining(whole, exhausted), None, "{exhausted:?}");
     }
-    // An absent ceiling stays absent, however much was spent.
     let open = budget(600, 24, 64, None, None);
     assert_eq!(remaining(open, Spent { output_tokens: 9_999, cost_microusd: 9_999, ..Spent::default() }).unwrap().max_output_tokens, None);
 }
@@ -111,7 +110,6 @@ fn the_store_follows_each_step_and_closes_what_a_run_left_open() {
     set_waiting(&db, "s-0", true).unwrap();
     assert_eq!(list(&db, "run-1").unwrap()[0].status, wire::WorkflowRunStatus::WaitingApproval);
     finish(&db, "s-0", wire::WorkflowRunStatus::Succeeded, &StepEnd { summary: Some("read".into()), tokens: Some(5), ..StepEnd::default() }, now).unwrap();
-    // A finished step never changes again.
     finish(&db, "s-0", wire::WorkflowRunStatus::Failed, &StepEnd::default(), now).unwrap();
     close_open(&db, "run-1", wire::WorkflowRunStatus::Cancelled, None, now).unwrap();
     let left = budget(500, 20, 54, None, None);

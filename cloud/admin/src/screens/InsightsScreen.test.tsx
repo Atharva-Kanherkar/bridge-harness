@@ -86,7 +86,6 @@ describe("insights helpers", () => {
   it("names only the labels the reader may see, whole words only", () => {
     const names = { "Person 1": { person_id: "p_ada", name: "Ada" }, "Person 2": { person_id: "p_ben", name: null } };
     expect(withNames("Person 1 and Person 2 and Person 3; Person 10", names)).toBe("Ada and Person 2 and Person 3; Person 10");
-    // However the check accepts a label: any case, spacing or leading zeros.
     expect(withNames("person 1, Person 01, PERSON  1, Personnel 1", names)).toBe("Ada, Ada, Ada, Personnel 1");
   });
 
@@ -126,11 +125,9 @@ describe("insights screen", () => {
       "Move Platform to MaxWhy: Platform hit limits on 3 days.Do: Open a seat request for Platform.For Platform",
     );
     expect(first.querySelector("footer")?.textContent).toContain("Written by claude-sonnet-5-5 on claude for Grace Hopper, 2026-12-14.");
-    // A report with nothing to highlight shows no empty sections.
     expect(articles(host)[1].querySelector('[aria-label="Highlights"]')).toBeNull();
     expect(articles(host)[1].textContent).toContain("Team: Platform");
     expect(hint(host)).toBe(GENERATE_HINT);
-    // A browser cannot open Bridge, so nothing links to it.
     expect(host.querySelector('a[href^="bridge:"]')).toBeNull();
   });
 

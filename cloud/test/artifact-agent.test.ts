@@ -1,10 +1,3 @@
-/**
- * A6: calls an agent makes for a person. Bridge marks them `x-bridge-agent`;
- * the organization's `artifact_agent_publish` then decides: `off` refuses
- * them, `always_ask` refuses them without `x-bridge-agent-approved: 1`, and
- * any widening by an agent needs that approval whatever the policy. A
- * person's own calls are untouched.
- */
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { sha256Hex } from "../src/bytes";
@@ -92,7 +85,6 @@ describe("agent calls under the default policy (ask)", () => {
     const id = made.body.artifact.id;
     const put = await putVersion(org.teamAdmin, id, { ...AGENT, "x-bridge-actor": "person" });
     expect(put.status, JSON.stringify(put.body)).toBe(201);
-    // An agent call cannot spoof a person actor on upload.
     expect(put.body.version?.actor).toBe("agent:claude");
 
     const widening = await grantMember(org, id, AGENT);
@@ -112,7 +104,6 @@ describe("agent calls under the default policy (ask)", () => {
     const link = await send(owner, `/v1/artifacts/${id}`, "PATCH", { public_link_role: "viewer" }, AGENT);
     expect(link.body.error).toBe("policy_agent_publish_needs_approval");
     expect((await send(owner, `/v1/artifacts/${id}`, "PATCH", { public_link_role: "viewer" }, APPROVED)).status).toBe(200);
-    // A new link reaches no one new: an agent may reset it without the card.
     expect((await send(owner, `/v1/artifacts/${id}/link:reset`, "POST", {}, AGENT)).status).toBe(200);
     expect((await send(owner, `/v1/artifacts/${id}`, "PATCH", { public_link_role: null }, AGENT)).status).toBe(200);
   });

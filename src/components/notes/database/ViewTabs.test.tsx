@@ -57,7 +57,6 @@ describe("ViewTabs", () => {
     expect(views.map(view => [view.name, view.type, view.order])).toEqual([["Table", "table", 0], ["Board", "board", 1], ["Due dates", "calendar", 2], ["Plain", "list", 3]]);
     expect(views[1].groupBy).toEqual({ property: status.id });
     expect(views[2].dateProperty).toBe(due.id);
-    // The new view opens.
     expect(document.querySelector("[role=tab][aria-selected=true]")!.textContent).toBe("Plain");
   });
 
@@ -95,7 +94,6 @@ describe("ViewTabs", () => {
     await click("Move left");
     expect(stored(made.note.id).map(view => [view.name, view.order])).toEqual([["Table", 0], ["Third", 1], ["Second", 2]]);
     expect(tabs()).toEqual(["Table", "Third", "Second"]);
-    // A drag of one tab onto another puts it there.
     const tab = (name: string) => [...document.querySelectorAll("[role=tab]")].find(candidate => candidate.textContent === name)!.parentElement!;
     act(() => { tab("Second").dispatchEvent(new Event("dragstart", { bubbles: true })); });
     await act(async () => { tab("Table").dispatchEvent(new Event("drop", { bubbles: true, cancelable: true })); });

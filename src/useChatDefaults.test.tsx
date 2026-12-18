@@ -42,7 +42,6 @@ it("TestUseResolvedChatDraft_KeepsTheLastResolutionForTheSameProject",async()=>{
   await act(async()=>root.render(<Keeping workspace="a"/>));
   await act(async()=>{});
   expect(host.textContent).toBe("settled|kimi");
-  // A pick re-resolves the same project: the previous answer stays on screen.
   await act(async()=>root.render(<Keeping workspace="a" overrides={{model:{harness:"codex",model:"gpt"}}}/>));
   expect(host.textContent).toBe("loading|kimi");
   await act(async()=>next(settings("gpt")));
@@ -53,7 +52,6 @@ it("TestUseResolvedChatDraft_ClearsWhenTheProjectChanges",async()=>{
   await act(async()=>root.render(<Keeping workspace="a"/>));
   await act(async()=>{});
   expect(host.textContent).toBe("settled|kimi");
-  // Another project's defaults are a different question: do not paint them.
   await act(async()=>root.render(<Keeping workspace="b"/>));
   expect(host.textContent).toBe("loading|");
 });

@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// The Time tab and the window wiring, rules 12, 13, 15 to 21 of
-// testing/feat-usage-screen-time.md.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -70,7 +68,6 @@ describe("UsageScreenTime", () => {
     const params = spy.mock.calls[0][0];
     expect(params.timeZone).toBeTruthy();
     expect((new Date(`${params.untilDay}T00:00:00Z`).getTime() - new Date(`${params.sinceDay}T00:00:00Z`).getTime()) / 86_400_000).toBe(6);
-    // Today is the seventh day: 1h + 6 x 10m.
     expect(container.querySelector('[data-testid="screen-time-today"]')?.textContent).toBe("2h 00m");
     expect(text()).toContain("agents worked 3h 00m");
     expect(text()).toContain("Daily average1h 30m");

@@ -4,7 +4,6 @@
   "definitions": {
     "BenchModel": {
       "additionalProperties": false,
-      "description": "A harness and the model it runs.",
       "properties": {
         "harness": {
           "type": "string"
@@ -20,10 +19,8 @@
       "type": "object"
     }
   },
-  "description": "What a run is likely to use, from what the original chats used.",
   "properties": {
     "costMicrousd": {
-      "description": "At the model's list price, without the simulated person and the judge. Absent when Bridge has no price and the harness reports its own cost while it runs.",
       "format": "uint64",
       "minimum": 0.0,
       "type": [
@@ -32,7 +29,6 @@
       ]
     },
     "guessedTasks": {
-      "description": "Tasks whose chat recorded no usage, filled in with the median of the others.",
       "format": "uint32",
       "minimum": 0.0,
       "type": "integer"
@@ -45,8 +41,7 @@
         {
           "type": "null"
         }
-      ],
-      "description": "Who reviews the results. Absent when no model of another family is signed in, so only tests can grade."
+      ]
     },
     "tokens": {
       "format": "uint64",

@@ -1,25 +1,3 @@
-//! One session's durable record, written out as newline-delimited JSON.
-//!
-//! The session forest is already the authoritative history — this module adds
-//! no storage and no second read path. It exists because a record you cannot
-//! get out of the app is a record you cannot check: the export is what lets a
-//! reader diff two runs, grep for the tool call that failed, or hand a
-//! transcript to something that is not Bridge.
-//!
-//! Three rules shape the format:
-//!
-//! - **Every line stands alone.** A payload containing newlines is escaped by
-//!   `serde_json`, never emitted raw, so `head`, `tail`, `grep` and `jq -c`
-//!   all work on a partially written or truncated file.
-//! - **The file describes itself.** The first line names the schema version and
-//!   the session it came from; the last line carries per-kind counts and a
-//!   digest over the entry lines, so a truncated export is detectable rather
-//!   than merely short.
-//! - **It exports what is stored, unchanged.** Payloads are copied verbatim.
-//!   Redaction happened before the turn left the machine (see
-//!   `secret_interception`), and re-deciding it here would mean the export and
-//!   the transcript disagree about what the session contained.
-
 use crate::{model::SessionEntry, session_forest::SessionForest, store, BridgeError};
 use bridge_protocol::messages::JsSafeU64;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -29,13 +7,8 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// Bumped when the shape of a line changes. Readers should refuse a major they
-/// do not know rather than guess at a field.
 pub const EXPORT_SCHEMA_VERSION: u64 = 1;
 
-/// The wire contract is the only definition of these two: a second core copy
-/// would be one more thing to keep in lockstep, and this method has no shape
-/// of its own to defend.
 pub use bridge_protocol::messages::{
     ExportSessionTranscriptResult as TranscriptExport, TranscriptExportScope as ExportScope,
 };
@@ -47,7 +20,6 @@ fn scope_as_str(scope: ExportScope) -> &'static str {
     }
 }
 
-/// The session identity written into the header line.
 struct SessionHeader {
     workspace_id: Option<String>,
     harness: String,
@@ -103,10 +75,6 @@ pub fn export(
         },
     }))?);
 
-    // Turn index is derived, not stored. It is written out so every consumer
-    // agrees on the answer rather than each deriving one — and so an export
-    // that omits the hidden boundary entries still says which turn a row was
-    // in, which a reader could no longer work out from the file alone.
     for entry in &entries {
         *counts.entry(entry.kind.clone()).or_default() += 1;
         let rendered = line(&entry_record(entry))?;
@@ -148,8 +116,6 @@ pub fn export(
     })
 }
 
-/// One entry, flattened so the fields a reader greps for are top level and the
-/// stored document is still present whole under `payload`.
 fn entry_record(entry: &ExportEntry) -> Value {
     let payload = &entry.entry.payload;
     let field = |name: &str| payload.get(name).and_then(Value::as_str);
@@ -179,8 +145,6 @@ fn entry_record(entry: &ExportEntry) -> Value {
 struct ExportEntry {
     entry: SessionEntry,
     on_active_branch: bool,
-    /// Which turn this entry fell in, counted over the scoped sequence before
-    /// hidden entries are dropped.
     turn_index: u64,
 }
 
@@ -218,14 +182,6 @@ fn collect_entries(
         .collect::<Vec<_>>();
     entries.sort_by_key(|entry| entry.sequence);
 
-    // Number the turns *before* dropping the hidden entries, because the
-    // boundaries that define a turn are themselves hidden. Deriving after the
-    // filter labelled every row of an `includeHidden: false` export turn zero,
-    // which is worse than omitting the field: it reads like a real answer.
-    //
-    // The boundary carries its own ordinal (stamped when it was recorded), so
-    // the number here is the session's turn and not this export's count of
-    // them. Entries written before the stamp existed fall back to counting.
     let mut turn_index = 0;
     for entry in &mut entries {
         if entry.kind == "turn.started" {
@@ -280,10 +236,6 @@ fn resolve_destination(
         }
         return Ok(path);
     }
-    // Millisecond precision, then a counted suffix. Two exports of the same
-    // session a moment apart are a normal thing to want — before and after a
-    // retry, say — and silently overwriting the first would destroy the very
-    // comparison the second was taken for.
     let stamp = exported_at.format("%Y%m%dT%H%M%S%.3fZ").to_string().replace('.', "");
     let directory = data_dir.join("exports");
     let stem = format!("{}-{stamp}", sanitize(session_id));
@@ -299,8 +251,6 @@ fn resolve_destination(
     ))
 }
 
-/// A session id is generated, but the export names a file with it, so it is
-/// constrained here rather than trusted.
 fn sanitize(session_id: &str) -> String {
     session_id
         .chars()
@@ -407,9 +357,6 @@ mod tests {
 
     #[test]
     fn the_key_proxy_pass_never_reaches_history_or_an_export() {
-        // The agent is told to write the variable, but one that echoes its
-        // environment, or a harness that expands the command, would otherwise
-        // store a pass that lets any local reader spend the person's keys.
         let (dir, db) = session_db();
         let pass = crate::credential_broker::proxy_pass();
         let command = format!(
@@ -443,8 +390,6 @@ mod tests {
 
     #[test]
     fn the_record_carries_what_the_transcript_cannot_show_later() {
-        // The point of the export: a reasoning trace and a failed tool are in
-        // the file with their text intact, not summarized away.
         let (dir, db) = session_db();
         say(&db, "reasoning.completed", "The lock is held by the reader.");
         let mut failed = NormalizedEvent::new("tool.completed");
@@ -486,9 +431,6 @@ mod tests {
 
     #[test]
     fn a_turn_boundary_carries_the_sessions_turn_number_not_a_readers_count() {
-        // The number has to survive being read through a window. A client that
-        // loads only the newest page counts from what it loaded; the stamp is
-        // what makes its answer and this file's answer the same answer.
         let (dir, db) = session_db();
         for _ in 0..3 {
             say(&db, "turn.started", "");
@@ -513,8 +455,6 @@ mod tests {
 
     #[test]
     fn a_session_recorded_before_the_stamp_still_numbers_its_turns() {
-        // Older entries have no ordinal. Counting is the fallback, so an
-        // existing session does not export a file full of turn zero.
         let (dir, db) = session_db();
         for index in 0..3 {
             store::append_session_entry(
@@ -537,9 +477,6 @@ mod tests {
 
     #[test]
     fn omitting_hidden_entries_keeps_the_turn_numbers_of_the_rows_that_remain() {
-        // The boundaries that define a turn are themselves hidden, so deriving
-        // the index after the filter labelled every row turn zero — which
-        // reads like a real answer rather than a missing one.
         let (dir, db) = session_db();
         say(&db, "turn.started", "");
         say(&db, "message.completed", "first turn");
@@ -565,8 +502,6 @@ mod tests {
             ]
         );
 
-        // And the same rows carry the same numbers when the boundaries are in
-        // the file, so the two exports of one session never disagree.
         let everything = export_forest(&dir, &db);
         let with_hidden = read_lines(&everything)
             .into_iter()
@@ -600,8 +535,6 @@ mod tests {
         let (dir, db) = session_db();
         say(&db, "message.completed", "first");
         say(&db, "message.completed", "second");
-        // Rewind to the first entry and speak again: the second entry is now
-        // an abandoned sibling, still history but not the conversation.
         let forest = SessionForest::new(&db);
         let entries = store::session_entries(&db, "s").unwrap();
         forest.move_head("s", Some(&entries[0].id)).unwrap();
@@ -631,8 +564,6 @@ mod tests {
 
         let export = export_forest(&dir, &db);
         let raw = std::fs::read_to_string(&export.path).unwrap();
-        // Three lines and no more: a newline inside a payload must not forge a
-        // fourth record — least of all one that looks like a second header.
         assert_eq!(raw.lines().count(), 3);
         let lines = read_lines(&export);
         assert_eq!(lines[1]["text"], "line one\nline two\n{\"type\":\"header\"}");
@@ -664,8 +595,6 @@ mod tests {
 
     #[test]
     fn two_exports_a_moment_apart_do_not_overwrite_each_other() {
-        // Taking a second export to compare against the first is the normal
-        // reason to take one, so the default filename must not collide.
         let (dir, db) = session_db();
         say(&db, "message.completed", "hello");
         let first = export_forest(&dir, &db);
@@ -718,9 +647,6 @@ mod tests {
 
     #[test]
     fn the_entry_lines_reproduce_the_rows_they_came_from() {
-        // The round trip the export exists for: read the file back and assert
-        // it is the forest, not a summary of it. An export that quietly drops
-        // a field is worse than no export, because it reads as complete.
         let (dir, db) = session_db();
         say(&db, "turn.started", "");
         say(&db, "reasoning.completed", "Check the lock order.");
@@ -746,7 +672,6 @@ mod tests {
                 line["parentEntryId"],
                 entry.parent_entry_id.clone().map_or(Value::Null, Value::String)
             );
-            // The stored document, whole and unaltered.
             assert_eq!(line["payload"], entry.payload);
         }
     }

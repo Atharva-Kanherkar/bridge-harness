@@ -7,13 +7,6 @@ import { readShowWorkerChatsInMissionControl } from "../../missionControlSetting
 import { boardChats, planBoard, readLayout } from "./layout";
 import { useMeasuredSize } from "./useMeasuredSize";
 
-// What the window shows while the Mission Control chunk loads: the board in the
-// shape it is about to take. It counts the chats the board will open with and
-// plans the grid with the board's own planBoard, so the tiles, their columns and
-// the queue land where the real ones will. It loads with App, not with the lazy
-// board, so the Suspense fallback can use it.
-
-// A compact chat, as a tile draws one: the user's ask, prose, a tool card.
 const TILE_ROWS = [
   { kind: "user", width: "w-2/5" },
   { kind: "prose", widths: ["w-11/12", "w-3/5"] },
@@ -57,7 +50,6 @@ function TileSkeleton({ index }: { index: number }) {
   </div>;
 }
 
-/** How many chats the board opens with, and which tile is maximized, from the same inputs the board reads. */
 export function expectedBoard(sessions: readonly Session[]): { count: number; limit: number | null } {
   const stored = readLayout();
   const { order } = boardChats(sessions, stored, readShowWorkerChatsInMissionControl());
@@ -76,7 +68,6 @@ export function MissionControlSkeleton({ sessions, className }: { sessions: read
       ? <span key={index} className="flex flex-col gap-2 rounded-md border border-border bg-background px-2.5 py-2"><Skeleton index={index} width="title" /><Skeleton index={index} width="meta" /></span>
       : <span key={index} className="flex h-full w-40 shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2"><Skeleton index={index} className="size-2.5 shrink-0 rounded-full" /><Skeleton index={index} className="w-3/4" /></span>)}
   </div>;
-  // the canvas is the board's own, around the region: the region owns no colour.
   return <AppScreen app="mission-control" fill><div className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", count > 0 && "bg-sidebar", className)}><SkeletonRegion label="Opening Mission Control" className="flex min-h-0 min-w-0 flex-1 flex-col">
     {count > 0 && <div className="flex h-11 shrink-0 items-center gap-4 border-b border-foreground/8 bg-background px-5">
       <Skeleton className="size-1.5 shrink-0 rounded-full" />
@@ -87,7 +78,6 @@ export function MissionControlSkeleton({ sessions, className }: { sessions: read
     <div className="flex min-h-0 min-w-0 flex-1 p-2">
       <div ref={area} className={cn("flex min-h-0 min-w-0 flex-1 gap-2 overflow-hidden", plan.queue === "strip" ? "flex-col" : "flex-row")}>
         {plan.queue === "strip" && queue}
-        {/* the column and row counts are measured at runtime, as on the board, so the track template is the one inline value. */}
         {plan.shown > 0 && <div data-skeleton-stage="" data-cols={plan.cols} data-rows={plan.rows} className="grid min-h-0 min-w-0 flex-1 gap-2 overflow-hidden"
           style={{ gridTemplateColumns: `repeat(${plan.cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${plan.rows}, minmax(0, 1fr))` }}>
           {Array.from({ length: plan.shown }, (_, index) => <TileSkeleton key={index} index={index} />)}

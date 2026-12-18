@@ -25,7 +25,6 @@
       ]
     },
     "repositoryCommands": {
-      "description": "Commands the repository itself declares as its verification entry points (test, lint, build).",
       "items": {
         "type": "string"
       },

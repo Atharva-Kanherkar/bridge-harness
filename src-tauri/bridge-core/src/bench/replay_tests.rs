@@ -12,7 +12,6 @@ fn copy_of(root: &Path, repo: &Repo, start: &str) -> Copy {
     Copy::create(root, &repo.path(), start, None, &hidden).unwrap()
 }
 
-/// What `script` prints in the copy's sandbox.
 fn shell(copy: &Copy, script: &str) -> CommandOutcome {
     copy.run(&copy.repository, Path::new("/bin/sh"), &["-c".into(), script.into()], Duration::from_secs(60), &CancelToken::new())
 }
@@ -83,8 +82,6 @@ fn the_sandbox_carries_no_way_to_sign_in() {
     assert!(seen.contains("GIT_CONFIG_GLOBAL=/dev/null") && seen.contains("GIT_SSH_COMMAND=/usr/bin/false"));
     let built = shell(&copy, "git add -A && git commit -q --allow-empty -m x && echo hi > \"$TMPDIR/x\" && git log -1 --format=%an");
     assert_eq!(built.status, crate::completion::CheckStatus::Passed, "an agent can commit and use temporary files: {}", built.detail);
-    // Agents write whole files this way, and each shell has its own place for
-    // the text in between.
     for program in ["/bin/zsh", "/bin/bash"].map(Path::new).into_iter().filter(|program| program.exists()) {
         let script = "cat > from-shell.txt <<'EOF'\nhello\nEOF\ncat from-shell.txt";
         let wrote = copy.run(&copy.repository, program, &["-c".into(), script.into()], Duration::from_secs(60), &CancelToken::new());
@@ -126,7 +123,6 @@ fn a_change_is_found_wherever_the_agent_put_it() {
     assert_eq!(patch("mkdir node_modules && echo x > node_modules/x").paths, Vec::<String>::new(), "installed packages are not the change");
 }
 
-/// An agent can write any Git configuration it likes. Bridge must not run it.
 #[test]
 fn an_agents_git_configuration_stays_in_the_sandbox() {
     if !can_isolate() {
@@ -180,8 +176,6 @@ fn the_accepted_change_is_limited_to_its_paths_and_its_size() {
     assert_eq!(accepted_change(&task, 10).unwrap(), None);
 }
 
-// The simulated person.
-
 #[test]
 fn only_grounded_answers_count() {
     let say = |text: &str| Some(Next::Say(text.into()));
@@ -205,8 +199,6 @@ fn only_grounded_answers_count() {
     }
 }
 
-/// Replay `messages` with a person who answers `answers` in turn. Returns the
-/// result and what the agent was sent.
 fn conversation(messages: &[&str], advised: bool, answer: impl Fn(usize) -> String + Send + Sync + 'static) -> (Replayed, Result<(), Stop>, Vec<String>) {
     let root = tempfile::tempdir().unwrap();
     let harnesses = Scripted::new(
@@ -254,8 +246,6 @@ fn a_reply_bridge_cannot_read_ends_the_conversation() {
     assert_eq!((outcome, replayed.corrective_turns, heard.len()), (Ok(()), 0, 1));
 }
 
-/// Without someone to send the follow-ups the model would be blamed for what
-/// it was never asked.
 #[test]
 fn follow_ups_without_a_second_family_are_not_the_models_fault() {
     let (_, outcome, heard) = conversation(&["Fix it", "Handle tabs"], false, |_| DONE.into());

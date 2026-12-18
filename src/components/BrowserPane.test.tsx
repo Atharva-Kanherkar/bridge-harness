@@ -5,9 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../api";
 import { BrowserPane } from "./BrowserPane";
 
-// Contract: testing/feat-plain-browser-only.md. The throwaway clone is off, so
-// the pane is the plain browser and never asks the core about a clone.
-
 vi.mock("../api", () => ({
   bridgeApi: { browserCloneState: vi.fn(), readCloneSettings: vi.fn(), requestClone: vi.fn(), cloneRequests: vi.fn() },
 }));

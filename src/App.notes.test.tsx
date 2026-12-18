@@ -9,9 +9,6 @@ import { mockAddPageComment, resetMockComments } from "./commentsMock";
 import { installExternalLinkHandler } from "./externalLinks";
 import { setPagesOrigin } from "./artifactLinks";
 
-// Notes inside the real App: what a Start from a note hands to the chat path,
-// and which defaults the pickers start from.
-
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     options: Record<string, unknown> = {};
@@ -54,14 +51,11 @@ async function type(field: HTMLTextAreaElement | HTMLInputElement, value: string
 const selectedHarness = (scope: Element) => scope.querySelector("[role='listbox'][aria-label='Chat harness'] [role='option'][aria-selected='true'] [data-option-label]")?.textContent;
 
 async function openNotes() {
-  // Notes is an app: the Apps row opens the launcher, and its tile opens Notes.
   await click(buttons(container.querySelector("nav[aria-label='Main navigation']")!).find(node => node.getAttribute("aria-label")?.startsWith("Apps")));
   await click(document.body.querySelector("[role='option'][aria-label^='Notes']") ?? undefined);
-  // The screen (and its editor) is a lazy chunk: wait for it, not a fixed time.
   for (let tries = 0; tries < 100 && !container.querySelector("aside[aria-label='Notes list']"); tries += 1) await wait(50);
 }
 
-/** A page titled `title`, opened. */
 async function newPage(title: string) {
   await click(byLabel("New page"));
   await wait(50);
@@ -166,7 +160,6 @@ describe("Notes in the App", () => {
     link.textContent = "Onboarding";
     container.append(link);
     const windowOpen = vi.spyOn(window, "open").mockReturnValue(null);
-    // The pages host comes from the account status, read once the app mounts.
     for (let tries = 0; tries < 40; tries += 1) {
       await act(async () => { link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })); });
       await wait(50);

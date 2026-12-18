@@ -13,20 +13,8 @@ import { HarnessMark } from "./harnessMarks";
 import { PAGES } from "./settings/sections";
 import { GhostButton, Select, SettingsGroup, SettingsPage, SettingsRow, Switch, useSavedFlash } from "./settings/kit";
 
-// Work briefing: the write path that makes a briefing reachable from a fresh
-// install through the UI alone. This surface pre-empts the obvious mistakes, but
-// it is not the authority: every rule here is enforced again in Rust, and a
-// payload that bypasses this form is refused by the same rules.
-//
-// Every control on this page is a switch or a select, so every change persists
-// on the spot and there is no save bar. The one exception is a change that
-// would produce a payload Rust refuses (a briefing with no model, or a
-// narrowing with nothing in it). Those are held locally and named in the row
-// rather than sent and bounced.
-
 const efforts = ["low", "medium", "high", "xhigh"] as const;
 
-/** Cadence choices. The 15-minute floor mirrors the Rust validation. */
 const CADENCES: { value: string; label: string }[] = [
   { value: "", label: "Off, manual refresh only" },
   { value: "15", label: "Every 15 minutes" },
@@ -42,9 +30,6 @@ export function WorkSettingsSection({ onError, onOpenBoard }: { onError: (messag
   const [draft, setDraft] = useState<WorkSettings>();
   const [busy, setBusy] = useState(false);
   const [isFlashed, flash] = useSavedFlash();
-  // Whether the user is narrowing to specific tools. Local state because the
-  // stored shape cannot say "narrowed to nothing": an empty list means read
-  // everything, so the in-between moment while tools are being picked lives here.
   const [narrowed, setNarrowed] = useState(false);
 
   useEffect(() => {
@@ -73,7 +58,6 @@ export function WorkSettingsSection({ onError, onOpenBoard }: { onError: (messag
   const chosen = supported.find(harness => harness.id === draft.briefing?.harness);
   const emptyNarrowing = briefingOn && narrowed && draft.enabledConnectorInstances.length === 0;
 
-  /** Hold anything Rust would refuse; persist everything else immediately. */
   const persist = async (next: WorkSettings, key: string, narrowing = narrowed) => {
     setDraft(next);
     const invalid = next.briefing != null
@@ -95,8 +79,6 @@ export function WorkSettingsSection({ onError, onOpenBoard }: { onError: (messag
 
   const setBriefingOn = (on: boolean) => {
     if (!on) return void persist({ ...draft, briefing: null }, "enabled");
-    // The cheapest capable model for the harness is the default; a user pick
-    // below wins over it, which is the whole meaning of a default.
     const first = supported[0];
     if (!first) return;
     void persist({ ...draft, briefing: { harness: first.id, model: first.defaultModel ?? "", effort: null } }, "enabled");
@@ -119,9 +101,6 @@ export function WorkSettingsSection({ onError, onOpenBoard }: { onError: (messag
         control={<Switch
           label="Integration briefing"
           checked={briefingOn}
-          // Only turning ON needs a certified harness. Off must always be
-          // reachable: a stored profile whose harness later loses certification
-          // would otherwise freeze this whole form.
           disabled={busy || (!briefingOn && supported.length === 0)}
           onChange={setBriefingOn}
         />}
@@ -149,8 +128,6 @@ export function WorkSettingsSection({ onError, onOpenBoard }: { onError: (messag
             onChange={value => {
               const next = supported.find(harness => harness.id === value);
               if (!next) return;
-              // Connector instance ids are harness-specific, so switching
-              // harness drops any narrowing along with the model choice.
               setNarrowed(false);
               void persist({
                 ...draft,
@@ -216,9 +193,6 @@ export function WorkSettingsSection({ onError, onOpenBoard }: { onError: (messag
           disabled={busy}
           onChange={everything => {
             setNarrowed(!everything);
-            // Narrowing starts from every signed-in tool checked; "everything"
-            // is stored as the empty list so tools connected later are read
-            // without another visit here.
             void persist({
               ...draft,
               enabledConnectorInstances: everything

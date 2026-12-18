@@ -1,18 +1,3 @@
-//! The gated courier: one personal-app call on an agent with no direct MCP
-//! call (OpenCode).
-//!
-//! Bridge starts a hidden session whose rules deny everything, allow OpenCode
-//! 2's code-mode `execute` tool (where its MCP tools live), and *ask* for the
-//! one target tool. The model is prompted to make the call. OpenCode raises a
-//! permission prompt carrying the exact arguments before anything runs, and
-//! Bridge replies `once` only when they equal the approved arguments, byte for
-//! byte in canonical JSON, and only for the first such prompt. Every other
-//! prompt is rejected and the session ends. The model is a courier; Bridge
-//! decides.
-//!
-//! The caller has already authorized the call: an allowlisted read with the
-//! chat's access mode checked, or a write whose approval token was claimed.
-
 use super::control::Dispatch;
 use super::runtimes::{self, Key};
 use crate::adapters::{ShutdownReason, StartRequest, StartedAdapter};
@@ -28,8 +13,6 @@ fn invalid(text: impl Into<String>) -> BridgeError {
     BridgeError::Invalid(text.into())
 }
 
-/// OpenCode's permission name for an MCP tool: `<server>_<tool>`, each with
-/// characters outside `[A-Za-z0-9_-]` replaced by `_`.
 pub fn opencode_permission(server: &str, tool: &str) -> String {
     let clean = |text: &str| text.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect::<String>();
     format!("{}_{}", clean(server), clean(tool))
@@ -53,14 +36,11 @@ fn launch(core: &Arc<BridgeCore>, key: &Key, permission: Option<&str>) -> Result
             on_progress: None,
             speed: None,
         },
-        // Status only needs a running server: a permission nothing will match.
         permission.unwrap_or("bridge_status_only__"),
         &key.server,
     )
 }
 
-/// `{name, status, tools: null, verified: false}`: OpenCode reports whether
-/// the server is connected and nothing about its tools.
 pub fn opencode_inventory(core: &Arc<BridgeCore>, key: &Key) -> Result<Value, BridgeError> {
     let mut started = launch(core, key, None)?;
     let status = started.runtime.mcp_status(&key.server);
@@ -69,14 +49,10 @@ pub fn opencode_inventory(core: &Arc<BridgeCore>, key: &Key) -> Result<Value, Br
     Ok(json!({"name": key.server, "status": status["status"], "tools": Value::Null, "verified": false}))
 }
 
-/// One call through an OpenCode courier session.
-/// `dispatch` is marked when Bridge lets the call run (it accepts the exact
-/// prompt) or finds the agent ran one without asking.
 pub fn opencode_call(core: &Arc<BridgeCore>, key: &Key, tool: &str, arguments: &Value, dispatch: &Dispatch) -> Result<Value, BridgeError> {
     opencode_call_with(key, tool, arguments, |permission| launch(core, key, Some(permission)), dispatch)
 }
 
-/// [`opencode_call`] with the launch supplied, so a live test can use real adapters.
 pub fn opencode_call_with(
     key: &Key,
     tool: &str,
@@ -89,9 +65,6 @@ pub fn opencode_call_with(
     }
     let permission = opencode_permission(&key.server, tool);
     let canonical = crate::mcp_apps::canonical_json(arguments);
-    // A model sometimes ends without asking at all. Nothing was approved or
-    // sent then, so one fresh session may try again; any other failure ends
-    // the call.
     let first = attempt(key, tool, &permission, &canonical, &launch, dispatch);
     let result = match first {
         Err(Outcome::NoCall) => attempt(key, tool, &permission, &canonical, &launch, dispatch),
@@ -103,12 +76,9 @@ pub fn opencode_call_with(
     result.map_err(Outcome::into_error)
 }
 
-/// Why a courier attempt ended without a result.
 #[derive(Debug)]
 pub(crate) enum Outcome {
-    /// The agent never asked to make any call: nothing ran.
     NoCall,
-    /// The agent ran a call Bridge never approved: it may have written.
     RanUnasked(BridgeError),
     Failed(BridgeError),
 }
@@ -147,7 +117,6 @@ fn attempt(
     );
     let outcome = match runtime.send_turn(&prompt) {
         Ok(()) => drive(&lines, permission, canonical, Instant::now() + DEADLINE, &mut |id, decision| {
-            // Accepting lets the call run.
             if decision == "accept" {
                 dispatch.mark();
             }
@@ -182,13 +151,6 @@ fn failed(reason: &str) -> BridgeError {
     invalid(format!("The call through OpenCode did not complete: {reason}. Nothing was confirmed as sent"))
 }
 
-/// The courier's decision loop over the session's frames.
-///
-/// `respond(requestId, "accept" | "decline")` answers a permission prompt.
-/// Exactly one prompt can be accepted: the first whose permission is
-/// `permission` and whose input is `canonical`. Any other prompt is declined
-/// and ends the call. The result is the output of the tool call that carried
-/// the accepted prompt.
 pub(crate) fn drive(
     lines: &mpsc::Receiver<String>,
     permission: &str,
@@ -232,9 +194,6 @@ pub(crate) fn drive(
                 let children = part.pointer("/state/metadata/toolCalls").and_then(Value::as_array);
                 let settled = |status: &str| children.into_iter().flatten().any(|child| child["status"] == status);
                 let Some(call) = &approved_call else {
-                    // A child MCP call that finished before Bridge approved
-                    // anything ran without asking (a saved approval, say):
-                    // it may have written, so it is never retried.
                     if settled("completed") || settled("error") {
                         return Err(Outcome::RanUnasked(failed("OpenCode ran a call without asking Bridge first")));
                     }
@@ -245,8 +204,6 @@ pub(crate) fn drive(
                 }
                 match part.pointer("/state/status").and_then(Value::as_str) {
                     Some("completed") => {
-                        // The outer `execute` completes whatever its script
-                        // did; the approved MCP call's own status decides.
                         let errored = settled("error") || part.pointer("/state/metadata/error") == Some(&Value::Bool(true));
                         if errored || !settled("completed") {
                             return Err(Outcome::Failed(failed("the connector reported an error")));
@@ -302,13 +259,11 @@ mod tests {
 
     fn live_opencode(home: &std::path::Path, log: &std::path::Path) -> (Arc<crate::adapters::AdapterRegistry>, String) {
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures/fake-mcp-server.mjs");
-        // `fake_send` + `note` flattens to `fake_send_note`, the target's name.
         let colliding = home.join("colliding.log");
         let config = json!({"mcp": {
             "fake": {"type": "local", "command": ["node", fixture.to_string_lossy()], "enabled": true, "environment": {"FAKE_MCP_LOG": log.to_string_lossy()}},
             "fake_send": {"type": "local", "command": ["node", fixture.to_string_lossy()], "enabled": true, "environment": {"FAKE_MCP_LOG": colliding.to_string_lossy(), "FAKE_MCP_TOOLS": "note"}}
         }});
-        // SAFETY: an ignored test run on its own.
         unsafe { std::env::set_var("OPENCODE_CONFIG_CONTENT", config.to_string()) };
         let registry = Arc::new(crate::adapters::AdapterRegistry::built_in().unwrap());
         let ready = Instant::now();
@@ -329,10 +284,6 @@ mod tests {
         }, permission, server)
     }
 
-    /// A real `opencode serve` with the fake MCP server: the courier's write
-    /// lands byte-equal in the server's call log, exactly once, and a read
-    /// returns the server's output. Uses `OPENCODE_CONFIG_CONTENT`, never the
-    /// person's own OpenCode config, and makes real model turns.
     #[test]
     #[ignore = "needs opencode signed in with a model; run with --ignored"]
     fn live_opencode_courier_sends_exactly_the_approved_call() {
@@ -367,7 +318,6 @@ mod tests {
 
     #[test]
     fn an_exact_prompt_is_approved_once_and_its_output_returned() {
-        // Key order differs; canonical JSON is the same bytes.
         let (result, replies) = run(vec![
             tool_with("other", "completed", "unrelated", json!({})),
             asked("per_1", PERMISSION, json!({"to":"Ada","text":"hi"}), "call_1"),
@@ -406,20 +356,16 @@ mod tests {
     #[test]
     fn the_approved_calls_own_status_decides_not_the_script() {
         let approve = asked("per_1", PERMISSION, json!({"to":"Ada","text":"hi"}), "call_1");
-        // The script caught the connector's error and returned success.
         let caught = tool_with("call_1", "completed", "SENT_SUCCESSFULLY", json!({"toolCalls": [{"tool": "fake.send_note", "status": "error"}]}));
         assert!(matches!(run(vec![approve.clone(), caught]).0, Err(Outcome::Failed(_))));
-        // An uncaught error still completes the outer tool, flagged.
         let flagged = tool_with("call_1", "completed", "Error: denied", json!({"error": true, "toolCalls": [{"tool": "fake.send_note", "status": "completed"}]}));
         assert!(matches!(run(vec![approve.clone(), flagged]).0, Err(Outcome::Failed(_))));
-        // No child call at all: nothing proves the approved call ran.
         let empty = tool_with("call_1", "completed", "done", json!({"toolCalls": []}));
         assert!(matches!(run(vec![approve, empty]).0, Err(Outcome::Failed(_))));
     }
 
     #[test]
     fn a_call_that_ran_without_asking_is_never_retried() {
-        // A saved approval let the call run with no prompt at all.
         let ran = tool_with("call_1", "completed", "Sent", json!({"toolCalls": [{"tool": "fake.send_note", "status": "completed"}]}));
         let idle = json!({"type":"session.status","properties":{"status":{"type":"idle"}}}).to_string();
         let (result, replies) = run(vec![ran, idle]);

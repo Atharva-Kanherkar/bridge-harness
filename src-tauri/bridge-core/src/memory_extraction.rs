@@ -1,21 +1,3 @@
-//! Post-turn memory extraction: the first LLM writer, proposal-first even when
-//! an explicitly enabled automatic mode can promote a safe survivor.
-//!
-//! Written against a trait rather than a provider process, for the same reason
-//! the briefing runner is: the decisions — what a digest contains, what a
-//! proposal must look like, what the gate refuses — are this module's
-//! responsibility, and they must be checkable without a network. The live
-//! binding (memory_extraction_live) runs a hidden bounded session on the
-//! memory model ([`crate::memory_model`]), never on the conversation's own
-//! harness, so a chat on any harness can feed memory; the learning router is
-//! never consulted, and an extraction run writes no router decision.
-//!
-//! Propose is the default. A ledger that only ever holds what the user typed
-//! into `/pin` reads as memory that is never used, because almost nobody pins.
-//! In propose mode, every survivor queues for review. In explicit auto-apply
-//! mode, only high-confidence, directly cited, grounded, non-transient and
-//! non-conflicting survivors pass through the ordinary approval transition.
-
 use crate::BridgeError;
 use crate::{memory_ledger, secret_interception};
 use bridge_protocol::messages::{MemoryModelSettings, MemoryRecord, ACCOUNT_MEMORY_SCOPE};
@@ -34,37 +16,17 @@ const AUTO_APPLY_MIN_CONFIDENCE_BPS: u32 = 9_000;
 const MAX_PROPOSALS_PER_RUN: usize = 10;
 const MAX_RATIONALE_CHARS: usize = 500;
 const MAX_DIGEST_CHARS: usize = 24_000;
-/// Entries one run reads at most. A longer backlog is read in further runs.
 const MAX_DIGEST_ENTRIES: usize = 60;
-/// A chat with no completed run reads at most its newest this many entries,
-/// so the first run after the upgrade, or on a long old chat, stays bounded.
 const FIRST_RUN_ENTRIES: i64 = 60;
-/// Assistant text is context, never evidence, so it is clipped hard.
 const MAX_ASSISTANT_CHARS: usize = 600;
-/// One pasted user message cannot take the whole digest.
 const MAX_USER_CHARS: usize = 4_000;
-/// Existing memories shown to the model as possible duplicates or targets.
 pub const MAX_KNOWN_MEMORIES: usize = 8;
-/// How many records the similarity ranking reads; the scope's budgets keep the
-/// real number far below it.
 const MAX_RECONCILE_CANDIDATES: i64 = 2_000;
 const MAX_KNOWN_BODY_CHARS: usize = 300;
-/// App activity lines per digest, newest kept. Each summary is already capped
-/// at `apps::events::MAX_SUMMARY_CHARS`, so the block is bounded on its own.
 const MAX_APP_ACTIVITY: usize = 20;
 const LEASE_MINUTES: i64 = 10;
-/// How long a chat must stay quiet before its extraction runs. Every finished
-/// turn pushes the run out again, so one conversation costs one run rather
-/// than one per turn, and the run reads a conversation that has stopped.
-/// Twenty minutes, not ten: on a real week of chats, ten still ran once per
-/// turn for long agent turns (3.9x fewer runs than per-turn extraction);
-/// twenty clears 5x. Archiving a chat makes its run due at once.
 pub const IDLE_SECONDS: i64 = 1_200;
-/// The detail of a run settled without a model call because the chat said
-/// nothing new since the last run.
 pub const NOTHING_NEW: &str = "nothing_new";
-/// The kinds real conversations are stored under: `direct` single-agent chats
-/// and `orchestrator` workspace sessions. No production path writes `chat`.
 const ENQUEUEABLE_SESSION_KINDS: [&str; 2] = ["direct", "orchestrator"];
 
 fn extraction_enabled(mode: &str) -> bool {
@@ -104,13 +66,6 @@ pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
     Ok(())
 }
 
-/// Migration 102: one queued run per chat, due once the chat goes quiet, and
-/// a watermark so a run reads only what the last one did not.
-///
-/// A queued run from before the upgrade is due at once, as it would have been.
-/// A past completed run gets the newest conversational entry that existed when
-/// it was queued as its watermark, so the first run after the upgrade does not
-/// read an old chat from the start: that run read the newest entries then.
 pub(crate) fn install_idle_schedule(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     for (column, definition) in [
         ("due_at", "TEXT"),
@@ -136,9 +91,6 @@ pub(crate) fn install_idle_schedule(transaction: &Transaction<'_>) -> Result<(),
     Ok(())
 }
 
-/// Existing databases predate the enqueue-time mode snapshot. Defaulting those
-/// open runs to `propose` is the only safe migration: an upgrade must never
-/// grant automatic activation to work that was queued without that authority.
 pub(crate) fn install_run_modes(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     crate::store::add_column_if_missing(
         transaction,
@@ -173,8 +125,6 @@ pub fn settings(db: &Connection, scope_key: &str) -> Result<ExtractionSettings, 
     Ok(ExtractionSettings { scope_key, mode })
 }
 
-/// What an extraction runs on is the memory model, decided once for every
-/// memory job; the legacy `harness` and `model` columns are no longer read.
 pub fn update_settings(
     db: &Connection,
     scope_key: &str,
@@ -205,22 +155,12 @@ pub fn update_settings(
     settings(db, &scope_key)
 }
 
-/// Called after a completed turn. Keeps at most one queued run per chat and
-/// moves it to `now + IDLE_SECONDS`, so a run starts only once the chat has
-/// gone quiet. Only visible conversational kinds queue, and only when the
-/// scope opted in. A run already executing does not stop the next one from
-/// queueing: it read the conversation as it stood, and this turn is newer.
-///
-/// `memory` is the memory model resolved for this instant. The chat's own
-/// harness plays no part: with no memory model there is nothing to run on, and
-/// queueing anyway would only queue a run the claim must cancel.
 pub fn enqueue_after_turn(
     db: &Connection,
     session_id: &str,
     memory: &MemoryModelSettings,
     now: DateTime<Utc>,
 ) -> Result<bool, BridgeError> {
-    // An incognito chat is never read for memory.
     let kind: Option<Option<String>> = db
         .query_row(
             "SELECT kind FROM sessions WHERE id=?1 AND incognito=0",
@@ -240,16 +180,11 @@ pub fn enqueue_after_turn(
     if memory.resolved.is_none() {
         return Ok(false);
     }
-    // A full scope refuses every proposal the run could produce, so the run
-    // would be a model call that can only be thrown away. The Memory surface
-    // shows the full scope; the remedy is review, not another paid turn.
     if crate::memory_retention::proposals_full(db, ACCOUNT_MEMORY_SCOPE)? {
         return Ok(false);
     }
     let due_at = (now + Duration::seconds(IDLE_SECONDS)).to_rfc3339();
     let at = now.to_rfc3339();
-    // Re-arming keeps the stricter mode: a run queued under review stays a
-    // review run even if a later turn came after Automatic was turned on.
     let rearmed = db.execute(
         "UPDATE memory_extraction_runs
          SET due_at=?2, updated_at=?3,
@@ -276,8 +211,6 @@ pub fn enqueue_after_turn(
     Ok(true)
 }
 
-/// A chat that was archived will not be talked to again, so its queued run
-/// need not wait for the quiet period.
 pub fn due_now(db: &Connection, session_id: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
     let at = now.to_rfc3339();
     let changed = db.execute(
@@ -294,28 +227,17 @@ pub struct ClaimedExtraction {
     pub scope_key: String,
     pub session_id: String,
     pub lease_owner: String,
-    /// The scope mode when this run was enqueued. Auto-apply must also still be
-    /// selected when the output is gated; settings changes can only downgrade
-    /// an existing run to review, never grant it new authority.
     pub mode: String,
     pub harness: String,
-    /// `None` runs the harness on its default model.
     pub model: Option<String>,
 }
 
-/// One due run, leased, on the memory model resolved at claim time — so a pin
-/// changed while a run waited applies to that run. A queued run whose scope has
-/// since disabled extraction, or that has no memory model to run on, is
-/// settled `cancelled` rather than executed — turning it off means off.
 pub fn claim_due(
     db: &Connection,
     now: DateTime<Utc>,
     memory: &MemoryModelSettings,
 ) -> Result<Option<ClaimedExtraction>, BridgeError> {
     loop {
-        // A queued run waits for its chat to go quiet, and never starts beside
-        // a run of the same chat that still holds its lease: two runs reading
-        // one chat at once would read the same entries twice.
         let candidate: Option<(String, String, String, String)> = db
             .query_row(
                 "SELECT id, scope_key, session_id, mode FROM memory_extraction_runs AS run
@@ -339,8 +261,6 @@ pub fn claim_due(
         } else {
             None
         };
-        // A run queued before the scope filled must not spend a turn whose
-        // every proposal the budget will refuse.
         let full = profile.is_some() && crate::memory_retention::proposals_full(db, &scope_key)?;
         let profile = if full { None } else { profile };
         let Some((harness, model)) = profile else {
@@ -452,10 +372,6 @@ pub struct ExtractionRunSummary {
     pub updated_at: String,
 }
 
-/// The newest **settled** run. A queued or running row carries zeroes it has
-/// not earned yet, and showing those would erase the last real spend the
-/// moment a turn finishes — the surface would report $0.0000 for work that
-/// cost something.
 pub fn last_run(
     db: &Connection,
     scope_key: &str,
@@ -487,28 +403,12 @@ pub fn last_run(
 pub struct ExtractionDigest {
     pub text: String,
     pub sha256: String,
-    /// The newest entry this digest read. A completed run records it, and the
-    /// next run reads only what came after.
     pub through_entry_id: String,
-    /// Entries remain after this chunk; a follow-up run reads them.
     pub more: bool,
-    /// The chunk holds something a proposal may cite: a user message or app
-    /// activity in scope. Without it the run makes no model call.
     pub has_evidence: bool,
-    /// The existing memories shown as `[m1]`..`[m8]`, by alias. An operation
-    /// may target only these; the ids never leave the server.
     pub known: Vec<(String, String)>,
 }
 
-/// The records most like what the person just said or did, for the model to
-/// answer "already known" or "update that one" instead of proposing a copy.
-///
-/// Deterministic and lexical, like every other duplicate decision in memory: a
-/// record is offered when it shares at least two content terms with the user's
-/// words and in-scope app activity, or one term that covers at least half of
-/// the record. Assistant text is never the query, since it is never evidence.
-/// Ranked by how much of the record the person's words cover, then by shared
-/// terms, then pins, then active before waiting, then newest.
 pub(crate) fn similar_memories(
     db: &Connection,
     scope_key: &str,
@@ -533,8 +433,6 @@ pub(crate) fn similar_memories(
             scored.push((coverage, shared, pin, active, record));
         }
     }
-    // The candidates arrive newest first and the sort is stable, so recency
-    // breaks the remaining ties.
     scored.sort_by(|left, right| {
         right.0.cmp(&left.0).then(right.1.cmp(&left.1)).then(right.2.cmp(&left.2)).then(right.3.cmp(&left.3))
     });
@@ -549,9 +447,6 @@ fn known_label(record: &MemoryRecord) -> &'static str {
     }
 }
 
-/// Where this chat's next digest starts: after the newest watermark a
-/// completed run recorded, or, for a chat never extracted, before its newest
-/// [`FIRST_RUN_ENTRIES`] readable entries.
 fn read_after_sequence(db: &Connection, session_id: &str) -> Result<i64, BridgeError> {
     let watermark: Option<i64> = db
         .query_row(
@@ -591,11 +486,6 @@ fn clip(text: &str, max_chars: usize) -> String {
     format!("{} …", head.trim_end())
 }
 
-/// Bounded and typed: the conversational entries and in-scope app activity
-/// after this chat's watermark, oldest first, plus the scope's active pin
-/// bodies. Never a raw transcript, never another session.
-///
-/// `None` means nothing was written after the watermark at all.
 pub fn build_digest(
     db: &Connection,
     scope_key: &str,
@@ -638,7 +528,6 @@ pub fn build_digest(
                 through_entry_id = id;
                 continue;
             };
-            // One line per event: a summary cannot open a line of its own.
             let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
             if app.manifest.memory.is_empty() || off.contains(&app_id) || summary.is_empty() {
                 through_entry_id = id;
@@ -699,8 +588,6 @@ pub fn build_digest(
     Ok(Some(ExtractionDigest { text, sha256, through_entry_id, more, has_evidence, known }))
 }
 
-/// The anchor for "yesterday" or "last month", so a dated claim can be
-/// written as the date it was. Empty when no entry carries a readable time.
 fn conversation_dates(days: &[chrono::NaiveDate]) -> String {
     match (days.iter().min(), days.iter().max()) {
         (Some(first), Some(last)) if first == last => format!("Conversation date: {first}\n\n"),
@@ -709,7 +596,6 @@ fn conversation_dates(days: &[chrono::NaiveDate]) -> String {
     }
 }
 
-/// The similar memories as `[mN]` lines, and the alias map the gate checks.
 fn render_known(similar: &[MemoryRecord]) -> (String, Vec<(String, String)>) {
     let mut text = String::new();
     let mut known = Vec::new();
@@ -727,8 +613,6 @@ fn render_known(similar: &[MemoryRecord]) -> (String, Vec<(String, String)>) {
     (text, known)
 }
 
-/// In-scope app activity, grouped per app under the scope its manifest
-/// declares, in the order the apps first appear.
 fn render_activity(activity: &[(String, &'static crate::apps::BuiltinApp, String)]) -> String {
     let mut text = String::from("App activity (recorded by Bridge apps; the person did not write these lines):\n");
     let mut order: Vec<&str> = Vec::new();
@@ -748,15 +632,6 @@ fn render_activity(activity: &[(String, &'static crate::apps::BuiltinApp, String
     text
 }
 
-/// The digest a claimed run reads, or `None` once the run has been settled
-/// with detail `nothing_new` and no model call.
-///
-/// Nothing written after the watermark settles `cancelled`. A chunk that has
-/// entries but nothing a proposal could cite (no user message, no app
-/// activity in scope) still settles `completed` with its watermark, so the
-/// next run starts after it; when entries remain, the follow-up is due at
-/// once. Otherwise a long stretch of assistant messages would be re-read and
-/// cancelled forever, and the user message after it never reached.
 pub fn digest_for_run(
     db: &Connection,
     scope_key: &str,
@@ -781,8 +656,6 @@ pub fn digest_for_run(
     }
 }
 
-/// After a completed run that left entries behind, the next chunk is due at
-/// once. A run already queued for this chat (a newer turn) covers it.
 pub fn enqueue_follow_up(db: &Connection, session_id: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
     let queued: Option<i64> = db
         .query_row(
@@ -808,8 +681,6 @@ pub fn enqueue_follow_up(db: &Connection, session_id: &str, now: DateTime<Utc>) 
     Ok(true)
 }
 
-/// Record what a completed run covered: its watermark and how many candidates
-/// it found already known. Call under the same lock as `settle`, before it.
 pub fn record_coverage(
     db: &Connection,
     run_id: &str,
@@ -872,8 +743,6 @@ pub fn extraction_instructions() -> String {
         .to_string()
 }
 
-/// `{"op":"update","target":"m2",...}`: the person changed or corrected a
-/// known memory.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawUpdate {
@@ -887,7 +756,6 @@ struct RawUpdate {
     rationale: Option<String>,
 }
 
-/// `{"op":"noop","target":"m1"}`: a known memory already says it.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawNoop {
@@ -896,8 +764,6 @@ struct RawNoop {
     rationale: Option<String>,
 }
 
-/// One element of the model's answer. An element without `op` is an add, so
-/// an answer in the shape before reconcile still reads.
 enum RawOperation {
     Add(RawProposal),
     Update(RawUpdate),
@@ -997,9 +863,6 @@ fn lexical_terms_in_order(text: &str) -> Vec<String> {
 }
 
 fn lexically_grounded(body: &str, source: &str) -> bool {
-    // Automatic activation is intentionally stricter than proposal creation:
-    // neither extra model content, omissions, reordering nor duplicate loss
-    // may survive grounding. A looser paraphrase remains reviewable.
     let body_order = lexical_terms_in_order(body);
     let source_order = lexical_terms_in_order(source);
     !body_order.is_empty() && body_order == source_order
@@ -1315,9 +1178,6 @@ fn claim_fingerprint(text: &str) -> BTreeSet<String> {
     words(text).into_iter().map(lexical_term).collect()
 }
 
-/// Forgetting a claim is a durable negative signal. Punctuation and a light
-/// paraphrase must not let a later extractor silently reactivate it; possible
-/// matches remain visible in review instead.
 pub(crate) fn matches_deleted_claim(
     db: &Connection,
     scope_key: &str,
@@ -1580,10 +1440,6 @@ fn has_quoted_or_retracted_evidence(source: &str) -> bool {
     .any(|marker| padded.contains(marker))
 }
 
-/// Evidence must be one simple assertion. Entry-level citations cannot prove
-/// which sentence a model relied on, so multi-sentence messages remain in
-/// review: a later sentence may retract or qualify an earlier one. Quoted and
-/// retracted statements are review-only for the same reason.
 fn source_supports_claim(kind: &str, body: &str, source: &str) -> bool {
     if has_quoted_or_retracted_evidence(source) || has_non_assertive_context(source) {
         return false;
@@ -1600,8 +1456,6 @@ fn source_supports_claim(kind: &str, body: &str, source: &str) -> bool {
     has_explicit_source_cue(kind, clause)
         && has_negative_polarity(body) == has_negative_polarity(clause)
         && preserves_qualifiers(body, clause)
-        // A second predicate carries its own tense, modality and object scope.
-        // This lexical gate cannot safely prove those survived a rewrite.
         && source_relations.len() <= 1
         && relation_sequence(body) == source_relations
         && lexically_grounded(body, clause)
@@ -1629,10 +1483,6 @@ pub(crate) fn likely_related_claim(left: &str, right: &str) -> bool {
     dense_overlap || (overlap >= 1 && (has_relational_marker(left) || has_relational_marker(right)))
 }
 
-/// A semantic conflict cannot be proven from the extractor's four fields. The
-/// automatic path therefore uses a conservative lexical guard across every
-/// active or pending claim, regardless of model-assigned kind. False positives
-/// stay in the review queue; they are never discarded.
 fn likely_conflict(db: &Connection, scope_key: &str, body: &str) -> Result<bool, BridgeError> {
     let mut statement = db.prepare(
         "SELECT body FROM memory_records
@@ -1683,10 +1533,7 @@ pub struct ExtractionReport {
     pub invalid: usize,
     pub duplicates: usize,
     pub refused: usize,
-    /// Candidates the model answered `noop` for, or an update that says what
-    /// its target already says: remembered already, nothing written.
     pub known: usize,
-    /// Proposals that replace a known memory once approved.
     pub updates: usize,
 }
 
@@ -1715,16 +1562,6 @@ pub(crate) fn contains_secret_material(text: &str) -> bool {
             .is_empty()
 }
 
-/// The deterministic gate. Everything an explicit save enforces runs again
-/// here, and whatever a model claimed, every survivor first lands as
-/// proposed/model_proposal. Auto-apply may then use the ledger's ordinary
-/// approval transition; a stale mode or an ineligible candidate stays queued
-/// for review. An element with any field beyond its operation's — a status, a
-/// provenance, a scope — is invalid rather than honored.
-///
-/// `known` is the alias map the digest showed. An `update` or `noop` may name
-/// only those aliases, a pin accepts only `noop`, and an `update` must cite a
-/// user message and always waits for review.
 pub fn gate_and_insert(
     db: &Connection,
     scope_key: &str,
@@ -1794,10 +1631,6 @@ pub fn gate_and_insert(
                 continue;
             }
         };
-        // Inside one batch only the same text is a repeat. A near duplicate
-        // that is not identical may be the correction of the other, so both
-        // go on to the conflict guard below rather than one being dropped
-        // before it can see the other.
         let body_key = crate::memory_similarity::normalize(&body);
         if memory_ledger::body_already_known(db, &scope_key, &body)?
             || memory_ledger::near_duplicate_of(db, &scope_key, &body)?.is_some()
@@ -1816,9 +1649,6 @@ pub fn gate_and_insert(
         });
     }
 
-    // Resolve the whole model batch before writing any of it. Otherwise the
-    // first of two contradictory candidates could become active merely by
-    // appearing first, while only the second saw the new record as a conflict.
     let mut batch_conflicts = vec![false; candidates.len()];
     for left in 0..candidates.len() {
         for right in (left + 1)..candidates.len() {
@@ -1854,8 +1684,6 @@ pub fn gate_and_insert(
         ) {
             Ok(proposal) => {
                 report.written += 1;
-                // A full active budget leaves an eligible candidate in the
-                // queue for review rather than failing the run.
                 if auto_eligible
                     && !batch_conflict
                     && !crate::memory_consolidation::scope_full(db, &scope_key)?
@@ -1866,9 +1694,6 @@ pub fn gate_and_insert(
                     report.queued_for_review += 1;
                 }
             }
-            // The scope is at its budget. A proposal that would overflow is
-            // refused before it is stored and the run says so; nothing is
-            // evicted to make it fit, and nothing is dropped in silence.
             Err(BridgeError::Invalid(_)) => report.refused += 1,
             Err(error) => return Err(error),
         }
@@ -1876,9 +1701,6 @@ pub fn gate_and_insert(
     Ok(report)
 }
 
-/// One `update`: checked like an add, then written as a proposal that
-/// replaces its target on approval. Never auto-applied: replacing what a
-/// person already accepted is theirs to decide.
 fn gate_update(
     db: &Connection,
     scope_key: &str,
@@ -1895,12 +1717,10 @@ fn gate_update(
     let Some(target) = memory_ledger::load_record(db, target_id)?
         .filter(|record| record.scope_key == scope_key && matches!(record.status.as_str(), "active" | "proposed"))
     else {
-        // Decided or forgotten while the model was answering.
         report.refused += 1;
         return Ok(());
     };
     if target.provenance == "user_explicit" {
-        // A pin is the person's own words; extraction never rewrites it.
         report.refused += 1;
         return Ok(());
     }
@@ -1966,8 +1786,6 @@ pub struct ExtractionOutput {
     pub spend_microusd: i64,
 }
 
-/// The seam the live binding implements and tests fake. No test performs a
-/// model call.
 pub trait ExtractionModel {
     fn propose(
         &mut self,
@@ -1976,7 +1794,6 @@ pub trait ExtractionModel {
     ) -> Result<ExtractionOutput, BridgeError>;
 }
 
-/// One run against any model implementation: digest, one call, gate, insert.
 pub fn run_extraction(
     db: &Connection,
     model: &mut dyn ExtractionModel,
@@ -2040,18 +1857,14 @@ mod tests {
         .unwrap();
     }
 
-    /// Claude is the harness that can hold briefing authority, so it is the
-    /// one a fixture may pin as the memory model.
     fn pin_memory_model(db: &Connection, model: &str) {
         crate::memory_model::set(db, Some("claude"), Some(model)).unwrap();
     }
 
-    /// The memory model as the live loop resolves it, with no standard choice.
     fn memory(db: &Connection) -> MemoryModelSettings {
         crate::memory_model::resolve_with(db, |_| None, || Err("no standard choice in tests".into())).unwrap()
     }
 
-    /// An instant after a run queued now has become due.
     fn quiet() -> DateTime<Utc> {
         Utc::now() + Duration::seconds(IDLE_SECONDS + 1)
     }
@@ -2094,8 +1907,6 @@ mod tests {
         .unwrap();
     }
 
-    /// Fill the review queue's allowance: a run only proposes, so that is
-    /// what makes extraction pointless. The active budget does not matter.
     fn fill_scope(db: &Connection, _max_records: i64) {
         crate::memory_retention::update_settings(db, 7, Some(90), Some(10)).unwrap();
         for index in 0..10 {
@@ -2263,7 +2074,6 @@ mod tests {
         let (_dir, db) = extraction_db();
         assert_eq!(settings(&db, ACCOUNT_MEMORY_SCOPE).unwrap().mode, MODE_PROPOSE);
         set_new_chat_model(&db, "claude", Some("claude-opus-5-5"));
-        // The chat's own harness cannot run tool-free; that no longer matters.
         insert_chat_on(&db, "c1", "codex", Some("gpt-5.6-luna"));
         insert_chat_on(&db, "o1", "opencode", None);
         assert!(enqueue_after_turn(&db, "c1", &memory(&db), Utc::now()).unwrap());
@@ -2409,8 +2219,6 @@ mod tests {
         id
     }
 
-    /// A raw row, for apps whose manifest declares no events today: the
-    /// digest must still leave out what it has no scope for.
     fn raw_app_event(db: &Connection, session: &str, id: &str, sequence: i64, app: &str, summary: &str) {
         db.execute(
             "INSERT INTO session_entries(id,session_id,parent_entry_id,sequence,kind,payload,context_visibility,created_at)
@@ -2462,7 +2270,6 @@ mod tests {
         for index in 0..25 {
             app_event(&db, "s1", "outgoing", "outgoing.sent", &format!("Sent a Slack message to #c{index}"));
         }
-        // Unscoped rows are read past, never shown.
         for index in 0..5 {
             raw_app_event(&db, "s1", &format!("p{index}"), 100 + index, "pulls", "Opened a pull request");
         }
@@ -2479,7 +2286,6 @@ mod tests {
         assert!(!second.more);
     }
 
-    /// A completed run that read through `entry_id`, as the live runner leaves it.
     fn complete_through(db: &Connection, session_id: &str, entry_id: &str) {
         let id = Uuid::new_v4().to_string();
         db.execute(
@@ -2514,7 +2320,6 @@ mod tests {
         assert_eq!(conversation_ids(&after), ["e3"], "only what the last run did not read");
         complete_through(&db, "s1", "e3");
         assert!(build_digest(&db, ACCOUNT_MEMORY_SCOPE, "s1").unwrap().is_none(), "nothing new at all");
-        // A failed run's watermark does not count: only completed runs read.
         db.execute("UPDATE memory_extraction_runs SET status='failed' WHERE through_entry_id='e3'", []).unwrap();
         assert_eq!(conversation_ids(&build_digest(&db, ACCOUNT_MEMORY_SCOPE, "s1").unwrap().unwrap()), ["e3"]);
     }
@@ -2554,7 +2359,6 @@ mod tests {
         let (_dir, db) = extraction_db();
         propose_mode(&db);
         insert_chat(&db, "s1", "direct");
-        // 50 messages of 1,000 characters: about twice what one digest holds.
         for index in 1..=50 {
             insert_message(&db, "s1", &format!("e{index}"), index, "user.message", &format!("I note {index} {}", "x".repeat(1_000)));
         }
@@ -2588,11 +2392,9 @@ mod tests {
             .query_row("SELECT status, detail, spend_microusd FROM memory_extraction_runs WHERE id=?1", params![claimed.run_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
             .unwrap();
         assert_eq!((status.as_str(), detail.as_str(), spend), ("completed", NOTHING_NEW, 0), "read past, not retried");
-        // The eval seam makes no call either.
         let mut model = RefusingModel;
         let (report, output, digest) = run_extraction(&db, &mut model, ACCOUNT_MEMORY_SCOPE, "s1").unwrap();
         assert_eq!((report.written, output.spend_microusd, digest), (0, 0, None));
-        // With nothing at all written since, a run is cancelled.
         enqueue_after_turn(&db, "s1", &memory(&db), Utc::now()).unwrap();
         let empty = claim_due(&db, quiet(), &memory(&db)).unwrap().unwrap();
         assert!(digest_for_run(&db, ACCOUNT_MEMORY_SCOPE, "s1", &empty.run_id, &empty.lease_owner).unwrap().is_none());
@@ -2679,8 +2481,6 @@ mod tests {
 
     #[test]
     fn a_reordered_correction_in_the_same_batch_keeps_both_for_review() {
-        // Review finding: the correction has the same word set as the claim it
-        // retracts, so dedupe dropped it and the retracted claim activated.
         let (_dir, db) = extraction_db();
         auto_apply_mode(&db);
         insert_chat(&db, "s1", "direct");
@@ -3377,9 +3177,6 @@ mod tests {
             r#"[{"body":"Prefers spaces for indentation","kind":"preference","confidenceBps":9500,"rationale":"[e1] Direct preference"}]"#,
         ));
 
-        // Proposals live outside the active budget, so the candidate is
-        // written; with the active budget full it is not promoted, and waits
-        // for review instead of evicting anything.
         let (report, _, _) = run_extraction(&db, &mut model, ACCOUNT_MEMORY_SCOPE, "s1").unwrap();
         assert_eq!(report.written, 1);
         assert_eq!(report.activated, 0);
@@ -3710,8 +3507,6 @@ mod tests {
         enqueue_after_turn(&db, "s1", &memory(&db), start).unwrap();
         let due = start + Duration::seconds(IDLE_SECONDS);
         let running = claim_due(&db, due, &memory(&db)).unwrap().unwrap();
-        // A turn while the run executes queues the next one beside it, and an
-        // archive makes that one due at once, still within the first's lease.
         assert!(enqueue_after_turn(&db, "s1", &memory(&db), due).unwrap());
         enqueue_after_turn(&db, "s2", &memory(&db), start).unwrap();
         let archived = due + Duration::seconds(30);
@@ -3733,7 +3528,6 @@ mod tests {
         for minute in 0..30 {
             let at = start + Duration::minutes(minute);
             enqueue_after_turn(&db, "s1", &memory(&db), at).unwrap();
-            // The maintenance loop ticks every minute while the chat goes on.
             if claim_due(&db, at + Duration::seconds(59), &memory(&db)).unwrap().is_some() {
                 claims += 1;
             }
@@ -3835,7 +3629,6 @@ mod tests {
         db.query_row("SELECT status FROM memory_records WHERE id=?1", params![id], |row| row.get(0)).unwrap()
     }
 
-    /// A chat whose user message `e1` can be cited, and a known memory `m1`.
     fn reconcile_fixture(known_body: &str, pin: bool) -> (tempfile::TempDir, Connection, String) {
         let (dir, db) = extraction_db();
         propose_mode(&db);
@@ -4000,7 +3793,6 @@ mod tests {
         insert_chat(&db, "s1", "direct");
         insert_message(&db, "s1", "e1", 1, "user.message", "Start the long refactor.");
         complete_through(&db, "s1", "e1");
-        // More assistant entries than one chunk holds, then the user speaks.
         for index in 2..=(MAX_DIGEST_ENTRIES as i64 + 5) {
             insert_message(&db, "s1", &format!("e{index}"), index, "assistant.message", "Still working through the files.");
         }

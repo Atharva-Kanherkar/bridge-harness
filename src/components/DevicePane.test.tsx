@@ -64,7 +64,6 @@ it("streams only while it is seen, and comes back to the same device", async () 
   await draw("chat-a", false);
   expect(sockets[0].closed).toBe(true);
   await draw("chat-a", true);
-  // A link works once, so every return asks for a new one.
   expect(sockets.map(socket => socket.url)).toEqual(["ws://127.0.0.1:1/1", "ws://127.0.0.1:1/2"]);
   act(() => root.render(null));
   await draw("chat-a");
@@ -110,7 +109,6 @@ it("shuts down without calling it a lost device, and says when it stayed on", as
   act(() => sockets[0].onclose?.());
   expect(host.querySelector("[role=status]")?.textContent).toBe("Shutting down Pixel 8.");
   expect(host.querySelector("[role=alert]")).toBeNull();
-  // Hiding and showing the pane must not start it again.
   await draw("chat-d", false);
   await draw("chat-d", true);
   expect(open).toHaveBeenCalledTimes(1);

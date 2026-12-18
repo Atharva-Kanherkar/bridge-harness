@@ -1,11 +1,3 @@
-//! Codex chats, memories and setup into Bridge: rollouts, memories
-//! (`memories/`, `memories_1.sqlite`) and setup (`AGENTS.md`, `rules/`,
-//! `prompts/`, `skills/`, `config.toml`) under a Codex home (`CODEX_HOME`,
-//! else `~/.codex`), emitted into the shared transfer bundle.
-//!
-//! `auth.json`, `logs_*.sqlite`, `mcp-oauth-locks/` and other secret-bearing
-//! private stores are never read.
-
 pub mod memories;
 pub mod rollout;
 pub mod setup;
@@ -25,7 +17,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The bundle tool id, as detection and the Import page name it.
 pub const PROVIDER: &str = "codex";
 pub const ADAPTER_VERSION: &str = "1";
 pub const ROLLOUT_GATE: &str = "codex-rollout-v1";
@@ -44,7 +35,6 @@ fn supported_format_versions() -> BTreeMap<String, String> {
     ])
 }
 
-/// The Codex home this daemon's Codex uses: `CODEX_HOME`, else `~/.codex`.
 pub fn machine_codex_homes() -> Vec<PathBuf> {
     let home = std::env::var_os("CODEX_HOME")
         .filter(|value| !value.is_empty())
@@ -53,7 +43,6 @@ pub fn machine_codex_homes() -> Vec<PathBuf> {
     existing_folders(home.into_iter(), Path::is_dir)
 }
 
-/// Each folder that exists and passes `keep`, by its real path, once.
 pub(crate) fn existing_folders(
     candidates: impl Iterator<Item = PathBuf>,
     keep: impl Fn(&Path) -> bool,
@@ -69,7 +58,6 @@ pub(crate) fn existing_folders(
     out
 }
 
-/// A Codex home: one this machine uses, or a folder laid out like one.
 fn is_codex_home(root: &Path, known: &[PathBuf]) -> bool {
     known.iter().any(|home| home == root)
         || root.file_name().and_then(|name| name.to_str()) == Some(".codex")
@@ -103,8 +91,6 @@ fn is_markdown_file(path: &Path) -> bool {
     path.extension().and_then(|ext| ext.to_str()) == Some("md")
 }
 
-/// A file with something in it: an empty `AGENTS.md` is nothing to import,
-/// not a failed import.
 fn has_content(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
 }
@@ -117,8 +103,6 @@ fn is_skill_file(path: &Path) -> bool {
     path.file_name().and_then(|name| name.to_str()) == Some("SKILL.md")
 }
 
-/// The home a rollout belongs to: the folder above `sessions` or
-/// `archived_sessions`.
 fn home_of(path: &Path) -> Option<PathBuf> {
     path.ancestors()
         .find(|ancestor| {
@@ -165,8 +149,6 @@ fn collect_matching_files(
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
-    // Hidden entries are Codex's own, not the person's: `skills/.system`
-    // holds the skills Codex installs for itself.
     let mut children: Vec<PathBuf> = entries
         .flatten()
         .filter(|entry| !is_hidden(&entry.file_name()))
@@ -265,7 +247,6 @@ fn push_artifact(
     )
 }
 
-/// `sessions/2026/11/17/rollout-….jsonl`, never a full path.
 fn label_for(path: &Path) -> String {
     let parts: Vec<String> = path
         .components()
@@ -280,7 +261,6 @@ fn label_for(path: &Path) -> String {
     parts.into_iter().take(keep).rev().collect::<Vec<_>>().join("/")
 }
 
-/// Every rollout under the approved Codex homes, sorted.
 fn rollouts_under(roots: &[PathBuf], known: &[PathBuf]) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for root in roots.iter().filter(|root| is_codex_home(root, known)) {
@@ -305,8 +285,6 @@ fn has_goals_or_automations(root: &Path) -> bool {
     })
 }
 
-/// Setup under a Codex home. A project's own `AGENTS.md` stays with its
-/// repository, where the agent already reads it: only the home's is global.
 fn discover_setup_under(
     root: &Path,
     approved: &[PathBuf],
@@ -641,16 +619,12 @@ impl ExternalHarnessImporter for CodexImporter {
     }
 }
 
-/// A Codex thread that is Codex's copy of another agent's session.
 #[derive(Debug, Clone)]
 struct ExternalCopy {
     source_path: String,
-    /// When Codex made the copy, in Unix seconds.
     imported_at: Option<i64>,
 }
 
-/// Codex threads that are themselves imports of another agent's session
-/// (`external_agent_session_imports.json`), by thread id.
 fn external_imports(home: &Path) -> HashMap<String, ExternalCopy> {
     let Ok(text) = fs::read_to_string(home.join("external_agent_session_imports.json")) else {
         return HashMap::new();
@@ -666,7 +640,6 @@ fn external_imports(home: &Path) -> HashMap<String, ExternalCopy> {
                 .iter()
                 .filter_map(|record| {
                     let imported_at = record.get("imported_at").and_then(Value::as_i64).map(|at| {
-                        // Seconds today; read milliseconds too should that change.
                         if at > 100_000_000_000 { at / 1000 } else { at }
                     });
                     Some((
@@ -682,14 +655,8 @@ fn external_imports(home: &Path) -> HashMap<String, ExternalCopy> {
         .unwrap_or_default()
 }
 
-/// How long after `imported_at` Codex may still be writing the copy itself.
 const COPY_WRITE_GRACE_SECS: i64 = 10;
 
-/// Whether someone typed into a copy after Codex made it. Codex replays the
-/// original's user turns into the copy as user messages, all stamped as it
-/// writes them, so only a user message later than that counts. A message
-/// without a readable time counts, so a continuation is never taken for an
-/// untouched copy.
 fn continued_after_copy(parsed: &rollout::ParsedRollout, imported_at: Option<i64>) -> bool {
     let Some(imported_at) = imported_at else {
         return parsed.typed_messages > 0;
@@ -712,8 +679,6 @@ fn bundle_source(discovery: &DiscoveryResult, schema_version: Option<&str>) -> B
     }
 }
 
-/// Read every selected rollout into one bundle and lower it to candidates.
-/// A rollout that cannot be read becomes a diagnostic-only candidate.
 fn preview_rollouts(
     approved: &[PathBuf],
     artifacts: &[&DiscoveredArtifact],
@@ -761,8 +726,6 @@ fn preview_rollouts(
         });
         if let Some(copy) = copied_from {
             let continued = continued_after_copy(&parsed, copy.imported_at);
-            // A copy of another agent's session that nobody typed into here:
-            // the conversation comes over from its own tool.
             if !continued && Path::new(&copy.source_path).is_file() {
                 copies += 1;
                 continue;
@@ -810,11 +773,6 @@ fn preview_rollouts(
     Ok(out)
 }
 
-/// Each memory once, from where Codex keeps it: `MEMORY.md` for what Codex
-/// has merged, `memories_1.sqlite` for what it has not yet, and neither of the
-/// views Codex derives from them (its queue files, `memory_summary.md`) when
-/// their source comes over too. Read sources first so a source that fails
-/// leaves its views in.
 fn preview_memories(
     approved: &[PathBuf],
     artifacts: &[&DiscoveredArtifact],
@@ -831,7 +789,6 @@ fn preview_memories(
         }
     }
     let is_database = |path: &Path| path.file_name().and_then(|name| name.to_str()) == Some(memories::MEMORIES_DB_FILE);
-    // MEMORY.md, then the database, then every other file.
     files.sort_by_key(|(_, path)| match memories::memory_file(path) {
         Some((_, MemoryFile::Merged)) => 0,
         _ if is_database(path) => 1,
@@ -1015,11 +972,6 @@ fn unsupported_candidate(
     }
 }
 
-/// What the background import reads from Codex homes: setup first, then every
-/// rollout in a fixed order, from listings and first lines only. Threads that
-/// ran in the OS temp folder are background runs: counted, and left out.
-/// Codex's memories are excluded from the scope-less background job, as with
-/// Claude Code; they import when an explicit memory scope is chosen.
 pub fn job_work(roots: &[PathBuf]) -> Result<crate::claude_import::JobWork, BridgeError> {
     let mut artifacts = Vec::new();
     let mut diagnostics = Vec::new();
@@ -1048,7 +1000,6 @@ pub fn job_work(roots: &[PathBuf]) -> Result<crate::claude_import::JobWork, Brid
     })
 }
 
-/// The OS temp folder, where Bridge runs probes and background work.
 pub fn is_temp_folder(cwd: &str) -> bool {
     ["/private/var/folders/", "/var/folders/", "/private/tmp/", "/tmp/"]
         .iter()
@@ -1058,18 +1009,13 @@ pub fn is_temp_folder(cwd: &str) -> bool {
             .is_some_and(|temp| cwd.starts_with(temp.trim_end_matches('/')))
 }
 
-/// The id at the end of a rollout's file name, `rollout-<time>-<uuid>.jsonl`.
 pub fn rollout_thread_id(path: &Path) -> Option<String> {
     let stem = path.file_stem()?.to_str()?;
-    // A UUID is 36 characters.
     let start = stem.len().checked_sub(36)?;
     stem.is_char_boundary(start).then_some(())?;
     stem[..start].ends_with('-').then(|| stem[start..].to_owned())
 }
 
-/// The job's work for named threads only (T3 Code knows its threads' Codex
-/// ids): the rollouts whose file name ends with one of them. Only those are
-/// opened. Background runs are left out as in [`job_work`].
 pub fn job_work_for_threads(
     roots: &[PathBuf],
     threads: &HashSet<&str>,
@@ -1097,10 +1043,6 @@ pub fn job_work_for_threads(
     })
 }
 
-/// [`job_work_for_threads`] for every rollout whose thread ran in a folder
-/// `wanted` accepts, instead of by id. Each rollout's first record is read to
-/// learn its folder. `wanted` decides alone which folders count: temporary
-/// ones included.
 pub fn job_work_in_folders(roots: &[PathBuf], wanted: &dyn Fn(&str) -> bool) -> Result<crate::claude_import::JobWork, BridgeError> {
     let mut artifacts = Vec::new();
     for path in rollouts_under(roots, roots) {
@@ -1112,8 +1054,6 @@ pub fn job_work_in_folders(roots: &[PathBuf], wanted: &dyn Fn(&str) -> bool) -> 
     Ok(crate::claude_import::JobWork { roots: roots.to_vec(), artifacts, left_out: 0 })
 }
 
-/// The order a job reads in, and its resume cursor: setup first (`0:...`),
-/// then rollouts by path (`1:...`, which is by date).
 pub fn job_key(artifact: &DiscoveredArtifact) -> String {
     let rank = u8::from(artifact.kind == CandidateKind::Conversation);
     format!("{rank}:{}", artifact.canonical_source_ref)
@@ -1123,17 +1063,14 @@ pub fn job_discovery(roots: &[PathBuf], artifacts: Vec<DiscoveredArtifact>) -> D
     discovery(roots, artifacts, None)
 }
 
-/// The folder a rollout's thread ran in, from its first record.
 pub fn transcript_folder(path: &Path) -> Option<String> {
     rollout::read_meta(path).and_then(|meta| meta.cwd)
 }
 
-/// Every rollout under one Codex home, sorted.
 pub(crate) fn list_rollouts(home: &Path) -> Vec<PathBuf> {
     rollouts_under(&[home.to_path_buf()], &[home.to_path_buf()])
 }
 
-/// Count setup files and memory files under a Codex home from listings only.
 pub(crate) fn count_non_chat_items(root: &Path) -> (u64, u64) {
     let mut setup_count = ["AGENTS.md", "config.toml"]
         .iter()
@@ -1144,7 +1081,6 @@ pub(crate) fn count_non_chat_items(root: &Path) -> (u64, u64) {
     setup_count += count_files_matching(&root.join("skills"), is_skill_file, 0);
     let folder = root.join("memories");
     let mut memories_count = count_files_matching(&folder, is_markdown_file, 0);
-    // The views Codex derives from another memory source it keeps.
     if folder.join("MEMORY.md").is_file() && folder.join("memory_summary.md").is_file() {
         memories_count -= 1;
     }
@@ -1178,7 +1114,6 @@ fn count_files_matching(dir: &Path, predicate: fn(&Path) -> bool, depth: usize) 
     count
 }
 
-/// Where Codex keeps a thread's rollout under a home, if it still does.
 pub fn find_rollout(home: &Path, thread_id: &str) -> Option<PathBuf> {
     let mut paths = Vec::new();
     collect_rollouts(&home.join("sessions"), 0, &mut paths);

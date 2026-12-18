@@ -10,15 +10,7 @@ import { Button } from "@/components/ui/button";
 import { DataCell } from "@/components/ui/data-cell";
 import { useResetOnChange } from "../useResetOnChange";
 
-// Layout E: time is the navigation. The calendar is the hero; clicking a day
-// selects it, and shift-click or a drag extends the range. Everything under
-// the calendar is rebuilt from the buckets in that range, so a selection is
-// a real sub-total, never an interpolation. Each day fills from the bottom by
-// its share of the busiest day, and the fill is split by harness: height says
-// how much, colour says who.
-
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-/** A non-empty day never fills less than this, so a quiet day still reads as used. */
 const MIN_FILL = 0.08;
 
 export function UsageCalendar({ summary, periods, window, metric }: UsageLayoutProps) {
@@ -26,23 +18,16 @@ export function UsageCalendar({ summary, periods, window, metric }: UsageLayoutP
   const hourly = window.resolution === "hour";
   const drag = useRef<{ anchor: number; moved: boolean } | null>(null);
   useEffect(() => {
-    // Cleared after the click that follows the pointerup, so that click can tell a drag from a tap.
     const release = () => { setTimeout(() => { drag.current = null; }, 0); };
     document.addEventListener("pointerup", release);
     return () => document.removeEventListener("pointerup", release);
   }, []);
 
-  // The calendar draws its own axis: the window's periods plus any bucket that
-  // landed outside them, so every bucket in a total has a cell, and the
-  // whole-window figure always equals selecting every cell. A summary still in
-  // flight for another window contributes only the days this window shows.
   const fresh = summary.sinceDay === window.sinceDay && summary.untilDay === window.untilDay && summary.resolution === window.resolution;
   const axis = useMemo(() => (fresh ? calendarAxis(periods, bucketKeys(summary), window.resolution) : [...periods]), [fresh, periods, summary, window.resolution]);
   const whole: [number, number] = [0, axis.length - 1];
   const axisReport = useMemo(() => scopeReport(summary, axis, [0, axis.length - 1]).report, [summary, axis]);
 
-  // A selection belongs to the window it was made in. Leaving that window
-  // resets it; a new window instance, even for the same range, starts clean.
   const axisKey = `${axis[0] ?? ""}:${axis.length}`;
   const [selection, setSelection] = useState<{ window: UsageWindow; axisKey: string; anchor: number; range: [number, number] } | null>(null);
   useResetOnChange([window], () => setSelection(null));

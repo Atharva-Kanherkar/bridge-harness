@@ -1,28 +1,3 @@
-//! The warm slot against a reference model under random draft sessions
-//! (`testing/perf-prewarm-claude-launch.md`, "Fuzz target").
-//!
-//! The real [`ChatPrewarm`], with the fake Claude adapter and its process
-//! table, runs a random sequence of draft events: prewarm and touch, cancel
-//! (own id or another), send (create, then start, on the draft's settings or
-//! others), create without start, spawn failure, process death, TTL ticks,
-//! a Claude settings change or sign-out, an owner's connection closing, and
-//! the kill switch at boot. A reference model of a few lines (one optional
-//! warm `(id, settings, pinned)` and the reservations) runs beside it, and
-//! after every step:
-//!
-//! - the slot holds what the model holds, and its ledger files are exactly
-//!   the live warm process;
-//! - at most one warm process is live, and the old one stopped before the
-//!   next spawned;
-//! - a start adopts if and only if the model says the warm process has the
-//!   chat's id and equal settings, and an adopted process was warmed with
-//!   exactly the start's request (no stale adoption);
-//! - every spawned process ends at most once, stopped or adopted, never both;
-//! - with the kill switch off, nothing spawns;
-//! - a reserved id becomes a chat id at most once, and only when outstanding.
-//!
-//! `BRIDGE_PREWARM_MODEL_CASES` runs more cases than the default.
-
 use super::fake::*;
 use crate::chat_prewarm::*;
 use proptest::prelude::*;
@@ -30,7 +5,6 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-/// The settings a draft may hold: three launches that differ.
 fn settings(index: usize) -> Draft {
     match index {
         0 => direct(),
@@ -40,8 +14,6 @@ fn settings(index: usize) -> Draft {
 }
 
 const OWNERS: [&str; 2] = ["connection-a", "connection-b"];
-/// TTL ticks: none of them falls within seconds of the 30 s pin or the 3
-/// minute idle deadline, so the few seconds a case takes cannot blur them.
 const TICKS: [u64; 6] = [0, 20, 60, 120, 200, 300];
 
 #[derive(Debug, Clone)]
@@ -87,7 +59,6 @@ struct ModelWarm {
     provider: String,
 }
 
-/// The reference: what the slot should hold.
 #[derive(Debug, Default)]
 struct Model {
     enabled: bool,
@@ -105,15 +76,11 @@ impl Model {
     }
 }
 
-/// One case: the real slot and the model, step by step.
 struct Run {
     world: World,
     model: Model,
-    /// The reservation each of two drafts holds, as the app holds it.
     drafts: [Option<String>; 2],
-    /// Warm processes a chat adopted, by provider.
     adopted: BTreeSet<String>,
-    /// Every chat id created, to check a reserved id is used once.
     chats: BTreeSet<String>,
 }
 
@@ -169,8 +136,6 @@ impl Run {
             Op::Died => {
                 if let Some(warm) = self.model.warm.take() {
                     self.world.log.lock().unwrap().feeds.remove(&warm.provider);
-                    // The worker takes it from the slot under the lock and
-                    // stops it, ledger file last, outside the lock.
                     eventually("the slot drops the dead process", || {
                         self.slot().warm_id().is_none() && ledger(&self.world).is_empty()
                     });
@@ -246,8 +211,6 @@ impl Run {
         Ok(())
     }
 
-    /// The create of Send: with the draft's reservation, which the app hands
-    /// over whatever becomes of it.
     fn create(&mut self, draft: usize, index: usize) -> Result<String, TestCaseError> {
         let asked = self.drafts[draft].take();
         let honoured = self.model.enabled
@@ -273,7 +236,6 @@ impl Run {
                 if warm.settings == index {
                     prop_assert_eq!(&runtime, &warm.provider, "adopted");
                     prop_assert_eq!(&report["outcome"], "adopted");
-                    // No stale adoption: the warm request is the start's.
                     let log = self.world.log.lock().unwrap();
                     let number: usize = warm.provider.trim_start_matches("warm-").parse().unwrap();
                     prop_assert_eq!(log.fingerprinted.last(), log.warm.get(number - 1));
@@ -303,8 +265,6 @@ impl Run {
         if !self.model.enabled {
             prop_assert!(log.warm.is_empty(), "the kill switch spawns nothing");
         }
-        // Replay the process log: at most one live, unadopted warm process at
-        // any moment, and each one ends at most once.
         let mut live: BTreeSet<String> = BTreeSet::new();
         let mut ended: BTreeSet<String> = BTreeSet::new();
         for event in &log.events {
@@ -330,7 +290,6 @@ impl Run {
         Ok(())
     }
 
-    /// The host goes away: nothing warm is left.
     fn shutdown(&self) -> Result<(), TestCaseError> {
         self.world.core.retire();
         prop_assert_eq!(self.slot().warm_id(), None);
@@ -341,7 +300,6 @@ impl Run {
             prop_assert!(stopped == 1 || self.adopted.contains(provider), "{} ended {} times", provider, stopped);
         }
         drop(log);
-        // End every fake process, so the chats' reader threads let the core go.
         self.world.log.lock().unwrap().feeds.clear();
         Ok(())
     }

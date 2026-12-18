@@ -4,10 +4,6 @@ import { afterAll, expect } from "vitest";
 
 await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 
-/**
- * Every console line a test file causes, checked when it ends: fixed keys and
- * a route template only, so no line can carry a token, cookie or id.
- */
 const captured: string[] = [];
 for (const method of ["log", "info", "warn", "error", "debug"] as const) {
   console[method] = (...args: unknown[]) => {

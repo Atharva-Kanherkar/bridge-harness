@@ -29,7 +29,6 @@ fn new_job(number: u64, sha: &str, harnesses: &[&str]) -> NewJob {
     }
 }
 
-/// Claim the next job and hand back its lease token.
 fn claim(db: &Connection, runner: &str, now: DateTime<Utc>) -> (JobRow, String) {
     let job = claim_next(db, runner, now).unwrap().expect("a claimable job");
     let token = job.lease_owner.clone().unwrap();
@@ -82,7 +81,6 @@ fn start_is_idempotent_for_the_same_pr_sha_and_harness_set() {
     let (again, created) = insert(&db, &new_job(7, "sha1", &["codex", "claude"]), at(5)).unwrap();
     assert!(!created, "harness order does not make a new review");
     assert_eq!(again.id, first.id);
-    // Still the same job while it is drafted: a draft is not terminal.
     db.execute("UPDATE review_jobs SET status='drafted' WHERE id=?1", params![first.id]).unwrap();
     assert_eq!(insert(&db, &new_job(7, "sha1", &["claude", "codex"]), at(6)).unwrap().0.id, first.id);
     let count: i64 = db.query_row("SELECT COUNT(*) FROM review_jobs", [], |row| row.get(0)).unwrap();
@@ -241,8 +239,6 @@ fn startup_recovery_interrupts_in_flight_jobs_only() {
     let (_scratch, db) = open();
     let mut ids = std::collections::HashMap::new();
     for (number, label) in ["queued", "preparing", "reviewing", "drafted", "posting", "posted", "failed"].into_iter().enumerate() {
-        // An automatic post: a post a person asked for returns to their draft
-        // (`a_draft_post_interrupted_by_restart_returns_to_the_draft`).
         let new = NewJob { post_mode: ReviewPostMode::Auto, ..new_job(number as u64, "sha", &["claude"]) };
         let (job, _) = insert(&db, &new, at(number as i64)).unwrap();
         db.execute(
@@ -433,7 +429,6 @@ fn a_superseded_claim_cannot_advance_or_renew_the_replacement() {
     let (_, stale) = claim(&db, "runner", at(0));
     assert!(advance(&db, &job.id, &stale, Status::Preparing, Status::Reviewing, false).unwrap());
     reclaim_expired(&db, at(LEASE_SECONDS)).unwrap();
-    // The same runner claims the job again into another slot.
     let (_, current) = claim(&db, "runner", at(LEASE_SECONDS + 1));
     assert!(advance(&db, &job.id, &current, Status::Preparing, Status::Reviewing, false).unwrap());
     let now = at(LEASE_SECONDS + 2);
@@ -467,7 +462,6 @@ fn reclaiming_settles_abandoned_passes_and_drops_their_findings() {
     let running = begin_pass(&db, &job.id, &first, 1, "codex", at(3)).unwrap().unwrap();
     assert_eq!(to_wire(&db, &require_job(&db, &job.id).unwrap()).unwrap().finding_counts.total, 1);
 
-    // The runner dies during slot 1; nothing of it is left to settle anything.
     reclaim_expired(&db, at(LEASE_SECONDS + 1)).unwrap();
     let (_, second) = claim(&db, "runner", at(LEASE_SECONDS + 2));
     let stored = passes(&db, &job.id).unwrap();
@@ -496,10 +490,6 @@ fn a_terminal_transition_settles_running_passes() {
     assert_eq!((pass.status, pass.error.as_deref()), (ReviewPassStatus::Cancelled, Some(RESTARTED)));
 }
 
-// --- triage and posting (testing/feat-review-draft-post.md) ---------------------
-
-/// A drafted job of PR `number` waiting for a person, with one finding per
-/// path. Returns the job and its finding ids in path order.
 fn waiting_draft_with(db: &Connection, number: u64, mode: ReviewPostMode, paths: &[&str]) -> (JobRow, Vec<String>) {
     let new = NewJob { post_mode: mode, ..new_job(number, "sha", &["claude"]) };
     let (job, _) = insert(db, &new, at(0)).unwrap();
@@ -548,7 +538,6 @@ fn decisions_are_stored_with_a_timestamp_and_survive_reopening() {
             at(10),
         )
         .unwrap();
-        // A later decision replaces an earlier one, and keeping clears an edit.
         decide(&db, &job.id, &[decision(&ids[0], ReviewFindingDecision::Dropped, None)], at(11)).unwrap();
         job.id
     };
@@ -595,8 +584,6 @@ fn decide_refuses_outside_a_waiting_draft_and_bad_batches() {
     }
     assert!(decisions_of(&db, &other.id).iter().all(|row| row.1 == ReviewFindingDecision::Pending));
 
-    // A draft a runner still holds (auto mode on its way to posting), a job
-    // posting, and a finished one are not a person's to triage.
     db.execute("UPDATE review_jobs SET lease_owner='runner/x' WHERE id=?1", params![job.id]).unwrap();
     assert!(decide(&db, &job.id, &[kept.clone()], at(6)).unwrap_err().to_string().contains("waiting for you"));
     for status in ["posting", "posted", "cancelled"] {
@@ -697,7 +684,6 @@ fn a_draft_post_interrupted_by_restart_returns_to_the_draft() {
 #[test]
 fn a_re_review_marks_fixed_only_findings_of_the_same_pr_that_were_kept_edited_or_posted() {
     let (_scratch, db) = open();
-    // The earlier review of #7, and a review of another PR.
     let (earlier, _) = insert(&db, &new_job(7, "old-head", &["claude"]), at(0)).unwrap();
     let (other_pr, _) = insert(&db, &new_job(8, "x", &["claude"]), at(0)).unwrap();
     for job in [&earlier, &other_pr] {
@@ -749,7 +735,6 @@ fn the_posted_head_is_the_commit_github_has_the_review_on() {
     for (from, to) in [(Status::Preparing, Status::Reviewing), (Status::Reviewing, Status::Drafted), (Status::Drafted, Status::Posting)] {
         assert!(advance(&db, &job.id, &token, from, to, false).unwrap(), "{from:?} -> {to:?}");
     }
-    // A retry found the earlier attempt's review, made on h1, already posted.
     let posted = PostedReview { review_id: "r".into(), url: "u".into(), commit_id: Some("h1".into()), findings: Vec::new() };
     assert!(mark_posted(&db, &job.id, &token, &posted, at(2)).unwrap());
     let pr = PrKey { host: "github.com", owner: "octo", name: "repo", number: 7 };
@@ -762,7 +747,6 @@ fn history_belongs_to_the_repository_not_the_workspace() {
     let with = |workspace: &str, name: &str, sha: &str| NewJob { workspace_id: workspace.into(), repo_name: name.into(), ..new_job(7, sha, &["claude"]) };
     let (one, _) = insert(&db, &with("w1", "repo", "a"), at(0)).unwrap();
     let (two, _) = insert(&db, &with("w2", "Repo", "b"), at(1)).unwrap();
-    // The same workspace, later pointed at another repository with its own #7.
     let (elsewhere, _) = insert(&db, &with("w1", "other", "c"), at(2)).unwrap();
     for job in [&one, &two, &elsewhere] {
         let pass = insert_pass(&db, &job.id, 0, 1, "claude", at(3)).unwrap();
@@ -783,8 +767,6 @@ fn history_belongs_to_the_repository_not_the_workspace() {
 #[test]
 fn queue_order_does_not_decide_which_fix_marks_stand() {
     let (_scratch, db) = open();
-    // The review of the later head h2 was queued first; git places h1 before
-    // h2, and the h2 review names h1's finding as fixed.
     let (newer, _) = insert(&db, &new_job(7, "h2", &["claude"]), at(0)).unwrap();
     let (older, _) = insert(&db, &new_job(7, "h1", &["codex"]), at(5)).unwrap();
     let pass = insert_pass(&db, &older.id, 0, 1, "codex", at(5)).unwrap();
@@ -801,7 +783,6 @@ fn queue_order_does_not_decide_which_fix_marks_stand() {
     assert_eq!(findings(&db, &older.id).unwrap()[0].fixed_in_sha.as_deref(), Some("h2"), "git's order, not the queue's");
 }
 
-/// Run migration 93's backfill again over rows written as before it.
 fn migrate_92(db: &Connection) {
     let transaction = Transaction::new_unchecked(db, TransactionBehavior::Immediate).unwrap();
     crate::store::migration_93_review_identity(&transaction).unwrap();
@@ -813,13 +794,10 @@ fn legacy_posted_rows_give_a_base_only_when_their_commit_is_known() {
     let (_scratch, db) = open();
     let pr = PrKey { host: "github.com", owner: "octo", name: "repo", number: 7 };
     let (own, _) = insert(&db, &new_job(7, "h1", &["claude"]), at(0)).unwrap();
-    // Posted before the commit was recorded, as migration 93 leaves it.
     db.execute(&format!("UPDATE review_jobs SET status='posted', finished_at='{}' WHERE id='{}'", stamp(at(1)), own.id), []).unwrap();
     assert_eq!(latest_posted_head(&db, pr).unwrap(), None, "unknown: a full review, never a guess");
-    // What the migration fills in for a job that posted its own review.
     migrate_92(&db);
     assert_eq!(latest_posted_head(&db, pr).unwrap().as_deref(), Some("h1"));
-    // A retry that may have reconciled another attempt's review stays unknown.
     let (retry, _) = insert(&db, &NewJob { retry_of: Some(own.id.clone()), ..new_job(7, "h2", &["claude"]) }, at(2)).unwrap();
     db.execute(&format!("UPDATE review_jobs SET status='posted', finished_at='{}' WHERE id='{}'", stamp(at(3)), retry.id), []).unwrap();
     migrate_92(&db);
@@ -838,12 +816,10 @@ fn history_and_fix_marks_never_cross_github_hosts() {
     assert_eq!(latest_posted_head(&db, enterprise).unwrap(), None);
     assert!(prior_findings(&db, enterprise, "none").unwrap().is_empty());
     assert!(!has_review_of_head(&db, enterprise, "a").unwrap());
-    // A legacy row with no host matches no repository.
     let (legacy, _) = insert(&db, &NewJob { repo_host: None, ..new_job(7, "b", &["claude"]) }, at(1)).unwrap();
     db.execute(&format!("UPDATE review_jobs SET status='posted', posted_head_sha=head_sha WHERE id='{}'", legacy.id), []).unwrap();
     let public_key = PrKey { host: "github.com", owner: "octo", name: "repo", number: 7 };
     assert_eq!(latest_posted_head(&db, public_key).unwrap().as_deref(), Some("a"));
-    // An enterprise review never marks a github.com finding fixed.
     insert(&db, &on("ghe.example.com", "c"), at(2)).unwrap();
     let (job, token) = claim(&db, "runner", at(3));
     assert!(advance(&db, &job.id, &token, Status::Preparing, Status::Reviewing, false).unwrap());
@@ -853,9 +829,6 @@ fn history_and_fix_marks_never_cross_github_hosts() {
     assert_eq!(findings(&db, &public.id).unwrap()[0].fixed_in_sha, None);
 }
 
-/// A two-harness job in `reviewing` under its claim, with both passes done:
-/// claude found `a.rs` (minor, short body) and `b.rs`; codex found `a.rs`
-/// (major, longer body). Returns the job, its token and the two pass ids.
 fn second_opinion(db: &Connection) -> (JobRow, String, String, String) {
     insert(db, &new_job(9, "sha", &["claude", "codex"]), at(0)).unwrap();
     let (job, token) = claim(db, "runner", at(1));
@@ -880,7 +853,6 @@ fn merge_findings_updates_and_deletes_under_the_claim() {
     let merges = crate::reviews::merge::merges(&entries);
     assert_eq!(merges.len(), 1);
 
-    // A driver that lost the job writes nothing.
     assert!(!merge_findings(&db, &job.id, "runner/stale", &merges).unwrap());
     assert_eq!(findings(&db, &job.id).unwrap().len(), 3);
 
@@ -936,7 +908,6 @@ fn activity_is_capped_and_cut_per_pass() {
     let (job, _) = insert(&db, &new_job(5, "sha", &["claude", "codex"]), at(0)).unwrap();
     let first = insert_pass(&db, &job.id, 0, 1, "claude", at(1)).unwrap();
     let second = insert_pass(&db, &job.id, 1, 1, "codex", at(1)).unwrap();
-    // The second pass records first: the list still goes pass by pass.
     record_activity(&db, &job.id, &second, Kind::Tool, Some("Read"), Some("a.rs"), at(2)).unwrap();
     let long = "x".repeat(MAX_ACTIVITY_TEXT + 50);
     let entry = record_activity(&db, &job.id, &first, Kind::Message, None, Some(&long), at(3)).unwrap().unwrap();

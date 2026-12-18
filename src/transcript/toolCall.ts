@@ -1,29 +1,9 @@
-/**
- * Tool-call display data — the one place per-provider payload archaeology lives.
- *
- * One tool call arrives in as many shapes as there are providers: a Claude
- * `tool_use` block with a `name` and an `input`, a Codex ACP item with a `type`,
- * an OpenCode part with a nested `state`, a Cursor ACP `toolCall` with a `kind`.
- * The renderer used to read those apart inline, one `data.foo ?? data.bar` at a
- * time, which meant every new field the transcript wanted to show — an exit
- * code, a patch — widened an ad-hoc bag of reads spread across a component.
- *
- * Naming the shape once means the summary row, the diff, and the terminal block
- * cannot disagree about what a call was. Since #488 this runs once, at
- * ingestion: `src/transcript/codec.ts` calls `readToolCall` and the reducer
- * stamps the result onto `ConversationItem.tool`, so nothing re-derives it per
- * render and no component has to know what a provider called its fields.
- *
- * React-free on purpose, so it can be tested and reused as plain data.
- */
-
 import type { ToolSurface } from "./events";
 import { readCheck, type CheckFacet } from "./checks";
 import { commandPhrase, leadStep, readCommand, type CommandEffect, type CommandStep } from "./command";
 
 export type ToolVerb = "edit" | "read" | "run" | "search" | "tool";
 
-/** Which icon the row wears. A key, not a component. */
 export type ToolGlyph = "pencil" | "file-plus" | "file" | "folder" | "terminal" | "search" | "globe" | "fork" | "list" | "wrench" | "brain" | "navigation" | "git" | "github" | "mcp";
 
 export type ToolStatus = "running" | "completed" | "failed" | "idle";
@@ -31,77 +11,35 @@ export type ToolStatus = "running" | "completed" | "failed" | "idle";
 export interface ToolCallDisplay {
   verb: ToolVerb;
   glyph: ToolGlyph;
-  /** Present tense, while it runs: "Editing". */
   doing: string;
-  /** Past tense, once it has: "Edited". */
   done: string;
-  /** What was acted on — a basename, a search pattern, a command. */
   target?: string;
-  /** The full path, when `target` is only its basename. */
   path?: string;
-  /** The command as typed, for the terminal block, out of the harness's shell wrapper. */
   command?: string;
-  /**
-   * The harness's own one-line account of the call: Claude's and OpenCode's
-   * `Bash` `description`. Never written by Bridge or asked of a model.
-   */
   intent?: string;
-  /** What a shell command does to the machine, its strongest step winning. */
   effect?: CommandEffect;
-  /** A shell command's steps, present only when it chains two or more. */
   steps?: CommandStep[];
-  /** The MCP server a `mcp` or `github` glyph call went through, as named. */
   server?: string;
-  /** A build, test, typecheck or lint run, drawn as a check row. */
   check?: CheckFacet;
   additions?: number;
   deletions?: number;
   durationMs?: number;
-  /** Present only where the provider actually reports one. */
   exitCode?: number;
-  /** A unified diff this call carries, to render inline. */
   patch?: string;
-  /** Everything else it produced. */
   output?: string;
-  /** Empty pending/running call whose action has not been named yet. */
   pendingIdentity?: boolean;
-  /** Tracked work with a lifecycle independent of its assistant turn. */
   background?: boolean;
-  /** The launcher and its task are one logical operation. */
   sourceCallId?: string;
-  /** A user-started watcher is a process, but does not imply model activity. */
   passive?: boolean;
-  /** The model is still composing arguments; the tool has not started yet. */
   preparing?: boolean;
-  /** Latest provider-reported progress, shown without opening the timeline. */
   progress?: string;
-  /** Why the provider did not stop this background process when the person asked. */
   stopError?: string;
-  /** When that refusal arrived, so a repeat of the same reason still reads as new. */
   stopFailedAt?: string;
-  /** A reported terminal state that does not imply a successful check. */
   statusLabel?: string;
   status: ToolStatus;
-  /**
-   * A harness-spawned nested subagent (issue #667): the model asked its own
-   * runtime to run a subagent, outside any Bridge delegation. Present only
-   * when the normalized tool shape carries a task-like payload (a `Task`
-   * tool name, or a collab-agent item type); never inferred from prose.
-   */
   subagent?: SubagentFacet;
 }
 
-/**
- * The task payload a nested subagent call carries: what it was asked to do
- * (`prompt`), what it was called (`description`), and which agent was named
- * (`agentType`). All three are provider vocabulary, read from the tool input
- * bag — never from a harness id.
- *
- * A collab-agent lifecycle record may have none of those fields but still
- * carries a child status in `agentsStates`; `status` surfaces that lifecycle
- * so the UI does not conflate "parent tool call completed" with "child
- * subagent finished".
- */
 export interface SubagentFacet {
   providerSessionIds?: string[];
   agentType?: string;
@@ -110,11 +48,6 @@ export interface SubagentFacet {
   status?: "running" | "completed" | "failed";
 }
 
-/**
- * Everything `readToolCall` needs, whether it came off the live stream or out
- * of the forest. Structural on purpose: the codec builds one of these before a
- * `ConversationItem` exists.
- */
 export interface ToolCallSource {
   title?: string;
   text: string;
@@ -127,16 +60,6 @@ function objectValue(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
-/**
- * Whether a string really is a unified diff.
- *
- * Deliberately stricter than `looksLikeDiff` in `components/highlight.ts`, and
- * deliberately not a call to it: that predicate is loose on purpose, because it
- * decides how to render output nobody has classified, and it lives in a module
- * that pulls in the whole syntax-highlighting stack. Claiming `patch` is a
- * stronger statement — the transcript will show this inline, by default — so it
- * wants a hunk header or a git header, nothing inferred.
- */
 function carriesPatch(text: string | undefined): boolean {
   if (!text) return false;
   const sample = text.slice(0, 4000);
@@ -161,7 +84,6 @@ function basename(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
-/** Every place a provider has been seen to put an exit code. */
 function readExitCode(data: Record<string, unknown>): number | undefined {
   const state = objectValue(data.state);
   const metadata = { ...objectValue(data.metadata), ...objectValue(state.metadata) };
@@ -186,7 +108,6 @@ function readExitCode(data: Record<string, unknown>): number | undefined {
   return undefined;
 }
 
-/** The diff a file change carries, wherever the provider chose to hang it. */
 function readPatch(source: ToolCallSource, data: Record<string, unknown>, output: string | undefined): string | undefined {
   const state = objectValue(data.state);
   const metadata = { ...objectValue(data.metadata), ...objectValue(state.metadata) };
@@ -194,8 +115,6 @@ function readPatch(source: ToolCallSource, data: Record<string, unknown>, output
     const value = text(candidate);
     if (value) return value;
   }
-  // ACP file changes arrive as a list of per-file changes, each with its own
-  // diff. Joined in order so a multi-file edit reads as one patch.
   if (Array.isArray(data.changes)) {
     const joined = data.changes
       .map(change => {
@@ -208,22 +127,11 @@ function readPatch(source: ToolCallSource, data: Record<string, unknown>, output
   }
   const acp = acpDiffPatch(data);
   if (acp) return acp;
-  // Some providers only ever put the diff in the body. Taken last, and only
-  // when it is unmistakably a diff.
   if (carriesPatch(source.text)) return source.text;
   if (carriesPatch(output)) return output;
   return undefined;
 }
 
-/**
- * A unified diff synthesized from ACP's `diff` content blocks.
- *
- * ACP describes an edit as before/after text rather than as a patch, so a
- * Cursor edit reached the diff card with nothing to render. Hunk positions are
- * approximate — both sides anchor at line 1, the same compromise the Rust side
- * makes for Claude — while the `-`/`+` content is exact, which is what the
- * inline patch and the diffstat actually read.
- */
 function acpDiffPatch(data: Record<string, unknown>): string | undefined {
   const blocks = objectValue(data.update).content ?? data.content;
   if (!Array.isArray(blocks)) return undefined;
@@ -264,7 +172,6 @@ function readPath(data: Record<string, unknown>): string | undefined {
     const first = text(data.paths[0]);
     if (first) return first;
   }
-  // ACP names the files a call touched in `locations`.
   if (Array.isArray(locations) && locations.length) {
     const first = objectValue(locations[0]);
     const located = text(first.path);
@@ -277,7 +184,6 @@ function readPath(data: Record<string, unknown>): string | undefined {
   return undefined;
 }
 
-/** Paths a file-change event names after bridge-core normalization. */
 function readPaths(data: Record<string, unknown>): string[] {
   if (Array.isArray(data.paths)) {
     return data.paths.filter((path): path is string => typeof path === "string" && !!path.trim());
@@ -291,11 +197,6 @@ function readPaths(data: Record<string, unknown>): string[] {
   return [];
 }
 
-/**
- * A pathless file-change row used to render as the bare word "files". Prefer
- * the files the event actually named, then the provider's own tool/type, so
- * the label still says what kind of edit it was.
- */
 function fileChangeTarget(file: string | undefined, data: Record<string, unknown>): string {
   const paths = readPaths(data);
   if (paths.length > 1) {
@@ -312,11 +213,6 @@ function readStatus(status: string | undefined): ToolStatus {
   return "idle";
 }
 
-/**
- * ACP hangs a tool call's output on the update's content blocks rather than on
- * a field named for it, so a Cursor tool row used to render with nothing under
- * it while the same call under Codex showed its terminal output.
- */
 function acpContentText(data: Record<string, unknown>): string | undefined {
   const blocks = objectValue(data.update).content ?? data.content;
   if (!Array.isArray(blocks)) return undefined;
@@ -331,7 +227,6 @@ function acpContentText(data: Record<string, unknown>): string | undefined {
   return joined || undefined;
 }
 
-/** ACP agents can also place tool output in `rawOutput` (a string or structured result bag). */
 function acpRawOutput(data: Record<string, unknown>): string | undefined {
   const candidate = data.rawOutput ?? objectValue(data.update).rawOutput;
   const plain = text(candidate);
@@ -345,7 +240,6 @@ function acpRawOutput(data: Record<string, unknown>): string | undefined {
   return stdout ?? stderr;
 }
 
-/** Read a child subagent's result out of a Codex `agentsStates` bag. */
 function readAgentsStatesOutput(data: Record<string, unknown>): string | undefined {
   const state = objectValue(data.state);
   const agentsStates = objectValue(data.agentsStates) ?? objectValue(state.agentsStates);
@@ -355,7 +249,6 @@ function readAgentsStatesOutput(data: Record<string, unknown>): string | undefin
   return text(entry.message) ?? text(entry.output);
 }
 
-/** The output behind a tool row: explicit output, else the item's own body. */
 function readOutput(source: ToolCallSource, data: Record<string, unknown>): string | undefined {
   const state = objectValue(data.state);
   const direct = text(data.aggregatedOutput) ?? text(data.output) ?? text(state.output)
@@ -365,22 +258,10 @@ function readOutput(source: ToolCallSource, data: Record<string, unknown>): stri
   if (direct) return direct;
   const body = source.text ?? "";
   if (!body.trim()) return undefined;
-  // A title echoed back as the body is not output, it is the title again.
   if (source.title && body.trim() === source.title.trim()) return undefined;
   return body;
 }
 
-/**
- * A harness-spawned nested subagent, read off the normalized tool shape.
- *
- * Recognized provider-neutrally: a `Task`-named tool (any casing, `name` or
- * `tool`, top level or nested under the part's `state.input`), or a
- * collab-agent item type. A `dynamicToolCall`/`mcpToolCall` is only claimed
- * when it carries both a subagent-type field and a prompt field, so generic
- * MCP tools never become subagent rows. An ACP `kind: "other"` without a task
- * payload stays a generic tool row.
- */
-/** Read a child subagent's lifecycle status out of a Codex `agentsStates` bag. */
 function readAgentLifecycleStatus(data: Record<string, unknown>): SubagentFacet["status"] | undefined {
   const state = objectValue(data.state);
   const agentsStates = objectValue(data.agentsStates) ?? objectValue(state.agentsStates);
@@ -415,9 +296,6 @@ function readSubagent(source: ToolCallSource, data: Record<string, unknown>): Su
     ?? text(data.description) ?? (source.title && source.title !== toolName ? source.title : undefined);
   const prompt = pickPrompt(input) ?? pickPrompt(data);
   const lifecycleStatus = readAgentLifecycleStatus(data);
-  // A bare collab-agent lifecycle record (e.g. a completed `wait`) may carry
-  // neither type, description, nor prompt, but it still owns a child result
-  // that the transcript should surface.
   if (!agentType && !description && !prompt && !isCollabAgent) return undefined;
   const metadata = { ...objectValue(data.metadata), ...objectValue(state.metadata) };
   const receiverIds = Array.isArray(data.receiverThreadIds) ? data.receiverThreadIds.filter((id): id is string => typeof id === "string") : [];
@@ -429,7 +307,6 @@ function readSubagent(source: ToolCallSource, data: Record<string, unknown>): Su
   return { agentType, description, prompt, status: lifecycleStatus, ...(providerSessionIds.length ? { providerSessionIds } : {}) };
 }
 
-/** Read one tool call's display shape out of whatever the provider sent. */
 export function readToolCall(source: ToolCallSource): ToolCallDisplay {
   const data = source.data;
   const path = readPath(data);
@@ -456,13 +333,9 @@ export function readToolCall(source: ToolCallSource): ToolCallDisplay {
     statusLabel: source.status === "backgrounded" ? "Started in background" : source.status === "stopped" ? "Stopped" : source.status === "unknown" ? "Outcome unknown" : undefined,
   };
   const named = namedToolFacet(source, data);
-  // Claude streams a tool call's start before the model has finished writing
-  // its arguments; nothing runs until the snapshot lands. Say so, rather than
-  // claiming a command is running while it is still being composed.
   if (data.phase === "preparing") {
     named.doing = "Preparing";
     named.target = text(data.name) ?? named.target;
-    // The description is still being written; a half sentence is not intent.
     named.intent = undefined;
   }
   const command = named.command ?? (named.verb === "run" ? text(data.command) : undefined);
@@ -473,29 +346,18 @@ export function readToolCall(source: ToolCallSource): ToolCallDisplay {
     check: named.verb === "run" ? readCheck(command, output) : undefined,
     path: named.path ?? path,
     command,
-    // Keep the call in the reduction, but do not narrate an anonymous start.
-    // Actual output and terminal results remain inspectable even if the
-    // provider never supplies a name or a recognized action category.
     pendingIdentity: named.pendingIdentity
       && (common.status === "running" || source.status === "pending")
       && !output && !subagent,
-    // Only edits show a diff inline; a read whose body happens to be a diff is
-    // still just output.
     patch: named.verb === "edit" ? readPatch(source, data, output) : undefined,
   };
 }
 
-/// A shell call wears its program's mark when there is one: `git …` the git
-/// mark, `gh …` GitHub's. Read off the step the command is named by, so a
-/// chain that leads with `git status` is still git work.
 function commandGlyph(command: string): ToolGlyph | undefined {
   const glyph = leadStep(readCommand(command))?.glyph;
   return glyph === "git" || glyph === "github" ? glyph : undefined;
 }
 
-/// An MCP call, named by its server. GitHub's own server wears GitHub's mark;
-/// every other server gets `mcp`, and the renderer resolves a connector logo
-/// from `server` or falls back to the wrench.
 function mcpFacet(server: string, tool: string): { verb: ToolVerb; glyph: ToolGlyph; doing: string; done: string; target?: string; server: string } {
   const label = server.replace(/^claude_ai_/i, "").replaceAll("_", " ");
   return { verb: "tool", glyph: /github/i.test(server) ? "github" : "mcp", doing: `Using ${label}`, done: `Used ${label}`, target: tool || undefined, server };
@@ -506,8 +368,6 @@ type NamedFacet = {
   intent?: string; effect?: CommandEffect; steps?: CommandStep[];
 };
 
-/// A shell call, read into its steps. The row is named by the step that
-/// matters most; `command` is the script without the harness's wrapper.
 function shellFacet(raw: string | undefined, fallback: string, intent?: string): NamedFacet {
   if (!raw) return { verb: "run", glyph: "terminal", doing: "Running", done: "Ran", target: fallback, intent };
   const reading = readCommand(raw);
@@ -517,19 +377,10 @@ function shellFacet(raw: string | undefined, fallback: string, intent?: string):
   return { ...phrase, command, intent, steps: reading.steps.length > 1 ? reading.steps : undefined };
 }
 
-/// Cursor titles an ACP `execute` call with the command in backticks.
 function unticked(title: string): string {
   return title.replace(/^`([\s\S]*)`$/, "$1");
 }
 
-/** Verb, glyph, wording and target — the half of the shape that depends on
- *  *which* tool ran rather than on how it went. */
-/**
- * The verbs ACP names its tool categories with. Cursor and every other ACP
- * agent send one of these on `data.kind`; without them the transcript could
- * only guess from the title, which is how a Cursor read used to render as an
- * anonymous "Using a tool".
- */
 const ACP_TOOL_KINDS: Record<string, { verb: ToolVerb; glyph: ToolGlyph; doing: string; done: string }> = {
   think: { verb: "tool", glyph: "brain", doing: "Thinking", done: "Thought" },
   switch_mode: { verb: "tool", glyph: "navigation", doing: "Switching mode", done: "Switched mode" },
@@ -543,19 +394,14 @@ const ACP_TOOL_KINDS: Record<string, { verb: ToolVerb; glyph: ToolGlyph; doing: 
 };
 
 function namedToolFacet(source: ToolCallSource, data: Record<string, unknown>): NamedFacet {
-  // Claude puts the arguments on `input`; OpenCode nests them under the part's
-  // `state`. Merged so the branches below can read one bag.
   const state = objectValue(data.state);
   const input = { ...objectValue(data.input), ...objectValue(state.input) };
-  // Claude names the tool `name`, OpenCode names it `tool`. Same question.
   const name = text(data.name) ?? text(data.tool);
   const dataType = String(data.type ?? "");
   const title = source.title ?? "";
   const path = readPath(data);
   const file = path ? basename(path) : undefined;
 
-  // Codex names an MCP call's server and tool on the item itself. Ahead of the
-  // name branch: its `tool` field would otherwise read as OpenCode's tool name.
   if (dataType === "mcpToolCall" && text(data.server)) {
     return mcpFacet(text(data.server)!, (text(data.tool) ?? "").replaceAll("_", " "));
   }
@@ -586,7 +432,6 @@ function namedToolFacet(source: ToolCallSource, data: Record<string, unknown>): 
     return { verb: "tool", glyph: "wrench", doing: `Using ${name}`, done: `Used ${name}`, target: title || undefined };
   }
 
-  // Codex- and OpenCode-shaped items, identified by their item type.
   if (source.surface === "diff" || dataType.includes("patch") || dataType.includes("fileChange")) {
     return { verb: "edit", glyph: "pencil", doing: "Editing", done: "Edited", target: fileChangeTarget(file, data) };
   }
@@ -603,29 +448,22 @@ function namedToolFacet(source: ToolCallSource, data: Record<string, unknown>): 
     ?? text(rawOutput.commandLine);
   if (dataType === "commandExecution" || acpCommand) {
     const command = acpCommand ?? (title ? unticked(title) : undefined);
-    // An ACP title is intent only when it says something the command does not;
-    // a Codex title is the command again.
     const intent = data.kind === "execute" && title && unticked(title) !== command ? title : undefined;
     return shellFacet(command, "command", intent);
   }
   if (dataType === "webSearch") {
     return { verb: "search", glyph: "globe", doing: "Searching the web", done: "Searched the web", target: title || undefined };
   }
-  // ACP-shaped items, identified by the category the protocol itself names.
   const acp = ACP_TOOL_KINDS[String(data.kind ?? "")];
   if (acp) {
-    // An `execute` with a command was read above; this one only has its title.
     if (acp.verb === "run") return shellFacet(title ? unticked(title) : undefined, "command");
     return { ...acp, target: file ?? (title || undefined) };
   }
-  // Provider-neutral fallback: preserve the action wording, with an explicit
-  // state cue that does not depend on the tense chosen by the provider.
   const action = text(title)?.trim();
   if (action) return { verb: "tool", glyph: "wrench", doing: `Running: ${action}`, done: `Finished: ${action}` };
   return { verb: "tool", glyph: "wrench", doing: "Using a tool", done: "Used a tool", pendingIdentity: true };
 }
 
-/** Background tasks report their own liveness; ordinary calls are turn-scoped. */
 export function isToolLive(call: ToolCallDisplay, turnActive: boolean, runtimeActive = true): boolean {
   return runtimeActive && call.status === "running" && (turnActive || call.background === true);
 }

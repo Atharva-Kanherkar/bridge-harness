@@ -1,21 +1,7 @@
-// Scores one completed Excalidraw scene: does it hold what was asked for, and
-// can a person read it as the page shows it. Pure geometry over the elements
-// Excalidraw itself completed (`convertToExcalidrawElements` in a browser), so
-// label sizes and container growth are the editor's own, not an estimate.
-//
-// Defects a person sees at a glance are "severe": a label outside its box,
-// two boxes on top of each other, text over a box or over other text, an
-// arrow cutting through a box it does not join, an arrow too short to show
-// its head, and text too small to read once the drawing fits the page.
-// Crossing arrows and arrows bound to nothing are "minor".
-
-/** The note column a drawing preview fills, and the preview's height cap
- *  (`DrawingPreview`: `w-full max-h-[28rem]` inside a 44rem article with px-8). */
 export const PREVIEW = { width: 640, height: 448, padding: 16 };
 export const SEVERE = ["label_overflow", "broken_word", "overlap", "text_overlap", "arrow_through", "short_arrow", "tiny_text"];
 const SHAPES = new Set(["rectangle", "ellipse", "diamond", "image", "embeddable", "iframe"]);
 const LINEAR = new Set(["arrow", "line"]);
-/** Below this many pixels on screen, text is not readable. */
 const MIN_READABLE_PX = 9;
 
 const live = elements => elements.filter(e => e && !e.isDeleted);
@@ -32,7 +18,6 @@ const inside = (inner, outer, slack = 1) => inner.x >= outer.x - slack && inner.
 const containsPoint = (b, [px, py], slack = 0) => px >= b.x - slack && px <= b.x + b.w + slack && py >= b.y - slack && py <= b.y + b.h + slack;
 const center = b => [b.x + b.w / 2, b.y + b.h / 2];
 
-/** A linear element's points in scene coordinates. */
 export function points(e) {
   return (e.points ?? []).map(([px, py]) => [e.x + px, e.y + py]);
 }
@@ -49,8 +34,6 @@ function segmentHitsBox([a, b], r) {
   return corners.some((corner, i) => segmentsCross([a, b], [corner, corners[(i + 1) % 4]]));
 }
 
-// Shapes as their outlines, not their boxes: a label beside a diamond's
-// corner is not on the diamond. Convex polygons, shrunk by `inset` px.
 export function outline(e, inset = 0) {
   const b = box(e);
   const [cx, cy] = center(b);
@@ -60,7 +43,6 @@ export function outline(e, inset = 0) {
   return [[cx - hw, cy - hh], [cx + hw, cy - hh], [cx + hw, cy + hh], [cx - hw, cy + hh]];
 }
 const rectPoly = b => [[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]];
-/** Separating-axis test for two convex polygons. */
 export function polysOverlap(a, b) {
   for (const poly of [a, b]) {
     for (let i = 0; i < poly.length; i++) {
@@ -79,7 +61,6 @@ const segments = pts => pts.slice(1).map((p, i) => [pts[i], p]);
 const length = pts => segments(pts).reduce((sum, [a, b]) => sum + Math.hypot(b[0] - a[0], b[1] - a[1]), 0);
 const norm = text => String(text ?? "").toLowerCase().replace(/\s+/g, " ").trim();
 
-/** The scene, indexed: shapes, texts by role, links and their ends. */
 export function index(elements) {
   const all = live(elements);
   const byId = new Map(all.map(e => [e.id, e]));
@@ -109,7 +90,6 @@ export function index(elements) {
   return { all, byId, shapes, texts, links, labelOf, label, ends };
 }
 
-/** Every defect in the scene, each with the ids it involves. */
 export function defects(elements) {
   const scene = index(elements);
   const found = [];
@@ -123,7 +103,6 @@ export function defects(elements) {
     }
   }
 
-  // Excalidraw breaks a word too long for its line between letters.
   for (const t of texts) {
     const original = String(t.originalText ?? t.text ?? "");
     const wrapped = String(t.text ?? "");
@@ -143,12 +122,10 @@ export function defects(elements) {
     for (let j = i + 1; j < shapes.length; j++) {
       const [a, b] = [box(shapes[i]), box(shapes[j])];
       const shared = polysOverlap(outline(shapes[i], 2), outline(shapes[j], 2)) ? 1 : 0;
-      // One box wholly inside another is a group, not a collision.
       if (shared > 0 && !inside(a, b) && !inside(b, a)) add("overlap", [shapes[i].id, shapes[j].id], `"${scene.label(shapes[i]).slice(0, 30)}" and "${scene.label(shapes[j]).slice(0, 30)}" overlap`);
     }
   }
 
-  // Text over a box it does not belong to, or over other text.
   const owner = t => (t.containerId && byId.get(t.containerId)) || null;
   for (const t of texts) {
     const tb = inflate(box(t), -1);
@@ -158,8 +135,6 @@ export function defects(elements) {
       if (own && own.id === s.id) continue;
       const sb = box(s);
       if (!polysOverlap(rectPoly(tb), outline(s, 2))) continue;
-      // Free text written inside a box (a legend, a note in a frame) is fine;
-      // a label of another box or of an arrow sitting on this box is not.
       if (!own && inside(box(t), sb)) continue;
       if (own && !onArrow && inside(box(own), sb)) continue;
       add("text_overlap", [t.containerId ?? t.id, s.id], `${onArrow ? "arrow label" : own ? "label" : "text"} "${norm(t.originalText ?? t.text).slice(0, 30)}" sits on "${scene.label(s).slice(0, 30)}"`);
@@ -181,7 +156,6 @@ export function defects(elements) {
     for (const s of shapes) {
       if (s.id === start.id || s.id === end.id) continue;
       const sb = box(s);
-      // An arrow drawn inside a grouping box does not cut through it.
       if (containsPoint(sb, pts[0]) || containsPoint(sb, pts[pts.length - 1])) continue;
       if (segments(pts).some(seg => segmentHitsPoly(seg, outline(s, 4)))) add("arrow_through", [link.id, s.id], `${link.type} ${link.id} cuts through "${scene.label(s).slice(0, 30)}"`);
     }
@@ -198,7 +172,6 @@ export function defects(elements) {
   return found;
 }
 
-/** How large the drawing's text is once the preview fits it to the page. */
 export function readability(elements) {
   const all = live(elements);
   if (!all.length) return { width: 0, height: 0, scale: 1, minPx: null, medianPx: null };
@@ -216,7 +189,6 @@ export function readability(elements) {
   return { width: Math.round(width), height: Math.round(height), scale, minPx: sizes[0] ?? null, medianPx: sizes.length ? sizes[Math.floor(sizes.length / 2)] : null };
 }
 
-/** Does the drawing hold what the request asked for? Each check scores 0 or 1. */
 export function coverage(elements, expect = {}) {
   const scene = index(elements);
   const candidates = [...scene.shapes, ...scene.texts.filter(t => !t.containerId)];
@@ -254,8 +226,6 @@ export function coverage(elements, expect = {}) {
 
 const key = d => `${d.kind}:${d.ids.join(",")}`;
 
-/** The full report for one drawing. With `seed` (the person's drawing before
- *  an edit), defects already in the seed are not charged to the agent. */
 export function score(elements, expect, seed) {
   const all = defects(elements);
   const inherited = new Set(seed ? defects(seed).map(key) : []);

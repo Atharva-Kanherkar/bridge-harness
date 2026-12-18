@@ -1,15 +1,3 @@
-/**
- * Which transcript rows are Bridge's own `notes_share` or `notes_publish`
- * calls that left a sharing change waiting for the person (A6), and the id
- * of that change.
- *
- * Keyed on the server and tool, never on the harness, the way
- * `outgoing.ts` is: Claude names the tool `mcp__bridge__notes_share`, Codex
- * sends an `mcpToolCall` with `server: "bridge"`, and OpenCode names it
- * `bridge_notes_share`. Only Bridge's tool answer is read: text the model
- * wrote, or another server's tool of the same name, never makes a card.
- */
-
 import type { ConversationItem } from "./item";
 
 type Data = Record<string, unknown>;
@@ -27,7 +15,6 @@ function toolOf(data: Data): string | undefined {
   return undefined;
 }
 
-/** Whether a tool row is Bridge's `notes_share` or `notes_publish`. */
 export function isAgentSharingItem(item: ConversationItem): boolean {
   if (item.type !== "activity" && item.type !== "artifact") return false;
   const tool = toolOf(item.data);
@@ -40,7 +27,6 @@ function texts(content: unknown): string[] {
   return content.map(part => objectValue(part)?.text).filter((text): text is string => typeof text === "string");
 }
 
-/** Every place a harness may have put the tool's answer, most structured first. */
 function answers(item: ConversationItem): unknown[] {
   const data = item.data;
   const result = objectValue(data.result);
@@ -64,7 +50,6 @@ function parsed(value: unknown): Data | undefined {
   }
 }
 
-/** The id of the sharing change a call left for the person, once the call has answered with one. */
 export function agentSharingApprovalId(item: ConversationItem): string | undefined {
   if (!isAgentSharingItem(item)) return undefined;
   for (const candidate of answers(item)) {

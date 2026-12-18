@@ -32,10 +32,8 @@ fn a_person_may_opt_into_a_local_worktree_at_l0_and_l1_only() {
         assert_eq!(refused, AdmissionRefusal::LocalWorktreeTier(tier));
         assert_eq!(refused.code(), "local_worktree_tier");
     }
-    // Even an org grant never lifts the tier limit.
     let granted = merge(&[layer(PolicyLayerKind::LockedOrg, Some(true), None)]).unwrap();
     assert_eq!(decide(&request(LOCAL, AutonomyTier::L2, Some("org-1"), AuthSource::ApiKey), &granted).unwrap_err().code(), "local_worktree_tier");
-    // A layer that turned it off wins for a person too.
     let off = merge(&[layer(PolicyLayerKind::Repo, Some(false), None)]).unwrap();
     assert_eq!(decide(&request(LOCAL, AutonomyTier::L0, None, AuthSource::ApiKey), &off).unwrap_err().code(), "local_worktree_refused");
 }
@@ -68,9 +66,7 @@ fn org_tasks_need_a_metered_credential_unless_the_org_allows_subscriptions() {
     assert_eq!(decide(&request(CONTAINER, AutonomyTier::L2, org, AuthSource::Subscription), &by_team).unwrap_err().code(), "consumer_subscription");
     let by_org = merge(&[layer(PolicyLayerKind::LockedOrg, None, Some(true))]).unwrap();
     assert_eq!(decide(&request(CONTAINER, AutonomyTier::L2, org, AuthSource::Subscription), &by_org), Ok(()));
-    // A grant does not admit what Bridge cannot identify.
     assert_eq!(decide(&request(CONTAINER, AutonomyTier::L2, org, AuthSource::Unknown), &by_org).unwrap_err().code(), "credential_unverified");
-    // Without an org, a person's own subscription is fine.
     assert_eq!(decide(&request(CONTAINER, AutonomyTier::L2, None, AuthSource::Subscription), &undecided), Ok(()));
 }
 

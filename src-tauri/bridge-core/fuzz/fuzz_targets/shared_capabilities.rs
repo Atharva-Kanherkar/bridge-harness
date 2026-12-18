@@ -1,19 +1,3 @@
-//! The shared capability merge on raw bytes: the own login's and an account's
-//! `.claude.json`, `settings.json`, plugin records, Codex `config.toml` and
-//! Bridge's own manifest, as a crash, a hand edit or another tool could leave
-//! them.
-//!
-//! Whatever the files hold, `materialize` and `report` never panic, never
-//! change the shared home, never create anything outside the account folder,
-//! and a second `materialize` changes nothing. Without a manifest nothing is
-//! Bridge's yet, so every value the account had is still there afterwards:
-//! a file that did not parse is byte for byte the same, and one that did
-//! parse only gained keys.
-//!
-//! The first input byte picks the agent (bit 0: Claude or Codex) and whether
-//! the account already has a manifest (bit 1). The rest is split on 0xFF
-//! into: shared config, account config, shared plugin and settings records,
-//! account plugin and settings records, manifest.
 #![no_main]
 
 use std::collections::BTreeMap;
@@ -24,7 +8,6 @@ use bridge_core::shared_capabilities::{self, SharedAgent, SharedHome, MANIFEST};
 use libfuzzer_sys::fuzz_target;
 use serde_json::Value;
 
-/// Files a Claude account merges key by key, relative to its folder.
 const CLAUDE_RECORDS: [&str; 3] = ["settings.json", "plugins/installed_plugins.json", "plugins/known_marketplaces.json"];
 
 fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -49,8 +32,6 @@ fn write(path: &Path, bytes: &[u8]) {
     fs::write(path, bytes).unwrap();
 }
 
-/// Every key `before` had is in `after` with the same value, objects compared
-/// key by key so added keys are allowed.
 fn kept(before: &Value, after: &Value) -> bool {
     match (before, after) {
         (Value::Object(old), Value::Object(new)) => {
@@ -70,8 +51,6 @@ fn parsed(bytes: &[u8], toml: bool) -> Option<Value> {
     }
 }
 
-/// An account file kept what it had: unparsable stays byte for byte, parsable
-/// only gains keys. A missing or blank file may become anything.
 fn check_kept(name: &str, before: Option<&Vec<u8>>, after: Option<&Vec<u8>>, toml: bool) {
     let Some(before) = before else { return };
     if before.iter().all(u8::is_ascii_whitespace) {

@@ -1,25 +1,3 @@
-//! The project layout: the groups a person sorts projects into, and where
-//! each project, plain folder and checkout sits.
-//!
-//! Core keeps it, like the chat layout, so every window and the web client
-//! draw the same tree. A group holds groups, projects and plain folders
-//! (workspaces with no project); a project holds its own checkouts (its main
-//! checkout and its worktrees). Groups, projects and folders in one container
-//! share one order.
-//!
-//! The tables hold only what a person or an import arranged. A project or
-//! workspace with no row sits at the top level (a checkout: under its
-//! project); the app decides where among the arranged ones. Place rows
-//! reference their project or workspace `ON DELETE CASCADE`, so deleting one
-//! takes its place with it. An archived one keeps its place: the app cannot
-//! see it to name it in a move, so a move leaves it after the item it
-//! followed, and unarchiving puts it back beside its old neighbour.
-//! Reads join, in case a delete ran with foreign keys off.
-//!
-//! Every rule lives here, not in a client: a group never ends up inside
-//! itself, groups nest at most [`MAX_PROJECT_GROUP_DEPTH`] deep, a checkout
-//! never leaves its project, and deleting a group deletes nothing in it.
-
 use std::collections::{HashMap, HashSet};
 
 use bridge_protocol::messages::{
@@ -30,7 +8,6 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use crate::BridgeError;
 
-/// The longest colour token kept.
 const MAX_COLOR: usize = 32;
 
 pub(crate) fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
@@ -59,7 +36,6 @@ pub(crate) fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeE
     Ok(())
 }
 
-/// What holds an item.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Holder {
     Root,
@@ -76,7 +52,6 @@ impl Holder {
         }
     }
 
-    /// The `group_id` a place in this holder records.
     fn group_id(&self) -> Option<&str> {
         match self {
             Self::Group(id) => Some(id),
@@ -93,15 +68,12 @@ fn invalid(message: &str) -> BridgeError {
     BridgeError::Invalid(message.to_owned())
 }
 
-/// Every group's parent, by id.
 fn parents(db: &Connection) -> Result<HashMap<String, Option<String>>, BridgeError> {
     let mut statement = db.prepare("SELECT id, parent_id FROM project_groups")?;
     let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// How deep a group sits: 1 at the top level. A parent chain that loops (a
-/// database written by hand) counts as deep as it got before looping.
 fn depth(parents: &HashMap<String, Option<String>>, group: &str) -> usize {
     let mut seen = HashSet::new();
     let mut at = Some(group.to_owned());
@@ -116,8 +88,6 @@ fn depth(parents: &HashMap<String, Option<String>>, group: &str) -> usize {
     depth
 }
 
-/// How many levels a group and the groups under it take: 1 for a group with
-/// no groups inside.
 fn height(parents: &HashMap<String, Option<String>>, group: &str) -> usize {
     let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
     for (id, parent) in parents {
@@ -140,7 +110,6 @@ fn height(parents: &HashMap<String, Option<String>>, group: &str) -> usize {
     tallest
 }
 
-/// Whether `group` is `ancestor` or sits somewhere inside it.
 fn is_within(parents: &HashMap<String, Option<String>>, group: &str, ancestor: &str) -> bool {
     let mut seen = HashSet::new();
     let mut at = Some(group.to_owned());
@@ -160,17 +129,12 @@ fn project_exists(db: &Connection, id: &str) -> Result<bool, BridgeError> {
     Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)", [id], |row| row.get(0))?)
 }
 
-/// A workspace's project: `None` when there is no such workspace,
-/// `Some(None)` for a plain folder.
 fn workspace_project(db: &Connection, id: &str) -> Result<Option<Option<String>>, BridgeError> {
     Ok(db
         .query_row("SELECT project_id FROM workspaces WHERE id=?1", [id], |row| row.get::<_, Option<String>>(0))
         .optional()?)
 }
 
-/// A plain folder became its project's checkout. The project takes the
-/// folder's place in the tree, so nothing moves on screen; a project that
-/// already has a place keeps its own. Returns whether a place moved.
 pub(crate) fn hand_place_to_project(db: &Connection, workspace_id: &str, project_id: &str) -> Result<bool, BridgeError> {
     db.execute(
         "INSERT INTO project_places(project_id, group_id, position, collapsed)
@@ -178,12 +142,9 @@ pub(crate) fn hand_place_to_project(db: &Connection, workspace_id: &str, project
          ON CONFLICT(project_id) DO NOTHING",
         params![project_id, workspace_id],
     )?;
-    // Its position counted among the top-level items or its group's, which
-    // means nothing among the project's checkouts.
     Ok(db.execute("DELETE FROM project_places WHERE workspace_id=?1", [workspace_id])? > 0)
 }
 
-/// The arranged children of a holder, first to last.
 fn children(db: &Connection, holder: &Holder) -> Result<Vec<ProjectItem>, BridgeError> {
     let mut rows: Vec<(i64, ProjectItem)> = Vec::new();
     let mut groups = db.prepare("SELECT id, position FROM project_groups WHERE parent_id IS ?1")?;
@@ -223,8 +184,6 @@ fn children(db: &Connection, holder: &Holder) -> Result<Vec<ProjectItem>, Bridge
     Ok(rows.into_iter().map(|(_, item)| item).collect())
 }
 
-/// Whether the app leaves an item out of the tree: an archived folder or
-/// checkout, or a project with no live checkout.
 fn off_screen(db: &Connection, child: &ProjectItem) -> Result<bool, BridgeError> {
     let query = match child.kind {
         ProjectItemKind::Group => return Ok(false),
@@ -234,9 +193,6 @@ fn off_screen(db: &Connection, child: &ProjectItem) -> Result<bool, BridgeError>
     Ok(db.query_row(query, [&child.id], |row| row.get(0))?)
 }
 
-/// A holder's order once `named` goes first: then what is there and was not
-/// named, in its old order. An item off screen instead stays right after the
-/// one it followed, or first when it led.
 fn order_after(db: &Connection, holder: &Holder, named: &[ProjectItem]) -> Result<Vec<ProjectItem>, BridgeError> {
     let current = children(db, holder)?;
     let seen: HashSet<&ProjectItem> = named.iter().collect();
@@ -252,7 +208,6 @@ fn order_after(db: &Connection, holder: &Holder, named: &[ProjectItem]) -> Resul
             order.push(child.clone());
         }
     }
-    // First to last, so one that followed another off-screen item finds it.
     for (child, before) in stays {
         let at = before.and_then(|before| order.iter().position(|item| item == before)).map_or(0, |at| at + 1);
         order.insert(at, child.clone());
@@ -260,7 +215,6 @@ fn order_after(db: &Connection, holder: &Holder, named: &[ProjectItem]) -> Resul
     Ok(order)
 }
 
-/// Where an item sits now.
 fn holder_of(db: &Connection, parents: &HashMap<String, Option<String>>, child: &ProjectItem) -> Result<Holder, BridgeError> {
     let in_group = |group: Option<String>| group.map_or(Holder::Root, Holder::Group);
     Ok(match child.kind {
@@ -281,7 +235,6 @@ fn holder_of(db: &Connection, parents: &HashMap<String, Option<String>>, child: 
     })
 }
 
-/// Put `items` in `holder` at positions 0, 1, 2, ...
 fn write_order(db: &Connection, holder: &Holder, items: &[ProjectItem], now: &str) -> Result<(), BridgeError> {
     let group = holder.group_id();
     for (position, child) in items.iter().enumerate() {
@@ -319,7 +272,6 @@ fn renumber(db: &Connection, holder: &Holder, now: &str) -> Result<(), BridgeErr
     write_order(db, holder, &items, now)
 }
 
-/// A group's name, trimmed, or why it cannot be one.
 fn clean_name(name: &str) -> Result<String, BridgeError> {
     let name = name.trim();
     if name.is_empty() {
@@ -331,7 +283,6 @@ fn clean_name(name: &str) -> Result<String, BridgeError> {
     Ok(name.to_owned())
 }
 
-/// A colour token, trimmed; empty clears it.
 pub(crate) fn clean_color(color: &str) -> Result<Option<String>, BridgeError> {
     let color = color.trim();
     if color.is_empty() {
@@ -343,7 +294,6 @@ pub(crate) fn clean_color(color: &str) -> Result<Option<String>, BridgeError> {
     Ok(Some(color.to_owned()))
 }
 
-/// Every group and every arranged or folded project and workspace.
 pub fn layout(db: &Connection) -> Result<ProjectLayout, BridgeError> {
     let mut statement = db.prepare(
         "SELECT id, name, parent_id, position, collapsed, color FROM project_groups
@@ -377,7 +327,6 @@ pub fn layout(db: &Connection) -> Result<ProjectLayout, BridgeError> {
             let owner: Option<String> = row.get(5)?;
             let (item, group_id) = match (project, workspace) {
                 (Some(project), _) => (item(ProjectItemKind::Project, project), row.get(2)?),
-                // A checkout of a project sits under its project.
                 (None, Some(workspace)) if owner.is_some() => (item(ProjectItemKind::Workspace, workspace), None),
                 (None, workspace) => (item(ProjectItemKind::Workspace, workspace.unwrap_or_default()), row.get(2)?),
             };
@@ -392,7 +341,6 @@ pub fn layout(db: &Connection) -> Result<ProjectLayout, BridgeError> {
     Ok(ProjectLayout { groups, places })
 }
 
-/// [`arrange`] inside the caller's transaction.
 pub(crate) fn arrange_in(db: &Connection, container: &ProjectContainer, children_named: &[ProjectItem], now: &str) -> Result<(), BridgeError> {
     if children_named.len() > MAX_ARRANGED_PROJECT_ITEMS {
         return Err(BridgeError::Invalid(format!("Bridge can arrange up to {MAX_ARRANGED_PROJECT_ITEMS} items at once.")));
@@ -465,7 +413,6 @@ pub(crate) fn arrange_in(db: &Connection, container: &ProjectContainer, children
     Ok(())
 }
 
-/// [`create_group`] inside the caller's transaction. Returns the new id.
 pub(crate) fn create_group_in(db: &Connection, name: &str, parent_id: Option<&str>, index: Option<u32>, color: Option<&str>, now: &str) -> Result<String, BridgeError> {
     let name = clean_name(name)?;
     let color = color.map(clean_color).transpose()?.flatten();
@@ -496,7 +443,6 @@ pub(crate) fn create_group_in(db: &Connection, name: &str, parent_id: Option<&st
     Ok(id)
 }
 
-/// [`update_group`] inside the caller's transaction.
 pub(crate) fn update_group_in(db: &Connection, id: &str, name: Option<&str>, color: Option<&str>, now: &str) -> Result<(), BridgeError> {
     if !parents(db)?.contains_key(id) {
         return Err(invalid("That group no longer exists."));
@@ -512,7 +458,6 @@ pub(crate) fn update_group_in(db: &Connection, id: &str, name: Option<&str>, col
     Ok(())
 }
 
-/// [`delete_group`] inside the caller's transaction.
 pub(crate) fn delete_group_in(db: &Connection, id: &str, now: &str) -> Result<(), BridgeError> {
     let parents = parents(db)?;
     let Some(parent) = parents.get(id).cloned() else {
@@ -522,11 +467,8 @@ pub(crate) fn delete_group_in(db: &Connection, id: &str, now: &str) -> Result<()
     let inside = children(db, &Holder::Group(id.to_owned()))?;
     let me = item(ProjectItemKind::Group, id);
     let mut siblings = children(db, &holder)?;
-    // The contents go in just before the group. The group's own entry is
-    // deleted below, and the renumber closes its gap.
     let at = siblings.iter().position(|sibling| sibling == &me).unwrap_or(siblings.len());
     siblings.splice(at..at, inside);
-    // Folded-only places and any group the order missed follow the rest.
     db.execute("UPDATE project_places SET group_id=?1 WHERE group_id=?2", params![parent, id])?;
     db.execute("UPDATE project_groups SET parent_id=?1, updated_at=?3 WHERE parent_id=?2", params![parent, id, now])?;
     write_order(db, &holder, &siblings, now)?;
@@ -534,7 +476,6 @@ pub(crate) fn delete_group_in(db: &Connection, id: &str, now: &str) -> Result<()
     renumber(db, &holder, now)
 }
 
-/// [`set_collapsed`] inside the caller's transaction.
 pub(crate) fn set_collapsed_in(db: &Connection, target: &ProjectItem, collapsed: bool) -> Result<(), BridgeError> {
     let folded = i64::from(collapsed);
     match target.kind {
@@ -567,8 +508,6 @@ pub(crate) fn set_collapsed_in(db: &Connection, target: &ProjectItem, collapsed:
     Ok(())
 }
 
-/// Run `change` in a transaction and report the layout after it and whether
-/// it moved. Nothing is written when it did not.
 fn changing<T>(db: &Connection, change: impl FnOnce(&Connection) -> Result<T, BridgeError>) -> Result<(T, ProjectLayout, bool), BridgeError> {
     let transaction = db.unchecked_transaction()?;
     let before = layout(&transaction)?;
@@ -581,29 +520,22 @@ fn changing<T>(db: &Connection, change: impl FnOnce(&Connection) -> Result<T, Br
     Ok((out, after, changed))
 }
 
-/// Put `children` into `container`, first to last, ahead of what is already
-/// there and not named. See `ArrangeProjectsParams`.
 pub fn arrange(db: &Connection, container: &ProjectContainer, children: &[ProjectItem], now: &str) -> Result<(ProjectLayout, bool), BridgeError> {
     changing(db, |db| arrange_in(db, container, children, now)).map(|((), layout, changed)| (layout, changed))
 }
 
-/// Make a group in `parent_id` (or at the top level), at `index` among its
-/// siblings (or last).
 pub fn create_group(db: &Connection, name: &str, parent_id: Option<&str>, index: Option<u32>, color: Option<&str>, now: &str) -> Result<(String, ProjectLayout), BridgeError> {
     changing(db, |db| create_group_in(db, name, parent_id, index, color, now)).map(|(id, layout, _)| (id, layout))
 }
 
-/// Rename a group or change its colour.
 pub fn update_group(db: &Connection, id: &str, name: Option<&str>, color: Option<&str>, now: &str) -> Result<(ProjectLayout, bool), BridgeError> {
     changing(db, |db| update_group_in(db, id, name, color, now)).map(|((), layout, changed)| (layout, changed))
 }
 
-/// Delete a group. Its groups, projects and folders take its place.
 pub fn delete_group(db: &Connection, id: &str, now: &str) -> Result<(ProjectLayout, bool), BridgeError> {
     changing(db, |db| delete_group_in(db, id, now)).map(|((), layout, changed)| (layout, changed))
 }
 
-/// Fold or unfold a group, project or folder.
 pub fn set_collapsed(db: &Connection, target: &ProjectItem, collapsed: bool) -> Result<(ProjectLayout, bool), BridgeError> {
     changing(db, |db| set_collapsed_in(db, target, collapsed)).map(|((), layout, changed)| (layout, changed))
 }

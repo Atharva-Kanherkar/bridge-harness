@@ -9,9 +9,6 @@ import { asWireKind } from "../transcript/wire";
 import type { AgentEvent, Session } from "../types";
 import { AgentConversation } from "./AgentConversation";
 
-// Contract: testing/feat-tool-calls-in-chat.md, T2 to T10 and T12, through the
-// real transcript.
-
 const session = {
   id: "s", workspaceId: "w", harness: "codex", label: "Chat", status: "working",
   startedAt: "now", endedAt: null, contextPercent: null, usagePercent: null,
@@ -44,7 +41,6 @@ const show = (events: AgentEvent[], props: Partial<Parameters<typeof AgentConver
   root.render(<AgentConversation session={session} events={events} onResolve={() => {}} working={false} {...props} />);
 });
 const choose = (mode: ToolCallsInChat) => act(() => { writeToolCallsInChat(mode); window.dispatchEvent(new Event(SHOW_THINKING_EVENT)); });
-/** A row that left is drawn until its exit has run. */
 const leave = () => act(async () => { await new Promise(done => { setTimeout(done, 60); }); });
 const text = () => host.textContent ?? "";
 const groups = () => host.querySelectorAll("[data-activity-group]").length;
@@ -90,7 +86,6 @@ it("switches an open chat through the four modes and back", async () => {
   expect(text()).not.toContain("Reading the policy first.");
   expect(text()).toContain("Fix the retry budget");
   expect(text()).toContain("The budget is capped now.");
-  // What the turn changed is the turn's, not a tool call.
   expect(text()).toContain("policy.rs");
 
   choose("showAll");

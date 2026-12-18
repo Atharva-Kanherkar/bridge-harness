@@ -1,8 +1,3 @@
-//! Pure worker lifecycle state machine.
-//!
-//! This module owns transition validation only. Callers remain responsible for
-//! persisting an accepted transition before publishing session-forest or UI events.
-
 use std::{error::Error, fmt, str::FromStr};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -88,7 +83,6 @@ impl fmt::Display for ParseWorkerLifecycleStateError {
 
 impl Error for ParseWorkerLifecycleStateError {}
 
-/// The complete transition relation locked by the issue #1 state diagram.
 pub const LEGAL_TRANSITIONS: [(WorkerLifecycleState, WorkerLifecycleState); 25] = [
     (
         WorkerLifecycleState::Starting,
@@ -144,13 +138,6 @@ pub const LEGAL_TRANSITIONS: [(WorkerLifecycleState, WorkerLifecycleState); 25] 
         WorkerLifecycleState::Waiting,
         WorkerLifecycleState::Cancelled,
     ),
-    // A stop has to be able to land wherever a worker actually is. When
-    // `Cancelled` was reachable only from `working` and `waiting`, stopping a
-    // `warm` worker tore its process down and told the parent it had ended
-    // while its lifecycle stayed `warm` — leaving a session with no process
-    // still eligible for reuse, so the next compatible objective resumed a
-    // corpse. Every non-terminal state can be cancelled; the terminal ones
-    // are already over.
     (
         WorkerLifecycleState::Starting,
         WorkerLifecycleState::Cancelled,

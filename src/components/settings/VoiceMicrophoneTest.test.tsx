@@ -126,7 +126,6 @@ it("preserves Enter activation of Cancel instead of finishing", async () => {
   act(() => cancel.dispatchEvent(key));
   expect(key.defaultPrevented).toBe(false);
   expect(mocks.voiceStop).not.toHaveBeenCalled();
-  // jsdom does not synthesize native button activation from Enter.
   act(() => cancel.click());
   expect(mocks.voiceCancel).toHaveBeenCalledWith("microphone-test");
   expect(document.activeElement).toBe(input());
@@ -147,7 +146,6 @@ it("keeps Escape available after the stopping button loses browser focus", async
   mic.focus();
   await act(async () => mic.click());
   event("started");
-  // Browsers blur a focused button when stopping disables it; jsdom does not.
   mic.blur();
   await act(async () => mic.click());
   expect(mic.disabled).toBe(true);
@@ -171,7 +169,6 @@ it("ignores composing shortcut keys", async () => {
   mic.focus();
   await act(async () => mic.click());
   event("started");
-  // A browser starts a composition before it sends the keys that belong to it.
   act(() => mic.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })));
   for (const key of ["Enter", "Escape"]) {
     const composing = new KeyboardEvent("keydown", { key, isComposing: true, bubbles: true, cancelable: true });

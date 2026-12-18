@@ -8,9 +8,6 @@ import { bridgeApi } from "../api";
 import { TasksPane, activeAgentRows, agentLineage, descendantIds, worktreeLabel } from "./TasksPane";
 import { agentName } from "./agentIdentity";
 
-// The Agents pane lists the agents this chat has running now, and pinned ones,
-// and opens any of them to its chat.
-
 const session = (id: string, overrides: Partial<Session> = {}): Session => ({
   id, workspaceId: "w", harness: "codex", label: `Worker ${id}`, status: "working", startedAt: "2026-08-25T10:00:00Z",
   endedAt: null, contextPercent: null, usagePercent: null, metricSource: "reported", model: "m", restorationMode: "hot",
@@ -83,12 +80,10 @@ describe("which agents are listed", () => {
       runtime("asking", { lifecycleState: "waiting", waitingReason: "approval_required" }),
       runtime("done", { lifecycleState: "completed", resultStatus: "reported", lastResult: { status: "completed", summary: "ok" } }),
       runtime("failed", { lifecycleState: "failed" }),
-      // The snapshot carries the whole workspace; this one belongs to another chat.
       runtime("elsewhere", { parentSessionId: "another-chat" }),
     ];
     await mount({ sessions, runtimes });
     expect(rowIds()).toEqual(["running", "asking"]);
-    // States read in sentence case, as the lineage writes them.
     expect(container.textContent).toContain("Needs you");
     expect(container.textContent).toContain("waiting: approval required");
   });
@@ -123,7 +118,6 @@ describe("which agents are listed", () => {
 });
 
 describe("a row", () => {
-  // The chat renders through AgentConversation, which polls the worker's forest.
   beforeEach(() => {
     vi.spyOn(bridgeApi, "sessionForestDigest").mockResolvedValue("d");
     vi.spyOn(bridgeApi, "sessionForest").mockRejectedValue(new Error("not in this test"));
@@ -137,7 +131,6 @@ describe("a row", () => {
 
     await click(byLabel(`View ${agentName("w1")}`));
     expect(chatRegion("Worker w1")).not.toBeNull();
-    // The list gives way to the chat, and it is part of the pane, not an overlay.
     expect(rowIds()).toEqual([]);
     expect(container.querySelector('[role="dialog"]')).toBeNull();
 
@@ -169,7 +162,6 @@ describe("a row", () => {
     expect(chatRegion("Worker w1")).not.toBeNull();
     await mount({ sessions: [chat, session("w1", { status: "completed" })], runtimes: [runtime("w1", { lifecycleState: "completed", resultStatus: "reported" })], focus: { sessionId: "w1", nonce: 1 } });
     expect(chatRegion("Worker w1")).not.toBeNull();
-    // Nothing left to stop.
     expect(byLabel(`Stop worker ${agentName("w1")}`)).toBeNull();
     await click(byLabel("All agents"));
     expect(container.textContent).toContain("No agents running");
@@ -192,14 +184,12 @@ describe("a row", () => {
     });
     expect(rowIds()).toEqual(["finished", "live"]);
     expect(byLabel(`Unpin ${agentName("finished")}`)?.getAttribute("aria-pressed")).toBe("true");
-    // Nothing left to stop on a finished worker.
     expect(byLabel(`Stop worker ${agentName("finished")}`)).toBeNull();
 
     await click(byLabel(`Pin ${agentName("live")}`));
     expect(onTogglePin).toHaveBeenCalledWith("live");
   });
 
-  // Contract: testing/fix-agent-starting-state.md, header and rows.
   it("names each agent, with its role and what it is working on", async () => {
     const research = session("w1", { label: "Research · standard", title: "Rank the gateway repos", status: "starting" });
     await mount({ sessions: [chat, research], runtimes: [runtime("w1", { lifecycleState: "starting", taskFamily: "research" })] });
@@ -213,9 +203,6 @@ describe("a row", () => {
     await click(byLabel(`View ${agentName("w1")}`));
     expect(container.querySelector("b")?.textContent).toBe(agentName("w1"));
     expect(container.textContent).toContain("Rank the gateway repos");
-    // Contract: testing/fix-worker-detail-ui.md. One sans line: the state in
-    // sentence case, then harness and model; the family is the role, so it is
-    // not said twice.
     const header = container.querySelector("[data-agent-header]")!;
     expect(header.textContent).toContain("Starting");
     expect(header.textContent).not.toContain("STARTING");
@@ -240,9 +227,6 @@ describe("a row", () => {
   });
 });
 
-// Contract: testing/feat-t3-inspired-chat-ui.md, E. The pane is the agent
-// tree: the orchestrator first, then each worker indented under whoever
-// started it, with its harness, worktree, model, state and a clock.
 describe("lineage", () => {
   const depths = () => [...container.querySelectorAll("[data-agent-row]")].map(row => [row.getAttribute("data-agent-row"), row.getAttribute("data-depth")]);
 
@@ -275,7 +259,6 @@ describe("lineage", () => {
     expect(orchestrator.hasAttribute("data-lineage-orchestrator")).toBe(true);
     expect(orchestrator.textContent).toContain("Orchestrator");
     expect(orchestrator.textContent).toContain("GPT Luna · this chat");
-    // Its own workers, not its workers' workers.
     expect(orchestrator.textContent).toContain("Waiting on 2");
     expect(orchestrator.querySelector("svg[data-harness]")?.getAttribute("data-harness")).toBe("codex");
     expect(depths()).toEqual([["w1", "1"], ["w1a", "2"], ["w2", "1"]]);
@@ -298,7 +281,6 @@ describe("lineage", () => {
     const state = container.querySelector('[data-agent-row="w1"] [data-agent-state="done"]')!;
     expect(state.textContent).toBe("Done · 3 files");
     expect(state.className).toContain("text-success");
-    // Nothing is waited on once it is done.
     expect(container.querySelector("[data-lineage-orchestrator]")?.textContent).not.toContain("Waiting on");
   });
 

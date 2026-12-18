@@ -1,21 +1,3 @@
-//! Orca's sidebar as one tree: its groups, a project per live repository on
-//! this Mac with that repository's worktrees, and its folder workspaces, each
-//! container in the order Orca's sidebar shows (Orca 1.4.271's renderer):
-//!
-//! - **Top level:** groups and ungrouped repositories, by a group's
-//!   `rootProjectOrder` (none sorts first) and a repository's
-//!   `projectGroupOrder` (none: its index in `repos` × 1000). Ties keep
-//!   groups first, groups by `tabOrder`, name, then id. Folders with no group
-//!   come last, newest first.
-//! - **In a group:** its folders (newest `sortOrder` first, then name), then
-//!   its repositories (by order), then its child groups (`tabOrder`, name,
-//!   id).
-//! - **In a repository:** its worktrees, newest first. The main checkout is
-//!   the project itself.
-//!
-//! Pure: whether a folder exists is asked of the caller, so the tree is
-//! tested and fuzzed without a disk.
-
 use super::store::{self, Profile, Store};
 use super::{Candidate, PROVIDER};
 use bridge_protocol::messages::{MAX_PROJECT_GROUP_DEPTH, MAX_PROJECT_GROUP_NAME};
@@ -23,22 +5,15 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// How deep Orca's own groups may nest: one level is kept for the group a
-/// profile's tree goes in when there are several.
 pub const MAX_ORCA_GROUP_DEPTH: usize = MAX_PROJECT_GROUP_DEPTH - 1;
 
-/// What a folder Orca names is on this Mac.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Usable {
     Yes,
-    /// No folder there.
     Gone,
-    /// A temporary folder or one of Bridge's own: never a project.
     Refused,
 }
 
-/// One entry of a container: an index into [`Tree::groups`],
-/// [`Tree::projects`] or [`Tree::folders`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Node {
     Group(usize),
@@ -48,10 +23,7 @@ pub enum Node {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeGroup {
-    /// `group` for one of Orca's groups, `profile` for the group a profile's
-    /// tree goes in.
     pub kind: &'static str,
-    /// `<profile>/<group id>`, or the profile's id.
     pub orca_id: String,
     pub name: String,
     pub color: Option<String>,
@@ -61,35 +33,27 @@ pub struct TreeGroup {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeProject {
-    /// `<profile>/<repo id>`.
     pub orca_id: String,
     pub repo: String,
     pub name: String,
-    /// The main checkout.
     pub path: PathBuf,
-    /// Its worktrees' folders, in Orca's order.
     pub worktrees: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeFolder {
-    /// `<profile>/<folder id>`.
     pub orca_id: String,
     pub name: String,
     pub path: PathBuf,
 }
 
-/// What Orca lists that the tree leaves out, by why.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LeftOut {
     pub gone_repos: u64,
-    /// Repositories and folders on another machine.
     pub remote: u64,
-    /// Temporary folders and Bridge's own.
     pub refused: u64,
     pub gone_folders: u64,
     pub archived_folders: u64,
-    /// Worktrees (by folder) of repositories no profile lists any more.
     pub removed_repo_worktrees: u64,
 }
 
@@ -98,17 +62,13 @@ pub struct Tree {
     pub groups: Vec<TreeGroup>,
     pub projects: Vec<TreeProject>,
     pub folders: Vec<TreeFolder>,
-    /// The top level, in order.
     pub root: Vec<Node>,
-    /// Every worktree of a project in the tree, once each, to adopt.
     pub candidates: Vec<Candidate>,
-    /// Candidates whose folder is there and that Orca did not archive.
     pub live_worktrees: u64,
     pub left_out: LeftOut,
 }
 
 impl Tree {
-    /// Every group's place: its parent group, by index; `None` at the top.
     pub fn parents(&self) -> HashMap<usize, Option<usize>> {
         let mut out: HashMap<usize, Option<usize>> = HashMap::new();
         let mut stack: Vec<(Option<usize>, &[Node])> = vec![(None, &self.root)];
@@ -125,20 +85,16 @@ impl Tree {
     }
 }
 
-/// A group's name as Bridge keeps it: trimmed, at most
-/// [`MAX_PROJECT_GROUP_NAME`] characters, "Untitled group" when empty.
 pub fn group_name(name: &str) -> String {
     let name: String = name.trim().chars().take(MAX_PROJECT_GROUP_NAME).collect();
     let name = name.trim();
     if name.is_empty() { store::UNTITLED_GROUP.to_owned() } else { name.to_owned() }
 }
 
-/// The folder's own name, for a repository or folder Orca names none.
 fn folder_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |name| name.to_string_lossy().into_owned())
 }
 
-/// Newest first, then those with no order; `None` never beats a number.
 fn newest_first(left: Option<f64>, right: Option<f64>) -> Ordering {
     match (left, right) {
         (Some(left), Some(right)) => right.total_cmp(&left),
@@ -148,24 +104,16 @@ fn newest_first(left: Option<f64>, right: Option<f64>) -> Ordering {
     }
 }
 
-/// Orca's `localeCompare` on names, near enough: case-insensitive, then exact.
 fn by_name(left: &str, right: &str) -> Ordering {
     left.to_lowercase().cmp(&right.to_lowercase()).then_with(|| left.cmp(right))
 }
 
-/// One worktree a profile lists or a chat ran in, with its repository and
-/// Orca's order.
 pub(super) struct Listed {
     pub repo: String,
     pub sort: Option<f64>,
     pub candidate: Candidate,
 }
 
-/// Every worktree any profile lists or a live chat ran in, once each, named
-/// by Orca's display name and archived only when every profile archived it.
-/// Main checkouts, SSH repositories' worktrees, and worktrees of
-/// repositories no profile lists are left out; the last are counted once
-/// every profile was read.
 pub(super) fn worktrees(store: &Store) -> (Vec<Listed>, u64) {
     let repos = super::repos(store);
     let mut by_path: BTreeMap<PathBuf, (String, Option<String>, bool, String, Option<f64>)> = BTreeMap::new();
@@ -215,23 +163,15 @@ pub(super) fn worktrees(store: &Store) -> (Vec<Listed>, u64) {
     (listed, if store.every_profile_read { removed.len() as u64 } else { 0 })
 }
 
-/// What a container holds before it is ordered.
 #[derive(Default)]
 struct Holding {
-    /// (newest-first order, name, id, folder index)
     folders: Vec<(Option<f64>, String, String, usize)>,
-    /// (order, index in `repos`, project index)
     projects: Vec<(f64, usize, usize)>,
-    /// Kept groups, by id.
     groups: Vec<String>,
 }
 
-/// Each kept group's parent after Bridge's limits: a group for another
-/// machine is skipped over, and one deeper than [`MAX_ORCA_GROUP_DEPTH`]
-/// sits beside its parent instead.
 fn placed_parents(profile: &Profile) -> HashMap<String, Option<String>> {
     let by_id: HashMap<&str, &store::Group> = profile.groups.iter().map(|group| (group.id.as_str(), group)).collect();
-    // The nearest kept ancestor, guarding against a loop in hand-made data.
     let kept_parent = |id: &str| -> Option<String> {
         let mut seen = HashSet::new();
         let mut at = by_id.get(id).and_then(|group| group.parent.clone());
@@ -249,7 +189,6 @@ fn placed_parents(profile: &Profile) -> HashMap<String, Option<String>> {
     };
     let mut placed: HashMap<String, (Option<String>, usize)> = HashMap::new();
     for group in profile.groups.iter().filter(|group| !group.remote) {
-        // The chain up to a placed group or the top, then down again.
         let mut chain = vec![group.id.clone()];
         let mut seen: HashSet<String> = HashSet::from([group.id.clone()]);
         while let Some(parent) = chain.last().and_then(|id| kept_parent(id)) {
@@ -273,8 +212,6 @@ fn placed_parents(profile: &Profile) -> HashMap<String, Option<String>> {
     placed.into_iter().map(|(id, (parent, _))| (id, parent)).collect()
 }
 
-/// Build the tree. `usable` says what each repository's and folder's folder
-/// is on this Mac.
 pub fn build(store: &Store, usable: &dyn Fn(&Path) -> Usable) -> Tree {
     let mut tree = Tree::default();
     let mut taken: HashSet<PathBuf> = HashSet::new();
@@ -325,8 +262,6 @@ pub fn build(store: &Store, usable: &dyn Fn(&Path) -> Usable) -> Tree {
     tree
 }
 
-/// One profile's top level, adding its groups, projects and folders to
-/// `tree`. A folder already taken by an earlier profile is not taken again.
 fn profile_tree(
     profile: &Profile,
     usable: &dyn Fn(&Path) -> Usable,
@@ -335,8 +270,6 @@ fn profile_tree(
     project_of_repo: &mut HashMap<String, usize>,
 ) -> Vec<Node> {
     let parents = placed_parents(profile);
-    // The container an item in group `group` goes in: the group when kept,
-    // else its nearest kept ancestor, else the top level.
     let holder = |group: Option<&String>| -> Option<String> {
         let mut seen = HashSet::new();
         let mut at = group.cloned();
@@ -369,7 +302,6 @@ fn profile_tree(
             }
         }
         if !taken.insert(repo.path.clone()) {
-            // Another profile's entry for the same folder: its worktrees join that project.
             if let Some(project) = tree.projects.iter().position(|project| project.path == repo.path) {
                 project_of_repo.entry(repo.id.clone()).or_insert(project);
             }
@@ -422,8 +354,6 @@ fn profile_tree(
     emit(None, profile, &by_id, &mut holdings, tree)
 }
 
-/// The nodes of one container in Orca's order, adding its non-empty groups
-/// to `tree`.
 fn emit(
     container: Option<String>,
     profile: &Profile,
@@ -438,7 +368,6 @@ fn emit(
         let (left, right) = (by_id[left.as_str()], by_id[right.as_str()]);
         left.tab_order.total_cmp(&right.tab_order).then_with(|| by_name(&left.name, &right.name)).then_with(|| left.id.cmp(&right.id))
     });
-    // Child groups first become nodes, so empty ones drop out.
     let mut children: Vec<(String, Node)> = Vec::new();
     for id in groups {
         let nodes = emit(Some(id.clone()), profile, by_id, holdings, tree);
@@ -464,8 +393,6 @@ fn emit(
             .chain(children.into_iter().map(|(_, node)| node))
             .collect();
     }
-    // The top level: groups and repositories by their root order; groups
-    // with none first, then the rest as they were.
     let mut top: Vec<(f64, u8, usize, Node)> = children
         .into_iter()
         .enumerate()
@@ -476,12 +403,8 @@ fn emit(
     top.into_iter().map(|(.., node)| node).chain(folder_nodes).collect()
 }
 
-/// The folders Orca's places sit at, to say which place a chat that ran in
-/// some folder belongs to.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Places {
-    /// Each place's folder, and whether it is a plain folder (not a
-    /// repository or worktree).
     places: Vec<(PathBuf, bool)>,
 }
 
@@ -497,14 +420,10 @@ impl Places {
         self.places.is_empty()
     }
 
-    /// The folders, for naming Claude Code's project folders.
     pub fn folders(&self) -> Vec<PathBuf> {
         self.places.iter().map(|(path, _)| path.clone()).collect()
     }
 
-    /// The deepest place holding `cwd`. A plain folder does not hold what
-    /// is inside a repository nested in it (`is_repo` says which folders
-    /// are): that is another project's.
     pub fn place_of(&self, cwd: &Path, is_repo: &dyn Fn(&Path) -> bool) -> Option<&Path> {
         let (place, plain) = self
             .places

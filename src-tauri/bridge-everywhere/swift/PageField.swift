@@ -1,12 +1,7 @@
 import AppKit
 import ApplicationServices
 
-/// The text of a page made editable as a whole (Mail's compose body), cut
-/// where the person's draft ends. Pure, so the native tests pin it.
 enum PageText {
-    /// Where the draft ends in the text after the caret, in UTF-16: at the
-    /// first blank line (Mail puts one before the quoted message and the
-    /// signature), else at the end less trailing blanks.
     static func draftEnd(after: String) -> Int {
         blankLine(in: after) ?? trimmedLength(after)
     }
@@ -34,18 +29,12 @@ enum PageText {
         return end
     }
 
-    /// WebKit keeps typed trailing spaces as no-break spaces; the same length in UTF-16.
     static func normalized(_ text: String) -> String {
         text.replacingOccurrences(of: "\u{00A0}", with: " ")
     }
 
-    /// Enough room past `limit` to see a blank line (`\n\n` or whitespace-only)
-    /// that ends a draft right at `limit`.
     static let blankLineAllowance = 64
 
-    /// The field around the caret: `caret` and `selectionLength` count from
-    /// the page's start; `after` runs from the selection's end and may go past
-    /// the draft, which is cut here.
     static func fieldText(caret: Int, selectionLength: Int, before: String, selected: String, after: String) -> FieldText {
         let rest = normalized(after) as NSString
         let draft = rest.substring(to: draftEnd(after: rest as String))
@@ -57,9 +46,6 @@ enum PageText {
             selection: NSRange(location: caret, length: selectionLength))
     }
 
-    /// Cuts `raw` (from the page's start) at the draft's end, returning nil
-    /// when the draft exceeds `limit` or runs past a truncated read with no
-    /// blank line.
     static func fullDraft(_ raw: String, caretEnd: Int, limit: Int, truncated: Bool) -> String? {
         let text = normalized(raw) as NSString
         guard caretEnd <= text.length else { return nil }
@@ -70,10 +56,6 @@ enum PageText {
     }
 }
 
-/// A page editable as a whole, read and written through WebKit's text
-/// markers: the focused `AXWebArea` has no `AXValue` or
-/// `AXSelectedTextRange`, and ignores `AXSelectedText` writes, so text goes in
-/// by typing. Offsets count from the page's start, as `AXIndexForTextMarker` does.
 final class PageField: EverywhereField {
     let element: AXUIElement
     let pid: pid_t
@@ -108,7 +90,6 @@ final class PageField: EverywhereField {
         return Ends(start: start, end: end, length: length)
     }
 
-    /// The marker `index` characters into the page; its ends exactly.
     private func marker(at index: Int, _ page: Ends) -> AXTextMarker? {
         if index <= 0 { return page.start }
         if index >= page.length { return page.end }
@@ -137,7 +118,6 @@ final class PageField: EverywhereField {
         return PageText.fieldText(caret: selection.location, selectionLength: selection.length, before: before, selected: selected, after: after)
     }
 
-    /// The draft from the page's start, when it ends within `limit`.
     func fullText(limit: Int) -> String? {
         guard let page = ends(), let selection = selection() else { return nil }
         let end = selection.location + selection.length
@@ -146,7 +126,6 @@ final class PageField: EverywhereField {
         return PageText.fullDraft(raw, caretEnd: end, limit: limit, truncated: stop < page.length)
     }
 
-    /// Where the draft ends past `end`, or nil if no blank line appears within `window`.
     private func draftEndIndex(after end: Int, page: Ends, window: Int) -> Int? {
         let stop = min(page.length, end + window)
         guard let tail = text(from: end, to: stop, page) else { return nil }
@@ -178,8 +157,6 @@ final class PageField: EverywhereField {
         return OverlayGeometry.cocoaRect(fromAX: CGRect(origin: position, size: size), primaryHeight: AX.primaryHeight)
     }
 
-    /// The message being answered (the page below the draft), then the
-    /// window's other text (recipients, subject).
     func visibleText() -> String {
         var pieces: [String] = []
         if let page = ends(), let selection = selection(),
@@ -197,8 +174,6 @@ final class PageField: EverywhereField {
         return pieces.joined(separator: "\n")
     }
 
-    /// Typed: the page ignores `AXSelectedText` writes. Typing replaces the
-    /// selection; nothing to type deletes it.
     func insert(_ text: String) -> Bool {
         if text.isEmpty {
             if let selection = selection(), selection.length > 0 { Typist.key(51, pid: pid) }
@@ -208,9 +183,6 @@ final class PageField: EverywhereField {
         return true
     }
 
-    /// Selects the range and types over it, after checking it still holds
-    /// `expected`. When the page will not take that exact selection it
-    /// refuses: select all would take the quoted message too.
     func replace(_ range: NSRange, expected: String?, with text: String) -> Bool {
         guard let page = ends(), range.location >= 0, range.location + range.length <= page.length else { return false }
         if let expected {

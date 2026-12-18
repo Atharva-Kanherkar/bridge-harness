@@ -4,8 +4,6 @@ import { describe, expect, it } from "vitest";
 import { CappedOutput, CommandPanel, TerminalBlock } from "./CommandOutput";
 import type { ToolCallDisplay } from "../transcript/toolCall";
 
-// The app shell is select-none; tool output is content people copy, so it
-// opts back in while the controls around it stay out of the selection.
 const selectable = (el: Element) => el.closest(".select-none, .select-text")?.classList.contains("select-text") === true;
 
 function mount(node: React.ReactElement): HTMLElement {

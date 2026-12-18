@@ -1,15 +1,3 @@
-//! Team telemetry: Bridge on each Mac as the collector for every harness
-//! (#1427). It turns what Bridge already records into telemetry events
-//! (event contract v1, #1424), keeps only what the managing organization's
-//! level and repository scope allow, strips secrets, and uploads in the
-//! background to `POST /v1/telemetry:ingest`.
-//!
-//! It does nothing (no event built, no row written, no request) unless the
-//! signed-in person is managed by an organization whose effective level is
-//! above Off, and it never sends what happened before capture turned on. It
-//! runs on its own thread, holds the database only for short transactions,
-//! and never holds it across a request, so a turn never waits on it.
-
 pub(crate) mod budget;
 pub(crate) mod event;
 pub(crate) mod filter;
@@ -36,30 +24,16 @@ use crate::BridgeError;
 
 use sources::{Edge, Pass, Sessions};
 
-/// Between ticks while capture is on, or paused until the policy is read
-/// again: a new read resumes it within this.
 const ON_TICK: Duration = Duration::from_secs(60);
-/// Between ticks while it is off: only the local policy is read.
 const OFF_TICK: Duration = Duration::from_secs(5 * 60);
-/// The first tick waits, so it never competes with startup.
 const FIRST_TICK: Duration = Duration::from_secs(10);
-/// Uploads at most this often.
 const UPLOAD_EVERY: Duration = Duration::from_secs(60);
-/// An off answer reads the policy at most this often; in between, capture
-/// waits for sync's own pass to read it. Sync's steady interval.
 const EARLY_READ_EVERY: Duration = Duration::from_secs(5 * 60);
-/// Transcripts of agents run outside Bridge are read at most this often.
 const SCAN_EVERY: Duration = Duration::from_secs(15 * 60);
-/// Records one scan step saves under the database lock, so a turn waiting
-/// for that lock waits for a short step, never the whole backlog.
 const SCAN_CHUNK: usize = 250;
-/// Steps one scan takes at most; the rest waits for the next scan.
 const SCAN_CHUNKS: usize = 40;
-/// The database is free this long between steps.
 const SCAN_PAUSE: Duration = Duration::from_millis(20);
-/// Batches one source may commit in one tick, so a large backlog is spread out.
 const BATCHES_PER_SOURCE: usize = 20;
-/// Batches one tick may upload.
 const BATCHES_PER_UPLOAD: usize = 20;
 
 #[derive(Default)]
@@ -67,20 +41,16 @@ pub struct TeamTelemetryRuntime {
     signal: Mutex<Signal>,
     wake: Condvar,
     started: AtomicBool,
-    /// Held by a tick and by each flush for their whole run: two never read
-    /// the same cursors or upload the same rows at once.
     pass: Mutex<()>,
 }
 
 #[derive(Default)]
 struct Signal {
     woken: bool,
-    /// The last tick found capture on or paused: the next comes at `ON_TICK`.
     active: bool,
     ticks: u64,
     last_scan: Option<Instant>,
     last_upload: Option<Instant>,
-    /// When an off answer last read the policy.
     early_read_at: Option<DateTime<Utc>>,
 }
 
@@ -106,20 +76,15 @@ impl TeamTelemetryRuntime {
         self.pass.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether a wake is waiting, clearing it. Tests use it to see who wakes.
     #[cfg(test)]
     pub(crate) fn take_woken(&self) -> bool {
         std::mem::take(&mut self.signal().woken)
     }
 
-    /// Whether an off answer may read the policy now. At most once every
-    /// [`EARLY_READ_EVERY`]: a server whose ingest says off while `/v1/me`
-    /// says on is then asked no more often than sync asks anyway.
     fn may_read_early(&self, now: DateTime<Utc>) -> bool {
         self.signal().early_read_at.is_none_or(|at| !(now - at).to_std().is_ok_and(|since| since < EARLY_READ_EVERY))
     }
 
-    /// Note how a tick ended, for the wait before the next one.
     fn ticked(&self, ended: &Result<Tick, BridgeError>) {
         let mut signal = self.signal();
         signal.active = matches!(ended, Ok(Tick::Capturing { .. } | Tick::Paused));
@@ -136,7 +101,6 @@ impl TeamTelemetryRuntime {
     }
 }
 
-/// Run a tick soon: the telemetry policy changed. Cheap, never blocks.
 pub fn wake(core: &BridgeCore) {
     core.team_telemetry.signal().woken = true;
     core.team_telemetry.wake.notify_all();
@@ -144,7 +108,6 @@ pub fn wake(core: &BridgeCore) {
 
 type ConfigSource = Arc<dyn Fn() -> Option<Config> + Send + Sync>;
 
-/// Start the collector's thread, once per core. Returns at once.
 pub fn start_team_telemetry(core: Arc<BridgeCore>) {
     let auth = Arc::new(AccountAuth(core.clone()));
     start_with(core, Arc::new(Config::resolve), auth);
@@ -168,19 +131,13 @@ pub(crate) fn start_with(core: Arc<BridgeCore>, config: ConfigSource, auth: Arc<
     }
 }
 
-/// What one tick did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Tick {
-    /// Nobody signed in, no managing organization, or level 0: nothing built.
     Off,
-    /// The server said capture is off; nothing is built or sent until the
-    /// policy is read again.
     Paused,
     Capturing { enqueued: usize, uploaded: Option<upload::Ended> },
 }
 
-/// The signed-in person, their stored policy's `updated_at`, and the
-/// policy, read without the writer.
 fn signed_in(db: &Connection) -> Result<Option<(String, Option<String>, EffectiveTelemetry)>, BridgeError> {
     let Some(person) = crate::bridge_account::stored_user(db)? else { return Ok(None) };
     let policy_at = db
@@ -189,8 +146,6 @@ fn signed_in(db: &Connection) -> Result<Option<(String, Option<String>, Effectiv
     Ok(Some((person.id, policy_at, effective_telemetry_in(db)?)))
 }
 
-/// Forget every capture but `person_id`'s (everyone's when nobody is signed
-/// in), so a capture never spans a time its person was not signed in.
 fn forget_other_captures(core: &BridgeCore, person_id: Option<&str>) -> Result<(), BridgeError> {
     if !core.with_read(|db| outbox::anyone_else(db, person_id))? {
         return Ok(());
@@ -203,19 +158,14 @@ fn forget_other_captures(core: &BridgeCore, person_id: Option<&str>) -> Result<(
     Ok(())
 }
 
-/// One tick: read the policy, start or stop capture, purge what may no
-/// longer leave, read every source, and upload when due.
 pub(crate) fn tick(core: &Arc<BridgeCore>, config: Option<&Config>, auth: &dyn Auth, now: DateTime<Utc>) -> Result<Tick, BridgeError> {
     let _pass = core.team_telemetry.pass();
     let Some((person_id, policy_at, telemetry)) = core.with_read(signed_in)? else {
-        // Nothing done while signed out is ever sent: the next sign-in
-        // starts a new capture.
         forget_other_captures(core, None)?;
         return Ok(Tick::Off);
     };
     forget_other_captures(core, Some(&person_id))?;
     let (Some(org_id), true) = (telemetry.org_id.clone(), telemetry.level > crate::cloud_sync::policy::TELEMETRY_OFF) else {
-        // Forget whatever capture kept, once; otherwise touch nothing.
         if core.with_read(|db| outbox::state(db, &person_id))?.is_some() {
             core.try_db().and_then(|db| outbox::stop_capture(&db, &person_id))?;
         }
@@ -229,12 +179,9 @@ pub(crate) fn tick(core: &Arc<BridgeCore>, config: Option<&Config>, auth: &dyn A
     let Some(mut state) = core.with_read(|db| outbox::state(db, &person_id))? else { return Ok(Tick::Off) };
     if let Some(paused) = state.paused_policy_at.as_deref() {
         if paused == policy_at {
-            // Nothing is read while paused; capture resumes at the end.
             core.try_db()?.execute("DELETE FROM team_telemetry_entry_log", [])?;
             return Ok(Tick::Paused);
         }
-        // The policy changed since the server said off: capture starts
-        // again from now, every cursor at its end, as a new capture does.
         {
             let db = core.try_db()?;
             resume_capture(&db, &person_id, &telemetry, now)?;
@@ -280,8 +227,6 @@ pub(crate) fn tick(core: &Arc<BridgeCore>, config: Option<&Config>, auth: &dyn A
         return Ok(Tick::Paused);
     }
     if let (Some(config), Some(upload::Ended::Done { .. })) = (config, &uploaded) {
-        // Read with the upload, never while uploads back off. A budget notice
-        // is a courtesy: a failed read never fails the tick.
         if let Err(error) = budget::read_when_due(core, config, auth, &person_id, &org_id, now) {
             eprintln!("bridge team telemetry: could not read the budget: {error}");
         }
@@ -289,11 +234,6 @@ pub(crate) fn tick(core: &Arc<BridgeCore>, config: Option<&Config>, auth: &dyn A
     Ok(Tick::Capturing { enqueued, uploaded })
 }
 
-/// Start a capture for `person_id` under `telemetry`'s organization unless one
-/// runs, with every source's cursor at its end in the same transaction: the
-/// capture covers exactly what happens from `now`, however long its first
-/// read waits. Only while they are the one signed in. Returns whether a
-/// capture started.
 pub(crate) fn begin_capture(db: &Connection, person_id: &str, telemetry: &EffectiveTelemetry, now: DateTime<Utc>) -> Result<bool, BridgeError> {
     let Some(org_id) = telemetry.org_id.as_deref().filter(|_| telemetry.level > crate::cloud_sync::policy::TELEMETRY_OFF) else {
         return Ok(false);
@@ -309,7 +249,6 @@ pub(crate) fn begin_capture(db: &Connection, person_id: &str, telemetry: &Effect
     Ok(true)
 }
 
-/// Each of `sources`' cursors at its current end.
 fn start_cursors(db: &Connection, person_id: &str, telemetry: &EffectiveTelemetry, now: DateTime<Utc>, sources: &[Source]) -> Result<(), BridgeError> {
     let pass = Pass { telemetry, since: now, now };
     let mut sessions = Sessions::default();
@@ -320,8 +259,6 @@ fn start_cursors(db: &Connection, person_id: &str, telemetry: &EffectiveTelemetr
     Ok(())
 }
 
-/// Capture comes back after the server said off: from `now`, with every
-/// cursor at its end, so nothing from the time it was off is ever sent.
 fn resume_capture(db: &Connection, person_id: &str, telemetry: &EffectiveTelemetry, now: DateTime<Utc>) -> Result<(), BridgeError> {
     let transaction = db.unchecked_transaction()?;
     outbox::resume(&transaction, person_id, now)?;
@@ -331,13 +268,8 @@ fn resume_capture(db: &Connection, person_id: &str, telemetry: &EffectiveTelemet
     Ok(())
 }
 
-/// The sources only a level above Usage or a repository in scope opens.
 const GATED: [Source; 2] = [Source::Entries, Source::PullRequests];
 
-/// Read every source under `telemetry`. When it allows more than the policy
-/// the last read applied (a higher level, a wider scope), what was written
-/// before now is read under that narrower policy first and the rest of it
-/// skipped: raising the level never reaches back.
 fn collect_all(
     core: &BridgeCore,
     person_id: &str,
@@ -368,15 +300,10 @@ fn collect_all(
     Ok(enqueued)
 }
 
-/// Someone just signed in (`db` still holds the lock the sign-in wrote
-/// under): when an organization already had them above Off here, capture
-/// starts now, not at the next tick. Otherwise it starts once sync reads
-/// their policy.
 pub(crate) fn begin_on_sign_in(core: &BridgeCore, db: &Connection, now: DateTime<Utc>) -> Result<bool, BridgeError> {
     let Some((person_id, _, telemetry)) = signed_in(db)? else { return Ok(false) };
     let started = begin_capture(db, &person_id, &telemetry, now)?;
     if started {
-        // Its collector may sleep five minutes while nobody is signed in.
         wake(core);
     }
     Ok(started)
@@ -387,8 +314,6 @@ fn upload_due(core: &BridgeCore, state: &outbox::State, now: DateTime<Utc>) -> b
     waited && state.next_upload_at.is_none_or(|next| next <= now)
 }
 
-/// Read new transcripts of agents run outside Bridge, at most every
-/// [`SCAN_EVERY`]. The usage overview runs the same incremental scan.
 fn scan_imports_when_due(core: &Arc<BridgeCore>) {
     {
         let mut signal = core.team_telemetry.signal();
@@ -403,9 +328,6 @@ fn scan_imports_when_due(core: &Arc<BridgeCore>) {
     scan_in_chunks(core, &crate::usage_import::SourceEnv::from_process());
 }
 
-/// The incremental transcript scan in steps of [`SCAN_CHUNK`] records, the
-/// database free for [`SCAN_PAUSE`] between them. Returns the records
-/// imported.
 pub(crate) fn scan_in_chunks(core: &BridgeCore, env: &crate::usage_import::SourceEnv) -> usize {
     let mut imported = 0;
     for _ in 0..SCAN_CHUNKS {
@@ -422,7 +344,6 @@ pub(crate) fn scan_in_chunks(core: &BridgeCore, env: &crate::usage_import::Sourc
     imported
 }
 
-/// The sources in the order they are read. Each has its own cursor.
 #[derive(Debug, Clone, Copy)]
 enum Source {
     Ledger,
@@ -486,8 +407,6 @@ impl Source {
     }
 }
 
-/// Read every source from its cursor and commit what it built. Returns how
-/// many events entered the outbox.
 pub(crate) fn collect(core: &BridgeCore, person_id: &str, org_id: &str, capture_id: &str, pass: &Pass<'_>) -> Result<usize, BridgeError> {
     let mut sessions = Sessions::default();
     let mut enqueued = 0;
@@ -508,11 +427,8 @@ pub(crate) fn collect(core: &BridgeCore, person_id: &str, org_id: &str, capture_
     Ok(enqueued)
 }
 
-/// How long quitting waits for the last upload.
 pub const QUIT_FLUSH_BUDGET: Duration = Duration::from_secs(2);
 
-/// Send what waits, within `budget`, as the app quits. One batch at most; it
-/// never delays quit past the budget, whatever the network does.
 pub fn flush_on_quit(core: &Arc<BridgeCore>, budget: Duration) {
     let core = core.clone();
     let (done, finished) = std::sync::mpsc::channel();
@@ -537,15 +453,8 @@ pub(crate) fn flush(core: &Arc<BridgeCore>, config: Option<&Config>, auth: &dyn 
     capture.send(core, config, auth, deadline, 1)
 }
 
-/// How long signing out waits to send what was captured while signed in.
 pub const SIGN_OUT_FLUSH_BUDGET: Duration = Duration::from_secs(2);
 
-/// The person is signing out and their token still works: read every source
-/// once more and send what waits within [`SIGN_OUT_FLUSH_BUDGET`], even
-/// during a backoff. What does not fit goes with the capture. Never fails the
-/// sign-out or holds it past the budget, whatever the network does (a token
-/// refresh included): a request still out after it ends on its own, and
-/// nothing it reads is committed once the sign-out forgot the capture.
 pub fn flush_before_sign_out(core: &Arc<BridgeCore>) {
     let core = core.clone();
     let (done, finished) = std::sync::mpsc::channel();
@@ -576,8 +485,6 @@ pub(crate) fn flush_signing_out(
     capture.send(core, config, auth, deadline, usize::MAX)
 }
 
-/// The signed-in person's running capture, unless the server said off (only
-/// a tick resumes a capture).
 struct Flushable {
     person_id: String,
     org_id: String,
@@ -623,8 +530,6 @@ impl Flushable {
     }
 }
 
-/// `account/telemetry_status`: what the managing organization records of the
-/// signed-in person, and how the uploads are going.
 pub fn telemetry_status(core: &BridgeCore) -> Result<wire::TeamTelemetryStatus, BridgeError> {
     let (telemetry, pending, state, budget) = core.with_read(|db| -> Result<(EffectiveTelemetry, u64, Option<outbox::State>, Option<wire::TeamBudget>), BridgeError> {
         let Some(person) = crate::bridge_account::stored_user(db)? else { return Ok((EffectiveTelemetry::off(), 0, None, None)) };
@@ -647,9 +552,6 @@ pub fn telemetry_status(core: &BridgeCore) -> Result<wire::TeamTelemetryStatus, 
     })
 }
 
-/// The console's My usage page in the organization that records the person:
-/// none when nothing is recorded or the console is unknown. Organization ids
-/// are `org_` and hex; anything else makes no link rather than a strange one.
 pub(crate) fn my_usage_url(console: Option<&str>, telemetry: &EffectiveTelemetry) -> Option<String> {
     let console = console?;
     let org_id = telemetry.org_id.as_deref().filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'))?;

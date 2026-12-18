@@ -9,8 +9,6 @@ const snapshot = (usedPercent: number, resetsInSeconds?: number, label = "Weekly
 });
 
 describe("classifyErrorKind", () => {
-  // Rows written before core classified failures are read from their words.
-  // These are the recorded wordings that all drew as "Something went wrong".
   it("reads the provider wordings older rows carry", () => {
     const cases: Array<[string, string]> = [
       ["You've hit your session limit · resets 6:20pm (Asia/Calcutta)", "usage-limit"],
@@ -49,9 +47,6 @@ describe("classifyErrorKind", () => {
     }
   });
 
-  // A throttle and a spent plan are different facts with different repairs,
-  // and one regex used to answer for both — so a 429 that a retry would have
-  // cleared told the user their subscription was gone.
   it("keeps throttling separate from exhaustion", () => {
     for (const text of [
       "Error: rate limit exceeded",
@@ -173,8 +168,6 @@ describe("describeError", () => {
     expect(result.message).toContain("Switch to another model or provider");
   });
 
-  // The report that started this: a 429 arrived, Bridge said the plan was
-  // spent, and the user went looking for a subscription to top up.
   it("does not call a rate limit an exhausted plan", () => {
     const result = describeError("429 Too Many Requests", { provider: "Codex", snapshot: snapshot(12, 7200) });
     expect(result.kind).toBe("rate-limit");
@@ -192,8 +185,6 @@ describe("describeError", () => {
     expect(full.message).not.toContain("usage left");
   });
 
-  // Switching a chat to OpenCode does not hand OpenCode the bill for an
-  // OpenAI account it was merely calling on the user's key.
   it("attributes an upstream vendor's limit upstream", () => {
     const result = describeError("opencode: openai returned 429 usage limit reached", { provider: "OpenCode" });
     expect(result.kind).toBe("usage-limit");
@@ -266,7 +257,6 @@ describe("describeError on older rows", () => {
 });
 
 describe("daemon unreachable", () => {
-  // The exact strings src-tauri/src/daemon_host.rs returns from DaemonProxy::call_within.
   const notReachable = "The Bridge daemon is not reachable; still reconnecting";
   const connectionLost = "The Bridge daemon connection was lost; reconnecting";
 

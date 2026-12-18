@@ -1,5 +1,3 @@
-//! Safe project discovery primitives used by the onboarding dialog.
-
 use crate::{git, BridgeError};
 use bridge_protocol::messages::GithubRepoCandidate;
 use serde::Deserialize;
@@ -46,9 +44,6 @@ struct GhRepo { name_with_owner: String, url: String, ssh_url: String, private: 
 pub fn search_github_repos(query: &str) -> Result<Vec<GithubRepoCandidate>, BridgeError> {
     let query = query.trim();
     if query.is_empty() { return Err(BridgeError::Invalid("Enter a repository name to search".into())); }
-    // The same resolution the GitHub surface uses. A minimal macOS GUI `PATH`
-    // has no `/opt/homebrew/bin`, so `Command::new("gh")` fails on exactly the
-    // installs the surface reports as available.
     let binary = crate::binary::resolve("gh").ok_or_else(|| BridgeError::Adapter("GitHub CLI unavailable: gh is not installed".into()))?;
     let output = Command::new(binary).args(["api", "--paginate", "/user/repos?per_page=100&affiliation=owner,collaborator,organization_member"])
         .output().map_err(|error| BridgeError::Adapter(format!("GitHub CLI unavailable: {error}")))?;
@@ -59,9 +54,6 @@ pub fn search_github_repos(query: &str) -> Result<Vec<GithubRepoCandidate>, Brid
         .take(MAX_LOCATE_RESULTS).map(|repo| GithubRepoCandidate { name_with_owner: repo.name_with_owner, url: repo.url, ssh_url: repo.ssh_url, is_private: repo.private, pushed_at: repo.pushed_at }).collect())
 }
 
-/// `gh api --paginate` writes one JSON array per page, concatenated — past
-/// 100 repositories a single `from_slice` sees trailing JSON and fails, which
-/// the caller could only report as "no matches". Read every page instead.
 fn parse_repo_pages(stdout: &[u8]) -> Result<Vec<GhRepo>, BridgeError> {
     let mut repos = Vec::new();
     for page in serde_json::Deserializer::from_slice(stdout).into_iter::<Vec<GhRepo>>() {
@@ -105,7 +97,6 @@ mod tests {
         let single = parse_repo_pages(page("one").as_bytes()).unwrap();
         assert_eq!(single.len(), 1);
 
-        // Two pages, concatenated exactly as `gh api --paginate` emits them.
         let concatenated = format!("{}\n{}", page("one"), page("two"));
         let both = parse_repo_pages(concatenated.as_bytes()).unwrap();
         assert_eq!(

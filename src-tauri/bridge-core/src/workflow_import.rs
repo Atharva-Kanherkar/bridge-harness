@@ -1,18 +1,3 @@
-//! Importing an n8n or Zapier export as workflow drafts.
-//!
-//! Like a draft from a chat, there is no model: each parser is a pure function
-//! from the parsed file to plans (one trigger, then the actions reached from
-//! it in order), and one builder turns a plan into a `WorkflowDraft` with the
-//! same rules every draft follows. An app becomes a grant only when Claude
-//! holds a server for it; a grant writes only when the source changed
-//! something there; whatever could not be translated is named in a note.
-//!
-//! Secrets: the export is parsed to a `serde_json::Value` and walked by hand,
-//! reading only allowlisted fields. Credentials, pinned data, static data and
-//! HTTP headers or bodies are never touched, and typed serde never sees the
-//! file (its errors quote values). Every string that leaves passes
-//! [`secrets::scrub`]. Nothing here logs, and nothing is saved.
-
 use std::collections::BTreeSet;
 
 use bridge_protocol::messages as wire;
@@ -32,62 +17,43 @@ mod zapier;
 
 use catalog::{Access, App};
 
-/// The largest export Bridge reads. Request frames allow 32 MiB, so a 2 MiB
-/// file fits even when JSON escaping grows every byte sixfold.
 pub const MAX_IMPORT_BYTES: usize = 2 * 1024 * 1024;
-/// The most workflows one file may hold.
 pub const MAX_WORKFLOWS: usize = 50;
-/// The most nodes one workflow may hold.
 pub const MAX_NODES: usize = 1_000;
 const MAX_NOTE_CHARS: usize = 300;
 const MAX_LABEL_CHARS: usize = 60;
 const MAX_DETAIL_CHARS: usize = 80;
 const MAX_SOURCE_NAME_CHARS: usize = 120;
-/// The longest condition an instruction writes out. A longer one becomes a
-/// placeholder that names the node, with a note.
 pub(crate) const MAX_CONDITION_CHARS: usize = 400;
-/// How much of each condition survives when a step's instructions would be
-/// longer than a workflow may save.
 const SHORT_CONDITION_CHARS: usize = 60;
 
 pub(crate) const NOT_AN_EXPORT: &str = "This isn't an n8n or Zapier export. Export the workflow as JSON from n8n, or your Zaps from Zapier's settings, and try again.";
 
-/// What starts the workflow, as the source said it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TriggerPlan {
     Manual,
-    /// A 5-field cron, and the source's own timezone when it gave one.
     Schedule { cron: String, timezone: Option<String> },
     Event { event: wire::WorkflowEventKind, repo: Option<String>, channel: Option<String>, from: Option<String> },
 }
 
-/// One app step the source performed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ActionPlan {
     pub app: &'static App,
-    /// "Post message", from the operation and resource.
     pub phrase: String,
     pub access: Access,
-    /// " #eng", " acme/api": an allowlisted field, already formatted.
     pub detail: Option<String>,
-    /// "priority is \"high\"": the branch conditions above this step.
     pub condition: Option<String>,
-    /// The node's own name in the source.
     pub node: String,
 }
 
-/// One workflow of the file, translated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ImportPlan {
     pub source_name: String,
     pub trigger: TriggerPlan,
     pub actions: Vec<ActionPlan>,
-    /// What the parser could not translate, already phrased for a person.
     pub notes: Vec<String>,
 }
 
-/// A short, single-line string from an allowlisted field, or `None` for an
-/// expression, a blank, or anything long.
 pub(crate) fn plain_text(value: Option<&Value>) -> Option<String> {
     let text = value?.as_str()?.trim();
     if text.is_empty() || text.starts_with('=') || text.contains("{{") || text.chars().any(char::is_control) || text.chars().count() > MAX_DETAIL_CHARS {
@@ -96,20 +62,16 @@ pub(crate) fn plain_text(value: Option<&Value>) -> Option<String> {
     Some(text.to_owned())
 }
 
-/// A source identifier (`message`, `getAll`): letters, digits and `_`.
 pub(crate) fn identifier(value: Option<&Value>) -> Option<String> {
     let text = value?.as_str()?;
     let valid = !text.is_empty() && text.len() <= 40 && text.starts_with(|c: char| c.is_ascii_alphabetic()) && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     valid.then(|| text.to_owned())
 }
 
-/// A node or workflow name as a note quotes it: scrubbed whole, then cut, so
-/// a cut never leaves a token fragment the scrubber no longer recognises.
 pub(crate) fn label(name: &str) -> String {
     secrets::cap(&secrets::scrub(&name.replace(|c: char| c.is_control(), " ")).0, MAX_LABEL_CHARS)
 }
 
-/// Whether a source setting holds anything: not null, false, blank or empty.
 pub(crate) fn set(value: &Value) -> bool {
     match value {
         Value::Null | Value::Bool(false) => false,
@@ -120,32 +82,22 @@ pub(crate) fn set(value: &Value) -> bool {
     }
 }
 
-/// Whether a source setting's name is a credential's (a token, an API key),
-/// which never filters events. Narrower than [`sensitive`]: a `keyword` or a
-/// `query` setting is a filter.
 pub(crate) fn credential_setting(key: &str) -> bool {
     let lowered = key.to_lowercase();
     ["token", "auth", "password", "secret", "credential", "api_key", "apikey"].iter().any(|word| lowered.contains(word)) || lowered == "key"
 }
 
-/// The note for a trigger filter the draft cannot carry.
 pub(crate) fn wider(trigger: &str) -> String {
     format!("\"{trigger}\" only started on some events, and Bridge couldn't carry that filter, so this draft's trigger is wider. Narrow it before you save.")
 }
 
-/// The words that make a condition operand off limits: a condition on a
-/// header, cookie, query string or credential would copy it into the
-/// instructions.
 const SENSITIVE_WORDS: &[&str] = &["header", "cookie", "query", "auth", "token", "password", "secret", "key", "signature", "credential"];
 
-/// Whether an operand (a field name or the raw expression) names something
-/// off limits. Case-insensitive, and any part of a word counts.
 pub(crate) fn sensitive(operand: &str) -> bool {
     let lowered = operand.to_lowercase();
     SENSITIVE_WORDS.iter().any(|word| lowered.contains(word))
 }
 
-/// `text` as one side of an "and": parenthesised when it holds an "or".
 fn grouped_for_and(text: &str) -> String {
     if text.contains(" or ") {
         format!("({text})")
@@ -154,9 +106,6 @@ fn grouped_for_and(text: &str) -> String {
     }
 }
 
-/// Every path that reaches one step, as one condition: `None` when any path
-/// reaches it unconditionally, else the distinct conditions joined by "or".
-/// An empty list (a start) is unconditional.
 pub(crate) fn any_of(paths: &[Option<String>]) -> Option<String> {
     let mut distinct: Vec<&str> = Vec::new();
     for path in paths {
@@ -172,7 +121,6 @@ pub(crate) fn any_of(paths: &[Option<String>]) -> Option<String> {
     }
 }
 
-/// "Post message" from an operation and a resource.
 pub(crate) fn phrase(operation: &str, resource: Option<&str>) -> String {
     let mut words = catalog::words(operation);
     if let Some(resource) = resource {
@@ -193,7 +141,6 @@ pub(crate) fn phrase(operation: &str, resource: Option<&str>) -> String {
     }
 }
 
-/// `a and b`, when there is an `a`.
 pub(crate) fn and_also(outer: Option<&str>, inner: Option<String>) -> Option<String> {
     match (outer, inner) {
         (Some(outer), Some(inner)) => Some(format!("{} and {}", grouped_for_and(outer), grouped_for_and(&inner))),
@@ -202,8 +149,6 @@ pub(crate) fn and_also(outer: Option<&str>, inner: Option<String>) -> Option<Str
     }
 }
 
-/// Parse the file and translate every workflow in it. Pure: no database, no
-/// network, no logging.
 pub(crate) fn plan_import(content: &str) -> Result<(wire::WorkflowImportFormat, Vec<ImportPlan>), String> {
     if content.len() > MAX_IMPORT_BYTES {
         return Err("This file is larger than 2 MiB. Export fewer workflows at a time and import each file.".into());
@@ -222,8 +167,6 @@ pub(crate) fn plan_import(content: &str) -> Result<(wire::WorkflowImportFormat, 
     Err(NOT_AN_EXPORT.into())
 }
 
-/// Draft workflows from an export. Nothing is saved: the result prefills the
-/// editor.
 pub fn draft_from_import(content: &str, project_id: Option<String>, context: &DraftContext) -> Result<wire::WorkflowImportResult, BridgeError> {
     let (format, plans) = plan_import(content).map_err(|reason| BridgeError::Invalid(secrets::cap(&secrets::scrub(&reason).0, 600)))?;
     let source = match format {
@@ -234,8 +177,6 @@ pub fn draft_from_import(content: &str, project_id: Option<String>, context: &Dr
     Ok(wire::WorkflowImportResult { format, drafts })
 }
 
-/// Consecutive ranges that split `count` items into at most `max` groups, as
-/// evenly as possible, earlier groups taking the extra.
 pub(crate) fn pack(count: usize, max: usize) -> Vec<std::ops::Range<usize>> {
     let groups = count.min(max.max(1));
     if groups == 0 {
@@ -253,7 +194,6 @@ pub(crate) fn pack(count: usize, max: usize) -> Vec<std::ops::Range<usize>> {
         .collect()
 }
 
-/// One action as a line; `condition_chars` caps its condition when set.
 fn instruction(action: &ActionPlan, source: &str, condition_chars: Option<usize>) -> String {
     let condition = action
         .condition
@@ -264,12 +204,8 @@ fn instruction(action: &ActionPlan, source: &str, condition_chars: Option<usize>
     format!("{condition}{} in {}{detail}. (In {source} this was \"{}\".)", action.phrase, action.app.label, label(&action.node))
 }
 
-/// Scrub every string of a plan in place, before anything is cut or built
-/// from it; whether anything was hidden.
 fn scrub_plan(plan: &mut ImportPlan) -> bool {
     let mut hidden = false;
-    // A repository with a secret in it is no repository: the person fills it
-    // in, as for one Bridge couldn't read.
     if let TriggerPlan::Event { repo, .. } = &mut plan.trigger {
         if repo.as_deref().is_some_and(|text| secrets::scrub(text).1) {
             *repo = None;
@@ -306,10 +242,6 @@ fn scrub_plan(plan: &mut ImportPlan) -> bool {
     hidden
 }
 
-/// Whether a draft fits what `workflows::validate` lets a workflow save, as
-/// far as the import decides: a name, one to five steps of non-empty
-/// instructions within the limit, an expected result and event filters
-/// within theirs.
 pub fn within_save_limits(definition: &wire::WorkflowDefinition) -> Result<(), String> {
     use crate::workflows::{MAX_EXPECTED_RESULT_CHARS, MAX_INSTRUCTIONS_CHARS, MAX_NAME_CHARS};
     let name = definition.name.trim();
@@ -342,7 +274,6 @@ pub fn within_save_limits(definition: &wire::WorkflowDefinition) -> Result<(), S
 }
 
 fn build(mut plan: ImportPlan, source: &str, project_id: Option<String>, context: &DraftContext) -> wire::ImportedWorkflowDraft {
-    // Scrub first: every cut below works on text that is already clean.
     let mut hidden = scrub_plan(&mut plan);
     let source_label = label(&plan.source_name);
     let mut notes = vec![format!("Imported from {source} \"{source_label}\". Read each step before you save; nothing runs until you approve it.")];
@@ -361,11 +292,8 @@ fn build(mut plan: ImportPlan, source: &str, project_id: Option<String>, context
         .collect();
 
     let mut draft = wire::WorkflowDraft { definition: draft_definition, notes };
-    // `plan.source_name` is already scrubbed whole; the last pass over the
-    // draft catches anything a parser built after the plan was made.
     let source_name = secrets::cap(&plan.source_name, MAX_SOURCE_NAME_CHARS);
     hidden |= scrub_draft(&mut draft);
-    // A label scrubbed inside a parser left only its marker behind.
     hidden |= source_name.contains(secrets::HIDDEN)
         || draft.definition.name.contains(secrets::HIDDEN)
         || draft.definition.steps.iter().any(|step| step.instructions.contains(secrets::HIDDEN))
@@ -377,8 +305,6 @@ fn build(mut plan: ImportPlan, source: &str, project_id: Option<String>, context
     wire::ImportedWorkflowDraft { source_name, draft }
 }
 
-/// The wire trigger for a planned one. A schedule Bridge can't run, or an
-/// unknown timezone, falls back with a note.
 fn wire_trigger(trigger: TriggerPlan, source: &str, context: &DraftContext, notes: &mut Vec<String>) -> wire::WorkflowTrigger {
     match trigger {
         TriggerPlan::Manual => wire::WorkflowTrigger::Manual,
@@ -404,8 +330,6 @@ fn wire_trigger(trigger: TriggerPlan, source: &str, context: &DraftContext, note
     }
 }
 
-/// One grant per connected server the actions use (read when an action reads,
-/// write Ask only when the source step changes something), and each action's server.
 fn grants_of(actions: &[ActionPlan], context: &DraftContext, notes: &mut Vec<String>) -> (Vec<wire::WorkflowGrant>, Vec<Option<String>>) {
     let mut grants: Vec<wire::WorkflowGrant> = Vec::new();
     let mut servers_of: Vec<Option<String>> = Vec::new();
@@ -451,8 +375,6 @@ fn grants_of(actions: &[ActionPlan], context: &DraftContext, notes: &mut Vec<Str
     (grants, servers_of)
 }
 
-/// The actions as at most [`MAX_STEPS`] steps, each with the servers it uses.
-/// Never empty: with no action, one step asks the person to write it.
 fn steps_of(actions: &[ActionPlan], servers_of: &[Option<String>], source: &str, source_label: &str, notes: &mut Vec<String>) -> Vec<(String, Vec<String>)> {
     use crate::workflows::MAX_INSTRUCTIONS_CHARS;
     if actions.len() > MAX_STEPS {
@@ -473,7 +395,6 @@ fn steps_of(actions: &[ActionPlan], servers_of: &[Option<String>], source: &str,
         .into_iter()
         .enumerate()
         .map(|(number, range)| {
-            // Too long to save: shorten the conditions first, then cut.
             let mut text = text_of(range.clone(), None);
             if text.chars().count() > MAX_INSTRUCTIONS_CHARS {
                 text = text_of(range.clone(), Some(SHORT_CONDITION_CHARS));
@@ -500,7 +421,6 @@ fn steps_of(actions: &[ActionPlan], servers_of: &[Option<String>], source: &str,
     steps
 }
 
-/// Scrub every string in a draft in place; whether anything was hidden.
 fn scrub_draft(draft: &mut wire::WorkflowDraft) -> bool {
     let mut hidden = false;
     let mut clean = |text: &mut String| {

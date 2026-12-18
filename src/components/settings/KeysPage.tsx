@@ -8,12 +8,6 @@ import { DEFAULT_KEY_NAMES, DEFAULT_KEY_SITES, guessKeyKind, isValidKeyName, key
 import { MoreMenu } from "@/components/ui/more-menu";
 import { LabelledField, PrimaryButton, SettingsBlockRow, SettingsGroup, SettingsPage, SettingsRow, StatusPill, TextButton, useSavedFlash } from "./kit";
 
-// API keys: the keys an agent can use without ever reading them. The agent
-// holds a placeholder; Bridge puts the real key in the request header, only on
-// the sites listed here. Every action persists on the spot, like Browser
-// copies. No value ever comes back from the native side, so nothing here can
-// show one.
-
 const sitesLabel = (hosts: string[]) => hosts.length ? hosts.join(", ") : "No sites yet, so agents cannot use it";
 
 export function KeysPage({ onError }: { onError: (message: string) => void }) {
@@ -199,8 +193,6 @@ function AddKeyForm({ busy, taken, onSave }: { busy: boolean; taken: string[]; o
   const valid = isValidKeyName(name) && value.trim() !== "" && parseSites(sites).length > 0;
   const replacing = taken.includes(name);
 
-  // A recognizable key fills in its usual name and site, until the person
-  // types their own.
   const changeValue = (next: string) => {
     setValue(next);
     const kind = guessKeyKind(next);

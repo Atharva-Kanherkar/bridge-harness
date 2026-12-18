@@ -1,7 +1,3 @@
-//! The `usage/list_history_sources` and `usage/scan_history` bodies: what the
-//! history importers can see on this machine, joined to what they have
-//! already indexed, and one bounded incremental pass over them.
-
 use crate::analytics::{AnalyticsScanRequest, CoverageState, ImporterCapability};
 use crate::usage_import::{self, ScanReport, SourceEnv, SourceScanOutcome};
 use crate::{BridgeCore, BridgeError};
@@ -9,12 +5,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
-/// The most records one scan call will import per source.
 pub const MAX_RECORDS_PER_SCAN: usize = 10_000;
 
-/// A discovered source with the importer's standing on it. Discovery says
-/// what is on disk and whether the importer understands it; the
-/// `agent_usage_sources` row, when one exists, says what has been indexed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageHistorySource {
@@ -70,7 +62,6 @@ fn indexed_source(db: &Connection, id: &str) -> Result<Option<IndexedSource>, Br
         .optional()?)
 }
 
-/// Every source the importers know how to look for, present or not.
 pub fn list_history_sources(
     db: &Connection,
     env: &SourceEnv,
@@ -97,8 +88,6 @@ pub fn list_history_sources(
             last_error: None,
         };
         if let Some(indexed) = indexed {
-            // A source the disk no longer holds stays `empty`/`unsupported` as
-            // discovered; otherwise the last scan knows the coverage best.
             if discovered.capability == ImporterCapability::Supported
                 && discovered.coverage != CoverageState::Empty
             {
@@ -119,12 +108,6 @@ pub fn list_history_sources(
     Ok(sources)
 }
 
-/// One bounded pass over the chosen sources (all of them when `source_ids`
-/// is `None`). Discovery, the transcript walk and, for Claude and Codex, the
-/// parse of every changed transcript run without the database lock: the
-/// parse reads its cursors on a read connection, and the writer holds the
-/// lock only to check those cursors did not move and save the batch, so
-/// other callers are not stalled behind a large transcript directory.
 pub fn scan_history(
     core: &BridgeCore,
     env: &SourceEnv,
@@ -185,8 +168,6 @@ pub fn scan_history(
                 max_records,
             };
             let listing = usage_import::list_source_files(&source);
-            // With the read pool off, planning would only parse under the
-            // primary lock twice; the scan then parses once, as before.
             let plan = core
                 .reads
                 .path()

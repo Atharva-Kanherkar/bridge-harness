@@ -33,7 +33,6 @@ describe("readProviderFailure", () => {
     expect(readProviderFailure({ failure: { ...cyber, learnMoreUrl: "https://evil.example/cyber" } })?.learnMoreUrl).toBeUndefined();
     expect(readProviderFailure({ failure: { ...cyber, learnMoreUrl: "javascript:alert(1)" } })?.learnMoreUrl).toBeUndefined();
     expect(readProviderFailure({ failure: cyber })?.learnMoreUrl).toBe("https://chatgpt.com/cyber");
-    // Only a safety block may keep a learn-more link.
     expect(readProviderFailure({ failure: { category: "usage_limit", retryable: false, source: "typed", learnMoreUrl: "https://chatgpt.com/explore/pro" } })?.learnMoreUrl).toBeUndefined();
   });
 });
@@ -60,7 +59,6 @@ describe("describeFailure", () => {
     expect(described.message).toContain("Codex stopped this turn because OpenAI's safety system flagged the request as possible cybersecurity risk.");
     expect(described.message).toContain("Bridge did not send it again.");
     expect(described.learnMoreUrl).toBe("https://chatgpt.com/cyber");
-    // Even a class that claims to be retryable is not retried.
     expect(describeFailure({ ...cyber, retryable: true }, OPENAI_CYBER).retry).toBe(false);
   });
 
@@ -68,17 +66,14 @@ describe("describeFailure", () => {
     const claude = describeFailure({ category: "safety_block", reason: "cyber", vendor: "anthropic", retryable: false, source: "typed", explanation: "This request triggered cyber-related safeguards." }, CLAUDE_CYBER, { provider: "Claude" });
     expect(claude.title).toBe("Flagged by Anthropic's cyber safeguards");
     expect(claude.explanation).toBe("This request triggered cyber-related safeguards.");
-    // A sentence that only carries the link the card already shows is dropped.
     const linked = describeFailure({ category: "safety_block", reason: "cyber", vendor: "anthropic", retryable: false, source: "typed",
       explanation: "This request triggered cyber-related safeguards. To learn about the Cyber Verification Program and apply for access, visit our help center: https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude.",
       learnMoreUrl: "https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude" }, CLAUDE_CYBER);
     expect(linked.explanation).toBe("This request triggered cyber-related safeguards.");
-    // A newline-separated link line does not wipe out the explanation before it.
     const multiline = describeFailure({ category: "safety_block", reason: "cyber", vendor: "anthropic", retryable: false, source: "typed",
       explanation: "This request triggered cyber-related safeguards\nLearn more: https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude",
       learnMoreUrl: "https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude" }, CLAUDE_CYBER);
     expect(multiline.explanation).toBe("This request triggered cyber-related safeguards");
-    // Without a link on the card, the explanation stays whole.
     const unlinked = describeFailure({ category: "safety_block", reason: "misalignment", vendor: "openai", retryable: false, source: "typed",
       explanation: "The request asked for credentials outside the task. See https://evil.example/x." }, "x");
     expect(unlinked.explanation).toBe("The request asked for credentials outside the task. See https://evil.example/x.");
@@ -86,7 +81,6 @@ describe("describeFailure", () => {
     expect(describeFailure({ category: "safety_block", reason: "bio", vendor: "openai", retryable: false, source: "typed" }, "x").title).toBe("Flagged by OpenAI's biosecurity safeguards");
     expect(describeFailure({ category: "safety_block", reason: "misalignment", vendor: "openai", retryable: false, source: "typed" }, "x").title).toBe("Stopped by OpenAI's safety review");
     expect(describeFailure({ category: "safety_block", reason: "content_filter", retryable: false, source: "typed" }, "x", { provider: "OpenCode" }).title).toBe("Blocked by the provider's content filter");
-    // A vendor is inferred from the runtime when core did not name one.
     expect(describeFailure({ category: "safety_block", retryable: false, source: "text" }, "x", { provider: "Codex" }).title).toBe("Flagged by OpenAI's safety system");
   });
 
@@ -107,7 +101,6 @@ describe("describeFailure", () => {
     expect(of("connection")).toMatchObject({ kind: "network", tone: "fault" });
     expect(of("unknown", undefined, "Something odd")).toMatchObject({ kind: "generic", title: "Something went wrong" });
     expect(describeFailure({ category: "auth", reason: "account_on_hold", retryable: false, source: "typed" }, "x", { provider: "Claude" }).title).toBe("Claude account is on hold");
-    // A link never rides on anything but a safety block.
     expect(describeFailure({ category: "usage_limit", learnMoreUrl: "https://chatgpt.com/x", retryable: false, source: "typed" }, "x").learnMoreUrl).toBeUndefined();
   });
 });
@@ -119,7 +112,6 @@ describe("foldRepeatedFailures", () => {
     const second = item("error", OPENAI_CYBER, { title: "Codex turn failed", data: { failure: cyber } });
     const folded = foldRepeatedFailures([ask, first, second]);
     expect(folded.map(row => row.key)).toEqual([ask.key, first.key]);
-    // The kept row takes the class its twin carried.
     expect(readProviderFailure(folded[1].data)?.category).toBe("safety_block");
     expect(failedTurn(folded)?.errorKey).toBe(first.key);
   });
@@ -141,7 +133,6 @@ describe("foldRepeatedFailures", () => {
     const again = item("error", "Selected model is at capacity.");
     const rows = [real, error, other, ask, again];
     expect(foldRepeatedFailures(rows)).toEqual(rows);
-    // A synthetic message with no matching error is a real message.
     const notice = item("message", "/btw isn't available in this environment.", { role: "assistant", data: { model: "<synthetic>" } });
     expect(foldRepeatedFailures([notice])).toEqual([notice]);
   });

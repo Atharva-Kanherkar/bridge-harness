@@ -5,10 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { bridgeApi } from "./api";
 
-// An incognito chat, driven through the real App on the api layer's mock
-// backend: the draft's switch, what the create asks the host for, and how the
-// started chat says that ending it erases it.
-
 let container: HTMLDivElement;
 let root: Root;
 
@@ -95,7 +91,6 @@ describe("incognito chat", () => {
     expect(params.reservedId).toBeUndefined();
     expect(params.overrides?.createWorktree).toBeUndefined();
 
-    // The started chat says what ending it does, in its toolbar and in the rail.
     const notice = container.querySelector("[data-incognito-notice]");
     expect(notice?.textContent).toMatch(/deletes this chat when you end it or quit/);
     expect(container.querySelector("[data-incognito-badge]")).toBeTruthy();
@@ -116,7 +111,6 @@ describe("incognito chat", () => {
   });
 
   it("the incognito draft says what it is and hides the controls it cannot use", async () => {
-    // An ordinary draft: the greeting, Auto mode, the project strip and list.
     expect(container.querySelector("[data-incognito-intro]")).toBeNull();
     expect(container.querySelector('[data-auto-mode="auto"]')).toBeTruthy();
     expect(container.querySelector('[aria-label="Choose a project"]')).toBeTruthy();

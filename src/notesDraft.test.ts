@@ -30,19 +30,13 @@ describe("rebaseDraft", () => {
   });
 
   it("keeps separate concurrent edits on both sides", () => {
-    // The reviewer's case: the person changes the first and last lines while
-    // an agent changes only the middle one.
     const base = "alpha!\nbeta\ngamma\n";
     expect(rebaseDraft(base, "ALPHA!\nbeta\nGAMMA\n", "alpha!\nBETA\ngamma\n")).toEqual({ text: "ALPHA!\nBETA\nGAMMA\n", overlap: false });
-    // Two edits inside one line, around the agent's.
     expect(rebaseDraft("one two three\n", "ONE two THREE\n", "one TWO three\n")).toEqual({ text: "ONE TWO THREE\n", overlap: false });
-    // Agent edits on both sides of the person's.
     expect(rebaseDraft("a\nb\nc\nd\ne\n", "a\nb\nC!\nd\ne\n", "A\nb\nc\nd\nE\n")).toEqual({ text: "A\nb\nC!\nd\nE\n", overlap: false });
   });
 
   it("keeps every edit when the two sides change different lines", () => {
-    // Seeded so a failure reproduces: the person edits even lines, the agent
-    // odd ones, including neighbours and inserted lines.
     let seed = 7;
     const random = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
     for (let round = 0; round < 300; round += 1) {

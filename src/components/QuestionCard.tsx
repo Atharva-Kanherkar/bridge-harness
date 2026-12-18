@@ -19,13 +19,8 @@ export type ResolveQuestion = (eventId: number, action: QuestionAction, answers:
 const PANEL = "min-w-0 overflow-hidden rounded-panel border border-border bg-card";
 const WELL = "block max-h-72 overflow-auto rounded-md border border-border bg-code px-3 py-2.5 font-mono text-meta leading-relaxed whitespace-pre text-foreground";
 
-/** The typed "Other" answer, kept apart from the listed choices. */
 type Other = { on: boolean; text: string };
 
-/** Everything a harness asks: one or several questions, each a single or
- *  multiple choice (with descriptions, previews and a typed "Other"), free
- *  text, a number, a yes/no or a secret. Answers stay in the card until the
- *  person sends them; nothing here answers on their behalf. */
 export function QuestionCard({ item, onResolve, resolvedCopy }: { item: ConversationItem; onResolve: ResolveQuestion; resolvedCopy: string }) {
   const fields = useMemo(() => questionFields(item.data), [item.data]);
   const [choices, setChoices] = useState<Record<string, string[]>>(() => initialAnswers(fields));
@@ -38,8 +33,6 @@ export function QuestionCard({ item, onResolve, resolvedCopy }: { item: Conversa
   const answers = useMemo(() => combine(fields, choices, others), [fields, choices, others]);
   const ready = canSubmit(fields, answers);
   const answeredCount = fields.filter(field => fieldAnswered(field, answers[field.id])).length;
-  // Digit shortcuts only when there is exactly one list to pick from, so a
-  // number never lands in a field the person was not looking at.
   const shortcutField = fields.length === 1 && fields[0].kind !== "text" && fields[0].kind !== "number" && fields[0].options.length <= 9 ? fields[0] : null;
   const intro = fields.length
     ? (typeof item.data.message === "string" && item.data.message.trim() ? item.data.message : null)
@@ -55,7 +48,6 @@ export function QuestionCard({ item, onResolve, resolvedCopy }: { item: Conversa
           : chosen.length === 1 && chosen[0] === value && !field.required ? [] : [value],
       };
     });
-    // One answer per single choice: picking a listed option drops a typed one.
     if (!field.multiple) setOthers(current => current[field.id]?.on ? { ...current, [field.id]: { ...current[field.id], on: false } } : current);
   };
   const setOther = (field: QuestionField, next: Partial<Other>) => {
@@ -165,8 +157,6 @@ export function QuestionCard({ item, onResolve, resolvedCopy }: { item: Conversa
               </Button>
             </footer>
           </div>
-        // The settled card fades in where the form was, so it reads as the
-        // question closing rather than one block replacing another.
         : <motion.div key="settled" className="px-3.5 pb-3 pt-2 sm:px-4" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={transition}>
             {settled && <dl className="mb-2 space-y-1.5">
               {pairs.map(({ field, summary }) => <div key={field.id} className="min-w-0">
@@ -184,7 +174,6 @@ export function QuestionCard({ item, onResolve, resolvedCopy }: { item: Conversa
   </section>;
 }
 
-/** Listed choices plus the typed "Other", as the provider will receive them. */
 function combine(fields: readonly QuestionField[], choices: Record<string, string[]>, others: Record<string, Other>): Record<string, string[]> {
   return Object.fromEntries(fields.map(field => {
     const other = others[field.id];

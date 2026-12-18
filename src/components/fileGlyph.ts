@@ -5,26 +5,11 @@ import {
 } from "lucide-react";
 import { languageFromPath } from "./highlight";
 
-/** A file's glyph and its tint class. */
 export interface FileGlyph {
   Icon: LucideIcon;
-  /** A `text-syn-*` utility — always a syntax-ramp token, never a chrome
-   *  colour and never a raw hex value, so the tree tints from the same ramp
-   *  the code inside the file is painted with. */
   tint: string;
 }
 
-/**
- * Language → glyph. Keyed by `languageFromPath`'s canonical vocabulary so the
- * tree and the highlighter can never disagree about what a file is: if the
- * glyph says TypeScript, the buffer really will be tokenized as TypeScript.
- *
- * Tints group by family rather than giving all thirty-odd languages their own
- * hue — script (blue), systems (amber/orange), data/markup (green), style
- * (magenta), shell and config (punctuation grey). Six hues is enough to tell
- * a directory of `.ts` from a directory of `.rs` at a glance, and few enough
- * that a wide tree does not read as confetti.
- */
 const BY_LANGUAGE: Partial<Record<string, FileGlyph>> = {
   typescript: { Icon: FileCode, tint: "text-syn-function" },
   javascript: { Icon: FileCode, tint: "text-syn-number" },
@@ -65,15 +50,6 @@ const BY_LANGUAGE: Partial<Record<string, FileGlyph>> = {
   dockerfile: { Icon: Container, tint: "text-syn-tag" },
 };
 
-/**
- * Whole-filename conventions, checked before the language map.
- *
- * These are files whose *role* is more informative than their syntax: a lock
- * file is JSON but you never read it, `.gitignore` has no grammar at all, and
- * `package.json` is the one JSON file in a repo you actually open. Matching
- * the ordering in `languageFromPath`, this pass runs first so a dotfile is
- * not mistaken for an extension.
- */
 const BY_NAME: Record<string, FileGlyph> = {
   "package.json": { Icon: Package, tint: "text-syn-string" },
   "cargo.toml": { Icon: Package, tint: "text-syn-operator" },
@@ -87,7 +63,6 @@ const BY_NAME: Record<string, FileGlyph> = {
   ".gitmodules": { Icon: GitBranch, tint: "text-syn-comment" },
 };
 
-/** Extensions with no grammar but an obvious role. */
 const BY_EXTENSION: Record<string, FileGlyph> = {
   png: { Icon: Image, tint: "text-syn-type" },
   jpg: { Icon: Image, tint: "text-syn-type" },
@@ -107,20 +82,12 @@ const BY_EXTENSION: Record<string, FileGlyph> = {
   snap: { Icon: Hash, tint: "text-syn-comment" },
 };
 
-/** Anything unrecognized: a plain sheet in the quietest tint on the ramp. */
 const FALLBACK: FileGlyph = { Icon: FileText, tint: "text-syn-punct" };
 
-/**
- * The glyph and tint for a file path. Pure, so the tree can call it per row
- * during render without a memo.
- */
 export function glyphFor(path: string): FileGlyph {
   const name = path.split(/[\\/]/).pop()?.toLowerCase() ?? "";
   const byName = BY_NAME[name];
   if (byName) return byName;
-  // Language before extension: `languageFromPath` already resolves aliases
-  // (`.tsx` → typescript) and layered extensions (`config.yaml.tmpl`), so
-  // going through it keeps one detection path instead of two that drift.
   const byLanguage = BY_LANGUAGE[languageFromPath(path)];
   if (byLanguage) return byLanguage;
   const dot = name.lastIndexOf(".");

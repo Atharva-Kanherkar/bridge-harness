@@ -1,18 +1,3 @@
-//! The production connector runs: hidden, bounded harness turns that read a
-//! connector and render one notification at a time.
-//!
-//! Same shape as the live briefing and consolidation runs — `kind =
-//! 'connector'` so no surface lists the session, a scoped briefing policy so the
-//! only reachable tools are the one connector's reads, exactly one turn, and a
-//! settled session row on every exit. What is different is the cadence: this
-//! runs on a timer whether or not anyone is looking, so every ceiling here is
-//! tighter and the failure path is always "say so", never "retry harder".
-//!
-//! The ordering rule that makes the surface trustworthy lives in
-//! [`poll_once`]: **announce, then render**. An item is written to the ledger
-//! and published before any card exists, so a render that is slow, expensive, or
-//! broken delays the polish and never the notification.
-
 use std::io::BufRead;
 use std::collections::BTreeSet;
 use std::sync::{mpsc, Arc, Mutex};
@@ -36,21 +21,10 @@ use crate::events::CoreEvent;
 use crate::runtime::BridgeCore;
 use crate::work_connectors::ConnectorFamily;
 
-/// Hidden session kind. No surface lists these.
 pub const CONNECTOR_SESSION_KIND: &str = "connector";
 
-/// The folder connector runs work in, under the chats folder.
 const CONNECTOR_RUNS_FOLDER: &str = "connector-runs";
 
-/// The working folder for runs on one server: `connector-runs/<server>`.
-///
-/// Claude Code keeps per-folder state (a project entry, a memory folder), so a
-/// fresh folder per poll left a new one behind every cycle. But a run also
-/// switches off, for its folder, every server it was not granted, and Claude
-/// Code remembers that. With one folder for every run, a Slack poll disabled
-/// Gmail for the next Gmail read, and back again. One folder per server keeps
-/// both: no folder per poll, and a folder's own server is never switched off
-/// in it. These runs have no file tools, so the folder holds nothing they use.
 fn connector_run_folder(core: &BridgeCore, server: &str) -> std::path::PathBuf {
     let name: String = server
         .chars()
@@ -63,69 +37,24 @@ fn connector_run_folder(core: &BridgeCore, server: &str) -> std::path::PathBuf {
     core.chat_scratch_dir(CONNECTOR_RUNS_FOLDER).join(if name.is_empty() { "unnamed".to_owned() } else { name })
 }
 
-/// How often ingress runs.
-///
-/// Slower than the GitHub poller's 15s on purpose: each cycle here is a model
-/// turn, not a `gh` call, run whether or not anyone is looking. At 30 s that
-/// was 2,880 Sonnet turns a day per Slack account; two minutes on the fast
-/// model is the price of a surface (and of Slack workflow triggers) that is
-/// cheap to leave on. Push ingress is the fix if the latency stops being an
-/// acceptable trade.
-///
-/// One cadence, not a focused/unfocused pair: `bridge-core` has no window-focus
-/// signal to switch on, and a constant naming a behaviour nothing implements is
-/// worse than no constant.
 pub const POLL_CADENCE: StdDuration = StdDuration::from_secs(120);
 
-/// How many cycles one claim will chain before handing the family back to the
-/// timer.
-///
-/// A chained cycle only happens when a fresh request arrived *during* the
-/// previous one, so this bounds how long a single caller's thread can be held,
-/// not how much work gets done. Three is well past the realistic case — a toggle
-/// landing on top of a running timer cycle — and short of a stuck client
-/// chaining turns forever.
 const MAX_CHAINED_CYCLES: usize = 3;
 
-/// Which families have an ingress cycle running right now.
-///
-/// The manual refresh in the pane header and the timer are two callers of the
-/// same cycle, and a cycle is a model turn. Without this they can overlap: two
-/// runs, two bills, and two racing writers of the same poll state. The ledger's
-/// unique insert means the *user* would never see a duplicate — this is about
-/// not paying for the same answer twice.
 #[derive(Default)]
 pub struct ConnectorPoller {
     claims: Mutex<PollClaims>,
-    /// When a person last looked at the Inbox (unix seconds), so background
-    /// ingress runs while someone is reading it and not otherwise.
     viewed_at: std::sync::atomic::AtomicI64,
-    /// Items with an action run in flight. Held for the duration of the send
-    /// instead of resolving the item up front, so a concurrent click is refused
-    /// while a failed send stays retryable.
     sending: Mutex<BTreeSet<String>>,
 }
 
-/// Which families are mid-cycle, and which have been asked for another one
-/// since theirs started.
-///
-/// One structure under one lock because the two facts are decided together: a
-/// request that arrives between "nothing is queued" and "the claim is released"
-/// would otherwise fall into the gap and wait for the timer.
 #[derive(Default)]
 struct PollClaims {
     in_flight: BTreeSet<&'static str>,
-    /// Requested while a cycle was already running. That cycle started before
-    /// the request, so it cannot reflect anything the request changed — a
-    /// settings toggle, most obviously — and refusing outright would leave the
-    /// pane showing a result that predates the setting it is meant to prove.
     recheck: BTreeSet<&'static str>,
 }
 
 impl ConnectorPoller {
-    /// Claim the cycle for `family`. When one is already running, record that
-    /// another is wanted and refuse: the caller has nothing to run, but its
-    /// request is queued rather than dropped.
     fn begin(&self, family: ConnectorFamily) -> bool {
         let mut claims = self.claims.lock().unwrap();
         if claims.in_flight.contains(family.as_str()) {
@@ -136,8 +65,6 @@ impl ConnectorPoller {
         true
     }
 
-    /// Hand the claim straight to a queued recheck, or release it. `true` means
-    /// the caller keeps the claim and owes one more cycle.
     fn finish_or_recheck(&self, family: ConnectorFamily) -> bool {
         let mut claims = self.claims.lock().unwrap();
         if claims.recheck.remove(family.as_str()) {
@@ -147,16 +74,12 @@ impl ConnectorPoller {
         false
     }
 
-    /// Give up the claim without serving what is queued. Only reached once a
-    /// chain has run long enough that continuing would mean one caller holding a
-    /// thread indefinitely; the timer picks the request up on its next tick.
     fn release(&self, family: ConnectorFamily) {
         let mut claims = self.claims.lock().unwrap();
         claims.in_flight.remove(family.as_str());
         claims.recheck.remove(family.as_str());
     }
 
-    /// Claim an item for one action run, or refuse because one is in flight.
     pub(crate) fn begin_action(&self, item_key: &str) -> bool {
         self.sending.lock().unwrap().insert(item_key.to_owned())
     }
@@ -170,24 +93,10 @@ impl ConnectorPoller {
     }
 }
 
-/// Most items one cycle will render. A quiet hour then a burst of thirty
-/// mentions must not turn into thirty simultaneous model turns; the rest keep
-/// their Bridge-authored card and are picked up next cycle.
 pub const MAX_RENDERS_PER_CYCLE: usize = 5;
 
-/// One ingress cycle for one family: read, announce, then render what is new.
-///
-/// Returns how many items were announced. Never returns an error — a poll that
-/// nobody is watching has nowhere to surface one, so failures are written to the
-/// poll state and read back by the pane as a degraded badge.
 pub fn poll_once(core: &Arc<BridgeCore>, family: ConnectorFamily) -> usize {
     if !core.connector_poller.begin(family) {
-        // A cycle is already running for this family. It started before this
-        // call, so it cannot answer for anything changed since — `begin` has
-        // queued a recheck and the running cycle serves it on the way out.
-        // Zero is honest: this call announced nothing, and the pane learns of
-        // the queued cycle's results through `ConnectorInboxChanged` the same
-        // way it learns of the timer's.
         return 0;
     }
     let mut announced = 0;
@@ -216,8 +125,6 @@ fn poll_claimed(core: &Arc<BridgeCore>, family: ConnectorFamily) -> usize {
         return 0;
     };
 
-    // Read per cycle rather than captured at startup: the toggle lives in the
-    // pane, so a user who flips it expects the next check to honour it.
     let include_read_mentions = {
         let db = core.db.lock().unwrap();
         crate::connector_settings::read(&db).include_read_mentions
@@ -239,9 +146,6 @@ fn poll_claimed(core: &Arc<BridgeCore>, family: ConnectorFamily) -> usize {
         }
     };
 
-    // A run that answered without the fence read the inbox but did not report
-    // it. That is a failed cycle, not an empty one: treating it as empty would
-    // let a confused turn look exactly like a quiet hour.
     let Some(payload) = connector_runs::extract_fenced(&output, INGRESS_FENCE) else {
         let db = core.db.lock().unwrap();
         let _ = connector_inbox::record_poll_failure(
@@ -267,15 +171,12 @@ fn poll_claimed(core: &Arc<BridgeCore>, family: ConnectorFamily) -> usize {
         let db = core.db.lock().unwrap();
         let fresh = connector_inbox::record_arrivals(&db, &reported).unwrap_or_default();
         let _ = connector_inbox::record_poll_success(&db, family, &now);
-        // Event workflows listen to the same arrivals (R1). The ledger
-        // records each once per workflow, so a replayed cycle adds nothing.
         if let Err(error) = crate::workflow_events::observe_inbox(&db, &fresh, Utc::now()) {
             eprintln!("bridge: workflow events from the inbox were not recorded: {error}");
         }
         fresh
     };
 
-    // Announce first. Everything below this line is presentation.
     for item in &fresh {
         core.events.publish(CoreEvent::ConnectorItemArrived {
             family: family.as_str().into(),
@@ -289,11 +190,6 @@ fn poll_claimed(core: &Arc<BridgeCore>, family: ConnectorFamily) -> usize {
         core.events.publish(CoreEvent::ConnectorInboxChanged { family: family.as_str().into() });
     }
 
-    // Render this cycle's arrivals first, then spend anything left of the budget
-    // on the backlog. Without the second half, a burst larger than the cap left
-    // its overflow pending forever: those rows are already stored, so the next
-    // poll's `INSERT OR IGNORE` drops them from `fresh` and nothing else ever
-    // calls `render_item` for them.
     let mut budget = MAX_RENDERS_PER_CYCLE;
     for item in fresh.iter().take(budget) {
         render_item(core, &connection, item);
@@ -307,8 +203,6 @@ fn poll_claimed(core: &Arc<BridgeCore>, family: ConnectorFamily) -> usize {
     fresh.len()
 }
 
-/// Announced items still waiting for a card, oldest first, excluding the ones
-/// this cycle just rendered.
 fn pending_backlog(
     core: &Arc<BridgeCore>,
     family: ConnectorFamily,
@@ -324,12 +218,6 @@ fn pending_backlog(
     pending.into_iter().filter(|item| !skip.contains(&item.key())).take(budget).collect()
 }
 
-/// Render exactly one item and attach the result.
-///
-/// This is the whole "render only what a notification needs" rule in one
-/// function: it is called per arrival, it is given one item, and there is no
-/// batch or refresh variant of it anywhere. Re-opening the pane re-reads the
-/// stored card; it does not come back here.
 pub fn render_item(core: &Arc<BridgeCore>, connection: &ConnectorAvailability, item: &InboxItem) {
     let (card, rejection) = match one_bounded_turn(
         core,
@@ -339,8 +227,6 @@ pub fn render_item(core: &Arc<BridgeCore>, connection: &ConnectorAvailability, i
         None,
     ) {
         Ok(text) => connector_runs::card_or_fallback(&text, item),
-        // The notification already landed. A failed render costs polish only,
-        // so the item still gets a card — Bridge's own.
         Err(detail) => (ConnectorCard::fallback(item), Some(detail)),
     };
     let attached = {
@@ -358,11 +244,6 @@ pub fn render_item(core: &Arc<BridgeCore>, connection: &ConnectorAvailability, i
     }
 }
 
-/// Run an approved action, then resolve its item.
-///
-/// Takes [`AuthorizedAction`], which only `connector_runs::authorize` can build,
-/// so there is no way to reach a send from here without a human decision on the
-/// exact text.
 pub fn execute_action(
     core: &Arc<BridgeCore>,
     authorized: &AuthorizedAction,
@@ -371,12 +252,6 @@ pub fn execute_action(
     let connection = available_connection(item.family)
         .ok_or_else(|| format!("{} is not connected in any harness", item.family.display_name()))?;
 
-    // Hold the item for the duration of the run rather than resolving it up
-    // front. Resolving first did stop a double send, but it also made every
-    // failure permanent: the composer disappeared and both `authorize` and the
-    // storage claim refused a second attempt, so a timed-out send could never be
-    // retried. An in-flight claim blocks the concurrent click just as well and
-    // leaves a failed send exactly where the user can try it again.
     if !core.connector_poller.begin_action(&item.key()) {
         return Err("this message is already being answered".into());
     }
@@ -386,9 +261,6 @@ pub fn execute_action(
     let succeeded = outcome.is_ok();
     if succeeded {
         let db = core.db.lock().unwrap();
-        // Only now. The residual window — a send that lands and a database that
-        // then fails — leaves the item unresolved and retryable, which is the
-        // safer end of a trade that has no free side.
         let _ = connector_inbox::resolve(
             &db,
             &item.key(),
@@ -410,8 +282,6 @@ pub fn execute_action(
     outcome
 }
 
-/// The run half of an action, split out so the in-flight claim is released on
-/// every path including an early return.
 pub(crate) fn run_authorized(
     core: &Arc<BridgeCore>,
     connection: &ConnectorAvailability,
@@ -424,23 +294,10 @@ pub(crate) fn run_authorized(
     };
     let prompt = authorized.prompt().ok_or("this action requires exact tool arguments")?;
     let text = one_bounded_turn(core, connection, RunKind::Action, &prompt, Some(intent))?;
-    // The turn completing is not the send succeeding.
     action_succeeded(&text, intent).map(|_| None)
 }
 
-/// What every harness Bridge can ask reports having connected.
-///
-/// **This is the second extension point.** Today exactly one harness exposes its
-/// MCP inventory to Bridge, so this list has one entry; when Codex or OpenCode
-/// grow an equivalent of `claude mcp list`, adding them is appending a row here
-/// and nothing else. Everything downstream — availability, the run layer, the
-/// API — already reasons about "which harness owns this connector" rather than
-/// assuming, because the answer travels with the connector.
 pub fn discover_harness_connectors() -> Vec<HarnessConnectors> {
-    // The connector inventory is a snapshot, not a decision: a minute of
-    // staleness costs nothing here, while a fresh probe is `mcp list`
-    // connecting to every server before this pane can paint. An action that
-    // turns out to need a fresh answer reports its own failure.
     let claude = crate::marketplace::cached_claude_sdk_configuration(
         crate::marketplace::ClaudeDiscovery::CONNECTORS,
     );
@@ -450,23 +307,17 @@ pub fn discover_harness_connectors() -> Vec<HarnessConnectors> {
     }]
 }
 
-/// Where a family's connection lives, when one is connected.
 pub fn available_connection(family: ConnectorFamily) -> Option<ConnectorAvailability> {
     crate::connector_surface::resolve_availability(&discover_harness_connectors())
         .into_iter()
         .find(|entry| entry.family == family && entry.available)
 }
 
-/// The MCP server name for a family, when some harness has it connected.
 pub fn available_server(core: &Arc<BridgeCore>, family: ConnectorFamily) -> Option<String> {
     let _ = core;
     available_connection(family).and_then(|entry| entry.server)
 }
 
-/// Spawn the hidden session, send one prompt, and read to the result marker
-/// under a wall-clock deadline. The connector-run analogue of
-/// `memory_consolidation_live::one_bounded_turn`, scoped to one MCP server
-/// instead of to nothing.
 #[derive(Debug, Default)]
 pub(crate) struct TurnOutput { pub(crate) text: String, pub(crate) results: Vec<Value> }
 
@@ -484,11 +335,6 @@ pub(crate) fn bounded_turn_output(
 ) -> Result<TurnOutput, String> {
     let server = connection.server.as_deref().unwrap_or_default();
     let limits = connector_runs::run_limits(kind);
-    // Scoped to this one server. Ingress and render get the read-only policy —
-    // its verb rule is what keeps them from reaching a different connector or a
-    // write tool on this one. An action gets the same policy plus exactly one
-    // approved mutation, because the read-only rule bans every mutation word and
-    // would otherwise deny the very send the user just approved.
     let mut policy = connector_policy(kind, server, action_intent, limits.clone())?;
 
     let exact = exact_call.is_some();
@@ -498,19 +344,6 @@ pub(crate) fn bounded_turn_output(
     turn_with_policy(core, connection, &policy, kind, prompt, exact)
 }
 
-/// The policy a connector run starts under.
-///
-/// Scoped to this one server. Ingress and render get the read-only policy —
-/// its verb rule is what keeps them from reaching a different connector or a
-/// write tool on this one. An action gets the same policy plus exactly one
-/// approved mutation, because the read-only rule bans every mutation word and
-/// would otherwise deny the very send the user just approved.
-///
-/// Every connector run loads the harness's own signed-in connector: an
-/// explicit copy of a `claude.ai` connector has no sign-in, so for months
-/// ingress reached nothing and recorded an empty answer as "caught up". The
-/// gate still decides every call. Ingress and render are one-turn runs nobody
-/// resumes, so they leave no transcript.
 pub(crate) fn connector_policy(
     kind: RunKind,
     server: &str,
@@ -532,18 +365,12 @@ pub(crate) fn connector_policy(
     Ok(policy.with_native_connectors())
 }
 
-/// The read-only run that resolves an Outgoing destination before any approval
-/// exists. It must reach the harness's own signed-in connector, since an
-/// explicit copy of a claude.ai connector comes up needing authentication and
-/// a fresh draft could then never be offered for approval. So it loads
-/// connectors natively; its gate stays the read-only scope on this one server.
 pub(crate) fn outgoing_resolution_policy(server: &str) -> Result<BriefingRuntimePolicy, String> {
     BriefingRuntimePolicy::compile_scoped(vec![server.to_owned()], connector_runs::run_limits(RunKind::Ingress))
         .map(BriefingRuntimePolicy::with_native_connectors)
         .map_err(|unsupported| format!("policy: {}", unsupported.reason()))
 }
 
-/// Run the Outgoing resolver's turn under [`outgoing_resolution_policy`].
 pub(crate) fn outgoing_resolution_turn(
     core: &Arc<BridgeCore>,
     connection: &ConnectorAvailability,
@@ -553,8 +380,6 @@ pub(crate) fn outgoing_resolution_turn(
     turn_with_policy(core, connection, &policy, RunKind::Ingress, prompt, false)
 }
 
-/// One bounded model turn under an already compiled policy: launch, send the
-/// prompt, read to the result frame under the policy's wall clock, settle.
 fn turn_with_policy(
     core: &Arc<BridgeCore>,
     connection: &ConnectorAvailability,
@@ -572,9 +397,6 @@ fn turn_with_policy(
 
     let deadline = Instant::now() + StdDuration::from_secs(wall);
     let mut text = String::new();
-    // Tool failures the run saw. A denied or failed connector call completes the
-    // model turn perfectly normally, so without collecting these a failed send
-    // and a successful one are indistinguishable at the result frame.
     let mut tool_errors: Vec<String> = Vec::new();
     let mut results = Vec::new();
     let outcome = loop {
@@ -605,9 +427,6 @@ fn turn_with_policy(
         }
         Err(detail) => {
             run.finish(core, false);
-            // A tool may have posted before the model timed out or failed its
-            // final response. Preserve authoritative tool output for the
-            // provider's strict receipt parser; prose still proves nothing.
             completed_output(Err(detail), exact, TurnOutput { text, results })
         }
     }
@@ -621,12 +440,6 @@ pub(crate) fn completed_output(outcome: Result<(), String>, exact: bool, output:
     }
 }
 
-/// Read the terminal frame as success or failure.
-///
-/// An `is_error` result, a non-success subtype, or any tool error seen during
-/// the turn all mean the run did not do what it was asked. Treating a terminal
-/// frame as success on its own is how a denied Slack call became a reported
-/// "sent".
 fn result_outcome(message: &Value, tool_errors: &[String]) -> Result<(), String> {
     if let Some(first) = tool_errors.first() {
         return Err(format!("a tool call failed: {first}"));
@@ -644,7 +457,6 @@ fn result_outcome(message: &Value, tool_errors: &[String]) -> Result<(), String>
     }
 }
 
-/// Keep actual successful tool results, never an assistant's claimed receipt.
 pub(crate) fn collect_tool_results(message: &Value, results: &mut Vec<Value>) {
     let blocks = message
         .get("message")
@@ -683,8 +495,6 @@ fn decode_result(value: &Value, results: &mut Vec<Value>, depth: usize, parse_te
         Value::Object(map) => {
             results.push(value.clone());
             for (key, value) in map {
-                // Decode MCP text blocks, never a message body echoed by the
-                // provider. Authored JSON cannot mint its own remote receipt.
                 let text_block =
                     parse_text && key == "text" && map.get("type").and_then(Value::as_str) == Some("text");
                 decode_result(value, results, depth + 1, text_block);
@@ -694,8 +504,6 @@ fn decode_result(value: &Value, results: &mut Vec<Value>, depth: usize, parse_te
     }
 }
 
-/// A connector session that has started: its row, its runtime, and its output
-/// lines read on a background thread.
 struct LaunchedRun {
     session_id: String,
     runtime: Box<dyn crate::adapters::AdapterRuntime>,
@@ -703,17 +511,12 @@ struct LaunchedRun {
 }
 
 impl LaunchedRun {
-    /// Stop the provider and settle the row. Every exit after a launch goes
-    /// through here, so no connector session is left `working`.
     fn finish(mut self, core: &Arc<BridgeCore>, succeeded: bool) {
         self.runtime.stop(if succeeded { ShutdownReason::Completed } else { ShutdownReason::Failed });
         settle_session(core, &self.session_id, if succeeded { "ended" } else { "failed" });
     }
 }
 
-/// Start a hidden connector session under `policy`. Shared by the turn path and
-/// the direct path, so a direct call runs with exactly the launch a turn would:
-/// the same harness, account, credentials, MCP configuration and gate.
 fn launch_run(
     core: &Arc<BridgeCore>,
     connection: &ConnectorAvailability,
@@ -781,12 +584,9 @@ fn launch_run(
     Ok(LaunchedRun { session_id, runtime, lines: receiver })
 }
 
-/// How an exact approved call reaches the connector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExactCallPath {
-    /// The harness's own MCP client runs the call (`mcp_call`). No model turn.
     Direct,
-    /// A hidden model turn told to make the call, gated to exactly that call.
     Turn,
 }
 
@@ -799,9 +599,6 @@ impl ExactCallPath {
     }
 }
 
-/// Which path an exact call takes. Decided before anything is sent and never
-/// revisited: a direct call that fails after its frame went out may already
-/// have run, so it is reported for the user to retry, never re-sent as a turn.
 pub(crate) fn exact_call_path(harness: Option<&str>, claude_direct: bool) -> ExactCallPath {
     if harness == Some("claude") && claude_direct {
         ExactCallPath::Direct
@@ -825,8 +622,6 @@ pub(crate) fn exact_outgoing_call(
         ExactCallPath::Direct => direct_exact_call(core, connection, tool, arguments),
         ExactCallPath::Turn => turn_exact_call(core, connection, tool, arguments),
     };
-    // Bookkeeping only: the call has already run, so a ledger problem is
-    // reported and never changes the outcome the caller acts on.
     match core.db.lock() {
         Ok(db) => record_exact_call(&db, path, connection.harness.as_deref(), tool, outcome.is_ok(), started.elapsed()),
         Err(_) => crate::diagnostics::record("connector ledger: database lock poisoned; an exact call was not recorded"),
@@ -851,8 +646,6 @@ fn turn_exact_call(
     )
 }
 
-/// Run the approved call through the harness's own MCP client: the same launch
-/// as a turn, then one `mcp_call` frame instead of a user message.
 fn direct_exact_call(
     core: &Arc<BridgeCore>,
     connection: &ConnectorAvailability,
@@ -865,8 +658,6 @@ fn direct_exact_call(
     let policy = BriefingRuntimePolicy::compile_exact_action(server.to_owned(), tool, arguments, limits)
         .and_then(BriefingRuntimePolicy::into_direct_call)
         .map_err(|error| error.reason())?;
-    // Sent exactly as the policy names it, so the sidecar's deep-equality check
-    // and the gate compare the call against itself.
     let approved = policy
         .exact_action_config()
         .ok_or("the approved call was lost while compiling its policy")?;
@@ -882,8 +673,6 @@ fn direct_exact_call(
     outcome
 }
 
-/// Read output until this call's own result frame, the provider ending, or the
-/// deadline. Unrelated frames (startup, hooks, another id) are skipped.
 pub(crate) fn await_call_result(
     lines: &mpsc::Receiver<String>,
     id: &str,
@@ -902,7 +691,6 @@ pub(crate) fn await_call_result(
                     Some("mcp_call_result") if frame.get("id").and_then(Value::as_str) == Some(id) => {
                         return call_result_output(&frame);
                     }
-                    // The sidecar's own failure frame: nothing can answer now.
                     Some("result") if frame.get("is_error").and_then(Value::as_bool) == Some(true) => {
                         return Err(bounded(
                             frame.get("result").and_then(Value::as_str).unwrap_or("the provider reported an error"),
@@ -919,8 +707,6 @@ pub(crate) fn await_call_result(
     }
 }
 
-/// An `mcp_call_result` frame as the `TurnOutput` the same tool result would
-/// produce inside a turn, so receipt parsing cannot tell the paths apart.
 pub(crate) fn call_result_output(frame: &Value) -> Result<TurnOutput, String> {
     if frame.get("ok").and_then(Value::as_bool) != Some(true) {
         return Err(bounded(
@@ -946,8 +732,6 @@ pub(crate) fn call_result_output(frame: &Value) -> Result<TurnOutput, String> {
     Ok(TurnOutput { text: String::new(), results })
 }
 
-/// One ledger row per exact call: which path, which tool, whether it worked and
-/// how long it took. Never the arguments or the message text.
 fn record_exact_call(
     db: &rusqlite::Connection,
     path: ExactCallPath,
@@ -970,7 +754,6 @@ fn record_exact_call(
     }
 }
 
-/// Tool results the provider marked as errors.
 fn collect_tool_errors(message: &Value, errors: &mut Vec<String>) {
     let blocks = message
         .get("message")
@@ -1004,12 +787,6 @@ fn bounded(detail: &str) -> String {
     detail.chars().take(300).collect()
 }
 
-/// Did an action run actually report doing the thing?
-///
-/// The action prompt asks for `sent` or `reacted`, or a one-line failure. A run
-/// that returns neither did something other than what was asked, and the safe
-/// reading of "I cannot tell" is failure: a reply the user believes was sent and
-/// was not is worse than one they are asked to retry.
 pub(crate) fn action_succeeded(text: &str, intent: ActionIntent) -> Result<(), String> {
     if matches!(intent, ActionIntent::Post | ActionIntent::Upload) { return Err("a post requires a verified remote receipt".into()); }
     let lowered = text.to_lowercase();
@@ -1053,20 +830,6 @@ fn collect_text(message: &Value, text: &mut String) {
     }
 }
 
-/// Which harness and model a connector run uses.
-///
-/// The harness is **determined, not routed**: it is whichever one's own MCP
-/// configuration holds this connector, which `available_connection` carries
-/// alongside the server name. Sending the run to a "better" harness sends it to
-/// one that cannot see the account at all, so learning and routing have nothing
-/// to rank here — there is exactly one eligible candidate and the connector
-/// names it.
-///
-/// The model is the harness's fast tier: reading a DM is not worth a premium
-/// model, and the ceilings in `connector_runs::run_limits` assume it is not
-/// getting one. (It used to follow the Research profile, which is usually a
-/// standard-tier model: ingress then ran Sonnet every 30 seconds.) Without a
-/// fast tier, the Research profile on that harness, then its default.
 fn run_profile(core: &Arc<BridgeCore>, harness: &str) -> Result<(String, String), String> {
     if let Ok(fast) = core.adapter_registry.resolve_model(harness, crate::model::CapabilityTier::Fast, None) {
         return Ok((harness.to_owned(), fast.actual_model));
@@ -1103,15 +866,10 @@ fn settle_session(core: &Arc<BridgeCore>, session_id: &str, status: &str) {
     );
 }
 
-/// The ingress timer. Does nothing at all while no supported family is
-/// connected, so an install with no connectors pays nothing for this feature.
-/// How often ingress runs while only workflows listen for its events.
 pub const TRIGGER_POLL_CADENCE: StdDuration = StdDuration::from_secs(300);
-/// How long after the Inbox was last looked at its background polling goes on.
 pub const VIEWED_WINDOW: StdDuration = StdDuration::from_secs(30 * 60);
 
 impl ConnectorPoller {
-    /// A person read the Inbox: keep it fresh for a while.
     pub fn viewed(&self, now: chrono::DateTime<Utc>) {
         self.viewed_at.store(now.timestamp(), std::sync::atomic::Ordering::Relaxed);
     }
@@ -1122,10 +880,6 @@ impl ConnectorPoller {
     }
 }
 
-/// How often a family's ingress should run now, or `None` when nothing reads
-/// it. Every cycle is a paid model turn, so it runs only for a reader: the
-/// Inbox viewed in the last half hour (every two minutes), or a workflow
-/// listening for this family's events (every five).
 pub fn poll_cadence(core: &Arc<BridgeCore>, family: ConnectorFamily, now: chrono::DateTime<Utc>) -> Option<StdDuration> {
     if core.connector_poller.viewed_since(now).is_some_and(|since| since < VIEWED_WINDOW) {
         return Some(POLL_CADENCE);
@@ -1137,7 +891,6 @@ pub fn poll_cadence(core: &Arc<BridgeCore>, family: ConnectorFamily, now: chrono
     listens.then_some(TRIGGER_POLL_CADENCE)
 }
 
-/// Is a background cycle due for this family?
 fn poll_due(core: &Arc<BridgeCore>, family: ConnectorFamily, now: chrono::DateTime<Utc>) -> bool {
     let Some(cadence) = poll_cadence(core, family, now) else { return false };
     let last: Option<String> = core
@@ -1193,7 +946,6 @@ mod tests {
     #[test]
     fn only_a_person_viewing_the_inbox_keeps_ingress_polling() {
         let (_dir, core) = crate::workflows::test_support::core();
-        // The app's unread badge reads the Inbox on launch and on every change.
         crate::api::connector_inbox(&core, None, false).unwrap();
         assert_eq!(poll_cadence(&core, ConnectorFamily::Slack, Utc::now()), None, "a background read is not a reader");
         crate::api::connector_inbox(&core, None, true).unwrap();
@@ -1202,8 +954,6 @@ mod tests {
 
     #[test]
     fn each_server_runs_in_its_own_folder() {
-        // A run switches off the servers it was not granted, for its folder,
-        // and Claude Code remembers it: runs on two servers must never share one.
         let (_dir, core) = crate::workflows::test_support::core();
         let slack = connector_run_folder(&core, "claude.ai Slack");
         let gmail = connector_run_folder(&core, "claude.ai Gmail");
@@ -1236,18 +986,12 @@ mod tests {
     fn one_ingress_cycle_runs_per_family_at_a_time() {
         let poller = ConnectorPoller::default();
         assert!(poller.begin(ConnectorFamily::Slack));
-        // The pane's refresh control arriving mid-timer-cycle must not start a
-        // second model turn for the same answer.
         assert!(!poller.begin(ConnectorFamily::Slack));
         assert!(poller.begin(ConnectorFamily::Gmail), "families poll independently");
     }
 
     #[test]
     fn a_request_refused_mid_cycle_is_queued_rather_than_dropped() {
-        // The running cycle started before the request, so it cannot answer for
-        // anything the request changed. Dropping it would leave the pane showing
-        // a result that predates the setting the user toggled to prove it, until
-        // the running cycle finished *and* the timer slept again.
         let poller = ConnectorPoller::default();
         assert!(poller.begin(ConnectorFamily::Slack));
         assert!(!poller.begin(ConnectorFamily::Slack), "still no second concurrent turn");
@@ -1256,10 +1000,6 @@ mod tests {
             poller.finish_or_recheck(ConnectorFamily::Slack),
             "the refused request is owed a cycle"
         );
-        // The claim stays with its owner to serve that cycle rather than going
-        // back to the timer, so nothing else can start one in between. Asserted
-        // on the state rather than by calling `begin`, because `begin` is itself
-        // a request and would queue another recheck.
         {
             let claims = poller.claims.lock().unwrap();
             assert!(claims.in_flight.contains("slack"), "the claim is still held");
@@ -1272,8 +1012,6 @@ mod tests {
 
     #[test]
     fn a_failed_cycle_still_releases_its_slot() {
-        // poll_once settles the claim after poll_claimed returns whatever it
-        // returned, so a cycle that failed cannot wedge the family forever.
         let poller = ConnectorPoller::default();
         poller.begin(ConnectorFamily::Slack);
         assert!(!poller.finish_or_recheck(ConnectorFamily::Slack));
@@ -1282,9 +1020,6 @@ mod tests {
 
     #[test]
     fn giving_up_a_chain_hands_the_family_back_without_a_stale_queue() {
-        // The cap keeps one caller from being held on a thread by a client that
-        // keeps asking. Releasing has to drop the queue too — otherwise the next
-        // claim would immediately owe a cycle nobody is waiting for.
         let poller = ConnectorPoller::default();
         poller.begin(ConnectorFamily::Slack);
         poller.begin(ConnectorFamily::Slack);
@@ -1305,8 +1040,6 @@ mod tests {
 
     #[test]
     fn a_burst_of_arrivals_does_not_become_a_burst_of_model_turns() {
-        // Thirty mentions at once must not be thirty simultaneous render runs;
-        // the rest keep Bridge's own card and are picked up next cycle.
         assert!(MAX_RENDERS_PER_CYCLE <= 5);
     }
 
@@ -1318,7 +1051,6 @@ mod tests {
             &mut text,
         );
         collect_text(&serde_json::json!({"content": [{"type": "text", "text": "second"}]}), &mut text);
-        // A tool_use block carries no prose and must not become one.
         collect_text(
             &serde_json::json!({"content": [{"type": "tool_use", "name": "slack_read_thread"}]}),
             &mut text,
@@ -1328,9 +1060,6 @@ mod tests {
 
     #[test]
     fn a_terminal_frame_is_not_by_itself_a_success() {
-        // A denied or failed connector call completes the model turn perfectly
-        // normally. Reading the frame alone reported "sent" for a send that
-        // never happened.
         let ok = serde_json::json!({"type": "result", "subtype": "success"});
         assert!(result_outcome(&ok, &[]).is_ok());
 
@@ -1340,7 +1069,6 @@ mod tests {
         let capped = serde_json::json!({"type": "result", "subtype": "error_max_turns"});
         assert!(result_outcome(&capped, &[]).unwrap_err().contains("error_max_turns"));
 
-        // A tool error anywhere in the turn outranks a clean terminal frame.
         assert!(result_outcome(&ok, &["not_in_channel".into()]).unwrap_err().contains("not_in_channel"));
     }
 
@@ -1357,7 +1085,6 @@ mod tests {
         );
         assert_eq!(errors, vec!["channel_not_found".to_string()]);
 
-        // The block-array shape too, which is what the SDK actually emits.
         let mut nested = Vec::new();
         collect_tool_errors(
             &serde_json::json!({"message": {"content": [
@@ -1374,13 +1101,9 @@ mod tests {
         assert!(action_succeeded("Sent.", ActionIntent::Reply).is_ok());
         assert!(action_succeeded("reacted", ActionIntent::React).is_ok());
 
-        // "I cannot tell" reads as failure: a reply the user believes was sent
-        // and was not is worse than one they are asked to retry.
         assert!(action_succeeded("", ActionIntent::Reply).is_err());
         assert!(action_succeeded("I could not reach the channel.", ActionIntent::Reply).is_err());
-        // And the other intent's token does not count.
         assert!(action_succeeded("reacted", ActionIntent::Reply).is_err());
-        // Substrings do not count either.
         assert!(action_succeeded("unsent draft remains", ActionIntent::Reply).is_err());
     }
 
@@ -1388,16 +1111,11 @@ mod tests {
     fn one_action_runs_per_item_and_a_failure_releases_the_claim() {
         let poller = ConnectorPoller::default();
         assert!(poller.begin_action("slack:D0:1.0"));
-        // A second click while the first send is in flight.
         assert!(!poller.begin_action("slack:D0:1.0"));
         assert!(poller.begin_action("slack:D0:2.0"), "other items are independent");
         poller.finish_action("slack:D0:1.0");
-        // Released on every path, so a failed send stays retryable rather than
-        // wedging the item forever.
         assert!(poller.begin_action("slack:D0:1.0"));
     }
-
-    // ── Direct exact calls ──────────────────────────────────────────────────
 
     #[test]
     fn the_outgoing_resolver_reads_through_the_signed_in_connector_and_nothing_else() {
@@ -1516,8 +1234,6 @@ mod tests {
         let body: Value = serde_json::from_str(&rows[0].3).unwrap();
         assert_eq!(body, serde_json::json!({"harness":"claude","tool":"slack_send_message","ok":true,"elapsedMs":1234}));
 
-        // A ledger that cannot be written is reported, never a panic or an
-        // error the caller would mistake for the call failing.
         let broken = rusqlite::Connection::open_in_memory().unwrap();
         record_exact_call(&broken, ExactCallPath::Direct, Some("claude"), "slack_send_message", true, StdDuration::ZERO);
     }

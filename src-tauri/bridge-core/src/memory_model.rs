@@ -1,19 +1,3 @@
-//! The one harness and model every memory job runs on: extraction,
-//! consolidation, and the automatic approval that happens inside an extraction
-//! run.
-//!
-//! Resolution tries, in order, the user's pin, the application new-chat
-//! default, and what a new chat starts on when that default is unset. The
-//! first choice whose harness can hold briefing authority, is turned on in
-//! Settings and is available wins: every memory turn is tool-free and only such
-//! an adapter can enforce that, and the runners start the adapter directly, so
-//! a harness the user turned off must never be picked here. Every choice passed
-//! over is reported with its reason, so the Memory page can say why it is not
-//! running on what the user expected.
-//!
-//! The chat a job reads never decides what it runs on. That is what lets a
-//! Codex or OpenCode conversation feed memory at all.
-
 use crate::{adapters::AdapterRegistry, BridgeError};
 use bridge_protocol::messages::{
     MemoryModelChoice, MemoryModelSettings, MemoryModelSource, ResolvedMemoryModel,
@@ -25,10 +9,6 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 const MAX_HARNESS_CHARS: usize = 128;
 const MAX_MODEL_CHARS: usize = 512;
 
-/// Creates the table and seeds the pin from the legacy per-job pins: the
-/// extraction pin if both halves were set, else the consolidation pin. The seed
-/// only fills an absent row, and clearing the pin stores a row of nulls, so a
-/// cleared pin is never brought back by a later start.
 pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS memory_model_settings (
@@ -63,7 +43,6 @@ pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
     Ok(())
 }
 
-/// The user's pin, if both halves are set.
 pub fn pinned(db: &Connection) -> Result<Option<MemoryModelChoice>, BridgeError> {
     let row: Option<(Option<String>, Option<String>)> = db
         .query_row(
@@ -78,11 +57,6 @@ pub fn pinned(db: &Connection) -> Result<Option<MemoryModelChoice>, BridgeError>
     })
 }
 
-/// Stores the pin: both a harness and a model, or neither to clear it.
-///
-/// A harness that cannot run a tool-free turn is refused here. Whether the
-/// harness is on and the model exists depends on the adapter registry, which
-/// the public write path ([`crate::api::set_memory_model`]) checks first.
 pub fn set(db: &Connection, harness: Option<&str>, model: Option<&str>) -> Result<(), BridgeError> {
     let harness = harness.map(str::trim).filter(|value| !value.is_empty());
     let model = model.map(str::trim).filter(|value| !value.is_empty());
@@ -113,8 +87,6 @@ pub fn set(db: &Connection, harness: Option<&str>, model: Option<&str>) -> Resul
     Ok(())
 }
 
-/// The memory model, with the standard choice taken from the same code path a
-/// new chat uses when its default model is unset.
 pub fn resolve(db: &Connection, registry: &AdapterRegistry) -> Result<MemoryModelSettings, BridgeError> {
     resolve_with(
         db,
@@ -127,7 +99,6 @@ pub fn resolve(db: &Connection, registry: &AdapterRegistry) -> Result<MemoryMode
     )
 }
 
-/// Why the registry cannot start `harness` right now, if it cannot.
 pub(crate) fn unavailable(registry: &AdapterRegistry, harness: &str) -> Option<String> {
     match registry.descriptor(harness) {
         None => Some("it is not a registered harness".into()),
@@ -141,9 +112,6 @@ pub(crate) fn unavailable(registry: &AdapterRegistry, harness: &str) -> Option<S
     }
 }
 
-/// [`resolve`] with the registry's answers supplied by the caller:
-/// `unavailable` says why a harness cannot start, and `standard` is only asked
-/// for when neither the pin nor the new-chat default can serve.
 pub fn resolve_with(
     db: &Connection,
     unavailable: impl Fn(&str) -> Option<String>,
@@ -177,8 +145,6 @@ pub fn resolve_with(
         }
     }
     if resolved.is_none() {
-        // A host with no adapter that can resolve a standard model has no
-        // standard choice to skip; the resolution is simply empty.
         if let Ok((harness, model)) = standard() {
             resolved = consider(harness, model, MemoryModelSource::Standard);
         }
@@ -186,8 +152,6 @@ pub fn resolve_with(
     Ok(MemoryModelSettings { pinned, resolved, skipped })
 }
 
-/// The harness and model a memory job should start, or `None` when nothing
-/// can run one.
 pub fn profile(settings: &MemoryModelSettings) -> Option<(String, Option<String>)> {
     settings
         .resolved
@@ -271,8 +235,6 @@ mod tests {
     #[test]
     fn nothing_eligible_resolves_to_none_with_every_skip_listed() {
         let (_dir, db) = db();
-        // A legacy pin is seeded unchecked, so a stored pin can be one that
-        // cannot brief; resolution must skip it rather than trust it.
         db.execute(
             "INSERT INTO memory_model_settings(scope_key, harness, model, updated_at)
              VALUES(?1,'opencode','big-model','now')",
@@ -310,7 +272,6 @@ mod tests {
         assert_eq!(settings.skipped[0].source, MemoryModelSource::ChatDefault);
         assert!(settings.skipped[0].reason.contains("turned off"), "{}", settings.skipped[0].reason);
 
-        // A pin on the disabled harness is skipped the same way.
         set(&db, Some("claude"), Some("claude-haiku-5-5")).unwrap();
         let settings = resolve_with(&db, |_| None, no_standard).unwrap();
         assert!(settings.resolved.is_none());

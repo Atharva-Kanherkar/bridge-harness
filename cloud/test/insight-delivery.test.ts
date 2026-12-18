@@ -1,8 +1,3 @@
-// The org digest's deliveries (#1437, C9 and C10): one per channel for an
-// organization report and none for a team's or a person's, the Slack text and
-// the signed webhook body, retry with the budget alerts' backoff, and a
-// delivery dropped when its channel is removed.
-
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { DELIVERY_ATTEMPTS, signatureOf } from "../src/budgets";
@@ -21,7 +16,6 @@ interface Sent {
   body: string;
 }
 
-/** Captures every outbound call; `status` answers each by URL and attempt. */
 function outbound(status: (url: string, n: number) => number = () => 200) {
   const sent: Sent[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -103,7 +97,6 @@ describe("the org digest's deliveries", () => {
     let [row] = await deliveries(org.id);
     expect(row).toMatchObject({ status: "pending", attempts: 1 });
     expect(row?.next_at).toBeGreaterThan(now);
-    // Not again before its time.
     expect(await storeOf(org.id).runInsightDeliveries(org.id, now)).toEqual({ sent: 0, failed: 0 });
     for (let attempt = 2; attempt <= DELIVERY_ATTEMPTS; attempt += 1) {
       now = (row?.next_at ?? now) + 1;
@@ -134,12 +127,10 @@ describe("the org digest's deliveries", () => {
     expect(await storeOf(org.id).runInsightDeliveries(org.id, Date.now())).toEqual({ sent: 1, failed: 1 });
     const failing = await storeOf(org.id).insightSettings(org.id);
     expect(failing).toMatchObject({ last_failure: { kind: "webhook" } });
-    // A later Slack delivery goes out while the webhook still waits to retry.
     await orgReport(org, "Second");
     await runInDurableObject(storeOf(org.id), (_instance: OrgTelemetry, state) => {
       state.storage.sql.exec("UPDATE insight_deliveries SET next_at = next_at + 86400000 WHERE kind = 'webhook'");
     });
-    // The store's own alarm may send it first; either way it goes out.
     await storeOf(org.id).runInsightDeliveries(org.id, Date.now());
     expect((await deliveries(org.id)).map((row) => [row.kind, row.status])).toEqual([
       ["slack", "delivered"],

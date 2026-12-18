@@ -81,7 +81,6 @@ fn migration_114_creates_the_sync_tables_with_no_token_columns() {
     );
     assert_eq!(columns("sync_record_revs"), ["owner_id", "collection", "record_id", "rev", "synced_hash"]);
     assert_eq!(columns("sync_local_refusals"), ["owner_id", "collection", "record_id", "reason"]);
-    // Migration 118.
     assert_eq!(
         columns("sync_shared_records"),
         ["owner_id", "owner_kind", "collection", "record_id", "scope_key", "schema_version", "rev", "locked", "payload", "updated_at"]
@@ -184,8 +183,6 @@ fn the_fingerprint_tells_a_tombstone_from_any_payload_and_one_scope_from_another
     assert_ne!(state_hash(Some(&serde_json::json!(["a", "b"]))), state_hash(Some(&serde_json::json!(["b", "a"]))), "arrays keep their order");
 }
 
-// ---------------------------------------------------------------- engine, against a fake cloud
-
 mod collections;
 mod fake;
 mod memory;
@@ -206,13 +203,9 @@ use std::sync::{Arc, Mutex};
 
 const ITEMS: &str = "test_items";
 
-/// A collection kept in its own table. Every write bumps `seq`, including the
-/// ones the engine applies, so the engine's echo check is what keeps a pulled
-/// record from going straight back out.
 #[derive(Default)]
 struct TestItems {
     fail_on: Mutex<Option<String>>,
-    /// Schema 2 instead of 1, like a newer install of the same collection.
     newer_schema: std::sync::atomic::AtomicBool,
 }
 
@@ -281,18 +274,12 @@ impl Collection for TestItems {
     }
 }
 
-/// Hands out a token and counts refreshes. `refreshed` is what a refresh
-/// returns (`None`: signed out); `unreachable` makes it fail as if WorkOS were
-/// offline. It ignores which person is asked about, like the worst-behaved
-/// token source, so the engine's own person checks are what is tested.
 struct FakeAuth {
     token: Mutex<Option<String>>,
     refreshed: Mutex<Option<String>>,
     unreachable: std::sync::atomic::AtomicBool,
     refreshes: AtomicUsize,
-    /// Organizations the engine asked to scope the session to, in order.
     selected_orgs: Mutex<Vec<String>>,
-    /// What scoping to an organization answers: `None` keeps the token.
     org_answer: Mutex<Option<&'static str>>,
 }
 
@@ -339,7 +326,6 @@ impl Auth for FakeAuth {
     }
 }
 
-/// One install: a core with the test collection's table, signed in or not.
 struct Install {
     _dir: tempfile::TempDir,
     core: Arc<BridgeCore>,
@@ -455,8 +441,6 @@ fn zero_requests_when_signed_out_or_without_an_address_and_one_a_day_with_everyt
 
     assert_eq!(cloud.request_count(), 0, "not one request to Bridge Cloud");
 
-    // Everything off: one /v1/me a day finds an organization that manages
-    // the person through its directory (#1427), and nothing else is asked.
     let all_off = Install::new(None, "tok_ana");
     all_off.sign_in("ana");
     all_off.put("a", json!({ "v": 1 }));
@@ -478,22 +462,18 @@ fn the_daily_management_check_counts_wall_clock_time_and_sync_now_or_a_new_sign_
     let hours = |hours: i64| at + chrono::Duration::hours(hours);
     assert_eq!(mac.sync_at(Some(&cloud), at), Ok(Outcome::Idle(Idle::NothingOn)));
     assert_eq!(me(), 1);
-    // A Mac asleep most of the day still counts the hours it slept.
     assert_eq!(mac.sync_at(Some(&cloud), hours(23)), Ok(Outcome::Idle(Idle::NothingOn)));
     assert_eq!(me(), 1);
     assert_eq!(mac.sync_at(Some(&cloud), hours(24)), Ok(Outcome::Idle(Idle::NothingOn)));
     assert_eq!(me(), 2, "a day later by the wall clock");
-    // Sync now asks within the day.
     run_now(&mac.core).unwrap();
     assert_eq!(mac.sync_at(Some(&cloud), hours(25)), Ok(Outcome::Idle(Idle::NothingOn)));
     assert_eq!(me(), 3);
     assert_eq!(mac.sync_at(Some(&cloud), hours(26)), Ok(Outcome::Idle(Idle::NothingOn)));
     assert_eq!(me(), 3, "only that once");
-    // So does signing in again.
     mac.core.db.lock().unwrap().execute("UPDATE bridge_account SET signed_in_at = ?1", [store::stamp(hours(27))]).unwrap();
     assert_eq!(mac.sync_at(Some(&cloud), hours(27) + chrono::Duration::seconds(5)), Ok(Outcome::Idle(Idle::NothingOn)));
     assert_eq!(me(), 4);
-    // A clock set back asks rather than waiting for a day that already went.
     assert_eq!(mac.sync_at(Some(&cloud), hours(2)), Ok(Outcome::Idle(Idle::NothingOn)));
     assert_eq!(me(), 5);
 }
@@ -541,7 +521,7 @@ fn offline_edits_on_both_sides_end_with_one_winner() {
     mac1.put("theme", json!({ "value": "from mac1" }));
     mac2.put("theme", json!({ "value": "from mac2" }));
     synced(mac2.sync(&cloud));
-    synced(mac1.sync(&cloud)); // stale, pulls, retries on top: the last to push wins
+    synced(mac1.sync(&cloud));
     synced(mac2.sync(&cloud));
     assert_eq!(mac1.items(), mac2.items());
     assert_eq!(mac1.items()["theme"], json!({ "value": "from mac1" }));
@@ -562,7 +542,7 @@ fn an_offline_delete_against_an_edit_is_not_lost() {
     mac2.put("theme", json!({ "value": "edited" }));
     mac1.delete("theme");
     synced(mac2.sync(&cloud));
-    synced(mac1.sync(&cloud)); // the delete is stale, then goes out on top of the edit
+    synced(mac1.sync(&cloud));
     synced(mac2.sync(&cloud));
     assert!(mac1.items().is_empty() && mac2.items().is_empty(), "both end deleted");
     assert!(cloud.records(&owner_of("ana"))["theme"].deleted);
@@ -687,7 +667,6 @@ fn a_different_person_never_pushes_the_previous_persons_outbox() {
     let cloud = cloud_with(&[("ana", "tok_ana"), ("ben", "tok_ben")]);
     let mac = Install::new(Some("ana"), "tok_ana");
     mac.put("anas", json!({ "value": 1 }));
-    // Ana's push lands but its answer is lost: her change stays queued.
     cloud.with(|state| state.lose_push_acks = true);
     assert_eq!(mac.sync(&cloud), Err(PassError::Server(500)));
     cloud.with(|state| state.lose_push_acks = false);
@@ -788,8 +767,6 @@ fn backoff_grows_with_jitter_and_is_capped() {
     }
 }
 
-// ---------------------------------------------------------------- the worker
-
 fn wait_until(what: &str, done: impl Fn() -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     while !done() {
@@ -799,7 +776,6 @@ fn wait_until(what: &str, done: impl Fn() -> bool) {
 }
 
 impl Install {
-    /// Start the worker against `cloud`, with this install's auth.
     fn start_worker(&self, cloud: &FakeCloud) {
         self.start_worker_with_auth(cloud, FakeAuth::with(&self.auth.token.lock().unwrap().clone().unwrap_or_default()));
     }
@@ -824,7 +800,6 @@ fn the_worker_runs_on_a_local_change_and_on_the_account_changing() {
     notify_local_change(&mac1.core);
     wait_until("the next change follows", || cloud.records(&owner_of("ana")).contains_key("font"));
 
-    // Signing out wakes it too; the pass it runs then makes no request.
     let passes = mac1.core.sync.passes();
     let requests = cloud.request_count();
     crate::bridge_account::sign_out(&mac1.core).ok();
@@ -906,8 +881,6 @@ fn a_collection_name_the_cloud_refuses_is_not_registered() {
     assert!(register_collection(&mac1.core, Arc::new(Bad)).is_err());
     assert!(mac1.core.sync.collections().is_empty());
 }
-
-// ---------------------------------------------------------------- status and the switch
 
 use bridge_protocol::messages::SetSyncCollectionParams;
 
@@ -1035,8 +1008,6 @@ fn a_retired_core_runs_no_more_passes() {
     assert_eq!(mac1.core.sync.passes(), passes, "the worker stopped with its core");
 }
 
-// ---------------------------------------------------------------- devices and deleting cloud data
-
 impl Install {
     fn list_devices(&self, cloud: &FakeCloud) -> Result<bridge_protocol::messages::SyncDevices, crate::BridgeError> {
         devices::list_devices_with(&self.core, Some(&cloud.config), true, &self.auth)
@@ -1145,7 +1116,6 @@ fn revoking_another_device_returns_the_list_without_it() {
     assert!(matches!(events.blocking_recv(), Ok(crate::events::CoreEvent::SyncChanged)));
     assert!(cloud.devices_of("ana").contains(&("dev_other".into(), true)));
 
-    // Already revoked: not an error.
     assert_eq!(ids(&mac.revoke(&cloud, "dev_other").unwrap()), [this_mac.as_str()]);
 }
 
@@ -1174,7 +1144,6 @@ fn deleting_cloud_data_turns_every_collection_off_and_clears_the_outbox() {
     cloud.with(|state| state.lose_push_acks = true);
     assert!(mac.sync(&cloud).is_err());
     cloud.with(|state| state.lose_push_acks = false);
-    // Something queued, a cursor, a watermark and a rev, all for Ana's owner.
     assert_eq!(mac.outbox().len(), 1);
     assert!(mac.count("sync_state") > 0 && mac.count("sync_record_revs") > 0);
     let device_before = mac.device_id("ana");
@@ -1287,7 +1256,6 @@ fn an_expired_token_is_refreshed_once_for_a_device_call() {
 
 const DELETED_THEN_SOMEONE_ELSE: &str = "The cloud data was deleted, and someone else has signed in to Bridge since.";
 
-/// A cloud data delete on another thread.
 fn delete_in_background(
     mac: &Arc<Install>,
     cloud: &FakeCloud,
@@ -1297,7 +1265,6 @@ fn delete_in_background(
     std::thread::spawn(move || devices::delete_cloud_data_with(&mac.core, Some(&config), true, &mac.auth))
 }
 
-/// A worker pass on another thread, as the worker runs it.
 fn worker_pass_in_background(mac: &Arc<Install>, cloud: &FakeCloud) -> std::thread::JoinHandle<Result<Outcome, PassError>> {
     let mac = mac.clone();
     let config = cloud.config.clone();
@@ -1322,7 +1289,6 @@ fn a_delete_racing_a_worker_pass_leaves_nothing_in_the_cloud() {
     mac.put("theme", json!({ "value": "dark" }));
     synced(worker::run_once(&mac.core, Some(&cloud.config), &mac.auth));
 
-    // The cloud has deleted the owner; its answer is still on the way.
     cloud.with(|state| state.hold = Some(("DELETE /v1/owners/".into(), std::time::Duration::from_millis(800))));
     let delete = delete_in_background(&mac, &cloud);
     wait_until("the delete reaches the cloud", || cloud.arrived_matching("DELETE /v1/owners/") == 1);
@@ -1349,7 +1315,6 @@ fn a_pull_in_flight_during_a_delete_applies_nothing_afterwards() {
     synced(worker::run_once(&mac.core, Some(&cloud.config), &mac.auth));
     cloud.seed(&owner_of("ana"), ITEMS, "remote", json!({ "from": "another Mac" }));
 
-    // The page is read in the cloud; it reaches the pass only later.
     cloud.with(|state| state.hold = Some(("/records?".into(), std::time::Duration::from_millis(800))));
     let pulls = cloud.arrived_matching("/records?");
     let pass = worker_pass_in_background(&mac, &cloud);
@@ -1373,7 +1338,6 @@ fn a_person_change_mid_delete_returns_the_error_and_cleans_up_only_the_first_per
     register_collection(&mac.core, mac.items.clone()).unwrap();
     mac.put("theme", json!({ "value": "dark" }));
     synced(worker::run_once(&mac.core, Some(&cloud.config), &mac.auth));
-    // Ben has synced on this Mac too.
     mac.sign_in("ben");
     mac.turn_on("ben");
     *mac.auth.token.lock().unwrap() = Some("tok_ben".into());
@@ -1445,9 +1409,6 @@ fn relisting_devices_during_a_pass_after_a_revoke_makes_one_new_device() {
     assert_eq!(live, vec![(stored, false)], "one live device for this Mac");
 }
 
-// ---------------------------------------------------------------- review fixes
-
-/// Run one pass on another thread, so a test can act while a request is in flight.
 fn pass_in_background(mac: &Arc<Install>, cloud: &FakeCloud) -> std::thread::JoinHandle<Result<Outcome, PassError>> {
     let mac = mac.clone();
     let config = cloud.config.clone();
@@ -1508,14 +1469,11 @@ fn a_scope_only_move_is_pushed_and_a_schema_version_alone_never_rewrites_a_recor
     old.put("rule", json!({ "text": "early returns" }));
     synced(old.sync(&cloud));
 
-    // The same payload in another scope is a change.
     write_item_in(&old.core.db.lock().unwrap(), "rule", "project:acme/api", Some(&json!({ "text": "early returns" })));
     synced(old.sync(&cloud));
     let record = cloud.records(&owner_of("ana"))["rule"].clone();
     assert_eq!((record.scope_key.as_str(), record.rev), ("project:acme/api", 2));
 
-    // A newer install with the same payload does not rewrite it to restamp
-    // its schema version, and the older one does not either.
     let new = Install::new(Some("ana"), "tok_new");
     new.items.newer_schema.store(true, Ordering::SeqCst);
     synced(new.sync(&cloud));
@@ -1534,14 +1492,14 @@ fn an_older_install_edit_is_not_overwritten_by_a_newer_one() {
     old.put("rule", json!({ "text": "v0" }));
     synced(old.sync(&cloud));
     synced(new.sync(&cloud));
-    synced(new.sync(&cloud)); // established
+    synced(new.sync(&cloud));
 
     old.put("rule", json!({ "text": "v1" }));
     synced(old.sync(&cloud));
-    synced(new.sync(&cloud)); // takes v1, which the newer install now holds at schema 1
+    synced(new.sync(&cloud));
     old.put("rule", json!({ "text": "v2" }));
     synced(old.sync(&cloud));
-    synced(new.sync(&cloud)); // must take v2, not push its copy of v1
+    synced(new.sync(&cloud));
 
     let record = cloud.records(&owner_of("ana"))["rule"].clone();
     assert_eq!(record.payload, json!({ "text": "v2" }), "the older install's newer edit stands");
@@ -1662,24 +1620,19 @@ fn after_sign_in_again_local_changes_do_not_start_passes() {
     wait_until("an account change or sync now still runs a pass", || mac1.core.sync.passes() >= 2);
 }
 
-// ---------------------------------------------------------------- second review
-
 #[test]
 fn workos_unreachable_is_a_transient_failure_not_sign_in_again() {
     let cloud = cloud_with(&[("ana", "tok_good")]);
-    // Offline at startup: no token, and the refresh cannot reach WorkOS.
     let cold = Install::new(Some("ana"), "unused");
     *cold.auth.token.lock().unwrap() = None;
     cold.auth.unreachable.store(true, Ordering::SeqCst);
     assert_eq!(cold.sync(&cloud), Err(PassError::Unreachable));
     assert!(PassError::Unreachable.transient(), "it backs off and retries");
 
-    // An expired token the cloud refuses, while WorkOS is unreachable.
     let expired = Install::new(Some("ana"), "tok_expired");
     expired.auth.unreachable.store(true, Ordering::SeqCst);
     assert_eq!(expired.sync(&cloud), Err(PassError::Unreachable));
 
-    // And the worker still wakes on a local change afterwards.
     cold.start_worker_with_auth(&cloud, {
         let auth = FakeAuth::with("unused");
         *auth.token.lock().unwrap() = None;
@@ -1711,8 +1664,6 @@ fn a_person_change_during_a_401_never_mixes_tokens_and_devices() {
     assert_eq!(mac.auth.refreshes.load(Ordering::SeqCst), 0, "no refresh once the person had changed");
 }
 
-/// The cloud's own rules for `X-Bridge-Profile` (cloud/src/validate.ts):
-/// at most 4096 characters, and each field within its JavaScript length.
 fn cloud_accepts_profile(header: &str) -> Option<serde_json::Map<String, Value>> {
     use base64::Engine;
     if header.len() > 4096 {
@@ -1745,19 +1696,15 @@ fn profile_hints_always_fit_the_cloud_limits() {
         avatar_url: avatar,
         organization_id: None,
     };
-    // 199 letters and an emoji: 200 characters, 201 JavaScript units. Left out.
     let long_name = format!("{}\u{1F600}", "a".repeat(199));
     let hints = client::profile_hints(&person("ana@example.com".into(), long_name, None)).unwrap();
     let fields = cloud_accepts_profile(&hints).expect("the cloud accepts it");
     assert!(!fields.contains_key("name"));
 
-    // Exactly 200 units of emoji fits.
     let emoji_name = "\u{1F600}".repeat(100);
     let fields = cloud_accepts_profile(&client::profile_hints(&person("ana@example.com".into(), emoji_name.clone(), None)).unwrap()).unwrap();
     assert_eq!(fields["name"], Value::String(emoji_name));
 
-    // Every field at its limit in wide characters: too long together, so the
-    // avatar goes and the rest still fits.
     let email = format!("{}@x.com", "\u{4E2D}".repeat(314));
     let name = "\u{4E2D}".repeat(200);
     let avatar = format!("https://cdn.example/{}", "a".repeat(2028));
@@ -1766,12 +1713,9 @@ fn profile_hints_always_fit_the_cloud_limits() {
     assert!(fields.contains_key("email") && fields.contains_key("name"));
     assert!(!fields.contains_key("avatar_url"));
 
-    // Nothing acceptable at all: no header, not a bad one.
     assert_eq!(client::profile_hints(&person("not an email".into(), String::new(), Some("http://x".into()))), None);
 }
 
-/// Against the real staging API, so it is not part of the normal run:
-/// `cargo test -p bridge-core --lib cloud_sync::tests::live -- --ignored`
 #[test]
 #[ignore = "talks to Bridge Cloud staging"]
 fn live_staging_refuses_a_forged_token_after_one_refresh() {

@@ -1,24 +1,3 @@
-//! The Grok Build harness: finding the vendor's CLI, confirming it speaks
-//! the Agent Client Protocol, and running a session through the shared ACP client.
-//!
-//! **Grok Build runs directly over ACP stdio without a Node sidecar.**
-//! Unlike Claude (which requires the Node-based Claude Agent SDK sidecar),
-//! Grok Build exposes a native ACP server via `grok agent --no-leader stdio`.
-//! Everything after the handshake — turns, streaming, permissions, cancellation,
-//! and replay — is [`crate::acp_session`] and [`crate::acp_events`] unchanged.
-//!
-//! **Strict 1:1 Subprocess Supervision (`--no-leader`).**
-//! Bridge supervises the child process lifecycle, signal propagation, and worktree
-//! containment. The `--no-leader` argument ensures Grok does not attach to an
-//! unmanaged shared background daemon, avoiding worktree lock contention and
-//! orphaned processes.
-//!
-//! **Vendor Authentication Boundary.**
-//! Bridge never reads, stores, copies, or persists Grok credentials or cookies.
-//! Where a key is configured (`XAI_API_KEY` or `GROK_API_KEY`), it is passed
-//! strictly via the child process environment and is redacted from failure context,
-//! logs, and events.
-
 use crate::{
     acp_harness::{self, HarnessIdentity},
     acp_session::{AcpCapabilities, AcpError, AcpLaunch, AcpSession, AcpSessionState},
@@ -41,36 +20,28 @@ use std::{
 pub const HARNESS_ID: &str = "grok";
 pub const HARNESS_LABEL: &str = "Grok Build";
 
-/// The vendor's executable name.
 const PUBLISHED_EXECUTABLE: &str = "grok";
 
-/// The protocol launch arguments.
 const ACP_SUBCOMMANDS: [&str; 3] = ["agent", "--no-leader", "stdio"];
 
-/// Environment variables for xAI / Grok API keys.
 const KEY_VARIABLES: [&str; 2] = ["XAI_API_KEY", "GROK_API_KEY"];
 
-/// The vendor's sign-in command.
 const SIGN_IN_COMMAND: &str = "grok login";
 
-/// How long the probe waits for an ACP handshake.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(12);
 
-/// Vendor identification markers.
 const VENDOR_MARKERS: [&str; 2] = ["grok", "xai"];
 
 const RESUME_UNAVAILABLE: &str =
     "Grok advertises history replay and not resumption, so Bridge restores its sessions from \
      a checkpoint rather than reconnecting";
 
-/// Where the vendor's CLI was found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrokExecutable {
     pub path: PathBuf,
     pub version: String,
 }
 
-/// Why the harness is unavailable, stated with actionable remedies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GrokUnavailable {
     NotInstalled,
@@ -131,7 +102,6 @@ impl GrokUnavailable {
         }
     }
 
-    /// Signing in repairs a signed-out Grok; the rest cannot start.
     pub const fn kind(&self) -> UnavailableKind {
         match self {
             Self::NeedsSignIn { .. } => UnavailableKind::NotReady,
@@ -151,7 +121,6 @@ impl GrokUnavailable {
     }
 }
 
-/// What one completed probe established about a Grok build.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GrokProfile {
     pub executable: PathBuf,
@@ -162,8 +131,6 @@ pub struct GrokProfile {
     pub additional_directories: bool,
     pub prompt_images: bool,
     pub auth_methods: Vec<String>,
-    /// `initialize` proves protocol support, not an authenticated provider
-    /// session. This becomes true only after a real `session/new` succeeds.
     pub session_opened: bool,
     pub modes: Vec<String>,
     pub current_mode: Option<String>,
@@ -223,11 +190,6 @@ pub fn login_executable() -> Result<PathBuf, GrokUnavailable> {
     Ok(locate()?.path)
 }
 
-/// Every configured Grok credential, each paired with the variable it came
-/// from. All of them are active: the child inherits the parent environment, so
-/// a value set under either name reaches the agent and can surface in a
-/// diagnostic. Redaction and injection therefore work over the whole set rather
-/// than a single first-found key.
 fn configured_keys() -> Vec<(&'static str, String)> {
     KEY_VARIABLES
         .iter()
@@ -287,8 +249,6 @@ fn probe(executable: &GrokExecutable, timeout: Duration) -> Result<GrokProfile, 
     Ok(profile)
 }
 
-/// User-requested setup opens a temporary session to learn actual auth and models.
-/// No prompt is sent. The shared ACP client bounds startup and reaps failures.
 fn setup_profile(executable: &GrokExecutable) -> Result<GrokProfile, GrokUnavailable> {
     let profile = probe(executable, PROBE_TIMEOUT)?;
     let directory = tempfile::tempdir().map_err(|error| GrokUnavailable::ProbeFailed {
@@ -324,7 +284,6 @@ fn setup_and_record(
         }
         Err(reason) => (PathBuf::new(), String::new(), Err(reason)),
     };
-    // A failed setup must clear any previous sign-in/catalog proof.
     *cache.write().unwrap() = Some(CachedProbe {
         executable,
         version,
@@ -366,11 +325,6 @@ fn classify_probe_failure(
     }
 }
 
-/// Build a profile from an initialize-only discovery handshake.
-///
-/// ACP agents report model selectors and modes only after `session/new`; those
-/// fields stay empty until [`profile_after_session`] refreshes the cache
-/// following a requested setup or chat session.
 fn read_profile(
     executable: &GrokExecutable,
     capabilities: &AcpCapabilities,
@@ -412,9 +366,6 @@ fn read_profile(
     })
 }
 
-/// Refresh the pieces an agent reports only after opening a real session.
-/// Discovery remains `initialize`-only; a successful user launch fills the
-/// picker cache for later starts without making background discovery expensive.
 fn profile_after_session(profile: &GrokProfile, session: &AcpSession) -> GrokProfile {
     let mut refreshed = profile.clone();
     refreshed.session_opened = true;
@@ -548,20 +499,10 @@ impl GrokAdapter {
     }
 
     fn profile(&self) -> Result<GrokProfile, GrokUnavailable> {
-        // Resolve the binary first, then accept a cached outcome only when it
-        // still describes that exact `(path, version)`. Short-circuiting on a
-        // cached success before locating would pin `start()` to a stale
-        // executable after `BRIDGE_GROK_BIN` changes or the binary is upgraded.
-        // Locating is the cheap `--version` read; the expensive ACP handshake
-        // is what the `(path, version)` cache spares us here.
         let executable = locate()?;
         self.profile_for(&executable)
     }
 
-    /// Cache decision for an already-located executable: reuse the cached
-    /// outcome only when it still describes this exact `(path, version)`,
-    /// otherwise re-probe. Split out so cache invalidation is testable without
-    /// depending on what `locate()` finds in the ambient environment.
     fn profile_for(&self, executable: &GrokExecutable) -> Result<GrokProfile, GrokUnavailable> {
         if let Some(cached) = self.probe.read().unwrap().as_ref() {
             if cached.describes(executable) {
@@ -626,9 +567,6 @@ fn probe_and_record(
     let (executable, version, outcome) = match located {
         Ok(executable) => {
             let mut outcome = probe(&executable, PROBE_TIMEOUT);
-            // Initialize-only discovery cannot rediscover session facts. Retain
-            // them only after a successful probe of the same path and version.
-            // Changed builds and failed probes replace the old proof entirely.
             {
                 let previous = cache.read().unwrap();
                 if let (Ok(fresh), Some(cached)) = (&mut outcome, previous.as_ref()) {
@@ -691,7 +629,6 @@ impl crate::adapters::HarnessAdapter for GrokAdapter {
         let outcome = cached.as_ref().map(|cached| &cached.outcome);
         let profile = outcome.and_then(|outcome| outcome.as_ref().ok());
         let unavailable = outcome.and_then(|outcome| outcome.as_ref().err());
-        // The kind comes from the same match as the sentence.
         let blocked = profile.is_none().then(|| match unavailable {
             Some(reason) => (reason.kind(), reason.reason()),
             None if binary::resolve(PUBLISHED_EXECUTABLE).is_none() => {
@@ -703,8 +640,6 @@ impl crate::adapters::HarnessAdapter for GrokAdapter {
             id: HARNESS_ID.into(),
             label: HARNESS_LABEL.into(),
             available: profile.is_some(),
-            // `initialize` proves the binary speaks ACP but deliberately does
-            // not authenticate. A successful setup or chat session proves login.
             auth_state: match (profile, unavailable) {
                 (Some(profile), _) if profile.session_opened => AuthState::SignedIn,
                 (Some(_), _) => AuthState::Unknown,
@@ -784,9 +719,6 @@ impl crate::adapters::HarnessAdapter for GrokAdapter {
         Ok(started)
     }
 
-    /// A hidden PR reviewer: the one read-only start Grok accepts, because
-    /// the agent runs inside the offline sandbox the reviewer hands it
-    /// ([`crate::acp_harness::reviewer_sandbox`]) and gets no Bridge tools.
     fn start_reviewer(&self, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
         let sandbox = crate::acp_harness::reviewer_sandbox("Grok", &request)?;
         let profile = self
@@ -805,28 +737,10 @@ impl crate::adapters::HarnessAdapter for GrokAdapter {
         Ok(started)
     }
 
-    /// Unreachable while [`Self::supports_native_resume`] is false — the
-    /// registry refuses the call before it reaches here — and stated rather
-    /// than left to a panic so the reason a Grok session returns through a
-    /// checkpoint is legible where a reader looks for it.
     fn resume(&self, _request: ResumeRequest<'_>) -> Result<StartedAdapter, BridgeError> {
         Err(BridgeError::Invalid(RESUME_UNAVAILABLE.into()))
     }
 
-    /// Grok is restored from a checkpoint, not reconnected natively, for the
-    /// same two independent reasons the Cursor adapter documents.
-    ///
-    /// The `resume_session` flag recorded on the negotiated profile is the
-    /// agent's advertisement, not a green light Bridge can act on: the shared
-    /// ACP client scopes every turn to the session its handshake opened, so it
-    /// has no reconnect-and-rebind path a `resume()` could drive today, and
-    /// `session/load` is history replay rather than resumption. Wiring true
-    /// native `session/resume` — the throwaway-`session/new`-then-rebind dance
-    /// the shared layer would need — is a follow-up that must be validated
-    /// against a live Grok build advertising the capability, not asserted from
-    /// an offline handshake. Until then Bridge hands the session over at a
-    /// checkpoint, which is what it can actually do, and this returns false so
-    /// the registry never offers a resume Bridge cannot perform.
     fn supports_native_resume(&self) -> bool {
         false
     }
@@ -997,9 +911,6 @@ mod tests {
         let profile = probe(&executable, Duration::from_secs(5)).unwrap();
         let adapter = GrokAdapter::with_probe(Ok(profile));
 
-        // start() re-locates the binary to validate the cache is still current;
-        // point discovery at the fake CLI so its `(path, version)` matches the
-        // seeded probe and the cached profile is reused rather than re-probed.
         std::env::set_var("BRIDGE_GROK_BIN", &exec_path);
 
         let worktree = tempfile::tempdir().unwrap();
@@ -1135,8 +1046,6 @@ mod tests {
 
     #[test]
     fn redact_sanitizes_every_active_key_when_both_are_set() {
-        // Both variables set to distinct values: a diagnostic can carry either,
-        // so redaction must strip both, not just the first-found key.
         let keys = vec![
             ("XAI_API_KEY", "xai-secret-aaa".to_string()),
             ("GROK_API_KEY", "grok-secret-bbb".to_string()),
@@ -1192,17 +1101,12 @@ mod tests {
         };
         let adapter = GrokAdapter::with_probe(Ok(cached_profile));
 
-        // Same (path, version): the cached success is reused verbatim.
         let same = GrokExecutable {
             path: PathBuf::from("/synthetic/grok"),
             version: "1.0.0-cached".into(),
         };
         assert_eq!(adapter.profile_for(&same).unwrap().version, "1.0.0-cached");
 
-        // Binary upgraded in place (version changed): the stale cached profile
-        // must not be returned. Re-probing the synthetic path cannot reproduce
-        // the cached version, so any outcome here is an error or a freshly read
-        // profile — never the stale success the old short-circuit returned.
         let upgraded = GrokExecutable {
             path: PathBuf::from("/synthetic/grok"),
             version: "1.0.1-upgraded".into(),
@@ -1417,7 +1321,6 @@ mod tests {
         assert!(error.contains("offline read-only sandbox"), "{error}");
         let error = adapter.start(request(Some(&sandbox))).err().unwrap().to_string();
         assert!(error.contains("refusing to start without isolation"), "{error}");
-        // With a sandbox the reviewer gets as far as the missing binary.
         let error = adapter.start_reviewer(request(Some(&sandbox))).err().unwrap().to_string();
         let expected = if crate::worker_sandbox::ACP_READ_ONLY_SUPPORTED { GrokUnavailable::NotInstalled.reason() } else { "cannot review on this platform".into() };
         assert!(error.contains(&expected), "{error}");

@@ -1,24 +1,11 @@
-//! Structured goal, deliverable, typed evidence request, and sandbox resource
-//! contracts for Auto mode chats.
-//!
-//! Evidence requests tell the agent what to show the human reviewer when a run
-//! finishes. They are requests, never Bridge-enforced verification gates.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Default CPU count requested when an Auto plan omits an explicit override.
 pub const DEFAULT_AUTO_CPUS: u32 = 4;
-/// Default memory in MiB requested when an Auto plan omits an explicit override.
 pub const DEFAULT_AUTO_MEMORY_MIB: u32 = 4096;
-/// Default disk size in GiB requested when an Auto plan omits an explicit override.
 pub const DEFAULT_AUTO_DISK_GIB: u32 = 20;
-/// Default hard wall-clock stop in seconds for an unattended Auto run.
 pub const DEFAULT_AUTO_MAX_WALL_CLOCK_SECS: u64 = 3600;
 
-/// Broad category of what an Auto run is producing. Drives default evidence
-/// requests and whether Bridge creates a fresh local repository when none is
-/// attached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AutoGoalKind {
@@ -52,7 +39,6 @@ impl AutoGoalKind {
     }
 }
 
-/// Kind of deliverable an Auto run expects to hand back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DeliverableKind {
@@ -77,7 +63,6 @@ impl DeliverableKind {
     ];
 }
 
-/// Typed artifact category that an agent can attach to an evidence item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EvidenceKind {
@@ -114,7 +99,6 @@ impl EvidenceKind {
     ];
 }
 
-/// Accelerator family requested by a plan or advertised by a sandbox provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GpuKind {
@@ -144,13 +128,11 @@ impl GpuKind {
         }
     }
 
-    /// True when a provider advertising `self` satisfies a request for `wanted`.
     pub fn satisfies(self, wanted: Self) -> bool {
         wanted == Self::Any || self == wanted
     }
 }
 
-/// GPU requirement declared on an Auto plan's resource request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GpuRequest {
@@ -160,7 +142,6 @@ pub struct GpuRequest {
     pub min_vram_gib: Option<u32>,
 }
 
-/// Compute and wall-clock limits declared for an Auto run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoResourceRequest {
@@ -184,7 +165,6 @@ impl Default for AutoResourceRequest {
     }
 }
 
-/// Resource ceiling reported by a sandbox provider during preflight.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SandboxCapabilities {
@@ -206,34 +186,26 @@ impl Default for SandboxCapabilities {
     }
 }
 
-/// One expected output artifact of an Auto run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoDeliverable {
     pub id: String,
     pub kind: DeliverableKind,
-    /// Workspace-relative path; validated with `is_contained_path` before use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// False for large binary artifacts (weights, datasets) stored in the
-    /// host artifact directory and referenced by digest instead of committed.
     pub in_git: bool,
 }
 
-/// What the agent should show the human for one goal. A request, not a gate.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoEvidenceRequest {
     pub id: String,
-    /// Short sentence shown on the plan card.
     pub criterion: String,
     pub kinds: Vec<EvidenceKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
 }
 
-/// Structured specification proposed in an `AutoPlanProposal` and editable by
-/// the human before approval.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoGoalSpec {

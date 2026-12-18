@@ -1,15 +1,3 @@
-//! Personal apps: views the person's own harness built for one MCP server.
-//!
-//! An app names one server on one harness, the tools its view may call
-//! without asking (`reads`) and the tools it may call only after the person
-//! approves the exact call (`writes`). Bridge never holds the server's
-//! credential: the harness that owns the connection makes every call.
-//!
-//! The person locks each version, and a lock binds to what they previewed: a
-//! draft's id and its content hash. A version that can do more than the last
-//! one (a new read, a new write, another server) is reported and stored only
-//! when the person allows the wider version. Narrowing is silent.
-
 use std::collections::BTreeSet;
 
 use bridge_protocol::messages::{LockPersonalAppResult, PersonalApp, PersonalAppConnection, PersonalAppSummary, UnreadablePersonalApp};
@@ -27,11 +15,7 @@ pub const MAX_SERVER_CHARS: usize = 100;
 pub const MAX_TOOLS: usize = 40;
 pub const MAX_TOOL_CHARS: usize = 64;
 pub const MAX_VIEW_BYTES: usize = 256 * 1024;
-/// How long a draft can wait for its lock.
 pub const DRAFT_TTL_HOURS: i64 = 24;
-/// Harnesses an app's connection may name: the ones Bridge can make a direct
-/// tool call on. The chat that drafts or opens an app can be any agent; see
-/// [`super::router`].
 pub const HARNESSES: &[&str] = &["claude", "codex", "opencode"];
 
 pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
@@ -55,22 +39,14 @@ pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// What a personal app is, apart from its id and version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Manifest {
     pub name: String,
     pub intent: String,
-    /// The connection's agent, which owns the server's sign-in.
     pub harness: String,
-    /// The connection's account on that agent; absent for the person's own
-    /// login, so manifests from before accounts hash the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
-    /// The project folder the server was found in, when it was found through
-    /// a chat working in one: a project can configure a server under the same
-    /// name as the user-wide one, so the folder is part of which server this
-    /// is. Absent for a user-wide connection, so older manifests hash the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     pub server: String,
@@ -82,7 +58,6 @@ pub struct Manifest {
 }
 
 impl Manifest {
-    /// The connection the app calls through, as the person is shown it.
     pub fn identity(&self) -> PersonalAppConnection {
         PersonalAppConnection {
             harness: self.harness.clone(),
@@ -92,8 +67,6 @@ impl Manifest {
         }
     }
 
-    /// The same manifest with its tool lists sorted, the form that is hashed
-    /// and stored.
     fn normalized(&self) -> Self {
         let mut normal = self.clone();
         normal.reads.sort();
@@ -102,7 +75,6 @@ impl Manifest {
     }
 }
 
-/// A stored draft: what slice 3's preview shows, waiting for its lock.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
     pub id: String,
@@ -111,16 +83,11 @@ pub struct Draft {
     pub content_hash: String,
 }
 
-/// A bare lowercase tool name, or one connector-qualified name
-/// (`notion.search`): Codex serves connectors like Notion and Gmail as one
-/// bundled server whose tools carry the connector's name and a dot.
 fn tool_name_ok(name: &str) -> bool {
     let segment = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
     !name.is_empty() && name.chars().count() <= MAX_TOOL_CHARS && name.split('.').count() <= 2 && name.split('.').all(segment)
 }
 
-/// Whether a tool is a read by Bridge's read vocabulary. A connector-
-/// qualified name is judged by its own part: `notion.search` reads.
 pub fn is_app_read_tool(name: &str) -> bool {
     crate::briefing_policy::is_read_tool_name(name.rsplit('.').next().unwrap_or(name))
 }
@@ -129,7 +96,6 @@ fn is_builtin_id(id: &str) -> bool {
     super::builtins().iter().any(|app| app.manifest.id == id)
 }
 
-/// Check an app id: kebab-case like every app, and never a built-in's id.
 pub fn validate_id(id: &str) -> Result<(), String> {
     if id.chars().count() > super::manifest::MAX_ID_CHARS || !super::manifest::is_kebab(id) {
         return Err(format!("app id \"{id}\" must be kebab-case and at most {} characters", super::manifest::MAX_ID_CHARS));
@@ -140,7 +106,6 @@ pub fn validate_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Check a manifest. The message names the rule it breaks.
 pub fn validate(manifest: &Manifest) -> Result<(), String> {
     let name = manifest.name.trim();
     if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
@@ -181,8 +146,6 @@ pub fn validate(manifest: &Manifest) -> Result<(), String> {
             return Err(format!("the tool {tool} is listed twice"));
         }
     }
-    // A read skips approval, so it must be a read by the vocabulary every
-    // other gate in Bridge uses. `slack_send_message` is never a read.
     if let Some(tool) = manifest.reads.iter().find(|tool| !is_app_read_tool(tool)) {
         return Err(format!("{tool} is not a read tool; list it as a write so it asks first"));
     }
@@ -195,15 +158,12 @@ pub fn validate(manifest: &Manifest) -> Result<(), String> {
     Ok(())
 }
 
-/// `sha256:` over the canonical JSON of the manifest with its tools sorted.
 pub fn content_hash(manifest: &Manifest) -> String {
     let value = serde_json::to_value(manifest.normalized()).unwrap_or_default();
     let canonical = crate::mcp_apps::canonical_json(&value);
     format!("sha256:{:x}", Sha256::digest(canonical.as_bytes()))
 }
 
-/// A kebab-case id from a name, at most 40 characters, `app` when nothing is
-/// left.
 fn slug(name: &str) -> String {
     let mut out = String::new();
     for c in name.chars().flat_map(char::to_lowercase) {
@@ -220,8 +180,6 @@ fn slug(name: &str) -> String {
     if out.is_empty() { "app".into() } else { out }
 }
 
-/// An id for a new app: its name's slug, numbered past any locked app,
-/// pending draft or built-in app that already has it.
 fn fresh_id(db: &Connection, name: &str) -> Result<String, BridgeError> {
     let base = slug(name);
     for n in 1..1000 {
@@ -245,8 +203,6 @@ fn prune_drafts(db: &Connection, now: DateTime<Utc>) -> Result<(), BridgeError> 
     Ok(())
 }
 
-/// Store a draft for the person to preview and lock. `app_id` names the app a
-/// new version is for; `None` starts a new app.
 pub fn create_draft(
     db: &Connection,
     app_id: Option<&str>,
@@ -329,7 +285,6 @@ fn latest(db: &Connection, app_id: &str) -> Result<Option<Version>, BridgeError>
     .transpose()
 }
 
-/// A locked version, as an opened app reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LockedVersion {
     pub app_id: String,
@@ -338,7 +293,6 @@ pub struct LockedVersion {
     pub content_hash: String,
 }
 
-/// The newest locked version of an app.
 pub fn latest_locked(db: &Connection, app_id: &str) -> Result<Option<LockedVersion>, BridgeError> {
     Ok(latest(db, app_id)?.map(|version| LockedVersion {
         app_id: version.app_id,
@@ -348,15 +302,12 @@ pub fn latest_locked(db: &Connection, app_id: &str) -> Result<Option<LockedVersi
     }))
 }
 
-/// The app's generation: minted at its first lock, gone when it is deleted,
-/// so a recreated id is a new generation. `None` when nothing is locked.
 pub fn generation(db: &Connection, app_id: &str) -> Result<Option<String>, BridgeError> {
     Ok(db
         .query_row("SELECT generation FROM personal_app_generations WHERE app_id=?1", [app_id], |row| row.get(0))
         .optional()?)
 }
 
-/// The locked version of an app with exactly this content hash.
 pub fn locked_with_hash(db: &Connection, app_id: &str, content_hash: &str) -> Result<Option<LockedVersion>, BridgeError> {
     let row = db
         .query_row(
@@ -371,12 +322,9 @@ pub fn locked_with_hash(db: &Connection, app_id: &str, content_hash: &str) -> Re
     .transpose()
 }
 
-/// What a draft can do that the locked version could not.
 fn widening(before: &Manifest, after: &Manifest) -> Option<LockPersonalAppResult> {
     let reads: BTreeSet<&String> = before.reads.iter().collect();
     let callable: BTreeSet<&String> = before.reads.iter().chain(&before.writes).collect();
-    // A tool that was a write and is now a read stops asking: that widens.
-    // A read that becomes a write starts asking: that narrows.
     let added_reads: Vec<String> = after.reads.iter().filter(|tool| !reads.contains(tool)).cloned().collect();
     let added_writes: Vec<String> = after.writes.iter().filter(|tool| !callable.contains(tool)).cloned().collect();
     let (from, to) = (before.identity(), after.identity());
@@ -385,21 +333,13 @@ fn widening(before: &Manifest, after: &Manifest) -> Option<LockPersonalAppResult
         .then_some(LockPersonalAppResult::Widens { added_reads, added_writes, target_changed, before: Some(from), after: Some(to), review: None })
 }
 
-/// A wider acceptance whose baseline moved, with no wider report left to show.
 pub const STALE_ACCEPTANCE: &str = "this app was locked again while you were reviewing; nothing was saved. Lock this version again to replace the newer one";
 
-/// Names one wider-access comparison: the app's generation, the locked
-/// baseline and the draft. Any newer lock, a delete or another draft changes
-/// it, so an acceptance of an older comparison never matches.
 fn review_id(generation: &str, baseline: &Version, candidate_hash: &str) -> String {
     let text = format!("{generation}\n{}\n{}\n{candidate_hash}", baseline.version, baseline.content_hash);
     format!("review:{:x}", Sha256::digest(text.as_bytes()))
 }
 
-/// Lock a draft the person previewed. See the module docs for the rules.
-/// `accepted` is the `review` of the wider-access report the person allowed;
-/// a wider version is stored only when it names the comparison made here, in
-/// the same transaction as the insert.
 pub fn lock(
     db: &Connection,
     draft_id: &str,
@@ -417,12 +357,10 @@ pub fn lock(
         )
         .optional()?;
     let Some((app_id, manifest, stored_hash)) = draft else {
-        // The prune above is kept: an expired draft is gone either way.
         transaction.commit()?;
         return Err(BridgeError::Invalid("this app draft no longer exists; ask for it again".into()));
     };
     let manifest = parse_manifest(&manifest)?;
-    // The draft must still be what was previewed, and still hash to itself.
     if expected_hash != stored_hash || content_hash(&manifest) != stored_hash {
         return Err(BridgeError::Invalid("this app changed after you previewed it; preview it again".into()));
     }
@@ -440,10 +378,6 @@ pub fn lock(
             Some(LockPersonalAppResult::Widens { added_reads, added_writes, target_changed, before, after, .. }) if accepted != Some(review.as_str()) => {
                 return Ok(LockPersonalAppResult::Widens { added_reads, added_writes, target_changed, before, after, review: Some(review) });
             }
-            // The person accepted a comparison against a version that is no
-            // longer the latest. This draft adds nothing to the one locked
-            // since, so there is no report to show, and the acceptance must
-            // not replace a version they never compared it with.
             None if accepted.is_some_and(|id| id != review) => {
                 return Err(BridgeError::Invalid(STALE_ACCEPTANCE.into()));
             }
@@ -476,17 +410,12 @@ pub fn lock(
     Ok(LockPersonalAppResult::Locked { app: version.summary() })
 }
 
-/// Every locked app: the ones that can be read, and the ones that cannot.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Catalogue {
-    /// The latest version of every readable app, most recently locked first.
     pub apps: Vec<PersonalAppSummary>,
-    /// Apps whose latest stored version does not parse, in the same order.
     pub unreadable: Vec<UnreadablePersonalApp>,
 }
 
-/// Every locked app's latest version. One that cannot be read is reported
-/// on its own and never hides the others.
 pub fn catalogue(db: &Connection) -> Result<Catalogue, BridgeError> {
     let mut statement = db.prepare(
         "SELECT v.app_id, v.version, v.manifest, v.content_hash, v.locked_at
@@ -503,7 +432,6 @@ pub fn catalogue(db: &Connection) -> Result<Catalogue, BridgeError> {
         match parse_manifest(&manifest) {
             Ok(manifest) => catalogue.apps.push(Version { app_id, version, manifest, content_hash, locked_at }.summary()),
             Err(error) => {
-                // The parser's position, never the stored content.
                 crate::diagnostics::record(&format!("personal apps: {app_id} v{version} was skipped: {error}"));
                 catalogue.unreadable.push(UnreadablePersonalApp { id: app_id, version, pinned: None });
             }
@@ -512,20 +440,15 @@ pub fn catalogue(db: &Connection) -> Result<Catalogue, BridgeError> {
     Ok(catalogue)
 }
 
-/// The latest version of every readable app, most recently locked first.
 pub fn list(db: &Connection) -> Result<Vec<PersonalAppSummary>, BridgeError> {
     Ok(catalogue(db)?.apps)
 }
 
-/// The latest version of one app, with its view.
 pub fn get(db: &Connection, app_id: &str) -> Result<PersonalApp, BridgeError> {
     let version = latest(db, app_id)?.ok_or_else(|| BridgeError::Invalid(format!("no personal app \"{app_id}\"")))?;
     Ok(PersonalApp { app: version.summary(), view_html: version.manifest.view_html })
 }
 
-/// Remove every version and draft of an app, its opens and pending writes,
-/// its generation, and whether it was on or pinned, so an app later made
-/// with the same id starts fresh. `true` when anything was removed.
 pub fn delete(db: &Connection, app_id: &str) -> Result<bool, BridgeError> {
     let transaction = db.unchecked_transaction()?;
     transaction.execute("DELETE FROM personal_app_generations WHERE app_id=?1", [app_id])?;
@@ -583,7 +506,6 @@ mod tests {
         }
     }
 
-    /// The report without its review id, for comparing what it lists.
     fn listed(result: LockPersonalAppResult) -> LockPersonalAppResult {
         match result {
             LockPersonalAppResult::Widens { added_reads, added_writes, target_changed, before, after, review } => {
@@ -703,7 +625,6 @@ mod tests {
         assert_eq!((app.id.as_str(), app.version), ("slack-dm", 1));
         assert_eq!(app.reads, vec!["slack_read_channel", "slack_search_users"], "stored sorted");
         assert_eq!(app.content_hash, content_hash(&manifest()));
-        // A second app with the same name gets its own id, never an edit.
         let LockPersonalAppResult::Locked { app: second } = locked(&db, None, &manifest(), false) else { panic!() };
         assert_eq!((second.id.as_str(), second.version), ("slack-dm-2", 1));
         let drafts: i64 = db.query_row("SELECT COUNT(*) FROM personal_app_drafts", [], |row| row.get(0)).unwrap();
@@ -748,7 +669,6 @@ mod tests {
         narrower.view_html = "<p>smaller</p>".into();
         let LockPersonalAppResult::Locked { app } = locked(&db, Some("slack-dm"), &narrower, false) else { panic!("locked") };
         assert_eq!(app.version, 2);
-        // A read moved to a write starts asking: also narrower.
         let mut asks = narrower.clone();
         asks.reads.clear();
         asks.writes.push("slack_search_users".into());
@@ -778,7 +698,6 @@ mod tests {
             }
         );
         assert_eq!(get(&db, "slack-dm").unwrap().app.version, 1, "nothing stored");
-        // The draft survives the report, so the person can allow it.
         let LockPersonalAppResult::Locked { app } = lock(&db, &draft.id, &draft.content_hash, review.as_deref(), now()).unwrap() else { panic!() };
         assert_eq!(app.version, 2);
 
@@ -792,12 +711,10 @@ mod tests {
         wider.writes.push("slack_add_reaction".into());
         let draft = create_draft(&db, Some("slack-dm"), &wider, now()).unwrap();
         let LockPersonalAppResult::Widens { review: Some(review), .. } = lock(&db, &draft.id, &draft.content_hash, None, now()).unwrap() else { panic!("widens") };
-        // An older client's bare acceptance, or a made-up id, stores nothing.
         for stale in [Some("review:00"), Some(""), None] {
             assert!(matches!(lock(&db, &draft.id, &draft.content_hash, stale, now()).unwrap(), LockPersonalAppResult::Widens { review: Some(again), .. } if again == review));
             assert_eq!(get(&db, "slack-dm").unwrap().app.version, 1);
         }
-        // Another draft of the same app has its own review.
         let mut other = wider.clone();
         other.view_html = "<p>other</p>".into();
         let second = create_draft(&db, Some("slack-dm"), &other, now()).unwrap();
@@ -811,19 +728,15 @@ mod tests {
         let mut v1 = manifest();
         v1.writes.clear();
         locked(&db, None, &v1, false);
-        // B asks to add a write; its review is opened and left waiting.
         let draft_b = create_draft(&db, Some("slack-dm"), &manifest(), now()).unwrap();
         let LockPersonalAppResult::Widens { review: Some(reviewed), .. } = lock(&db, &draft_b.id, &draft_b.content_hash, None, now()).unwrap() else { panic!("widens") };
-        // C locks the same tools with another view as v2.
         let mut c = manifest();
         c.view_html = "<p>C</p>".into();
         assert!(matches!(locked(&db, Some("slack-dm"), &c, true), LockPersonalAppResult::Locked { app } if app.version == 2));
-        // B no longer widens, but its acceptance names v1: nothing is stored.
         let refused = lock(&db, &draft_b.id, &draft_b.content_hash, Some(&reviewed), now()).unwrap_err();
         assert!(refused.to_string().contains(STALE_ACCEPTANCE), "{refused}");
         let kept = get(&db, "slack-dm").unwrap();
         assert_eq!((kept.app.version, kept.app.content_hash.as_str()), (2, content_hash(&c).as_str()), "C stays the latest");
-        // The draft survives, and a fresh Lock (no acceptance) is the person's choice.
         assert!(matches!(lock(&db, &draft_b.id, &draft_b.content_hash, None, now()).unwrap(), LockPersonalAppResult::Locked { app } if app.version == 3));
     }
 
@@ -833,32 +746,26 @@ mod tests {
         let mut v1 = manifest();
         v1.reads = vec!["slack_search_users".into()];
         locked(&db, None, &v1, false);
-        // B adds one write; its review is opened and left waiting.
         let mut b = v1.clone();
         b.writes.push("slack_update_message".into());
         let draft_b = create_draft(&db, Some("slack-dm"), &b, now()).unwrap();
         let LockPersonalAppResult::Widens { added_writes, review: Some(reviewed), .. } = lock(&db, &draft_b.id, &draft_b.content_hash, None, now()).unwrap() else { panic!("widens") };
         assert_eq!(added_writes, vec!["slack_update_message"]);
-        // C removes the send tool and locks silently: the baseline moved.
         let mut c = v1.clone();
         c.writes.clear();
         assert!(matches!(locked(&db, Some("slack-dm"), &c, false), LockPersonalAppResult::Locked { app } if app.version == 2));
-        // Accepting the old review stores nothing and reports both additions.
         let LockPersonalAppResult::Widens { added_writes, review: Some(fresh), .. } = lock(&db, &draft_b.id, &draft_b.content_hash, Some(&reviewed), now()).unwrap() else { panic!("the stale review must not lock") };
         assert_eq!(added_writes, vec!["slack_send_message", "slack_update_message"]);
         assert_ne!(fresh, reviewed);
         assert_eq!(get(&db, "slack-dm").unwrap().app.version, 2, "nothing stored");
         assert!(matches!(lock(&db, &draft_b.id, &draft_b.content_hash, Some(&fresh), now()).unwrap(), LockPersonalAppResult::Locked { app } if app.version == 3));
-        // An account-only change is a comparison of its own.
         let mut account = b.clone();
         account.account = Some("work".into());
         let draft = create_draft(&db, Some("slack-dm"), &account, now()).unwrap();
         let LockPersonalAppResult::Widens { target_changed: true, review: Some(target), .. } = lock(&db, &draft.id, &draft.content_hash, None, now()).unwrap() else { panic!("widens") };
         assert_ne!(target, fresh);
-        // A deleted app takes the draft and every review of it along.
         delete(&db, "slack-dm").unwrap();
         assert!(lock(&db, &draft.id, &draft.content_hash, Some(&target), now()).unwrap_err().to_string().contains("no longer exists"));
-        // The same content under the recreated id is a new generation.
         locked(&db, Some("slack-dm"), &v1, false);
         let again = create_draft(&db, Some("slack-dm"), &b, now()).unwrap();
         assert!(matches!(lock(&db, &again.id, &again.content_hash, Some(&reviewed), now()).unwrap(), LockPersonalAppResult::Widens { review: Some(id), .. } if id != reviewed));
@@ -977,7 +884,6 @@ mod tests {
         let db = db();
         let draft = create_draft(&db, None, &manifest(), now()).unwrap();
         assert!(lock(&db, &draft.id, "sha256:other", None, now()).unwrap_err().to_string().contains("previewed"));
-        // Content edited under the draft no longer hashes to its own hash.
         let mut edited = draft.manifest.clone();
         edited.writes.push("slack_delete_message".into());
         db.execute("UPDATE personal_app_drafts SET manifest=?1 WHERE id=?2", params![serde_json::to_string(&edited).unwrap(), draft.id]).unwrap();

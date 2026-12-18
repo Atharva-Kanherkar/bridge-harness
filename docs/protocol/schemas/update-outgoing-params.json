@@ -5,11 +5,9 @@
   "properties": {
     "applyFixes": {
       "default": false,
-      "description": "Apply every fixable style rule to the body.",
       "type": "boolean"
     },
     "attachments": {
-      "description": "Replace the attached images with these local paths (the card sends the list minus one to remove an image).",
       "items": {
         "type": "string"
       },
@@ -19,7 +17,6 @@
       ]
     },
     "body": {
-      "description": "The new body; omitted keeps the current one (for a Fix alone).",
       "type": [
         "string",
         "null"
@@ -29,7 +26,6 @@
       "type": "string"
     },
     "revision": {
-      "description": "The revision the editor saw. A stale one is refused.",
       "format": "uint32",
       "minimum": 0.0,
       "type": "integer"

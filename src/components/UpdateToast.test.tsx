@@ -53,7 +53,6 @@ describe("UpdateToast", () => {
   });
 
   it("installs, and shows the error line with a retry on failure", async () => {
-    // A packaged build: development builds show a note instead of the button.
     development.build = false;
     const onInstall = vi.fn().mockRejectedValueOnce(new Error("network")).mockResolvedValueOnce(undefined);
     await mount(<UpdateToast update={update} onInstall={onInstall} onDismiss={() => undefined} />);

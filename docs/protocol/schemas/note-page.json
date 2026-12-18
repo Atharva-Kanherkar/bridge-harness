@@ -3,20 +3,17 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "Note": {
-      "description": "One page in a list: everything but the full body.",
       "properties": {
         "createdAt": {
           "type": "string"
         },
         "createdBy": {
-          "description": "`person`, `file-import`, `agent:<harness>:<sessionId>`, or `model:<pass>:<model>`.",
           "type": "string"
         },
         "id": {
           "type": "string"
         },
         "kind": {
-          "description": "`note`, `idea`, `task`, `question`, or `database`.",
           "type": "string"
         },
         "lastActor": {
@@ -29,37 +26,31 @@
           ]
         },
         "path": {
-          "description": "The Markdown file this page is mirrored to.",
           "type": [
             "string",
             "null"
           ]
         },
         "preview": {
-          "description": "The first few hundred characters of the body.",
           "type": "string"
         },
         "seq": {
-          "description": "The page's latest change number; a save sends it back as `baseSeq`.",
           "format": "int64",
           "type": "integer"
         },
         "sessionIds": {
-          "description": "Chats started from this page.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "sourceExcerpt": {
-          "description": "For a task: the verbatim span of its parent page it came from.",
           "type": [
             "string",
             "null"
           ]
         },
         "sourceId": {
-          "description": "Set on a note split out of another note's structured view.",
           "type": [
             "string",
             "null"
@@ -69,7 +60,6 @@
           "type": "string"
         },
         "state": {
-          "description": "`inbox`, `open`, `doing`, `done`, or `archived`.",
           "type": "string"
         },
         "tags": {
@@ -88,7 +78,6 @@
           "type": "string"
         },
         "workspaceId": {
-          "description": "The linked project, if the person chose one.",
           "type": [
             "string",
             "null"
@@ -112,7 +101,6 @@
       "type": "object"
     },
     "NoteBacklink": {
-      "description": "One live page linking to a page, with its quoting line.",
       "properties": {
         "excerpt": {
           "type": "string"
@@ -140,7 +128,6 @@
       "type": "object"
     },
     "NoteDatabase": {
-      "description": "A database: its properties in order and its views in order.",
       "properties": {
         "id": {
           "type": "string"
@@ -152,7 +139,6 @@
           "type": "array"
         },
         "scope": {
-          "description": "`children` (its rows are its child pages) or `space` (every page).",
           "type": "string"
         },
         "views": {
@@ -171,7 +157,6 @@
       "type": "object"
     },
     "NoteDatabaseView": {
-      "description": "One saved view of a database.",
       "properties": {
         "dateProperty": {
           "type": [
@@ -179,9 +164,7 @@
             "null"
           ]
         },
-        "filter": {
-          "description": "The filter tree: `{and: [...]}`, `{or: [...]}` or `{property, op, value?}`."
-        },
+        "filter": true,
         "groupBy": {
           "anyOf": [
             {
@@ -215,7 +198,6 @@
           "type": "array"
         },
         "type": {
-          "description": "`table`, `board`, `calendar` or `list`.",
           "type": "string"
         }
       },
@@ -231,7 +213,6 @@
       "additionalProperties": false,
       "properties": {
         "dateBucket": {
-          "description": "Dates only: `day`, `week` or `month`.",
           "type": [
             "string",
             "null"
@@ -247,28 +228,23 @@
       "type": "object"
     },
     "NoteNotice": {
-      "description": "Something about a page's file the importer could not apply, kept so the page can say so: today, a frontmatter value its property cannot read.",
       "properties": {
         "createdAt": {
           "type": "string"
         },
         "expected": {
-          "description": "The property's type, which the text did not read as.",
           "type": "string"
         },
         "kind": {
-          "description": "`unreadableValue`.",
           "type": "string"
         },
         "propertyId": {
           "type": "string"
         },
         "raw": {
-          "description": "The text after the key, as the file had it.",
           "type": "string"
         },
         "seq": {
-          "description": "The page's `seq` when the notice was recorded.",
           "format": "int64",
           "type": "integer"
         }
@@ -284,7 +260,6 @@
       "type": "object"
     },
     "NoteOption": {
-      "description": "One choice of a select, multi-select or status property.",
       "properties": {
         "color": {
           "type": [
@@ -293,7 +268,6 @@
           ]
         },
         "group": {
-          "description": "Status only: `todo`, `inProgress` or `done`.",
           "type": [
             "string",
             "null"
@@ -313,10 +287,8 @@
       "type": "object"
     },
     "NoteProperty": {
-      "description": "One column of a database.",
       "properties": {
         "dateFormat": {
-          "description": "Dates only: `date` or `datetime`.",
           "type": [
             "string",
             "null"
@@ -349,7 +321,6 @@
           ]
         },
         "type": {
-          "description": "`text`, `number`, `select`, `multiSelect`, `date`, `checkbox`, `url`, `relation` or `status`.",
           "type": "string"
         }
       },
@@ -362,7 +333,6 @@
       "type": "object"
     },
     "NoteRelation": {
-      "description": "The database a relation property points at.",
       "properties": {
         "databaseId": {
           "type": "string"
@@ -377,11 +347,9 @@
       "additionalProperties": false,
       "properties": {
         "direction": {
-          "description": "`asc` or `desc`.",
           "type": "string"
         },
         "property": {
-          "description": "A property id or a system property (`title`, `kind`, `state`, …).",
           "type": "string"
         }
       },
@@ -393,7 +361,6 @@
     },
     "NoteViewProperty": {
       "additionalProperties": false,
-      "description": "How a view shows one property.",
       "properties": {
         "id": {
           "type": "string"
@@ -416,7 +383,6 @@
       "type": "object"
     },
     "StructuredItem": {
-      "description": "One item the Structure pass found, quoting the note.",
       "properties": {
         "excerpt": {
           "type": "string"
@@ -436,7 +402,6 @@
       "type": "object"
     },
     "StructuredView": {
-      "description": "The opt-in second view of a note. Never replaces the body.",
       "properties": {
         "createdAt": {
           "type": "string"
@@ -463,7 +428,6 @@
           ]
         },
         "stale": {
-          "description": "The body changed after this view was built.",
           "type": "boolean"
         },
         "summary": {
@@ -479,7 +443,6 @@
           "type": "string"
         },
         "workspaceId": {
-          "description": "A suggested project; `None` when nothing fit or none was listed.",
           "type": [
             "string",
             "null"
@@ -498,7 +461,6 @@
       "type": "object"
     }
   },
-  "description": "A page with its full body, its structured view and its tasks.",
   "properties": {
     "backlinks": {
       "items": {
@@ -514,25 +476,21 @@
         {
           "type": "null"
         }
-      ],
-      "description": "On a database page: its scope, properties and views."
+      ]
     },
     "databaseId": {
-      "description": "On a row of a database: the database it belongs to.",
       "type": [
         "string",
         "null"
       ]
     },
     "markdown": {
-      "description": "Your words, as Bridge Markdown.",
       "type": "string"
     },
     "note": {
       "$ref": "#/definitions/Note"
     },
     "notices": {
-      "description": "On a row: lines of its file the importer could not set, newest first.",
       "items": {
         "$ref": "#/definitions/NoteNotice"
       },
@@ -560,7 +518,6 @@
     },
     "values": {
       "additionalProperties": true,
-      "description": "On a row: its cells by property id.",
       "type": [
         "object",
         "null"

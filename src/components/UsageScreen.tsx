@@ -38,27 +38,13 @@ import {
 } from "../usageReport";
 import { useResetOnChange } from "../useResetOnChange";
 
-// The usage destination: what Bridge's harnesses processed and what it would
-// have cost at API rates, over a window, by harness and model. Every figure
-// traces to a ledger row or an imported transcript observation; the honesty
-// rules are in testing/feat-usage-frontend.md and the notes below say when a
-// number is partial, estimated, or de-duplicated.
-
 const TABLE_HEAD = "text-left text-meta font-medium text-muted-foreground";
 const NUM = "text-right tabular-nums";
 
-/// Upper bound on bounded scan batches per auto-scan. Opening Usage must not
-/// fire an open-ended series of IPC round trips on a huge history; hitting
-/// the cap surfaces as a partial total and Scan history resumes the cursors.
 const MAX_SCAN_PASSES = 25;
 
-/// A clean automatic scan this recent is reused when Usage reopens. Each scan
-/// stats every transcript and rewrites the source cursors, so rescanning on
-/// every visit is the slow part. Refresh and Scan history always scan.
 const AUTO_SCAN_FRESH_MS = 5 * 60_000;
 
-// Kept across visits so reopening Usage draws the last figures at once and
-// the refetch updates them in place.
 const summaryCache = new Map<string, UsageSummaryResult>();
 let cachedSources: UsageHistorySource[] = [];
 let lastAutoScanAt = 0;
@@ -79,7 +65,6 @@ const TABS: readonly { value: UsageTab; label: string }[] = [{ value: "usage", l
 
 const LAYOUT_LABELS: Record<UsageLayout, string> = { ledger: "Ledger", strips: "Strips", flow: "Flow", mosaic: "Mosaic", calendar: "Calendar" };
 
-/** The five switchable presentations. */
 const LAYOUTS: Record<UsageLayout, (props: UsageLayoutProps) => React.ReactNode> = {
   ledger: UsageLedger,
   strips: UsageStrips,
@@ -115,8 +100,6 @@ function relativeStamp(iso: string | null | undefined): string {
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-/** What a budget the organization set for the person, a team of theirs or
- *  the organization says once it reaches 80%: one quiet sentence. */
 export function budgetNotice(budget: TeamBudget): string {
   const month = MONTHS[Number(budget.month.slice(5, 7)) - 1] ?? budget.month;
   const used = budget.state === "over" ? "all of" : `${budget.percent}% of`;
@@ -133,14 +116,10 @@ export function UsageScreen({ onError, onOpenMeter, insightRequest }: { onError:
   const [preferences, setPreferences] = useState<UsagePreferences>(() => readUsagePreferences());
   const [refreshTick, setRefreshTick] = useState(0);
   const [summaryTick, setSummaryTick] = useState(0);
-  // A refresh re-anchors the window on the clock, so its tick is a key here.
   // oxlint-disable-next-line react-hooks/exhaustive-deps -- refreshTick re-reads the clock inside makeUsageWindow
   const window_ = useMemo(() => makeUsageWindow(preferences.windowDays), [preferences.windowDays, refreshTick]);
   const periods = useMemo(() => enumeratePeriods(window_), [window_]);
   const key = summaryKey(preferences);
-  // The figures on screen and the window they were fetched for. A cached
-  // window draws at once; another window keeps its figures dimmed until its
-  // own summary lands.
   const [shown, setShown] = useState<{ key: string; summary: UsageSummaryResult } | null>(() => {
     const cached = summaryCache.get(key);
     return cached ? { key, summary: cached } : null;
@@ -150,7 +129,6 @@ export function UsageScreen({ onError, onOpenMeter, insightRequest }: { onError:
   const [sources, setSources] = useState<UsageHistorySource[]>(cachedSources);
   const [overrides, setOverrides] = useState<UsagePriceOverride[]>([]);
   const [tab, setTab] = useState<UsageTab>(insightRequest ? "insights" : "usage");
-  // A `bridge://insights/...` link opens the Insights tab on its panel, once per link.
   const [linkSeen, setLinkSeen] = useState(insightRequest?.nonce);
   if (insightRequest && insightRequest.nonce !== linkSeen) {
     setLinkSeen(insightRequest.nonce);
@@ -171,8 +149,6 @@ export function UsageScreen({ onError, onOpenMeter, insightRequest }: { onError:
 
   const loadSummary = () => setSummaryTick(tick => tick + 1);
 
-  // A new window or key shows what the cache holds for it, marked loading,
-  // before it paints.
   useResetOnChange([window_, key, preferences.includeImported, summaryTick, onError], () => {
     setLoading(true);
     const cached = summaryCache.get(key);
@@ -201,8 +177,6 @@ export function UsageScreen({ onError, onOpenMeter, insightRequest }: { onError:
     bridgeApi.listUsagePriceOverrides().then(setOverrides).catch(() => undefined);
   }, []);
 
-  // A managed person's organization also records their agent work; its
-  // console shows them that record. No address, or no status, means no link.
   const [myUsageUrl, setMyUsageUrl] = useState<string | null>(null);
   const [budget, setBudget] = useState<TeamBudget | null>(null);
   useEffect(() => {
@@ -220,7 +194,6 @@ export function UsageScreen({ onError, onOpenMeter, insightRequest }: { onError:
   useEffect(() => {
     let cancelled = false;
     const scanNow = preferences.includeImported && (refreshTick > 0 || autoScanDue());
-    // Whether a scan is due reads the clock and storage, so it is decided here.
     // oxlint-disable-next-line react/set-state-in-effect -- the scan decision reads the clock, which render must not
     setScanning(scanNow);
     setScanFailed(false);
@@ -239,11 +212,6 @@ export function UsageScreen({ onError, onOpenMeter, insightRequest }: { onError:
         let passes = 0;
         const cursors = new Map<string, string | null>();
         const warnings = new Set<string>();
-        // Each call is bounded. A partial source is excluded by the summary
-        // until its last batch, so one successful call is not a finished scan.
-        // Passes are capped: opening Usage must not fire an open-ended series
-        // of IPC round trips on a huge history. Hitting the cap is a partial
-        // total, and Scan history resumes from the cursors.
         do {
           passes += 1;
           if (passes > MAX_SCAN_PASSES) {
@@ -352,10 +320,6 @@ export function UsageScreen({ onError, onOpenMeter, insightRequest }: { onError:
       {myUsageUrl && <AlertAction><Button variant="ghost" onClick={() => { void openInSystemBrowser(myUsageUrl); }}>Open My usage</Button></AlertAction>}
     </Alert>}
 
-    {/* The column these layouts sit in is the window minus the sidebar, and
-        zoom shrinks it further, so their grids break on this container's
-        width. Viewport breakpoints put five columns in room for two. On this
-        screen Codex is page ink, the way its mark is. */}
     <div className="@container/usage pt-8 [--chart-codex:var(--foreground)]">
       {tab === "time" ? <UsageScreenTime onError={onError} refreshKey={refreshTick} /> : tab === "insights" ? <div className="space-y-9"><OrgInsights managedOrgId={managedOrgOf(myUsageUrl)} request={insightRequest} onError={onError} /><UsageInsights windowDays={preferences.windowDays} onError={onError} /></div> : <>
         {providerUsage.overviews?.providers.filter(snapshot => !snapshot.accountId).map(snapshot =>
@@ -442,7 +406,6 @@ export function UsageScreen({ onError, onOpenMeter, insightRequest }: { onError:
   </AppScreen>;
 }
 
-/** A section kept one press away: it opens under its own hairline row. */
 function Disclosure({ id, title, detail, action, children }: { id: string; title: string; detail: string; action?: ReactNode; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   return <section aria-label={title} className={cn("border-b border-foreground/8", open && "pb-5")}>
@@ -458,7 +421,6 @@ function Disclosure({ id, title, detail, action, children }: { id: string; title
   </section>;
 }
 
-/** Model and period tables: the non-visual equivalent of every chart on the screen. */
 function BreakdownTables({ report, window: window_ }: { report: UsageReport; window: UsageWindow }) {
   const [breakdown, setBreakdown] = useState<Breakdown>("model");
   return <>
@@ -485,7 +447,6 @@ function BreakdownTables({ report, window: window_ }: { report: UsageReport; win
       </tr></thead>
       <tbody>
         {report.periods.every(period => period.tokens === 0 && period.costMicrousd === 0) && <tr><td colSpan={report.harnesses.length + 3} className="py-6 text-center text-meta text-muted-foreground">No activity in this window.</td></tr>}
-        {/* Newest first: a 90-period window puts the interesting end at the top. */}
         {[...report.periods].reverse().filter(period => period.tokens > 0 || period.costMicrousd > 0).map(period => <tr key={period.period} className="border-t border-foreground/8">
           <td className="py-2 tabular-nums text-foreground">{formatPeriodLabel(period.period, window_.resolution, window_.timeZone)}</td>
           {report.harnesses.map(entry => <td key={entry.harness} className={cn("py-2 text-muted-foreground", NUM)}>{formatUsd(period.costByHarness[entry.harness] ?? 0)}</td>)}
@@ -511,8 +472,6 @@ function PriceSection({ report, summary, overrides, refreshing, onRefreshRates, 
   const [draft, setDraft] = useState<PriceDraft>({ input: "", output: "", cacheRead: "", cacheWrite: "" });
   const [invalid, setInvalid] = useState(false);
 
-  // Every model that showed up in the window plus every override: you edit
-  // against models you have really used, not a catalog.
   const rows = useMemo(() => {
     const seen = new Map<string, string | null>();
     for (const model of report.models) if (!seen.has(model.model)) seen.set(model.model, model.harness);
@@ -538,7 +497,6 @@ function PriceSection({ report, summary, overrides, refreshing, onRefreshRates, 
 
   const field = (key: keyof PriceDraft, label: string) => <Input size="sm" mono aria-label={label} inputMode="decimal" value={draft[key]} onChange={event => setDraft(current => ({ ...current, [key]: event.target.value }))} />;
 
-  // Collapsed by default: prices are a setting you visit, not a figure you read.
   return <Disclosure id="usage-model-prices" title="Model prices"
     detail={`${formatCount(rows.length)} ${rows.length === 1 ? "model" : "models"} in this window · snapshot ${summary.pricing.snapshotDate}${summary.pricing.overrides > 0 ? ` · ${formatCount(summary.pricing.overrides)} overrides` : ""}`}
     action={<Button variant="ghost" size="icon" onClick={onRefreshRates} disabled={refreshing} loading={refreshing} aria-label="Refresh rates" tooltip={`Refresh rates from ${summary.pricing.source}`}><RefreshCw aria-hidden="true" /></Button>}>

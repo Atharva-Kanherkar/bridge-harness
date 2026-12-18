@@ -10,14 +10,11 @@ import { StageBar } from "./TrailParts";
 import { RowButton } from "@/components/ui/row";
 import { Input } from "@/components/ui/input";
 
-/** Put a chat or a note on an open trail, or start a new trail from it. */
 export function AddToTrailDialog({ member, title: subjectTitle, workspaceId, trails, onDone, onClose }: {
   member: TrailMemberRef;
   title: string;
-  /** The new trail's project, when one is started here. */
   workspaceId?: string | null;
   trails: TrailSummary[];
-  /** After it went on: re-read the trails. */
   onDone: () => void;
   onClose: () => void;
 }) {
@@ -36,7 +33,6 @@ export function AddToTrailDialog({ member, title: subjectTitle, workspaceId, tra
 
   function create(event: FormEvent) {
     event.preventDefault();
-    // A chat goes on as the trail is made; a note right after it.
     if (title.trim()) void run(async () => {
       const created = await bridgeApi.createTrail(title.trim(), workspaceId ?? null, member.kind === "session" ? member.ref : null);
       if (member.kind !== "session") await bridgeApi.addTrailMember(created.trail.id, member);

@@ -1,7 +1,3 @@
-// What a database cell shows, which columns a table view draws and how wide,
-// and what a retype keeps. Pure, so every view type (#890's board, calendar
-// and list too) draws a value the same way.
-
 import type { Note, NoteDatabase, NoteDatabaseView, NoteProperty, NoteViewInput, NoteViewProperty } from "../../../types";
 
 export const PROPERTY_TYPES = ["text", "number", "select", "multiSelect", "status", "date", "checkbox", "url", "relation"] as const;
@@ -13,15 +9,12 @@ export const TYPE_LABELS: Record<string, string> = {
 };
 export const STATUS_GROUPS: [string, string][] = [["todo", "To do"], ["inProgress", "In progress"], ["done", "Done"]];
 
-/** The page fields a view can show as columns. Only those a view lists appear. */
 export const SYSTEM_COLUMNS = ["project", "chats", "created", "updated"] as const;
 
 export interface Column {
-  /** A property id, `title`, or a system column id. */
   id: string;
   name: string;
   type: string;
-  /** The schema property; absent for `title` and system columns. */
   property?: NoteProperty;
   width: number;
   visible: boolean;
@@ -33,11 +26,8 @@ const DEFAULT_WIDTHS: Record<string, number> = { title: 280, text: 200, url: 200
 
 export const clampWidth = (width: number) => Math.round(Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, width)));
 export const defaultWidth = (type: string) => DEFAULT_WIDTHS[type] ?? 160;
-/** A width dragged `delta` px from `start`, inside the bounds. */
 export const nextWidth = (start: number, delta: number) => clampWidth(start + delta);
 
-/** The table's columns: `title`, then the view's entries in their order, then
- *  every schema property the view does not list, in schema order. */
 export function columnsOf(database: NoteDatabase, view: NoteDatabaseView | undefined): Column[] {
   const schema = [...database.properties].sort((a, b) => a.order - b.order);
   const byId = new Map(schema.map(property => [property.id, property]));
@@ -61,7 +51,6 @@ export function columnsOf(database: NoteDatabase, view: NoteDatabaseView | undef
   return columns;
 }
 
-/** A column's value on a row: a cell, or the page field a system column shows. */
 export function cellValue(column: Pick<Column, "id" | "property">, note: Note, values: Record<string, unknown>): unknown {
   if (column.property) return values[column.id];
   switch (column.id) {
@@ -77,10 +66,8 @@ export function cellValue(column: Pick<Column, "id" | "property">, note: Note, v
 }
 
 export interface FormatContext {
-  /** A related row's title, when the view knows it. */
   rowTitle?: (id: string) => string | null | undefined;
   workspaceTitle?: (id: string) => string | undefined;
-  /** For tests; the device's zone otherwise. */
   timeZone?: string;
 }
 
@@ -88,8 +75,6 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const numberFormat = new Intl.NumberFormat("en-US", { maximumFractionDigits: 6 });
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
-/** A stored date or datetime as the page reads it: "Nov 12, 2026", plus
- *  ", 3:30 PM" in the device's zone for a datetime. */
 export function formatDate(raw: string, timeZone?: string): string {
   if (DAY.test(raw)) {
     const time = Date.parse(`${raw}T00:00:00Z`);
@@ -101,7 +86,6 @@ export function formatDate(raw: string, timeZone?: string): string {
 
 const optionName = (property: NoteProperty | undefined, id: unknown) => typeof id === "string" ? property?.options?.find(option => option.id === id)?.name ?? "" : "";
 
-/** The text a cell shows; `""` when it is empty. */
 export function formatValue(column: Pick<Column, "type" | "property">, value: unknown, context: FormatContext = {}): string {
   if (column.type === "checkbox") return value === true ? "Yes" : "No";
   if (value === null || value === undefined) return "";
@@ -135,7 +119,6 @@ export function formatValue(column: Pick<Column, "type" | "property">, value: un
   }
 }
 
-/** What a retype keeps, as the core converts (#887). */
 export function retypeNote(from: string, to: string): string {
   if (from === to) return "Keeps every value.";
   const pair = `${from}>${to}`;
@@ -146,7 +129,6 @@ export function retypeNote(from: string, to: string): string {
   return "Clears every value.";
 }
 
-/** A saved view as the input that saves it again, every field kept. */
 export function viewInputOf(view: NoteDatabaseView): NoteViewInput {
   return {
     id: view.id, name: view.name, type: view.type, order: view.order,
@@ -155,9 +137,6 @@ export function viewInputOf(view: NoteDatabaseView): NoteViewInput {
   };
 }
 
-/** The view's column entries with one column changed: every column in its
- *  current order, so the saved order is the order shown. A column the view
- *  does not have yet (a system column being shown) goes last. */
 export function withColumn(columns: Column[], id: string, change: Partial<NoteViewProperty>): NoteViewProperty[] {
   const entries = columns.map(column => ({ id: column.id, visible: column.visible, width: column.width }));
   if (!entries.some(entry => entry.id === id)) entries.push({ id, visible: true, width: defaultWidth(id) });

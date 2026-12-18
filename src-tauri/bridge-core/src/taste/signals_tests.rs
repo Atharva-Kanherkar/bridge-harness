@@ -32,8 +32,6 @@ fn draft(path: &str, title: &str, body: &str) -> DraftFinding {
     }
 }
 
-/// A drafted review of `Octo/Repo#number` at `sha` by Claude, with the given
-/// findings; returns the job and the finding ids in path order.
 fn drafted(db: &Connection, number: u64, sha: &str, findings: Vec<DraftFinding>, fixed: Vec<String>) -> (String, Vec<String>) {
     let new = NewJob {
         workspace_id: "w1".into(),
@@ -186,8 +184,6 @@ fn upgrading_pre_taste_reviews_backfills_signals_before_reopening() {
     db.execute("UPDATE review_findings SET decision='kept', decided_at='2026-11-20T00:00:00Z', fixed_in_sha='sha9' WHERE id=?1", params![ids[0]]).unwrap();
     db.execute("UPDATE review_findings SET decision='edited', edited_body='better' WHERE id=?1", params![ids[1]]).unwrap();
     db.execute("UPDATE review_findings SET decision='dropped' WHERE id=?1", params![ids[2]]).unwrap();
-    // Restore the pre-taste shape, including the absent columns from schema 107.
-    // Empty databases never exercised finding_facts during migration 106.
     db.execute_batch(
         "DROP TABLE taste_signals;
          ALTER TABLE review_findings DROP COLUMN category;
@@ -217,7 +213,6 @@ fn upgrading_pre_taste_reviews_backfills_signals_before_reopening() {
 fn backfill_copies_what_was_decided_before_the_log_once() {
     let (_scratch, db) = open();
     let (job, ids) = drafted(&db, 11, "sha1", vec![draft("src/a.rs", "t1", "b"), draft("src/b.rs", "t2", "b")], vec![]);
-    // Decisions as they were stored before the log existed.
     db.execute("UPDATE review_findings SET decision='kept', decided_at='2026-11-20T00:00:00Z' WHERE id=?1", params![ids[0]]).unwrap();
     db.execute("UPDATE review_findings SET decision='edited', edited_body='better' WHERE id=?1", params![ids[1]]).unwrap();
     db.execute("UPDATE review_findings SET fixed_in_sha='sha9' WHERE id=?1", params![ids[0]]).unwrap();
@@ -229,7 +224,6 @@ fn backfill_copies_what_was_decided_before_the_log_once() {
     let fixed = history(&db, SOURCE_REVIEW_FIXED, &ids[0]).unwrap();
     assert_eq!(fixed[0].detail, Some(serde_json::json!({"fixedInSha": "sha9"})));
     assert_eq!(history(&db, SOURCE_REVIEW_DECISION, &ids[1]).unwrap()[0].edited_body.as_deref(), Some("better"));
-    // A live decision after the backfill is not a duplicate.
     decide(&db, &job, &[(&ids[0], ReviewFindingDecision::Kept, None)]).unwrap();
     assert_eq!(history(&db, SOURCE_REVIEW_DECISION, &ids[0]).unwrap().len(), 1);
 }
@@ -285,7 +279,7 @@ fn permission_decisions_are_allowed_or_declined_in_the_chats_scope() {
         )
         .unwrap();
     }
-    drafted(&db, 14, "sha1", vec![], vec![]); // names w1's repository
+    drafted(&db, 14, "sha1", vec![], vec![]);
     chat(&db, "reviewed", Some("w1"));
     chat(&db, "unreviewed", Some("w2"));
     chat(&db, "direct", None);
@@ -364,8 +358,6 @@ fn a_person_declining_a_tool_request_in_a_chat_is_logged() {
         event.data = serde_json::json!({"requestId": 1, "tool_name": "Bash", "tool_input": {"command": "git push --force"}});
         crate::store::session_event(&db, "chat", &event, &serde_json::json!({"adapter": "codex"})).unwrap().sequence
     };
-    // No harness is running to receive the answer; the decision is still the
-    // person's, and it is logged when it is claimed.
     if let Err(error) = crate::api::resolve_approval(&core, "chat", sequence, "decline", None) {
         eprintln!("no harness to answer, as expected: {error}");
     }

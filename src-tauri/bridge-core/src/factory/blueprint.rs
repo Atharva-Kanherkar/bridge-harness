@@ -1,13 +1,3 @@
-//! Strict parsing of what agents propose: prototype takes and Blueprints.
-//!
-//! An agent's reply crosses into the Factory only as one fenced JSON block
-//! whose info string is exactly [`PROTOTYPE_FENCE`] or [`BLUEPRINT_FENCE`].
-//! Prose around the block is ignored. The JSON is parsed into structs that
-//! refuse unknown fields at every level, then validated: task keys, the
-//! dependency graph (closed and acyclic), sizes. A document that passes is
-//! re-serialized as canonical JSON and pinned by its SHA-256, so the hash
-//! does not depend on the agent's key order or whitespace.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use bridge_protocol::messages::MAX_FACTORY_TITLE_CHARS;
@@ -18,9 +8,7 @@ use super::machine::RiskClass;
 
 pub const PROTOTYPE_FENCE: &str = "bridge-factory-prototype";
 pub const BLUEPRINT_FENCE: &str = "bridge-factory-blueprint";
-/// The only document version this build understands.
 pub const DOCUMENT_VERSION: u32 = 1;
-/// The largest block body, in bytes, before any JSON parsing.
 pub const MAX_BLOCK_BYTES: usize = 256 * 1024;
 pub const MAX_TASKS: usize = 200;
 pub const MAX_KEY_CHARS: usize = 64;
@@ -62,8 +50,6 @@ pub struct BlueprintTask {
     pub title: String,
     #[serde(default)]
     pub description: String,
-    /// `owner/name` when the task belongs to a repository other than the
-    /// run's project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
     pub risk: RiskClass,
@@ -73,7 +59,6 @@ pub struct BlueprintTask {
     pub acceptance: Vec<String>,
 }
 
-/// A validated document with its canonical form and pin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pinned<T> {
     pub document: T,
@@ -166,11 +151,10 @@ impl From<BlueprintError> for crate::BridgeError {
     }
 }
 
-/// The body of the one block in `text` whose info string is exactly `fence`.
 pub fn extract_block<'a>(text: &'a str, fence: &'static str) -> Result<&'a str, BlueprintError> {
     let mut found: Vec<&str> = Vec::new();
     let mut offset = 0usize;
-    let mut open: Option<(char, usize, bool, usize)> = None; // marker, run length, ours, body start
+    let mut open: Option<(char, usize, bool, usize)> = None;
     for line in text.split_inclusive('\n') {
         let line_start = offset;
         offset += line.len();
@@ -190,7 +174,6 @@ pub fn extract_block<'a>(text: &'a str, fence: &'static str) -> Result<&'a str, 
         let rest = &trimmed[run..];
         match open {
             None => {
-                // A backtick fence's info string may not contain a backtick.
                 if marker == '`' && rest.contains('`') {
                     continue;
                 }
@@ -257,7 +240,6 @@ fn check_version(version: u32) -> Result<(), BlueprintError> {
     Ok(())
 }
 
-/// True for 1 to 64 characters of `[a-z0-9_-]`, starting with `[a-z0-9]`.
 pub fn is_valid_key(key: &str) -> bool {
     let mut chars = key.chars();
     let Some(first) = chars.next() else {
@@ -268,8 +250,6 @@ pub fn is_valid_key(key: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
-/// `owner/name`. Each part starts with a letter or digit, so a value can never
-/// read as a command-line flag, and the name never ends in `.git`.
 pub fn is_valid_repo(repo: &str) -> bool {
     let mut parts = repo.split('/');
     let valid_part = |part: Option<&str>| {
@@ -345,11 +325,7 @@ pub fn validate_blueprint(blueprint: &Blueprint) -> Result<(), BlueprintError> {
     Ok(())
 }
 
-/// A dependency cycle among `tasks`, if any, as the keys on it starting from
-/// the smallest. Dependencies must already be known keys.
 pub fn find_cycle(tasks: &[BlueprintTask]) -> Option<Vec<String>> {
-    // Kahn's algorithm: whatever never reaches in-degree zero is on or behind
-    // a cycle.
     let mut remaining: BTreeMap<&str, usize> = tasks.iter().map(|task| (task.key.as_str(), task.depends_on.len())).collect();
     let mut dependents: HashMap<&str, Vec<&str>> = HashMap::new();
     for task in tasks {
@@ -372,8 +348,6 @@ pub fn find_cycle(tasks: &[BlueprintTask]) -> Option<Vec<String>> {
     if remaining.is_empty() {
         return None;
     }
-    // Walk dependencies from the smallest stuck key until a key repeats.
-    // Every stuck key has a stuck dependency, so the walk cannot escape.
     let by_key: HashMap<&str, &BlueprintTask> = tasks.iter().map(|task| (task.key.as_str(), task)).collect();
     let start = *remaining.keys().next()?;
     let mut path: Vec<&str> = vec![start];
@@ -398,26 +372,22 @@ fn pin<T: Serialize>(document: T) -> Result<Pinned<T>, BlueprintError> {
     Ok(Pinned { document, canonical_json, sha256 })
 }
 
-/// Parse and validate a prototype take's JSON (no fence).
 pub fn prototype_from_json(json: &str) -> Result<Pinned<PrototypeTake>, BlueprintError> {
     let take: PrototypeTake = parse_json(json)?;
     validate_prototype(&take)?;
     pin(take)
 }
 
-/// Parse and validate a Blueprint's JSON (no fence).
 pub fn blueprint_from_json(json: &str) -> Result<Pinned<Blueprint>, BlueprintError> {
     let blueprint: Blueprint = parse_json(json)?;
     validate_blueprint(&blueprint)?;
     pin(blueprint)
 }
 
-/// The one `bridge-factory-prototype` block in an agent's reply.
 pub fn parse_prototype(reply: &str) -> Result<Pinned<PrototypeTake>, BlueprintError> {
     prototype_from_json(extract_block(reply, PROTOTYPE_FENCE)?)
 }
 
-/// The one `bridge-factory-blueprint` block in an agent's reply.
 pub fn parse_blueprint(reply: &str) -> Result<Pinned<Blueprint>, BlueprintError> {
     blueprint_from_json(extract_block(reply, BLUEPRINT_FENCE)?)
 }
@@ -426,13 +396,10 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Text for a table cell: one line, pipes escaped.
 fn cell(text: &str) -> String {
     one_line(text).replace('|', "\\|")
 }
 
-/// Text for a heading: one line, and a trailing `#` kept rather than read as
-/// the heading's closing sequence.
 fn heading(text: &str) -> String {
     let line = one_line(text);
     match line.strip_suffix('#') {
@@ -441,8 +408,6 @@ fn heading(text: &str) -> String {
     }
 }
 
-/// A line that Markdown would read as page structure rather than text: a
-/// heading, a rule, a setext underline, a fence, a quote, HTML or a table row.
 fn is_structural(line: &str) -> bool {
     let trimmed = line.trim_start();
     let rule = trimmed.chars().filter(|c| !c.is_whitespace()).count() >= 3
@@ -453,9 +418,6 @@ fn is_structural(line: &str) -> bool {
     rule || ["#", "```", "~~~", ">", "<", "|"].iter().any(|marker| trimmed.starts_with(marker))
 }
 
-/// Agent-written prose as plain paragraphs: lines that would add headings,
-/// rules, fences or HTML are escaped, so the prose cannot pass itself off as
-/// the page's own sections or its SHA-256 footer.
 fn prose(text: &str) -> String {
     text.trim()
         .lines()
@@ -473,7 +435,6 @@ fn bullets(out: &mut String, items: &[String]) {
     }
 }
 
-/// The Blueprint as a Notes page.
 pub fn blueprint_markdown(pinned: &Pinned<Blueprint>) -> String {
     let blueprint = &pinned.document;
     let mut out = format!("# {}\n\n**Goal.** {}\n\n{}\n", heading(&blueprint.title), one_line(&blueprint.goal), prose(&blueprint.summary));
@@ -513,7 +474,6 @@ pub fn blueprint_markdown(pinned: &Pinned<Blueprint>) -> String {
     out
 }
 
-/// A prototype take as a Notes page.
 pub fn prototype_markdown(pinned: &Pinned<PrototypeTake>) -> String {
     let take = &pinned.document;
     let mut out = format!(

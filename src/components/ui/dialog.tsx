@@ -74,10 +74,6 @@ export function DialogPopup({
 }: DialogPrimitive.Popup.Props & {
   showCloseButton?: boolean;
   bottomStickOnMobile?: boolean;
-  /** `launcher`: the app launcher's flat panel, 8px corners and a hairline,
-   *  instead of the glass dialog. Outside chat every dialog has this
-   *  surface. The launcher itself opens from the keyboard many times a day,
-   *  so it appears and goes at once, with no scale-in and no fading scrim. */
   surface?: "default" | "launcher";
   closeProps?: DialogPrimitive.Close.Props;
   portalProps?: DialogPrimitive.Portal.Props;

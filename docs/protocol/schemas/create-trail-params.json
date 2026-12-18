@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "properties": {
     "sessionId": {
-      "description": "A chat to put on the new trail first; its project becomes the trail's when `workspaceId` is not given.",
       "type": [
         "string",
         "null"

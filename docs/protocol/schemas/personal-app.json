@@ -3,36 +3,29 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "PersonalAppSummary": {
-      "description": "One locked version of a personal app, without its view.",
       "properties": {
         "account": {
-          "description": "The account on that harness; absent for the person's own login.",
           "type": [
             "string",
             "null"
           ]
         },
         "contentHash": {
-          "description": "`sha256:` over the app's canonical content.",
           "type": "string"
         },
         "cwd": {
-          "description": "The project folder the server is configured in; absent for a user-wide server.",
           "type": [
             "string",
             "null"
           ]
         },
         "harness": {
-          "description": "The harness whose MCP connection the app uses.",
           "type": "string"
         },
         "id": {
-          "description": "Kebab-case, at most 40 characters, never a built-in app's id.",
           "type": "string"
         },
         "intent": {
-          "description": "What the app is for, in the person's words. Agents read it to decide when to open the app.",
           "type": "string"
         },
         "lockedAt": {
@@ -42,18 +35,15 @@
           "type": "string"
         },
         "reads": {
-          "description": "Tools the view may call without asking. Each is a read by Bridge's read vocabulary.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "server": {
-          "description": "The MCP server as that harness configures it (`claude.ai Slack`).",
           "type": "string"
         },
         "version": {
-          "description": "1 for the first lock, one more for each lock that changed the content.",
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
@@ -64,7 +54,6 @@
           "type": "integer"
         },
         "writes": {
-          "description": "Tools the view may call only after the person approves the exact call.",
           "items": {
             "type": "string"
           },
@@ -87,13 +76,11 @@
       "type": "object"
     }
   },
-  "description": "One locked version of a personal app, with its view.",
   "properties": {
     "app": {
       "$ref": "#/definitions/PersonalAppSummary"
     },
     "viewHtml": {
-      "description": "The HTML the app renders in Bridge's sandboxed frame.",
       "type": "string"
     }
   },

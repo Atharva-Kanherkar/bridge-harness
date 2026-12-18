@@ -1,12 +1,3 @@
-//! The phone link's Mac half in core: the setting, the host key, paired
-//! phones, pairing offers, sign-in and its throttle. The socket lives in
-//! `bridged`, which reports what it serves through [`PhoneLinkRuntime`] and
-//! asks [`sign_in`] about every phone. See `docs/phone-link.md`.
-//!
-//! Off until a person turns it on. Revoking a phone, resetting pairing or
-//! turning the link off moves an epoch every live phone connection watches,
-//! so its socket closes within one poll.
-
 mod endpoints;
 pub mod host_key;
 mod registry;
@@ -33,12 +24,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-/// What the phone listener shares with the rest of the Mac.
 #[derive(Default)]
 pub struct PhoneLinkRuntime {
     host: Mutex<Option<Arc<HostKey>>>,
     listener: Mutex<Listener>,
-    /// A listener supervisor runs in this process: only `bridged` has one.
     supervised: AtomicBool,
     connected: Mutex<HashMap<String, u32>>,
     epoch: AtomicU64,
@@ -57,24 +46,18 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// What an embedded host, which runs no listener, says while the link is on.
 pub const NO_LISTENER_HERE: &str =
     "Bridge is running without its background service, which is what lets phones in. Quit and reopen Bridge to use this.";
 
 impl PhoneLinkRuntime {
-    /// Called by `bridged` before it supervises the listener. Without it the
-    /// status says the listener cannot run here, instead of "not yet".
     pub fn mark_supervised(&self) {
         self.supervised.store(true, Ordering::SeqCst);
     }
 
-    /// The listener's report: the port bound, or why there is none.
     pub fn report(&self, port: Option<u16>, last_error: Option<String>) {
         *locked(&self.listener) = Listener { port, last_error };
     }
 
-    /// Block until the setting or the registry changes, or `timeout` passes.
-    /// For the listener's supervisor; `true` when something changed.
     pub fn wait_for_change(&self, timeout: Duration) -> bool {
         let changed = locked(&self.changed);
         let (mut changed, _) =
@@ -82,8 +65,6 @@ impl PhoneLinkRuntime {
         std::mem::take(&mut *changed)
     }
 
-    /// The number that moves whenever a live phone connection must check it
-    /// may stay. Read it after signing in, then pass it to [`still_allowed`].
     pub fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
     }
@@ -94,7 +75,6 @@ impl PhoneLinkRuntime {
         self.wake.notify_all();
     }
 
-    /// May this address try to sign in now? Checked before its sign-in is.
     pub fn allows(&self, address: IpAddr) -> bool {
         locked(&self.throttle).allows(address, Instant::now())
     }
@@ -103,7 +83,6 @@ impl PhoneLinkRuntime {
         locked(&self.throttle).failed(address, Instant::now());
     }
 
-    /// Count a signed-in phone until the guard drops.
     pub fn connect(self: &Arc<Self>, device_id: &str) -> Connected {
         *locked(&self.connected).entry(device_id.to_owned()).or_default() += 1;
         Connected { runtime: self.clone(), device_id: device_id.to_owned() }
@@ -115,7 +94,6 @@ impl PhoneLinkRuntime {
 
 }
 
-/// A signed-in phone, counted in `connected` while it lives.
 pub struct Connected {
     runtime: Arc<PhoneLinkRuntime>,
     device_id: String,
@@ -141,9 +119,6 @@ fn rfc3339(ms: i64) -> String {
     Utc.timestamp_millis_opt(ms).single().map(|at| at.to_rfc3339()).unwrap_or_default()
 }
 
-/// What the listener binds: the private and Tailscale addresses an offer
-/// names. Never every interface, so a public network the Mac joins cannot
-/// reach it.
 pub fn listen_addresses() -> Vec<IpAddr> {
     endpoints::listen_addresses().into_iter().map(IpAddr::V4).collect()
 }
@@ -152,7 +127,6 @@ pub fn settings(core: &BridgeCore) -> Result<PhoneLinkSettings, BridgeError> {
     settings::load(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
 }
 
-/// The host key, read from disk or made on first use, then kept in memory.
 pub fn host_key(core: &BridgeCore) -> Result<Arc<HostKey>, BridgeError> {
     let mut host = locked(&core.phone_link.host);
     if let Some(key) = host.as_ref() {
@@ -163,7 +137,6 @@ pub fn host_key(core: &BridgeCore) -> Result<Arc<HostKey>, BridgeError> {
     Ok(key)
 }
 
-/// Check what a phone sent after the handshake. `Ok` is its device id.
 pub fn sign_in(core: &BridgeCore, request: &AuthRequest, transcript_hash: &Bytes32) -> Result<String, SignInError> {
     if request.protocol_version() < MIN_PHONE_API_VERSION {
         return Err(SignInError::Rejected(bridge_phone_link::RejectCode::Incompatible));
@@ -172,19 +145,15 @@ pub fn sign_in(core: &BridgeCore, request: &AuthRequest, transcript_hash: &Bytes
     let device_id = registry::sign_in(&db, request, transcript_hash, now_ms())?;
     drop(db);
     if matches!(request, AuthRequest::Ticket { .. }) {
-        // The page waiting on the QR code learns a phone paired.
         core.phone_link.changed();
     }
     Ok(device_id)
 }
 
-/// A successful sign-in from `address`: it is no longer counted against.
 pub fn signed_in(core: &BridgeCore, address: IpAddr) {
     locked(&core.phone_link.throttle).succeeded(address);
 }
 
-/// May a phone signed in at `seen` epoch stay connected? Only rereads the
-/// registry when something changed since `seen`, then moves `seen` on.
 pub fn still_allowed(core: &BridgeCore, device_id: &str, seen: &mut u64) -> bool {
     let now = core.phone_link.epoch();
     if now == *seen {
@@ -234,13 +203,10 @@ pub fn status(core: &BridgeCore) -> Result<PhoneLinkStatus, BridgeError> {
     })
 }
 
-/// Any phone paired and not revoked.
 pub fn has_paired_phones(core: &BridgeCore) -> Result<bool, BridgeError> {
     Ok(!registry::list(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner))?.is_empty())
 }
 
-/// The listener found `from` busy with no phone paired and moved to `to`:
-/// keep it there. Left alone if the setting changed in the meantime.
 pub fn keep_port(core: &BridgeCore, from: u16, to: u16) -> Result<(), BridgeError> {
     let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let current = settings::load(&db)?;
@@ -252,8 +218,6 @@ pub fn keep_port(core: &BridgeCore, from: u16, to: u16) -> Result<(), BridgeErro
 
 pub fn save_settings(core: &BridgeCore, settings: &PhoneLinkSettings) -> Result<PhoneLinkStatus, BridgeError> {
     if settings.enabled {
-        // Made now, so a key file that is wrong is reported here, on the
-        // switch the person just turned, rather than only in the status.
         host_key(core)?;
     }
     {
@@ -267,7 +231,6 @@ pub fn save_settings(core: &BridgeCore, settings: &PhoneLinkSettings) -> Result<
     status(core)
 }
 
-/// A pairing offer for the next phone. Replaces any offer not yet redeemed.
 pub fn create_offer(core: &BridgeCore) -> Result<PhoneOffer, BridgeError> {
     let status = status(core)?;
     if !status.settings.enabled {
@@ -287,8 +250,6 @@ pub fn create_offer(core: &BridgeCore) -> Result<PhoneOffer, BridgeError> {
     create_offer_with(core, status.endpoints)
 }
 
-/// An offer naming `endpoints` rather than this Mac's own addresses, for a
-/// host that knows better ones (and for tests on a loopback listener).
 pub fn create_offer_with(core: &BridgeCore, endpoints: Vec<String>) -> Result<PhoneOffer, BridgeError> {
     let host = host_key(core)?;
     let mut id = [0u8; 16];
@@ -308,14 +269,11 @@ pub fn create_offer_with(core: &BridgeCore, endpoints: Vec<String>) -> Result<Ph
         expires_at: expires_at as u64,
         relay: None,
     };
-    // Never hand out a code the phone would refuse.
     offer.validate(now as u64).map_err(|error| BridgeError::Invalid(format!("Bridge could not make a pairing code: {error}")))?;
     let link = offer.to_link();
     Ok(PhoneOffer { qr: crate::companion::qr::matrix(&link)?, link, expires_at: rfc3339(expires_at), device_id })
 }
 
-/// Withdraw an unredeemed offer: its ticket stops working now, not when it
-/// expires. A phone already paired with it stays paired.
 pub fn cancel_offer(core: &BridgeCore, device_id: &str) -> Result<PhoneLinkStatus, BridgeError> {
     registry::cancel_offer(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), device_id)?;
     status(core)
@@ -332,7 +290,6 @@ pub fn revoke_device(core: &BridgeCore, device_id: &str) -> Result<PhoneLinkStat
     status(core)
 }
 
-/// A new host key, and no paired phones: every phone pairs again.
 pub fn reset(core: &BridgeCore) -> Result<PhoneLinkStatus, BridgeError> {
     {
         let mut host = locked(&core.phone_link.host);

@@ -1,5 +1,3 @@
-//! Harness-independent streaming service. No database, adapter, credentials,
-//! model download, or microphone access lives at this boundary.
 use super::{capability, decode_audio, start_result, MAX_SESSION_BYTES};
 use crate::{
     events::{CoreEvent, EventBus},
@@ -13,7 +11,6 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-/// Deliberately bounded/sanitized: engine diagnostics may contain private text.
 #[derive(Debug, Clone, Copy)]
 pub enum EngineFailure {
     Unavailable,
@@ -21,30 +18,20 @@ pub enum EngineFailure {
 }
 
 pub trait VoiceStream: Send {
-    /// A complete provisional hypothesis; it may revise earlier words.
     fn append(&mut self, pcm: &[i16]) -> Result<Option<String>, EngineFailure>;
-    /// Finalize exactly once, including any trailing speech. Drop cancels.
     fn finish(&mut self) -> Result<String, EngineFailure>;
 }
 
 pub trait VoiceProvider: Send + Sync {
-    /// This is metadata only: never download or load a model during a probe.
     fn supported_locales(&self) -> Vec<String>;
-    /// Optional catalog model identifier backed by this provider.
     fn model_id(&self) -> Option<&str> {
         None
     }
-    /// Optional language hint configured on this provider.
     fn language_hint(&self) -> Option<&str> {
         None
     }
-    /// Release any resident warm helper process immediately (e.g. on switching to cloud).
     fn release_warm(&self) {}
-    /// Pre-load the local engine in the background so the first take skips model load.
     fn prewarm(&self) {}
-    /// Implementations must observe cancellation; a native helper must be
-    /// killed/reaped before this stream is dropped. Busy ownership remains
-    /// held until the worker actually returns, even after client cancellation.
     fn start(&self, cancelled: Arc<AtomicBool>) -> Result<Box<dyn VoiceStream>, EngineFailure>;
 }
 
@@ -209,12 +196,9 @@ impl LocalVoiceService {
             .clone()
             .ok_or_else(|| invalid("Local dictation needs engine and model setup"))?;
         let id = Uuid::new_v4().to_string();
-        // Bounded even for concurrent/misbehaving clients: two queued PCM chunks.
         let (commands, incoming) = mpsc::sync_channel(2);
         let (ready, readiness) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
-        // The previous take's helper may still be exiting right after its
-        // closing event; wait briefly for it instead of failing the next press.
         let release_deadline = Instant::now() + self.limits.release;
         let mut commands = Some(commands);
         loop {
@@ -243,19 +227,14 @@ impl LocalVoiceService {
             active: self.active.clone(),
             deadline: Instant::now() + self.limits.lifetime,
         };
-        // The guard is dropped after the stream, including an unwinding worker.
         let launch = std::thread::Builder::new()
             .name("bridge-dictation".into())
             .spawn(move || {
                 let _ = worker.run(provider, incoming, ready);
             });
         if launch.is_err() {
-            // Builder drops its closure (and Worker guard) on spawn failure.
             return Err(invalid("Could not start the local dictation worker"));
         }
-        // Admission returns the opaque ID immediately. The separate Started
-        // event means model readiness; clients can cancel the admitted lease
-        // while the helper is still loading, without a new protocol field.
         let timeout_id = id.clone();
         let timeout_params = params.clone();
         let active = self.active.clone();
@@ -386,8 +365,6 @@ impl Worker {
     }
 
     fn emit(&self, kind: wire::VoiceTranscriptKind, text: Option<String>, error: Option<String>) {
-        // Serialize emission with cancellation. Never relabel an old result
-        // with a replacement take's ID, even when its owner is unchanged.
         let active = self.active.lock().unwrap();
         if self.cancelled.load(Ordering::Acquire)
             || !active.as_ref().is_some_and(|take| take.id == self.id)

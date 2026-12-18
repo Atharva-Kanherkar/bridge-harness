@@ -1,7 +1,3 @@
-// Shared setup for the org insights Worker tests (#1437): an org with a team
-// admin, a member and Ada, telemetry at Usage, and helpers to fetch a
-// context, post a report and list reports.
-
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 import { call, callJson, FakeWorkOS, makeKey, type SigningKey } from "./helpers";
@@ -82,7 +78,6 @@ export const post = (org: Org, who: Person, contextId: string, body: unknown = r
 export const list = (org: Org, who: Person, query = "") =>
   callJson<{ insights: InsightView[]; next_cursor: string | null; may_generate: unknown; error?: string }>(`/v1/organizations/${org.id}/insights${query}`, as(who));
 
-/** Signs people in against a fake WorkOS for each test; returns the org builder. */
 export function insightWorld() {
   let key: SigningKey;
   const { person, organization } = orgFixture(() => key);
@@ -102,7 +97,6 @@ export function insightWorld() {
     vi.restoreAllMocks();
   });
 
-  /** An org at Usage with Ada in team A; names and emails in the directory for everyone. */
   async function world() {
     const org = await organization();
     const ada = await person("ada");

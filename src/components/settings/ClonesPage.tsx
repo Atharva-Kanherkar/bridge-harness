@@ -6,17 +6,11 @@ import type { CloneSettings, CloneSettingsSnapshot, CloneSignInPath } from "../.
 import { CLONE_BROWSERS, SAFARI_SIGN_IN_HINT, selectCloneBrowser } from "../../cloneSettings";
 import { Select, SettingsGroup, SettingsPage, SettingsRow, Switch, useSavedFlash, type SelectOption } from "./kit";
 
-// Clones: the defaults a new throwaway browser starts from. Every control
-// persists on the spot, so the page has no save bar, like Work briefing. The
-// values are read and written through the native API. A build without clone
-// support disables the controls.
-
 const SIGN_IN_OPTIONS: SelectOption[] = [
   { value: "import", label: "Signed in as you", description: "Copy the approved site's sign-in from Chrome or Brave into the browser copy" },
   { value: "sign_in_inside", label: "Blank browser", description: "Start without copied sign-in; sign in to the browser copy yourself" },
 ];
 
-/** Lifetime choices. A stored value outside the list is shown, not dropped. */
 const TTL_MINUTES = [10, 15, 30, 60, 120, 240];
 const ttlLabel = (minutes: number) => minutes < 60 ? `${minutes} minutes` : minutes === 60 ? "1 hour" : `${minutes / 60} hours`;
 

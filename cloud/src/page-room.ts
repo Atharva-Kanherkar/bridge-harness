@@ -10,36 +10,6 @@ import { ACTOR, clampHlc, PAGE_LIMITS } from "./pages";
 import { CommentStore, type AddCommentInput, type AddCommentResult, type DispatchView, type Outcome, type StoredComment, type ThreadView } from "./room-comments";
 import { StorageStore, type StorageAddress, type StorageList, type StorageScope, type StorageSnapshot, type StorageValue } from "./room-storage";
 
-/**
- * One shared page's write authority: a SQLite-backed Durable Object per page,
- * addressed by `idFromName(pageId)`. Design in `docs/artifacts.md` (D2).
- *
- * It holds the uncompacted Yjs tail, pointers to compacted state in R2, the
- * version list, and (in later slices) comment threads, agent dispatch tickets,
- * interactive-block storage and revoked sandbox tokens. It sleeps whenever
- * nobody is editing: its one alarm clears itself, and Macs learn that a page
- * moved from the owner's `OwnerCatalog`, never by polling a room.
- *
- * The Worker checks who may reach the room (`pages.ts`) and validates every
- * update before it gets here; the room checks again that the caller names the
- * owner it was first written for.
- */
-
-/**
- * Exported so a test can pin it. Additive only: a column or table is added,
- * never changed.
- *
- * `meta` keys: `owner_id`, `org_id`, `page_id`, `artifact_id`, `seq`,
- * `encoding` (`yjs-v1`), `compaction_failures`, `compaction_status`,
- * `dirty_catalog`, `storage_bytes`, `storage_keys`, `last_editor_actor`,
- * `last_editor_person_id`, `last_editor_hlc`, and `storage_personal:<personId>`
- * (A9, one per reader with `personal` block state).
- *
- * `version_images` (A2) lists the image hashes each version references, so
- * deleting or pruning a version can release exactly its images.
- * `issued_tokens` (A6) records who minted each page token for this page, so
- * its minter can revoke it; the token itself is never stored.
- */
 export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -141,30 +111,18 @@ export const SCHEMA = [
   )`,
 ];
 
-/** Limits on the tail and its compaction. */
 export const ROOM_LIMITS = {
-  /** Compact once the tail holds this many rows... */
   compactRows: 500,
-  /** ...or more bytes than this. */
   compactBytes: 1024 * 1024,
-  /** One compaction step folds at most this many rows... */
   stepRows: 250,
-  /** ...or this many bytes. */
   stepBytes: 1024 * 1024,
-  /** A merged snapshot larger than this stops compaction instead of risking the isolate. */
   maxSnapshotBytes: 16 * 1024 * 1024,
-  /** Delay before the first compaction step after the tail crosses a limit. */
   compactDelayMs: 5_000,
-  /** At most one catalog bump per page in this window; the rest coalesce. */
   bumpWindowMs: 3_000,
-  /** Retry delays after a failed compaction step; the fifth failure stops it. */
   backoffMs: [30_000, 120_000, 600_000, 3_600_000],
   maxCompactionFailures: 5,
-  /** A superseded snapshot stays readable this long before R2 cleanup may take it. */
   snapshotGraceMs: 60 * 60 * 1000,
-  /** Unnamed versions kept per artifact besides current, pinned and named ones. */
   keepUnnamedVersions: 50,
-  /** A pruned or deleted version's R2 object waits this long before cleanup. */
   versionGraceMs: 24 * 60 * 60 * 1000,
 } as const;
 
@@ -238,7 +196,6 @@ export interface RecordVersionInput {
   images: string[];
 }
 
-/** A version taken out of the room, with the images it referenced. */
 export interface RemovedVersion {
   hash: string;
   r2_key: string;
@@ -248,23 +205,15 @@ export interface RemovedVersion {
 
 const ACTIVE_SNAPSHOT = "SELECT * FROM snapshots WHERE superseded_at IS NULL ORDER BY upto_seq DESC LIMIT 1";
 
-/** The live lane's limits (A7). */
 export const LIVE_LIMITS = {
-  /** Open editor sockets per page; far under the runtime's cap, so a broadcast stays cheap. */
   maxSockets: 100,
-  /** A socket's access is checked against the primary again after this long. */
   recheckMs: 60_000,
-  /** One awareness frame, header and all. */
   maxAwarenessBytes: 4096,
-  /** Awareness frames a socket may send in one second; the rest are dropped. */
   awarenessPerSecond: 10,
-  /** One `sync_step2` frame carries at most this many update bytes. */
   maxStep2Bytes: 1024 * 1024,
-  /** Rows per tail read while answering `sync_step1`. */
   step2Rows: 200,
 } as const;
 
-/** Who a socket is, verified by the Worker before the upgrade. */
 export interface LiveIdentity {
   personId: string;
   displayName: string;
@@ -279,7 +228,6 @@ export interface LiveIdentity {
   ownerId: string;
 }
 
-/** What the room keeps on each socket, across hibernation. */
 export interface LiveAttachment extends LiveIdentity {
   recheckAfter: number;
   awarenessClientId: string | null;
@@ -287,10 +235,8 @@ export interface LiveAttachment extends LiveIdentity {
   awarenessCount: number;
 }
 
-/** The header the Worker passes the verified identity in. Never read from a client. */
 export const LIVE_IDENTITY_HEADER = "x-bridge-live-identity";
 
-/** Who a new comment mentions, already checked to read the page, and what their phone shows. */
 export interface MentionPlan {
   personIds: string[];
   pageTitle: string;
@@ -300,7 +246,6 @@ export interface MentionPlan {
 export interface RevokeLive {
   personId?: string;
   sessionId?: string;
-  /** Check every open socket again and close only those that lost access. */
   recheckAll?: boolean;
   reason: string;
 }
@@ -310,20 +255,15 @@ const STICKY = /^[A-Za-z0-9+/=]{0,512}$/;
 const sticky = (value: unknown) => (typeof value === "string" && STICKY.test(value) ? value : null);
 
 export class PageRoom extends DurableObject<Env> {
-  /** When this isolate last bumped the catalog; lost on eviction, which only means one early bump. */
   private lastBumpAt = 0;
 
-  /** Messages that woke `webSocketMessage` in this isolate; a test reads it. */
   liveMessages = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     for (const statement of SCHEMA) this.ctx.storage.sql.exec(statement);
-    // Keep-alive pings are answered by the runtime: a quiet room stays asleep.
     this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
-
-  // ---------------------------------------------------------------- meta
 
   private meta(key: string): string | null {
     const row = this.ctx.storage.sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = ?", key).toArray()[0];
@@ -342,11 +282,6 @@ export class PageRoom extends DurableObject<Env> {
     return Number(this.meta("seq") ?? "0");
   }
 
-  /**
-   * Pin the room to its owner on first use; afterwards refuse any caller that
-   * names another owner. The Worker's `cloud_pages` check comes first; this is
-   * the second wall.
-   */
   private claim(pageId: string, ownerId: string, orgId: string | null): boolean {
     const existing = this.meta("owner_id");
     if (existing === null) {
@@ -360,22 +295,17 @@ export class PageRoom extends DurableObject<Env> {
     return existing === ownerId;
   }
 
-  /** The room's head, for the Worker. Null before the first write. */
   head(ownerId: string): { head_seq: number } | null {
     if (this.meta("owner_id") !== ownerId) return null;
     return { head_seq: this.headSeq() };
   }
 
-  // ---------------------------------------------------------------- page tokens (A6)
-
-  /** Record a page token minted for this page, dropping expired records. */
   issueToken(jti: string, mintedBy: string, expiresAt: string, now: string): void {
     this.ctx.storage.sql.exec("DELETE FROM issued_tokens WHERE expires_at <= ?", now);
     this.ctx.storage.sql.exec("DELETE FROM revoked_tokens WHERE expires_at <= ?", now);
     this.ctx.storage.sql.exec("INSERT OR REPLACE INTO issued_tokens (jti, minted_by, expires_at) VALUES (?, ?, ?)", jti, mintedBy, expiresAt);
   }
 
-  /** A live token minted here, or null. */
   issuedToken(jti: string, now: string): { minted_by: string; expires_at: string } | null {
     const row = this.ctx.storage.sql
       .exec<{ minted_by: string; expires_at: string }>("SELECT minted_by, expires_at FROM issued_tokens WHERE jti = ?", jti)
@@ -387,19 +317,11 @@ export class PageRoom extends DurableObject<Env> {
     return this.ctx.storage.sql.exec("SELECT 1 FROM revoked_tokens WHERE jti = ?", jti).toArray().length > 0;
   }
 
-  /** Stop a token now; kept until it would have expired anyway. */
   revokeToken(jti: string, expiresAt: string, now: string): void {
     this.ctx.storage.sql.exec("DELETE FROM revoked_tokens WHERE expires_at <= ?", now);
     this.ctx.storage.sql.exec("INSERT OR IGNORE INTO revoked_tokens (jti, expires_at) VALUES (?, ?)", jti, expiresAt);
   }
 
-  // ---------------------------------------------------------------- push and pull
-
-  /**
-   * Store new updates. Already-stored ids answer `duplicate` with their
-   * original sequence, so a retried push never doubles a row. The Worker has
-   * already recomputed every `update_id` and parsed every update.
-   */
   async push(input: PushInput): Promise<PushOutcome> {
     const outcome = await this.applyPush(input);
     if (outcome.ok) await this.broadcastApplied(input, outcome, null);
@@ -420,9 +342,6 @@ export class PageRoom extends DurableObject<Env> {
           results.push({ update_id: update.update_id, seq: existing.seq, status: "duplicate" });
           continue;
         }
-        // A row folded into a snapshot is gone from the tail; its content is in
-        // the snapshot, so a retry of it is harmless to store again (Yjs
-        // ignores items it has already applied).
         seq += 1;
         this.ctx.storage.sql.exec(
           `INSERT INTO updates (seq, update_id, bytes, hlc, person_id, actor, device_id, at)
@@ -450,11 +369,6 @@ export class PageRoom extends DurableObject<Env> {
     return outcome;
   }
 
-  /**
-   * Updates after `after`, oldest first, stopping at `limit` rows or
-   * `maxBytes` (always at least one row). When `after` predates the tail
-   * because it was compacted, answers the snapshot to start from instead.
-   */
   pull(ownerId: string, after: number, limit: number, maxBytes: number): PullOutcome {
     const owner = this.meta("owner_id");
     if (owner === null) return { ok: true, compacted: false, updates: [], head_seq: 0, has_more: false };
@@ -495,7 +409,6 @@ export class PageRoom extends DurableObject<Env> {
     return { ok: true, compacted: false, updates, head_seq: head, has_more: last < head };
   }
 
-  /** A snapshot of this room, active or still inside its grace hour. */
   snapshot(ownerId: string, sha256: string): SnapshotMeta | null {
     if (this.meta("owner_id") !== ownerId) return null;
     return (
@@ -509,13 +422,6 @@ export class PageRoom extends DurableObject<Env> {
     );
   }
 
-  // ---------------------------------------------------------------- live lane (A7)
-
-  /**
-   * The upgrade, forwarded by the Worker after it checked the caller is an
-   * editor or owner (`liveSocketHandler`). The identity comes from the
-   * Worker's header only; nothing the client sends later can change it.
-   */
   override async fetch(request: Request): Promise<Response> {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("upgrade_required", { status: 426 });
     let identity: LiveIdentity;
@@ -551,7 +457,6 @@ export class PageRoom extends DurableObject<Env> {
     try {
       ws.send(frame);
     } catch {
-      // A socket closing under us; its close handler cleans up.
     }
   }
 
@@ -559,7 +464,6 @@ export class PageRoom extends DurableObject<Env> {
     this.send(ws, encodeFrame(KIND.error, { code, message }));
   }
 
-  /** Whether the socket's person may still edit this page, read from the primary. */
   private async stillAllowed(attachment: LiveAttachment): Promise<boolean> {
     try {
       const db = primary(this.env);
@@ -574,21 +478,15 @@ export class PageRoom extends DurableObject<Env> {
     }
   }
 
-  /** Close a socket for lost access, and take its caret off everyone else's screen. */
   private closeForAccess(ws: WebSocket, reason: string): void {
     const attachment = this.attachment(ws);
     try {
       ws.close(4403, reason.slice(0, 120));
     } catch {
-      // Already closing.
     }
     if (attachment?.awarenessClientId) this.broadcast(encodeFrame(KIND.awarenessRemove, { clientId: attachment.awarenessClientId }), ws);
   }
 
-  /**
-   * Recheck a socket whose minute is up. Answers whether it may go on; a
-   * socket that may not is closed `4403`.
-   */
   private async recheckIfDue(ws: WebSocket, now: number): Promise<boolean> {
     const attachment = this.attachment(ws);
     if (!attachment) return false;
@@ -601,18 +499,12 @@ export class PageRoom extends DurableObject<Env> {
     return true;
   }
 
-  /** Send to every open socket but `except`. */
   private broadcast(frame: Uint8Array, except: WebSocket | null): void {
     for (const ws of this.ctx.getWebSockets()) {
       if (ws !== except) this.send(ws, frame);
     }
   }
 
-  /**
-   * Send page content to every open socket but `except`. A socket that only
-   * listens is rechecked here when its minute is up, so a revoked reader
-   * stops receiving within the minute.
-   */
   private async broadcastContent(frame: Uint8Array, except: WebSocket | null): Promise<void> {
     const now = Date.now();
     const targets = this.ctx.getWebSockets().filter((ws) => ws !== except);
@@ -632,7 +524,6 @@ export class PageRoom extends DurableObject<Env> {
     }
   }
 
-  /** Tell open sockets a thread moved (A8), so they reread comments now. */
   notifyComments(threadId: string | null): void {
     this.broadcast(encodeFrame(KIND.commentsChanged, { threadId }), null);
   }
@@ -669,7 +560,6 @@ export class PageRoom extends DurableObject<Env> {
     }
   }
 
-  /** `sync_step1 {lastSeq}`: the tail after it, in frames of at most 1 MiB, or the snapshot to start from. */
   private answerStep1(ws: WebSocket, attachment: LiveAttachment, header: Record<string, unknown>): void {
     const lastSeq = header.lastSeq;
     if (typeof lastSeq !== "number" || !Number.isInteger(lastSeq) || lastSeq < 0) {
@@ -709,7 +599,6 @@ export class PageRoom extends DurableObject<Env> {
     }
   }
 
-  /** `sync_update`: A1's checks, the same append as a push, an ack, a broadcast. */
   private async liveUpdate(ws: WebSocket, attachment: LiveAttachment, header: Record<string, unknown>, bytes: Uint8Array, now: number): Promise<void> {
     const { updateId, hlc, actor } = header;
     const fail = (message: string) => this.refuse(ws, "bad_update", message);
@@ -749,7 +638,6 @@ export class PageRoom extends DurableObject<Env> {
     await this.broadcastApplied(input, outcome, ws);
   }
 
-  /** `awareness`: a caret, with the verified name and color, never stored. */
   private awareness(ws: WebSocket, attachment: LiveAttachment, header: Record<string, unknown>, size: number, now: number): void {
     if (size > LIVE_LIMITS.maxAwarenessBytes) return;
     const windowStartMs = now - attachment.windowStartMs >= 1000 ? now : attachment.windowStartMs;
@@ -782,7 +670,6 @@ export class PageRoom extends DurableObject<Env> {
     try {
       ws.close(code === 1005 || code === 1006 ? 1000 : code, reason);
     } catch {
-      // The runtime already answered the close.
     }
   }
 
@@ -791,11 +678,6 @@ export class PageRoom extends DurableObject<Env> {
     if (attachment?.awarenessClientId) this.broadcast(encodeFrame(KIND.awarenessRemove, { clientId: attachment.awarenessClientId }), ws);
   }
 
-  /**
-   * Close sockets that lost access: by person or session at once, or every
-   * socket checked again (`recheckAll`) after a share change. Answers how
-   * many closed.
-   */
   async revoke(input: RevokeLive): Promise<number> {
     const reason = input.reason.slice(0, 120) || "access_ended";
     let closed = 0;
@@ -826,18 +708,10 @@ export class PageRoom extends DurableObject<Env> {
     return closed;
   }
 
-  /** Open live sockets, for the Worker's room cap and for tests. */
   liveCount(): number {
     return this.ctx.getWebSockets().length;
   }
 
-  // ---------------------------------------------------------------- comments (A8)
-
-  /**
-   * Run one comment change in a transaction, then tell open sockets and the
-   * owner's feed. A room whose owner is not `ownerId` answers 404 like a
-   * missing page. Rows are checked by the caller's Worker, never here.
-   */
   private async comments<T>(ownerId: string, thread: (value: T) => string | null, change: (store: CommentStore, now: number) => Outcome<T>): Promise<Outcome<T>> {
     if (this.meta("owner_id") !== ownerId) return { ok: false, status: 404, error: "not_found" };
     const now = Date.now();
@@ -848,7 +722,6 @@ export class PageRoom extends DurableObject<Env> {
     return outcome;
   }
 
-  /** Every thread on the page, expired requests marked first. */
   async listComments(ownerId: string): Promise<Outcome<{ threads: ThreadView[] }>> {
     if (this.meta("owner_id") !== ownerId) return { ok: false, status: 404, error: "not_found" };
     const now = Date.now();
@@ -862,10 +735,6 @@ export class PageRoom extends DurableObject<Env> {
     return { ok: true, threads };
   }
 
-  /**
-   * Add a comment or reply. `mentions` are people the Worker found can read
-   * the page; each gets a phone push with no comment text, after the write.
-   */
   async addComment(ownerId: string, input: AddCommentInput, mentions: MentionPlan | null = null): Promise<Outcome<AddCommentResult>> {
     const outcome = await this.comments<AddCommentResult>(ownerId, (value) => value.comment.thread_id, (store, now) => store.add(input, now));
     if (outcome.ok && mentions && mentions.personIds.length > 0) {
@@ -931,11 +800,6 @@ export class PageRoom extends DurableObject<Env> {
     return this.comments(ownerId, (value) => value.dispatch.thread_id, (store, now) => store.finish(id, tokenHash, status, errorCode, now));
   }
 
-  /**
-   * Tell the owner's feed how many requests are open here when that changed,
-   * so the agent's person's Bridge sees the page without polling every room.
-   * A failure leaves the flag for the alarm.
-   */
   private async syncPending(before: string | null, now: number): Promise<void> {
     const count = new CommentStore(this.ctx.storage.sql).pendingCount();
     if (before !== null && Number(before) === count && this.meta("dirty_pending") !== "1") return;
@@ -962,13 +826,6 @@ export class PageRoom extends DurableObject<Env> {
     }
   }
 
-  // ---------------------------------------------------------------- block storage (A9)
-
-  /**
-   * One storage call in a transaction. A room whose owner is not `ownerId`
-   * answers 404 like a missing page. The Worker has checked the caller's role
-   * and the row's bounds; `at.owner` is the verified person for `personal`.
-   */
   private storage<T>(ownerId: string, run: (store: StorageStore) => T): T | { ok: false; status: number; error: string } {
     if (this.meta("owner_id") !== ownerId) return { ok: false, status: 404, error: "not_found" };
     return this.ctx.storage.transactionSync(() => run(new StorageStore(this.ctx.storage.sql)));
@@ -994,8 +851,6 @@ export class PageRoom extends DurableObject<Env> {
     return this.storage(ownerId, (store) => ({ ok: true as const, snapshot: store.snapshot() }));
   }
 
-  // ---------------------------------------------------------------- catalog and alarm
-
   private async afterWrite(now: number): Promise<void> {
     if (now - this.lastBumpAt >= ROOM_LIMITS.bumpWindowMs) {
       await this.flushCatalog(now);
@@ -1008,7 +863,6 @@ export class PageRoom extends DurableObject<Env> {
     }
   }
 
-  /** Tell the owner's catalog where this page's head is. A failure or newer write leaves the flag for the alarm. */
   private async flushCatalog(now: number): Promise<boolean> {
     const owner = this.meta("owner_id");
     const pageId = this.meta("page_id");
@@ -1031,7 +885,6 @@ export class PageRoom extends DurableObject<Env> {
     }
   }
 
-  /** Arm the room's one alarm for `at`, unless an earlier one is already set. */
   private async armAlarm(at: number): Promise<void> {
     const current = await this.ctx.storage.getAlarm();
     if (current === null || current > at) await this.ctx.storage.setAlarm(at);
@@ -1077,20 +930,13 @@ export class PageRoom extends DurableObject<Env> {
         }
       }
     }
-    // Re-check after awaits so a write that arrived mid-alarm keeps its wakeup.
     if (this.meta("dirty_catalog") === "1") {
       want(Math.max(Date.now(), this.lastBumpAt + ROOM_LIMITS.bumpWindowMs));
     }
-    // The alarm that is running is already spent; set the next one or none.
     if (next !== null) await this.ctx.storage.setAlarm(next);
     else await this.ctx.storage.deleteAlarm();
   }
 
-  /**
-   * Fold the oldest tail rows into the active snapshot. Order matters for a
-   * crash: the new snapshot is in R2 before any row is deleted, and the old
-   * one stays readable for an hour so a reader mid-download finishes.
-   */
   private async compactStep(now: number): Promise<void> {
     const pageId = this.meta("page_id");
     const owner = this.meta("owner_id");
@@ -1126,7 +972,6 @@ export class PageRoom extends DurableObject<Env> {
     await this.env.PAGES_BUCKET.put(r2Key, merged, { sha256 });
     const at = iso(now);
     this.ctx.storage.transactionSync(() => {
-      // Advance upto_seq even when merging a retried update yields the prior snapshot hash.
       this.ctx.storage.sql.exec(
         `INSERT INTO snapshots
            (sha256, upto_seq, r2_key, size_bytes, last_actor, last_person_id, last_hlc, superseded_at, created_at)
@@ -1170,9 +1015,6 @@ export class PageRoom extends DurableObject<Env> {
     await this.env.DB.batch(statements);
   }
 
-  // ---------------------------------------------------------------- versions (A2)
-
-  /** Record a published version scoped to `keyPrefix`. Clears leftover rows from a previously deleted artifact on this page. */
   recordVersion(ownerId: string, keyPrefix: string, input: RecordVersionInput): { created: boolean; version: VersionRow } | null {
     if (this.meta("owner_id") !== ownerId) return null;
     return this.ctx.storage.transactionSync(() => {
@@ -1214,7 +1056,6 @@ export class PageRoom extends DurableObject<Env> {
     return row && row.r2_key.startsWith(keyPrefix) ? row : null;
   }
 
-  /** Newest first. `before` is the `created_at|hash` of the last row a reader saw. */
   listVersions(ownerId: string, keyPrefix: string, limit: number, before: string | null): { versions: VersionRow[]; next: string | null } {
     if (this.meta("owner_id") !== ownerId) return { versions: [], next: null };
     const [beforeAt, beforeHash] = before ? before.split("|") : [null, null];
@@ -1265,7 +1106,6 @@ export class PageRoom extends DurableObject<Env> {
     });
   }
 
-  /** Re-insert a version row if the matching D1 delete guard rejected the removal. */
   restoreVersion(ownerId: string, version: VersionRow, images: string[]): void {
     if (this.meta("owner_id") !== ownerId) return;
     this.ctx.storage.transactionSync(() => {
@@ -1288,7 +1128,6 @@ export class PageRoom extends DurableObject<Env> {
     });
   }
 
-  /** Drop every version recorded under `keyPrefix` when its artifact is deleted. */
   clearVersions(ownerId: string, keyPrefix: string): RemovedVersion[] {
     if (this.meta("owner_id") !== ownerId) return [];
     return this.ctx.storage.transactionSync(() => {
@@ -1305,10 +1144,6 @@ export class PageRoom extends DurableObject<Env> {
     });
   }
 
-  /**
-   * Drop unnamed versions past the newest `keepUnnamed`, never touching a hash
-   * in `keep` (the current and pinned versions) or a named one.
-   */
   pruneVersions(ownerId: string, keyPrefix: string, keep: string[], keepUnnamed: number): RemovedVersion[] {
     if (this.meta("owner_id") !== ownerId) return [];
     return this.ctx.storage.transactionSync(() => {

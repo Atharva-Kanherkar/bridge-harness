@@ -11,7 +11,6 @@ const chat: Session = { continuationFidelity: "native", harness: "claude", id: "
 const state: BridgeState = { projects: [], workspaces: [], sessions: [chat], events: [] };
 const wait = (ms: number) => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
 
-/** The Store's builder entry, through the real window: issue #1562. */
 describe("building an app from the Store", () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -72,7 +71,6 @@ describe("building an app from the Store", () => {
     expect(composer().value).not.toContain("my unsent text");
     expect(send, "nothing is sent on its own").not.toHaveBeenCalled();
 
-    // Back in the chat that was open, its own draft is still there.
     await act(async () => { (container.querySelector('button[data-tip^="Title a"]') as HTMLButtonElement).click(); });
     await wait(40);
     expect(composer().value).toBe("my unsent text");

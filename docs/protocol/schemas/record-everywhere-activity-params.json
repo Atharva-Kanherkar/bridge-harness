@@ -5,7 +5,6 @@
   "definitions": {
     "EverywhereActivityEvent": {
       "additionalProperties": false,
-      "description": "One thing the native layer saw in front: an app switch, a title change, or a periodic reading while you work.",
       "properties": {
         "appName": {
           "type": "string"
@@ -14,12 +13,10 @@
           "type": "string"
         },
         "observedAt": {
-          "description": "RFC 3339.",
           "type": "string"
         },
         "text": {
           "default": null,
-          "description": "Visible text, only when the capture level allows it for this app.",
           "type": [
             "string",
             "null"

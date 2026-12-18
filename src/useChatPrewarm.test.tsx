@@ -6,10 +6,6 @@ import { bridgeApi } from "./api";
 import type { PrewarmChatParams } from "./protocol/generated/protocol";
 import { PREWARM_DEBOUNCE_MS, PREWARM_TOUCH_MS, useChatPrewarm, type ChatPrewarm, type ChatPrewarmRequest } from "./useChatPrewarm";
 
-// The draft lifecycle's timing rules on their own, with fake timers
-// (testing/perf-prewarm-claude-launch.md, F7 to F10 and the races the App
-// tests cannot pin).
-
 let container: HTMLDivElement;
 let root: Root;
 let hook: ChatPrewarm;

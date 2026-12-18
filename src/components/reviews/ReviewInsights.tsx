@@ -4,10 +4,6 @@ import { RowButton } from "@/components/ui/row";
 import { Segmented } from "@/components/ui/segmented";
 import type { ReviewJob, ReviewOverviewStats, ReviewSeverity } from "../../protocol/generated/protocol";
 
-// Compact analytics module derived purely from the overview's jobs and stats:
-// a stacked timeline of reviews or findings paired with a repository or
-// decision breakdown. Uses Bridge's semantic tokens only.
-
 type ChartMetric = "reviews" | "findings";
 
 export interface ActivityBucket {
@@ -69,7 +65,6 @@ const accumulateJob = (bucket: ActivityBucket, job: ReviewJob): void => {
   bucket.findings.nit += job.findingCounts.nit;
 };
 
-/** Bucket jobs across the selected period into evenly spaced calendar slots. */
 export function buildActivityBuckets(jobs: ReviewJob[], period: 7 | 30 | "all", now: number): ActivityBucket[] {
   const todayStart = Math.floor(now / DAY_MS) * DAY_MS;
   const timestamps = jobs.map(job => Date.parse(job.createdAt)).filter(ts => !Number.isNaN(ts));
@@ -86,7 +81,6 @@ export function buildActivityBuckets(jobs: ReviewJob[], period: 7 | 30 | "all", 
   }
 
   const totalDays = Math.max(1, Math.round((endDay - startDay) / DAY_MS) + 1);
-  // Keep bar count sleek and legible: daily up to 30 days, otherwise <= 24 multi-day buckets.
   const stepDays = totalDays <= 30 ? 1 : Math.ceil(totalDays / 24);
   const slotCount = Math.ceil(totalDays / stepDays);
   const buckets: ActivityBucket[] = [];
@@ -108,7 +102,6 @@ export function buildActivityBuckets(jobs: ReviewJob[], period: 7 | 30 | "all", 
   return buckets;
 }
 
-/** Top repositories by review volume, then finding count. */
 export function buildRepositoryBreakdown(jobs: ReviewJob[], limit = 5): RepositoryBreakdownRow[] {
   const byRepo = new Map<string, RepositoryBreakdownRow>();
   for (const job of jobs) {

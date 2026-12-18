@@ -5,7 +5,6 @@
   "definitions": {
     "EverywhereFieldSnapshot": {
       "additionalProperties": false,
-      "description": "What the native layer read from the focused field and its window.",
       "properties": {
         "appName": {
           "type": "string"
@@ -14,7 +13,6 @@
           "type": "string"
         },
         "role": {
-          "description": "Accessibility role, for the secure-field check (`AXTextArea`, ...).",
           "type": "string"
         },
         "selectedText": {
@@ -41,7 +39,6 @@
           ]
         },
         "visibleText": {
-          "description": "Text visible in the focused window, bounded by the native layer.",
           "type": "string"
         },
         "windowTitle": {
@@ -61,37 +58,13 @@
       "type": "object"
     },
     "EverywhereMode": {
-      "description": "What a request asks for.",
-      "oneOf": [
-        {
-          "description": "Finish the sentence at the caret.",
-          "enum": [
-            "continue"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Write the whole reply into an empty field.",
-          "enum": [
-            "write"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Turn rough notes into a clean message.",
-          "enum": [
-            "expand"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Rewrite the selected text.",
-          "enum": [
-            "rewrite"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "continue",
+        "write",
+        "expand",
+        "rewrite"
+      ],
+      "type": "string"
     }
   },
   "properties": {

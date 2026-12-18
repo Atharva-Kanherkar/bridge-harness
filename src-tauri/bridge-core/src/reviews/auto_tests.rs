@@ -32,7 +32,6 @@ fn two_pushes_within_a_minute_start_one_review_at_the_last_head() {
     let mut watch = Watch::default();
     observe(&mut watch, &[pr(7, "a", false, "me")], true, &all(), start, never);
     observe(&mut watch, &[pr(7, "b", false, "me")], true, &all(), start + LIST_EVERY, never);
-    // The second push lands before the first one's quiet period ends.
     observe(&mut watch, &[pr(7, "c", false, "me")], true, &all(), start + LIST_EVERY * 2, never);
     assert!(due(&mut watch, start + LIST_EVERY + DEBOUNCE).is_empty(), "the debounce restarts on the second push");
     assert_eq!(due(&mut watch, start + LIST_EVERY * 2 + DEBOUNCE), [(7, "c".to_owned())]);
@@ -47,8 +46,6 @@ fn a_pr_that_opens_after_the_baseline_is_reviewed_and_a_closed_one_is_forgotten(
     assert_eq!(due(&mut watch, start + LIST_EVERY + DEBOUNCE), [(8, "x".to_owned())]);
     observe(&mut watch, &[pr(8, "y", false, "me")], true, &all(), start + LIST_EVERY * 2, never);
     assert!(!watch.prs.contains_key(&7), "closed or merged: forgotten");
-    // Reopened later, it is not newly opened: its number is old. Its next
-    // push is a change like any other.
     observe(&mut watch, &[pr(7, "a", false, "me"), pr(8, "y", false, "me")], true, &all(), start + LIST_EVERY * 3, never);
     assert_eq!(watch.prs[&7].pending_since, None);
     observe(&mut watch, &[pr(7, "b", false, "me"), pr(8, "y", false, "me")], true, &all(), start + LIST_EVERY * 4, never);
@@ -59,7 +56,6 @@ fn a_pr_that_opens_after_the_baseline_is_reviewed_and_a_closed_one_is_forgotten(
 fn on_the_baseline_only_a_pr_pushed_while_bridge_was_closed_is_reviewed() {
     let start = Instant::now();
     let mut watch = Watch::default();
-    // #7's last review was a push review of an older head; #8's was manual.
     observe(&mut watch, &[pr(7, "new", false, "me"), pr(8, "new", false, "me")], true, &all(), start, |number, _| number == 7);
     assert_eq!(due(&mut watch, start + DEBOUNCE), [(7, "new".to_owned())]);
 }
@@ -68,7 +64,6 @@ fn on_the_baseline_only_a_pr_pushed_while_bridge_was_closed_is_reviewed() {
 fn the_filters_decide_which_prs_are_reviewed() {
     let mine = Filters { mode: ReviewAutoMode::Mine, skip_drafts: true, viewer: Some("Me".into()) };
     let cases = [
-        // (filters, draft, author, taken)
         (all(), false, "someone", true),
         (all(), true, "someone", false),
         (Filters { skip_drafts: false, ..all() }, true, "someone", true),
@@ -95,8 +90,6 @@ fn a_draft_marked_ready_counts_as_a_change() {
     assert_eq!(due(&mut watch, start + LIST_EVERY * 11 + DEBOUNCE), [(7, "b".to_owned())]);
 }
 
-// --- the tick, against the fake `gh` and a real store --------------------------
-
 struct Fixture {
     scratch: tempfile::TempDir,
     gh: std::path::PathBuf,
@@ -111,7 +104,6 @@ impl Fixture {
         for args in [vec!["init", "-q", "-b", "main"], vec!["remote", "add", "origin", "https://github.com/fixture/project.git"]] {
             assert!(crate::git::git_command(&repo).args(&args).status().unwrap().success());
         }
-        // A fixtures folder of its own, so the listing can change per step.
         let shared = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures/github").canonicalize().unwrap();
         let fixtures = scratch.path().join("fixtures");
         std::fs::create_dir(&fixtures).unwrap();
@@ -142,7 +134,6 @@ impl Fixture {
         Fixture { gh, core, scratch }
     }
 
-    /// A second workspace: another checkout of the same repository.
     fn second_workspace(&self) {
         let repo = self.scratch.path().join("repo-2");
         std::fs::create_dir(&repo).unwrap();
@@ -165,7 +156,6 @@ impl Fixture {
         std::path::PathBuf::from(std::fs::read_to_string(self.gh.join("fixture-root")).unwrap())
     }
 
-    /// Every job of #103, from any workspace.
     fn all_jobs(&self) -> i64 {
         self.core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM review_jobs WHERE pr_number=103", [], |row| row.get(0)).unwrap()
     }
@@ -174,7 +164,6 @@ impl Fixture {
         std::fs::read_to_string(self.gh.join("invocations.log")).unwrap_or_default().lines().filter(|line| line.starts_with(prefix)).count()
     }
 
-    /// A head change on #103 seen at `start + LIST_EVERY`, due at `start + LIST_EVERY + DEBOUNCE`.
     fn pending_change(&self, start: Instant) {
         self.heads(&[(103, "old-sha", false, "review-author")]);
         tick(&self.core, start);
@@ -182,7 +171,6 @@ impl Fixture {
         tick(&self.core, start + LIST_EVERY);
     }
 
-    /// What `gh pr list` answers from now on.
     fn heads(&self, heads: &[(u64, &str, bool, &str)]) {
         let listing: Vec<_> = heads
             .iter()
@@ -220,7 +208,6 @@ fn a_burst_of_pushes_becomes_one_push_review_at_the_last_head() {
     tick(&fixture.core, start);
     fixture.heads(&[(103, "second-sha", false, "review-author")]);
     tick(&fixture.core, start + LIST_EVERY);
-    // `gh pr view` reports the PR's head as `current-head-sha`.
     fixture.heads(&[(103, "current-head-sha", false, "review-author")]);
     tick(&fixture.core, start + LIST_EVERY * 2);
     tick(&fixture.core, start + LIST_EVERY + DEBOUNCE);
@@ -229,7 +216,6 @@ fn a_burst_of_pushes_becomes_one_push_review_at_the_last_head() {
     let jobs = fixture.jobs();
     assert_eq!(jobs.len(), 1, "{jobs:?}");
     assert_eq!((jobs[0].head_sha.as_str(), jobs[0].trigger), ("current-head-sha", wire::ReviewTrigger::Push));
-    // Nothing new: nothing more.
     tick(&fixture.core, start + LIST_EVERY * 10);
     assert_eq!(fixture.jobs().len(), 1);
 }
@@ -289,7 +275,6 @@ fn off_lists_nothing_and_starts_nothing_and_mine_skips_others() {
     assert_eq!(fixture.lists(), 0, "off reads nothing");
     assert!(fixture.jobs().is_empty());
 
-    // "My PRs" as `fixture-user`: #103 is someone else's.
     fixture.mode(ReviewAutoMode::Mine);
     tick(&fixture.core, start + LIST_EVERY * 5);
     fixture.heads(&[(103, "b", false, "review-author")]);
@@ -297,8 +282,6 @@ fn off_lists_nothing_and_starts_nothing_and_mine_skips_others() {
     tick(&fixture.core, start + LIST_EVERY * 6 + DEBOUNCE);
     assert!(fixture.jobs().is_empty(), "someone else's PR");
 
-    // Who "me" is cannot be read: no baseline, so when it can be, nothing
-    // of theirs looks new.
     fixture.mode(ReviewAutoMode::Off);
     tick(&fixture.core, start + LIST_EVERY * 9);
     std::fs::write(fixture.gh.join("viewer"), "not json").unwrap();
@@ -310,7 +293,6 @@ fn off_lists_nothing_and_starts_nothing_and_mine_skips_others() {
     tick(&fixture.core, start + LIST_EVERY * 11 + DEBOUNCE);
     assert!(fixture.jobs().is_empty(), "the first listing after the viewer is known is a baseline");
 
-    // Turned off with a change pending: the change is forgotten.
     fixture.mode(ReviewAutoMode::All);
     tick(&fixture.core, start + LIST_EVERY * 20);
     fixture.heads(&[(103, "current-head-sha", false, "review-author")]);
@@ -325,7 +307,6 @@ fn a_partial_listing_keeps_what_it_left_out_and_only_new_numbers_are_new() {
     let start = Instant::now();
     let mut watch = Watch::default();
     observe(&mut watch, &[pr(5, "a", false, "me"), pr(9, "b", false, "me")], true, &all(), start, never);
-    // A listing that hit the limit: #5 is past it, #7 was just outside before.
     observe(&mut watch, &[pr(9, "b", false, "me"), pr(7, "c", false, "me")], false, &all(), start + LIST_EVERY, never);
     assert!(watch.prs.contains_key(&5), "left out is not closed");
     assert_eq!(watch.prs[&7].pending_since, None, "an older number first seen is not a new PR");
@@ -339,7 +320,6 @@ fn saving_off_while_the_head_is_read_starts_nothing() {
     fixture.mode(ReviewAutoMode::All);
     let start = Instant::now();
     fixture.pending_change(start);
-    // GitHub is slow to answer the head lookup; Off is saved meanwhile.
     std::fs::write(fixture.gh.join("pr-view-delay"), "2").unwrap();
     let core = fixture.core.clone();
     let ticking = std::thread::spawn(move || tick(&core, start + LIST_EVERY + DEBOUNCE));
@@ -369,7 +349,6 @@ fn a_pr_that_turned_draft_is_not_started_from_a_stale_listing() {
     fixture.mode(ReviewAutoMode::All);
     let start = Instant::now();
     fixture.pending_change(start);
-    // The listing then fails, and GitHub now says the PR is a draft.
     let mut detail: serde_json::Value = serde_json::from_slice(&std::fs::read(fixture.fixtures().join("pr-detail.json")).unwrap()).unwrap();
     detail["isDraft"] = serde_json::json!(true);
     std::fs::write(fixture.fixtures().join("pr-detail-draft.json"), detail.to_string()).unwrap();
@@ -377,7 +356,6 @@ fn a_pr_that_turned_draft_is_not_started_from_a_stale_listing() {
     std::fs::write(fixture.fixtures().join("heads.json"), "not json").unwrap();
     tick(&fixture.core, start + LIST_EVERY + DEBOUNCE);
     assert_eq!(fixture.all_jobs(), 0);
-    // Marked ready again: that is a change, reviewed after its quiet period.
     std::fs::remove_file(fixture.gh.join("pr-view-fixture")).unwrap();
     fixture.heads(&[(103, "current-head-sha", false, "review-author")]);
     tick(&fixture.core, start + LIST_EVERY * 4);
@@ -401,9 +379,7 @@ fn the_signed_in_login_is_read_again_after_an_hour() {
 fn a_partial_listing_that_becomes_complete_does_not_make_an_old_pr_new() {
     let start = Instant::now();
     let mut watch = Watch::default();
-    // Over the limit: the newest PRs only; #1 is out of view.
     observe(&mut watch, &[pr(1003, "a", false, "me"), pr(2, "b", false, "me")], false, &all(), start, never);
-    // Three close, and the listing now reaches #1.
     observe(&mut watch, &[pr(1003, "a", false, "me"), pr(2, "b", false, "me"), pr(1, "z", false, "me")], true, &all(), start + LIST_EVERY, never);
     assert_eq!(watch.prs[&1].pending_since, None, "#1 was open all along");
     assert!(due(&mut watch, start + LIST_EVERY * 10).is_empty());
@@ -415,7 +391,6 @@ fn off_then_on_between_two_polls_starts_a_new_baseline() {
     fixture.mode(ReviewAutoMode::All);
     let start = Instant::now();
     fixture.pending_change(start);
-    // Both saves return before the next poll.
     fixture.mode(ReviewAutoMode::Off);
     fixture.mode(ReviewAutoMode::All);
     tick(&fixture.core, start + LIST_EVERY + DEBOUNCE);
@@ -446,8 +421,6 @@ fn archiving_a_workspace_hands_the_watch_to_a_live_one() {
     let start = Instant::now();
     fixture.heads(&[(103, "old-sha", false, "review-author")]);
     tick(&fixture.core, start);
-    // The first workspace, which owned the watch, is archived; its checkout
-    // stays on disk.
     fixture.core.db.lock().unwrap().execute("DELETE FROM workspaces WHERE id='w'", []).unwrap();
     fixture.heads(&[(103, "current-head-sha", false, "review-author")]);
     tick(&fixture.core, start + LIST_EVERY);

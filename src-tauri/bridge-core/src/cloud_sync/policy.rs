@@ -1,23 +1,11 @@
-//! An organization's policy, as `GET /v1/me` lists it on the organization's
-//! own owner, and what it means on this device.
-//!
-//! The cloud enforces it; the device follows it so nothing is gathered,
-//! queued or sent that would only be refused, and so the Account page can
-//! say why a switch is off. It governs a person's own owner only when the
-//! organization manages them; a guest's own owner is never governed.
-
 use serde::{Deserialize, Deserializer, Serialize};
 
-/// Agent telemetry levels: 0 Off, 1 Usage, 2 Activity, 3 Prompts, 4
-/// Transcripts. Each records everything below it.
 pub const TELEMETRY_OFF: u8 = 0;
 pub const TELEMETRY_USAGE: u8 = 1;
 pub const TELEMETRY_ACTIVITY: u8 = 2;
 pub const TELEMETRY_PROMPTS: u8 = 3;
 pub const TELEMETRY_TRANSCRIPTS: u8 = 4;
 
-/// A value Bridge Cloud sent that this build cannot read is treated as
-/// absent, never as a reason to fail the whole `/v1/me`.
 fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
@@ -27,7 +15,6 @@ where
     Ok(serde_json::from_value(value).ok())
 }
 
-/// Levels 2 to 4 apply only in these repositories; `None` is every one.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct TelemetryScope {
     #[serde(default)]
@@ -36,17 +23,12 @@ pub(crate) struct TelemetryScope {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct OrgPolicy {
-    /// Collections that may sync into the organization's owners; `None`
-    /// allows all.
     #[serde(default)]
     pub collections_allowed: Option<Vec<String>>,
-    /// `off` keeps `memory` out of a managed person's own owner.
     #[serde(default)]
     pub about_me_memory: Option<String>,
-    /// `off` keeps everything out of a managed person's own owner.
     #[serde(default)]
     pub personal_sync: Option<String>,
-    /// How much of a managed person's agent work the organization records.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub telemetry_level: Option<u8>,
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
@@ -59,8 +41,6 @@ pub(crate) struct OrgPolicy {
     pub telemetry_retention_days: Option<u32>,
 }
 
-/// What `/v1/me` says the organization records of this person, on its own
-/// owner: the organization's level after their teams' ceilings, 0 for a guest.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub(crate) struct OwnerTelemetry {
     #[serde(default, deserialize_with = "lenient")]
@@ -69,28 +49,19 @@ pub(crate) struct OwnerTelemetry {
     pub repositories: Option<Vec<String>>,
 }
 
-/// What may be recorded of the signed-in person's agent work on this Mac.
-/// The collector (TD3) asks [`EffectiveTelemetry::records`] before anything
-/// enters its outbox.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EffectiveTelemetry {
-    /// The organization that manages the person; `None` when none does.
     pub org_id: Option<String>,
     pub org_name: Option<String>,
-    /// 0 (Off) to 4 (Transcripts).
     pub level: u8,
-    /// `owner/name` patterns levels 2 to 4 apply in; `None` is every one.
     pub repositories: Option<Vec<String>>,
 }
 
 impl EffectiveTelemetry {
-    /// Nothing is recorded.
     pub fn off() -> Self {
         Self::default()
     }
 
-    /// The level `/v1/me` gave, never above the organization policy's own
-    /// level, and Off when either is missing or unreadable.
     pub(crate) fn from_cloud(org_id: &str, org_name: &str, policy: &OrgPolicy, owner: Option<&OwnerTelemetry>) -> Self {
         let cap = policy.telemetry_level.filter(|level| *level <= TELEMETRY_TRANSCRIPTS).unwrap_or(TELEMETRY_OFF);
         let given = owner.and_then(|telemetry| telemetry.level).filter(|level| *level <= TELEMETRY_TRANSCRIPTS).unwrap_or(TELEMETRY_OFF);
@@ -102,8 +73,6 @@ impl EffectiveTelemetry {
         }
     }
 
-    /// Whether something that needs `level` may be recorded from
-    /// `repository` (`owner/name`). Usage is never limited by repository.
     pub fn records(&self, level: u8, repository: Option<&str>) -> bool {
         if level == TELEMETRY_OFF || level > self.level {
             return false;
@@ -112,9 +81,6 @@ impl EffectiveTelemetry {
     }
 }
 
-/// Whether `repository` (`owner/name`, any case) falls in `globs`. `None`
-/// takes every repository; a missing repository is in no list. `*` matches
-/// within one side of the `/`, as the cloud matches.
 pub fn repository_matches(globs: Option<&[String]>, repository: Option<&str>) -> bool {
     let Some(globs) = globs else { return true };
     let Some(repository) = repository else { return false };
@@ -134,7 +100,6 @@ pub fn repository_matches(globs: Option<&[String]>, repository: Option<&str>) ->
     })
 }
 
-/// `*` matches any run of bytes; everything else matches itself.
 fn side_matches(pattern: &[u8], text: &[u8]) -> bool {
     let (mut p, mut t) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
@@ -157,12 +122,10 @@ fn side_matches(pattern: &[u8], text: &[u8]) -> bool {
 }
 
 impl OrgPolicy {
-    /// Whether the organization lets `collection` sync into its owners.
     pub fn allows(&self, collection: &str) -> bool {
         self.collections_allowed.as_ref().is_none_or(|allowed| allowed.iter().any(|name| name == collection))
     }
 
-    /// Whether it keeps `collection` out of the own owner of a person it manages.
     pub fn blocks_personal(&self, collection: &str) -> bool {
         self.personal_sync.as_deref() == Some("off")
             || !self.allows(collection)
@@ -170,27 +133,20 @@ impl OrgPolicy {
     }
 }
 
-/// What may be recorded of the signed-in person's agent work, as the last
-/// pass learned it. Off when nobody is signed in, no organization manages
-/// them, or no pass has read it yet. Reads local state only.
 pub fn effective_telemetry(core: &crate::runtime::BridgeCore) -> Result<EffectiveTelemetry, crate::BridgeError> {
     let db = core.try_db()?;
     effective_telemetry_in(&db)
 }
 
-/// [`effective_telemetry`] on any connection, such as a read connection, so
-/// a reader never waits for the writer.
 pub(crate) fn effective_telemetry_in(db: &rusqlite::Connection) -> Result<EffectiveTelemetry, crate::BridgeError> {
     let Some(person) = crate::bridge_account::stored_user(db)? else { return Ok(EffectiveTelemetry::off()) };
     Ok(super::store::telemetry_row(db, &person.id)?.map_or_else(EffectiveTelemetry::off, |row| row.telemetry))
 }
 
-/// Why a switch the managing organization holds off cannot be turned on.
 pub(crate) fn held_by(org_name: &str) -> String {
     format!("Set by {org_name}, which manages this account.")
 }
 
-/// Why a taste rule cannot be shared into, or edited in, an organization.
 pub(crate) fn taste_rules_not_allowed(org_name: &str) -> String {
     format!("{org_name} does not allow sharing taste rules.")
 }
@@ -241,7 +197,6 @@ mod tests {
         }));
         assert_eq!((garbage.telemetry_level, garbage.telemetry_scope.clone(), garbage.telemetry_retention_days), (None, None, None));
         assert!(garbage.allows("memory"), "the rest of the policy still reads");
-        // What is stored locally reads back the same.
         let stored: OrgPolicy = serde_json::from_str(&serde_json::to_string(&read).unwrap()).unwrap();
         assert_eq!(stored.telemetry_level, Some(3));
     }

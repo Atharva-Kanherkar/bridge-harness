@@ -1,5 +1,3 @@
-//! Shared provider usage authority. The native menu and
-//! desktop consume this contract; neither authenticates, scans, or prices.
 use crate::{
     codex_adapter::account::AccountQuota,
     usage_pricing::CostSource,
@@ -25,18 +23,11 @@ pub struct UsageOverviewService {
     refresh: Mutex<ProviderRefreshState>,
     redeem: Mutex<()>,
     providers: [Mutex<ProviderRefreshState>; 4],
-    /// One gate per extra account, keyed by its cache id.
     pub(crate) accounts: Mutex<std::collections::HashMap<String, Arc<Mutex<ProviderRefreshState>>>>,
     history: Mutex<Option<CachedSummary>>,
-    /// This service's own read-only connection. The 30-day aggregate used to
-    /// run on the primary connection, holding the store mutex for seconds on
-    /// every poll while any chat streamed. One pinned connection keeps
-    /// `PRAGMA data_version` comparable between calls, which a pool would not.
     reader: Mutex<Option<Connection>>,
 }
 
-/// Run `read` on the service's read-only connection, or on the primary
-/// connection when the store is in memory or a reader cannot be opened.
 fn with_reader<T>(
     core: &BridgeCore,
     read: impl FnOnce(&Connection) -> Result<T, BridgeError>,
@@ -81,12 +72,8 @@ impl ProviderRefreshState {
         self.should_skip_within(interactive, requested_at, 15)
     }
 
-    /// Like [`Self::should_skip`], but a background refresh waits at least
-    /// `floor_seconds` after the last read of any kind.
     fn should_skip_within(&self, interactive: bool, requested_at: Instant, floor_seconds: u64) -> bool {
         if interactive {
-            // Preserve a user click waiting on background work, but one manual
-            // pass satisfies every other click that arrived while it ran.
             self.manual_completed_at.is_some_and(|at| at >= requested_at)
         } else {
             self.completed_at.is_some_and(|at| at.elapsed().as_secs() < floor_seconds)
@@ -169,9 +156,6 @@ fn menu_summary(
             until_time: None,
         },
     )?);
-    // Another SQLite connection can commit while the read-only aggregation is
-    // running. Return that valid result, but do not let it become a cache hit:
-    // the next caller must observe the newer database version.
     let after = summary_key(db, today, time_zone)?;
     if before == after {
         *service.history.lock().unwrap() = Some(CachedSummary {
@@ -277,8 +261,6 @@ fn reuse_or_create_pending(
     Ok(PendingReset { account: account.into(), credit_id: credit_id.map(str::to_owned), idempotency_key: key.into() })
 }
 
-/// The only account-affecting usage action. It is called by the explicit UI
-/// confirmation, never from the collector or routing paths.
 pub fn redeem_reset(
     core: &BridgeCore,
     params: &bridge_protocol::messages::RedeemProviderUsageResetParams,
@@ -352,8 +334,6 @@ pub fn redeem_reset(
                 core.db.lock().unwrap().execute("DELETE FROM configuration_entries WHERE kind='usage_reset_claim' AND id=?1", [&params.provider])?;
                 return Err(error);
             }
-            // A request may have reached the provider before a timeout. Keep
-            // its key for any retry and re-read usage before offering one.
             if refresh_reset_provider(core, &params.provider).is_ok() {
                 let db = core.db.lock().unwrap();
                 let remaining = if params.provider == "codex" {
@@ -408,10 +388,6 @@ fn refresh_codex_force(core: &BridgeCore) -> Result<(), BridgeError> {
 }
 
 fn refresh_codex(core: &BridgeCore, interactive: bool) -> Result<(), BridgeError> {
-    // One central owner coalesces menu, settings and desktop requests. Never
-    // hold the database while waiting for the provider process/network.
-    // Concurrent callers join the active refresh instead of returning an old
-    // snapshot and prematurely presenting that request as completed.
     let requested_at = Instant::now();
     let mut last = core
         .usage_overview
@@ -427,9 +403,6 @@ fn refresh_codex(core: &BridgeCore, interactive: bool) -> Result<(), BridgeError
             quota: Some(quota),
             error: None,
         },
-        // A failed account read may mean credentials changed. Preserve the
-        // values as historical, and clear identity so no old quota is labelled
-        // as belonging to a new account.
         Err(error) => CachedQuota {
             quota: prior.quota.map(|mut q| {
                 q.account = None;
@@ -446,8 +419,6 @@ fn refresh_codex(core: &BridgeCore, interactive: bool) -> Result<(), BridgeError
             ON CONFLICT(kind,id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at",
             params![serde_json::to_string(&cache).map_err(|e| BridgeError::Invalid(e.to_string()))?, Utc::now().to_rfc3339()])?;
     }
-    // Use the existing incremental importer and deduplicating ledger. Source
-    // discovery selects Codex only; no second history store or price engine.
     let env = crate::usage_import::SourceEnv::from_process();
     let ids: Vec<_> = crate::usage_import::discover_sources(&env)
         .iter()
@@ -483,8 +454,6 @@ pub(crate) fn windows(quota: Option<&AccountQuota>, failed: bool, now: i64) -> V
         .filter(|v| v.is_object());
     let minutes =
         |raw: Option<&Value>| raw.and_then(|r| number(r, "windowDurationMins", "window_minutes"));
-    // Codex can put its only weekly limit in `primary`, or return the slots
-    // reversed. Reported durations define the roles, not their wire positions.
     let (session, weekly) = if (minutes(primary) == Some(10080.0)
         && minutes(secondary) != Some(10080.0))
         || (minutes(secondary) == Some(300.0) && minutes(primary) != Some(300.0))
@@ -496,8 +465,6 @@ pub(crate) fn windows(quota: Option<&AccountQuota>, failed: bool, now: i64) -> V
     let mut result: Vec<_> = [(session, "session", "5-hour"), (weekly, "weekly", "Weekly")]
         .into_iter()
         .filter_map(|(raw, id, label)| {
-            // Do not label a second known weekly window as a session (or vice
-            // versa), even if a provider response contains duplicate durations.
             let raw = raw.filter(|r| match minutes(Some(r)) {
                 Some(10080.0) => id == "weekly",
                 Some(300.0) => id == "session",
@@ -508,8 +475,6 @@ pub(crate) fn windows(quota: Option<&AccountQuota>, failed: bool, now: i64) -> V
             let mut used = number(raw, "usedPercent", "used_percent")
                 .map(|v| UsageMetric::known(v, Source::Reported))
                 .unwrap_or_else(UsageMetric::unavailable);
-            // Passing a reset proves the observation expired, not that usage is
-            // now zero. A successful re-read is the only way to report fresh zero.
             if used.value.is_some()
                 && (failed
                     || quota.is_some_and(|q| now - q.observed_at >= 600 || now < q.observed_at)
@@ -966,7 +931,6 @@ pub(crate) fn load_provider(db: &Connection, provider: &str) -> Result<CachedPro
         .unwrap_or_default())
 }
 
-/// The plan the provider's account is on, as its collector last read it.
 pub(crate) fn cached_plan(db: &Connection, provider: bridge_protocol::messages::MenuBarProvider) -> Option<String> {
     cached_plan_for_key(db, provider.id())
 }
@@ -991,10 +955,6 @@ pub(crate) fn cached_account(db: &Connection, key: &str) -> Option<String> {
         .filter(|value| !value.is_empty() && !value.chars().any(char::is_control))
 }
 
-/// Each menu-bar provider's quota windows as its collector last read them,
-/// with the staleness rules [`provider_snapshots`] applies, and without the
-/// usage history that makes a snapshot expensive. Never refreshes a provider.
-/// Disabled providers are left out, as the menu bar leaves them out.
 pub fn cached_quota_windows(
     db: &Connection,
     now: i64,
@@ -1011,8 +971,6 @@ pub fn cached_quota_windows(
     Ok(out)
 }
 
-/// The plan windows last read for `provider`, whether or not the menu bar
-/// shows it; a stale or failed reading is marked stale.
 pub(crate) fn cached_windows_of(
     db: &Connection,
     provider: bridge_protocol::messages::MenuBarProvider,
@@ -1021,7 +979,6 @@ pub(crate) fn cached_windows_of(
     cached_windows_for_key(db, provider.id(), now)
 }
 
-/// The plan windows last read for a default provider id or extra-account cache key.
 pub(crate) fn cached_windows_for_key(
     db: &Connection,
     key: &str,
@@ -1168,9 +1125,6 @@ fn retain_cursor_history(
     if usage.history.is_some() || !retryable {
         return;
     }
-    // An email label is insufficient: only a freshly verified account scope
-    // can authorize reuse. Keep observation time and the refresh error so the
-    // projection marks these amounts stale even if they were fetched recently.
     if let Some(history) = prior.and_then(|prior| prior.history.as_ref()) {
         if usage.account_scope.as_deref() == Some(history.account_scope.as_str()) {
             usage.history = Some(history.clone());
@@ -1194,10 +1148,6 @@ fn cache_provider_result(
             }
         }
         Err(error) => CachedProvider {
-            // OpenCode and Claude cannot prove that a failed read
-            // still belongs to the cached account. In particular, expired or
-            // rejected credentials must not leave another login's quota bars
-            // behind. Local token history remains independently available.
             usage: prior.usage.filter(|_| !matches!(provider,
                 bridge_protocol::messages::MenuBarProvider::Claude
                     | bridge_protocol::messages::MenuBarProvider::OpenCode
@@ -1210,8 +1160,6 @@ fn cache_provider_result(
                             && q.history.as_ref().is_none_or(|history| history.account_scope == scope)
                     });
                 if retain {
-                    // Keep the original timestamps: a failed refresh cannot
-                    // turn yesterday's reading into a fresh one in either UI.
                     q.history_error = Some(error.message.clone());
                 } else {
                     q.account = None;
@@ -1265,11 +1213,6 @@ fn refresh_provider(
     }
     Ok(())
 }
-/// Seconds a background refresh waits after the last read of `provider`.
-/// Antigravity's terms allow running the official CLI for the person, not an
-/// unattended high-frequency polling loop, so its quota is read in the
-/// background at most every fifteen minutes; pressing refresh still reads it
-/// at once.
 fn background_floor(provider: bridge_protocol::messages::MenuBarProvider) -> u64 {
     match provider {
         bridge_protocol::messages::MenuBarProvider::Antigravity => ANTIGRAVITY_BACKGROUND_SECONDS,
@@ -1279,8 +1222,6 @@ fn background_floor(provider: bridge_protocol::messages::MenuBarProvider) -> u64
 
 const ANTIGRAVITY_BACKGROUND_SECONDS: u64 = 15 * 60;
 
-/// History uses the same Cursor collector and refresh gate as the Menu Bar.
-/// The provider preference is authoritative; listing sources never authenticates.
 pub(crate) fn refresh_cursor_history(core: &BridgeCore) -> Result<(), BridgeError> {
     let settings = core.with_read(crate::menu_bar::load)?;
     let provider = bridge_protocol::messages::MenuBarProvider::Cursor;
@@ -1294,8 +1235,6 @@ pub fn refresh_providers(
 ) -> Result<bridge_protocol::messages::ProviderUsageOverviews, BridgeError> {
     use bridge_protocol::messages::MenuBarProvider;
     let settings = core.with_read(crate::menu_bar::load)?;
-    // Independent provider deadlines and caches; one rejected login cannot
-    // cancel another provider. No database lock crosses a network operation.
     std::thread::scope(|scope| -> Result<(), BridgeError> {
         let jobs: Vec<_> = MenuBarProvider::ALL
             .into_iter()
@@ -1836,14 +1775,10 @@ mod provider_tests {
     }
 }
 
-/// Account connection changes invalidate both the old identity and refresh gate.
 pub fn invalidate_opencode(core: &BridgeCore) -> Result<(), BridgeError> {
     with_opencode_auth_change(core, || Ok(()))
 }
 
-/// Exclude quota refresh during auth mutation. Clear first: OpenCode may save
-/// successfully and then fail catalog discovery, so even a failed result can
-/// mean the old account is no longer authoritative.
 pub(crate) fn with_opencode_auth_change<T>(
     core: &BridgeCore,
     change: impl FnOnce() -> Result<T, BridgeError>,

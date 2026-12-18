@@ -1,5 +1,4 @@
 #!/bin/sh
-# Immutable executable shared by tests. Each symlink's directory owns its data.
 root=$(dirname "$0")
 fixtures=$(cat "$root/fixture-root")
 printf '%s\n' "$*" >> "$root/invocations.log"
@@ -61,7 +60,6 @@ if [ "$1 $2" = "pr checks" ]; then
 fi
 if [ "$1 $2" = "api graphql" ]; then cat "$fixtures/review-threads.json"; exit 0; fi
 if [ "$1 $2" = "pr merge" ]; then
-    # Branch protection refuses a plain merge; an admin merge bypasses it.
     case " $* " in *" --admin "*) exit 0 ;; esac
     if [ -f "$root/pr-merge-blocked" ]; then
         echo 'GraphQL: Branch protections: at least 1 approving review is required (mergePullRequest)' >&2
@@ -90,9 +88,6 @@ if [ "$1 $2" = "run rerun" ]; then
     exit 0
 fi
 if [ "$1" = "api" ] && [ "$2" = "--hostname" ] && [ "$4" = "--method" ]; then
-    # Pull-request reviews Bridge posts, answered as `gh api --include` does
-    # (status line, headers, blank line, body). A POST is kept as
-    # review-posted-<n>.json; the PR's comments come from review-comments.json.
     if [ "$7" = "--include" ]; then
         case "$6" in
             repos/*/pulls/*/comments\?*)

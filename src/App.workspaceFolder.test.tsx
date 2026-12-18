@@ -26,7 +26,6 @@ async function settle() {
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
 }
 
-/** Projects is an app: the Apps row opens the launcher, and its tile opens it. */
 async function openProjects() {
   await act(async () => container.querySelector<HTMLButtonElement>('nav[aria-label="Main navigation"] button[aria-label^="Apps"]')!.click());
   await act(async () => document.body.querySelector<HTMLElement>('[role="option"][aria-label^="Projects"]')!.click());
@@ -162,8 +161,6 @@ describe("welcome composer resolves a pasted repo directly (#288)", () => {
     await settle();
 
     expect(clone).toHaveBeenCalledWith("https://github.com/rimo/bridge-harness");
-    // No session exists yet after a clone, so <Welcome> stays mounted — the
-    // resolved URL must not linger in the box (#413 review finding 1).
     expect(composer.value).toBe("");
 
     const clonedState = await clone.mock.results[0]!.value;
@@ -205,8 +202,6 @@ describe("welcome composer works with no model adapter installed (#413 review fi
     await act(async () => bareRoot.render(<App />));
     await settle();
 
-    // No adapters means no chat is possible, but opening a project needs none —
-    // the composer must stay typable, unlike before this fix.
     const composer = bareContainer.querySelector<HTMLTextAreaElement>("textarea")!;
     expect(composer.disabled).toBe(false);
 

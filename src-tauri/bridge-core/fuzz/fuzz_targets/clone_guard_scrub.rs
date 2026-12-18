@@ -1,17 +1,3 @@
-//! The clone guard's response scrubber on raw bytes. Text the person typed
-//! that clears the floor never reaches the agent in any form the guard tracks,
-//! text under the floor is never touched, and scrubbing never panics and is
-//! idempotent.
-//!
-//! The floor and the encoders are restated here rather than imported, so the
-//! target checks the guard against an independent oracle.
-//!
-//! One case is excluded on purpose: a form that overlaps the placeholder
-//! `[redacted]` (it starts with `]`, ends with `[`, or contains or sits inside
-//! `[redacted]`). Replacing one occurrence can then rebuild the form from the
-//! placeholder and the page text beside it, so neither "no form survives" nor
-//! idempotence can hold. Every occurrence in the input is still broken; the
-//! target checks only that nothing panics there.
 #![no_main]
 
 use bridge_core::browser_clone_guard::GuardState;
@@ -78,8 +64,6 @@ fn forms(text: &str) -> Vec<String> {
     ]
 }
 
-/// Can replacing an occurrence of `form` with the placeholder leave `form`
-/// standing again, built partly from the placeholder?
 fn overlaps_placeholder(form: &str) -> bool {
     form.contains(PLACEHOLDER)
         || PLACEHOLDER.contains(form)
@@ -106,8 +90,6 @@ fuzz_target!(|data: &[u8]| {
     let page = String::from_utf8_lossy(&rest[cut..]).into_owned();
     let (head, tail) = page.split_at(page.char_indices().nth(page.chars().count() / 2).map_or(page.len(), |(i, _)| i));
 
-    // Embed the typed text raw and in every encoding, in strings, arrays,
-    // nested objects and object keys, around page text.
     let all = forms(&typed);
     let pick = &all[usize::from(shape) % all.len()];
     let mut nested = serde_json::Map::new();
@@ -126,7 +108,6 @@ fuzz_target!(|data: &[u8]| {
     }
     let mut guard = GuardState::new();
     if shape & 4 != 0 {
-        // A cookie owned by the same host, so forms of two secrets compete.
         guard.add_secret(HOST, page.trim());
     }
     let cookie_tracked = shape & 4 != 0 && {

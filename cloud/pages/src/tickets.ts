@@ -1,13 +1,5 @@
 import type { PagesEnv } from "./env";
 
-/**
- * Signed cookies for the web viewer (`docs/artifacts.md`, A4): the sign-in
- * session, the sign-in handshake, and the per-artifact ticket. Each is
- * `<kid>.<payload>.<mac>`, an HMAC-SHA256 over `<kid>.<payload>` with
- * `VIEWER_TICKET_KEY`. `kid` names the key, so a rotation keeps the previous
- * key (`VIEWER_TICKET_KEY_PREV`) readable until its cookies expire.
- */
-
 export type CookieType = "web_sess" | "auth" | "art_tkt";
 
 export interface WebSession {
@@ -33,12 +25,10 @@ export interface ArtifactTicket {
   artifactId: string;
   personId: string;
   sid: string;
-  /** The organization that governed it when minted; null when none did. */
   orgId: string | null;
   role: "viewer" | "commenter" | "editor" | "owner";
   grantEpoch: number;
   personEpoch: number;
-  /** Null when no organization governs it. */
   policyEpoch: number | null;
   exp: number;
 }
@@ -64,7 +54,6 @@ function fromBase64url(text: string): Uint8Array | null {
   }
 }
 
-/** A key and its id: the first 8 hex of the key's SHA-256, never the key itself. */
 function loadKey(secret: string): Promise<{ kid: string; key: CryptoKey }> {
   let loaded = keys.get(secret);
   if (!loaded) {
@@ -79,7 +68,6 @@ function loadKey(secret: string): Promise<{ kid: string; key: CryptoKey }> {
   return loaded;
 }
 
-/** The signing key; a Worker without one cannot sign anyone in. */
 function currentSecret(env: Pick<PagesEnv, "VIEWER_TICKET_KEY">): string {
   const secret = env.VIEWER_TICKET_KEY?.trim();
   if (!secret || secret.length < 32) throw new Error("viewer_ticket_key_missing");
@@ -98,10 +86,6 @@ export async function sign(env: Pick<PagesEnv, "VIEWER_TICKET_KEY">, value: Sign
   return `${kid}.${payload}.${base64url(mac)}`;
 }
 
-/**
- * The value, when the cookie is signed by the current or previous key, has
- * the expected type and has not expired. Anything else is null.
- */
 export async function verify<T extends Signed>(
   env: Pick<PagesEnv, "VIEWER_TICKET_KEY" | "VIEWER_TICKET_KEY_PREV">,
   raw: string | null | undefined,
@@ -134,13 +118,10 @@ export async function verify<T extends Signed>(
   return null;
 }
 
-// ---------------------------------------------------------------- cookies
-
 export const SESSION_COOKIE = "bridge_web_session";
 export const AUTH_COOKIE = "bridge_auth";
 export const TICKET_COOKIE = "bridge_at";
 
-/** Seven days, after which the reader signs in again. */
 export const SESSION_TTL_S = 7 * 24 * 60 * 60;
 export const AUTH_TTL_S = 600;
 export const TICKET_TTL_S = 600;

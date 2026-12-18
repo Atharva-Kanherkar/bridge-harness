@@ -1,11 +1,8 @@
-//! Input through `adb shell input`, for a device with no live stream.
-
 use super::runner::{on_device, Runner, DEFAULT_TIMEOUT};
 use super::sdk::AndroidSdk;
 use super::{adb, shell_quote};
 use crate::devices::{DeviceError, DeviceErrorCode, Point, Result, ScreenSize};
 
-/// Android `KEYCODE_*` values, with the aliases agents use.
 pub fn keycode(name: &str) -> Result<i32> {
     Ok(match name {
         "enter" => 66,
@@ -39,8 +36,6 @@ pub fn screen_size(runner: &dyn Runner, sdk: &AndroidSdk, serial: &str) -> Resul
     adb::parse_wm_size(&shell(runner, sdk, serial, "adb wm size", &["wm", "size"])?).ok_or_else(|| DeviceError::failed(format!("Could not read the screen size of {serial}.")))
 }
 
-/// A tap for one point; for more, a straight swipe between the ends, which is
-/// all `adb input` can do.
 pub fn touch(runner: &dyn Runner, sdk: &AndroidSdk, serial: &str, points: &[Point], size: ScreenSize) -> Result<()> {
     let (Some(first), Some(last)) = (points.first(), points.last()) else { return Ok(()) };
     let (x, y) = first.to_pixels(size);
@@ -58,8 +53,6 @@ pub fn type_text(runner: &dyn Runner, sdk: &AndroidSdk, serial: &str, text: &str
     if !text.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
         return Err(DeviceError::new(DeviceErrorCode::Unsupported, "Without a live stream, Android typing is limited to plain English text on one line. Open the device first to type any text."));
     }
-    // `input text` reads %s as a space and has no escape for a typed "%s",
-    // so that is split across two calls.
     let mut rest = text;
     while !rest.is_empty() {
         let cut = rest.find("%s").map_or(rest.len(), |at| at + 1);

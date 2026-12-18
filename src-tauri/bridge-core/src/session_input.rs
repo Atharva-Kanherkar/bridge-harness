@@ -1,21 +1,3 @@
-//! The active-turn input contract.
-//!
-//! A user typing into a working agent is supervision, not a race. Bridge has
-//! exactly three answers, and this module owns the durable state and the pure
-//! policy behind them:
-//!
-//! - nothing is running → start a normal turn;
-//! - a chat's own turn is running → stop it and start a new turn with the
-//!   text, on every provider ([`interrupts_active_turn`]);
-//! - a worker's turn is running and the provider takes input natively → steer
-//!   it;
-//! - otherwise → queue the text durably and deliver it at the next phase
-//!   boundary, exactly once.
-//!
-//! The queue is SQLite, not a field on a runtime struct, because a reconnect or
-//! a daemon restart must not lose what the user typed — and a replayed drain
-//! must not deliver it twice.
-
 use chrono::Utc;
 use rusqlite::{params, Connection};
 use uuid::Uuid;
@@ -24,14 +6,9 @@ pub use bridge_protocol::messages::InputDisposition;
 
 use crate::{slash, BridgeError};
 
-/// Waiting for a phase boundary.
 pub const STATE_QUEUED: &str = "queued";
-/// Claimed by one drain and being written to the provider right now. The
-/// compare-and-swap into this state is what makes delivery exactly-once.
 pub const STATE_CLAIMING: &str = "claiming";
 pub const STATE_DELIVERED: &str = "delivered";
-/// Claimed but never confirmed — the process died mid-write. Redelivering could
-/// duplicate and dropping silently could lose, so the row is surfaced instead.
 pub const STATE_ABANDONED: &str = "abandoned";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,18 +16,10 @@ pub struct QueuedInput {
     pub id: String,
     pub sequence: i64,
     pub session_id: String,
-    /// What goes to the provider: sanitized, slash-expanded, with any `@file`
-    /// context already appended at submission time.
     pub provider_text: String,
-    /// What the transcript shows the user.
     pub display_text: String,
 }
 
-/// What Bridge should do with submitted input, decided from durable state and
-/// advertised capability alone.
-///
-/// Pure on purpose: the same decision has to be reachable from a test without a
-/// live provider, and every caller has to get the same answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputRoute {
     NewTurn,
@@ -68,8 +37,6 @@ impl InputRoute {
     }
 }
 
-/// Never "send another turn and hope": a provider that cannot take input
-/// mid-turn gets the queue, not a second `turn/start`.
 pub const fn route(turn_active: bool, adapter_supports_steering: bool) -> InputRoute {
     if !turn_active {
         InputRoute::NewTurn
@@ -80,39 +47,14 @@ pub const fn route(turn_active: bool, adapter_supports_steering: bool) -> InputR
     }
 }
 
-/// Whether a submit should stop the turn in flight before it is delivered.
-///
-/// A person typing into their own chat mid-turn means "stop and do this
-/// instead". Folding the words into the running turn only reaches the model at
-/// the provider's next input boundary, and queueing waits for the whole turn,
-/// so both read as Bridge ignoring them. Stopping is the one behaviour every
-/// provider can honour the same way.
-///
-/// A worker keeps steering: its turn is the orchestrator's objective, and a
-/// human amends it rather than replacing it. A checkpoint is never cut short,
-/// because a half-written compaction is worse than a short wait.
 pub const fn interrupts_active_turn(is_worker: bool, turn_active: bool, checkpointing: bool) -> bool {
     !is_worker && turn_active && !checkpointing
 }
 
-/// Why a worker would not take what a human typed.
-///
-/// A worker is not a chat, but it is also not deaf. Only three states make user
-/// input meaningless or actively harmful; in every other state the worker routes
-/// through the same table as any other session. Each variant names itself so the
-/// person typing learns why their words went nowhere instead of reading one
-/// blanket refusal about the worker pool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkerSteerRefusal {
-    /// The typed result is already reported. Nothing said now can change it, and
-    /// pretending otherwise would leave the user believing they redirected work
-    /// that had already been handed to the orchestrator.
     AlreadyReported,
-    /// Bridge's own checkpoint turn owns the provider. User text landing inside
-    /// it would be folded into the checkpoint summary rather than the objective.
     Checkpointing,
-    /// No live provider process. A worker is launched by the policy-controlled
-    /// pool, never resumed as a side effect of somebody sending a message.
     NotRunning,
 }
 
@@ -132,12 +74,6 @@ impl WorkerSteerRefusal {
     }
 }
 
-/// Whether a worker can take user guidance at all, decided from durable state
-/// and adapter liveness alone.
-///
-/// Separate from [`route`] on purpose: this answers "may these words reach this
-/// worker", and `route` answers "how". Keeping them apart is what stops a
-/// worker-specific routing table from growing beside the general one.
 pub fn worker_steer_gate(
     result_status: &str,
     lifecycle_state: &str,
@@ -155,12 +91,6 @@ pub fn worker_steer_gate(
     Ok(())
 }
 
-/// Session-control commands rewrite the session itself — they drop the provider
-/// process, start a checkpoint turn, or reset history. None of that is safe to
-/// do underneath a running turn, so they need an idle session.
-///
-/// This lives beside the routing decision so new-turn, steered, and queued input
-/// all get the same answer from the same place.
 pub const fn requires_idle_session(dispatch: &slash::SlashDispatch) -> bool {
     matches!(
         dispatch,
@@ -206,12 +136,6 @@ pub fn enqueue(
     })
 }
 
-/// Queue a steer ahead of every ordinary follow-up.
-///
-/// The person asked for this to run next, so it must not wait behind a
-/// worker's report or an earlier follow-up. Steers sit in the negative
-/// sequence range, in submission order among themselves, which keeps
-/// `next_queued` a plain `ORDER BY sequence`.
 pub fn enqueue_steer(
     db: &Connection,
     session_id: &str,
@@ -249,11 +173,8 @@ pub fn enqueue_steer(
     })
 }
 
-/// Where steers start counting. Far enough below zero that the range never
-/// reaches ordinary rows.
 const STEER_SEQUENCE_FLOOR: i64 = -(1 << 62);
 
-/// The oldest waiting row for a session, in submission order.
 pub fn next_queued(db: &Connection, session_id: &str) -> Result<Option<QueuedInput>, BridgeError> {
     let row = db
         .query_row(
@@ -276,9 +197,6 @@ pub fn next_queued(db: &Connection, session_id: &str) -> Result<Option<QueuedInp
     Ok(row)
 }
 
-/// Take ownership of one row. Returns false when someone else already has it,
-/// which is exactly what stops a replayed or concurrent drain from delivering
-/// the same follow-up twice.
 pub fn claim(db: &Connection, id: &str) -> Result<bool, BridgeError> {
     let changed = db.execute(
         "UPDATE queued_session_input SET state=?2 WHERE id=?1 AND state=?3",
@@ -300,8 +218,6 @@ pub fn mark_delivered(db: &Connection, id: &str) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Hand a claimed row back to the queue after a failed write, so a transient
-/// adapter error postpones the follow-up instead of eating it.
 pub fn release(db: &Connection, id: &str) -> Result<(), BridgeError> {
     db.execute(
         "UPDATE queued_session_input SET state=?2 WHERE id=?1 AND state=?3",
@@ -310,8 +226,6 @@ pub fn release(db: &Connection, id: &str) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Sessions holding waiting input. The maintenance sweep uses this to find work
-/// after a reconnect, when no turn-completion event is coming.
 pub fn sessions_with_queued_input(db: &Connection) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT DISTINCT session_id FROM queued_session_input WHERE state=?1 ORDER BY session_id",
@@ -330,9 +244,6 @@ pub fn pending_count(db: &Connection, session_id: &str) -> Result<i64, BridgeErr
     )?)
 }
 
-/// Startup recovery for rows claimed by a process that died before confirming
-/// the write. Redelivery could duplicate and silence could lose, so they are
-/// marked abandoned and returned for the caller to surface.
 pub fn recover_claimed(db: &Connection) -> Result<Vec<QueuedInput>, BridgeError> {
     let stranded = {
         let mut statement = db.prepare(
@@ -361,12 +272,6 @@ pub fn recover_claimed(db: &Connection) -> Result<Vec<QueuedInput>, BridgeError>
     Ok(stranded)
 }
 
-/// Drop a session's waiting input, returning the rows that were dropped.
-///
-/// `/clear` and session teardown mean the conversation the follow-up belonged to
-/// is gone. The ids come back so the caller can record one durable row per
-/// dropped follow-up — the client folds those rows to decide what is still
-/// waiting, and a summary count would not tell it which.
 pub fn discard_for_session(db: &Connection, session_id: &str) -> Result<Vec<String>, BridgeError> {
     let ids = {
         let mut statement = db.prepare(
@@ -460,8 +365,6 @@ mod tests {
             Err(WorkerSteerRefusal::NotRunning),
             "a send must never be the thing that launches a worker"
         );
-        // The reported check outranks liveness: a worker whose process is gone
-        // *and* whose result is in should say the useful thing.
         assert_eq!(
             worker_steer_gate("reported", "completed", false),
             Err(WorkerSteerRefusal::AlreadyReported)
@@ -472,8 +375,6 @@ mod tests {
 
     #[test]
     fn worker_steer_uses_the_same_route_table_as_any_other_session() {
-        // Once the gate says yes there is no worker-specific routing: the same
-        // three answers, chosen the same way.
         assert!(worker_steer_gate("pending", "working", true).is_ok());
         assert_eq!(route(true, true), InputRoute::Steer);
         assert_eq!(route(true, false), InputRoute::Queue);
@@ -505,7 +406,6 @@ mod tests {
         let queued = enqueue(&db, "s-1", "provider", "display").unwrap();
         assert_eq!(pending_count(&db, "s-1").unwrap(), 1);
 
-        // Two drains race for the same row; the compare-and-swap picks one.
         assert!(claim(&db, &queued.id).unwrap());
         assert!(
             !claim(&db, &queued.id).unwrap(),
@@ -515,7 +415,6 @@ mod tests {
 
         assert_eq!(next_queued(&db, "s-1").unwrap(), None);
         assert_eq!(pending_count(&db, "s-1").unwrap(), 0);
-        // A replayed drain after delivery finds nothing to send.
         assert!(!claim(&db, &queued.id).unwrap());
     }
 
@@ -531,7 +430,6 @@ mod tests {
             assert!(claim(&db, &next.id).unwrap());
             mark_delivered(&db, &next.id).unwrap();
         }
-        // Ordinary rows keep counting up from where they were.
         assert!(enqueue(&db, "s-1", "later", "later").unwrap().sequence > follow_up.sequence);
     }
 
@@ -544,8 +442,6 @@ mod tests {
 
         assert_eq!(next_queued(&db, "s-1").unwrap().unwrap().id, first.id);
         assert!(claim(&db, &first.id).unwrap());
-        // The adapter write failed: the follow-up goes back to the front of the
-        // queue rather than being lost.
         release(&db, &first.id).unwrap();
         assert_eq!(next_queued(&db, "s-1").unwrap().unwrap().id, first.id);
 
@@ -560,7 +456,6 @@ mod tests {
         enqueue(&db, "s-1", "after restart", "after restart").unwrap();
         enqueue(&db, "s-2", "other session", "other session").unwrap();
 
-        // A restart re-reads durable state; nothing was held in memory.
         assert_eq!(
             sessions_with_queued_input(&db).unwrap(),
             vec!["s-1".to_owned(), "s-2".to_owned()]
@@ -580,7 +475,6 @@ mod tests {
         let stranded = recover_claimed(&db).unwrap();
         assert_eq!(stranded.len(), 1);
         assert_eq!(stranded[0].id, queued.id);
-        // Neither redelivered (would duplicate) nor dropped quietly.
         assert_eq!(next_queued(&db, "s-1").unwrap(), None);
         assert!(recover_claimed(&db).unwrap().is_empty());
     }

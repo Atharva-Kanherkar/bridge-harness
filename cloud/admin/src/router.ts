@@ -1,6 +1,5 @@
 import { useSyncExternalStore } from "react";
 
-/** The console's routes are plain paths: `/{org_id}/{screen}`. */
 const CHANGE = "bridge-admin-navigate";
 
 function subscribe(onChange: () => void): () => void {

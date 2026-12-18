@@ -29,7 +29,6 @@ it("the switch reads and saves the global value in mock mode", async () => {
   expect(toggle().getAttribute("aria-checked")).toBe("false");
   expect((await bridgeApi.earlyCompactionSettings()).globalEnabled).toBe(false);
 
-  // A new mount reads the saved value back, and turning it on saves true.
   act(() => root.unmount()); root = createRoot(container);
   await mount();
   expect(toggle().getAttribute("aria-checked")).toBe("false");

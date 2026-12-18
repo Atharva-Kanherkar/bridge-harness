@@ -1,14 +1,3 @@
-//! The production extraction run: a hidden bounded session on the memory model
-//! ([`crate::memory_model`]), whatever harness the conversation itself used.
-//!
-//! Same shape as the live briefing run, smaller in every dimension: the
-//! session is `kind = 'extraction'` so no surface lists it; the briefing
-//! policy is compiled with an empty scope so every tool call is denied; there
-//! is exactly one turn and no repair; and every exit is a settled run row with
-//! observed tokens and spend. The digest is built and the gate runs under
-//! short database locks — the model call itself holds none. The learning
-//! router is never consulted here.
-
 use std::io::BufRead;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration as StdDuration, Instant};
@@ -30,8 +19,6 @@ use crate::runtime::BridgeCore;
 const MAX_WALL_SECONDS: i64 = 240;
 const POLL_SECONDS: u64 = 60;
 
-/// The cadence loop, started once per host beside the other maintenance
-/// threads. Every due run funnels through the same lease as every trigger.
 pub fn start_extraction_maintenance(core: Arc<BridgeCore>) {
     std::thread::spawn(move || loop {
         std::thread::sleep(StdDuration::from_secs(POLL_SECONDS));
@@ -41,12 +28,6 @@ pub fn start_extraction_maintenance(core: Arc<BridgeCore>) {
     });
 }
 
-/// One tick's claim: the memory model as it resolves now, and at most one due
-/// run leased on it.
-///
-/// Resolving the model builds adapter descriptors, which can run a harness's
-/// `--version` or read the Keychain, and it only reads the store: it runs on
-/// a read connection, and the writer is held for the claim alone.
 pub(crate) fn claim_next(core: &BridgeCore) -> Result<Option<ClaimedExtraction>, crate::BridgeError> {
     let memory = core.with_read(|db| crate::memory_model::resolve(db, &core.adapter_registry))?;
     let db = core.db.lock().unwrap();
@@ -70,7 +51,6 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
     };
     let digest = match digest {
         Ok(Some(digest)) => digest,
-        // Settled `nothing_new` without a model call.
         Ok(None) => return,
         Err(error) => {
             settle(
@@ -129,8 +109,6 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedExtraction) {
                 report.refused
             );
             {
-                // The watermark lands with the completion, under one lock, so
-                // a failed run is read again and a completed one never is.
                 let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let Err(error) = memory_extraction::record_coverage(&db, &run_id, &lease_owner, &digest.through_entry_id, report.known as i64) {
                     eprintln!("[memory] extraction run {run_id} could not record its watermark: {error}");
@@ -202,8 +180,6 @@ fn settle(
     );
 }
 
-/// Spawn the hidden session, send the digest as its one turn, and read the
-/// stream to the result marker under a wall-clock deadline.
 fn one_bounded_turn(
     core: &Arc<BridgeCore>,
     harness: &str,
@@ -352,9 +328,6 @@ fn one_bounded_turn(
     }
 }
 
-/// Every token the turn was billed for. A Claude Code turn is mostly cache
-/// writes and reads around a short prompt, so counting only `input_tokens` and
-/// `output_tokens` reported about 175 tokens for a turn that cost nine cents.
 fn observed_tokens(usage: &Value) -> i64 {
     [
         "input_tokens",
@@ -379,8 +352,6 @@ fn settle_session(core: &Arc<BridgeCore>, session_id: &str, status: &str) {
 pub(crate) mod tests {
     use super::*;
 
-    /// A file-backed core, its read pool on or off, with a stub Claude that
-    /// can run memory jobs or with no adapter at all.
     pub(crate) fn memory_core(scratch: &std::path::Path, read_pool: bool, claude: bool) -> BridgeCore {
         let mut core = BridgeCore::for_tests_on_disk(scratch, read_pool);
         if claude {

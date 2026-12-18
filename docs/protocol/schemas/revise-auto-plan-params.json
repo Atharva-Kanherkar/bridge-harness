@@ -4,20 +4,17 @@
   "additionalProperties": false,
   "definitions": {
     "AutoDeliverable": {
-      "description": "One expected output artifact of an Auto run.",
       "properties": {
         "id": {
           "type": "string"
         },
         "inGit": {
-          "description": "False for large binary artifacts (weights, datasets) stored in the host artifact directory and referenced by digest instead of committed.",
           "type": "boolean"
         },
         "kind": {
           "$ref": "#/definitions/DeliverableKind"
         },
         "path": {
-          "description": "Workspace-relative path; validated with `is_contained_path` before use.",
           "type": [
             "string",
             "null"
@@ -32,10 +29,8 @@
       "type": "object"
     },
     "AutoEvidenceRequest": {
-      "description": "What the agent should show the human for one goal. A request, not a gate.",
       "properties": {
         "criterion": {
-          "description": "Short sentence shown on the plan card.",
           "type": "string"
         },
         "hint": {
@@ -62,7 +57,6 @@
       "type": "object"
     },
     "AutoGoalKind": {
-      "description": "Broad category of what an Auto run is producing. Drives default evidence requests and whether Bridge creates a fresh local repository when none is attached.",
       "enum": [
         "code_change",
         "new_project",
@@ -74,7 +68,6 @@
       "type": "string"
     },
     "AutoGoalSpec": {
-      "description": "Structured specification proposed in an `AutoPlanProposal` and editable by the human before approval.",
       "properties": {
         "deliverables": {
           "items": {
@@ -104,7 +97,6 @@
       "type": "object"
     },
     "AutoResourceRequest": {
-      "description": "Compute and wall-clock limits declared for an Auto run.",
       "properties": {
         "cpus": {
           "format": "uint32",
@@ -146,7 +138,6 @@
       "type": "object"
     },
     "DeliverableKind": {
-      "description": "Kind of deliverable an Auto run expects to hand back.",
       "enum": [
         "branch",
         "file",
@@ -159,7 +150,6 @@
       "type": "string"
     },
     "EvidenceKind": {
-      "description": "Typed artifact category that an agent can attach to an evidence item.",
       "enum": [
         "command_log",
         "test_report",
@@ -178,7 +168,6 @@
       "type": "string"
     },
     "GpuKind": {
-      "description": "Accelerator family requested by a plan or advertised by a sandbox provider.",
       "enum": [
         "cuda",
         "rocm",
@@ -189,7 +178,6 @@
       "type": "string"
     },
     "GpuRequest": {
-      "description": "GPU requirement declared on an Auto plan's resource request.",
       "properties": {
         "count": {
           "format": "uint32",
@@ -215,7 +203,6 @@
       "type": "object"
     }
   },
-  "description": "`sessions/revise_auto_plan`: request changes to the active proposed plan in an Auto mode chat, producing a new revision awaiting approval.",
   "properties": {
     "feedback": {
       "type": "string"

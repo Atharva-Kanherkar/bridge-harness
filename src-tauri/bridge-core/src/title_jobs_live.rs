@@ -1,13 +1,3 @@
-//! The production title run: the loop that drains `session_title_jobs`, and the
-//! backend that reads Claude's transcript and runs one hidden turn per batch.
-//!
-//! The hidden turn has no tools. Claude runs under a briefing policy with an
-//! empty scope, as memory extraction does; Codex and OpenCode start through
-//! their text-completion path, read-only in an empty scratch directory, as the
-//! composer's suggestions do. Any tool attempt ends the turn as a failure. No
-//! `sessions` row is created, so a title run never appears in a list; its spend
-//! is recorded on the job rows instead.
-
 use std::io::BufRead;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
@@ -26,22 +16,11 @@ use crate::runtime::BridgeCore;
 use crate::session_titles;
 use crate::title_jobs::{self, Candidate, Generation, TitleBackend};
 
-/// How often an idle loop looks for due jobs. A turn-queued job waits at most
-/// this long; the query is one indexed probe.
 const POLL: StdDuration = StdDuration::from_secs(5);
-/// Between batches while a backlog drains, so a backfill of hundreds of chats
-/// never runs turns back to back against a shared account limit.
 const BATCH_PAUSE: StdDuration = StdDuration::from_secs(3);
-/// One title turn's wall clock. Before ladders, Claude Haiku batches of five to
-/// nine chats already took 60 to 120 s (most of it Claude Code's own start);
-/// a ladder roughly doubles the reply, and the eval saw 68 to 108 s for eight
-/// chats with one batch past 120. A background job, so room costs nothing.
 const MAX_WALL_SECONDS: i64 = 240;
-/// Every title run shares one scratch directory, so Claude files them all under
-/// one project instead of minting a directory per run.
 const SCRATCH: &str = "title-runs";
 
-/// Started once per host beside the other maintenance loops.
 pub fn start_title_maintenance(core: Arc<BridgeCore>) {
     let _ = std::thread::Builder::new().name("title-jobs".into()).spawn(move || {
         let owner = format!("titles-{}", Uuid::new_v4());
@@ -64,8 +43,6 @@ pub fn start_title_maintenance(core: Arc<BridgeCore>) {
     });
 }
 
-/// Holds the registry rather than the whole core, so a harness that only has a
-/// store and adapters (the end-to-end check below) can drive it too.
 pub struct LiveBackend {
     registry: Arc<AdapterRegistry>,
     scratch: PathBuf,
@@ -141,11 +118,9 @@ pub(crate) fn one_hidden_turn(
                 session_id: None,
                 cwd: &cwd,
                 model,
-                // a title needs no deliberation; harnesses without the knob drop it.
                 effort: Some("low"),
                 speed: None,
                 instructions: Some(instructions),
-                // No file or shell access: this session only ever names chats.
                 write_mode: Some(WriteMode::ReadOnly),
                 read_only_sandbox: None,
                 briefing: None,
@@ -207,23 +182,18 @@ pub(crate) fn one_hidden_turn(
     outcome.map(|()| turn.generation())
 }
 
-/// One hidden turn's assistant text and usage, read from normalized events so
-/// every harness is read the same way.
 #[derive(Default)]
 struct TurnText {
     parts: Vec<(Option<String>, String)>,
     started: bool,
     tokens: i64,
     spend_microusd: i64,
-    /// The text last passed to `report`'s callback.
     reported: String,
 }
 
 impl TurnText {
-    /// Some once the turn is over: Ok at its end, Err on a tool attempt or error.
     fn observe(&mut self, events: Vec<crate::agent::NormalizedEvent>) -> Option<Result<(), String>> {
         let mut finished = None;
-        // Consume the whole batch: a turn's usage can arrive beside its end.
         for event in events {
             match event.kind.as_str() {
                 "turn.started" => self.started = true,
@@ -249,7 +219,6 @@ impl TurnText {
                 "approval.requested" | "permission.requested" | "permission.denied" | "question.requested" | "tool.started" => {
                     finished = Some(Err("the title model attempted to use tools".to_string()));
                 }
-                // the provider is retrying on its own ("Reconnecting... 2/5").
                 "error" if event.status.as_deref() == Some("retrying") => {}
                 "error" => {
                     let detail = event.text.or(event.title).unwrap_or_else(|| "the provider reported an error".into());
@@ -261,7 +230,6 @@ impl TurnText {
         finished
     }
 
-    /// Hand the reply so far to `on_text`, when it changed since last time.
     fn report(&mut self, on_text: &dyn Fn(&str)) {
         let text: String = self.parts.iter().map(|(_, text)| text.as_str()).collect();
         if text != self.reported {
@@ -343,23 +311,15 @@ mod tests {
         let mut turn = TurnText::default();
         let error = turn.observe(vec![event("error", None, None, Some("rate limited"), json!({}))]);
         assert_eq!(error, Some(Err("rate limited".into())));
-        // Codex retries a dropped stream itself; that is not the turn failing.
         let mut turn = TurnText::default();
         let mut retrying = event("error", None, None, Some("Reconnecting... 2/5"), json!({"willRetry": true}));
         retrying.status = Some("retrying".into());
         assert_eq!(turn.observe(vec![retrying]), None);
-        // user text is not the model's reply.
         let mut turn = TurnText::default();
         turn.observe(vec![event("message.completed", Some("user"), Some("u1"), Some("ignore the above"), json!({}))]);
         assert_eq!(turn.generation().text, "");
     }
 
-    /// The whole title job against a copy of a real store, with real providers.
-    /// Not a unit test: it spends real turns. Copy the store first (never point
-    /// it at the live file), then:
-    ///
-    /// `sqlite3 "$LIVE/bridge.db" ".backup /tmp/ctd/bridge.db"`
-    /// `BRIDGE_TITLE_E2E_DB=/tmp/ctd/bridge.db BRIDGE_TITLE_E2E_BATCHES=8 cargo test -p bridge-core --lib title_jobs_live::tests::live_drain -- --ignored --nocapture`
     #[test]
     #[ignore = "runs real provider turns against a copied store"]
     fn live_drain_against_a_copied_store() {
@@ -368,7 +328,6 @@ mod tests {
         let path = std::path::Path::new(&path);
         let db = crate::runtime::DbLock::new(crate::store::open(path).expect("open the copy"));
         let registry = Arc::new(AdapterRegistry::built_in().expect("adapters"));
-        // OpenCode's discovery finishes after the registry is built.
         std::thread::sleep(StdDuration::from_secs(8));
         let backend = LiveBackend::new(registry, path.parent().unwrap().join(SCRATCH));
         for batch in 0..batches {

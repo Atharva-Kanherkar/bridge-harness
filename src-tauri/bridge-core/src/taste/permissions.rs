@@ -1,16 +1,3 @@
-//! Suggestions from the tool requests a person keeps answering the same way
-//! (#1207). Suggest only: nothing here grants or refuses anything. An allow
-//! the person gave again and again is pointed out with where to change chat
-//! access; a decline is pointed out with an offer to write it down as a code
-//! rule, which only ever asks agents to do less.
-//!
-//! A request is its tool and a short pattern: a shell command's first two
-//! words (`cargo test`), or the top folder of the file it touches. A pattern
-//! qualifies with at least [`MIN_SAME`] answers the same way across at least
-//! [`MIN_SESSIONS`] chats and no opposite answer in [`QUIET_DAYS`] days.
-//! Allows are never suggested for network, destructive or credential
-//! commands.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Duration, Utc};
@@ -23,10 +10,8 @@ use crate::BridgeError;
 pub const MIN_SAME: usize = 5;
 pub const MIN_SESSIONS: usize = 2;
 pub const QUIET_DAYS: i64 = 30;
-/// Suggestions shown at once.
 pub const MAX_SUGGESTIONS: usize = 3;
 
-/// Schema 112: suggestions the person dismissed.
 pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS taste_dismissed_suggestions(
@@ -37,23 +22,19 @@ pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
     Ok(())
 }
 
-/// Tools whose request body is a shell command.
 const SHELL_TOOLS: &[&str] = &["bash", "shell", "exec_command", "run_shell_command", "command", "terminal"];
 
-/// First words of commands an allow is never suggested for.
 const RISKY: &[&str] = &[
     "curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "telnet", "ftp", "http", "gh", "rm", "rmdir", "dd", "mkfs",
     "chmod", "chown", "sudo", "su", "kill", "killall", "pkill", "shutdown", "reboot", "truncate", "env", "printenv", "export",
     "security", "gpg", "aws", "gcloud", "az", "op", "kubectl", "docker", "eval", "sh", "bash", "zsh",
 ];
 
-/// Two-word commands an allow is never suggested for.
 const RISKY_PAIRS: &[&str] = &[
     "git push", "git reset", "git clean", "git checkout", "git rebase", "git filter-branch", "npm publish", "cargo publish",
     "pnpm publish", "yarn publish", "bun publish", "pip upload", "twine upload",
 ];
 
-/// A request's tool and pattern.
 pub fn pattern_of(signal: &Signal) -> Option<(String, String)> {
     let tool = signal.title.clone()?.trim().to_string();
     if tool.is_empty() {
@@ -85,8 +66,6 @@ pub fn pattern_of(signal: &Signal) -> Option<(String, String)> {
     Some((tool, pattern))
 }
 
-/// Whether allowing `pattern` could reach the network, destroy something or
-/// read credentials.
 pub fn risky(pattern: &str) -> bool {
     let lower = pattern.to_lowercase();
     let first = lower.split_whitespace().next().unwrap_or_default();
@@ -95,23 +74,19 @@ pub fn risky(pattern: &str) -> bool {
         || [".env", "secret", "token", "credential", "password", "id_rsa", ".ssh", "keychain"].iter().any(|word| lower.contains(word))
 }
 
-/// One suggestion.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Suggestion {
-    /// Stable for the same pattern, so a dismissal sticks.
     pub key: String,
     pub scope_key: String,
     pub tool: String,
     pub pattern: String,
-    /// `allowed` or `declined`.
     pub verdict: String,
     pub count: usize,
     pub sessions: usize,
     pub last_at: String,
 }
 
-/// The suggestions worth showing now, most answered first.
 pub fn suggestions(db: &Connection, now: DateTime<Utc>) -> Result<Vec<Suggestion>, BridgeError> {
     let dismissed: BTreeSet<String> = {
         let mut statement = db.prepare("SELECT key FROM taste_dismissed_suggestions")?;
@@ -161,7 +136,6 @@ pub fn suggestions(db: &Connection, now: DateTime<Utc>) -> Result<Vec<Suggestion
     Ok(found)
 }
 
-/// Stop showing a suggestion.
 pub fn dismiss(db: &Connection, key: &str, now: DateTime<Utc>) -> Result<(), BridgeError> {
     if key.trim().is_empty() {
         return Err(BridgeError::Invalid("A suggestion needs its key to be dismissed.".into()));

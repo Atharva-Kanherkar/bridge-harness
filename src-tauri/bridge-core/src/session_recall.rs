@@ -1,17 +1,9 @@
-//! Zero-LLM recall over one session's forest.
-//!
-//! Search is keyed by `session_id` only. Direct chats with a NULL workspace
-//! still do not share a bucket: each chat has its own id. There is no
-//! workspace-wide or "account" MATCH from this module.
-
 use crate::BridgeError;
 use bridge_protocol::messages::{
     SearchSessionEntriesResult, SessionRecallHit, DEFAULT_RECALL_HIT_LIMIT, MAX_RECALL_HIT_LIMIT,
 };
 use rusqlite::{params, Connection, Transaction};
 
-/// Kinds whose `text` / `title` / `summary` are conversational enough to index.
-/// Raw provider events stay inspectable in the forest but are not recall hits.
 pub(crate) const INDEXABLE_KINDS: &str =
     "'user.message','assistant.message','worker.result','compaction','checkpoint','branch.summary'";
 
@@ -45,10 +37,6 @@ pub(crate) fn install_fts(transaction: &Transaction<'_>) -> Result<(), BridgeErr
     Ok(())
 }
 
-/// The two triggers that write the index: on insert, and on an update that
-/// changes what is indexed. `extra` is one more condition on the new row,
-/// starting with `AND`, or empty. `crate::incognito` reinstalls them with one
-/// that keeps an incognito chat out of the index.
 pub(crate) fn index_write_triggers_sql(extra: &str) -> String {
     format!(
         "CREATE TRIGGER session_entries_ai_fts AFTER INSERT ON session_entries
@@ -129,8 +117,6 @@ pub fn search_page(
          ORDER BY rank, e.sequence
          LIMIT ?3 OFFSET ?4",
     )?;
-    // One more row than the page needs: whether another page exists is then a
-    // fact from the database, not the guess "this page came back full".
     let mut hits = statement
         .query_map(params![session_id, match_query, limit + 1, offset], |row| {
             let snippet: String = row.get::<_, Option<String>>(3)?.unwrap_or_default();
@@ -170,7 +156,6 @@ fn resolve_limit(limit: Option<u32>) -> Result<i64, BridgeError> {
     }
 }
 
-/// Phrase-wrap alphanumeric tokens so user input cannot be FTS syntax.
 pub fn fts_match_query(raw: &str) -> Result<String, BridgeError> {
     let tokens: Vec<String> = raw
         .split(|character: char| !character.is_alphanumeric())
@@ -260,9 +245,6 @@ mod tests {
 
     #[test]
     fn a_full_page_says_there_is_another_and_the_last_page_does_not() {
-        // "Did the page come back full?" is a guess that is wrong exactly when
-        // the total is a multiple of the page size, which is when a reader
-        // would be shown a Show more button leading to nothing.
         let (_dir, db) = recall_db();
         insert_chat(&db, "s", false);
         for index in 0..7 {
@@ -279,7 +261,6 @@ mod tests {
         assert_eq!(last.offset, 6);
         assert!(!last.has_more, "the final page must not offer another");
 
-        // The exact-multiple case: three pages of three over nine hits.
         add_message(&db, "s", "user.message", json!({"text":"migration 7"}));
         add_message(&db, "s", "user.message", json!({"text":"migration 8"}));
         let third = search_page(&db, "s", "migration", Some(3), Some(6)).unwrap();
@@ -321,9 +302,6 @@ mod tests {
 
     #[test]
     fn hidden_control_entries_are_never_recall_hits() {
-        // Recording turn boundaries and usage widened the durable record; it
-        // must not have widened search. A reader searching their own words
-        // does not mean to find a token count.
         let (_dir, db) = recall_db();
         insert_chat(&db, "s", false);
         append_session_entry(

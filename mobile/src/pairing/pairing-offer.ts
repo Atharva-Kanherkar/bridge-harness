@@ -1,12 +1,3 @@
-// The pairing offer: what the Mac's QR code carries (docs/phone-link.md).
-//
-// `bridge-companion://pair?code=<base64url of the offer JSON, unpadded>`.
-// The scheme is the one the iPhone app already registers. The SwiftUI app's
-// links say `v=1` and carry no code: they decode to `unsupported_version` so
-// the app can say to update Bridge on the Mac. The rules mirror
-// src-tauri/bridge-phone-link/src/offer.rs exactly; the golden vectors check
-// that they do.
-
 import * as z from 'zod'
 import {
   fromBase64,
@@ -73,11 +64,9 @@ const OfferShape = z.strictObject({
   deviceId: z.string(),
   ticket: z.string(),
   expiresAt: u64,
-  // The Mac reads a JSON null as absent; so does the phone.
   relay: RelayShape.nullish()
 })
 
-/** The link for a QR code, with the Mac's key order. */
 export function encodePairingLink(offer: PairingOffer): string {
   const ordered = {
     v: offer.v,
@@ -105,7 +94,6 @@ function fail(error: OfferError): OfferResult {
   return { ok: false, error }
 }
 
-/** Read a scanned link, a pasted link or a bare code, and check it at `nowMs`. */
 export function decodePairingOffer(input: string, nowMs: number): OfferResult {
   if (utf8(input).length > MAX_HANDSHAKE_TEXT_BYTES) {
     return fail({ code: 'too_large' })
@@ -125,7 +113,6 @@ export function decodePairingOffer(input: string, nowMs: number): OfferResult {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     return fail({ code: 'not_an_offer' })
   }
-  // The version before the shape: a newer Mac's offer says "update", not "invalid".
   const version = (value as { v?: unknown }).v
   if (typeof version !== 'number' || !Number.isInteger(version) || version < 0) {
     return fail({ code: 'not_an_offer' })
@@ -143,7 +130,6 @@ export function decodePairingOffer(input: string, nowMs: number): OfferResult {
   return problem ? fail(problem) : { ok: true, offer }
 }
 
-/** Every field's rule, and that the offer is live at `nowMs`. */
 export function validateOffer(offer: PairingOffer, nowMs: number): OfferError | null {
   if (!isDisplayName(offer.macName, MAX_MAC_NAME_CHARS)) {
     return { code: 'invalid', field: 'Mac name' }
@@ -183,7 +169,6 @@ export function validateOffer(offer: PairingOffer, nowMs: number): OfferError | 
   return null
 }
 
-/** The pinned Mac key from a validated offer. */
 export function offerHostKey(offer: PairingOffer): Uint8Array | null {
   return fromBase64(offer.hostKey, 32)
 }
@@ -234,7 +219,6 @@ function codeFromInput(input: string): string | OfferError {
   return { code: 'not_an_offer' }
 }
 
-/** `ws://host:port` or `wss://host:port`, optional trailing `/`. */
 export function isEndpoint(endpoint: string): boolean {
   if (endpoint.length > MAX_ENDPOINT_CHARS) {
     return false

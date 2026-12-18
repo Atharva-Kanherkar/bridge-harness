@@ -126,7 +126,6 @@ describe("a team's page", () => {
     const rows = () => [...document.querySelectorAll<HTMLElement>('[aria-label="People to add"] > li')];
     const options = () => rows().map((li) => li.querySelector<HTMLElement>('[role="checkbox"]')!);
     const names = () => rows().map((li) => li.querySelector("label span")?.textContent);
-    // Only people not in the team, by name.
     expect(names()).toEqual(["Cy", "Dee"]);
     await type(document.querySelector<HTMLInputElement>("#add-people-filter")!, "de");
     expect(names()).toEqual(["Dee"]);
@@ -138,7 +137,6 @@ describe("a team's page", () => {
     const popup = document.querySelector('[data-slot="dialog-popup"]');
     expect(popup?.textContent).toContain("Added Cy.");
     expect(popup?.textContent).toContain("Dee was not added. They are already in this team.");
-    // Cy is done; Dee stays picked, so trying again sends only Dee.
     expect(names()).toEqual(["Dee"]);
     expect(options()[0]?.getAttribute("aria-checked")).toBe("true");
     await click(inDialog("Add 1 person"));
@@ -148,7 +146,6 @@ describe("a team's page", () => {
       { person_id: "p_dee", role: "team_admin" },
     ]);
     expect(document.querySelector('[data-slot="dialog-popup"]')).toBeNull();
-    // The page reads the team again.
     expect(fake.count("GET /v1/organizations/org_1/people")).toBe(2);
   });
 
@@ -202,7 +199,6 @@ describe("a team's page", () => {
     for (const label of ["Rename", "Delete", "Add people", "Remove"]) expect(labels).not.toContain(label);
     expect(document.querySelector('[aria-label="Team role for Bo"]')).toBeNull();
     expect(document.querySelector<HTMLButtonElement>('[role="switch"]')?.disabled).toBe(true);
-    // How much it records is the organization's call, not the directory's.
     expect(document.querySelector('[aria-label="Most this team records"]')).not.toBeNull();
   });
 

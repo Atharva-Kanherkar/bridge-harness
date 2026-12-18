@@ -1,9 +1,3 @@
-// Deleting one person's telemetry and erasing an organization's (#1436), in
-// the org store: nothing of theirs is left in any table or in R2, team totals
-// drop by exactly their share, records that stay carry a tombstone, a
-// person's own deletion keeps the totals, search rows are found by id, and an
-// erase destroys the content key before anything else.
-
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -21,10 +15,8 @@ const NOW = Date.now();
 const at = (offsetMs = 0) => new Date(NOW + offsetMs).toISOString();
 const source = (orgId: string, personId: string, teamIds = ["team_a"]): IngestSource => ({ orgId, personId, deviceId: "device_mac_01", teamIds, level: 4 });
 const OWNER: Actor = { personId: "user_owner", deviceId: "device_owner_01" };
-/** An org owner's deletion of everything of `personId`'s. */
 const deleteAll = (orgId: string, personId: string) => storeOf(orgId).deletePersonTelemetry(orgId, personId, "all", OWNER, false, NOW);
 
-/** A day's worth of one person's work: sessions, turns, a long prompt in R2, tools, a plan reading and active minutes. */
 function workOf(person: string): TelemetryEvent[] {
   const session = `session_${person}`;
   return [
@@ -60,7 +52,6 @@ const count = async (orgId: string, table: string, where = "1 = 1", ...binds: un
   Number((await rows(orgId, `SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`, ...binds))[0]?.n ?? 0);
 const objects = async (orgId: string) => (await env.TELEMETRY_CONTENT.list({ prefix: `org/${orgId}/` })).objects.map((object) => object.key);
 
-/** A bucket's member, its methods bound to the bucket, for a proxy that changes another. */
 function bound(target: R2Bucket, name: string | symbol): unknown {
   const value: unknown = Reflect.get(target, name);
   return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
@@ -130,7 +121,6 @@ describe("deleting a person's telemetry", () => {
     await deleteAll(orgId, "user_ada");
     expect(await sumOf()).toEqual(expected);
     expect(await count(orgId, "rollup_team_daily", "team_id = 'team_solo'")).toBe(0);
-    // It still equals a sum of the people left.
     expect(
       await rows(
         orgId,
@@ -225,7 +215,6 @@ describe("erasing an organization's telemetry", () => {
     }));
     expect(state).toEqual({ key: null, opened: null, sweep: null });
 
-    // New text makes a new key, and it does not open a body sealed before.
     await ingest(orgId, "user_ada", workOf("user_ada"));
     const reopened = await runInDurableObject(store, async (instance: OrgTelemetry) => {
       const key = await (instance as unknown as { storedContentKey(orgId: string): Promise<CryptoKey | null> }).storedContentKey(orgId);
@@ -239,10 +228,8 @@ describe("erasing an organization's telemetry", () => {
     const orgId = newOrg();
     const store = storeOf(orgId);
     await ingest(orgId, "user_ada", workOf("user_ada"));
-    // Bodies the store no longer knows of: as if an erase was cut short.
     for (let n = 0; n < 1200; n += 1) await env.TELEMETRY_CONTENT.put(`org/${orgId}/2026-01/orphan-${n.toString().padStart(4, "0")}`, "x");
     await runInDurableObject(store, (instance: OrgTelemetry) => {
-      // Pages of 100: five now, the rest from the alarm.
       Reflect.set(instance, "env", {
         ...env,
         TELEMETRY_CONTENT: new Proxy(env.TELEMETRY_CONTENT, {
@@ -253,12 +240,10 @@ describe("erasing an organization's telemetry", () => {
     });
     expect(await store.eraseTelemetry(orgId, OWNER, NOW)).toEqual({ events: 7, bodies: 500 });
     expect(await runInDurableObject(store, (_instance: OrgTelemetry, state) => state.storage.getAlarm())).toBeLessThanOrEqual(NOW + 60_000);
-    // A body written after the erase stays through the sweep.
     const bo = workOf("user_bo");
     await ingest(orgId, "user_bo", bo);
     for (let n = 0; n < 5 && (await objects(orgId)).length > 1; n += 1) {
       await runInDurableObject(store, async (instance: OrgTelemetry, state) => {
-        // Not yet due: the alarm leaves it.
         const sweep = state.storage.kv.get<{ after?: string; next_at: number }>("content_sweep");
         if (n === 0) {
           await instance.alarm();
@@ -319,12 +304,10 @@ describe("a person's own deletion, search rows and what the store forgets", () =
     await ingest(orgId, "user_bo", workOf("user_bo"));
     const mapped = await rows(orgId, "SELECT f.event_id FROM events_fts f JOIN events_fts_ids m ON m.fts_rowid = f.rowid AND m.event_id = f.event_id");
     expect(mapped).toHaveLength(4);
-    // A store from before: no map, not done.
     await runInDurableObject(store, (_instance: OrgTelemetry, state) => {
       state.storage.sql.exec("DELETE FROM events_fts_ids");
       state.storage.kv.delete("fts_ids_v1");
     });
-    // Unmapped, a deletion still finds the person's rows, by a scan.
     await deleteAll(orgId, "user_ada");
     expect((await rows(orgId, "SELECT body FROM events_fts")).map((row) => String(row.body)).some((body) => body.includes("user_ada"))).toBe(false);
     const after = await runInDurableObject(store, (instance: OrgTelemetry, state) => {
@@ -375,7 +358,6 @@ describe("a person's own deletion, search rows and what the store forgets", () =
       const cached = await stored(orgId);
       Reflect.set(instance, "dataKey", null);
       const racing = stored(orgId);
-      // The erase's first step, between the read and the unwrap's answer.
       state.storage.kv.delete("content_key");
       return { cached: cached !== null, racing: await racing, after: await stored(orgId) };
     });
@@ -400,7 +382,6 @@ describe("a person's own deletion, search rows and what the store forgets", () =
         made.budget.channels[0]?.channel_id,
         at(),
       );
-      // The owner deletes the person while the webhook is being sent; the send then succeeds.
       Reflect.set(instance, "deliver", () => {
         state.storage.sql.exec("UPDATE budget_deliveries SET payload = '{}', status = 'dropped' WHERE delivery_id = 'del_1'");
         return Promise.resolve(null);
@@ -513,10 +494,8 @@ describe("a person's own deletion, search rows and what the store forgets", () =
     PERSON_DELETE.batchesPerCall = 1;
     PERSON_DELETE.againMs = 60_000;
     const self: Actor = { personId: "user_ada", deviceId: "device_ada_01" };
-    // Member starts content self-delete: 2 events deleted, 5 pending.
     const selfStart = await store.deletePersonTelemetry(orgId, "user_ada", "content", self, true, now);
     expect(selfStart).toMatchObject({ events: 2, scope: "content", pending: true });
-    // Owner upgrades to full deletion: member's partial self-delete is audited separately, owner gets a fresh audit.
     PERSON_DELETE.batchesPerCall = 10;
     const ownerUpgrade = await store.deletePersonTelemetry(orgId, "user_ada", "all", OWNER, false, now + 1000);
     expect(ownerUpgrade).toMatchObject({ events: 5, scope: "all", pending: false });
@@ -526,7 +505,6 @@ describe("a person's own deletion, search rows and what the store forgets", () =
         detail: JSON.parse(v.detail) as Record<string, unknown>,
       })),
     );
-    // D1 had no org owner row in this unit store, so insert ran with 0 rows and deleted keys; inspect with D1 blocked instead on org2.
     expect(queued).toEqual([]);
 
     const org2 = newOrg();
@@ -538,7 +516,6 @@ describe("a person's own deletion, search rows and what the store forgets", () =
     );
     RETENTION.batch = 2;
     PERSON_DELETE.batchesPerCall = 1;
-    // Member starts self-delete, then owner upgrades with D1 blocked so we can inspect both queued audit rows.
     const audits = await runInDurableObject(storeOf(org2), async (instance: OrgTelemetry, state) => {
       Reflect.set(instance, "env", {
         ...env,
@@ -552,10 +529,8 @@ describe("a person's own deletion, search rows and what the store forgets", () =
       const ownerStart = await instance.deletePersonTelemetry(org2, "user_ada", "all", OWNER, false, now + 500);
       expect(ownerStart).toMatchObject({ events: 2, scope: "all", pending: true });
       expect((ownerStart as { tombstone: string }).tombstone).toMatch(/^deleted_[0-9a-f]{16}$/);
-      // Member calls self-delete while owner's deletion is pending: no tombstone or owner scope leaked.
       const memberDuring = await instance.deletePersonTelemetry(org2, "user_ada", "content", self, true, now + 600);
       expect(memberDuring).toEqual({ events: 0, bodies: 0, rollup_rows: 0, tombstone: null, scope: "content", pending: true });
-      // Finish owner deletion.
       PERSON_DELETE.batchesPerCall = 10;
       await instance.deletePersonTelemetry(org2, "user_ada", "all", OWNER, false, now + 700);
       Reflect.set(instance, "env", env);
@@ -589,8 +564,6 @@ describe("a person's own deletion, search rows and what the store forgets", () =
       for (const [k, job] of state.storage.kv.list<Record<string, unknown>>({ prefix: "person_delete:" })) {
         state.storage.kv.put(k, { ...job, next_at: 0 });
       }
-      // The hourly findings check is due a minute from now, as it is in the
-      // last minutes before the hour: the alarm may wake for it, not for ada.
       state.storage.kv.put("findings_next_at", now + 60_000);
       const orig = (instance as unknown as { continuePersonDeletion(o: string, k: string, n: number): Promise<unknown> }).continuePersonDeletion.bind(instance);
       Reflect.set(instance, "continuePersonDeletion", (o: string, k: string, n: number) =>

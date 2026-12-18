@@ -1,18 +1,11 @@
 import { FRAME_POLICY, FRAME_VERSION, relayPage } from "../../../shared/interactive/frame";
 
-/**
- * `bridge-sandbox-<env>` (A9): serves the relay interactive blocks run in, on
- * a site outside the viewer's, so the blocks share no cookies, storage or
- * cache with it. It holds no data and calls nothing.
- */
 export interface SandboxEnv {
-  /** Comma-separated origins that may frame the relay, such as the viewer's `PAGES_ORIGIN`. */
   HOST_ORIGINS?: string;
 }
 
 const ORIGIN = /^(https:\/\/[a-z0-9.-]+|http:\/\/(localhost|127\.0\.0\.1))(:\d{1,5})?$/;
 
-/** The configured hosts that are well-formed origins; anything else is dropped, never echoed. */
 export function hostOrigins(value: string | undefined): string[] {
   return (value ?? "")
     .split(",")

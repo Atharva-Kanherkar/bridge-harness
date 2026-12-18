@@ -5,11 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { bridgeApi } from "./api";
 
-// `$harness message` is a shortcut typed into the composer, not a feature
-// with its own button — so it's only trustworthy exercised through the real
-// App and the api layer's mock backend, the same way App.composer.test.tsx
-// covers the `+` control.
-
 let container: HTMLDivElement;
 let root: Root;
 
@@ -71,14 +66,9 @@ describe("the $harness composer shortcut inside the app", () => {
     await act(async () => pressEnter(composer!));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
 
-    // Landed in a chat, not still on the welcome surface, and the harness
-    // control names the harness the shortcut asked for rather than the
-    // welcome screen's own default pick.
     expect(Array.from(container.querySelectorAll("button")).find(button => button.textContent?.trim() === "Add project") ?? null).toBeNull();
     expect(container.textContent).toMatch(/Claude/);
 
-    // The shortcut token itself never reached the model — only the message
-    // that followed it did, delivered as the chat's first turn.
     expect(container.textContent).not.toContain("$claude");
     expect(container.textContent).toMatch(/do you think we are right\?/);
   });

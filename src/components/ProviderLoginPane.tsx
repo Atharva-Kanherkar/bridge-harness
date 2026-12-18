@@ -10,19 +10,12 @@ import { Button } from "@/components/ui/button";
 import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
 
-// `bare` drops the card and header for hosts that supply their own (the
-// sign-in dialog). `onExited` lets that host judge the result instead of
-// closing the moment the vendor process ends.
-/** How long a silent CLI may take to start before the pane says so. */
 const SLOW_START_MS = 12_000;
 
 export function ProviderLoginPane({ provider, label, account, method, onClose, onExited, bare = false }: {
-  /** A built-in provider, or the id of an agent installed from the ACP Registry. */
   provider: UsageProvider | "github" | "grok" | (string & {});
   label: string;
-  /** An account stored in Settings, whose isolated folder Bridge resolves. */
   account?: string;
-  /** For an agent from the ACP Registry, which terminal sign-in to run. */
   method?: string;
   onClose: () => void;
   onExited?: (output: string) => void;
@@ -33,17 +26,11 @@ export function ProviderLoginPane({ provider, label, account, method, onClose, o
   const outputTextRef = useRef("");
   const [entry, setEntry] = useState("");
   const [error, setError] = useState<string | null>(null);
-  // `launched` flips once Bridge has the CLI running (and, for an account,
-  // its folder created); `slow` once it has been quiet long enough that the
-  // person deserves to hear it is still starting.
   const [launched, setLaunched] = useState(false);
   const [slow, setSlow] = useState(false);
   const outputRef = useRef<HTMLPreElement>(null);
   const closeRef = useLatest(onClose);
   const exitedRef = useLatest(onExited);
-  // Listen before launch: both subscriptions must be registered before the
-  // vendor process starts, or its first output (OAuth URL, initial prompt)
-  // can be lost permanently.
   useEffect(() => {
     let alive = true;
     let unlistenOutput: (() => void) | undefined;
@@ -94,10 +81,6 @@ export function ProviderLoginPane({ provider, label, account, method, onClose, o
     void writeReply(`${entry}\r`);
     setEntry("");
   };
-  // Cancel abandons the sign-in, so the vendor process has to go with it.
-  // `start_provider_login` reattaches to a live runtime without replaying the
-  // URL and prompts this pane already dropped, so leaving it running would
-  // hand the next attempt an empty terminal.
   const cancel = () => {
     void (account ? bridgeApi.cancelProviderLogin(provider, account) : bridgeApi.cancelProviderLogin(provider)).catch(() => undefined);
     onClose();
@@ -111,8 +94,6 @@ export function ProviderLoginPane({ provider, label, account, method, onClose, o
     const timer = window.setTimeout(() => setSlow(true), SLOW_START_MS);
     return () => window.clearTimeout(timer);
   }, [stage]);
-  // Where the sign-in link will land, held by a skeleton so the button does
-  // not jump in. OpenCode asks for a provider first and may never print one.
   const linkPlaceholder = !loginUrl && provider !== "opencode";
   const progress = <SignInProgress harness={provider} label={label} stage={stage} account={!!account} slow={slow && !cleanOutput} />;
   const replyField = <div className="flex gap-1.5">

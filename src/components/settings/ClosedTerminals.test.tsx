@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-// Contract: testing/feat-terminal-history.md F10.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";

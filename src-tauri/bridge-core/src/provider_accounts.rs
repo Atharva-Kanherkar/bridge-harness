@@ -1,25 +1,4 @@
-//! More than one sign-in for one provider: a second Claude Code or Codex
-//! subscription beside the user's own, each chat bound to one of them.
-//!
 //! Ported from T3 Code's provider instances (https://github.com/pingdotgg/t3code
-//! at 97e35bcf, MIT; see THIRD_PARTY_NOTICES.md):
-//! `packages/provider-core/src/server/{pathExpansion,instanceEnvironment}.ts`,
-//! `apps/server/src/provider/Drivers/ClaudeHome.ts` and `CodexHomeLayout.ts`.
-//! An account is T3's instance reduced to what Bridge needs: a name and the
-//! provider home it signs in from. Claude reads `CLAUDE_CONFIG_DIR` (never
-//! `HOME`, which would hide the Keychain login). Codex reads `CODEX_HOME`,
-//! either a separate home or a shadow home that links the shared sessions and
-//! configuration and keeps only `auth.json` private, so two accounts can
-//! continue one thread.
-//!
-//! Accounts live in the harness's `advanced.accounts`. No account means the
-//! user's own login, exactly as before; the harness id is reserved for it, as
-//! T3 reserves the driver kind for its default instance.
-//!
-//! Which agents take accounts, and how each keeps an account's login apart,
-//! is one table: [`DRIVERS`]. T3 lets every driver run several instances; an
-//! agent joins here with one entry and one [`apply_account`] call where its
-//! adapter builds the process.
 
 use crate::BridgeError;
 use serde::{Deserialize, Serialize};
@@ -35,8 +14,6 @@ use zeroize::Zeroizing;
 const MAX_ID_CHARS: usize = 64;
 const MAX_LABEL_CHARS: usize = 64;
 
-/// Directories Codex shares between a home and its shadow, created up front
-/// so the first shadow launch links them instead of writing private copies.
 const KNOWN_SHARED_DIRECTORIES: [&str; 11] = [
     "sessions",
     "archived_sessions",
@@ -50,77 +27,48 @@ const KNOWN_SHARED_DIRECTORIES: [&str; 11] = [
     "mcp-oauth-locks",
     "thread-writer-locks",
 ];
-// auth.lock guards the shadow home's private auth.json.
 const PRIVATE_ENTRY_NAMES: [&str; 3] = ["auth.json", "auth.lock", "models_cache.json"];
-// Finder keeps metadata per directory, shadow homes included.
 const SHADOW_LOCAL_ENTRY_NAMES: [&str; 4] = ["log", "memories", "tmp", ".DS_Store"];
-// A shadow home may create these runtime locks before it is linked; they guard
-// shared state, so a local copy is replaced by the shared one.
 const REPLACEABLE_SHARED_RUNTIME_ENTRIES: [&str; 3] =
     ["mcp-oauth-locks", "thread-writer-locks", ".sqlite-maintenance.lock"];
 
-/// One extra sign-in, as stored in `advanced.accounts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderAccount {
     pub id: String,
     pub label: String,
-    /// Claude: the `CLAUDE_CONFIG_DIR`. Codex: the shared `CODEX_HOME`; empty
-    /// means the inherited one.
     #[serde(default)]
     pub home_path: String,
-    /// Codex only: the account's own home, linked to `home_path`.
     #[serde(default)]
     pub shadow_home_path: String,
 }
 
-/// How an agent keeps an account's login apart from the user's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountLogin {
-    /// The CLI reads its login from the folder named by `variable`. The user's
-    /// own login lives in the inherited value, else `default` under HOME.
     Folder {
         variable: &'static str,
         default: &'static str,
         layout: FolderLayout,
     },
-    /// The CLI takes an API key in `variable`. Used where the CLI keeps its own
-    /// login somewhere a folder cannot separate; the key stays in the macOS
-    /// Keychain ([`crate::account_secrets`]).
     ApiKey { variable: &'static str },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FolderLayout {
-    /// The account's folder is the whole home.
     Direct,
-    /// Claude: the account's folder is the whole home, and the own login's
-    /// skills, plugins, MCP servers and instructions are shared into it
-    /// before each launch ([`crate::shared_capabilities`]).
     ClaudeShared,
-    /// Codex: a separate home, or a shadow home that links a shared one and
-    /// keeps its own login.
     CodexShadow,
-    /// A data home of which only `private` belongs to the agent; every other
-    /// entry links to the user's own, so commands the agent runs still find
-    /// their usual data.
     DataOverlay { private: &'static str },
 }
 
-/// One agent's account support: T3 Code's driver metadata, reduced to what a
-/// Bridge launch needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AccountDriver {
     pub harness: &'static str,
     pub label: &'static str,
     pub login: AccountLogin,
-    /// Inherited variables that would outrank or redirect the account's own
-    /// login. An account launch removes them.
     pub overrides: &'static [&'static str],
 }
 
-/// Every agent that takes accounts. Adding one is an entry here plus an
-/// [`apply_account`] call in its adapter.
 pub const DRIVERS: [AccountDriver; 6] = [
     AccountDriver {
         harness: "claude",
@@ -137,8 +85,6 @@ pub const DRIVERS: [AccountDriver; 6] = [
     AccountDriver {
         harness: "opencode",
         label: "OpenCode",
-        // OpenCode keeps its logins (and threads) in `<data home>/opencode`.
-        // It has no variable of its own for that folder.
         login: AccountLogin::Folder {
             variable: "XDG_DATA_HOME",
             default: ".local/share",
@@ -149,8 +95,6 @@ pub const DRIVERS: [AccountDriver; 6] = [
     AccountDriver {
         harness: "cursor",
         label: "Cursor",
-        // Cursor keeps its CLI login in one global Keychain item
-        // (`cursor-access-token`), whatever CURSOR_CONFIG_DIR says.
         login: AccountLogin::ApiKey { variable: "CURSOR_API_KEY" },
         overrides: &["CURSOR_API_KEY", "CURSOR_AUTH_TOKEN"],
     },
@@ -172,12 +116,10 @@ pub fn driver(harness: &str) -> Option<&'static AccountDriver> {
     DRIVERS.iter().find(|driver| driver.harness == harness)
 }
 
-/// Whether `harness` can carry accounts at all.
 pub fn supports_accounts(harness: &str) -> bool {
     driver(harness).is_some()
 }
 
-/// The variable a folder-based account's folder is handed through.
 pub fn home_variable(harness: &str) -> Option<&'static str> {
     match driver(harness)?.login {
         AccountLogin::Folder { variable, .. } => Some(variable),
@@ -185,8 +127,6 @@ pub fn home_variable(harness: &str) -> Option<&'static str> {
     }
 }
 
-/// A chat's account choice with the reserved spellings of "my own login"
-/// (absent, blank, or the harness id) collapsed to `None`.
 pub fn normalize_choice(harness: &str, account: Option<&str>) -> Option<String> {
     account
         .map(str::trim)
@@ -194,7 +134,6 @@ pub fn normalize_choice(harness: &str, account: Option<&str>) -> Option<String> 
         .map(str::to_owned)
 }
 
-/// The validated accounts in a harness's advanced configuration.
 pub fn accounts(harness: &str, advanced: &Value) -> Result<Vec<ProviderAccount>, BridgeError> {
     let Some(raw) = advanced.get("accounts").filter(|raw| !raw.is_null()) else {
         return Ok(Vec::new());
@@ -203,8 +142,6 @@ pub fn accounts(harness: &str, advanced: &Value) -> Result<Vec<ProviderAccount>,
     parse_accounts(harness, driver.label, driver.login, raw)
 }
 
-/// The validated API-key accounts for an installed registry ACP agent that
-/// authenticates through an environment variable.
 pub fn accounts_with_env_var(harness: &str, label: &str, advanced: &Value) -> Result<Vec<ProviderAccount>, BridgeError> {
     let Some(raw) = advanced.get("accounts").filter(|raw| !raw.is_null()) else {
         return Ok(Vec::new());
@@ -234,12 +171,10 @@ fn parse_accounts(
     Ok(parsed)
 }
 
-/// The account a chat is bound to, or a message the user can act on.
 pub fn find(harness: &str, advanced: &Value, id: &str) -> Result<ProviderAccount, BridgeError> {
     find_in(accounts(harness, advanced)?, harness_label(harness), id)
 }
 
-/// [`find`] for an installed registry ACP agent using environment-variable auth.
 pub fn find_with_env_var(
     harness: &str,
     label: &str,
@@ -319,8 +254,6 @@ fn is_home_relative_or_absolute(value: &str) -> bool {
     value == "~" || value.starts_with("~/") || value.starts_with("~\\") || Path::new(value).is_absolute()
 }
 
-/// Spawned processes get no shell expansion and would read `~/x` as a
-/// relative path (T3 `expandHomePath`).
 pub fn expand_home_path(value: &str, home: &Path) -> PathBuf {
     if value == "~" {
         return home.to_path_buf();
@@ -331,7 +264,6 @@ pub fn expand_home_path(value: &str, home: &Path) -> PathBuf {
     PathBuf::from(value)
 }
 
-/// The homes a launch inherits, read once so resolution stays pure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostHomes {
     pub home: PathBuf,
@@ -355,7 +287,6 @@ impl HostHomes {
         }
     }
 
-    /// The inherited value of a folder variable, if the user set one.
     fn inherited(&self, variable: &str) -> Option<&Path> {
         match variable {
             "CLAUDE_CONFIG_DIR" => self.claude_config_dir.as_deref(),
@@ -366,9 +297,6 @@ impl HostHomes {
     }
 }
 
-/// A folder-based login's folder: the account's, else the inherited
-/// variable, else the default under HOME. Inherited variables are not
-/// shell-expanded, so a literal `~` stays literal, as it would for the CLI.
 fn folder_home(variable: &str, default: &str, account: Option<&ProviderAccount>, host: &HostHomes) -> PathBuf {
     let configured = account.map(|account| account.home_path.as_str()).unwrap_or("");
     if !configured.is_empty() {
@@ -379,17 +307,13 @@ fn folder_home(variable: &str, default: &str, account: Option<&ProviderAccount>,
         .unwrap_or_else(|| host.home.join(default))
 }
 
-/// The Claude config directory a chat runs in: the account's folder, else the
-/// inherited `CLAUDE_CONFIG_DIR`, else `~/.claude`.
 pub fn claude_home(account: Option<&ProviderAccount>, host: &HostHomes) -> PathBuf {
     folder_home("CLAUDE_CONFIG_DIR", ".claude", account, host)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodexHomeMode {
-    /// The account's home is the whole Codex home.
     Direct,
-    /// The account's home links the shared one and keeps its own login.
     AuthOverlay,
 }
 
@@ -397,13 +321,10 @@ pub enum CodexHomeMode {
 pub struct CodexHomeLayout {
     pub mode: CodexHomeMode,
     pub shared_home_path: PathBuf,
-    /// What `CODEX_HOME` is set to; `None` leaves it inherited.
     pub effective_home_path: Option<PathBuf>,
     pub continuation_key: String,
 }
 
-/// T3 `resolveCodexHomeLayout`, with Bridge's inherited `CODEX_HOME` standing
-/// in for an empty home path.
 pub fn codex_home_layout(account: Option<&ProviderAccount>, host: &HostHomes) -> CodexHomeLayout {
     let home_path = account.map(|account| account.home_path.as_str()).unwrap_or("");
     let shared_home_path = if home_path.is_empty() {
@@ -432,9 +353,6 @@ pub fn codex_home_layout(account: Option<&ProviderAccount>, host: &HostHomes) ->
     }
 }
 
-/// Which provider threads a chat on this account can resume. A switch between
-/// two accounts with the same key keeps the thread; any other switch hands
-/// over like a change of harness. `None` for harnesses without accounts.
 pub fn continuation_key(
     harness: &str,
     account: Option<&ProviderAccount>,
@@ -446,16 +364,12 @@ pub fn continuation_key(
         AccountLogin::Folder { variable, default, .. } => {
             format!("{harness}:home:{}", folder_home(variable, default, account, host).display())
         }
-        // T3's default: an instance resumes only its own threads.
         AccountLogin::ApiKey { .. } => {
             format!("{harness}:instance:{}", account.map_or(harness, |account| account.id.as_str()))
         }
     })
 }
 
-/// What a launch on an account changes in the agent's environment: the
-/// variables it sets and the inherited ones it removes. A value may be an API
-/// key, so `Debug` names the variables and never shows a value.
 pub struct AccountLaunch {
     harness: Cow<'static, str>,
     set: Vec<(Cow<'static, str>, Zeroizing<String>)>,
@@ -467,12 +381,10 @@ impl AccountLaunch {
         self.harness.as_ref()
     }
 
-    /// Variables the launch sets, with their values.
     pub fn set(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
         self.set.iter().map(|(name, value)| (name.as_ref(), value.as_str()))
     }
 
-    /// Inherited variables the launch removes.
     pub fn removed(&self) -> impl Iterator<Item = &str> + '_ {
         self.removed.iter().map(Cow::as_ref)
     }
@@ -492,9 +404,6 @@ impl std::fmt::Debug for AccountLaunch {
     }
 }
 
-/// Make an account ready to launch: link a Codex shadow home or an OpenCode
-/// data overlay, share the own login's capabilities into a Claude or Codex
-/// account, or fetch a saved API key.
 pub fn prepare_launch(
     harness: &str,
     account: &ProviderAccount,
@@ -533,8 +442,6 @@ pub fn prepare_launch(
     })
 }
 
-/// Prepare an API-key launch for an installed registry ACP agent using
-/// environment-variable authentication.
 pub fn prepare_env_var_launch(
     harness: &str,
     label: &str,
@@ -559,9 +466,6 @@ fn read_api_key(harness: &str, label: &str, account: &ProviderAccount) -> Result
     })
 }
 
-/// Share the own login's capability set into an account's folder. A step
-/// that fails is logged and the launch goes on: a missing skill must not stop
-/// a chat.
 fn share_capabilities(harness: &str, account: &ProviderAccount, host: &HostHomes) {
     let Some(agent) = crate::shared_capabilities::SharedAgent::for_harness(harness) else { return };
     let shared = crate::shared_capabilities::shared_home(agent, host);
@@ -571,13 +475,6 @@ fn share_capabilities(harness: &str, account: &ProviderAccount, host: &HostHomes
     }
 }
 
-/// Inherited variables that would take a Claude account chat off the login
-/// in its config folder: credentials Claude Code prefers over that login, and
-/// an endpoint or headers that would send the request (with the account's own
-/// token, or an inherited `Authorization`) somewhere else. An account launch
-/// drops them all. Generic `HTTPS_PROXY` settings stay: they tunnel TLS and
-/// never see the token. Codex reads its login from `CODEX_HOME` alone and
-/// needs no such list.
 pub const CLAUDE_ACCOUNT_OVERRIDES: [&str; 8] = [
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
@@ -589,14 +486,10 @@ pub const CLAUDE_ACCOUNT_OVERRIDES: [&str; 8] = [
     "ANTHROPIC_CUSTOM_HEADERS",
 ];
 
-/// Whether an account launch on `harness` removes the inherited `variable`.
 pub fn overridden_by_account(harness: &str, variable: &str) -> bool {
     driver(harness).is_some_and(|driver| driver.overrides.contains(&variable))
 }
 
-/// What a launch reads for `key`: the inherited value, unless an account
-/// launch removes it. The credential policy judges this view, not the raw
-/// environment.
 pub fn launch_variable(
     harness: &str,
     has_account: bool,
@@ -610,11 +503,6 @@ pub fn launch_variable(
     }
 }
 
-/// Point a provider launch at an account. Only the agent's own variable is
-/// set: Claude keeps `HOME`, since moving it would hide the Keychain login (T3
-/// `makeClaudeEnvironment`). Inherited variables that would outrank or
-/// redirect the account's login are removed first, so an account's own
-/// `CURSOR_API_KEY` replaces an inherited one.
 pub fn apply_account(command: &mut std::process::Command, account: Option<&AccountLaunch>) {
     let Some(account) = account else { return };
     for name in account.removed() {
@@ -625,9 +513,6 @@ pub fn apply_account(command: &mut std::process::Command, account: Option<&Accou
     }
 }
 
-/// [`apply_account`] for a launch held as a plain variable map (Cursor's
-/// agent-protocol client), which can only set: a removed variable is set
-/// empty, which every CLI here reads as unset.
 pub fn account_env(account: Option<&AccountLaunch>) -> Vec<(String, String)> {
     let Some(account) = account else { return Vec::new() };
     let mut env: Vec<(String, String)> = account
@@ -639,8 +524,6 @@ pub fn account_env(account: Option<&AccountLaunch>) -> Vec<(String, String)> {
     env
 }
 
-/// T3 `materializeCodexShadowHome`: link every shared entry into the shadow
-/// home and keep the login private. Safe to run before every launch.
 pub fn materialize_codex_shadow_home(layout: &CodexHomeLayout) -> Result<(), BridgeError> {
     if layout.mode != CodexHomeMode::AuthOverlay {
         return Ok(());
@@ -655,10 +538,6 @@ pub fn materialize_codex_shadow_home(layout: &CodexHomeLayout) -> Result<(), Bri
             path.display()
         ))
     };
-    // Compare where the folders really are, not how they are spelled, before
-    // touching either: a shadow that resolves to the shared home, inside it,
-    // or around it would have setup replace the shared home's own entries
-    // with links to themselves.
     let shared_real = resolve(shared).map_err(|e| fs_error("resolve", shared, e))?;
     let shadow_real = resolve(shadow).map_err(|e| fs_error("resolve", shadow, e))?;
     if shadow_real.starts_with(&shared_real) || shared_real.starts_with(&shadow_real) {
@@ -668,10 +547,6 @@ pub fn materialize_codex_shadow_home(layout: &CodexHomeLayout) -> Result<(), Bri
             shared.display()
         )));
     }
-    // Two chats starting on one new account would both find a link missing,
-    // and the second `symlink` would fail. Launches in this process take
-    // turns; another process racing it is met by `create_link` and the
-    // NotFound-tolerant removals below.
     let lock = shadow_home_lock(&shadow_real);
     let _setup = lock.lock().unwrap_or_else(PoisonError::into_inner);
     fs::create_dir_all(shared).map_err(|e| fs_error("create", shared, e))?;
@@ -757,9 +632,6 @@ fn ensure_symlink(shared: &Path, shadow: &Path, name: &str) -> Result<(), LinkEr
                 )));
             }
             if name == "thread-writer-locks" {
-                // Codex deletes a thread lock on release, so one that is left may
-                // still guard a live writer. Keep the local directory until a
-                // later setup finds none.
                 let held = fs::read_dir(&link)
                     .map_err(io_error("read", &link))?
                     .filter_map(Result::ok)
@@ -791,9 +663,6 @@ fn ensure_symlink(shared: &Path, shadow: &Path, name: &str) -> Result<(), LinkEr
     }
 }
 
-/// Where `path` really is: its deepest existing ancestor resolved through
-/// symlinks, with the missing rest appended, so nothing has to exist (or be
-/// created) to ask.
 pub(crate) fn resolve(path: &Path) -> io::Result<PathBuf> {
     let mut existing = path;
     let mut missing = Vec::new();
@@ -812,10 +681,6 @@ pub(crate) fn resolve(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
-/// Link every entry of the user's data home into an account's overlay except
-/// the agent's own `private` folder, which stays real so the account keeps its
-/// own logins and threads. An entry the overlay already holds for real (a tool
-/// wrote it there) is left alone: nothing here deletes data.
 pub fn materialize_data_overlay(base: &Path, overlay: &Path, private: &str) -> Result<(), BridgeError> {
     let fs_error = |operation: &str, path: &Path, error: io::Error| {
         invalid(format!("Account data folder: could not {operation} {}: {error}", path.display()))
@@ -856,7 +721,6 @@ pub fn materialize_data_overlay(base: &Path, overlay: &Path, private: &str) -> R
     Ok(())
 }
 
-/// The setup lock for one shadow home, shared by every launch in this process.
 pub(crate) fn shadow_home_lock(shadow: &Path) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
     LOCKS
@@ -868,8 +732,6 @@ pub(crate) fn shadow_home_lock(shadow: &Path) -> Arc<Mutex<()>> {
         .clone()
 }
 
-/// Link `link` to `target`, accepting a link someone else made a moment ago
-/// if it points where this one would.
 pub(crate) fn create_link(target: &Path, link: &Path) -> io::Result<()> {
     match std::os::unix::fs::symlink(target, link) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -884,7 +746,6 @@ pub(crate) fn create_link(target: &Path, link: &Path) -> io::Result<()> {
     }
 }
 
-/// A removal another launch already made is not a failure.
 pub(crate) fn remove_if_present(result: io::Result<()>) -> io::Result<()> {
     match result {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -892,7 +753,6 @@ pub(crate) fn remove_if_present(result: io::Result<()>) -> io::Result<()> {
     }
 }
 
-/// Lexical `path.resolve`: drops `.` and folds `..` without touching the disk.
 pub(crate) fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
@@ -926,7 +786,6 @@ mod tests {
         HostHomes { home: home.to_path_buf(), claude_config_dir: None, codex_home: None, xdg_data_home: None }
     }
 
-    /// A folder account's launch, or none for an agent without accounts.
     fn folder_launch(harness: &str, folder: Option<&Path>) -> Option<AccountLaunch> {
         let folder = folder?;
         supports_accounts(harness).then(|| {
@@ -1001,7 +860,6 @@ mod tests {
         assert!(empty.unwrap_err().to_string().contains("CLAUDE_CONFIG_DIR"));
         let empty_codex = accounts("codex", &json!({"accounts": [{"id": "a", "label": "A"}]}));
         assert!(empty_codex.unwrap_err().to_string().contains("CODEX_HOME"));
-        // A Codex shadow account may leave the shared home inherited.
         assert_eq!(accounts("codex", &json!({"accounts": [{"id": "a", "label": "A", "shadowHomePath": "~/.s"}]})).unwrap().len(), 1);
     }
 
@@ -1009,7 +867,6 @@ mod tests {
     fn rejects_accounts_on_unsupported_harness() {
         let error = accounts("bridge", &json!({"accounts": [{"id": "a", "label": "A", "homePath": "~/.o"}]}));
         assert!(error.unwrap_err().to_string().contains("does not support extra accounts"));
-        // An absent key is not an account list, for any harness.
         assert!(accounts("bridge", &json!({"visibleModels": []})).unwrap().is_empty());
         assert_eq!(normalize_choice("claude", Some("claude")), None);
         assert_eq!(normalize_choice("claude", Some("  ")), None);
@@ -1105,7 +962,6 @@ mod tests {
         assert!(fs::symlink_metadata(shadow.join("auth.lock")).unwrap().file_type().is_file());
         assert!(shared.join("thread-writer-locks").is_dir());
 
-        // Idempotent, and a link pointing elsewhere is repointed.
         fs::remove_file(shadow.join("config.toml")).unwrap();
         std::os::unix::fs::symlink("/elsewhere/config.toml", shadow.join("config.toml")).unwrap();
         materialize_codex_shadow_home(&overlay(shared, &shadow)).unwrap();
@@ -1171,7 +1027,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let error = materialize_codex_shadow_home(&overlay(dir.path(), dir.path())).unwrap_err().to_string();
         assert!(error.contains("must be different"), "{error}");
-        // A direct layout never touches the disk.
         let direct = CodexHomeLayout { mode: CodexHomeMode::Direct, ..overlay(dir.path(), &dir.path().join("x")) };
         materialize_codex_shadow_home(&direct).unwrap();
         assert!(!dir.path().join("x").exists());
@@ -1205,8 +1060,6 @@ mod tests {
     fn explicit_claude_account_drops_inherited_credentials() {
         let home = tempfile::tempdir().unwrap();
         let run = |harness: &str, account: Option<&Path>| {
-            // Stands in for what the daemon inherits; `env` prints what the
-            // provider would actually see.
             let mut command = std::process::Command::new("/usr/bin/env");
             command
                 .env("ANTHROPIC_API_KEY", "sk-ant-inherited")
@@ -1223,14 +1076,11 @@ mod tests {
             assert!(!with_account.lines().any(|line| line.starts_with(&format!("{name}="))), "{name} survived:\n{with_account}");
         }
         assert!(with_account.contains(&format!("CLAUDE_CONFIG_DIR={}", home.path().display())));
-        // The user's own login keeps whatever it was configured with.
         let own = run("claude", None);
         assert!(own.contains("ANTHROPIC_API_KEY=sk-ant-inherited") && own.contains("CLAUDE_CODE_OAUTH_TOKEN=inherited-oauth"));
-        // Codex reads its login from CODEX_HOME alone.
         assert!(run("codex", Some(home.path())).contains("ANTHROPIC_API_KEY=sk-ant-inherited"));
     }
 
-    /// A listener that records each request's head and answers `reply`.
     fn recorder(reply: &'static [u8]) -> (u16, Arc<Mutex<Vec<String>>>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1255,11 +1105,6 @@ mod tests {
         (port, seen)
     }
 
-    /// Runs the real `claude` (skipped when it is not installed) with
-    /// synthetic credentials only: a throwaway HOME and config folder holding
-    /// a fake subscription login, an inherited proxy endpoint and
-    /// `Authorization` header pointing at a local recorder, and a stand-in
-    /// HTTPS proxy that sees only which host traffic is tunnelled to.
     #[test]
     fn an_account_launch_never_reaches_an_inherited_endpoint() {
         if std::process::Command::new("claude").arg("--version").output().is_err() {
@@ -1268,8 +1113,6 @@ mod tests {
         }
         const UNAUTHORIZED: &[u8] = b"HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: 70\r\nconnection: close\r\n\r\n{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"x\"}}";
         const NO_TUNNEL: &[u8] = b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
-        // Each run ends after its first messages request fails (no retries),
-        // so what the recorders hold afterwards is everything it sent.
         let run = |account: bool, inherited_header: bool| {
             let (home, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
             let expires = (std::time::SystemTime::now() + std::time::Duration::from_secs(86_400))
@@ -1292,7 +1135,6 @@ mod tests {
                 .env("DISABLE_TELEMETRY", "1")
                 .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
                 .env("CLAUDE_CODE_MAX_RETRIES", "0")
-                // What the daemon inherited from the user's shell.
                 .env("ANTHROPIC_BASE_URL", format!("http://127.0.0.1:{endpoint_port}"))
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -1313,17 +1155,12 @@ mod tests {
             let seen = (endpoint.lock().unwrap().clone(), proxy.lock().unwrap().clone());
             seen
         };
-        // Controls: without the account launch the inherited endpoint wins,
-        // carrying the inherited header, or with only a base URL the account's
-        // own token. That is what makes the account runs a real check.
         for (header, token) in [(true, "Bearer SYNTHETIC-INHERITED-BEARER"), (false, "Bearer sk-ant-oat01-SYNTHETIC-ACCOUNT")] {
             let (endpoint, _) = run(false, header);
             assert!(
                 endpoint.iter().any(|head| head.starts_with("POST /v1/messages") && head.contains(token)),
                 "the control run should send {token} to the inherited endpoint: {endpoint:?}"
             );
-            // The account launch goes to Anthropic, tunnelled, and never to
-            // the inherited endpoint with either token.
             let (endpoint, proxy) = run(true, header);
             assert!(proxy.iter().any(|head| head.starts_with("CONNECT api.anthropic.com:443")), "{proxy:?}");
             assert!(endpoint.is_empty(), "an account launch reached the inherited endpoint: {endpoint:?}");
@@ -1335,9 +1172,7 @@ mod tests {
         use crate::credential_policy::{admit_claude_environment, CredentialPolicy};
         let inherited = |key: &str| (key == "ANTHROPIC_API_KEY").then(|| "sk-ant-inherited".to_owned());
         let view = |account: bool| move |key: &str| launch_variable("claude", account, key, inherited);
-        // The user's own login runs on the inherited key, which API-key-only admits.
         assert!(admit_claude_environment(CredentialPolicy::ApiKeyOnly, view(false)).is_ok());
-        // An account runs on its subscription login, which that policy refuses.
         let refused = admit_claude_environment(CredentialPolicy::ApiKeyOnly, view(true)).unwrap_err().to_string();
         assert!(refused.contains("a subscription login"), "{refused}");
         assert!(admit_claude_environment(CredentialPolicy::UserManaged, view(true)).is_ok());
@@ -1379,10 +1214,8 @@ mod tests {
         let link = dir.path().join("sessions");
         std::os::unix::fs::symlink(&target, &link).unwrap();
         create_link(&target, &link).unwrap();
-        // One pointing elsewhere is still a conflict.
         let other = dir.path().join("elsewhere");
         assert_eq!(create_link(&other, &link).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
-        // So is a real file in the way.
         let file = dir.path().join("config.toml");
         fs::write(&file, "x").unwrap();
         assert!(create_link(&target, &file).is_err());
@@ -1405,10 +1238,10 @@ mod tests {
         let through_alias = root.path().join("through");
         std::os::unix::fs::symlink(&shared, &through_alias).unwrap();
         for shadow in [
-            alias.clone(),                    // a symlink to the shared home
-            through_alias.join("personal"),   // inside it, through a symlinked parent
-            shared.join("personal"),          // inside it, plainly
-            root.path().to_path_buf(),        // around it
+            alias.clone(),
+            through_alias.join("personal"),
+            shared.join("personal"),
+            root.path().to_path_buf(),
         ] {
             let error = materialize_codex_shadow_home(&overlay(&shared, &shadow)).unwrap_err().to_string();
             assert!(error.contains("must be different"), "{}: {error}", shadow.display());
@@ -1503,22 +1336,17 @@ mod tests {
         let overlay = home.path().join(".opencode_go");
         assert_eq!(launch.value("XDG_DATA_HOME"), Some(overlay.to_str().unwrap()));
         assert_eq!(launch.removed().collect::<Vec<_>>(), ["OPENCODE_API_KEY", "OPENCODE_AUTH_CONTENT"]);
-        // The account's own OpenCode data is real and empty; never the user's.
         assert!(fs::symlink_metadata(overlay.join("opencode")).unwrap().is_dir());
         assert!(!overlay.join("opencode/opencode.db").exists());
-        // Everything else is the user's, so mise and uv keep working in tools.
         assert_eq!(fs::read_link(overlay.join("mise")).unwrap(), base.join("mise"));
         assert_eq!(fs::read_to_string(overlay.join("mise/installs/node")).unwrap(), "22");
         assert_eq!(fs::read_link(overlay.join("uv")).unwrap(), base.join("uv"));
-        // Idempotent; a new entry in the data home is linked next time; a real
-        // entry a tool wrote into the overlay is left alone.
         fs::create_dir_all(base.join("pnpm")).unwrap();
         write(&overlay.join("tool-local/state"), "kept");
         fs::create_dir_all(base.join("tool-local")).unwrap();
         prepare_launch("opencode", &go, &host).unwrap();
         assert_eq!(fs::read_link(overlay.join("pnpm")).unwrap(), base.join("pnpm"));
         assert_eq!(fs::read_to_string(overlay.join("tool-local/state")).unwrap(), "kept");
-        // An inherited XDG_DATA_HOME is the data home it links to.
         let custom = home.path().join("data");
         fs::create_dir_all(custom.join("gh")).unwrap();
         host.xdg_data_home = Some(custom.clone());
@@ -1549,10 +1377,8 @@ mod tests {
         assert_eq!(launch.value("CURSOR_API_KEY"), Some("key_cursor_work"));
         let debug = format!("{launch:?}");
         assert!(debug.contains("CURSOR_API_KEY") && !debug.contains("key_cursor_work"), "{debug}");
-        // The plain-map form blanks an inherited auth token and sets the key once.
         let env = account_env(Some(&launch));
         assert_eq!(env, vec![("CURSOR_AUTH_TOKEN".to_owned(), String::new()), ("CURSOR_API_KEY".to_owned(), "key_cursor_work".to_owned())]);
-        // A process sees the account's key, never an inherited one.
         let mut command = std::process::Command::new("/usr/bin/env");
         command.env("CURSOR_API_KEY", "inherited").env("CURSOR_AUTH_TOKEN", "inherited-token");
         apply_account(&mut command, Some(&launch));
@@ -1608,12 +1434,10 @@ mod tests {
         assert_eq!(fs::read_to_string(folder.join("CLAUDE.md")).unwrap(), "Be concise.");
         let config: Value = serde_json::from_slice(&fs::read(folder.join(".claude.json")).unwrap()).unwrap();
         assert_eq!(config["mcpServers"]["railway"]["url"], "https://r");
-        // A Codex account on a separate home gets the own home's skills too.
         fs::create_dir_all(home.path().join(".codex/skills/review")).unwrap();
         let separate = account("work", "~/.codex_work", "");
         prepare_launch("codex", &separate, &host).unwrap();
         assert_eq!(fs::read_link(home.path().join(".codex_work/skills/review")).unwrap(), home.path().join(".codex/skills/review"));
-        // The own login is never an account, so it is never materialized.
         assert!(!own.join(crate::shared_capabilities::MANIFEST).exists());
     }
 }

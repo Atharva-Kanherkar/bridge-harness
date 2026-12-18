@@ -1,17 +1,3 @@
-//! Sealed frames: one binary WebSocket message each.
-//!
-//! ```text
-//! frame     = nonce(24) || tag(16) || ciphertext
-//! nonce     = "BPL2" || direction(1) || kind(1) || zero(10) || counter(u64 BE)
-//! plaintext = version(1)=2 || kind(1) || counter(u64 BE) || session id(32) || payload
-//! ```
-//!
-//! `tag || ciphertext` is exactly what NaCl's `secretbox` returns, so the
-//! phone seals and opens with `tweetnacl` unchanged. Each direction has its
-//! own key and counts from zero; the receiver accepts only the next counter,
-//! so a replayed, dropped, reordered or reflected frame fails. Any failure
-//! poisons the opener: the connection must close.
-
 use crate::Bytes32;
 use crypto_secretbox::aead::{AeadInPlace, KeyInit};
 use crypto_secretbox::{Key, Nonce, Tag, XSalsa20Poly1305};
@@ -24,7 +10,6 @@ const TAG_LEN: usize = 16;
 const FRAME_VERSION: u8 = 2;
 const HEADER_LEN: usize = 1 + 1 + 8 + 32;
 
-/// The shortest frame that can open: an empty payload.
 pub const MIN_FRAME_LEN: usize = NONCE_LEN + TAG_LEN + HEADER_LEN;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,9 +20,7 @@ pub enum Direction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PayloadKind {
-    /// UTF-8 JSON: JSON-RPC frames and the sign-in messages.
     Text = 1,
-    /// Raw bytes: terminal output.
     Binary = 2,
 }
 
@@ -80,7 +63,6 @@ fn nonce_for(direction: Direction, kind: PayloadKind, counter: u64) -> [u8; NONC
     nonce
 }
 
-/// Seals one direction's frames.
 pub struct Sealer {
     cipher: XSalsa20Poly1305,
     session_id: Bytes32,
@@ -94,7 +76,6 @@ impl Sealer {
     }
 
     pub fn seal(&mut self, kind: PayloadKind, payload: &[u8]) -> Result<Vec<u8>, FrameError> {
-        // The last counter is never used, so `next` cannot wrap.
         if self.next == u64::MAX {
             return Err(FrameError::Exhausted);
         }
@@ -117,13 +98,11 @@ impl Sealer {
         Ok(frame)
     }
 
-    /// Frames sealed so far.
     pub fn sent(&self) -> u64 {
         self.next
     }
 }
 
-/// Opens the other direction's frames, in order, once each.
 pub struct Opener {
     cipher: XSalsa20Poly1305,
     session_id: Bytes32,
@@ -177,9 +156,6 @@ impl Opener {
         self.cipher
             .decrypt_in_place_detached(Nonce::from_slice(nonce), b"", &mut plaintext, Tag::from_slice(tag))
             .map_err(|_| FrameError::Authentication)?;
-        // The nonce already bound these; the header repeats them inside the
-        // authenticated plaintext so a future cipher with a different nonce
-        // layout keeps the same guarantees.
         if plaintext[0] != FRAME_VERSION || plaintext[1] != kind as u8 || plaintext[2..10] != counter_bytes {
             return Err(FrameError::BadHeader);
         }
@@ -191,7 +167,6 @@ impl Opener {
         Ok((kind, plaintext))
     }
 
-    /// Frames opened so far.
     pub fn received(&self) -> u64 {
         self.next
     }
@@ -223,7 +198,6 @@ mod tests {
         let first = sealer.seal(PayloadKind::Text, b"a").unwrap();
         let second = sealer.seal(PayloadKind::Text, b"b").unwrap();
         assert_eq!(opener.open(&second), Err(FrameError::Counter { expected: 0, got: 1 }));
-        // Once poisoned, even the right frame fails.
         assert_eq!(opener.open(&first), Err(FrameError::Poisoned));
 
         let (mut sealer, mut opener) = pair();

@@ -1,25 +1,3 @@
-//! The per-action approval gate for mutating GitHub operations.
-//!
-//! Every mutation on the GitHub surface — merge, review, reply, re-run, label,
-//! comment, close/reopen, ready-for-review — is an approval-tier operation: it
-//! runs only after the user confirms the exact statement of what will happen.
-//! This module owns two things and nothing else: the server-issued approval
-//! (issue, then consume once) and the canonical statement shown in the
-//! confirmation. It never spawns a subprocess and never touches `gh`; the api
-//! layer consumes the approval *before* the surface is reached, so a refused
-//! approval provably results in zero subprocess calls.
-//!
-//! The approval is the server's record, not the client's word: `issue` stores
-//! the exact action, workspace and repository and hands back an opaque id;
-//! `consume` returns that stored action, so a client can neither assert its
-//! own approval, change the action after preparing, nor replay an id.
-//!
-//! This is deliberately separate from the delegation policy engine. The two
-//! solve different problems — delegation routing decides worker capability and
-//! write scope; this decides whether one already-described GitHub write may
-//! proceed — and conflating them is exactly the hierarchy-mixing bug the
-//! architecture warns against.
-
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -30,35 +8,24 @@ use crate::github_surface::{
     review_label, strategy_label, GithubAction, GithubRepository, LabelOperation, StateOperation,
 };
 
-/// How long a prepared action stays approvable. Long enough to read a
-/// confirmation sheet, short enough that a leaked id is soon worthless.
 pub const GITHUB_APPROVAL_TTL_SECONDS: i64 = 120;
 
-/// The most approvals held at once. Each holds a whole action, comment body
-/// included, so a caller that only ever prepares cannot grow the store without
-/// bound. Far above what a person confirming actions can have open.
 pub const GITHUB_APPROVAL_CAPACITY: usize = 64;
 
-/// One prepared, not yet executed, GitHub write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GithubApproval {
     pub workspace_id: String,
     pub repository: GithubRepository,
     pub action: GithubAction,
-    /// Unix seconds; the approval is refused at or after this moment.
     pub expires_at: i64,
 }
 
-/// The in-memory approval store. Approvals never outlive the process.
 pub type GithubApprovals = Mutex<HashMap<String, GithubApproval>>;
 
-/// Why an approval did not authorize an action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalRefusal {
-    /// Never issued, or already used.
     Unknown,
     Expired,
-    /// Issued for a different workspace.
     WrongWorkspace,
 }
 
@@ -72,9 +39,6 @@ impl ApprovalRefusal {
     }
 }
 
-/// Record an action and return its approval id and expiry (Unix seconds).
-/// Expired approvals are swept on each insert, and the store never holds more
-/// than [`GITHUB_APPROVAL_CAPACITY`].
 pub fn issue(
     store: &GithubApprovals,
     workspace_id: &str,
@@ -117,8 +81,6 @@ fn issue_at(
     (id, expires_at)
 }
 
-/// Spend an approval. The id is removed before it is checked, so it can never
-/// be used twice — not even after a refusal.
 pub fn consume(
     store: &GithubApprovals,
     approval_id: &str,
@@ -147,15 +109,9 @@ fn consume_at(
     Ok(approval)
 }
 
-/// The operation-and-target phrase for an action, without the repository, e.g.
-/// `merge PR #328 (squash)`. The declined-outcome message is built from this so
-/// the backend can name a refused action without resolving the repository (a
-/// resolution that would itself spawn `gh` — never acceptable on a denial).
 pub fn summary(action: &GithubAction) -> String {
     let number = action.number();
     match action {
-        // The bypass is part of what the person approves, so the statement
-        // names it rather than reading like an ordinary merge.
         GithubAction::Merge { strategy, admin: Some(true), .. } => {
             format!("merge PR #{number} ({}, bypassing rules)", strategy_label(*strategy))
         }
@@ -193,41 +149,28 @@ pub fn summary(action: &GithubAction) -> String {
     }
 }
 
-/// The exact operation-and-target statement for an action, e.g.
-/// `merge PR #328 (squash) on owner/repo`. The confirmation chrome and the
-/// backend audit are both built from this so what the user sees and what the
-/// backend records cannot drift.
 pub fn describe(action: &GithubAction, repository: &str) -> String {
     format!("{} on {repository}", summary(action))
 }
 
-/// What an open-pull-request approval fixes. `github/github_open_pull_request`
-/// runs only if every field is still what the person approved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenPullRequestTarget {
-    /// Named by `push_url`; never resolved any other way.
     pub repository: GithubRepository,
-    /// The remote the branch was pushed to, by the push rule.
     pub remote: String,
-    /// That remote's one push URL, where the head commit was checked.
     pub push_url: String,
     pub head: String,
     pub head_sha: String,
     pub base: String,
     pub title: String,
-    /// SHA-256 of the body, hex. The body itself is sent again at act.
     pub body_sha256: String,
     pub draft: bool,
 }
 
-/// SHA-256 of a pull request body, as an approval records it.
 pub fn body_digest(body: &str) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(body.as_bytes()))
 }
 
-/// The host's own sentence for opening a pull request, e.g.
-/// ``Open a pull request in owner/repo: `feat/x` into `main` (head 1a2b3c4), titled "Add the thing".``
 pub fn describe_open_pull_request(
     repository: &str,
     head: &str,

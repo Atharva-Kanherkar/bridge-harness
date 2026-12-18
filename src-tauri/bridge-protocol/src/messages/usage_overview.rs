@@ -1,5 +1,3 @@
-//! Versioned provider usage shared by desktop and menu presentation. A missing
-//! value is never zero; provenance and freshness are independent dimensions.
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -79,7 +77,6 @@ pub struct UsagePeriodOverview {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageDailyOverview {
-    /// Local calendar day in the same time zone as today/month aggregation.
     pub day: String,
     pub usage: UsagePeriodOverview,
 }
@@ -90,32 +87,24 @@ pub struct UsageOverviewSnapshot {
     pub schema_version: u32,
     pub generated_at: i64,
     pub provider: String,
-    /// Public account identity returned by the provider; never a credential.
     pub account: Option<String>,
     pub plan: Option<String>,
     pub observed_at: Option<i64>,
-    /// Public collector name, not an account identity or authentication token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_source: Option<String>,
     pub windows: Vec<UsageQuotaWindow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset_credits: Option<UsageResetCredits>,
-    /// Provider-reported account amounts, separate from the device ledger.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub account_metrics: Vec<UsageAccountMetric>,
     pub today: UsagePeriodOverview,
     pub month: UsagePeriodOverview,
-    /// Up to 30 local days with recorded usage. Missing days are not measured zero.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub daily: Vec<UsageDailyOverview>,
-    /// The ledger currently covers this device, not an entire billing account.
     pub coverage: String,
     pub error: Option<String>,
-    /// An extra account from Settings this reading belongs to. Absent for the
-    /// user's own login, which every older client assumes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
-    /// The name the user gave that account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_label: Option<String>,
 }
@@ -123,7 +112,6 @@ pub struct UsageOverviewSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageResetCredits {
-    /// None means the provider did not report a count; it is never zero.
     pub available_count: Option<u32>,
     pub details_known: bool,
     pub credits: Vec<UsageResetCredit>,
@@ -166,7 +154,6 @@ pub struct RedeemProviderUsageResetResult {
 pub struct UsageAccountMetric {
     pub id: String,
     pub label: String,
-    /// Amounts use micro-USD, like the shared ledger.
     pub value: UsageMetric,
 }
 
@@ -235,7 +222,6 @@ pub enum MenuBarIconStyle {
     Meter,
 }
 
-/// Presentation tokens only. No expressions, credentials, scripts or network access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum MenuBarLayoutToken {
@@ -276,25 +262,21 @@ pub struct MenuBarSettings {
     pub cursor_enabled: bool,
     #[serde(default)]
     pub opencode_enabled: bool,
-    /// Runs the official `agy usage` on refresh. Off by default.
     #[serde(default)]
     pub antigravity_enabled: bool,
     #[serde(default)]
     pub selected_provider: MenuBarProvider,
-    /// Unique favorites in tab order. Pinning never enables account collection.
     #[serde(default = "default_pinned_providers")]
     pub pinned_providers: Vec<MenuBarProvider>,
     #[serde(default)]
     pub opencode_workspace: Option<String>,
     pub display_mode: MenuBarDisplayMode,
-    /// Quota bar fill is independent of the status item's text layout.
     #[serde(default)]
     pub quota_display_mode: MenuBarQuotaDisplayMode,
     #[serde(default = "default_true")]
     pub open_to_overview: bool,
     #[serde(default)]
     pub icon_style: MenuBarIconStyle,
-    /// Empty uses display_mode. Custom layouts contain at most two lines.
     #[serde(default)]
     pub status_layout: Vec<Vec<MenuBarLayoutToken>>,
     pub quota_window: MenuBarQuotaWindow,
@@ -307,7 +289,6 @@ pub struct MenuBarSettings {
     pub show_overview_summary: bool,
     #[serde(default)]
     pub separate_provider_icons: bool,
-    /// Zero means manual; otherwise 60, 300, 900, or 1800 seconds.
     pub refresh_seconds: u64,
 }
 
@@ -407,7 +388,6 @@ mod tests {
         assert!(debug.contains("[REDACTED]"));
     }
 
-    /// This exact fixture is also decoded by the Swift presentation tests.
     #[test]
     fn native_fixture_matches_the_versioned_wire_contract() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
@@ -450,8 +430,6 @@ mod tests {
     }
 }
 
-/// Shell-to-backend only. This session is written to Keychain and never returned
-/// by a settings, usage, or credential-read API.
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveOpencodeUsageSessionParams {

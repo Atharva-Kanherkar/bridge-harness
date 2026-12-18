@@ -6,13 +6,6 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import type { OrgView } from "./Console";
 
-/**
- * "Ask in Bridge" (#1438): a question about the organization's agent usage,
- * copied for a Bridge chat. There the person's own agent answers it with the
- * `bridge-org` tools, which read this organization with the access the person
- * has here. Bridge registers no URL scheme with the OS, so the console cannot
- * open the chat itself; the person pastes it.
- */
 export function askPrompt(orgName: string, question: string): string {
   return `Using the bridge-org tools, answer this about ${orgName}: ${question.trim()}\nShow the rows you used, and say what my access could not see.`;
 }

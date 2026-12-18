@@ -1,29 +1,3 @@
-//! One set of skills, plugins, MCP servers and instructions for every account
-//! of an agent.
-//!
-//! An extra account is a folder of its own (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`),
-//! and the agent reads its capabilities from that folder, so a second account
-//! used to start with none of what the user had installed. The shared set is
-//! the user's own login's home, the same idea as a Codex shadow home: every
-//! install surface Bridge has already writes there. Before an account launch,
-//! [`materialize`] makes the account's folder see that set:
-//!
-//! - every entry of a capability folder (`skills/`, `commands/`, ...) is linked
-//!   one by one, so the account keeps its own entries beside them;
-//! - the instructions file is linked when the account has none;
-//! - user MCP servers and plugins are written into the account's own JSON or
-//!   TOML file, key by key, because those files also hold its login and state.
-//!
-//! What Bridge wrote is recorded in [`MANIFEST`] as a hash per key, so a key
-//! that leaves the shared set is removed from the account only if the account
-//! still holds exactly that. Nothing the account made itself is replaced:
-//! a real entry with a shared name is a conflict, shown in Settings, and an
-//! entry only the account has can be adopted into the shared set by the user.
-//!
-//! Never shared: logins (`.credentials.json`, `auth.json`), every other key of
-//! `.claude.json` and `settings.json`, sessions and history, and the `synced`
-//! entries that hold claude.ai synced skills and plugins.
-
 use crate::provider_accounts::{
     self, create_link, link_state, normalize, remove_if_present, resolve, shadow_home_lock, HostHomes,
     LinkState, ProviderAccount,
@@ -39,11 +13,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::PoisonError;
 
-/// What Bridge wrote into an account folder, as a hash per key.
 pub const MANIFEST: &str = ".bridge-shared.json";
 
-/// Entries every agent keeps per account, in any capability folder: claude.ai
-/// synced skills and plugins live in `synced`.
 const ACCOUNT_OWNED_NAMES: [&str; 1] = ["synced"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -113,18 +84,13 @@ impl SharedAgent {
     }
 }
 
-/// Where an agent's shared set lives: the user's own login's home.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SharedHome {
     pub agent: SharedAgent,
     pub home: PathBuf,
-    /// Claude: the global config that holds user MCP servers. Codex:
-    /// `config.toml`.
     pub config: PathBuf,
 }
 
-/// Claude Code keeps user MCP servers in `<CLAUDE_CONFIG_DIR>/.claude.json`
-/// when the variable is set, else in `~/.claude.json`.
 pub fn shared_home(agent: SharedAgent, host: &HostHomes) -> SharedHome {
     match agent {
         SharedAgent::Claude => {
@@ -144,10 +110,6 @@ pub fn shared_home(agent: SharedAgent, host: &HostHomes) -> SharedHome {
     }
 }
 
-/// The email a login was last signed in with, as the agent's CLI recorded it.
-/// Claude Code writes `oauthAccount` into its config file at login. This says
-/// who the login belongs to, not whether it still works. Only the email is
-/// read; a missing or unreadable file answers nothing.
 pub fn signed_in_as(agent: SharedAgent, config: &Path) -> Option<String> {
     if agent != SharedAgent::Claude {
         return None;
@@ -157,15 +119,10 @@ pub fn signed_in_as(agent: SharedAgent, config: &Path) -> Option<String> {
     (!email.is_empty()).then(|| email.to_owned())
 }
 
-/// The config file an account's CLI keeps its login identity in: with
-/// `CLAUDE_CONFIG_DIR` set to the account's folder, the file inside it.
 pub fn account_identity_config(account: &Path) -> PathBuf {
     account.join(".claude.json")
 }
 
-/// The folder an account reads its capabilities from. A Codex shadow account
-/// reads them through the shared home it links, so that home is the one to
-/// fill; when it is the user's own, there is nothing to do.
 pub fn account_capability_home(agent: SharedAgent, account: &ProviderAccount, host: &HostHomes) -> PathBuf {
     match agent {
         SharedAgent::Claude => provider_accounts::claude_home(Some(account), host),
@@ -173,8 +130,6 @@ pub fn account_capability_home(agent: SharedAgent, account: &ProviderAccount, ho
     }
 }
 
-/// Whether `account` names the shared home itself (nothing to share), and an
-/// error when one folder contains the other.
 fn same_or_nested(shared: &Path, account: &Path) -> Result<bool, String> {
     let shared_real = resolve(shared).map_err(|error| format!("could not resolve {}: {error}", shared.display()))?;
     let account_real = resolve(account).map_err(|error| format!("could not resolve {}: {error}", account.display()))?;
@@ -191,20 +146,15 @@ fn same_or_nested(shared: &Path, account: &Path) -> Result<bool, String> {
     Ok(false)
 }
 
-/// What one [`materialize`] run did.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Materialized {
     pub linked: Vec<(CapabilityKind, String)>,
     pub removed: Vec<(CapabilityKind, String)>,
     pub written: Vec<(CapabilityKind, String)>,
     pub conflicts: Vec<(CapabilityKind, String)>,
-    /// Steps that failed. A launch goes on without them.
     pub problems: Vec<String>,
 }
 
-/// Make `account` see the shared set. Safe to run before every launch, and a
-/// no-op when nothing changed. Never fails a launch: what could not be done
-/// is listed in `problems`.
 pub fn materialize(shared: &SharedHome, account: &Path) -> Materialized {
     let mut out = Materialized::default();
     match same_or_nested(&shared.home, account) {
@@ -244,7 +194,6 @@ fn is_shared_name(name: &str) -> bool {
     !name.starts_with('.') && !ACCOUNT_OWNED_NAMES.contains(&name)
 }
 
-/// The names in a capability folder Bridge shares, sorted.
 fn shared_names(dir: &Path) -> io::Result<Vec<String>> {
     let entries = match fs::read_dir(dir) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -261,7 +210,6 @@ fn shared_names(dir: &Path) -> io::Result<Vec<String>> {
     Ok(names)
 }
 
-/// Where a link in `dir` points, spelled as Bridge spells its own links.
 fn link_target(dir: &Path, raw: &Path) -> PathBuf {
     normalize(&dir.join(raw))
 }
@@ -270,14 +218,11 @@ fn exists_no_follow(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
-/// Certainly not there. A folder Bridge cannot read is not a removal, so its
-/// links stay.
 fn is_gone(path: &Path) -> bool {
     matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
 }
 
 fn link_entries(shared_dir: &Path, account_dir: &Path, kind: CapabilityKind, out: &mut Materialized) {
-    // A folder the user linked whole is their own arrangement.
     match link_state(account_dir) {
         Ok(LinkState::Symlink(_)) => return,
         Ok(_) => {}
@@ -286,7 +231,6 @@ fn link_entries(shared_dir: &Path, account_dir: &Path, kind: CapabilityKind, out
             return;
         }
     }
-    // A removal from the shared folder removes the account's link.
     if let Ok(entries) = fs::read_dir(account_dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -367,8 +311,6 @@ fn same_contents(a: &Path, b: &Path) -> bool {
     matches!((fs::read(a), fs::read(b)), (Ok(a), Ok(b)) if a == b)
 }
 
-/// The hash Bridge records for a value it wrote, so the manifest never holds
-/// a copy of a server's environment or headers.
 fn fingerprint(value: &Value) -> String {
     let bytes = serde_json::to_vec(value).unwrap_or_default();
     Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
@@ -377,7 +319,6 @@ fn fingerprint(value: &Value) -> String {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Manifest {
     version: u32,
-    /// Slot id, then key, then the fingerprint of what Bridge wrote.
     #[serde(default)]
     slots: BTreeMap<String, BTreeMap<String, String>>,
 }
@@ -409,8 +350,6 @@ impl Manifest {
     }
 }
 
-/// Write `path` through a temporary file in the same folder, keeping an
-/// existing file's mode, so a reader never sees half a file.
 fn write_atomically(path: &Path, bytes: &[u8], new_mode: u32) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| io::Error::other("no parent folder"))?;
     fs::create_dir_all(parent)?;
@@ -425,22 +364,16 @@ fn write_atomically(path: &Path, bytes: &[u8], new_mode: u32) -> io::Result<()> 
         fs::rename(&temporary, path)
     })();
     if written.is_err() && fs::remove_file(&temporary).is_err() {
-        // Nothing to clean up: the temporary file was never made.
     }
     written
 }
 
-/// One object in a JSON file that is merged key by key.
 struct JsonSlot {
     id: &'static str,
-    /// Relative to the shared home, or `None` for the shared global config.
     shared_file: Option<&'static str>,
     account_file: &'static str,
-    /// Where the object sits in the file; empty for the whole file.
     path: &'static [&'static str],
-    /// Shown in Settings; internal slots back a plugin and are not listed.
     kind: Option<CapabilityKind>,
-    /// Top-level keys copied from the shared file when the account file lacks them.
     seed: &'static [&'static str],
     new_mode: u32,
 }
@@ -499,7 +432,6 @@ impl JsonSlot {
     }
 }
 
-/// A JSON file's value, `Null` when it does not exist.
 fn read_json(path: &Path) -> Result<Value, String> {
     match fs::read(path) {
         Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => Ok(Value::Null),
@@ -513,8 +445,6 @@ fn object_at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Map<String, Valu
     path.iter().try_fold(value, |value, key| value.get(*key))?.as_object()
 }
 
-/// The object at `path`, made (with its parents) when missing. `None` when
-/// something that is not an object is in the way.
 fn object_at_mut<'a>(value: &'a mut Value, path: &[&str]) -> Option<&'a mut Map<String, Value>> {
     if value.is_null() {
         *value = Value::Object(Map::new());
@@ -604,7 +534,6 @@ fn merge_json_slot(
             .and_then(|bytes| write_atomically(&account_path, &bytes, slot.new_mode));
         if let Err(error) = written {
             out.problems.push(format!("could not write {}: {error}", account_path.display()));
-            // Nothing landed, so nothing is Bridge's yet.
             return;
         }
     }
@@ -623,7 +552,6 @@ fn read_toml(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-/// `[mcp_servers]` of a `config.toml` as JSON values, for comparing.
 fn codex_servers(text: &str, path: &Path) -> Result<Map<String, Value>, String> {
     let table: toml::Table = toml::from_str(text).map_err(|error| format!("could not read {}: {error}", path.display()))?;
     let servers = table.get("mcp_servers").cloned().unwrap_or(toml::Value::Table(Default::default()));
@@ -709,7 +637,6 @@ fn merge_codex_mcp(shared: &SharedHome, account: &Path, manifest: &mut Manifest,
     }
 }
 
-/// What the shared set holds, for Settings.
 pub fn shared_items(shared: &SharedHome) -> Vec<(CapabilityKind, String)> {
     let mut items = Vec::new();
     for (dir, kind) in shared.agent.link_dirs() {
@@ -743,9 +670,7 @@ pub fn shared_items(shared: &SharedHome) -> Vec<(CapabilityKind, String)> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum OnlyHereStatus {
-    /// Only this account has it: the user may add it to the shared set.
     Adoptable,
-    /// The account has its own item under a shared name.
     Conflict,
 }
 
@@ -756,14 +681,12 @@ pub struct OnlyHere {
     pub status: OnlyHereStatus,
 }
 
-/// Items an account has that are not shared, and what it keeps for itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AccountReport {
     pub only_here: Vec<OnlyHere>,
     pub kept: Vec<String>,
 }
 
-/// Read what an account has outside the shared set. Writes nothing.
 pub fn report(shared: &SharedHome, account: &Path) -> AccountReport {
     let mut report = AccountReport::default();
     if !matches!(same_or_nested(&shared.home, account), Ok(false)) {
@@ -817,7 +740,6 @@ pub fn report(shared: &SharedHome, account: &Path) -> AccountReport {
                         Some(_) => OnlyHereStatus::Conflict,
                         None => OnlyHereStatus::Adoptable,
                     };
-                    // An enabled plugin the account never installed has nothing to share.
                     if kind == CapabilityKind::Plugin
                         && status == OnlyHereStatus::Adoptable
                         && object_at(&installed, INSTALLED_SLOT.path).is_none_or(|plugins| !plugins.contains_key(key))
@@ -863,9 +785,6 @@ fn kept_items(agent: SharedAgent, account: &Path) -> Vec<String> {
     kept
 }
 
-/// Move an item only `account` has into the shared set and leave a link, or
-/// copy its definition into the shared file. Every other account picks it up
-/// at its next [`materialize`]. Nothing is deleted.
 pub fn adopt(shared: &SharedHome, account: &Path, kind: CapabilityKind, name: &str) -> Result<(), BridgeError> {
     let listed = report(shared, account).only_here.into_iter().find(|item| item.kind == kind && item.name == name);
     match listed {
@@ -896,7 +815,6 @@ pub fn adopt(shared: &SharedHome, account: &Path, kind: CapabilityKind, name: &s
             let file = shared.agent.instructions_file();
             let (from, to) = (account.join(file), shared.home.join(file));
             if exists_no_follow(&to) {
-                // Same text: the account's copy becomes a link to the shared one.
                 fs::remove_file(&from).map_err(|e| fs_error("replace", &from, e))?;
             } else {
                 fs::rename(&from, &to).map_err(|e| fs_error("move", &from, e))?;
@@ -918,8 +836,6 @@ pub fn adopt(shared: &SharedHome, account: &Path, kind: CapabilityKind, name: &s
     }
 }
 
-/// Copy one key from the account's file into the shared file, unless the
-/// shared file already has it.
 fn copy_json_key(shared: &SharedHome, account: &Path, slot: &JsonSlot, key: &str) -> Result<(), BridgeError> {
     let account_doc = read_json(&account.join(slot.account_file)).map_err(invalid)?;
     let Some(value) = object_at(&account_doc, slot.path).and_then(|object| object.get(key)) else {
@@ -1056,11 +972,9 @@ mod tests {
         assert_eq!(link_of(&h.account.join("skills/adhd")), Some(h.shared.home.join("skills/adhd")));
         assert!(h.account.join("skills/adhd/SKILL.md").is_file());
         assert_eq!(link_of(&h.account.join("commands/ship.md")), Some(h.shared.home.join("commands/ship.md")));
-        // The account's own claude.ai skills stay real; dotfiles are never linked.
         assert!(fs::symlink_metadata(h.account.join("skills/synced")).unwrap().is_dir());
         assert_eq!(fs::read_to_string(h.account.join("skills/synced/abc/SKILL.md")).unwrap(), "mine");
         assert!(!h.account.join("skills/.DS_Store").exists());
-        // Nothing shared in agents/ or output-styles/: no folder is made.
         assert!(!h.account.join("agents").exists());
     }
 
@@ -1086,7 +1000,6 @@ mod tests {
         skill(&h.shared.home, "probe");
         skill(&h.shared.home, "stays");
         materialize(&h.shared, &h.account);
-        // A link the user made to somewhere else is theirs, even when dangling.
         symlink("/nowhere/at/all", h.account.join("skills/elsewhere")).unwrap();
         fs::remove_dir_all(h.shared.home.join("skills/probe")).unwrap();
         let done = materialize(&h.shared, &h.account);
@@ -1114,19 +1027,16 @@ mod tests {
         materialize(&h.shared, &h.account);
         assert_eq!(link_of(&h.account.join("CLAUDE.md")), Some(h.shared.home.join("CLAUDE.md")));
         assert_eq!(fs::read_to_string(h.account.join("CLAUDE.md")).unwrap(), "Be concise.\n");
-        // Removing the shared file removes the link.
         fs::remove_file(h.shared.home.join("CLAUDE.md")).unwrap();
         let done = materialize(&h.shared, &h.account);
         assert_eq!(done.removed, vec![(CapabilityKind::Instructions, "CLAUDE.md".to_owned())]);
         assert!(fs::symlink_metadata(h.account.join("CLAUDE.md")).is_err());
-        // An account's own file is never replaced.
         write(&h.shared.home.join("CLAUDE.md"), "Shared.\n");
         write(&h.account.join("CLAUDE.md"), "Mine.\n");
         let done = materialize(&h.shared, &h.account);
         assert_eq!(done.conflicts, vec![(CapabilityKind::Instructions, "CLAUDE.md".to_owned())]);
         assert_eq!(fs::read_to_string(h.account.join("CLAUDE.md")).unwrap(), "Mine.\n");
         assert_eq!(report(&h.shared, &h.account).only_here[0].status, OnlyHereStatus::Conflict);
-        // Identical text is adoptable: the copy can become a link.
         write(&h.account.join("CLAUDE.md"), "Shared.\n");
         assert_eq!(report(&h.shared, &h.account).only_here[0].status, OnlyHereStatus::Adoptable);
         adopt(&h.shared, &h.account, CapabilityKind::Instructions, "CLAUDE.md").unwrap();
@@ -1140,7 +1050,6 @@ mod tests {
         assert_eq!(signed_in_as(SharedAgent::Claude, &h.shared.config).as_deref(), Some("own@example.com"));
         let account = account_identity_config(&h.account);
         assert_eq!(account, h.account.join(".claude.json"));
-        // Missing, malformed, signed out, and wrong-typed all answer nothing.
         assert_eq!(signed_in_as(SharedAgent::Claude, &account), None);
         write(&account, "{not json");
         assert_eq!(signed_in_as(SharedAgent::Claude, &account), None);
@@ -1152,7 +1061,6 @@ mod tests {
         }
         write_json(&account, &json!({"oauthAccount": {"emailAddress": " work@example.com ", "organizationUuid": "org-1"}}));
         assert_eq!(signed_in_as(SharedAgent::Claude, &account).as_deref(), Some("work@example.com"));
-        // Codex keeps no such record yet.
         assert_eq!(signed_in_as(SharedAgent::Codex, &account), None);
     }
 
@@ -1197,10 +1105,8 @@ mod tests {
         assert_eq!(merged["mcpServers"]["railway"], shared["mcpServers"]["railway"]);
         assert!(merged.get("numStartups").is_none(), "only mcpServers is shared");
         assert_eq!(fs::metadata(&account_config).unwrap().permissions().mode() & 0o777, 0o600);
-        // The manifest holds hashes, never a server's environment.
         let manifest = fs::read_to_string(h.account.join(MANIFEST)).unwrap();
         assert!(manifest.contains("agentic-memory") && !manifest.contains("t0"), "{manifest}");
-        // The account's own server is adoptable; shared ones are not listed.
         let only = report(&h.shared, &h.account).only_here;
         assert_eq!(only, vec![OnlyHere { kind: CapabilityKind::McpServer, name: "mine".into(), status: OnlyHereStatus::Adoptable }]);
     }
@@ -1211,7 +1117,6 @@ mod tests {
         shared_claude_config(&h);
         materialize(&h.shared, &h.account);
         let account_config = h.account.join(".claude.json");
-        // The user edits railway inside the account; agentic-memory stays as Bridge wrote it.
         let mut doc = json_at(&account_config);
         doc["mcpServers"]["railway"]["url"] = json!("https://changed.example");
         write_json(&account_config, &doc);
@@ -1221,7 +1126,6 @@ mod tests {
         let after = json_at(&account_config);
         assert!(after["mcpServers"].get("agentic-memory").is_none());
         assert_eq!(after["mcpServers"]["railway"]["url"], "https://changed.example");
-        // The edited one is the account's own now.
         assert_eq!(report(&h.shared, &h.account).only_here[0].status, OnlyHereStatus::Adoptable);
     }
 
@@ -1235,7 +1139,6 @@ mod tests {
         let done = materialize(&h.shared, &h.account);
         assert_eq!(names(&done.written), ["railway"]);
         assert_eq!(json_at(&h.account.join(".claude.json"))["mcpServers"]["railway"]["url"], "https://v2.railway.app");
-        // A server the account had before, under a shared name, is a conflict.
         let mut doc = json_at(&h.account.join(".claude.json"));
         doc["mcpServers"]["railway"] = json!({"type": "http", "url": "https://mine"});
         write_json(&h.account.join(".claude.json"), &doc);
@@ -1279,7 +1182,6 @@ mod tests {
         assert!(installed["plugins"]["vercel@official"][0]["installPath"].as_str().unwrap().starts_with(h.shared.home.to_str().unwrap()));
         let known = json_at(&h.account.join("plugins/known_marketplaces.json"));
         assert!(known.get("own").is_some() && known.get("official").is_some());
-        // Uninstalling in the own login removes it from the account.
         write_json(&h.shared.home.join("settings.json"), &json!({"enabledPlugins": {}}));
         write_json(&h.shared.home.join("plugins/installed_plugins.json"), &json!({"version": 2, "plugins": {}}));
         materialize(&h.shared, &h.account);
@@ -1380,11 +1282,9 @@ mod tests {
         assert_eq!(table["model"].as_str(), Some("o3"));
         let only = report(&h.shared, &h.account).only_here;
         assert_eq!(only, vec![OnlyHere { kind: CapabilityKind::McpServer, name: "mine".into(), status: OnlyHereStatus::Adoptable }]);
-        // Dropping a server from the own login drops it here too.
         write(&h.shared.config, "model = \"gpt-5\"\n\n[mcp_servers.railway]\nurl = \"https://mcp.railway.app\"\n");
         let done = materialize(&h.shared, &h.account);
         assert_eq!(names(&done.removed), ["memory"]);
-        // And adopting the account's own server puts it in the own login.
         adopt(&h.shared, &h.account, CapabilityKind::McpServer, "mine").unwrap();
         let shared: toml::Table = toml::from_str(&fs::read_to_string(&h.shared.config).unwrap()).unwrap();
         assert_eq!(shared["mcp_servers"]["mine"]["command"].as_str(), Some("mine"));
@@ -1435,7 +1335,6 @@ mod tests {
         assert_eq!(link_of(&h.account.join("skills/mine")), Some(h.shared.home.join("skills/mine")));
         assert!(h.account.join("skills/mine/SKILL.md").is_file());
         assert!(report(&h.shared, &h.account).only_here.is_empty());
-        // A second account now gets it.
         let second = h.host.home.join(".claude_work");
         materialize(&h.shared, &second);
         assert!(second.join("skills/mine/SKILL.md").is_file());
@@ -1454,7 +1353,6 @@ mod tests {
         let second = h.host.home.join(".claude_work");
         materialize(&h.shared, &second);
         assert_eq!(json_at(&second.join(".claude.json"))["mcpServers"]["mine"]["command"], "mine");
-        // Once shared, a removal in the own login reaches the adopting account too.
         materialize(&h.shared, &h.account);
         let mut shared = json_at(&h.shared.config);
         shared["mcpServers"].as_object_mut().unwrap().remove("mine");
@@ -1544,13 +1442,11 @@ mod tests {
     #[test]
     fn a_failed_write_leaves_no_temporary_file() {
         let root = tempfile::tempdir().unwrap();
-        // A folder where the file should be: the final rename fails.
         let target = root.path().join("settings.json");
         fs::create_dir_all(target.join("inside")).unwrap();
         assert!(write_atomically(&target, b"{}", 0o600).is_err());
         let left: Vec<_> = fs::read_dir(root.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
         assert_eq!(left, ["settings.json"]);
-        // A good write keeps an existing file's mode.
         let file = root.path().join("config.toml");
         write(&file, "a = 1\n");
         fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
@@ -1643,12 +1539,9 @@ mod tests {
         assert_eq!(names(&materialize(&h.shared, &h.account).written), ["railway"]);
         let manifest = json_at(&h.account.join(MANIFEST));
         assert_eq!(manifest["version"], json!(1), "{manifest}");
-        // The shared copy moves on; the account still holds what Bridge wrote,
-        // which the next launch refreshes, so it is not the account's own.
         write_json(&h.shared.config, &json!({"mcpServers": {"railway": {"url": "https://new"}}}));
         assert!(report(&h.shared, &h.account).only_here.is_empty());
         assert_eq!(names(&materialize(&h.shared, &h.account).written), ["railway"]);
-        // An unreadable manifest starts over at version 1.
         write(&h.account.join(MANIFEST), "not json");
         write_json(&h.shared.config, &json!({"mcpServers": {"railway": {"url": "https://new"}, "docs": {"url": "https://d"}}}));
         let out = materialize(&h.shared, &h.account);
@@ -1665,7 +1558,6 @@ mod tests {
         let out = materialize(&h.shared, &h.account);
         assert_eq!(names(&out.conflicts), ["railway"]);
         assert!(out.written.is_empty());
-        // Not Bridge's, so dropping it from the shared set leaves it alone.
         write(&h.shared.config, "");
         let out = materialize(&h.shared, &h.account);
         assert!(out.removed.is_empty(), "{out:?}");

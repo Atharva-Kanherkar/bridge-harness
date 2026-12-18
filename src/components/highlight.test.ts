@@ -2,9 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { colorizeCode, colorizePatch, highlightPatch, languageFromPath, normalizeLang, looksLikeDiff, SYNTAX_CLASSES } from "./highlight";
 import { EDITOR_LANGUAGES } from "./editor/language";
 
-// TextMate checks Date.now() against Shiki's per-line budget. Keep real
-// grammars and tokenization, but make correctness independent of cold-start
-// cost and host scheduling. The budget tests below advance this clock.
 beforeEach(() => { vi.spyOn(Date, "now").mockReturnValue(0); });
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -41,11 +38,6 @@ describe("normalizeLang", () => {
     expect(normalizeLang("html")).toBe("xml");
   });
 
-  // The public vocabulary is a shared contract with editor/language.ts's
-  // LOADERS map (keyed by exactly these ids) — it must not change even
-  // though highlight.ts internally loads a better Shiki grammar for some of
-  // them. See the "uses a better Shiki grammar than the public id implies"
-  // describe block below for that internal behaviour.
   it("keeps objective-c's aliases on the original public id", () => {
     expect(normalizeLang("objectivec")).toBe("objectivec");
     expect(normalizeLang("objc")).toBe("objectivec");
@@ -64,13 +56,6 @@ describe("normalizeLang", () => {
     expect(normalizeLang("text")).toBe("");
   });
 
-  // editor/language.ts's LOADERS map is keyed by exactly what this function
-  // produces (its own doc comment says so) — this PR once broke that by
-  // renaming objectivec/ini/json's public id to match Shiki's own grammar
-  // ids, silently disabling the editor's language support for .m/.mm/.toml/
-  // .jsonc/.json5 without touching editor/language.ts at all. Guard the
-  // exact ids SHIKI_GRAMMAR_FOR redirects internally, so a future change
-  // that reintroduces the same mistake fails here instead of shipping.
   it("keeps every SHIKI_GRAMMAR_FOR-touched id resolvable by the editor's own loader map", () => {
     const touchedInputs = ["objectivec", "objc", "m", "mm", "toml", "json5", "jsonc", "javascript", "js", "jsx", "typescript", "ts", "tsx"];
     for (const input of touchedInputs) {
@@ -94,13 +79,13 @@ describe("uses a better Shiki grammar than the public id implies", () => {
   });
 
   it("colours Objective-C despite normalizeLang reporting the old public id", async () => {
-    expect(normalizeLang("objectivec")).toBe("objectivec"); // the contract, restated
+    expect(normalizeLang("objectivec")).toBe("objectivec");
     const html = await colorizeCode("@interface Foo : NSObject\n@end", "objectivec");
     expect(html).toContain("stx-");
   });
 
   it("colours a TOML-shaped .env-like file despite normalizeLang reporting ini", async () => {
-    expect(normalizeLang("toml")).toBe("ini"); // the contract, restated
+    expect(normalizeLang("toml")).toBe("ini");
     const html = await colorizeCode('name = "bridge"\n[package]\nversion = "1.0"', "toml");
     expect(html).toContain("stx-");
   });
@@ -130,7 +115,7 @@ describe("colorizeCode", () => {
   });
 
   it("escapes and returns plain text past the size cap", async () => {
-    const big = "const value = 1;\n".repeat(10_000); // well past MAX_HIGHLIGHT_CHARS
+    const big = "const value = 1;\n".repeat(10_000);
     const html = await colorizeCode(big, "typescript");
     expect(html).not.toContain("stx-");
     expect(html).toBe(
@@ -250,7 +235,7 @@ describe("colorizePatch (async, coloured)", () => {
 
   it("colours a blank context line without losing row alignment", async () => {
     const rows = await colorizePatch("@@ -1,3 +1,3 @@\n const a = 1;\n \n const b = 2;", "a.ts");
-    expect(rows).toHaveLength(4); // hunk header + 3 content lines
+    expect(rows).toHaveLength(4);
     expect(rows[2].html).toBe("");
   });
 
@@ -271,8 +256,6 @@ describe("colorizePatch (async, coloured)", () => {
 });
 
 describe("colorization time-budget fallbacks", () => {
-  // Shiki's default is 500 ms per line. Advance on every read so both its
-  // scope and binary-token passes exhaust that budget without sleeping.
   function exhaustBudget() {
     let now = 0;
     vi.mocked(Date.now).mockImplementation(() => (now += 501));
@@ -280,7 +263,6 @@ describe("colorization time-budget fallbacks", () => {
 
   it("settles as escaped code when real tokenization runs out of time", async () => {
     const code = 'const el = <Button title="a&b">Hi</Button>;';
-    // The same real grammar must colour this input when time is available.
     expect(await colorizeCode(code, "tsx")).toContain("stx-tag");
 
     exhaustBudget();
@@ -347,30 +329,15 @@ describe("colorization failure fallbacks", () => {
   });
 });
 
-/**
- * Class applied to an exact token, or `null` when the token is emitted with
- * no class. Asserting on a named token rather than `toContain("stx-x")`
- * anywhere in the line is the difference between these tests and the first
- * version of them: `stx-regex` "passing" while the delimiters came out
- * string-green, and `stx-operator` "passing" off the `=` while `=>` stayed
- * keyword-violet, were both invisible to a substring check.
- */
 function classOf(html: string, token: string): string | null {
   const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const wrapped = new RegExp(`<span class="(stx-[a-z]+)">${escaped}</span>`).exec(html);
   if (wrapped) return wrapped[1];
-  // Present but unwrapped (whitespace, or a scope with no rule).
   return html.includes(`>${token}<`) || html.includes(token) ? null : "MISSING";
 }
 
 describe("the widened scope vocabulary", () => {
-  // Each of these buckets existed in `index.css` (or was about to) with no
-  // rule in `SCOPE_RULES` able to reach it, so the tokens rendered as bare
-  // text. They are the bulk of any real file, which is why code read flat.
   it("colours an identifier and its member separately inside one merged token", async () => {
-    // `" items."` arrives from Shiki as a *single* token spanning whitespace,
-    // an identifier and an accessor, because Shiki merges adjacent
-    // same-styled runs. Colouring per token painted `items` punctuation-grey.
     const html = await colorizeCode("const n = items.length;", "typescript");
     expect(classOf(html, "items")).toBe("stx-variable");
     expect(classOf(html, "length")).toBe("stx-property");
@@ -389,8 +356,6 @@ describe("the widened scope vocabulary", () => {
   });
 
   it("gives operators their own bucket, including the arrow", async () => {
-    // `=>` is scoped `storage.type.function.arrow`, so it used to land in
-    // keyword-violet while the PR claimed it was an operator.
     const html = await colorizeCode("const f = (a, b) => a + b;", "typescript");
     expect(classOf(html, "=&gt;")).toBe("stx-operator");
     expect(classOf(html, "+")).toBe("stx-operator");
@@ -398,10 +363,6 @@ describe("the widened scope vocabulary", () => {
   });
 
   it("paints a regex literal in exactly one colour", async () => {
-    // Delimiters carry `punctuation.definition.string.*`, the quantifier
-    // carries `keyword.operator.quantifier.regexp` and the flags carry
-    // `keyword.other` — three different buckets for one literal until the
-    // `string.regexp` container rule.
     const html = await colorizeCode("const re = /a+b/g;", "typescript");
     const classes = [...html.matchAll(/<span class="(stx-[a-z]+)">([^<]*)<\/span>/g)]
       .filter(match => "/a+b/g".includes(match[2]) && match[2].length > 0 && !"const re = ;".includes(match[2]))
@@ -418,7 +379,6 @@ describe("the widened scope vocabulary", () => {
   it("colours a parameter distinctly at its declaration and its use", async () => {
     const html = await colorizeCode("function f(alpha) { return alpha; }", "typescript");
     expect(classOf(html, "alpha")).toBe("stx-param");
-    // The *use* of `alpha` sits inside the merged token `" alpha; }"`.
     expect(html.match(/class="stx-variable">alpha</)).toBeTruthy();
   });
 
@@ -429,25 +389,17 @@ describe("the widened scope vocabulary", () => {
   });
 
   it("leaves a `const` binding as an identifier, not a literal", async () => {
-    // Regression guard. TextMate scopes every `const` name
-    // `variable.other.constant`; bucketing that as a number painted most of a
-    // TypeScript file amber.
     const html = await colorizeCode("const total = 2;", "typescript");
     expect(classOf(html, "total")).toBe("stx-variable");
   });
 
   it("does not paint the receiver of a call as a function", async () => {
-    // `meta.function-call` is a *range* scope covering `obj.trim()`, so a rule
-    // for it labelled `obj` function-blue.
     const html = await colorizeCode("obj.trim();", "typescript");
     expect(classOf(html, "obj")).toBe("stx-variable");
     expect(classOf(html, "trim")).toBe("stx-function");
   });
 
   it("does not paint a decorator's punctuation as a function", async () => {
-    // `meta.decorator` is a *range* scope covering `@Injectable({ ... })`, so
-    // a rule for it painted the parens, the braces and the whitespace between
-    // them function-blue. Same defect as the `meta.function-call` guard above.
     const html = await colorizeCode("@Injectable({ scope: 'x' })\nclass A {}", "typescript");
     expect(classOf(html, "Injectable")).toBe("stx-function");
     expect(html).not.toMatch(/class="stx-function">[^<]*[()]/);
@@ -455,17 +407,12 @@ describe("the widened scope vocabulary", () => {
   });
 
   it("paints markdown inline code as one run, backticks included", async () => {
-    // The ticks carry `punctuation.definition.raw` and came out punctuation
-    // grey, while the run between them carries only `markup.inline.raw` and
-    // matched no rule at all, so it rendered as bare text.
     const html = await colorizeCode("use `npm install` here", "markdown");
     expect(classOf(html, "npm install")).toBe("stx-string");
     expect(html).toMatch(/class="stx-string">`</);
   });
 
   it("reaches markdown emphasis, which the delimiters used to shadow", async () => {
-    // `"**bold**"` is one token whose last scope is the closing
-    // `punctuation.definition.bold`, so bold/italic/strike were unreachable.
     const html = await colorizeCode("**bold** and ~~gone~~ and *soft*", "markdown");
     expect(classOf(html, "bold")).toBe("stx-strong");
     expect(classOf(html, "gone")).toBe("stx-strike");
@@ -493,7 +440,6 @@ describe("the widened scope vocabulary", () => {
   });
 
   it("never drops or duplicates a character while splitting a token", async () => {
-    // The per-entry split is the one change here that could corrupt source.
     for (const [code, lang] of [
       ["const f = (a: T) => `x${a}y` + /re/g; // c", "typescript"],
       ["<div a=\"1\">{x}</div>", "tsx"],

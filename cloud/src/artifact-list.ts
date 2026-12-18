@@ -7,14 +7,6 @@ import { highest, linkCounts, primary } from "./page-access";
 import type { Context } from "./routes";
 import { queryInt, readJson, strictObject, strictQuery } from "./validate";
 
-/**
- * The lists behind Notes' **Shared** section and the app's link opener
- * (artifacts A5, `docs/artifacts.md`). Every row goes through the same access
- * check and view as `GET /v1/artifacts/:id`, on the primary; only the scan
- * for candidates may read a replica. Nothing here touches a page room.
- */
-
-/** Rows one list page builds at most: each costs about six D1 queries, and a Worker may run 1000. */
 export const LIST_PAGE_ROWS = 50;
 const MAX_LIMIT = 200;
 const CURSOR = /^([0-9TZ:.-]{24})\|(art_[A-Za-z0-9]{24})$/;
@@ -28,7 +20,6 @@ function replica(env: Pick<Env, "DB">): D1Database {
 
 const AFTER = "(?2 IS NULL OR a.updated_at < ?2 OR (a.updated_at = ?2 AND a.id < ?3))";
 
-/** Artifacts whose owner the person may administer: theirs, a team they lead, anything in an organization they run. */
 const MINE = `
   SELECT a.id, a.updated_at FROM artifacts a
   WHERE a.deleted_at IS NULL AND a.owner_id IN (
@@ -42,7 +33,6 @@ const MINE = `
   ) AND ${AFTER}
   ORDER BY a.updated_at DESC, a.id DESC LIMIT ?4`;
 
-/** Published artifacts with a grant naming the person, a team of theirs or their organization. */
 const SHARED = `
   SELECT a.id, a.updated_at FROM artifacts a
   WHERE a.deleted_at IS NULL AND a.current_version IS NOT NULL AND a.takedown_at IS NULL AND a.id IN (
@@ -60,13 +50,6 @@ const SHARED = `
   ) AND ${AFTER}
   ORDER BY a.updated_at DESC, a.id DESC LIMIT ?4`;
 
-/**
- * GET /v1/artifacts?filter=mine|shared_with_me&cursor=&limit=. `mine` is
- * every live artifact the caller owns or administers, published or not;
- * `shared_with_me` is every live, published artifact reached through a grant
- * that still counts, minus `mine`. A page can come back short, with a
- * `next_cursor`, when candidates fail the access check.
- */
 export async function listArtifactsHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["filter", "cursor", "limit"]);
   const filter = query.get("filter");
@@ -100,12 +83,6 @@ function listed(filter: Filter, access: NonNullable<Awaited<ReturnType<typeof ac
   return !mine && access.artifact.current_version !== null && access.artifact.takedown_at === null;
 }
 
-/**
- * POST /v1/artifacts:resolve `{public_token}`: the artifact a public link
- * opens, as the caller sees it, at least a viewer. The token travels in the
- * body so it never lands in a URL or a log. A bad, reset, off, suspended,
- * taken-down, deleted or unpublished link is one uniform 404.
- */
 export async function resolveLinkHandler(ctx: Context): Promise<Response> {
   const body = strictObject(await readJson(ctx.request, 1024), ["public_token"], "body");
   const token = body.public_token;

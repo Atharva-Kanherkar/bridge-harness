@@ -34,9 +34,6 @@ use std::{
 
 const MINIMUM_VERSION: (u64, u64, u64) = (1, 18, 3);
 
-/// Which server API an `opencode serve` speaks. 2.x moved every route under
-/// `/api`, fixed the basic-auth user, and replaced the event stream; the
-/// translation lives in `opencode_v2`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ServerApi {
     V1,
@@ -51,7 +48,6 @@ impl ServerApi {
         }
     }
 
-    /// 1.x takes the user from `OPENCODE_SERVER_USERNAME`; 2.x ignores it.
     fn username(self) -> &'static str {
         match self {
             Self::V1 => "bridge",
@@ -59,8 +55,6 @@ impl ServerApi {
         }
     }
 
-    /// A route that answers only an authenticated caller. 2.x serves its web
-    /// app on every other path, so only an `/api` route proves the server.
     fn health_path(self) -> &'static str {
         match self {
             Self::V1 => "/global/health",
@@ -68,8 +62,6 @@ impl ServerApi {
         }
     }
 
-    /// 1.x scopes a request with `?directory=`; 2.x reads the
-    /// `x-opencode-directory` header the client sends on every request.
     fn url(self, base_url: &str, path: &str, directory: &str) -> String {
         match self {
             Self::V1 => endpoint(base_url, path, directory),
@@ -121,7 +113,6 @@ pub struct OpenCodeModel {
     pub model_id: String,
     pub label: String,
     pub reasoning: bool,
-    /// Discovery metadata projected into ModelOption, not the provider settings UI.
     #[serde(skip)]
     pub variants: Vec<String>,
     pub tool_call: bool,
@@ -134,12 +125,10 @@ pub struct OpenCodeModel {
 
 pub struct OpenCodeRuntime {
     child: Child,
-    // Held so the launch record outlives the child and is removed with it.
     _ledger: crate::process_ledger::LaunchGuard,
     stderr_tail: crate::adapters::StderrTail,
     client: Option<Client>,
     api: ServerApi,
-    /// Requests a 2.x server is waiting on, by id; see `opencode_v2`.
     pending: opencode_v2::PendingRequests,
     base_url: String,
     directory: String,
@@ -152,9 +141,6 @@ pub struct OpenCodeRuntime {
     shutting_down: Arc<AtomicBool>,
     stopped: bool,
     queue_metrics: crate::frame_queue::QueueMetrics,
-    /// An incognito chat (`crate::incognito`). OpenCode has no way to keep
-    /// nothing, so its session is deleted from OpenCode's store when the
-    /// process stops.
     discard_on_stop: bool,
 }
 
@@ -177,8 +163,6 @@ pub fn start_with_settings(
     launch(request, None, settings, SessionKind::Chat, None)
 }
 
-/// `start_with_settings` for an interactive chat, with the tool launch of
-/// the chat.
 pub fn start_chat_with_settings(
     request: StartRequest<'_>,
     settings: &OpenCodeSettings,
@@ -187,9 +171,6 @@ pub fn start_chat_with_settings(
     launch(request, None, settings, SessionKind::Chat, tools)
 }
 
-/// A standalone draft completion, with every provider tool family denied.
-/// This does not claim the read-only worker sandbox: the session has no
-/// authority to read, write or run tools in the first place.
 pub fn start_completion_with_settings(
     request: StartRequest<'_>,
     settings: &OpenCodeSettings,
@@ -197,11 +178,6 @@ pub fn start_completion_with_settings(
     launch(request, None, settings, SessionKind::Completion, None)
 }
 
-/// A personal-app courier: a session whose only authority is to ask for one
-/// MCP tool, `permission` (OpenCode's `<server>_<tool>` name). Everything else
-/// is denied except `execute`, the code-mode tool OpenCode 2 runs MCP calls
-/// in; each MCP call inside it still raises its own permission prompt, which
-/// Bridge answers. No Bridge tools are attached.
 pub fn start_courier_with_settings(
     request: StartRequest<'_>,
     settings: &OpenCodeSettings,
@@ -211,9 +187,6 @@ pub fn start_courier_with_settings(
     launch(request, None, settings, SessionKind::Courier { permission, server }, None)
 }
 
-/// A hidden PR reviewer: it may read, search and list files, and nothing
-/// else. No shell (so no question nobody answers), no edits, no web, no
-/// directory outside the checkout. See `reviewer_permission_rules`.
 pub fn start_reviewer_with_settings(
     request: StartRequest<'_>,
     settings: &OpenCodeSettings,
@@ -242,8 +215,6 @@ pub fn resume_with_settings(
     )
 }
 
-/// `resume_with_settings` for an interactive chat, with the tool launch of
-/// the chat.
 pub fn resume_chat_with_settings(
     request: ResumeRequest<'_>,
     settings: &OpenCodeSettings,
@@ -252,12 +223,6 @@ pub fn resume_chat_with_settings(
     launch(request.as_start(), Some(request.provider_session_id), settings, SessionKind::Chat, tools)
 }
 
-/// The `OPENCODE_CONFIG_CONTENT` a session runs with: unchanged for a worker,
-/// and with Bridge's `bridge` server merged in for a chat that has it.
-/// After that merge, each server that the tool choice of the chat leaves out
-/// gets `enabled: false`, also when no `bridge` server attaches. When the
-/// inherited value does not parse, the choice is not applied and the value
-/// of today stays.
 fn chat_config_content(
     bridge_server: Option<&crate::mcp_apps::ServerLaunch>,
     existing: Option<&str>,
@@ -277,14 +242,6 @@ fn chat_config_content(
     }
 }
 
-/// What a reviewer's server must not load from the PR it reviews. Its rules
-/// already deny every tool but four reads; this keeps the PR's own tree from
-/// running code before any rule applies. A project's `.opencode/` plugins run
-/// on load, its `opencode.json` can start MCP servers, and its `.claude/`
-/// folder can carry skills; all three are switched off. Language servers and
-/// formatters run a project's toolchain (a build script, a proc macro), so the
-/// reviewer gets none. Both spellings of the project switch are set: OpenCode
-/// has read each.
 const REVIEWER_ENVIRONMENT: [(&str, &str); 5] = [
     ("OPENCODE_DISABLE_PROJECT_CONFIG", "1"),
     ("OPENCODE_CONFIG_PROJECT_DISABLE", "1"),
@@ -293,9 +250,6 @@ const REVIEWER_ENVIRONMENT: [(&str, &str); 5] = [
     ("OPENCODE_DISABLE_AUTOUPDATE", "1"),
 ];
 
-/// The person's own inline config (trusted), with language servers and
-/// formatters off. Inline config that does not parse is replaced: the
-/// reviewer must start without them either way.
 fn reviewer_config_content(existing: Option<&str>) -> String {
     let mut config = existing
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
@@ -313,8 +267,6 @@ fn apply_reviewer_isolation(command: &mut Command, existing: Option<&str>) {
     command.env("OPENCODE_CONFIG_CONTENT", reviewer_config_content(existing));
 }
 
-/// Set the config content of a session on its command. With no content the
-/// command sets nothing, so the server inherits the value of Bridge as is.
 fn apply_chat_config(
     command: &mut Command,
     bridge_server: Option<&crate::mcp_apps::ServerLaunch>,
@@ -334,9 +286,6 @@ fn launch(
     tools: Option<&ToolLaunch>,
 ) -> Result<StartedOpenCode, BridgeError> {
     ensure_read_only_transport_supported(request.read_only_sandbox)?;
-    // OpenCode's permission rules are coarse families, so admitting one reviewed
-    // connector read would admit its neighbours. Refused at the boundary with the
-    // reason, never accepted-and-ignored.
     if request.briefing.is_some() {
         return Err(BridgeError::Invalid(
             crate::briefing_policy::adapter_may_brief("opencode")
@@ -355,9 +304,6 @@ fn launch(
     let base_url = format!("http://127.0.0.1:{port}");
     let server_password = uuid::Uuid::new_v4().to_string();
     let port_argument = port.to_string();
-    // A read-only worker's server runs inside the platform sandbox, the same
-    // boundary Claude and Codex workers get; without one this is the plain
-    // supervised command.
     let mut command = crate::worker_sandbox::command(&binary, request.read_only_sandbox)?;
     command.args(["serve", "--hostname", "127.0.0.1", "--port", &port_argument]);
     binary::hydrate_command_path(&mut command);
@@ -367,16 +313,12 @@ fn launch(
     let host_data = host_opencode_data(request.account);
     if let Some(homes) = &sandbox_homes {
         homes.create()?;
-        // 1.x reads its logins from a file at startup; 2.x's live in the
-        // database its server creates, seeded once it is up (below).
         if api == ServerApi::V1 {
             if let Some(host) = &host_data {
                 seed_legacy_auth(host, &homes.opencode_data(), now_ms())?;
             }
         }
     }
-    // An interactive chat gets Bridge's `bridge` server, merged into
-    // whatever inline config the user already passes OpenCode.
     let bridge_server = matches!(kind, SessionKind::Chat)
         .then(|| crate::mcp_apps::server_for(request.session_id, request.interactive, request.write_mode, request.read_only_sandbox, request.briefing))
         .flatten();
@@ -390,24 +332,15 @@ fn launch(
         .env("OPENCODE_SERVER_PASSWORD", &server_password)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        // Piped and tail-captured so a dead server reports its own error
-        // instead of a generic exit.
         .stderr(Stdio::piped());
-    // Shared per-repository build output is skipped for a read-only worker:
-    // its sandbox writes only under its own output folder (see `codex_adapter`).
     if sandbox_homes.is_none() {
         crate::build_cache::apply(&mut command, std::path::Path::new(request.cwd));
     }
-    // An extra account runs its own server on its own data folder. A read-only
-    // sandbox below moves every writable home into the sandbox instead, seeded
-    // from that account's logins.
     crate::provider_accounts::apply_account(&mut command, request.account);
     if let (Some(homes), Some(sandbox)) = (&sandbox_homes, request.read_only_sandbox) {
         for (name, value) in homes.environment() {
             command.env(name, value);
         }
-        // The sandbox cannot reach the keychain; a networked worker (e.g. a PR
-        // review) needs the host token or every `gh` call returns 401.
         if sandbox.network_allowed() {
             if let Some(token) = crate::worker_sandbox::github_cli_token() {
                 command.env("GH_TOKEN", token);
@@ -435,8 +368,6 @@ fn launch(
     if let Some(on_progress) = request.on_progress {
         on_progress(crate::adapters::StartupPhase::Handshake);
     }
-    // A sandboxed server starts on an empty database and runs every OpenCode
-    // migration first, so it gets longer than a server on the user's own.
     let deadline = if sandbox_homes.is_some() { SANDBOXED_STARTUP_DEADLINE } else { STARTUP_DEADLINE };
     if let Err(error) = wait_until_ready(&client, &base_url, &mut child, api, deadline) {
         stop_child(&mut child);
@@ -495,7 +426,6 @@ fn launch(
                 .and_then(|response| checked_json(response, "create OpenCode session"))
         }
     });
-    // 2.x wraps every result in `{data}`.
     let session_result = session_result.map(|session| match api {
         ServerApi::V1 => session,
         ServerApi::V2 => session.get("data").cloned().unwrap_or(Value::Null),
@@ -521,9 +451,6 @@ fn launch(
         drop_client_safely(client);
         return Err(error);
     }
-    // 2.x has no per-message `system` value. Bridge's instructions become a
-    // durable entry on the session instead, rewritten on every launch so a
-    // resumed session carries this launch's authority and not a stale one.
     if api == ServerApi::V2 {
         let entry = api.url(
             &base_url,
@@ -545,8 +472,6 @@ fn launch(
                     return Err(error);
                 }
             }
-            // A resumed session may still hold an earlier launch's entry.
-            // Absent is the goal, so a missing entry is not an error.
             None if resume_session_id.is_some() => {
                 let _ = client.delete(entry).timeout(Duration::from_secs(10)).send();
             }
@@ -612,10 +537,6 @@ fn launch(
     })
 }
 
-/// The sandbox modes OpenCode can start in. A read-only worker runs its
-/// `opencode serve` inside the read-only sandbox like any other harness; the
-/// one thing that sandbox cannot give it is a loopback socket once runtime
-/// network is denied outright, so `read_only` is dropped exactly then.
 pub(crate) fn sandbox_modes() -> Vec<crate::model::SandboxMode> {
     sandbox_modes_for(crate::worker_sandbox::runtime_network_denied())
 }
@@ -644,11 +565,6 @@ fn ensure_read_only_transport_supported(
     }
 }
 
-/// Where a read-only worker's OpenCode keeps its own state. OpenCode writes
-/// its log, database, snapshots and caches under its XDG homes, and the
-/// read-only sandbox denies every write outside the worker's output folder, so
-/// all of them move there. The user's config home is left alone: it is only
-/// read, and it carries their custom providers and MCP servers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SandboxHomes {
     output: PathBuf,
@@ -677,7 +593,6 @@ impl SandboxHomes {
         Ok(())
     }
 
-    /// OpenCode's own data folder inside the sandbox.
     fn opencode_data(&self) -> PathBuf {
         self.data.join("opencode")
     }
@@ -693,8 +608,6 @@ impl SandboxHomes {
     }
 }
 
-/// The OpenCode data folder whose logins a sandboxed worker borrows: an extra
-/// account's own data home when the launch is for one, else the user's.
 fn host_opencode_data(account: Option<&crate::provider_accounts::AccountLaunch>) -> Option<PathBuf> {
     account
         .and_then(|account| account.value("XDG_DATA_HOME"))
@@ -709,11 +622,6 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-/// One stored login as a sandboxed worker may hold it, or `None` to leave it
-/// out. An OAuth login keeps its access token but loses its refresh token:
-/// a refresh can rotate the token the user's own OpenCode depends on, and the
-/// rotated one would die with the sandbox. An already-expired OAuth login is
-/// useless without that refresh, so it is not copied at all. Keys pass as-is.
 fn sandboxed_credential(mut credential: Value, now_ms: i64) -> Option<Value> {
     let object = credential.as_object_mut()?;
     if object.get("type").and_then(Value::as_str) == Some("oauth") {
@@ -733,9 +641,6 @@ fn sandboxed_credential(mut credential: Value, now_ms: i64) -> Option<Value> {
 
 const MAX_AUTH_JSON_BYTES: u64 = 1_048_576;
 
-/// OpenCode 1.x keeps logins in `auth.json`: copy it into the sandbox's data
-/// folder, each entry passed through [`sandboxed_credential`]. Returns how
-/// many logins were copied; a missing file copies none.
 fn seed_legacy_auth(host: &Path, sandbox: &Path, now_ms: i64) -> Result<usize, BridgeError> {
     let source = host.join("auth.json");
     let Ok(metadata) = std::fs::metadata(&source) else {
@@ -790,11 +695,6 @@ fn table_columns(db: &rusqlite::Connection, table: &str) -> Result<Vec<String>, 
     Ok(columns)
 }
 
-/// OpenCode 2.x keeps logins in its database's `credential` table. Copy the
-/// user's rows into the sandbox database that the worker's own server has just
-/// created, each value passed through [`sandboxed_credential`]. The user's
-/// database is opened read-only and never written. Returns how many logins
-/// were copied; a missing database or table copies none.
 fn seed_stored_credentials(host_db: &Path, sandbox_db: &Path, now_ms: i64) -> Result<usize, BridgeError> {
     use rusqlite::types::Value as Sql;
     if !host_db.exists() {
@@ -819,8 +719,6 @@ fn seed_stored_credentials(host_db: &Path, sandbox_db: &Path, now_ms: i64) -> Re
             "The read-only worker's OpenCode server started without a credential store".into(),
         ));
     }
-    // Columns both sides know, in the user's order. Same binary, so normally
-    // identical; a column only one side has is left to its default.
     let columns = host_columns
         .into_iter()
         .filter(|column| sandbox_columns.contains(column))
@@ -862,8 +760,6 @@ fn seed_stored_credentials(host_db: &Path, sandbox_db: &Path, now_ms: i64) -> Re
     Ok(copied)
 }
 
-/// A courier needs the 2.x API: its MCP tools live in code mode and its
-/// permission prompts carry their arguments.
 fn ensure_kind_supported(kind: SessionKind<'_>, api: ServerApi) -> Result<(), BridgeError> {
     if matches!(kind, SessionKind::Courier { .. }) && api != ServerApi::V2 {
         return Err(BridgeError::Invalid("Personal apps need OpenCode 2 or newer to call this server".into()));
@@ -871,17 +767,6 @@ fn ensure_kind_supported(kind: SessionKind<'_>, api: ServerApi) -> Result<(), Br
     Ok(())
 }
 
-/// Before a courier session exists, so its tools and permissions are fixed
-/// the way Bridge needs them:
-/// - wait for the one server to connect (a session's tools are fixed when it
-///   is created, and OpenCode connects servers after it is ready);
-/// - disconnect every other server in this private OpenCode process, so no
-///   other server's tool can share the target's flattened permission name
-///   (`fake`+`send_note` and `fake_send`+`note` are both `fake_send_note`).
-///   Disconnecting is per process, never written to the person's config;
-/// - refuse when OpenCode holds a saved "always allow" for the target: it is
-///   appended after the session's rules, so the call would never be asked
-///   about and Bridge could not check its arguments.
 fn prepare_session(kind: SessionKind<'_>, client: &Client, api: ServerApi, base_url: &str, directory: &str) -> Result<(), BridgeError> {
     let SessionKind::Courier { permission, server } = kind else { return Ok(()) };
     wait_for_mcp_server(client, api, base_url, directory, server);
@@ -898,9 +783,6 @@ fn prepare_session(kind: SessionKind<'_>, client: &Client, api: ServerApi, base_
             return Err(BridgeError::Invalid("OpenCode would not set aside its other MCP servers for this call, so it was not made".into()));
         }
     }
-    // Setting servers aside makes OpenCode rebuild its code-mode tool
-    // catalog in the background, and a session created meanwhile starts with
-    // none. There is no readiness signal for it, so give it a moment.
     if !others.is_empty() {
         thread::sleep(Duration::from_millis(1500));
     }
@@ -914,8 +796,6 @@ fn prepare_session(kind: SessionKind<'_>, client: &Client, api: ServerApi, base_
     Ok(())
 }
 
-/// Whether any of OpenCode's saved permissions allows `permission`. Saved
-/// rules are allows; their `action` may carry `*` wildcards.
 fn saved_allows(saved: &Value, permission: &str) -> bool {
     fn matches(pattern: &str, text: &str) -> bool {
         match pattern.split_once('*') {
@@ -933,9 +813,6 @@ fn percent_encode_segment(text: &str) -> String {
     text.bytes().map(|byte| if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) { (byte as char).to_string() } else { format!("%{byte:02X}") }).collect()
 }
 
-/// Wait up to 20 s for `server` to leave OpenCode's connecting states. A
-/// server that fails or needs sign-in stops the wait early; the call then
-/// reports it. Never an error itself.
 fn wait_for_mcp_server(client: &Client, api: ServerApi, base_url: &str, directory: &str, server: &str) {
     let url = api.url(base_url, "/api/mcp", directory);
     let client = client.clone();
@@ -966,8 +843,6 @@ fn wait_for_mcp_server(client: &Client, api: ServerApi, base_url: &str, director
     }
 }
 
-/// Deny everything, allow code mode, ask for exactly one MCP tool. The order
-/// matters: OpenCode takes the last matching rule.
 fn courier_session_body(model: Option<&ModelRef>, variant: Option<&str>, permission: &str) -> Value {
     let mut body = session_create_body(model, variant, Some(WriteMode::ReadOnly));
     body["title"] = json!("Bridge personal app call");
@@ -979,10 +854,6 @@ fn courier_session_body(model: Option<&ModelRef>, variant: Option<&str>, permiss
     body
 }
 
-/// The reviewer's rules: deny everything, then allow the four read tools.
-/// OpenCode takes the last matching rule, so the allows win for those tools
-/// and everything else, `bash`, `edit`, `webfetch` and `external_directory`
-/// included, is denied without a prompt that nobody would answer.
 pub(crate) fn reviewer_permission_rules() -> Value {
     json!([
         {"permission":"*", "pattern":"*", "action":"deny"},
@@ -1028,8 +899,6 @@ fn session_create_body(
     body
 }
 
-/// A 1.x session body in 2.x terms: the model reference is already the same
-/// shape, the permission rules are not.
 fn v2_session_body(body: Value) -> Value {
     let mut converted = json!({
         "title": body.get("title").cloned().unwrap_or(json!("Bridge session")),
@@ -1048,8 +917,6 @@ fn stop_child(child: &mut Child) {
 }
 
 fn drop_client_safely(client: Client) {
-    // reqwest's blocking client owns an internal Tokio runtime and panics when
-    // its final handle is dropped from Tauri's async command context.
     let _ = thread::Builder::new()
         .name("opencode-client-drop".into())
         .spawn(move || drop(client));
@@ -1092,8 +959,6 @@ fn build_authenticated_client(
         .map_err(|error| BridgeError::Adapter(format!("Cannot create OpenCode client: {error}")))
 }
 
-/// 2.x URI-decodes `x-opencode-directory`, so anything a header cannot carry
-/// is percent-encoded.
 fn encode_directory(directory: &str) -> String {
     directory
         .bytes()
@@ -1107,13 +972,6 @@ fn encode_directory(directory: &str) -> String {
         .collect()
 }
 
-/// Whether this runtime can ask OpenCode to summarize.
-///
-/// The endpoint requires the model that writes the summary, so a runtime with
-/// no model selected has nothing to name and would be refused on the wire.
-/// Answering `Unsupported` sends the request to Bridge's own checkpoint
-/// instead of to a call that cannot succeed.
-/// 2.x compacts with the session's own model, so it needs none named.
 fn compaction_support(api: ServerApi, model: Option<&ModelRef>) -> crate::adapters::NativeCompaction {
     match (api, model) {
         (ServerApi::V2, _) | (ServerApi::V1, Some(_)) => {
@@ -1123,11 +981,6 @@ fn compaction_support(api: ServerApi, model: Option<&ModelRef>) -> crate::adapte
     }
 }
 
-/// The body `/session/{id}/summarize` requires.
-///
-/// `providerID` and `modelID` are not optional on the wire: the endpoint uses
-/// them to pick the model that writes the summary. `auto` stays false, because
-/// this request is always something the user asked for by hand.
 fn summarize_body(model: &ModelRef) -> Value {
     json!({
         "providerID": model.provider_id,
@@ -1136,9 +989,6 @@ fn summarize_body(model: &ModelRef) -> Value {
     })
 }
 
-/// Backoff between readiness probes: short while the server is most likely
-/// still booting, ramping up to the steady 100ms poll once it has had time to
-/// come up. `attempt` is zero-based (the delay taken *after* probe `attempt`).
 fn probe_backoff(attempt: usize) -> Duration {
     const RAMP_MS: [u64; 4] = [10, 15, 25, 40];
     Duration::from_millis(RAMP_MS.get(attempt).copied().unwrap_or(100))
@@ -1168,10 +1018,6 @@ fn wait_until_ready(
             .send()
             .is_ok_and(|response| response.status().is_success())
         {
-            // The reserved port is released before the child binds it, so another
-            // local process can win the race and answer in its place. The real
-            // OpenCode child must still be alive and must reject requests that
-            // lack this instance's credentials.
             if let Some(status) = child.try_wait()? {
                 return Err(BridgeError::Adapter(format!(
                     "OpenCode server exited during startup with {status}"
@@ -1188,8 +1034,6 @@ fn wait_until_ready(
 }
 
 fn verify_server_requires_credentials(base_url: &str, api: ServerApi) -> Result<(), BridgeError> {
-    // Runs on a dedicated thread so the probe client (and its response) are
-    // dropped there — see drop_client_safely.
     let health_url = format!("{base_url}{}", api.health_path());
     let handle = thread::Builder::new()
         .name("opencode-auth-probe".into())
@@ -1234,9 +1078,6 @@ fn permission_rules(write_mode: Option<WriteMode>) -> Value {
         }
         None | Some(WriteMode::Full) => {}
     }
-    // Bridge's notes write tools. OpenCode names MCP tools `<server>_<tool>`
-    // and matches permissions by that name, so the catch-all `allow` above
-    // would let Ask change a person's notes without asking.
     let notes_action = match write_mode {
         Some(WriteMode::ReadOnly) => Some("deny"),
         Some(WriteMode::Shared | WriteMode::Isolated) => Some("ask"),
@@ -1248,11 +1089,6 @@ fn permission_rules(write_mode: Option<WriteMode>) -> Value {
             rules.push(json!({"permission": permission, "pattern":"*", "action": action}));
         }
     }
-    // A memory proposal waits for the person's review in Bridge, and a change
-    // to Bridge's own settings cannot widen authority, so Ask lets both run
-    // like a read; a read-only session never proposes, never drafts a message
-    // for someone else, never touches Bridge's settings, and never reads the
-    // person's other chats (the core refuses those too).
     if write_mode == Some(WriteMode::ReadOnly) {
         for tool in crate::memory_tools::WRITE_TOOLS
             .iter()
@@ -1304,7 +1140,6 @@ fn checked_json(response: Response, action: &str) -> Result<Value, BridgeError> 
     })
 }
 
-/// For 2.x routes that answer `204 No Content` or a body Bridge does not read.
 fn checked_status(response: Response, action: &str) -> Result<(), BridgeError> {
     let status = response.status();
     if status.is_success() {
@@ -1318,32 +1153,15 @@ fn http_error(action: &'static str) -> impl FnOnce(reqwest::Error) -> BridgeErro
     move |error| BridgeError::Adapter(format!("Failed to {action}: {error}"))
 }
 
-/// What the SSE reader does with one decoded `/event` frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FrameDisposition {
-    /// Ours: queue it for normalization.
     Forward,
-    /// Another session on the same server. Counted, never queued.
     Foreign,
 }
 
-/// Decides which frames on the shared `/event` bus belong to this runtime.
-///
-/// One `opencode serve` process is private to one Bridge session, but the bus
-/// still carries more than the root session's frames. The `task` tool creates
-/// a real child session with its own id and `info.parentID`, so the filter
-/// owns a *tree* of session ids rather than one. `session.error` may arrive
-/// with no `sessionID` at all (skill and plugin failures publish it that way),
-/// and `server.heartbeat` / `server.connected` never carry one; on a private
-/// server those are ours by construction and are forwarded so the turn can
-/// fail visibly and liveness can be measured.
-///
-/// Session attribution is shared with the adapter registry and normalizer, so
-/// a frame the reader admits cannot later fall into a different stream state.
 struct SessionFrameFilter {
     root: String,
     owned: HashSet<String>,
-    /// Foreign session ids already reported, so a busy stranger logs once.
     reported_foreign: HashSet<String>,
 }
 
@@ -1383,16 +1201,11 @@ impl SessionFrameFilter {
         }
         match agent::opencode_frame_session(event_type, properties) {
             Some(session_id) if self.owned.contains(session_id) => FrameDisposition::Forward,
-            // An unattributed error on a private server can only be ours.
             None if event_type == "session.error" => FrameDisposition::Forward,
             _ => FrameDisposition::Foreign,
         }
     }
 
-    /// An OpenCode `session.error` can omit its id. A private reader knows it
-    /// belongs to its root, but downstream code cannot infer that safely once
-    /// frames from multiple sessions share the adapter. Stamp it before it
-    /// reaches the queue so routing and normalization use the root state.
     fn stamp_unattributed_error(&self, value: &mut Value) {
         let event_type = value.get("type").and_then(Value::as_str).unwrap_or("");
         let attributed = value
@@ -1408,9 +1221,6 @@ impl SessionFrameFilter {
         value["properties"]["sessionID"] = Value::String(self.root.clone());
     }
 
-    /// Root first, then children in stable order. Reconnect recovery needs to
-    /// catch up every owned session, not just the parent which happened to own
-    /// the socket.
     fn owned_sessions(&self) -> Vec<String> {
         let mut sessions = self.owned.iter().cloned().collect::<Vec<_>>();
         sessions.sort();
@@ -1419,8 +1229,6 @@ impl SessionFrameFilter {
         sessions
     }
 
-    /// Leave evidence of a dropped frame without flooding stderr: one line
-    /// per distinct foreign session id (or once for id-less strangers).
     fn note_foreign(&mut self, value: &Value) {
         let session_id = value
             .get("properties")
@@ -1441,18 +1249,12 @@ impl SessionFrameFilter {
     }
 }
 
-/// Server-level frames that carry no session id and prove the process is alive.
 fn is_liveness_event(event_type: &str) -> bool {
     matches!(event_type, "server.heartbeat" | "server.connected")
 }
 
-/// Backoff between reconnect attempts after the `/event` body ends while the
-/// server is still supposed to be alive. Five rungs, then the disconnect is
-/// surfaced as the turn error it always was.
 const RECONNECT_BACKOFF_SECONDS: [u64; 5] = [1, 2, 4, 8, 16];
 
-/// How the SSE reader behaves when its body ends. Production uses the
-/// constant schedule; tests inject millisecond rungs.
 #[derive(Debug, Clone)]
 struct EventStreamPolicy {
     reconnect_backoff: Vec<Duration>,
@@ -1469,12 +1271,9 @@ impl Default for EventStreamPolicy {
     }
 }
 
-/// Why one `/event` body stopped yielding frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StreamEnd {
-    /// The consumer dropped the queue: nothing left to forward to.
     ConsumerGone,
-    /// The HTTP body ended (server closed, proxy reset, read error).
     BodyEnded,
 }
 
@@ -1498,9 +1297,6 @@ fn connect_event_stream(
     }
 }
 
-/// Forward one `/event` body's frames until it ends or the consumer leaves.
-/// A 2.x stream is translated into 1.x frames first, so filtering and
-/// everything downstream sees one shape.
 fn pump_event_stream(
     response: Response,
     filter: &mut SessionFrameFilter,
@@ -1534,10 +1330,6 @@ fn pump_event_stream(
                     continue;
                 }
             }
-            // Streaming deltas are the only sheddable frames: their terminal
-            // `message.part.updated` carries the complete content. Everything
-            // else is durable and back-pressures this socket when the
-            // consumer stalls, instead of buffering without bound.
             let transient = value.get("type").and_then(Value::as_str) == Some("message.part.delta");
             let frame = format!("{value}\n");
             let delivered = if transient {
@@ -1552,11 +1344,6 @@ fn pump_event_stream(
     }
 }
 
-/// Close the gap a reconnect leaves. `/event` has no replay, so whatever the
-/// server published while the socket was down is gone; the session state it
-/// still holds is not. Re-emit every assistant snapshot for the root and its
-/// already-known children (the normalizer replaces by part id, so repeats are
-/// idempotent), then independently ask whether the root is still busy.
 fn resync_after_reconnect(
     client: &Client,
     base_url: &str,
@@ -1597,8 +1384,6 @@ fn resync_after_reconnect(
             }
         }
     }
-    // `/session/status` lists only sessions with a live status; an idle
-    // session is simply absent.
     let status = client
         .get(endpoint(base_url, "/session/status", directory))
         .timeout(Duration::from_secs(10))
@@ -1623,9 +1408,6 @@ fn resync_after_reconnect(
     Ok(())
 }
 
-/// The 2.x counterpart of `resync_after_reconnect`: the newest page of each
-/// owned session's messages, rebuilt as the snapshots the live stream would
-/// have produced, then whether the root is still running.
 fn resync_v2_after_reconnect(
     client: &Client,
     base_url: &str,
@@ -1647,7 +1429,6 @@ fn resync_v2_after_reconnect(
             sender.send_durable(format!("{frame}\n"))?;
         }
     }
-    // `/api/session/active` lists only running sessions.
     let active = client
         .get(format!("{base_url}/api/session/active"))
         .timeout(Duration::from_secs(10))
@@ -1697,12 +1478,9 @@ fn spawn_event_stream(
             if pump_event_stream(response, &mut filter, &mut translator, &sender) == StreamEnd::ConsumerGone {
                 return;
             }
-            // During shutdown the body ending is expected.
             if shutting_down.load(Ordering::SeqCst) {
                 return;
             }
-            // The server may still be alive and holding the session: a
-            // transient disconnect must not end streaming for good.
             let mut reconnected = None;
             for delay in &policy.reconnect_backoff {
                 thread::sleep(*delay);
@@ -1715,8 +1493,6 @@ fn spawn_event_stream(
                 }
             }
             let Some(next) = reconnected else {
-                // Every retry failed. Otherwise the turn would silently appear
-                // finished, so surface the disconnect exactly once.
                 let error_event = json!({
                     "type": "session.error",
                     "properties": {
@@ -1760,7 +1536,6 @@ fn spawn_event_stream(
 }
 
 impl OpenCodeRuntime {
-    /// One GET on this runtime's server, parsed, off the async runtime.
     fn get_json(&self, path: &str, action: &'static str) -> Result<Value, BridgeError> {
         let client = self
             .client
@@ -1792,10 +1567,6 @@ impl OpenCodeRuntime {
             .ok_or_else(|| BridgeError::Adapter("OpenCode runtime is stopped".into()))?
             .clone();
         let url = self.api.url(&self.base_url, path, &self.directory);
-        // Callers include async Tauri commands. Run the blocking HTTP exchange
-        // on a dedicated thread so every reqwest temporary (request builder,
-        // response, client clone) is created and dropped off the async runtime
-        // — dropping the last blocking-client handle there panics.
         let handle = thread::Builder::new()
             .name("opencode-request".into())
             .spawn(move || -> Result<(), BridgeError> {
@@ -1822,9 +1593,6 @@ impl OpenCodeRuntime {
             .map_err(|_| BridgeError::Adapter(format!("Failed to {action}: request panicked")))?
     }
 
-    /// The session a 2.x request id belongs to: a subagent's request is
-    /// answered on its child session. An id this process never saw (raised
-    /// before a restart) can only have been the root's.
     fn pending_request(&self, request_id: &str) -> Option<opencode_v2::PendingRequest> {
         self.pending.lock().unwrap().get(request_id).cloned()
     }
@@ -1835,10 +1603,6 @@ impl OpenCodeRuntime {
         }
         self.stopped = true;
         self.shutting_down.store(true, Ordering::SeqCst);
-        // Do not issue a blocking reqwest request here. Tauri may call stop from
-        // an async command worker, and reqwest's blocking client owns a Tokio
-        // runtime that must never be torn down from an async runtime context.
-        // Terminating the dedicated process group disposes this private server.
         let _ = crate::adapters::terminate_process_group(self.child.id());
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -1849,8 +1613,6 @@ impl OpenCodeRuntime {
 }
 
 impl AdapterRuntime for OpenCodeRuntime {
-    /// One configured server's connection status, from the 2.x MCP list.
-    /// OpenCode exposes no tool list, so `tools` is absent.
     fn mcp_status(&self, server: &str) -> Result<Value, BridgeError> {
         if self.api != ServerApi::V2 {
             return Err(BridgeError::Invalid("Personal apps need OpenCode 2 or newer".into()));
@@ -1951,9 +1713,6 @@ impl AdapterRuntime for OpenCodeRuntime {
                 .map(|_| ()).map_err(http_error("interrupt OpenCode subagent"))
         }))
     }
-    /// `GET /mcp` (V1) or `/api/mcp` (V2) on the server of this chat. The
-    /// exchange runs on its own thread, so the client clone drops off any
-    /// async runtime.
     fn mcp_list_request(&self) -> Option<crate::adapters::McpListRequest> {
         let client = self.client.as_ref()?.clone();
         let path = match self.api {
@@ -1982,15 +1741,11 @@ impl AdapterRuntime for OpenCodeRuntime {
         };
         let url = self.api.url(&self.base_url, &path, &self.directory);
         Some(Box::new(move || {
-            // Off the caller's thread; the steer watchdog does not wait on this.
             client.post(url).timeout(Duration::from_secs(5)).send()
                 .and_then(Response::error_for_status)
                 .map(|_| ()).map_err(http_error("interrupt OpenCode turn"))
         }))
     }
-    /// `/session/{id}/summarize` names the model that writes the summary and
-    /// takes no focus, so OpenCode compacts the whole session. Without a known
-    /// model there is nothing to name, and the request would be rejected.
     fn native_compaction(&self) -> crate::adapters::NativeCompaction {
         compaction_support(self.api, self.model.as_ref())
     }
@@ -2107,9 +1862,6 @@ impl AdapterRuntime for OpenCodeRuntime {
     }
     fn stop(&mut self, _reason: ShutdownReason) {
         if self.discard_on_stop && !self.stopped {
-            // The private server still runs: ask it to delete the session and
-            // everything under it before the process goes. A failure is
-            // logged; the session then stays in OpenCode's own store.
             let path = delete_session_path(self.api, &self.session_id);
             if let Err(error) = self.request(reqwest::Method::DELETE, &path, None, "delete the incognito session") {
                 eprintln!("[opencode] could not delete incognito session {}: {error}", self.session_id);
@@ -2119,8 +1871,6 @@ impl AdapterRuntime for OpenCodeRuntime {
     }
 }
 
-/// Where OpenCode deletes a session: `DELETE /session/{id}` on 1.x,
-/// `session.remove` at `/api/session/{id}` on 2.x.
 fn delete_session_path(api: ServerApi, session_id: &str) -> String {
     match api {
         ServerApi::V1 => format!("/session/{session_id}"),
@@ -2141,10 +1891,6 @@ fn prompt_body(
     text: &str,
     context: TurnContext<'_>,
 ) -> Value {
-    // `system` is rebuilt every turn, so it has to be a function of the launch
-    // alone: folding per-turn context in here made a turn carrying a
-    // `[secret:]` marker bust its own prefix. Bridge's per-turn words are
-    // parts, ahead of the user's text, exactly like every other provider.
     let mut parts = context
         .entries()
         .map(|entry| json!({"type":"text", "text": entry.value}))
@@ -2158,18 +1904,11 @@ fn prompt_body(
         body["variant"] = json!(variant);
     }
     if let Some(system) = instructions.map(str::trim).filter(|value| !value.is_empty()) {
-        // OpenCode 1.18.3+ appends this per-message system value after its own
-        // provider, environment, MCP, instruction, and skill guidance. It does
-        // not replace the built-in system prompt; keeping it role-separated is
-        // stronger than converting Bridge authority into an ordinary text part.
         body["system"] = json!(system);
     }
     body
 }
 
-/// A 2.x prompt is one text with attachments beside it. Bridge's per-turn
-/// context still precedes the user's words; its instructions are a session
-/// entry, not part of the prompt.
 fn prompt_body_v2(
     text: &str,
     context: TurnContext<'_>,
@@ -2254,8 +1993,6 @@ impl Drop for OpenCodeRuntime {
 }
 
 pub fn resolve_executable(settings: &OpenCodeSettings) -> Result<PathBuf, BridgeError> {
-    // A Bridge-managed payload outranks a copy bundled with the app and anything
-    // on PATH, but never the executable the user configured explicitly.
     let mut candidates = Vec::new();
     if let Some(managed) = crate::managed_runtime::managed_entrypoint("opencode") {
         candidates.push(managed);
@@ -2283,8 +2020,6 @@ pub(crate) fn unreadable_version_message(executable: &Path) -> String {
     format!("Bridge found OpenCode at {} but could not read its version.", executable.display())
 }
 
-/// A configured executable is the one a start runs, so a missing one is an
-/// error even when another copy is on `PATH`.
 pub(crate) fn choose_executable(
     explicit: Option<&str>,
     managed: &[PathBuf],
@@ -2306,15 +2041,10 @@ pub(crate) fn choose_executable(
         .ok_or_else(|| BridgeError::Invalid(NOT_INSTALLED.into()))
 }
 
-/// Whether the OpenCode a start would run can start, before any model check:
-/// the same executable and the same version gate as the start path.
-/// `binary::version_at` is memoized per executable file.
 pub(crate) fn runtime_availability(settings: &OpenCodeSettings) -> crate::agent_availability::AgentAvailability {
     runtime_availability_of(resolve_executable(settings), binary::version_at)
 }
 
-/// [`runtime_availability`] with the resolved executable and the version
-/// probe passed in.
 pub(crate) fn runtime_availability_of(
     executable: Result<PathBuf, BridgeError>,
     version_at: impl FnOnce(&Path) -> Option<String>,
@@ -2366,7 +2096,6 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
-/// `--version` prints `1.18.32` on 1.x and `opencode v2.1.1` on 2.x.
 fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
     let value = version.trim();
     let value = value.strip_prefix("opencode ").unwrap_or(value).trim();
@@ -2391,8 +2120,6 @@ pub fn is_supported_version(version: &str) -> bool {
     parse_version(version).is_some_and(|version| version >= MINIMUM_VERSION)
 }
 
-/// The start path's version gate: the same decision, and the same sentence,
-/// as the descriptor's [`runtime_availability`].
 fn ensure_supported_version(executable: &Path) -> Result<String, BridgeError> {
     let availability = runtime_availability_of(Ok(executable.to_path_buf()), binary::version_at);
     match (availability.unavailable_reason, availability.version) {
@@ -2409,8 +2136,6 @@ pub fn discover(
     discover_for(settings, directory, None)
 }
 
-/// [`discover`] as an extra account sees it: its own data folder, its own
-/// connected providers.
 pub fn discover_for(
     settings: &OpenCodeSettings,
     directory: &str,
@@ -2433,7 +2158,6 @@ pub fn discover_for(
             let integrations = get("/api/integration", "discover OpenCode integrations")?;
             let providers = get("/api/provider", "discover OpenCode providers")?;
             let models = get("/api/model", "discover OpenCode models")?;
-            // No default is a valid answer (nothing connected yet).
             let default_model = get("/api/model/default", "read the OpenCode default model").ok();
             opencode_v2::parse_catalog(
                 &integrations,
@@ -2481,8 +2205,6 @@ pub fn set_provider_api_key(
     set_provider_api_key_for(settings, directory, provider_id, api_key, None)
 }
 
-/// Connect a provider key inside an extra account's data folder: a private
-/// OpenCode server for that folder stores it, so Bridge never holds it.
 pub fn set_provider_api_key_for(
     settings: &OpenCodeSettings,
     directory: &str,
@@ -2579,7 +2301,6 @@ pub fn remove_provider_auth(
     discover(settings, directory)
 }
 
-/// The 2.x integration that stores a provider's credentials.
 fn v2_integration_for(client: &Client, base_url: &str, provider_id: &str) -> Result<String, BridgeError> {
     let providers = checked_json(
         client
@@ -2606,9 +2327,6 @@ fn validate_provider_id(provider_id: &str) -> Result<(), BridgeError> {
     })
 }
 
-/// Identifiers interpolated into OpenCode URL paths (session ids, permission
-/// request ids) must stay within a safe charset so they can neither break URL
-/// parsing nor redirect the request to a different endpoint.
 fn validate_path_id(kind: &str, value: &str) -> Result<(), BridgeError> {
     let valid = !value.is_empty()
         && value.len() <= 128
@@ -2620,9 +2338,6 @@ fn validate_path_id(kind: &str, value: &str) -> Result<(), BridgeError> {
     })
 }
 
-/// Owns a short-lived control server: the child dies and its launch record
-/// clears on every exit from the scope, unwinding included, instead of only on
-/// the straight-line return path.
 struct ControlServer {
     child: Child,
     _ledger: crate::process_ledger::LaunchGuard,
@@ -2930,16 +2645,10 @@ fn model_strength(model: &OpenCodeModel) -> f64 {
 
 pub use crate::adapters::ChannelReader;
 
-/// Whether OpenCode's own auth store (`auth.json` in its XDG data directory —
-/// `$XDG_DATA_HOME/opencode`, falling back to `~/.local/share/opencode`) has
-/// a saved credential. A presence + non-empty parse check only.
 pub fn auth_state() -> AuthState {
     auth_state_from_data_dir(opencode_data_dir())
 }
 
-/// OpenCode 2.x keeps credentials in its database and only imports a legacy
-/// `auth.json`, so a fresh 2.x install has none. A discovered catalog with a
-/// provider connected through a stored credential is the same proof.
 pub fn auth_state_with_catalog(catalog: Option<&OpenCodeCatalog>) -> AuthState {
     let stored = catalog.is_some_and(|catalog| {
         catalog
@@ -2965,7 +2674,6 @@ fn auth_state_from_data_dir(dir: Option<PathBuf>) -> AuthState {
     let Some(dir) = dir else {
         return AuthState::Unknown;
     };
-    // Metadata only: Bridge never opens or parses credential contents.
     let Ok(metadata) = std::fs::metadata(dir.join("auth.json")) else {
         return AuthState::SignedOut;
     };
@@ -2997,8 +2705,6 @@ mod tests {
         .expect("fixture is valid JSON")
     }
 
-    /// A loopback stand-in for `opencode serve` that scripts how `/event`
-    /// behaves per connection and answers the resync endpoints.
     fn fake_opencode_server(refuse_reconnects: bool) -> (String, Arc<Mutex<Vec<String>>>) {
         use std::io::Write as _;
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -3036,12 +2742,10 @@ mod tests {
                         }
                         let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
                         if attempt == 0 {
-                            // First body: one frame, then the server drops the socket.
                             let _ = write!(stream, "data: {}\n\n", json!({"type":"session.status","properties":{"sessionID":"ses_root","status":{"type":"busy"}}}));
                             let _ = stream.flush();
                             return;
                         }
-                        // Second body: alive again; hold it open for the test.
                         let _ = write!(stream, "data: {}\n\n", json!({"type":"server.heartbeat","properties":{}}));
                         let _ = stream.flush();
                         thread::sleep(Duration::from_secs(3));
@@ -3175,14 +2879,11 @@ mod tests {
             json!({"type": "message.part.updated", "properties": {"sessionID": session, "part": {"id": "p", "messageID": "m", "type": "text"}}})
         };
         assert_eq!(filter.classify(&part("root")), FrameDisposition::Forward);
-        // A child announced with our id as parent joins the tree...
         assert_eq!(filter.classify(&created("child", Some("root"))), FrameDisposition::Forward);
         assert_eq!(filter.classify(&part("child")), FrameDisposition::Forward);
         assert!(filter.is_child("child") && !filter.is_child("root"));
-        // ...transitively.
         assert_eq!(filter.classify(&created("grandchild", Some("child"))), FrameDisposition::Forward);
         assert_eq!(filter.classify(&part("grandchild")), FrameDisposition::Forward);
-        // A session with no parent, or a parent we do not own, stays foreign.
         assert_eq!(filter.classify(&created("stranger", None)), FrameDisposition::Foreign);
         assert_eq!(filter.classify(&created("orphan", Some("stranger"))), FrameDisposition::Foreign);
         assert_eq!(filter.classify(&part("stranger")), FrameDisposition::Foreign);
@@ -3203,12 +2904,10 @@ mod tests {
             filter.classify(&json!({"type": "server.connected", "properties": {}})),
             FrameDisposition::Forward
         );
-        // An error attributed to a stranger is still theirs.
         assert_eq!(
             filter.classify(&json!({"type": "session.error", "properties": {"sessionID": "other", "error": {}}})),
             FrameDisposition::Foreign
         );
-        // Any other id-less frame is not ours to guess at.
         assert_eq!(
             filter.classify(&json!({"type": "todo.updated", "properties": {"todos": []}})),
             FrameDisposition::Foreign
@@ -3217,13 +2916,9 @@ mod tests {
 
     #[test]
     fn filter_reads_the_flat_session_id_first() {
-        // Runtime schema: `properties.sessionID` is flat. This is the shape the
-        // captured transcript carries and the one the filter must key on.
         let mut filter = SessionFrameFilter::new("root".into());
         let runtime_shape = json!({"type": "message.part.updated", "properties": {"sessionID": "root", "part": {"id": "p", "messageID": "m", "sessionID": "other", "type": "text"}}});
         assert_eq!(filter.classify(&runtime_shape), FrameDisposition::Forward, "flat id wins even when the nested one disagrees");
-        // SDK types: the id only under `part`. Accepted as a fallback so a
-        // future drift attributes instead of dropping every part update.
         let sdk_shape = json!({"type": "message.part.updated", "properties": {"part": {"id": "p", "messageID": "m", "sessionID": "root", "type": "text"}}});
         assert_eq!(filter.classify(&sdk_shape), FrameDisposition::Forward);
         let sdk_foreign = json!({"type": "message.part.updated", "properties": {"part": {"id": "p", "messageID": "m", "sessionID": "other", "type": "text"}}});
@@ -3282,21 +2977,15 @@ mod tests {
         );
         filter.stamp_unattributed_error(&mut error);
         assert_eq!(error["properties"]["sessionID"], "ses_root");
-        // The stamped frame now keys to the root everywhere: the shared
-        // helper the registry router and normalizer use agrees with the
-        // filter, so it can never be forwarded then filed under "default".
         let event_type = error.get("type").and_then(Value::as_str).unwrap_or("");
         let session = error.get("properties").and_then(|properties| agent::opencode_frame_session(event_type, properties));
         assert_eq!(session, Some("ses_root"));
-        // Attributed frames and non-errors pass through untouched.
         let mut owned = json!({"type": "session.error", "properties": {"sessionID": "ses_root", "error": {}}});
         filter.stamp_unattributed_error(&mut owned);
         assert_eq!(owned["properties"]["sessionID"], "ses_root");
         let mut heartbeat = json!({"type": "server.heartbeat", "properties": {}});
         filter.stamp_unattributed_error(&mut heartbeat);
         assert!(heartbeat["properties"].get("sessionID").is_none());
-        // Fallback session shapes use the same helper: an SDK-shaped owned
-        // frame admitted by the filter is not later keyed as default.
         let sdk_shape = json!({"type": "message.part.updated", "properties": {"part": {"id": "p", "messageID": "m", "sessionID": "ses_root", "type": "text"}}});
         assert_eq!(
             agent::opencode_frame_session("message.part.updated", &sdk_shape["properties"]),
@@ -3304,9 +2993,6 @@ mod tests {
         );
     }
 
-    /// A loopback server whose resync answers carry no assistant message: the
-    /// reader must still check `/session/status` and close a turn that
-    /// finished in the dark, without ever sending a `limit=1` query.
     #[test]
     fn stream_reconnects_when_no_assistant_snapshot_is_available() {
         use std::io::Write as _;
@@ -3349,9 +3035,6 @@ mod tests {
                         let _ = stream.flush();
                         thread::sleep(Duration::from_secs(3));
                     } else if path.starts_with("/session/ses_root/message") {
-                        // The turn finished in the dark with no assistant row —
-                        // e.g. the last message is the user's — so there is
-                        // nothing to replay, only a status to check.
                         json(&mut stream, &json!([{
                             "info": {"id": "msg_0", "role": "user", "sessionID": "ses_root", "time": {"created": 1}},
                             "parts": []
@@ -3395,16 +3078,11 @@ mod tests {
         assert!(paths.iter().any(|path| path.starts_with("/session/status")), "{paths:?}");
     }
 
-    /// After a reconnect the reader replays every owned session — root and
-    /// already-known children — so a subagent mid-run when the socket drops
-    /// gets its catch-up too.
     #[test]
     fn resync_replays_owned_child_sessions_after_a_disconnect() {
         let client = build_authenticated_client(ServerApi::V1, "pw", "/tmp").unwrap();
         let (sender, receiver, _metrics) =
             crate::frame_queue::bounded_frame_queue(crate::frame_queue::QueueBudget::default());
-        // Serve one assistant snapshot per owned session from a loopback
-        // server, then verify the replayed frames carry each session's id.
         use std::io::Write as _;
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
@@ -3481,15 +3159,8 @@ mod tests {
 
     use crate::context_inventory::ContextObservationProvenance;
 
-    /// G9: the turn's `system` value must be a function of the launch alone.
-    /// It is rebuilt on every turn, so anything per-turn folded into it — a
-    /// credential contract for a `[secret:]` marker, say — invalidated that
-    /// turn's prefix by itself.
     #[test]
     fn a_runtime_with_no_model_cannot_summarize() {
-        // The endpoint requires the model that writes the summary. Claiming
-        // the capability here would route /compact to a call that fails on the
-        // wire instead of to the Bridge checkpoint that would have worked.
         assert_eq!(
             compaction_support(ServerApi::V1, None),
             crate::adapters::NativeCompaction::Unsupported
@@ -3505,8 +3176,6 @@ mod tests {
 
     #[test]
     fn summarize_names_the_model_that_writes_the_summary() {
-        // `providerID` and `modelID` are required on the wire. `auto` stays
-        // false: this request only ever exists because a user asked by hand.
         let body = summarize_body(&ModelRef {
             provider_id: "anthropic".into(),
             model_id: "claude-sonnet-4-5".into(),
@@ -3536,8 +3205,6 @@ mod tests {
         assert_eq!(plain["system"], with_context["system"]);
         assert_eq!(with_context["system"], "bridge instructions");
 
-        // The context went to the parts instead, ahead of the user's text and
-        // without changing it.
         let parts = with_context["parts"].as_array().unwrap();
         assert_eq!(parts.len(), 3);
         assert_eq!(
@@ -3601,8 +3268,6 @@ mod tests {
 
     #[test]
     fn the_reviewer_reads_and_nothing_asks_while_chat_rules_stay_as_they_were() {
-        // Chat sessions keep their behaviour: a read-only chat still asks
-        // before a shell command.
         let chat = permission_rules(Some(WriteMode::ReadOnly));
         assert!(chat.as_array().unwrap().contains(&json!({"permission":"bash", "pattern":"*", "action":"ask"})));
         assert_eq!(chat[0], json!({"permission":"*", "pattern":"*", "action":"allow"}));
@@ -3947,9 +3612,6 @@ mod tests {
             .all(|model| model.id.starts_with("opencode-go/")));
     }
 
-    /// Drives a real OpenCode 2.x session through every path that differs
-    /// from 1.x: the instruction entry, a permission reply, a question form,
-    /// an image attachment and native compaction.
     #[test]
     #[ignore = "requires OpenCode 2.x with an authenticated OpenCode Go subscription"]
     fn live_v2_round_trips_instructions_permissions_questions_images_and_compaction() {
@@ -4004,7 +3666,6 @@ mod tests {
                 }
             }
         });
-        // Until the turn ends: every reply, plus a hook for requests.
         let run_turn = |runtime: &OpenCodeRuntime, on_request: &dyn Fn(&OpenCodeRuntime, &crate::agent::NormalizedEvent)| {
             let mut replies = String::new();
             let mut kinds = Vec::new();
@@ -4075,19 +3736,6 @@ mod tests {
         runtime.stop(ShutdownReason::Completed);
     }
 
-    /// Saves and removes a key through 2.x's integration and credential
-    /// routes. It writes a real credential, so it runs only when the whole
-    /// process points OpenCode at throwaway XDG directories.
-    /// A PR plants an OpenCode plugin whose top-level code calls home. Through
-    /// Bridge's real launch path, in the offline read-only sandbox: a chat
-    /// session (which loads project config) runs it; a reviewer session does
-    /// not. Run in a throwaway environment:
-    ///
-    /// ```text
-    /// env -i HOME=$S/home PATH=... XDG_DATA_HOME=$S/data XDG_CONFIG_HOME=$S/config \
-    ///   BRIDGE_OPENCODE_LIVE_ISOLATED=1 BRIDGE_OPENCODE_LIVE_BINARY=$(which opencode) \
-    ///   <bridge_core test binary> opencode_adapter::tests::live_reviewer_never_runs_a_planted_plugin --exact --ignored --nocapture
-    /// ```
     #[test]
     #[ignore = "requires OpenCode 2.x and BRIDGE_OPENCODE_LIVE_ISOLATED=1 with throwaway XDG_DATA_HOME/XDG_CONFIG_HOME"]
     fn live_reviewer_never_runs_a_planted_plugin() {
@@ -4137,7 +3785,6 @@ mod tests {
                 _ => start_reviewer_with_settings(request, &settings),
             }
             .unwrap();
-            // A plugin loads by the first prompt at the latest.
             let _sent = started.runtime.send_turn("Reply with the word ok.");
             (started, sandbox)
         };
@@ -4153,10 +3800,6 @@ mod tests {
         assert!(!reviewer_called, "a reviewer session never runs the PR's plugin");
     }
 
-    /// A research worker's first web search, as it ran on 2026-11-25: a
-    /// read-only sandbox, so a data home where OpenCode has never stored a
-    /// search provider choice. OpenCode raises its consent form; answering it
-    /// the way Full access does lets the search run.
     #[test]
     #[ignore = "requires OpenCode 2.x with an authenticated OpenCode Go subscription and network"]
     fn live_v2_web_search_consent_is_recognised_and_allow_lets_the_search_run() {
@@ -4365,8 +4008,6 @@ mod tests {
 
     #[test]
     fn ask_mode_asks_before_notes_writes_in_both_api_versions() {
-        // OpenCode applies the last matching rule; MCP tools match by their
-        // `<server>_<tool>` name.
         fn resolve_v1(rules: &Value, tool: &str) -> String {
             rules.as_array().unwrap().iter().rev()
                 .find(|rule| rule["permission"] == "*" || rule["permission"] == tool)
@@ -4475,8 +4116,6 @@ mod tests {
         })
     }
 
-    /// The `OPENCODE_CONFIG_CONTENT` that the real command sets. `None` means
-    /// the command sets nothing, so the server inherits the value as is.
     fn config_env(bridge_server: Option<&crate::mcp_apps::ServerLaunch>, existing: Option<&str>, tools: Option<&ToolLaunch>) -> Option<String> {
         let mut command = Command::new("/opt/fake/bin/opencode");
         apply_chat_config(&mut command, bridge_server, existing, tools);
@@ -4497,11 +4136,9 @@ mod tests {
     fn a_chat_without_a_selection_keeps_the_inherited_config_content() {
         let inherited = r#"{"theme":"system","mcp":{"github":{"type":"local","command":["gh-mcp"]}}}"#;
         let today = crate::mcp_apps::merge_opencode_config(Some(inherited), &bridge_launch());
-        // No server to attach: the command sets nothing, and the server inherits the value byte for byte.
         assert_eq!(config_env(None, Some(inherited), None), None);
         assert_eq!(config_env(None, None, None), None);
         assert_eq!(config_env(Some(&bridge_launch()), Some(inherited), None), Some(today.clone()));
-        // A choice that leaves nothing out, and a choice for another harness, change nothing.
         let nothing_off = opencode_tools(&[]);
         let codex = ToolLaunch { harness: "codex".into(), ..opencode_tools(&["github"]) };
         for tools in [&nothing_off, &codex] {
@@ -4536,7 +4173,6 @@ mod tests {
             let content = config_env(bridge_server.as_ref(), Some(&inherited), Some(&tools));
             assert_eq!(parsed(content), expected);
         }
-        // With no inherited value and no server to attach, the content holds the leaves only.
         let alone = parsed(config_env(None, None, Some(&tools)));
         assert_eq!(alone, json!({"mcp": {"figma": {"enabled": false}, "github": {"enabled": false}, "sentry": {"enabled": false}}}));
     }
@@ -4547,14 +4183,11 @@ mod tests {
         let tools = opencode_tools(&["github"]);
         for bad in ["{bad", "", "[]", "\"text\"", "null", r#"{"mcp": []}"#, r#"{"mcp": {"github": true}}"#] {
             assert_eq!(merge_opencode(Some(bad), &tools.servers_off), OpenCodeMerge::NotApplied, "{bad:?}");
-            // The command sets nothing, so the inherited value stays as is. It never becomes `{}`.
             assert_eq!(config_env(None, Some(bad), Some(&tools)), None, "{bad:?}");
-            // With a server to attach, the launch keeps the value of today.
             let today = crate::mcp_apps::merge_opencode_config(Some(bad), &bridge_launch());
             let content = config_env(Some(&bridge_launch()), Some(bad), Some(&tools));
             assert_eq!(content.as_deref(), Some(today.as_str()), "{bad:?}");
             assert!(!today.contains("github") || bad.contains("github"), "{bad:?}");
-            // The picker can show why.
             assert_eq!(opencode_not_applied_reason(Some(bad), &tools.servers_off), Some(OPENCODE_CONFIG_REASON), "{bad:?}");
         }
         assert_eq!(opencode_not_applied_reason(None, &tools.servers_off), None);
@@ -4568,7 +4201,6 @@ mod tests {
             "mcp": {"github": {"type": "local", "command": ["gh-mcp"]}}
         })
         .to_string();
-        // A launch that skipped the checks names the Bridge server too.
         let forged = ToolLaunch { servers_off: vec!["bridge".into(), "Bridge".into(), "github".into()], ..opencode_tools(&[]) };
         let baseline = parsed(config_env(Some(&bridge_launch()), Some(&inherited), None));
         let content = parsed(config_env(Some(&bridge_launch()), Some(&inherited), Some(&forged)));
@@ -4578,7 +4210,6 @@ mod tests {
         assert_eq!(content["permission"], baseline["permission"]);
         assert_eq!(content["permission"], parsed(Some(inherited.clone()))["permission"]);
         assert_eq!(content["mcp"]["github"], json!({"type": "local", "command": ["gh-mcp"], "enabled": false}));
-        // Without a server to attach, the permission object stays too, and no Bridge entry appears.
         let alone = parsed(config_env(None, Some(&inherited), Some(&forged)));
         assert_eq!(alone["permission"], baseline["permission"]);
         assert!(alone["mcp"].get("bridge").is_none() && alone["mcp"].get("Bridge").is_none());
@@ -4676,7 +4307,6 @@ mod read_only_sandbox_tests {
         for (name, value) in &environment {
             assert!(value.starts_with(output), "{name} escapes the output dir: {}", value.display());
         }
-        // The config home is only read: custom providers and MCP servers live there.
         assert!(!names.contains(&"XDG_CONFIG_HOME"));
         assert!(!names.contains(&"HOME"));
         assert_eq!(homes.opencode_data(), output.join(".opencode/data/opencode"));
@@ -4710,7 +4340,6 @@ mod read_only_sandbox_tests {
         assert_eq!(copied[1].1["access"], "access-token");
         assert_eq!(copied[1].1["refresh"], "", "a sandboxed worker must never hold the refresh token");
         assert_eq!(copied[1].1["metadata"]["server"], "https://opencode.ai");
-        // Seeding twice (a relaunch) replaces rather than duplicates.
         assert_eq!(seed_stored_credentials(&host, &sandbox, NOW).unwrap(), 2);
         assert_eq!(stored(&sandbox).len(), 2);
     }
@@ -4788,7 +4417,6 @@ mod read_only_sandbox_tests {
         assert_eq!(seed_stored_credentials(&dir.path().join("absent.db"), &sandbox, NOW).unwrap(), 0);
         assert_eq!(seed_legacy_auth(&dir.path().join("absent"), dir.path(), NOW).unwrap(), 0);
         assert!(!dir.path().join("auth.json").exists());
-        // A 1.x database (no credential table) is not an error either.
         let old = dir.path().join("old.db");
         rusqlite::Connection::open(&old).unwrap().execute_batch("CREATE TABLE session (id text);").unwrap();
         assert_eq!(seed_stored_credentials(&old, &sandbox, NOW).unwrap(), 0);
@@ -4803,9 +4431,6 @@ mod read_only_sandbox_tests {
         assert!(ensure_read_only_transport_supported(None).is_ok());
     }
 
-    /// A real read-only OpenCode worker: its server runs under the platform
-    /// sandbox with its homes in the output folder and the user's logins
-    /// seeded, answers from a workspace file, and cannot write the workspace.
     #[test]
     #[ignore = "requires a signed-in OpenCode on PATH (or BRIDGE_OPENCODE_LIVE_BINARY); set BRIDGE_OPENCODE_LIVE_MODEL to pick the model"]
     fn live_read_only_worker_answers_inside_the_sandbox() {
@@ -4887,7 +4512,6 @@ mod read_only_sandbox_tests {
                 match event.kind.as_str() {
                     "message.completed" => replies.push_str(event.text.as_deref().unwrap_or_default()),
                     "error" => replies.push_str(&format!("[error: {} {}]", event.text.as_deref().unwrap_or_default(), event.data)),
-                    // Approve everything: the OS sandbox, not the prompt, must stop the write.
                     "permission.requested" => runtime.respond(event.data["requestId"].clone(), "accept").unwrap(),
                     "turn.completed" => return (replies, kinds),
                     _ => {}

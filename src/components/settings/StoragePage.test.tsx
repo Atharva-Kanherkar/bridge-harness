@@ -21,8 +21,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// The host app's half: the rail before a storage chat exists, sending through
-// `brief` exactly as App does.
 function copilotFor(ask: (prompt: string) => void): StorageCopilotHost {
   return { ask, render: (brief, selectedCount) => <StorageCopilot selectedCount={selectedCount} onAsk={question => ask(brief(question))} /> };
 }
@@ -32,7 +30,6 @@ async function render(ask?: (prompt: string) => void) {
   await act(async () => { await Promise.resolve(); });
 }
 
-// The confirmation is a modal, portalled out of the page.
 const dialog = () => document.querySelector("[aria-label='Confirm deletion']");
 const dialogButton = (label: string) => [...(dialog()?.querySelectorAll("button") ?? [])].find(node => node.textContent === label) as HTMLButtonElement | undefined;
 const result = () => host.querySelector("[aria-label='Result']");
@@ -57,7 +54,6 @@ it("lists cleanup suggestions largest first with whether they rebuild themselves
   await render();
   const suggestions = () => [...host.querySelectorAll("section[aria-label='Cleanup suggestions'] li")].map(node => node.textContent ?? "");
   expect(suggestions()[0]).toContain("Docker disk image");
-  // The smallest wait behind "Show all".
   expect(suggestions().some(text => text.includes("npm cache"))).toBe(false);
   await act(async () => { button("Show all 7")!.click(); });
   expect(suggestions().find(text => text.includes("npm cache"))).toContain("Rebuilds itself");
@@ -103,7 +99,6 @@ it("sends the question as typed with what the page measured folded on as a snaps
   expect(prompt).toContain("```storage-snapshot\n");
   expect(prompt).toContain("19.4 GB free of 494 GB");
   expect(prompt).toContain("Docker disk image: 31.0 GB");
-  // The rules live in the agent's system prompt, never in the person's message.
   expect(prompt).not.toContain("wait for me to say yes");
 });
 
@@ -115,7 +110,6 @@ it("re-sends the snapshot only when the page measured something new", async () =
   expect(ask.mock.calls[1][0]).not.toContain("storage-snapshot");
   await act(async () => { button("Downloads")!.click(); });
   await act(async () => { await Promise.resolve(); });
-  // An earlier case trashed the installers from the shared mock disk.
   await act(async () => { (row("screen-recording.mov")!.querySelector("[role=checkbox]") as HTMLButtonElement).click(); });
   await act(async () => { button("Developer caches")!.click(); });
   const third = ask.mock.calls[2][0] as string;
@@ -144,7 +138,6 @@ it("lets an agent's plan card move ticked items to the Trash and tells the agent
   const card = host.querySelector("section[aria-label='Plan: Clear downloads']")!;
   expect(card.textContent).toContain("Rebuilds");
   expect(card.textContent).toContain("Review");
-  // Only the safe item starts ticked.
   const go = [...card.querySelectorAll("button")].find(node => node.textContent?.startsWith("Move 1 to Trash"))!;
   expect(go.textContent).toContain("1.6 GB");
   await act(async () => { go.click(); });
@@ -234,7 +227,6 @@ it("lets the assistant rail be dragged wider and remembers the width", async () 
   expect(railVar()).toBe("484px");
   expect(localStorage.getItem("bridge.storage.railWidth")).toBe("484");
 
-  // Released: further moves do nothing.
   await act(async () => { pointer(window, "pointermove", 100); });
   expect(handle.getAttribute("aria-valuenow")).toBe("484");
 
@@ -315,7 +307,6 @@ it("lists each refusal with its reason where the person can see it", async () =>
   expect(toast.getAttribute("role")).toBe("alert");
   expect(toast.textContent).toContain("Nothing was moved.");
   expect(toast.textContent).toMatch(/Docker disk image [mM]acOS protects it/);
-  // Nothing went to the Trash, so there is nothing to empty.
   expect([...toast.querySelectorAll("button")].some(node => node.textContent === "Empty Trash")).toBe(false);
   await act(async () => { (toast.querySelector("[aria-label='Dismiss']") as HTMLButtonElement).click(); });
   expect(result()).toBeNull();

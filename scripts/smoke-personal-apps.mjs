@@ -1,5 +1,3 @@
-// Run against `bun run dev --port 1462`, with an ordinary fresh Playwright
-// profile. Optional external install: see docs/personal-apps.md.
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 const { chromium, webkit } = await import(process.env.BRIDGE_PLAYWRIGHT_MODULE ?? "playwright");
@@ -14,7 +12,6 @@ try {
   const base = process.argv[2] ?? "http://127.0.0.1:1462";
   await page.goto(base);
   await page.getByText("New chat", { exact: true }).first().click();
-  // The demo chat shows the draft card first, then the saved app opened in it.
   const card = page.locator("[data-personal-app-state]").first();
   await card.waitFor();
   await card.scrollIntoViewIfNeeded();
@@ -40,8 +37,6 @@ try {
   assert.deepEqual(errors, []);
   console.log("PASS preview samples, read result, write dry-run, Lock, Revise and both themes");
 
-  // A personal view keeps what the person typed and the result it shows when
-  // it scrolls past the near-viewport margin and back, again and again.
   const scrollerOf = card => card.evaluateHandle(node => {
     for (let parent = node.parentElement; parent; parent = parent.parentElement) {
       if (parent.scrollHeight > parent.clientHeight + 500 && /(auto|scroll)/.test(getComputedStyle(parent).overflowY)) return parent;
@@ -80,12 +75,9 @@ try {
   }
   console.log("PASS draft and saved app views keep typed text and results across three margin crossings");
 
-  // However many personal views a chat shows, only a few stay mounted off
-  // screen. Ten draft cards, far apart, read one after another.
   const crowd = await context.newPage();
   await crowd.goto(base);
   const live = await crowd.evaluate(async () => {
-    // The app's own React: the exact module URLs the dev server hands its source.
     const importUrl = async (source, name) => {
       const text = await (await fetch(source)).text();
       return new RegExp(`"(/node_modules/\\.vite/deps/${name}\\.js\\?v=[^"]+)"`).exec(text)[1];
@@ -119,8 +111,6 @@ try {
   console.log(`PASS ten personal views kept at most ${live.most} mounted (bound ${live.retained} offscreen)`);
   await crowd.close();
 
-  // Use the actual production document builder. Route observation sees any
-  // request before HTTP; CSP must block it before it reaches this handler.
   const probe = await context.newPage();
   const requests = [];
   probe.on("websocket", socket => { if (socket.url().includes("/preview-leak/")) requests.push(socket.url()); });

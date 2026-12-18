@@ -3,14 +3,6 @@ import type { Env } from "./env";
 import { HttpError, notFound } from "./http";
 import { policyRefusal, publicPolicy, type ArtifactAudience, type PublicPolicy } from "./policy";
 
-/**
- * Who may do what with a synced page or its artifact. Design in
- * `docs/artifacts.md` (D5): the union of the role the page's space gives and
- * the artifact's direct grants, highest role winning. Every answer that
- * decides access reads the primary (`first-primary`), so a lagging replica
- * can never answer a revoked grant.
- */
-
 export type PageRole = "viewer" | "commenter" | "editor" | "owner";
 const RANK: Record<PageRole, number> = { viewer: 1, commenter: 2, editor: 3, owner: 4 };
 
@@ -24,16 +16,11 @@ export function highest(a: PageRole | null, b: PageRole | null): PageRole | null
   return RANK[a] >= RANK[b] ? a : b;
 }
 
-/** The D1 handle every access decision uses: the primary, never a replica. */
 export function primary(env: Pick<Env, "DB">): D1Database {
   const db = env.DB as D1Database & { withSession?: (constraint: string) => unknown };
   return (db.withSession ? db.withSession("first-primary") : db) as D1Database;
 }
 
-/**
- * The role an owner's space gives the person. Unlike `ownerAccess().canWrite`
- * (for `OwnerStore` records), a plain team member edits the team's pages.
- */
 export function inheritedRole(access: OwnerAccess | null): PageRole | null {
   if (!access) return null;
   const orgAdmin = access.orgRole === "org_owner" || access.orgRole === "org_admin";
@@ -49,13 +36,6 @@ export function inheritedRole(access: OwnerAccess | null): PageRole | null {
   }
 }
 
-/**
- * Whether a grant still counts under the policy of the organization that
- * governs its artifact. Narrowing a policy revokes nothing in D1: it is
- * enforced here, on every read, so it takes effect at once for any number of
- * artifacts, and allowing the audience again restores the grants (#1459:
- * "cleanly reversible"). An ungoverned artifact's grants always count.
- */
 export function grantCounts(
   policy: Pick<PublicPolicy, "artifacts" | "artifact_audiences" | "artifact_people_outside_org"> | null,
   kind: string,
@@ -68,16 +48,10 @@ export function grantCounts(
   return kind !== "person" || memberOfGoverningOrg || policy.artifact_people_outside_org;
 }
 
-/** Whether a public link resolves under the governing organization's policy now (A4 reads this too). */
 export function linkCounts(policy: Pick<PublicPolicy, "artifacts" | "artifact_audiences"> | null): boolean {
   return policy === null || (policy.artifacts === "on" && policy.artifact_audiences.includes("public_link"));
 }
 
-/**
- * The highest direct grant on a live artifact the person holds, directly or
- * through a team or organization, counting only grants the governing
- * organization's policy still allows. One query.
- */
 export async function grantRole(db: D1Database, artifactId: string, personId: string): Promise<PageRole | null> {
   const rows = await db
     .prepare(
@@ -129,7 +103,6 @@ export interface PageAccess {
   artifactId: string | null;
 }
 
-/** The live artifact on a page, if there is one. */
 export async function artifactIdForPage(db: D1Database, pageId: string): Promise<string | null> {
   const row = await db
     .prepare("SELECT id FROM artifacts WHERE page_id = ? AND deleted_at IS NULL")
@@ -138,10 +111,6 @@ export async function artifactIdForPage(db: D1Database, pageId: string): Promise
   return row?.id ?? null;
 }
 
-/**
- * The caller's access to a registered page, or a 404 that never says whether
- * the page exists. `needed` is the lowest role that may go on.
- */
 export async function pageAccess(env: Env, personId: string, pageId: string, needed: PageRole): Promise<PageAccess> {
   const db = primary(env);
   const page = await getCloudPage(db, pageId);
@@ -154,14 +123,12 @@ export async function pageAccess(env: Env, personId: string, pageId: string, nee
   return { page, owner, role, artifactId };
 }
 
-/** Refuse notes sync where the owner's organization keeps notes out (`collections_allowed`, `personal_sync`). */
 export function notesPolicyCheck(owner: OwnerAccess | null): void {
   if (!owner) return;
   const refusal = policyRefusal(owner.policy, owner.owner.kind, "notes");
   if (refusal) throw new HttpError(403, refusal);
 }
 
-/** Like `notesPolicyCheck`, but still loads the owning organization's policy for external direct grantees. */
 export async function enforceNotesPolicy(db: D1Database, access: Pick<PageAccess, "page" | "owner">): Promise<void> {
   if (access.owner) {
     notesPolicyCheck(access.owner);
@@ -181,12 +148,6 @@ export async function enforceNotesPolicy(db: D1Database, access: Pick<PageAccess
   if (refusal) throw new HttpError(403, refusal);
 }
 
-/**
- * Register `pageId` to `ownerId` on its first push, or confirm it already
- * belongs there. The insert never overwrites, and the row is read back, so two
- * racing first pushes for different owners leave exactly one winner and the
- * loser gets a 404.
- */
 export async function registerPage(
   env: Env,
   personId: string,

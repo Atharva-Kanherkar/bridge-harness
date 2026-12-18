@@ -5,7 +5,6 @@
   "properties": {
     "afterSequence": {
       "default": null,
-      "description": "Exclusive cursor; absent reads from the start.",
       "format": "int64",
       "type": [
         "integer",
@@ -14,7 +13,6 @@
     },
     "limit": {
       "default": null,
-      "description": "Default 100, at most 500.",
       "format": "uint32",
       "minimum": 0.0,
       "type": [
@@ -24,7 +22,6 @@
     },
     "unseenOnly": {
       "default": false,
-      "description": "Leave out rows the person has already seen.",
       "type": "boolean"
     }
   },

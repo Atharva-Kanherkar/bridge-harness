@@ -13,13 +13,8 @@ import { Button } from "@/components/ui/button";
 import { Tip } from "@/components/ui/tooltip";
 import { useResetOnChange } from "../../useResetOnChange";
 
-// What each reviewer pass did, as a chat: Bridge's request, then the
-// reviewer's messages, tools and commands in order. Live while the review
-// runs (`reviews/activity`), and kept afterwards.
-
 const key = (entry: ReviewActivityEntry) => `${entry.passId}:${entry.seq}`;
 
-/** Merge entries by pass and sequence, keeping each once. */
 export function mergeActivity(current: ReviewActivityEntry[], incoming: ReviewActivityEntry[]): ReviewActivityEntry[] {
   const seen = new Map(current.map(entry => [key(entry), entry]));
   for (const entry of incoming) seen.set(key(entry), entry);
@@ -41,7 +36,6 @@ function PromptBubble({ entry }: { entry: ReviewActivityEntry }) {
 
 function Step({ entry }: { entry: ReviewActivityEntry }) {
   const Icon = entry.kind === "command" ? APP_GLYPHS.terminals : entry.kind === "denied" ? Ban : entry.kind === "error" ? CircleAlert : FileSearch;
-  // An error step carries the provider's raw failure; a command its own text.
   const text = entry.kind === "error" && entry.text ? friendlyError(entry.text, "The reviewer hit an error.") : entry.text;
   return <li className={cn("flex min-w-0 items-baseline gap-2 border-l border-border/70 py-0.5 pl-3 text-meta",
     entry.kind === "error" ? "border-destructive/40 text-destructive" : entry.kind === "denied" ? "border-warning/40 text-warning" : "text-muted-foreground")}>
@@ -61,7 +55,6 @@ function Message({ entry, repositoryUrl }: { entry: ReviewActivityEntry; reposit
 export function ReviewActivity({ jobId, passes, running, repositoryUrl }: {
   jobId: string;
   passes: ReviewPass[];
-  /** The job is still working: show that, and keep listening. */
   running: boolean;
   repositoryUrl?: string;
 }) {
@@ -70,7 +63,6 @@ export function ReviewActivity({ jobId, passes, running, repositoryUrl }: {
   const bottom = useRef<HTMLDivElement>(null);
   const following = useRef(true);
 
-  // Subscribe first, then read, so nothing between the two is lost.
   useResetOnChange([jobId], () => { setEntries(undefined); setError(undefined); });
   useEffect(() => {
     let active = true;
@@ -91,7 +83,6 @@ export function ReviewActivity({ jobId, passes, running, repositoryUrl }: {
     return () => { active = false; unlisten?.(); };
   }, [jobId]);
 
-  // Stay at the newest entry unless the person scrolled up to read.
   useEffect(() => {
     if (following.current) bottom.current?.scrollIntoView?.({ block: "end" });
   }, [entries?.length]);
@@ -99,7 +90,6 @@ export function ReviewActivity({ jobId, passes, running, repositoryUrl }: {
   const threads = useMemo(() => {
     const byPass = new Map<string, ReviewActivityEntry[]>();
     for (const entry of entries ?? []) byPass.set(entry.passId, [...(byPass.get(entry.passId) ?? []), entry]);
-    // Passes in their own order; a pass the detail has not loaded yet last.
     const order = passes.map(pass => pass.id);
     return [...byPass.entries()]
       .sort(([a], [b]) => (order.indexOf(a) === -1 ? Infinity : order.indexOf(a)) - (order.indexOf(b) === -1 ? Infinity : order.indexOf(b)))

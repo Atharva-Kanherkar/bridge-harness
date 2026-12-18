@@ -3,11 +3,6 @@ import { readFileSync } from "node:fs";
 const ROUNDS = 3;
 const SAMPLES = 60;
 const RELATIVE_MARGIN = 0.2;
-// A loaded runner stalls a whole round now and then: new_chat's p95 on one
-// commit was ~13 ms in some rounds and ~32 ms in others. The stalls only ever
-// add time, so each side's fastest round is its estimate, and new_chat's floor
-// sits above the spread left between fastest rounds. A real slowdown moves
-// every round, the fastest included.
 const metrics = {
   new_chat: { target: 300, floor: 10 },
   warm_send: { target: 50, floor: 5 },

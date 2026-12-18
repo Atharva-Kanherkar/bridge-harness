@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "Effort": {
-      "description": "A reasoning-effort level on the wire. Mirrors `bridge_core::delegation::Effort` variant for variant; a mirror test in bridge-core keeps the two from drifting.",
       "enum": [
         "low",
         "medium",
@@ -19,7 +18,6 @@
     },
     "WorkBriefLimits": {
       "additionalProperties": false,
-      "description": "Hard bounds on a briefing run. Reaching one terminates the run; a preflight estimate over one refuses it.",
       "properties": {
         "costCeilingMicrousd": {
           "format": "int64",
@@ -57,7 +55,6 @@
     },
     "WorkBriefingProfile": {
       "additionalProperties": false,
-      "description": "The briefing model, pinned explicitly. Not a `ProfilePurpose`: profile validation wants exactly one profile per purpose, and briefing permits no fallback at all.",
       "properties": {
         "effort": {
           "anyOf": [
@@ -84,7 +81,6 @@
     },
     "WorkSettings": {
       "additionalProperties": false,
-      "description": "Work's configuration.",
       "properties": {
         "briefing": {
           "anyOf": [
@@ -94,8 +90,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "`None` means Work is facts-only. There is no implicit model."
+          ]
         },
         "cooldownMinutes": {
           "format": "int64",
@@ -111,7 +106,6 @@
           "$ref": "#/definitions/WorkBriefLimits"
         },
         "refreshIntervalMinutes": {
-          "description": "`None` disables cadence refresh; manual still works.",
           "format": "int64",
           "type": [
             "integer",
@@ -131,7 +125,6 @@
       "type": "object"
     }
   },
-  "description": "`work/read_settings` and `work/write_settings` result.\n\n`configured` is the row's existence, not its contents: a fresh install reads defaults with `configured: false`, while a user who wrote settings with no briefing profile reads `configured: true` — briefing explicitly off, which is a different stored state from never having set it up.",
   "properties": {
     "configured": {
       "type": "boolean"
