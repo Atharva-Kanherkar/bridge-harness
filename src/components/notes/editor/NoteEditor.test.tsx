@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Editor } from "@tiptap/core";
 import { resetMockNotes } from "../../../notesMock";
 import { NoteEditor, HAND_OVER_MS, type NoteEditorHandle, type NoteEditorProps } from "./NoteEditor";
-import { APP_ON_AUTHORS_BRIDGE, imageWidthOf } from "./views";
+import { APP_ON_AUTHORS_BRIDGE, imageWidthOf, keepsItsPress } from "./views";
 import { bridgeApi } from "../../../api";
 import { BLOCK_CHOICES } from "./slash";
 
@@ -545,6 +545,42 @@ describe("rich fences", () => {
       expect(open).toHaveBeenCalledWith({ pageId: "pg_1", blockId: "board", appId: "slack-dm" });
     } finally {
       open.mockRestore();
+    }
+  });
+
+  it("lets an app block's own controls keep their press instead of opening the fence source", async () => {
+    const figure = document.createElement("div");
+    figure.innerHTML = '<label><span role="checkbox" aria-checked="false"><span id="mark"></span></span><input type="checkbox" hidden>Include my data</label><p id="text">board</p><button id="copy">Copy</button>';
+    for (const id of ["#mark", "label", "input", "#copy"]) expect(keepsItsPress(figure.querySelector(id)), id).toBe(true);
+    expect(keepsItsPress(figure.querySelector("#text"))).toBe(false);
+    expect(keepsItsPress(null)).toBe(false);
+  });
+
+  it("toggles Include my data on the author's app block without turning it back into its source", async () => {
+    const text = "Intro\n\n```app id=board\n{\"app\":\"slack-dm\"}\n```\n";
+    const open = vi.spyOn(bridgeApi, "openPageAppBlock");
+    // ProseMirror looks up the press point too; jsdom has no layout.
+    const doc = document as Document & { elementFromPoint?: Document["elementFromPoint"] };
+    const had = doc.elementFromPoint;
+    doc.elementFromPoint = () => null;
+    try {
+      const { onChange, props, rerender } = await mount(text);
+      await rerender({ pages: { ...props.pages, interactiveBlocks: { pageId: "pg_1", consent: () => null, ownPage: true } } });
+      await settle();
+      const box = () => host.querySelector('[data-app-block=board] [role="checkbox"]') as HTMLElement;
+      expect(box()).not.toBeNull();
+      await act(async () => {
+        box().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        box().click();
+      });
+      await settle();
+      expect(open).toHaveBeenLastCalledWith({ pageId: "pg_1", blockId: "board", appId: "slack-dm", snapshot: true });
+      expect(box()?.getAttribute("aria-checked")).toBe("true");
+      expect(host.querySelector("[data-rich-fence]")).not.toBeNull();
+      expect(onChange.mock.calls.at(-1)?.[0] ?? text).toBe(text);
+    } finally {
+      open.mockRestore();
+      doc.elementFromPoint = had as Document["elementFromPoint"];
     }
   });
 

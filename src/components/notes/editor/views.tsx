@@ -311,6 +311,13 @@ function InteractiveFence({ html, blockId, blocks }: { html: string; blockId: st
   return <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} />;
 }
 
+/** Whether a press inside a drawn fence belongs to the figure's own
+ *  controls (copy, expand, an app block's "Include my data") rather than
+ *  opening the fence's source. */
+export function keepsItsPress(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest('button, a, iframe, label, input, select, textarea, [role="checkbox"], [role="switch"], [role="button"]') !== null;
+}
+
 /** What an app block on a shared page's copy says instead of running. */
 export const APP_ON_AUTHORS_BRIDGE = "This app runs on its author's Bridge. Open the shared page to use it.";
 
@@ -330,8 +337,8 @@ function CodeBlockView({ node, editor, getPos }: ReactNodeViewProps) {
   const app = blocks && blockKindOf(lang) === "app" ? appFenceBody(body) : null;
   const figure = drawing || ((!!richFenceKind(lang) || app !== null) && body.trim() !== "" && !inside);
   const edit = (event: React.MouseEvent) => {
-    // The figure's own buttons (copy, expand) keep their clicks.
-    if ((event.target as Element).closest("button, a, iframe")) return;
+    // The figure's own controls keep their clicks.
+    if (keepsItsPress(event.target)) return;
     const at = getPos();
     if (typeof at !== "number") return;
     event.preventDefault();
