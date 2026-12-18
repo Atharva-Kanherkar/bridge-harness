@@ -193,6 +193,26 @@ pub(crate) fn run(
         let me = pass.who_am_i()?;
         pass.management_checked()?;
         pass.drop_departed(&me)?;
+        // A company that manages the person may hold collections off for
+        // their own owner, and what it shares in those still arrives
+        // (personal_sync_off_keeps_team_records_arriving). The person hears
+        // about it first; once they have, a held collection is in the pass,
+        // so a full pass runs with every switch off.
+        let holds = me.person.managed_org_id.as_deref().is_some_and(|org_id| {
+            me.owners
+                .iter()
+                .find(|owner| owner.kind == "org" && owner.org_id.as_deref() == Some(org_id))
+                .and_then(|owner| owner.policy.as_ref())
+                .is_some_and(|policy| collections.iter().any(|collection| policy.blocks_personal(collection.name())))
+        });
+        if holds {
+            if !pass.managed_gate(&me)? {
+                return Ok(Outcome::Held { changed: pass.changed });
+            }
+            if !in_pass(core, &pass.person.id, collections)?.is_empty() {
+                return run(core, Some(config), auth, collections, now);
+            }
+        }
         if checking && !pass.changed {
             // Asked, and nothing manages them: still nothing on.
             return Ok(Outcome::Idle(Idle::NothingOn));

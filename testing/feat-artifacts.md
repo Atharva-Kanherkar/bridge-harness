@@ -1273,7 +1273,7 @@ flowchart LR
   Bridge), the frame for each HTML piece when `SANDBOX_ORIGIN` is set, the
   download bar and the first shared write confirmation. `VIEWER_CSP` gains
   `frame-src <SANDBOX_ORIGIN>` only then.
-- Bridge: protocol 1.116 adds `artifacts/get_artifact_storage`,
+- Bridge: protocol 1.118 adds `artifacts/get_artifact_storage`,
   `set_artifact_storage`, `delete_artifact_storage`, `list_artifact_storage`;
   core calls `bridge-cloud`; Notes and the shared reader render HTML fences
   with `InteractiveBlock` on the srcdoc shell after `isolateAppPreviews()`
@@ -1376,7 +1376,7 @@ Functional behaviour:
   - Chat Markdown still renders HTML with `sandbox=""`.
 - Publish: the bundle gains `sharedSnapshot`. Unchanged storage and Markdown
   give the same bundle hash; an over-2 MiB snapshot is left out.
-- Protocol 1.116 is additive over 1.115.
+- Protocol 1.118 is additive over 1.117.
 
 Unit and integration tests:
 
@@ -1399,7 +1399,7 @@ Unit and integration tests:
   shared write prompt, public `localStorage` cap.
 - `cloud_sync` storage tests against an in-memory room: path, params,
   conflict and quota mapping, unsynced page refusal.
-- `bridge-protocol`: the four methods parse, 1.116 additive.
+- `bridge-protocol`: the four methods parse, 1.118 additive.
 
 E2E (Playwright, Chromium, local `wrangler dev` for the sandbox and a test
 host page):

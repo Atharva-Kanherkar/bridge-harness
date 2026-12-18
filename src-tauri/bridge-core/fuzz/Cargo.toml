@@ -22,6 +22,7 @@
 #   cargo +nightly fuzz run bench_mining corpus/bench_mining seeds/bench_mining -- -max_total_time=300
 #   cargo +nightly fuzz run bench_grade corpus/bench_grade seeds/bench_grade -- -max_total_time=300
 #   cargo +nightly fuzz run bench_wire corpus/bench_wire seeds/bench_wire -- -max_total_time=300
+#   cargo +nightly fuzz run org_playbook_check corpus/org_playbook_check seeds/org_playbook_check -- -max_total_time=300
 #
 # Its own workspace so the main build never compiles libfuzzer.
 [package]
@@ -225,6 +226,13 @@ bench = false
 [[bin]]
 name = "bench_wire"
 path = "fuzz_targets/bench_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "org_playbook_check"
+path = "fuzz_targets/org_playbook_check.rs"
 test = false
 doc = false
 bench = false

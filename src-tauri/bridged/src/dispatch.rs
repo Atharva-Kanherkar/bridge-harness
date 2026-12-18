@@ -1262,6 +1262,10 @@ pub fn dispatch(
         MethodName::ListCloudOwners => reply(api::list_cloud_owners(core)),
         MethodName::LeaveCloudOwner => { let p:wire::LeaveCloudOwnerParams=decode(method,params)?; reply(api::leave_cloud_owner(core,&p)) },
         MethodName::ShareTasteRule => { let p:wire::ShareTasteRuleParams=decode(method,params)?; reply(api::share_taste_rule(core,&p)) },
+        MethodName::ProposePlaybook => { let p:wire::ProposePlaybookParams=decode(method,params)?; reply(api::propose_playbook(core,&p)) },
+        MethodName::ListMyPlaybooks => { let p:wire::ListMyPlaybooksParams=decode(method,params)?; reply(api::list_my_playbooks(core,&p)) },
+        MethodName::ListPlaybookDrafts => reply(api::list_playbook_drafts(core)),
+        MethodName::ResolvePlaybookDraft => { let p:wire::ResolvePlaybookDraftParams=decode(method,params)?; reply(api::resolve_playbook_draft(core,&p)) },
         MethodName::ListCompanions => reply(api::list_companions(core)),
         MethodName::BeginCompanionPairing => reply(api::begin_companion_pairing(core)),
         MethodName::RemoveCompanion => { let p:wire::RemoveCompanionParams=decode(method,params)?; reply(api::remove_companion(core,&p)) },
@@ -1359,6 +1363,10 @@ pub fn dispatch(
         MethodName::UsageRunOrgInsight => {
             let p: wire::RunOrgInsightParams = decode(method, params)?;
             reply(api::usage_run_org_insight(core, &p))
+        }
+        MethodName::UsageDraftOrgPlaybook => {
+            let p: wire::DraftOrgPlaybookParams = decode(method, params)?;
+            reply(api::usage_draft_org_playbook(core, &p))
         }
         MethodName::UsageListOrgInsights => {
             let p: wire::ListOrgInsightsParams = decode(method, params)?;

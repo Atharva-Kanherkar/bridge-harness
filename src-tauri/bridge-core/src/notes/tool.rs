@@ -678,7 +678,7 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
         };
     }
     if let Some(org_tool) = tool.strip_prefix(crate::org_tools::ROUTE_PREFIX) {
-        let (status, value) = org_call(core, access, org_tool, body);
+        let (status, value) = org_call(core, access, session_id, org_tool, body);
         return reply(status, value);
     }
     // An app that is off refuses its tools at once, even in a chat that
@@ -785,7 +785,7 @@ fn shared_page_call(core: &Arc<BridgeCore>, access: Access, session_id: &str, ac
 
 /// A `bridge-org` request (#1438): its listing or one of its tools, for the
 /// person's own top-level chats only.
-fn org_call(core: &Arc<BridgeCore>, access: Access, org_tool: &str, body: &[u8]) -> (u16, Value) {
+fn org_call(core: &Arc<BridgeCore>, access: Access, session_id: &str, org_tool: &str, body: &[u8]) -> (u16, Value) {
     if access != Access::Write {
         return (403, json!({"error": "only a top-level chat reads the organization's data"}));
     }
@@ -801,6 +801,9 @@ fn org_call(core: &Arc<BridgeCore>, access: Access, org_tool: &str, body: &[u8])
             Err(_) => return (400, json!({"error": "the request body must be a JSON object"})),
         }
     };
+    if org_tool == crate::playbooks::PROPOSE_TOOL {
+        return crate::playbooks::propose_from_chat(core, session_id, &args);
+    }
     crate::org_tools::run(core, org_tool, &args)
 }
 
@@ -942,7 +945,9 @@ mod tests {
         }
         let (status, listing) = listed("chat");
         assert_eq!(status, 200);
-        assert_eq!(listing["tools"], json!(crate::org_tools::TOOLS));
+        let mut tools = crate::org_tools::TOOLS.to_vec();
+        tools.push(crate::playbooks::PROPOSE_TOOL);
+        assert_eq!(listing["tools"], json!(tools));
         assert_eq!(listing["orgs"], json!([{"orgId": "org_0123456789abcdef0123456789abcdef", "name": "Acme", "role": "org_admin"}]));
         let (status, _) = serve_for(&core, "worker", "org/tools", b"");
         assert_eq!(status, 403, "a worker never reads the organization's data");

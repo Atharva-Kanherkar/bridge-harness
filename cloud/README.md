@@ -281,6 +281,9 @@ fails when code writes one that is not here):
 | `insight.settings` | An org admin changed the digest channels: their kinds, never a URL or signing secret |
 | `finding.acknowledge`, `finding.reopen` | An admin acknowledged a "Needs attention" finding, or opened it again: its id, rule, person and harness |
 | `finding.settings` | An org admin changed the "Needs attention" rules: the fields changed and every setting after |
+| `playbook.create`, `playbook.propose` | An admin wrote a playbook by hand, or a member proposed one: its id, kind, source, target, whether Required, and `via` (`web` or `chat`), never its text |
+| `playbook.keep`, `playbook.flag` | An admin kept a flagged playbook live; the store's daily measurement flagged one (no actor), with the reason (`hurt` or `unused`) and its verdict |
+| `playbook.publish`, `playbook.dismiss`, `playbook.withdraw`, `playbook.retire` | An admin of the target published (with which fields they edited), dismissed or retired a playbook, or its author withdrew their proposal: the same fields. Publishing a rule also leaves the owner store's `records.push` and, when Required, `record.lock` |
 | `telemetry.content_viewed` | Someone opened the text of one agent event (a prompt, reply or tool output); the target is the person whose work it is, the detail the session, event and kind |
 | `telemetry.content_searched` | Someone searched prompt text; the words, how many prompts matched, and the days searched |
 | `telemetry.exported` | An org owner exported agent data: which data (`events` or `rollups`), the days, the kinds, and whether text was included. Written before the first byte |
@@ -364,7 +367,7 @@ text fields are printable and not blank.
 
 **Store.** Tables `events`, `rollup_daily`, `rollup_team_daily`,
 `rollup_hourly`, `rollup_hourly_presence`, `rollup_tool_daily`,
-`rollup_quota_daily`, `quota_cap_hits`, `quota_latest` and `sessions`
+`rollup_outcome_daily`, `rollup_quota_daily`, `quota_cap_hits`, `quota_latest` and `sessions`
 (`SCHEMA`, additive only, pinned by a test), and `seats`, the seat ledger (below). `rollup_hourly` (#1429) and the
 three tables the People screens read (#1430: tool calls per day, the highest
 plan reading per day and window, and each 5-hour window that ran out) came
@@ -820,6 +823,96 @@ until an admin asks. A webhook gets `Bridge-Event: finding.opened` with
 | `PATCH /v1/organizations/{org_id}/telemetry/findings/{finding_id}` | `{status: "acknowledged" \| "open"}`, for org owners and admins, and a team admin for their people. 403 for the member it is about, 404 for anyone else, `409 finding_resolved` once over. Audit `finding.acknowledge`, `finding.reopen` |
 | `GET /v1/organizations/{org_id}/telemetry/findings/settings` | Org owners and admins: `{settings, defaults, ranges, channels}` |
 | `PUT /v1/organizations/{org_id}/telemetry/findings/settings` | Any of the settings; the rest stay. The rules run again at once, so the list that follows is by the new ones. Audit `finding.settings` |
+
+### Playbooks
+
+Shared rules and recommendations for a team or the whole organization (Team
+Dashboard 16). An admin of the target (an org owner or admin, or the team's
+admin) writes one by hand and publishes it, with no signal or evidence
+needed. Any member of a team proposes one for it; it waits as a candidate
+until an admin of that team publishes, edits and publishes, or dismisses it.
+Publishing a rule writes a `taste_rule` record (id = the playbook id, scope
+`account`, provenance `team_playbook`) on the team or organization owner, so
+it reaches every member's agents at their next sync; Required locks it, so no
+one below can override or hide it. Retiring unlocks and deletes the record.
+MCP setups and model defaults are recommendations only: no record. The
+organization's `collections_allowed` applies to publishing a rule. Kept in the
+organization's telemetry store, table `playbooks`.
+
+| Route | What |
+| --- | --- |
+| `GET /v1/organizations/{org_id}/playbooks?status` | `candidates` (default), `active`, `flagged` or `closed`. Org owners and admins see every one; a team admin those for the teams they admin; anyone else 404. `{status, playbooks, people, scope}` |
+| `POST /v1/organizations/{org_id}/playbooks` | An admin of `target_owner_id` writes one: `{kind, target_owner_id, title, text, rule_kind?, path_globs?, required?, reason?, primary_metric?, harness?, model?, evidence?, publish?, via?}`. `publish: true` publishes it at once. 403 `role_required` for someone who sees the target and cannot write it. Audit `playbook.create` (and `playbook.publish`) |
+| `POST /v1/organizations/{org_id}/playbooks/proposals` | Any member of the target team (or of the organization for an org-wide one) proposes one, same fields without `publish`. At most 5 open per person (`409 too_many_proposals`); evidence must be the proposer's own sessions. Audit `playbook.propose` |
+| `GET /v1/organizations/{org_id}/playbooks/mine` | Any member: `{proposals, active}`, their own proposals and the live playbooks of the organization, their teams and those teams' parents |
+| `GET /v1/organizations/{org_id}/playbooks/{playbook_id}` | Its author, or an admin of its target |
+| `POST /v1/organizations/{org_id}/playbooks/{playbook_id}:publish` | An admin of the target, with optional edits `{title, text, rule_kind, path_globs, required, primary_metric, comment, via}`. `409 playbook_closed` once decided, `409 playbook_duplicate` when the same kind, target and text is already open. Audit `playbook.publish` |
+| `POST /v1/organizations/{org_id}/playbooks/{playbook_id}:dismiss` | An admin of the target, `{comment?}` the author sees. Audit `playbook.dismiss` |
+| `POST /v1/organizations/{org_id}/playbooks/{playbook_id}:withdraw` | Its author, while a candidate. Audit `playbook.withdraw` |
+| `POST /v1/organizations/{org_id}/playbooks/{playbook_id}:retire` | An admin of the target, an active or flagged one. Audit `playbook.retire` |
+| `POST /v1/organizations/{org_id}/playbooks/{playbook_id}:keep` | An admin of the target keeps a flagged one live. Audit `playbook.keep` |
+| `GET /v1/organizations/{org_id}/playbooks/{playbook_id}/results` | An admin of the target: the before and after card the daily run stored (or one computed now), and `flag_reason` |
+| `GET /v1/organizations/{org_id}/playbooks/{playbook_id}/review` | An admin of the target: `reach` (sessions and people of the target in the last 28 days), `context` (this rule's tokens, the target's live rule tokens, the 2,000-token budget) and `conflicts` (live rules on the target or organization-wide with half or more of their words in common) |
+
+**Agent drafts** (`playbook-context.ts`, `playbook-proposal.ts`). An admin's
+Bridge drafts a rule with their own agent. It fetches a context for a target
+they may write for, runs one tool-less turn on it, and posts the proposal back.
+The context holds structured telemetry only: no prompt or tool output text, and
+people only as counts. Every string that came from a device or a person is
+stripped to a safe character set, quoted, and listed as `untrusted`. Findings
+and sample sessions carry `E` labels and the target's live rules `L` labels;
+the cloud keeps which id each stands for. A context is used by one draft,
+fetched and posted by the same person, and expires after 24 hours (table
+`playbook_contexts`, emptied with telemetry). The figures read from raw events
+are reused per target for 10 minutes (findings and rules are always read fresh),
+and dropped on any deletion, so a burst of fetches costs one scan.
+
+| Route | What |
+| --- | --- |
+| `GET /v1/organizations/{org_id}/playbooks/context?target&finding?` | An admin of `target`, else 404; `409 playbook_telemetry_off` at level 0; an unknown or closed `finding` 404. `{context_id, target_owner_id, target_kind, target_name, period, digest, evidence, live, untrusted, tools}`, no-store. The digest covers 28 days of the target's people by today's directory, within what the caller may see of telemetry: sessions and people, and from Activity (level 2) only, tool failures by tool, harness and error class (top 8), why turns failed, merged against closed unmerged sessions by repository (top 5) and sample sessions; open findings (the asked one first), live rules, and the last 10 declined proposals with the admin's reason. Live rules' titles, text and paths and declined reasons are untrusted like device strings. `tools` are the names a `tool_failure_rate` metric may use. The store reuses the figures for ten minutes per target, people and level. A context is kept 24 hours; the store's alarm removes it when it expires, and a person's deletion removes every context that may hold their data |
+| `POST /v1/organizations/{org_id}/playbooks/drafts` | The context's fetcher, still an admin of its target: `{context_id, harness, model, proposal}` (`playbook_proposal` v1). Checked again; `422 playbook_unsupported` with `kind` and `reason` (a `{none}` proposal is never posted); `404 playbook_context_not_found` when the context is gone, expired or someone else's, its target is no longer theirs, it was built at a higher level or over people the caller no longer sees, or a finding or session it cites is gone. A candidate with `source: "agent"`, the harness and model, an evidence snapshot `[{label, kind, id, text}]` and `replaces_suggested`. Audit `playbook.draft` with `via: "chat"` |
+
+`:publish` also takes `replaces`, a live playbook on the same target: it is
+retired once the new one is live (audit `playbook.retire` with
+`replaced_by`). Anything else is `409 replaces_invalid`, and nothing is
+published.
+
+**Measurement** (`playbook-measure.ts`). Once a day at 04:00 UTC, while
+anything is live, the store measures up to 50 live playbooks: never measured
+first, then the longest since measured, so every one is measured within a few
+days.
+
+- **Adherence:** of the target's sessions since publishing (and since the
+  oldest event retention left), those sent at Activity or above could report a
+  delivery; adherence is the share of those whose own session got the rule
+  (`rule.delivered`, matched by person, session, owner and record). Under 30
+  such sessions it is `unknown`: no adoption claim and no unused flag.
+- **Verdict:** a difference in differences of the primary metric (lower is
+  better) between the target's people and everyone else, 28 days before
+  against 28 after. The after window grows to 56 days while 28 are short of
+  data. Failed turns and decided approvals are read from
+  `rollup_outcome_daily`, which retention leaves, so a verdict does not change
+  as the before window's events expire. A rate's interval adds one success and
+  one failure to each window (Agresti and Caffo), so a rate of 0 or 1 still has
+  a spread.
+  - Under 30 sessions or 5 people on either side, under 30 calls, turns or
+    approvals in a window, no comparison group, no metric, adherence under 30%
+    or unknown, or a failed placebo over the two windows before publishing:
+    `not_enough_data` with the reason and no estimate.
+  - Otherwise the 95% interval says `likely_helped`, `likely_hurt` or
+    `no_detectable_change`.
+- **Flagging:** an active playbook is flagged (audit `playbook.flag`, written
+  by the store) when it likely hurt, or when a rule reached none of at least 30
+  sessions that could report it, 14 days after publishing. Nothing is ever
+  retired automatically.
+- **Erasing:** an erase or a person's deletion drops every stored card; the
+  next read computes it afresh from what is left.
+
+**Review.** `GET .../playbooks/:id/review` also sums the desktop's team
+section without this rule (`section.bytes`): the heading and each live rule's
+line as the desktop writes it, owner name and paths included, in UTF-8 bytes
+against its 2,000-byte cap. Past the cap the desktop leaves a rule out of
+every chat, and the console says so.
 
 ### Insights and the weekly digest
 

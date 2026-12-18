@@ -191,6 +191,7 @@ mod fake;
 mod memory;
 mod workflows;
 mod org;
+mod playbooks;
 mod mirror;
 mod share_latest;
 mod shared;

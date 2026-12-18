@@ -20,8 +20,8 @@ use crate::shared_capabilities::{self, SharedAgent};
 use crate::BridgeError;
 
 use super::event::{
-    parse_time, wire_harness, wire_id, Account, Approval, BillingMode, Cost, Event, Failure, Kind, Origin, PullRequest, Quota, Tokens,
-    Tool,
+    parse_time, wire_harness, wire_id, Account, Approval, BillingMode, Cost, DeliveredRule, Event, Failure, Kind, Origin, PullRequest,
+    Quota, Tokens, Tool, MAX_DELIVERED_RULES,
 };
 use super::filter::{admits, clean_text, Paths};
 use super::outbox::Built;
@@ -1226,6 +1226,85 @@ pub(crate) fn pull_requests(reader: &Connection, pass: &Pass<'_>, sessions: &mut
         let mut built = usage(Kind::PrLinked, &key, at);
         with_session(&mut built.event, &session_id, &facts);
         built.event.pr = Some(PullRequest { repo, number, state });
+        batch.events.push(built);
+    }
+    Ok(batch)
+}
+
+/// `rule.delivered` for each memory packet that carried rules the person's
+/// organization or teams set (playbooks, Team Dashboard 16): which rules
+/// reached which session, by id. It is what a playbook's adherence is measured
+/// from; the packet's text never leaves the Mac.
+/// The organization's own team and organization owners, as the signed-in
+/// person's directory lists them now: an owner they have left is not one.
+fn owners_of(reader: &Connection, org_id: Option<&str>) -> Result<std::collections::HashSet<String>, BridgeError> {
+    let Some(org_id) = org_id else { return Ok(std::collections::HashSet::new()) };
+    let Some(user) = crate::bridge_account::stored_user(reader)? else { return Ok(std::collections::HashSet::new()) };
+    Ok(crate::cloud_sync::store::list_owners(reader, &user.id)?
+        .into_iter()
+        .filter(|owner| owner.kind != "person" && owner.org_id.as_deref() == Some(org_id))
+        .map(|owner| owner.owner_id)
+        .collect())
+}
+
+pub(crate) fn rule_deliveries(reader: &Connection, pass: &Pass<'_>, sessions: &mut Sessions, cursor: Option<&str>) -> Result<Batch, BridgeError> {
+    let end = || -> Result<Option<(String, i64)>, BridgeError> {
+        Ok(reader
+            .query_row(
+                "SELECT created_at, rowid FROM memory_retrieval_audits WHERE team_rules IS NOT NULL
+                 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    };
+    let Some((after_time, after_rowid)) = pair_position(cursor) else {
+        let (time, rowid) = end()?.unwrap_or_default();
+        return Ok(Batch::start(pair(&time, rowid)));
+    };
+    if pass.telemetry.level < Kind::RuleDelivered.level() {
+        let (time, rowid) = end()?.unwrap_or((after_time, after_rowid));
+        return Ok(Batch::start(pair(&time, rowid)));
+    }
+    let mut statement = reader.prepare_cached(
+        "SELECT rowid, id, recipient_session_id, team_rules, created_at FROM memory_retrieval_audits
+         WHERE team_rules IS NOT NULL AND (created_at, rowid) > (?1, ?2) ORDER BY created_at, rowid LIMIT ?3",
+    )?;
+    let rows: Vec<(i64, String, String, String, String)> = statement
+        .query_map(params![after_time, after_rowid, BATCH_ROWS], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let more = i64::try_from(rows.len()).unwrap_or(0) >= BATCH_ROWS;
+    let mut batch = Batch { position: pair(&after_time, after_rowid), events: Vec::new(), more };
+    let ours = owners_of(reader, pass.telemetry.org_id.as_deref())?;
+    for (rowid, audit_id, session_id, team_rules, created) in rows {
+        batch.position = pair(&created, rowid);
+        let Some(at) = after_since(pass, parse_time(&created)) else { continue };
+        let Some(facts) = sessions.person_facts(reader, &session_id)? else { continue };
+        if facts.harness.is_none() || !admits(pass.telemetry, Kind::RuleDelivered, facts.repo.as_deref()) {
+            continue;
+        }
+        let rules: Vec<DeliveredRule> = serde_json::from_str::<Vec<Value>>(&team_rules)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|item| {
+                Some(DeliveredRule {
+                    owner_id: item.get("owner_id")?.as_str()?.to_owned(),
+                    record_id: item.get("record_id")?.as_str()?.to_owned(),
+                })
+            })
+            // Only this organization's rules go to its collector: a person
+            // in a second organization gets that one's rules in the same packet.
+            .filter(|rule| ours.contains(&rule.owner_id))
+            .take(MAX_DELIVERED_RULES)
+            .collect();
+        if rules.is_empty() {
+            continue;
+        }
+        let mut built = usage(Kind::RuleDelivered, &audit_id, at);
+        with_session(&mut built.event, &session_id, &facts);
+        built.event.rules = Some(rules);
         batch.events.push(built);
     }
     Ok(batch)

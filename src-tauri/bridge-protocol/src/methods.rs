@@ -420,6 +420,7 @@ methods![
     (UsageInsights, "usage", "insights"),
     (UsageRunOrgInsight, "usage", "run_org_insight"),
     (UsageListOrgInsights, "usage", "list_org_insights"),
+    (UsageDraftOrgPlaybook, "usage", "draft_org_playbook"),
     (UsageRecordPresence, "usage", "record_presence"),
     (UsageScreenTime, "usage", "screen_time"),
     // menu-bar meter (CodexBar port)
@@ -482,6 +483,10 @@ methods![
     (ListCloudOwners, "sync", "list_cloud_owners"),
     (LeaveCloudOwner, "sync", "leave_cloud_owner"),
     (ShareTasteRule, "sync", "share_taste_rule"),
+    (ProposePlaybook, "sync", "propose_playbook"),
+    (ListMyPlaybooks, "sync", "list_my_playbooks"),
+    (ListPlaybookDrafts, "sync", "list_playbook_drafts"),
+    (ResolvePlaybookDraft, "sync", "resolve_playbook_draft"),
     // companion — a paired iPhone; no method carries a token or a push token
     (ListCompanions, "companion", "list_companions"),
     (BeginCompanionPairing, "companion", "begin_companion_pairing"),

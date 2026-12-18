@@ -548,19 +548,27 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `memory/clean_up`, `memory/get_topics`, and `sorted` and `topics` on a
 /// dream's tally. Additive: a 1.114 client still pairs and never calls them; a
 /// 1.114 daemon refuses a 1.115 client.
-/// **1.116 runs HTML blocks with state** (artifacts A9):
+/// **1.116 lets a person propose a team playbook (#1440)**:
+/// `sync/propose_playbook`, `sync/list_my_playbooks`,
+/// `sync/list_playbook_drafts` and `sync/resolve_playbook_draft`. Additive: a
+/// 1.115 client still pairs and never calls them; a 1.115 daemon refuses a
+/// 1.116 client.
+/// **1.117 lets an admin draft a team playbook with an agent (#1440)**:
+/// `usage/draft_org_playbook`. Additive: a 1.116 client still pairs and never
+/// calls it; a 1.116 daemon refuses a 1.117 client.
+/// **1.118 runs HTML blocks with state** (artifacts A9):
 /// `artifacts/get_artifact_storage`, `set_artifact_storage`,
 /// `delete_artifact_storage` and `list_artifact_storage`, the
 /// `storage_conflict` error detail, and the `storage_keys`, `storage_bytes`
-/// and `personal_bytes` quotas. Additive: a 1.115 client still pairs and never
-/// calls them; a 1.115 daemon refuses a 1.116 client.
+/// and `personal_bytes` quotas. Additive: a 1.117 client still pairs and never
+/// calls them; a 1.117 daemon refuses a 1.118 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: BLOCK_STORAGE_MINOR,
 };
 
 /// The minor that added interactive blocks' storage.
-pub const BLOCK_STORAGE_MINOR: u32 = 116;
+pub const BLOCK_STORAGE_MINOR: u32 = 118;
 
 /// The minor that added memory clean-up suggestions and topics.
 pub const MEMORY_TOPICS_MINOR: u32 = 115;
@@ -579,6 +587,12 @@ pub const CONNECT_HISTORY_MINOR: u32 = 111;
 
 /// The first minor with the tool calls display preference.
 pub const TOOL_CALLS_IN_CHAT_MINOR: u32 = 110;
+
+/// The minor that adds proposing team playbooks. See [`PROTOCOL_VERSION`].
+pub const PLAYBOOK_PROPOSALS_MINOR: u32 = 116;
+
+/// The minor that adds drafting team playbooks with an agent. See [`PROTOCOL_VERSION`].
+pub const PLAYBOOK_DRAFTS_MINOR: u32 = 117;
 
 /// The first minor where the person stops a background process.
 pub const BACKGROUND_STOP_MINOR: u32 = 108;
@@ -1965,6 +1979,39 @@ mod tests {
     }
 
     #[test]
+    fn playbook_drafts_are_additive_over_1_116() {
+        let before = ProtocolVersion { major: 1, minor: PLAYBOOK_PROPOSALS_MINOR };
+        let drafts = ProtocolVersion { major: 1, minor: PLAYBOOK_DRAFTS_MINOR };
+        assert_eq!(PLAYBOOK_DRAFTS_MINOR, PLAYBOOK_PROPOSALS_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(drafts));
+        assert!(drafts.accepts(before), "a 1.116 client never drafts playbooks");
+        assert!(!before.accepts(drafts), "a 1.117 client drafts playbooks");
+        assert!(MethodName::parse("usage/draft_org_playbook").is_some());
+        let params: crate::messages::DraftOrgPlaybookParams =
+            serde_json::from_value(serde_json::json!({ "orgId": "org_1", "targetOwnerId": "own_team", "findingId": "fnd_1" })).unwrap();
+        assert_eq!(params.finding_id.as_deref(), Some("fnd_1"));
+        assert_eq!(serde_json::to_value(&params).unwrap()["targetOwnerId"], "own_team");
+        let bare: crate::messages::DraftOrgPlaybookParams = serde_json::from_value(serde_json::json!({ "orgId": "org_1", "targetOwnerId": "own_team" })).unwrap();
+        assert_eq!(bare.finding_id, None);
+        assert!(serde_json::from_value::<crate::messages::DraftOrgPlaybookParams>(serde_json::json!({ "orgId": "o", "targetOwnerId": "t", "extra": 1 })).is_err());
+        let nothing = crate::messages::UsageDraftOrgPlaybookResult { status: crate::messages::OrgPlaybookDraftStatus::Nothing, playbook: None, detail: Some("quiet".into()) };
+        assert_eq!(serde_json::to_value(&nothing).unwrap(), serde_json::json!({ "status": "nothing", "detail": "quiet" }));
+    }
+
+    #[test]
+    fn playbook_proposals_are_additive_over_1_115() {
+        let before = ProtocolVersion { major: 1, minor: MEMORY_TOPICS_MINOR };
+        let proposals = ProtocolVersion { major: 1, minor: PLAYBOOK_PROPOSALS_MINOR };
+        assert_eq!(PLAYBOOK_PROPOSALS_MINOR, MEMORY_TOPICS_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(proposals));
+        assert!(proposals.accepts(before), "a 1.115 client never calls the playbook methods");
+        assert!(!before.accepts(proposals), "a 1.116 client proposes playbooks");
+        for method in ["sync/propose_playbook", "sync/list_my_playbooks", "sync/list_playbook_drafts", "sync/resolve_playbook_draft"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
     fn bench_is_additive_over_1_111() {
         let before = ProtocolVersion { major: 1, minor: CONNECT_HISTORY_MINOR };
         let bench = ProtocolVersion { major: 1, minor: BENCH_MINOR };
@@ -1994,13 +2041,13 @@ mod tests {
     }
 
     #[test]
-    fn block_storage_is_additive_over_1_115() {
-        let before = ProtocolVersion { major: 1, minor: MEMORY_TOPICS_MINOR };
+    fn block_storage_is_additive_over_1_117() {
+        let before = ProtocolVersion { major: 1, minor: PLAYBOOK_DRAFTS_MINOR };
         let storage = ProtocolVersion { major: 1, minor: BLOCK_STORAGE_MINOR };
-        assert_eq!(BLOCK_STORAGE_MINOR, MEMORY_TOPICS_MINOR + 1);
+        assert_eq!(BLOCK_STORAGE_MINOR, PLAYBOOK_DRAFTS_MINOR + 1);
         assert_eq!(PROTOCOL_VERSION, storage);
-        assert!(storage.accepts(before), "a 1.115 client never calls the block storage methods");
-        assert!(!before.accepts(storage), "a 1.116 client calls artifacts/get_artifact_storage");
+        assert!(storage.accepts(before), "a 1.117 client never calls the block storage methods");
+        assert!(!before.accepts(storage), "a 1.118 client calls artifacts/get_artifact_storage");
         for method in [
             "artifacts/get_artifact_storage",
             "artifacts/set_artifact_storage",
