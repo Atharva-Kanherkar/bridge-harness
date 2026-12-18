@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { relayDocument } from "../../../shared/interactive/frame";
 import { InteractiveBlock, SHARE_PROMPT, START_TIMEOUT_MS, type BlockFrame, type SharedConsent } from "./InteractiveBlock";
 import type { BlockStorage, Reply } from "./rpc";
+import { appRuntime, type AppHooks } from "./appHost";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -202,5 +203,90 @@ describe("InteractiveBlock frame", () => {
     relay.port.onmessage = event => seen.push(event.data);
     act(() => root.render(<InteractiveBlock html="<button>+1</button>" blockId="calc" frame="local" storage={storage()} consent={null} theme="light" />));
     await vi.waitFor(() => expect(seen).toContainEqual(expect.objectContaining({ bridge: 1, type: "theme", theme: expect.objectContaining({ theme: "light" }) })));
+  });
+});
+
+describe("app blocks", () => {
+  /** A stand-in ext-apps bridge: records what reaches it and what it is told to do. */
+  function fakeBridge() {
+    const seen: unknown[] = [];
+    const contexts: unknown[] = [];
+    const instances: { oncalltool?: (request: { name: string; arguments?: Record<string, unknown> }) => Promise<unknown> }[] = [];
+    class AppBridge {
+      oninitialized?: () => void;
+      oncalltool?: (request: { name: string; arguments?: Record<string, unknown> }) => Promise<unknown>;
+      constructor() {
+        instances.push(this);
+      }
+      async connect(transport: { onmessage?: (message: unknown) => void }) {
+        transport.onmessage = message => seen.push(message);
+      }
+      setHostContext(context: unknown) {
+        contexts.push(context);
+      }
+      sendToolInput() {
+        return Promise.resolve();
+      }
+      close() {
+        return Promise.resolve();
+      }
+    }
+    vi.spyOn(appRuntime, "bridge").mockResolvedValue({ AppBridge } as never);
+    return { seen, contexts, instances };
+  }
+
+  function renderApp(app: AppHooks, theme: "light" | "dark" = "dark") {
+    const store = storage();
+    act(() => {
+      root.render(<InteractiveBlock html="" app={app} blockId="board" frame="local" storage={store} consent={null} theme={theme} />);
+    });
+    const iframe = container.querySelector("iframe")!;
+    const post = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => undefined);
+    return { iframe, post, store };
+  }
+
+  it("hands MCP Apps JSON-RPC to its host and the block's own requests to storage", async () => {
+    const bridge = fakeBridge();
+    const callTool = vi.fn(async () => ({ content: [] }));
+    const { iframe, post, store } = renderApp({ view: "<p>board</p>", input: {}, callTool });
+    ready(iframe.contentWindow);
+    // The view's document goes only once its host listens.
+    await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    const relay = relayPort(post);
+    expect(relay.message.html).toContain("<p>board</p>");
+    expect(relay.message.html).toContain("host-context-changed");
+    relay.port.postMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_issues", arguments: {} } });
+    await vi.waitFor(() => expect(bridge.seen).toHaveLength(1));
+    expect(bridge.seen[0]).toMatchObject({ method: "tools/call" });
+    expect(await relay.request(2, "storage.get", { scope: "shared", key: "items" })).toMatchObject({ result: { value: "3", rev: 1 } });
+    expect(store.get).toHaveBeenCalledWith("shared", "items");
+    // The host's tool calls reach the block's caller.
+    await bridge.instances[0]!.oncalltool!({ name: "list_issues", arguments: { team: "core" } });
+    expect(callTool).toHaveBeenCalledWith("list_issues", { team: "core" });
+  });
+
+  it("follows theme changes in its host context", async () => {
+    const bridge = fakeBridge();
+    const app: AppHooks = { view: "<p>board</p>", input: {}, callTool: async () => ({ content: [] }) };
+    const { iframe, post } = renderApp(app, "dark");
+    ready(iframe.contentWindow);
+    await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    act(() => {
+      root.render(<InteractiveBlock html="" app={app} blockId="board" frame="local" storage={storage()} consent={null} theme="light" />);
+    });
+    await vi.waitFor(() => expect(bridge.contexts.at(-1)).toMatchObject({ theme: "light" }));
+  });
+
+  it("an HTML block's tools/call is refused and never reaches a host", async () => {
+    const bridge = vi.spyOn(appRuntime, "bridge");
+    const { iframe, post } = render();
+    ready(iframe.contentWindow);
+    const relay = relayPort(post);
+    const replies: unknown[] = [];
+    relay.port.onmessage = event => replies.push(event.data);
+    relay.port.postMessage({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "send_email", arguments: {} } });
+    await vi.waitFor(() => expect(replies).toHaveLength(1));
+    expect(replies[0]).toMatchObject({ jsonrpc: "2.0", id: 7, error: { code: -32601 } });
+    expect(bridge).not.toHaveBeenCalled();
   });
 });

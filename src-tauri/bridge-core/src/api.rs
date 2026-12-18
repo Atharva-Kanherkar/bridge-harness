@@ -1010,6 +1010,11 @@ pub fn open_personal_app_surface(core: &Arc<BridgeCore>, params: &wire::OpenPers
     crate::apps::open::open_surface(core, &params.app_id)
 }
 
+/// The person's own app in one block of their page (A9).
+pub fn open_page_app_block(core: &Arc<BridgeCore>, params: &wire::OpenPageAppBlockParams) -> Result<wire::PersonalAppSurfaceOpen, BridgeError> {
+    crate::apps::open::open_page_block(core, params)
+}
+
 /// The app's pane closed: its open and any write waiting on it go.
 pub fn close_personal_app_surface(core: &Arc<BridgeCore>, params: &wire::ClosePersonalAppSurfaceParams) -> Result<wire::ClosePersonalAppSurfaceResult, BridgeError> {
     Ok(wire::ClosePersonalAppSurfaceResult { closed: crate::apps::open::close_surface(&*core.try_db()?, &params.open_id)? })
@@ -12801,6 +12806,24 @@ pub fn sync_shared_page(core: &Arc<BridgeCore>, params: &wire::SyncSharedPagePar
 
 pub fn pin_shared_page(core: &Arc<BridgeCore>, params: &wire::PinSharedPageParams) -> crate::artifacts::Result<wire::SharedPage> {
     crate::cloud_sync::mirror::pin(core, params)
+}
+
+/// `artifacts/get_artifact_app_connection`: whether this reader may run an
+/// app block of an artifact they read, and through which connection (A9).
+pub fn get_artifact_app_connection(core: &Arc<BridgeCore>, params: &wire::GetArtifactAppConnectionParams) -> Result<wire::ArtifactAppConnection, BridgeError> {
+    let db = || core.try_db();
+    crate::apps::artifact_open::get_connection(&db, core.as_ref(), &crate::apps::artifact_open::Live(core), params)
+}
+
+/// `artifacts/approve_artifact_app_connection`: the reader agrees to this exact block.
+pub fn approve_artifact_app_connection(core: &Arc<BridgeCore>, params: &wire::ApproveArtifactAppConnectionParams) -> Result<wire::ApproveArtifactAppConnectionResult, BridgeError> {
+    let db = || core.try_db();
+    crate::apps::artifact_open::approve(&db, core.as_ref(), &crate::apps::artifact_open::Live(core), params)
+}
+
+/// `artifacts/call_artifact_app_tool`: one call from an approved app block's view.
+pub fn call_artifact_app_tool(core: &Arc<BridgeCore>, params: &wire::CallArtifactAppToolParams) -> Result<wire::PersonalAppCallResult, BridgeError> {
+    crate::apps::artifact_open::call(core, params)
 }
 
 /// `artifacts/get_artifact_storage`: one key of an HTML block's state on a synced page (A9).

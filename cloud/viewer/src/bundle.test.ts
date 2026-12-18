@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isBundle, sharedSnapshotOf, splitPieces, type Bundle } from "./bundle";
+import { bundleApp, isBundle, sharedSnapshotOf, splitPieces, type Bundle } from "./bundle";
 
 const fence = (lang: string, body: string, marker = "```") => `${marker}${lang}\n${body}\n${marker}`;
 
@@ -75,10 +75,21 @@ describe("isBundle", () => {
 });
 
 describe("interactive blocks", () => {
-  it("runs html blocks only when asked, and keeps app blocks a notice", () => {
-    const markdown = "```html id=calc\n<b></b>\n```\n\n```app\n{}\n```\n";
-    expect(splitPieces(markdown)).toEqual([{ kind: "notice", block: "html" }, { kind: "notice", block: "app" }]);
-    expect(splitPieces(markdown, true)).toEqual([{ kind: "html", blockId: "calc", html: "<b></b>" }, { kind: "notice", block: "app" }]);
+  it("runs html and app blocks only when asked, and keeps an app fence that names no app as code", () => {
+    const markdown = '```html id=calc\n<b></b>\n```\n\n```app\n{"app":"triage"}\n```\n\n```app\n{}\n```\n';
+    expect(splitPieces(markdown)).toEqual([{ kind: "notice", block: "html" }, { kind: "notice", block: "app" }, { kind: "notice", block: "app" }]);
+    const pieces = splitPieces(markdown, true);
+    expect(pieces.slice(0, 2)).toEqual([{ kind: "html", blockId: "calc", html: "<b></b>" }, { kind: "app", blockId: "app-1", appId: "triage", snapshot: false }]);
+    expect(pieces[2]).toMatchObject({ kind: "markdown" });
+  });
+
+  it("reads an app block only when it has the shape of one", () => {
+    const app = { blockId: "board", appId: "triage", version: 1, blockContentHash: "h", name: "Triage", intent: "Sort", server: "linear", reads: ["list"], writes: [], viewHtml: "<p></p>" };
+    const base: Bundle = { schema: 1, title: "", markdown: "", features: [], databases: [], apps: [app], images: [] };
+    expect(bundleApp(base, "board")).toEqual(app);
+    expect(bundleApp(base, "other")).toBeNull();
+    expect(bundleApp({ ...base, apps: [{ ...app, reads: "list" } as never] }, "board")).toBeNull();
+    expect(bundleApp({ ...base, apps: [{ ...app, snapshot: { at: 1, calls: [] } } as never] }, "board")?.snapshot).toBeUndefined();
   });
 
   it("keeps only text values of the published shared state", () => {

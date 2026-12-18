@@ -366,6 +366,30 @@ fn open_personal_app_surface(app_id: String, state: State<'_, Arc<BridgeCore>>) 
 }
 
 #[tauri::command(async)]
+fn open_page_app_block(page_id: String, block_id: String, app_id: String, snapshot: bool, state: State<'_, Arc<BridgeCore>>) -> impl std::future::Future<Output = Result<wire::PersonalAppSurfaceOpen, BridgeError>> {
+    let core = state.inner().clone();
+    blocking("open an app block", move || api::open_page_app_block(&core, &wire::OpenPageAppBlockParams { page_id, block_id, app_id, snapshot }))
+}
+
+#[tauri::command(async)]
+fn get_artifact_app_connection(artifact_id: String, block_id: String, block_content_hash: String, ask: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> impl std::future::Future<Output = Result<wire::ArtifactAppConnection, BridgeError>> {
+    let core = state.inner().clone();
+    blocking("check an app block's connection", move || api::get_artifact_app_connection(&core, &wire::GetArtifactAppConnectionParams { artifact_id, block_id, block_content_hash, ask }))
+}
+
+#[tauri::command(async)]
+fn approve_artifact_app_connection(artifact_id: String, block_id: String, block_content_hash: String, connection: wire::PersonalAppConnection, state: State<'_, Arc<BridgeCore>>) -> impl std::future::Future<Output = Result<wire::ApproveArtifactAppConnectionResult, BridgeError>> {
+    let core = state.inner().clone();
+    blocking("approve an app block", move || api::approve_artifact_app_connection(&core, &wire::ApproveArtifactAppConnectionParams { artifact_id, block_id, block_content_hash, connection }))
+}
+
+#[tauri::command(async)]
+fn call_artifact_app_tool(open_id: String, block_content_hash: String, tool: String, arguments: serde_json::Value, approval_token: Option<String>, state: State<'_, Arc<BridgeCore>>) -> impl std::future::Future<Output = Result<wire::PersonalAppCallResult, BridgeError>> {
+    let core = state.inner().clone();
+    blocking("call an app block tool", move || api::call_artifact_app_tool(&core, &wire::CallArtifactAppToolParams { open_id, block_content_hash, tool, arguments, approval_token }))
+}
+
+#[tauri::command(async)]
 fn close_personal_app_surface(open_id: String, state: State<'_, Arc<BridgeCore>>) -> impl std::future::Future<Output = Result<wire::ClosePersonalAppSurfaceResult, BridgeError>> {
     let core = state.inner().clone();
     blocking("close a personal app", move || api::close_personal_app_surface(&core, &wire::ClosePersonalAppSurfaceParams { open_id }))
@@ -5548,6 +5572,7 @@ pub fn run() -> i32 {
             lock_personal_app,
             delete_personal_app,
             open_personal_app_surface,
+            open_page_app_block,
             close_personal_app_surface,
             initiative_create,
             initiative_list,
@@ -5814,6 +5839,9 @@ pub fn run() -> i32 {
             set_artifact_storage,
             delete_artifact_storage,
             list_artifact_storage,
+            get_artifact_app_connection,
+            approve_artifact_app_connection,
+            call_artifact_app_tool,
             remove_shared_page,
             copy_shared_page,
             get_agent_artifact_change,

@@ -566,10 +566,19 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `devices/open_device`, `devices/shut_down_device` and the
 /// `allowDeviceTools` app preference. Additive: a 1.118 client still pairs and
 /// never calls them; a 1.118 daemon refuses a 1.119 client.
+/// **1.120 runs personal-app blocks in pages** (artifacts A9):
+/// `apps/open_page_app_block`, `artifacts/get_artifact_app_connection`,
+/// `artifacts/approve_artifact_app_connection`,
+/// `artifacts/call_artifact_app_tool`, and `ArtifactReading.apps`. Additive:
+/// a 1.119 client still pairs, never calls them and ignores the field; a
+/// 1.119 daemon refuses a 1.120 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: DEVICES_MINOR,
+    minor: APP_BLOCKS_MINOR,
 };
+
+/// The minor that added personal-app blocks in pages.
+pub const APP_BLOCKS_MINOR: u32 = 120;
 
 /// The minor that added interactive blocks' storage.
 pub const BLOCK_STORAGE_MINOR: u32 = 118;
@@ -2023,7 +2032,7 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: BLOCK_STORAGE_MINOR };
         let devices = ProtocolVersion { major: 1, minor: DEVICES_MINOR };
         assert_eq!(DEVICES_MINOR, BLOCK_STORAGE_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, devices);
+        assert!(PROTOCOL_VERSION.accepts(devices));
         assert!(devices.accepts(before), "a 1.118 client never calls the device methods");
         assert!(!before.accepts(devices), "a 1.119 client calls methods a 1.118 daemon does not have");
     }
@@ -2070,6 +2079,24 @@ mod tests {
             "artifacts/set_artifact_storage",
             "artifacts/delete_artifact_storage",
             "artifacts/list_artifact_storage",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn app_blocks_are_additive_over_1_119() {
+        let before = ProtocolVersion { major: 1, minor: DEVICES_MINOR };
+        let apps = ProtocolVersion { major: 1, minor: APP_BLOCKS_MINOR };
+        assert_eq!(APP_BLOCKS_MINOR, DEVICES_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, apps);
+        assert!(apps.accepts(before), "a 1.119 client never calls the app block methods");
+        assert!(!before.accepts(apps), "a 1.120 client calls artifacts/get_artifact_app_connection");
+        for method in [
+            "apps/open_page_app_block",
+            "artifacts/get_artifact_app_connection",
+            "artifacts/approve_artifact_app_connection",
+            "artifacts/call_artifact_app_tool",
         ] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }

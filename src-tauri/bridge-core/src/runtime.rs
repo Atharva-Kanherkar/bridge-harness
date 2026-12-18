@@ -1027,6 +1027,7 @@ impl BridgeCore {
         // An app pane lives only as long as the window that drew it; none
         // survives a restart, and nor does a write waiting in one.
         crate::apps::open::remove_surfaces(&connection, None)?;
+        crate::apps::artifact_open::remove_opens(&connection)?;
         session_supervisor::SessionSupervisor::reconcile_workspace_statuses(&connection)?;
         // An Auto run still `running` belonged to a process that is gone. A
         // fresh boot drives no adapter and no sandbox run yet, so none is live.

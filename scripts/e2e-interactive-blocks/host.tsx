@@ -6,6 +6,8 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { InteractiveBlock } from "@/components/interactive/InteractiveBlock";
 import { publicStorage } from "@/components/interactive/stores";
+import { AppBlockView } from "@/components/interactive/AppBlock";
+import { snapshotCaller } from "@/components/interactive/appHost";
 import type { BlockStorage } from "@/components/interactive/rpc";
 
 declare global {
@@ -84,6 +86,39 @@ const COUNTER = `<!doctype html><button id="plus">+1</button> <span id="count">0
 })();
 <\/script>`;
 
+/**
+ * An MCP Apps view as a published app block runs it on the web: the kept
+ * read answers, a read with other arguments and a write are refused, and
+ * it still has block storage and no way out.
+ */
+const APP_VIEW = `<!doctype html><html><body><p id="status">starting</p><ul id="issues"></ul>
+<script>
+const EVIL = ${JSON.stringify(evil)};
+let next = 0; const pending = new Map(); let input = null;
+const call = (method, params) => new Promise((resolve, reject) => { const id = ++next; pending.set(id, { resolve, reject }); parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*"); });
+addEventListener("message", event => { const msg = event.data; if (!msg || msg.jsonrpc !== "2.0") return;
+  if (msg.id !== undefined && pending.has(msg.id) && !msg.method) { const { resolve, reject } = pending.get(msg.id); pending.delete(msg.id); msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result); }
+  if (msg.method === "ui/notifications/tool-input") input = msg.params.arguments; });
+const outcome = async attempt => { try { const result = await attempt(); return "ok:" + (result.content || []).map(part => part.text).join("|"); } catch (error) { return "error:" + error.message; } }; // raw-error: the view's own report of the host's refusal code
+(async () => {
+  const init = await call("ui/initialize", { appInfo: { name: "e2e-app", version: "1" }, appCapabilities: {}, protocolVersion: "2026-01-26" });
+  parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }, "*");
+  const report = { theme: init.hostContext && init.hostContext.theme };
+  report.kept = await outcome(() => call("tools/call", { name: "list_issues", arguments: {} }));
+  report.otherArgs = await outcome(() => call("tools/call", { name: "list_issues", arguments: { team: "ops" } }));
+  report.write = await outcome(() => call("tools/call", { name: "create_issue", arguments: { title: "x" } }));
+  try { await fetch(EVIL + "/app-fetch"); report.fetch = "reached"; } catch { report.fetch = "blocked"; }
+  await new Promise(resolve => setTimeout(resolve, 200));
+  report.input = input;
+  document.getElementById("issues").innerHTML = report.kept.slice(3).split("|").map(text => "<li>" + text + "</li>").join("");
+  document.getElementById("status").textContent = "done";
+  await bridge.storage.set("personal", "app-report", JSON.stringify(report));
+})();
+<\/script></body></html>`;
+
+const APP_INFO = { name: "Open issues", server: "linear", reads: ["list_issues"], writes: ["create_issue"] };
+const appCaller = snapshotCaller([{ tool: "list_issues", arguments: {}, result: { content: [{ type: "text", text: "ENG-1 Fix login" }, { type: "text", text: "ENG-2 Ship blocks" }] } }]);
+
 const snapshot = { counter: { count: "5" } };
 
 function Host() {
@@ -94,6 +129,7 @@ function Host() {
       <button id="toggle-theme" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>Theme: {theme}</button>
       <InteractiveBlock html={HOSTILE} blockId="hostile" frame={{ origin: sandbox }} storage={logged("hostile", publicStorage("e2e", "hostile", snapshot))} consent={null} theme="light" />
       <InteractiveBlock html={COUNTER} blockId="counter" frame={{ origin: sandbox }} storage={logged("counter", publicStorage("e2e", "counter", snapshot))} consent={null} theme={theme} />
+      <AppBlockView info={APP_INFO} view={APP_VIEW} blockId="issues" frame={{ origin: sandbox }} storage={logged("issues", publicStorage("e2e", "issues", snapshot))} consent={null} theme={theme} callTool={appCaller} snapshotAt="2026-12-18T09:30:00Z" />
     </main>
   );
 }

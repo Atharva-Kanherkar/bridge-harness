@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import vectors from "../testing/fixtures/html-block-ids.json";
-import { htmlBlockId, splitBundlePieces, type BundlePiece } from "./artifactBundle";
+import { appFenceBody, htmlBlockId, splitBundlePieces, type BundlePiece } from "./artifactBundle";
+
+function appPieces(pieces: BundlePiece[]): Extract<BundlePiece, { kind: "app" }>[] {
+  return pieces.flatMap(piece => (piece.kind === "app" ? [piece] : piece.kind === "toggle" ? appPieces(piece.pieces) : []));
+}
 
 function htmlPieces(pieces: BundlePiece[]): Extract<BundlePiece, { kind: "html" }>[] {
   return pieces.flatMap(piece => (piece.kind === "html" ? [piece] : piece.kind === "toggle" ? htmlPieces(piece.pieces) : []));
@@ -9,7 +13,9 @@ function htmlPieces(pieces: BundlePiece[]): Extract<BundlePiece, { kind: "html" 
 describe("HTML block ids (shared with notes/publish.rs)", () => {
   for (const vector of vectors.cases) {
     it(vector.name, () => {
-      expect(htmlPieces(splitBundlePieces(vector.markdown, { interactive: true })).map(piece => piece.blockId)).toEqual(vector.ids);
+      const pieces = splitBundlePieces(vector.markdown, { interactive: true });
+      expect(htmlPieces(pieces).map(piece => piece.blockId)).toEqual(vector.ids);
+      if ("apps" in vector) expect(appPieces(pieces).map(piece => piece.blockId)).toEqual(vector.apps);
     });
   }
 
@@ -28,5 +34,21 @@ describe("HTML block ids (shared with notes/publish.rs)", () => {
     const used = new Set<string>();
     expect([htmlBlockId("html id=a", 1, used), htmlBlockId("html id=a", 2, used), htmlBlockId("html", 3, used)]).toEqual(["a", "html-2", "html-3"]);
     expect([...used]).toEqual(["a", "html-2", "html-3"]);
+  });
+});
+
+describe("app blocks", () => {
+  it("reads only an exact body, as notes/publish.rs does", () => {
+    expect(appFenceBody('{"app":"triage"}')).toEqual({ appId: "triage", snapshot: false });
+    expect(appFenceBody(' {"app":"triage","snapshot":true} ')).toEqual({ appId: "triage", snapshot: true });
+    for (const body of ['{"app":"triage","cwd":"/x"}', "not json", '{"app":"Not Kebab"}', '{"app":"triage","snapshot":"yes"}', "[]", '{"app":""}']) expect(appFenceBody(body)).toBeNull();
+  });
+
+  it("is an app piece when blocks run, a notice on a surface that does not, and code when its body is not an app", () => {
+    const markdown = '```app id=board\n{"app":"triage","snapshot":true}\n```\n\n```app\nnot json\n```\n';
+    const pieces = splitBundlePieces(markdown, { interactive: true });
+    expect(pieces[0]).toEqual({ kind: "app", blockId: "board", appId: "triage", snapshot: true });
+    expect(pieces[1]?.kind === "markdown" && pieces[1].text.trim()).toBe("```app\nnot json\n```");
+    expect(splitBundlePieces('```app\n{"app":"triage"}\n```\n', { notices: true })).toEqual([{ kind: "notice", block: "app" }]);
   });
 });

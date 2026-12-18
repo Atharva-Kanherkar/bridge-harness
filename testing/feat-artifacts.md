@@ -1420,6 +1420,191 @@ Not in part 1: app blocks, `PublishedAppBlock`, connector approval,
 `snapshotData` and the "As of" badge (part 2); self-hosted vendor libraries
 on the sandbox (none are approved yet); proof on staging (A14).
 
+### A9 part 2 plan (locked before code)
+
+Decided on 2026-12-18: a note holds a **reference** to a personal app, and a
+published version carries the stripped app. Snapshots of the author's data are
+**opt-in per block**.
+
+- **Fence.** ```` ```app id=<blockId> ```` with a JSON body
+  `{"app":"<appId>"}` or `{"app":"<appId>","snapshot":true}`. Block ids follow
+  the part 1 rule. A body that is not that JSON is plain code. Slash menu gets
+  "App", which picks one of the person's locked apps.
+- **Author's Bridge.** The block runs the author's latest locked version
+  through a new open owned by the page block
+  (`apps/open_page_app_block { pageId, blockId, appId, snapshot }`, closed by
+  `apps/close_personal_app_surface`). It never replaces the Store's Surface
+  open. Calls use `apps/call_personal_app_tool` with the same rules as a
+  Surface: reads run, writes wait for the person's approval.
+- **Snapshot.** Only with `snapshot: true`: each successful **read** through a
+  page-block open is kept in `page_app_snapshots` keyed by page and block,
+  bound to the version's content hash, at most 32 calls and 256 KB (oldest
+  dropped). Writes are never kept. An open with `snapshot: false` deletes the
+  block's snapshot.
+- **Publish.** `notes/publish.rs` puts one `PublishedAppBlock` per app fence
+  into the bundle's `apps[]`: `blockId, appId, version, blockContentHash,
+  name, intent, server, reads, writes, viewHtml, sampleArgs?`, plus
+  `snapshot { at, calls: [{ tool, arguments, result }] }` only when the fence
+  opts in and the kept snapshot matches the published hash. Never `harness`,
+  `account` or `cwd`. `blockContentHash` is SHA-256 over canonical JSON of
+  `{server, reads (sorted), writes (sorted), viewHtml, sampleArgs}`. An app the
+  author no longer has is left out, and the reader says it is unavailable.
+- **Frame.** An app block runs in the part 1 relay: its view gets the frame
+  policy, the theme, `window.bridge` (storage, download) and an MCP Apps host
+  on the same `MessagePort` (JSON-RPC messages go to an `AppBridge` over a
+  port transport; `{bridge:1}` messages go to `rpc.ts`). An HTML block's port
+  has no MCP host, so it can never call a tool.
+- **Web viewer.** App blocks render with the same frame. `tools/call` answers
+  from the snapshot when the tool and canonical arguments match, otherwise
+  with the error `connectors_bridge_only`. A snapshot shows "As of <time>";
+  without one, the block says live data needs Bridge. Storage works as for
+  HTML blocks.
+- **Other people's apps in Bridge** (Shared with me reader). `ArtifactReading`
+  gains `apps`; core keeps each artifact's last-read apps in memory. Before
+  any tool runs, the block shows the server, reads and writes and asks to use
+  the reader's **own** connection: `artifacts/get_artifact_app_connection
+  { artifactId, blockId, blockContentHash }` answers `approved { openId }`,
+  `needsApproval { connections }` or `notConnected { server }`, and
+  `artifacts/approve_artifact_app_connection { artifactId, blockId,
+  blockContentHash, connection }` stores the approval keyed by artifact,
+  block, hash and connection and returns an open. Core takes the block from
+  the last reading, never from the caller, and rechecks its hash. Calls go
+  through `artifacts/call_artifact_app_tool` with the same read/write rules
+  as personal apps; tools outside `reads`/`writes` are refused. A new hash
+  finds no approval, so it asks again.
+- Protocol 1.120 (main took 1.119 for devices): the four new methods, `ArtifactReading.apps`.
+
+### A9 part 2 test plan (locked before code)
+
+Rust (`bridge-core`):
+- Publish: an app fence publishes a `PublishedAppBlock`; the bundle bytes hold
+  none of the author's `harness`, `account`, `cwd`; the hash is stable over
+  republish and changes on each of server, reads, writes, viewHtml,
+  sampleArgs; reads/writes order does not change it; a missing app is left
+  out; the snapshot is included only with `snapshot: true` and a matching
+  hash.
+- Page-block open: coexists with a Surface open of the same app; reads are
+  kept only with `snapshot: true`, writes never; caps hold; `snapshot: false`
+  deletes the snapshot; a changed version resets it.
+- Artifact app connection: no approval before approve; approve with a
+  connection that is not connected is refused; after approve, a read runs and
+  a write returns an approval token; a tool outside the lists is refused; a
+  new `blockContentHash` (one character of `viewHtml`) finds no approval; a
+  block the last reading did not list is refused; sign-out drops the apps.
+- Protocol drift and round-trip tests for the new types.
+
+TypeScript:
+- Fence parsing: `app` with valid JSON is an app piece in chat, editor and
+  bundle splitters; anything else stays code.
+- Frame host: JSON-RPC from the view reaches the MCP host; `{bridge:1}` still
+  reaches storage; an HTML block's `tools/call` gets an error.
+- Snapshot answers: a matching call returns the recorded result; anything else
+  gets `connectors_bridge_only`; "As of" shows only with a snapshot.
+- Reader approval card: asks before any call; approve then calls; a different
+  hash asks again.
+
+E2E (real browser, real sandbox Worker):
+- An app block on the web answers a matching call from its snapshot, refuses
+  others, and keeps storage working; the hostile checks from part 1 still
+  pass for an app block.
+
+Manual: an app block in Bridge's editor and on the web, light and dark, the
+approval card, and the "As of" badge.
+
+### A9 part 2 review amendments (locked before the fixes)
+
+An adversarial review of part 2 found the following. Each item is the behavior
+the fix must show, with a regression test.
+
+**Design changes**
+
+- **Snapshot opt-in is local.** "Include my data" is stored on the author's
+  Mac per page block and app (`page_app_snapshot_choices`), never in the
+  synced Markdown.
+  - The fence body is `{"app":"<appId>"}`. An older `"snapshot"` key is
+    tolerated and ignored, so a collaborator who edits it changes nothing.
+  - `apps/open_page_app_block` takes `snapshot` as optional: absent keeps the
+    stored choice. The open answers the choice in effect.
+  - A choice made for one app does not carry over when the fence is edited
+    to name another app.
+  - Publishing includes a snapshot only when the local choice names the
+    fence's app and the kept reads match the published hash.
+- **No app runs on someone else's page.** A shared page's copy (`sharedCopy`)
+  never opens a page app block from the local app store. Its app fences draw
+  as a static card saying the app runs on its author's Bridge.
+- **App blocks have no `shared` storage.** On every surface (Notes, the
+  Shared with me reader, the web viewer), an app block's
+  `window.bridge.storage("shared")` refuses. Its `personal` storage works as
+  before. A view that can read the reader's connectors therefore has no way
+  to write what it read somewhere others can see it. HTML blocks keep
+  `shared` storage.
+
+**Core (`bridge-core`)**
+
+- `get_artifact_app_connection` and `approve_artifact_app_connection` never
+  hold `core.db` while asking an agent for its inventory.
+  - Approve checks the block and the chosen server before it asks any
+    agent.
+  - A test drives both through `api::` with a live core and finishes.
+- Asking a reader's Codex for its inventory waits for a server that is still
+  starting, as `router::choose` does.
+- Approvals and opens belong to the signed-in person. Another account on
+  the same Mac finds no approval. Sign-out and a session ending remove every
+  reader open and waiting write.
+- `apps/close_personal_app_surface` also closes a reader's app open, and the
+  reader closes its open on unmount.
+- An approved block whose connection is no longer connected (or OpenCode no
+  longer allowed) answers `needsApproval` with the reader's current
+  connections.
+  - `ask: true` on `get_artifact_app_connection` lists connections even when
+    approved, so the reader can switch.
+- A published app block from Cloud is kept only when:
+  - its app and block ids are valid;
+  - its name, intent and server are within the personal app bounds, and the
+    server is a plain name;
+  - its tools are valid, unique, at most 40, with reads disjoint from writes
+    and every read a read by the vocabulary;
+  - its view is at most 256 KiB, and its sample arguments are an object of
+    at most 32 KiB;
+  - its snapshot holds at most 32 calls, each on a listed read, within
+    256 KiB;
+  - its hash matches.
+  Duplicate block ids keep the first valid entry. The same checks run again
+  before any open.
+- An artifact that answers 404 also drops its kept app blocks and their
+  opens.
+- A single read larger than the snapshot cap is not kept, and every read
+  kept before it stays.
+- Publishing leaves out an app that is turned off in the Store.
+  `personal::delete` also removes the app's page-block opens, snapshots and
+  snapshot choices.
+
+**Frontend**
+
+- "Include my data" toggles the checkbox, and clicking it never turns the
+  block back into raw JSON.
+- `ReaderApp` is keyed by artifact, block and hash. An approval that comes
+  back after the block changed or unmounted is closed and ignored.
+- `useLiveTools` knows the block's writes:
+  - A read runs while a write waits for approval.
+  - A second write sent while one is waiting is refused at once and never
+    reaches core.
+  - Unmounting during a sent write answers "closed while sending".
+- `PageAppBlock` closes an open that finishes after the block unmounted or
+  changed. Opens for one block run one at a time, and the last choice
+  wins.
+- `canonicalJson` drops object properties that are `undefined`, as
+  `JSON.stringify` does.
+- The app host takes the current theme when it starts. A view whose host
+  never becomes ready still times out.
+- A new app block id never starts with `app-` or `html-`, whatever the app
+  id.
+- Web viewer `bundleApp`:
+  - it checks shape and version before matching a block id, so a malformed
+    entry never shadows a valid one;
+  - it checks each call's arguments and result;
+  - it returns the same object for the same bundle entry.
+
 ## A10: export, embed, link previews (#1466)
 
 Locked addition: `notes/export_page { id, format: markdown | html | pdf }`

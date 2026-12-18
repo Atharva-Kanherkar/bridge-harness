@@ -1,5 +1,5 @@
 {
-  "about": "HTML block ids (A9): the same Markdown must give the same ids in src/artifactBundle.ts and notes/publish.rs.",
+  "about": "Interactive block ids (A9): the same Markdown must give the same ids in src/artifactBundle.ts and notes/publish.rs. `ids` are the HTML blocks', `apps` (when present) the app blocks'.",
   "cases": [
     {
       "name": "position among HTML fences",
@@ -86,6 +86,37 @@
         "inner",
         "html-3",
         "html-4"
+      ]
+    },
+    {
+      "name": "app blocks count apart from HTML blocks",
+      "markdown": "```app\n{\"app\":\"a\"}\n```\n\n```html\n<b></b>\n```\n\n```app id=board\n{\"app\":\"b\"}\n```\n",
+      "ids": [
+        "html-1"
+      ],
+      "apps": [
+        "app-1",
+        "board"
+      ]
+    },
+    {
+      "name": "an id taken by an HTML block is not reused by an app block",
+      "markdown": "```html id=calc\n<b></b>\n```\n\n```app id=calc\n{\"app\":\"a\"}\n```\n",
+      "ids": [
+        "calc"
+      ],
+      "apps": [
+        "app-1"
+      ]
+    },
+    {
+      "name": "explicit ids may not start with app-",
+      "markdown": "```html id=app-1\n<b></b>\n```\n\n```app\n{\"app\":\"a\"}\n```\n",
+      "ids": [
+        "html-1"
+      ],
+      "apps": [
+        "app-1"
       ]
     }
   ]

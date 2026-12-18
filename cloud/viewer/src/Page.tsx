@@ -6,10 +6,12 @@ import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { ChevronRight, Code2, FileText, Table2 } from "lucide-react";
 import { Markdown, loadMath, useDarkTheme } from "@/components/Markdown";
 import { InteractiveBlock } from "@/components/interactive/InteractiveBlock";
+import { AppBlockView } from "@/components/interactive/AppBlock";
+import { snapshotCaller } from "@/components/interactive/appHost";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { parseScene } from "@/components/notes/editor/drawingScene";
-import { splitPieces, type Bundle, type BundleDatabase, type Piece } from "./bundle";
+import { bundleApp, splitPieces, type Bundle, type BundleDatabase, type Piece } from "./bundle";
 import type { Blocks } from "./blocks";
 
 const DrawingPreview = lazy(() => import("@/components/notes/editor/drawingCanvas").then((module) => ({ default: module.DrawingPreview })));
@@ -118,6 +120,40 @@ function HtmlBlock({ blockId, html, blocks }: { blockId: string; html: string; b
   );
 }
 
+/** What a web reader is told about an app block's data. */
+export const APP_LIVE_IN_BRIDGE = "Live data runs only in the Bridge app, with your own connection.";
+export const APP_UNAVAILABLE = "This app isn't in this version of the page.";
+
+/** An app block: the published view, on the author's kept reads when they chose to keep any. Cloud never runs a tool. */
+function AppBlock({ blockId, bundle, blocks }: { blockId: string; bundle: Bundle; blocks: Blocks }) {
+  const dark = useDarkTheme();
+  const app = bundleApp(bundle, blockId);
+  const callTool = useMemo(() => snapshotCaller(app?.snapshot?.calls ?? []), [app]);
+  if (!app) {
+    return (
+      <p role="note" className="rounded-lg border border-dashed border-border px-3 py-2 text-ui text-muted-foreground">
+        {APP_UNAVAILABLE}
+      </p>
+    );
+  }
+  return (
+    <div data-comment-skip="">
+      <AppBlockView
+        info={app}
+        view={app.viewHtml}
+        blockId={blockId}
+        frame={blocks.frame}
+        storage={blocks.storage(blockId)}
+        consent={blocks.consent(blockId)}
+        theme={dark ? "dark" : "light"}
+        callTool={callTool}
+        snapshotAt={app.snapshot?.at ?? null}
+        status={app.snapshot ? undefined : APP_LIVE_IN_BRIDGE}
+      />
+    </div>
+  );
+}
+
 function Pieces({ pieces, bundle, asset, blocks }: { pieces: Piece[]; bundle: Bundle; asset: (sha256: string) => string; blocks: Blocks | null }) {
   return (
     <>
@@ -165,6 +201,8 @@ function Pieces({ pieces, bundle, asset, blocks }: { pieces: Piece[]; bundle: Bu
             );
           case "html":
             return blocks ? <HtmlBlock key={key} blockId={piece.blockId} html={piece.html} blocks={blocks} /> : null;
+          case "app":
+            return blocks ? <AppBlock key={key} blockId={piece.blockId} bundle={bundle} blocks={blocks} /> : null;
         }
       })}
     </>

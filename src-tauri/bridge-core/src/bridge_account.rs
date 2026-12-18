@@ -185,6 +185,11 @@ pub fn stored_user(db: &Connection) -> Result<Option<AccountUser>, BridgeError> 
 
 /// Record who is signed in. A refresh keeps the original sign-in time.
 pub(crate) fn store_user(db: &Connection, user: &AccountUser) -> Result<(), BridgeError> {
+    // Someone else's reader app blocks stop running when another person
+    // signs in; their approvals stay, keyed by them.
+    if stored_user(db)?.is_some_and(|before| before.id != user.id) {
+        crate::apps::artifact_open::remove_opens(db)?;
+    }
     db.execute(
         "INSERT INTO bridge_account(id, user_id, email, name, avatar_url, organization_id, signed_in_at)
          VALUES(1, ?1, ?2, ?3, ?4, ?5, ?6)
@@ -206,6 +211,8 @@ pub(crate) fn store_user(db: &Connection, user: &AccountUser) -> Result<(), Brid
 
 pub(crate) fn clear_user(db: &Connection) -> Result<(), BridgeError> {
     db.execute("DELETE FROM bridge_account", [])?;
+    // A reader app block open now can call nothing more for anyone.
+    crate::apps::artifact_open::remove_opens(db)?;
     // Nothing done until the next sign-in is ever sent as agent telemetry.
     crate::team_telemetry::outbox::forget_everyone(db)?;
     Ok(())

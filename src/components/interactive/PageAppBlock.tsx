@@ -1,0 +1,113 @@
+/**
+ * The author's own app in a block of their page, in Bridge (A9). It runs
+ * their latest locked version live through a page-block open, which never
+ * replaces the app's Store pane. The author chooses here whether readers of
+ * the published page see the reads this block shows ("Include my data"):
+ * the choice lives in the fence, and turning it off deletes what was kept.
+ */
+
+import { useCallback, useEffect, useState } from "react";
+import { RotateCcw } from "lucide-react";
+import { bridgeApi } from "../../api";
+import { useResetOnChange } from "../../useResetOnChange";
+import { friendlyError } from "../../errors";
+import type { PersonalAppOpen } from "../../protocol/generated/protocol";
+import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
+import { Skeleton, SkeletonRegion } from "../ui/skeleton";
+import { AppBlockView, useLiveTools, type LiveSend } from "./AppBlock";
+import { bridgeStorage } from "./bridgeStorage";
+import type { SharedConsent } from "./InteractiveBlock";
+
+export const SNAPSHOT_ON = "Readers of the published page see what this block shows you now, as of when you last used it.";
+export const SNAPSHOT_OFF = "Readers see live data only in Bridge, through their own connection.";
+
+interface Props {
+  pageId: string;
+  blockId: string;
+  appId: string;
+  snapshot: boolean;
+  consent: SharedConsent | null;
+  theme: "light" | "dark";
+  /** Writes the author's choice back into the fence. */
+  onSnapshot: (snapshot: boolean) => void;
+}
+
+export function PageAppBlock({ pageId, blockId, appId, snapshot, consent, theme, onSnapshot }: Props) {
+  const [app, setApp] = useState<PersonalAppOpen>();
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+
+  const opening = `${pageId}\n${blockId}\n${appId}\n${snapshot}\n${attempt}`;
+  useResetOnChange([opening], () => {
+    setApp(undefined);
+    setError("");
+  });
+  useEffect(() => {
+    let current = true;
+    let openId: string | undefined;
+    void (async () => {
+      try {
+        const opened = await bridgeApi.openPageAppBlock({ pageId, blockId, appId, snapshot });
+        openId = opened.openId;
+        if (!current) return;
+        const loaded = await bridgeApi.getPersonalAppOpen({ openId: opened.openId, contentHash: opened.contentHash });
+        if (current) setApp(loaded);
+      } catch (reason) {
+        if (current) setError(friendlyError(reason, "Couldn't open this app."));
+      }
+    })();
+    return () => {
+      current = false;
+      const id = openId;
+      if (id) void bridgeApi.closePersonalAppSurface(id).catch(() => undefined);
+    };
+  }, [pageId, blockId, appId, snapshot, attempt]);
+
+  const send = useCallback<LiveSend>(
+    (tool, args, approvalToken) => {
+      if (!app) return Promise.reject(new Error("This app is not open")); // raw-error: the view's own call error
+      return bridgeApi.callPersonalAppTool({ openId: app.openId, contentHash: app.contentHash, tool, arguments: args, approvalToken });
+    },
+    [app],
+  );
+  const { callTool, review } = useLiveTools(app ? send : null);
+
+  if (error)
+    return (
+      <div role="alert" className="my-3 flex flex-wrap items-center gap-2 rounded-md border border-dashed border-border px-3 py-2 text-meta text-muted-foreground" data-app-block={blockId}>
+        <span className="min-w-0 flex-1">{error}</span>
+        <Button size="compact" variant="outline" onClick={() => setAttempt(count => count + 1)}>
+          <RotateCcw aria-hidden="true" />
+          Try again
+        </Button>
+      </div>
+    );
+  if (!app) {
+    return (
+      <SkeletonRegion label="App" className="my-3">
+        <Skeleton className="h-24 w-full" />
+      </SkeletonRegion>
+    );
+  }
+  return (
+    <AppBlockView
+      info={app}
+      view={app.viewHtml}
+      blockId={blockId}
+      frame="local"
+      storage={bridgeStorage(pageId, blockId)}
+      consent={consent}
+      theme={theme}
+      callTool={callTool}
+      review={review}
+      status={snapshot ? SNAPSHOT_ON : SNAPSHOT_OFF}
+      actions={
+        <label className="flex cursor-default items-center gap-1.5 text-meta text-muted-foreground">
+          <Checkbox checked={snapshot} onCheckedChange={checked => onSnapshot(checked === true)} />
+          Include my data
+        </label>
+      }
+    />
+  );
+}

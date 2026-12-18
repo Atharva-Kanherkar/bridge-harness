@@ -324,6 +324,7 @@ methods![
     (LockPersonalApp, "apps", "lock_personal_app"),
     (DeletePersonalApp, "apps", "delete_personal_app"),
     (OpenPersonalAppSurface, "apps", "open_personal_app_surface"),
+    (OpenPageAppBlock, "apps", "open_page_app_block"),
     (ClosePersonalAppSurface, "apps", "close_personal_app_surface"),
     // trails: one page per piece of work, joining chats, notes, PRs and drafts
     (ListTrails, "trails", "list_trails"),
@@ -413,6 +414,9 @@ methods![
     (SetArtifactStorage, "artifacts", "set_artifact_storage"),
     (DeleteArtifactStorage, "artifacts", "delete_artifact_storage"),
     (ListArtifactStorage, "artifacts", "list_artifact_storage"),
+    (GetArtifactAppConnection, "artifacts", "get_artifact_app_connection"),
+    (ApproveArtifactAppConnection, "artifacts", "approve_artifact_app_connection"),
+    (CallArtifactAppTool, "artifacts", "call_artifact_app_tool"),
     // token and cost usage
     (UsageSummary, "usage", "summary"),
     (ListUsagePriceOverrides, "usage", "list_price_overrides"),

@@ -32,13 +32,29 @@ export interface BundleDatabase {
   totalRows: number;
 }
 
+/** A published app block (`PublishedAppBlock`): its view and tools, never the author's connection. */
+export interface BundleApp {
+  blockId: string;
+  appId: string;
+  version: number;
+  blockContentHash: string;
+  name: string;
+  intent: string;
+  server: string;
+  reads: string[];
+  writes: string[];
+  viewHtml: string;
+  sampleArgs?: unknown;
+  snapshot?: { at: string; calls: { tool: string; arguments: unknown; result: unknown }[] };
+}
+
 export interface Bundle {
   schema: number;
   title: string;
   markdown: string;
   features: string[];
   databases: BundleDatabase[];
-  apps: unknown[];
+  apps: BundleApp[];
   images: BundleImage[];
   /** Each HTML block's `shared` state when the version was published; absent when there was none or too much. */
   sharedSnapshot?: unknown;
@@ -58,6 +74,19 @@ export function isBundle(value: unknown): value is Bundle {
     Array.isArray(bundle.images) &&
     Array.isArray(bundle.databases)
   );
+}
+
+const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === "string");
+
+/** The app block `blockId` of a bundle, when it reads as one; anything malformed is left out. */
+export function bundleApp(bundle: Bundle, blockId: string): BundleApp | null {
+  const found = (Array.isArray(bundle.apps) ? bundle.apps : []).find((entry) => (entry as Partial<BundleApp> | null)?.blockId === blockId) as Partial<BundleApp> | undefined;
+  if (!found) return null;
+  const text = ["blockId", "appId", "blockContentHash", "name", "intent", "server", "viewHtml"] as const;
+  if (!text.every((field) => typeof found[field] === "string") || !strings(found.reads) || !strings(found.writes)) return null;
+  const snapshot = found.snapshot;
+  const keptOk = snapshot === undefined || (typeof snapshot === "object" && snapshot !== null && typeof snapshot.at === "string" && Array.isArray(snapshot.calls) && snapshot.calls.every((call) => typeof call?.tool === "string"));
+  return keptOk ? (found as BundleApp) : { ...(found as BundleApp), snapshot: undefined };
 }
 
 /** The page split into pieces, in order. Fenced code is never looked inside.

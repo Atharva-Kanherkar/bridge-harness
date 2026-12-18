@@ -551,6 +551,7 @@ mod tests {
         super::super::open::install_store(&transaction).unwrap();
         super::super::open::install_owners(&transaction).unwrap();
         super::super::registry::install_store(&transaction).unwrap();
+        super::super::published::install_store(&transaction).unwrap();
         transaction.commit().unwrap();
         db
     }

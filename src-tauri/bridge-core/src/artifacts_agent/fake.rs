@@ -64,7 +64,7 @@ impl FakeArtifacts {
         let mut artifact = artifact("other-page", id, title);
         artifact.viewer_role = wire::ArtifactRole::Viewer;
         artifact.owner_kind = wire::ArtifactOwnerKind::Person;
-        self.links.lock().unwrap().insert(link.to_owned(), wire::ArtifactReading { artifact, version: "b".repeat(64), title: title.into(), markdown: markdown.into(), images: Vec::new() });
+        self.links.lock().unwrap().insert(link.to_owned(), wire::ArtifactReading { artifact, version: "b".repeat(64), title: title.into(), markdown: markdown.into(), images: Vec::new(), apps: Vec::new() });
     }
 
     pub fn calls(&self) -> Vec<Call> {

@@ -399,6 +399,27 @@ criterion.
   and a failed read publishes without a snapshot. **Share latest** does not
   republish when only storage changed, so a public link shows the values of
   its last version.
+- A9 part 2 as built: an app block is ```` ```app id=<id> ```` with the body
+  `{"app":"<appId>"}` (and `"snapshot":true` when the author ticks **Include
+  my data**). Ids follow the same rule as HTML blocks, counted per kind
+  (`app-<n>`), and one name is never used by both kinds. The author's Bridge
+  runs their latest locked version of the app. Publishing embeds the
+  stripped app (`PublishedAppBlock`: no harness, account or cwd) with its
+  `blockContentHash`, the SHA-256 of the canonical JSON of server, sorted
+  reads and writes, view and sample arguments.
+- The view's tool input is `{}` everywhere, so the author's kept reads match
+  the calls readers' views make. A snapshot keeps only successful reads made
+  while the block is open on the author's Mac, the newest per tool and
+  arguments, at most 32 calls and 256 KB, oldest dropped. Turning the box off
+  deletes it; writes are never kept.
+- On the web, and in Bridge before the reader allows the app, calls answer
+  from the snapshot or fail with `connectors_bridge_only`. In Bridge, a reader
+  allows the block once per content hash with one of their own connected
+  agents for its server (`approve_artifact_app_connection`). Reads then run
+  through that connection, and each write asks first with a single-use
+  token. The block always comes from the last bundle Bridge read and
+  verified, never from the caller. A changed block is a new block and asks
+  again.
 
 ### D11. The CRDT wire contract and the browser proxy
 

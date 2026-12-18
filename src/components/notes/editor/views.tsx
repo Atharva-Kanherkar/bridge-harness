@@ -16,7 +16,9 @@ import { assetUrl } from "./assets";
 import { RichFence, richFenceKind, useDarkTheme } from "../../Markdown";
 import { InteractiveBlock, type SharedConsent } from "../../interactive/InteractiveBlock";
 import { bridgeStorage } from "../../interactive/bridgeStorage";
-import { editorHtmlBlockId } from "../../interactive/editorBlocks";
+import { editorBlockId } from "../../interactive/editorBlocks";
+import { PageAppBlock } from "../../interactive/PageAppBlock";
+import { appFenceBody, blockKindOf } from "../../../artifactBundle";
 import { DrawingBlock, isDrawingFence, readsAsDrawing } from "./drawing";
 import { Callout, CALLOUT_KINDS, DatabaseEmbed, PageLink, WikiLink, type CalloutKind } from "./blocks";
 import { useResetOnChange } from "../../../useResetOnChange";
@@ -307,13 +309,19 @@ function InteractiveFence({ html, blockId, blocks }: { html: string; blockId: st
   return <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} />;
 }
 
+function AppFence({ app, blockId, blocks, onSnapshot }: { app: { appId: string; snapshot: boolean }; blockId: string; blocks: NonNullable<EditorPages["interactiveBlocks"]>; onSnapshot: (snapshot: boolean) => void }) {
+  const dark = useDarkTheme();
+  return <PageAppBlock pageId={blocks.pageId} blockId={blockId} appId={app.appId} snapshot={app.snapshot} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} onSnapshot={onSnapshot} />;
+}
+
 function CodeBlockView({ node, editor, getPos }: ReactNodeViewProps) {
   const lang = String(node.attrs.language ?? "");
   const body = node.textContent;
   const blocks = useContext(EditorPagesContext).interactiveBlocks;
   const inside = useCursorInside(editor, getPos, node.nodeSize);
   const drawing = isDrawingFence(lang) && readsAsDrawing(body) && !inside;
-  const figure = drawing || (!!richFenceKind(lang) && body.trim() !== "" && !inside);
+  const app = blocks && blockKindOf(lang) === "app" ? appFenceBody(body) : null;
+  const figure = drawing || ((!!richFenceKind(lang) || app !== null) && body.trim() !== "" && !inside);
   const edit = (event: React.MouseEvent) => {
     // The figure's own buttons (copy, expand) keep their clicks.
     if ((event.target as Element).closest("button, a, iframe")) return;
@@ -335,14 +343,15 @@ function CodeBlockView({ node, editor, getPos }: ReactNodeViewProps) {
   return <NodeViewWrapper data-language={lang || undefined}>
     {drawing && <DrawingBlock body={body} onSave={save} />}
     {figure && !drawing && <div contentEditable={false} data-rich-fence="" onMouseDown={edit} className="cursor-text font-sans">
-      {blocks && richFenceKind(lang) === "html" ? <InteractiveFence html={body} blockId={blockIdAt(editor.state.doc, getPos())} blocks={blocks} /> : <RichFence lang={lang} body={body} />}
+      {blocks && app ? <AppFence app={app} blockId={blockIdAt(editor.state.doc, getPos(), "app")} blocks={blocks} onSnapshot={snapshot => save(JSON.stringify(snapshot ? { app: app.appId, snapshot: true } : { app: app.appId }))} />
+        : blocks && richFenceKind(lang) === "html" ? <InteractiveFence html={body} blockId={blockIdAt(editor.state.doc, getPos(), "html")} blocks={blocks} /> : <RichFence lang={lang} body={body} />}
     </div>}
     <pre hidden={figure}><NodeViewContent<"code"> as="code" className={lang ? `language-${lang}` : undefined} /></pre>
   </NodeViewWrapper>;
 }
 
-function blockIdAt(doc: Parameters<typeof editorHtmlBlockId>[0], at: number | undefined): string {
-  return (typeof at === "number" ? editorHtmlBlockId(doc, at) : null) ?? "html-1";
+function blockIdAt(doc: Parameters<typeof editorBlockId>[0], at: number | undefined, kind: "html" | "app"): string {
+  return (typeof at === "number" ? editorBlockId(doc, at) : null) ?? `${kind}-1`;
 }
 
 export const NoteCodeBlock = CodeBlock.extend({
