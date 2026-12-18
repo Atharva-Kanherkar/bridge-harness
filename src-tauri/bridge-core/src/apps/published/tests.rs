@@ -121,3 +121,25 @@ fn a_block_from_cloud_meets_every_bound_an_authors_own_app_does() {
     let kept = forged(|b| b.snapshot = Some(PublishedAppSnapshot { at: "now".into(), calls: vec![call("get_issue")] }));
     assert_eq!(validate_published(&kept), Ok(()));
 }
+
+#[test]
+fn one_read_too_big_to_keep_is_skipped_and_every_kept_read_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = crate::runtime::BridgeCore::for_tests(dir.path());
+    let db = core.db.lock().unwrap();
+    db.execute("INSERT INTO personal_app_page_opens(open_id,page_id,block_id,snapshot) VALUES('o','page-1','board',1)", []).unwrap();
+    let text = |text: String| json!({"content": [{"type": "text", "text": text}]});
+    for team in ["core", "web"] {
+        record_read(&db, "o", "triage", "h", "list_issues", &json!({"team": team}), &text(format!("{team} issues"))).unwrap();
+    }
+    let kept = || -> String { db.query_row("SELECT calls FROM page_app_snapshots WHERE page_id='page-1'", [], |row| row.get(0)).unwrap() };
+    let before = kept();
+
+    record_read(&db, "o", "triage", "h", "list_issues", &json!({"team": "huge"}), &text("x".repeat(MAX_SNAPSHOT_BYTES))).unwrap();
+    assert_eq!(kept(), before, "the oversized read was skipped and nothing kept was dropped");
+
+    // A read that fits pushes out the oldest, as before.
+    record_read(&db, "o", "triage", "h", "list_issues", &json!({"team": "big"}), &text("y".repeat(MAX_SNAPSHOT_BYTES - 200))).unwrap();
+    let calls: Vec<PublishedAppCall> = serde_json::from_str(&kept()).unwrap();
+    assert_eq!(calls.iter().map(|call| call.arguments["team"].as_str().unwrap()).collect::<Vec<_>>(), ["big"]);
+}

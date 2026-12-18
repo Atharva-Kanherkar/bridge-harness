@@ -179,7 +179,7 @@ pub fn forget(db: &Db, page_id: &str, block_id: &str) -> Result<(), BridgeError>
 /// block's whose author chose a snapshot. The same tool and arguments keep
 /// only their newest result; past [`MAX_SNAPSHOT_CALLS`] or
 /// [`MAX_SNAPSHOT_BYTES`], the oldest calls go. A result that is an MCP
-/// error is not kept.
+/// error, or one bigger than [`MAX_SNAPSHOT_BYTES`] by itself, is not kept.
 pub fn record_read(db: &Db, open_id: &str, app_id: &str, content_hash: &str, tool: &str, arguments: &Value, result: &Value) -> Result<(), BridgeError> {
     if result.get("isError") == Some(&Value::Bool(true)) {
         return Ok(());
@@ -188,6 +188,11 @@ pub fn record_read(db: &Db, open_id: &str, app_id: &str, content_hash: &str, too
         .query_row("SELECT page_id, block_id FROM personal_app_page_opens WHERE open_id=?1 AND snapshot=1", [open_id], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?;
     let Some((page_id, block_id)) = page else { return Ok(()) };
+    let call = PublishedAppCall { tool: tool.to_owned(), arguments: arguments.clone(), result: result.clone() };
+    // A read too big to keep on its own is skipped; what was kept stays.
+    if serde_json::to_string(&[&call]).map_or(true, |text| text.len() > MAX_SNAPSHOT_BYTES) {
+        return Ok(());
+    }
     let tx = db.unchecked_transaction()?;
     let existing: Option<(String, String, String)> = tx
         .query_row(
@@ -203,7 +208,7 @@ pub fn record_read(db: &Db, open_id: &str, app_id: &str, content_hash: &str, too
     };
     let key = canonical(arguments);
     calls.retain(|call| !(call.tool == tool && canonical(&call.arguments) == key));
-    calls.push(PublishedAppCall { tool: tool.to_owned(), arguments: arguments.clone(), result: result.clone() });
+    calls.push(call);
     while calls.len() > MAX_SNAPSHOT_CALLS {
         calls.remove(0);
     }
