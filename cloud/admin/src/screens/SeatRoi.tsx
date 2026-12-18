@@ -90,7 +90,7 @@ export function SeatRoiPanel({ api, orgId }: { api: Api; orgId: string }) {
               </th>
               <th scope="col" className="px-3 py-2 text-right font-normal whitespace-nowrap">
                 Value multiple
-                <span className="block text-caption">at list API prices, not a saving</span>
+                <span className="block text-caption">list API prices</span>
               </th>
             </tr>
           </thead>
@@ -101,7 +101,7 @@ export function SeatRoiPanel({ api, orgId }: { api: Api; orgId: string }) {
               return (
                 <tr key={row.seat_id} data-seat={row.seat_id}>
                   <td className={CELL}>
-                    <span className="font-medium">{person}</span>
+                    <span className="font-medium break-all">{person}</span>
                   </td>
                   <td className={`${CELL} whitespace-nowrap`}>
                     {harnessName(row.harness)} {planName(row)}
@@ -115,7 +115,7 @@ export function SeatRoiPanel({ api, orgId }: { api: Api; orgId: string }) {
                       ) : null}
                     </div>
                   </td>
-                  <td className={`${CELL} min-w-64`}>{row.reason}</td>
+                  <td className={`${CELL} min-w-48`}>{row.reason}</td>
                   <td className={NUMBER}>{formatImpact(row.monthly_impact_microusd)}</td>
                   <td className={NUMBER}>{formatMultiple(row.value_multiple, row.api_equivalent_microusd)}</td>
                 </tr>
@@ -126,8 +126,8 @@ export function SeatRoiPanel({ api, orgId }: { api: Api; orgId: string }) {
       </div>
       <p className="text-meta text-muted-foreground">
         {formatCount(roi.totals.seats)} open seats, {formatCost(roi.totals.monthly_microusd)} a month. Acting on every verdict and best guess would change that by{" "}
-        {formatImpact(roi.totals.monthly_impact_microusd)}. Verdicts read the last {roi.window_days} days, with the thresholds in Plan decisions. The value
-        multiple is subscription use at list API prices over what the seat cost; it was never billed and is not a saving.
+        {formatImpact(roi.totals.monthly_impact_microusd)}. Verdicts read the last {roi.window_days} days, with the thresholds in Plan decisions. Value
+        multiple is at list API prices, not a saving: subscription use priced as API calls over what the seat cost, never billed.
       </p>
     </div>
   );

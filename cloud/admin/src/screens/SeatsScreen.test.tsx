@@ -444,7 +444,8 @@ describe("the ROI tab", () => {
     expect(cells("Ada")).toEqual(["Ada", "Claude Pro$20.00 a month", "Needs more", ROI.seats[0]?.reason, "+$80.00", "6.4x"]);
     expect(cells("Cy")).toEqual(["Cy", "Claude Pro$20.00 a month", "Barely used", ROI.seats[1]?.reason, "\u2212$20.00", "None"]);
     expect(cells("Dee").slice(2)).toEqual(["Right sized", "Used Claude on 18 days of the last 30, within the plan's limits.", "None", "6.4x"]);
-    expect(table("Seat ROI")?.querySelector("thead")?.textContent).toContain("at list API prices, not a saving");
+    expect(table("Seat ROI")?.querySelector("thead")?.textContent).toContain("list API prices");
+    expect(document.body.textContent).toContain("Value multiple is at list API prices, not a saving");
   });
 
   it("says a thin-data seat has not enough data and shows its best guess", async () => {
