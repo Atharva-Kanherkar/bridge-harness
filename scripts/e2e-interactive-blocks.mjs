@@ -136,6 +136,29 @@ try {
   );
   log("hostile widget: nothing got out; the host saw 1 request, its own");
 
+  // The app block: an MCP Apps view on the same relay, answered only from the kept reads.
+  const appKey = "bridge:art:e2e:issues:app-report";
+  await page.waitForFunction(key => localStorage.getItem(key) !== null, appKey, { timeout: 30_000 });
+  const appReport = JSON.parse(JSON.parse(await page.evaluate(key => localStorage.getItem(key), appKey)).v);
+  log("app block report:", JSON.stringify(appReport));
+  assert.deepEqual(appReport, {
+    theme: "light",
+    kept: "ok:ENG-1 Fix login|ENG-2 Ship blocks",
+    otherArgs: "error:connectors_bridge_only",
+    write: "error:connectors_bridge_only",
+    fetch: "blocked",
+    input: {},
+  });
+  const app = page.frameLocator('[data-interactive-block="issues"] iframe').frameLocator("iframe");
+  await app.locator("li").filter({ hasText: "ENG-2 Ship blocks" }).waitFor({ timeout: 10_000 });
+  assert.match(await page.locator("body").textContent(), /As of/);
+  if (shots) {
+    fs.mkdirSync(shots, { recursive: true });
+    await page.locator('[data-interactive-block="issues"]').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(shots, "e2e-app-block-light.png"), fullPage: true });
+  }
+  log("app block: the kept read answered, other calls got connectors_bridge_only, its fetch was blocked, it kept its own storage");
+
   // The counter: shared from the published snapshot, personal in this browser.
   const counter = page.frameLocator('[data-interactive-block="counter"] iframe').frameLocator("iframe");
   await counter.locator("#count").filter({ hasText: "shared 5" }).waitFor({ timeout: 15_000 });
@@ -170,6 +193,10 @@ try {
     return { ...ofRelay, widget };
   };
   assert.deepEqual(await schemes(), { root: "dark", inner: "dark", widget: "dark" });
+  if (shots) {
+    await page.frameLocator('[data-interactive-block="issues"] iframe').frameLocator("iframe").locator("li").first().waitFor({ timeout: 10_000 });
+    await page.screenshot({ path: path.join(shots, "e2e-app-block-dark.png"), fullPage: true });
+  }
   await page.locator("#toggle-theme").click();
   await until(async () => JSON.stringify(await schemes()) === JSON.stringify({ root: "light", inner: "light", widget: "light" }), "the frames to turn light");
   log("theme: the relay and the widget frame follow the host, dark from init and light after a change");
