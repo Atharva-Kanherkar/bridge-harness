@@ -81,7 +81,10 @@ async function seed(fake, persist) {
   for (const [key, user] of Object.entries(PEOPLE)) {
     fake.addUser(user);
     who[key] = {
-      token: fake.token(user.id),
+      // A fake token lives 300 s and the run takes longer, so each call mints a fresh one.
+      get token() {
+        return fake.token(user.id);
+      },
       device: `dev_e2e_${key}_seed`,
       profile: b64url(JSON.stringify({ email: user.email, name: `${user.first_name} ${user.last_name}` })),
     };
@@ -365,6 +368,7 @@ const SCREENS = [
   ['people', 'People'],
   ['members', 'Members'],
   ['seats', 'Seats'],
+  ['ingest-keys', 'Ingest keys'],
   ['decisions', 'Plan decisions'],
   ['sessions', 'Sessions'],
   ['teams-usage', 'Team usage'],
@@ -1976,6 +1980,120 @@ async function main() {
         check((await panel(page).getByRole('button').count()) === 0, 'and has nothing to acknowledge');
         await axe(page, 'needs attention on My usage (dark)');
         await shot(page, 'attention-mine-dark.png', false);
+        await context.close();
+      }
+    }
+
+    // Ingest keys (#1442): Ada makes a CI key in the console and copies its token; the agent-usage
+    // Action sends a run with it to the real Worker. A by-email key sends a record for nobody the
+    // organization manages, which counts as unmatched. She revokes that key, and it then gets 401.
+    {
+      const shot = async (page, name, fullPage = true) => {
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: join(OUT, name), fullPage });
+      };
+      const dialog = (page) => page.getByRole('dialog');
+      const otlp = (token, body) =>
+        fetch(`${API}/v1/otlp/v1/logs`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
+      const row = (page, label) => page.locator('tr[data-key-id]', { hasText: label });
+      {
+        const { context, page } = await open('light');
+        await signIn(page, 'Ada');
+        await visit(page, 'ingest-keys', 'Ingest keys');
+        // Checked before a dialog opens: DialogPanel's ScrollArea inserts a <style> on every console dialog.
+        await csp(page, 'Ingest keys (light)');
+        await page.getByRole('button', { name: 'Create key' }).click();
+        await dialog(page).waitFor();
+        await page.locator('#ingest-label').fill('CI review');
+        await page.locator('#ingest-identity').fill('ci:acme/web');
+        await page.locator('#ingest-repo').fill('Acme/Web');
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(400);
+        await axe(page, 'create ingest key (light)');
+        await shot(page, 'ingest-create-light.png', false);
+        await dialog(page).getByRole('button', { name: 'Create key' }).click();
+        await page.getByRole('heading', { name: 'Copy the token now' }).waitFor();
+        const token = (await page.locator('[data-token]').first().textContent()).trim();
+        check(/^bik1\.ik_[0-9a-f]{24}\.[A-Za-z0-9_-]{43}$/.test(token), 'the token dialog shows a bik1 token');
+        const setup = await dialog(page).textContent();
+        check(setup.includes(`OTEL_EXPORTER_OTLP_ENDPOINT=${API}/v1/otlp`) && setup.includes(`endpoint = "${API}/v1/otlp/v1/logs"`), 'both snippets point at this API');
+        await axe(page, 'ingest token (light)');
+        await shot(page, 'ingest-token-light.png', false);
+        await dialog(page).getByRole('button', { name: 'Done' }).click();
+        await dialog(page).waitFor({ state: 'detached' });
+
+        const { run: sendRun } = await import(join(ROOT, 'actions', 'agent-usage', 'index.mjs'));
+        const execution = join(OUT, 'claude-execution.json');
+        writeFileSync(execution, JSON.stringify([
+          { type: 'system', subtype: 'init', model: 'claude-opus-5-5' },
+          { type: 'result', subtype: 'success', total_cost_usd: 0.42, num_turns: 6, duration_ms: 61000, usage: { input_tokens: 90, cache_creation_input_tokens: 2000, cache_read_input_tokens: 30000, output_tokens: 1500 } },
+        ]));
+        const printed = [];
+        const said = await sendRun({
+          env: { 'INPUT_EXECUTION-FILE': execution, INPUT_ENDPOINT: API, 'INPUT_INGEST-KEY': token, GITHUB_REPOSITORY: 'acme/web', GITHUB_WORKFLOW: 'Claude review', GITHUB_RUN_ID: '4242', GITHUB_RUN_ATTEMPT: '1' },
+          log: (line) => printed.push(line),
+        });
+        check(said === 'Bridge agent usage sent.' && !printed.join('').includes(token), `the Action sends the run and never prints the token (${said})`);
+
+        const byEmail = await apiCall('POST', `/v1/organizations/${orgId}/ingest-keys`, ada, { label: 'Laptops' });
+        const stranger = await otlp(byEmail.token, {
+          resourceLogs: [{ scopeLogs: [{ logRecords: [{ timeUnixNano: `${BigInt(Date.now()) * 1_000_000n}`, attributes: [
+            { key: 'event.name', value: { stringValue: 'api_request' } },
+            { key: 'user.email', value: { stringValue: 'someone@elsewhere.test' } },
+            { key: 'model', value: { stringValue: 'claude-haiku-4-5' } },
+            { key: 'input_tokens', value: { intValue: '10' } },
+          ] }] }] }],
+        });
+        const answer = await stranger.json();
+        check(stranger.status === 200 && answer.partialSuccess?.rejectedLogRecords === 1 && /unmatched/.test(answer.partialSuccess.errorMessage), `a record for nobody managed is not stored and says why (${JSON.stringify(answer)})`);
+
+        await visit(page, 'seats', 'Seats');
+        await visit(page, 'ingest-keys', 'Ingest keys');
+        const cells = async (label) => (await row(page, label).locator('td').allTextContents()).map((cell) => cell.trim());
+        const ci = await cells('CI review');
+        check(ci.includes('ci:acme/web') && ci.some((cell) => cell.includes('acme/web')) && ci[ci.length - 3] === '1', `the CI key lists its identity, repository and one accepted event (${ci.join(' | ')})`);
+        const laptops = await cells('Laptops');
+        check(laptops.includes('By email') && laptops[laptops.length - 2] === '1', `the by-email key counts one unmatched event (${laptops.join(' | ')})`);
+        await axe(page, 'Ingest keys with keys (light)');
+        await shot(page, 'ingest-keys-light.png');
+
+        const overview = await apiCall('GET', `/v1/organizations/${orgId}/telemetry/overview`, ada);
+        check(overview.coverage.unmatched_events === 1, `the overview counts the unmatched event (${overview.coverage.unmatched_events})`);
+        await visit(page, 'overview', 'Overview');
+        check((await page.locator('main').textContent()).includes('Unmatched ingest events'), 'Overview shows the unmatched card');
+
+        await visit(page, 'ingest-keys', 'Ingest keys');
+        await row(page, 'Laptops').getByRole('button', { name: 'Revoke' }).click();
+        await dialog(page).waitFor();
+        await axe(page, 'revoke ingest key (light)');
+        await shot(page, 'ingest-revoke-light.png', false);
+        await dialog(page).getByRole('button', { name: 'Revoke key' }).click();
+        await dialog(page).waitFor({ state: 'detached' });
+        await settled(page);
+        check((await row(page, 'Laptops').textContent()).includes('Revoked'), 'the revoked key says so');
+        const after = await otlp(byEmail.token, { resourceLogs: [] });
+        check(after.status === 401, `a revoked key gets 401 (${after.status})`);
+        await visit(page, 'audit', 'Audit log');
+        const audit = await page.locator('main').textContent();
+        check(audit.includes('Created an ingest key') && audit.includes('Revoked an ingest key'), 'the audit log shows the key created and revoked');
+        await context.close();
+      }
+      {
+        const { context, page } = await open('dark');
+        await signIn(page, 'Ada');
+        await visit(page, 'ingest-keys', 'Ingest keys');
+        await axe(page, 'Ingest keys (dark)');
+        await csp(page, 'Ingest keys (dark)');
+        await shot(page, 'ingest-keys-dark.png');
+        await page.getByRole('button', { name: 'Create key' }).click();
+        await dialog(page).waitFor();
+        await page.locator('#ingest-label').fill('Release bot');
+        await dialog(page).getByRole('button', { name: 'Create key' }).click();
+        await page.getByRole('heading', { name: 'Copy the token now' }).waitFor();
+        await axe(page, 'ingest token (dark)');
+        await shot(page, 'ingest-token-dark.png', false);
+        await dialog(page).getByRole('button', { name: 'Done' }).click();
         await context.close();
       }
     }
