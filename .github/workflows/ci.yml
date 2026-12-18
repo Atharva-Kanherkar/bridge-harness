@@ -60,6 +60,9 @@ jobs:
       - name: Release scripts and crash report tests
         run: npm run test:release
 
+      - name: GitHub Action tests
+        run: npm run test:actions
+
       - name: Release version consistency
         run: node scripts/release-version.mjs
 
