@@ -67,7 +67,7 @@ describe("console shell", () => {
     );
     const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
     expect(window.location.pathname).toBe("/org_1/overview");
-    expect(navLabels(host)).toEqual(["Overview", "People", "Sessions", "Team usage", "Repositories", "Budgets", "Insights", "Playbooks", "My usage"]);
+    expect(navLabels(host)).toEqual(["Overview", "People", "Sessions", "Team usage", "Repositories", "Outcomes", "Budgets", "Insights", "Playbooks", "My usage"]);
     expect(cloud.count("GET /v1/organizations/org_1/policy")).toBe(0);
   });
 
@@ -234,6 +234,7 @@ describe("console shell", () => {
       "Sessions",
       "Team usage",
       "Repositories",
+      "Outcomes",
       "Budgets",
       "Insights",
       "Playbooks",

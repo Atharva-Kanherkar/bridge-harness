@@ -624,6 +624,64 @@ export interface RepositoryList {
   next_cursor: string | null;
 }
 
+/** What a set of linked pull requests turned into (Team Dashboard 17). Billed and API-equivalent are never added. */
+export interface OutcomeFigures {
+  prs: number;
+  merged: number;
+  closed: number;
+  open: number;
+  merge_rate: number | null;
+  median_hours_to_merge: number | null;
+  billed_per_merged_microusd: number | null;
+  api_equivalent_per_merged_microusd: number | null;
+  reviewed: number;
+  findings_per_reviewed: number | null;
+}
+
+/** Outcomes: pull requests first linked in the range, below Activity only the level. */
+export type Outcomes =
+  | { state: "needs_activity"; level: TelemetryLevel; from: string; to: string }
+  | {
+      state: "ready";
+      level: TelemetryLevel;
+      from: string;
+      to: string;
+      totals: OutcomeFigures;
+      by_team: (OutcomeFigures & { team_id: string; name: string | null })[];
+      by_repo: (OutcomeFigures & { repo: string })[];
+      by_harness: (OutcomeFigures & { harness: string })[];
+    };
+
+export type RoiVerdict = "thin_data" | "barely_used" | "needs_more" | "at_limit" | "could_downgrade" | "right_sized";
+
+/** One open seat's ROI (Team Dashboard 17). */
+export interface SeatRoiRow {
+  seat_id: string;
+  person_id: string;
+  name: string | null;
+  email: string | null;
+  harness: string;
+  plan: string;
+  plan_label: string | null;
+  monthly_microusd: number;
+  started_on: string;
+  verdict: RoiVerdict;
+  reason: string;
+  best_guess: Exclude<RoiVerdict, "thin_data">;
+  suggested_plan: string | null;
+  monthly_impact_microusd: number | null;
+  api_equivalent_microusd: number | null;
+  seat_cost_microusd: number;
+  value_multiple: number | null;
+}
+
+export interface SeatRoi {
+  today: string;
+  window_days: number;
+  seats: SeatRoiRow[];
+  totals: { seats: number; monthly_microusd: number; monthly_impact_microusd: number };
+}
+
 export interface RepositoryPage {
   from: string;
   to: string;
@@ -1340,6 +1398,11 @@ export class Api {
     return answer.deleted_owner_ids;
   }
 
+  /** Each open seat's ROI verdict over the last 30 days (Team Dashboard 17). */
+  seatRoi(orgId: string): Promise<SeatRoi> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/seats/roi`);
+  }
+
   /** One page of the seat ledger: open, ended or all seats, newest start first. */
   seats(orgId: string, status: "open" | "ended" | "all", cursor?: string): Promise<SeatList> {
     const params = new URLSearchParams({ status });
@@ -1717,6 +1780,12 @@ export class Api {
     const params = new URLSearchParams({ from: query.from, to: query.to, sort: query.sort, limit: String(query.limit ?? 50) });
     if (query.cursor) params.set("cursor", query.cursor);
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/repository-usage?${params.toString()}`);
+  }
+
+  /** Outcomes (Team Dashboard 17): the pull requests first linked in the range and what became of them. */
+  outcomes(orgId: string, query: { from: string; to: string }): Promise<Outcomes> {
+    const params = new URLSearchParams({ from: query.from, to: query.to });
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/outcomes?${params.toString()}`);
   }
 
   /** One repository's page; `repo` is `owner/name`, and `cursor` pages its people. */

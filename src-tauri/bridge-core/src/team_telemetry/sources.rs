@@ -1222,13 +1222,32 @@ pub(crate) fn pull_requests(reader: &Connection, pass: &Pass<'_>, sessions: &mut
                 "merged" => Some("merged"),
                 _ => None,
             });
-        let key = format!("{session_id}:{repo}#{number}:{}", state.unwrap_or("unknown"));
+        let findings = review_findings(reader, &owner, &name, number)?;
+        let mut key = format!("{session_id}:{repo}#{number}:{}", state.unwrap_or("unknown"));
+        if let Some(count) = findings {
+            key.push_str(&format!(":f{count}"));
+        }
         let mut built = usage(Kind::PrLinked, &key, at);
         with_session(&mut built.event, &session_id, &facts);
-        built.event.pr = Some(PullRequest { repo, number, state });
+        built.event.pr = Some(PullRequest { repo, number, state, findings });
         batch.events.push(built);
     }
     Ok(batch)
+}
+
+/// The distinct findings (by fingerprint) of the Bridge reviews that finished
+/// on a pull request, leaving out dropped ones: `None` when no review finished
+/// on it, so "not reviewed" never reads as "no findings".
+fn review_findings(reader: &Connection, owner: &str, name: &str, number: i64) -> Result<Option<u32>, BridgeError> {
+    let (jobs, findings): (i64, i64) = reader.prepare_cached(
+        "SELECT COUNT(DISTINCT j.id), COUNT(DISTINCT f.fingerprint) FROM review_jobs j
+         LEFT JOIN review_findings f ON f.job_id = j.id AND f.decision != 'dropped'
+         WHERE j.repo_owner = ?1 COLLATE NOCASE AND j.repo_name = ?2 COLLATE NOCASE AND j.pr_number = ?3
+           AND j.status IN ('drafted', 'posted')",
+    )?
+    .query_row(params![owner, name, number], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    // Bridge Cloud refuses a count above 10,000, and one refusal fails the batch.
+    Ok((jobs > 0).then(|| u32::try_from(findings.clamp(0, 10_000)).unwrap_or(10_000)))
 }
 
 /// `rule.delivered` for each memory packet that carried rules the person's

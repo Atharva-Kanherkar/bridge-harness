@@ -252,6 +252,11 @@ function downgradeOf(seat: RuleSeat, facts: SeatFacts, settings: DecisionSetting
 export function judgeSeat(seat: RuleSeat, facts: SeatFacts, settings: DecisionSettings, today: string): Verdict {
   const skip = skipOf(seat, facts, today);
   if (skip) return { skip };
+  return rulesOf(seat, facts, settings);
+}
+
+/** What the rules say about the facts as they stand, whatever would make them skip the seat today. */
+export function rulesOf(seat: RuleSeat, facts: SeatFacts, settings: DecisionSettings): Proposal | null {
   return cancelOf(seat, facts, settings) ?? upgradeOf(seat, facts, settings) ?? downgradeOf(seat, facts, settings);
 }
 

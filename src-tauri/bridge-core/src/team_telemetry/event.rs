@@ -155,6 +155,10 @@ pub(crate) struct PullRequest {
     pub number: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<&'static str>,
+    /// Distinct findings of the Bridge reviews that finished on it, none
+    /// dropped; absent when no review finished (Team Dashboard 17).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub findings: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]

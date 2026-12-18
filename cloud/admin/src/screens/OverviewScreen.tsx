@@ -76,7 +76,7 @@ export function formatMetric(value: number, metric: BoardMetric | HeatMetric): s
 
 const count = (value: number) => value.toLocaleString("en-US");
 
-function Card({ label, value, note, tip }: { label: string; value: string; note?: string; tip?: string }) {
+export function Card({ label, value, note, tip }: { label: string; value: string; note?: string; tip?: string }) {
   const body = (
     <div className="rounded-card border border-border px-4 py-3">
       <dt className="text-meta text-muted-foreground">{label}</dt>

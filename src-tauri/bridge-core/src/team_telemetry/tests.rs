@@ -714,6 +714,69 @@ fn a_linked_pull_request_is_sent_again_only_when_its_state_changes() {
     assert!(!serde_json::to_string(&mac.outbox()).unwrap().contains("secret-branch"));
 }
 
+#[test]
+fn a_reviewed_pull_request_carries_its_findings_and_an_unreviewed_one_none() {
+    let mac = Mac::managed(2);
+    mac.tick(None, t(0));
+    mac.session("chat", "claude", Some(&mac.acme), t(1));
+    let link = |number: i64, at: DateTime<Utc>| {
+        mac.sql(
+            "INSERT INTO session_pull_requests (session_id, workspace_id, repo_host, repo_owner, repo_name, number, url, title,
+               head_branch, head_sha, attribution, snapshot, fetched_at, created_at)
+             VALUES ('chat', 'w', 'github.com', 'Acme', 'API', ?1, 'u', 't', 'b', 'sha', 'opened', ?2, ?3, ?3)
+             ON CONFLICT DO UPDATE SET snapshot = excluded.snapshot, fetched_at = excluded.fetched_at",
+            params![number, json!({ "state": "open" }).to_string(), at.to_rfc3339()],
+        );
+    };
+    let job = |id: &str, number: i64, status: &str| {
+        mac.sql(
+            "INSERT INTO review_jobs (id, workspace_id, repo_owner, repo_name, pr_number, head_sha, trigger_kind, post_mode, harnesses,
+               dedupe_key, publication_key, status, created_at)
+             VALUES (?1, 'w', 'acme', 'api', ?2, 'sha', 'manual', 'draft', '[]', ?1, ?1, ?3, '2026-12-01T00:00:00Z')",
+            params![id, number, status],
+        );
+        mac.sql(
+            "INSERT INTO review_passes (id, job_id, harness, status, created_at) VALUES (?1 || '_pass', ?1, 'claude', 'done', '2026-12-01T00:00:00Z')",
+            params![id],
+        );
+    };
+    let finding = |id: &str, job: &str, fingerprint: &str, decision: &str| {
+        mac.sql(
+            "INSERT INTO review_findings (id, job_id, pass_id, path, line, side, severity, title, body, fingerprint, decision, created_at)
+             VALUES (?1, ?2, ?2 || '_pass', 'src/a.rs', 1, 'RIGHT', 'major', 't', 'b', ?3, ?4, '2026-12-01T00:00:00Z')",
+            params![id, job, fingerprint, decision],
+        );
+    };
+    // PR 7: two finished reviews; one finding was found by both, one was dropped.
+    job("j1", 7, "posted");
+    job("j2", 7, "drafted");
+    finding("f1", "j1", "same", "kept");
+    finding("f2", "j2", "same", "pending");
+    finding("f3", "j2", "other", "edited");
+    finding("f4", "j2", "noise", "dropped");
+    // PR 8: a review that never finished counts as no review.
+    job("j3", 8, "failed");
+    finding("f5", "j3", "x", "kept");
+    link(7, t(2));
+    link(8, t(2));
+    mac.tick(None, t(3));
+    let prs = |mac: &Mac| -> Vec<Value> { of_kind(&mac.outbox(), "pr.linked").into_iter().map(|event| event["pr"].clone()).collect() };
+    assert_eq!(
+        prs(&mac),
+        [
+            json!({ "repo": "acme/api", "number": 7, "state": "open", "findings": 2 }),
+            json!({ "repo": "acme/api", "number": 8, "state": "open" }),
+        ]
+    );
+    // A later review on PR 8 is a new event when Bridge next sees the PR.
+    job("j4", 8, "posted");
+    finding("f6", "j4", "y", "kept");
+    link(8, t(4));
+    mac.tick(None, t(5));
+    assert_eq!(prs(&mac).last(), Some(&json!({ "repo": "acme/api", "number": 8, "state": "open", "findings": 1 })));
+    assert_eq!(prs(&mac).len(), 3);
+}
+
 /// The person's directory: `owners` with the organization each belongs to.
 fn directory(mac: &Mac, owners: &[(&str, &str)]) {
     let rows: Vec<crate::cloud_sync::store::CloudOwnerRow> = owners
@@ -1946,7 +2009,7 @@ fn a_field_the_server_would_refuse_is_left_out_not_sent() {
     assert_eq!((sent.model, sent.serving_model, sent.repo), (None, None, None));
     assert_eq!(sent.cost, Some(Cost { reported_microusd: Some(5), estimated_microusd: None, price_source: None }));
     let mut pr = Event::new(Kind::PrLinked, "k", t(0));
-    pr.pr = Some(PullRequest { repo: "acme/api".into(), number: 0, state: Some("open") });
+    pr.pr = Some(PullRequest { repo: "acme/api".into(), number: 0, state: Some("open"), findings: None });
     assert!(pr.conformed(t(0)).is_none(), "a pull request numbered 0 is not one");
     assert!(Event::new(Kind::TurnUsage, "k", t(0) + chrono::Duration::days(2)).conformed(t(0)).is_none());
 

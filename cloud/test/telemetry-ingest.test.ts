@@ -37,7 +37,7 @@ function full(kind: EventKind, id = crypto.randomUUID()): Record<string, unknown
     repo: "Acme/API",
     tool: { name: "Bash", kind: "builtin", mcp_server: "github", success: true, duration_ms: 12, error_class: "timeout" },
     approval: { decision: "deny", tool: "Bash" },
-    pr: { repo: "acme/api", number: 7, state: "open" },
+    pr: { repo: "acme/api", number: 7, state: "open", findings: 3 },
     failure: { reason: "auth" },
     rules: [{ owner_id: "own_team_a", record_id: "pbk_0123" }],
     text: "hello",
@@ -169,6 +169,10 @@ describe("an event", () => {
       [{ ...base, tool: { error_class: "a\rb" } }, "e.tool.error_class: printable text"],
       [{ ...base, approval: { tool: "\u001b" } }, "e.approval.tool: printable text"],
       [{ ...base, pr: { state: "open\n" } }, "e.pr.state: printable text"],
+      [{ ...base, pr: { findings: 10_001 } }, "e.pr.findings: a whole number from 0 to 10000"],
+      [{ ...base, pr: { findings: -1 } }, "e.pr.findings: a whole number from 0 to 10000"],
+      [{ ...base, pr: { findings: 1.5 } }, "e.pr.findings: a whole number from 0 to 10000"],
+      [{ ...base, pr: { findings: "3" } }, "e.pr.findings: a whole number from 0 to 10000"],
     ];
     for (const [event, detail] of cases) expect(one(event), JSON.stringify(event.at ?? detail)).toContain(`400 ${detail}`);
   });
@@ -184,6 +188,8 @@ describe("an event", () => {
       { ...base, repo: "acme/.github", session_id: "claude:session:42", turn_id: "a.b" },
       { ...base, tokens: { output: 1_000_000_000_000 }, cost: { estimated_microusd: 1_000_000_000_000 } },
       { ...base, model: "claude opus é", text: "" },
+      { ...base, pr: { repo: "acme/api", number: 7, findings: 0 } },
+      { ...base, pr: { repo: "acme/api", number: 7, findings: 10_000 } },
     ];
     for (const event of edges) expect(one(event), JSON.stringify(event)).toBe("accepted");
   });

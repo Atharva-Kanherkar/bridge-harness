@@ -73,12 +73,15 @@ import {
   type FindingRow,
 } from "./finding-store";
 import { addDays } from "./seat-cost";
+import { outcomesOf, type OutcomeCounts, type OutcomeLink, type OutcomeSession } from "./outcomes";
+import { seatRoi, type RoiAnswer } from "./seat-roi";
 import { isSeatHarness, OTHER_PLAN, suggestedPlan } from "./plans";
 import {
   budgetWarningOf,
   DEFAULT_DECISION_SETTINGS,
   judgeSeat,
   mergeSettings,
+  WINDOW_DAYS,
   nextLocalRun,
   type DecisionSettings,
   type SkipReason,
@@ -244,6 +247,8 @@ export interface PullRequest {
   repo?: string;
   number?: number;
   state?: string;
+  /** Distinct findings of the Bridge reviews that finished on it; absent when none did. */
+  findings?: number;
 }
 
 export interface Account {
@@ -313,6 +318,21 @@ export interface OtherOrganization {
 }
 
 const otherOrganization: OtherOrganization = { refused: "another_organization" };
+
+/** One open seat's ROI row (Team Dashboard 17): the seat, its verdict and what its use was worth. */
+export interface SeatRoiRow extends RoiAnswer {
+  seat_id: string;
+  person_id: string;
+  harness: string;
+  plan: string;
+  plan_label: string | null;
+  monthly_microusd: number;
+  started_on: string;
+  /** The person's `subscription` turn cost on the harness in the window, at list API prices; null when none was priced. */
+  api_equivalent_microusd: number | null;
+  /** What the seat cost over the window, prorated by day. */
+  seat_cost_microusd: number;
+}
 
 /** Days in UTC, inclusive, as `YYYY-MM-DD`. */
 export interface DayRange {
@@ -1445,6 +1465,9 @@ function totalsOf(row: Partial<SummedRow> | undefined): Totals {
 const keyOrNull = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
 
 const SESSION_STARTED = "COALESCE(started_at, first_at)";
+
+/** A session's key across people: two people's sessions may share an id. */
+const sessionKey = (person: string, session: string) => `${person}\u0000${session}`;
 
 type SessionRow = Omit<SessionView, "has_text" | "started_at" | "outside"> & { started: string; has_text: number; outside: number };
 
@@ -3837,6 +3860,76 @@ export class OrgTelemetry extends DurableObject<Env> {
     return [...rows.values()];
   }
 
+  /**
+   * Outcomes (Team Dashboard 17): the pull requests `people` first linked in the range, what became of them and
+   * what the linked sessions cost. Every link of those pull requests up to the range's end is read, so one first
+   * linked before the range is left out by `outcomesOf`.
+   */
+  async pullRequestOutcomes(orgId: string, range: DayRange, people: string[] | null): Promise<OutcomeCounts | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const fromAt = `${range.from}T00:00:00.000Z`;
+    const toAt = `${range.to}T23:59:59.999Z`;
+    const rows = sql
+      .exec<{ repo: string; number: number; at: string; state: string | null; findings: number | null; person_id: string; session_id: string | null; harness: string | null; team_ids: string }>(
+        `WITH linked AS (
+           SELECT COALESCE(json_extract(pr, '$.repo'), repo) AS repo, json_extract(pr, '$.number') AS number, at,
+             json_extract(pr, '$.state') AS state, json_extract(pr, '$.findings') AS findings, person_id, session_id, harness, team_ids
+           FROM events
+           WHERE kind = 'pr.linked' AND at <= ? AND ${PERSON_IN} AND json_extract(pr, '$.number') IS NOT NULL
+         )
+         SELECT * FROM linked
+         WHERE repo IS NOT NULL
+           AND lower(repo) || '#' || number IN (SELECT lower(repo) || '#' || number FROM linked WHERE repo IS NOT NULL AND at >= ?)`,
+        toAt,
+        ...personBinds(people),
+        fromAt,
+      )
+      .toArray();
+    const links: OutcomeLink[] = rows.map((row) => ({
+      repo: row.repo,
+      number: row.number,
+      at: row.at,
+      state: row.state,
+      findings: row.findings,
+      session: row.session_id === null ? null : sessionKey(row.person_id, row.session_id),
+      harness: row.harness,
+      team_ids: JSON.parse(row.team_ids) as string[],
+    }));
+    const pairs = [...new Set(rows.flatMap((row) => (row.session_id === null ? [] : [JSON.stringify([row.person_id, row.session_id])])))].map(
+      (pair) => JSON.parse(pair) as [string, string],
+    );
+    const sessions = new Map<string, OutcomeSession>();
+    for (let start = 0; start < pairs.length; start += 500) {
+      const chunk = JSON.stringify(pairs.slice(start, start + 500));
+      for (const row of sql
+        .exec<{ person_id: string; session_id: string; started_at: string | null }>(
+          `SELECT person_id, session_id, ${SESSION_STARTED} AS started_at FROM sessions
+           WHERE (person_id, session_id) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))`,
+          chunk,
+        )
+        .toArray()) {
+        sessions.set(sessionKey(row.person_id, row.session_id), { started_at: row.started_at, billed_microusd: null, api_equivalent_microusd: null });
+      }
+      for (const row of sql
+        .exec<{ person_id: string; session_id: string; billed: number | null; api_equivalent: number | null }>(
+          `SELECT person_id, session_id,
+             SUM(CASE WHEN billing_mode = 'api_key' THEN COALESCE(json_extract(cost, '$.reported_microusd'), json_extract(cost, '$.estimated_microusd')) END) AS billed,
+             SUM(CASE WHEN billing_mode = 'subscription' THEN COALESCE(json_extract(cost, '$.estimated_microusd'), json_extract(cost, '$.reported_microusd')) END) AS api_equivalent
+           FROM events
+           WHERE kind = 'turn.usage' AND (person_id, session_id) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))
+           GROUP BY person_id, session_id`,
+          chunk,
+        )
+        .toArray()) {
+        const key = sessionKey(row.person_id, row.session_id);
+        const held = sessions.get(key) ?? { started_at: null, billed_microusd: null, api_equivalent_microusd: null };
+        sessions.set(key, { ...held, billed_microusd: row.billed, api_equivalent_microusd: row.api_equivalent });
+      }
+    }
+    return outcomesOf(links, sessions, Date.parse(fromAt), Date.parse(toAt) + 1);
+  }
+
   /** The repositories table (#1433): every repository with usage in the range among `people`. */
   async repositoryUsage(
     orgId: string,
@@ -4165,6 +4258,66 @@ export class OrgTelemetry extends DurableObject<Env> {
         plan: suggested.plan,
         plan_label: suggested.plan_label,
         monthly_microusd: prices.get(priceKey) ?? null,
+      };
+    });
+  }
+
+  /**
+   * Seat ROI (Team Dashboard 17): each open seat's verdict over the rules' window ending `today`, from the same
+   * facts and settings as the nightly decision run, with what the seat's use would have cost at list API prices.
+   */
+  async seatRoi(orgId: string, today: string): Promise<SeatRoiRow[] | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const settings = this.decisionSettingsNow();
+    const seats = sql.exec<Seat>(`SELECT ${SEAT_COLUMNS} FROM seats WHERE ended_on IS NULL ORDER BY person_id, harness, seat_id`).toArray();
+    const seen = this.lastSeenMap(seats);
+    const harnessLast = harnessLastDays(sql);
+    const from = addDays(today, -(WINDOW_DAYS - 1));
+    return seats.map((seat) => {
+      const facts = factsFor(sql, seat, today, seen.has(`${seat.person_id}\u0000${seat.harness}`), harnessLast.get(seat.harness) ?? null);
+      const first = sql
+        .exec<{ day: string | null }>(
+          `SELECT MIN(day) AS day FROM (
+             SELECT MIN(day) AS day FROM rollup_daily WHERE person_id = ?1 AND harness = ?2
+             UNION ALL SELECT MIN(day) AS day FROM rollup_quota_daily WHERE person_id = ?1 AND harness = ?2
+             UNION ALL SELECT MIN(substr(at, 1, 10)) AS day FROM quota_latest WHERE person_id = ?1 AND harness = ?2
+           )`,
+          seat.person_id,
+          seat.harness,
+        )
+        .one().day;
+      const apiEquivalent = sql
+        .exec<{ cost: number | null }>(
+          `SELECT SUM(${SUBSCRIPTION_COST}) AS cost FROM rollup_daily WHERE person_id = ? AND harness = ? AND day BETWEEN ? AND ?`,
+          seat.person_id,
+          seat.harness,
+          from,
+          today,
+        )
+        .one().cost;
+      const seatCost = seatCostIn(seat, from, today, today);
+      const answer = seatRoi({
+        seat,
+        facts,
+        first_seen_day: first,
+        settings,
+        today,
+        price_of: (plan) => latestPrice(sql, seat.harness, plan),
+        api_equivalent_microusd: apiEquivalent,
+        seat_cost_microusd: seatCost,
+      });
+      return {
+        seat_id: seat.seat_id,
+        person_id: seat.person_id,
+        harness: seat.harness,
+        plan: seat.plan,
+        plan_label: seat.plan_label,
+        monthly_microusd: seat.monthly_microusd,
+        started_on: seat.started_on,
+        ...answer,
+        api_equivalent_microusd: apiEquivalent,
+        seat_cost_microusd: seatCost,
       };
     });
   }
