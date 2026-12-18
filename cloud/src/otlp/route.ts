@@ -1,0 +1,200 @@
+import { toHex } from "../bytes";
+import { telemetrySource } from "../directory";
+import { HttpError, unauthorized } from "../http";
+import { authenticateIngestKey, recordKeyUse, serviceId, type IngestKey } from "../ingest-keys";
+import { INLINE_TEXT_BYTES, type TelemetryEvent } from "../org-telemetry";
+import { effectiveTelemetry, publicPolicy, type TelemetryLevel } from "../policy";
+import type { PublicContext } from "../companion";
+import { filterEvent, INGEST_LIMITS } from "../telemetry-ingest";
+import { wrappingKeyBytes } from "../telemetry-content";
+import { retentionCutoff } from "../telemetry-lifecycle";
+import { strictQuery } from "../validate";
+import { decodeLogs, decodeMetrics, encodingOf, exportResponse, readOtlpBody, type Attributes, type LogRecord, type OtlpValue } from "./decode";
+import { mapRecord, type Mapped } from "./map";
+
+/**
+ * `POST /v1/otlp/v1/logs` and `POST /v1/otlp/v1/metrics` (Team Dashboard
+ * 18): OpenTelemetry from CI and machines without Bridge, with an ingest key
+ * as the bearer token. Logs become event contract v1 and go through the same
+ * level filter, repository scope and retention cutoff as device ingest.
+ * Metrics are read and stored as nothing: they repeat what the logs carry.
+ */
+
+/** Events handed to the store at once. */
+export const STORE_CHUNK = 500;
+
+interface Subject {
+  personId: string;
+  teamIds: string[];
+  level: TelemetryLevel;
+  repositories: string[] | null;
+}
+
+/** Why records were not stored, for `partialSuccess`. */
+type Reason = "unknown event" | "no time" | "time out of range" | "unmatched" | "expired" | "capture off";
+
+class Tally {
+  readonly counts = new Map<Reason, number>();
+  add(reason: Reason, by = 1) {
+    if (by > 0) this.counts.set(reason, (this.counts.get(reason) ?? 0) + by);
+  }
+  get total() {
+    let sum = 0;
+    for (const value of this.counts.values()) sum += value;
+    return sum;
+  }
+  get message() {
+    return [...this.counts].map(([reason, value]) => `${value} ${reason}`).join(", ");
+  }
+}
+
+async function requireKey(ctx: PublicContext): Promise<IngestKey> {
+  const key = await authenticateIngestKey(ctx.env.DB, ctx.request.headers.get("authorization"));
+  if (!key) throw unauthorized();
+  if (publicPolicy(key.policy).telemetry_level === 0) throw new HttpError(409, "telemetry_off");
+  return key;
+}
+
+function canonical(value: OtlpValue): unknown {
+  if (typeof value === "bigint") return `i:${value}`;
+  if (value instanceof Uint8Array) return `b:${toHex(value)}`;
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value instanceof Map) return canonicalAttributes(value);
+  return value;
+}
+
+function canonicalAttributes(attributes: Attributes): unknown {
+  return [...attributes].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)).map(([key, value]) => [key, canonical(value)]);
+}
+
+/** A UUID from the key and the record, so an exporter's retry is stored once. */
+export async function eventIdFor(keyId: string, record: LogRecord): Promise<string> {
+  const content = JSON.stringify([
+    keyId,
+    String(record.timeUnixNano),
+    record.eventName,
+    record.body === undefined ? null : canonical(record.body),
+    canonicalAttributes(new Map([...record.resource, ...record.attributes])),
+  ]);
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(content)));
+  const bytes = hash.slice(0, 16);
+  bytes[6] = ((bytes[6] as number) & 0x0f) | 0x80;
+  bytes[8] = ((bytes[8] as number) & 0x3f) | 0x80;
+  const hex = toHex(bytes);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/**
+ * The managed member of the key's organization an email names, or null. The
+ * address WorkOS verified wins over the profile hint; two people with the
+ * same address are nobody's.
+ */
+async function personByEmail(db: D1Database, key: IngestKey, email: string): Promise<Subject | null> {
+  const { results } = await db
+    .prepare("SELECT id FROM persons WHERE managed_org_id = ?1 AND lower(coalesce(verified_email, email)) = ?2 LIMIT 2")
+    .bind(key.orgId, email)
+    .all<{ id: string }>();
+  if (results.length !== 1) return null;
+  const personId = (results[0] as { id: string }).id;
+  const source = await telemetrySource(db, personId);
+  if (!source || source.orgId !== key.orgId) return null;
+  const effective = effectiveTelemetry(source.policy, source.teamIds, true);
+  return { personId, teamIds: source.teamIds, level: effective.level, repositories: effective.repositories };
+}
+
+function serviceSubject(key: IngestKey): Subject {
+  const effective = effectiveTelemetry(key.policy, [], true);
+  return { personId: serviceId(key.id), teamIds: [], level: effective.level, repositories: effective.repositories };
+}
+
+export async function otlpLogsHandler(ctx: PublicContext): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const key = await requireKey(ctx);
+  const encoding = encodingOf(ctx.request.headers.get("content-type"));
+  const records = decodeLogs(await readOtlpBody(ctx.request), encoding);
+  const db = ctx.env.DB;
+  const tally = new Tally();
+  const cutoff = retentionCutoff(ctx.now, publicPolicy(key.policy).telemetry_retention_days);
+
+  // Who each event is about, decided once per email.
+  const service = key.identity !== null ? serviceSubject(key) : null;
+  const byEmail = new Map<string, Promise<Subject | null>>();
+  const groups = new Map<string, { subject: Subject; events: TelemetryEvent[] }>();
+  let unmatched = 0;
+  for (const record of records) {
+    const outcome = mapRecord(record, { keyRepo: key.repo, now: ctx.now });
+    if ("skipped" in outcome) {
+      tally.add(outcome.skipped === "unknown_event" ? "unknown event" : outcome.skipped === "no_time" ? "no time" : "time out of range");
+      continue;
+    }
+    const subject = service ?? (await subjectFor(db, key, outcome.mapped, byEmail));
+    if (subject === null) {
+      unmatched += 1;
+      tally.add("unmatched");
+      continue;
+    }
+    if (subject.level === 0) {
+      tally.add("capture off");
+      continue;
+    }
+    if (outcome.mapped.event.at < cutoff) {
+      tally.add("expired");
+      continue;
+    }
+    const event = filterEvent({ ...outcome.mapped.event, event_id: await eventIdFor(key.id, record) }, subject.level, subject.repositories).event;
+    const group = groups.get(subject.personId) ?? { subject, events: [] };
+    group.events.push(event);
+    groups.set(subject.personId, group);
+  }
+
+  // Long texts as on device ingest: at most 64 a request; past that, the event stays and its text goes.
+  let longTexts = 0;
+  for (const group of groups.values()) {
+    for (const event of group.events) {
+      if (event.text === undefined || new TextEncoder().encode(event.text).byteLength <= INLINE_TEXT_BYTES) continue;
+      longTexts += 1;
+      if (longTexts > INGEST_LIMITS.maxLongTexts) delete event.text;
+    }
+  }
+  if (longTexts > 0 && !wrappingKeyBytes(ctx.env.TELEMETRY_CONTENT_KEY)) throw new HttpError(503, "telemetry_content_unavailable");
+
+  let accepted = 0;
+  const store = ctx.env.ORG_TELEMETRY.get(ctx.env.ORG_TELEMETRY.idFromName(key.orgId));
+  for (const { subject, events } of groups.values()) {
+    for (let start = 0; start < events.length; start += STORE_CHUNK) {
+      const result = await store.ingest(
+        { orgId: key.orgId, personId: subject.personId, deviceId: `otlp:${key.id}`, teamIds: subject.teamIds, level: subject.level },
+        events.slice(start, start + STORE_CHUNK),
+      );
+      if ("refused" in result) throw new Error("an organization's telemetry store refused its own organization");
+      if ("busy" in result) {
+        await recordKeyUse(db, key.id, new Date(ctx.now).toISOString(), accepted, unmatched);
+        // What earlier chunks stored is stored once more on the retry: ids come from the records.
+        throw new HttpError(503, "telemetry_busy", undefined, { "retry-after": String(result.retry_after_s) });
+      }
+      accepted += result.accepted;
+    }
+  }
+  await recordKeyUse(db, key.id, new Date(ctx.now).toISOString(), accepted, unmatched);
+  return exportResponse("logs", encoding, tally.total, tally.total > 0 ? `not stored: ${tally.message}` : "");
+}
+
+function subjectFor(db: D1Database, key: IngestKey, mapped: Mapped, cache: Map<string, Promise<Subject | null>>): Promise<Subject | null> {
+  const email = mapped.email;
+  if (email === undefined) return Promise.resolve(null);
+  let held = cache.get(email);
+  if (!held) {
+    held = personByEmail(db, key, email);
+    cache.set(email, held);
+  }
+  return held;
+}
+
+export async function otlpMetricsHandler(ctx: PublicContext): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const key = await requireKey(ctx);
+  const encoding = encodingOf(ctx.request.headers.get("content-type"));
+  const { dataPoints } = decodeMetrics(await readOtlpBody(ctx.request), encoding);
+  await recordKeyUse(ctx.env.DB, key.id, new Date(ctx.now).toISOString(), 0, 0);
+  return exportResponse("metrics", encoding, dataPoints, dataPoints > 0 ? "Bridge reads usage from logs; metrics are not stored" : "");
+}

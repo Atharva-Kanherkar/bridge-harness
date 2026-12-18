@@ -1,0 +1,236 @@
+import { toHex } from "./bytes";
+import { auditStatement, parsePolicy, type OrgPolicy } from "./directory";
+import { badRequest, HttpError, json, notFound } from "./http";
+import { requireOrgAdminView } from "./orgs";
+import type { Context } from "./routes";
+import { readJson, strictQuery } from "./validate";
+
+/**
+ * Ingest keys (Team Dashboard 18): what CI and machines without Bridge send
+ * OpenTelemetry with. An org owner or admin creates one; its token is shown
+ * once, and D1 keeps only the SHA-256 of its secret. A key with an `identity`
+ * reports as one service row (`svc:<id>`); without one, each event must name
+ * a managed person by email. Org owners and admins only: anyone else gets the
+ * same 404 as on Seats.
+ */
+
+export const MAX_LIVE_KEYS = 50;
+const TOKEN = /^bik1\.(ik_[0-9a-f]{24})\.([A-Za-z0-9_-]{43})$/;
+const KEY_ID = /^ik_[0-9a-f]{24}$/;
+const IDENTITY = /^[A-Za-z0-9._:/-]{1,64}$/;
+const REPO = /^([A-Za-z0-9._-]{1,100})\/([A-Za-z0-9._-]{1,100})$/;
+const CREATE_KEYS = ["label", "identity", "repo"];
+
+/** The person row a key with an identity reports as. */
+export const serviceId = (keyId: string) => `svc:${keyId}`;
+export const isServiceId = (personId: string) => personId.startsWith("svc:");
+
+function base64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function hashSecret(secret: string): Promise<string> {
+  return toHex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret)));
+}
+
+function printable(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) return false;
+  }
+  return value.trim().length > 0;
+}
+
+export interface IngestKeyInput {
+  label: string;
+  identity: string | null;
+  repo: string | null;
+}
+
+export function parseKeyInput(body: unknown): IngestKeyInput {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) throw badRequest("body: an object");
+  const raw = body as Record<string, unknown>;
+  const extra = Object.keys(raw).find((key) => !CREATE_KEYS.includes(key));
+  if (extra !== undefined) throw badRequest("body: only label, identity and repo");
+  const { label, identity, repo } = raw;
+  if (typeof label !== "string" || label.length === 0 || label.length > 64 || !printable(label)) {
+    throw badRequest("body.label: printable text of 1 to 64 characters");
+  }
+  if (identity !== undefined && (typeof identity !== "string" || !IDENTITY.test(identity))) {
+    throw badRequest("body.identity: 1 to 64 of letters, digits, '.', '_', ':', '/' or '-'");
+  }
+  let repository: string | null = null;
+  if (repo !== undefined) {
+    const match = typeof repo === "string" ? REPO.exec(repo) : null;
+    if (!match || match.slice(1).some((part) => part === "." || part === "..")) throw badRequest("body.repo: owner/name");
+    repository = match[0].toLowerCase();
+  }
+  return { label, identity: typeof identity === "string" ? identity : null, repo: repository };
+}
+
+interface KeyRow {
+  id: string;
+  label: string;
+  identity: string | null;
+  repo: string | null;
+  created_by: string;
+  created_by_name: string | null;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  accepted_events: number;
+  unmatched_events: number;
+}
+
+const VIEW_COLUMNS = `k.id, k.label, k.identity, k.repo, k.created_by, p.name AS created_by_name, k.created_at,
+  k.last_used_at, k.revoked_at, k.accepted_events, k.unmatched_events`;
+
+async function keyView(db: D1Database, orgId: string, keyId: string): Promise<KeyRow | null> {
+  return db
+    .prepare(`SELECT ${VIEW_COLUMNS} FROM ingest_keys k LEFT JOIN persons p ON p.id = k.created_by WHERE k.id = ?1 AND k.org_id = ?2`)
+    .bind(keyId, orgId)
+    .first<KeyRow>();
+}
+
+const nowIso = (ctx: Context) => new Date(ctx.now).toISOString();
+
+/** GET /v1/organizations/:org_id/ingest-keys: every key, live and revoked, newest first. */
+export async function listIngestKeysHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const access = await requireOrgAdminView(ctx);
+  const { results } = await ctx.env.DB.prepare(
+    `SELECT ${VIEW_COLUMNS} FROM ingest_keys k LEFT JOIN persons p ON p.id = k.created_by
+     WHERE k.org_id = ?1 ORDER BY k.created_at DESC, k.id DESC`,
+  )
+    .bind(access.org.id)
+    .all<KeyRow>();
+  return json(200, { keys: results });
+}
+
+/** POST /v1/organizations/:org_id/ingest-keys: the key and its token, which no later answer repeats. */
+export async function createIngestKeyHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const access = await requireOrgAdminView(ctx);
+  const input = parseKeyInput(await readJson(ctx.request, 4096));
+  const orgId = access.org.id;
+  const id = `ik_${toHex(crypto.getRandomValues(new Uint8Array(12)))}`;
+  const secret = base64Url(crypto.getRandomValues(new Uint8Array(32)));
+  const now = nowIso(ctx);
+  const db = ctx.env.DB;
+  // The limit is checked in the same statement as the insert, so two creates at once cannot pass it together.
+  const [inserted] = await db.batch([
+    db
+      .prepare(
+        `INSERT INTO ingest_keys (id, org_id, label, identity, repo, secret_hash, created_by, created_at)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+         WHERE (SELECT COUNT(*) FROM ingest_keys WHERE org_id = ?2 AND revoked_at IS NULL) < ?9`,
+      )
+      .bind(id, orgId, input.label, input.identity, input.repo, await hashSecret(secret), ctx.caller.personId, now, MAX_LIVE_KEYS),
+    auditStatement(
+      db,
+      { action: "ingest_key.create", targetId: access.orgOwnerId, detail: { key_id: id, label: input.label, identity: input.identity, repo: input.repo } },
+      { personId: ctx.caller.personId, deviceId: ctx.deviceId },
+      now,
+      // The key id is generated here, never read from the request.
+      `EXISTS (SELECT 1 FROM ingest_keys WHERE id = '${id}')`,
+    ),
+  ]);
+  if ((inserted?.meta.changes ?? 0) === 0) throw new HttpError(409, "too_many_keys");
+  const view = await keyView(db, orgId, id);
+  return json(201, { key: view, token: `bik1.${id}.${secret}` });
+}
+
+/** DELETE /v1/organizations/:org_id/ingest-keys/:key_id */
+export async function revokeIngestKeyHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const access = await requireOrgAdminView(ctx);
+  const keyId = ctx.params[1] ?? "";
+  if (!KEY_ID.test(keyId)) throw notFound();
+  const orgId = access.org.id;
+  const db = ctx.env.DB;
+  const now = nowIso(ctx);
+  const updated = await db
+    .prepare("UPDATE ingest_keys SET revoked_at = ?3, revoked_by = ?4 WHERE id = ?1 AND org_id = ?2 AND revoked_at IS NULL")
+    .bind(keyId, orgId, now, ctx.caller.personId)
+    .run();
+  if (updated.meta.changes === 0) {
+    const held = await db.prepare("SELECT 1 AS one FROM ingest_keys WHERE id = ?1 AND org_id = ?2").bind(keyId, orgId).first();
+    if (held) throw new HttpError(409, "key_revoked");
+    throw notFound();
+  }
+  const key = await keyView(db, orgId, keyId);
+  await auditStatement(
+    db,
+    { action: "ingest_key.revoke", targetId: access.orgOwnerId, detail: { key_id: keyId, label: key?.label ?? null, identity: key?.identity ?? null } },
+    { personId: ctx.caller.personId, deviceId: ctx.deviceId },
+    now,
+    "1 = 1",
+  ).run();
+  return json(200, { key });
+}
+
+/** A live key and its organization, as a request with its token may use them. */
+export interface IngestKey {
+  id: string;
+  orgId: string;
+  identity: string | null;
+  repo: string | null;
+  policy: OrgPolicy;
+}
+
+/**
+ * The live key a bearer token names, or null: a missing, malformed, unknown or
+ * revoked key, a wrong secret, or a deleted organization all look the same.
+ */
+export async function authenticateIngestKey(db: D1Database, authorization: string | null): Promise<IngestKey | null> {
+  const bearer = authorization?.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
+  const match = TOKEN.exec(bearer);
+  if (!match) return null;
+  const [, id, secret] = match as unknown as [string, string, string];
+  const row = await db
+    .prepare(
+      `SELECT k.id, k.org_id, k.identity, k.repo, k.secret_hash, org.policy
+       FROM ingest_keys k JOIN organizations org ON org.id = k.org_id AND org.deleted_at IS NULL
+       WHERE k.id = ?1 AND k.revoked_at IS NULL`,
+    )
+    .bind(id)
+    .first<{ id: string; org_id: string; identity: string | null; repo: string | null; secret_hash: string; policy: string | null }>();
+  const presented = new TextEncoder().encode(await hashSecret(secret));
+  const stored = new TextEncoder().encode(row?.secret_hash ?? "0".repeat(64));
+  const same = presented.byteLength === stored.byteLength && crypto.subtle.timingSafeEqual(presented, stored);
+  if (!row || !same) return null;
+  return { id: row.id, orgId: row.org_id, identity: row.identity, repo: row.repo, policy: parsePolicy(row.policy) };
+}
+
+/** What one request did with a key's events. */
+export async function recordKeyUse(db: D1Database, keyId: string, now: string, accepted: number, unmatched: number): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE ingest_keys SET last_used_at = ?2, accepted_events = accepted_events + ?3, unmatched_events = unmatched_events + ?4
+       WHERE id = ?1`,
+    )
+    .bind(keyId, now, accepted, unmatched)
+    .run();
+}
+
+/** The identities of the organization's service rows among `personIds`, by row id. */
+export async function serviceNames(db: D1Database, orgId: string, personIds: string[]): Promise<Map<string, string>> {
+  const keyIds = personIds.filter(isServiceId).map((id) => id.slice(4));
+  if (keyIds.length === 0) return new Map();
+  const { results } = await db
+    .prepare("SELECT id, identity, label FROM ingest_keys WHERE org_id = ?1 AND id IN (SELECT value FROM json_each(?2))")
+    .bind(orgId, JSON.stringify(keyIds))
+    .all<{ id: string; identity: string | null; label: string }>();
+  return new Map(results.map((row) => [serviceId(row.id), row.identity ?? row.label]));
+}
+
+/** Events the organization's keys could not attribute to anyone, all time. */
+export async function unmatchedEvents(db: D1Database, orgId: string): Promise<number> {
+  const row = await db
+    .prepare("SELECT TOTAL(unmatched_events) AS total FROM ingest_keys WHERE org_id = ?1")
+    .bind(orgId)
+    .first<{ total: number }>();
+  return row?.total ?? 0;
+}

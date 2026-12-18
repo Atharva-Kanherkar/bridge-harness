@@ -39,6 +39,22 @@ const CONTRACT: Record<string, string[]> = {
     "detail",
     "at",
   ],
+  // 0004_ingest_keys.sql: OpenTelemetry ingest keys (Team Dashboard 18).
+  ingest_keys: [
+    "id",
+    "org_id",
+    "label",
+    "identity",
+    "repo",
+    "secret_hash",
+    "created_by",
+    "created_at",
+    "last_used_at",
+    "revoked_at",
+    "revoked_by",
+    "accepted_events",
+    "unmatched_events",
+  ],
 };
 
 async function columns(table: string): Promise<string[]> {

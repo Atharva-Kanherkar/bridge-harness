@@ -1,6 +1,7 @@
 import type { AuditAction } from "./audit";
 import { newAuditId } from "./directory";
 import { badRequest, HttpError, json, notFound } from "./http";
+import { isServiceId, serviceNames, unmatchedEvents } from "./ingest-keys";
 import {
   ATTRIBUTIONS,
   type Attribution,
@@ -365,6 +366,8 @@ export async function telemetryOverviewHandler(ctx: Context): Promise<Response> 
       signed_in: managed.filter((row) => row.signed_in === 1).length,
       reporting: managed.filter((row) => recent.has(row.id)).length,
       never_reported: managed.filter((row) => !ever.has(row.id)).length,
+      // What ingest keys could not attribute to anyone: the organization's figure, for whoever manages the keys.
+      unmatched_events: access.scope === "org" ? await unmatchedEvents(db, orgId) : null,
       people: managed.map((row) => ({
         person_id: row.id,
         signed_in: row.signed_in === 1,
@@ -388,6 +391,7 @@ async function namesFor(db: D1Database, orgId: string, board: Board, more: strin
     for (const list of Object.values(cell.top ?? {})) for (const row of list) personIds.add(row.person_id);
   }
   const people = await peopleNames(db, [...personIds].toSorted());
+  for (const [id, name] of await serviceNames(db, orgId, [...personIds])) people.set(id, { name, email: null });
   const teams = await teamNames(db, orgId, [...teamIds].toSorted());
   return { people: Object.fromEntries(people), teams: Object.fromEntries(teams) };
 }
@@ -438,6 +442,7 @@ interface ListedPerson extends RosterRow {
   teams: { team_id: string; name: string }[];
   signed_in: boolean;
   managed: boolean;
+  service: boolean;
   status: PersonStatus;
 }
 
@@ -509,6 +514,7 @@ async function directoryOf(db: D1Database, orgId: string, ids: string[]) {
   ]);
   const out = new Map<string, { name: string | null; email: string | null; signed_in: boolean; teams: { team_id: string; name: string }[] }>();
   for (const row of persons.results) out.set(row.id, { name: row.name, email: row.email, signed_in: row.signed_in === 1, teams: [] });
+  for (const [id, name] of await serviceNames(db, orgId, ids)) out.set(id, { name, email: null, signed_in: false, teams: [] });
   for (const row of teams.results) out.get(row.person_id)?.teams.push({ team_id: row.id, name: row.name });
   return out;
 }
@@ -558,6 +564,8 @@ export async function telemetryPeopleHandler(ctx: Context): Promise<Response> {
       teams,
       signed_in: entry?.signed_in ?? false,
       managed: managedIds.has(row.person_id),
+      // An ingest key's identity (Team Dashboard 18): never a managed person.
+      service: isServiceId(row.person_id),
       status: statusOf(row),
     };
   });
@@ -597,10 +605,16 @@ export async function telemetryPersonHandler(ctx: Context): Promise<Response> {
   const { known, ...view } = answered(await store.person(orgId, range, personId));
   if (!known && !(await isOrgMember(ctx.env.DB, orgId, personId))) throw notFound();
   const names = await peopleNames(ctx.env.DB, [personId]);
+  const service = (await serviceNames(ctx.env.DB, orgId, [personId])).get(personId);
   return json(200, {
     ...range,
     level: access.level,
-    person: { id: personId, name: names.get(personId)?.name ?? null, email: names.get(personId)?.email ?? null },
+    person: {
+      id: personId,
+      name: service ?? names.get(personId)?.name ?? null,
+      email: names.get(personId)?.email ?? null,
+      service: isServiceId(personId),
+    },
     ...view,
   });
 }
