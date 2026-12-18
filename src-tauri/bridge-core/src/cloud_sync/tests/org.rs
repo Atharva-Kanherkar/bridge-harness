@@ -369,8 +369,9 @@ fn effective_rules_inject_into_chat_review_and_memory_packet() {
     let db = install.core.db.lock().unwrap();
     seed_org_hierarchy_and_records(&db);
 
-    // 1. Chat rules resolve org locked + child team winner.
-    let chat_rules = crate::taste::chat_rules::for_chat(&db, "nonexistent_session").unwrap();
+    // 1. Chat rules resolve org locked + child team winner, in the team section.
+    let chat_rules = crate::taste::chat_rules::team_for_chat(&db, "nonexistent_session").unwrap();
+    assert!(crate::taste::chat_rules::for_chat(&db, "nonexistent_session").unwrap().is_empty(), "never twice, as personal rules");
     let chat_bodies: Vec<&str> = chat_rules.iter().map(|r| r.body.as_str()).collect();
     assert!(chat_bodies.contains(&"Org locked: never log secrets"));
     assert!(chat_bodies.contains(&"Child platform style"));
@@ -403,7 +404,7 @@ fn a_child_keeps_its_priority_without_membership_in_its_parent() {
         "UPDATE sync_owners SET parent_owner_id = 'own_other_parent' WHERE owner_id = 'own_child'",
         [],
     ).unwrap();
-    let rules = crate::taste::chat_rules::for_chat(&db, "nonexistent_session").unwrap();
+    let rules = crate::taste::chat_rules::team_for_chat(&db, "nonexistent_session").unwrap();
     assert_eq!(rules.iter().find(|rule| rule.id == "tr_nested").unwrap().body, "Child platform style");
 }
 
@@ -784,6 +785,134 @@ fn personal_sync_off_keeps_team_records_arriving() {
     assert!(ben.shared().contains(&format!("{MARKETING}/fresh-rule")));
     assert_eq!(bens_own_requests(&cloud), 0);
     assert_eq!(ben.items()["ben-rule"], json!({ "text": "ben's own" }), "his own records stay on his Mac");
+}
+
+#[test]
+fn a_company_that_holds_personal_sync_off_reaches_an_install_with_every_switch_off() {
+    // Found on the staging run for team playbooks (#1440): a fresh install,
+    // every switch off, whose company manages it with personal sync off, only
+    // asked /v1/me. It never recorded that it was managed, so nothing was
+    // held, nothing was on, and the company's Required rules never arrived.
+    use bridge_protocol::messages::SyncManagedNotice;
+    let cloud = bens_cloud();
+    cloud.with(|state| {
+        state.managed_org = Some("org_1".into());
+        state.org_policy = Some(json!({ "personal_sync": "off" }));
+    });
+    let ben = Install::new(None, "tok_ben");
+    ben.sign_in("ben");
+    register_collection(&ben.core, ben.items.clone()).unwrap();
+    held(ben.sync(&cloud));
+    assert_eq!(cloud.requests_matching("/records"), 0, "nothing pulled before the notice is read");
+    assert_eq!(managed_status(&ben, &cloud), Some(SyncManagedNotice { organization_name: "Org".into(), acknowledged: false }));
+    super::status::acknowledge_managed_notice_with(&ben.core, Some(&cloud.config), true).unwrap();
+    synced(ben.sync(&cloud));
+    let shared = ben.shared();
+    assert!(shared.contains(&format!("{ORG}/no-secrets")), "{shared:?}");
+    assert!(shared.contains(&format!("{STORE_12}/store-rule")), "{shared:?}");
+    assert_eq!(bens_own_requests(&cloud), 0, "still nothing personal");
+    assert!(!items_on(&ben, "ben"));
+    // A later rule arrives on the next pass, with every switch still off.
+    cloud.seed(MARKETING, ITEMS, "fresh-rule", json!({ "text": "new from marketing" }));
+    synced(ben.sync(&cloud));
+    assert!(ben.shared().contains(&format!("{MARKETING}/fresh-rule")));
+}
+
+#[test]
+fn a_held_required_rule_reaches_the_chat_packet_with_every_switch_off() {
+    // Review of #1589: the rule arrived in shared_records, but the chat's
+    // team rules read only switched-on collections, so no agent saw it.
+    let cloud = FakeCloud::start();
+    cloud.sign_in("ana", "tok_ana", "sess_ana");
+    cloud.with(|state| {
+        state.org_owners.push("own_org_acme".into());
+        state.managed_org = Some("org_1".into());
+        state.org_policy = Some(json!({ "personal_sync": "off" }));
+        state
+            .locked
+            .insert(("own_org_acme".into(), "tr_required".into()));
+    });
+    cloud.seed(
+        "own_org_acme",
+        "taste_rule",
+        "tr_required",
+        json!({ "kind": "code_prefer", "body": "Run bun test before pushing", "status": "active" }),
+    );
+    let install = Install::new(None, "tok_ana");
+    install.sign_in("ana");
+    let taste: Arc<dyn Collection> = Arc::new(super::super::taste_rules::TasteRules::default());
+    held(engine::run(
+        &install.core,
+        Some(&cloud.config),
+        &install.auth,
+        std::slice::from_ref(&taste),
+        chrono::Utc::now(),
+    ));
+    super::status::acknowledge_managed_notice_with(&install.core, Some(&cloud.config), true)
+        .unwrap();
+    synced(engine::run(
+        &install.core,
+        Some(&cloud.config),
+        &install.auth,
+        std::slice::from_ref(&taste),
+        chrono::Utc::now(),
+    ));
+    let db = install.core.db.lock().unwrap();
+    assert!(
+        !store::collection_enabled(&db, "ana", "taste_rule").unwrap(),
+        "the switch stays off"
+    );
+    let rules = crate::taste::chat_rules::team_for_chat(&db, "sess_held").unwrap();
+    assert_eq!(
+        rules
+            .iter()
+            .map(|rule| (rule.body.as_str(), rule.locked))
+            .collect::<Vec<_>>(),
+        vec![("Run bun test before pushing", true)]
+    );
+    let packet = crate::memory_packet::for_session(
+        &db,
+        bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE,
+        "sess_held",
+        crate::memory_packet::Retrieval::PacketOnly,
+    )
+    .unwrap()
+    .expect("a packet with the team rule");
+    assert!(
+        packet.text.contains("Run bun test before pushing"),
+        "{}",
+        packet.text
+    );
+    drop(db);
+
+    // A company that holds nothing leaves the shared rules to the switch.
+    cloud.with(|state| state.org_policy = None);
+    engine::run(
+        &install.core,
+        Some(&cloud.config),
+        &install.auth,
+        std::slice::from_ref(&taste),
+        chrono::Utc::now(),
+    )
+    .unwrap();
+    let db = install.core.db.lock().unwrap();
+    assert!(crate::taste::chat_rules::team_for_chat(&db, "sess_held")
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn a_company_that_holds_nothing_leaves_an_install_with_every_switch_off_as_it_was() {
+    let cloud = bens_cloud();
+    cloud.with(|state| state.managed_org = Some("org_1".into()));
+    let ben = Install::new(None, "tok_ben");
+    ben.sign_in("ben");
+    register_collection(&ben.core, ben.items.clone()).unwrap();
+    let outcome = ben.sync(&cloud);
+    assert!(!matches!(outcome, Ok(Outcome::Held { .. })), "{outcome:?}");
+    assert_eq!(managed_status(&ben, &cloud), None, "no notice: nothing of theirs is held");
+    assert_eq!(cloud.requests_matching("/records"), 0);
+    assert!(ben.shared().is_empty(), "nothing is pulled until a switch is on");
 }
 
 #[test]

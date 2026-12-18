@@ -281,6 +281,8 @@ fails when code writes one that is not here):
 | `insight.settings` | An org admin changed the digest channels: their kinds, never a URL or signing secret |
 | `finding.acknowledge`, `finding.reopen` | An admin acknowledged a "Needs attention" finding, or opened it again: its id, rule, person and harness |
 | `finding.settings` | An org admin changed the "Needs attention" rules: the fields changed and every setting after |
+| `playbook.create`, `playbook.propose` | An admin wrote a playbook by hand, or a member proposed one: its id, kind, source, target, whether Required, and `via` (`web` or `chat`), never its text |
+| `playbook.publish`, `playbook.dismiss`, `playbook.withdraw`, `playbook.retire` | An admin of the target published (with which fields they edited), dismissed or retired a playbook, or its author withdrew their proposal: the same fields. Publishing a rule also leaves the owner store's `records.push` and, when Required, `record.lock` |
 | `telemetry.content_viewed` | Someone opened the text of one agent event (a prompt, reply or tool output); the target is the person whose work it is, the detail the session, event and kind |
 | `telemetry.content_searched` | Someone searched prompt text; the words, how many prompts matched, and the days searched |
 | `telemetry.exported` | An org owner exported agent data: which data (`events` or `rollups`), the days, the kinds, and whether text was included. Written before the first byte |
@@ -820,6 +822,33 @@ until an admin asks. A webhook gets `Bridge-Event: finding.opened` with
 | `PATCH /v1/organizations/{org_id}/telemetry/findings/{finding_id}` | `{status: "acknowledged" \| "open"}`, for org owners and admins, and a team admin for their people. 403 for the member it is about, 404 for anyone else, `409 finding_resolved` once over. Audit `finding.acknowledge`, `finding.reopen` |
 | `GET /v1/organizations/{org_id}/telemetry/findings/settings` | Org owners and admins: `{settings, defaults, ranges, channels}` |
 | `PUT /v1/organizations/{org_id}/telemetry/findings/settings` | Any of the settings; the rest stay. The rules run again at once, so the list that follows is by the new ones. Audit `finding.settings` |
+
+### Playbooks
+
+Shared rules and recommendations for a team or the whole organization (Team
+Dashboard 16). An admin of the target (an org owner or admin, or the team's
+admin) writes one by hand and publishes it, with no signal or evidence
+needed. Any member of a team proposes one for it; it waits as a candidate
+until an admin of that team publishes, edits and publishes, or dismisses it.
+Publishing a rule writes a `taste_rule` record (id = the playbook id, scope
+`account`, provenance `team_playbook`) on the team or organization owner, so
+it reaches every member's agents at their next sync; Required locks it, so no
+one below can override or hide it. Retiring unlocks and deletes the record.
+MCP setups and model defaults are recommendations only: no record. The
+organization's `collections_allowed` applies to publishing a rule. Kept in the
+organization's telemetry store, table `playbooks`.
+
+| Route | What |
+| --- | --- |
+| `GET /v1/organizations/{org_id}/playbooks?status` | `candidates` (default), `active`, `flagged` or `closed`. Org owners and admins see every one; a team admin those for the teams they admin; anyone else 404. `{status, playbooks, people, scope}` |
+| `POST /v1/organizations/{org_id}/playbooks` | An admin of `target_owner_id` writes one: `{kind, target_owner_id, title, text, rule_kind?, path_globs?, required?, reason?, primary_metric?, harness?, model?, evidence?, publish?, via?}`. `publish: true` publishes it at once. 403 `role_required` for someone who sees the target and cannot write it. Audit `playbook.create` (and `playbook.publish`) |
+| `POST /v1/organizations/{org_id}/playbooks/proposals` | Any member of the target team (or of the organization for an org-wide one) proposes one, same fields without `publish`. At most 5 open per person (`409 too_many_proposals`); evidence must be the proposer's own sessions. Audit `playbook.propose` |
+| `GET /v1/organizations/{org_id}/playbooks/mine` | Any member: `{proposals, active}`, their own proposals and the live playbooks of the organization, their teams and those teams' parents |
+| `GET /v1/organizations/{org_id}/playbooks/{playbook_id}` | Its author, or an admin of its target |
+| `POST /v1/organizations/{org_id}/playbooks/{playbook_id}:publish` | An admin of the target, with optional edits `{title, text, rule_kind, path_globs, required, primary_metric, comment, via}`. `409 playbook_closed` once decided, `409 playbook_duplicate` when the same kind, target and text is already open. Audit `playbook.publish` |
+| `POST /v1/organizations/{org_id}/playbooks/{playbook_id}:dismiss` | An admin of the target, `{comment?}` the author sees. Audit `playbook.dismiss` |
+| `POST /v1/organizations/{org_id}/playbooks/{playbook_id}:withdraw` | Its author, while a candidate. Audit `playbook.withdraw` |
+| `POST /v1/organizations/{org_id}/playbooks/{playbook_id}:retire` | An admin of the target, an active one. Audit `playbook.retire` |
 
 ### Insights and the weekly digest
 

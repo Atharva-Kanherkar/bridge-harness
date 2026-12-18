@@ -130,6 +130,17 @@ import {
   updateDecisionSettingsHandler,
   withdrawDecisionHandler,
 } from "./decision-routes";
+import {
+  createPlaybookHandler,
+  dismissPlaybookHandler,
+  getPlaybookHandler,
+  listPlaybooksHandler,
+  myPlaybooksHandler,
+  proposePlaybookHandler,
+  publishPlaybookHandler,
+  retirePlaybookHandler,
+  withdrawPlaybookHandler,
+} from "./playbook-routes";
 import { telemetryEraseHandler, telemetryExportHandler, telemetryPersonDeleteHandler } from "./telemetry-admin";
 import { ingestTelemetryHandler } from "./telemetry-ingest";
 import {
@@ -859,6 +870,69 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/decisions/:decision_id:withdraw",
     device: "registered",
     handle: withdrawDecisionHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks$/,
+    name: "/v1/organizations/:org_id/playbooks",
+    device: "registered",
+    handle: listPlaybooksHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks$/,
+    name: "/v1/organizations/:org_id/playbooks",
+    device: "registered",
+    handle: createPlaybookHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/mine$/,
+    name: "/v1/organizations/:org_id/playbooks/mine",
+    device: "registered",
+    handle: myPlaybooksHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/proposals$/,
+    name: "/v1/organizations/:org_id/playbooks/proposals",
+    device: "registered",
+    handle: proposePlaybookHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/(pbk_[0-9a-f]{32})$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id",
+    device: "registered",
+    handle: getPlaybookHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/([^/:]+):publish$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id:publish",
+    device: "registered",
+    handle: publishPlaybookHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/([^/:]+):dismiss$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id:dismiss",
+    device: "registered",
+    handle: dismissPlaybookHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/([^/:]+):withdraw$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id:withdraw",
+    device: "registered",
+    handle: withdrawPlaybookHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/([^/:]+):retire$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id:retire",
+    device: "registered",
+    handle: retirePlaybookHandler,
   },
   {
     method: "GET",

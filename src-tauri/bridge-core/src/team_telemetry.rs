@@ -435,10 +435,11 @@ enum Source {
     Presence,
     Entries,
     PullRequests,
+    RuleDeliveries,
 }
 
 impl Source {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::BridgeStarted,
         Self::ImportStarted,
         Self::Ledger,
@@ -447,6 +448,7 @@ impl Source {
         Self::Presence,
         Self::Entries,
         Self::PullRequests,
+        Self::RuleDeliveries,
         Self::BridgeEnded,
         Self::ImportEnded,
     ];
@@ -463,6 +465,7 @@ impl Source {
             Self::Presence => "presence",
             Self::Entries => "entries",
             Self::PullRequests => "pull_requests",
+            Self::RuleDeliveries => "rule_deliveries",
         }
     }
 
@@ -478,6 +481,7 @@ impl Source {
             Self::Presence => sources::presence(reader, pass, sessions, cursor),
             Self::Entries => sources::entries(reader, pass, sessions, cursor),
             Self::PullRequests => sources::pull_requests(reader, pass, sessions, cursor),
+            Self::RuleDeliveries => sources::rule_deliveries(reader, pass, sessions, cursor),
         }
     }
 }
