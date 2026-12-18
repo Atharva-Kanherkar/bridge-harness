@@ -120,13 +120,20 @@ export async function startAppHost(options: {
   };
 }
 
-/** Keys sorted at every level, as `notes/publish.rs` writes canonical JSON. */
+/**
+ * Keys sorted at every level, as `notes/publish.rs` writes canonical JSON.
+ * Like `JSON.stringify`, an object property that is `undefined` is left out
+ * (the author's Bridge never saw it: the call crossed to Rust as JSON) and
+ * one in an array is `null`.
+ */
 export function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
   if (value && typeof value === "object") {
-    const entries = Object.keys(value as Record<string, unknown>)
+    const record = value as Record<string, unknown>;
+    const entries = Object.keys(record)
+      .filter(key => record[key] !== undefined)
       .sort()
-      .map(key => `${JSON.stringify(key)}:${canonicalJson((value as Record<string, unknown>)[key])}`);
+      .map(key => `${JSON.stringify(key)}:${canonicalJson(record[key])}`);
     return `{${entries.join(",")}}`;
   }
   return JSON.stringify(value ?? null);

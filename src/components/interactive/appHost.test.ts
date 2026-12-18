@@ -33,6 +33,15 @@ describe("app block host", () => {
     expect(canonicalJson({ b: [2, { d: 1, c: null }], a: "x" })).toBe('{"a":"x","b":[2,{"c":null,"d":1}]}');
   });
 
+  it("leaves undefined properties out as JSON does, so a kept read still matches the view's call", async () => {
+    expect(canonicalJson({ a: 1, b: undefined, c: [undefined, { d: undefined }] })).toBe('{"a":1,"c":[null,{}]}');
+    expect(canonicalJson({ a: 1, b: undefined })).toBe(canonicalJson(JSON.parse(JSON.stringify({ a: 1, b: undefined }))));
+    const result = { content: [{ type: "text", text: "kept" }] };
+    // The author's Bridge kept the call as JSON: `cursor` was never there.
+    const call = snapshotCaller([{ tool: "list_issues", arguments: { team: "core" }, result }]);
+    await expect(call("list_issues", { team: "core", cursor: undefined })).resolves.toEqual(result);
+  });
+
   it("answers a view from the author's kept reads, and nothing else", async () => {
     const result = { content: [{ type: "text", text: "3 issues" }] };
     const call = snapshotCaller([{ tool: "list_issues", arguments: { team: "core", open: true }, result }]);
