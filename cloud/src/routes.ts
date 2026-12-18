@@ -139,6 +139,9 @@ import {
   proposePlaybookHandler,
   publishPlaybookHandler,
   retirePlaybookHandler,
+  keepPlaybookHandler,
+  playbookResultsHandler,
+  reviewPlaybookHandler,
   withdrawPlaybookHandler,
 } from "./playbook-routes";
 import { telemetryEraseHandler, telemetryExportHandler, telemetryPersonDeleteHandler } from "./telemetry-admin";
@@ -933,6 +936,27 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/playbooks/:playbook_id:retire",
     device: "registered",
     handle: retirePlaybookHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/([^/:]+):keep$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id:keep",
+    device: "registered",
+    handle: keepPlaybookHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/(pbk_[0-9a-f]{32})\/results$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id/results",
+    device: "registered",
+    handle: playbookResultsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/(pbk_[0-9a-f]{32})\/review$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id/review",
+    device: "registered",
+    handle: reviewPlaybookHandler,
   },
   {
     method: "GET",

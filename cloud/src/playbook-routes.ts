@@ -51,7 +51,7 @@ export const RULE_COLLECTION = "taste_rule";
 export const RULE_PROVENANCE = "team_playbook";
 const RULE_SCOPE = "account";
 
-type PlaybookAction = "playbook.create" | "playbook.propose" | "playbook.publish" | "playbook.dismiss" | "playbook.withdraw" | "playbook.retire";
+type PlaybookAction = "playbook.create" | "playbook.propose" | "playbook.publish" | "playbook.dismiss" | "playbook.withdraw" | "playbook.retire" | "playbook.keep";
 
 const nowIso = (ctx: Context) => new Date(ctx.now).toISOString();
 const storeFor = (ctx: Context, orgId: string) => ctx.env.ORG_TELEMETRY.get(ctx.env.ORG_TELEMETRY.idFromName(orgId));
@@ -560,18 +560,83 @@ async function decidable(ctx: Context): Promise<{ org: OrgAccess; playbook: Play
   return { org, playbook, access };
 }
 
-/** POST /v1/organizations/:org_id/playbooks/:playbook_id:publish, with optional edits and comment. */
+/**
+ * POST /v1/organizations/:org_id/playbooks/:playbook_id:publish, with
+ * optional edits and comment, and `replaces`: a live playbook on the same
+ * target that this one takes over from. It is retired once this one is live.
+ */
 export async function publishPlaybookHandler(ctx: Context): Promise<Response> {
   const { org, playbook, access } = await decidable(ctx);
   requireWrite(access);
-  const body = strictObject(await readJson(ctx.request, MAX_JSON_BYTES), EDIT_KEYS, "body");
-  const edits = parseEdits(body, playbook.kind);
+  const body = strictObject(await readJson(ctx.request, MAX_JSON_BYTES), [...EDIT_KEYS, "replaces"], "body");
+  const { replaces: rawReplaces, ...rest } = body;
+  const edits = parseEdits(rest, playbook.kind);
   const comment = text(body.comment, "comment", MAX_COMMENT, false);
   const from = via(body.via);
   if (playbook.status !== "candidate") refused("playbook_closed");
+  let replaced: Playbook | null = null;
+  if (rawReplaces !== undefined && rawReplaces !== null) {
+    if (typeof rawReplaces !== "string" || !PLAYBOOK_ID.test(rawReplaces)) throw badRequest("body.replaces: a playbook id");
+    replaced = await answered<"playbook">(storeFor(ctx, org.org.id).playbook(org.org.id, rawReplaces));
+    const live = replaced !== null && (replaced.status === "active" || replaced.status === "flagged");
+    if (!live || replaced?.target_owner_id !== playbook.target_owner_id || replaced.playbook_id === playbook.playbook_id) {
+      throw new HttpError(409, "replaces_invalid", "Only a live playbook on the same team can be replaced.");
+    }
+  }
   const published = await publish(ctx, org, access, playbook, edits, comment);
-  await audit(ctx, org, "playbook.publish", published, { via: from, edited: Object.keys(edits) });
+  await audit(ctx, org, "playbook.publish", published, { via: from, edited: Object.keys(edits), ...(replaced ? { replaces: replaced.playbook_id } : {}) });
+  if (replaced !== null) {
+    if (replaced.published_record_id !== null) await removeRule(ctx, access, replaced.published_record_id);
+    const retired = await answered<"closePlaybook">(
+      storeFor(ctx, org.org.id).closePlaybook(org.org.id, replaced.playbook_id, "retired", ctx.caller.personId, `Replaced by ${published.title}`, ctx.now),
+    );
+    if (!("refusal" in retired)) await audit(ctx, org, "playbook.retire", retired, { via: from, replaced_by: published.playbook_id });
+  }
   return json(200, { playbook: published });
+}
+
+/** The playbook in the path, for someone who may decide it; anyone else is told it does not exist. */
+async function reviewable(ctx: Context): Promise<{ org: OrgAccess; playbook: Playbook }> {
+  const org = await memberOf(ctx);
+  strictQuery(ctx.url, []);
+  const playbook = await answered<"playbook">(storeFor(ctx, org.org.id).playbook(org.org.id, playbookPath(ctx)));
+  if (playbook === null) throw notFound();
+  const access = await targetAccess(ctx, org.org.id, playbook.target_owner_id);
+  if (!access.canWrite) throw notFound();
+  return { org, playbook };
+}
+
+/** GET /v1/organizations/:org_id/playbooks/:playbook_id/results: the before and after card. */
+export async function playbookResultsHandler(ctx: Context): Promise<Response> {
+  const { org, playbook } = await reviewable(ctx);
+  const results = await answered<"playbookResults">(storeFor(ctx, org.org.id).playbookResults(org.org.id, playbook.playbook_id, ctx.now));
+  if (results === null) throw notFound();
+  return json(200, { playbook_id: playbook.playbook_id, ...results });
+}
+
+/** GET /v1/organizations/:org_id/playbooks/:playbook_id/review: reach, context cost and conflicts. */
+export async function reviewPlaybookHandler(ctx: Context): Promise<Response> {
+  const { org, playbook } = await reviewable(ctx);
+  // The desktop names each rule's owner in its line, so the byte sum needs the names.
+  const owners = await ctx.env.DB.prepare("SELECT id, name FROM owners WHERE id IN (?1, ?2)")
+    .bind(org.orgOwnerId, playbook.target_owner_id)
+    .all<{ id: string; name: string }>();
+  const names = Object.fromEntries(owners.results.map((row) => [row.id, row.name]));
+  const review = await answered<"reviewPlaybook">(storeFor(ctx, org.org.id).reviewPlaybook(org.org.id, playbook.playbook_id, ctx.now, names));
+  if (review === null) throw notFound();
+  return json(200, { playbook_id: playbook.playbook_id, ...review });
+}
+
+/** POST /v1/organizations/:org_id/playbooks/:playbook_id:keep: an admin keeps a flagged playbook live. */
+export async function keepPlaybookHandler(ctx: Context): Promise<Response> {
+  const { org, playbook, access } = await decidable(ctx);
+  requireWrite(access);
+  const body = strictObject(await readJson(ctx.request, MAX_JSON_BYTES), ["comment", "via"], "body");
+  const comment = text(body.comment, "comment", MAX_COMMENT, false);
+  const result = await answered<"keepPlaybook">(storeFor(ctx, org.org.id).keepPlaybook(org.org.id, playbook.playbook_id, ctx.caller.personId, ctx.now));
+  if ("refusal" in result) refused(result.refusal);
+  await audit(ctx, org, "playbook.keep", result, { via: via(body.via), ...(comment ? { comment } : {}) });
+  return json(200, { playbook: result });
 }
 
 /** POST /v1/organizations/:org_id/playbooks/:playbook_id:dismiss, with an optional comment the author sees. */

@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { Finding, FindingSettings } from "./api";
 import { FindingsPanel } from "./FindingsPanel";
+import { takeDraft } from "./playbookDraft";
 import { FINDINGS, findingList, limits, outage, signIn, spend } from "./test/findings";
 import { apiFor, byText, cleanup, click, FakeCloud, ORG, refusal, render, settle, type } from "./test/harness";
 
@@ -80,7 +81,15 @@ describe("needs attention", () => {
   it("offers a team admin no page they cannot open, and no rules", async () => {
     const host = await show(new FakeCloud().on(FINDINGS, findingList([limits()], { may_configure: false })), { org: TEAM_ADMIN });
     expect(links(host, "fnd_limits")).toEqual([["Open Cy Young", "/org_1/people/p_cy"]]);
-    expect([...host.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["Open", "All", "Acknowledge"]);
+    expect([...host.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["Open", "All", "Draft a playbook", "Acknowledge"]);
+  });
+
+  it("drafts a playbook from a finding for those who run a team, and opens Playbooks", async () => {
+    const host = await show(new FakeCloud().on(FINDINGS, findingList([limits({ tool: "Bash" })], { may_configure: false })), { org: TEAM_ADMIN });
+    await click(byText("Draft a playbook"));
+    expect(window.location.pathname).toBe("/org_1/playbooks");
+    expect(takeDraft()).toEqual({ reason: titles(host)[0], metric: { kind: "tool_failure_rate", tool: "Bash" } });
+    expect(takeDraft()).toBeNull();
   });
 
   it("says in one line that nothing needs attention, and when it looked", async () => {
@@ -102,7 +111,7 @@ describe("needs attention", () => {
   it("acknowledges one, takes it off the list, and can undo it", async () => {
     const cloud = store([signIn(), outage()]);
     const host = await show(cloud);
-    await click(host.querySelector<HTMLElement>('li[data-finding="fnd_signin"] button')!);
+    await click([...host.querySelectorAll<HTMLElement>('li[data-finding="fnd_signin"] button')].find((button) => button.textContent === "Acknowledge")!);
     expect(cloud.writes().map((sent) => [sent.path.split("/").at(-1), sent.body])).toEqual([["fnd_signin", { status: "acknowledged" }]]);
     expect(titles(host)).toEqual(["Codex is failing for 3 people"]);
     expect(host.querySelector('[role="status"]')?.textContent).toContain("Acknowledged: Ada Lovelace's Claude sign-in stopped working");
@@ -121,7 +130,7 @@ describe("needs attention", () => {
     expect(host.querySelector('li[data-finding="fnd_signin"]')?.textContent).toContain("Acknowledged by Grace Hopper 2 hours ago");
     const over = host.querySelector('li[data-finding="fnd_spend"]')!;
     expect(over.textContent).toContain("Over, last seen 12 minutes ago");
-    expect(over.querySelector("button")).toBeNull();
+    expect([...over.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["Draft a playbook"]);
     await click(byText("Open again"));
     expect(cloud.writes().at(-1)?.body).toEqual({ status: "open" });
   });

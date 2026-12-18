@@ -1929,6 +1929,42 @@ async fn share_taste_rule(record_id: String, team_owner_id: String, state: State
     blocking("Share taste rule", move || api::share_taste_rule(&core, &bridge_protocol::messages::ShareTasteRuleParams { record_id, team_owner_id })).await
 }
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn propose_playbook(
+    org_id: String,
+    target_owner_id: String,
+    title: String,
+    text: String,
+    rule_kind: Option<String>,
+    path_globs: Option<Vec<String>>,
+    reason: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::Playbook, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::ProposePlaybookParams { org_id, target_owner_id, title, text, rule_kind, path_globs: path_globs.unwrap_or_default(), reason };
+    blocking("Propose playbook", move || api::propose_playbook(&core, &params)).await
+}
+#[tauri::command]
+async fn list_my_playbooks(org_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::MyPlaybooks, BridgeError> {
+    let core = state.inner().clone();
+    blocking("List my playbooks", move || api::list_my_playbooks(&core, &bridge_protocol::messages::ListMyPlaybooksParams { org_id })).await
+}
+#[tauri::command]
+async fn list_playbook_drafts(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PlaybookDrafts, BridgeError> {
+    let core = state.inner().clone();
+    blocking("List playbook drafts", move || api::list_playbook_drafts(&core)).await
+}
+#[tauri::command]
+async fn resolve_playbook_draft(
+    draft_id: String,
+    action: bridge_protocol::messages::PlaybookDraftAction,
+    target_owner_id: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::ResolvePlaybookDraftResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Resolve playbook draft", move || api::resolve_playbook_draft(&core, &bridge_protocol::messages::ResolvePlaybookDraftParams { draft_id, action, target_owner_id })).await
+}
+#[tauri::command]
 async fn list_companions(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CompanionList, BridgeError> {
     let core = state.inner().clone();
     blocking("List paired iPhones", move || api::list_companions(&core)).await
@@ -5572,6 +5608,10 @@ pub fn run() -> i32 {
             list_cloud_owners,
             leave_cloud_owner,
             share_taste_rule,
+            propose_playbook,
+            list_my_playbooks,
+            list_playbook_drafts,
+            resolve_playbook_draft,
             list_companions,
             begin_companion_pairing,
             remove_companion,

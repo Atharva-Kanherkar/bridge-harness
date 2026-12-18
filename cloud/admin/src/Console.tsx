@@ -21,6 +21,7 @@ import { SignInScreen } from "./screens/SignInScreen";
 import { TeamsScreen } from "./screens/TeamsScreen";
 import { BudgetsScreen } from "./screens/BudgetsScreen";
 import { InsightsScreen } from "./screens/InsightsScreen";
+import { PlaybooksScreen } from "./screens/PlaybooksScreen";
 import { DecisionsScreen } from "./screens/DecisionsScreen";
 import { RepositoriesScreen } from "./screens/RepositoriesScreen";
 import { TeamsUsageScreen } from "./screens/TeamsUsageScreen";
@@ -59,7 +60,8 @@ export interface ScreenProps {
  * (#1432) is for everyone: a member sees their own. Team usage and
  * Repositories (#1433) are for those who run the organization's telemetry,
  * like People, and so are Budgets (#1434) and Insights (#1437); Teams manages
- * the teams themselves.
+ * the teams themselves. Playbooks (#1440) is for everyone: admins publish and
+ * decide, members propose.
  */
 export const SCREENS = [
   { slug: "overview", label: "Overview", Screen: OverviewScreen, admin: false },
@@ -69,6 +71,7 @@ export const SCREENS = [
   { slug: "repositories", label: "Repositories", Screen: RepositoriesScreen, admin: false },
   { slug: "budgets", label: "Budgets", Screen: BudgetsScreen, admin: false },
   { slug: "insights", label: "Insights", Screen: InsightsScreen, admin: false },
+  { slug: "playbooks", label: "Playbooks", Screen: PlaybooksScreen, admin: false },
   { slug: "me", label: "My usage", Screen: MyUsageScreen, admin: false },
   { slug: "teams", label: "Teams", Screen: TeamsScreen, admin: true },
   { slug: "members", label: "Members", Screen: PeopleScreen, admin: true },

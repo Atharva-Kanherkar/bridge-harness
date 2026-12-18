@@ -8,6 +8,8 @@ export const BRIDGE_ORG_READ_TOOLS = ["mcp__bridge-org__org_overview", "mcp__bri
 /** The `bridge` server's tools whose only effect waits for the person's review:
  *  a memory proposal changes nothing until they approve it in Bridge, and a
  *  drafted message is a card the person edits and sends themselves. */
+/** bridge-org tools that only leave a draft the person sends or discards in Bridge. */
+export const BRIDGE_ORG_REVIEWED_TOOLS = ["mcp__bridge-org__playbook_propose"];
 export const BRIDGE_REVIEWED_TOOLS = ["mcp__bridge__memory_propose", "mcp__bridge__outgoing_draft", "mcp__bridge__apps_draft", "mcp__bridge__apps_open"];
 /** Bridge's own settings, changed at the person's request: the theme, how
  *  chats show thinking, what a new chat starts on. The catalog cannot widen
@@ -95,7 +97,7 @@ export function permissionOptions(mode, networkAllowed = false, mcpServers = {},
       // stay refused until Bridge asks for them.
       const allowedTools = [
         ...(mcpServers.bridge ? [...BRIDGE_READ_TOOLS, ...BRIDGE_REVIEWED_TOOLS, ...BRIDGE_PREFERENCE_TOOLS] : []),
-        ...(mcpServers["bridge-org"] ? BRIDGE_ORG_READ_TOOLS : []),
+        ...(mcpServers["bridge-org"] ? [...BRIDGE_ORG_READ_TOOLS, ...BRIDGE_ORG_REVIEWED_TOOLS] : []),
       ];
       return allowedTools.length
         ? { permissionMode: "acceptEdits", allowedTools }

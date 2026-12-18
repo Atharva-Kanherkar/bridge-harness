@@ -99,7 +99,7 @@ describe("person page", () => {
     const host = await render(<PersonUsageScreen api={apiFor(fake)} org={ORG} personId="p_bo" selfId="p_ada" reload={noReload} />);
     const panel = host.querySelector('section[aria-label="Needs attention"]')!;
     expect([...panel.querySelectorAll("a")].map((link) => link.textContent)).toEqual(["Failed session"]);
-    expect([...panel.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["Open", "All", "Acknowledge"]);
+    expect([...panel.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["Open", "All", "Draft a playbook", "Acknowledge"]);
     expect(new URL(fake.sent.find((sent) => sent.path.endsWith("/findings"))!.url).searchParams.get("person")).toBe("p_bo");
   });
 

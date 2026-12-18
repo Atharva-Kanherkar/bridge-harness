@@ -2,7 +2,7 @@
 // five collections, three devices, and switches that stick. Sync is available
 // only while the mock account is signed in.
 import { mockAccountStatus } from "./accountMock";
-import type { CloudOwner, CloudOwners, ShareTasteRuleResult, SyncDevice, SyncDevices, SyncManagedNotice, SyncStatus, SyncTelemetry } from "./protocol/generated/protocol";
+import type { CloudOwner, CloudOwners, MyPlaybooks, Playbook, PlaybookDraft, PlaybookDrafts, ProposePlaybookParams, ResolvePlaybookDraftParams, ResolvePlaybookDraftResult, ShareTasteRuleResult, SyncDevice, SyncDevices, SyncManagedNotice, SyncStatus, SyncTelemetry } from "./protocol/generated/protocol";
 
 const signedOut = () => mockAccountStatus().state !== "signed_in";
 const UNAVAILABLE = "Sign in to Bridge to sync.";
@@ -140,6 +140,45 @@ export function mockShareTasteRule(recordId: string, teamOwnerId: string): Share
   if (!team) throw "Choose a team you belong to before sharing.";
   changed();
   return { recordId: `shared_${recordId}`, teamOwnerId: team.id, teamName: team.name };
+}
+
+let proposals: Playbook[] = [];
+let drafts: PlaybookDraft[] = [];
+
+/** The browser preview's proposals (#1440): kept in memory, decided by nobody. */
+export function mockProposePlaybook(params: ProposePlaybookParams): Playbook {
+  if (signedOut()) throw UNAVAILABLE;
+  const target = owners.find(owner => owner.id === params.targetOwnerId && (owner.kind === "team" || owner.kind === "org"));
+  if (!target) throw "You can propose only to a team you belong to, or to your organization.";
+  const playbook: Playbook = {
+    playbookId: `pb_mock_${proposals.length + 1}`, kind: "rule", status: "candidate", targetOwnerId: target.id, targetKind: target.kind,
+    title: params.title.trim(), text: params.text.trim(), ruleKind: params.ruleKind ?? "code_prefer", pathGlobs: params.pathGlobs ?? [],
+    required: false, reason: params.reason ?? null, createdAt: new Date().toISOString(),
+  };
+  proposals = [playbook, ...proposals];
+  return playbook;
+}
+
+export function mockListMyPlaybooks(): MyPlaybooks {
+  if (signedOut()) throw UNAVAILABLE;
+  return { proposals, active: [], maxOpenProposals: 5 };
+}
+
+export function mockListPlaybookDrafts(): PlaybookDrafts {
+  return { drafts };
+}
+
+export function mockResolvePlaybookDraft(params: ResolvePlaybookDraftParams): ResolvePlaybookDraftResult {
+  const draft = drafts.find(item => item.draftId === params.draftId);
+  if (!draft) throw "That draft is gone: it was sent or discarded already.";
+  let proposed: Playbook | null = null;
+  if (params.action === "send") {
+    const target = params.targetOwnerId ?? draft.targetOwnerId;
+    if (!target) throw "Choose the team to send this to.";
+    proposed = mockProposePlaybook({ orgId: draft.orgId, targetOwnerId: target, title: draft.title, text: draft.text, ruleKind: draft.ruleKind, reason: draft.reason });
+  }
+  drafts = drafts.filter(item => item.draftId !== params.draftId);
+  return { drafts, proposed };
 }
 
 export function onMockSyncChanged(handler: () => void): () => void {

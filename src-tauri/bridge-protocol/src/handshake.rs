@@ -548,9 +548,14 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `memory/clean_up`, `memory/get_topics`, and `sorted` and `topics` on a
 /// dream's tally. Additive: a 1.114 client still pairs and never calls them; a
 /// 1.114 daemon refuses a 1.115 client.
+/// **1.116 lets a person propose a team playbook (#1440)**:
+/// `sync/propose_playbook`, `sync/list_my_playbooks`,
+/// `sync/list_playbook_drafts` and `sync/resolve_playbook_draft`. Additive: a
+/// 1.115 client still pairs and never calls them; a 1.115 daemon refuses a
+/// 1.116 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: MEMORY_TOPICS_MINOR,
+    minor: PLAYBOOK_PROPOSALS_MINOR,
 };
 
 /// The minor that added memory clean-up suggestions and topics.
@@ -570,6 +575,9 @@ pub const CONNECT_HISTORY_MINOR: u32 = 111;
 
 /// The first minor with the tool calls display preference.
 pub const TOOL_CALLS_IN_CHAT_MINOR: u32 = 110;
+
+/// The minor that adds proposing team playbooks. See [`PROTOCOL_VERSION`].
+pub const PLAYBOOK_PROPOSALS_MINOR: u32 = 116;
 
 /// The first minor where the person stops a background process.
 pub const BACKGROUND_STOP_MINOR: u32 = 108;
@@ -1956,6 +1964,19 @@ mod tests {
     }
 
     #[test]
+    fn playbook_proposals_are_additive_over_1_115() {
+        let before = ProtocolVersion { major: 1, minor: MEMORY_TOPICS_MINOR };
+        let proposals = ProtocolVersion { major: 1, minor: PLAYBOOK_PROPOSALS_MINOR };
+        assert_eq!(PLAYBOOK_PROPOSALS_MINOR, MEMORY_TOPICS_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, proposals);
+        assert!(proposals.accepts(before), "a 1.115 client never calls the playbook methods");
+        assert!(!before.accepts(proposals), "a 1.116 client proposes playbooks");
+        for method in ["sync/propose_playbook", "sync/list_my_playbooks", "sync/list_playbook_drafts", "sync/resolve_playbook_draft"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
     fn bench_is_additive_over_1_111() {
         let before = ProtocolVersion { major: 1, minor: CONNECT_HISTORY_MINOR };
         let bench = ProtocolVersion { major: 1, minor: BENCH_MINOR };
@@ -1989,7 +2010,7 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: LIVE_PAGES_MINOR };
         let topics = ProtocolVersion { major: 1, minor: MEMORY_TOPICS_MINOR };
         assert_eq!(MEMORY_TOPICS_MINOR, LIVE_PAGES_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, topics);
+        assert!(PROTOCOL_VERSION.accepts(topics));
         assert!(topics.accepts(before), "a 1.114 client never calls the clean-up or topic methods");
         assert!(!before.accepts(topics), "a 1.115 client reads memory/get_cleanup_suggestions");
         for method in ["memory/get_cleanup_suggestions", "memory/clean_up", "memory/get_topics"] {

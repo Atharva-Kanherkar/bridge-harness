@@ -92,6 +92,8 @@ export const AUDIT_ACTIONS = [
   "playbook.dismiss",
   "playbook.withdraw",
   "playbook.retire",
+  "playbook.keep",
+  "playbook.flag",
   "telemetry.content_viewed",
   "telemetry.content_searched",
   "telemetry.exported",

@@ -12308,6 +12308,23 @@ pub fn leave_cloud_owner(core: &Arc<BridgeCore>, params: &wire::LeaveCloudOwnerP
 pub fn share_taste_rule(core: &Arc<BridgeCore>, params: &wire::ShareTasteRuleParams) -> Result<wire::ShareTasteRuleResult, BridgeError> {
     crate::cloud_sync::share_taste_rule(core, &params.record_id, &params.team_owner_id)
 }
+/// Propose a rule to a team or the organization (#1440). Talks to Bridge
+/// Cloud as the signed-in person while the caller waits.
+pub fn propose_playbook(core: &Arc<BridgeCore>, params: &wire::ProposePlaybookParams) -> Result<wire::Playbook, BridgeError> {
+    crate::playbooks::propose(core, params)
+}
+/// The person's proposals in one organization and the playbooks that reach them.
+pub fn list_my_playbooks(core: &Arc<BridgeCore>, params: &wire::ListMyPlaybooksParams) -> Result<wire::MyPlaybooks, BridgeError> {
+    crate::playbooks::list_mine(core, &params.org_id)
+}
+/// Proposals chats drafted on this Mac, waiting for the person.
+pub fn list_playbook_drafts(core: &Arc<BridgeCore>) -> Result<wire::PlaybookDrafts, BridgeError> {
+    crate::playbooks::list_drafts(core)
+}
+/// Send a chat's draft as a proposal, or discard it.
+pub fn resolve_playbook_draft(core: &Arc<BridgeCore>, params: &wire::ResolvePlaybookDraftParams) -> Result<wire::ResolvePlaybookDraftResult, BridgeError> {
+    crate::playbooks::resolve_draft(core, params)
+}
 /// The person's paired iPhones and this Mac's forwarding switches. Talks to
 /// Bridge Cloud while the caller waits; signed out it answers at once.
 pub fn list_companions(core: &Arc<BridgeCore>) -> Result<wire::CompanionList, BridgeError> {

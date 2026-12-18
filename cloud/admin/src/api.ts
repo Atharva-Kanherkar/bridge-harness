@@ -1021,6 +1021,98 @@ export interface Invitation {
   created_at: string;
 }
 
+/** Playbooks (#1440): rules and recommendations admins publish to a team or the organization. */
+export type PlaybookKind = "rule" | "mcp_setup" | "model_default";
+export type PlaybookStatus = "candidate" | "active" | "flagged" | "dismissed" | "withdrawn" | "retired";
+export type PlaybookRuleKind = "code_prefer" | "review_prefer" | "review_avoid";
+export type PlaybookMetric = { kind: "tool_failure_rate"; tool: string } | { kind: "turn_failure_rate" | "denial_rate" | "cost_per_session" };
+
+export interface Playbook {
+  playbook_id: string;
+  kind: PlaybookKind;
+  source: "manual" | "member" | "agent";
+  status: PlaybookStatus;
+  target_owner_id: string;
+  target_kind: "org" | "team";
+  title: string;
+  text: string;
+  rule_kind: PlaybookRuleKind | null;
+  path_globs: string[];
+  required: boolean;
+  reason: string | null;
+  primary_metric: PlaybookMetric | null;
+  /** A model default's harness and model; null on every other kind. */
+  harness: string | null;
+  model: string | null;
+  author_person_id: string;
+  created_at: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  comment: string | null;
+  published_at: string | null;
+  published_record_id: string | null;
+}
+
+export type PlaybookPeople = Record<string, { name: string | null; email: string | null }>;
+
+export interface PlaybookInput {
+  kind: PlaybookKind;
+  target_owner_id: string;
+  title: string;
+  text: string;
+  rule_kind?: PlaybookRuleKind;
+  path_globs?: string[];
+  required?: boolean;
+  reason?: string;
+  primary_metric?: PlaybookMetric | null;
+  /** Both required for a model default, and refused on any other kind. */
+  harness?: string;
+  model?: string;
+}
+
+/** A live playbook as a member is shown it: what reaches them, not who asked for it or why. */
+export type ReachingPlaybook = Pick<
+  Playbook,
+  "playbook_id" | "kind" | "status" | "target_owner_id" | "target_kind" | "title" | "text" | "rule_kind" | "path_globs" | "required" | "harness" | "model" | "created_at" | "published_at"
+>;
+
+export interface PlaybookPublishInput {
+  title?: string;
+  text?: string;
+  required?: boolean;
+  comment?: string;
+  replaces?: string;
+}
+
+export interface PlaybookReview {
+  reach: { sessions: number; people: number; days: number };
+  context: { tokens: number; live_tokens: number; budget: number };
+  /** The desktop's team section without this rule, in UTF-8 bytes, against its cap; and the owner name its line carries. */
+  section: { bytes: number; budget: number; owner_name: string | null };
+  conflicts: { playbook_id: string; title: string; target_owner_id: string; overlap: number }[];
+}
+
+type PlaybookCounts = { sessions: number; people: number };
+
+export interface PlaybookResult {
+  computed_at: string;
+  adherence: number | null;
+  adoption: "adopted" | "not_adopted" | "unknown" | null;
+  last_used: string | null;
+  never_used: boolean;
+  verdict: "measuring" | "likely_helped" | "no_detectable_change" | "likely_hurt" | "not_enough_data";
+  reason?: "too_few_sessions" | "too_few_people" | "too_few_observations" | "no_comparison" | "no_metric" | "pretrend" | "not_adopted" | "delivery_unknown";
+  estimate?: number;
+  interval?: [number, number];
+  windows: { before_days: number; after_days: number };
+  counts: { treatment: { before: PlaybookCounts; after: PlaybookCounts }; comparison: { before: PlaybookCounts; after: PlaybookCounts } | null };
+  novelty?: { weeks_1_2: number | null; weeks_3_4: number | null };
+  guardrails: {
+    cost_per_session: { before: number | null; after: number | null };
+    prs: { before: { merged: number; closed: number }; after: { merged: number; closed: number } };
+  };
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -1336,6 +1428,44 @@ export class Api {
   }
 
   /** What needs attention, as far as the caller may see it. `all` adds what was acknowledged or is over. */
+  /** Playbooks (#1440) in one tab of the queue: `candidates`, `active` (with flagged), `flagged` or `closed`. */
+  playbooks(orgId: string, status: "candidates" | "active" | "flagged" | "closed"): Promise<{ playbooks: Playbook[]; people: PlaybookPeople; scope: "organization" | "teams" }> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/playbooks?status=${status}`);
+  }
+
+  /** The caller's own proposals and the live playbooks that reach them. */
+  myPlaybooks(orgId: string): Promise<{ proposals: Playbook[]; active: ReachingPlaybook[]; max_open_proposals: number }> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/playbooks/mine`);
+  }
+
+  /** An admin writes one by hand; `publish` publishes it at once. */
+  async createPlaybook(orgId: string, input: PlaybookInput, publish: boolean): Promise<Playbook> {
+    return (await this.request<{ playbook: Playbook }>("POST", `/v1/organizations/${enc(orgId)}/playbooks`, { ...input, publish, via: "web" })).playbook;
+  }
+
+  /** A member proposes one for an admin to decide. */
+  async proposePlaybook(orgId: string, input: PlaybookInput): Promise<Playbook> {
+    return (await this.request<{ playbook: Playbook }>("POST", `/v1/organizations/${enc(orgId)}/playbooks/proposals`, { ...input, via: "web" })).playbook;
+  }
+
+  async publishPlaybook(orgId: string, playbookId: string, input: PlaybookPublishInput): Promise<Playbook> {
+    return (await this.request<{ playbook: Playbook }>("POST", `/v1/organizations/${enc(orgId)}/playbooks/${enc(playbookId)}:publish`, { ...input, via: "web" })).playbook;
+  }
+
+  /** Dismiss, withdraw, retire or keep one; `comment` is what its author sees. */
+  async decidePlaybook(orgId: string, playbookId: string, verb: "dismiss" | "withdraw" | "retire" | "keep", comment: string | null): Promise<Playbook> {
+    const body = verb === "withdraw" || comment === null ? { via: "web" } : { comment, via: "web" };
+    return (await this.request<{ playbook: Playbook }>("POST", `/v1/organizations/${enc(orgId)}/playbooks/${enc(playbookId)}:${verb}`, body)).playbook;
+  }
+
+  reviewPlaybook(orgId: string, playbookId: string): Promise<PlaybookReview> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/playbooks/${enc(playbookId)}/review`);
+  }
+
+  playbookResults(orgId: string, playbookId: string): Promise<{ result: PlaybookResult | null; flag_reason: "hurt" | "unused" | null }> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/playbooks/${enc(playbookId)}/results`);
+  }
+
   findings(orgId: string, query: { status: "open" | "all"; person?: string }): Promise<FindingList> {
     const params = new URLSearchParams({ status: query.status });
     if (query.person) params.set("person", query.person);
