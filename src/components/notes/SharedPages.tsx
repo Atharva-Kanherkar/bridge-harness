@@ -385,7 +385,7 @@ function ReadingHtml({ html, blockId, blocks }: { html: string; blockId: string;
 function ReadingApp({ blockId, reading, blocks }: { blockId: string; reading: ArtifactReading; blocks: NonNullable<ReadingBlocks> }) {
   const dark = useDarkTheme();
   return <div className="font-sans">
-    <ReaderAppBlock artifactId={reading.artifact.id} pageId={blocks.pageId} blockId={blockId} block={(reading.apps ?? []).find(app => app.blockId === blockId)} consent={blocks.asks ? sharedConsent(`bridge:${blocks.pageId}`, blockId) : null} theme={dark ? "dark" : "light"} />
+    <ReaderAppBlock artifactId={reading.artifact.id} pageId={blocks.pageId} blockId={blockId} block={(reading.apps ?? []).find(app => app.blockId === blockId)} theme={dark ? "dark" : "light"} />
   </div>;
 }
 

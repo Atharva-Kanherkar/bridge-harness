@@ -144,7 +144,6 @@ function AppBlock({ blockId, bundle, blocks }: { blockId: string; bundle: Bundle
         blockId={blockId}
         frame={blocks.frame}
         storage={blocks.storage(blockId)}
-        consent={blocks.consent(blockId)}
         theme={dark ? "dark" : "light"}
         callTool={callTool}
         snapshotAt={app.snapshot?.at ?? null}

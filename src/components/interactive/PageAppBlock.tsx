@@ -18,7 +18,6 @@ import { Checkbox } from "../ui/checkbox";
 import { Skeleton, SkeletonRegion } from "../ui/skeleton";
 import { AppBlockView, useLiveTools, type LiveSend } from "./AppBlock";
 import { bridgeStorage } from "./bridgeStorage";
-import type { SharedConsent } from "./InteractiveBlock";
 
 export const SNAPSHOT_ON = "Readers of the published page see what this block shows you now, as of when you last used it.";
 export const SNAPSHOT_OFF = "Readers see live data only in Bridge, through their own connection.";
@@ -27,11 +26,10 @@ interface Props {
   pageId: string;
   blockId: string;
   appId: string;
-  consent: SharedConsent | null;
   theme: "light" | "dark";
 }
 
-export function PageAppBlock({ pageId, blockId, appId, consent, theme }: Props) {
+export function PageAppBlock({ pageId, blockId, appId, theme }: Props) {
   const [app, setApp] = useState<PersonalAppOpen>();
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -101,7 +99,6 @@ export function PageAppBlock({ pageId, blockId, appId, consent, theme }: Props) 
       blockId={blockId}
       frame="local"
       storage={bridgeStorage(pageId, blockId)}
-      consent={consent}
       theme={theme}
       callTool={callTool}
       review={review}

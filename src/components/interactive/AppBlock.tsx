@@ -18,8 +18,8 @@ import { ConnectorApprovalSheet } from "../ConnectorApprovalSheet";
 import { useLatest } from "../../useLatest";
 import { connectionPhrase } from "../personalAppShared";
 import { CONNECTORS_BRIDGE_ONLY, type AppHooks } from "./appHost";
-import { InteractiveBlock, type BlockFrame, type SharedConsent } from "./InteractiveBlock";
-import type { BlockStorage } from "./rpc";
+import { InteractiveBlock, type BlockFrame } from "./InteractiveBlock";
+import { BlockError, type BlockStorage } from "./rpc";
 
 /** What the header says about the app. */
 export interface AppBlockInfo {
@@ -34,6 +34,22 @@ export interface AppBlockInfo {
 export type LiveSend = (tool: string, args: Record<string, unknown>, approvalToken?: string) => Promise<PersonalAppCallResult>;
 
 export const WRITE_WAITING = "Another action is waiting for approval";
+export const NO_SHARED_STORAGE = "An app block keeps personal state only";
+
+/**
+ * An app block's storage: `personal` only, on every surface. Its view can
+ * read the reader's connectors, so it gets no place others can see to write
+ * what it read; HTML blocks keep `shared`.
+ */
+export function personalOnly(storage: BlockStorage): BlockStorage {
+  const refuse = () => Promise.reject(new BlockError("storage_unavailable", NO_SHARED_STORAGE));
+  return {
+    get: (scope, key) => (scope === "personal" ? storage.get(scope, key) : refuse()),
+    set: (scope, key, value, ifRev) => (scope === "personal" ? storage.set(scope, key, value, ifRev) : refuse()),
+    delete: (scope, key, ifRev) => (scope === "personal" ? storage.delete(scope, key, ifRev) : refuse()),
+    list: (scope, options) => (scope === "personal" ? storage.list(scope, options) : refuse()),
+  };
+}
 export const WRITE_DECLINED = "The person declined this action";
 export const CLOSED_BEFORE_SENT = "The block was closed before the action was sent";
 
@@ -128,8 +144,8 @@ interface Props {
   view: string;
   blockId: string;
   frame: BlockFrame;
+  /** The surface's block storage; the block reaches its `personal` scope only. */
   storage: BlockStorage;
-  consent: SharedConsent | null;
   theme: "light" | "dark";
   callTool: AppHooks["callTool"];
   /** The tool input the view gets: none, as in the app's own pane, on every surface, so the author's kept reads match what readers' views ask for. */
@@ -144,8 +160,9 @@ interface Props {
   review?: React.ReactNode;
 }
 
-export function AppBlockView({ info, view, blockId, frame, storage, consent, theme, callTool, input, snapshotAt, status, actions, review }: Props) {
+export function AppBlockView({ info, view, blockId, frame, storage, theme, callTool, input, snapshotAt, status, actions, review }: Props) {
   const latest = useLatest(callTool);
+  const personal = useMemo(() => personalOnly(storage), [storage]);
   // The frame keeps one host for the view; calls always reach the newest caller.
   const app = useMemo<AppHooks>(() => ({ view, input: input ?? {}, callTool: (tool, args) => latest.current(tool, args) }), [view, input, latest]);
   return (
@@ -165,7 +182,8 @@ export function AppBlockView({ info, view, blockId, frame, storage, consent, the
         {actions}
       </div>
       {status && <div className="border-b border-border px-3 py-2 text-meta text-muted-foreground">{status}</div>}
-      <InteractiveBlock html={view} blockId={blockId} frame={frame} storage={storage} consent={consent} theme={theme} app={app} className="my-0" />
+      {/* No `shared` scope, so nothing to ask consent for. */}
+      <InteractiveBlock html={view} blockId={blockId} frame={frame} storage={personal} consent={null} theme={theme} app={app} className="my-0" />
       {review}
     </div>
   );

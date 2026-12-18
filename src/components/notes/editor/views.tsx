@@ -318,7 +318,7 @@ function AppFence({ app, blockId, blocks }: { app: { appId: string }; blockId: s
   const dark = useDarkTheme();
   if (blocks.ownPage === false)
     return <div role="note" className="my-3 rounded-md border border-dashed border-border px-3 py-2 text-meta text-muted-foreground" data-app-block={blockId}>{APP_ON_AUTHORS_BRIDGE}</div>;
-  return <PageAppBlock pageId={blocks.pageId} blockId={blockId} appId={app.appId} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} />;
+  return <PageAppBlock pageId={blocks.pageId} blockId={blockId} appId={app.appId} theme={dark ? "dark" : "light"} />;
 }
 
 function CodeBlockView({ node, editor, getPos }: ReactNodeViewProps) {

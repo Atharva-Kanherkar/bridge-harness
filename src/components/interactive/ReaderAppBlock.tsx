@@ -19,7 +19,6 @@ import { connectionLabel, connectionExtras } from "../personalAppShared";
 import { AppBlockView, useLiveTools, type LiveSend } from "./AppBlock";
 import { snapshotCaller } from "./appHost";
 import { bridgeStorage } from "./bridgeStorage";
-import type { SharedConsent } from "./InteractiveBlock";
 
 export const UNAVAILABLE = "This app isn't in the published page any more.";
 
@@ -32,7 +31,6 @@ interface Props {
   pageId: string;
   blockId: string;
   block: PublishedAppBlock | undefined;
-  consent: SharedConsent | null;
   theme: "light" | "dark";
 }
 
@@ -42,7 +40,7 @@ export function ReaderAppBlock({ block, ...rest }: Props) {
   return <ReaderApp key={block.blockContentHash} block={block} {...rest} />;
 }
 
-function ReaderApp({ artifactId, pageId, blockId, block, consent, theme }: Props & { block: PublishedAppBlock }) {
+function ReaderApp({ artifactId, pageId, blockId, block, theme }: Props & { block: PublishedAppBlock }) {
   const [state, setState] = useState<State>({ kind: "checking" });
   const [choice, setChoice] = useState(0);
   const [approving, setApproving] = useState(false);
@@ -109,7 +107,6 @@ function ReaderApp({ artifactId, pageId, blockId, block, consent, theme }: Props
       blockId={blockId}
       frame="local"
       storage={bridgeStorage(pageId, blockId)}
-      consent={consent}
       theme={theme}
       callTool={openId ? live.callTool : kept}
       review={live.review}

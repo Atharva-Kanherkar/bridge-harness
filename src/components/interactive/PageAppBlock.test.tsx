@@ -60,7 +60,7 @@ const flush = () => act(async () => { await new Promise(resolve => setTimeout(re
 
 function render(appId = "triage") {
   act(() => {
-    root.render(<PageAppBlock pageId="page" blockId="board" appId={appId} consent={null} theme="dark" />);
+    root.render(<PageAppBlock pageId="page" blockId="board" appId={appId} theme="dark" />);
   });
 }
 

@@ -59,7 +59,7 @@ function block(hash: string, kept = true): PublishedAppBlock {
 
 function render(app: PublishedAppBlock | undefined) {
   act(() => {
-    root.render(<ReaderAppBlock artifactId="art" pageId="page" blockId="board" block={app} consent={null} theme="dark" />);
+    root.render(<ReaderAppBlock artifactId="art" pageId="page" blockId="board" block={app} theme="dark" />);
   });
 }
 
