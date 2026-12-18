@@ -581,6 +581,50 @@ write is an audit row.
 | `GET /v1/organizations/{org_id}/seats/detected` | Members whose latest plan reading names a plan and who have no open seat for that harness, with the plan it suggests and the price of the organization's latest seat on that plan |
 | `GET /v1/organizations/{org_id}/seats/cost?from=&to=` | What seats cost over the range: each open day costs the monthly price over the days in its month, so a whole month costs the monthly price. In total, per harness, and per person and harness. An open seat counts up to today |
 
+### Outcomes and seat ROI
+
+What the agent work turned into (Team Dashboard 17), from the pull requests
+Bridge links to sessions and the seats in the ledger. Lines of code, commits
+and per-person figures are deliberately not reported.
+
+| Route | Does |
+| --- | --- |
+| `GET /v1/organizations/{org_id}/outcomes?from=&to=` | For org owners, org admins and team admins (a team admin sees their people and teams only; anyone else 404). Below Activity it answers `{ "state": "needs_activity", level, from, to }`. Otherwise `totals`, `by_team`, `by_repo` and `by_harness`, each with `prs`, `merged`, `closed`, `open`, `merge_rate`, `median_hours_to_merge`, `billed_per_merged_microusd`, `api_equivalent_per_merged_microusd`, `reviewed` and `findings_per_reviewed` |
+| `GET /v1/organizations/{org_id}/seats/roi` | Org owners and admins, like the rest of the seat ledger. Each open seat's `verdict` over the last 30 days, its `reason`, `best_guess`, `suggested_plan`, `monthly_impact_microusd`, `api_equivalent_microusd`, `seat_cost_microusd` and `value_multiple`, with `totals` |
+
+- **Which pull requests.** A pull request (`repo#number`, any case) counts
+  in the range its first `pr.linked` event falls in. It is merged when any
+  event saw it merged, else closed, else open.
+- **Time to merge** runs from the earliest start of the sessions linked to
+  it to the first event that saw it merged, never below 0. That is when Bridge
+  saw the merge, not GitHub's merge time.
+- **Cost per merged PR** is the turn cost of the sessions linked to merged
+  pull requests, each session once, over the merged count: billed from
+  `api_key` turns, API-equivalent from `subscription` turns, never added.
+  It reads `turn.usage` events, so retention bounds how far back it reaches.
+- **Findings.** `pr.findings` on a `pr.linked` event is the number of
+  distinct findings, none dropped, of the Bridge reviews that finished on it
+  (0 to 10,000). It is absent when no review finished, so "not reviewed" never
+  reads as "no findings". `findings_per_reviewed` averages each reviewed pull
+  request's latest count.
+- **Deploy order.** Ingest refuses an unknown `pr` key with a 400 for the
+  whole batch, so this Worker must be live before Macs that send
+  `pr.findings`.
+- **Verdicts** come from the plan decision rules and settings over the same
+  facts as the nightly run. `thin_data` comes first: Bridge never saw the
+  harness used on the seat, nobody's data for it arrived in the last 7 days,
+  or the seat has fewer than 30 days of data, counted from the later of its
+  start and the first day Bridge saw it used. A thin seat still carries the
+  rules' `best_guess`. Otherwise `barely_used` (the cancel rule), `needs_more`
+  (upgrade with a plan up), `at_limit` (upgrade on the top plan),
+  `could_downgrade`, or `right_sized`.
+- **Monthly impact** follows the best guess: the suggested plan's latest
+  price minus this seat's for `needs_more` and `could_downgrade` (null when
+  unknown), minus the monthly price for `barely_used`, null otherwise.
+- **Value multiple** is the person's API-equivalent on the harness in the
+  window over what the seat cost in it, to one decimal; null for a free seat
+  or no priced use. It is list-price use, never a saving.
+
 ### Budgets and spend alerts
 
 A monthly dollar budget on the organization, a team or a person (#1434), with
