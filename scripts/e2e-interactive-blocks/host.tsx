@@ -129,7 +129,7 @@ function Host() {
       <button id="toggle-theme" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>Theme: {theme}</button>
       <InteractiveBlock html={HOSTILE} blockId="hostile" frame={{ origin: sandbox }} storage={logged("hostile", publicStorage("e2e", "hostile", snapshot))} consent={null} theme="light" />
       <InteractiveBlock html={COUNTER} blockId="counter" frame={{ origin: sandbox }} storage={logged("counter", publicStorage("e2e", "counter", snapshot))} consent={null} theme={theme} />
-      <AppBlockView info={APP_INFO} view={APP_VIEW} blockId="issues" frame={{ origin: sandbox }} storage={logged("issues", publicStorage("e2e", "issues", snapshot))} consent={null} theme={theme} callTool={appCaller} snapshotAt={Date.parse("2026-12-18T09:30:00Z")} />
+      <AppBlockView info={APP_INFO} view={APP_VIEW} blockId="issues" frame={{ origin: sandbox }} storage={logged("issues", publicStorage("e2e", "issues", snapshot))} consent={null} theme={theme} callTool={appCaller} snapshotAt="2026-12-18T09:30:00Z" />
     </main>
   );
 }
