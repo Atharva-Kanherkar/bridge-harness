@@ -523,8 +523,9 @@ pub fn get(db: &Connection, app_id: &str) -> Result<PersonalApp, BridgeError> {
     Ok(PersonalApp { app: version.summary(), view_html: version.manifest.view_html })
 }
 
-/// Remove every version and draft of an app, its opens and pending writes,
-/// its generation, and whether it was on or pinned, so an app later made
+/// Remove every version and draft of an app, its opens (page blocks' too)
+/// and pending writes, the reads kept from it for page snapshots, its
+/// generation, and whether it was on or pinned, so an app later made
 /// with the same id starts fresh. `true` when anything was removed.
 pub fn delete(db: &Connection, app_id: &str) -> Result<bool, BridgeError> {
     let transaction = db.unchecked_transaction()?;
@@ -534,7 +535,10 @@ pub fn delete(db: &Connection, app_id: &str) -> Result<bool, BridgeError> {
     let drafts = transaction.execute("DELETE FROM personal_app_drafts WHERE app_id=?1", [app_id])?;
     transaction.execute("DELETE FROM personal_app_draft_sessions WHERE app_id=?1", [app_id])?;
     transaction.execute("DELETE FROM personal_app_write_approvals WHERE open_id IN (SELECT open_id FROM personal_app_opens WHERE app_id=?1)", [app_id])?;
+    transaction.execute("DELETE FROM personal_app_page_opens WHERE open_id IN (SELECT open_id FROM personal_app_opens WHERE app_id=?1)", [app_id])?;
     transaction.execute("DELETE FROM personal_app_opens WHERE app_id=?1", [app_id])?;
+    // The reads kept from it for a page's snapshot are its data too.
+    transaction.execute("DELETE FROM page_app_snapshots WHERE app_id=?1", [app_id])?;
     transaction.commit()?;
     Ok(versions + drafts > 0)
 }

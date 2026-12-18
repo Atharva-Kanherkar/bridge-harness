@@ -143,3 +143,29 @@ fn one_read_too_big_to_keep_is_skipped_and_every_kept_read_stays() {
     let calls: Vec<PublishedAppCall> = serde_json::from_str(&kept()).unwrap();
     assert_eq!(calls.iter().map(|call| call.arguments["team"].as_str().unwrap()).collect::<Vec<_>>(), ["big"]);
 }
+
+#[test]
+fn an_app_turned_off_is_not_published_and_deleting_it_removes_its_page_opens_and_kept_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = crate::runtime::BridgeCore::for_tests(dir.path());
+    let db = core.db.lock().unwrap();
+    let draft = personal::create_draft(&db, None, &manifest(), Utc::now()).unwrap();
+    personal::lock(&db, &draft.id, &draft.content_hash, None, Utc::now()).unwrap();
+    let fence = AppFence { block_id: "board".into(), app_id: draft.app_id.clone(), snapshot: true };
+    db.execute(
+        "INSERT INTO personal_app_opens(open_id, owner, session_id, app_id, generation, version, content_hash, created_at) VALUES('o', 'surface', NULL, ?1, 'g', 1, ?2, 'now')",
+        rusqlite::params![draft.app_id, draft.content_hash],
+    )
+    .unwrap();
+    db.execute("INSERT INTO personal_app_page_opens(open_id,page_id,block_id,snapshot) VALUES('o','page-1','board',1)", []).unwrap();
+    record_read(&db, "o", &draft.app_id, &draft.content_hash, "list_issues", &json!({}), &json!({"content": []})).unwrap();
+    assert!(published_block(&db, "page-1", &fence).unwrap().unwrap().snapshot.is_some());
+
+    super::super::registry::set_enabled(&db, &draft.app_id, false, "now").unwrap();
+    assert!(published_block(&db, "page-1", &fence).unwrap().is_none(), "turned off: neither the app nor its kept reads are published");
+    super::super::registry::set_enabled(&db, &draft.app_id, true, "now").unwrap();
+
+    personal::delete(&db, &draft.app_id).unwrap();
+    let count = |table: &str| -> i64 { db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0)).unwrap() };
+    assert_eq!((count("personal_app_page_opens"), count("page_app_snapshots")), (0, 0));
+}

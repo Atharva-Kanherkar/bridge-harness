@@ -123,10 +123,15 @@ pub fn validate_published(block: &PublishedAppBlock) -> Result<(), String> {
 }
 
 /// The block a page's app fence publishes as, from the author's latest
-/// locked version, or `None` when they no longer have it or it no longer
-/// verifies.
+/// locked version, or `None` when they no longer have it, turned it off, or
+/// it no longer verifies.
 pub fn published_block(db: &Db, page_id: &str, fence: &AppFence) -> Result<Option<PublishedAppBlock>, BridgeError> {
     let Some(version) = personal::latest_locked(db, &fence.app_id)? else { return Ok(None) };
+    // An app turned off in the Store does not run in the page, so it is not
+    // published either, nor what was kept from it.
+    if !super::registry::is_enabled(db, &fence.app_id)? {
+        return Ok(None);
+    }
     if personal::validate(&version.manifest).is_err() || personal::content_hash(&version.manifest) != version.content_hash {
         return Ok(None);
     }
