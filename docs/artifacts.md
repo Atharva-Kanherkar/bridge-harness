@@ -423,8 +423,18 @@ criterion.
   agents for its server (`approve_artifact_app_connection`). Reads then run
   through that connection, and each write asks first with a single-use
   token. The block always comes from the last bundle Bridge read and
-  verified, never from the caller. A changed block is a new block and asks
-  again.
+  verified (the same bounds as a personal app's own manifest, reads and
+  writes disjoint, the first valid entry per block id), never from the
+  caller. A changed block is a new block and asks again.
+- Approvals and opens belong to the signed-in person; another account on
+  the Mac finds none, and signing out closes every open. An approval counts
+  only while its connection is still connected, and **Change connection**
+  (`ask: true`) lists the reader's connections again. The block closes its
+  open when it leaves (`apps/close_personal_app_surface`), and losing access
+  to the page closes them too.
+- App blocks have `personal` storage only, on every surface: a view that can
+  read the reader's connectors gets no `shared` scope to write what it read
+  where others can see it. HTML blocks keep `shared`.
 
 ### D11. The CRDT wire contract and the browser proxy
 
