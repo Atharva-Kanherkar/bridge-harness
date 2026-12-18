@@ -12,6 +12,13 @@
     "openId": {
       "type": "string"
     },
+    "snapshot": {
+      "description": "A page block's open: whether its reads are kept for publishing.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
     "version": {
       "format": "uint32",
       "minimum": 0.0,

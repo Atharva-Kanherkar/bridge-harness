@@ -7,11 +7,13 @@
 //! view and what it may call, and never the author's `harness`, `account` or
 //! `cwd`, which name their machine and accounts.
 //!
-//! A snapshot is the author's choice, per block (`"snapshot": true`): each
-//! read the block's view makes through its page-block open is kept here,
-//! bound to the app version's content hash, so the published version can
-//! show readers the author's data as of then. Writes are never kept. Turning
-//! the choice off deletes what was kept.
+//! A snapshot is the author's choice, per block and app, kept on their Mac in
+//! `page_app_snapshot_choices` and never in the page's Markdown, which
+//! collaborators can edit. With it, each read the block's view makes through
+//! its page-block open is kept here, bound to the app version's content hash,
+//! so the published version can show readers the author's data as of then.
+//! Writes are never kept. Turning the choice off deletes what was kept, and a
+//! choice made for one app does not carry over to another.
 
 use bridge_protocol::messages::{PublishedAppBlock, PublishedAppCall, PublishedAppSnapshot};
 use chrono::Utc;
@@ -44,6 +46,13 @@ pub fn install_store(tx: &Transaction<'_>) -> Result<(), BridgeError> {
             content_hash TEXT NOT NULL,
             calls TEXT NOT NULL,
             at TEXT NOT NULL,
+            PRIMARY KEY (page_id, block_id)
+        );
+        CREATE TABLE IF NOT EXISTS page_app_snapshot_choices(
+            page_id TEXT NOT NULL,
+            block_id TEXT NOT NULL,
+            app_id TEXT NOT NULL,
+            chosen_at TEXT NOT NULL,
             PRIMARY KEY (page_id, block_id)
         );",
     )?;
@@ -135,7 +144,7 @@ pub fn published_block(db: &Db, page_id: &str, fence: &AppFence) -> Result<Optio
     if personal::validate(&version.manifest).is_err() || personal::content_hash(&version.manifest) != version.content_hash {
         return Ok(None);
     }
-    let snapshot = if fence.snapshot { kept(db, page_id, &fence.block_id, &fence.app_id, &version.content_hash)? } else { None };
+    let snapshot = if chosen(db, page_id, &fence.block_id, &fence.app_id)? { kept(db, page_id, &fence.block_id, &fence.app_id, &version.content_hash)? } else { None };
     let block = project(&fence.block_id, &fence.app_id, version.version, &version.manifest, snapshot);
     // What readers would leave out is not published: the author sees the
     // block as unavailable, the same as every reader would.
@@ -174,9 +183,36 @@ fn kept(db: &Db, page_id: &str, block_id: &str, app_id: &str, content_hash: &str
     Ok((!calls.is_empty()).then_some(PublishedAppSnapshot { at, calls }))
 }
 
-/// Delete what was kept for a block (its author turned the snapshot off).
-pub fn forget(db: &Db, page_id: &str, block_id: &str) -> Result<(), BridgeError> {
-    db.execute("DELETE FROM page_app_snapshots WHERE page_id=?1 AND block_id=?2", params![page_id, block_id])?;
+/// Whether the author chose to publish what `app_id` shows in this block.
+pub fn chosen(db: &Db, page_id: &str, block_id: &str, app_id: &str) -> Result<bool, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT 1 FROM page_app_snapshot_choices WHERE page_id=?1 AND block_id=?2 AND app_id=?3",
+            params![page_id, block_id, app_id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// Record the author's choice for `app_id` in this block. Off, or a choice
+/// left from another app, deletes the choice and everything kept for the
+/// block.
+pub fn choose(db: &Db, page_id: &str, block_id: &str, app_id: &str, include: bool) -> Result<(), BridgeError> {
+    if include {
+        db.execute(
+            "DELETE FROM page_app_snapshots WHERE page_id=?1 AND block_id=?2 AND app_id!=?3",
+            params![page_id, block_id, app_id],
+        )?;
+        db.execute(
+            "INSERT INTO page_app_snapshot_choices(page_id, block_id, app_id, chosen_at) VALUES(?1,?2,?3,?4)
+             ON CONFLICT(page_id, block_id) DO UPDATE SET app_id=excluded.app_id, chosen_at=excluded.chosen_at",
+            params![page_id, block_id, app_id, Utc::now().to_rfc3339()],
+        )?;
+    } else {
+        db.execute("DELETE FROM page_app_snapshot_choices WHERE page_id=?1 AND block_id=?2", params![page_id, block_id])?;
+        db.execute("DELETE FROM page_app_snapshots WHERE page_id=?1 AND block_id=?2", params![page_id, block_id])?;
+    }
     Ok(())
 }
 

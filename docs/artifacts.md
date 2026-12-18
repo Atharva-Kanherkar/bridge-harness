@@ -400,8 +400,10 @@ criterion.
   republish when only storage changed, so a public link shows the values of
   its last version.
 - A9 part 2 as built: an app block is ```` ```app id=<id> ```` with the body
-  `{"app":"<appId>"}` (and `"snapshot":true` when the author ticks **Include
-  my data**). Ids follow the same rule as HTML blocks, counted per kind
+  `{"app":"<appId>"}`. Whether the author ticks **Include my data** is kept
+  on their Mac for that block and app (`page_app_snapshot_choices`), never in
+  the page, which collaborators can edit; an older `"snapshot"` key in the
+  body is ignored. Ids follow the same rule as HTML blocks, counted per kind
   (`app-<n>`), and one name is never used by both kinds. The author's Bridge
   runs their latest locked version of the app. Publishing embeds the
   stripped app (`PublishedAppBlock`: no harness, account or cwd) with its

@@ -189,14 +189,14 @@ fn html_block_ids_match_the_shared_vectors() {
 }
 
 #[test]
-fn an_app_fence_reads_only_an_exact_body() {
+fn an_app_fence_reads_only_an_exact_body_and_ignores_an_older_snapshot_key() {
     let md = "```app id=board\n{\"app\":\"triage\",\"snapshot\":true}\n```\n\n```app\n{\"app\":\"triage\"}\n```\n\n```app\n{\"app\":\"triage\",\"cwd\":\"/x\"}\n```\n\n```app\nnot json\n```\n\n```app\n{\"app\":\"Not Kebab\"}\n```\n";
     let fences = app_fences(md);
     assert_eq!(
         fences,
         vec![
-            AppFence { block_id: "board".into(), app_id: "triage".into(), snapshot: true },
-            AppFence { block_id: "app-2".into(), app_id: "triage".into(), snapshot: false },
+            AppFence { block_id: "board".into(), app_id: "triage".into() },
+            AppFence { block_id: "app-2".into(), app_id: "triage".into() },
         ]
     );
 }

@@ -54,9 +54,9 @@ export function mockGetPersonalAppOpen(params: GetPersonalAppOpenParams): Person
 }
 
 /** The demo app opened by the person in its own pane. */
-export function mockOpenPersonalAppSurface(appId: string): PersonalAppSurfaceOpen {
+export function mockOpenPersonalAppSurface(appId: string, snapshot?: boolean): PersonalAppSurfaceOpen {
   if (appId !== "slack-dm") throw new Error(`There is no personal app "${appId}"`);
-  return { openId: MOCK_APP_SURFACE_ID, appId, version: 1, contentHash: MOCK_APP_HASH };
+  return { openId: MOCK_APP_SURFACE_ID, appId, version: 1, contentHash: MOCK_APP_HASH, ...(snapshot === undefined ? {} : { snapshot }) };
 }
 
 export function mockClosePersonalAppSurface(openId: string): ClosePersonalAppSurfaceResult {

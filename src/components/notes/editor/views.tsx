@@ -309,9 +309,9 @@ function InteractiveFence({ html, blockId, blocks }: { html: string; blockId: st
   return <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} />;
 }
 
-function AppFence({ app, blockId, blocks, onSnapshot }: { app: { appId: string; snapshot: boolean }; blockId: string; blocks: NonNullable<EditorPages["interactiveBlocks"]>; onSnapshot: (snapshot: boolean) => void }) {
+function AppFence({ app, blockId, blocks }: { app: { appId: string }; blockId: string; blocks: NonNullable<EditorPages["interactiveBlocks"]> }) {
   const dark = useDarkTheme();
-  return <PageAppBlock pageId={blocks.pageId} blockId={blockId} appId={app.appId} snapshot={app.snapshot} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} onSnapshot={onSnapshot} />;
+  return <PageAppBlock pageId={blocks.pageId} blockId={blockId} appId={app.appId} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} />;
 }
 
 function CodeBlockView({ node, editor, getPos }: ReactNodeViewProps) {
@@ -343,7 +343,7 @@ function CodeBlockView({ node, editor, getPos }: ReactNodeViewProps) {
   return <NodeViewWrapper data-language={lang || undefined}>
     {drawing && <DrawingBlock body={body} onSave={save} />}
     {figure && !drawing && <div contentEditable={false} data-rich-fence="" onMouseDown={edit} className="cursor-text font-sans">
-      {blocks && app ? <AppFence app={app} blockId={blockIdAt(editor.state.doc, getPos(), "app")} blocks={blocks} onSnapshot={snapshot => save(JSON.stringify(snapshot ? { app: app.appId, snapshot: true } : { app: app.appId }))} />
+      {blocks && app ? <AppFence app={app} blockId={blockIdAt(editor.state.doc, getPos(), "app")} blocks={blocks} />
         : blocks && richFenceKind(lang) === "html" ? <InteractiveFence html={body} blockId={blockIdAt(editor.state.doc, getPos(), "html")} blocks={blocks} /> : <RichFence lang={lang} body={body} />}
     </div>}
     <pre hidden={figure}><NodeViewContent<"code"> as="code" className={lang ? `language-${lang}` : undefined} /></pre>

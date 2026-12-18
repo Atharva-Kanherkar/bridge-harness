@@ -244,22 +244,23 @@ pub fn html_block_ids(markdown: &str) -> Vec<String> {
     page_blocks(markdown).into_iter().filter(|block| block.kind == BlockKind::Html).map(|block| block.id).collect()
 }
 
-/// A personal-app block: which app, and whether the author chose to publish
-/// the reads it showed. The fence body is exactly `{"app": "<id>"}` or
-/// `{"app": "<id>", "snapshot": true|false}`; anything else is plain code.
+/// A personal-app block: which app. The fence body is exactly
+/// `{"app": "<id>"}`; anything else is plain code. Whether the author
+/// publishes what it shows is their choice on their Mac
+/// ([`crate::apps::published::chosen`]), never the page's: an older
+/// `"snapshot": true|false` is read and ignored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppFence {
     pub block_id: String,
     pub app_id: String,
-    pub snapshot: bool,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AppFenceBody {
     app: String,
-    #[serde(default)]
-    snapshot: bool,
+    #[serde(default, rename = "snapshot")]
+    _snapshot: Option<bool>,
 }
 
 /// The page's app blocks in page order, each with a readable body.
@@ -270,7 +271,7 @@ pub fn app_fences(markdown: &str) -> Vec<AppFence> {
         .filter_map(|block| {
             let body: AppFenceBody = serde_json::from_str(block.body.trim()).ok()?;
             crate::apps::personal::validate_id(&body.app).ok()?;
-            Some(AppFence { block_id: block.id, app_id: body.app, snapshot: body.snapshot })
+            Some(AppFence { block_id: block.id, app_id: body.app })
         })
         .collect()
 }

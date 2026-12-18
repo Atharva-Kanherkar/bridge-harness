@@ -63,7 +63,10 @@ fn publishing_uses_the_latest_locked_version_and_only_a_matching_chosen_snapshot
     let draft = personal::create_draft(&db, None, &manifest(), Utc::now()).unwrap();
     let locked = personal::lock(&db, &draft.id, &draft.content_hash, None, Utc::now()).unwrap();
     let _ = locked;
-    let fence = |snapshot| AppFence { block_id: "board".into(), app_id: draft.app_id.clone(), snapshot };
+    let fence = |include: bool| {
+        choose(&db, "page-1", "board", &draft.app_id, include).unwrap();
+        AppFence { block_id: "board".into(), app_id: draft.app_id.clone() }
+    };
     assert!(published_block(&db, "page-1", &AppFence { app_id: "missing-app".into(), ..fence(false) }).unwrap().is_none(), "an app the author no longer has is left out");
     let block = published_block(&db, "page-1", &fence(true)).unwrap().unwrap();
     assert!(block.snapshot.is_none(), "nothing was kept yet");
@@ -74,10 +77,16 @@ fn publishing_uses_the_latest_locked_version_and_only_a_matching_chosen_snapshot
     let snapshot = with.snapshot.expect("the chosen snapshot is published");
     assert_eq!(snapshot.calls.len(), 1, "an MCP error is not kept");
     assert_eq!(snapshot.calls[0].tool, "list_issues");
-    assert!(published_block(&db, "page-1", &fence(false)).unwrap().unwrap().snapshot.is_none(), "without the choice, nothing is published");
+    // A choice for another app in the block publishes nothing.
+    db.execute("UPDATE page_app_snapshot_choices SET app_id='another-app'", []).unwrap();
+    let as_fence = AppFence { block_id: "board".into(), app_id: draft.app_id.clone() };
+    assert!(published_block(&db, "page-1", &as_fence).unwrap().unwrap().snapshot.is_none(), "the choice is bound to the app");
+    db.execute("UPDATE page_app_snapshot_choices SET app_id=?1", [&draft.app_id]).unwrap();
     // Kept for another version: left out.
     db.execute("UPDATE page_app_snapshots SET content_hash='other'", []).unwrap();
-    assert!(published_block(&db, "page-1", &fence(true)).unwrap().unwrap().snapshot.is_none());
+    assert!(published_block(&db, "page-1", &as_fence).unwrap().unwrap().snapshot.is_none());
+    assert!(published_block(&db, "page-1", &fence(false)).unwrap().unwrap().snapshot.is_none(), "without the choice, nothing is published");
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM page_app_snapshots", [], |row| row.get::<_, i64>(0)).unwrap(), 0, "turning it off deletes what was kept");
 }
 
 /// A block as an editor could write it into a bundle by hand, its hash
@@ -151,7 +160,8 @@ fn an_app_turned_off_is_not_published_and_deleting_it_removes_its_page_opens_and
     let db = core.db.lock().unwrap();
     let draft = personal::create_draft(&db, None, &manifest(), Utc::now()).unwrap();
     personal::lock(&db, &draft.id, &draft.content_hash, None, Utc::now()).unwrap();
-    let fence = AppFence { block_id: "board".into(), app_id: draft.app_id.clone(), snapshot: true };
+    choose(&db, "page-1", "board", &draft.app_id, true).unwrap();
+    let fence = AppFence { block_id: "board".into(), app_id: draft.app_id.clone() };
     db.execute(
         "INSERT INTO personal_app_opens(open_id, owner, session_id, app_id, generation, version, content_hash, created_at) VALUES('o', 'surface', NULL, ?1, 'g', 1, ?2, 'now')",
         rusqlite::params![draft.app_id, draft.content_hash],
@@ -167,5 +177,5 @@ fn an_app_turned_off_is_not_published_and_deleting_it_removes_its_page_opens_and
 
     personal::delete(&db, &draft.app_id).unwrap();
     let count = |table: &str| -> i64 { db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0)).unwrap() };
-    assert_eq!((count("personal_app_page_opens"), count("page_app_snapshots")), (0, 0));
+    assert_eq!((count("personal_app_page_opens"), count("page_app_snapshots"), count("page_app_snapshot_choices")), (0, 0, 0));
 }

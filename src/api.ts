@@ -3029,7 +3029,7 @@ export const bridgeApi = {
     hasBackend() ? call("apps/open_personal_app_surface", { appId }) : mockOpenPersonalAppSurface(appId),
   /** The person's own app in one block of their page (A9). Close it with `closePersonalAppSurface`. */
   openPageAppBlock: async (params: OpenPageAppBlockParams): Promise<PersonalAppSurfaceOpen> =>
-    hasBackend() ? call("apps/open_page_app_block", params) : mockOpenPersonalAppSurface(params.appId),
+    hasBackend() ? call("apps/open_page_app_block", params) : mockOpenPersonalAppSurface(params.appId, params.snapshot ?? false),
   /** The pane closed: its open, and any write waiting in it, go. */
   closePersonalAppSurface: async (openId: string): Promise<ClosePersonalAppSurfaceResult> =>
     hasBackend() ? call("apps/close_personal_app_surface", { openId }) : mockClosePersonalAppSurface(openId),

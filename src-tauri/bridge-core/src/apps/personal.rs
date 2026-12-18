@@ -524,7 +524,8 @@ pub fn get(db: &Connection, app_id: &str) -> Result<PersonalApp, BridgeError> {
 }
 
 /// Remove every version and draft of an app, its opens (page blocks' too)
-/// and pending writes, the reads kept from it for page snapshots, its
+/// and pending writes, the reads kept from it for page snapshots and the
+/// choices to keep them, its
 /// generation, and whether it was on or pinned, so an app later made
 /// with the same id starts fresh. `true` when anything was removed.
 pub fn delete(db: &Connection, app_id: &str) -> Result<bool, BridgeError> {
@@ -539,6 +540,7 @@ pub fn delete(db: &Connection, app_id: &str) -> Result<bool, BridgeError> {
     transaction.execute("DELETE FROM personal_app_opens WHERE app_id=?1", [app_id])?;
     // The reads kept from it for a page's snapshot are its data too.
     transaction.execute("DELETE FROM page_app_snapshots WHERE app_id=?1", [app_id])?;
+    transaction.execute("DELETE FROM page_app_snapshot_choices WHERE app_id=?1", [app_id])?;
     transaction.commit()?;
     Ok(versions + drafts > 0)
 }

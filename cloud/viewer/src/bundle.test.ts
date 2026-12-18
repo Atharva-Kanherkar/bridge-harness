@@ -79,7 +79,7 @@ describe("interactive blocks", () => {
     const markdown = '```html id=calc\n<b></b>\n```\n\n```app\n{"app":"triage"}\n```\n\n```app\n{}\n```\n';
     expect(splitPieces(markdown)).toEqual([{ kind: "notice", block: "html" }, { kind: "notice", block: "app" }, { kind: "notice", block: "app" }]);
     const pieces = splitPieces(markdown, true);
-    expect(pieces.slice(0, 2)).toEqual([{ kind: "html", blockId: "calc", html: "<b></b>" }, { kind: "app", blockId: "app-1", appId: "triage", snapshot: false }]);
+    expect(pieces.slice(0, 2)).toEqual([{ kind: "html", blockId: "calc", html: "<b></b>" }, { kind: "app", blockId: "app-1", appId: "triage" }]);
     expect(pieces[2]).toMatchObject({ kind: "markdown" });
   });
 

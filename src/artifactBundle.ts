@@ -12,7 +12,7 @@ export type BundlePiece =
   | { kind: "page"; artifactId: string; title: string }
   | { kind: "notice"; block: "html" | "app" }
   | { kind: "html"; blockId: string; html: string }
-  | { kind: "app"; blockId: string; appId: string; snapshot: boolean };
+  | { kind: "app"; blockId: string; appId: string };
 
 /** A block id: what an interactive block's storage is keyed by (A9). */
 export const BLOCK_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -47,9 +47,11 @@ export function blockKindOf(info: string): BlockKind | null {
 /** Whether a fence's info string makes it an HTML block: its first word is `html`. */
 export const isHtmlInfo = (info: string) => blockKindOf(info) === "html";
 
-/** What an app block's body names: exactly `{"app": "<id>"}`, optionally with
- *  `"snapshot": true|false`; anything else is plain code, as in `notes/publish.rs`. */
-export function appFenceBody(body: string): { appId: string; snapshot: boolean } | null {
+/** What an app block's body names: exactly `{"app": "<id>"}`; anything else is
+ *  plain code, as in `notes/publish.rs`. An older `"snapshot": true|false` is
+ *  read and ignored: whether the author publishes what the block shows is
+ *  their choice on their Mac, never the page's, which collaborators can edit. */
+export function appFenceBody(body: string): { appId: string } | null {
   let value: unknown;
   try {
     value = JSON.parse(body.trim());
@@ -61,7 +63,7 @@ export function appFenceBody(body: string): { appId: string; snapshot: boolean }
   if (Object.keys(record).some(key => key !== "app" && key !== "snapshot")) return null;
   if (typeof record.app !== "string" || !APP_ID.test(record.app)) return null;
   if (record.snapshot !== undefined && typeof record.snapshot !== "boolean") return null;
-  return { appId: record.app, snapshot: record.snapshot === true };
+  return { appId: record.app };
 }
 
 /** A personal app id: kebab-case, at most 40 characters (`apps/manifest.rs`). */

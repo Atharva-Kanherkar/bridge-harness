@@ -400,16 +400,18 @@ pub struct OpenPersonalAppSurfaceParams {
 }
 
 /// The person's own app in one block of one of their pages (A9). Like a
-/// Surface open, but one per block, and it never replaces the Store's. With
-/// `snapshot`, each read the view makes is kept for publishing; without it,
-/// any kept reads for the block are deleted.
+/// Surface open, but one per block, and it never replaces the Store's.
+/// `snapshot` sets the author's choice for this block and app, kept on this
+/// Mac: on, each read the view makes is kept for publishing; off, any kept
+/// reads for the block are deleted. Absent keeps the stored choice.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpenPageAppBlockParams {
     pub page_id: String,
     pub block_id: String,
     pub app_id: String,
-    pub snapshot: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<bool>,
 }
 
 /// A Surface open: load and call it with no `session_id`.
@@ -420,6 +422,9 @@ pub struct PersonalAppSurfaceOpen {
     pub app_id: String,
     pub version: u32,
     pub content_hash: String,
+    /// A page block's open: whether its reads are kept for publishing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -603,7 +608,7 @@ mod tests {
         let surface = serde_json::to_value(GetPersonalAppOpenParams { session_id:None,open_id:"o".into(),content_hash:"h".into() }).unwrap();
         assert_eq!(surface, json!({"openId":"o","contentHash":"h"}), "a surface sends no session id");
         round_trip(OpenPersonalAppSurfaceParams { app_id:"slack-dm".into() });
-        round_trip(PersonalAppSurfaceOpen { open_id:"o".into(),app_id:"slack-dm".into(),version:2,content_hash:"h".into() });
+        round_trip(PersonalAppSurfaceOpen { open_id:"o".into(),app_id:"slack-dm".into(),version:2,content_hash:"h".into(),snapshot:None });
         round_trip(ClosePersonalAppSurfaceParams { open_id:"o".into() });
         assert!(serde_json::from_value::<OpenPersonalAppSurfaceParams>(json!({"appId":"a","sessionId":"s"})).is_err(), "a surface open takes no chat");
         round_trip(CallPersonalAppToolParams { session_id:Some("s".into()),open_id:"o".into(),content_hash:"h".into(),tool:"send".into(),arguments:json!({"to":"Ada"}),approval_token:Some("t".into()) });

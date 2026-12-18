@@ -3,7 +3,8 @@
  * their latest locked version live through a page-block open, which never
  * replaces the app's Store pane. The author chooses here whether readers of
  * the published page see the reads this block shows ("Include my data"):
- * the choice lives in the fence, and turning it off deletes what was kept.
+ * the choice is kept on their Mac for this block and app, never in the page
+ * (which collaborators can edit), and turning it off deletes what was kept.
  */
 
 import { useCallback, useEffect, useState } from "react";
@@ -26,19 +27,21 @@ interface Props {
   pageId: string;
   blockId: string;
   appId: string;
-  snapshot: boolean;
   consent: SharedConsent | null;
   theme: "light" | "dark";
-  /** Writes the author's choice back into the fence. */
-  onSnapshot: (snapshot: boolean) => void;
 }
 
-export function PageAppBlock({ pageId, blockId, appId, snapshot, consent, theme, onSnapshot }: Props) {
+export function PageAppBlock({ pageId, blockId, appId, consent, theme }: Props) {
   const [app, setApp] = useState<PersonalAppOpen>();
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  // The author's change to the stored choice; undefined keeps it.
+  const [choice, setChoice] = useState<boolean>();
+  // The choice in effect, as the open answered it.
+  const [snapshot, setSnapshot] = useState(false);
 
-  const opening = `${pageId}\n${blockId}\n${appId}\n${snapshot}\n${attempt}`;
+  useResetOnChange([`${pageId}\n${blockId}\n${appId}`], () => setChoice(undefined));
+  const opening = `${pageId}\n${blockId}\n${appId}\n${choice}\n${attempt}`;
   useResetOnChange([opening], () => {
     setApp(undefined);
     setError("");
@@ -48,9 +51,10 @@ export function PageAppBlock({ pageId, blockId, appId, snapshot, consent, theme,
     let openId: string | undefined;
     void (async () => {
       try {
-        const opened = await bridgeApi.openPageAppBlock({ pageId, blockId, appId, snapshot });
+        const opened = await bridgeApi.openPageAppBlock({ pageId, blockId, appId, ...(choice === undefined ? {} : { snapshot: choice }) });
         openId = opened.openId;
         if (!current) return;
+        setSnapshot(opened.snapshot === true);
         const loaded = await bridgeApi.getPersonalAppOpen({ openId: opened.openId, contentHash: opened.contentHash });
         if (current) setApp(loaded);
       } catch (reason) {
@@ -62,7 +66,7 @@ export function PageAppBlock({ pageId, blockId, appId, snapshot, consent, theme,
       const id = openId;
       if (id) void bridgeApi.closePersonalAppSurface(id).catch(() => undefined);
     };
-  }, [pageId, blockId, appId, snapshot, attempt]);
+  }, [pageId, blockId, appId, choice, attempt]);
 
   const send = useCallback<LiveSend>(
     (tool, args, approvalToken) => {
@@ -104,7 +108,7 @@ export function PageAppBlock({ pageId, blockId, appId, snapshot, consent, theme,
       status={snapshot ? SNAPSHOT_ON : SNAPSHOT_OFF}
       actions={
         <label className="flex cursor-default items-center gap-1.5 text-meta text-muted-foreground">
-          <Checkbox checked={snapshot} onCheckedChange={checked => onSnapshot(checked === true)} />
+          <Checkbox checked={choice ?? snapshot} onCheckedChange={checked => setChoice(checked === true)} />
           Include my data
         </label>
       }

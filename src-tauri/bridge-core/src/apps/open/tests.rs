@@ -493,6 +493,10 @@ fn a_write_that_fails_after_it_was_written_is_unknown() {
 // ---------------------------------------------------------------- page blocks (A9)
 
 fn page_block(f: &Fixture, block: &str, snapshot: bool) -> PersonalAppSurfaceOpen {
+    page_block_choosing(f, block, Some(snapshot))
+}
+
+fn page_block_choosing(f: &Fixture, block: &str, snapshot: Option<bool>) -> PersonalAppSurfaceOpen {
     open_page_block(&f.core, &OpenPageAppBlockParams { page_id: "page-1".into(), block_id: block.into(), app_id: f.app_id.clone(), snapshot }).unwrap()
 }
 
@@ -526,7 +530,7 @@ fn a_page_block_open_lives_beside_the_store_surface_and_replaces_only_its_own_bl
     assert_eq!(count(&f, "SELECT count(*) FROM personal_app_page_opens"), 1);
     remove_surfaces(&f.core.db.lock().unwrap(), None).unwrap();
     assert_eq!(count(&f, "SELECT count(*) FROM personal_app_page_opens"), 0, "a restart clears page blocks too");
-    assert!(open_page_block(&f.core, &OpenPageAppBlockParams { page_id: "../x".into(), block_id: "board".into(), app_id: f.app_id.clone(), snapshot: false }).is_err());
+    assert!(open_page_block(&f.core, &OpenPageAppBlockParams { page_id: "../x".into(), block_id: "board".into(), app_id: f.app_id.clone(), snapshot: Some(false) }).is_err());
 }
 
 #[test]
@@ -568,4 +572,24 @@ fn a_snapshot_keeps_at_most_its_cap_oldest_first() {
     let calls = kept_calls(&f, "board");
     assert_eq!(calls.len(), super::super::published::MAX_SNAPSHOT_CALLS);
     assert_eq!(calls[0].arguments, json!({"query": 5}), "the oldest went first");
+}
+
+#[test]
+fn the_snapshot_choice_is_kept_on_this_mac_and_bound_to_the_app() {
+    let (f, _warm) = surface_fixture();
+    // Nothing chosen yet: off, and the open says so.
+    assert_eq!(page_block_choosing(&f, "board", None).snapshot, Some(false));
+    let chosen = page_block(&f, "board", true);
+    assert_eq!(chosen.snapshot, Some(true));
+    call(&f.core, &surface_params(&chosen.open_id, &chosen.content_hash, "search_people", json!({"query": "Ada"}), None)).unwrap();
+    // Opening again without a choice keeps it, and what was kept.
+    let again = page_block_choosing(&f, "board", None);
+    assert_eq!(again.snapshot, Some(true));
+    assert_eq!(kept_calls(&f, "board").len(), 1);
+    assert_eq!(count(&f, &format!("SELECT count(*) FROM page_app_snapshot_choices WHERE app_id='{}'", f.app_id)), 1);
+    // A choice made for another app in the same block counts as off.
+    f.core.db.lock().unwrap().execute("UPDATE page_app_snapshot_choices SET app_id='another-app'", []).unwrap();
+    assert_eq!(page_block_choosing(&f, "board", None).snapshot, Some(false));
+    assert!(kept_calls(&f, "board").is_empty());
+    assert_eq!(count(&f, "SELECT count(*) FROM page_app_snapshot_choices"), 0);
 }

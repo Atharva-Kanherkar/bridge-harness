@@ -8496,6 +8496,7 @@ export interface PersonalAppSurfaceOpen {
   appId: string;
   contentHash: string;
   openId: string;
+  snapshot?: boolean | null;
   version: number;
 }
 
@@ -8503,7 +8504,7 @@ export interface OpenPageAppBlockParams {
   appId: string;
   blockId: string;
   pageId: string;
-  snapshot: boolean;
+  snapshot?: boolean | null;
 }
 
 export interface ClosePersonalAppSurfaceParams {

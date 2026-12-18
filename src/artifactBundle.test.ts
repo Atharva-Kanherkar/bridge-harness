@@ -39,15 +39,16 @@ describe("HTML block ids (shared with notes/publish.rs)", () => {
 
 describe("app blocks", () => {
   it("reads only an exact body, as notes/publish.rs does", () => {
-    expect(appFenceBody('{"app":"triage"}')).toEqual({ appId: "triage", snapshot: false });
-    expect(appFenceBody(' {"app":"triage","snapshot":true} ')).toEqual({ appId: "triage", snapshot: true });
+    expect(appFenceBody('{"app":"triage"}')).toEqual({ appId: "triage" });
+    // An older fence's snapshot key is tolerated and changes nothing.
+    expect(appFenceBody(' {"app":"triage","snapshot":true} ')).toEqual({ appId: "triage" });
     for (const body of ['{"app":"triage","cwd":"/x"}', "not json", '{"app":"Not Kebab"}', '{"app":"triage","snapshot":"yes"}', "[]", '{"app":""}']) expect(appFenceBody(body)).toBeNull();
   });
 
   it("is an app piece when blocks run, a notice on a surface that does not, and code when its body is not an app", () => {
     const markdown = '```app id=board\n{"app":"triage","snapshot":true}\n```\n\n```app\nnot json\n```\n';
     const pieces = splitBundlePieces(markdown, { interactive: true });
-    expect(pieces[0]).toEqual({ kind: "app", blockId: "board", appId: "triage", snapshot: true });
+    expect(pieces[0]).toEqual({ kind: "app", blockId: "board", appId: "triage" });
     expect(pieces[1]?.kind === "markdown" && pieces[1].text.trim()).toBe("```app\nnot json\n```");
     expect(splitBundlePieces('```app\n{"app":"triage"}\n```\n', { notices: true })).toEqual([{ kind: "notice", block: "app" }]);
   });

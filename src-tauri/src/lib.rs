@@ -366,7 +366,7 @@ fn open_personal_app_surface(app_id: String, state: State<'_, Arc<BridgeCore>>) 
 }
 
 #[tauri::command(async)]
-fn open_page_app_block(page_id: String, block_id: String, app_id: String, snapshot: bool, state: State<'_, Arc<BridgeCore>>) -> impl std::future::Future<Output = Result<wire::PersonalAppSurfaceOpen, BridgeError>> {
+fn open_page_app_block(page_id: String, block_id: String, app_id: String, snapshot: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> impl std::future::Future<Output = Result<wire::PersonalAppSurfaceOpen, BridgeError>> {
     let core = state.inner().clone();
     blocking("open an app block", move || api::open_page_app_block(&core, &wire::OpenPageAppBlockParams { page_id, block_id, app_id, snapshot }))
 }

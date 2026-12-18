@@ -235,13 +235,14 @@ pub fn open_surface(core: &Arc<BridgeCore>, app_id: &str) -> Result<PersonalAppS
         params![open_id, version.app_id, generation, version.version, version.content_hash, Utc::now().to_rfc3339()],
     )?;
     tx.commit()?;
-    Ok(PersonalAppSurfaceOpen { open_id, app_id: version.app_id, version: version.version, content_hash: version.content_hash })
+    Ok(PersonalAppSurfaceOpen { open_id, app_id: version.app_id, version: version.version, content_hash: version.content_hash, snapshot: None })
 }
 
 /// `apps/open_page_app_block`: the person's own app in one block of their
 /// page (A9). A Surface open in every rule but two: there is one per block,
 /// replacing that block's earlier one, and it never replaces the Store's.
-/// Without `snapshot`, any reads kept for the block are deleted.
+/// `snapshot` changes the author's choice for the block; absent keeps it.
+/// With the choice off, any reads kept for the block are deleted.
 pub fn open_page_block(core: &Arc<BridgeCore>, p: &OpenPageAppBlockParams) -> Result<PersonalAppSurfaceOpen, BridgeError> {
     personal::validate_id(&p.app_id).map_err(invalid)?;
     let id_like = |text: &str| (1..=64).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
@@ -269,15 +270,16 @@ pub fn open_page_block(core: &Arc<BridgeCore>, p: &OpenPageAppBlockParams) -> Re
          VALUES(?1,'surface',NULL,?2,?3,?4,?5,NULL,?6)",
         params![open_id, version.app_id, generation, version.version, version.content_hash, Utc::now().to_rfc3339()],
     )?;
+    // The author's choice lives on this Mac: absent keeps the stored one,
+    // and a choice made for another app in this block counts as off.
+    let snapshot = p.snapshot.map_or_else(|| super::published::chosen(&tx, &p.page_id, &p.block_id, &p.app_id), Ok)?;
+    super::published::choose(&tx, &p.page_id, &p.block_id, &p.app_id, snapshot)?;
     tx.execute(
         "INSERT INTO personal_app_page_opens(open_id,page_id,block_id,snapshot) VALUES(?1,?2,?3,?4)",
-        params![open_id, p.page_id, p.block_id, i64::from(p.snapshot)],
+        params![open_id, p.page_id, p.block_id, i64::from(snapshot)],
     )?;
-    if !p.snapshot {
-        super::published::forget(&tx, &p.page_id, &p.block_id)?;
-    }
     tx.commit()?;
-    Ok(PersonalAppSurfaceOpen { open_id, app_id: version.app_id, version: version.version, content_hash: version.content_hash })
+    Ok(PersonalAppSurfaceOpen { open_id, app_id: version.app_id, version: version.version, content_hash: version.content_hash, snapshot: Some(snapshot) })
 }
 
 /// One open, its page-block row and any write waiting on it.
