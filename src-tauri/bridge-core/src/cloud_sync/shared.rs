@@ -255,13 +255,24 @@ pub(super) fn canonical_page(notes: &NotesService, page_id: &str) -> Result<Opti
     })?)
 }
 
+/// The app block a reading listed, as [`crate::apps::artifact_open`] finds it.
+#[cfg(test)]
+pub(crate) fn app_for_test(core: &BridgeCore, artifact_id: &str, block_id: &str) -> Option<wire::PublishedAppBlock> {
+    readings(core).app(artifact_id, block_id)
+}
+
 /// A 404 for an artifact: say its access ended when a list had named it.
 fn gone(core: &BridgeCore, person_id: &str, artifact_id: &str) -> ArtifactError {
     let (listed, page_id) = readings(core).for_person(person_id, |state| {
         state.images.remove(artifact_id);
         state.public.remove(artifact_id);
+        state.apps.remove(artifact_id);
         (state.listed.remove(artifact_id), state.pages.get(artifact_id).cloned())
     });
+    // Its app blocks stop running here and now, not at the next page open.
+    if let Err(error) = core.try_db().and_then(|db| crate::apps::artifact_open::close_artifact(&db, artifact_id)) {
+        eprintln!("bridge artifacts: could not close the app blocks of a page whose access ended: {error}");
+    }
     if listed {
         core.events.publish(crate::events::CoreEvent::ArtifactsChanged(wire::ArtifactsChanged {
             artifact_id: artifact_id.to_owned(),
@@ -440,16 +451,19 @@ fn public_route(at: &Reach<'_>, person_id: &str, id: &str) -> Result<(String, St
     Ok((origin, token))
 }
 
-/// The app blocks a bundle lists that read as one and whose fields still
-/// hash to their `blockContentHash`; anything else is left out.
-fn bundle_apps(bundle: &Value) -> Vec<wire::PublishedAppBlock> {
+/// The app blocks a bundle lists that read as one and pass
+/// [`crate::apps::published::validate_published`], hash included; anything
+/// else is left out. Two entries for one block id keep the first valid one.
+pub(crate) fn bundle_apps(bundle: &Value) -> Vec<wire::PublishedAppBlock> {
+    let mut seen = std::collections::HashSet::new();
     bundle
         .get("apps")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(|app| serde_json::from_value::<wire::PublishedAppBlock>(app.clone()).ok())
-        .filter(|app| crate::apps::published::hash_of(app) == app.block_content_hash)
+        .filter(|app| crate::apps::published::validate_published(app).is_ok())
+        .filter(|app| seen.insert(app.block_id.clone()))
         .collect()
 }
 

@@ -73,6 +73,55 @@ pub fn hash_of(block: &PublishedAppBlock) -> String {
     block_content_hash(&block.server, &block.reads, &block.writes, &block.view_html, block.sample_args.as_ref())
 }
 
+/// What a server name may hold once it leaves the author's Mac: letters,
+/// digits, spaces and `._:-`. A reader's approval banner shows it, and with
+/// OpenCode it is put in front of a model.
+fn plain_server_name(server: &str) -> bool {
+    server.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | ':' | '-'))
+}
+
+/// Check a block read from Cloud, which any editor of the artifact could have
+/// written by hand: the bounds every personal app's own manifest meets, a
+/// plain block id, app id and server name, a snapshot no bigger than the
+/// author's Bridge keeps and made of the block's own reads, and fields that
+/// still hash to its `blockContentHash`.
+pub fn validate_published(block: &PublishedAppBlock) -> Result<(), String> {
+    if !crate::notes::publish::valid_block_id(&block.block_id) {
+        return Err("an app block id must be 1 to 64 letters, digits, - or _".into());
+    }
+    personal::validate_id(&block.app_id)?;
+    if !plain_server_name(&block.server) {
+        return Err("an app server name must be letters, digits, spaces and . _ : - only".into());
+    }
+    personal::validate(&Manifest {
+        name: block.name.clone(),
+        intent: block.intent.clone(),
+        harness: "claude".into(),
+        account: None,
+        cwd: None,
+        server: block.server.clone(),
+        reads: block.reads.clone(),
+        writes: block.writes.clone(),
+        view_html: block.view_html.clone(),
+        sample_args: block.sample_args.clone(),
+    })?;
+    if let Some(snapshot) = &block.snapshot {
+        if snapshot.calls.is_empty() || snapshot.calls.len() > MAX_SNAPSHOT_CALLS || snapshot.at.len() > 64 {
+            return Err(format!("a snapshot keeps 1 to {MAX_SNAPSHOT_CALLS} reads"));
+        }
+        if let Some(call) = snapshot.calls.iter().find(|call| !block.reads.contains(&call.tool)) {
+            return Err(format!("a snapshot keeps reads only, not {}", call.tool));
+        }
+        if serde_json::to_string(&snapshot.calls).map_or(true, |text| text.len() > MAX_SNAPSHOT_BYTES) {
+            return Err(format!("a snapshot keeps at most {} KiB", MAX_SNAPSHOT_BYTES / 1024));
+        }
+    }
+    if hash_of(block) != block.block_content_hash {
+        return Err("an app block's fields no longer match its hash".into());
+    }
+    Ok(())
+}
+
 /// The block a page's app fence publishes as, from the author's latest
 /// locked version, or `None` when they no longer have it or it no longer
 /// verifies.
@@ -82,7 +131,10 @@ pub fn published_block(db: &Db, page_id: &str, fence: &AppFence) -> Result<Optio
         return Ok(None);
     }
     let snapshot = if fence.snapshot { kept(db, page_id, &fence.block_id, &fence.app_id, &version.content_hash)? } else { None };
-    Ok(Some(project(&fence.block_id, &fence.app_id, version.version, &version.manifest, snapshot)))
+    let block = project(&fence.block_id, &fence.app_id, version.version, &version.manifest, snapshot);
+    // What readers would leave out is not published: the author sees the
+    // block as unavailable, the same as every reader would.
+    Ok(validate_published(&block).is_ok().then_some(block))
 }
 
 /// A manifest as readers get it: everything but the author's connection.

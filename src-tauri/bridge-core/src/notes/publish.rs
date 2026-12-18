@@ -148,7 +148,7 @@ fn fence_open() -> &'static Regex {
     regex(&FENCE, r"^ {0,3}(`{3,}|~{3,})\s*([A-Za-z0-9_-]*)(.*)$")
 }
 
-fn valid_block_id(id: &str) -> bool {
+pub(crate) fn valid_block_id(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 

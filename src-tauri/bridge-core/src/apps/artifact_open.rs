@@ -131,6 +131,8 @@ fn current(blocks: &dyn Blocks, artifact_id: &str, block_id: &str, block_content
     if block.block_content_hash != block_content_hash || hash_of(&block) != block.block_content_hash {
         return Err(invalid(CHANGED));
     }
+    // Checked when the reading listed it; checked again before anything runs.
+    super::published::validate_published(&block).map_err(|_| invalid(UNKNOWN))?;
     Ok(block)
 }
 
