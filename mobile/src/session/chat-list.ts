@@ -58,7 +58,7 @@ export function chatSections(state: BridgeState, now: number): ChatSection[] {
   const sections = new Map<string, ChatSection>()
   const chats = state.sessions
     .filter((session) => !session.parentSessionId && !isHiddenSession(session))
-    .toSorted(byRecency)
+    .sort(byRecency)
   for (const chat of chats) {
     const home = chat.workspaceId ? homes.get(chat.workspaceId) : undefined
     const project = home?.name ?? null
@@ -90,5 +90,5 @@ export function projectChoices(state: BridgeState): ProjectChoice[] {
   const folders = state.workspaces
     .filter((workspace) => !workspace.projectId || !known.has(workspace.projectId))
     .map((workspace) => ({ workspaceId: workspace.id, name: checkoutLabel(workspace).name }))
-  return [...projects, ...folders].toSorted((a, b) => a.name.localeCompare(b.name))
+  return [...projects, ...folders].sort((a, b) => a.name.localeCompare(b.name))
 }

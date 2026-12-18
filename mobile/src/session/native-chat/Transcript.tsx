@@ -36,7 +36,7 @@ export function Transcript(props: {
       [
         ...chat.rows.map((row) => ({ key: row.key, row })),
         ...chat.sent.filter((sent) => sent.status !== 'failed').map((sent) => ({ key: sent.id, sent }))
-      ].toReversed(),
+      ].reverse(),
     [chat.rows, chat.sent]
   )
   const { earlier } = chat
