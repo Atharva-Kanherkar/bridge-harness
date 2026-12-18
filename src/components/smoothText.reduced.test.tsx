@@ -2,10 +2,14 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it } from "vitest";
-import { useSmoothText } from "./smoothText";
+import { useSmoothDictation, useSmoothText } from "./smoothText";
 
 function Probe({ text }: { text: string }) {
   return <p>{useSmoothText(text, true)}</p>;
+}
+
+function DictationProbe({ text }: { text: string }) {
+  return <p>{useSmoothDictation(text, true).text}</p>;
 }
 
 it("shows streamed text at once under reduced motion", async () => {
@@ -21,5 +25,8 @@ it("shows streamed text at once under reduced motion", async () => {
   await act(async () => root.render(<Probe text="Hi" />));
   await act(async () => root.render(<Probe text="Hi there, all at once" />));
   expect(host.textContent).toBe("Hi there, all at once");
+  await act(async () => root.render(<DictationProbe text="" />));
+  await act(async () => root.render(<DictationProbe text="Dictated without animation" />));
+  expect(host.textContent).toBe("Dictated without animation");
   await act(async () => root.unmount());
 });

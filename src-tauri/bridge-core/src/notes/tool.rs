@@ -153,6 +153,8 @@ impl Access {
                 // chat they are talking to, not with a worker it spawned.
                 .chain(crate::history_tools::TOOLS.iter())
                 .chain(["apps_draft", "apps_open"].iter())
+                .chain(crate::device_tools::READ_TOOLS.iter())
+                .chain(crate::device_tools::WRITE_TOOLS.iter())
                 .copied()
                 .collect(),
             Access::ReadOnly => READ_TOOLS
@@ -600,9 +602,16 @@ pub fn serve_http(route: &str, token: &str, body: &[u8]) -> (u16, String) {
 /// settings and history tools, and the app tools when `apps` allows them.
 fn tool_listing(db: &rusqlite::Connection, access: Access, apps: bool) -> Result<Value, crate::BridgeError> {
     let label = if access == Access::Write { "write" } else { "read" };
-    let mut tools = access.tools();
+    // A worker reaches this route only for the device tools.
+    let mut tools = match access {
+        Access::Write => access.tools(),
+        Access::ReadOnly => crate::device_tools::READ_TOOLS.iter().chain(crate::device_tools::WRITE_TOOLS.iter()).copied().collect(),
+    };
     if !apps {
         tools.retain(|name| !name.starts_with("apps_"));
+    }
+    if !crate::device_tools::allowed(db) {
+        tools.retain(|name| !name.starts_with(crate::device_tools::PREFIX));
     }
     let tools = crate::apps::filter_tools(db, tools)?;
     // The locked apps `apps_open` can open, for its description.
@@ -635,6 +644,9 @@ pub(crate) fn chat_tools_listing(core: &BridgeCore, session_id: &str) -> String 
 /// may use apps.
 fn row_listing(core: &BridgeCore, session_id: &str, access: Access) -> Result<Value, crate::BridgeError> {
     let db = core.try_db()?;
+    if access == Access::ReadOnly && !crate::device_tools::worker_writes(&db, session_id) {
+        return Ok(json!({"access": "read", "tools": [], "personalApps": []}));
+    }
     let apps = crate::apps::draft::eligible(&db, session_id)?;
     tool_listing(&db, access, apps)
 }
@@ -677,6 +689,9 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
             Err(error) => reply(500, json!({"error": error.to_string()})),
         };
     }
+    // A worker gets this route for the device tools alone: never the person's
+    // notes, memory, settings, chats or organization.
+    if access == Access::ReadOnly && !tool.starts_with(crate::device_tools::PREFIX) { return reply(403, json!({"error": "A worker uses only the device tools here."})); }
     if let Some(org_tool) = tool.strip_prefix(crate::org_tools::ROUTE_PREFIX) {
         let (status, value) = org_call(core, access, session_id, org_tool, body);
         return reply(status, value);
@@ -757,7 +772,7 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
             Err(error) => reply(error.status, json!({"error": error.message})),
         };
     }
-    if let Some(outcome) = shared_page_call(core, access, session_id, &actor, tool, &args) {
+    if let Some(outcome) = tool_module_call(core, access, session_id, &actor, tool, &args) {
         return match outcome {
             Ok(result) => reply(200, result),
             Err(error) => reply(error.status, error_body(&error)),
@@ -769,9 +784,14 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
     }
 }
 
-/// A shared page's tools: its comments (A8) and its artifact (A10), run as
-/// the chat's harness. None for any other tool.
-fn shared_page_call(core: &Arc<BridgeCore>, access: Access, session_id: &str, actor: &str, tool: &str, args: &Value) -> Option<Result<Value, ToolError>> {
+/// The tools another module runs: Android devices, and a shared page's
+/// comments (A8) and artifact (A10) as the chat's harness. None for any other
+/// tool.
+fn tool_module_call(core: &Arc<BridgeCore>, access: Access, session_id: &str, actor: &str, tool: &str, args: &Value) -> Option<Result<Value, ToolError>> {
+    if tool.starts_with(crate::device_tools::PREFIX) {
+        let may_use = access == Access::Write || core.with_read(|db| crate::device_tools::worker_writes(db, session_id));
+        return Some(crate::device_tools::run(core, may_use, tool, args));
+    }
     let harness = actor.strip_prefix("agent:").and_then(|rest| rest.split(':').next()).unwrap_or("agent");
     if crate::cloud_sync::comments::READ_TOOLS.contains(&tool) || crate::cloud_sync::comments::WRITE_TOOLS.contains(&tool) {
         return Some(crate::cloud_sync::comments::run_tool(core, harness, access == Access::Write, tool, args));
@@ -1174,6 +1194,56 @@ mod tests {
     }
 
     #[test]
+    fn a_writing_worker_lists_and_calls_only_the_device_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(crate::runtime::BridgeCore::for_tests(dir.path()));
+        core.db
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO projects(id,name,path,created_at) VALUES('p','Demo','/tmp/device-route','now');
+                 INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('a','p','c','t','main','/tmp/device-route/a','ready','now');
+                 INSERT INTO sessions(id,harness,label,status,kind,title) VALUES('chat','claude','Chat','ready','direct','Asking');
+                 INSERT INTO sessions(id,harness,label,status,kind,title,parent_session_id) VALUES('writer','codex','Worker','ready','direct','Task','chat'),('reader','codex','Worker','ready','direct','Task','chat');
+                 INSERT INTO worker_leases(session_id,workspace_id,role,capability_tier,task_family,write_mode,lease_status,created_at,updated_at)
+                 VALUES('writer','a','implementation','standard','implementation','full','active','now','now'),
+                       ('reader','a','research','standard','research','read_only','active','now','now');",
+            )
+            .unwrap();
+        let listed = |session: &str| -> Value {
+            let (status, body) = serve_for(&core, session, "tools", b"");
+            assert_eq!(status, 200, "{body}");
+            serde_json::from_str(&body).unwrap()
+        };
+        let allow = |on: bool| {
+            crate::app_preferences::save(&core.db.lock().unwrap(), &bridge_protocol::messages::AppPreferenceValues { allow_device_tools: Some(on), ..Default::default() }).unwrap();
+        };
+        let devices: Vec<&str> = crate::device_tools::READ_TOOLS.iter().chain(crate::device_tools::WRITE_TOOLS.iter()).copied().collect();
+
+        assert_eq!(listed("writer")["tools"], json!([]), "off by default");
+        allow(true);
+        assert_eq!(listed("writer")["tools"], json!(devices));
+        assert_eq!(listed("reader")["tools"], json!([]), "a read-only worker never gets a device");
+        let chat = listed("chat");
+        assert!(devices.iter().all(|tool| chat["tools"].as_array().unwrap().contains(&json!(tool))));
+
+        for tool in ["notes_search", "memory_search", "settings_read", "chats_search", "notify_user", "apps_open"] {
+            let (status, body) = serve_for(&core, "writer", tool, b"{}");
+            assert_eq!(status, 403, "{tool}: {body}");
+        }
+        let (status, body) = serve_for(&core, "writer", "device_touch", b"{}");
+        assert_eq!(status, 400, "the writer reaches the tool itself: {body}");
+        let (status, body) = serve_for(&core, "reader", "device_touch", b"{}");
+        assert_eq!(status, 403, "{body}");
+        assert!(body.contains("report back"), "{body}");
+
+        allow(false);
+        assert_eq!(listed("writer")["tools"], json!([]), "turning the setting off takes them away");
+        let (status, _) = serve_for(&core, "writer", "device_list", b"{}");
+        assert_eq!(status, 403);
+    }
+
+    #[test]
     fn apps_draft_is_listed_for_top_level_chats_on_every_supported_agent() {
         let dir = tempfile::tempdir().unwrap();
         let core = Arc::new(crate::runtime::BridgeCore::for_tests(dir.path()));
@@ -1184,6 +1254,13 @@ mod tests {
             assert_eq!(tools["tools"].as_array().unwrap().iter().any(|tool| tool=="apps_draft"),listed,"{session}");
             assert_eq!(tools["tools"].as_array().unwrap().iter().any(|tool| tool=="apps_open"),listed,"{session}");
             assert!(tools["personalApps"].is_array());
+            if session == "worker" {
+                for tool in ["apps_open", "apps_draft"] {
+                    let (status, body) = serve_for(&core, session, tool, b"{}");
+                    assert_eq!(status, 403, "{tool}: {body}");
+                }
+                continue;
+            }
             let (status,body)=serve_for(&core,session,"apps_open",br#"{"app_id":"nothing-here"}"#);assert_eq!(status,400);
             assert!(body.contains(if listed {"no personal app"} else {"top-level chat"}),"{session}: {body}");
             let (status,body)=serve_for(&core,session,"apps_draft",b"{}");assert_eq!(status,400);
@@ -1235,8 +1312,9 @@ mod tests {
         assert_eq!((status, tools["access"].as_str()), (200, Some("read")));
         let (status, _) = call("worker-1", &worker, "notes_append", json!({"id": id, "content": "sneaky"}));
         assert_eq!(status, 403);
-        let (status, read) = call("worker-1", &worker, "notes_read", json!({"id": id}));
-        assert_eq!((status, read["markdown"].as_str()), (200, Some("researched")));
+        // A worker gets this route for the device tools alone.
+        assert_eq!(tools["tools"], json!([]), "devices are off, so a worker lists nothing");
+        assert_eq!(call("worker-1", &worker, "notes_read", json!({"id": id})).0, 403);
 
         assert_eq!(call("chat-1", &worker, "notes_create", json!({"title": "x"})).0, 401, "another chat's token");
         assert_eq!(call("chat-1", "", "notes_search", json!({})).0, 401);
@@ -1256,10 +1334,10 @@ mod tests {
         assert_eq!((status, again["written"].as_bool()), (200, Some(false)), "a repeat writes nothing");
         assert!(events.try_recv().is_err(), "and tells nobody");
         assert_eq!(call("worker-1", &worker, "memory_propose", json!({"body": "b", "kind": "fact", "rationale": "r"})).0, 403);
-        let (status, found) = call("worker-1", &worker, "memory_search", json!({"query": "upstream"}));
+        assert_eq!(call("worker-1", &worker, "memory_search", json!({"query": "upstream"})).0, 403);
+        let (status, found) = call("chat-1", &chat, "memory_search", json!({"query": "upstream"}));
         assert_eq!(status, 200, "{found}");
         assert_eq!(found["records"].as_array().unwrap().len(), 0, "a proposal is not memory until approved");
-        assert!(tools["tools"].as_array().unwrap().iter().any(|tool| tool == "memory_search"));
         assert_eq!(call("chat-1", &worker, "memory_search", json!({"query": "x"})).0, 401, "another chat's token");
 
         // The outgoing tool shares the route too: a top-level chat drafts, a

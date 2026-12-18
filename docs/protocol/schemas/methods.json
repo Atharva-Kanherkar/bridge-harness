@@ -800,6 +800,34 @@
       "resultSchema": "voice-local-status-result.json"
     },
     {
+      "command": "voice_local_prewarm",
+      "domain": "voice",
+      "method": "voice/voice_local_prewarm",
+      "paramsSchema": null,
+      "resultSchema": "unit-result.json"
+    },
+    {
+      "command": "voice_config_get",
+      "domain": "voice",
+      "method": "voice/voice_config_get",
+      "paramsSchema": null,
+      "resultSchema": "voice-config-result.json"
+    },
+    {
+      "command": "voice_config_set",
+      "domain": "voice",
+      "method": "voice/voice_config_set",
+      "paramsSchema": "voice-config-set-params.json",
+      "resultSchema": "voice-config-result.json"
+    },
+    {
+      "command": "voice_cloud_key_set",
+      "domain": "voice",
+      "method": "voice/voice_cloud_key_set",
+      "paramsSchema": "voice-cloud-key-set-params.json",
+      "resultSchema": "voice-config-result.json"
+    },
+    {
       "command": "archive_chat",
       "domain": "sessions",
       "method": "sessions/archive_chat",
@@ -3787,11 +3815,32 @@
       "method": "bench/list_bench_runs",
       "paramsSchema": "list-bench-runs-params.json",
       "resultSchema": "bench-run-list.json"
+    },
+    {
+      "command": "list_devices",
+      "domain": "devices",
+      "method": "devices/list_devices",
+      "paramsSchema": null,
+      "resultSchema": "device-list.json"
+    },
+    {
+      "command": "open_device",
+      "domain": "devices",
+      "method": "devices/open_device",
+      "paramsSchema": "open-device-params.json",
+      "resultSchema": "device-stream.json"
+    },
+    {
+      "command": "shut_down_device",
+      "domain": "devices",
+      "method": "devices/shut_down_device",
+      "paramsSchema": "shut-down-device-params.json",
+      "resultSchema": "device-shut-down.json"
     }
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 119
+    "minor": 120
   },
   "reserved": {
     "cancel": "$/cancel",

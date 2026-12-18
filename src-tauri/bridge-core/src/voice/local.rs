@@ -30,6 +30,18 @@ pub trait VoiceStream: Send {
 pub trait VoiceProvider: Send + Sync {
     /// This is metadata only: never download or load a model during a probe.
     fn supported_locales(&self) -> Vec<String>;
+    /// Optional catalog model identifier backed by this provider.
+    fn model_id(&self) -> Option<&str> {
+        None
+    }
+    /// Optional language hint configured on this provider.
+    fn language_hint(&self) -> Option<&str> {
+        None
+    }
+    /// Release any resident warm helper process immediately (e.g. on switching to cloud).
+    fn release_warm(&self) {}
+    /// Pre-load the local engine in the background so the first take skips model load.
+    fn prewarm(&self) {}
     /// Implementations must observe cancellation; a native helper must be
     /// killed/reaped before this stream is dropped. Busy ownership remains
     /// held until the worker actually returns, even after client cancellation.
@@ -40,6 +52,7 @@ pub trait VoiceProvider: Send + Sync {
 struct Limits {
     startup: Duration,
     rpc: Duration,
+    finish: Duration,
     lifetime: Duration,
     release: Duration,
 }
@@ -48,6 +61,7 @@ impl Default for Limits {
         Self {
             startup: Duration::from_secs(30),
             rpc: Duration::from_secs(10),
+            finish: Duration::from_secs(30),
             lifetime: Duration::from_secs(150),
             release: Duration::from_secs(3),
         }
@@ -125,8 +139,50 @@ impl LocalVoiceService {
         *self.provider.lock().unwrap() = provider;
     }
 
-    pub(crate) fn provider_slot(&self) -> Arc<Mutex<Option<Arc<dyn VoiceProvider>>>> {
-        self.provider.clone()
+    pub fn active_model_id(&self) -> Option<String> {
+        self.provider
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(|p| p.model_id().map(ToOwned::to_owned))
+    }
+
+    pub fn active_language_hint(&self) -> Option<String> {
+        self.provider
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(|p| p.language_hint().map(ToOwned::to_owned))
+    }
+
+    pub fn release_warm(&self) {
+        if let Some(provider) = self
+            .provider
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            provider.release_warm();
+        }
+    }
+
+    pub fn prewarm(&self) {
+        if self
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+        {
+            return;
+        }
+        if let Some(provider) = self
+            .provider
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            provider.prewarm();
+        }
     }
 
     pub fn is_busy(&self) -> bool {
@@ -243,6 +299,7 @@ impl LocalVoiceService {
         id: &str,
         command: Command,
         reply: mpsc::Receiver<Result<(), &'static str>>,
+        timeout: Duration,
     ) -> Result<(), BridgeError> {
         let commands = {
             let active = self.active.lock().unwrap();
@@ -256,7 +313,7 @@ impl LocalVoiceService {
             self.cancel(id);
             return Err(invalid("Local dictation input queue is full or closed"));
         }
-        match reply.recv_timeout(self.limits.rpc) {
+        match reply.recv_timeout(timeout) {
             Ok(result) => result.map_err(invalid),
             Err(_) => {
                 self.cancel(id);
@@ -280,12 +337,13 @@ impl LocalVoiceService {
                 reply,
             },
             received,
+            self.limits.rpc,
         )
     }
 
     pub fn stop(&self, id: &str) -> Result<(), BridgeError> {
         let (reply, received) = mpsc::channel();
-        self.request(id, Command::Finish { reply }, received)
+        self.request(id, Command::Finish { reply }, received, self.limits.finish)
     }
 
     pub fn cancel(&self, id: &str) {

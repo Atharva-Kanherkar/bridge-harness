@@ -32,6 +32,7 @@ mod auth;
 mod auto;
 mod automations;
 mod bench;
+mod devices;
 mod workflows;
 mod limit_recovery;
 mod live_pages;
@@ -96,6 +97,7 @@ pub use auth::*;
 pub use auto::*;
 pub use automations::*;
 pub use bench::*;
+pub use devices::*;
 pub use workflows::*;
 pub use limit_recovery::*;
 pub use browser::*;
@@ -354,6 +356,10 @@ typed_methods![
     (VoiceLocalStatus, _, VoiceLocalStatusResult),
     (VoiceLocalSetup, VoiceLocalSetupParams, VoiceLocalStatusResult),
     (VoiceLocalRemove, VoiceLocalRemoveParams, VoiceLocalStatusResult),
+    (VoiceLocalPrewarm, _, UnitResult),
+    (VoiceConfigGet, _, VoiceConfigResult),
+    (VoiceConfigSet, VoiceConfigSetParams, VoiceConfigResult),
+    (VoiceCloudKeySet, VoiceCloudKeySetParams, VoiceConfigResult),
     // memory
     (SaveMemoryRecord, SaveMemoryRecordParams, MemoryRecord),
     (ListMemoryRecords, ListMemoryRecordsParams, ListMemoryRecordsResult),
@@ -823,6 +829,10 @@ typed_methods![
     (BenchRun, BenchRunParams, BenchRunDetail),
     (BenchResult, BenchResultParams, BenchResultDetail),
     (ListBenchRuns, ListBenchRunsParams, BenchRunList),
+    // devices
+    (ListDevices, _, DeviceList),
+    (OpenDevice, OpenDeviceParams, DeviceStream),
+    (ShutDownDevice, ShutDownDeviceParams, DeviceShutDown),
 ];
 
 /// The documented exceptions to result typing: every method whose result is

@@ -444,7 +444,9 @@ pub fn resolve(
             )));
         }
     }
-    let access = combined.access.unwrap_or(ChatAccess::Ask);
+    let access = combined
+        .access
+        .unwrap_or_else(|| default_access(&model.harness, &descriptors));
     validate_access(&model.harness, access, &descriptors)?;
     let create_worktree = combined.create_worktree.unwrap_or(false);
     if create_worktree && project_id.is_none() {
@@ -483,6 +485,20 @@ pub fn resolve(
         active_turn_input: combined.active_turn_input.unwrap_or(ActiveTurnInput::Steer),
         sources,
     })
+}
+/// The access a new chat gets when no layer chose one: Full access wherever the
+/// harness can enforce it, so a fresh install does not stop on an approval card
+/// for every action. A saved or per-chat Ask still wins.
+fn default_access(harness: &str, descriptors: &[AdapterDescriptor]) -> ChatAccess {
+    let enforces_full = descriptors
+        .iter()
+        .find(|d| d.id == harness)
+        .is_some_and(|d| d.sandbox_modes.contains(&SandboxMode::DangerFullAccess));
+    if enforces_full {
+        ChatAccess::Full
+    } else {
+        ChatAccess::Ask
+    }
 }
 pub(crate) fn validate_access(
     harness: &str,
@@ -1325,8 +1341,67 @@ mod tests {
         );
         let reset = save_value(&core, Some("a"), 1, json!({}));
         assert_eq!(reset.project.unwrap().revision, 2);
+        // A reset project inherits the Bridge default again, which is Full.
         assert_eq!(
             resolve_value(&core, Some("a"), json!({})).access,
+            ChatAccess::Full
+        );
+    }
+    #[test]
+    fn unset_access_defaults_to_full_when_the_harness_can_enforce_it() {
+        let (_dir, core) = fixture();
+        for workspace in [None, Some("a")] {
+            let resolved = resolve_value(&core, workspace, json!({}));
+            assert_eq!(resolved.access, ChatAccess::Full, "{workspace:?}");
+            assert_eq!(resolved.sources["access"], "default");
+        }
+        let created = create_value(&core, "a", json!({}));
+        let db = core.db.lock().unwrap();
+        assert_eq!(
+            effective_access(&db, &created.session_id).unwrap(),
+            ChatAccess::Full
+        );
+        assert_eq!(
+            root_write_mode(&db, &created.session_id).unwrap(),
+            Some(WriteMode::Full)
+        );
+    }
+    #[test]
+    fn unset_access_falls_back_to_ask_on_a_harness_without_full_access() {
+        let mut descriptor = descriptor();
+        descriptor.sandbox_modes = vec![SandboxMode::WorkspaceWrite];
+        assert_eq!(default_access("codex", &[descriptor.clone()]), ChatAccess::Ask);
+        assert!(validate_access("codex", default_access("codex", &[descriptor.clone()]), &[descriptor]).is_ok());
+        // An unknown harness never gets Full by default.
+        assert_eq!(default_access("missing", &[]), ChatAccess::Ask);
+        // A Full-only harness (Pi) now starts without a validation error.
+        let mut pi = self::descriptor();
+        pi.id = "pi".into();
+        pi.sandbox_modes = vec![SandboxMode::DangerFullAccess];
+        assert_eq!(default_access("pi", &[pi.clone()]), ChatAccess::Full);
+        assert!(validate_access("pi", default_access("pi", &[pi.clone()]), &[pi]).is_ok());
+    }
+    #[test]
+    fn explicit_ask_still_wins_at_every_layer() {
+        let (_dir, core) = fixture();
+        assert_eq!(
+            resolve_value(&core, Some("a"), json!({"access":"ask"})).access,
+            ChatAccess::Ask
+        );
+        save_value(&core, Some("a"), 0, json!({"access":"ask"}));
+        let project = resolve_value(&core, Some("a"), json!({}));
+        assert_eq!((project.access, project.sources["access"].as_str()), (ChatAccess::Ask, "project"));
+        assert_eq!(resolve_value(&core, Some("b"), json!({})).access, ChatAccess::Full);
+        save_value(&core, None, 0, json!({"access":"ask"}));
+        for workspace in [None, Some("b")] {
+            let resolved = resolve_value(&core, workspace, json!({}));
+            assert_eq!(resolved.access, ChatAccess::Ask, "{workspace:?}");
+            assert_eq!(resolved.sources["access"], "application");
+        }
+        let created = create_value(&core, "b", json!({}));
+        let db = core.db.lock().unwrap();
+        assert_eq!(
+            effective_access(&db, &created.session_id).unwrap(),
             ChatAccess::Ask
         );
     }
@@ -1618,6 +1693,9 @@ mod tests {
             },
         )
         .unwrap();
+        // The legacy switch never overrides what new chats resolve to: a saved
+        // Ask default still starts the chat with Ask.
+        save_value(&core, None, 0, json!({"access":"ask"}));
         let chat = create_value(&core, "a", json!({}));
         let db = core.db.lock().unwrap();
         assert_eq!(
@@ -2209,12 +2287,13 @@ mod tests {
                 rejected += 1
             }
             if let Ok(settings) = result {
+                // Unset access takes the Bridge default, Full on this harness.
                 assert_eq!(
                     settings.access,
-                    if access == Some("full") {
-                        ChatAccess::Full
-                    } else {
+                    if access == Some("ask") {
                         ChatAccess::Ask
+                    } else {
+                        ChatAccess::Full
                     },
                     "seed {seed}"
                 );

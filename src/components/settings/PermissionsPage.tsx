@@ -9,6 +9,7 @@ import { Lock as LockSimple } from "lucide-react";
 import type { BridgeEvent, PermissionPolicy } from "../../types";
 import { SettingsFold, SettingsGroup, SettingsPage, SettingsRow, Switch } from "./kit";
 import { PAGES } from "./sections";
+import { DeviceToolsSetting } from "./DeviceToolsSetting";
 import { OpencodeAppsSetting } from "./OpencodeAppsSetting";
 
 /// Host gates that outlive the provider convenience switch.
@@ -79,6 +80,7 @@ export function PermissionsSection({ policy, autoApprovals, busy, saved, onChang
           />)}
     </SettingsGroup>
     {extra}
+    <DeviceToolsSetting />
     <SettingsFold><SettingsGroup anchor="instruction-proposals" label="Suggested instruction changes" note="Off by default; each change still asks">
       <SettingsRow label="Let background agents suggest improvements to their instructions"
         description="Each agent may suggest changes to its instructions. You review the exact change before it is saved. It applies the next time that role starts." />

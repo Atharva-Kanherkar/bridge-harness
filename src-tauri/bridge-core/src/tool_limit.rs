@@ -85,7 +85,7 @@ impl Limit {
 }
 
 /// Every tool of the `bridge` and `bridge-org` servers and its class.
-const TABLE: [(&str, Class); 38] = [
+const TABLE: [(&str, Class); 48] = [
     ("notes_search", Class::List { key: "pages" }),
     ("memory_search", Class::List { key: "records" }),
     ("notes_read", Class::Document { key: "markdown" }),
@@ -128,6 +128,16 @@ const TABLE: [(&str, Class); 38] = [
     ("outgoing_draft", Class::Write),
     ("settings_change", Class::Write),
     ("notify_user", Class::Write),
+    ("device_list", Class::List { key: "devices" }),
+    ("device_ui", Class::List { key: "elements" }),
+    ("device_logs", Class::Bounded),
+    ("device_screenshot", Class::Bounded),
+    ("device_open", Class::Write),
+    ("device_touch", Class::Write),
+    ("device_type", Class::Write),
+    ("device_press", Class::Write),
+    ("device_app", Class::Write),
+    ("device_shut_down", Class::Write),
 ];
 
 /// The limit of `tool`, or `None` for a name that is not a Bridge tool.

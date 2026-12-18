@@ -321,6 +321,10 @@ own status). Exit codes: 0 success, 1 failure (RPC error / failed turn),
 **`bridge bench --json`** connects the same way and replays finished chats against
 another model; see [`docs/bench.md`](../bench.md).
 
+**Device video is not on this protocol.** `devices/open_device` returns a
+`ws://127.0.0.1` address that takes one viewer, once, within 30 seconds; see
+[`docs/devices.md`](../devices.md).
+
 ## Envelope
 
 Requests, responses, and notifications follow JSON-RPC 2.0

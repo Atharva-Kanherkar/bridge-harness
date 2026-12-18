@@ -1472,7 +1472,7 @@ published version carries the stripped app. Snapshots of the author's data are
   through `artifacts/call_artifact_app_tool` with the same read/write rules
   as personal apps; tools outside `reads`/`writes` are refused. A new hash
   finds no approval, so it asks again.
-- Protocol 1.119: the four new methods, `ArtifactReading.apps`.
+- Protocol 1.120 (main took 1.119 for devices): the four new methods, `ArtifactReading.apps`.
 
 ### A9 part 2 test plan (locked before code)
 

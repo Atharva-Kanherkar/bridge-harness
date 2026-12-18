@@ -39,7 +39,7 @@ export function MoreMenu({ label, actions, size = "icon", width = 208, tone = "g
         {index === firstDestructive && index > 0 && <MenuSeparator />}
         <MenuItem label={action.label} ariaLabel={action.ariaLabel} hint={action.hint} destructive={action.destructive} disabled={action.disabled}
           role={action.checked === undefined ? "menuitem" : "menuitemcheckbox"} checked={action.checked}
-          leading={action.icon && createElement(action.icon, { "aria-hidden": true })}
+          leading={action.icon && createElement(action.icon, { size: 14, "aria-hidden": true })}
           trailing={action.checked ? <Check aria-hidden="true" /> : undefined}
           onClick={() => { menu.close(); action.onSelect(); }} />
       </Fragment>)}

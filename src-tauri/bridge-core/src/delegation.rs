@@ -971,7 +971,7 @@ fn infer_role_from_task(task: &str) -> WorkerRole {
     WorkerRole::Implementation
 }
 
-fn parse_write_mode(value: &str) -> Option<WriteMode> {
+pub(crate) fn parse_write_mode(value: &str) -> Option<WriteMode> {
     let normalized = value
         .trim()
         .to_ascii_lowercase()

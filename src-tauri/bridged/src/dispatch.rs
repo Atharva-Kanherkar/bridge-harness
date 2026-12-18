@@ -589,6 +589,10 @@ pub fn dispatch(
         MethodName::VoiceLocalStatus => reply(api::voice_local_status(core)),
         MethodName::VoiceLocalSetup => { let p: wire::VoiceLocalSetupParams = decode(method, params)?; reply(api::voice_local_setup(core, p)) }
         MethodName::VoiceLocalRemove => { let p: wire::VoiceLocalRemoveParams = decode(method, params)?; reply(api::voice_local_remove(core, p)) }
+        MethodName::VoiceLocalPrewarm => reply(api::voice_local_prewarm(core)),
+        MethodName::VoiceConfigGet => reply(api::voice_config_get(core)),
+        MethodName::VoiceConfigSet => { let p: wire::VoiceConfigSetParams = decode(method, params)?; reply(api::voice_config_update(core, p)) }
+        MethodName::VoiceCloudKeySet => { let p: wire::VoiceCloudKeySetParams = decode(method, params)?; reply(api::voice_cloud_key_set(core, p)) }
         MethodName::DispatchAgentShortcut => {
             let p: wire::DispatchAgentShortcutParams = decode(method, params)?;
             reply(api::dispatch_agent_shortcut(
@@ -2023,6 +2027,15 @@ pub fn dispatch(
         MethodName::ListBenchRuns => {
             let p: wire::ListBenchRunsParams = decode(method, params)?;
             reply(api::list_bench_runs(core, &p))
+        }
+        MethodName::ListDevices => reply(api::list_devices(core)),
+        MethodName::OpenDevice => {
+            let p: wire::OpenDeviceParams = decode(method, params)?;
+            reply(api::open_device(core, &p))
+        }
+        MethodName::ShutDownDevice => {
+            let p: wire::ShutDownDeviceParams = decode(method, params)?;
+            reply(api::shut_down_device(core, &p))
         }
         MethodName::DecideReview => {
             let p: wire::DecideReviewParams = decode(method, params)?;

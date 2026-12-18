@@ -159,6 +159,10 @@ methods![
     (VoiceLocalStatus, "voice", "voice_local_status"),
     (VoiceLocalSetup, "voice", "voice_local_setup"),
     (VoiceLocalRemove, "voice", "voice_local_remove"),
+    (VoiceLocalPrewarm, "voice", "voice_local_prewarm"),
+    (VoiceConfigGet, "voice", "voice_config_get"),
+    (VoiceConfigSet, "voice", "voice_config_set"),
+    (VoiceCloudKeySet, "voice", "voice_cloud_key_set"),
     (ArchiveChat, "sessions", "archive_chat"),
     (GetChatLayout, "sessions", "get_chat_layout"),
     (ArrangeChats, "sessions", "arrange_chats"),
@@ -653,6 +657,10 @@ methods![
     (BenchRun, "bench", "bench_run"),
     (BenchResult, "bench", "bench_result"),
     (ListBenchRuns, "bench", "list_bench_runs"),
+    // devices: Android phones and emulators shown live
+    (ListDevices, "devices", "list_devices"),
+    (OpenDevice, "devices", "open_device"),
+    (ShutDownDevice, "devices", "shut_down_device"),
 ];
 
 impl MethodName {

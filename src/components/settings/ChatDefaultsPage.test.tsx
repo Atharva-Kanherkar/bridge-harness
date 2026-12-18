@@ -62,3 +62,9 @@ it("offers a specialist only the thinking efforts a worker can start",async()=>{
   await choose("Default chat target","Research agent");
   const offered=await efforts();expect(offered).toContain("high");expect(offered).not.toContain("max");
 });
+it("tells the person new chats start with Full access and how to turn it off",async()=>{
+  vi.spyOn(bridgeApi,"getChatDefaults").mockResolvedValue({application:{revision:0,defaults:{}},project:null});
+  await render();
+  expect(host.textContent).toContain("New chats start with Full access unless you choose Ask.");
+  expect([...host.querySelectorAll('[aria-label="Default chat access"] button')].find(b=>b.getAttribute("aria-pressed")==="true")?.textContent).toBe("Default");
+});

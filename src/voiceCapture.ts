@@ -113,7 +113,7 @@ export class VoiceCapture {
           numberOfInputs: 1,
           numberOfOutputs: 1,
           outputChannelCount: [1],
-          processorOptions: { targetRate: 16_000, chunkSamples: 1_600 },
+          processorOptions: { targetRate: 16_000, chunkSamples: 1_280 },
         });
         node = worklet;
         let pendingFlush: { resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> } | undefined;

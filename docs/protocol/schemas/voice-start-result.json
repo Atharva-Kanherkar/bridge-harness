@@ -12,6 +12,7 @@
     "VoiceProviderId": {
       "enum": [
         "local",
+        "cloud",
         "codex"
       ],
       "type": "string"

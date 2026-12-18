@@ -4,7 +4,7 @@ import { mockDefaultsView, mockSaveDefaults, mockResolveSettings, mockSessionSet
 import { mockChatTools, mockSaveFirstToolChoice, mockUpdateChatTools } from "./chatToolsMock";
 import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
 import type { ArrangeChatsParams, ChatLayout } from "./protocol/generated/protocol";
-import type { RunShellCommandResult, StopBackgroundTaskResult, StopShellCommandResult } from "./protocol/generated/protocol";
+import type { DeviceList, DeviceShutDown, DeviceStream, RunShellCommandResult, StopBackgroundTaskResult, StopShellCommandResult } from "./protocol/generated/protocol";
 import type { ArtifactStorageDeleted, ArtifactStorageList, ArtifactStorageValue, ArtifactStorageWritten, DeleteArtifactStorageParams, GetArtifactStorageParams, ListArtifactStorageParams, SetArtifactStorageParams } from "./protocol/generated/protocol";
 import type { ApproveArtifactAppConnectionParams, ApproveArtifactAppConnectionResult, ArtifactAppConnection, CallArtifactAppToolParams, GetArtifactAppConnectionParams, OpenPageAppBlockParams } from "./protocol/generated/protocol";
 import { mockDeleteArtifactStorage, mockGetArtifactStorage, mockListArtifactStorage, mockSetArtifactStorage } from "./artifactStorageMock";
@@ -81,7 +81,16 @@ import type { CopyOutgoingResult, DiscardOutgoingResult, ListOutgoingResult, Rea
 import { BRIDGE_METHODS, type BridgeMethod, type BridgeMethodParams, type BridgeMethodResults, type BridgeNotification, type ContextBreakdownResult, type ContextWindow, type ContextWindowsResult, type ForkSessionResult, type ListSessionsParams, type ListSessionsResult, type ResolveReferenceResult, type Session as WireSession } from "./protocol/generated/protocol";
 import type { TurnImage, ArchiveProjectResult, ArchivedProjectsResult, UnarchiveProjectResult, ArchivedChatsResult, AttributionSettings, DelegationNotifyLevel, DelegationNotifySettingsView, ChatSearchHit, ChatSearchSettings, ReviewerSettings, ReviewerSettingsResult, SearchChatsResult, WorkerSettings } from "./protocol/generated/protocol";
 import type { CloneSnapshot as WireCloneSnapshot, CloneBrowserKind, CloneInputEvent } from "./protocol/generated/protocol";
-import type { VoiceCapabilitiesResult, VoiceLocalStatusResult, VoiceStartResult, VoiceProviderId, VoiceTranscriptEvent } from "./protocol/generated/protocol";
+import type {
+  VoiceCapabilitiesResult,
+  VoiceCloudProviderId,
+  VoiceConfigResult,
+  VoiceConfigSetParams,
+  VoiceLocalStatusResult,
+  VoiceProviderId,
+  VoiceStartResult,
+  VoiceTranscriptEvent,
+} from "./protocol/generated/protocol";
 import type {
   CommitExternalImportParams,
   DiscoverExternalImportParams,
@@ -5503,18 +5512,35 @@ export const bridgeApi = {
     ? call("voice/voice_local_status")
     : Promise.resolve({
         state: "unsupported",
-        engineVersion: "1.13.8",
-        modelId: "nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25",
-        locale: "en-US",
-        downloadBytes: 482_197_219,
-        installedBytes: 694_157_312,
+        engineVersion: "transcribe-cpp-0.6.0-metal",
+        modelId: "nemotron-3.5-asr-streaming-0.6b",
+        locale: "en",
+        downloadBytes: 754_001_338,
+        installedBytes: 754_001_338,
         downloadedBytes: 0,
         reason: "Local dictation setup requires the desktop runtime",
       }),
-  voiceLocalSetup: (): Promise<VoiceLocalStatusResult> =>
-    call("voice/voice_local_setup", { confirmDownload: true }),
-  voiceLocalRemove: (): Promise<VoiceLocalStatusResult> =>
-    call("voice/voice_local_remove", { confirmRemoval: true }),
+  voiceLocalSetup: (modelId?: string): Promise<VoiceLocalStatusResult> =>
+    call("voice/voice_local_setup", { confirmDownload: true, ...(modelId ? { modelId } : {}) }),
+  voiceLocalRemove: (modelId?: string): Promise<VoiceLocalStatusResult> =>
+    call("voice/voice_local_remove", { confirmRemoval: true, ...(modelId ? { modelId } : {}) }),
+  voiceLocalPrewarm: (): Promise<void> =>
+    hasBackend() ? call("voice/voice_local_prewarm").then(() => undefined) : Promise.resolve(),
+  voiceConfigGet: (): Promise<VoiceConfigResult> => hasBackend()
+    ? call("voice/voice_config_get")
+    : Promise.resolve({
+        provider: "local",
+        localModelId: "nemotron-3.5-asr-streaming-0.6b",
+        cloudProvider: "deepgram",
+        cloudModelId: "nova-3",
+        language: "auto",
+        localModels: [],
+        cloudProviders: [],
+      }),
+  voiceConfigUpdate: (params: VoiceConfigSetParams): Promise<VoiceConfigResult> =>
+    call("voice/voice_config_set", params),
+  voiceCloudKeySet: (provider: VoiceCloudProviderId, apiKey?: string): Promise<VoiceConfigResult> =>
+    call("voice/voice_cloud_key_set", { provider, apiKey }),
   dispatchAgentShortcut: async (sessionId: string, token: string, objective: string): Promise<DispatchAgentShortcutResult> => {
     if (hasBackend()) return call("sessions/dispatch_agent_shortcut", { sessionId, token, objective });
     if (!objective.trim()) throw new Error("Agent shortcut objective cannot be empty; add what the specialist should do");
@@ -5550,6 +5576,22 @@ export const bridgeApi = {
   stopShellCommand: async (sessionId: string, itemId: string): Promise<StopShellCommandResult> => {
     if (hasBackend()) return call("sessions/stop_shell_command", { sessionId, itemId });
     return { stopped: mockStopShellCommand(sessionId, itemId) };
+  },
+  /** The Android phones and emulators on this Mac. */
+  listDevices: async (): Promise<DeviceList> => {
+    if (hasBackend()) return call("devices/list_devices");
+    return { sdkMissing: null, devices: [
+      { device: "Pixel_8", name: "Pixel_8", kind: "emulator", running: false, needsApproval: false, osVersion: null },
+    ] };
+  },
+  /** Start a device if needed, and get a one-use link to its live video. */
+  openDevice: async (device: string): Promise<DeviceStream> => {
+    if (hasBackend()) return call("devices/open_device", { device });
+    throw new Error("Devices need the Bridge app.");
+  },
+  shutDownDevice: async (device: string): Promise<DeviceShutDown> => {
+    if (hasBackend()) return call("devices/shut_down_device", { device });
+    return { device };
   },
   /** Stop one process an agent left running. `stopped` says the provider
    *  took the request; the row ends when the exit arrives as an event. */

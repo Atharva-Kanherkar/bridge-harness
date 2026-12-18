@@ -1396,6 +1396,24 @@ async fn list_bench_runs(
 }
 
 #[tauri::command]
+async fn list_devices(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DeviceList, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Devices", move || api::list_devices(&core)).await
+}
+
+#[tauri::command]
+async fn open_device(device: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DeviceStream, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Devices", move || api::open_device(&core, &bridge_protocol::messages::OpenDeviceParams { device })).await
+}
+
+#[tauri::command]
+async fn shut_down_device(device: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DeviceShutDown, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Devices", move || api::shut_down_device(&core, &bridge_protocol::messages::ShutDownDeviceParams { device })).await
+}
+
+#[tauri::command]
 async fn decide_review(
     job_id: String,
     decisions: Vec<bridge_protocol::messages::ReviewFindingDecisionInput>,
@@ -3942,9 +3960,9 @@ async fn voice_capabilities(session_id: Option<String>, state: State<'_, Arc<Bri
     blocking("Voice capabilities", move || api::voice_capabilities(&core, bridge_protocol::messages::VoiceCapabilitiesParams { session_id })).await
 }
 #[tauri::command]
-async fn voice_start(owner_key: String, session_id: Option<String>, provider: bridge_protocol::messages::VoiceProviderId, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::VoiceStartResult, BridgeError> {
+async fn voice_start(owner_key: String, session_id: Option<String>, provider: bridge_protocol::messages::VoiceProviderId, language: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::VoiceStartResult, BridgeError> {
     let core = state.inner().clone();
-    blocking("Voice startup", move || api::voice_start(&core, bridge_protocol::messages::VoiceStartParams { owner_key, session_id, provider })).await
+    blocking("Voice startup", move || api::voice_start(&core, bridge_protocol::messages::VoiceStartParams { owner_key, session_id, provider, language })).await
 }
 #[tauri::command]
 async fn voice_append(voice_session_id: String, sequence: u32, data: String, samples_per_channel: u32, state: State<'_, Arc<BridgeCore>>) -> Result<(), BridgeError> {
@@ -3967,15 +3985,78 @@ async fn voice_local_status(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_
     blocking("Local voice status", move || api::voice_local_status(&core)).await
 }
 #[tauri::command]
-async fn voice_local_setup(confirm_download: bool, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::VoiceLocalStatusResult, BridgeError> {
+async fn voice_local_setup(confirm_download: bool, model_id: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::VoiceLocalStatusResult, BridgeError> {
     let core = state.inner().clone();
-    blocking("Local voice setup", move || api::voice_local_setup(&core, bridge_protocol::messages::VoiceLocalSetupParams { confirm_download })).await
+    blocking("Local voice setup", move || api::voice_local_setup(&core, bridge_protocol::messages::VoiceLocalSetupParams { confirm_download, model_id })).await
 }
 #[tauri::command]
-async fn voice_local_remove(confirm_removal: bool, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::VoiceLocalStatusResult, BridgeError> {
+async fn voice_local_remove(confirm_removal: bool, model_id: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::VoiceLocalStatusResult, BridgeError> {
     let core = state.inner().clone();
-    blocking("Local voice removal", move || api::voice_local_remove(&core, bridge_protocol::messages::VoiceLocalRemoveParams { confirm_removal })).await
+    blocking("Local voice removal", move || api::voice_local_remove(&core, bridge_protocol::messages::VoiceLocalRemoveParams { confirm_removal, model_id })).await
 }
+#[allow(clippy::let_underscore_must_use)]
+mod voice_commands {
+    use super::{blocking, Arc, BridgeCore, BridgeError, State};
+    use bridge_core::api;
+
+    #[tauri::command]
+    pub async fn voice_config_get(
+        state: State<'_, Arc<BridgeCore>>,
+    ) -> Result<bridge_protocol::messages::VoiceConfigResult, BridgeError> {
+        let core = state.inner().clone();
+        blocking("Voice config", move || api::voice_config_get(&core)).await
+    }
+
+    #[tauri::command]
+    pub async fn voice_config_set(
+        provider: Option<bridge_protocol::messages::VoiceProviderId>,
+        local_model_id: Option<String>,
+        cloud_provider: Option<bridge_protocol::messages::VoiceCloudProviderId>,
+        cloud_model_id: Option<String>,
+        language: Option<String>,
+        state: State<'_, Arc<BridgeCore>>,
+    ) -> Result<bridge_protocol::messages::VoiceConfigResult, BridgeError> {
+        let core = state.inner().clone();
+        blocking("Voice config update", move || {
+            api::voice_config_update(
+                &core,
+                bridge_protocol::messages::VoiceConfigSetParams {
+                    provider,
+                    local_model_id,
+                    cloud_provider,
+                    cloud_model_id,
+                    language,
+                },
+            )
+        })
+        .await
+    }
+
+    #[tauri::command]
+    pub async fn voice_cloud_key_set(
+        provider: bridge_protocol::messages::VoiceCloudProviderId,
+        api_key: Option<String>,
+        state: State<'_, Arc<BridgeCore>>,
+    ) -> Result<bridge_protocol::messages::VoiceConfigResult, BridgeError> {
+        let core = state.inner().clone();
+        blocking("Voice cloud key", move || {
+            api::voice_cloud_key_set(
+                &core,
+                bridge_protocol::messages::VoiceCloudKeySetParams { provider, api_key },
+            )
+        })
+        .await
+    }
+
+    #[tauri::command]
+    pub async fn voice_local_prewarm(state: State<'_, Arc<BridgeCore>>) -> Result<(), BridgeError> {
+        let core = state.inner().clone();
+        blocking("Local voice prewarm", move || api::voice_local_prewarm(&core)).await
+    }
+}
+use voice_commands::{
+    voice_cloud_key_set, voice_config_get, voice_config_set, voice_local_prewarm,
+};
 
 /// Directly reserve a configured specialist worker. The browser supplies only
 /// the token and objective; every execution characteristic is host-resolved.
@@ -5616,6 +5697,9 @@ pub fn run() -> i32 {
             bench_run,
             bench_result,
             list_bench_runs,
+            list_devices,
+            open_device,
+            shut_down_device,
             get_state,
             get_app_state,
             get_app_state_delta,
@@ -5917,6 +6001,10 @@ pub fn run() -> i32 {
             voice_local_status,
             voice_local_setup,
             voice_local_remove,
+            voice_local_prewarm,
+            voice_config_get,
+            voice_config_set,
+            voice_cloud_key_set,
             dispatch_agent_shortcut,
             list_workspace_files,
             list_workspace_tree,

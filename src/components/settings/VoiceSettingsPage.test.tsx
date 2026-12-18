@@ -158,3 +158,122 @@ it("refreshes composer availability when installed speech is discovered on openi
   await act(async () => button("Model details").click());
   expect(host.textContent).toContain("sherpa-onnx 1.13.8");
 });
+
+it("lists local Metal models and saves cloud provider API keys", async () => {
+  const config = {
+    provider: "local" as const,
+    localModelId: "nemotron-3.5-asr-streaming-0.6b",
+    cloudProvider: "deepgram" as const,
+    cloudModelId: "nova-3",
+    language: "auto",
+    localModels: [
+      {
+        id: "nemotron-3.5-asr-streaming-0.6b",
+        name: "Nemotron 3.5 Streaming 0.6B",
+        family: "Nemotron",
+        description: "True native streaming on Metal.",
+        streaming: true,
+        languages: ["en"],
+        downloadBytes: 751_094_240,
+        installed: true,
+        active: true,
+        license: "NVIDIA Open Model License",
+        licenseUrl: "https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/",
+      },
+      {
+        id: "sense-voice-small",
+        name: "SenseVoice Small",
+        family: "SenseVoice",
+        description: "Compact multilingual model.",
+        streaming: false,
+        languages: ["zh", "en"],
+        downloadBytes: 252_684_608,
+        installed: false,
+        active: false,
+        license: "MIT",
+        licenseUrl: "https://opensource.org/licenses/MIT",
+      },
+    ],
+    cloudProviders: [
+      {
+        id: "deepgram" as const,
+        name: "Deepgram",
+        description: "Real-time WebSocket streaming.",
+        hasApiKey: false,
+        streaming: true,
+        models: [
+          { id: "nova-3", provider: "deepgram" as const, name: "Nova 3", description: "Flagship streaming.", streaming: true },
+        ],
+      },
+    ],
+  };
+  vi.spyOn(bridgeApi, "voiceConfigGet").mockResolvedValue(config);
+  const saveKey = vi.spyOn(bridgeApi, "voiceCloudKeySet").mockResolvedValue({
+    ...config,
+    cloudProviders: [{ ...config.cloudProviders[0], hasApiKey: true }],
+  });
+  await render({ ...base, state: "ready" });
+  expect(host.textContent).toContain("Nemotron 3.5 Streaming 0.6B");
+  expect(host.textContent).toContain("SenseVoice Small");
+  expect(host.textContent).toContain("Deepgram API key");
+
+  const input = host.querySelector('input[type="password"]') as HTMLInputElement;
+  expect(input).not.toBeNull();
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    setter?.call(input, "dg_live_secret");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => { button("Save key").click(); });
+  expect(saveKey).toHaveBeenCalledWith("deepgram", "dg_live_secret");
+  expect(host.textContent).toContain("Saved");
+});
+
+it("surfaces a failed non-active model install on that model's row while keeping the active model ready", async () => {
+  const config = {
+    provider: "local" as const,
+    localModelId: "nemotron-3.5-asr-streaming-0.6b",
+    cloudProvider: "deepgram" as const,
+    cloudModelId: "nova-3",
+    language: "auto",
+    localModels: [
+      {
+        id: "nemotron-3.5-asr-streaming-0.6b",
+        name: "Nemotron 3.5 Streaming 0.6B",
+        family: "Nemotron",
+        description: "True native streaming on Metal.",
+        streaming: true,
+        languages: ["en"],
+        downloadBytes: 751_094_240,
+        installed: true,
+        active: true,
+        license: "NVIDIA Open Model License",
+        licenseUrl: "https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/",
+      },
+      {
+        id: "sense-voice-small",
+        name: "SenseVoice Small",
+        family: "SenseVoice",
+        description: "Compact multilingual model.",
+        streaming: false,
+        languages: ["zh", "en"],
+        downloadBytes: 252_684_608,
+        installed: false,
+        active: false,
+        license: "MIT",
+        licenseUrl: "https://opensource.org/licenses/MIT",
+      },
+    ],
+    cloudProviders: [],
+  };
+  vi.spyOn(bridgeApi, "voiceConfigGet").mockResolvedValue(config);
+  await render({
+    ...base,
+    state: "failed",
+    modelId: "sense-voice-small",
+    reason: "Checksum mismatch while downloading model",
+  });
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("Checksum mismatch");
+  expect(host.textContent).toContain("Ready");
+  expect(host.textContent).toContain("Retry");
+});

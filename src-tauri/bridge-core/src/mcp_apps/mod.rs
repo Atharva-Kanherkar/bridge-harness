@@ -75,6 +75,37 @@ pub fn attaches_to(
     (interactive || write_mode.is_none()) && read_only_sandbox.is_none() && briefing.is_none()
 }
 
+/// The `bridge` server a launch gets: a top-level chat's, or a worker's when
+/// the person lets chats use Android devices. A worker that may write gets
+/// the device tools and nothing else; a read-only worker, a briefing and a
+/// background job (no session) get nothing.
+pub fn server_for(
+    session_id: Option<&str>,
+    interactive: bool,
+    write_mode: Option<WriteMode>,
+    read_only_sandbox: Option<&ReadOnlySandbox>,
+    briefing: Option<&BriefingRuntimePolicy>,
+) -> Option<ServerLaunch> {
+    if attaches_to(interactive, write_mode, read_only_sandbox, briefing) {
+        return ServerLaunch::for_session(session_id.filter(|_| interactive));
+    }
+    let worker = writing_worker(session_id, interactive, write_mode, read_only_sandbox, briefing)?;
+    crate::device_tools::worker_may_use(worker).then(|| ServerLaunch::for_session(Some(worker))).flatten()
+}
+
+/// A worker that may write, the only kind that can be offered device tools.
+/// Read-only workers, briefings and launches without a session never are.
+fn writing_worker<'a>(
+    session_id: Option<&'a str>,
+    interactive: bool,
+    write_mode: Option<WriteMode>,
+    read_only_sandbox: Option<&ReadOnlySandbox>,
+    briefing: Option<&BriefingRuntimePolicy>,
+) -> Option<&'a str> {
+    let writes = matches!(write_mode, Some(WriteMode::Shared | WriteMode::Isolated | WriteMode::Full));
+    session_id.filter(|_| !interactive && writes && read_only_sandbox.is_none() && briefing.is_none())
+}
+
 /// The `bridged` binary that serves the tool: an explicit override, this
 /// process when it is `bridged` (daemon host), or the `bridged` bundled next
 /// to it (embedded host). `None` leaves the tool off rather than failing the
@@ -348,6 +379,19 @@ mod tests {
         // Configured top-level chats carry explicit authority and still draw.
         assert!(attaches_to(true, Some(WriteMode::Shared), None, None));
         assert!(attaches_to(true, Some(WriteMode::Full), None, None));
+    }
+
+    #[test]
+    fn only_a_writing_worker_with_a_session_is_offered_devices() {
+        for mode in [WriteMode::Shared, WriteMode::Isolated, WriteMode::Full] {
+            assert_eq!(writing_worker(Some("w"), false, Some(mode), None, None), Some("w"), "{mode:?}");
+        }
+        assert_eq!(writing_worker(Some("w"), false, Some(WriteMode::ReadOnly), None, None), None);
+        assert_eq!(writing_worker(Some("w"), false, None, None, None), None);
+        assert_eq!(writing_worker(None, false, Some(WriteMode::Full), None, None), None);
+        assert_eq!(writing_worker(Some("chat"), true, Some(WriteMode::Full), None, None), None, "a chat attaches the usual way");
+        // Without a core installed, nobody is let in.
+        assert!(server_for(Some("w"), false, Some(WriteMode::Full), None, None).is_none());
     }
 
     #[test]

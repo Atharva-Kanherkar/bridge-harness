@@ -29,7 +29,7 @@ pub fn save(db: &Connection, values: &AppPreferenceValues) -> Result<(AppPrefere
     macro_rules! merge {
         ($($field:ident),*) => { $(if values.$field.is_some() { next.$field = values.$field; })* };
     }
-    merge!(theme, skin, show_thinking, auto_expand_edits, tool_calls_in_chat, allow_opencode_app_courier);
+    merge!(theme, skin, show_thinking, auto_expand_edits, tool_calls_in_chat, allow_opencode_app_courier, allow_device_tools);
     if next == current.values {
         return Ok((current, false));
     }
@@ -104,6 +104,7 @@ mod tests {
             auto_expand_edits: Some(true),
             tool_calls_in_chat: Some(ToolCallsInChat::Zen),
             allow_opencode_app_courier: Some(true),
+            allow_device_tools: Some(true),
         };
         assert_eq!(save(&db, &all).unwrap().0.values, all);
         assert_eq!(read(&db).unwrap().values, all);
