@@ -4,10 +4,11 @@
  * sign-ins. Nothing calls a tool until this reader picks one of their own
  * connections and approves this exact block; until then, and when they have
  * no connection, the view gets the author's kept reads if there are any.
- * A changed block has a new hash, finds no approval, and asks again.
+ * A changed block has a new hash, finds no approval, and asks again. The
+ * block closes its open when it goes, and when the reader changes connection.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
@@ -21,6 +22,8 @@ import { snapshotCaller } from "./appHost";
 import { bridgeStorage } from "./bridgeStorage";
 
 export const UNAVAILABLE = "This app isn't in the published page any more.";
+
+const close = (openId: string) => void bridgeApi.closePersonalAppSurface(openId).catch(() => undefined);
 
 const connectionName = (connection: PersonalAppConnection) => [connectionLabel(connection.harness), ...connectionExtras(connection)].join(", ");
 
@@ -36,35 +39,71 @@ interface Props {
 
 export function ReaderAppBlock({ block, ...rest }: Props) {
   if (!block) return <p role="note" className="my-3 rounded-md border border-dashed border-border px-3 py-2 text-meta text-muted-foreground">{UNAVAILABLE}</p>;
-  // A changed block is a new block: nothing approved for the old one carries over.
-  return <ReaderApp key={block.blockContentHash} block={block} {...rest} />;
+  // A changed block, or another page's, is a new block: nothing approved for
+  // the old one carries over, and an answer for it is closed and ignored.
+  return <ReaderApp key={`${rest.artifactId}\n${rest.blockId}\n${block.blockContentHash}`} block={block} {...rest} />;
 }
 
 function ReaderApp({ artifactId, pageId, blockId, block, theme }: Props & { block: PublishedAppBlock }) {
   const [state, setState] = useState<State>({ kind: "checking" });
   const [choice, setChoice] = useState(0);
   const [approving, setApproving] = useState(false);
+  // Each "Change connection" asks for the reader's connections again.
+  const [asked, setAsked] = useState(0);
   const hash = block.blockContentHash;
+  // The open this block holds: closed when another replaces it or the block goes.
+  const held = useRef<string | null>(null);
+  const mounted = useRef(true);
+  const hold = useCallback((openId: string | null) => {
+    const earlier = held.current;
+    held.current = openId;
+    if (earlier && earlier !== openId) close(earlier);
+  }, []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      hold(null);
+    };
+  }, [hold]);
 
   useEffect(() => {
     let current = true;
-    void bridgeApi.getArtifactAppConnection({ artifactId, blockId, blockContentHash: hash }).then(
-      answer => { if (current) setState(answer); },
+    void bridgeApi.getArtifactAppConnection({ artifactId, blockId, blockContentHash: hash, ...(asked > 0 ? { ask: true } : {}) }).then(
+      answer => {
+        if (!current) {
+          if (answer.kind === "approved") close(answer.openId);
+          return;
+        }
+        hold(answer.kind === "approved" ? answer.openId : null);
+        setState(answer);
+      },
       reason => { if (current) setState({ kind: "failed", text: friendlyError(reason, "Bridge couldn't check this app's connection.") }); },
     );
     return () => { current = false; };
-  }, [artifactId, blockId, hash]);
+  }, [artifactId, blockId, hash, asked, hold]);
 
   const approve = async (connection: PersonalAppConnection) => {
+    if (approving) return;
     setApproving(true);
     try {
       const approved = await bridgeApi.approveArtifactAppConnection({ artifactId, blockId, blockContentHash: hash, connection });
+      // The block went (or changed) while this was approved: nothing may use it.
+      if (!mounted.current) return close(approved.openId);
+      hold(approved.openId);
       setState({ kind: "approved", openId: approved.openId, connection: approved.connection });
     } catch (reason) {
-      setState({ kind: "failed", text: friendlyError(reason, "Bridge couldn't approve this app.") });
+      if (mounted.current) setState({ kind: "failed", text: friendlyError(reason, "Bridge couldn't approve this app.") });
     } finally {
-      setApproving(false);
+      if (mounted.current) setApproving(false);
     }
+  };
+
+  const changeConnection = () => {
+    hold(null);
+    setChoice(0);
+    setState({ kind: "checking" });
+    setAsked(count => count + 1);
   };
 
   const openId = state.kind === "approved" ? state.openId : null;
@@ -78,7 +117,13 @@ function ReaderApp({ artifactId, pageId, blockId, block, theme }: Props & { bloc
 
   let status: React.ReactNode;
   if (state.kind === "checking") status = <SkeletonRegion label="Your connections"><Skeleton width="meta" /></SkeletonRegion>;
-  else if (state.kind === "approved") status = <span className="flex items-center gap-1.5"><ShieldCheck aria-hidden className="size-3.5" />Live through your {connectionName(state.connection)} connection. Writes ask first.</span>;
+  else if (state.kind === "approved")
+    status = (
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="flex min-w-0 flex-1 items-center gap-1.5"><ShieldCheck aria-hidden className="size-3.5" />Live through your {connectionName(state.connection)} connection. Writes ask first.</span>
+        <Button size="compact" variant="outline" onClick={changeConnection}>Change connection</Button>
+      </div>
+    );
   else if (state.kind === "notConnected") status = `Connect ${state.server} in Claude Code or Codex to load live data here.`;
   else if (state.kind === "failed") status = state.text;
   else {

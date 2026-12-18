@@ -17,6 +17,7 @@ const api = vi.hoisted(() => ({
   getArtifactAppConnection: vi.fn(),
   approveArtifactAppConnection: vi.fn(),
   callArtifactAppTool: vi.fn(),
+  closePersonalAppSurface: vi.fn(),
 }));
 vi.mock("../../api", () => ({ bridgeApi: api }));
 
@@ -32,6 +33,7 @@ beforeEach(() => {
   root = createRoot(container);
   frames.length = 0;
   for (const fn of Object.values(api)) fn.mockReset();
+  api.closePersonalAppSurface.mockResolvedValue({ closed: true });
 });
 
 afterEach(() => {
@@ -57,11 +59,13 @@ function block(hash: string, kept = true): PublishedAppBlock {
   };
 }
 
-function render(app: PublishedAppBlock | undefined) {
+function render(app: PublishedAppBlock | undefined, artifactId = "art") {
   act(() => {
-    root.render(<ReaderAppBlock artifactId="art" pageId="page" blockId="board" block={app} theme="dark" />);
+    root.render(<ReaderAppBlock artifactId={artifactId} pageId="page" blockId="board" block={app} theme="dark" />);
   });
 }
+
+const button = (label: string) => [...container.querySelectorAll("button")].find(node => node.textContent?.startsWith(label))!;
 
 const flush = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
 const latestFrame = () => frames.at(-1)!;
@@ -110,5 +114,43 @@ describe("someone else's app block in Bridge", () => {
     expect(container.textContent).not.toContain("As of");
     render(undefined);
     expect(container.textContent).toContain(UNAVAILABLE);
+  });
+
+  it("closes an approval that comes back after the block changed, and its open when the block goes", async () => {
+    api.getArtifactAppConnection.mockResolvedValue({ kind: "needsApproval", connections: [claude] });
+    let approved!: (value: unknown) => void;
+    api.approveArtifactAppConnection.mockReturnValueOnce(new Promise(resolve => { approved = resolve; }));
+    render(block("h1"));
+    await flush();
+    await act(async () => button("Allow").click());
+    // The editor republished: a new block, asked again.
+    render(block("h2"));
+    await flush();
+    await act(async () => approved({ openId: "open-old", connection: claude }));
+    await flush();
+    expect(api.closePersonalAppSurface).toHaveBeenCalledWith("open-old");
+    expect(container.textContent).toContain("Nothing runs until you allow it");
+    expect(container.textContent).not.toContain("Live through");
+
+    api.getArtifactAppConnection.mockResolvedValue({ kind: "approved", openId: "open-2", connection: claude });
+    render(block("h2"), "other-art");
+    await flush();
+    expect(container.textContent).toContain("Live through");
+    act(() => root.unmount());
+    expect(api.closePersonalAppSurface).toHaveBeenCalledWith("open-2");
+    root = createRoot(container);
+  });
+
+  it("lets the reader change connection, closing the open it had", async () => {
+    const codex = { harness: "codex", server: "linear" };
+    api.getArtifactAppConnection.mockResolvedValueOnce({ kind: "approved", openId: "open-1", connection: claude });
+    api.getArtifactAppConnection.mockResolvedValueOnce({ kind: "needsApproval", connections: [claude, codex] });
+    render(block("h1"));
+    await flush();
+    await act(async () => button("Change connection").click());
+    await flush();
+    expect(api.closePersonalAppSurface).toHaveBeenCalledWith("open-1");
+    expect(api.getArtifactAppConnection).toHaveBeenLastCalledWith({ artifactId: "art", blockId: "board", blockContentHash: "h1", ask: true });
+    expect(container.textContent).toContain("Nothing runs until you allow it");
   });
 });
