@@ -21,7 +21,7 @@ const persist = persistOptions(appVersion)
 
 // A pairing link opened from outside lands with the Mac list under it, so
 // Back always has somewhere to go.
-export const unstable_settings = { initialRouteName: 'index' }
+export const unstable_settings = { anchor: 'index' }
 
 /** The tokens as the navigator's theme: what a header falls back to when nothing overrides it. */
 function navigationTheme(colors: Palette, scheme: 'light' | 'dark') {

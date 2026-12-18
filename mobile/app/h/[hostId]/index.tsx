@@ -56,11 +56,12 @@ export default function HostScreen() {
           )
         }}
       />
-      <ConnectionBar state={connection} onPress={openConnection} />
       <SectionList
         sections={sections}
         keyExtractor={(chat) => chat.id}
         contentInsetAdjustmentBehavior="automatic"
+        // In the list, so it sits below the header wherever iOS puts the list.
+        ListHeaderComponent={<ConnectionBar state={connection} onPress={openConnection} />}
         contentContainerStyle={styles.list}
         stickySectionHeadersEnabled={false}
         renderSectionHeader={({ section }) => (
