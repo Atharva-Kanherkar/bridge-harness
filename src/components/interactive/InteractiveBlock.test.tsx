@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { relayDocument } from "../../../cloud/sandbox/src/frame";
+import { relayDocument } from "../../../shared/interactive/frame";
 import { InteractiveBlock, SHARE_PROMPT, START_TIMEOUT_MS, type BlockFrame, type SharedConsent } from "./InteractiveBlock";
 import type { BlockStorage, Reply } from "./rpc";
 

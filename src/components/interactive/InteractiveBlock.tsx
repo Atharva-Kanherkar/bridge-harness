@@ -3,7 +3,7 @@
  *
  * The block's frame has `sandbox="allow-scripts"` and nothing else: an
  * opaque origin with no cookies, storage or parent page. It holds the relay
- * (`cloud/sandbox/src/frame.ts`): on the web, the `bridge-sandbox` Worker's
+ * (`shared/interactive/frame.ts`): on the web, the `bridge-sandbox` Worker's
  * `/frame/v1`, whose policy is a response header; in Bridge, the same relay
  * as a srcdoc document with the policy as a meta tag.
  *
@@ -18,7 +18,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { FRAME_VERSION, relayDocument } from "../../../cloud/sandbox/src/frame";
+import { FRAME_VERSION, relayDocument } from "../../../shared/interactive/frame";
 import { styleVariables } from "../../mcp-apps/styleVariables";
 import { useLatest } from "../../useLatest";
 import { answer, type BlockFile, type BlockStorage, type HostHooks } from "./rpc";

@@ -1,4 +1,4 @@
-import { FRAME_POLICY, FRAME_VERSION, relayPage } from "./frame";
+import { FRAME_POLICY, FRAME_VERSION, relayPage } from "../../../shared/interactive/frame";
 
 /**
  * `bridge-sandbox-<env>` (A9): serves the relay interactive blocks run in, on

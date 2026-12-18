@@ -1,11 +1,11 @@
 // The document an interactive block's own HTML runs in (A9), and the small
 // client it gets as `window.bridge`. The host builds it and hands it to the
-// relay (`cloud/sandbox/src/frame.ts`), which runs it in an inner frame with
+// relay (`shared/interactive/frame.ts`), which runs it in an inner frame with
 // `sandbox="allow-scripts"`. The client speaks to the host only through the
 // relay, with `{ bridge: 1, id, method, params }` requests that the host
 // answers with `{ bridge: 1, id, result }` or `{ bridge: 1, id, error }`.
 
-import { FRAME_POLICY } from "../../../cloud/sandbox/src/frame";
+import { FRAME_POLICY } from "../../../shared/interactive/frame";
 
 export type FrameTheme = { theme: "light" | "dark"; variables: Record<string, string> };
 

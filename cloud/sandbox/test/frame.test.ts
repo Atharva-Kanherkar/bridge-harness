@@ -4,7 +4,7 @@
  * covered by the Playwright suite; here, what the Worker answers.
  */
 import { describe, expect, it } from "vitest";
-import { FRAME_POLICY, relayDocument, relayScript } from "../src/frame";
+import { FRAME_POLICY, relayDocument, relayScript } from "../../../shared/interactive/frame";
 import worker, { hostOrigins } from "../src/index";
 
 const HOST = "https://bridge-pages-staging.agentclash.dev";

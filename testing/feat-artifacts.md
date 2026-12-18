@@ -1260,7 +1260,7 @@ flowchart LR
   info string (`marked` puts it in `language`), so `id=` survives editing.
 - `cloud/sandbox/` (new Worker `bridge-sandbox-<env>`): `GET /frame/v1`
   answers the relay page with the D10 headers. The relay and the client the
-  widget gets (`window.bridge`) live in `cloud/sandbox/src/frame.ts` as
+  widget gets (`window.bridge`) live in `shared/interactive/frame.ts` as
   strings, imported by the Worker and by Bridge's srcdoc shell.
 - `PageRoom`: `storageGet`, `storageSet`, `storageDelete`, `storageList`,
   `storageSnapshot` on the existing `storage` table, with `meta` counters
