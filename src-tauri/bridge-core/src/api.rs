@@ -12736,19 +12736,14 @@ pub fn pin_shared_page(core: &Arc<BridgeCore>, params: &wire::PinSharedPageParam
 /// `artifacts/get_artifact_app_connection`: whether this reader may run an
 /// app block of an artifact they read, and through which connection (A9).
 pub fn get_artifact_app_connection(core: &Arc<BridgeCore>, params: &wire::GetArtifactAppConnectionParams) -> Result<wire::ArtifactAppConnection, BridgeError> {
-    let live = crate::apps::artifact_open::Live(core);
-    crate::apps::artifact_open::get_connection(&*core.try_db()?, core.as_ref(), &live, params)
+    let db = || core.try_db();
+    crate::apps::artifact_open::get_connection(&db, core.as_ref(), &crate::apps::artifact_open::Live(core), params)
 }
 
 /// `artifacts/approve_artifact_app_connection`: the reader agrees to this exact block.
 pub fn approve_artifact_app_connection(core: &Arc<BridgeCore>, params: &wire::ApproveArtifactAppConnectionParams) -> Result<wire::ApproveArtifactAppConnectionResult, BridgeError> {
-    let live = crate::apps::artifact_open::Live(core);
-    let connected = {
-        use crate::apps::artifact_open::Connections;
-        live.connected(&params.connection.server)?
-    };
-    let known = crate::apps::artifact_open::Known(connected);
-    crate::apps::artifact_open::approve(&*core.try_db()?, core.as_ref(), &known, params)
+    let db = || core.try_db();
+    crate::apps::artifact_open::approve(&db, core.as_ref(), &crate::apps::artifact_open::Live(core), params)
 }
 
 /// `artifacts/call_artifact_app_tool`: one call from an approved app block's view.

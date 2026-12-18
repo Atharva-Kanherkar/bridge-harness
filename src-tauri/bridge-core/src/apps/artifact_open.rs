@@ -141,15 +141,6 @@ impl Connections for Live<'_> {
     }
 }
 
-/// Connections already asked for, so no inventory runs under the database lock.
-pub struct Known(pub Vec<Connection>);
-
-impl Connections for Known {
-    fn connected(&self, server: &str) -> Result<Vec<Connection>, BridgeError> {
-        Ok(self.0.iter().filter(|connection| connection.server == server).cloned().collect())
-    }
-}
-
 fn approval(db: &Db, artifact_id: &str, block_id: &str, content_hash: &str) -> Result<Option<Connection>, BridgeError> {
     Ok(db
         .query_row(
@@ -189,10 +180,19 @@ fn open(db: &Db, artifact_id: &str, block: &PublishedAppBlock, connection: &Conn
 }
 
 /// `artifacts/get_artifact_app_connection`.
-pub fn get_connection(db: &Db, blocks: &dyn Blocks, connections: &dyn Connections, p: &GetArtifactAppConnectionParams) -> Result<ArtifactAppConnection, BridgeError> {
+///
+/// `db` is taken only for the moment each statement needs it: asking the
+/// reader's agents which of them has the server connected takes the
+/// database lock itself (and can start a runtime), so it never runs under it.
+pub fn get_connection<G, D>(db: &G, blocks: &dyn Blocks, connections: &dyn Connections, p: &GetArtifactAppConnectionParams) -> Result<ArtifactAppConnection, BridgeError>
+where
+    G: Fn() -> Result<D, BridgeError>,
+    D: std::ops::Deref<Target = Db>,
+{
     let block = current(blocks, &p.artifact_id, &p.block_id, &p.block_content_hash)?;
-    if let Some(connection) = approval(db, &p.artifact_id, &p.block_id, &block.block_content_hash)? {
-        let open_id = open(db, &p.artifact_id, &block, &connection)?;
+    let approved = approval(&*db()?, &p.artifact_id, &p.block_id, &block.block_content_hash)?;
+    if let Some(connection) = approved {
+        let open_id = open(&*db()?, &p.artifact_id, &block, &connection)?;
         return Ok(ArtifactAppConnection::Approved { open_id, connection: wire(&connection) });
     }
     let found = connections.connected(&block.server)?;
@@ -203,19 +203,26 @@ pub fn get_connection(db: &Db, blocks: &dyn Blocks, connections: &dyn Connection
 }
 
 /// `artifacts/approve_artifact_app_connection`: the reader agrees to this
-/// exact block through one of their own connections.
-pub fn approve(db: &Db, blocks: &dyn Blocks, connections: &dyn Connections, p: &ApproveArtifactAppConnectionParams) -> Result<ApproveArtifactAppConnectionResult, BridgeError> {
+/// exact block through one of their own connections. The block and the
+/// chosen server are checked before any agent is asked anything, and the
+/// agents are asked with no database lock held.
+pub fn approve<G, D>(db: &G, blocks: &dyn Blocks, connections: &dyn Connections, p: &ApproveArtifactAppConnectionParams) -> Result<ApproveArtifactAppConnectionResult, BridgeError>
+where
+    G: Fn() -> Result<D, BridgeError>,
+    D: std::ops::Deref<Target = Db>,
+{
     let block = current(blocks, &p.artifact_id, &p.block_id, &p.block_content_hash)?;
     let chosen = of_wire(&p.connection);
     if chosen.server != block.server || !connections.connected(&block.server)?.contains(&chosen) {
         return Err(invalid(NOT_YOURS));
     }
+    let db = db()?;
     db.execute(
         "INSERT INTO artifact_app_approvals(artifact_id, block_id, content_hash, harness, account, cwd, server, approved_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
          ON CONFLICT(artifact_id, block_id, content_hash) DO UPDATE SET harness=excluded.harness, account=excluded.account, cwd=excluded.cwd, server=excluded.server, approved_at=excluded.approved_at",
         params![p.artifact_id, p.block_id, block.block_content_hash, chosen.harness, chosen.account, chosen.cwd, chosen.server, Utc::now().to_rfc3339()],
     )?;
-    let open_id = open(db, &p.artifact_id, &block, &chosen)?;
+    let open_id = open(&db, &p.artifact_id, &block, &chosen)?;
     Ok(ApproveArtifactAppConnectionResult { open_id, connection: wire(&chosen) })
 }
 
