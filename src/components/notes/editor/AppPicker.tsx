@@ -12,8 +12,11 @@ import { accessSummary } from "../../personalAppShared";
 /** A fresh block id for an app: its own id and four random letters, never the `app-<n>` form. */
 export function newAppBlockId(appId: string, random: () => number = Math.random): string {
   const letters = Array.from({ length: 4 }, () => "abcdefghijklmnopqrstuvwxyz"[Math.floor(random() * 26)]).join("");
-  const base = appId.replace(/^(app|html)-/, "").slice(0, 40) || "block";
-  return `${base}-${letters}`;
+  // A block id may not start with `app-` or `html-` (positional ids take
+  // those), so every such leading word goes: `app-html-x` and `app` too.
+  let base = appId;
+  while (/^(app|html)(-|$)/.test(base)) base = base.replace(/^(app|html)-?/, "");
+  return `${base.slice(0, 40) || "block"}-${letters}`;
 }
 
 /** The fence an app block is written as. */
