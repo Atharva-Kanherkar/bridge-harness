@@ -78,15 +78,42 @@ export function isBundle(value: unknown): value is Bundle {
 
 const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === "string");
 
-/** The app block `blockId` of a bundle, when it reads as one; anything malformed is left out. */
-export function bundleApp(bundle: Bundle, blockId: string): BundleApp | null {
-  const found = (Array.isArray(bundle.apps) ? bundle.apps : []).find((entry) => (entry as Partial<BundleApp> | null)?.blockId === blockId) as Partial<BundleApp> | undefined;
-  if (!found) return null;
+/** One bundle entry as an app block, or null when it does not read as one.
+ *  A snapshot that is not made of the block's own reads is dropped. */
+function readApp(entry: unknown): BundleApp | null {
+  if (typeof entry !== "object" || entry === null) return null;
+  const found = entry as Partial<BundleApp>;
   const text = ["blockId", "appId", "blockContentHash", "name", "intent", "server", "viewHtml"] as const;
-  if (!text.every((field) => typeof found[field] === "string") || !strings(found.reads) || !strings(found.writes)) return null;
+  if (!text.every((field) => typeof found[field] === "string") || typeof found.version !== "number" || !strings(found.reads) || !strings(found.writes)) return null;
+  const reads = found.reads;
   const snapshot = found.snapshot;
-  const keptOk = snapshot === undefined || (typeof snapshot === "object" && snapshot !== null && typeof snapshot.at === "string" && Array.isArray(snapshot.calls) && snapshot.calls.every((call) => typeof call?.tool === "string"));
+  const keptOk =
+    snapshot === undefined ||
+    (typeof snapshot === "object" &&
+      snapshot !== null &&
+      typeof snapshot.at === "string" &&
+      Array.isArray(snapshot.calls) &&
+      snapshot.calls.every((call) => typeof call?.tool === "string" && reads.includes(call.tool) && call.arguments !== undefined && call.result !== undefined));
   return keptOk ? (found as BundleApp) : { ...(found as BundleApp), snapshot: undefined };
+}
+
+/** Each bundle's app blocks by id, read once, so a block gets the same object on every render. */
+const appsOf = new WeakMap<Bundle, Map<string, BundleApp>>();
+
+/** The app block `blockId` of a bundle, when it reads as one. Malformed
+ *  entries are left out first, and of two entries for one id the first that
+ *  reads as an app block counts, as in Bridge (`cloud_sync/shared.rs`). */
+export function bundleApp(bundle: Bundle, blockId: string): BundleApp | null {
+  let apps = appsOf.get(bundle);
+  if (!apps) {
+    apps = new Map();
+    for (const entry of Array.isArray(bundle.apps) ? bundle.apps : []) {
+      const app = readApp(entry);
+      if (app && !apps.has(app.blockId)) apps.set(app.blockId, app);
+    }
+    appsOf.set(bundle, apps);
+  }
+  return apps.get(blockId) ?? null;
 }
 
 /** The page split into pieces, in order. Fenced code is never looked inside.

@@ -92,6 +92,22 @@ describe("interactive blocks", () => {
     expect(bundleApp({ ...base, apps: [{ ...app, snapshot: { at: 1, calls: [] } } as never] }, "board")?.snapshot).toBeUndefined();
   });
 
+  it("skips malformed entries before matching an id, checks every field, and answers one object per block", () => {
+    const app = { blockId: "board", appId: "triage", version: 1, blockContentHash: "h", name: "Triage", intent: "Sort", server: "linear", reads: ["list"], writes: ["update"], viewHtml: "<p></p>" };
+    const later = { ...app, viewHtml: "<p>later</p>" };
+    const base: Bundle = { schema: 1, title: "", markdown: "", features: [], databases: [], apps: [{ ...app, reads: "list" } as never, app, later], images: [] };
+    expect(bundleApp(base, "board")).toBe(app);
+    expect(bundleApp(base, "board"), "the same object on every render").toBe(bundleApp(base, "board"));
+    expect(bundleApp({ ...base, apps: [{ ...app, version: "1" } as never] }, "board")).toBeNull();
+    const kept = (calls: unknown[]) => bundleApp({ ...base, apps: [{ ...app, snapshot: { at: "now", calls } } as never] }, "board");
+    expect(kept([{ tool: "list", arguments: {}, result: { content: [] } }])?.snapshot?.calls).toHaveLength(1);
+    expect(kept([{ tool: "list", result: { content: [] } }])?.snapshot).toBeUndefined();
+    expect(kept([{ tool: "list", arguments: {} }])?.snapshot).toBeUndefined();
+    expect(kept([{ tool: "update", arguments: {}, result: { content: [] } }])?.snapshot, "a write is never answered from a snapshot").toBeUndefined();
+    const dropped = { ...base, apps: [{ ...app, snapshot: { at: 1, calls: [] } } as never] };
+    expect(bundleApp(dropped, "board")).toBe(bundleApp(dropped, "board"));
+  });
+
   it("keeps only text values of the published shared state", () => {
     const base: Bundle = { schema: 1, title: "", markdown: "", features: [], databases: [], apps: [], images: [] };
     expect(sharedSnapshotOf(base)).toEqual({});
