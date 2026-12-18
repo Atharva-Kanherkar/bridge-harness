@@ -281,10 +281,11 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
-          # The cloud tests read the org insight fixtures it shares with bridge-core.
+          # The cloud tests read the org insight and playbook fixtures they share with bridge-core.
           sparse-checkout: |
             cloud
             testing/fixtures/org-insights
+            testing/fixtures/org-playbooks
 
       - id: diff
         env:
@@ -301,7 +302,7 @@ jobs:
             # A new branch: everything since it left main.
             base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
           fi
-          if [ -z "$base" ] || [ -n "$(git diff --name-only "$base" HEAD -- cloud testing/fixtures/org-insights)" ]; then
+          if [ -z "$base" ] || [ -n "$(git diff --name-only "$base" HEAD -- cloud testing/fixtures/org-insights testing/fixtures/org-playbooks)" ]; then
             echo "cloud=true" >> "$GITHUB_OUTPUT"
           else
             echo "cloud=false" >> "$GITHUB_OUTPUT"
@@ -321,6 +322,7 @@ jobs:
           sparse-checkout: |
             cloud
             testing/fixtures/org-insights
+            testing/fixtures/org-playbooks
 
       - uses: actions/setup-node@v4
         with:

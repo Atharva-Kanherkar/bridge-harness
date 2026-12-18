@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Radio } from "@base-ui/react/radio";
-import { Check, Send, Trash2 } from "lucide-react";
+import { Check, Send, Sparkles, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -12,7 +12,8 @@ import type { CloudOwner, MemoryRecord, Playbook, PlaybookDraft } from "../proto
 // Team playbooks (#1440) from Bridge: propose one of your own rules to a team
 // or the whole organization, where an admin decides it, and see what became
 // of your proposals. A chat can only leave a draft here; nothing reaches the
-// team until you press Send.
+// team until you press Send. An admin can also have their own agent draft a
+// rule from a team's last 28 days; it waits in the console as a candidate.
 
 export const STATUS_LABEL: Record<string, string> = {
   candidate: "Waiting for an admin",
@@ -40,10 +41,25 @@ export const proposeTargets = (owners: CloudOwner[]) => owners.filter(owner => (
 const targetLabel = (owner: CloudOwner, owners: CloudOwner[]) =>
   owner.kind === "org" ? `${owner.name} (whole organization)` : owners.find(other => other.id === owner.parentOwnerId)?.name ? `${owner.name} · ${owners.find(other => other.id === owner.parentOwnerId)?.name}` : owner.name;
 
-function TargetPicker({ owners, value, onChange, disabled }: { owners: CloudOwner[]; value: string; onChange: (id: string) => void; disabled?: boolean }) {
-  return <RadioGroup aria-label="Propose to" value={value} onValueChange={onChange} disabled={disabled}>
+const isOrgAdmin = (role: string) => role === "org_owner" || role === "org_admin";
+
+/** Where a person may have an agent draft: organizations they administer and their teams, and teams they are an admin of. */
+export const draftTargets = (owners: CloudOwner[]) => {
+  const adminOrgs = new Set(owners.filter(owner => owner.kind === "org" && owner.orgId && isOrgAdmin(owner.role)).map(owner => owner.orgId));
+  return proposeTargets(owners).filter(owner => adminOrgs.has(owner.orgId) || (owner.kind === "team" && owner.role === "team_admin"));
+};
+
+function TargetPicker({ owners, value, onChange, disabled, label = "Propose to", choices = proposeTargets(owners) }: {
+  owners: CloudOwner[];
+  value: string;
+  onChange: (id: string) => void;
+  disabled?: boolean;
+  label?: string;
+  choices?: CloudOwner[];
+}) {
+  return <RadioGroup aria-label={label} value={value} onValueChange={onChange} disabled={disabled}>
     <div className="grid gap-1.5">
-      {proposeTargets(owners).map(owner => {
+      {choices.map(owner => {
         const selected = value === owner.id;
         return <Radio.Root key={owner.id} value={owner.id} nativeButton
           render={<Button variant={selected ? "secondary" : "outline"} className="w-full justify-between text-left" />}>
@@ -114,6 +130,66 @@ export function ProposeDialog({ rule, owners, onClose, onDone }: { rule: MemoryR
   </Dialog>;
 }
 
+type DraftOutcome = { tone: "done" | "nothing" | "failed"; message: string };
+
+/** Draft with an agent: pick a team, and the admin's briefing agent drafts one rule from its last 28 days. */
+export function AgentDraftDialog({ open, owners, onClose }: { open: boolean; owners: CloudOwner[]; onClose: () => void }) {
+  const targets = draftTargets(owners);
+  const [target, setTarget] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [outcome, setOutcome] = useState<DraftOutcome>();
+
+  useEffect(() => {
+    if (!open) return;
+    // oxlint-disable-next-line react/set-state-in-effect -- reset the dialog each time it opens
+    setTarget(targets.find(owner => owner.kind === "team")?.id ?? targets[0]?.id ?? "");
+    setOutcome(undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  const draft = async () => {
+    const owner = targets.find(item => item.id === target);
+    if (!owner?.orgId) return;
+    setBusy(true);
+    setOutcome(undefined);
+    try {
+      const result = await bridgeApi.draftOrgPlaybook({ orgId: owner.orgId, targetOwnerId: owner.id });
+      if (result.status === "ready" && result.playbook) {
+        setOutcome({ tone: "done", message: `Drafted for ${owner.name}: ${result.playbook.title}. Review it in the console under Playbooks; nothing reaches the team until an admin publishes it.` });
+      } else if (result.status === "nothing") {
+        setOutcome({ tone: "nothing", message: `Nothing worth proposing for ${owner.name}. ${result.detail ?? ""}`.trim() });
+      } else {
+        setOutcome({ tone: "failed", message: result.detail ?? "The agent could not draft a playbook." });
+      }
+    } catch (cause) {
+      setOutcome({ tone: "failed", message: friendlyError(cause, "Couldn't draft a playbook.") });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return <Dialog open={open} onOpenChange={next => { if (!next && !busy) onClose(); }}>
+    <DialogContent aria-label="Draft with an agent" className="max-w-md" showCloseButton={false}>
+      <DialogHeader>
+        <DialogTitle>Draft with an agent</DialogTitle>
+        <DialogDescription>
+          Your briefing agent reads the team's last 28 days of agent usage (figures only: no prompts, no code, no names) and drafts one rule, or says nothing stands out. It waits in the console for an admin.
+        </DialogDescription>
+      </DialogHeader>
+      <div className="flex flex-col gap-3 px-6 pb-2">
+        <TargetPicker owners={owners} choices={targets} label="Draft for" value={target} onChange={setTarget} disabled={busy} />
+        {busy && <p role="status" className="text-meta text-muted-foreground">Drafting. This can take a few minutes.</p>}
+        {outcome && <p role={outcome.tone === "failed" ? "alert" : "status"} data-outcome={outcome.tone}
+          className={outcome.tone === "failed" ? "text-meta text-destructive" : "text-meta text-foreground"}>{outcome.message}</p>}
+      </div>
+      <DialogFooter variant="bare" className="items-center">
+        <Button variant="ghost" disabled={busy} onClick={onClose}>{outcome ? "Close" : "Cancel"}</Button>
+        <Button loading={busy} disabled={!target} onClick={() => void draft()}>{outcome ? "Draft again" : "Draft"}</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>;
+}
+
 function DraftRow({ draft, owners, onSend, onDiscard, busy }: {
   draft: PlaybookDraft;
   owners: CloudOwner[];
@@ -156,6 +232,8 @@ export function TeamPlaybooks({ owners, refresh, onError }: { owners: CloudOwner
   const [proposals, setProposals] = useState<Playbook[]>([]);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string>();
+  const [drafting, setDrafting] = useState(false);
+  const canDraft = draftTargets(owners).length > 0;
   const orgIds = [...new Set(owners.filter(owner => owner.kind === "org" && owner.orgId).map(owner => owner.orgId as string))];
   const orgKey = orgIds.join(",");
 
@@ -173,7 +251,7 @@ export function TeamPlaybooks({ owners, refresh, onError }: { owners: CloudOwner
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load, orgKey, refresh]);
 
-  if (!orgKey || (drafts.length === 0 && proposals.length === 0)) return null;
+  if (!orgKey || (drafts.length === 0 && proposals.length === 0 && !canDraft)) return null;
 
   const resolve = async (draft: PlaybookDraft, action: "send" | "discard", target?: string) => {
     setBusy(true);
@@ -193,7 +271,11 @@ export function TeamPlaybooks({ owners, refresh, onError }: { owners: CloudOwner
   };
 
   return <section aria-label="Team playbooks">
-    <h2 className="mb-2 px-0.5 text-ui font-medium text-foreground">Team playbooks</h2>
+    <div className="mb-2 flex items-center justify-between gap-3 px-0.5">
+      <h2 className="text-ui font-medium text-foreground">Team playbooks</h2>
+      {canDraft && <Button variant="outline" size="compact" onClick={() => setDrafting(true)}><Sparkles className="size-3" aria-hidden="true" /> Draft with an agent</Button>}
+    </div>
+    {canDraft && <AgentDraftDialog open={drafting} owners={owners} onClose={() => setDrafting(false)} />}
     {notice && <p role="status" className="mb-2 rounded-panel border border-border bg-card px-4 py-2.5 text-meta text-foreground">{notice}</p>}
     {drafts.length > 0 && <>
       <p className="mb-1 px-0.5 text-meta text-muted-foreground">Drafted in a chat. Nothing was sent: check each one and send it, or discard it.</p>

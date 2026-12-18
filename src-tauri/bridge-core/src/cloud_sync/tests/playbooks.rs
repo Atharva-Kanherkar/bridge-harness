@@ -207,3 +207,68 @@ fn a_chat_draft_is_refused_when_incognito_unknown_or_too_many() {
     assert_eq!(status, 429);
     assert!(mac.drafts().iter().all(|draft| draft.session_id == "chat_1"));
 }
+
+fn draft_context() -> Value {
+    json!({
+        "context_id": "pctx_1", "target_owner_id": TEAM, "target_kind": "team", "target_name": "Platform",
+        "period": { "from": "2026-11-20", "to": "2026-12-17" },
+        "digest": "Playbook context for the team \"Platform\".\n\nOpen findings:\n- E1 [high] A tool fails", "evidence": ["E1"], "live": [], "untrusted": ["Platform"]
+    })
+}
+
+fn draft_params() -> wire::DraftOrgPlaybookParams {
+    wire::DraftOrgPlaybookParams { org_id: "org_1".into(), target_owner_id: TEAM.into(), finding_id: Some(format!("fnd_{}", "a".repeat(32))) }
+}
+
+#[test]
+fn a_draft_fetches_the_context_and_posts_as_the_signed_in_person() {
+    let cloud = cloud();
+    cloud.with(|state| state.playbook_context = Some(draft_context()));
+    let mac = Mac::new(&cloud);
+    let context = crate::org_playbooks::fetch_context(&mac.core, &draft_params()).unwrap();
+    assert_eq!(context.context_id, "pctx_1");
+    assert_eq!(context.judge.evidence, ["E1"]);
+    assert_eq!(context.judge.untrusted, ["Platform"]);
+    let queries = cloud.with(|state| state.playbook_context_queries.clone());
+    assert_eq!(queries, [format!("target={TEAM}&finding=fnd_{}", "a".repeat(32))]);
+
+    let body = json!({ "context_id": "pctx_1", "harness": "claude", "model": "m", "proposal": {
+        "title": "Read errors", "text": "Read the error before retrying.", "rule_kind": "code_prefer", "path_globs": [],
+        "primary_metric": null, "reason": "Tools fail.", "evidence": ["E1"], "replaces": null } });
+    let made = crate::org_playbooks::post_draft(&mac.core, "org_1", &body).unwrap();
+    assert_eq!(made.title, "Read errors");
+    assert_eq!(made.status, "candidate");
+    let drafts = cloud.with(|state| state.playbook_drafts.clone());
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].0, "ana");
+    assert_eq!(drafts[0].1, body);
+}
+
+#[test]
+fn a_draft_reports_the_cloud_refusals_in_words() {
+    let cloud = cloud();
+    let mac = Mac::new(&cloud);
+    // No context: the target is not theirs.
+    let refused = crate::org_playbooks::fetch_context(&mac.core, &draft_params()).unwrap_err();
+    assert_eq!(refused, "You cannot draft a playbook for that team in this organization.");
+    cloud.with(|state| state.playbook_refusal = Some((422, "playbook_unsupported".into())));
+    let unsupported = crate::org_playbooks::post_draft(&mac.core, "org_1", &json!({})).unwrap_err();
+    assert_eq!(unsupported, "Bridge Cloud refused the rule: A playbook may not copy text a device sent.");
+    cloud.with(|state| state.playbook_refusal = Some((404, "playbook_context_not_found".into())));
+    let gone = crate::org_playbooks::post_draft(&mac.core, "org_1", &json!({})).unwrap_err();
+    assert!(gone.starts_with("The playbook context expired or was already used"), "{gone}");
+}
+
+#[test]
+fn a_draft_with_malformed_ids_is_an_error_before_any_call() {
+    let cloud = cloud();
+    let mac = Mac::new(&cloud);
+    for params in [
+        wire::DraftOrgPlaybookParams { org_id: "org/../x".into(), target_owner_id: TEAM.into(), finding_id: None },
+        wire::DraftOrgPlaybookParams { org_id: "org_1".into(), target_owner_id: "a/b".into(), finding_id: None },
+        wire::DraftOrgPlaybookParams { org_id: "org_1".into(), target_owner_id: TEAM.into(), finding_id: Some("fnd_x&y=1".into()) },
+    ] {
+        assert!(matches!(crate::org_playbooks::run(&mac.core, &params), Err(BridgeError::Invalid(_))), "{params:?}");
+    }
+    assert!(cloud.with(|state| state.playbook_context_queries.is_empty()));
+}

@@ -416,6 +416,7 @@ methods![
     (UsageInsights, "usage", "insights"),
     (UsageRunOrgInsight, "usage", "run_org_insight"),
     (UsageListOrgInsights, "usage", "list_org_insights"),
+    (UsageDraftOrgPlaybook, "usage", "draft_org_playbook"),
     (UsageRecordPresence, "usage", "record_presence"),
     (UsageScreenTime, "usage", "screen_time"),
     // menu-bar meter (CodexBar port)

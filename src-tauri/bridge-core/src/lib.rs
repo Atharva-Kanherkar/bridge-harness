@@ -264,6 +264,7 @@ pub mod usage_pricing;
 pub mod screen_time;
 pub mod usage_insights;
 pub mod org_insights;
+pub mod org_playbooks;
 pub mod org_tools;
 pub mod playbooks;
 pub mod usage_summary;

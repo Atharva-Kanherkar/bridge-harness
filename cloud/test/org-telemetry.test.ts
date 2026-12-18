@@ -280,7 +280,7 @@ async function sha256(text: string): Promise<string> {
 
 describe("the store's schema", () => {
   // Additive only. A change here is deliberate: add, never alter, then update the pin.
-  const ORG_TELEMETRY_SCHEMA_SHA256 = "1e72f23fbdeb1e5572c0d5fda1fd26a9618735185c609f9133a49fe357e52ad7";
+  const ORG_TELEMETRY_SCHEMA_SHA256 = "fc97473c3a91bb74cd72157601412a9ded9377fd4804161f39e61b8bfcd6fe38";
 
   it("is pinned", async () => {
     expect(await sha256(SCHEMA.join("\n"))).toBe(ORG_TELEMETRY_SCHEMA_SHA256);

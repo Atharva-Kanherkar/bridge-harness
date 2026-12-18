@@ -2,7 +2,7 @@
 // five collections, three devices, and switches that stick. Sync is available
 // only while the mock account is signed in.
 import { mockAccountStatus } from "./accountMock";
-import type { CloudOwner, CloudOwners, MyPlaybooks, Playbook, PlaybookDraft, PlaybookDrafts, ProposePlaybookParams, ResolvePlaybookDraftParams, ResolvePlaybookDraftResult, ShareTasteRuleResult, SyncDevice, SyncDevices, SyncManagedNotice, SyncStatus, SyncTelemetry } from "./protocol/generated/protocol";
+import type { CloudOwner, CloudOwners, DraftOrgPlaybookParams, MyPlaybooks, Playbook, PlaybookDraft, PlaybookDrafts, ProposePlaybookParams, ResolvePlaybookDraftParams, ResolvePlaybookDraftResult, ShareTasteRuleResult, SyncDevice, SyncDevices, SyncManagedNotice, SyncStatus, SyncTelemetry, UsageDraftOrgPlaybookResult } from "./protocol/generated/protocol";
 
 const signedOut = () => mockAccountStatus().state !== "signed_in";
 const UNAVAILABLE = "Sign in to Bridge to sync.";
@@ -162,6 +162,21 @@ export function mockProposePlaybook(params: ProposePlaybookParams): Playbook {
 export function mockListMyPlaybooks(): MyPlaybooks {
   if (signedOut()) throw UNAVAILABLE;
   return { proposals, active: [], maxOpenProposals: 5 };
+}
+
+/** An agent's draft in mock mode: a candidate for the console, as the real run posts it. */
+export function mockDraftOrgPlaybook(params: DraftOrgPlaybookParams): UsageDraftOrgPlaybookResult {
+  if (signedOut()) return { status: "unavailable", detail: "Sign in to Bridge to draft a playbook for your team." };
+  const target = owners.find(owner => owner.id === params.targetOwnerId);
+  if (!target) return { status: "unavailable", detail: "You cannot draft a playbook for that team in this organization." };
+  return {
+    status: "ready",
+    playbook: {
+      playbookId: "pbk_mock_agent", kind: "rule", status: "candidate", targetOwnerId: target.id, targetKind: target.kind,
+      title: "Read tool errors before retrying", text: "When a tool call fails, read its error and fix the cause before calling it again.",
+      ruleKind: "code_prefer", pathGlobs: [], required: false, reason: "One tool failed in most closed sessions.", createdAt: new Date().toISOString(),
+    },
+  };
 }
 
 export function mockListPlaybookDrafts(): PlaybookDrafts {

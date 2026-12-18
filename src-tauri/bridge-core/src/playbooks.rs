@@ -128,7 +128,7 @@ fn refusal_message(refusal: &Refusal) -> String {
     }
 }
 
-fn playbook_of(value: &Value) -> Result<wire::Playbook, BridgeError> {
+pub(crate) fn playbook_of(value: &Value) -> Result<wire::Playbook, BridgeError> {
     serde_json::from_value(camel_keys(value.clone())).map_err(|_| BridgeError::Invalid("Bridge Cloud answered with an unreadable playbook.".into()))
 }
 

@@ -51,7 +51,27 @@ export const PLAYBOOK_SCHEMA = [
     result TEXT NOT NULL,
     flag_reason TEXT
   )`,
+  // What one admin fetched for a model to draft a playbook from (#1440 P1):
+  // the digest, which id each label stands for, and the strings in it that
+  // came from devices or people. Used once, kept 24 hours.
+  `CREATE TABLE IF NOT EXISTS playbook_contexts (
+    context_id TEXT PRIMARY KEY,
+    target_owner_id TEXT NOT NULL,
+    target_kind TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    labels TEXT NOT NULL,
+    untrusted TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    level INTEGER NOT NULL DEFAULT 0,
+    scope TEXT,
+    tools TEXT NOT NULL DEFAULT '[]'
+  )`,
 ];
+
+/** Read from telemetry: they go when it is erased. */
+export const PLAYBOOK_TELEMETRY_TABLES = ["playbook_contexts"] as const;
 
 export const PLAYBOOK_KINDS = ["rule", "mcp_setup", "model_default"] as const;
 export type PlaybookKind = (typeof PLAYBOOK_KINDS)[number];
@@ -69,9 +89,15 @@ export type MetricKind = (typeof METRIC_KINDS)[number];
 /** The number a playbook is meant to move, fixed when it is published. */
 export type PrimaryMetric = { kind: "tool_failure_rate"; tool: string } | { kind: Exclude<MetricKind, "tool_failure_rate"> };
 
+/**
+ * A session a playbook points to. An agent's draft (#1440 P2) keeps a
+ * snapshot of what each label it cited stood for, findings included.
+ */
 export interface Evidence {
-  kind: "session";
+  kind: "session" | "finding";
   id: string;
+  label?: string;
+  text?: string;
 }
 
 /** Open candidates one person may have at once. */
@@ -106,10 +132,11 @@ export type PlaybookRow = {
   published_at: string | null;
   published_record_id: string | null;
   retired_at: string | null;
+  replaces_suggested: string | null;
 };
 
 export const PLAYBOOK_COLUMNS =
-  "playbook_id, kind, source, status, target_owner_id, target_kind, title, text, rule_kind, path_globs, required, reason, primary_metric, harness, model, evidence, content_hash, author_person_id, created_at, updated_at, decided_by, decided_at, comment, published_at, published_record_id, retired_at";
+  "playbook_id, kind, source, status, target_owner_id, target_kind, title, text, rule_kind, path_globs, required, reason, primary_metric, harness, model, evidence, content_hash, author_person_id, created_at, updated_at, decided_by, decided_at, comment, published_at, published_record_id, retired_at, replaces_suggested";
 
 /** A playbook as the API answers it. */
 export interface Playbook {
@@ -138,6 +165,8 @@ export interface Playbook {
   published_at: string | null;
   published_record_id: string | null;
   retired_at: string | null;
+  /** The live playbook an agent's draft suggests it replaces (#1440 P2). */
+  replaces_suggested: string | null;
 }
 
 /** What a new playbook holds, checked by the route. */
@@ -157,6 +186,7 @@ export interface PlaybookInput {
   model: string | null;
   evidence: Evidence[];
   author_person_id: string;
+  replaces_suggested?: string | null;
 }
 
 /** What a publisher may change before publishing. */
@@ -249,7 +279,7 @@ export function openProposalsOf(sql: SqlStorage, personId: string): number {
 export function insertPlaybook(sql: SqlStorage, id: string, input: PlaybookInput, hash: string, at: string): void {
   sql.exec(
     `INSERT INTO playbooks (${PLAYBOOK_COLUMNS})
-     VALUES (?, ?, ?, 'candidate', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL)`,
+     VALUES (?, ?, ?, 'candidate', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, ?)`,
     id,
     input.kind,
     input.source,
@@ -269,6 +299,7 @@ export function insertPlaybook(sql: SqlStorage, id: string, input: PlaybookInput
     input.author_person_id,
     at,
     at,
+    input.replaces_suggested ?? null,
   );
 }
 

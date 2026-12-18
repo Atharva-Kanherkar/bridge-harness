@@ -391,5 +391,51 @@ describe("TasteRules", () => {
       expect(resolve).toHaveBeenLastCalledWith({ draftId: "pd_2", action: "discard", targetOwnerId: null });
       expect(host!.querySelector('[aria-label="Playbook drafts"]')).toBeNull();
     });
+
+    const draftButton = () => [...host!.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent?.trim() === "Draft with an agent");
+
+    it("offers Draft with an agent to admins only", async () => {
+      mockRules({ owners: ORGS });
+      await mount();
+      expect(draftButton()).toBeUndefined();
+      act(() => root?.unmount());
+      host?.remove();
+      vi.restoreAllMocks();
+
+      mockRules({ owners: [ORGS[0]!, { ...ORGS[1]!, role: "team_admin" }, { id: "own_infra", kind: "team", name: "Infra", role: "member", orgId: "org_1", parentOwnerId: "own_acme" }] });
+      await mount();
+      expect(draftButton()).toBeDefined();
+      await act(async () => { draftButton()!.click(); await flush(); });
+      // A team admin drafts for their own team only, not the organization or another team.
+      const choices = [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] [role="radio"]')].map(item => item.textContent);
+      expect(choices).toEqual(["Platform · Acme"]);
+    });
+
+    it("drafts for the chosen target and reports each outcome", async () => {
+      mockRules({ owners: [{ ...ORGS[0]!, role: "org_admin" }, ORGS[1]!] });
+      const run = vi.spyOn(bridgeApi, "draftOrgPlaybook")
+        .mockResolvedValueOnce({ status: "ready", playbook: { playbookId: "pbk_1", status: "candidate", targetOwnerId: "own_platform", title: "Read tool errors first" } })
+        .mockResolvedValueOnce({ status: "nothing", detail: "Nothing stands out this month." })
+        .mockResolvedValueOnce({ status: "failed", detail: "The model's rule was refused twice. A playbook may not hold a URL." });
+      await mount();
+      await act(async () => { draftButton()!.click(); await flush(); });
+      expect(document.body.textContent).toContain("figures only: no prompts, no code, no names");
+      const choices = [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] [role="radio"]')];
+      expect(choices.map(item => item.textContent)).toEqual(["Acme (whole organization)", "Platform · Acme"]);
+      expect(choices[1]!.getAttribute("aria-checked")).toBe("true");
+      await act(async () => { dialogButton("Draft").click(); await flush(); });
+      expect(run).toHaveBeenLastCalledWith({ orgId: "org_1", targetOwnerId: "own_platform" });
+      const outcome = () => document.body.querySelector<HTMLElement>('[role="dialog"] [data-outcome]');
+      expect(outcome()?.dataset.outcome).toBe("done");
+      expect(outcome()?.textContent).toBe("Drafted for Platform: Read tool errors first. Review it in the console under Playbooks; nothing reaches the team until an admin publishes it.");
+      await act(async () => { choices[0]!.click(); await flush(); });
+      await act(async () => { dialogButton("Draft again").click(); await flush(); });
+      expect(run).toHaveBeenLastCalledWith({ orgId: "org_1", targetOwnerId: "own_acme" });
+      expect(outcome()?.textContent).toBe("Nothing worth proposing for Acme. Nothing stands out this month.");
+      await act(async () => { dialogButton("Draft again").click(); await flush(); });
+      expect(outcome()?.dataset.outcome).toBe("failed");
+      expect(outcome()?.getAttribute("role")).toBe("alert");
+      expect(outcome()?.textContent).toContain("A playbook may not hold a URL.");
+    });
   });
 });

@@ -854,6 +854,24 @@ organization's telemetry store, table `playbooks`.
 | `GET /v1/organizations/{org_id}/playbooks/{playbook_id}/results` | An admin of the target: the before and after card the daily run stored (or one computed now), and `flag_reason` |
 | `GET /v1/organizations/{org_id}/playbooks/{playbook_id}/review` | An admin of the target: `reach` (sessions and people of the target in the last 28 days), `context` (this rule's tokens, the target's live rule tokens, the 2,000-token budget) and `conflicts` (live rules on the target or organization-wide with half or more of their words in common) |
 
+**Agent drafts** (`playbook-context.ts`, `playbook-proposal.ts`). An admin's
+Bridge drafts a rule with their own agent. It fetches a context for a target
+they may write for, runs one tool-less turn on it, and posts the proposal back.
+The context holds structured telemetry only: no prompt or tool output text, and
+people only as counts. Every string that came from a device or a person is
+stripped to a safe character set, quoted, and listed as `untrusted`. Findings
+and sample sessions carry `E` labels and the target's live rules `L` labels;
+the cloud keeps which id each stands for. A context is used by one draft,
+fetched and posted by the same person, and expires after 24 hours (table
+`playbook_contexts`, emptied with telemetry). The figures read from raw events
+are reused per target for 10 minutes (findings and rules are always read fresh),
+and dropped on any deletion, so a burst of fetches costs one scan.
+
+| Route | What |
+| --- | --- |
+| `GET /v1/organizations/{org_id}/playbooks/context?target&finding?` | An admin of `target`, else 404; `409 playbook_telemetry_off` at level 0; an unknown or closed `finding` 404. `{context_id, target_owner_id, target_kind, target_name, period, digest, evidence, live, untrusted, tools}`, no-store. The digest covers 28 days of the target's people by today's directory, within what the caller may see of telemetry: sessions and people, and from Activity (level 2) only, tool failures by tool, harness and error class (top 8), why turns failed, merged against closed unmerged sessions by repository (top 5) and sample sessions; open findings (the asked one first), live rules, and the last 10 declined proposals with the admin's reason. Live rules' titles, text and paths and declined reasons are untrusted like device strings. `tools` are the names a `tool_failure_rate` metric may use. The store reuses the figures for ten minutes per target, people and level. A context is kept 24 hours; the store's alarm removes it when it expires, and a person's deletion removes every context that may hold their data |
+| `POST /v1/organizations/{org_id}/playbooks/drafts` | The context's fetcher, still an admin of its target: `{context_id, harness, model, proposal}` (`playbook_proposal` v1). Checked again; `422 playbook_unsupported` with `kind` and `reason` (a `{none}` proposal is never posted); `404 playbook_context_not_found` when the context is gone, expired or someone else's, its target is no longer theirs, it was built at a higher level or over people the caller no longer sees, or a finding or session it cites is gone. A candidate with `source: "agent"`, the harness and model, an evidence snapshot `[{label, kind, id, text}]` and `replaces_suggested`. Audit `playbook.draft` with `via: "chat"` |
+
 `:publish` also takes `replaces`, a live playbook on the same target: it is
 retired once the new one is live (audit `playbook.retire` with
 `replaced_by`). Anything else is `409 replaces_invalid`, and nothing is

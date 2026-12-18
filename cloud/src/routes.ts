@@ -133,6 +133,8 @@ import {
 import {
   createPlaybookHandler,
   dismissPlaybookHandler,
+  draftPlaybookHandler,
+  playbookContextHandler,
   getPlaybookHandler,
   listPlaybooksHandler,
   myPlaybooksHandler,
@@ -894,6 +896,20 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/playbooks/mine",
     device: "registered",
     handle: myPlaybooksHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/context$/,
+    name: "/v1/organizations/:org_id/playbooks/context",
+    device: "registered",
+    handle: playbookContextHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/drafts$/,
+    name: "/v1/organizations/:org_id/playbooks/drafts",
+    device: "registered",
+    handle: draftPlaybookHandler,
   },
   {
     method: "POST",

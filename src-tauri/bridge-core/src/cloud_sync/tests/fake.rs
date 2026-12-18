@@ -110,6 +110,11 @@ pub struct State {
     pub playbook_proposals: Vec<(String, Value)>,
     /// The refusal every proposal gets, when set: `(status, code)`.
     pub playbook_refusal: Option<(u16, String)>,
+    /// The playbook context every `GET .../playbooks/context` answers; none answers 404.
+    pub playbook_context: Option<Value>,
+    /// Each context request's query, and each posted draft as `(person, body)`.
+    pub playbook_context_queries: Vec<String>,
+    pub playbook_drafts: Vec<(String, Value)>,
     /// Shared pages (A5), by artifact id, in the cloud's keys. Only a
     /// person in `readers` reads one through `/v1/artifacts/:id`.
     pub artifacts: BTreeMap<String, Value>,
@@ -408,6 +413,27 @@ fn playbook_route(state: &mut State, call: &Call, person: &str, path: &str) -> (
             state.playbook_proposals.push((person.to_owned(), call.body.clone()));
             (201, json!({ "playbook": playbook(state.playbook_proposals.len(), &call.body) }))
         }
+        ("GET", "/v1/organizations/org_1/playbooks/context") => {
+            state.playbook_context_queries.push(call.url.split_once('?').map(|(_, query)| query.to_owned()).unwrap_or_default());
+            match &state.playbook_context {
+                Some(context) => (200, context.clone()),
+                None => (404, json!({ "error": "not_found" })),
+            }
+        }
+        ("POST", "/v1/organizations/org_1/playbooks/drafts") => {
+            if let Some((status, code)) = &state.playbook_refusal {
+                return (*status, json!({ "error": code, "kind": "copied", "reason": "A playbook may not copy text a device sent." }));
+            }
+            state.playbook_drafts.push((person.to_owned(), call.body.clone()));
+            let proposal = &call.body["proposal"];
+            let mut made = playbook(state.playbook_drafts.len(), proposal);
+            made["kind"] = json!("rule");
+            made["source"] = json!("agent");
+            made["target_owner_id"] = json!("own_team_eng");
+            made["harness"] = call.body["harness"].clone();
+            made["model"] = call.body["model"].clone();
+            (201, json!({ "playbook": made }))
+        }
         ("GET", "/v1/organizations/org_1/playbooks/mine") => {
             let proposals: Vec<Value> = state.playbook_proposals.iter().enumerate()
                 .filter(|(_, (author, _))| author == person)
@@ -532,7 +558,13 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
     if let Some(answer) = publish_route(state, call, &person, path) { return answer }
     match (call.method.as_str(), path) {
         ("GET", "/v1/me") => me_route(state, &person),
-        (_, "/v1/organizations/org_1/playbooks/proposals" | "/v1/organizations/org_1/playbooks/mine") => playbook_route(state, call, &person, path),
+        (
+            _,
+            "/v1/organizations/org_1/playbooks/proposals"
+            | "/v1/organizations/org_1/playbooks/mine"
+            | "/v1/organizations/org_1/playbooks/context"
+            | "/v1/organizations/org_1/playbooks/drafts",
+        ) => playbook_route(state, call, &person, path),
         (_, "/v1/organizations/org_1/decisions/settings" | "/v1/organizations/org_1/telemetry/insights_context" | "/v1/organizations/org_1/insights") => {
             insight_route(state, call, &person, path)
         }
