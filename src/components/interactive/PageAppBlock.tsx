@@ -20,6 +20,8 @@ import { AppBlockView, useLiveTools, type LiveSend } from "./AppBlock";
 import { bridgeStorage } from "./bridgeStorage";
 
 export const SNAPSHOT_ON = "Readers of the published page see what this block shows you now, as of when you last used it.";
+const NO_WRITES: readonly string[] = [];
+
 export const SNAPSHOT_OFF = "Readers see live data only in Bridge, through their own connection.";
 
 interface Props {
@@ -73,7 +75,7 @@ export function PageAppBlock({ pageId, blockId, appId, theme }: Props) {
     },
     [app],
   );
-  const { callTool, review } = useLiveTools(app ? send : null);
+  const { callTool, review } = useLiveTools(app ? send : null, app?.writes ?? NO_WRITES);
 
   if (error)
     return (

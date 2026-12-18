@@ -111,7 +111,7 @@ function ReaderApp({ artifactId, pageId, blockId, block, theme }: Props & { bloc
     (tool, args, approvalToken) => bridgeApi.callArtifactAppTool({ openId: openId ?? "", blockContentHash: hash, tool, arguments: args, approvalToken }),
     [openId, hash],
   );
-  const live = useLiveTools(openId ? send : null);
+  const live = useLiveTools(openId ? send : null, block.writes);
   const kept = useMemo(() => snapshotCaller(block.snapshot?.calls ?? []), [block.snapshot]);
   const snapshotAt = openId ? null : (block.snapshot?.at ?? null);
 
