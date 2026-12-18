@@ -52,8 +52,9 @@ Plan note: bridge://p/01a28825-b4cf-7c83-8d88-23fe85ad6bf9
   - an `ExportMetricsServiceResponse` for metrics;
   - `partialSuccess` carries the number of records not stored and a message
     naming why.
-- **Store busy.** 503 with `Retry-After`. Nothing from that request is
-  stored.
+- **Store busy.** 503 with `Retry-After`. Chunks stored before the busy
+  one stay stored; the exporter's resend stores each event once, because
+  event ids are deterministic.
 - **Metrics** are decoded and validated, and nothing from them is stored.
   The answer's `partialSuccess.rejectedDataPoints` is the number of data
   points, with a message saying Bridge reads usage from logs.
@@ -138,8 +139,10 @@ For Codex:
   1, a batch carrying `user_prompt` text stores the `prompt` event with no
   text. At level 1, tool and approval details are dropped.
 - An event older than the retention window is not stored.
-- Long texts follow the device rules: at most 64 over 2 KB per request, and
-  a 503 when the content key is missing.
+- Long texts follow the device rules, with one change: past 64 texts over
+  2 KB in a request, the extra events are kept without their text rather
+  than refused, since an exporter cannot split its batch. A 503 when the
+  content key is missing.
 
 ### Store and reads
 
@@ -151,9 +154,9 @@ For Codex:
     as its name. It is never `managed` and never counted in coverage.
   - Team admins never see service rows, because those rows are in no team.
 - Overview `coverage` gains `unmatched_events`, the sum over the org's
-  keys. It is visible only where coverage already is.
-- **Equivalence.** A recorded Claude fixture and a recorded Codex fixture
-  produce the same `rollup_daily` rows as the equivalent device events: same
+  keys. It is a number at org scope and `null` for a team admin, since keys
+  belong to the org.
+- **Equivalence.** A Claude fixture and a recorded Codex fixture produce the same `rollup_daily` rows as the equivalent device events: same
   turns, the same token columns and the same cost columns.
 
 ### Console
@@ -219,7 +222,7 @@ For Codex:
 
 - `cloud/test/otlp-decode.test.ts`: protobuf and JSON fixtures, malformed
   input, gzip, the caps.
-- `cloud/test/otlp-map.test.ts`: recorded Claude and Codex fixtures →
+- `cloud/test/otlp-map.test.ts`: Claude and recorded Codex fixtures →
   contract events, unknown names counted, redaction markers dropped.
 - `cloud/test/otlp-ingest.test.ts`: the endpoint end to end with the store,
   covering:
@@ -232,7 +235,7 @@ For Codex:
   - metrics stored as nothing.
 - `cloud/test/ingest-keys.test.ts`: create, list, revoke, roles, the limit,
   audit rows, and that the hash is never returned.
-- `cloud/test/otlp-pricing.test.ts`: list price matches the device formula
+- Pricing (in `otlp-map.test.ts`): list price matches the device formula
   for a few models; reported beats list.
 - `cloud/test/migrations.test.ts`: the new table.
 - Console: `IngestKeysScreen.test.tsx` (create shows the token once,
@@ -240,3 +243,21 @@ For Codex:
 - Action: `actions/agent-usage/test/*.mjs` under `node --test`.
 - Fuzz: the protobuf decoder (random and mutated bytes never throw anything
   but a 400 `HttpError`, never hang).
+
+## Amendments
+
+Changes made during implementation, each covered by a test:
+
+- **Busy store.** A 503 can follow stored chunks; the resend dedupes (see
+  Store busy above).
+- **Unmatched for team admins** is `null`, not hidden.
+- **Long texts past 64** lose their text and keep the event.
+- **Approval source casing.** Codex 0.172 sends `source: "Config"`; both
+  harnesses compare the source case-insensitively.
+- **Claude fixture.** The Claude Code records are built from the
+  documented attribute names and checked against the 2.1.352 binary, not
+  recorded live: this machine's Claude Code telemetry is managed and
+  pointed elsewhere. The Codex fixture is a real `codex exec` capture with
+  personal values scrubbed.
+- **Codex websocket prewarm.** Codex sends a `response.completed` for its
+  prewarm request (2 input tokens, 0 output), which counts as a turn.

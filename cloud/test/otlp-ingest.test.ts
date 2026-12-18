@@ -123,6 +123,15 @@ describe("POST /v1/otlp/v1/logs", () => {
     expect(await rows(org.id, "SELECT * FROM events")).toEqual([]);
   });
 
+  it("answers 401 for a live key once its organization is deleted", async () => {
+    const org = await organization();
+    await setLevel(org, 2);
+    const { token } = await newKey(org, { label: "CI", identity: "ci:acme/web" });
+    await env.DB.prepare("UPDATE organizations SET deleted_at = ?2 WHERE id = ?1").bind(org.id, new Date().toISOString()).run();
+    const response = await sendProtobuf(token, claude([API_REQUEST]));
+    expect([response.status, await response.json()]).toEqual([401, { error: "unauthorized" }]);
+  });
+
   it("answers 409 telemetry_off when the organization captures nothing", async () => {
     const org = await organization();
     const { token } = await newKey(org, { label: "CI", identity: "ci:acme/web" });

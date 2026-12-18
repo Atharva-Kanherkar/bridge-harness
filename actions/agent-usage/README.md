@@ -18,6 +18,6 @@ Make an ingest key on the console's **Ingest keys** screen, store it as a reposi
     ingest-key: ${{ secrets.BRIDGE_INGEST_KEY }}
 ```
 
-What it sends: `harness`, `model`, input, output, cache-read and cache-creation tokens, the reported cost, the number of turns, the duration, and `github.repository`, `github.workflow`, `github.run_id` and `github.run_attempt`. A rerun of the same attempt is stored once.
+What it sends: `harness`, `model`, input, output, cache-read and cache-creation tokens, the reported cost, the number of turns, the duration, and `github.repository`, `github.workflow`, `github.run_id` and `github.run_attempt`.
 
 It never fails the job. When it cannot send, it prints a warning with the reason or the HTTP status, and never the key, the file or the server's answer.
