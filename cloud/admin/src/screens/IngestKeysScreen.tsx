@@ -113,11 +113,11 @@ function Copyable({ name, text, multiline = false }: { name: string; text: strin
         </Button>
       </div>
       {multiline ? (
-        <pre className="overflow-x-auto rounded-control border border-border px-3 py-2 font-mono text-meta" data-snippet={name}>
+        <pre className="whitespace-pre-wrap break-all rounded-control border border-border px-3 py-2 font-mono text-meta" data-snippet={name}>
           {text}
         </pre>
       ) : (
-        <code className="truncate rounded-control border border-border px-2 py-1 font-mono text-meta" data-token>
+        <code className="break-all rounded-control border border-border px-2 py-1 font-mono text-meta" data-token>
           {text}
         </code>
       )}
