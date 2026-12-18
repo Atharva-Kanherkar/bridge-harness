@@ -73,6 +73,7 @@ import {
   type FindingRow,
 } from "./finding-store";
 import { addDays } from "./seat-cost";
+import { outcomesOf, type OutcomeCounts, type OutcomeLink, type OutcomeSession } from "./outcomes";
 import { isSeatHarness, OTHER_PLAN, suggestedPlan } from "./plans";
 import {
   budgetWarningOf,
@@ -1447,6 +1448,9 @@ function totalsOf(row: Partial<SummedRow> | undefined): Totals {
 const keyOrNull = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
 
 const SESSION_STARTED = "COALESCE(started_at, first_at)";
+
+/** A session's key across people: two people's sessions may share an id. */
+const sessionKey = (person: string, session: string) => `${person}\u0000${session}`;
 
 type SessionRow = Omit<SessionView, "has_text" | "started_at" | "outside"> & { started: string; has_text: number; outside: number };
 
@@ -3837,6 +3841,76 @@ export class OrgTelemetry extends DurableObject<Env> {
       }
     }
     return [...rows.values()];
+  }
+
+  /**
+   * Outcomes (Team Dashboard 17): the pull requests `people` first linked in the range, what became of them and
+   * what the linked sessions cost. Every link of those pull requests up to the range's end is read, so one first
+   * linked before the range is left out by `outcomesOf`.
+   */
+  async pullRequestOutcomes(orgId: string, range: DayRange, people: string[] | null): Promise<OutcomeCounts | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const fromAt = `${range.from}T00:00:00.000Z`;
+    const toAt = `${range.to}T23:59:59.999Z`;
+    const rows = sql
+      .exec<{ repo: string; number: number; at: string; state: string | null; findings: number | null; person_id: string; session_id: string | null; harness: string | null; team_ids: string }>(
+        `WITH linked AS (
+           SELECT COALESCE(json_extract(pr, '$.repo'), repo) AS repo, json_extract(pr, '$.number') AS number, at,
+             json_extract(pr, '$.state') AS state, json_extract(pr, '$.findings') AS findings, person_id, session_id, harness, team_ids
+           FROM events
+           WHERE kind = 'pr.linked' AND at <= ? AND ${PERSON_IN} AND json_extract(pr, '$.number') IS NOT NULL
+         )
+         SELECT * FROM linked
+         WHERE repo IS NOT NULL
+           AND lower(repo) || '#' || number IN (SELECT lower(repo) || '#' || number FROM linked WHERE repo IS NOT NULL AND at >= ?)`,
+        toAt,
+        ...personBinds(people),
+        fromAt,
+      )
+      .toArray();
+    const links: OutcomeLink[] = rows.map((row) => ({
+      repo: row.repo,
+      number: row.number,
+      at: row.at,
+      state: row.state,
+      findings: row.findings,
+      session: row.session_id === null ? null : sessionKey(row.person_id, row.session_id),
+      harness: row.harness,
+      team_ids: JSON.parse(row.team_ids) as string[],
+    }));
+    const pairs = [...new Set(rows.flatMap((row) => (row.session_id === null ? [] : [JSON.stringify([row.person_id, row.session_id])])))].map(
+      (pair) => JSON.parse(pair) as [string, string],
+    );
+    const sessions = new Map<string, OutcomeSession>();
+    for (let start = 0; start < pairs.length; start += 500) {
+      const chunk = JSON.stringify(pairs.slice(start, start + 500));
+      for (const row of sql
+        .exec<{ person_id: string; session_id: string; started_at: string | null }>(
+          `SELECT person_id, session_id, ${SESSION_STARTED} AS started_at FROM sessions
+           WHERE (person_id, session_id) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))`,
+          chunk,
+        )
+        .toArray()) {
+        sessions.set(sessionKey(row.person_id, row.session_id), { started_at: row.started_at, billed_microusd: null, api_equivalent_microusd: null });
+      }
+      for (const row of sql
+        .exec<{ person_id: string; session_id: string; billed: number | null; api_equivalent: number | null }>(
+          `SELECT person_id, session_id,
+             SUM(CASE WHEN billing_mode = 'api_key' THEN COALESCE(json_extract(cost, '$.reported_microusd'), json_extract(cost, '$.estimated_microusd')) END) AS billed,
+             SUM(CASE WHEN billing_mode = 'subscription' THEN COALESCE(json_extract(cost, '$.estimated_microusd'), json_extract(cost, '$.reported_microusd')) END) AS api_equivalent
+           FROM events
+           WHERE kind = 'turn.usage' AND (person_id, session_id) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))
+           GROUP BY person_id, session_id`,
+          chunk,
+        )
+        .toArray()) {
+        const key = sessionKey(row.person_id, row.session_id);
+        const held = sessions.get(key) ?? { started_at: null, billed_microusd: null, api_equivalent_microusd: null };
+        sessions.set(key, { ...held, billed_microusd: row.billed, api_equivalent_microusd: row.api_equivalent });
+      }
+    }
+    return outcomesOf(links, sessions, Date.parse(fromAt), Date.parse(toAt) + 1);
   }
 
   /** The repositories table (#1433): every repository with usage in the range among `people`. */

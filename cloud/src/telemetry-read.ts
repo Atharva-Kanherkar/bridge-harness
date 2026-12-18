@@ -869,6 +869,34 @@ export async function telemetryRepositoriesHandler(ctx: Context): Promise<Respon
   });
 }
 
+// ------------------------------------------------- outcomes (Team Dashboard 17)
+
+/**
+ * What the agent work turned into: the pull requests the caller's people first linked in the range, merged,
+ * closed and open, with time to merge, cost per merged PR (billed and API-equivalent apart) and review findings.
+ * Pull requests are linked at Activity, so below it the answer says so instead of showing zeros.
+ */
+export async function outcomesHandler(ctx: Context): Promise<Response> {
+  const query = strictQuery(ctx.url, ["from", "to"]);
+  const range = parseRange(query, ctx.now);
+  const { access, orgId, store } = await runnerStore(ctx);
+  if (access.level < 2) return json(200, { state: "needs_activity", level: access.level, ...range });
+  const counts = answered(await store.pullRequestOutcomes(orgId, range, access.people));
+  const allowed = access.teams === null ? null : new Set(access.teams);
+  const teams = counts.by_team.filter((group) => allowed === null || allowed.has(group.key));
+  const names = await teamNames(ctx.env.DB, orgId, teams.map((group) => group.key));
+  return json(200, {
+    state: "ready",
+    level: access.level,
+    ...range,
+    totals: counts.totals,
+    // A team deleted since its people linked the PR keeps its row, unnamed.
+    by_team: teams.map(({ key, ...figures }) => ({ team_id: key, name: names.get(key) ?? null, ...figures })),
+    by_repo: counts.by_repo.map(({ key, ...figures }) => ({ repo: key, ...figures })),
+    by_harness: counts.by_harness.map(({ key, ...figures }) => ({ harness: key, ...figures })),
+  });
+}
+
 // ------------------------------------------------- team rollups (#1433)
 
 /** `recorded` (the default) or `current`. */

@@ -155,6 +155,7 @@ import {
   telemetryPersonHandler,
   telemetryQueryHandler,
   telemetryRepositoriesHandler,
+  outcomesHandler,
   telemetryRepositoryDetailHandler,
   telemetryRepositoryUsageHandler,
   telemetrySearchHandler,
@@ -658,6 +659,13 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/telemetry/repository-usage/:owner/:name",
     device: "registered",
     handle: telemetryRepositoryDetailHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/outcomes$/,
+    name: "/v1/organizations/:org_id/outcomes",
+    device: "registered",
+    handle: outcomesHandler,
   },
   {
     method: "GET",
