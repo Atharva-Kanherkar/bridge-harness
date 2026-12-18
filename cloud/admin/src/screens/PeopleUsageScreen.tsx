@@ -125,9 +125,16 @@ export function peopleColumns(harnesses: Harnesses, orgId: string): PeopleColumn
       text: personLabel,
       cell: (row) => (
         <div className="flex min-w-40 flex-col">
-          <AppLink href={`/${orgId}/people/${encodeURIComponent(row.person_id)}`} className="font-medium">
-            {personLabel(row)}
-          </AppLink>
+          <span className="flex items-center gap-2">
+            <AppLink href={`/${orgId}/people/${encodeURIComponent(row.person_id)}`} className="font-medium">
+              {personLabel(row)}
+            </AppLink>
+            {row.service ? (
+              <Badge variant="muted" title="An ingest key's identity, such as a CI pipeline. Not a managed person.">
+                Service
+              </Badge>
+            ) : null}
+          </span>
           {row.email && row.email !== personLabel(row) ? <span className="text-meta text-muted-foreground">{row.email}</span> : null}
         </div>
       ),

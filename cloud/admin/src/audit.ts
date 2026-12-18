@@ -90,6 +90,8 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   "telemetry.person_deleted": "Deleted a person's agent data",
   "telemetry.retention_run": "Removed agent data past retention",
   "telemetry.erased": "Erased all agent data",
+  "ingest_key.create": "Created an ingest key",
+  "ingest_key.revoke": "Revoked an ingest key",
 };
 
 export const AUDIT_ACTIONS = Object.keys(AUDIT_ACTION_LABELS);

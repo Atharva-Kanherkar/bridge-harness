@@ -160,6 +160,8 @@ export interface Board {
     signed_in: number;
     reporting: number;
     never_reported: number;
+    /** Events ingest keys sent that named no one Bridge could find; null for a team admin. */
+    unmatched_events?: number | null;
     people: { person_id: string; signed_in: boolean; reporting: boolean; ever_reported: boolean }[];
   } | null;
   top: {
@@ -290,6 +292,8 @@ export interface PeopleRow {
   teams: { team_id: string; name: string }[];
   signed_in: boolean;
   managed: boolean;
+  /** An ingest key's identity, such as a CI pipeline (Team Dashboard 18): never a managed person. */
+  service?: boolean;
   status: PersonStatus;
   active_days: number;
   sessions: number;
@@ -748,6 +752,27 @@ export interface SeatSummary {
   monthly_microusd: number;
   stale: number;
   unconfirmed: number;
+}
+
+/** An ingest key for OpenTelemetry from CI and machines without Bridge (Team Dashboard 18). */
+export interface IngestKey {
+  id: string;
+  label: string;
+  identity: string | null;
+  repo: string | null;
+  created_by: string;
+  created_by_name: string | null;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  accepted_events: number;
+  unmatched_events: number;
+}
+
+export interface IngestKeyInput {
+  label: string;
+  identity?: string;
+  repo?: string;
 }
 
 export interface SeatList {
@@ -1401,6 +1426,25 @@ export class Api {
   /** Each open seat's ROI verdict over the last 30 days (Team Dashboard 17). */
   seatRoi(orgId: string): Promise<SeatRoi> {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/seats/roi`);
+  }
+
+  /** Every ingest key, live and revoked, newest first. */
+  async ingestKeys(orgId: string): Promise<IngestKey[]> {
+    return (await this.request<{ keys: IngestKey[] }>("GET", `/v1/organizations/${enc(orgId)}/ingest-keys`)).keys;
+  }
+
+  /** A new key and its token, which no later answer repeats. */
+  createIngestKey(orgId: string, input: IngestKeyInput): Promise<{ key: IngestKey; token: string }> {
+    return this.request<{ key: IngestKey; token: string }>("POST", `/v1/organizations/${enc(orgId)}/ingest-keys`, input);
+  }
+
+  async revokeIngestKey(orgId: string, keyId: string): Promise<IngestKey> {
+    return (await this.request<{ key: IngestKey }>("DELETE", `/v1/organizations/${enc(orgId)}/ingest-keys/${enc(keyId)}`)).key;
+  }
+
+  /** Where OpenTelemetry exporters send, without the signal's own path. */
+  otlpBase(): string {
+    return this.urlFor("/v1/otlp").replace(/\/$/, "");
   }
 
   /** One page of the seat ledger: open, ended or all seats, newest start first. */
