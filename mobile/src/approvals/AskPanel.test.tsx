@@ -67,6 +67,17 @@ it('answers once: the buttons are off until the Mac replies, then the next one s
   await view.close()
 })
 
+it('an answered ask that is open again, as after the Mac restarts, shows again', async () => {
+  const view = await render(<AskPanel asks={[permission(1)]} online {...quiet} />)
+  await view.press('Yes, run it')
+  expect(view.text()).toBe('')
+  // The Mac stores the answer: the ask leaves the list.
+  await view.update(<AskPanel asks={[]} online {...quiet} />)
+  await view.update(<AskPanel asks={[permission(1)]} online {...quiet} />)
+  expect(view.has('Yes, run it')).toBe(true)
+  await view.close()
+})
+
 it('says when an answer did not arrive, and lets it be given again', async () => {
   const onApproval = vi.fn<() => Promise<void>>().mockRejectedValueOnce(RequestError.timeout('x')).mockResolvedValue(undefined)
   const view = await render(<AskPanel asks={[permission(1)]} online {...quiet} onApproval={onApproval} />)

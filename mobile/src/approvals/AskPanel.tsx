@@ -32,6 +32,13 @@ export function AskPanel(props: { asks: readonly ConversationItem[]; online: boo
   const { height } = useWindowDimensions()
   // Answered here, and not yet heard back from the Mac's transcript.
   const [done, setDone] = useState<ReadonlySet<number>>(new Set())
+  // Once the Mac's transcript shows an answer settled, forget it here: should
+  // the same ask be open again (a Mac that restarted), it is shown again.
+  const waiting = new Set(props.asks.map((ask) => ask.eventId))
+  if ([...done].some((eventId) => !waiting.has(eventId))) {
+    // React's way to adjust state from props: during render, before any child.
+    setDone(new Set([...done].filter((eventId) => waiting.has(eventId))))
+  }
   const open = props.asks.filter((ask) => !done.has(ask.eventId))
   const ask = open[0]
   if (!ask) {
