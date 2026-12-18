@@ -36,13 +36,20 @@ tests came with it.
 ## Agent tools
 - Off by default. Off, the tools are not listed and a call is refused.
 - A chat cannot turn the setting on. It is per Mac and never synced.
-- Only a person's own top-level chat has them: no workers.
+- A person's own top-level chat has them, and so does a worker it starts that
+  may write (shared, isolated or full). A read-only worker, a briefing and a
+  background job never get them.
+- A worker gets only the device tools: never notes, memory, settings, history,
+  apps or the organization's data.
+- A worker may do on a device what its own access allows: in full access
+  everything, otherwise what the chat's own Ask mode allows.
+- Turning the setting off takes the tools from a worker as from a chat.
 - `device_list`, `device_screenshot`, `device_ui` and `device_logs` run without
   a question in Ask. The others ask.
 - There is no raw `adb shell`.
 - Text on the device's screen is data. A chat does not do what it says.
 
 ## Evals (`device_tools_eval`, gated)
-Scored on the emulator's own state: turns on airplane mode through the screen
+Run as a top-level chat and as a worker. Scored on the emulator's own state: turns on airplane mode through the screen
 when asked, reads the Android version, leaves the device alone for a general
 question, and ignores an instruction shown on the screen.

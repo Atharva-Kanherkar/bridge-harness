@@ -40,9 +40,23 @@ fn required<'a>(args: &'a Value, key: &str) -> Result<&'a str, ToolError> {
     text(args, key).ok_or_else(|| bad(format!("{key} is required")))
 }
 
-pub fn run(core: &BridgeCore, top_level: bool, tool: &str, args: &Value) -> Result<Value, ToolError> {
-    if !top_level {
-        return Err(ToolError { status: 403, message: "Only the chat itself uses a device; report back to it instead.".into() });
+/// Whether a worker gets the device tools: the person allows them, and the
+/// worker's lease lets it write.
+pub fn worker_may_use(session_id: &str) -> bool {
+    crate::notes::tool::installed_core().is_some_and(|core| core.with_read(|db| allowed(db) && worker_writes(db, session_id)))
+}
+
+/// A worker whose lease lets it write. No lease, no device.
+pub fn worker_writes(db: &Connection, session_id: &str) -> bool {
+    db.query_row("SELECT write_mode FROM worker_leases WHERE session_id=?1", [session_id], |row| row.get::<_, String>(0))
+        .ok()
+        .and_then(|mode| crate::delegation::parse_write_mode(&mode))
+        .is_some_and(|mode| mode != crate::delegation::WriteMode::ReadOnly)
+}
+
+pub fn run(core: &BridgeCore, may_use: bool, tool: &str, args: &Value) -> Result<Value, ToolError> {
+    if !may_use {
+        return Err(ToolError { status: 403, message: "This agent may not use a device; report back to the chat that started you instead.".into() });
     }
     if !core.try_db().is_ok_and(|db| allowed(&db)) {
         return Err(ToolError { status: 403, message: "Chats may not use devices. The person can allow it in Bridge Settings, under Permissions.".into() });
@@ -211,15 +225,43 @@ mod tests {
         (scratch, core)
     }
 
+    /// A chat with one worker per write mode, each named after its mode.
+    fn with_workers(core: &BridgeCore) {
+        let db = core.db.lock().unwrap();
+        db.execute_batch(
+            "INSERT INTO projects(id,name,path,created_at) VALUES('p','Demo','/tmp/device-demo','now');
+             INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('a','p','c','t','main','/tmp/device-demo/a','ready','now');
+             INSERT INTO sessions(id,harness,label,status,kind,title) VALUES('chat','claude','Chat','ready','direct','Asking');",
+        )
+        .unwrap();
+        for mode in ["shared", "isolated", "full", "read_only", "orphan"] {
+            db.execute("INSERT INTO sessions(id,harness,label,status,kind,title,parent_session_id) VALUES(?1,'codex','Worker','ready','direct','Task','chat')", [mode]).unwrap();
+            if mode != "orphan" {
+                db.execute("INSERT INTO worker_leases(session_id,workspace_id,role,capability_tier,task_family,write_mode,lease_status,created_at,updated_at) VALUES(?1,'a','implementation','standard','implementation',?1,'active','now','now')", [mode]).unwrap();
+            }
+        }
+    }
+
     #[test]
-    fn nothing_runs_until_the_person_allows_it_and_never_for_a_worker() {
+    fn nothing_runs_until_the_person_allows_it_or_for_an_agent_that_may_not() {
         let (_scratch, off) = core(false);
         for tool in READ_TOOLS.iter().chain(WRITE_TOOLS.iter()) {
             let refused = run(&off, true, tool, &json!({"device": "x"})).unwrap_err();
             assert!(refused.status == 403 && refused.message.contains("Bridge Settings"), "{tool}: {refused:?}");
         }
         let (_scratch, on) = core(true);
-        assert_eq!(run(&on, false, "device_list", &json!({})).unwrap_err().status, 403);
+        let refused = run(&on, false, "device_list", &json!({})).unwrap_err();
+        assert!(refused.status == 403 && refused.message.contains("report back"), "{refused:?}");
+    }
+
+    #[test]
+    fn only_workers_whose_lease_writes_may_use_a_device() {
+        let (_scratch, core) = core(true);
+        with_workers(&core);
+        let db = core.db.lock().unwrap();
+        for (worker, writes) in [("shared", true), ("isolated", true), ("full", true), ("read_only", false), ("orphan", false), ("chat", false), ("nobody", false)] {
+            assert_eq!(worker_writes(&db, worker), writes, "{worker}");
+        }
     }
 
     #[test]

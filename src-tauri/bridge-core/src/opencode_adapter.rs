@@ -377,9 +377,8 @@ fn launch(
     }
     // An interactive chat gets Bridge's `bridge` server, merged into
     // whatever inline config the user already passes OpenCode.
-    let bridge_server = (matches!(kind, SessionKind::Chat)
-        && crate::mcp_apps::attaches_to(request.interactive, request.write_mode, request.read_only_sandbox, request.briefing))
-        .then(|| crate::mcp_apps::ServerLaunch::for_session(request.session_id.filter(|_| request.interactive)))
+    let bridge_server = matches!(kind, SessionKind::Chat)
+        .then(|| crate::mcp_apps::server_for(request.session_id, request.interactive, request.write_mode, request.read_only_sandbox, request.briefing))
         .flatten();
     apply_chat_config(&mut command, bridge_server.as_ref(), std::env::var("OPENCODE_CONFIG_CONTENT").ok().as_deref(), tools);
     if matches!(kind, SessionKind::Reviewer) {

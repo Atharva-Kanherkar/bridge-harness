@@ -43,6 +43,12 @@ off by default, stays on this Mac, and a chat cannot change it.
 Screenshots and screen text go to the chat's model. There is no raw `adb shell`
 tool, because it would run any command on a real phone.
 
+Workers a chat starts get the same tools when their lease lets them write
+(shared, isolated or full). Read-only workers, briefings and background jobs
+never do. A worker's `bridge` server lists only the `device_*` tools; it
+cannot reach the person's notes, memory, settings or chats. Turning the
+setting off takes the tools from every chat and worker.
+
 ## Testing against an emulator
 
 ```bash

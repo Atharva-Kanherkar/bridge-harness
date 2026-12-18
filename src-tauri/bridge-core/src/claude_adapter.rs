@@ -607,9 +607,7 @@ pub(crate) fn prepare_command(
     // An interactive chat also gets Bridge's own `bridge` server. It is a
     // local stdio process with no sign-in, so it carries none of the
     // connector handshake cost described on `sidecar_mcp_servers`.
-    let bridge_server = crate::mcp_apps::attaches_to(interactive, write_mode, read_only_sandbox, briefing)
-        .then(|| crate::mcp_apps::ServerLaunch::for_session(bridge_session_id.filter(|_| interactive)))
-        .flatten();
+    let bridge_server = crate::mcp_apps::server_for(bridge_session_id, interactive, write_mode, read_only_sandbox, briefing);
     let launch_mcp_servers = sidecar_mcp_servers(
         briefing_config.is_some() || (read_only_sandbox.is_some() && network_allowed),
         &sdk_configuration.mcp_servers,
