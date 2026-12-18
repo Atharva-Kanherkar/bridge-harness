@@ -372,9 +372,9 @@ fn open_page_app_block(page_id: String, block_id: String, app_id: String, snapsh
 }
 
 #[tauri::command(async)]
-fn get_artifact_app_connection(artifact_id: String, block_id: String, block_content_hash: String, state: State<'_, Arc<BridgeCore>>) -> impl std::future::Future<Output = Result<wire::ArtifactAppConnection, BridgeError>> {
+fn get_artifact_app_connection(artifact_id: String, block_id: String, block_content_hash: String, ask: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> impl std::future::Future<Output = Result<wire::ArtifactAppConnection, BridgeError>> {
     let core = state.inner().clone();
-    blocking("check an app block's connection", move || api::get_artifact_app_connection(&core, &wire::GetArtifactAppConnectionParams { artifact_id, block_id, block_content_hash }))
+    blocking("check an app block's connection", move || api::get_artifact_app_connection(&core, &wire::GetArtifactAppConnectionParams { artifact_id, block_id, block_content_hash, ask }))
 }
 
 #[tauri::command(async)]

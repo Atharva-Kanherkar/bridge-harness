@@ -7,6 +7,13 @@
     "artifactId": {
       "type": "string"
     },
+    "ask": {
+      "description": "List the reader's connections even when one is approved, so they can switch. Nothing changes until they approve one.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
     "blockContentHash": {
       "type": "string"
     },

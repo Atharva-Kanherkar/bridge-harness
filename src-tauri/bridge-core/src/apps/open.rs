@@ -300,7 +300,13 @@ fn remove_store_surface(db: &Db, app_id: &str) -> Result<(), BridgeError> {
 }
 
 /// `apps/close_personal_app_surface`: the pane closed. `true` when it was open.
+/// It also closes a reader's open of someone else's app block
+/// ([`super::artifact_open`]): open ids are random and never shared, and the
+/// reader's block closes the same way a page block does.
 pub fn close_surface(db: &Db, open_id: &str) -> Result<bool, BridgeError> {
+    if super::artifact_open::close(db, open_id)? {
+        return Ok(true);
+    }
     let tx = db.unchecked_transaction()?;
     tx.execute(
         "DELETE FROM personal_app_write_approvals WHERE open_id IN (SELECT open_id FROM personal_app_opens WHERE open_id=?1 AND owner='surface')",

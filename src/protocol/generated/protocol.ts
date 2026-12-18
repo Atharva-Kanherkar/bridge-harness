@@ -9171,6 +9171,7 @@ export interface ArtifactStorageList {
 
 export interface GetArtifactAppConnectionParams {
   artifactId: string;
+  ask?: boolean | null;
   blockContentHash: string;
   blockId: string;
 }

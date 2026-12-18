@@ -9,6 +9,9 @@
 //! - The block always comes from the artifact's last reading on this Mac
 //!   (`cloud_sync::shared`), never from the caller, and its fields must still
 //!   hash to its `blockContentHash`.
+//! - Approvals and opens belong to the person signed in when they were made.
+//!   Another account on this Mac finds none, and signing out (or a session
+//!   ending) removes every open and waiting write.
 //! - An approval is keyed by artifact, block and hash. An editor who changes
 //!   one character of the view, a tool or the server changes the hash, so the
 //!   old approval no longer matches and the reader is asked again.
@@ -44,6 +47,7 @@ const NOT_YOURS: &str = "That connection is not one of yours for this app's serv
 pub fn install_store(tx: &Transaction<'_>) -> Result<(), BridgeError> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS artifact_app_approvals(
+            person_id TEXT NOT NULL,
             artifact_id TEXT NOT NULL,
             block_id TEXT NOT NULL,
             content_hash TEXT NOT NULL,
@@ -52,10 +56,11 @@ pub fn install_store(tx: &Transaction<'_>) -> Result<(), BridgeError> {
             cwd TEXT,
             server TEXT NOT NULL,
             approved_at TEXT NOT NULL,
-            PRIMARY KEY (artifact_id, block_id, content_hash)
+            PRIMARY KEY (person_id, artifact_id, block_id, content_hash)
         );
         CREATE TABLE IF NOT EXISTS artifact_app_opens(
             open_id TEXT PRIMARY KEY,
+            person_id TEXT NOT NULL,
             artifact_id TEXT NOT NULL,
             block_id TEXT NOT NULL,
             content_hash TEXT NOT NULL,
@@ -78,11 +83,35 @@ pub fn install_store(tx: &Transaction<'_>) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Every open and waiting write, at daemon start. Approvals stay.
+/// Every open and waiting write, at daemon start and whenever the signed-in
+/// person changes or signs out. Approvals stay, each with its own person.
 pub fn remove_opens(db: &Db) -> Result<(), BridgeError> {
     db.execute("DELETE FROM artifact_app_write_approvals", [])?;
     db.execute("DELETE FROM artifact_app_opens", [])?;
     Ok(())
+}
+
+/// Close one reader open and any write waiting on it. `true` when it was open.
+pub fn close(db: &Db, open_id: &str) -> Result<bool, BridgeError> {
+    let tx = db.unchecked_transaction()?;
+    tx.execute("DELETE FROM artifact_app_write_approvals WHERE open_id=?1", [open_id])?;
+    let removed = tx.execute("DELETE FROM artifact_app_opens WHERE open_id=?1", [open_id])? > 0;
+    tx.commit()?;
+    Ok(removed)
+}
+
+/// Every open of one artifact, when access to it ends.
+pub fn close_artifact(db: &Db, artifact_id: &str) -> Result<(), BridgeError> {
+    db.execute("DELETE FROM artifact_app_write_approvals WHERE open_id IN (SELECT open_id FROM artifact_app_opens WHERE artifact_id=?1)", [artifact_id])?;
+    db.execute("DELETE FROM artifact_app_opens WHERE artifact_id=?1", [artifact_id])?;
+    Ok(())
+}
+
+const SIGN_IN: &str = "Sign in to Bridge to use this app";
+
+/// Who is signed in on this Mac now. Nobody signed in, nothing runs.
+fn person(db: &Db) -> Result<String, BridgeError> {
+    crate::bridge_account::stored_user(db)?.map(|user| user.id).ok_or_else(|| invalid(SIGN_IN))
 }
 
 /// Where the block comes from: the artifact's last reading on this Mac.
@@ -144,11 +173,11 @@ pub(crate) fn connected_among(candidates: Vec<Connection>, mut inventory: impl F
     candidates.into_iter().filter(|candidate| inventory(candidate).is_ok_and(|answer| answer["status"] == "connected")).collect()
 }
 
-fn approval(db: &Db, artifact_id: &str, block_id: &str, content_hash: &str) -> Result<Option<Connection>, BridgeError> {
+fn approval(db: &Db, person_id: &str, artifact_id: &str, block_id: &str, content_hash: &str) -> Result<Option<Connection>, BridgeError> {
     Ok(db
         .query_row(
-            "SELECT harness, account, cwd, server FROM artifact_app_approvals WHERE artifact_id=?1 AND block_id=?2 AND content_hash=?3",
-            params![artifact_id, block_id, content_hash],
+            "SELECT harness, account, cwd, server FROM artifact_app_approvals WHERE person_id=?1 AND artifact_id=?2 AND block_id=?3 AND content_hash=?4",
+            params![person_id, artifact_id, block_id, content_hash],
             |row| Ok(Connection { harness: row.get(0)?, account: row.get(1)?, cwd: row.get(2)?, server: row.get(3)? }),
         )
         .optional()?)
@@ -156,7 +185,7 @@ fn approval(db: &Db, artifact_id: &str, block_id: &str, content_hash: &str) -> R
 
 /// A fresh open for an approved block, replacing the block's earlier one and
 /// any write waiting on it.
-fn open(db: &Db, artifact_id: &str, block: &PublishedAppBlock, connection: &Connection) -> Result<String, BridgeError> {
+fn open(db: &Db, person_id: &str, artifact_id: &str, block: &PublishedAppBlock, connection: &Connection) -> Result<String, BridgeError> {
     let open_id = uuid::Uuid::new_v4().to_string();
     let tx = db.unchecked_transaction()?;
     tx.execute(
@@ -165,9 +194,10 @@ fn open(db: &Db, artifact_id: &str, block: &PublishedAppBlock, connection: &Conn
     )?;
     tx.execute("DELETE FROM artifact_app_opens WHERE artifact_id=?1 AND block_id=?2", params![artifact_id, block.block_id])?;
     tx.execute(
-        "INSERT INTO artifact_app_opens(open_id, artifact_id, block_id, content_hash, block, harness, account, cwd, created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        "INSERT INTO artifact_app_opens(open_id, person_id, artifact_id, block_id, content_hash, block, harness, account, cwd, created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
         params![
             open_id,
+            person_id,
             artifact_id,
             block.block_id,
             block.block_content_hash,
@@ -184,6 +214,11 @@ fn open(db: &Db, artifact_id: &str, block: &PublishedAppBlock, connection: &Conn
 
 /// `artifacts/get_artifact_app_connection`.
 ///
+/// An approval counts only while its connection is still one of the
+/// reader's connected ones (OpenCode included only while it is allowed);
+/// otherwise the reader picks again from what they have now. `ask` lists the
+/// connections even when one is approved, so the reader can switch.
+///
 /// `db` is taken only for the moment each statement needs it: asking the
 /// reader's agents which of them has the server connected takes the
 /// database lock itself (and can start a runtime), so it never runs under it.
@@ -193,12 +228,17 @@ where
     D: std::ops::Deref<Target = Db>,
 {
     let block = current(blocks, &p.artifact_id, &p.block_id, &p.block_content_hash)?;
-    let approved = approval(&*db()?, &p.artifact_id, &p.block_id, &block.block_content_hash)?;
-    if let Some(connection) = approved {
-        let open_id = open(&*db()?, &p.artifact_id, &block, &connection)?;
+    let (person_id, approved) = {
+        let db = db()?;
+        let person_id = person(&db)?;
+        let approved = approval(&db, &person_id, &p.artifact_id, &p.block_id, &block.block_content_hash)?;
+        (person_id, approved)
+    };
+    let found = connections.connected(&block.server)?;
+    if let Some(connection) = approved.filter(|connection| p.ask != Some(true) && found.contains(connection)) {
+        let open_id = open(&*db()?, &person_id, &p.artifact_id, &block, &connection)?;
         return Ok(ArtifactAppConnection::Approved { open_id, connection: wire(&connection) });
     }
-    let found = connections.connected(&block.server)?;
     if found.is_empty() {
         return Ok(ArtifactAppConnection::NotConnected { server: block.server });
     }
@@ -220,12 +260,13 @@ where
         return Err(invalid(NOT_YOURS));
     }
     let db = db()?;
+    let person_id = person(&db)?;
     db.execute(
-        "INSERT INTO artifact_app_approvals(artifact_id, block_id, content_hash, harness, account, cwd, server, approved_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
-         ON CONFLICT(artifact_id, block_id, content_hash) DO UPDATE SET harness=excluded.harness, account=excluded.account, cwd=excluded.cwd, server=excluded.server, approved_at=excluded.approved_at",
-        params![p.artifact_id, p.block_id, block.block_content_hash, chosen.harness, chosen.account, chosen.cwd, chosen.server, Utc::now().to_rfc3339()],
+        "INSERT INTO artifact_app_approvals(person_id, artifact_id, block_id, content_hash, harness, account, cwd, server, approved_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
+         ON CONFLICT(person_id, artifact_id, block_id, content_hash) DO UPDATE SET harness=excluded.harness, account=excluded.account, cwd=excluded.cwd, server=excluded.server, approved_at=excluded.approved_at",
+        params![person_id, p.artifact_id, p.block_id, block.block_content_hash, chosen.harness, chosen.account, chosen.cwd, chosen.server, Utc::now().to_rfc3339()],
     )?;
-    let open_id = open(&db, &p.artifact_id, &block, &chosen)?;
+    let open_id = open(&db, &person_id, &p.artifact_id, &block, &chosen)?;
     Ok(ApproveArtifactAppConnectionResult { open_id, connection: wire(&chosen) })
 }
 
@@ -235,12 +276,14 @@ struct Opened {
     connection: Connection,
 }
 
-/// The open, its block re-verified and still approved through the same connection.
+/// The open, made by whoever is signed in now, its block re-verified and
+/// still approved by them through the same connection.
 fn load(db: &Db, open_id: &str, content_hash: &str) -> Result<Opened, BridgeError> {
+    let person_id = person(db)?;
     let row: Option<(String, String, String, String, Option<String>, Option<String>)> = db
         .query_row(
-            "SELECT artifact_id, block_id, block, harness, account, cwd FROM artifact_app_opens WHERE open_id=?1 AND content_hash=?2",
-            params![open_id, content_hash],
+            "SELECT artifact_id, block_id, block, harness, account, cwd FROM artifact_app_opens WHERE open_id=?1 AND content_hash=?2 AND person_id=?3",
+            params![open_id, content_hash, person_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
         )
         .optional()?;
@@ -250,7 +293,7 @@ fn load(db: &Db, open_id: &str, content_hash: &str) -> Result<Opened, BridgeErro
         return Err(invalid(CHANGED));
     }
     let connection = Connection { harness, account, cwd, server: block.server.clone() };
-    if approval(db, &artifact_id, &block_id, content_hash)?.as_ref() != Some(&connection) {
+    if approval(db, &person_id, &artifact_id, &block_id, content_hash)?.as_ref() != Some(&connection) {
         return Err(invalid("This app is no longer approved here"));
     }
     Ok(Opened { artifact_id, block, connection })

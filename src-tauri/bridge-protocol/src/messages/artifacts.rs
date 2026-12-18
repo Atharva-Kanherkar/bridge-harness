@@ -1120,6 +1120,10 @@ pub struct GetArtifactAppConnectionParams {
     pub artifact_id: String,
     pub block_id: String,
     pub block_content_hash: String,
+    /// List the reader's connections even when one is approved, so they can
+    /// switch. Nothing changes until they approve one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<bool>,
 }
 
 /// `approved`: the reader agreed to this exact block through `connection`;
