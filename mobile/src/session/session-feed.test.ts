@@ -224,6 +224,9 @@ describe('sending', () => {
     expect(feed.getSnapshot().sent[0]?.images).toEqual(['data:image/png;base64,aGk='])
     await sending
     expect(chats.submitted).toEqual([{ sessionId: 's1', text: '', attachments: 1 }])
+    await vi.advanceTimersByTimeAsync(5000)
+    const shown = JSON.stringify(feed.getSnapshot())
+    expect(shown).toContain('data:image/png;base64,aGk=')
   })
 
   it('a refusal takes the message back and throws', async () => {
