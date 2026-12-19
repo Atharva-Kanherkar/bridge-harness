@@ -788,6 +788,7 @@ keeps the default.
 | `RL_AUTH` | bridge-pages | IP (IPv6 by /64) | 30 a minute |
 | `RL_PUBLIC_MISS` | bridge-pages | IP, cache misses only | 120 a minute |
 | `RL_REPORT` | bridge-pages | IP and artifact | 5 a minute |
+| `RL_PRIVATE_RECHECK` | bridge-pages | person, only when there is no valid ticket | 120 a minute |
 
 These are Workers Rate Limiting bindings. They are approximate, counted per
 Cloudflare machine, and they lag. Measured on staging in December 2026:
@@ -796,6 +797,12 @@ Cloudflare machine, and they lag. Measured on staging in December 2026:
 - At 120 a minute, a flood of 1,000 requests in 3.8 s was first refused
   somewhere between request 377 and 777.
 - Steady traffic at 300 a minute never tripped it.
+
+`RL_PRIVATE_RECHECK` exists because of a staging load run. One signed-in
+client that dropped its ticket sent 100 private requests a second, each
+running the full D1 check of about 4 queries. Staging D1 answered `D1 DB is
+overloaded`, and 15% of requests failed. That database also serves sync and
+telemetry.
 
 So treat the limits as speed bumps. For a hard ceiling on a hostile IP, add a
 WAF rate-limiting rule on the zone. The database quotas above are exact and
@@ -888,11 +895,22 @@ node scripts/cloud-load.mjs private --url ... --artifact <art_id> --cookie-file 
 ```
 
 The script refuses any host without a `staging` label, and always refuses
-production. Half the public requests use the clean URL and must be over 99%
-`HIT`. The other half carry random `utm_source`, `fbclid` and `ref` query
-strings. The Worker answers those with one 301 to the bare path (R2), and
-from a single client they turn to 429 once `RL_PUBLIC_MISS` catches up. With
-Cloudflare credentials, the script also reads the window's Worker CPU
+production. `--mix` picks the traffic.
+
+- **`clean`** sends only the bare URL: the viral case. It must be over 99%
+  `HIT`.
+- **`both`** sends half the requests with random `utm_source`, `fbclid` and
+  `ref` query strings.
+  - The Worker answers those with one 301 to the bare path (R2). From a
+    single client they turn to 429 once `RL_PUBLIC_MISS` catches up.
+  - That limit also catches the same client's clean requests when the
+    30-second cache entry expires. The refill is a miss, so it meets the
+    client's own exhausted limit and gets a 429 (never cached) until the
+    window passes. Other readers refill the entry normally, because the
+    limit is per IP.
+  - So in `both`, a clean request passes when it is a `HIT` or that 429.
+
+With Cloudflare credentials, the script also reads the window's Worker CPU
 quantiles, Durable Object requests and D1 reads from GraphQL.
 
 ## Out of scope for the epic

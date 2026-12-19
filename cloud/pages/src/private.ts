@@ -19,6 +19,7 @@ import {
   type CommentScope,
 } from "../../src/page-comments";
 import { BODY_BYTES as STORAGE_BODY_BYTES, deleteStorage, readStorage, writeStorage, type StorageAnswer, type StorageCaller } from "../../src/page-storage";
+import { rateLimit } from "../../src/rate-limit";
 import { readJson } from "../../src/validate";
 import { readSession, sameOrigin, signInPath } from "./auth";
 import type { PagesEnv } from "./env";
@@ -195,6 +196,8 @@ export async function authorize(env: PagesEnv, request: Request, session: WebSes
 
 /** The full check on the primary, then a fresh ticket. Epochs are read before the role, so a change in between fails the next ticket check. */
 async function recheck(env: PagesEnv, session: WebSession, artifactId: string): Promise<Allowed | Refused> {
+  // Several D1 queries follow; a client that drops its ticket meets this first.
+  await rateLimit(env.RL_PRIVATE_RECHECK, "RL_PRIVATE_RECHECK", `person:${session.personId}`);
   const db = primary(env);
   const person = await db.prepare("SELECT authz_epoch FROM persons WHERE id = ?1").bind(session.personId).first<{ authz_epoch: number }>();
   if (!person || (await sessionRevoked(db, session.sid))) return { ok: false, reason: "signed_out", canRequest: false };

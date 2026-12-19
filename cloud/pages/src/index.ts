@@ -1,5 +1,6 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { PagesEnv } from "./env";
+import { HttpError } from "../../src/http";
 import { DATA_CSP, SECURITY_HEADERS, logRequest } from "./http";
 import { authRoute } from "./auth";
 import { apiRoute, inviteRoute, markerResponse, privateRoute } from "./private";
@@ -59,6 +60,11 @@ export class PublicPages extends WorkerEntrypoint<PagesEnv> {
     try {
       response = await this.route(request, url, parts);
     } catch (error) {
+      if (error instanceof HttpError && error.code === "rate_limited") {
+        response = tooMany("RL_PRIVATE_RECHECK");
+        logRequest({ method: request.method, route: routeName(parts), status: response.status, ms: Date.now() - started });
+        return response;
+      }
       console.log(JSON.stringify({ event: "error", route: routeName(parts), error: error instanceof Error ? error.name : typeof error }));
       response = new Response("Something went wrong", { status: 500, headers: { ...SECURITY_HEADERS, "cache-control": "no-store", "content-security-policy": DATA_CSP } });
     }

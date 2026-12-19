@@ -6,6 +6,7 @@ export interface PagesEnv {
   RL_AUTH?: RateLimit;
   RL_PUBLIC_MISS?: RateLimit;
   RL_REPORT?: RateLimit;
+  RL_PRIVATE_RECHECK?: RateLimit;
   /** Artifact usage events (A12, `src/artifact-events.ts`). Unset, nothing is written. */
   ARTIFACTS_AE?: AnalyticsEngineDataset;
   /** The environment name on each event: `dev`, `staging` or `production`. */

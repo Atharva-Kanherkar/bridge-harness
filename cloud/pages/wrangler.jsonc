@@ -34,7 +34,8 @@
   "ratelimits": [
     { "name": "RL_AUTH", "namespace_id": "9211", "simple": { "limit": 100000, "period": 60 } },
     { "name": "RL_PUBLIC_MISS", "namespace_id": "9212", "simple": { "limit": 100000, "period": 60 } },
-    { "name": "RL_REPORT", "namespace_id": "9213", "simple": { "limit": 100000, "period": 60 } }
+    { "name": "RL_REPORT", "namespace_id": "9213", "simple": { "limit": 100000, "period": 60 } },
+    { "name": "RL_PRIVATE_RECHECK", "namespace_id": "9214", "simple": { "limit": 100000, "period": 60 } }
   ],
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PurgeQueue"] }],
   "env": {
@@ -52,7 +53,8 @@
       "ratelimits": [
         { "name": "RL_AUTH", "namespace_id": "1211", "simple": { "limit": 30, "period": 60 } },
         { "name": "RL_PUBLIC_MISS", "namespace_id": "1212", "simple": { "limit": 120, "period": 60 } },
-        { "name": "RL_REPORT", "namespace_id": "1213", "simple": { "limit": 5, "period": 60 } }
+        { "name": "RL_REPORT", "namespace_id": "1213", "simple": { "limit": 5, "period": 60 } },
+        { "name": "RL_PRIVATE_RECHECK", "namespace_id": "1214", "simple": { "limit": 120, "period": 60 } }
       ],
       "r2_buckets": [{ "binding": "PAGES_BUCKET", "bucket_name": "bridge-pages-staging" }],
       // PAGE_ROOM: bridge-cloud's page rooms, for comments on /a/ (A8).
@@ -78,7 +80,8 @@
       "ratelimits": [
         { "name": "RL_AUTH", "namespace_id": "2211", "simple": { "limit": 30, "period": 60 } },
         { "name": "RL_PUBLIC_MISS", "namespace_id": "2212", "simple": { "limit": 120, "period": 60 } },
-        { "name": "RL_REPORT", "namespace_id": "2213", "simple": { "limit": 5, "period": 60 } }
+        { "name": "RL_REPORT", "namespace_id": "2213", "simple": { "limit": 5, "period": 60 } },
+        { "name": "RL_PRIVATE_RECHECK", "namespace_id": "2214", "simple": { "limit": 120, "period": 60 } }
       ],
       "r2_buckets": [{ "binding": "PAGES_BUCKET", "bucket_name": "bridge-pages-production" }],
       // PAGE_ROOM: bridge-cloud's page rooms, for comments on /a/ (A8).
