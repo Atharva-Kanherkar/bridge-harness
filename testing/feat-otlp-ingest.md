@@ -289,3 +289,12 @@ Changes made during implementation, each covered by a test:
 - **Unmatched once across a busy retry.** A 503 records what was stored but
   not the unmatched records: the exporter sends them again and they count
   then, instead of twice.
+- **Cloudflare's store overload is a retry, not a 500.** On real Cloudflare
+  (staging preview Worker), 100 senders at once into one organization made
+  Cloudflare refuse calls to its store with "Durable Object is overloaded".
+  That surfaced as `500 internal`, which OTLP exporters do not retry, so 16%
+  to 74% of a 100,000-record flood was lost. Both ingest routes now answer
+  `503 telemetry_busy` + `Retry-After: 5`, recording what earlier calls of
+  the request stored (as for the store's own busy answer), and every other
+  route answers `503 busy` + `Retry-After: 5`. The same flood then stored
+  all 100,000 records exactly once.

@@ -1,6 +1,6 @@
 import { toHex } from "../bytes";
 import { telemetrySources } from "../directory";
-import { HttpError, unauthorized } from "../http";
+import { HttpError, OVERLOADED_RETRY_S, storeOverloaded, telemetryBusy, unauthorized } from "../http";
 import { authenticateIngestKey, recordKeyUse, serviceId, type IngestKey } from "../ingest-keys";
 import { INLINE_TEXT_BYTES, type TelemetryEvent } from "../org-telemetry";
 import { effectiveTelemetry, publicPolicy, type TelemetryLevel } from "../policy";
@@ -257,22 +257,29 @@ export async function otlpLogsHandler(ctx: PublicContext): Promise<Response> {
   }
   let accepted = 0;
   const store = ctx.env.ORG_TELEMETRY.get(ctx.env.ORG_TELEMETRY.idFromName(key.orgId));
+  // The retry sends the unmatched records again and counts them then; what earlier calls stored is a duplicate then.
+  const busy = async (retryAfterS: number) => {
+    await recordKeyUse(db, key.id, new Date(ctx.now).toISOString(), accepted, 0);
+    return telemetryBusy(retryAfterS);
+  };
   for (const call of storeCalls(pieces)) {
-    const result = await store.ingestMany(
-      call.map(({ subject, events }) => ({
-        source: { orgId: key.orgId, personId: subject.personId, deviceId: `otlp:${key.id}`, teamIds: subject.teamIds, level: subject.level },
-        events,
-      })),
-    );
+    let result: Awaited<ReturnType<typeof store.ingestMany>>;
+    try {
+      result = await store.ingestMany(
+        call.map(({ subject, events }) => ({
+          source: { orgId: key.orgId, personId: subject.personId, deviceId: `otlp:${key.id}`, teamIds: subject.teamIds, level: subject.level },
+          events,
+        })),
+      );
+    } catch (error) {
+      if (storeOverloaded(error)) throw await busy(OVERLOADED_RETRY_S);
+      throw error;
+    }
     if ("refused" in result) throw new Error("an organization's telemetry store refused its own organization");
     result.accepted.forEach((stored, index) => {
       if (call[index]?.counted) accepted += stored;
     });
-    if (result.busy !== null) {
-      // The retry sends the unmatched records again and counts them then; what earlier calls stored is a duplicate then.
-      await recordKeyUse(db, key.id, new Date(ctx.now).toISOString(), accepted, 0);
-      throw new HttpError(503, "telemetry_busy", undefined, { "retry-after": String(result.busy.retry_after_s) });
-    }
+    if (result.busy !== null) throw await busy(result.busy.retry_after_s);
   }
   await recordKeyUse(db, key.id, new Date(ctx.now).toISOString(), accepted, unmatched);
   return exportResponse("logs", encoding, tally.total, tally.total > 0 ? `not stored: ${tally.message}` : "");

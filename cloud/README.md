@@ -367,6 +367,7 @@ text fields are printable and not blank.
 | `409 telemetry_off` | The caller's effective level is Off: the device stops sending |
 | `503 telemetry_content_unavailable` | A body over 2 KB survived the filter and `TELEMETRY_CONTENT_KEY` is not set. Nothing is stored; the device retries later |
 | `503 telemetry_busy` + `Retry-After` | The organization's store has more events waiting than it can take before the Mac's 30 s timeout (10,000). Nothing is stored; the device sends the same batch after `Retry-After` seconds (5 to 60) |
+| `503 telemetry_busy` + `Retry-After: 5` | Cloudflare turned the call to the store away because its queue was too long ("Durable Object is overloaded"). Same handling. OTLP ingest answers the same, and any other route answers `503 busy` + `Retry-After: 5` for it instead of `500 internal` |
 
 **Store.** Tables `events`, `rollup_daily`, `rollup_team_daily`,
 `rollup_hourly`, `rollup_hourly_presence`, `rollup_tool_daily`,

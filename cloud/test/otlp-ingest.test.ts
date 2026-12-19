@@ -10,7 +10,7 @@ import { decodeLogs, type LogRecord } from "../src/otlp/decode";
 import { mapRecord } from "../src/otlp/map";
 import { telemetrySource, telemetrySources } from "../src/directory";
 import { otlpLogsHandler, sessionStarts, storeCalls } from "../src/otlp/route";
-import { call, callJson, FakeWorkOS, makeKey, type SigningKey } from "./helpers";
+import { call, callJson, FakeWorkOS, makeKey, overloadStore, type SigningKey } from "./helpers";
 import codexExec from "./fixtures/otlp/codex-exec-0.172.0.json";
 import { gzip, logsJson, logsProtobuf, metricsProtobuf, type Json, type RecordSpec } from "./otlp-encode";
 import { join, manage, orgFixture, type Org, type Person } from "./org-fixture";
@@ -313,6 +313,43 @@ describe("POST /v1/otlp/v1/logs", () => {
     expect((await sendJson(box.token, request)).status).toBe(200);
     const counts = await env.DB.prepare("SELECT accepted_events, unmatched_events FROM ingest_keys WHERE id = ?1").bind(box.id).first();
     expect(counts).toEqual({ accepted_events: 1, unmatched_events: 1 });
+  });
+
+  it("answers 503 telemetry_busy when Cloudflare turns the store away mid-request, and counts each record once over the retry", async () => {
+    const org = await organization();
+    await setLevel(org, 2);
+    await manage(org.member, org.id);
+    await setEmail(org.member, "dev@example.com");
+    const box = await newKey(org, { label: "Linux box" });
+    // 600 turns: a first store call of 500 that lands, then one Cloudflare turns away.
+    const request = claude(Array.from({ length: 600 }, (_, index) => ({ ...API_REQUEST, attributes: { ...API_REQUEST.attributes, call: String(index) } })), {}, 30);
+    const restore = await overloadStore(storeOf(org.id), "ingestMany", 1);
+    try {
+      const response = await sendJson(box.token, request);
+      expect([response.status, response.headers.get("retry-after"), await response.json()]).toEqual([503, "5", { error: "telemetry_busy" }]);
+    } finally {
+      restore();
+    }
+    const counted = () => env.DB.prepare("SELECT accepted_events, unmatched_events FROM ingest_keys WHERE id = ?1").bind(box.id).first();
+    expect(await counted()).toEqual({ accepted_events: 500, unmatched_events: 0 });
+    expect((await sendJson(box.token, request)).status).toBe(200);
+    expect(await counted()).toEqual({ accepted_events: 600, unmatched_events: 0 });
+    expect(await rows(org.id, "SELECT kind, COUNT(*) AS n FROM events GROUP BY kind ORDER BY kind")).toEqual([
+      { kind: "session.started", n: 1 },
+      { kind: "turn.usage", n: 600 },
+    ]);
+  });
+
+  it("answers any other route 503 busy with Retry-After, not 500, while Cloudflare turns the store away", async () => {
+    const org = await organization();
+    await setLevel(org, 2);
+    const restore = await overloadStore(storeOf(org.id), "roster");
+    try {
+      const response = await call(`/v1/organizations/${org.id}/telemetry/people`, { token: org.owner.token, device: org.owner.device });
+      expect([response.status, response.headers.get("retry-after"), await response.json()]).toEqual([503, "5", { error: "busy" }]);
+    } finally {
+      restore();
+    }
   });
 
   it("puts Claude Code cost in API-equivalent or Billed as the key says its people pay", async () => {
