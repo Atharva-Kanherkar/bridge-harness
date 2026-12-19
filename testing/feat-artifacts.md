@@ -2041,6 +2041,93 @@ Part 3 is the optional preview image for public links.
 - Actioning a report takes the artifact down and resolves sibling reports.
 - Console screenshots, dark and light.
 
+### A11 ships in four parts
+
+1. Org admin API: catalog, unpublish, takedown, clear, delete, org reports
+   (this part).
+2. Console: an Artifacts screen (catalog and reports tabs) and retention in
+   Policy; the takedown banner in Bridge's Share dialog.
+3. Retention policy and the hourly GC cron (`cloud/src/gc.ts`,
+   `PageRoom.destroy()`).
+4. Offboarding: transfer managed people's shared artifacts; never touch a
+   guest's.
+
+### A11 part 1 plan (locked before code)
+
+- New module `cloud/src/org-artifacts.ts`, with routes under
+  `/v1/organizations/:org_id/`.
+- **Who may call.**
+  - Lists use `requireOrgAdminView`. Anyone who is not an org owner or org
+    admin gets 404, the same as the audit log.
+  - Mutations answer 404 to a non-member and `403 role_required` to a member
+    who is not an admin.
+  - Every audit row's detail carries `actor_role: "org_admin_override"`.
+- **`GET artifacts`**: the organization's live artifacts (`org_id = :org_id`,
+  `deleted_at IS NULL`). It never lists a guest's personal artifact
+  (`org_id IS NULL`).
+  - Keyset paging on `(updated_at DESC, id DESC)` with an `after` cursor.
+    `limit` defaults to 50, maximum 100.
+  - Filters: `visibility` (`private | shared | organization | public`),
+    `has_public_link`, `takedown` (`active | none`), `owner_id`, and `q`
+    (title substring, at most 100 characters, `LIKE` with escaping).
+  - Visibility is derived:
+    - `public` when a public link is on;
+    - else `organization` for an org owner or an organization grant;
+    - else `shared` for a team owner, any grant, or an open invite;
+    - else `private`.
+  - Metadata only: no token, no link URL, no content.
+- **`POST artifacts/:id/unpublish`**: clears the current version and the
+  public link, bumps `grant_epoch`, writes `artifact.unpublish` and purges.
+  The owner may publish again.
+- **`POST artifacts/:id/takedown { reason }`**: reason 1 to 500 characters
+  after trimming. It reuses `takedownArtifact`, which now also clears the
+  public link fields (A12 part 3's operator path changes the same way).
+  Taking down an artifact that is already down answers 409
+  `already_taken_down`.
+- **`POST artifacts/:id/takedown:clear`**: clears the three takedown fields,
+  bumps `grant_epoch` and writes `artifact.takedown_clear`. It does not bring
+  the old link back. 409 `not_taken_down` when there is nothing to clear.
+- **`DELETE artifacts/:id`**: soft delete, the same as the owner's delete
+  (link cleared, epoch bumped, usage decremented, purge, live recheck,
+  versions released from the room). Audit `artifact.delete` with the
+  override role.
+- **`GET artifact-reports?status=open|dismissed|actioned&after=`**: org
+  reports, newest first, keyset paged.
+- **`POST artifact-reports/:id/resolve { action, reason }`**: `dismiss`, or
+  `takedown` with a required reason. Takedown reuses the helper and marks
+  every open report on that artifact `actioned`, recording `resolved_by` and
+  `resolved_at`.
+- An artifact from another organization, or a report from another
+  organization, answers 404.
+
+### A11 part 1 test plan (locked before code)
+
+`cloud/test/org-artifacts.test.ts`:
+- Access:
+  - a member who is not an admin gets 404 on the lists and 403 on a
+    mutation;
+  - a stranger gets 404;
+  - an org admin and an org owner both pass.
+- The list:
+  - holds the org's artifacts and never a guest's personal one;
+  - pages through 7 artifacts with `limit=3` with no repeats, in
+    `updated_at DESC` order;
+  - each filter narrows as expected, and `q` treats `%` and `_` literally;
+  - no response carries `pub_` or a token.
+- Unpublish clears the link and the current version, the owner can publish
+  again, and the audit row has the override role.
+- Takedown:
+  - an empty or 501-character reason gives 400;
+  - a good one sets the fields, clears the link, and makes the owner's
+    publish answer 403 `takedown_active`;
+  - a second takedown gives 409;
+  - clear restores publishing, but not the link;
+  - a clear with nothing to clear gives 409.
+- Delete soft-deletes, decrements usage, and the artifact leaves the list.
+- Reports: list by status, paged; dismiss; takedown resolves every open
+  report on the artifact; a report from another org gives 404.
+- An artifact of another organization gives 404 on every mutation.
+
 ## A12: quotas, abuse, cost (#1468)
 
 - Parallel uploads or publishes at `max_artifacts`, `max_total_bytes` or the
