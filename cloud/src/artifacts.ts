@@ -22,6 +22,7 @@ import type { Context } from "./routes";
 import { enqueuePurge, openPublicToken } from "./artifact-tokens";
 import { publicPolicy, type PublicPolicy } from "./policy";
 import { queryInt, readBody, readJson, strictObject, strictQuery } from "./validate";
+import { currentUsage, ensureUsageRow, QuotaExceededError, releaseOwnerBytes, reserveOwnerBytes, resolveOwnerQuota } from "./quotas";
 
 /**
  * Published artifacts and their versions (A2). A version is a deterministic
@@ -477,7 +478,12 @@ export async function ensureArtifactHandler(ctx: Context): Promise<Response> {
   // The unique live-per-page index settles a race: the loser's insert is skipped.
   // A new link shares the latest version: an edit reaches it without another
   // Publish. Pinning a version, or turning it off, freezes the link.
+  // The quota is one conditional UPDATE in the same batch: a new artifact the
+  // owner has no slot for is deleted again before the batch commits, so a
+  // parallel burst never leaves more artifacts than the limit.
+  const quota = await resolveOwnerQuota(db, page.owner_id);
   const results = await db.batch([
+    ensureUsageRow(db, page.owner_id, at),
     db
       .prepare(
         `INSERT INTO artifacts (id, page_id, owner_id, org_id, created_by, created_at, updated_at, share_latest)
@@ -486,11 +492,11 @@ export async function ensureArtifactHandler(ctx: Context): Promise<Response> {
       .bind(id, pageId, page.owner_id, page.org_id, ctx.caller.personId, at),
     db
       .prepare(
-        `INSERT INTO owner_usage (owner_id, artifact_count, updated_at)
-         SELECT ?1, 1, ?2 WHERE EXISTS (SELECT 1 FROM artifacts WHERE id = ?3)
-         ON CONFLICT (owner_id) DO UPDATE SET artifact_count = artifact_count + 1, updated_at = ?2`,
+        `UPDATE owner_usage SET artifact_count = artifact_count + 1, updated_at = ?2
+         WHERE owner_id = ?1 AND artifact_count + 1 <= ?4 AND EXISTS (SELECT 1 FROM artifacts WHERE id = ?3)`,
       )
-      .bind(page.owner_id, at, id),
+      .bind(page.owner_id, at, id, quota.maxArtifacts),
+    db.prepare("DELETE FROM artifacts WHERE id = ?1 AND changes() = 0").bind(id),
     db
       .prepare(
         `INSERT INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
@@ -498,7 +504,12 @@ export async function ensureArtifactHandler(ctx: Context): Promise<Response> {
       )
       .bind(newAuditId(), created.org_id, ctx.caller.personId, ctx.deviceId, id, JSON.stringify({ page_id: pageId }), at),
   ]);
-  const winner = (results[0]?.meta.changes ?? 0) > 0
+  const inserted = (results[1]?.meta.changes ?? 0) > 0;
+  if (inserted && (results[2]?.meta.changes ?? 0) === 0) {
+    const used = await currentUsage(db, page.owner_id);
+    throw new QuotaExceededError("artifacts", quota.maxArtifacts, used.artifacts, quota.personal);
+  }
+  const winner = inserted
     ? id
     : (await db.prepare("SELECT id FROM artifacts WHERE page_id = ? AND deleted_at IS NULL").bind(pageId).first<{ id: string }>())?.id;
   if (!winner) throw notFound();
@@ -666,25 +677,35 @@ export async function putVersionHandler(ctx: Context): Promise<Response> {
   }
   const prefix = artifactPrefix(artifactId);
   const key = versionKey(artifactId, hash);
-  await ctx.env.PAGES_BUCKET.put(key, bytes, {
-    sha256: hash,
-    httpMetadata: { contentType: "application/json" },
-    customMetadata: { title, summary },
-  });
-  const recorded = await room(ctx.env, artifact.page_id).recordVersion(artifact.owner_id, prefix, {
-    hash,
-    roomSeq,
-    r2Key: key,
-    sizeBytes: bytes.byteLength,
-    name,
-    authorPersonId: ctx.caller.personId,
-    actor,
-    createdAt: iso(ctx.now),
-    images,
-  });
+  const at = iso(ctx.now);
+  // Reserved before anything reaches R2; given back when the version already
+  // existed or could not be recorded.
+  await reserveOwnerBytes(db, artifact.owner_id, "bundle_bytes", bytes.byteLength, at);
+  let recorded: { created: boolean; version: VersionRow } | null;
+  try {
+    await ctx.env.PAGES_BUCKET.put(key, bytes, {
+      sha256: hash,
+      httpMetadata: { contentType: "application/json" },
+      customMetadata: { title, summary },
+    });
+    recorded = await room(ctx.env, artifact.page_id).recordVersion(artifact.owner_id, prefix, {
+      hash,
+      roomSeq,
+      r2Key: key,
+      sizeBytes: bytes.byteLength,
+      name,
+      authorPersonId: ctx.caller.personId,
+      actor,
+      createdAt: at,
+      images,
+    });
+  } catch (error) {
+    await releaseOwnerBytes(db, artifact.owner_id, "bundle_bytes", bytes.byteLength, at);
+    throw error;
+  }
+  if (!recorded?.created) await releaseOwnerBytes(db, artifact.owner_id, "bundle_bytes", bytes.byteLength, at);
   if (!recorded) throw notFound();
   if (recorded.created) {
-    const at = iso(ctx.now);
     await db.batch([
       db.prepare("DELETE FROM r2_gc_queue WHERE r2_key = ?1").bind(key),
       ...images.map((sha) =>
@@ -695,12 +716,6 @@ export async function putVersionHandler(ctx: Context): Promise<Response> {
           )
           .bind(artifactId, sha, artifact.owner_id),
       ),
-      db
-        .prepare(
-          `INSERT INTO owner_usage (owner_id, bundle_bytes, updated_at) VALUES (?1, ?2, ?3)
-           ON CONFLICT (owner_id) DO UPDATE SET bundle_bytes = bundle_bytes + ?2, updated_at = ?3`,
-        )
-        .bind(artifact.owner_id, bytes.byteLength, at),
     ]);
   }
   return json(recorded.created ? 201 : 200, { created: recorded.created, version: versionView(recorded.version, artifact) });

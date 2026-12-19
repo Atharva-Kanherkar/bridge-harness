@@ -31,6 +31,7 @@ use crate::BridgeError;
 const NOT_SET_UP: &str = "Bridge Cloud is not set up in this version of Bridge, so pages cannot be published.";
 const SIGN_IN: &str = "Sign in to Bridge to publish and share pages.";
 const NO_IMAGES: &str = "This Bridge Cloud cannot store images yet, so a page with images cannot be published.";
+const STORAGE_FULL: &str = "Storage for shared pages is full. Delete shared pages or old versions to make room.";
 const IN_USE: &str = "The version the link shows, or a pinned one, cannot be deleted. Publish or restore another version first.";
 
 pub(super) fn invalid(message: impl Into<String>) -> ArtifactError {
@@ -41,6 +42,29 @@ pub(super) fn call_error(error: CallError) -> ArtifactError {
     match PassError::from(error) {
         PassError::PersonChanged => invalid("Someone else signed in to Bridge, so nothing was changed."),
         other => invalid(other.message()),
+    }
+}
+
+/// A `quota_exceeded` refusal in the protocol's terms.
+fn quota_refused(refusal: &Refusal) -> ArtifactError {
+    let Some(numbers) = &refusal.quota else { return invalid(STORAGE_FULL) };
+    let resource = match numbers.resource.as_str() {
+        "artifacts" => wire::ArtifactQuotaResource::Artifacts,
+        "total_bytes" => wire::ArtifactQuotaResource::TotalBytes,
+        "pending_uploads" => wire::ArtifactQuotaResource::PendingUploads,
+        "versions_per_artifact" => wire::ArtifactQuotaResource::VersionsPerArtifact,
+        "asset_bytes" => wire::ArtifactQuotaResource::AssetBytes,
+        _ => return invalid(STORAGE_FULL),
+    };
+    ArtifactError::QuotaExceeded { resource, limit: numbers.limit, used: numbers.used }
+}
+
+/// An image upload refused for a quota: the sync path keeps only the status.
+pub(super) fn image_error(error: CallError) -> ArtifactError {
+    match error {
+        CallError::Rejected(402) => invalid(STORAGE_FULL),
+        CallError::Server(429) => invalid("Too many images are still uploading. Wait a few minutes and try again."),
+        other => call_error(other),
     }
 }
 
@@ -57,6 +81,7 @@ pub(crate) fn refused(refusal: &Refusal, current_rev: u64) -> ArtifactError {
         (409, "already_has_access") => invalid("You can already open this page."),
         (409, "artifact_changed") => invalid("This page's sharing changed while you were editing it, so nothing was changed. Look again and retry."),
         (409, "share_limit") => invalid("This page has as many people and open invites as it can hold. Remove some first."),
+        (402 | 429, "quota_exceeded") => quota_refused(refusal),
         (429, "rate_limited") => invalid("Too many invites or requests in the last hour. Try again later."),
         (503, "artifacts_unavailable") => invalid("This Bridge Cloud cannot make share links yet."),
         (400, code) => invalid(format!("Bridge Cloud did not accept this change ({code}).")),
@@ -426,7 +451,7 @@ fn put_version(
 ) -> Result<wire::PublishArtifactResult> {
     let page_id = artifact.page_id.clone();
     for image in &bundle.images {
-        if !page_sync::upload_image(&mut cloud.session, &page_id, &image.sha256, &image.mime, image.bytes.clone()).map_err(call_error)? {
+        if !page_sync::upload_image(&mut cloud.session, &page_id, &image.sha256, &image.mime, image.bytes.clone()).map_err(image_error)? {
             return Err(invalid(NO_IMAGES));
         }
     }
@@ -819,6 +844,21 @@ mod tests {
     #[test]
     fn refusals_keep_their_protocol_codes() {
         let refusal = |status, code: &str| Refusal::new(status, code);
+        let full = Refusal::from_body(
+            402,
+            None,
+            Some(json!({"error": "quota_exceeded", "resource": "total_bytes", "limit": 100, "used": 90, "message": "ignored"})),
+        );
+        assert!(matches!(
+            refused(&full, 0),
+            ArtifactError::QuotaExceeded { resource: wire::ArtifactQuotaResource::TotalBytes, limit: 100, used: 90 }
+        ));
+        let pending = Refusal::from_body(429, None, Some(json!({"error": "quota_exceeded", "resource": "pending_uploads", "limit": 50, "used": 50})));
+        assert!(matches!(refused(&pending, 0), ArtifactError::QuotaExceeded { resource: wire::ArtifactQuotaResource::PendingUploads, .. }));
+        let odd = Refusal::from_body(402, None, Some(json!({"error": "quota_exceeded", "resource": "<b>bad</b>", "limit": 1, "used": 1})));
+        assert_eq!(odd.quota, None);
+        assert!(refused(&odd, 0).to_string().contains("Storage for shared pages is full"));
+        assert!(image_error(CallError::Rejected(402)).to_string().contains("Storage for shared pages is full"));
         assert!(matches!(refused(&refusal(403, "takedown_active"), 0), ArtifactError::TakedownActive { .. }));
         assert!(matches!(refused(&refusal(403, "policy_collections_allowed"), 0), ArtifactError::PolicyRefused { reason } if reason == "policy_collections_allowed"));
         assert!(matches!(refused(&refusal(409, "version_conflict"), 7), ArtifactError::Stale { current_rev: 7 }));
