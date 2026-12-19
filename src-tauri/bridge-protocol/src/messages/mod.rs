@@ -534,7 +534,7 @@ typed_methods![
     (ResolvePageComment, ResolvePageCommentParams, PageComments),
     (DispatchCommentToAgent, DispatchCommentToAgentParams, PageComments),
     (DecideCommentDispatch, DecideCommentDispatchParams, PageComments),
-    // artifacts: shared pages (stubs until each slice of epic #1455 lands)
+    // artifacts: shared pages
     (PublishArtifact, PublishArtifactParams, PublishArtifactResult),
     (ShareArtifact, ShareArtifactParams, Artifact),
     (UnpublishArtifact, UnpublishArtifactParams, Artifact),
