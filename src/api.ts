@@ -2736,7 +2736,8 @@ export const bridgeApi = {
   getAppPreferences: async (): Promise<AppPreferences> => hasBackend() ? call("config/get_app_preferences") : { ...mockAppPreferences, values: { ...mockAppPreferences.values } },
   saveAppPreferences: async (values: AppPreferenceValues): Promise<AppPreferences> => {
     if (hasBackend()) return call("config/save_app_preferences", { values });
-    const merged = { ...mockAppPreferences.values, ...values };
+    // Warm-start choices merge by agent, as the core merges them.
+    const merged = { ...mockAppPreferences.values, ...values, ...(values.warmStart ? { warmStart: { ...mockAppPreferences.values.warmStart, ...values.warmStart } } : {}) };
     if (JSON.stringify(merged) !== JSON.stringify(mockAppPreferences.values)) {
       mockAppPreferences = { revision: mockAppPreferences.revision + 1, values: merged };
       appPreferenceListeners.forEach(listener => listener());

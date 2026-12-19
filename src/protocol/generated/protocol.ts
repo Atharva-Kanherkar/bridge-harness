@@ -2482,6 +2482,7 @@ export interface AppPreferenceValues {
   skin?: ThemeSkin | null;
   theme?: ThemePreference | null;
   toolCallsInChat?: ToolCallsInChat | null;
+  warmStart?: Record<string, boolean> | null;
 }
 
 export type AppSlot = "screen" | "dock" | "card" | "launcher" | "other";
@@ -4835,7 +4836,7 @@ export type PresenceClientKind = "desktop" | "web";
 
 export type PrewarmOutcome = "warming" | "kept" | "skipped";
 
-export type PrewarmSkipReason = "not_claude" | "worktree" | "agent" | "harness_disabled" | "unavailable" | "disabled" | "stale_defaults" | "consumed" | "pinned";
+export type PrewarmSkipReason = "worktree" | "agent" | "harness_disabled" | "unavailable" | "disabled" | "not_claude" | "not_opted_in" | "stale_defaults" | "consumed" | "pinned";
 
 export type ProfilePurpose = "standard_orchestrator" | "premium_orchestrator" | "planner" | "implementer" | "verifier" | "reviewer" | "research" | "documentation" | "evaluator";
 

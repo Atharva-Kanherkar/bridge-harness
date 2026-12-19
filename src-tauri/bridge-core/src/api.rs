@@ -12462,6 +12462,11 @@ pub fn get_app_preferences(core: &Arc<BridgeCore>) -> Result<wire::AppPreference
 }
 pub fn save_app_preferences(core: &Arc<BridgeCore>, params: &wire::SaveAppPreferencesParams) -> Result<wire::AppPreferences, BridgeError> {
     let (record, changed) = crate::app_preferences::save(&core.db.lock().unwrap(), &params.values)?;
+    // An agent turned off stops its warm process now, not at its idle
+    // timeout: the person said no to what that process leaves behind.
+    for (harness, _) in params.values.warm_start.iter().flatten().filter(|(_, on)| !**on) {
+        core.chat_prewarm.stop_harness(core, harness);
+    }
     if changed {
         core.events.publish(CoreEvent::AppPreferencesChanged);
         crate::cloud_sync::notify_local_change(core);

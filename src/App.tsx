@@ -20,7 +20,9 @@ import { workflowNotification } from "./components/workflows/notify";
 import { agentMentionQuery, agentShortcutCandidates, configuredAgentMention, type AgentShortcutCandidate } from "./agentMention";
 import { closestHarnessShortcut, harnessShortcutQuery, parseHarnessShortcut } from "./harnessShortcut";
 import { Activity, Bot, Braces, Check, Clock3, Code2, FileCode2, FileDiff, FolderGit2, History, Inbox, ListChecks, Monitor, Plus, Smartphone, SquarePen, X } from "lucide-react";
-import { BUILT_IN_HARNESSES } from "./acpRegistry";
+import { BUILT_IN_HARNESSES, registryAgentName } from "./acpRegistry";
+import { asksBeforeWarmStart, mayWarmStart, useWarmStart } from "./warmStart";
+import { WarmStartDialog } from "./components/WarmStartDialog";
 import { MOCK_DEMO_FOLDER, MOCK_OTHER_DEMO_FOLDER, backendMode, bridgeApi, watchDaemonConnection } from "./api";
 import { continuationNotice, importedChatBadge, importSourceLabel } from "./importSources";
 import { abandonFlight, beginNewChat, beginSend, bindNewChat, markFlight, markSubmitted } from "./sendLatency";
@@ -1833,13 +1835,16 @@ function AppContent() {
     ? newChatDraft.workspaceId
     : resolveNewChatWorkspaceId({ activeWorkspaceId: welcomeWorkspaceId, lastWorkspaceId: readLastWorkspaceId(), workspaces: state.workspaces });
   const draftSettings = useResolvedChatDraft(resolvedWelcomeWorkspaceId, newChatDraft?.overrides ?? {}, adaptersReady && !session && view === "workspace");
-  // Boot the Claude harness while the first message is typed. The draft's own
-  // overrides decide eligibility before the host answers, so a switch to
-  // another harness, Auto mode, a worktree or an agent cancels at once.
+  // Boot the Claude harness, or an ACP agent the person chose to warm, while
+  // the first message is typed. The draft's own overrides decide eligibility
+  // before the host answers, so a switch to another harness, Auto mode, a
+  // worktree or an agent cancels at once.
+  const warmStart = useWarmStart();
   const prewarmOverrides = newChatDraft?.overrides ?? {};
   const prewarmTarget = prewarmOverrides.target ?? draftSettings.settings?.target;
-  const prewarmRequest: ChatPrewarmRequest | null | undefined = !draftSettings.settings ? undefined
-    : (prewarmOverrides.model?.harness ?? draftSettings.settings.model.harness) !== "claude"
+  const prewarmHarness = prewarmOverrides.model?.harness ?? draftSettings.settings?.model.harness;
+  const prewarmRequest: ChatPrewarmRequest | null | undefined = !draftSettings.settings || !prewarmHarness ? undefined
+    : !mayWarmStart(prewarmHarness, warmStart.choices)
       || prewarmTarget?.kind === "agent"
       || (prewarmOverrides.createWorktree ?? draftSettings.settings.createWorktree)
       || newChatDraft?.autoMode || newChatDraft?.incognito || newChatDraft?.carryFromSessionId || newChatDraft?.trailCarry ? null
@@ -1850,7 +1855,14 @@ function AppContent() {
       ...(newChatDraft?.toolSelection ? { toolSelection: newChatDraft.toolSelection } : {}),
       ...(draftSpeed ? { speed: draftSpeed } : {}),
     };
-  const chatPrewarm = useChatPrewarm(adaptersReady && !selectedSessionId && view === "workspace" && paradigm === "single", prewarmRequest);
+  const draftOpen = adaptersReady && !selectedSessionId && view === "workspace" && paradigm === "single";
+  const chatPrewarm = useChatPrewarm(draftOpen, prewarmRequest);
+  // The first new chat on an ACP agent asks once whether to warm it. Closing
+  // the dialog saves nothing and keeps it closed until the app restarts.
+  const [warmStartDismissed, setWarmStartDismissed] = useState<ReadonlySet<string>>(() => new Set());
+  const askWarmStart = draftOpen && asksBeforeWarmStart(prewarmHarness) && warmStart.choices !== undefined
+    && warmStart.choices[prewarmHarness] === undefined && !warmStartDismissed.has(prewarmHarness) ? prewarmHarness : undefined;
+  const askWarmStartName = askWarmStart ? adapters.find(adapter => adapter.id === askWarmStart)?.label ?? registryAgentName(askWarmStart) ?? askWarmStart : "";
   // Every settled resolution is what the next new chat should start on, and it
   // carries the catalog label the pill can show before discovery lands.
   const resolvedDraftHarness = draftSettings.settings?.model.harness as Harness | undefined;
@@ -5389,6 +5401,12 @@ function AppContent() {
       trails={trailSummaries}
       onDone={refreshTrails}
       onClose={() => setAddToTrail(null)}
+    />}
+    {askWarmStart && <WarmStartDialog
+      key={askWarmStart}
+      name={askWarmStartName}
+      onChoose={on => warmStart.choose(askWarmStart, on)}
+      onDismiss={() => setWarmStartDismissed(dismissed => new Set(dismissed).add(askWarmStart))}
     />}
     <NewProjectDialog
       open={newProjectOpen}
