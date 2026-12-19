@@ -451,13 +451,7 @@ describe("comments on a shared page", () => {
     window.history.replaceState(null, "", `/a/${ART}`);
     serve(list("commenter", [thread("c1")]));
     await render(reading("commenter"));
-    await press("Export");
-    const panel = document.body.querySelector('[role="menu"]');
-    expect(panel?.closest(".print\\:hidden")).not.toBeNull();
-    expect(host.contains(panel)).toBe(false);
-    await press("Comments");
-    expect(button("Comments")?.closest(".print\\:hidden")).not.toBeNull();
-    expect(host.querySelector("aside[aria-label='Comments']")?.closest(".print\\:hidden")).not.toBeNull();
+    // The quote popover first: the menu's focus would clear the selection.
     const strong = host.querySelector("article strong")!.firstChild!;
     const range = document.createRange();
     range.setStart(strong, 3);
@@ -470,6 +464,17 @@ describe("comments on a shared page", () => {
     });
     const quote = host.querySelector("article")!.closest("[class~='relative']")!.querySelector(":scope > [data-comment-skip]");
     expect(quote?.classList.contains("print:hidden")).toBe(true);
+    await act(async () => {
+      window.getSelection()!.removeAllRanges();
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await press("Comments");
+    expect(button("Comments")?.closest(".print\\:hidden")).not.toBeNull();
+    expect(host.querySelector("aside[aria-label='Comments']")?.closest(".print\\:hidden")).not.toBeNull();
+    await press("Export");
+    const panel = document.body.querySelector('[role="menu"]');
+    expect(panel?.closest(".print\\:hidden")).not.toBeNull();
+    expect(host.contains(panel)).toBe(false);
   });
 
   it("an editor sends a thread to the agent and resolves it; a request waiting on the owner says so", async () => {
