@@ -31,6 +31,10 @@ export interface Policy {
   artifact_people_outside_org: boolean;
   artifact_agent_publish: "ask" | "always_ask" | "allowed" | "off";
   artifact_agent_comments: "off" | "owner_approve" | "page_only";
+  /** Days a private page is kept after its last change; `null` keeps it. */
+  artifact_retention_days_private: number | null;
+  /** Days a shared page is kept after its last change; `null` keeps it. */
+  artifact_retention_days_shared: number | null;
 }
 
 export type ArtifactAudience = "people" | "team" | "organization" | "public_link";
