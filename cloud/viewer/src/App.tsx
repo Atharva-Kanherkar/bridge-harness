@@ -87,6 +87,11 @@ export function ExportMenu({ bundle, article }: { bundle: Bundle; article: () =>
   );
 }
 
+/** How often an open page asks whether it may still be read: inside the edge cache's 30 seconds. */
+export const REVALIDATE_MS = 25_000;
+/** Pointer answers that mean the reader lost the page. */
+const REVOKED = new Set([401, 403, 404, 410]);
+
 type Asked = "idle" | "sending" | "sent" | "recent" | "failed";
 
 function RequestAccess({ artifactId }: { artifactId: string }) {
@@ -124,6 +129,7 @@ function Reader({ boot: opened }: { boot: Reading }) {
   const [bundle, setBundle] = useState<Bundle | "failed" | null>(null);
   const content = useRef<HTMLDivElement>(null);
   const checked = useRef(false);
+  const [revoked, setRevoked] = useState(false);
   const blocks = useMemo(() => (bundle && bundle !== "failed" ? blocksFor(boot, window.location.pathname, sharedSnapshotOf(bundle)) : null), [boot, bundle]);
   useEffect(() => {
     let current = true;
@@ -141,28 +147,51 @@ function Reader({ boot: opened }: { boot: Reading }) {
       current = false;
     };
   }, [routes.bundle]);
-  // A cached page can outlive a republish: the first image that fails to load
-  // asks a fresh pointer, once, and a newer version takes over.
+  // A cached page can outlive a republish or a revoked link: purges reach new
+  // requests only. The uncached pointer is asked every REVALIDATE_MS while the
+  // tab is visible, when it comes back, and once when an image misses.
+  const ask = useRef<() => void>(() => {});
+  useEffect(() => {
+    ask.current = () => {
+      const check = async () => {
+        try {
+          const response = await fetch(routes.pointer, { cache: "no-store", credentials: "same-origin" });
+          if (REVOKED.has(response.status)) return setRevoked(true);
+          const next = response.ok ? movedTo(boot, await response.json()) : null;
+          if (next) setBoot(next);
+        } catch {
+          // Offline, or the server failed: the page stays.
+        }
+      };
+      void check();
+    };
+  }, [boot, routes.pointer]);
   useEffect(() => {
     const node = content.current;
     if (!node) return;
     const missed = (event: Event) => {
       if (!(event.target instanceof HTMLImageElement) || checked.current || !followsLatest(boot)) return;
       checked.current = true;
-      const check = async () => {
-        try {
-          const response = await fetch(routes.pointer, { cache: "no-store", credentials: "same-origin" });
-          const next = movedTo(boot, response.ok ? await response.json() : null);
-          if (next) setBoot(next);
-        } catch {
-          // Nothing newer to find; the image stays missing.
-        }
-      };
-      void check();
+      ask.current();
     };
     node.addEventListener("error", missed, true);
     return () => node.removeEventListener("error", missed, true);
-  }, [boot, routes.pointer]);
+  }, [boot]);
+  useEffect(() => {
+    if (revoked) return;
+    const resumed = () => {
+      if (document.visibilityState === "visible") ask.current();
+    };
+    const timer = window.setInterval(resumed, REVALIDATE_MS);
+    document.addEventListener("visibilitychange", resumed);
+    window.addEventListener("pageshow", resumed);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", resumed);
+      window.removeEventListener("pageshow", resumed);
+    };
+  }, [revoked]);
+  if (revoked) return <Notice {...REFUSALS.no_access} />;
   if (bundle === "failed") {
     return (
       <Notice title="This page didn't load" detail="It may have changed while it was opening.">

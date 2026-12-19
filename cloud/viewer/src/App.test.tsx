@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { App } from "./App";
+import { App, REVALIDATE_MS } from "./App";
 import type { Boot } from "./boot";
 import shellHtml from "../index.html?raw";
 
@@ -281,6 +281,58 @@ describe("export and embed", () => {
     expect(open?.getAttribute("href")).toBe("/p/pub_token");
     expect(open?.getAttribute("target")).toBe("_blank");
     expect(open?.getAttribute("rel")).toBe("noopener noreferrer");
+  });
+});
+
+describe("a revoked link", () => {
+  const settle = async () => {
+    for (let i = 0; i < 5; i += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  };
+  function embedWithPointer(status: () => number) {
+    window.history.replaceState(null, "", "/p/pub_token/embed");
+    return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input) === "/p/pub_token/pointer") return status() === 200 ? Response.json({ current_version: HASH }) : new Response(null, { status: status() });
+      return Response.json(bundle("A text-only page"));
+    });
+  }
+
+  it("clears a mounted embed once the pointer stops answering, within the cache window", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      let status = 200;
+      const fetch = embedWithPointer(() => status);
+      await render({ mode: "public", title: "Launch plan", currentVersion: HASH, embed: true });
+      await act(async () => vi.advanceTimersByTime(REVALIDATE_MS));
+      await settle();
+      expect(host.textContent).toContain("A text-only page");
+      status = 404;
+      await act(async () => vi.advanceTimersByTime(REVALIDATE_MS));
+      await settle();
+      expect(REVALIDATE_MS).toBeLessThan(30_000);
+      expect(host.querySelector("article")).toBeNull();
+      expect(host.textContent).toContain("You don't have access to this page");
+      const pointers = fetch.mock.calls.filter(([input]) => String(input) === "/p/pub_token/pointer");
+      expect(pointers).toHaveLength(2);
+      expect(pointers[0]?.[1]).toEqual(expect.objectContaining({ cache: "no-store" }));
+      await act(async () => vi.advanceTimersByTime(REVALIDATE_MS * 3));
+      expect(fetch.mock.calls.filter(([input]) => String(input) === "/p/pub_token/pointer")).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("checks again when the tab comes back, and keeps the page through a server error", async () => {
+    let status = 503;
+    embedWithPointer(() => status);
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH, embed: true });
+    await act(async () => window.dispatchEvent(new Event("pageshow")));
+    await settle();
+    expect(host.textContent).toContain("A text-only page");
+    status = 404;
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    await settle();
+    expect(host.querySelector("article")).toBeNull();
+    expect(host.textContent).toContain("You don't have access to this page");
   });
 });
 
