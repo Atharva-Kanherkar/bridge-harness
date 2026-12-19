@@ -8,6 +8,7 @@ use crate::chat_prewarm::tests::fake::{world, World};
 /// Save a Claude account `work` whose folder is under the world's directory.
 fn with_account(world: &World) {
     let home = world.dir.path().join("claude-work");
+    std::fs::create_dir_all(&home).unwrap();
     let db = world.core.db.lock().unwrap();
     let mut config = agent_config::state(&db).unwrap().harnesses.into_iter().find(|item| item.id == "claude").unwrap();
     config.advanced = json!({"accounts": [{"id": "work", "label": "Work", "homePath": home}]});

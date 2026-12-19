@@ -364,33 +364,66 @@ fn narrow_effort_and_speed(descriptor: &AdapterDescriptor, request: &mut StartRe
 
 struct HomeInitGate {
     initialized: AtomicBool,
-    lock: Mutex<()>,
+    in_progress: Mutex<bool>,
+    ready: std::sync::Condvar,
 }
+
+const HOME_INIT_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 static HOME_INIT_GATES: LazyLock<Mutex<HashMap<(String, Option<String>), Arc<HomeInitGate>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+fn home_exists_on_disk(home_dir: Option<&str>) -> bool {
+    match home_dir {
+        Some(path) => std::path::Path::new(path).exists(),
+        None => true,
+    }
+}
+
 fn home_init_gate(adapter_id: &str, account: Option<&AccountLaunch>) -> Arc<HomeInitGate> {
-    let key = (
-        adapter_id.to_owned(),
-        account.and_then(|acc| acc.home_dir().map(str::to_owned)),
-    );
+    let home_dir = account.and_then(|acc| acc.home_dir().map(str::to_owned));
+    let key = (adapter_id.to_owned(), home_dir);
     let mut map = HOME_INIT_GATES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     Arc::clone(map.entry(key).or_insert_with(|| {
+        let initialized = home_exists_on_disk(account.and_then(AccountLaunch::home_dir));
         Arc::new(HomeInitGate {
-            initialized: AtomicBool::new(false),
-            lock: Mutex::new(()),
+            initialized: AtomicBool::new(initialized),
+            in_progress: Mutex::new(false),
+            ready: std::sync::Condvar::new(),
         })
     }))
 }
 
-/// Serializes only the first successful start per `(adapter_id, resolved_home)`
-/// so concurrent launches on a fresh provider home do not race to initialize
-/// its state database. Once one start succeeds, all subsequent launches run
-/// concurrently without acquiring the lock. Warm starts bypass this gate so a
-/// slow prewarm never blocks a normal start.
+pub(crate) fn is_home_initialized(adapter_id: &str, account: Option<&AccountLaunch>) -> bool {
+    home_init_gate(adapter_id, account)
+        .initialized
+        .load(Ordering::Acquire)
+}
+
+struct InitSlotGuard<'a> {
+    gate: &'a HomeInitGate,
+}
+
+impl Drop for InitSlotGuard<'_> {
+    fn drop(&mut self) {
+        let mut busy = self
+            .gate
+            .in_progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *busy = false;
+        self.gate.ready.notify_all();
+    }
+}
+
+/// Serializes only the first successful start per process for a fresh
+/// `(adapter_id, resolved_home)` so concurrent launches on a brand-new
+/// provider home do not race to initialize its state database. Seeded from
+/// disk so existing folders skip the gate on app restart, and bounded by
+/// `HOME_INIT_WAIT_TIMEOUT` so a hung first start cannot stall other starts
+/// indefinitely.
 fn with_first_home_launch<T>(
     adapter_id: &str,
     account: Option<&AccountLaunch>,
@@ -400,14 +433,32 @@ fn with_first_home_launch<T>(
     if gate.initialized.load(Ordering::Acquire) {
         return launch();
     }
-    let guard = gate
-        .lock
+    let busy = gate
+        .in_progress
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (mut busy, _) = gate
+        .ready
+        .wait_timeout_while(busy, HOME_INIT_WAIT_TIMEOUT, |in_progress| {
+            *in_progress && !gate.initialized.load(Ordering::Acquire)
+        })
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if gate.initialized.load(Ordering::Acquire) {
-        drop(guard);
+        drop(busy);
         return launch();
     }
+    if *busy {
+        drop(busy);
+        let result = launch();
+        if result.is_ok() {
+            gate.initialized.store(true, Ordering::Release);
+            gate.ready.notify_all();
+        }
+        return result;
+    }
+    *busy = true;
+    drop(busy);
+    let _slot = InitSlotGuard { gate: &gate };
     let result = launch();
     if result.is_ok() {
         gate.initialized.store(true, Ordering::Release);
@@ -1505,49 +1556,15 @@ mod tests {
     #[test]
     fn start_prepared_serializes_only_the_first_start_per_home_and_never_blocks_on_prewarm() {
         use std::sync::atomic::AtomicUsize;
-        use std::sync::Barrier;
+        use std::sync::mpsc;
         use std::time::Duration;
 
-        let home = format!("/tmp/home-init-test-{}", uuid::Uuid::new_v4());
-        let acc = AccountLaunch::for_test_home("claude", Some(&home));
+        let timeout = Duration::from_secs(5);
 
-        // 1. A blocked prewarm_chat must not block start_prepared on the same fresh home.
-        let prewarm_entered = Arc::new(Barrier::new(2));
-        let prewarm_release = Arc::new(Barrier::new(2));
-        let prewarm_entered_c = Arc::clone(&prewarm_entered);
-        let prewarm_release_c = Arc::clone(&prewarm_release);
-
-        let mut registry = AdapterRegistry::empty();
-        registry.register(Box::new(ControlledStartAdapter {
-            id: "claude".into(),
-            on_start: Arc::new(ok_started),
-            on_prewarm: Some(Arc::new(move || {
-                prewarm_entered_c.wait();
-                prewarm_release_c.wait();
-                Ok(None)
-            })),
-        })).unwrap();
-        let registry = Arc::new(registry);
-        let reg_prewarm = Arc::clone(&registry);
-        let home_prewarm = home.clone();
-        let prewarm_thread = std::thread::spawn(move || {
-            let acc_prewarm = AccountLaunch::for_test_home("claude", Some(&home_prewarm));
-            let mut req = start_request(None, None);
-            req.account = Some(&acc_prewarm);
-            reg_prewarm.prewarm_chat("claude", req, None).unwrap()
-        });
-        prewarm_entered.wait();
-
-        // While prewarm is blocked inside adapter.prewarm_chat, a normal start succeeds immediately.
-        let mut req = start_request(None, None);
-        req.account = Some(&acc);
-        registry.start_chat("claude", req, None).unwrap();
-
-        prewarm_release.wait();
-        prewarm_thread.join().unwrap();
-
-        // 2. On a fresh home, two concurrent start_prepared calls serialize the first start.
+        // 1. On a brand-new folder, prewarm_chat returns Ok(None) without calling the adapter.
         let fresh_home = format!("/tmp/home-init-fresh-{}", uuid::Uuid::new_v4());
+        let prewarm_calls = Arc::new(AtomicUsize::new(0));
+        let prewarm_calls_c = Arc::clone(&prewarm_calls);
         let in_flight = Arc::new(AtomicUsize::new(0));
         let max_overlap = Arc::new(AtomicUsize::new(0));
         let in_flight_c = Arc::clone(&in_flight);
@@ -1562,9 +1579,20 @@ mod tests {
                 in_flight_c.fetch_sub(1, Ordering::SeqCst);
                 ok_started()
             }),
-            on_prewarm: None,
+            on_prewarm: Some(Arc::new(move || {
+                prewarm_calls_c.fetch_add(1, Ordering::SeqCst);
+                Ok(None)
+            })),
         })).unwrap();
         let fresh_registry = Arc::new(fresh_registry);
+
+        let acc = AccountLaunch::for_test_home("claude", Some(&fresh_home));
+        let mut req = start_request(None, None);
+        req.account = Some(&acc);
+        assert!(fresh_registry.prewarm_chat("claude", req, None).unwrap().is_none());
+        assert_eq!(prewarm_calls.load(Ordering::SeqCst), 0);
+
+        // 2. Two concurrent start_prepared calls on the fresh folder serialize the first start.
         let mut handles = Vec::new();
         for _ in 0..2 {
             let reg = Arc::clone(&fresh_registry);
@@ -1581,14 +1609,65 @@ mod tests {
         }
         assert_eq!(max_overlap.load(Ordering::SeqCst), 1);
 
-        // 3. Once that home has started once, subsequent concurrent starts run in parallel.
-        let parallel_barrier = Arc::new(Barrier::new(2));
-        let parallel_barrier_c = Arc::clone(&parallel_barrier);
+        // 3. Once initialized, a blocked prewarm_chat runs and does not block start_prepared.
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let mut prewarm_registry = AdapterRegistry::empty();
+        prewarm_registry.register(Box::new(ControlledStartAdapter {
+            id: "claude".into(),
+            on_start: Arc::new(ok_started),
+            on_prewarm: Some(Arc::new(move || {
+                let _ = entered_tx.send(());
+                release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(timeout)
+                    .expect("prewarm release timed out");
+                Ok(None)
+            })),
+        })).unwrap();
+        let prewarm_registry = Arc::new(prewarm_registry);
+        let reg_prewarm = Arc::clone(&prewarm_registry);
+        let home_prewarm = fresh_home.clone();
+        let prewarm_thread = std::thread::spawn(move || {
+            let acc_prewarm = AccountLaunch::for_test_home("claude", Some(&home_prewarm));
+            let mut req = start_request(None, None);
+            req.account = Some(&acc_prewarm);
+            reg_prewarm.prewarm_chat("claude", req, None).unwrap()
+        });
+        entered_rx
+            .recv_timeout(timeout)
+            .expect("prewarm_chat did not enter adapter after home init");
+
+        let (start_done_tx, start_done_rx) = mpsc::channel();
+        let reg_start = Arc::clone(&prewarm_registry);
+        let home_start = fresh_home.clone();
+        let start_thread = std::thread::spawn(move || {
+            let acc_s = AccountLaunch::for_test_home("claude", Some(&home_start));
+            let mut req = start_request(None, None);
+            req.account = Some(&acc_s);
+            reg_start.start_chat("claude", req, None).unwrap();
+            let _ = start_done_tx.send(());
+        });
+        let start_res = start_done_rx.recv_timeout(timeout);
+        let _ = release_tx.send(());
+        prewarm_thread.join().unwrap();
+        start_thread.join().unwrap();
+        start_res.expect("start_chat blocked on in-flight prewarm_chat");
+
+        // 4. Subsequent concurrent starts run in parallel (verified with timed channels).
+        let (arrived_tx, arrived_rx) = mpsc::channel();
+        let (go_tx1, go_rx1) = mpsc::channel();
+        let (go_tx2, go_rx2) = mpsc::channel();
+        let go_rxs = Arc::new(Mutex::new(vec![go_rx1, go_rx2]));
         let mut post_init_registry = AdapterRegistry::empty();
         post_init_registry.register(Box::new(ControlledStartAdapter {
             id: "claude".into(),
             on_start: Arc::new(move || {
-                parallel_barrier_c.wait();
+                let _ = arrived_tx.send(());
+                let rx = go_rxs.lock().unwrap().pop().unwrap();
+                rx.recv_timeout(timeout).expect("parallel start release timed out");
                 ok_started()
             }),
             on_prewarm: None,
@@ -1605,9 +1684,21 @@ mod tests {
                 reg.start_chat("claude", req, None).unwrap();
             }));
         }
+        let first = arrived_rx.recv_timeout(timeout);
+        let second = arrived_rx.recv_timeout(timeout);
+        let _ = go_tx1.send(());
+        let _ = go_tx2.send(());
         for handle in handles {
             handle.join().unwrap();
         }
+        first.expect("first parallel start did not enter");
+        second.expect("second parallel start was serialized after home init");
+
+        // 5. An already-existing folder on disk is seeded as initialized immediately.
+        let existing_dir = tempfile::tempdir().unwrap();
+        let existing_home = existing_dir.path().to_string_lossy().into_owned();
+        let existing_acc = AccountLaunch::for_test_home("claude", Some(&existing_home));
+        assert!(is_home_initialized("claude", Some(&existing_acc)));
     }
 }
 
