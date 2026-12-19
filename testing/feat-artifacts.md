@@ -1790,6 +1790,23 @@ when off or for a non-sharer.
    panel, the Comments button and the selection popover all carry
    `print:hidden`.
 
+### A10 part 1 second review amendments (locked before the fixes)
+
+7. **A history reader loses the page with history.** When the pointer
+   answers `allow_history: false` and the version on screen is not its
+   `current_version`, the page clears as revoked. Test: a mounted private
+   reader on an older version clears after a check that turns history off,
+   and stays while history is on.
+8. **A republish shows only with its bundle.** A newer version is fetched
+   while the old one stays on screen; boot and bundle switch together. A
+   failed bundle fetch leaves the old page and the next check retries.
+   Pointer denials stay terminal. Test: pointer names B, B's bundle 503s
+   once, A stays; the next check loads B.
+9. **Only the newest pointer check counts.** Checks carry a generation; an
+   older answer arriving last is ignored, and a bundle fetch superseded by
+   a newer version never commits. Test: two checks answer C then B (reverse
+   order); the reader shows C and never B.
+
 **Manual / curl (local `wrangler dev` of bridge-pages, or the pages test pool):**
 - `curl -sI <host>/p/<token>/embed` shows `content-security-policy: ... frame-ancestors *`
   and no `x-frame-options`; `curl -sI <host>/p/<token>` shows `frame-ancestors 'none'` and `x-frame-options: DENY`.
