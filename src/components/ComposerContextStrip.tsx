@@ -79,8 +79,8 @@ export function ComposerContextStrip({
     // pane next to it. The named chips shrink and truncate instead.
     <div className="@container/composer-context flex min-h-7 min-w-0 items-center gap-0.5 text-muted-foreground" aria-label="Chat context">
       <Button
-        variant="quiet"
-        size="xs"
+        variant="ghost"
+        size="compact"
         ref={repoMenu.triggerRef}
         aria-haspopup="menu"
         aria-expanded={repoMenu.open}
@@ -109,8 +109,8 @@ export function ComposerContextStrip({
       </MenuPanel>
 
       <Button
-        variant="quiet"
-        size="xs"
+        variant="ghost"
+        size="compact"
         ref={branchMenu.triggerRef}
         aria-haspopup="menu"
         aria-expanded={branchMenu.open}
@@ -156,8 +156,8 @@ export function ComposerContextStrip({
       </MenuPanel>
 
       <Button
-        variant="quiet"
-        size="xs"
+        variant="ghost"
+        size="compact"
         ref={worktreeMenu.triggerRef}
         aria-label={worktree ? "Work mode: Isolated worktree" : "Work mode: Work on branch"}
         aria-haspopup="menu"
@@ -190,8 +190,8 @@ export function ComposerContextStrip({
 
       {onSelectAgent && <>
         <Button
-          variant="quiet"
-          size="xs"
+          variant="ghost"
+          size="compact"
           ref={agentMenu.triggerRef}
           aria-label={`Agent: ${agent?.name ?? "None"}`}
           aria-haspopup="menu"

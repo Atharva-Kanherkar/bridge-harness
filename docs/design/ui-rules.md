@@ -143,8 +143,9 @@ the primitive you were missing.
 ## Exceptions
 
 A raw element is right when no control look is involved: a hidden or file
-`<input>`, the composer's editing surface, an editor or terminal host. Say why
-on the line:
+`<input>`, or an editor or terminal host. (The chat composer uses
+`ComposerFrame` and `ComposerField` from `src/components/ui/composer.tsx`.)
+Say why on the line:
 
 ```tsx
 {/* oxlint-disable-next-line bridge/no-raw-controls -- CodeMirror owns this textarea */}

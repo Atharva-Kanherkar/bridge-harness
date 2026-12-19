@@ -1,6 +1,6 @@
 /* oxlint-disable bridge/button-standard -- the table below walks every variant by name */
 import { useState, type ReactNode } from "react";
-import { Bell, CircleCheck, Copy, Download, Filter, FolderGit2, Grid2X2, Inbox, Pause, Pencil, Play, Plus, Rocket, SlidersHorizontal, Trash2, TriangleAlert, Waypoints } from "lucide-react";
+import { ArrowUp, Bell, CircleCheck, Copy, Download, Filter, FolderGit2, Grid2X2, Inbox, Paperclip, Pause, Pencil, Play, Plus, Rocket, SlidersHorizontal, Trash2, TriangleAlert, Waypoints } from "lucide-react";
 import { useThemePreference } from "../theme";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { AppPage, Count, MetaLine, SectionHeading } from "@/components/ui/app-page";
@@ -8,6 +8,7 @@ import { AppTabs } from "@/components/ui/app-tabs";
 import { AppToolbar, ToolbarSeparator } from "@/components/ui/app-toolbar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ComposerField, ComposerFrame } from "@/components/ui/composer";
 import { DataGrid, DataGridCell, DataGridChevron, DataGridHead, DataGridLabel, DataGridOpen, DataGridRow } from "@/components/ui/data-grid";
 import { FilterMenu } from "@/components/ui/filter-menu";
 import { Input } from "@/components/ui/input";
@@ -67,6 +68,8 @@ function Parts() {
   const [range, setRange] = useState<"7" | "30">("30");
   const [metric, setMetric] = useState<"cost" | "tokens">("cost");
   const [on, setOn] = useState(true);
+  const [dockDraft, setDockDraft] = useState("");
+  const [heroDraft, setHeroDraft] = useState("");
   return <>
     <Part title="Buttons" description="29px tall, 4px corners, a 13px medium label, a 14px icon. Seven looks.">
       <DataGrid label="Button variants" columns="grid-cols-[auto_auto_auto_auto_auto_minmax(0,1fr)]">
@@ -111,6 +114,52 @@ function Parts() {
         <h2 className="text-body font-semibold">Section<Count>12</Count></h2>
         <p className="text-ui text-foreground/70">Body text and row titles</p>
         <p className="text-meta text-foreground/65">Facts, labels and captions</p>
+      </div>
+    </Part>
+    <Part title="Composer" description="8px frame, 4px controls, 13px placeholder and 15px typed text. Dock and hero share the same primitive.">
+      <div className="space-y-6">
+        <ComposerFrame
+          layout="dock"
+          flush
+          onSubmit={event => event.preventDefault()}
+          footer={<div className="flex items-center gap-1 text-meta text-muted-foreground">
+            <Button variant="ghost" size="compact"><FolderGit2 aria-hidden="true" />bridge-harness</Button>
+            <span className="ml-auto text-caption">↵ Send</span>
+          </div>}
+        >
+          <ComposerField
+            layout="dock"
+            value={dockDraft}
+            onChange={event => setDockDraft(event.target.value)}
+            placeholder="Message Bridge…"
+            aria-label="Dock composer preview"
+          />
+          <div className="flex min-h-8 items-center justify-between gap-2">
+            <Button variant="ghost" size="compact">Claude · Opus</Button>
+            <div className="flex items-center gap-1">
+              <Button variant="ghost" size="icon" tooltip="Attach images"><Paperclip aria-hidden="true" /></Button>
+              <Button type="submit" variant={dockDraft.trim() ? "default" : "secondary"} size="icon" aria-label="Send"><ArrowUp aria-hidden="true" /></Button>
+            </div>
+          </div>
+        </ComposerFrame>
+        <ComposerFrame
+          layout="hero"
+          flush
+          className="mx-0"
+          onSubmit={event => event.preventDefault()}
+        >
+          <ComposerField
+            layout="hero"
+            value={heroDraft}
+            onChange={event => setHeroDraft(event.target.value)}
+            placeholder="Ask Bridge anything, or type / for commands"
+            aria-label="Hero composer preview"
+          />
+          <div className="flex min-h-8 items-center justify-between gap-2">
+            <Button variant="ghost" size="compact">Claude · Opus</Button>
+            <Button type="submit" variant={heroDraft.trim() ? "default" : "secondary"} size="icon" aria-label="Send"><ArrowUp aria-hidden="true" /></Button>
+          </div>
+        </ComposerFrame>
       </div>
     </Part>
   </>;

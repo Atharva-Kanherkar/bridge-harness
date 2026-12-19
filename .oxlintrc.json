@@ -82,8 +82,6 @@
         "src/components/CloneSurface.tsx",
         "src/components/CodePanel.tsx",
         "src/components/CommandOutput.tsx",
-        "src/components/ComposerContextStrip.tsx",
-        "src/components/ComposerPill.tsx",
         "src/components/ConnectorApprovalSheet.tsx",
         "src/components/ConnectorPane.tsx",
         "src/components/ContextLensDialog.tsx",

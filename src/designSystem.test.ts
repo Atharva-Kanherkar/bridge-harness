@@ -521,4 +521,16 @@ describe("theme tokens", () => {
     expect(rule![1]).toMatch(/-webkit-user-select:\s*text;/);
     expect(rule![1]).toMatch(/(^|[^-])user-select:\s*text;/);
   });
+
+  // Composer geometry and placeholder typography are owned by src/components/ui/composer.tsx,
+  // never hand-rolled behind a lint bypass in feature code.
+  it("owns the composer surface in src/components/ui/composer.tsx with UI-scale placeholders", () => {
+    const primitive = readFileSync(join(SRC, "components/ui/composer.tsx"), "utf8");
+    const composerPill = readFileSync(join(SRC, "components/ComposerPill.tsx"), "utf8");
+    expect(declarations("@theme {")["--radius-composer"]).toBe("8px");
+    expect(primitive).toContain("placeholder:text-ui");
+    expect(primitive).toContain("composerFieldMetrics");
+    expect(composerPill).not.toContain("bridge/no-raw-controls");
+    expect(composerPill).not.toMatch(/<textarea\b/);
+  });
 });
