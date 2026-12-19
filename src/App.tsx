@@ -19,7 +19,7 @@ import type { ImportContinuation, ImportJob, ResolveReferenceResult, WorkflowDra
 import { workflowNotification } from "./components/workflows/notify";
 import { agentMentionQuery, agentShortcutCandidates, configuredAgentMention, type AgentShortcutCandidate } from "./agentMention";
 import { closestHarnessShortcut, harnessShortcutQuery, parseHarnessShortcut } from "./harnessShortcut";
-import { Activity, Bot, Braces, Check, Clock3, Code2, FileCode2, FileDiff, FolderGit2, History, Inbox, ListChecks, Monitor, Plus, Smartphone, SquarePen, X } from "lucide-react";
+import { Activity, Bot, Braces, Bug, Check, Clock3, Code2, FileCode2, FileDiff, FolderGit2, History, Inbox, ListChecks, Monitor, Plus, Smartphone, SquarePen, X } from "lucide-react";
 import { BUILT_IN_HARNESSES, registryAgentName } from "./acpRegistry";
 import { asksBeforeWarmStart, mayWarmStart, useWarmStart } from "./warmStart";
 import { WarmStartDialog } from "./components/WarmStartDialog";
@@ -163,6 +163,11 @@ import { ProviderSignInDialog } from "./components/ProviderSignInDialog";
 import { ChatUsageDot } from "./components/UsageDot";
 import { ContextRing } from "./components/ContextRing";
 import { ContextLensDialog } from "./components/ContextLensDialog";
+import { DevCaptureOverlay } from "./components/DevCaptureOverlay";
+import { DevCaptureInbox } from "./components/DevCaptureInbox";
+import { getRecentDevErrors } from "./devCapture/errorBuffer";
+import { useDevCapture } from "./devCapture/useDevCapture";
+import { formatShortcut } from "./lib/platform";
 import { harnessLabel, modelLabel, slashCommandsForHarness, slashOwnershipBadge } from "./utils";
 import { accountChoices, type AccountChoice } from "./providerAccounts";
 import { useComposerSuggestion } from "./useComposerSuggestion";
@@ -4374,6 +4379,95 @@ function AppContent() {
     openApp: key => appNavigationRef.current.openApp(key),
     startAppChat: (request, connection) => appNavigationRef.current.startAppChat(request, connection),
   }), [appNavigationRef]);
+  const devCaptureWorkspaces = useMemo(() => {
+    const projectNames = new Map(state.projects.map(project => [project.id, project.name]));
+    return state.workspaces.map(item => ({
+      id: item.id,
+      name: item.title,
+      path: item.path ?? "",
+      branch: item.branch ?? null,
+      projectName: item.projectId ? projectNames.get(item.projectId) ?? null : null,
+    }));
+  }, [state.projects, state.workspaces]);
+  const devCaptureSessions = useMemo(() => {
+    const workspaceNames = new Map(state.workspaces.map(item => [item.id, item.title]));
+    return visibleSessions.map(item => ({
+      id: item.id,
+      title: chatName(item),
+      status: item.status,
+      isRunning: !!item.activeTurnId || item.status === "working" || item.status === "starting" || item.status === "resuming",
+      isWaiting: item.status === "waiting",
+      workspaceId: item.workspaceId ?? null,
+      workspaceName: item.workspaceId ? workspaceNames.get(item.workspaceId) ?? null : null,
+      harness: harnessLabel(item.harness),
+      startedAt: item.startedAt ?? null,
+    }));
+  }, [state.workspaces, visibleSessions]);
+  const devCapture = useDevCapture({
+    workspaces: devCaptureWorkspaces,
+    activeWorkspaceId: workspace?.id ?? resolvedWelcomeWorkspaceId ?? null,
+    activeSessionId: session?.id ?? null,
+    snapshotAppState: () => {
+      const currentApp: AppKey | null = view === "personal-app" && personalAppId ? personalKey(personalAppId) : appForView(view, paradigm);
+      const selectionSummary = view === "settings"
+        ? "settings"
+        : currentApp
+          ? `app:${currentApp}`
+          : view === "workspace" && paradigm === "single"
+            ? session?.id
+              ? `session:${session.id}`
+              : !session && newChatDraft?.incognito
+                ? "incognito-draft"
+                : resolvedWelcomeWorkspaceId
+                  ? `workspace-draft:${resolvedWelcomeWorkspaceId}`
+                  : "none"
+            : "none";
+      const dark = typeof document !== "undefined" && document.documentElement.classList.contains("dark");
+      return {
+        view,
+        paradigm,
+        selectionSummary,
+        theme: dark ? "dark" : "light",
+        workspaceName: workspace?.title ?? null,
+        workspaceId: workspace?.id ?? resolvedWelcomeWorkspaceId ?? null,
+        sessionId: session?.id ?? null,
+        harness: session?.harness ?? null,
+        model: session?.model ?? null,
+        windowWidth: typeof window !== "undefined" ? window.innerWidth : 0,
+        windowHeight: typeof window !== "undefined" ? window.innerHeight : 0,
+        recentErrors: getRecentDevErrors(),
+      };
+    },
+    onCreateDiscussionChat: async (targetWorkspaceId, prompt, captureAttachments) => {
+      setView("workspace");
+      setParadigm("single");
+      return submitNewChatDraft(
+        { workspaceId: targetWorkspaceId, overrides: { createWorktree: false } },
+        prompt,
+        false,
+        captureAttachments,
+        false,
+      );
+    },
+    onAttachToSession: (targetSessionId, prompt, captureAttachments) => {
+      if (targetSessionId === selectedSessionIdRef.current) {
+        setView("workspace");
+        setParadigm("single");
+        setAttachments(current => [...current, ...captureAttachments]);
+        setComposer(current => current.trim() ? `${current.trimEnd()}\n\n${prompt}` : prompt);
+      } else {
+        const existing = drafts.peek(targetSessionId);
+        drafts.put(targetSessionId, {
+          ...existing,
+          text: existing.text.trim() ? `${existing.text.trimEnd()}\n\n${prompt}` : prompt,
+          attachments: [...existing.attachments, ...captureAttachments],
+        });
+        openSession(targetSessionId);
+      }
+      window.requestAnimationFrame(() => composerRef.current?.focus());
+    },
+    onError: setError,
+  });
   if (!health || !modelSetup || !stateLoaded) return startupError
     ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground">{startupBanner}<div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div></div>
     : <WindowLook look="chat">{startupBanner}<AppShellSkeleton /></WindowLook>;
@@ -4537,6 +4631,25 @@ function AppContent() {
     draftWorkspaceId: resolvedWelcomeWorkspaceId,
   });
 
+  const captureShortcut = formatShortcut({ meta: true, shift: true }, "B");
+  const railTrailing = (
+    <div className="flex items-center gap-0.5">
+      {devCapture.enabled && (
+        <Button
+          variant="ghost"
+          size={devCapture.openCount > 0 ? "compact" : "icon-compact"}
+          tooltip={`Dev capture inbox (${captureShortcut} to capture)`}
+          aria-label={devCapture.openCount > 0 ? `Dev capture inbox (${devCapture.openCount} open)` : "Dev capture inbox"}
+          onClick={() => devCapture.setInboxOpen(true)}
+        >
+          <Bug size={14} aria-hidden="true" />
+          {devCapture.openCount > 0 && <span className="tabular-nums">{devCapture.openCount}</span>}
+        </Button>
+      )}
+      {usageDot}
+    </div>
+  );
+
   const sidebar = (
     <BridgeSidebar
       mobileOpen={navOpen}
@@ -4576,7 +4689,7 @@ function AppContent() {
       appChrome={!(view === "workspace" && paradigm !== "grid")}
       onOpenApp={openApp}
       onUnpinApp={id => void setPinned(id, false).then(result => { if (!result.ok) setError(result.message); })}
-      railTrailing={usageDot}
+      railTrailing={railTrailing}
       onOpenSettings={() => { setSettingsSection("general"); setView("settings"); }}
       onOpenSession={openSession}
       onPrefetchSession={prefetchSession}
@@ -5455,6 +5568,37 @@ function AppContent() {
       numberedChats={launcherNumberedChats}
     /></LookProvider>
     {session && <ContextLensDialog open={contextLensFor === session.id} sessionId={session.id} refreshKey={session.contextPercent} onClose={() => setContextLensFor(null)} onCompact={async id => { await bridgeApi.submitInput(id, "/compact"); }} />}
+    {devCapture.enabled && devCapture.activeCapture && (
+      <DevCaptureOverlay
+        snapshotDataUri={devCapture.activeCapture.snapshotDataUri}
+        appState={devCapture.activeCapture.appState}
+        onCancel={devCapture.cancelCapture}
+        onComplete={devCapture.completeCapture}
+      />
+    )}
+    {devCapture.enabled && (
+      <DevCaptureInbox
+        open={devCapture.inboxOpen}
+        onOpenChange={devCapture.setInboxOpen}
+        records={devCapture.records}
+        workspaces={devCaptureWorkspaces}
+        targetWorkspaceId={devCapture.targetWorkspaceId}
+        onSelectTargetWorkspace={devCapture.selectTargetWorkspace}
+        sessions={devCaptureSessions}
+        activeSessionId={session?.id ?? null}
+        bridgeRepoPath={devCapture.bridgeRepoPath}
+        onStartCapture={() => void devCapture.startCapture()}
+        onDiscussNewChat={devCapture.discussInNewChat}
+        onAttachToSession={devCapture.attachToSession}
+        onLinkSession={devCapture.linkSession}
+        onUnlinkSession={devCapture.unlinkSession}
+        onOpenSession={openSession}
+        onUpdateStatus={devCapture.updateStatus}
+        onUpdateNote={devCapture.updateNote}
+        onDelete={devCapture.removeCapture}
+        onFileGithubIssue={devCapture.fileGithubIssue}
+      />
+    )}
   </div></WindowLook></AppNavigationContext.Provider>;
 }
 
