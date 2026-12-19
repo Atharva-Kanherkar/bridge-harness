@@ -289,6 +289,9 @@ describe("agent telemetry", () => {
     await type(sharedDays, "30");
     expect(byText<HTMLButtonElement>("Review changes").disabled).toBe(true);
     expect(document.querySelector("#page-retention-hint")?.textContent).toBe("Only org owners can delete pages sooner. You can keep them longer.");
+    // Only the field that shortens is marked.
+    expect(sharedDays.getAttribute("aria-invalid")).toBe("true");
+    expect(document.querySelector('[aria-label="Days to keep private pages"]')?.getAttribute("aria-invalid")).toBeNull();
     await type(sharedDays, "");
     expect(byText<HTMLButtonElement>("Review changes").disabled).toBe(false);
     const privateDays = document.querySelector<HTMLInputElement>('[aria-label="Days to keep private pages"]')!;

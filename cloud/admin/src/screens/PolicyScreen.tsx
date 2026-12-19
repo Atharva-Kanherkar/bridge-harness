@@ -479,7 +479,7 @@ export function PolicyScreen({ api, org }: ScreenProps) {
             {PAGE_RETENTION_KEYS.map((key) => {
               const shared = key === "artifact_retention_days_shared";
               const value = draft[key];
-              const bad = !pageRetentionValid(value) || pageOwnerNeeded;
+              const bad = !pageRetentionValid(value) || (!isOwner && saved !== null && pageRetentionShorter(saved[key], value));
               return (
                 <Row
                   key={key}
@@ -507,6 +507,16 @@ export function PolicyScreen({ api, org }: ScreenProps) {
               );
             })}
           </div>
+          {pageRetentionOk ? null : (
+            <p id="page-retention-hint" className="mt-2 text-meta text-destructive">
+              Keep pages between {PAGE_RETENTION.min} and {PAGE_RETENTION.max} days, or leave the field empty to keep them.
+            </p>
+          )}
+          {pageRetentionOk && pageOwnerNeeded ? (
+            <p id="page-retention-hint" className="mt-2 text-meta text-destructive">
+              Only org owners can delete pages sooner. You can keep them longer.
+            </p>
+          ) : null}
           <h2 id="telemetry-title" className="mt-6 mb-1 text-ui font-semibold">
             Agent telemetry
           </h2>
@@ -643,16 +653,6 @@ export function PolicyScreen({ api, org }: ScreenProps) {
               />
             </Row>
           </div>
-          {pageRetentionOk ? null : (
-            <p id="page-retention-hint" className="mt-2 text-meta text-destructive">
-              Keep pages between {PAGE_RETENTION.min} and {PAGE_RETENTION.max} days, or leave the field empty to keep them.
-            </p>
-          )}
-          {pageRetentionOk && pageOwnerNeeded ? (
-            <p id="page-retention-hint" className="mt-2 text-meta text-destructive">
-              Only org owners can delete pages sooner. You can keep them longer.
-            </p>
-          ) : null}
           {retentionOk ? null : (
             <p id="telemetry-retention-hint" className="mt-2 text-meta text-destructive">
               Keep recorded data between {RETENTION.min} and {RETENTION.max} days.
