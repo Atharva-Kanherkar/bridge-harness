@@ -75,6 +75,11 @@ pub(crate) fn refused(refusal: &Refusal, current_rev: u64) -> ArtifactError {
         (409, "artifact_changed") => invalid("This page's sharing changed while you were editing it, so nothing was changed. Look again and retry."),
         (409, "share_limit") => invalid("This page has as many people and open invites as it can hold. Remove some first."),
         (402 | 429, "quota_exceeded") => quota_refused(refusal),
+        // The edge limits (A12) answer with a one-minute `Retry-After`; the
+        // hourly invite cap answers without one.
+        (429, "rate_limited") if refusal.retry_after.is_some_and(|wait| wait.as_secs() <= 60) => {
+            invalid("Too many changes to shared pages in a short time. Wait a minute and try again.")
+        }
         (429, "rate_limited") => invalid("Too many invites or requests in the last hour. Try again later."),
         (503, "artifacts_unavailable") => invalid("This Bridge Cloud cannot make share links yet."),
         (400, code) => invalid(format!("Bridge Cloud did not accept this change ({code}).")),
@@ -904,6 +909,9 @@ mod tests {
         let odd = Refusal::from_body(402, None, Some(json!({"error": "quota_exceeded", "resource": "<b>bad</b>", "limit": 1, "used": 1})));
         assert_eq!(odd.quota, None);
         assert!(refused(&odd, 0).to_string().contains("Storage for shared pages is full"));
+        let burst = Refusal { retry_after: Some(std::time::Duration::from_secs(60)), ..Refusal::new(429, "rate_limited") };
+        assert!(refused(&burst, 0).to_string().contains("Wait a minute"));
+        assert!(refused(&Refusal::new(429, "rate_limited"), 0).to_string().contains("last hour"));
         assert!(matches!(refused(&refusal(403, "takedown_active"), 0), ArtifactError::TakedownActive { .. }));
         assert!(matches!(refused(&refusal(403, "policy_collections_allowed"), 0), ArtifactError::PolicyRefused { reason } if reason == "policy_collections_allowed"));
         assert!(matches!(refused(&refusal(409, "version_conflict"), 7), ArtifactError::Stale { current_rev: 7 }));
