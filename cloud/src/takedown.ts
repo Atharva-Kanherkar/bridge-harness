@@ -29,13 +29,16 @@ export async function takedownArtifact(
   const db = primary(env);
   const at = iso(now);
   // `guard` runs first in the same batch and aborts all of it when it fails;
-  // `after` lands in the same transaction as the takedown.
+  // `after` lands in the same transaction as the takedown. The public link
+  // goes too: clearing a takedown never brings it back (A11).
   const guard = atomic.guard ? [atomic.guard] : [];
   const results = await db.batch([
     ...guard,
     db
       .prepare(
-        `UPDATE artifacts SET takedown_at = ?2, takedown_by = ?3, takedown_reason = ?4, grant_epoch = grant_epoch + 1, updated_at = ?2
+        `UPDATE artifacts SET takedown_at = ?2, takedown_by = ?3, takedown_reason = ?4,
+           public_link_role = NULL, public_token_hash = NULL, public_token_ciphertext = NULL, public_token_created_at = NULL,
+           grant_epoch = grant_epoch + 1, updated_at = ?2
          WHERE id = ?1 AND deleted_at IS NULL AND takedown_at IS NULL`,
       )
       .bind(artifact.id, at, by.personId, reason),
