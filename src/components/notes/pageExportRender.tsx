@@ -79,7 +79,7 @@ export async function renderExportHtml(page: NotePageExport): Promise<string> {
   try {
     flushSync(() => {
       root.render(<article className="note-md font-reading text-foreground">
-        <h1>{page.title || "Untitled"}</h1>
+        <h1 className="m-0 mb-6 font-reading text-note-title font-semibold text-foreground">{page.title || "Untitled"}</h1>
         <ExportBody pieces={pieces} images={exportImages(page)} />
       </article>);
     });
