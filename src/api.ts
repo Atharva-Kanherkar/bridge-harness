@@ -1435,6 +1435,29 @@ const mockDiskEntry = (parent: string, name: string, sizeBytes: number, kind = "
 });
 const STANDARD = "A standard macOS folder. Delete what is inside it instead.";
 let mockDiskTree: Record<string, DiskEntry[]> = {
+  "/": [
+    mockDiskEntry("", "Users", 221 * GB, "directory", STANDARD),
+    mockDiskEntry("", "Applications", 96 * GB, "directory", STANDARD),
+    mockDiskEntry("", "System", 55 * GB, "directory", STANDARD),
+    mockDiskEntry("", "Library", 32 * GB, "directory", STANDARD),
+    mockDiskEntry("", "private", 19 * GB, "directory", STANDARD),
+  ],
+  "/Users": [
+    mockDiskEntry("/Users", "demo", 164.2 * GB, "directory", STANDARD),
+    mockDiskEntry("/Users", "Shared", 56.8 * GB, "directory", STANDARD),
+  ],
+  "/Applications": [
+    mockDiskEntry("/Applications", "Xcode.app", 38 * GB, "package"),
+    mockDiskEntry("/Applications", "Final Cut Pro.app", 25 * GB, "package"),
+    mockDiskEntry("/Applications", "Logic Pro.app", 21 * GB, "package"),
+    mockDiskEntry("/Applications", "GarageBand.app", 12 * GB, "package"),
+  ],
+  [`${MOCK_HOME}/Library`]: [
+    mockDiskEntry(`${MOCK_HOME}/Library`, "Developer", 37.7 * GB),
+    mockDiskEntry(`${MOCK_HOME}/Library`, "Containers", 31 * GB, "directory", STANDARD),
+    mockDiskEntry(`${MOCK_HOME}/Library`, "Caches", 12.8 * GB, "directory", STANDARD),
+    mockDiskEntry(`${MOCK_HOME}/Library`, "Application Support", 2.5 * GB, "directory", STANDARD),
+  ],
   [MOCK_HOME]: [
     mockDiskEntry(MOCK_HOME, "Library", 84 * GB, "directory", STANDARD),
     mockDiskEntry(MOCK_HOME, "code", 41 * GB),

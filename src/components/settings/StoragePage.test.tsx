@@ -43,14 +43,28 @@ const button = (label: string) =>
 const row = (text: string) =>
   [...host.querySelectorAll("section[aria-label='Everything on this Mac'] li")].find(node => node.textContent?.includes(text));
 
-it("shows free space against the whole disk and the home folder's biggest children", async () => {
+const map = () => host.querySelector("[aria-label='Largest items by size']");
+const tile = (label: string) => map()?.querySelector<HTMLButtonElement>(`button[aria-label^="${label} ·"]`);
+
+it("separates volume usage from measured folders and opens the whole disk from the remainder", async () => {
   await render();
   const disk = host.querySelector("section[aria-label='Disk']")?.textContent ?? "";
   expect(disk).toContain("Available19.4 GB");
   expect(disk).toContain("of 494 GB");
   expect(disk).toContain("Nearly full");
-  expect(disk).toContain("Library");
-  expect(disk).toContain("Apps, system, and other");
+  expect(disk).toContain("96%used");
+  expect(disk).toContain("Home164 GB");
+  expect(disk).toContain("Applications96.0 GB");
+  expect(disk).toContain("Other used214 GB");
+  expect(tile("Open Library")?.getAttribute("aria-label")).toContain("84.0 GB · 51%");
+  expect(map()?.textContent).toContain("99% of measured space");
+  await act(async () => { button("Explore whole disk · 214 GB")!.click(); });
+  expect(button("Whole disk")?.getAttribute("aria-pressed")).toBe("true");
+  expect(tile("Open Users")).toBeTruthy();
+  expect(row("Unmapped space")?.textContent).toContain("51.6 GB");
+  await act(async () => { tile("Open Applications")!.click(); });
+  expect(button("Applications")?.getAttribute("aria-pressed")).toBe("true");
+  expect(tile("Open Xcode.app")).toBeTruthy();
 });
 
 it("lists cleanup suggestions largest first with whether they rebuild themselves", async () => {
@@ -70,6 +84,18 @@ it("drills into a folder and protects the standard ones", async () => {
   await act(async () => { button("Downloads")!.click(); });
   await act(async () => { await Promise.resolve(); });
   expect(row("Xcode_16.4.xip")?.textContent).toContain("11.9 GB");
+});
+
+it("opens folders from the map and focuses files without selecting or deleting them", async () => {
+  const remove = vi.spyOn(bridgeApi, "deletePaths");
+  await render();
+  await act(async () => { tile("Open Downloads")!.click(); });
+  await act(async () => { tile("Locate Xcode_16.4.xip")!.click(); });
+  expect(document.activeElement).toBe(row("Xcode_16.4.xip"));
+  expect(host.querySelector("[aria-label='Selection']")).toBeNull();
+  expect(remove).not.toHaveBeenCalled();
+  await act(async () => { button("Home")!.click(); });
+  expect(tile("Open Library")).toBeTruthy();
 });
 
 it("moves selected items to the Trash only after confirmation", async () => {
@@ -196,19 +222,89 @@ it("reopens an earlier storage chat from Recent", async () => {
   expect(open).toHaveBeenCalledWith("s-1");
 });
 
-it("folds slivers of the home folder into other instead of colouring them", async () => {
+it("maps small measured items while the rest of Home is still scanning", async () => {
   const real = bridgeApi.scanDirectory;
   vi.spyOn(bridgeApi, "scanDirectory").mockImplementation(async (path, refresh) => {
     const listing = await real(path, refresh);
-    return { ...listing, measuring: true, entries: [
+    if (path !== null) return listing;
+    return { ...listing, measuring: true, sizeBytes: 348_000, entries: [
+      { ...listing.entries[0], name: "picture.png", path: `${listing.path}/picture.png`, kind: "file", sizeBytes: 348_000, measuring: false, protectedReason: null },
       { ...listing.entries[0], sizeBytes: null, measuring: true },
-      { ...listing.entries[0], name: "advaita-mobile.png", path: `${listing.path}/advaita-mobile.png`, kind: "file", sizeBytes: 348_000, measuring: false, protectedReason: null },
     ] };
   });
   await render();
-  const legend = host.querySelector("section[aria-label='Disk'] ul")?.textContent ?? "";
-  expect(legend).not.toContain("advaita-mobile.png");
-  expect(legend).toContain("Apps, system, and other");
+  expect(host.textContent).toContain("Scanning · 348 KB measured");
+  expect(host.textContent).toContain("Unclassified");
+  expect(tile("Open Library")).toBeNull();
+  expect(tile("Locate picture.png")).toBeTruthy();
+});
+
+it("updates the ring when Applications finishes without leaving Home", async () => {
+  vi.useFakeTimers();
+  try {
+    const real = bridgeApi.scanDirectory;
+    let pending = true;
+    const scan = vi.spyOn(bridgeApi, "scanDirectory").mockImplementation(async (path, refresh) => {
+      const listing = await real(path, refresh);
+      if (path !== "/Applications" || !pending) return listing;
+      return { ...listing, entries: [], sizeBytes: 0, measuring: true };
+    });
+    await render();
+    expect(host.textContent).toContain("ApplicationsPending");
+    pending = false;
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(host.textContent).toContain("Applications96.0 GB");
+    expect(tile("Open Library")).toBeTruthy();
+    scan.mockClear();
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(scan).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps Home visible when the background Applications request fails", async () => {
+  const real = bridgeApi.scanDirectory;
+  vi.spyOn(bridgeApi, "scanDirectory").mockImplementation(async (path, refresh) => {
+    if (path === "/Applications") throw new Error("Unavailable");
+    return real(path, refresh);
+  });
+  await render();
+  expect(host.textContent).toContain("ApplicationsUnavailable");
+  expect(tile("Open Library")).toBeTruthy();
+});
+
+it("uses the volume reading when shared files would overfill the ring", async () => {
+  const original = await bridgeApi.storageOverview();
+  vi.spyOn(bridgeApi, "storageOverview").mockResolvedValue({ ...original,
+    volume: { mountPoint: "/", totalBytes: 100_000_000_000, usedBytes: 60_000_000_000, freeBytes: 40_000_000_000 },
+  });
+  await render();
+  const disk = host.querySelector("section[aria-label='Disk']")!;
+  expect(disk.textContent).toContain("60%used");
+  expect(disk.textContent).toContain("Shared or purgeable");
+  expect(disk.querySelectorAll("circle[stroke-dasharray]")).toHaveLength(1);
+  expect(disk.querySelector("circle[stroke-dasharray]")?.getAttribute("stroke-dasharray")).toBe("60 100");
+});
+
+it("preserves the unmapped tail in the denominator and lets people expand the list", async () => {
+  const real = bridgeApi.scanDirectory;
+  vi.spyOn(bridgeApi, "scanDirectory").mockImplementation(async (path, refresh) => {
+    const listing = await real(path, refresh);
+    if (path !== null) return listing;
+    const entries = Array.from({ length: 10 }, (_, index) => ({
+      ...listing.entries[0], name: `item-${index}`, path: `${listing.path}/item-${index}`, sizeBytes: 1000, partial: index === 0,
+    }));
+    return { ...listing, entries, sizeBytes: 12000, omittedCount: 4, omittedBytes: 2000 };
+  });
+  await render();
+  expect(host.textContent).toContain("Partial scan");
+  expect(map()?.textContent).toContain("50% of measured space");
+  expect(tile("Open item-0")?.textContent).toContain("≥ 1.0 KB");
+  expect(row("item-9")).toBeUndefined();
+  await act(async () => { button("Show 2 more items")!.click(); });
+  expect(row("item-9")).toBeTruthy();
+  expect(row("4 smaller items")?.textContent).toContain("2.0 KB");
 });
 
 const divider = () => host.querySelector("[role=separator][aria-label='Resize storage assistant']") as HTMLElement | null;
