@@ -4983,55 +4983,54 @@ function AppContent() {
                 </div> : isWorkerView ? <div className="mx-auto max-w-conversation px-4 sm:px-6">
                   <div className="u-glass-soft flex items-center gap-2.5 rounded-card px-4 py-2.5 text-meta text-muted-foreground"><Bot size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" /><span>This is a background worker. It takes its objective from its orchestrator. Steer it here to amend that objective.</span></div>
                   <SteerComposer sessionId={session.id} steerable={!!workerSteerable} onSteer={steerWorker} className="pt-2" trailing={contextRing}/>
-                </div> : <div className="relative mx-auto max-w-conversation-frame">
-                  {agentShortcutOpen && <div id="agent-shortcut-listbox" role="listbox" aria-label="Specialist agents" className="u-glass-popover absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 z-20 rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
-                    <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
-                      <span>Dispatch a specialist</span>
-                      <span className="normal-case tracking-normal text-muted-foreground/50">{agentShortcutMatches.length}</span>
-                    </div>
-                    <div ref={agentShortcutListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onWheel={e => e.stopPropagation()}>
-                      {agentShortcutMatches.map((candidate, index) => {
-                        const agent = candidate.agent;
-                        const model = agent.model ?? (agent.harness === "bridge" ? "automatic model" : "default model");
-                        const access = agent.role === "implementation" ? "isolated write" : "read only";
-                        return <RowButton id={`agent-shortcut-option-${index}`} role="option" aria-selected={index === agentShortcutIndex} key={agent.id ?? `${agent.name}:${agent.role}`} size="lg" shape="flush" data-agent-shortcut-index={index} onMouseEnter={() => setAgentShortcutIndex(index)} onMouseDown={e => { e.preventDefault(); applyAgentShortcut(candidate); }} className="items-start">
-                          <Bot size={13} className="mt-0.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                          <span className="min-w-0 flex-1">
-                            <span className="flex items-baseline gap-2"><b className="font-mono text-meta font-medium text-foreground">#{candidate.token}</b><span className="truncate text-caption text-muted-foreground">{agent.name}</span></span>
-                            <small className="mt-0.5 block truncate text-micro leading-4 text-muted-foreground">{agent.role} · {agent.harness} / {model} · {access} · {agent.effort} effort</small>
-                          </span>
-                        </RowButton>;
-                      })}
-                    </div>
-                  </div>}
-                  {mentionOpen && <FileMentionMenu id="file-mention-listbox" optionIdPrefix="file-mention-option-" files={fileMatches} query={mentionQuery ?? ""} activeIndex={mentionIndex} changes={mentionChanges} triggers={COMPOSER_MENTION_TRIGGERS} listRef={mentionListRef} className="absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 max-h-[min(420px,55vh)]" onActiveIndexChange={setMentionIndex} onPick={applyFileMention} />}
-                  {slashOpen && <div id="slash-listbox" role="listbox" aria-label="Commands and skills" className="u-glass-popover absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 z-20 rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
-                    <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
-                      <span>Commands & skills</span>
-                      <span className="normal-case tracking-normal text-muted-foreground/50">{slashMatches.length}</span>
-                    </div>
-                    <div ref={slashListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onWheel={e => e.stopPropagation()}>
-                      {slashMatches.map((command, index) => <RowButton id={`slash-option-${index}`} role="option" aria-selected={index === slashIndex} key={`${command.harness}:${command.kind}:${command.name}`} size="lg" shape="flush" data-slash-index={index} onMouseEnter={() => setSlashIndex(index)} onMouseDown={e => { e.preventDefault(); void applySlash(command); }}>
-                        <span className="font-mono text-meta text-foreground whitespace-nowrap">/{command.name}</span>
-                        <span className="flex-1 min-w-0 text-caption text-muted-foreground whitespace-nowrap overflow-hidden text-ellipsis">{command.description}</span>
-                        <Tip label={command.harness === "bridge" ? "Runs locally in Bridge" : "Provider-owned command"}><span className="shrink-0 text-micro text-muted-foreground border border-border rounded-sm px-1 py-px font-medium">{slashOwnershipBadge(command.harness)}</span></Tip>
-                      </RowButton>)}
-                    </div>
-                  </div>}
-                  {harnessShortcutOpen && <div className="u-glass-popover absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 z-20 rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
-                    <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
-                      <span>Talk to a harness directly</span>
-                      <span className="normal-case tracking-normal text-muted-foreground/50">{harnessShortcutMatches.length}</span>
-                    </div>
-                    <div ref={harnessShortcutListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onWheel={e => e.stopPropagation()}>
-                      {harnessShortcutMatches.map((adapter, index) => <RowButton key={adapter.id} size="lg" shape="flush" active={index === harnessShortcutIndex} data-harness-shortcut-index={index} onMouseEnter={() => setHarnessShortcutIndex(index)} onMouseDown={e => { e.preventDefault(); applyHarnessShortcut(adapter); }}>
-                        <span className="font-mono text-meta text-foreground whitespace-nowrap">${adapter.id}</span>
-                        <span className="flex-1 min-w-0 text-caption text-muted-foreground whitespace-nowrap overflow-hidden text-ellipsis">Starts a new {adapter.label} chat with what follows</span>
-                      </RowButton>)}
-                    </div>
-                  </div>}
-                  <ComposerPill
+                </div> : <ComposerPill
                     layout="dock"
+                    popover={
+                      agentShortcutOpen ? <div id="agent-shortcut-listbox" role="listbox" aria-label="Specialist agents" className="u-glass-popover rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
+                        <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
+                          <span>Dispatch a specialist</span>
+                          <span className="normal-case tracking-normal text-muted-foreground/50">{agentShortcutMatches.length}</span>
+                        </div>
+                        <div ref={agentShortcutListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onWheel={e => e.stopPropagation()}>
+                          {agentShortcutMatches.map((candidate, index) => {
+                            const agent = candidate.agent;
+                            const model = agent.model ?? (agent.harness === "bridge" ? "automatic model" : "default model");
+                            const access = agent.role === "implementation" ? "isolated write" : "read only";
+                            return <RowButton id={`agent-shortcut-option-${index}`} role="option" aria-selected={index === agentShortcutIndex} key={agent.id ?? `${agent.name}:${agent.role}`} size="lg" shape="flush" data-agent-shortcut-index={index} onMouseEnter={() => setAgentShortcutIndex(index)} onMouseDown={e => { e.preventDefault(); applyAgentShortcut(candidate); }} className="items-start">
+                              <Bot size={13} className="mt-0.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                              <span className="min-w-0 flex-1">
+                                <span className="flex items-baseline gap-2"><b className="font-mono text-meta font-medium text-foreground">#{candidate.token}</b><span className="truncate text-caption text-muted-foreground">{agent.name}</span></span>
+                                <small className="mt-0.5 block truncate text-micro leading-4 text-muted-foreground">{agent.role} · {agent.harness} / {model} · {access} · {agent.effort} effort</small>
+                              </span>
+                            </RowButton>;
+                          })}
+                        </div>
+                      </div> : mentionOpen ? <FileMentionMenu id="file-mention-listbox" optionIdPrefix="file-mention-option-" files={fileMatches} query={mentionQuery ?? ""} activeIndex={mentionIndex} changes={mentionChanges} triggers={COMPOSER_MENTION_TRIGGERS} listRef={mentionListRef} className="max-h-[min(420px,55vh)]" onActiveIndexChange={setMentionIndex} onPick={applyFileMention} />
+                      : slashOpen ? <div id="slash-listbox" role="listbox" aria-label="Commands and skills" className="u-glass-popover rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
+                        <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
+                          <span>Commands & skills</span>
+                          <span className="normal-case tracking-normal text-muted-foreground/50">{slashMatches.length}</span>
+                        </div>
+                        <div ref={slashListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onWheel={e => e.stopPropagation()}>
+                          {slashMatches.map((command, index) => <RowButton id={`slash-option-${index}`} role="option" aria-selected={index === slashIndex} key={`${command.harness}:${command.kind}:${command.name}`} size="lg" shape="flush" data-slash-index={index} onMouseEnter={() => setSlashIndex(index)} onMouseDown={e => { e.preventDefault(); void applySlash(command); }}>
+                            <span className="font-mono text-meta text-foreground whitespace-nowrap">/{command.name}</span>
+                            <span className="flex-1 min-w-0 text-caption text-muted-foreground whitespace-nowrap overflow-hidden text-ellipsis">{command.description}</span>
+                            <Tip label={command.harness === "bridge" ? "Runs locally in Bridge" : "Provider-owned command"}><span className="shrink-0 text-micro text-muted-foreground border border-border rounded-sm px-1 py-px font-medium">{slashOwnershipBadge(command.harness)}</span></Tip>
+                          </RowButton>)}
+                        </div>
+                      </div> : harnessShortcutOpen ? <div className="u-glass-popover rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
+                        <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
+                          <span>Talk to a harness directly</span>
+                          <span className="normal-case tracking-normal text-muted-foreground/50">{harnessShortcutMatches.length}</span>
+                        </div>
+                        <div ref={harnessShortcutListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onWheel={e => e.stopPropagation()}>
+                          {harnessShortcutMatches.map((adapter, index) => <RowButton key={adapter.id} size="lg" shape="flush" active={index === harnessShortcutIndex} data-harness-shortcut-index={index} onMouseEnter={() => setHarnessShortcutIndex(index)} onMouseDown={e => { e.preventDefault(); applyHarnessShortcut(adapter); }}>
+                            <span className="font-mono text-meta text-foreground whitespace-nowrap">${adapter.id}</span>
+                            <span className="flex-1 min-w-0 text-caption text-muted-foreground whitespace-nowrap overflow-hidden text-ellipsis">Starts a new {adapter.label} chat with what follows</span>
+                          </RowButton>)}
+                        </div>
+                      </div> : undefined
+                    }
                     value={composer}
                     onChange={value => { setComposer(value); setHarnessShortcutFailure(undefined); setSlashDismissed(false); setSlashIndex(0); setMentionDismissed(false); setMentionIndex(0); setAgentShortcutDismissed(false); setAgentShortcutIndex(0); setHarnessShortcutDismissed(false); setHarnessShortcutIndex(0); refreshReferences(value); }}
                     onSelectionChange={(start, end) => setComposerSelection(current => current?.[0] === start && current[1] === end ? current : [start, end])}
@@ -5110,10 +5109,11 @@ function AppContent() {
                       onToggleWorktree={() => { if (!workspace) return; void retargetWorkspace(workspace.id, !worktreeOn); }}
                       trailing={<ComposerKeyHints state={shellFolder && shellCommand(composer) !== null ? "shell" : turnActive ? activeAction : "idle"} />}
                     />}
-                  />
-                  <div className="mx-4 sm:mx-6"><ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} /></div>
-                  {harnessShortcutFailure && <p role="alert" className="mx-4 mt-2 text-caption text-destructive sm:mx-6">{harnessShortcutFailure}</p>}
-                </div>}
+                    status={(completion.error || harnessShortcutFailure) ? <>
+                      <ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} />
+                      {harnessShortcutFailure && <p role="alert" className="mt-1 text-caption text-destructive">{harnessShortcutFailure}</p>}
+                    </> : undefined}
+                  />}
               </div>
             </>
           </div>
@@ -5753,11 +5753,11 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
       // before the first message, the same picker the session composer uses.
       modelControl={<ChatModelControl adapters={adapters} accounts={agent ? undefined : accounts} account={account} harness={harness} model={model} knownLabel={knownLabel} loading={loading} disabled={busy || !canStartChat} onChange={onSelectModel} effort={effort} allowedEfforts={agent ? WORKER_EFFORTS : undefined} onEffortChange={onSelectEffort} speed={speed} onSpeedChange={agent ? undefined : onSelectSpeed} compact roleLabel="Chat" onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); }} accessControl={modelAccessControl} />}
       accessControl={accessControl}
-      // `pl-1` starts the strip's icons on the project list's column below;
+      // ComposerFrame insets the footer to align with the inner column;
       // the mode toggle stays flush with the composer's right edge.
       // An incognito chat runs outside any project, so there is no project,
       // branch, worktree or agent to pick.
-      footer={workspaces.length > 0 && !incognito ? <div className="flex min-w-0 items-center gap-2 pl-1">
+      footer={workspaces.length > 0 && !incognito ? <div className="flex min-w-0 items-center gap-2">
         <div className="min-w-0 flex-1"><ComposerContextStrip
         workspaces={workspaces}
         workspace={workspace}

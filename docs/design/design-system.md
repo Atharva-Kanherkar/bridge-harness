@@ -157,19 +157,21 @@ wrap.
 
 ## Chat
 
-Chat keeps the look it had: pill controls, 14px cards, an 18px bubble. It is one
-switch, not a fork:
+Chat, New chat, and Mission Control use the same `"app"` standard (`4 / 5 / 6 / 8px`
+corners, `29px` / `24px` controls, lifted dark ink) and compose the composer
+through `ComposerFrame` and `ComposerField` (`src/components/ui/composer.tsx`):
 
-- `windowLook` in `src/classicLook.ts` says which look a screen wears. Return
-  `"app"` there to move chat onto the standard.
+- `windowLook` in `src/classicLook.ts` returns `"app"` for every view so chat
+  shares the standard tokens and button table.
 - `src/components/ui/look.tsx` carries the look to menus and dialogs, which land
   on `<body>`, and marks `<body data-look>` for the corner tokens.
-- `src/components/ui/button-chat.ts` is chat's button table. A component shared
-  with chat keeps chat's names (`quiet`, `xs`, `icon-sm`); outside chat each one
-  resolves to a standard button.
-- The files that may use those names are listed one by one in `.oxlintrc.json`.
-  `scripts/test/button-standard.test.mjs` fails if a listed file is gone or an
-  app screen is added. The list only gets shorter.
+- `src/components/ui/button-chat.ts` remains only as a legacy bridge while older
+  chat call sites migrate off legacy prop names (`quiet`, `xs`, `icon-sm`); under
+  `"app"` each one resolves through `standardButton()` to a standard button.
+- The remaining files that still use those legacy names are listed one by one in
+  `.oxlintrc.json`. `scripts/test/button-standard.test.mjs` enforces a shrinking
+  ceiling and fails if a listed file is gone or an app screen is added. The list
+  only gets shorter.
 
 ## The Mac meter
 

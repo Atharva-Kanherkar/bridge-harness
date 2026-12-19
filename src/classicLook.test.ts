@@ -10,23 +10,24 @@ const look = (view: AppView, { paradigm = "single", hasSession = false, personal
 } = {}) => pinsClassicLook({ view, paradigm, hasSession, settingsView: SETTINGS.has(view), personalAppId });
 
 describe("pinsClassicLook", () => {
-  it("leaves Mission Control's toolbar and lists on the standard; its stage pins itself", () => {
+  it("leaves Mission Control's toolbar, lists and stage on the standard look", () => {
     expect(look("mission-control")).toBe(false);
     expect(look("mission-control", { hasSession: true })).toBe(false);
     expect(look("workspace", { paradigm: "grid", hasSession: true })).toBe(false);
     const stage = readFileSync(join(__dirname, "components/MissionControl.tsx"), "utf8");
-    expect(stage).toMatch(/<LookProvider look="chat"><div data-look="classic"/);
+    expect(stage).not.toMatch(/<LookProvider look="chat">/);
+    expect(stage).not.toMatch(/data-look="classic"/);
   });
 
-  it("pins the New chat screen", () => {
-    expect(look("workspace")).toBe(true);
+  it("leaves the New chat screen on the standard look so corners never jump on first message", () => {
+    expect(look("workspace")).toBe(false);
   });
 
-  it("leaves an open chat on the new look", () => {
+  it("leaves an open chat on the standard look", () => {
     expect(look("workspace", { hasSession: true })).toBe(false);
   });
 
-  it("leaves every other screen on the new look, whatever the paradigm", () => {
+  it("leaves every other screen on the standard look, whatever the paradigm", () => {
     const others = APP_VIEWS.filter(view => view !== "workspace" && view !== "mission-control" && view !== "personal-app");
     for (const view of others) {
       expect(look(view), view).toBe(false);
@@ -48,12 +49,10 @@ describe("pinsClassicLook", () => {
 });
 
 describe("windowLook", () => {
-  it("keeps chat and New chat on chat's controls", () => {
-    expect(windowLook({ view: "workspace", paradigm: "single" })).toBe("chat");
-  });
-
-  it("puts every other screen on the standard", () => {
-    for (const view of APP_VIEWS.filter(view => view !== "workspace")) expect(windowLook({ view, paradigm: "single" }), view).toBe("app");
-    expect(windowLook({ view: "workspace", paradigm: "grid" })).toBe("app");
+  it("puts chat, New chat and every other screen on the standard app look", () => {
+    for (const view of APP_VIEWS) {
+      expect(windowLook({ view, paradigm: "single" }), view).toBe("app");
+      expect(windowLook({ view, paradigm: "grid" }), `${view} in grid`).toBe("app");
+    }
   });
 });

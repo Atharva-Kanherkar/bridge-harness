@@ -54,7 +54,7 @@ export function ComposerRowPreview() {
         <div data-composer-width style={{ width }}>
           <ComposerPill
             layout="dock"
-            className="px-0 pb-0 pt-0 sm:px-0 sm:pb-0"
+            flush
             value={value}
             onChange={setValue}
             onSubmit={noop}
