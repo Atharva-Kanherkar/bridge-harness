@@ -913,6 +913,16 @@ production. `--mix` picks the traffic.
 With Cloudflare credentials, the script also reads the window's Worker CPU
 quantiles, Durable Object requests and D1 reads from GraphQL.
 
+Measured on the staging preview Workers on 2026-12-19, from one client:
+
+| Run | Result |
+| --- | --- |
+| Clean, 1,000/s for 300 s | 299,990 of 299,991 `HIT` (one client-side network error); p50 16.6 ms, p99 28.7 ms; the Worker ran 11 times in the window, about one refill every 30 s; 0 Durable Object requests |
+| Both, 1,000/s for 300 s | Junk half: 13,709 × 301 then 135,588 × 429; no 5xx; Worker CPU p95 659 us |
+| Private with a ticket, 100/s for 60 s | 5,999 × 200; p50 22.4 ms; Worker CPU p95 1.37 ms; D1 at background level |
+| Private without a ticket, 100/s for 60 s | Before `RL_PRIVATE_RECHECK`: 888 × 500 (`D1 DB is overloaded`). After: 0 × 500, 5,078 × 429, D1 read queries down from 26,533 to 4,642 |
+| 60 idle sockets on one room for 180 s, "ping" every 15 s | 720 of 720 pongs; the room was billed 0 s active for the two minutes of the hold |
+
 ## Out of scope for the epic
 
 Custom domains per organization, a public gallery, billing plans (A12 builds
