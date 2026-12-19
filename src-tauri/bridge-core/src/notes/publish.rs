@@ -129,6 +129,46 @@ pub fn build_with_shared(
     Ok(Bundle { sha256: format!("{:x}", Sha256::digest(&bytes)), bytes, title, summary, images, truncated })
 }
 
+/// Images an export may carry, in total: the HTML file's own limit.
+pub const MAX_EXPORT_IMAGE_BYTES: usize = 50 * 1024 * 1024;
+
+/// The page as files would show it (A10): built exactly as a publish builds
+/// it, with no shared state and no app connections, and never uploaded.
+pub fn export(notes: &NotesService, page_id: &str, published_link: &dyn Fn(&str) -> Option<String>) -> Result<bridge_protocol::messages::NotePageExport, BridgeError> {
+    export_within(notes, page_id, published_link, MAX_EXPORT_IMAGE_BYTES)
+}
+
+fn export_within(notes: &NotesService, page_id: &str, published_link: &dyn Fn(&str) -> Option<String>, image_limit: usize) -> Result<bridge_protocol::messages::NotePageExport, BridgeError> {
+    use base64::Engine;
+    let bundle = build(notes, page_id, published_link).map_err(|error| match error {
+        // `fits` speaks of publishing; the same limit holds here.
+        BridgeError::Invalid(message) => BridgeError::Invalid(message.replacen("too large to publish", "too large to export", 1)),
+        other => other,
+    })?;
+    let total: usize = bundle.images.iter().map(|image| image.bytes.len()).sum();
+    if total > image_limit {
+        return Err(BridgeError::Invalid(format!(
+            "This page's images are too large to export ({} MB; the limit is {} MB).",
+            total.div_ceil(1024 * 1024),
+            image_limit.div_ceil(1024 * 1024)
+        )));
+    }
+    let value: Value = serde_json::from_slice(&bundle.bytes).map_err(|error| BridgeError::Invalid(format!("Bridge could not read the export it built: {error}")))?;
+    Ok(bridge_protocol::messages::NotePageExport {
+        title: bundle.title,
+        markdown: crate::cloud_sync::shared::with_tables(&value),
+        images: bundle
+            .images
+            .into_iter()
+            .map(|image| bridge_protocol::messages::NoteExportImage {
+                short_hash: image.short_hash,
+                mime: image.mime,
+                data: base64::engine::general_purpose::STANDARD.encode(image.bytes),
+            })
+            .collect(),
+    })
+}
+
 /// Refuse a bundle over [`MAX_BUNDLE_BYTES`] before anything is uploaded.
 pub fn fits(size: usize) -> Result<(), BridgeError> {
     if size <= MAX_BUNDLE_BYTES {

@@ -251,3 +251,51 @@ fn a_shared_snapshot_over_two_mib_is_left_out() {
     let fits: SharedState = [("log".to_owned(), [("k".to_owned(), chunk)].into_iter().collect())].into_iter().collect();
     assert!(bundle_json(&build_with_shared(&notes, &page, &none, Some(&fits), None).unwrap()).get("sharedSnapshot").is_some());
 }
+
+#[test]
+fn an_export_shows_the_page_as_a_publish_would_with_its_images() {
+    let (_dir, notes) = service();
+    let bytes = png(40, 30);
+    let part = notes.put_asset_part(None, &B64.encode(&bytes)).unwrap();
+    let image = notes.finish_asset(&part.upload_id, "image/png").unwrap();
+    let (db, view, _) = database(&notes);
+    let shared = notes.create(CreatePage { title: Some("Shared plan".into()), ..Default::default() }, PERSON).unwrap().id;
+    let private = notes.create(CreatePage { title: Some("Private plan".into()), ..Default::default() }, PERSON).unwrap().id;
+    let body = format!(
+        "Intro.\n\n![chart]({path})\n\n<page url=\"bridge://p/{shared}\">Shared plan</page>\n\n<page url=\"bridge://p/{private}\">Private plan</page>\n\n<database url=\"bridge://p/{db}\" view=\"{view}\">Roadmap</database>\n",
+        path = image.path
+    );
+    let page = notes.create(CreatePage { title: Some("Launch".into()), content: Some(body), ..Default::default() }, PERSON).unwrap().id;
+    let published = |id: &str| (id == shared).then(|| "art_0123456789abcdefABCDEFgh".to_owned());
+    let export = export(&notes, &page, &published).unwrap();
+    assert_eq!(export.title, "Launch");
+    assert!(export.markdown.contains("<page url=\"bridge://a/art_0123456789abcdefABCDEFgh\">Shared plan</page>"), "{}", export.markdown);
+    assert!(!export.markdown.contains(&private), "an unpublished page's id never leaves");
+    assert!(export.markdown.contains("Private plan"), "its words stay");
+    assert!(export.markdown.contains("| Stage |") || export.markdown.contains("| Title |"), "the database is a table: {}", export.markdown);
+    assert!(export.markdown.contains("Launch") && !export.markdown.contains("Moonshot") && !export.markdown.contains("secret-"), "the view's rows only");
+    assert!(!export.markdown.contains("<database"));
+    assert_eq!(export.images.len(), 1);
+    assert_eq!(export.images[0].mime, "image/png");
+    assert!(image.path.contains(&export.images[0].short_hash));
+    assert_eq!(B64.decode(&export.images[0].data).unwrap(), bytes);
+}
+
+#[test]
+fn an_export_too_large_says_export_not_publish() {
+    let (_dir, notes) = service();
+    let page = notes.create(CreatePage { title: Some("Huge".into()), content: Some("x".repeat(MAX_BUNDLE_BYTES + 10)), ..Default::default() }, PERSON).unwrap().id;
+    let error = export(&notes, &page, &none).unwrap_err().to_string();
+    assert!(error.contains("too large to export"), "{error}");
+}
+
+#[test]
+fn an_export_whose_images_are_too_large_is_refused() {
+    let (_dir, notes) = service();
+    let part = notes.put_asset_part(None, &B64.encode(png(40, 30))).unwrap();
+    let image = notes.finish_asset(&part.upload_id, "image/png").unwrap();
+    let page = notes.create(CreatePage { title: Some("Pictures".into()), content: Some(format!("![a]({})", image.path)), ..Default::default() }, PERSON).unwrap().id;
+    let error = export_within(&notes, &page, &none, 10).unwrap_err().to_string();
+    assert!(error.contains("images are too large to export"), "{error}");
+    assert_eq!(export_within(&notes, &page, &none, 1024).unwrap().images.len(), 1);
+}
