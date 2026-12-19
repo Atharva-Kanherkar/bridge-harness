@@ -483,7 +483,7 @@ impl CredentialBroker {
             format!("Saved keys: {}.", entries.join("; "))
         };
         format!(
-            "{protection} To call an API with a key, send the request through Bridge with your shell and put the placeholder in the request header where the API expects the key, for example:\ncurl -sS \"http://{endpoint}{PROXY_PREFIX}{session_id}/<host>/<path>\" -H \"{PROXY_AUTH_HEADER}: ${PROXY_PASS_ENV}\" -H \"Authorization: Bearer [secret:NAME]\"\nBridge sends it to https://<host>/<path> and replaces the placeholder with the real key, in headers only and only on sites the user allowed for that key. For Basic auth, curl -u \"user:[secret:NAME]\" works the same way. Any method works; responses are not streamed. Bridge also turns the key back into its placeholder in every response, so a site that echoes your request shows the placeholder even though it received the real key; such a response carries an x-bridge-redacted header. Keep the quotes so the shell leaves the brackets alone, and always write ${PROXY_PASS_ENV} as a variable: never print or copy its value. If Bridge says a key is not allowed on a site, ask the user to allow that site for the key in Bridge under Settings, Permissions, API keys. {listing}"
+            "{protection} To call an API with a key, send the request through Bridge with your shell and put the placeholder in the request header where the API expects the key, for example:\ncurl -sS \"http://{endpoint}{PROXY_PREFIX}{session_id}/<host>/<path>\" -H \"{PROXY_AUTH_HEADER}: ${{{PROXY_PASS_ENV}}}\" -H \"Authorization: Bearer [secret:NAME]\"\nBridge sends it to https://<host>/<path> and replaces the placeholder with the real key, in headers only and only on sites the user allowed for that key. For Basic auth, curl -u \"user:[secret:NAME]\" works the same way. Any method works; responses are not streamed. Bridge also turns the key back into its placeholder in every response, so a site that echoes your request shows the placeholder even though it received the real key; such a response carries an x-bridge-redacted header. Keep the quotes so the shell leaves the brackets alone, and always write ${{{PROXY_PASS_ENV}}} as a variable: never print or copy its value. If Bridge says a key is not allowed on a site, ask the user to allow that site for the key in Bridge under Settings, Permissions, API keys. {listing}"
         )
     }
 
@@ -1103,7 +1103,25 @@ mod tests {
         broker.set_endpoint("127.0.0.1:4317".parse().unwrap());
         let contract = broker.instructions("chat");
         assert!(!contract.contains(proxy_pass()), "the pass is never in a prompt");
-        assert!(contract.contains(&format!("${PROXY_PASS_ENV}")));
+        assert!(contract.contains(&format!("${{{PROXY_PASS_ENV}}}")));
+    }
+
+    /// Codex reads `$name` in user input as an app or skill mention and looks
+    /// it up before the model request (~0.8 s with apps on). The contract is
+    /// user input there, so the variable is braced: a shell reads it the same.
+    #[test]
+    fn the_contract_never_reads_as_a_codex_mention() {
+        let (broker, reference) = broker_with_github("chat");
+        broker.set_endpoint("127.0.0.1:4317".parse().unwrap());
+        let no_sites = broker.instructions("chat");
+        allow(&broker, &reference, &["api.github.com"]);
+        for contract in [no_sites, broker.instructions("chat")] {
+            let mention = contract
+                .match_indices('$')
+                .find(|(at, _)| contract[at + 1..].chars().next().is_some_and(|next| next.is_alphanumeric() || next == '_'));
+            assert_eq!(mention, None, "a $name reads as a Codex mention: {contract}");
+            assert!(contract.contains("${BRIDGE_PROXY_PASS}"), "{contract}");
+        }
     }
 
     #[test]
