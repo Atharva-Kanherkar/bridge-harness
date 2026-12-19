@@ -38,7 +38,7 @@ export function guardHost(url) {
 
 export const usage = `usage: cloud-load.mjs public --url <staging pages origin> --token <public token> [--rate 1000] [--seconds 300]
        cloud-load.mjs private --url <staging pages origin> --artifact <art_id> --cookie-file <file> [--rate 100] [--seconds 60]
-       [--concurrency 512] [--warmup 5] [--settle 0] [--script <pages worker>] [--d1 <database id>] [--cloud-script <cloud worker>]`;
+       [--mix both|clean|query] [--concurrency 512] [--warmup 5] [--settle 0] [--script <pages worker>] [--d1 <database id>] [--cloud-script <cloud worker>]`;
 
 export function parseArgs(argv) {
   const [mode, ...rest] = argv;
@@ -66,7 +66,9 @@ export function parseArgs(argv) {
     script: flags.script,
     cloudScript: flags["cloud-script"],
     d1: flags.d1,
+    mix: flags.mix ?? "both",
   };
+  if (!["both", "clean", "query"].includes(options.mix)) return null;
   if ([options.rate, options.seconds, options.concurrency, options.warmup, options.settle].some(Number.isNaN) || options.rate === 0 || options.seconds === 0) return null;
   if (!options.url) return null;
   if (mode === "public" && !/^[A-Za-z0-9_-]{16,128}$/.test(options.token ?? "")) return null;
@@ -76,10 +78,13 @@ export function parseArgs(argv) {
 
 const randomWord = () => Math.random().toString(36).slice(2, 10);
 
-/** The i-th request's URL and half: even requests clean, odd ones with junk query strings. */
-export function publicTarget(origin, token, i) {
+/**
+ * The i-th request's URL and half. With `both`, even requests are clean and
+ * odd ones carry junk query strings.
+ */
+export function publicTarget(origin, token, i, mix = "both") {
   const base = `${origin}/p/${token}`;
-  if (i % 2 === 0) return { half: "clean", url: base };
+  if (mix === "clean" || (mix === "both" && i % 2 === 0)) return { half: "clean", url: base };
   return { half: "query", url: `${base}?utm_source=${randomWord()}&fbclid=${randomWord()}&ref=${randomWord()}` };
 }
 
@@ -117,17 +122,29 @@ export function summarizeHalf(samples) {
   };
 }
 
-/** Which checks the run passed. */
-export function verdicts(mode, halves) {
+/**
+ * Which checks the run passed. Mixed with junk from the same client, a clean
+ * request that lands on an expired entry runs the Worker and meets this
+ * client's own miss limit, so a 429 counts there; a clean-only run must hit.
+ */
+export function verdicts(mode, halves, mix = "both") {
   const out = [];
   if (mode === "public") {
     const clean = halves.clean;
     const query = halves.query;
-    out.push({ check: "clean half served from cache (HIT > 99%)", ok: clean.hitRatio > 0.99, value: clean.hitRatio });
-    const expected = (query.statuses[301] ?? 0) + (query.statuses[429] ?? 0);
-    out.push({ check: "query half answered 301 or 429 only", ok: query.n > 0 && expected === query.n, value: query.n > 0 ? expected / query.n : 0 });
-    const errors = clean.errors + query.errors;
-    const total = clean.n + query.n;
+    if (clean && mix === "clean") out.push({ check: "clean URL served from cache (HIT > 99%)", ok: clean.hitRatio > 0.99, value: clean.hitRatio });
+    if (clean && mix === "both") {
+      const served = clean.n > 0 ? ((clean.cache.HIT ?? 0) + (clean.statuses[429] ?? 0)) / clean.n : 0;
+      out.push({ check: "clean half from cache, or refused by this client's own miss limit (> 99%)", ok: served > 0.99, value: served });
+    }
+    if (query) {
+      const expected = (query.statuses[301] ?? 0) + (query.statuses[429] ?? 0);
+      out.push({ check: "query half answered 301 or 429 only", ok: query.n > 0 && expected === query.n, value: query.n > 0 ? expected / query.n : 0 });
+    }
+    const clean0 = clean ?? { errors: 0, n: 0 };
+    const query0 = query ?? { errors: 0, n: 0 };
+    const errors = clean0.errors + query0.errors;
+    const total = clean0.n + query0.n;
     out.push({ check: "errors (5xx or network) under 0.1%", ok: total > 0 && errors / total < 0.001, value: total > 0 ? errors / total : 0 });
   } else {
     const all = halves.private;
@@ -212,7 +229,8 @@ const pct = (value) => `${(value * 100).toFixed(2)}%`;
 const ms = (value) => (value === null ? "n/a" : `${value.toFixed(1)} ms`);
 
 export function renderReport(options, run, halves, checks, server) {
-  const lines = [`## ${options.mode} load, ${new URL(options.url).host}`, ""];
+  const mix = options.mode === "public" ? `, ${options.mix ?? "both"}` : "";
+  const lines = [`## ${options.mode} load${mix}, ${new URL(options.url).host}`, ""];
   lines.push(`Target ${options.rate}/s for ${options.seconds} s; sent ${run.sent}, finished ${run.samples.length}, shed by the client ${run.shed}, wall ${run.wallSeconds.toFixed(1)} s (${(run.samples.length / run.wallSeconds).toFixed(0)}/s achieved).`, "");
   lines.push("| Half | Requests | Statuses | cf-cache-status | p50 | p95 | p99 |", "|---|---:|---|---|---:|---:|---:|");
   for (const [name, h] of Object.entries(halves)) {
@@ -251,7 +269,7 @@ async function main() {
   if (options.mode === "public") {
     const warm = await one(`${origin}/p/${options.token}`, {});
     if (warm.status !== 200) throw new Error(`warm-up answered ${warm.status}: is the link public and published?`);
-    next = (i) => publicTarget(origin, options.token, i);
+    next = (i) => publicTarget(origin, options.token, i, options.mix);
   } else {
     const cookie = readFileSync(options.cookieFile, "utf8").trim();
     const url = `${origin}/a/${options.artifact}/pointer`;
@@ -261,15 +279,17 @@ async function main() {
   }
   if (options.warmup > 0) {
     process.stderr.write(`warming for ${options.warmup} s\n`);
-    await drive({ ...options, seconds: options.warmup, rate: Math.min(options.rate, 50) }, next);
+    // At the full rate, so the connection pool is open before the window starts.
+    await drive({ ...options, seconds: options.warmup }, next);
   }
   const from = new Date();
   process.stderr.write(`steady window from ${from.toISOString()}\n`);
   const run = await drive(options, next);
   const to = new Date();
   const halves = {};
-  for (const name of options.mode === "public" ? ["clean", "query"] : ["private"]) halves[name] = summarizeHalf(run.samples.filter((s) => s.half === name));
-  const checks = verdicts(options.mode, halves);
+  const names = options.mode === "private" ? ["private"] : options.mix === "both" ? ["clean", "query"] : [options.mix];
+  for (const name of names) halves[name] = summarizeHalf(run.samples.filter((s) => s.half === name));
+  const checks = verdicts(options.mode, halves, options.mix);
   let server = null;
   const token = process.env.CLOUDFLARE_API_TOKEN;
   const account = process.env.CLOUDFLARE_ACCOUNT_ID;
