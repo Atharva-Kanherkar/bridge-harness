@@ -256,6 +256,34 @@ describe("reading a page", () => {
   });
 });
 
+describe("export and embed", () => {
+  it("offers Markdown, HTML and PDF to a reader", async () => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(bundle("Hello")));
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH });
+    const trigger = [...host.querySelectorAll("button")].find((button) => button.textContent === "Export");
+    expect(trigger?.getAttribute("aria-haspopup")).toBe("menu");
+    await act(async () => trigger?.click());
+    const items = [...document.body.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent);
+    expect(items).toEqual(["Markdown", "HTML", "PDF"]);
+    expect(host.textContent).toContain("Shared from Bridge");
+  });
+
+  it("drops Export and the footer in an embed, for a link to the full page", async () => {
+    window.history.replaceState(null, "", "/p/pub_token/embed");
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(bundle("Hello")));
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH, embed: true });
+    expect(fetch).toHaveBeenCalledWith(`/p/pub_token/bundle/${HASH}.json`, expect.anything());
+    expect(host.textContent).toContain("Hello");
+    expect([...host.querySelectorAll("button")].some((button) => button.textContent === "Export")).toBe(false);
+    expect(host.textContent).not.toContain("Shared from Bridge");
+    const open = [...host.querySelectorAll("a")].find((link) => link.textContent === "Open in Bridge");
+    expect(open?.getAttribute("href")).toBe("/p/pub_token");
+    expect(open?.getAttribute("target")).toBe("_blank");
+    expect(open?.getAttribute("rel")).toBe("noopener noreferrer");
+  });
+});
+
 describe("comments on a shared page", () => {
   const thread = (id: string, extra: Record<string, unknown> = {}) => ({
     thread_id: id,

@@ -35,6 +35,13 @@ describe("readBoot", () => {
     expect(readBoot(docWith(JSON.stringify({ mode: "public", title: "T", currentVersion: HASH, sandboxOrigin: "https://s.example" })))).toMatchObject({ sandboxOrigin: "https://s.example" });
   });
 
+  it("marks an embed only for a literal true", () => {
+    const read = (embed: unknown) => readBoot(docWith(JSON.stringify({ mode: "public", title: "T", currentVersion: HASH, embed })));
+    expect(read(true)).toEqual({ mode: "public", title: "T", currentVersion: HASH, sandboxOrigin: null, embed: true });
+    for (const other of ["true", 1, null, {}]) expect(read(other), String(other)).not.toHaveProperty("embed");
+    expect(routesFor({ mode: "public", title: "", currentVersion: HASH, embed: true }, "/p/pub_token/embed").bundle).toBe(`/p/pub_token/bundle/${HASH}.json`);
+  });
+
   it("finds the bundle and images under the page's own route", () => {
     const pub = routesFor({ mode: "public", title: "", currentVersion: HASH }, "/p/pub_token/");
     expect(pub.bundle).toBe(`/p/pub_token/bundle/${HASH}.json`);

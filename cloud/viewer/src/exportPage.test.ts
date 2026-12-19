@@ -1,0 +1,80 @@
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from "vitest";
+import type { Bundle } from "./bundle";
+import { articleHtml, blockSources } from "./exportPage";
+
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function page(): Bundle {
+  return {
+    schema: 1,
+    title: "Plan",
+    markdown: "Intro\n\n```html\n<p id=\"chart\">chart</p>\n```\n\n<details><summary>More</summary>\n\n```app\n{\"app\": \"triage-board\"}\n```\n\n</details>",
+    features: [],
+    databases: [],
+    images: [],
+    apps: [
+      { blockId: "app-1", appId: "triage-board", version: 1, blockContentHash: "h", name: "Triage", intent: "", server: "s", reads: [], writes: [], viewHtml: "<div>board view</div>" },
+    ],
+  };
+}
+
+function article(): HTMLElement {
+  const node = document.createElement("article");
+  node.innerHTML = [
+    '<h1 data-comment-skip="">Plan</h1>',
+    '<p onclick="steal()">Intro <a href="javascript:alert(1)">x</a></p>',
+    '<div data-export-block="html-1"><iframe src="https://sandbox.example/frame/v1"></iframe></div>',
+    '<details><div data-export-block="app-1"><iframe src="https://sandbox.example/frame/v1"></iframe></div></details>',
+    '<img src="/p/pub_t/assets/abc" alt="Chart" loading="lazy" aria-busy="true">',
+    '<img src="/p/pub_t/assets/missing" alt="Gone">',
+    "<script>alert(1)</script>",
+    '<iframe src="https://evil.example"></iframe>',
+  ].join("");
+  return node;
+}
+
+describe("blockSources", () => {
+  it("finds each HTML block's code and each app's view, inside toggles too", () => {
+    expect(Object.fromEntries(blockSources(page()))).toEqual({ "html-1": '<p id="chart">chart</p>', "app-1": "<div>board view</div>" });
+  });
+});
+
+describe("articleHtml", () => {
+  it("makes interactive blocks sandboxed frames, inlines images, and keeps no script or handler", async () => {
+    const fetcher = vi.fn(async (input: RequestInfo | URL) =>
+      String(input).endsWith("/abc") ? new Response(PNG, { headers: { "content-type": "image/png" } }) : new Response(null, { status: 404 }),
+    ) as unknown as typeof fetch;
+    const html = await articleHtml(article(), page(), fetcher);
+    const out = document.createElement("div");
+    out.innerHTML = html;
+    const frames = [...out.querySelectorAll("iframe")];
+    expect(frames).toHaveLength(2);
+    for (const frame of frames) {
+      expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+      expect(frame.hasAttribute("src")).toBe(false);
+    }
+    expect(frames[0]?.getAttribute("srcdoc")).toContain('<p id="chart">chart</p>');
+    expect(frames[1]?.getAttribute("srcdoc")).toContain("<div>board view</div>");
+    expect(out.querySelector("details iframe")).toBe(frames[1]);
+    expect(out.querySelector("script")).toBeNull();
+    expect(html).not.toContain("sandbox.example");
+    expect(html).not.toContain("evil.example");
+    expect(html).not.toContain("onclick");
+    expect(html).not.toContain("javascript:");
+    expect(html).not.toContain("aria-busy");
+    const images = [...out.querySelectorAll("img")];
+    expect(images).toHaveLength(1);
+    expect(images[0]?.getAttribute("src")).toMatch(/^data:image\/png;base64,/);
+    expect(images[0]?.hasAttribute("loading")).toBe(false);
+    expect(out.textContent).toContain("Gone");
+    expect(fetcher).toHaveBeenCalledWith("/p/pub_t/assets/abc", { credentials: "same-origin" });
+  });
+
+  it("leaves the page on screen untouched", async () => {
+    const node = article();
+    const before = node.outerHTML;
+    await articleHtml(node, page(), (async () => new Response(null, { status: 404 })) as unknown as typeof fetch);
+    expect(node.outerHTML).toBe(before);
+  });
+});

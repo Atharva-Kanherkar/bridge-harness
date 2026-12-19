@@ -114,7 +114,7 @@ function Database({ database, title }: { database: BundleDatabase | undefined; t
 function HtmlBlock({ blockId, html, blocks }: { blockId: string; html: string; blocks: Blocks }) {
   const dark = useDarkTheme();
   return (
-    <div data-comment-skip="">
+    <div data-comment-skip="" data-export-block={blockId}>
       <InteractiveBlock html={html} blockId={blockId} frame={blocks.frame} storage={blocks.storage(blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} />
     </div>
   );
@@ -137,7 +137,7 @@ function AppBlock({ blockId, bundle, blocks }: { blockId: string; bundle: Bundle
     );
   }
   return (
-    <div data-comment-skip="">
+    <div data-comment-skip="" data-export-block={blockId}>
       <AppBlockView
         info={app}
         view={app.viewHtml}
@@ -219,7 +219,7 @@ export function Page({ bundle, asset, blocks = null }: { bundle: Bundle; asset: 
     void loadMath();
   }, [bundle.features]);
   return (
-    <article className="flex flex-col gap-4 text-message">
+    <article className="flex flex-col gap-4 text-message print:[&>*]:break-inside-avoid">
       {/* The title is not in the page's words, so comment quotes leave it out. */}
       {bundle.title && (
         <h1 data-comment-skip="" className="text-title font-semibold">

@@ -1,12 +1,15 @@
 // The viewer: one shared page, or the reason it does not open.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { LockKeyhole } from "lucide-react";
+import { Download, FileCode2, FileText, LockKeyhole, Printer } from "lucide-react";
+import { ExportTooLarge } from "@/artifactExport";
 import { Button } from "@/components/ui/button";
+import { MenuItem, MenuPanel, useMenuPanel } from "@/components/ui/menu-panel";
 import { Skeleton, SkeletonText } from "@/components/ui/skeleton";
 import { followsLatest, movedTo, routesFor, type Boot, type Reading, type Refusal } from "./boot";
 import { blocksFor } from "./blocks";
 import { isBundle, sharedSnapshotOf, type Bundle } from "./bundle";
+import { exportAsHtml, exportAsMarkdown, exportAsPdf } from "./exportPage";
 import { Page } from "./Page";
 import { PageComments } from "./PageComments";
 
@@ -45,6 +48,42 @@ function PageSkeleton({ title }: { title: string }) {
       <Skeleton index={1} className="h-40 w-full rounded-lg" />
       <SkeletonText lines={3} index={2} />
     </article>
+  );
+}
+
+/** The reader's Export menu: files made in this browser, sent nowhere. */
+export function ExportMenu({ bundle, article }: { bundle: Bundle; article: () => HTMLElement | null }) {
+  const menu = useMenuPanel<HTMLButtonElement>({ width: 200, height: 12 + 3 * 36 });
+  const [state, setState] = useState<"idle" | "working" | "too_large" | "failed">("idle");
+  const html = async () => {
+    const node = article();
+    if (!node) return;
+    setState("working");
+    try {
+      await exportAsHtml(node, bundle);
+      setState("idle");
+    } catch (error) {
+      setState(error instanceof ExportTooLarge ? "too_large" : "failed");
+    }
+  };
+  const pick = (action: () => void) => () => {
+    menu.close();
+    action();
+  };
+  return (
+    <div className="flex items-center justify-end gap-3 print:hidden">
+      {state === "too_large" && <p role="alert" className="text-meta text-destructive">This page is too large to export as one HTML file.</p>}
+      {state === "failed" && <p role="alert" className="text-meta text-destructive">Couldn't export the page. Try again.</p>}
+      <Button ref={menu.triggerRef} variant="ghost" size="compact" aria-haspopup="menu" aria-expanded={menu.open} loading={state === "working"} onClick={menu.toggle}>
+        <Download aria-hidden="true" />
+        Export
+      </Button>
+      <MenuPanel controller={menu} label="Export">
+        <MenuItem label="Markdown" leading={<FileText size={14} aria-hidden="true" />} onClick={pick(() => exportAsMarkdown(bundle))} />
+        <MenuItem label="HTML" leading={<FileCode2 size={14} aria-hidden="true" />} onClick={pick(() => void html())} />
+        <MenuItem label="PDF" leading={<Printer size={14} aria-hidden="true" />} onClick={pick(exportAsPdf)} />
+      </MenuPanel>
+    </div>
   );
 }
 
@@ -134,8 +173,11 @@ function Reader({ boot: opened }: { boot: Reading }) {
     );
   }
   const older = boot.mode === "private" && boot.version !== boot.currentVersion;
+  const embedded = boot.mode === "public" && boot.embed === true;
+  const pagePath = /^\/p\/[^/]+/.exec(window.location.pathname)?.[0] ?? "/";
   return (
-    <div ref={content} className="mx-auto flex min-h-dvh max-w-3xl flex-col gap-6 px-6 py-10 has-[aside[aria-label=Comments]]:lg:max-w-6xl">
+    <div ref={content} className={embedded ? "mx-auto flex min-h-dvh max-w-3xl flex-col gap-4 px-5 py-6" : "mx-auto flex min-h-dvh max-w-3xl flex-col gap-6 px-6 py-10 has-[aside[aria-label=Comments]]:lg:max-w-6xl"}>
+      {!embedded && bundle !== null && <ExportMenu bundle={bundle} article={() => content.current?.querySelector("article") ?? null} />}
       {older && (
         <p role="status" className="rounded-lg border border-border px-3 py-2 text-ui text-muted-foreground">
           You're reading an earlier version.{" "}
@@ -154,7 +196,15 @@ function Reader({ boot: opened }: { boot: Reading }) {
       ) : (
         <Page bundle={bundle} asset={routes.asset} blocks={blocks} />
       )}
-      <footer className="mt-auto border-t border-border pt-4 text-meta text-muted-foreground">Shared from Bridge</footer>
+      {embedded ? (
+        <footer className="mt-auto flex justify-end border-t border-border pt-3 text-meta text-muted-foreground">
+          <a href={pagePath} target="_blank" rel="noopener noreferrer" className="hover:text-foreground">
+            Open in Bridge
+          </a>
+        </footer>
+      ) : (
+        <footer className="mt-auto border-t border-border pt-4 text-meta text-muted-foreground print:hidden">Shared from Bridge</footer>
+      )}
     </div>
   );
 }

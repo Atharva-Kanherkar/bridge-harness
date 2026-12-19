@@ -5,7 +5,7 @@
 export type Refusal = "no_access" | "policy_off" | "taken_down" | "unpublished";
 
 export type Boot =
-  | { mode: "public"; title: string; currentVersion: string; sandboxOrigin?: string | null }
+  | { mode: "public"; title: string; currentVersion: string; sandboxOrigin?: string | null; /** Framed by another site (`/p/<token>/embed`, A10). */ embed?: boolean }
   | {
       mode: "private";
       artifactId: string;
@@ -44,7 +44,9 @@ export function readBoot(doc: Document = document): Boot | null {
   const text = (key: string) => (typeof value[key] === "string" ? (value[key] as string) : "");
   switch (value.mode) {
     case "public":
-      return HASH.test(text("currentVersion")) ? { mode: "public", title: text("title"), currentVersion: text("currentVersion"), sandboxOrigin: sandboxOf(value.sandboxOrigin) } : null;
+      return HASH.test(text("currentVersion"))
+        ? { mode: "public", title: text("title"), currentVersion: text("currentVersion"), sandboxOrigin: sandboxOf(value.sandboxOrigin), ...(value.embed === true ? { embed: true } : {}) }
+        : null;
     case "private":
       if (!ARTIFACT.test(text("artifactId")) || !HASH.test(text("version"))) return null;
       return {
