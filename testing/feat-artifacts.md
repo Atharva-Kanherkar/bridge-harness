@@ -1839,6 +1839,64 @@ newest load. A load commits only while its ticket is still the newest.
 
 **E2E on staging:** part of A14.
 
+### A10 part 2 plan (locked before code)
+
+Part 2 of A10 is export from Bridge Notes. The preview image moves to part 3
+(`feat-artifacts-a10-og`), so each PR stays reviewable.
+
+- **`notes/export_page { id }` (protocol 1.121).** Core builds the page
+  exactly as a publish would (`publish::build_with_shared`, no shared state,
+  no app connections, links stay links only to pages that already have an
+  artifact), never uploads it, and answers `NotePageExport { title, markdown,
+  images }`. `markdown` has each embedded database as a Markdown table (the
+  same `with_tables` the shared-page reader uses). `images` are the page's
+  images as `{ shortHash, mime, data }` (base64). The locked
+  `format: markdown | html | pdf` parameter is dropped: the three formats are
+  made by one TypeScript module (`src/artifactExport.ts`) that the web viewer
+  already uses, so desktop and web exports cannot drift, and PDF is a print
+  of the HTML, not something core can render. Pages larger than the bundle
+  limit, or whose images total over 50 MiB, are refused with the publish
+  error text.
+- **Page menu: Export.** The Notes page menu gets "Export as Markdown",
+  "Export as HTML" and "Print or save as PDF". Markdown is
+  `exportMarkdown` over the answer (page links resolve to the pages origin).
+  HTML renders the answer offscreen with the shared-page reader's pieces
+  (Markdown, drawings, images as `data:` URIs, HTML blocks as sandboxed
+  frames, app blocks as their notice), then the same sanitizer the viewer
+  uses (moved from the viewer to `src/artifactExport.ts` as `staticHtml`).
+  PDF prints that HTML from a hidden frame.
+- **Saving.** On the desktop a new shell command `save_export_file`
+  opens the native save panel in Rust and writes the bytes to the chosen path
+  only, so the webview never names a path. In a browser tab talking to a
+  daemon, and in mock mode, the file downloads through an `<a download>`.
+- Nothing is sent to the cloud, and a page that was never synced exports the
+  same way.
+
+### A10 part 2 test plan (locked before code)
+
+**Rust:**
+- `notes::publish` export test: a page with a database, an image, a link to
+  an unpublished page and a link to a published one exports with a table,
+  one image whose data decodes to the asset bytes, the unpublished link as
+  plain text and the published link as `bridge://a/<id>`.
+- Oversized images are refused with the size error.
+- Protocol: registry, params named `ExportPageParams`, strict params,
+  `export_page_is_additive_over_1_120`, artifacts regenerated, bridge-deck
+  signature gate.
+
+**Frontend (vitest):**
+- `staticHtml` keeps the viewer's guarantees (moved tests still pass in the
+  viewer).
+- `NotePageView` page menu shows the three export items; Markdown export
+  saves `<title>.md` with the table and resolved page link; HTML export
+  saves one file with the image as `data:image/png;base64,` and no script;
+  a failed export shows the error and saves nothing.
+- `exportFile` uses the Tauri command in tauri mode and a download
+  otherwise.
+
+**Live:** the real app (release-ish dev bundle) exports the A2 fixture page as
+MD, HTML and PDF; screenshots of the menu (dark, light) and the opened files.
+
 ## A11: admin console and compliance (#1467)
 
 - An org admin lists (filters, keyset pages), unpublishes, takes down with a
