@@ -269,6 +269,30 @@ describe("export and embed", () => {
     expect(host.textContent).toContain("Shared from Bridge");
   });
 
+  it("opens child-page links in a new tab from an embed, inside toggles too", async () => {
+    window.history.replaceState(null, "", "/p/pub_token/embed");
+    const child = "art_CHILDCHILDCHILDCHILDCHIL";
+    const nested = "art_NESTEDNESTEDNESTEDNESTED";
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json(bundle(`<page url="bridge://a/${child}">Child</page>\n\n<details><summary>More</summary>\n\n<page url="bridge://a/${nested}">Nested</page>\n\n</details>`)),
+    );
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH, embed: true });
+    const links = [...host.querySelectorAll("article a")];
+    expect(links.map((link) => link.getAttribute("href"))).toEqual([`/a/${child}`, `/a/${nested}`]);
+    expect(links[1]?.closest("details")).not.toBeNull();
+    for (const link of links) {
+      expect(link.getAttribute("target")).toBe("_blank");
+      expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    }
+  });
+
+  it("keeps child-page links in the same tab outside an embed", async () => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(bundle('<page url="bridge://a/art_CHILDCHILDCHILDCHILDCHIL">Child</page>')));
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH });
+    expect(host.querySelector("article a")?.hasAttribute("target")).toBe(false);
+  });
+
   it("drops Export and the footer in an embed, for a link to the full page", async () => {
     window.history.replaceState(null, "", "/p/pub_token/embed");
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(bundle("Hello")));

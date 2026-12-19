@@ -154,7 +154,7 @@ function AppBlock({ blockId, bundle, blocks }: { blockId: string; bundle: Bundle
   );
 }
 
-function Pieces({ pieces, bundle, asset, blocks }: { pieces: Piece[]; bundle: Bundle; asset: (sha256: string) => string; blocks: Blocks | null }) {
+function Pieces({ pieces, bundle, asset, blocks, embedded }: { pieces: Piece[]; bundle: Bundle; asset: (sha256: string) => string; blocks: Blocks | null; embedded: boolean }) {
   return (
     <>
       {pieces.map((piece, index) => {
@@ -179,7 +179,7 @@ function Pieces({ pieces, bundle, asset, blocks }: { pieces: Piece[]; bundle: Bu
                   {piece.summary || "Toggle"}
                 </summary>
                 <div className="mt-2 flex flex-col gap-3 pl-5">
-                  <Pieces pieces={piece.pieces} bundle={bundle} asset={asset} blocks={blocks} />
+                  <Pieces pieces={piece.pieces} bundle={bundle} asset={asset} blocks={blocks} embedded={embedded} />
                 </div>
               </details>
             );
@@ -187,7 +187,8 @@ function Pieces({ pieces, bundle, asset, blocks }: { pieces: Piece[]; bundle: Bu
             return <Database key={key} title={piece.title} database={bundle.databases.find((database) => database.blockId === piece.blockId)} />;
           case "page":
             return (
-              <a key={key} href={`/a/${piece.artifactId}`} className="inline-flex w-fit items-center gap-2 rounded-lg border border-border px-3 py-2 text-ui hover:bg-accent">
+              // In another site's frame the page route refuses to be framed, so it opens in a new tab.
+              <a key={key} href={`/a/${piece.artifactId}`} {...(embedded ? { target: "_blank", rel: "noopener noreferrer" } : {})} className="inline-flex w-fit items-center gap-2 rounded-lg border border-border px-3 py-2 text-ui hover:bg-accent">
                 <FileText size={14} aria-hidden="true" className="text-muted-foreground" />
                 {piece.title || "Untitled"}
               </a>
@@ -209,7 +210,7 @@ function Pieces({ pieces, bundle, asset, blocks }: { pieces: Piece[]; bundle: Bu
   );
 }
 
-export function Page({ bundle, asset, blocks = null }: { bundle: Bundle; asset: (sha256: string) => string; blocks?: Blocks | null }) {
+export function Page({ bundle, asset, blocks = null, embedded = false }: { bundle: Bundle; asset: (sha256: string) => string; blocks?: Blocks | null; /** Framed by another site (A10). */ embedded?: boolean }) {
   const interactive = blocks !== null;
   const pieces = useMemo(() => splitPieces(bundle.markdown, interactive), [bundle.markdown, interactive]);
   useEffect(() => {
@@ -226,7 +227,7 @@ export function Page({ bundle, asset, blocks = null }: { bundle: Bundle; asset: 
           {bundle.title}
         </h1>
       )}
-      <Pieces pieces={pieces} bundle={bundle} asset={asset} blocks={blocks} />
+      <Pieces pieces={pieces} bundle={bundle} asset={asset} blocks={blocks} embedded={embedded} />
     </article>
   );
 }

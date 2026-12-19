@@ -223,7 +223,7 @@ function Reader({ boot: opened }: { boot: Reading }) {
           <Page bundle={bundle} asset={routes.asset} blocks={blocks} />
         </PageComments>
       ) : (
-        <Page bundle={bundle} asset={routes.asset} blocks={blocks} />
+        <Page bundle={bundle} asset={routes.asset} blocks={blocks} embedded={embedded} />
       )}
       {embedded ? (
         <footer className="mt-auto flex justify-end border-t border-border pt-3 text-meta text-muted-foreground">
