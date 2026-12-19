@@ -28,6 +28,7 @@ import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Skeleton, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { GhostButton, SettingsGroup, SettingsRow, StatusPill, TextButton } from "./kit";
+import { WarmStartSetting } from "./WarmStartSetting";
 import { ProviderAccountsSettings } from "./ProviderAccountsSettings";
 
 function firstEnvVar(methods: readonly AcpSignInMethod[]): string | null {
@@ -291,6 +292,7 @@ function RegistryRow({ entry, accounts, onSaveAccounts, onInstall, onUninstall, 
         <TextButton tone="destructive" onClick={replacing(onUninstall)}>Remove</TextButton>
       </>}
     />}
+    {installed && state === "installed" && <WarmStartSetting agent={entry.id} name={entry.name} />}
     {installed?.problem && state !== "working" && <SettingsRow
       label={<span className="text-warning" data-testid={`acp-problem-${entry.id}`}>{installed.problem}</span>}
       description={entry.installMethod ? "Reinstall to download a fresh copy, or remove it." : "Remove it; its maker no longer offers a build for this computer."}

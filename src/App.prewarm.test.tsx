@@ -141,6 +141,99 @@ describe("new-chat draft submit before prewarm", () => {
   });
 });
 
+/** The mock host's drafts resolve to Antigravity, a registry ACP agent, unless they pick a model. */
+function antigravityByDefault() {
+  const resolve = bridgeApi.resolveChatSettings;
+  return vi.spyOn(bridgeApi, "resolveChatSettings").mockImplementation(async params => {
+    const resolved = await resolve(params);
+    return params.overrides?.model ? resolved : { ...resolved, model: { ...resolved.model, harness: "antigravity-acp", model: null } };
+  });
+}
+
+/** App preferences that hold `choices` and remember what is saved, per test. */
+function warmStartChoices(choices: Record<string, boolean> = {}) {
+  let current = { ...choices };
+  vi.spyOn(bridgeApi, "getAppPreferences").mockImplementation(async () => ({ revision: 0, values: { warmStart: { ...current } } }));
+  return vi.spyOn(bridgeApi, "saveAppPreferences").mockImplementation(async values => {
+    current = { ...current, ...values.warmStart };
+    return { revision: 1, values: { warmStart: { ...current } } };
+  });
+}
+
+const warmStartDialog = () => document.querySelector<HTMLElement>("[data-testid=\"warm-start-dialog\"]");
+const dialogButton = (text: string) => [...document.querySelectorAll<HTMLButtonElement>("[data-testid=\"warm-start-dialog\"] button")]
+  .find(button => button.textContent === text);
+
+// testing/perf-acp-opt-in-prewarm.md E7.
+describe("new-chat draft on an ACP agent", () => {
+  it("asks once, warms nothing before the answer, and warms the draft once turned on", async () => {
+    antigravityByDefault();
+    const save = warmStartChoices();
+    const { prewarm } = warmingHost();
+    await mount("demo-1");
+    await act(async () => byLabel("New Chat")!.click());
+    await settle(700);
+    expect(warmStartDialog(), "the dialog asks").toBeTruthy();
+    expect(warmStartDialog()!.textContent).toContain("while you type?");
+    expect(warmStartDialog()!.textContent).toContain("leaves an empty conversation");
+    expect(prewarm, "nothing warms before the person answers").not.toHaveBeenCalled();
+
+    await act(async () => dialogButton("Start while I type")!.click());
+    await settle(700);
+    expect(save).toHaveBeenCalledWith({ warmStart: { "antigravity-acp": true } });
+    expect(warmStartDialog(), "answered, so it closes").toBeNull();
+    expect(prewarm).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves no and never warms or asks again", async () => {
+    antigravityByDefault();
+    const save = warmStartChoices();
+    const { prewarm } = warmingHost();
+    await mount("demo-1");
+    await act(async () => byLabel("New Chat")!.click());
+    await settle(100);
+    await act(async () => dialogButton("Don't start early")!.click());
+    await settle(700);
+    expect(save).toHaveBeenCalledWith({ warmStart: { "antigravity-acp": false } });
+    expect(warmStartDialog()).toBeNull();
+    await type(composerField()!, "hello");
+    await settle(700);
+    expect(prewarm).not.toHaveBeenCalled();
+  });
+
+  it("closing saves nothing and does not ask again in this run", async () => {
+    antigravityByDefault();
+    const save = warmStartChoices();
+    const { prewarm } = warmingHost();
+    await mount("demo-1");
+    await act(async () => byLabel("New Chat")!.click());
+    await settle(100);
+    expect(warmStartDialog()).toBeTruthy();
+    await act(async () => {
+      document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await settle(300);
+    expect(warmStartDialog(), "closed").toBeNull();
+    await act(async () => byLabel("New Chat")!.click());
+    await settle(700);
+    expect(warmStartDialog(), "not asked again").toBeNull();
+    expect(save).not.toHaveBeenCalled();
+    expect(prewarm).not.toHaveBeenCalled();
+  });
+
+  it("an agent already turned on warms with no dialog", async () => {
+    antigravityByDefault();
+    warmStartChoices({ "antigravity-acp": true });
+    const { prewarm } = warmingHost();
+    await mount("demo-1");
+    await act(async () => byLabel("New Chat")!.click());
+    await settle(700);
+    expect(warmStartDialog()).toBeNull();
+    expect(prewarm).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("new-chat draft prewarm", () => {
   it("F1: the landing surface at app start warms nothing", async () => {
     claudeByDefault();
