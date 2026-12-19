@@ -66,6 +66,14 @@ pub struct AppPreferenceValues {
     /// `settings_change`: an agent must not give itself a phone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_device_tools: Option<bool>,
+    /// The agents the person chose to start while a new chat's first message
+    /// is typed, by harness id: true to start, false not to. An id that is
+    /// missing has not been asked. Only for agents whose start leaves a trace
+    /// (an ACP agent writes a conversation on `session/new`). A save merges
+    /// its ids into the record. Stays on this Mac, and never changeable by a
+    /// chat's `settings_change`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warm_start: Option<std::collections::BTreeMap<String, bool>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

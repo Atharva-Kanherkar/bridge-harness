@@ -83,6 +83,12 @@ while IFS= read -r line; do
                 printf '{"jsonrpc":"2.0","id":"%s","result":{"sessionId":"%s"}}\n' \
                     "$id" "${BRIDGE_ACP_FAKE_SESSION_ID:-fake-session}"
             fi
+            # BRIDGE_ACP_FAKE_STARTUP_COMMANDS=1 announces a command list right
+            # after the session opens, before any prompt, as real agents do.
+            if [ "${BRIDGE_ACP_FAKE_STARTUP_COMMANDS:-}" = "1" ] && [ "${BRIDGE_ACP_FAKE_REQUIRE_AUTH:-}" != "1" ] && [ -z "${BRIDGE_ACP_FAKE_SESSION_ERROR:-}" ]; then
+                printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"fake-command","description":"A fake command"}]}}}\n' \
+                    "${BRIDGE_ACP_FAKE_SESSION_ID:-fake-session}"
+            fi
             ;;
         *'"method":"session/set_config_option"'*)
             # BRIDGE_ACP_FAKE_CONFIG_DIR holds the options an agent answers

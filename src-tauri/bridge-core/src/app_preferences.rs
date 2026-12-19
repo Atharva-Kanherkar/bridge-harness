@@ -20,6 +20,12 @@ pub fn read(db: &Connection) -> Result<AppPreferences, BridgeError> {
     Ok(payload.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default())
 }
 
+/// Whether the person chose to start `harness` while a new chat's first
+/// message is typed. False when they said no or were never asked.
+pub fn warm_start_on(values: &AppPreferenceValues, harness: &str) -> bool {
+    values.warm_start.as_ref().and_then(|choices| choices.get(harness)).copied() == Some(true)
+}
+
 /// Merge the keys `values` sets into the record. A save that changes nothing
 /// keeps the revision, so a window echoing what it was just sent is a no-op.
 pub fn save(db: &Connection, values: &AppPreferenceValues) -> Result<(AppPreferences, bool), BridgeError> {
@@ -30,6 +36,11 @@ pub fn save(db: &Connection, values: &AppPreferenceValues) -> Result<(AppPrefere
         ($($field:ident),*) => { $(if values.$field.is_some() { next.$field = values.$field; })* };
     }
     merge!(theme, skin, show_thinking, auto_expand_edits, tool_calls_in_chat, allow_opencode_app_courier, allow_device_tools);
+    // One agent's choice at a time: a window that saves one never undoes
+    // another window's choice for a different agent.
+    if let Some(choices) = &values.warm_start {
+        next.warm_start.get_or_insert_with(Default::default).extend(choices.iter().map(|(id, on)| (id.clone(), *on)));
+    }
     if next == current.values {
         return Ok((current, false));
     }
@@ -105,8 +116,26 @@ mod tests {
             tool_calls_in_chat: Some(ToolCallsInChat::Zen),
             allow_opencode_app_courier: Some(true),
             allow_device_tools: Some(true),
+            warm_start: Some([("antigravity-acp".to_owned(), true)].into()),
         };
         assert_eq!(save(&db, &all).unwrap().0.values, all);
         assert_eq!(read(&db).unwrap().values, all);
+    }
+
+    #[test]
+    fn a_warm_start_choice_merges_by_agent_and_unasked_is_off() {
+        let db = crate::store::open(std::path::Path::new(":memory:")).unwrap();
+        let choose = |id: &str, on: bool| AppPreferenceValues { warm_start: Some([(id.to_owned(), on)].into()), ..Default::default() };
+        assert!(!warm_start_on(&read(&db).unwrap().values, "antigravity-acp"), "never asked is off");
+        save(&db, &choose("antigravity-acp", true)).unwrap();
+        save(&db, &choose("gemini", false)).unwrap();
+        let values = read(&db).unwrap().values;
+        assert_eq!(values.warm_start, Some([("antigravity-acp".to_owned(), true), ("gemini".to_owned(), false)].into()), "one agent's save keeps the other's");
+        assert!(warm_start_on(&values, "antigravity-acp"));
+        assert!(!warm_start_on(&values, "gemini"));
+        let (_, changed) = save(&db, &choose("antigravity-acp", true)).unwrap();
+        assert!(!changed, "the same choice again is no change");
+        save(&db, &choose("antigravity-acp", false)).unwrap();
+        assert!(!warm_start_on(&read(&db).unwrap().values, "antigravity-acp"), "turned off");
     }
 }

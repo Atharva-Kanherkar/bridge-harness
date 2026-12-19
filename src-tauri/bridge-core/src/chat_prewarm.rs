@@ -55,7 +55,10 @@ const ADOPTION_WAIT: Duration = Duration::from_secs(20);
 const CONSUMED_KEPT: usize = 64;
 /// The process-ledger kind of a warm process.
 pub const LEDGER_KIND: &str = "claude.prewarm";
-/// The harness this can warm.
+/// The harness this warms with no opt-in. A registry ACP agent is warmed
+/// only when the person chose it (`warmStart`): its `session/new` writes a
+/// conversation to the agent's own history, which a draft never sent leaves
+/// behind.
 const HARNESS: &str = "claude";
 
 /// Whether `BRIDGE_PREWARM` leaves prewarm on: `off`, `0`, `false` and
@@ -140,6 +143,9 @@ pub(crate) struct WarmLaunch {
     /// The scratch folder the warm-up created, removed with the process when
     /// no chat row uses it.
     pub(crate) scratch: Option<PathBuf>,
+    /// Keep what the process says before adoption for the chat
+    /// ([`crate::adapters::WarmStart::keep_early_frames`]).
+    pub(crate) keep_early_frames: bool,
 }
 
 /// The warm process of the slot.
@@ -234,23 +240,36 @@ struct Pump {
 struct PumpShared {
     forwarding: Mutex<bool>,
     dropped: AtomicU64,
+    /// Lines a keeping pump queued for the chat.
+    kept: AtomicU64,
     dropped_kinds: Mutex<BTreeMap<String, u64>>,
     exited: AtomicBool,
 }
 
 impl Pump {
     /// Read `reader` on its own thread from now on. `on_exit` runs once the
-    /// stream ends.
-    fn start(mut reader: Box<dyn BufRead + Send>, on_exit: impl FnOnce() + Send + 'static) -> Self {
+    /// stream ends. With `keep_early`, lines before adoption are kept for the
+    /// chat instead of dropped: an ACP agent's startup frames (its command
+    /// list, its config options) come before any prompt and are the chat's.
+    fn start(mut reader: Box<dyn BufRead + Send>, keep_early: bool, on_exit: impl FnOnce() + Send + 'static) -> Self {
         let (sender, receiver, _metrics) =
             crate::frame_queue::bounded_frame_queue(crate::frame_queue::QueueBudget::default());
         let shared = Arc::new(PumpShared::default());
         let thread_shared = shared.clone();
-        let spawned = std::thread::Builder::new().name("claude-prewarm-pump".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("chat-prewarm-pump".into()).spawn(move || {
             loop {
                 let mut line = String::new();
                 match reader.read_line(&mut line) {
                     Ok(0) | Err(_) => break,
+                    // Every line goes to the chat, in order. Sent outside the
+                    // switch's lock, so a full queue before adoption can never
+                    // hold up `forward`.
+                    Ok(_) if keep_early => {
+                        if sender.send_durable(line).is_err() {
+                            break;
+                        }
+                        thread_shared.kept.fetch_add(1, Ordering::SeqCst);
+                    }
                     Ok(_) => {
                         // The decision is made once per whole line, under the
                         // switch's lock, so a line is either dropped whole or
@@ -511,8 +530,16 @@ impl ChatPrewarm {
             }
             Err(error) => return Err(error),
         };
-        if resolved.model.harness != HARNESS {
-            return Ok(skipped(PrewarmSkipReason::NotClaude));
+        let harness = resolved.model.harness.clone();
+        if harness != HARNESS {
+            if core.adapter_registry.with_registry_agent(&harness, |_| ()).is_none() {
+                return Ok(skipped(PrewarmSkipReason::NotClaude));
+            }
+            let chosen = crate::app_preferences::read(&*core.try_db()?)
+                .is_ok_and(|prefs| crate::app_preferences::warm_start_on(&prefs.values, &harness));
+            if !chosen {
+                return Ok(skipped(PrewarmSkipReason::NotOptedIn));
+            }
         }
         let kind = match &resolved.target {
             ChatLaunchTarget::Agent { .. } => return Ok(skipped(PrewarmSkipReason::Agent)),
@@ -524,7 +551,7 @@ impl ChatPrewarm {
         }
         let workspace_path = {
             let db = core.try_db()?;
-            if !crate::agent_config::is_harness_enabled(&db, HARNESS) {
+            if !crate::agent_config::is_harness_enabled(&db, &harness) {
                 return Ok(skipped(PrewarmSkipReason::HarnessDisabled));
             }
             match params.workspace_id.as_deref() {
@@ -535,12 +562,12 @@ impl ChatPrewarm {
                 None => None,
             }
         };
-        if !core.adapter_registry.descriptor(HARNESS).is_some_and(|descriptor| descriptor.available) {
+        if !core.adapter_registry.descriptor(&harness).is_some_and(|descriptor| descriptor.available) {
             return Ok(skipped(PrewarmSkipReason::Unavailable));
         }
         let key = request_key(params);
         let draft = DraftLaunch {
-            harness: resolved.model.harness.clone(),
+            harness,
             kind,
             model: resolved.model.model.clone(),
             effort: resolved.effort.clone(),
@@ -616,7 +643,7 @@ impl ChatPrewarm {
             let core = Arc::downgrade(core);
             let shared = self.shared.clone();
             let spawned = std::thread::Builder::new()
-                .name("claude-prewarm".into())
+                .name("chat-prewarm".into())
                 .spawn(move || worker(core, shared));
             if spawned.is_err() {
                 state.worker = false;
@@ -674,6 +701,23 @@ impl ChatPrewarm {
         self.shared.changed.notify_all();
         drop(state);
         self.stop_all_of(core, stopped, ShutdownReason::Replaced);
+    }
+
+    /// The person turned `harness` off: stop its warm process and any spawn of
+    /// it, so nothing more of it is started for a draft. Reservations stay;
+    /// the draft launches cold.
+    pub fn stop_harness(&self, core: &BridgeCore, harness: &str) {
+        let mut state = self.shared.lock();
+        let ids: Vec<String> = state
+            .reservations
+            .iter()
+            .filter(|(_, reservation)| reservation.harness == harness)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let stopped = release(&mut state, |id| ids.iter().any(|other| other == id));
+        self.shared.changed.notify_all();
+        drop(state);
+        self.stop_all_of(core, stopped, ShutdownReason::UserCancelled);
     }
 
     /// The host is going away: stop everything and end the worker.
@@ -928,7 +972,7 @@ fn worker(core: Weak<BridgeCore>, shared: Arc<Shared>) {
         // until a chat row claims it. Both before the slot lock: the ledger
         // reads the process identity.
         let exit_shared = shared.clone();
-        let pump = Pump::start(launched.started.reader, move || exit_shared.changed.notify_all());
+        let pump = Pump::start(launched.started.reader, launched.keep_early_frames, move || exit_shared.changed.notify_all());
         let pid = launched.started.runtime.process_id();
         let ledger = crate::process_ledger::record_launch_in_dir(&ledger_root(&core), LEDGER_KIND, &request.reserved_id, pid);
         let mut state = shared.lock();

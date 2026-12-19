@@ -22,7 +22,7 @@ use crate::{
     acp_harness::{self, HarnessIdentity},
     acp_registry_install::AgentReceipt,
     acp_session::{AcpAuthKind, AcpAuthMethod, AcpCapabilities, AcpError, AcpLaunch, AcpSession},
-    adapters::{ResumeRequest, ShutdownReason, StartRequest, StartedAdapter, StartupPhase},
+    adapters::{LaunchFingerprint, ResumeRequest, ShutdownReason, StartRequest, StartedAdapter, StartupPhase, WarmStart},
     agent::NormalizedEvent,
     delegation::WriteMode,
     model::{AdapterDescriptor, AuthState, ModelCatalogDiagnostics, ModelCatalogSource, ModelOption, UnavailableKind},
@@ -303,18 +303,8 @@ impl RegistryAcpAdapter {
         if let Some(sandbox) = sandbox {
             launch = launch.read_only(sandbox)?;
         }
-        if let Some(server) = crate::mcp_apps::attaches_to(
-            request.interactive,
-            request.write_mode,
-            request.read_only_sandbox,
-            request.briefing,
-        )
-        .then(|| crate::mcp_apps::ServerLaunch::for_session(request.session_id))
-        .flatten()
-        {
-            for entry in server.acp_entries() {
-                launch = launch.mcp_server(entry);
-            }
+        for entry in bridge_servers(&request) {
+            launch = launch.mcp_server(entry);
         }
         let session = AcpSession::connect(launch).map_err(|error| {
             let mapped = self.error_with(&error, request.account);
@@ -337,6 +327,39 @@ impl RegistryAcpAdapter {
             self.state.record(Ok(established));
         }
         Ok(started)
+    }
+
+    /// What a chat launch on `request` runs, component by component: the
+    /// install (`program`, `version`), `cwd`, `model`, `effort`, `account`,
+    /// Bridge's MCP servers (`mcpServers`), the opening `instructions` the
+    /// first prompt carries, and the request's remaining levers. Equal for two
+    /// requests exactly when [`Self::launch`] would start the same session.
+    fn launch_fingerprint(&self, request: &StartRequest<'_>) -> LaunchFingerprint {
+        let receipt = &self.receipt;
+        let absent = || "absent".to_owned();
+        let mut fingerprint = LaunchFingerprint::default();
+        let mut program = vec![receipt.executable.to_string_lossy().into_owned()];
+        program.extend(receipt.args.iter().cloned());
+        program.extend(receipt.env.iter().map(|(name, value)| format!("{name}={value}")));
+        program.push(launch_path(receipt));
+        fingerprint.insert("program", program.join("\0"));
+        fingerprint.insert("version", &receipt.version);
+        fingerprint.insert("cwd", request.cwd);
+        fingerprint.insert("model", request.model.map_or_else(absent, str::to_owned));
+        fingerprint.insert("effort", request.effort.map_or_else(absent, str::to_owned));
+        fingerprint.insert("speed", request.speed.map_or_else(absent, str::to_owned));
+        let account: Vec<String> = crate::provider_accounts::account_env(request.account)
+            .into_iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        fingerprint.insert("account", account.join("\0"));
+        fingerprint.insert("mcpServers", serde_json::to_string(&bridge_servers(request)).unwrap_or_default());
+        fingerprint.insert("instructions", request.instructions.map_or_else(absent, str::to_owned));
+        fingerprint.insert(
+            "levers",
+            format!("{:?}\0{}\0{}\0{}", request.write_mode, request.interactive, request.read_only_sandbox.is_some(), request.briefing.is_some()),
+        );
+        fingerprint
     }
 
     /// An adapter for one install. Discovery starts off-thread and announces
@@ -596,6 +619,16 @@ fn launch_for(receipt: &AgentReceipt, cwd: &Path, timeout: Duration) -> AcpLaunc
     launch.env("PATH", launch_path(receipt))
 }
 
+/// Bridge's own MCP servers for a launch: none for a launch that gets no
+/// Bridge tools.
+fn bridge_servers(request: &StartRequest<'_>) -> Vec<agent_client_protocol::schema::v1::McpServer> {
+    crate::mcp_apps::attaches_to(request.interactive, request.write_mode, request.read_only_sandbox, request.briefing)
+        .then(|| crate::mcp_apps::ServerLaunch::for_session(request.session_id))
+        .flatten()
+        .map(|server| server.acp_entries())
+        .unwrap_or_default()
+}
+
 /// Values of every environment credential the agent said it reads, so a
 /// diagnostic that echoes one is redacted.
 fn environment_secrets(methods: &[AcpAuthMethod]) -> Vec<String> {
@@ -818,6 +851,19 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
         Err(BridgeError::Invalid(RESUME_UNAVAILABLE.into()))
     }
 
+    /// A warm chat launch: the agent spawned and its session opened, model
+    /// and thinking level applied, before the chat exists. Nothing is
+    /// prompted. `chat_prewarm` asks for one only when the person chose it.
+    fn prewarm_chat(&self, request: StartRequest<'_>, _tools: Option<&crate::tool_selection::ToolLaunch>) -> Result<Option<WarmStart>, BridgeError> {
+        let fingerprint = self.launch_fingerprint(&request);
+        let started = self.start(request)?;
+        Ok(Some(WarmStart { started, fingerprint, keep_early_frames: true }))
+    }
+
+    fn chat_fingerprint(&self, request: StartRequest<'_>, _tools: Option<&crate::tool_selection::ToolLaunch>) -> Result<Option<LaunchFingerprint>, BridgeError> {
+        Ok(Some(self.launch_fingerprint(&request)))
+    }
+
 
     /// Like Grok and Cursor, a registry agent is handed over at a checkpoint:
     /// the shared ACP client has no reconnect-and-rebind path, and
@@ -832,7 +878,7 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::acp_registry_install::DistributionKind;
     use crate::adapters::HarnessAdapter;
@@ -858,7 +904,7 @@ mod tests {
     /// A receipt whose executable is a wrapper around the fake ACP agent, so
     /// the adapter launches exactly what an install would: one file, its own
     /// arguments and environment.
-    fn fake_receipt(directory: &Path, env: &[(&str, &str)]) -> AgentReceipt {
+    pub(crate) fn fake_receipt(directory: &Path, env: &[(&str, &str)]) -> AgentReceipt {
         let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures/acp-fake-agent.sh");
         let executable = directory.join("fake-agent");
         let spawns = directory.join("spawns.log");
@@ -1026,6 +1072,45 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// E3 and E5 (`testing/perf-acp-opt-in-prewarm.md`): a warm start opens
+    /// the session, keeps the agent's startup frames, and has exactly the
+    /// fingerprint a cold start of the same request has; each lever that
+    /// changes is named.
+    #[test]
+    fn a_warm_start_matches_its_cold_fingerprint_and_names_each_difference() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let adapter = RegistryAcpAdapter::idle(fake_receipt(directory.path(), &[("BRIDGE_ACP_FAKE_STARTUP_COMMANDS", "1")]), None);
+        let cwd = workspace.path().to_string_lossy().into_owned();
+        let elsewhere = directory.path().to_string_lossy().into_owned();
+        let base = StartRequest { instructions: Some("be brief"), interactive: true, ..request(&cwd, Some(WriteMode::Full)) };
+        let warm = adapter.prewarm_chat(base, None).unwrap().expect("a registry agent warms");
+        assert!(warm.keep_early_frames, "an ACP agent's startup frames are the chat's");
+        let spawns = std::fs::read_to_string(directory.path().join("spawns.log")).unwrap();
+        assert_eq!(spawns.lines().count(), 1, "the warm start spawned the agent");
+        let cold = adapter.chat_fingerprint(base, None).unwrap().unwrap();
+        assert_eq!(warm.fingerprint.diff(&cold), Vec::<String>::new(), "same request, same launch");
+        let cases: [(&str, StartRequest<'_>); 6] = [
+            ("cwd", StartRequest { cwd: &elsewhere, ..base }),
+            ("model", StartRequest { model: Some("other"), ..base }),
+            ("effort", StartRequest { effort: Some("high"), ..base }),
+            ("instructions", StartRequest { instructions: Some("be long"), ..base }),
+            ("speed", StartRequest { speed: Some("fast"), ..base }),
+            ("levers", StartRequest { write_mode: Some(WriteMode::Isolated), ..base }),
+        ];
+        for (name, changed) in cases {
+            let other = adapter.chat_fingerprint(changed, None).unwrap().unwrap();
+            assert_eq!(cold.diff(&other), [name], "{name}");
+        }
+        let mut started = warm.started;
+        let mut line = String::new();
+        started.reader.read_line(&mut line).unwrap();
+        let value: Value = serde_json::from_str(line.trim()).unwrap();
+        let kinds: Vec<String> = adapter.normalize(&value).into_iter().map(|event| event.kind).collect();
+        assert_eq!(kinds, ["commands.updated"], "the command list the agent sent on opening: {line}");
+        started.runtime.stop(ShutdownReason::Completed);
     }
 
     #[test]
