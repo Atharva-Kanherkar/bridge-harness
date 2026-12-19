@@ -307,3 +307,9 @@ Changes made during implementation, each covered by a test:
   which the person URL cannot), so every key with that identity in the
   organization reports to one row, and the same identity in another
   organization is another row.
+- **Proto3 JSON's NaN, Infinity and null.** On staging, a JSON request with
+  one attribute `{"doubleValue": null}` (or `"NaN"`, `"Infinity"`) was
+  refused whole with 400, so up to 2,000 good records went with it. Proto3
+  JSON allows those: a field set to null is a field not sent, and the three
+  strings are its spelling of non-finite doubles. The decoder now takes them
+  (protobuf already did); a non-finite cost or count is then unknown.

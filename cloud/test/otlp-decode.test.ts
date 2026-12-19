@@ -153,6 +153,43 @@ describe("JSON", () => {
     expect(record?.attributes.get("small")).toBe(12n);
   });
 
+  it("reads proto3 JSON's NaN, Infinity and null fields instead of refusing the whole request", () => {
+    const attribute = (key: string, value: unknown) => ({ key, value });
+    const request = {
+      resourceLogs: [
+        {
+          scopeLogs: [
+            {
+              logRecords: [
+                {
+                  timeUnixNano: "1766052000000000000",
+                  attributes: [
+                    attribute("nan", { doubleValue: "NaN" }),
+                    attribute("up", { doubleValue: "Infinity" }),
+                    attribute("down", { doubleValue: "-Infinity" }),
+                    attribute("unset", { doubleValue: null }),
+                    attribute("both", { stringValue: null, intValue: "7" }),
+                    attribute("kept", { stringValue: "yes" }),
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const attributes = decodeLogs(json(request), "json")[0]?.attributes;
+    expect(attributes?.get("nan")).toBeNaN();
+    expect([attributes?.get("up"), attributes?.get("down")]).toEqual([Infinity, -Infinity]);
+    expect(attributes?.has("unset")).toBe(false);
+    expect(attributes?.get("both")).toBe(7n);
+    expect(attributes?.get("kept")).toBe("yes");
+    for (const bad of ["nan", "inf", "1e", ""]) {
+      const body = { resourceLogs: [{ scopeLogs: [{ logRecords: [{ attributes: [attribute("x", { doubleValue: bad })] }] }] }] };
+      expect(failure(() => decodeLogs(json(body), "json")), bad).toBe("400 bad_request");
+    }
+  });
+
   it("takes the observed time when the record has none", () => {
     const request = { resourceLogs: [{ scopeLogs: [{ logRecords: [{ observedTimeUnixNano: "1766052000000000000" }] }] }] };
     expect(decodeLogs(json(request), "json")[0]?.timeUnixNano).toBe(1_766_052_000_000_000_000n);

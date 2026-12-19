@@ -399,10 +399,15 @@ function jsonNanos(value: unknown): bigint | null {
   return nanos <= 0n ? null : nanos;
 }
 
-function jsonAnyValue(value: unknown, depth: number): OtlpValue | undefined {
+/** Proto3 JSON's spellings of the doubles JSON has no number for. */
+const NON_FINITE = new Set(["NaN", "Infinity", "-Infinity"]);
+
+function jsonAnyValue(raw: unknown, depth: number): OtlpValue | undefined {
   if (depth > OTLP_LIMITS.maxDepth) throw malformed();
-  if (value === undefined || value === null) return undefined;
-  if (!isObject(value)) throw malformed();
+  if (raw === undefined || raw === null) return undefined;
+  if (!isObject(raw)) throw malformed();
+  // Proto3 JSON: a field set to null is a field not sent.
+  const value = Object.fromEntries(Object.entries(raw).filter(([, field]) => field !== null));
   if ("stringValue" in value) {
     if (typeof value.stringValue !== "string") throw malformed();
     return value.stringValue;
@@ -415,7 +420,7 @@ function jsonAnyValue(value: unknown, depth: number): OtlpValue | undefined {
   if ("doubleValue" in value) {
     const double = value.doubleValue;
     if (typeof double === "number") return double;
-    if (typeof double === "string" && double.trim() !== "" && Number.isFinite(Number(double))) return Number(double);
+    if (typeof double === "string" && double.trim() !== "" && (Number.isFinite(Number(double)) || NON_FINITE.has(double))) return Number(double);
     throw malformed();
   }
   if ("arrayValue" in value) {
