@@ -9,7 +9,7 @@ import agentLogin from "../testing/fixtures/excalidraw/agent-login.excalidraw?ra
 import { rebaseDraft, noteDisplayTitle } from "./notesDraft";
 import type { CreateDatabaseParams, CreatePageParams, DatabaseGroup, DatabaseQueryResult, DatabaseRow, DeleteViewParams, EditPageParams, ListNotesParams, NoteBacklink, NoteDatabase, NoteDatabaseView, NoteJobQueued, NoteOption, NoteProperty, NoteSort, NoteViewInput, QueryDatabaseParams, SaveNotesSettingsParams, SaveViewParams, SplitItemParams, StructureNoteParams, UpdateNoteParams, UpdateSchemaParams } from "./protocol/generated/protocol";
 import { SEEDED_VIEWS } from "./notesSystemViews";
-import type { Note, NoteAsset, NoteAssetData, NoteAssetPart, NoteEditResult, NoteHistory, NoteJob, NotePage, NotePageChangedPayload, NotePassProgressPayload, NotesList, NotesSettings, NoteVersionPage, StructuredView } from "./types";
+import type { Note, NoteAsset, NoteAssetData, NoteAssetPart, NoteEditResult, NoteHistory, NoteJob, NotePage, NotePageExport, NotePageChangedPayload, NotePassProgressPayload, NotesList, NotesSettings, NoteVersionPage, StructuredView } from "./types";
 
 const ROOT = "/Users/you/Library/Application Support/Bridge/notes";
 const PERSON = "person";
@@ -234,6 +234,17 @@ export function mockListNotes(params: ListNotesParams = {}): NotesList {
     .filter(page => !sharedSpace.has(page.note.id))
     .map(page => clone(page.note));
   return { notes, jobs: clone(jobs), root: settings.root, systemDatabaseId };
+}
+
+/** `notes/export_page` here: the page with links to other pages as their words (none is published in the mock). */
+export function mockExportPage(id: string): NotePageExport {
+  const page = live(id);
+  const markdown = page.history[page.history.length - 1] ?? "";
+  return {
+    title: page.note.title?.trim() || "Untitled",
+    markdown: markdown.replace(/<page url="bridge:\/\/p\/[^"]*">([^<]*)<\/page>/g, "$1").replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target: string, alias?: string) => alias ?? target),
+    images: [],
+  };
 }
 
 export function mockReadPage(id: string): NotePage {
