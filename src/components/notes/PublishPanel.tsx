@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { MenuDivider, Pill, Popover, PrimaryButton } from "./NotesUi";
 import { audienceSentence, ShareDialog, shareLink } from "./ShareDialog";
 import { versionLabel as authorLabel } from "../../notesHistory";
+import { refreshLinkCard } from "../../linkCard";
 
 /** "Published just now", "Published 5m ago", "Published Oct 3". */
 export function publishedLabel(iso: string | null | undefined, now?: Date): string {
@@ -110,6 +111,7 @@ function PublishPanelInner({ pageId, flush, onChanged }: PublishPanelProps) {
     if (!isCurrent()) return;
     setName("");
     setArtifact(result.artifact);
+    if (result.outcome === "published") void refreshLinkCard(result.artifact);
     setNotice(result.outcome === "unchanged" ? "Nothing changed since the last version." : result.outcome === "skipped_stale" ? "A newer version was already published." : "Published.");
     const listed = await bridgeApi.listArtifactVersions(result.artifact.id);
     if (isCurrent()) setVersions(listed.versions);

@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { PrimaryButton } from "./NotesUi";
+import { refreshLinkCard } from "../../linkCard";
 
 export const ROLE_OPTIONS: { value: ArtifactGrantRole; label: string }[] = [
   { value: "viewer", label: "Can view" },
@@ -120,6 +121,8 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
       const next = await work();
       if (!aliveRef.current) return;
       setArtifact(next);
+      // The public link's card image; nothing waits on it.
+      void refreshLinkCard(next);
       const made = next.pendingInvites.filter(open => open.inviteUrl);
       if (made.length > 0) setInviteLinks(links => ({ ...links, ...Object.fromEntries(made.map(open => [open.id, open.inviteUrl ?? ""])) }));
       onChanged(next);

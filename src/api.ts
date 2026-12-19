@@ -55,7 +55,7 @@ import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent,
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
 import type { AutoPlanProposal, AutoRunActionResult } from "./types";
 import type { AgentArtifactChange, Artifact, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, CopySharedPageResult, DecideArtifactAccessRequestParams, DuplicateArtifactResult, OpenArtifactLinkResult, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./types";
-import { mockCopySharedPage, mockDecideAgentArtifactChange, mockGetAgentArtifactChange, mockPinSharedPage, mockRemoveSharedPage, mockSyncSharedPage, mockListArtifacts, mockOpenArtifactLink, mockReadArtifact, mockReadArtifactImage, mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockUnpublishArtifact } from "./artifactsMock";
+import { mockCopySharedPage, mockDecideAgentArtifactChange, mockGetAgentArtifactChange, mockPinSharedPage, mockRemoveSharedPage, mockSyncSharedPage, mockListArtifacts, mockOpenArtifactLink, mockReadArtifact, mockReadArtifactImage, mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockPutArtifactOgImage, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockUnpublishArtifact } from "./artifactsMock";
 import type { EarlyCompactionSettings } from "./types";
 import type { CloneSettings, CloneSettingsSnapshot, CloneSignInPath, BrowserCloneStatus } from "./types";
 import type { ApiKeysSnapshot, ChatApiKey, SaveApiKeyParams, SavedApiKey } from "./types";
@@ -4419,6 +4419,11 @@ export const bridgeApi = {
   resetArtifactLink: async (artifactId: string): Promise<Artifact> => {
     if (hasBackend()) return call("artifacts/reset_artifact_link", { artifactId });
     return mockResetArtifactLink(artifactId);
+  },
+  /** The public link's preview image, a base64 PNG (A10). Best effort: see `refreshLinkCard`. */
+  putArtifactOgImage: async (artifactId: string, png: string): Promise<Artifact> => {
+    if (hasBackend()) return call("artifacts/put_artifact_og_image", { artifactId, png });
+    return mockPutArtifactOgImage(artifactId, png);
   },
   revokeArtifactInvite: async (artifactId: string, inviteId: string): Promise<Artifact> => {
     if (hasBackend()) return call("artifacts/revoke_artifact_invite", { artifactId, inviteId });

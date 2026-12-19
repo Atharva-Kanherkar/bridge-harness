@@ -19,6 +19,9 @@ const COLOR_LITERAL_ALLOWLIST = new Set([
   // An Excalidraw scene's own background, stored in the drawing file the way
   // Excalidraw writes it; data, not a UI colour.
   "components/notes/editor/drawingScene.ts",
+  // A public link's preview image (A10): pixels in a PNG other sites show,
+  // always the light paper card whatever theme the person uses.
+  "linkCard.ts",
 ]);
 
 const BANNED_PALETTES = [
