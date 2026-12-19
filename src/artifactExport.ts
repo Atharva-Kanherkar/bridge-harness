@@ -28,6 +28,7 @@ export class ExportTooLarge extends Error {
 
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
 const DATABASE = /^ {0,3}<database block="(db-\d+)">([^<]*)<\/database>\s*$/;
+const IMAGE_LINE = /^( {0,3}!\[([^\]]*)\]\()assets\/([0-9a-f]{16})\.(?:png|jpg|gif|webp|svg)\)\s*$/;
 const PAGE = /^ {0,3}<page\s+url="bridge:\/\/a\/(art_[A-Za-z0-9]{24})"\s*>([^<]*)<\/page>\s*$/;
 const UNESCAPE: Record<string, string> = { "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&amp;": "&" };
 const unescapeText = (text: string) => text.replace(/&(?:lt|gt|quot|#39|amp);/g, (entity) => UNESCAPE[entity] ?? entity);
@@ -67,9 +68,10 @@ function table(database: ExportBundle["databases"][number] | undefined, title: s
  * The page as plain Markdown: Notes-only lines outside code fences become
  * their portable form (a database a GFM table, a page link a web link, or a
  * `bridge://a/` link when no pages origin is known).
- * Image lines keep their readable relative `assets/` reference.
+ * Image lines keep their readable relative `assets/` reference, or become
+ * the `data:` URI `images` has for them, so the file needs nothing beside it.
  */
-export function exportMarkdown(bundle: ExportBundle, origin: string | null): string {
+export function exportMarkdown(bundle: ExportBundle, origin: string | null, images?: ReadonlyMap<string, string>): string {
   const lines = bundle.markdown.replaceAll("\r\n", "\n").split("\n");
   const out: string[] = [];
   let fence: string | null = null;
@@ -88,6 +90,12 @@ export function exportMarkdown(bundle: ExportBundle, origin: string | null): str
     const database = DATABASE.exec(line);
     if (database) {
       out.push(table(bundle.databases.find((candidate) => candidate.blockId === database[1]), unescapeText(database[2] ?? "")));
+      continue;
+    }
+    const image = images ? IMAGE_LINE.exec(line) : null;
+    const source = image ? images?.get(image[3] ?? "") : undefined;
+    if (image && source) {
+      out.push(`${image[1]}${source})`);
       continue;
     }
     const page = PAGE.exec(line);

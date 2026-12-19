@@ -5,6 +5,7 @@ const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 import { bridgeApi } from "./api";
+import { ExportTooLarge } from "./artifactExport";
 import { exportPage, saveExportFile } from "./pageExport";
 
 const saved: { name: string; text: string }[] = [];
@@ -65,6 +66,31 @@ describe("exportPage", () => {
     expect(text).toContain("| Ship |");
     expect(text).toContain("[Spec](bridge://a/art_0123456789abcdefABCDEFgh)");
     expect(saved.map(file => file.name)).toContain("Launch plan.md");
+  });
+
+  it("carries the page's images inside the Markdown file, leaving code and unknown images alone", async () => {
+    vi.spyOn(bridgeApi, "exportNotePage").mockResolvedValue({
+      title: "Charts",
+      markdown: "![chart](assets/0123456789abcdef.png)\n\n```md\n![chart](assets/0123456789abcdef.png)\n```\n\n![lost](assets/fedcba9876543210.png)",
+      images: [{ shortHash: "0123456789abcdef", mime: "image/png", data: "iVBORw0KGgo=" }],
+    });
+    await exportPage("page-1", "markdown", async () => "");
+    await vi.waitFor(() => expect(saved.some(file => file.text.startsWith("# Charts"))).toBe(true));
+    const lines = saved.find(file => file.text)!.text.split("\n");
+    expect(lines).toContain("![chart](data:image/png;base64,iVBORw0KGgo=)");
+    expect(lines).toContain("![chart](assets/0123456789abcdef.png)");
+    expect(lines).toContain("![lost](assets/fedcba9876543210.png)");
+  });
+
+  it("refuses a Markdown file past the cap before saving anything", async () => {
+    vi.spyOn(bridgeApi, "exportNotePage").mockResolvedValue({
+      title: "Huge",
+      markdown: Array.from({ length: 40 }, () => "![x](assets/0123456789abcdef.png)").join("\n\n"),
+      images: [{ shortHash: "0123456789abcdef", mime: "image/png", data: "A".repeat(2 * 1024 * 1024) }],
+    });
+    await expect(exportPage("page-1", "markdown", async () => "")).rejects.toBeInstanceOf(ExportTooLarge);
+    expect(saved).toEqual([]);
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it("saves nothing when building the page fails", async () => {

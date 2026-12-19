@@ -5,7 +5,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { backendMode, bridgeApi } from "./api";
-import { download, exportMarkdown, fileName, htmlDocument, pageCss } from "./artifactExport";
+import { ExportTooLarge, HTML_EXPORT_LIMIT, download, exportMarkdown, fileName, htmlDocument, pageCss } from "./artifactExport";
 import { pagesOrigin } from "./artifactLinks";
 import type { NotePageExport } from "./types";
 
@@ -64,7 +64,11 @@ export function printHtml(html: string): Promise<void> {
 export async function exportPage(pageId: string, format: ExportFormat, render: (page: NotePageExport) => Promise<string>): Promise<ExportOutcome> {
   const page = await bridgeApi.exportNotePage(pageId);
   if (format === "markdown") {
-    return saveExportFile(fileName(page.title, "md"), "md", exportMarkdown({ title: page.title, markdown: page.markdown, databases: [] }, pagesOrigin()));
+    // Images go inside the file as `data:` URIs: a Markdown file saved alone has no assets folder.
+    const markdown = exportMarkdown({ title: page.title, markdown: page.markdown, databases: [] }, pagesOrigin(), exportImages(page));
+    const bytes = new TextEncoder().encode(markdown).length;
+    if (bytes > HTML_EXPORT_LIMIT) throw new ExportTooLarge(bytes);
+    return saveExportFile(fileName(page.title, "md"), "md", markdown);
   }
   const html = await exportHtmlDocument(page, render);
   if (format === "html") return saveExportFile(fileName(page.title, "html"), "html", html);
