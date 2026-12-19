@@ -90,7 +90,8 @@ test("adds the days up, keeps only this script's objects, and costs it at the gi
   assert.equal(s.workers.doGbSeconds, 2000);
   assert.equal(s.views, 1990 + 100);
   const expected = {
-    workerRequests: (2 * (55 + 1_000_000) / 1e6) * 0.3,
+    // Invocations plus the 1,980 cached hits, which bill as requests too.
+    workerRequests: ((2 * (55 + 1_000_000) + 1980) / 1e6) * 0.3,
     workerCpu: (2 * 1_002_000 / 1e6) * 0.02,
     doRequests: 4 * 0.15,
     doDuration: (2000 / 1e6) * 12.5,

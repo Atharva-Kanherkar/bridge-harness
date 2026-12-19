@@ -193,7 +193,10 @@ export function summarize(days, ae, options) {
   const owners = (ae?.owners ?? []).map((row) => ({ owner: row.owner, bytesIn: Number(row.bytes_in), uploads: Number(row.uploads) }));
 
   const p = options.prices;
-  const workerRequests = totals.pagesWorker + totals.cloudWorker;
+  // Workers Cache hits never run the Worker but are billed as Workers
+  // requests all the same (spike R1 in docs/artifacts.md).
+  const cachedHits = cache.hit ?? 0;
+  const workerRequests = totals.pagesWorker + totals.cloudWorker + cachedHits;
   const cpuMs = (totals.pagesCpuUs + totals.cloudCpuUs) / 1000;
   // A Durable Object bills 128 MB for each second it is active.
   const doGbSeconds = (totals.doActiveUs / 1e6) * 0.125;
@@ -216,7 +219,7 @@ export function summarize(days, ae, options) {
     host: options.host,
     zoneSeen,
     pages: { requests: pagesRequests, bytes: pagesBytes, cache, hitRatio: pagesRequests > 0 ? hits / pagesRequests : null, privateRequests },
-    workers: { ...totals, cpuMs, doGbSeconds },
+    workers: { ...totals, cachedHits, cpuMs, doGbSeconds },
     events,
     owners,
     storage: { r2, d1Size },
@@ -269,7 +272,7 @@ export function renderMarkdown(s) {
   }
   const w = s.workers;
   lines.push("## Usage and estimated cost", "", "| Item | Usage | USD |", "|---|---:|---:|");
-  lines.push(`| Worker requests (pages + cloud) | ${int(w.pagesWorker + w.cloudWorker)} | ${usd(s.cost.workerRequests)} |`);
+  lines.push(`| Worker requests (pages + cloud + ${int(w.cachedHits)} cached hits, billed alike) | ${int(w.pagesWorker + w.cloudWorker + w.cachedHits)} | ${usd(s.cost.workerRequests)} |`);
   lines.push(`| Worker CPU | ${int(w.cpuMs)} ms | ${usd(s.cost.workerCpu)} |`);
   lines.push(`| Durable Object requests | ${int(w.doRequests)} | ${usd(s.cost.doRequests)} |`);
   lines.push(`| Durable Object duration | ${int(w.doGbSeconds)} GB-s | ${usd(s.cost.doDuration)} |`);
