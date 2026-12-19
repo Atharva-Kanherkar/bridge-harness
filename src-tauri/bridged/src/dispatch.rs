@@ -1130,6 +1130,10 @@ pub fn dispatch(
             let p: wire::ResetArtifactLinkParams = decode(method, params)?;
             reply_artifact(api::reset_artifact_link(core, &p))
         }
+        MethodName::PutArtifactOgImage => {
+            let p: wire::PutArtifactOgImageParams = decode(method, params)?;
+            reply_artifact(api::put_artifact_og_image(core, &p))
+        }
         MethodName::RevokeArtifactInvite => {
             let p: wire::RevokeArtifactInviteParams = decode(method, params)?;
             reply_artifact(api::revoke_artifact_invite(core, &p))

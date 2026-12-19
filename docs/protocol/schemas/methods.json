@@ -2277,6 +2277,13 @@
       "resultSchema": "artifact.json"
     },
     {
+      "command": "put_artifact_og_image",
+      "domain": "artifacts",
+      "method": "artifacts/put_artifact_og_image",
+      "paramsSchema": "put-artifact-og-image-params.json",
+      "resultSchema": "artifact.json"
+    },
+    {
       "command": "revoke_artifact_invite",
       "domain": "artifacts",
       "method": "artifacts/revoke_artifact_invite",
@@ -3847,7 +3854,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 121
+    "minor": 122
   },
   "reserved": {
     "cancel": "$/cancel",

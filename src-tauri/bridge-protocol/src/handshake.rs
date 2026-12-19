@@ -574,8 +574,11 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// 1.119 daemon refuses a 1.120 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: EXPORT_PAGE_MINOR,
+    minor: OG_IMAGE_MINOR,
 };
+
+/// The minor that added a public link's preview image.
+pub const OG_IMAGE_MINOR: u32 = 122;
 
 /// The minor that added exporting a Notes page as files.
 pub const EXPORT_PAGE_MINOR: u32 = 121;
@@ -2088,11 +2091,22 @@ mod tests {
     }
 
     #[test]
+    fn og_image_is_additive_over_1_121() {
+        let before = ProtocolVersion { major: 1, minor: EXPORT_PAGE_MINOR };
+        let og = ProtocolVersion { major: 1, minor: OG_IMAGE_MINOR };
+        assert_eq!(OG_IMAGE_MINOR, EXPORT_PAGE_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, og);
+        assert!(og.accepts(before), "a 1.121 client never calls artifacts/put_artifact_og_image");
+        assert!(!before.accepts(og), "a 1.122 client calls artifacts/put_artifact_og_image");
+        assert!(MethodName::parse("artifacts/put_artifact_og_image").is_some());
+    }
+
+    #[test]
     fn export_page_is_additive_over_1_120() {
         let before = ProtocolVersion { major: 1, minor: APP_BLOCKS_MINOR };
         let export = ProtocolVersion { major: 1, minor: EXPORT_PAGE_MINOR };
         assert_eq!(EXPORT_PAGE_MINOR, APP_BLOCKS_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, export);
+        assert!(PROTOCOL_VERSION.accepts(export));
         assert!(export.accepts(before), "a 1.120 client never calls notes/export_page");
         assert!(!before.accepts(export), "a 1.121 client calls notes/export_page");
         assert!(MethodName::parse("notes/export_page").is_some());
