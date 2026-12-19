@@ -84,24 +84,28 @@ export function followsLatest(boot: Reading): boolean {
   return boot.mode === "public" || boot.version === boot.currentVersion;
 }
 
-/**
- * The same page moved to the version a fresh pointer names, or null when it
- * names nothing new. A reader on an older version (history) stays there.
- */
-export function movedTo(boot: Reading, pointer: unknown): Reading | null {
-  if (!followsLatest(boot)) return null;
+/** The version a reader shows: the one it asked for on a private page, the current one on a public link. */
+export function versionOf(boot: Reading): string {
+  return boot.mode === "private" ? boot.version : boot.currentVersion;
+}
+
+/** A reader following the latest version, moved to `version`. */
+export function atVersion(boot: Reading, version: string): Reading {
+  return boot.mode === "private" ? { ...boot, currentVersion: version, version } : { ...boot, currentVersion: version };
+}
+
+/** A fresh pointer's current version, or null when it names none. */
+export function pointerVersion(pointer: unknown): string | null {
   const next = (pointer as { current_version?: unknown } | null)?.current_version;
-  if (typeof next !== "string" || !HASH.test(next) || next === boot.currentVersion) return null;
-  return boot.mode === "private" ? { ...boot, currentVersion: next, version: next } : { ...boot, currentVersion: next };
+  return typeof next === "string" && HASH.test(next) ? next : null;
 }
 
 /**
- * Whether a fresh pointer says this reader lost the version on screen: a
- * private reader on a version other than the current one, once the owner
- * turned history off for them.
+ * Whether a reader pinned to an older version (history) lost it: the owner
+ * turned history off for them. Readers following the latest move on instead.
  */
 export function historyRevoked(boot: Reading, pointer: unknown): boolean {
-  if (boot.mode !== "private") return false;
-  const value = pointer as { current_version?: unknown; allow_history?: unknown } | null;
-  return value?.allow_history === false && typeof value.current_version === "string" && value.current_version !== boot.version;
+  if (boot.mode !== "private" || followsLatest(boot)) return false;
+  const current = pointerVersion(pointer);
+  return (pointer as { allow_history?: unknown } | null)?.allow_history === false && current !== null && current !== boot.version;
 }

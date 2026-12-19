@@ -6,7 +6,7 @@ import { ExportTooLarge } from "@/artifactExport";
 import { Button } from "@/components/ui/button";
 import { MenuItem, MenuPanel, useMenuPanel } from "@/components/ui/menu-panel";
 import { Skeleton, SkeletonText } from "@/components/ui/skeleton";
-import { followsLatest, historyRevoked, movedTo, routesFor, type Boot, type Reading, type Refusal } from "./boot";
+import { atVersion, followsLatest, historyRevoked, pointerVersion, routesFor, versionOf, type Boot, type Reading, type Refusal } from "./boot";
 import { blocksFor } from "./blocks";
 import { isBundle, sharedSnapshotOf, type Bundle } from "./bundle";
 import { exportAsHtml, exportAsMarkdown, exportAsPdf } from "./exportPage";
@@ -131,84 +131,115 @@ function RequestAccess({ artifactId }: { artifactId: string }) {
   );
 }
 
+/**
+ * What the reader shows. A boot and its bundle change together, so comments
+ * and blocks never pair one version's text with another's hash.
+ */
+type View = { boot: Reading; bundle: Bundle } | "loading" | "failed";
+
 function Reader({ boot: opened }: { boot: Reading }) {
-  // What is on screen: a boot and its bundle change together, so comments and
-  // blocks never pair one version's text with another's hash.
-  const [boot, setBoot] = useState(opened);
-  const routes = routesFor(boot, window.location.pathname);
-  const [bundle, setBundle] = useState<Bundle | "failed" | null>(null);
+  const [view, setView] = useState<View>("loading");
+  const [revoked, setRevoked] = useState(false);
   const content = useRef<HTMLDivElement>(null);
   const checked = useRef(false);
-  const [revoked, setRevoked] = useState(false);
-  const blocks = useMemo(() => (bundle && bundle !== "failed" ? blocksFor(boot, window.location.pathname, sharedSnapshotOf(bundle)) : null), [boot, bundle]);
-  useEffect(() => {
-    let current = true;
-    const load = async () => {
-      let value: Bundle | null = null;
-      try {
-        value = await fetchBundle(routesFor(opened, window.location.pathname).bundle);
-      } catch {
-        // Shown as failed below.
+  const shownView = typeof view === "object" ? view : null;
+  const boot = shownView?.boot ?? opened;
+  const routes = routesFor(boot, window.location.pathname);
+  const bundle: Bundle | "failed" | null = shownView?.bundle ?? (view === "failed" ? "failed" : null);
+  const blocks = useMemo(() => (shownView ? blocksFor(shownView.boot, window.location.pathname, sharedSnapshotOf(shownView.bundle)) : null), [shownView]);
+  // One machine loads every version, the first included. `shown` is the
+  // version on screen, `wanted` the one loading, `ticket` the newest load: a
+  // load commits only while its ticket is the newest, so a late answer, a
+  // superseded version or a version a restore made obsolete never lands.
+  // `asked` does the same for pointer checks, so only the newest one counts.
+  const machine = useRef({ shown: null as string | null, wanted: null as string | null, ticket: 0, asked: 0 });
+  const pinned = !followsLatest(opened);
+  const load = useRef((target: Reading, hide: boolean) => {
+    const m = machine.current;
+    const ticket = (m.ticket += 1);
+    m.wanted = versionOf(target);
+    if (hide) {
+      m.shown = null;
+      setView("loading");
+    }
+    const settle = (value: Bundle | null) => {
+      if (ticket !== m.ticket) return;
+      m.wanted = null;
+      if (value) {
+        m.shown = versionOf(target);
+        setView({ boot: target, bundle: value });
+      } else if (m.shown === null) {
+        // Nothing on screen: say so. The next check tries again.
+        setView("failed");
       }
-      if (current) setBundle(value ?? "failed");
     };
-    void load();
+    fetchBundle(routesFor(target, window.location.pathname).bundle).then(settle, () => settle(null));
+  });
+  const stop = useRef(() => {
+    const m = machine.current;
+    m.ticket += 1;
+    m.wanted = null;
+    setRevoked(true);
+  });
+  useEffect(() => {
+    load.current(opened, false);
+    const m = machine.current;
     return () => {
-      current = false;
+      m.ticket += 1;
+      m.asked += 1;
     };
   }, [opened]);
   // A cached page can outlive a republish or a revoked link: purges reach new
   // requests only. The uncached pointer is asked every REVALIDATE_MS while the
-  // tab is visible, when it comes back, and once when an image misses. Only the
-  // newest check counts, so overlapping checks never roll the page back. A
-  // newer version shows only once its bundle loads; a failed load leaves the
-  // page as it is and the next check tries again.
-  const shown = useRef(opened);
-  const asked = useRef(0);
-  const pending = useRef<string | null>(null);
+  // tab is visible, when it comes back, and once when an image misses.
   const ask = useRef<() => void>(() => {});
   useEffect(() => {
-    shown.current = boot;
-  }, [boot]);
-  useEffect(() => {
+    const pointerRoute = routesFor(opened, window.location.pathname).pointer;
     ask.current = () => {
       const check = async () => {
-        const id = (asked.current += 1);
-        const response = await fetch(routesFor(shown.current, window.location.pathname).pointer, { cache: "no-store", credentials: "same-origin" });
-        if (id !== asked.current) return;
-        if (REVOKED.has(response.status)) return setRevoked(true);
+        const m = machine.current;
+        const id = (m.asked += 1);
+        const response = await fetch(pointerRoute, { cache: "no-store", credentials: "same-origin" });
+        if (id !== m.asked) return;
+        if (REVOKED.has(response.status)) return stop.current();
         if (!response.ok) return;
         const pointer: unknown = await response.json();
-        if (id !== asked.current) return;
-        if (historyRevoked(shown.current, pointer)) return setRevoked(true);
-        const next = movedTo(shown.current, pointer);
-        if (!next || pending.current === next.currentVersion) return;
-        pending.current = next.currentVersion;
-        try {
-          const value = await fetchBundle(routesFor(next, window.location.pathname).bundle);
-          if (value && pending.current === next.currentVersion && movedTo(shown.current, { current_version: next.currentVersion })) {
-            setBoot(next);
-            setBundle(value);
-          }
-        } finally {
-          if (pending.current === next.currentVersion) pending.current = null;
+        if (id !== m.asked) return;
+        if (pinned) {
+          // History stays where it is, while the reader may still read it.
+          if (historyRevoked(opened, pointer)) stop.current();
+          return;
         }
+        const target = pointerVersion(pointer);
+        if (target === null) return;
+        if (target === m.shown) {
+          // Already on screen (a restore, or nothing moved): drop any load for another version.
+          if (m.wanted !== null) {
+            m.ticket += 1;
+            m.wanted = null;
+          }
+          return;
+        }
+        if (target === m.wanted) return;
+        // A private reader without history may no longer read the version on screen: hide it while the new one loads.
+        const lost = opened.mode === "private" && (pointer as { allow_history?: unknown }).allow_history === false;
+        load.current(atVersion(opened, target), lost && m.shown !== null);
       };
       // Offline, or the server failed: the page stays.
       void check().catch(() => {});
     };
-  }, []);
+  }, [opened, pinned]);
   useEffect(() => {
     const node = content.current;
-    if (!node) return;
+    if (!node || pinned) return;
     const missed = (event: Event) => {
-      if (!(event.target instanceof HTMLImageElement) || checked.current || !followsLatest(boot)) return;
+      if (!(event.target instanceof HTMLImageElement) || checked.current) return;
       checked.current = true;
       ask.current();
     };
     node.addEventListener("error", missed, true);
     return () => node.removeEventListener("error", missed, true);
-  }, [boot]);
+  }, [pinned, view]);
   useEffect(() => {
     if (revoked) return;
     const resumed = () => {

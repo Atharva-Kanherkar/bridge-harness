@@ -406,6 +406,95 @@ describe("checking the pointer", () => {
     expect(fetch.mock.calls.filter(([input]) => String(input) === `/p/pub_token/bundle/${B}.json`)).toHaveLength(2);
   });
 
+  it("moves a private viewer and a commenter on the latest version to a republish, even without history", async () => {
+    for (const role of ["viewer", "commenter"]) {
+      window.history.replaceState(null, "", `/a/${ART}`);
+      let failures = 1;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+        const url = String(input);
+        if (url === `/a/${ART}/pointer`) return Response.json({ current_version: B, allow_history: false });
+        if (url === `/a/${ART}/bundle/${B}.json`) return failures-- > 0 ? new Response(null, { status: 503 }) : Response.json(bundle("Version B"));
+        if (url.startsWith(`/api/a/${ART}/comments`)) return Response.json({ role, can_comment: role !== "viewer", can_resolve_any: false, can_send_to_agent: false, threads: [] });
+        return Response.json(bundle("Version A"));
+      });
+      await render({ mode: "private", artifactId: ART, role, title: "T", currentVersion: HASH, version: HASH, history: false });
+      expect(host.textContent).toContain("Version A");
+      await resume();
+      // A is no longer this reader's to read; B failed once, so the page waits for the next check.
+      expect(host.textContent).not.toContain("Version A");
+      expect(host.textContent).not.toContain("You don't have access to this page");
+      await resume();
+      expect(host.textContent).toContain("Version B");
+      expect(host.textContent).not.toContain("You don't have access to this page");
+      act(() => root.unmount());
+      root = createRoot(host);
+      vi.restoreAllMocks();
+    }
+  });
+
+  for (const late of ["resolves", "fails"] as const) {
+    it(`keeps a newer version when the first load ${late} late`, async () => {
+      window.history.replaceState(null, "", "/p/pub_token");
+      let release: (value: Response) => void = () => {};
+      const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+        const url = String(input);
+        if (url === "/p/pub_token/pointer") return Response.json({ current_version: B });
+        if (url === `/p/pub_token/bundle/${B}.json`) return Response.json(bundle("Version B"));
+        return new Promise<Response>((resolve) => (release = resolve));
+      });
+      await render({ mode: "public", title: "Launch plan", currentVersion: HASH });
+      await resume();
+      expect(host.textContent).toContain("Version B");
+      await act(async () => release(late === "resolves" ? Response.json(bundle("Version A")) : new Response(null, { status: 503 })));
+      await settle();
+      expect(host.textContent).toContain("Version B");
+      expect(host.textContent).not.toContain("didn't load");
+      await resume();
+      expect(host.textContent).toContain("Version B");
+      expect(fetch.mock.calls.filter(([input]) => String(input) === `/p/pub_token/bundle/${B}.json`)).toHaveLength(1);
+    });
+  }
+
+  it("keeps the first load when it lands before a check names the same version", async () => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+      String(input) === "/p/pub_token/pointer" ? Response.json({ current_version: HASH }) : Response.json(bundle("Version A")),
+    );
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH });
+    await resume();
+    expect(host.textContent).toContain("Version A");
+    expect(fetch.mock.calls.filter(([input]) => String(input).includes("/bundle/"))).toHaveLength(1);
+  });
+
+  it("drops a load for a version a restore made obsolete, and starts one load however often a check wants it", async () => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    let pointer = B;
+    let release: (value: Response) => void = () => {};
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "/p/pub_token/pointer") return Response.json({ current_version: pointer });
+      if (url === `/p/pub_token/bundle/${B}.json`) return new Promise<Response>((resolve) => (release = resolve));
+      return Response.json(bundle("Version A"));
+    });
+    const bRequests = () => fetch.mock.calls.filter(([input]) => String(input) === `/p/pub_token/bundle/${B}.json`).length;
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH });
+    await resume();
+    await resume();
+    expect(bRequests()).toBe(1);
+    pointer = HASH;
+    await resume();
+    await act(async () => release(Response.json(bundle("Version B"))));
+    await settle();
+    expect(host.textContent).toContain("Version A");
+    expect(host.textContent).not.toContain("Version B");
+    pointer = B;
+    await resume();
+    expect(bRequests()).toBe(2);
+    await act(async () => release(Response.json(bundle("Version B"))));
+    await settle();
+    expect(host.textContent).toContain("Version B");
+  });
+
   it("ignores an older check that answers last", async () => {
     window.history.replaceState(null, "", `/a/${ART}`);
     const answers: ((value: Response) => void)[] = [];
