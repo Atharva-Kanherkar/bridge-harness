@@ -52,7 +52,7 @@ const FRAME_MARK = "data-export-frame";
  * sandboxed frames of their own HTML, the page's images become `data:` URIs,
  * and no script, other frame or inline handler survives.
  */
-export async function articleHtml(article: HTMLElement, bundle: Bundle, fetcher: typeof fetch = fetch): Promise<string> {
+export async function articleHtml(article: HTMLElement, bundle: Bundle, fetcher: typeof fetch = fetch, origin: string = window.location.origin): Promise<string> {
   const copy = article.cloneNode(true) as HTMLElement;
   const sources = blockSources(bundle);
   for (const node of [...copy.querySelectorAll("script, iframe, object, embed, template, noscript")]) node.remove();
@@ -72,6 +72,11 @@ export async function articleHtml(article: HTMLElement, bundle: Bundle, fetcher:
       if (name.startsWith("on") || ((name === "href" || name === "src" || name === "xlink:href") && /^\s*javascript:/i.test(attribute.value))) element.removeAttribute(attribute.name);
     }
     element.removeAttribute("aria-busy");
+  }
+  // A saved file has no site behind it: `/a/<id>` links go back to the viewer; `#` links stay.
+  for (const link of copy.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+    const href = link.getAttribute("href") ?? "";
+    if (href.startsWith("/") && !href.startsWith("//")) link.setAttribute("href", new URL(href, origin).href);
   }
   for (const frame of [...copy.querySelectorAll("iframe")]) if (!frame.hasAttribute(FRAME_MARK)) frame.remove();
   for (const frame of [...copy.querySelectorAll(`[${FRAME_MARK}]`)]) frame.removeAttribute(FRAME_MARK);

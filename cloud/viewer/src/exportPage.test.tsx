@@ -129,6 +129,18 @@ describe("articleHtml", () => {
     expect([...out.querySelectorAll("img")].every((image) => image.getAttribute("src")?.startsWith("data:image/png;base64,"))).toBe(true);
   });
 
+  it("points child-page links back at the viewer and keeps fragment links", async () => {
+    const node = document.createElement("article");
+    node.innerHTML = '<a href="/a/art_CHILDCHILDCHILDCHILDCHIL">Child</a><a href="#later">Later</a><a href="//evil.example/x">x</a>';
+    const out = document.createElement("div");
+    out.innerHTML = await articleHtml(node, page(), (async () => new Response(null, { status: 404 })) as unknown as typeof fetch, "https://pages.example");
+    expect([...out.querySelectorAll("a")].map((link) => link.getAttribute("href"))).toEqual([
+      "https://pages.example/a/art_CHILDCHILDCHILDCHILDCHIL",
+      "#later",
+      "//evil.example/x",
+    ]);
+  });
+
   it("leaves the page on screen untouched", async () => {
     const node = article();
     const before = node.outerHTML;
