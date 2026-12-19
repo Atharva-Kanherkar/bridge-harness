@@ -35,6 +35,7 @@ import { ShellRunCard } from "./ShellRunCard";
 import { openExternalUrl } from "../externalLinks";
 import { harnessLabel, modelLabel } from "../utils";
 import { cn } from "@/lib/utils";
+import { useStickToBottom } from "./useStickToBottom";
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
 import { Skeleton, SkeletonRegion, SkeletonDot } from "@/components/ui/skeleton";
@@ -836,25 +837,42 @@ const RuntimeActive = createContext(true);
 /// The cold-start wait, a reply whose first token has not landed, and a
 /// streaming thought all draw this, so one statement has one look. No model
 /// name: the mark already says who.
-function ThinkingRow({ harness, label = "Thinking", elapsedMs, collapsed, children }: {
+function ThinkingRow({ harness, label = "Thinking", elapsedMs, collapsed, inline, preview, previewClassName, children }: {
   harness?: string | null;
   label?: string;
   elapsedMs?: number;
   /** Mark only: the handoff to streaming keeps it mounted so it does not restart. */
   collapsed?: boolean;
+  /** Render inline inside `<summary>` so a collapsible thought shares one row. */
+  inline?: boolean;
+  /** Latest single-line preview shown beside the label. */
+  preview?: string;
+  previewClassName?: string;
   children?: ReactNode;
 }) {
   const reducedMotion = useReducedMotion() ?? false;
   const context = useContext(TranscriptHarness);
   const mark = harness ?? context;
+  const labelNode = !collapsed && (
+    <span className="flex min-w-0 flex-1 items-baseline gap-2">
+      <span data-pulse={reducedMotion ? undefined : ""} className={cn(preview ? "shrink-0" : "truncate", !reducedMotion && "thinking-word")}>{label}</span>
+      {elapsedMs !== undefined && <span className="shrink-0 text-meta tabular-nums text-faint">{formatThoughtDuration(elapsedMs)}</span>}
+      {preview && <span className={cn("min-w-0 flex-1 truncate text-meta font-normal text-faint", previewClassName)}>{preview}</span>}
+    </span>
+  );
+  if (inline) {
+    return (
+      <span data-thinking-row className="flex min-w-0 flex-1 items-center gap-2.5 text-ui text-muted-foreground">
+        <HarnessMark harness={mark} live={!reducedMotion}/>
+        {labelNode}
+      </span>
+    );
+  }
   return (
     <div data-thinking-row className="min-w-0">
       <div className="flex min-h-8 min-w-0 items-center gap-2.5 text-ui text-muted-foreground">
         <HarnessMark harness={mark} live={!reducedMotion}/>
-        {!collapsed && <span className="flex min-w-0 items-baseline gap-2.5">
-          <span data-pulse={reducedMotion ? undefined : ""} className={cn("truncate", !reducedMotion && "thinking-word")}>{label}</span>
-          {elapsedMs !== undefined && <span className="shrink-0 text-meta tabular-nums text-faint">{formatThoughtDuration(elapsedMs)}</span>}
-        </span>}
+        {labelNode}
       </div>
       {children}
     </div>
@@ -2305,12 +2323,16 @@ function RawEventGroup({ items }: { items: ConversationItem[] }) {
 /// The transcript's one thinking presentation, in its two states.
 ///
 /// Driven by `item.status` and nothing else: never by which agent produced the
-/// turn, never by a wire kind. Streaming is the `ThinkingRow` with the thought
-/// beneath it in faint ink; completed collapses to one borderless line and
-/// stays collapsed until the reader opens it. When the reader has turned
-/// thinking off (Appearance), streaming keeps the pulsing row and drops the
-/// text, and completed draws nothing at all: the preference hides a transcript,
-/// it does not change what a thought is.
+/// turn, never by a wire kind. Both states share one collapsible `<details>`
+/// shell that starts collapsed to a single borderless line with the latest
+/// non-empty line as a preview: `ThinkingRow` while streaming, `Thought for …`
+/// once completed. Expanding keeps the title bar fixed above a capped-height
+/// scrollable body that follows the tail while streaming until the reader
+/// scrolls up, and re-pins when they return to the bottom. Expanded state is
+/// kept per item so settling never collapses a thought the reader opened. When
+/// the reader has turned thinking off (Appearance), streaming keeps the pulsing
+/// row and drops the text, and completed draws nothing at all: the preference
+/// hides a transcript, it does not change what a thought is.
 ///
 /// `docs/transcript-behavior-contract.md` is the statement of this; every other
 /// row that means "still going" either draws `ThinkingRow` or is `PulseDot`,
@@ -2318,42 +2340,80 @@ function RawEventGroup({ items }: { items: ConversationItem[] }) {
 const Reasoning = memo(function Reasoning({ item }: { item: ConversationItem }) {
   const showThinking = useContext(ShowThinking);
   const streaming = isStreamingText(item.status);
+  const [open, setOpen] = useState(false);
+  const text = item.text || stringList(item.data.summary);
+  const { containerRef, contentRef } = useStickToBottom({
+    enabled: showThinking && streaming && open,
+    contentKey: text,
+  });
   if (!showThinking) {
     return streaming
       ? <div data-thinking="streaming" className="my-1 min-w-0"><ThinkingRow harness={item.harness}/></div>
       : null;
   }
-  const text = item.text || stringList(item.data.summary);
   const durationMs = typeof item.data.durationMs === "number" ? item.data.durationMs : undefined;
-  const lastLine = text.split("\n").map(line => line.trim()).filter(Boolean).at(-1);
+  const lines = text.split("\n").map(line => line.trim()).filter(Boolean);
+  const lastLine = lines.at(-1);
+  const hasText = lines.length > 0;
   const label = durationMs !== undefined ? `Thought for ${formatThoughtDuration(durationMs)}` : "Thought for a moment";
-  if (streaming) {
-    const lines = text.split("\n").map(line => line.trim()).filter(Boolean);
-    return (
-      <div data-thinking="streaming" className="my-1 min-w-0">
-        <ThinkingRow harness={item.harness}>
-          {subagentSource(item) && <div className="mb-1 pl-6"><SubagentChip item={item}/></div>}
-          {lines.length > 0 && <div className="space-y-0.5 pl-6">
-            {lines.map((line, index) => <p key={index} className="whitespace-pre-wrap break-words text-meta leading-relaxed text-faint">{line}</p>)}
-          </div>}
-        </ThinkingRow>
-      </div>
-    );
-  }
   return (
-    <details data-thinking="completed" className="group my-1 min-w-0 [&_summary::-webkit-details-marker]:hidden">
-      <summary className="flex min-h-8 cursor-pointer items-center gap-2.5 text-meta text-muted-foreground transition-colors hover:text-foreground">
-        <Brain size={13} className="shrink-0 text-muted-foreground" aria-hidden="true"/>
-        <span className="min-w-0 flex-1 truncate">
-          <span className="font-medium">{label}</span>
-          {lastLine && <span className="ml-2 font-normal text-muted-foreground">{lastLine}</span>}
-        </span>
+    <details
+      open={open}
+      onToggle={event => {
+        const next = event.currentTarget.open;
+        if (next !== open) setOpen(next);
+      }}
+      data-thinking={streaming ? "streaming" : "completed"}
+      className="group my-1 min-w-0 [&_summary::-webkit-details-marker]:hidden"
+    >
+      <summary
+        onClick={event => {
+          event.preventDefault();
+          if (hasText || open) setOpen(previous => !previous);
+        }}
+        className={cn(
+          "flex min-h-8 items-center gap-2.5 text-meta text-muted-foreground transition-colors",
+          hasText || open ? "cursor-pointer hover:text-foreground" : "cursor-default",
+        )}
+      >
+        {streaming ? (
+          <ThinkingRow
+            harness={item.harness}
+            inline
+            preview={lastLine}
+            previewClassName="group-open:hidden"
+          />
+        ) : (
+          <>
+            <Brain size={13} className="shrink-0 text-muted-foreground" aria-hidden="true"/>
+            <span className="flex min-w-0 flex-1 items-baseline gap-2">
+              <span className="shrink-0 font-medium">{label}</span>
+              {lastLine && <span className="min-w-0 flex-1 truncate font-normal text-muted-foreground group-open:hidden">{lastLine}</span>}
+            </span>
+          </>
+        )}
         <SubagentChip item={item}/>
-        <ChevronRight size={12} className="ml-auto shrink-0 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true"/>
+        {(hasText || open) && (
+          <ChevronRight size={12} className="ml-auto shrink-0 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true"/>
+        )}
       </summary>
-      <div className="pb-2 pl-6 text-muted-foreground">
-        <Markdown text={text}/>
-      </div>
+      {hasText && (
+        <div
+          ref={containerRef}
+          data-thinking-body
+          className={cn(
+            "max-h-48 overflow-y-auto overscroll-contain pb-2 pl-6 pr-1 data-[scrolled-from-top]:mask-t-from-85%",
+            streaming ? "text-faint" : "text-muted-foreground",
+          )}
+        >
+          <div ref={contentRef} className={streaming ? "space-y-1" : undefined}>
+            {streaming
+              ? lines.map((line, index) => <p key={index} className="whitespace-pre-wrap break-words text-meta leading-relaxed">{line}</p>)
+              : <Markdown text={text}/>
+            }
+          </div>
+        </div>
+      )}
     </details>
   );
 }, (previous, next) => sameItem(previous.item, next.item));
