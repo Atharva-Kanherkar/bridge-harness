@@ -89,7 +89,8 @@ it("archives a project with its chats from the sidebar and closes its open chat"
   expect(row("Ship the docs")).toBeUndefined();
   expect(row("Hero copy")).toBeTruthy();
   expect(container.querySelector('button[aria-label="Project actions for harness"]')).toBeNull();
-  expect(container.querySelector('button[aria-current="page"]')).toBeNull();
+  expect(container.querySelector('[data-chat-row] button[aria-current="page"]')).toBeNull();
+  expect(container.querySelector('[data-tree-key="workspace:ws-2"]')?.getAttribute("aria-current")).toBe("page");
   expect(container.textContent).toContain("Project archived");
   expect(container.textContent).toContain("harness was archived with 2 chats.");
   expect(container.textContent).toContain("One worktree was kept because it has unsaved work.");

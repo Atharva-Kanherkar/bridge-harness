@@ -22,8 +22,6 @@ const noop = () => {};
 const props = (overrides: Partial<BridgeSidebarProps> = {}): BridgeSidebarProps => ({
   chats: [session("plugins", "Plugins catalog"), session("other", "Japan relocation")],
   workspaces: [],
-  activeSessionId: undefined,
-  settingsActive: false,
   accountName: "cestercian",
   onOpenNewChat: noop,
   onOpenProjects: noop,
@@ -329,7 +327,7 @@ describe("sidebar chat search", () => {
 
   it("keeps the open chat apart from the keyboard selection", async () => {
     vi.spyOn(bridgeApi, "searchChats").mockImplementation(async query => sameTitles(query));
-    mount({ activeSessionId: "beacon" });
+    mount({ selection: { kind: "session", sessionId: "beacon" } });
     openField();
     type("rollback");
     await settle();

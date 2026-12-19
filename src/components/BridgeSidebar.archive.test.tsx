@@ -41,8 +41,6 @@ const noop = () => {};
 const props = (overrides: Partial<BridgeSidebarProps> = {}): BridgeSidebarProps => ({
   chats: [session("plain", { title: "Japan relocation" })],
   workspaces: [workspace],
-  activeSessionId: undefined,
-  settingsActive: false,
   accountName: "cestercian",
   onOpenNewChat: noop,
   onOpenProjects: noop,
