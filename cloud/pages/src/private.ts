@@ -1,3 +1,4 @@
+import { recordEvent } from "../../src/artifact-events";
 import { ARTIFACT_ID, CONTENT_HASH } from "../../src/artifact-ids";
 import { acceptInvite, requestAccess, type ActingWith } from "../../src/artifact-share";
 import { INVITE_TOKEN } from "../../src/artifact-tokens";
@@ -317,6 +318,8 @@ export async function privateRoute(request: Request, env: PagesEnv, url: URL, pa
     return page(env, request, url, 404, GENERIC_TITLE, { mode: verdict.reason, canRequest: verdict.canRequest, artifactId: verdict.canRequest ? artifactId : null }, clear);
   }
   let allowed: Allowed = verdict;
+  // A fresh ticket means the full D1 check ran; the ticket path skips it.
+  if (verdict.ticket !== null) recordEvent(env, "private_ticket_mint", { org: verdict.marker.orgId, status: 200 });
   const cookies = (headers: Headers) => ticketCookies(headers, artifactId, allowed.ticket, false);
   /**
    * Whether the reader may have this. A publish moves no epoch, so for up to
@@ -338,6 +341,7 @@ export async function privateRoute(request: Request, env: PagesEnv, url: URL, pa
       return page(env, request, url, 404, GENERIC_TITLE, { mode: "no_access", canRequest: false }, cookies);
     }
     const { marker } = allowed;
+    recordEvent(env, "private_view", { org: marker.orgId, status: 200 });
     return page(
       env,
       request,

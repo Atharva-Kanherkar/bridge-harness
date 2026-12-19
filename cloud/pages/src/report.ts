@@ -1,3 +1,4 @@
+import { recordEvent } from "../../src/artifact-events";
 import { newArtifactScopedId } from "../../src/artifact-ids";
 import { iso } from "../../src/bytes";
 import { newAuditId } from "../../src/directory";
@@ -113,7 +114,7 @@ export async function submitReport(request: Request, env: PagesEnv, url: URL, to
   const at = iso(now);
   const id = newArtifactScopedId("arep");
   // One batch: the dedupe check and the insert cannot be split by a racing report.
-  await env.DB.batch([
+  const stored = await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO artifact_reports (id, artifact_id, org_id, reason, detail, reporter_ip_hash, status, created_at)
        SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7
@@ -124,5 +125,6 @@ export async function submitReport(request: Request, env: PagesEnv, url: URL, to
        SELECT ?1, ?2, NULL, NULL, 'artifact.report', 'artifact', ?3, ?4, ?5 WHERE changes() > 0`,
     ).bind(newAuditId(), artifact.g_org, artifact.id, JSON.stringify({ report_id: id, reason: input.reason, actor_kind: "anonymous" }), at),
   ]);
+  if ((stored[0]?.meta.changes ?? 0) > 0) recordEvent(env, "report_submit", { owner: artifact.owner_id, org: artifact.g_org, status: 202 });
   return accepted();
 }

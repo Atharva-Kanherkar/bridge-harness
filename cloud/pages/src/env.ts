@@ -6,6 +6,10 @@ export interface PagesEnv {
   RL_AUTH?: RateLimit;
   RL_PUBLIC_MISS?: RateLimit;
   RL_REPORT?: RateLimit;
+  /** Artifact usage events (A12, `src/artifact-events.ts`). Unset, nothing is written. */
+  ARTIFACTS_AE?: AnalyticsEngineDataset;
+  /** The environment name on each event: `dev`, `staging` or `production`. */
+  ARTIFACTS_ENV?: string;
   /** Turnstile on the report page (A12). The site key is public; unset secret answers 503. */
   TURNSTILE_SITE_KEY?: string;
   TURNSTILE_SECRET_KEY?: string;

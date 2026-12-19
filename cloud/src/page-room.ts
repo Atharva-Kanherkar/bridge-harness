@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { decodeUpdate, mergeUpdates } from "yjs";
+import { recordEvent } from "./artifact-events";
 import { iso, sha256Hex, updateIdOf } from "./bytes";
 import { getDevice, sessionRevoked } from "./directory";
 import type { Env } from "./env";
@@ -531,6 +532,7 @@ export class PageRoom extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
+    recordEvent(this.env, "ws_connect", { owner: identity.ownerId, org: this.meta("org_id"), status: 101 });
     this.ctx.acceptWebSocket(server, [`p:${identity.personId}`, `sid:${identity.sessionId}`, `d:${identity.deviceId}`].map((tag) => tag.slice(0, 256)));
     const attachment: LiveAttachment = {
       ...identity,
@@ -1124,6 +1126,7 @@ export class PageRoom extends DurableObject<Env> {
     const sha256 = await sha256Hex(merged);
     const r2Key = `pages/${pageId}/state/${sha256}.yjs`;
     await this.env.PAGES_BUCKET.put(r2Key, merged, { sha256 });
+    recordEvent(this.env, "snapshot_compact", { owner: this.meta("owner_id"), org: this.meta("org_id"), bytesOut: merged.byteLength });
     const at = iso(now);
     this.ctx.storage.transactionSync(() => {
       // Advance upto_seq even when merging a retried update yields the prior snapshot hash.
