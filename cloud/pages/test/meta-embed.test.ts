@@ -54,6 +54,7 @@ describe("link cards", () => {
     const html = await (await get(`/p/${seeded.token}`)).text();
     expect(html).not.toContain("<script>alert(1)");
     expect(html).not.toContain("<img src=x");
+    // oxlint-disable-next-line no-control-regex
     expect(html).not.toMatch(/[\u0000\u0007]/);
     const meta = metaOf(html);
     expect(meta["og:title"]).toBe("&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;");
