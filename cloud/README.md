@@ -571,7 +571,11 @@ never managed and never in coverage or a team. Without one, each record's
 `user.email` is matched to exactly one person the organization manages, and
 their own effective level and teams apply. A record that matches nobody is
 not stored and counts as unmatched on the key and in Overview's coverage
-(org admins only). A key's `repo` is used when a record names none.
+(org admins only). A key's `repo` is used when a record names none. A
+request's addresses are looked up together, 500 per D1 query, and its
+events go to the store 500 per call whoever they are about: a collector
+batch naming a thousand people makes a handful of each, well under the
+Worker's 1,000 D1 queries per request.
 
 **Endpoint.** `application/x-protobuf` or `application/json`, gzip or not;
 1 MB on the wire, 4 MB inflated, 2,000 records (413 past any). A bad key, a

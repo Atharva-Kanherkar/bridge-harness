@@ -270,3 +270,10 @@ Changes made during implementation, each covered by a test:
   refused has no cost, never $0, even for a known model.
 - **Bearer scheme in any case.** The ingest endpoint takes `bearer` and
   `BEARER`: people type the header into exporter settings by hand.
+- **Many people in one request.** A collector batch can name hundreds of
+  people. Looking each address up on its own cost one D1 query per address
+  and two per person, so 2,000 records about 1,000 people made about 3,100
+  queries, past the Worker's 1,000, and took 47 s locally. Addresses are now
+  looked up 500 a query and sources read in one batch per 500 people, and
+  events go to the store 500 a call (`ingestMany`) instead of one call per
+  person: at most 10 queries and 6 store calls for that request, 2 s locally.

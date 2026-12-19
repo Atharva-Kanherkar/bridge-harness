@@ -313,6 +313,12 @@ export interface IngestBusy {
  * The Worker addresses each store by its organization id, so this is a bug,
  * never a person's doing; it stores and reads nothing.
  */
+/** What `ingestMany` stored, batch by batch, and the busy answer that stopped it, if one did. */
+export interface IngestManyResult {
+  accepted: number[];
+  busy: IngestBusy | null;
+}
+
 export interface OtherOrganization {
   refused: "another_organization";
 }
@@ -2281,6 +2287,23 @@ export class OrgTelemetry extends DurableObject<Env> {
       this.waitingEvents -= events.length;
       for (const key of owned) this.bodies.delete(key);
     }
+  }
+
+  /**
+   * `ingest` for several people's batches in one call, in order, so a
+   * request that names many people costs the store one call per chunk, not
+   * one per person. A busy answer stops the call: the batches before it are
+   * stored, and `accepted` has an entry for each of them.
+   */
+  async ingestMany(batches: { source: IngestSource; events: TelemetryEvent[] }[]): Promise<IngestManyResult | OtherOrganization> {
+    const accepted: number[] = [];
+    for (const { source, events } of batches) {
+      const result = await this.ingest(source, events);
+      if ("refused" in result) return result;
+      if ("busy" in result) return { accepted, busy: result };
+      accepted.push(result.accepted);
+    }
+    return { accepted, busy: null };
   }
 
   /** The stored wrapped data key, as text, or null when there is none. */

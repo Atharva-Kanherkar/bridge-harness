@@ -8,11 +8,12 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { OrgTelemetry, TelemetryEvent } from "../src/org-telemetry";
 import { decodeLogs, type LogRecord } from "../src/otlp/decode";
 import { mapRecord } from "../src/otlp/map";
-import { sessionStarts } from "../src/otlp/route";
+import { telemetrySource, telemetrySources } from "../src/directory";
+import { otlpLogsHandler, sessionStarts, storeCalls } from "../src/otlp/route";
 import { call, callJson, FakeWorkOS, makeKey, type SigningKey } from "./helpers";
 import codexExec from "./fixtures/otlp/codex-exec-0.172.0.json";
 import { gzip, logsJson, logsProtobuf, metricsProtobuf, type Json, type RecordSpec } from "./otlp-encode";
-import { manage, orgFixture, type Org, type Person } from "./org-fixture";
+import { join, manage, orgFixture, type Org, type Person } from "./org-fixture";
 import { WorkosDirectoryFake } from "./workos-fake";
 
 let key: SigningKey;
@@ -382,6 +383,174 @@ describe("the rollups", () => {
     ]);
     expect(await rows(org.id, "SELECT TOTAL(sessions) AS sessions, TOTAL(turns) AS turns FROM rollup_daily")).toEqual([{ sessions: 2, turns: 3 }]);
     expect(await env.DB.prepare("SELECT accepted_events FROM ingest_keys WHERE id = ?1").bind(ci.id).first()).toEqual({ accepted_events: 3 });
+  });
+});
+
+/** `n` events with ids `tag0`, `tag1`, ... */
+const numbered = (n: number, tag: string) => Array.from({ length: n }, (_, index) => ({ event_id: `${tag}${index}` }) as TelemetryEvent);
+
+/**
+ * The Worker's env with its D1 queries and calls to the telemetry store
+ * counted as Cloudflare counts them: a `batch` is one query.
+ */
+function counting(base: typeof env) {
+  const counts = { d1: 0, store: 0 };
+  const inner = new WeakMap<object, D1PreparedStatement>();
+  const statement = (target: D1PreparedStatement): D1PreparedStatement => {
+    const wrapped = new Proxy(target, {
+      get(held, prop) {
+        if (prop === "bind") return (...values: unknown[]) => statement(held.bind(...values));
+        if (prop === "first" || prop === "all" || prop === "run" || prop === "raw") {
+          return (...args: unknown[]) => {
+            counts.d1 += 1;
+            return (held[prop] as (...a: unknown[]) => unknown).apply(held, args);
+          };
+        }
+        const value = Reflect.get(held, prop) as unknown;
+        return typeof value === "function" ? value.bind(held) : value;
+      },
+    });
+    inner.set(wrapped, target);
+    return wrapped;
+  };
+  const DB = new Proxy(base.DB, {
+    get(held, prop) {
+      if (prop === "prepare") return (query: string) => statement(held.prepare(query));
+      if (prop === "batch") {
+        return (statements: D1PreparedStatement[]) => {
+          counts.d1 += 1;
+          return held.batch(statements.map((one) => inner.get(one) ?? one));
+        };
+      }
+      const value = Reflect.get(held, prop) as unknown;
+      return typeof value === "function" ? value.bind(held) : value;
+    },
+  });
+  const ORG_TELEMETRY = {
+    idFromName: (name: string) => base.ORG_TELEMETRY.idFromName(name),
+    get: (id: DurableObjectId) => {
+      const stub = base.ORG_TELEMETRY.get(id);
+      return new Proxy(stub, {
+        get(held, prop) {
+          const value = Reflect.get(held, prop) as unknown;
+          if (prop !== "ingest" && prop !== "ingestMany") return value;
+          return (...args: unknown[]) => {
+            counts.store += 1;
+            // An RPC method answers any property, `apply` included, so call it without one.
+            return Reflect.apply(value as (...a: unknown[]) => unknown, held, args);
+          };
+        },
+      });
+    },
+  } as unknown as typeof base.ORG_TELEMETRY;
+  return { env: { ...base, DB, ORG_TELEMETRY } as typeof base, counts };
+}
+
+describe("a request naming many people", () => {
+  it("finds everyone in a few D1 queries and a few store calls, where one each would pass the Worker's 1,000", async () => {
+    const org = await organization();
+    await setLevel(org, 2);
+    const stamp = new Date().toISOString();
+    const ids = Array.from({ length: 1000 }, (_, index) => `user_many_${org.id}_${index}`);
+    const insert = (sql: string, bind: (id: string, index: number) => unknown[]) =>
+      env.DB.batch(ids.map((id, index) => env.DB.prepare(sql).bind(...bind(id, index))));
+    await insert("INSERT INTO persons (id, email, name, managed_org_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5)", (id, index) => [
+      id,
+      `many${index}@example.com`,
+      `Many ${index}`,
+      org.id,
+      stamp,
+    ]);
+    await insert("INSERT INTO memberships (owner_id, person_id, role, source, created_at) VALUES (?1, ?2, 'member', 'directory', ?3)", (id) => [
+      org.ownerId,
+      id,
+      stamp,
+    ]);
+    await env.DB.batch(
+      ids.slice(0, 100).map((id) =>
+        env.DB.prepare("INSERT INTO memberships (owner_id, person_id, role, source, created_at) VALUES (?1, ?2, 'member', 'directory', ?3)").bind(org.sub, id, stamp),
+      ),
+    );
+    const collector = await newKey(org, { label: "Collector" });
+    // 1,900 records about 1,000 people, two each for most, and 100 about nobody.
+    const records = Array.from({ length: 2000 }, (_, index) => ({
+      name: "api_request",
+      attributes: {
+        "user.email": index < 1900 ? `MANY${index % 1000}@example.com` : `nobody${index}@example.com`,
+        "session.id": `s-${index % 1000}`,
+        model: "claude-haiku-4-5",
+        input_tokens: 10n,
+      },
+    }));
+    const { env: counted, counts } = counting(env);
+    const url = new URL("https://cloud.test/v1/otlp/v1/logs");
+    const response = await otlpLogsHandler({
+      request: new Request(url, {
+        method: "POST",
+        headers: { authorization: `Bearer ${collector.token}`, "content-type": "application/json" },
+        body: JSON.stringify(claude(records, {}, 30)),
+      }),
+      env: counted,
+      url,
+      params: [],
+      now: Date.now(),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ partialSuccess: { rejectedLogRecords: 100, errorMessage: "not stored: 100 unmatched" } });
+    // One query per address and two per person was 3,100 here.
+    expect(counts.d1).toBeLessThanOrEqual(10);
+    // 1,900 events and 1,000 starts, 500 a call.
+    expect(counts.store).toBe(6);
+    expect(await rows(org.id, "SELECT kind, COUNT(*) AS n, COUNT(DISTINCT person_id) AS people FROM events GROUP BY kind ORDER BY kind")).toEqual([
+      { kind: "session.started", n: 1000, people: 1000 },
+      { kind: "turn.usage", n: 1900, people: 1000 },
+    ]);
+    const teams = await rows(org.id, `SELECT DISTINCT person_id, team_ids FROM events WHERE team_ids != '[]'`);
+    expect(teams).toHaveLength(100);
+    expect(teams.every((row) => JSON.parse(row.team_ids as string).toSorted().join() === [org.parent, org.sub].toSorted().join())).toBe(true);
+    expect(await env.DB.prepare("SELECT accepted_events, unmatched_events FROM ingest_keys WHERE id = ?1").bind(collector.id).first()).toEqual({
+      accepted_events: 1900,
+      unmatched_events: 100,
+    });
+    expect(await rows(org.id, "SELECT TOTAL(sessions) AS sessions, TOTAL(turns) AS turns FROM rollup_daily")).toEqual([{ sessions: 1000, turns: 1900 }]);
+  });
+
+  it("finds each person's organization and teams as the one-person lookup does", async () => {
+    const org = await organization();
+    const other = await organization();
+    const leaver = await person("leaver");
+    const loner = await person("loner");
+    for (const who of [org.owner, org.admin, org.teamAdmin, org.member, leaver]) await manage(who, org.id);
+    await manage(other.member, other.id);
+    await join(org, org.member, org.sub);
+    await join(org, org.member, org.teamB);
+    await join(org, org.admin, org.teamA);
+    await env.DB.prepare("UPDATE owners SET deleted_at = ?2 WHERE id = ?1").bind(org.teamB, new Date().toISOString()).run();
+    const ids = [org.owner, org.admin, org.teamAdmin, org.member, leaver, loner, other.member].map((who) => who.sub);
+    const one = new Map();
+    for (const id of ids) {
+      const source = await telemetrySource(env.DB, id);
+      if (source) one.set(id, source);
+    }
+    expect([...one.keys()]).toEqual([org.owner.sub, org.admin.sub, org.teamAdmin.sub, org.member.sub, other.member.sub]);
+    expect(one.get(org.member.sub)?.teamIds).toEqual([org.parent, org.sub].toSorted());
+    expect(await telemetrySources(env.DB, [...ids, ...ids])).toEqual(one);
+  });
+
+  it("packs pieces into calls of at most 500 events, in order", () => {
+    const events = numbered;
+    const calls = storeCalls([
+      { tag: "a", events: events(300, "a") },
+      { tag: "b", events: [] },
+      { tag: "c", events: events(1200, "c") },
+      { tag: "d", events: events(1, "d") },
+    ]);
+    expect(calls.map((batch) => batch.map((piece) => `${piece.tag}${piece.events.length}`))).toEqual([["a300"], ["c500"], ["c500"], ["c200", "d1"]]);
+    expect(calls.flat().flatMap((piece) => piece.events.map((event) => event.event_id))).toEqual([
+      ...events(300, "a"),
+      ...events(1200, "c"),
+      ...events(1, "d"),
+    ].map((event) => event.event_id));
   });
 });
 

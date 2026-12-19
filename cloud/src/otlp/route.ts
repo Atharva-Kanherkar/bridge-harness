@@ -1,5 +1,5 @@
 import { toHex } from "../bytes";
-import { telemetrySource } from "../directory";
+import { telemetrySources } from "../directory";
 import { HttpError, unauthorized } from "../http";
 import { authenticateIngestKey, recordKeyUse, serviceId, type IngestKey } from "../ingest-keys";
 import { INLINE_TEXT_BYTES, type TelemetryEvent } from "../org-telemetry";
@@ -10,7 +10,7 @@ import { wrappingKeyBytes } from "../telemetry-content";
 import { retentionCutoff } from "../telemetry-lifecycle";
 import { strictQuery } from "../validate";
 import { decodeLogs, decodeMetrics, encodingOf, exportResponse, readOtlpBody, type Attributes, type LogRecord, type OtlpValue } from "./decode";
-import { mapRecord, type Mapped } from "./map";
+import { mapRecord } from "./map";
 
 /**
  * `POST /v1/otlp/v1/logs` and `POST /v1/otlp/v1/metrics` (Team Dashboard
@@ -20,8 +20,40 @@ import { mapRecord, type Mapped } from "./map";
  * Metrics are read and stored as nothing: they repeat what the logs carry.
  */
 
-/** Events handed to the store at once. */
+/** Events handed to the store in one call, whoever they are about. */
 export const STORE_CHUNK = 500;
+
+/** One person's events for the store, and whether the key counts them as records it was sent. */
+interface StorePiece {
+  subject: Subject;
+  events: TelemetryEvent[];
+  counted: boolean;
+}
+
+/**
+ * The pieces, in order, cut and packed into calls of at most `STORE_CHUNK`
+ * events: a request naming a thousand people makes a handful of calls to
+ * the store, not two thousand.
+ */
+export function storeCalls<T extends { events: TelemetryEvent[] }>(pieces: T[]): T[][] {
+  const calls: T[][] = [];
+  let call: T[] = [];
+  let size = 0;
+  for (const piece of pieces) {
+    for (let start = 0; start < piece.events.length; start += STORE_CHUNK) {
+      const events = piece.events.slice(start, start + STORE_CHUNK);
+      if (call.length > 0 && size + events.length > STORE_CHUNK) {
+        calls.push(call);
+        call = [];
+        size = 0;
+      }
+      call.push({ ...piece, events });
+      size += events.length;
+    }
+  }
+  if (call.length > 0) calls.push(call);
+  return calls;
+}
 
 export interface Subject {
   personId: string;
@@ -89,22 +121,40 @@ async function uuidOf(parts: unknown[]): Promise<string> {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+/** Addresses one lookup takes, so its JSON parameter stays small. */
+const EMAILS_AT_ONCE = 500;
+
 /**
- * The managed member of the key's organization an email names, or null. The
- * address WorkOS verified wins over the profile hint; two people with the
- * same address are nobody's.
+ * The managed members of the key's organization the emails name, by email,
+ * in a few D1 queries however many people a request names: a Worker may
+ * make 1,000 at most. The address WorkOS verified wins over the profile
+ * hint; two people with the same address are nobody's, and so is anyone no
+ * longer a member.
  */
-async function personByEmail(db: D1Database, key: IngestKey, email: string): Promise<Subject | null> {
-  const { results } = await db
-    .prepare("SELECT id FROM persons WHERE managed_org_id = ?1 AND lower(coalesce(verified_email, email)) = ?2 LIMIT 2")
-    .bind(key.orgId, email)
-    .all<{ id: string }>();
-  if (results.length !== 1) return null;
-  const personId = (results[0] as { id: string }).id;
-  const source = await telemetrySource(db, personId);
-  if (!source || source.orgId !== key.orgId) return null;
-  const effective = effectiveTelemetry(source.policy, source.teamIds, true);
-  return { personId, teamIds: source.teamIds, level: effective.level, repositories: effective.repositories };
+export async function subjectsByEmail(db: D1Database, key: IngestKey, emails: Iterable<string>): Promise<Map<string, Subject>> {
+  const unique = [...new Set(emails)];
+  const holders = new Map<string, string[]>();
+  for (let start = 0; start < unique.length; start += EMAILS_AT_ONCE) {
+    const { results } = await db
+      .prepare(
+        `SELECT id, lower(coalesce(verified_email, email)) AS address FROM persons
+         WHERE managed_org_id = ?1 AND lower(coalesce(verified_email, email)) IN (SELECT value FROM json_each(?2))`,
+      )
+      .bind(key.orgId, JSON.stringify(unique.slice(start, start + EMAILS_AT_ONCE)))
+      .all<{ id: string; address: string }>();
+    for (const row of results) holders.set(row.address, [...(holders.get(row.address) ?? []), row.id]);
+  }
+  const sole = new Map<string, string>();
+  for (const [address, ids] of holders) if (ids.length === 1) sole.set(address, ids[0] as string);
+  const sources = await telemetrySources(db, [...sole.values()]);
+  const subjects = new Map<string, Subject>();
+  for (const [address, personId] of sole) {
+    const source = sources.get(personId);
+    if (!source || source.orgId !== key.orgId) continue;
+    const effective = effectiveTelemetry(source.policy, source.teamIds, true);
+    subjects.set(address, { personId, teamIds: source.teamIds, level: effective.level, repositories: effective.repositories });
+  }
+  return subjects;
 }
 
 /**
@@ -153,18 +203,22 @@ export async function otlpLogsHandler(ctx: PublicContext): Promise<Response> {
   const tally = new Tally();
   const cutoff = retentionCutoff(ctx.now, publicPolicy(key.policy).telemetry_retention_days);
 
-  // Who each event is about, decided once per email.
+  // Who each event is about: the key's service row, or every email in the request looked up at once.
   const service = key.identity !== null ? serviceSubject(key) : null;
-  const byEmail = new Map<string, Promise<Subject | null>>();
+  const outcomes = records.map((record) => ({ record, outcome: mapRecord(record, { keyRepo: key.repo, now: ctx.now }) }));
+  const byEmail =
+    service === null
+      ? await subjectsByEmail(db, key, outcomes.flatMap(({ outcome }) => ("mapped" in outcome && outcome.mapped.email !== undefined ? [outcome.mapped.email] : [])))
+      : new Map<string, Subject>();
   const groups = new Map<string, { subject: Subject; events: TelemetryEvent[] }>();
   let unmatched = 0;
-  for (const record of records) {
-    const outcome = mapRecord(record, { keyRepo: key.repo, now: ctx.now });
+  for (const { record, outcome } of outcomes) {
     if ("skipped" in outcome) {
       tally.add(outcome.skipped === "unknown_event" ? "unknown event" : outcome.skipped === "no_time" ? "no time" : "time out of range");
       continue;
     }
-    const subject = service ?? (await subjectFor(db, key, outcome.mapped, byEmail));
+    const email = outcome.mapped.email;
+    const subject = service ?? (email === undefined ? null : (byEmail.get(email) ?? null));
     if (subject === null) {
       unmatched += 1;
       tally.add("unmatched");
@@ -195,43 +249,33 @@ export async function otlpLogsHandler(ctx: PublicContext): Promise<Response> {
   }
   if (longTexts > 0 && !wrappingKeyBytes(ctx.env.TELEMETRY_CONTENT_KEY)) throw new HttpError(503, "telemetry_content_unavailable");
 
+  const pieces: StorePiece[] = [];
+  for (const { subject, events } of groups.values()) {
+    pieces.push({ subject, events, counted: true });
+    // Starts go after the events and are not counted: the key counts the records it was sent.
+    pieces.push({ subject, events: await sessionStarts(key.id, subject, events), counted: false });
+  }
   let accepted = 0;
   const store = ctx.env.ORG_TELEMETRY.get(ctx.env.ORG_TELEMETRY.idFromName(key.orgId));
-  const put = async (subject: Subject, events: TelemetryEvent[]): Promise<number> => {
-    let stored = 0;
-    for (let start = 0; start < events.length; start += STORE_CHUNK) {
-      const result = await store.ingest(
-        { orgId: key.orgId, personId: subject.personId, deviceId: `otlp:${key.id}`, teamIds: subject.teamIds, level: subject.level },
-        events.slice(start, start + STORE_CHUNK),
-      );
-      if ("refused" in result) throw new Error("an organization's telemetry store refused its own organization");
-      if ("busy" in result) {
-        await recordKeyUse(db, key.id, new Date(ctx.now).toISOString(), accepted + stored, unmatched);
-        // What earlier chunks stored is stored once more on the retry: ids come from the records.
-        throw new HttpError(503, "telemetry_busy", undefined, { "retry-after": String(result.retry_after_s) });
-      }
-      stored += result.accepted;
+  for (const call of storeCalls(pieces)) {
+    const result = await store.ingestMany(
+      call.map(({ subject, events }) => ({
+        source: { orgId: key.orgId, personId: subject.personId, deviceId: `otlp:${key.id}`, teamIds: subject.teamIds, level: subject.level },
+        events,
+      })),
+    );
+    if ("refused" in result) throw new Error("an organization's telemetry store refused its own organization");
+    result.accepted.forEach((stored, index) => {
+      if (call[index]?.counted) accepted += stored;
+    });
+    if (result.busy !== null) {
+      await recordKeyUse(db, key.id, new Date(ctx.now).toISOString(), accepted, unmatched);
+      // What earlier calls stored is stored once more on the retry: ids come from the records.
+      throw new HttpError(503, "telemetry_busy", undefined, { "retry-after": String(result.busy.retry_after_s) });
     }
-    return stored;
-  };
-  for (const { subject, events } of groups.values()) {
-    accepted += await put(subject, events);
-    // Starts go after the events and are not counted: the key counts the records it was sent.
-    await put(subject, await sessionStarts(key.id, subject, events));
   }
   await recordKeyUse(db, key.id, new Date(ctx.now).toISOString(), accepted, unmatched);
   return exportResponse("logs", encoding, tally.total, tally.total > 0 ? `not stored: ${tally.message}` : "");
-}
-
-function subjectFor(db: D1Database, key: IngestKey, mapped: Mapped, cache: Map<string, Promise<Subject | null>>): Promise<Subject | null> {
-  const email = mapped.email;
-  if (email === undefined) return Promise.resolve(null);
-  let held = cache.get(email);
-  if (!held) {
-    held = personByEmail(db, key, email);
-    cache.set(email, held);
-  }
-  return held;
 }
 
 export async function otlpMetricsHandler(ctx: PublicContext): Promise<Response> {
