@@ -854,6 +854,22 @@ mod tests {
     #[test]
     fn refusals_keep_their_protocol_codes() {
         let refusal = |status, code: &str| Refusal::new(status, code);
+        assert!(matches!(refused(&refusal(403, "takedown_active"), 0), ArtifactError::TakedownActive { .. }));
+        assert!(matches!(refused(&refusal(403, "policy_collections_allowed"), 0), ArtifactError::PolicyRefused { reason } if reason == "policy_collections_allowed"));
+        assert!(matches!(refused(&refusal(409, "version_conflict"), 7), ArtifactError::Stale { current_rev: 7 }));
+        assert_eq!(refused(&refusal(409, "version_in_use"), 0).to_string(), IN_USE);
+        // Sharing refusals keep the cloud's own policy code, so the app can name the rule.
+        for code in ["policy_audience_public_link", "policy_people_outside_org", "policy_artifacts_off"] {
+            assert!(matches!(refused(&refusal(403, code), 0), ArtifactError::PolicyRefused { reason } if reason == code));
+        }
+        assert!(refused(&refusal(409, "public_link_off"), 0).to_string().contains("public link"));
+        assert!(refused(&refusal(409, "artifact_changed"), 0).to_string().contains("nothing was changed"));
+        assert!(refused(&refusal(409, "share_limit"), 0).to_string().contains("open invites"));
+        assert!(refused(&refusal(429, "rate_limited"), 0).to_string().contains("Try again later"));
+    }
+
+    #[test]
+    fn quota_and_rate_limit_refusals_read_plainly() {
         let full = Refusal::from_body(
             402,
             None,
@@ -872,18 +888,6 @@ mod tests {
         let burst = Refusal { retry_after: Some(std::time::Duration::from_secs(60)), ..Refusal::new(429, "rate_limited") };
         assert!(refused(&burst, 0).to_string().contains("Wait a minute"));
         assert!(refused(&Refusal::new(429, "rate_limited"), 0).to_string().contains("last hour"));
-        assert!(matches!(refused(&refusal(403, "takedown_active"), 0), ArtifactError::TakedownActive { .. }));
-        assert!(matches!(refused(&refusal(403, "policy_collections_allowed"), 0), ArtifactError::PolicyRefused { reason } if reason == "policy_collections_allowed"));
-        assert!(matches!(refused(&refusal(409, "version_conflict"), 7), ArtifactError::Stale { current_rev: 7 }));
-        assert_eq!(refused(&refusal(409, "version_in_use"), 0).to_string(), IN_USE);
-        // Sharing refusals keep the cloud's own policy code, so the app can name the rule.
-        for code in ["policy_audience_public_link", "policy_people_outside_org", "policy_artifacts_off"] {
-            assert!(matches!(refused(&refusal(403, code), 0), ArtifactError::PolicyRefused { reason } if reason == code));
-        }
-        assert!(refused(&refusal(409, "public_link_off"), 0).to_string().contains("public link"));
-        assert!(refused(&refusal(409, "artifact_changed"), 0).to_string().contains("nothing was changed"));
-        assert!(refused(&refusal(409, "share_limit"), 0).to_string().contains("open invites"));
-        assert!(refused(&refusal(429, "rate_limited"), 0).to_string().contains("Try again later"));
     }
 
     #[test]
