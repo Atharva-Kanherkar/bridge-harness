@@ -1,6 +1,6 @@
 import { toHex } from "../bytes";
 import { telemetrySources } from "../directory";
-import { HttpError, OVERLOADED_RETRY_S, storeOverloaded, telemetryBusy, unauthorized } from "../http";
+import { HttpError, OVERLOADED_RETRY_S, overloaded, telemetryBusy, unauthorized } from "../http";
 import { authenticateIngestKey, recordKeyUse, serviceId, type IngestKey } from "../ingest-keys";
 import { INLINE_TEXT_BYTES, type TelemetryEvent } from "../org-telemetry";
 import { effectiveTelemetry, publicPolicy, type TelemetryLevel } from "../policy";
@@ -272,7 +272,7 @@ export async function otlpLogsHandler(ctx: PublicContext): Promise<Response> {
         })),
       );
     } catch (error) {
-      if (storeOverloaded(error)) throw await busy(OVERLOADED_RETRY_S);
+      if (overloaded(error)) throw await busy(OVERLOADED_RETRY_S);
       throw error;
     }
     if ("refused" in result) throw new Error("an organization's telemetry store refused its own organization");

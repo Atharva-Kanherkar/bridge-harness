@@ -1,5 +1,5 @@
 import { telemetrySource } from "./directory";
-import { badRequest, HttpError, json, OVERLOADED_RETRY_S, storeOverloaded, telemetryBusy } from "./http";
+import { badRequest, HttpError, json, OVERLOADED_RETRY_S, overloaded, telemetryBusy } from "./http";
 import {
   EVENT_KINDS,
   FAILURE_REASONS,
@@ -437,7 +437,7 @@ export async function ingestTelemetryHandler(ctx: Context): Promise<Response> {
       events,
     );
   } catch (error) {
-    if (storeOverloaded(error)) throw telemetryBusy(OVERLOADED_RETRY_S);
+    if (overloaded(error)) throw telemetryBusy(OVERLOADED_RETRY_S);
     throw error;
   }
   if ("refused" in result) throw new Error("an organization's telemetry store refused its own organization");

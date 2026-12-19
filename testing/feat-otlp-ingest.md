@@ -323,3 +323,12 @@ Changes made during implementation, each covered by a test:
   read (`COALESCE(reported, estimated)` per row) has the mirror gap for an
   API-key turn with no report beside reported ones. That formula is on
   main and applies to the Mac's events too, so it is left for its own change.
+- **D1 overloaded, and revoked keys that keep sending.** On staging, 50
+  senders still using a revoked key made about 450 requests a second, each
+  a D1 read, and the shared staging D1 refused queries ("D1 DB is
+  overloaded. Too many resources consumed within a 10 second window"),
+  answered as 500. Any route now answers a D1 overload with `503 busy` +
+  `Retry-After: 5`. A Worker instance remembers key ids it found revoked,
+  unknown or of a deleted organization (none comes back), so such a sender
+  costs one D1 read per instance. Live keys are still read on every request,
+  so revoking stays immediate.

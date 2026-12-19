@@ -367,7 +367,7 @@ text fields are printable and not blank.
 | `409 telemetry_off` | The caller's effective level is Off: the device stops sending |
 | `503 telemetry_content_unavailable` | A body over 2 KB survived the filter and `TELEMETRY_CONTENT_KEY` is not set. Nothing is stored; the device retries later |
 | `503 telemetry_busy` + `Retry-After` | The organization's store has more events waiting than it can take before the Mac's 30 s timeout (10,000). Nothing is stored; the device sends the same batch after `Retry-After` seconds (5 to 60) |
-| `503 telemetry_busy` + `Retry-After: 5` | Cloudflare turned the call to the store away because its queue was too long ("Durable Object is overloaded"). Same handling. OTLP ingest answers the same, and any other route answers `503 busy` + `Retry-After: 5` for it instead of `500 internal` |
+| `503 telemetry_busy` + `Retry-After: 5` | Cloudflare turned the call to the store away because its queue was too long ("Durable Object is overloaded"). Same handling. OTLP ingest answers the same. Any other route, and any route when D1 is overloaded ("D1 DB is overloaded"), answers `503 busy` + `Retry-After: 5` instead of `500 internal` |
 
 **Store.** Tables `events`, `rollup_daily`, `rollup_team_daily`,
 `rollup_hourly`, `rollup_hourly_presence`, `rollup_tool_daily`,
@@ -565,7 +565,7 @@ makes a key and shows the setup for both harnesses.
 
 **Keys** (`ingest_keys`, D1). A token is `bik1.<key id>.<secret>`; only the
 secret's SHA-256 is stored, compared in constant time, and the token is shown
-once. At most 50 live keys per organization (409 `too_many_keys`). A key may
+once. A Worker instance remembers key ids it found revoked or unknown, so an exporter still sending with a revoked key costs one D1 read per instance, not one per request. At most 50 live keys per organization (409 `too_many_keys`). A key may
 carry an `identity` (such as `ci:acme/web`): its events go to a service row
 `svc:<hash>`, one per identity in the organization (the first 24 hex of the
 SHA-256 of the organization id and the identity, so a key made to replace a

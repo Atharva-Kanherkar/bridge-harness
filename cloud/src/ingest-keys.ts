@@ -202,6 +202,18 @@ export interface IngestKey {
 }
 
 /**
+ * Key ids this Worker instance found revoked, unknown, or of a deleted
+ * organization. None of them comes back, so an exporter still sending with
+ * one costs no D1 read after its first. Cleared when full, so it stays small.
+ */
+const DEAD_KEYS = new Set<string>();
+const DEAD_KEYS_MAX = 10_000;
+function rememberDead(id: string): void {
+  if (DEAD_KEYS.size >= DEAD_KEYS_MAX) DEAD_KEYS.clear();
+  DEAD_KEYS.add(id);
+}
+
+/**
  * The live key a bearer token names, or null: a missing, malformed, unknown or
  * revoked key, a wrong secret, or a deleted organization all look the same.
  */
@@ -211,6 +223,7 @@ export async function authenticateIngestKey(db: D1Database, authorization: strin
   const match = TOKEN.exec(bearer);
   if (!match) return null;
   const [, id, secret] = match as unknown as [string, string, string];
+  if (DEAD_KEYS.has(id)) return null;
   const row = await db
     .prepare(
       `SELECT k.id, k.org_id, k.identity, k.repo, k.claude_billing, k.secret_hash, org.policy
@@ -227,6 +240,7 @@ export async function authenticateIngestKey(db: D1Database, authorization: strin
       secret_hash: string;
       policy: string | null;
     }>();
+  if (!row) rememberDead(id);
   const presented = new TextEncoder().encode(await hashSecret(secret));
   const stored = new TextEncoder().encode(row?.secret_hash ?? "0".repeat(64));
   const same = presented.byteLength === stored.byteLength && crypto.subtle.timingSafeEqual(presented, stored);

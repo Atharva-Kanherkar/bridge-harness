@@ -16,12 +16,17 @@ export const unauthorized = () => new HttpError(401, "unauthorized");
 export const notFound = () => new HttpError(404, "not_found");
 export const badRequest = (detail: string) => new HttpError(400, "bad_request", detail);
 
-/** How long a caller waits after Cloudflare turned a Durable Object call away for its queue. */
+/** How long a caller waits after Cloudflare turned a call to a Durable Object or D1 away for load. */
 export const OVERLOADED_RETRY_S = 5;
 
-/** Cloudflare's error when a Durable Object's queue is too long: nothing ran, so the same request may go again. */
-export function storeOverloaded(error: unknown): boolean {
-  return error instanceof Error && (Reflect.get(error, "overloaded") === true || error.message.includes("Durable Object is overloaded"));
+/**
+ * Cloudflare's errors when a Durable Object's queue is too long or a D1
+ * database has done too much in its 10-second window: the call did not run,
+ * so the same request may go again after a wait.
+ */
+export function overloaded(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return Reflect.get(error, "overloaded") === true || error.message.includes("Durable Object is overloaded") || error.message.includes("D1 DB is overloaded");
 }
 
 export const telemetryBusy = (retryAfterS: number) => new HttpError(503, "telemetry_busy", undefined, { "retry-after": String(retryAfterS) });

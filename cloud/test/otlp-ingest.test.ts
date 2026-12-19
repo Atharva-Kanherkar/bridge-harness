@@ -9,6 +9,7 @@ import type { OrgTelemetry, TelemetryEvent } from "../src/org-telemetry";
 import { decodeLogs, type LogRecord } from "../src/otlp/decode";
 import { mapRecord } from "../src/otlp/map";
 import { telemetrySource, telemetrySources } from "../src/directory";
+import worker from "../src/index";
 import { serviceId } from "../src/ingest-keys";
 import { otlpLogsHandler, sessionStarts, storeCalls } from "../src/otlp/route";
 import { call, callJson, FakeWorkOS, makeKey, overloadStore, type SigningKey } from "./helpers";
@@ -369,6 +370,49 @@ describe("POST /v1/otlp/v1/logs", () => {
     } finally {
       restore();
     }
+  });
+
+  it("reads D1 once for a revoked key, however often its exporter sends", async () => {
+    const org = await organization();
+    await setLevel(org, 2);
+    const ci = await newKey(org, { label: "Old CI", identity: "ci:old" });
+    await call(`/v1/organizations/${org.id}/ingest-keys/${ci.id}`, { method: "DELETE", token: org.owner.token, device: org.owner.device });
+    const { env: counted, counts } = counting(env);
+    const url = new URL("https://cloud.test/v1/otlp/v1/logs");
+    const send = () =>
+      otlpLogsHandler({
+        request: new Request(url, { method: "POST", headers: { authorization: `Bearer ${ci.token}`, "content-type": "application/json" }, body: JSON.stringify(claude([API_REQUEST])) }),
+        env: counted,
+        url,
+        params: [],
+        now: Date.now(),
+      }).catch((error: unknown) => error);
+    for (let index = 0; index < 5; index++) expect(await send()).toMatchObject({ status: 401 });
+    expect(counts.d1).toBe(1);
+  });
+
+  it("answers 503 busy with Retry-After, not 500, when D1 is overloaded", async () => {
+    const org = await organization();
+    await setLevel(org, 2);
+    const ci = await newKey(org, { label: "CI", identity: "ci:busy" });
+    const refusing = new Proxy(env.DB, {
+      get(held, prop) {
+        if (prop === "prepare") {
+          return () => {
+            throw new Error("D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.");
+          };
+        }
+        const value = Reflect.get(held, prop) as unknown;
+        return typeof value === "function" ? value.bind(held) : value;
+      },
+    });
+    const request = new Request<unknown, IncomingRequestCfProperties>("https://cloud.test/v1/otlp/v1/logs", {
+      method: "POST",
+      headers: { authorization: `Bearer ${ci.token}`, "content-type": "application/json" },
+      body: JSON.stringify(claude([API_REQUEST])),
+    });
+    const response = await worker.fetch(request, { ...env, DB: refusing });
+    expect([response.status, response.headers.get("retry-after"), await response.json()]).toEqual([503, "5", { error: "busy" }]);
   });
 
   it("puts Claude Code cost in API-equivalent or Billed as the key says its people pay", async () => {
