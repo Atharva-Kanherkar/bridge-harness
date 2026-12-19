@@ -44,6 +44,12 @@ jobs:
       - name: Lint ratchet (oxlint, design system and correctness)
         run: bun run lint
 
+      - name: Design gallery (coverage, geometry, themes and interactions)
+        timeout-minutes: 10
+        run: |
+          bunx playwright install --with-deps chromium --only-shell
+          bun run test:design
+
       - name: Web tests (vitest)
         run: bunx vitest run
 

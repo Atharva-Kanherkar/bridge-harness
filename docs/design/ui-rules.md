@@ -151,4 +151,6 @@ Say why on the line:
 {/* oxlint-disable-next-line bridge/no-raw-controls -- CodeMirror owns this textarea */}
 ```
 
-A disable comment without a reason does not pass review.
+A disable comment without a reason does not pass review. The design system
+test tracks UI lint exceptions by rule and file. Remove the matching entry
+when you retire an exception. Bring new needs to the shared kit first.
