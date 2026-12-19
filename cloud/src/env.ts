@@ -40,6 +40,11 @@ export interface Env {
    */
   ARTIFACT_TOKEN_KEY?: string;
   ARTIFACT_TOKEN_KEY_PREV?: string;
+  /** Edge rate limits (A12, `src/rate-limit.ts`). Unset, nothing is limited. */
+  RL_PRESIGN?: RateLimit;
+  RL_PUBLISH?: RateLimit;
+  RL_INVITE?: RateLimit;
+  RL_TOKEN_MINT?: RateLimit;
   /**
    * Base64 of at least 32 random bytes (`wrangler secret put PAGE_TOKEN_KEY`):
    * signs page tokens for cloud sandbox agents (A6). Unset, minting answers
