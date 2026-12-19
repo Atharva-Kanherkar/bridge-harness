@@ -514,6 +514,7 @@ dependencies = [
 name = "bridge-deck"
 version = "0.10.0"
 dependencies = [
+ "base64 0.22.1",
  "bridge-client",
  "bridge-core",
  "bridge-everywhere",

@@ -5,6 +5,7 @@ pub use bridge_core::{
 
 pub mod agent_batch;
 pub mod daemon_host;
+mod dev_capture;
 mod dock_badge;
 mod embedded_browser;
 mod everywhere_native;
@@ -6221,6 +6222,9 @@ pub fn run() -> i32 {
             }
             if everywhere_native::COMMANDS.contains(&invoke.message.command()) {
                 return everywhere_native::commands(invoke);
+            }
+            if dev_capture::COMMANDS.contains(&invoke.message.command()) {
+                return dev_capture::commands(invoke);
             }
             match host.get() {
                 Some(HostMode::Daemon(runtime)) => {
