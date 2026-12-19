@@ -21,6 +21,7 @@ pub mod notifications;
 pub mod quick_prompt;
 mod diagnostics;
 mod nightly_updater;
+mod export_file;
 mod preview_isolation;
 mod recovery_prompt;
 
@@ -2270,6 +2271,12 @@ async fn empty_trash(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protoco
 async fn list_notes(query: Option<String>, tags: Option<Vec<String>>, kind: Option<String>, state: Option<String>, parent_id: Option<String>, include_archived: Option<bool>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::NotesList, BridgeError> {
     let core = core.inner().clone();
     blocking("list notes", move || api::list_notes(&core, &bridge_protocol::messages::ListNotesParams { query, tags, kind, state, parent_id, include_archived })).await
+}
+
+#[tauri::command]
+async fn export_page(id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::NotePageExport, BridgeError> {
+    let core = core.inner().clone();
+    blocking("export page", move || api::export_page(&core, &bridge_protocol::messages::ExportPageParams { id })).await
 }
 
 #[tauri::command]
@@ -5811,6 +5818,7 @@ pub fn run() -> i32 {
             empty_trash,
             list_notes,
             read_page,
+            export_page,
             capture_note,
             create_page,
             edit_page,
@@ -6204,6 +6212,9 @@ pub fn run() -> i32 {
             }
             if matches!(invoke.message.command(), "check_nightly_update" | "install_nightly_update" | "ensure_update_installable") {
                 return nightly_updater::commands(invoke);
+            }
+            if export_file::COMMANDS.contains(&invoke.message.command()) {
+                return export_file::commands(invoke);
             }
             if invoke.message.command() == "isolate_app_previews" {
                 return preview_isolation::commands(invoke);
