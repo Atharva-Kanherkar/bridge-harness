@@ -29,6 +29,9 @@ export function viewerCsp(sandbox: string | null, base: string = VIEWER_CSP): st
   return sandbox ? base.replace("base-uri 'none'", `frame-src ${sandbox}; base-uri 'none'`) : base;
 }
 
+/** The public embed (`/p/<token>/embed`, A10): the viewer's policy, framable by any site. */
+export const EMBED_CSP = VIEWER_CSP.replace("frame-ancestors 'none'", "frame-ancestors *");
+
 /** The invite page: the viewer's CSP, except that its one form may post back to this site. */
 export const INVITE_CSP = VIEWER_CSP.replace("form-action 'none'", "form-action 'self'");
 
@@ -36,7 +39,7 @@ export const INVITE_CSP = VIEWER_CSP.replace("form-action 'none'", "form-action 
 export const DATA_CSP = "default-src 'none'; frame-ancestors 'none'";
 
 /** An uploaded file: never runs anything, even an SVG opened directly. */
-export const ASSET_CSP = "default-src 'none'; sandbox";
+export const ASSET_CSP = "default-src 'none'; sandbox; frame-ancestors 'none'";
 
 // `no-transform` keeps Cloudflare from rewriting pages, such as injecting its
 // Web Analytics beacon, which the CSP refuses and private pages must not carry.

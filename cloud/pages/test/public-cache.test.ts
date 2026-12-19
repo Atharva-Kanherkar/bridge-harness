@@ -147,7 +147,7 @@ describe("public links", () => {
     const svg = await get(`/p/${seeded.token}/assets/${listed}`);
     expect(svg.status).toBe(200);
     expect(svg.headers.get("content-type")).toBe("image/svg+xml");
-    expect(svg.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+    expect(svg.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox; frame-ancestors 'none'");
     expect(svg.headers.get("x-content-type-options")).toBe("nosniff");
     expect(svg.headers.get("cross-origin-resource-policy")).toBe("same-origin");
     expect((await get(`/p/${seeded.token}/assets/${unlisted}`)).status).toBe(404);
