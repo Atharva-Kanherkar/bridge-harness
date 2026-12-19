@@ -1212,6 +1212,9 @@ export interface PlaybookResult {
   };
 }
 
+/** Reads a busy answer may send again before the console says so. */
+const BUSY_RETRIES = 2;
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -1251,6 +1254,8 @@ function filterQuery(filters: AuditFilters, extra: Record<string, string> = {}):
 export class Api {
   /** Called when the session cannot go on: signed out, or ended from another device. */
   onSignedOut: ((code: string) => void) | null = null;
+  /** How the client waits before reading again after a busy answer; tests replace it. */
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   constructor(
     private readonly config: Pick<ConsoleConfig, "api">,
@@ -1274,6 +1279,7 @@ export class Api {
     body?: unknown,
     retried = false,
     extra: Record<string, string> = {},
+    busyRetries = 0,
   ): Promise<Response> {
     const url = this.urlFor(path);
     let token: string;
@@ -1325,7 +1331,13 @@ export class Api {
       } catch (failure) {
         throw this.#refreshFailed(failure);
       }
-      return this.#send(method, path, body, true, extra);
+      return this.#send(method, path, body, true, extra, busyRetries);
+    }
+    // Cloudflare turned the read away because a store's queue was long: nothing ran, so read again after the wait asked.
+    if (response.status === 503 && (code === "busy" || code === "telemetry_busy") && method === "GET" && busyRetries < BUSY_RETRIES) {
+      const seconds = Number(response.headers.get("retry-after"));
+      await this.sleep(Math.min(Number.isFinite(seconds) && seconds > 0 ? seconds : 2, 10) * 1000);
+      return this.#send(method, path, body, retried, extra, busyRetries + 1);
     }
     if (response.status === 401) this.onSignedOut?.(code);
     throw new ApiError(response.status, code, detail);
