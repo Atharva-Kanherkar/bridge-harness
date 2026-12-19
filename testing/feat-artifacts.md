@@ -2132,6 +2132,46 @@ Staging (throwaway users and orgs on the preview Workers):
 - Parallel commits against a small byte override never pass it.
 - 60 parallel presigns stop at 50 pending.
 
+### A12 part 2 plan (locked before code)
+
+- **`cloud/src/rate-limit.ts`.** `RATE_LIMITS` lists every binding with its
+  limit and a 60 s period: `RL_PRESIGN` 60 per owner, `RL_PUBLISH` 10 per
+  artifact (the issue's 10 publishes a minute), `RL_INVITE` 20 per person
+  (invites and access requests), `RL_TOKEN_MINT` 30 per person, `RL_AUTH` 30
+  per IP, `RL_PUBLIC_MISS` 120 per IP. `RL_REPORT` comes with part 3.
+- **Config.** `ratelimits` blocks in `cloud/wrangler.jsonc` and
+  `cloud/pages/wrangler.jsonc` for staging and production with those numbers,
+  each with its own `namespace_id`. The local and test config uses the same
+  names with a limit of 100,000, so bulk suites are not throttled.
+- **Where.** A route-table field `limit` runs after the caller is known and
+  before the handler (publish, invites, access requests, token mint). Presign
+  limits inside its handler, after access, keyed by the page's owner.
+  bridge-pages limits `/auth/*` and `/p/*`, keyed by IP (IPv6 by its /64);
+  `/p/*` only runs on a cache miss, so readers of a cached page never count.
+- **Refusal.** `429 { error: "rate_limited", retry_after_s: 60 }` with
+  `Retry-After: 60`; bridge-pages adds `cache-control: no-store`.
+- **Mac.** A `429 rate_limited` with a `Retry-After` of a minute or less reads
+  "Too many changes to shared pages in a short time. Wait a minute and try
+  again."; the hourly invite cap keeps its wording.
+
+### A12 part 2 test plan (locked before code)
+
+- Config: staging and production of both Workers declare exactly their
+  bindings, with the numbers in `RATE_LIMITS` and a 10 or 60 s period; every
+  `namespace_id` is unique; the local config has the same names.
+- Keys: IPv4 whole, IPv6 by /64, a missing header is one bucket.
+- Routes (binding stubbed to refuse): publish keys `art:<id>`, invites and
+  access requests and token mint key `person:<id>`, presign keys
+  `owner:<id>` and never runs for someone without access; each answers 429
+  with `Retry-After: 60` and the body. Under the limit the call goes through.
+- bridge-pages: `/p/<token>` and a junk token answer 429 `no-store` keyed by
+  IP; `/health` and `/a/` never call the limiter; `/auth/start` and
+  `/auth/callback` are limited per IP.
+- Rust: the burst 429 and the hourly 429 read differently.
+- Staging: 11 publishes to one artifact inside a minute, the 11th is 429;
+  a minute later it goes through. 150 misses from one machine hit 429 near
+  120 while a cached page keeps answering.
+
 ## A13: browser editing (#1469)
 
 - A signed-in editor without Bridge edits in Chrome and Safari alongside a
