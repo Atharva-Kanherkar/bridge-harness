@@ -460,7 +460,6 @@ pub struct AccountLaunch {
     harness: Cow<'static, str>,
     set: Vec<(Cow<'static, str>, Zeroizing<String>)>,
     removed: Vec<Cow<'static, str>>,
-    home_dir: Option<String>,
 }
 
 impl AccountLaunch {
@@ -480,22 +479,6 @@ impl AccountLaunch {
 
     pub fn value(&self, variable: &str) -> Option<&str> {
         self.set.iter().find(|(name, _)| name.as_ref() == variable).map(|(_, value)| value.as_str())
-    }
-
-    /// The resolved isolated provider home directory for folder-backed
-    /// accounts, or `None` when the launch uses the default home.
-    pub fn home_dir(&self) -> Option<&str> {
-        self.home_dir.as_deref()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn for_test_home(harness: &'static str, home_dir: Option<&str>) -> Self {
-        Self {
-            harness: Cow::Borrowed(harness),
-            set: Vec::new(),
-            removed: Vec::new(),
-            home_dir: home_dir.map(str::to_owned),
-        }
     }
 }
 
@@ -543,15 +526,10 @@ pub fn prepare_launch(
         }
         AccountLogin::ApiKey { variable } => (variable, read_api_key(harness, driver.label, account)?),
     };
-    let home_dir = match driver.login {
-        AccountLogin::Folder { .. } => Some(value.as_str().to_owned()),
-        AccountLogin::ApiKey { .. } => None,
-    };
     Ok(AccountLaunch {
         harness: Cow::Borrowed(driver.harness),
         set: vec![(Cow::Borrowed(variable), value)],
         removed: driver.overrides.iter().copied().map(Cow::Borrowed).collect(),
-        home_dir,
     })
 }
 
@@ -569,7 +547,6 @@ pub fn prepare_env_var_launch(
         harness: Cow::Owned(harness.to_owned()),
         set: vec![(Cow::Owned(variable.to_owned()), key)],
         removed: overrides.iter().cloned().map(Cow::Owned).collect(),
-        home_dir: None,
     })
 }
 

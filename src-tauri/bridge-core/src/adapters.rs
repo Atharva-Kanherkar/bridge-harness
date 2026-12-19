@@ -1401,12 +1401,6 @@ impl AdapterRegistry {
         tools: Option<&ToolLaunch>,
     ) -> Result<Option<WarmStart>, BridgeError> {
         let prepared = self.prepare(id, LaunchPlan::chat(request, tools))?;
-        if !crate::harness_lifecycle::is_home_initialized(
-            prepared.adapter_id(),
-            prepared.start_request().account,
-        ) {
-            return Ok(None);
-        }
         let adapter = self.registered(prepared.adapter_id())?;
         adapter.prewarm_chat(prepared.start_request(), tools)
     }
