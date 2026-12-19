@@ -3,6 +3,7 @@ import { enqueuePurge } from "./artifact-tokens";
 import { artifactPrefix, artifactPurgeTags, getArtifact, releaseStatements, room, type ArtifactRow } from "./artifacts";
 import { iso } from "./bytes";
 import { getOrgAccess, newAuditId, type OrgAccess } from "./directory";
+import type { Env } from "./env";
 import { badRequest, HttpError, json, notFound } from "./http";
 import { ORG_ADMIN_ROLES, requireOrgAdminView } from "./orgs";
 import { primary } from "./page-access";
@@ -220,12 +221,20 @@ export async function orgClearTakedownHandler(ctx: Context): Promise<Response> {
   return json(200, { ok: true });
 }
 
-/** DELETE /v1/organizations/:org_id/artifacts/:id: soft delete; the hourly job hard-deletes after 30 days (A11 part 3). */
-export async function orgDeleteHandler(ctx: Context): Promise<Response> {
-  const access = await requireOrgAdminAct(ctx);
-  const artifact = await orgArtifact(ctx, access.org.id);
-  const db = primary(ctx.env);
-  const at = iso(ctx.now);
+/**
+ * Soft-delete an artifact the way the owner's delete does: link cleared,
+ * epoch bumped, usage down once, purge, live recheck, versions released, and
+ * one audit row. False when it was already gone. The hourly job hard-deletes
+ * it after 30 days. `actorPersonId` is null for Bridge's own jobs.
+ */
+export async function softDeleteArtifact(
+  env: Env,
+  artifact: ArtifactRow,
+  record: { action: "artifact.delete" | "artifact.expire"; actorPersonId: string | null; deviceId: string | null; detail: Record<string, unknown> },
+  now: number,
+): Promise<boolean> {
+  const db = primary(env);
+  const at = iso(now);
   const auditId = newAuditId();
   const [deleted] = await db.batch([
     db
@@ -237,9 +246,9 @@ export async function orgDeleteHandler(ctx: Context): Promise<Response> {
     db
       .prepare(
         `INSERT INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
-         SELECT ?1, ?2, ?3, ?4, 'artifact.delete', 'artifact', ?5, ?6, ?7 WHERE changes() > 0`,
+         SELECT ?1, ?2, ?3, ?4, ?5, 'artifact', ?6, ?7, ?8 WHERE changes() > 0`,
       )
-      .bind(auditId, access.org.id, ctx.caller.personId, ctx.deviceId, artifact.id, JSON.stringify({ actor_role: OVERRIDE, page_id: artifact.page_id }), at),
+      .bind(auditId, artifact.org_id, record.actorPersonId, record.deviceId, record.action, artifact.id, JSON.stringify({ page_id: artifact.page_id, ...record.detail }), at),
     db
       .prepare(
         `UPDATE owner_usage SET artifact_count = max(0, artifact_count - 1), updated_at = ?2
@@ -247,11 +256,25 @@ export async function orgDeleteHandler(ctx: Context): Promise<Response> {
       )
       .bind(artifact.owner_id, at, auditId),
   ]);
-  if ((deleted?.meta.changes ?? 0) === 0) throw notFound();
-  await enqueuePurge(ctx.env, artifactPurgeTags(artifact));
-  await recheckLive(ctx.env, artifact.page_id, "artifact_deleted");
-  const removed = await room(ctx.env, artifact.page_id).clearVersions(artifact.owner_id, artifactPrefix(artifact.id));
-  if (removed.length > 0) await db.batch(releaseStatements(db, artifact, removed, ctx.now));
+  if ((deleted?.meta.changes ?? 0) === 0) return false;
+  await enqueuePurge(env, artifactPurgeTags(artifact));
+  await recheckLive(env, artifact.page_id, "artifact_deleted");
+  const removed = await room(env, artifact.page_id).clearVersions(artifact.owner_id, artifactPrefix(artifact.id));
+  if (removed.length > 0) await db.batch(releaseStatements(db, artifact, removed, now));
+  return true;
+}
+
+/** DELETE /v1/organizations/:org_id/artifacts/:id: soft delete; the hourly job hard-deletes after 30 days. */
+export async function orgDeleteHandler(ctx: Context): Promise<Response> {
+  const access = await requireOrgAdminAct(ctx);
+  const artifact = await orgArtifact(ctx, access.org.id);
+  const done = await softDeleteArtifact(
+    ctx.env,
+    { ...artifact, org_id: access.org.id },
+    { action: "artifact.delete", actorPersonId: ctx.caller.personId, deviceId: ctx.deviceId, detail: { actor_role: OVERRIDE } },
+    ctx.now,
+  );
+  if (!done) throw notFound();
   return json(200, { ok: true });
 }
 

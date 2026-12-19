@@ -42,6 +42,24 @@ export interface PublicPolicy {
   artifact_agent_publish: "ask" | "always_ask" | "allowed" | "off";
   /** Agent comments on artifacts (A8). */
   artifact_agent_comments: "off" | "owner_approve" | "page_only";
+  /** Days a private artifact is kept after its last change; `null` keeps it (A11). */
+  artifact_retention_days_private: number | null;
+  /** Days a shared artifact is kept after its last change; `null` keeps it (A11). */
+  artifact_retention_days_shared: number | null;
+}
+
+export const ARTIFACT_RETENTION = { min: 7, max: 3650 } as const;
+export const ARTIFACT_RETENTION_KEYS = ["artifact_retention_days_private", "artifact_retention_days_shared"] as const;
+
+/** A stored retention: in range, else `null` (keep). */
+function storedRetention(raw: unknown): number | null {
+  return typeof raw === "number" && Number.isInteger(raw) && raw >= ARTIFACT_RETENTION.min && raw <= ARTIFACT_RETENTION.max ? raw : null;
+}
+
+/** Whether `after` keeps artifacts for less time than `before`; `null` is forever. */
+export function retentionShortened(before: number | null, after: number | null): boolean {
+  if (after === null) return false;
+  return before === null || after < before;
 }
 
 export type ArtifactAudience = "people" | "team" | "organization" | "public_link";
@@ -89,6 +107,7 @@ export const POLICY_KEYS = [
   "telemetry_retention_days",
   "telemetry_self_delete",
   ...ARTIFACT_KEYS,
+  ...ARTIFACT_RETENTION_KEYS,
 ] as const;
 
 /** The keys that govern agent telemetry; a change to any is audited as `policy.telemetry_changed`. */
@@ -194,6 +213,8 @@ export function publicPolicy(stored: OrgPolicy): PublicPolicy {
       "owner_approve",
       "off",
     ),
+    artifact_retention_days_private: storedRetention(stored.artifact_retention_days_private),
+    artifact_retention_days_shared: storedRetention(stored.artifact_retention_days_shared),
   };
 }
 
