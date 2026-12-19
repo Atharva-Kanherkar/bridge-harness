@@ -1658,6 +1658,11 @@ headless publish gets, so nothing in part 1 waits on part 2.
   (reset, unpublished, taken down, org public links off) is the same uniform
   404, so with `s-maxage=30` and the existing purge tags an embed dies within
   30 s. `/a/<id>/embed` is a 404 (it never existed and must not start to).
+  Interactive blocks do not run in an embed: the A9 sandbox relay's
+  `frame-ancestors` names only the pages host and CSP checks every ancestor,
+  so they would draw blank under a third-party page. The embed's boot has
+  `sandboxOrigin: null` and its CSP has no `frame-src`, so HTML and app blocks
+  show their notice. (Found during step 1; locked before the change.)
   Embedded, the viewer drops the export menu and the "Shared from Bridge"
   footer for a small "Open in Bridge" link to `/p/<token>`
   (`target=_blank`, `rel="noopener noreferrer"`).
@@ -1712,6 +1717,8 @@ headless publish gets, so nothing in part 1 waits on part 2.
 - `/p/<token>/embed`: 200, `frame-ancestors *`, no `x-frame-options`,
   `referrer-policy: no-referrer`, the public cache-control and cache-tag,
   boot has `embed: true`; ETag differs from `/p/<token>`.
+- `/p/<token>/embed` with `SANDBOX_ORIGIN` set: boot `sandboxOrigin: null`,
+  CSP has no `frame-src`, while `/p/<token>` keeps both.
 - `/p/<token>/embed/x` 404, `/p/<token>/embed?utm_source=x` 301 to
   `/p/<token>/embed`.
 - Embed after link reset, after unpublish, after takedown, and after the org
