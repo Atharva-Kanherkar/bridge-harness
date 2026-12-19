@@ -57,7 +57,7 @@ interface Limit {
 
 const WORKERS = [
   { label: "bridge-cloud", config: parseJsonc(CLOUD_CONFIG), names: ["RL_PRESIGN", "RL_PUBLISH", "RL_INVITE", "RL_TOKEN_MINT"] },
-  { label: "bridge-pages", config: parseJsonc(PAGES_CONFIG), names: ["RL_AUTH", "RL_PUBLIC_MISS"] },
+  { label: "bridge-pages", config: parseJsonc(PAGES_CONFIG), names: ["RL_AUTH", "RL_PUBLIC_MISS", "RL_REPORT"] },
 ] as const;
 
 const at = (ip: string) => ipKey(new Request("https://x.test", { headers: { "cf-connecting-ip": ip } }));

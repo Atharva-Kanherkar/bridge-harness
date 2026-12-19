@@ -4,6 +4,7 @@ import { DATA_CSP, SECURITY_HEADERS, logRequest } from "./http";
 import { authRoute } from "./auth";
 import { apiRoute, inviteRoute, markerResponse, privateRoute } from "./private";
 import { publicRoute } from "./public";
+import { submitReport } from "./report";
 import { validTag, type PurgeResult } from "./purge-queue";
 import { ipKey, RATE_LIMITS, type RateLimitName } from "../../src/rate-limit";
 
@@ -79,6 +80,11 @@ export class PublicPages extends WorkerEntrypoint<PagesEnv> {
     if (head === "api") return apiRoute(request, this.env, url, parts.slice(1));
     // An invite is accepted by POST only, so it takes its own methods.
     if (head === "i") return parts.length === 2 ? inviteRoute(request, this.env, url, parts[1]) : notFound();
+    // A report is the one write under /p/: it never touches the cache.
+    if (head === "p" && parts.length === 3 && parts[2] === "report" && request.method === "POST") {
+      if (await over(this.env.RL_PUBLIC_MISS, request)) return tooMany("RL_PUBLIC_MISS");
+      return submitReport(request, this.env, url, parts[1] ?? "");
+    }
     if (request.method !== "GET" && request.method !== "HEAD") {
       return new Response("Method not allowed", { status: 405, headers: { ...SECURITY_HEADERS, allow: "GET, HEAD", "cache-control": "no-store" } });
     }
