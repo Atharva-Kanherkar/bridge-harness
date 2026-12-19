@@ -28,23 +28,30 @@ Transcript-level thinking is drawn by exactly one component (`Reasoning` in
 `src/components/AgentConversation.tsx`), and it reads exactly one input: the
 item's `status`. It has two states, and no third.
 
-**`streaming`.** The thought is still arriving. It draws `ThinkingRow`: the
-harness mark and the word `Thinking`, pulsing on the `thinking-word` keyframe
-from `src/index.css`, with the text so far beneath it in faint ink and no card
-border. The pulse is achromatic, opacity-only, and says one thing, "there is
-more of this coming". It is the only animation the transcript uses to mean that,
-and every row that means it draws this same component rather than a copy of the
-markup. An assistant reply whose first token has not landed is that same
-statement, so it draws the same row. Under reduced motion the word is static.
+**`streaming`.** The thought is still arriving. It draws the same borderless
+collapsible `<details>` shell as a completed thought, collapsed by default to
+one fixed-height summary row: `ThinkingRow` (the harness mark and the word
+`Thinking`, pulsing on the `thinking-word` keyframe from `src/index.css`) with
+the thought's latest non-empty line truncated to one line beside it and a
+chevron once text has arrived. Opening it keeps the title row fixed above a
+bounded scrollable body (`max-h-48`) that follows the tail as new text arrives,
+stops auto-scrolling as soon as the reader scrolls up, and resumes following
+when the reader scrolls back to the bottom. The pulse is achromatic,
+opacity-only, and says one thing, "there is more of this coming". It is the
+only animation the transcript uses to mean that, and every row that means it
+draws this same component rather than a copy of the markup. An assistant reply
+whose first token has not landed is that same statement, so it draws the same
+row. Under reduced motion the word is static.
 
-**`completed`.** The thought is finished. It collapses to a single borderless
-summary line (`Thought for …`, plus the thought's last line as a preview).
-Collapsed is the default, always: a settled thought is evidence a reader can go
-and look at, not something the transcript should keep spending vertical space
-on.
+**`completed`.** The thought is finished. The same `<details>` shell swaps its
+summary label to `Thought for …` (plus the thought's last line as a preview
+when collapsed) without jumping the layout. Collapsed is the default, always: a
+thought is secondary evidence a reader can go and look at, not something the
+transcript should keep spending vertical space on.
 
-**Expanding is a user action.** Nothing expands a settled thought on the
-reader's behalf, and nothing re-collapses one they opened.
+**Expanding is a user action.** Nothing expands a thought on the reader's
+behalf, and nothing re-collapses one they opened — including when a live
+thought settles from `streaming` to `completed`.
 
 **Turning it off is a preference, not a third state.** `Appearance ›
 Transcript › Show thinking` hides the reasoning text: a streaming thought keeps
