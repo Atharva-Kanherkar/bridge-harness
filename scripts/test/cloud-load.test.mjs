@@ -49,6 +49,10 @@ test("mixes clean and junk-query URLs half and half", () => {
     else assert.match(t.url, new RegExp(`^https://h/p/${TOKEN}\\?utm_source=[a-z0-9]+&fbclid=[a-z0-9]+&ref=[a-z0-9]+$`));
   }
   assert.notEqual(targets[1].url, targets[3].url);
+  assert.ok(Array.from({ length: 6 }, (_, i) => publicTarget("https://h", TOKEN, i, "clean")).every((t) => t.half === "clean"));
+  assert.ok(Array.from({ length: 6 }, (_, i) => publicTarget("https://h", TOKEN, i, "query")).every((t) => t.half === "query"));
+  assert.equal(parseArgs(["public", "--url", "https://x-staging.dev", "--token", TOKEN, "--mix", "clean"]).mix, "clean");
+  assert.equal(parseArgs(["public", "--url", "https://x-staging.dev", "--token", TOKEN, "--mix", "some"]), null);
 });
 
 test("percentile is nearest rank", () => {
@@ -73,6 +77,11 @@ test("summarizes a known sample and judges it", () => {
   assert.equal(halves.clean.p99, 990);
   assert.deepEqual(halves.query.statuses, { 301: 900, 429: 100 });
   assert.deepEqual(verdicts("public", halves).map((v) => v.ok), [true, true, true]);
+  // Mixed with junk, a clean refill refused by this client's own limit still counts.
+  const limited = { clean: summarizeHalf([...Array.from({ length: 97 }, () => ({ status: 200, cache: "HIT", ms: 1 })), ...Array.from({ length: 3 }, () => ({ status: 429, cache: "BYPASS", ms: 1 }))]), query: halves.query };
+  assert.deepEqual(verdicts("public", limited).map((v) => v.ok), [true, true, true]);
+  // Clean only, those same 429s fail the cache check.
+  assert.deepEqual(verdicts("public", { clean: limited.clean }, "clean").map((v) => [v.check.slice(0, 9), v.ok]), [["clean URL", false], ["errors (5", true]]);
 
   const bad = { clean: summarizeHalf([{ status: 200, cache: "MISS", ms: 1 }, { status: 503, cache: null, ms: 1 }]), query: summarizeHalf([{ status: 200, cache: null, ms: 1 }]) };
   assert.equal(bad.clean.errors, 1);
@@ -82,7 +91,8 @@ test("summarizes a known sample and judges it", () => {
 
   const report = renderReport({ mode: "public", url: "https://s-staging.dev", rate: 10, seconds: 1 }, { sent: 2000, samples: [...clean, ...query], shed: 0, wallSeconds: 2 }, halves, verdicts("public", halves), null);
   assert.match(report, /\| clean \| 1000 \| 200: 1000 \| HIT: 999, MISS: 1 \| 500\.0 ms \| 950\.0 ms \| 990\.0 ms \|/);
-  assert.match(report, /- PASS clean half served from cache \(HIT > 99%\) \(99\.90%\)/);
+  assert.match(report, /^## public load, both, s-staging\.dev/);
+  assert.match(report, /- PASS clean half from cache, or refused by this client's own miss limit \(> 99%\) \(99\.90%\)/);
 });
 
 test("asks GraphQL for the window's CPU, objects and D1", () => {
