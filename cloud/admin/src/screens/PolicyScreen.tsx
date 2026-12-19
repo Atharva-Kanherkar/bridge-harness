@@ -103,6 +103,9 @@ export function policyChanges(before: Policy, after: Policy): PolicyPatch {
   if (before.artifact_agent_comments !== after.artifact_agent_comments) {
     patch.artifact_agent_comments = after.artifact_agent_comments;
   }
+  for (const key of PAGE_RETENTION_KEYS) {
+    if (before[key] !== after[key]) patch[key] = after[key];
+  }
   return patch;
 }
 
@@ -199,8 +202,25 @@ function artifactSentences(patch: PolicyPatch): string[] {
     const label = AGENT_COMMENTS.find((item) => item.value === patch.artifact_agent_comments)?.label ?? "";
     out.push(`Agents answering comments: ${label.toLowerCase()}.`);
   }
+  for (const key of PAGE_RETENTION_KEYS) {
+    if (!(key in patch)) continue;
+    const days = patch[key];
+    const kind = key === "artifact_retention_days_private" ? "Private" : "Shared";
+    out.push(
+      days === null || days === undefined
+        ? `${kind} pages are kept until their owners delete them.`
+        : `${kind} pages are deleted ${days} days after their last change, then erased for good 30 days later.`,
+    );
+  }
   return out;
 }
+
+const PAGE_RETENTION = { min: 7, max: 3650 };
+const PAGE_RETENTION_KEYS = ["artifact_retention_days_private", "artifact_retention_days_shared"] as const;
+/** An empty field keeps pages forever; NaN is text that is not a whole number. */
+const pageRetentionValid = (days: number | null) => days === null || (Number.isInteger(days) && days >= PAGE_RETENTION.min && days <= PAGE_RETENTION.max);
+/** Whether `after` deletes sooner than `before`; null keeps forever. */
+export const pageRetentionShorter = (before: number | null, after: number | null) => after !== null && (before === null || after < before);
 
 const RETENTION = { min: 30, max: 730 };
 const retentionValid = (days: number) => Number.isInteger(days) && days >= RETENTION.min && days <= RETENTION.max;
@@ -229,6 +249,8 @@ export function PolicyScreen({ api, org }: ScreenProps) {
   // The scope as typed, one pattern per line; the draft holds its parsed list.
   const [scopeText, setScopeText] = useState("");
   const [typed, setTyped] = useState("");
+  // What was typed in a page retention field that is not a number yet, so it stays on screen.
+  const [draftText, setDraftText] = useState<Partial<Record<(typeof PAGE_RETENTION_KEYS)[number], string>>>({});
 
   const showPolicy = (policy: Policy) => {
     setSaved(policy);
@@ -257,6 +279,9 @@ export function PolicyScreen({ api, org }: ScreenProps) {
   // Shortening retention, and who may delete their own data, are the org owner's to change.
   const isOwner = org.role === "org_owner";
   const ownerNeeded = !isOwner && saved !== null && draft !== null && draft.telemetry_retention_days < saved.telemetry_retention_days;
+  const pageRetentionOk = draft ? PAGE_RETENTION_KEYS.every((key) => pageRetentionValid(draft[key])) : true;
+  const pageOwnerNeeded =
+    !isOwner && saved !== null && draft !== null && PAGE_RETENTION_KEYS.some((key) => pageRetentionShorter(saved[key], draft[key]));
   const mustType = saved && draft ? typedConfirmation(saved.telemetry_level, draft.telemetry_level) : null;
 
   const save = async () => {
@@ -451,6 +476,36 @@ export function PolicyScreen({ api, org }: ScreenProps) {
                 options={AGENT_COMMENTS}
               />
             </Row>
+            {PAGE_RETENTION_KEYS.map((key) => {
+              const shared = key === "artifact_retention_days_shared";
+              const value = draft[key];
+              const bad = !pageRetentionValid(value) || pageOwnerNeeded;
+              return (
+                <Row
+                  key={key}
+                  title={shared ? "Delete shared pages after" : "Delete private pages after"}
+                  sentence={`${shared ? "Pages shared with anyone, or in a team or the organization." : "Pages only their owner can open."} Counted from the last change. Empty keeps them. ${PAGE_RETENTION.min} to ${PAGE_RETENTION.max} days.`}
+                >
+                  <div className="flex items-center gap-2">
+                    <Input
+                      aria-label={shared ? "Days to keep shared pages" : "Days to keep private pages"}
+                      aria-invalid={bad ? true : undefined}
+                      aria-describedby={bad ? "page-retention-hint" : undefined}
+                      className="w-24"
+                      inputMode="numeric"
+                      placeholder="Keep"
+                      value={value === null ? "" : Number.isNaN(value) ? (draftText[key] ?? "") : String(value)}
+                      onChange={(event) => {
+                        const text = event.target.value.trim();
+                        setDraftText({ ...draftText, [key]: event.target.value });
+                        setDraft({ ...draft, [key]: text === "" ? null : /^\d+$/.test(text) ? Number(text) : Number.NaN });
+                      }}
+                    />
+                    <span className="text-ui text-muted-foreground">days</span>
+                  </div>
+                </Row>
+              );
+            })}
           </div>
           <h2 id="telemetry-title" className="mt-6 mb-1 text-ui font-semibold">
             Agent telemetry
@@ -588,6 +643,16 @@ export function PolicyScreen({ api, org }: ScreenProps) {
               />
             </Row>
           </div>
+          {pageRetentionOk ? null : (
+            <p id="page-retention-hint" className="mt-2 text-meta text-destructive">
+              Keep pages between {PAGE_RETENTION.min} and {PAGE_RETENTION.max} days, or leave the field empty to keep them.
+            </p>
+          )}
+          {pageRetentionOk && pageOwnerNeeded ? (
+            <p id="page-retention-hint" className="mt-2 text-meta text-destructive">
+              Only org owners can delete pages sooner. You can keep them longer.
+            </p>
+          ) : null}
           {retentionOk ? null : (
             <p id="telemetry-retention-hint" className="mt-2 text-meta text-destructive">
               Keep recorded data between {RETENTION.min} and {RETENTION.max} days.
@@ -599,7 +664,7 @@ export function PolicyScreen({ api, org }: ScreenProps) {
             </p>
           ) : null}
           <div className="mt-4 flex flex-wrap gap-2">
-            <Button disabled={!changed || !retentionOk || ownerNeeded} onClick={() => setConfirming(true)}>
+            <Button disabled={!changed || !retentionOk || ownerNeeded || !pageRetentionOk || pageOwnerNeeded} onClick={() => setConfirming(true)}>
               Review changes
             </Button>
             <Button variant="ghost" disabled={!changed} onClick={() => saved && showPolicy(saved)}>
