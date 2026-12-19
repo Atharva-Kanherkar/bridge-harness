@@ -60,8 +60,11 @@ pub struct Launched {
 
 pub type Launcher = dyn Fn(&Key) -> Result<Launched, BridgeError> + Send + Sync;
 
+type HomeKey = (String, Option<String>);
+
 struct Pool {
     slots: Mutex<HashMap<Key, Slot>>,
+    home_launches: Mutex<HashMap<HomeKey, Arc<Mutex<()>>>>,
 }
 
 fn pool() -> &'static Pool {
@@ -74,8 +77,18 @@ fn pool() -> &'static Pool {
                 reap(IDLE_LIMIT);
             })
             .ok();
-        Pool { slots: Mutex::new(HashMap::new()) }
+        Pool {
+            slots: Mutex::new(HashMap::new()),
+            home_launches: Mutex::new(HashMap::new()),
+        }
     })
+}
+
+fn home_launch_lock(key: &Key) -> Arc<Mutex<()>> {
+    lock(&pool().home_launches)
+        .entry((key.harness.clone(), key.account.clone()))
+        .or_default()
+        .clone()
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -185,14 +198,12 @@ pub fn request_tracked(key: &Key, request: &Value, launch: &Launcher, dispatch: 
 }
 
 fn start(key: &Key, launch: &Launcher, slot: &Slot) -> Result<Warm, BridgeError> {
-    // One retry: two agents starting against a fresh home can race to create
-    // its state database, and the loser exits during initialization.
-    let Launched { runtime, mut reader } = match launch(key) {
-        Ok(launched) => launched,
-        Err(_) => {
-            std::thread::sleep(Duration::from_millis(400));
-            launch(key)?
-        }
+    // Serialize launches sharing a provider home so concurrent first-time
+    // starts do not race on initializing its state database.
+    let home_lock = home_launch_lock(key);
+    let Launched { runtime, mut reader } = {
+        let _guard = lock(&home_lock);
+        launch(key)?
     };
     let owner = format!("app-runtime:{}", uuid::Uuid::new_v4());
     let reader_owner = owner.clone();

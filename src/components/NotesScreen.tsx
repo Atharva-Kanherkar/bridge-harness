@@ -284,16 +284,18 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
     const ticket = ++pageRequest.current;
     try {
       showPage(await bridgeApi.readNotePage(id), ticket);
-    } catch {
-      // Deleted elsewhere: close it without superseding an in-flight navigation.
-      if (selected.current === id && ticket === pageRequest.current) {
+    } catch (error) {
+      if (selected.current !== id || ticket !== pageRequest.current) return;
+      if (isGone(errorMessage(error))) {
         selected.current = null;
         setSelectedId(null);
         setOpenFailure(null);
         setPage(null);
+      } else {
+        fail(error, "Couldn't refresh this note.");
       }
     }
-  }, [showPage]);
+  }, [fail, showPage]);
   const refreshAll = useCallback(async () => { await Promise.all([refreshList(), refreshPage()]); }, [refreshList, refreshPage]);
 
   useEffect(() => {
@@ -339,11 +341,17 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
       if (ticket === pageRequest.current && selected.current === id) setOpenFailure({ id, detail: errorMessage(error) });
     }
   }, [select, showPage]);
+  const openRef = useRef(open);
+  const onOpenRequestHandledRef = useRef(onOpenRequestHandled);
+  useEffect(() => {
+    openRef.current = open;
+    onOpenRequestHandledRef.current = onOpenRequestHandled;
+  });
   useEffect(() => {
     if (!openRequest) return;
-    void open(openRequest.id);
-    onOpenRequestHandled?.();
-  }, [openRequest]); // eslint-disable-line react-hooks/exhaustive-deps
+    void openRef.current(openRequest.id);
+    onOpenRequestHandledRef.current?.();
+  }, [openRequest]);
 
   // A shared page opens as the page itself when this Mac has it, and in the
   // reader otherwise. One the owner stopped sharing opens the reader too,
@@ -478,11 +486,17 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
     }
   };
   const openArtifact = useCallback((artifact: Artifact) => void openArtifactUrl(artifact.links.appUrl), [openArtifactUrl]);
+  const openArtifactUrlRef = useRef(openArtifactUrl);
+  const onArtifactOpenRequestHandledRef = useRef(onArtifactOpenRequestHandled);
+  useEffect(() => {
+    openArtifactUrlRef.current = openArtifactUrl;
+    onArtifactOpenRequestHandledRef.current = onArtifactOpenRequestHandled;
+  });
   useEffect(() => {
     if (!artifactOpenRequest) return;
-    void openArtifactUrl(artifactOpenRequest.url);
-    onArtifactOpenRequestHandled?.();
-  }, [artifactOpenRequest]); // eslint-disable-line react-hooks/exhaustive-deps
+    void openArtifactUrlRef.current(artifactOpenRequest.url);
+    onArtifactOpenRequestHandledRef.current?.();
+  }, [artifactOpenRequest]);
 
   const send = async (key: string, body: string) => {
     try {

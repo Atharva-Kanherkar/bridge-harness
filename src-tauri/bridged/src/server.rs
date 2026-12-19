@@ -146,7 +146,7 @@ where
         .name("bridged-connection".into())
         .spawn(move || {
             let _ = run(&core, &state, &events);
-            state.connections.fetch_sub(1, Ordering::SeqCst);
+            state.release_connection();
         })
         .expect("connection thread spawns");
 }

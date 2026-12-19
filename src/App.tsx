@@ -794,8 +794,11 @@ function AppContent() {
     // pseudo-workspace; when the vendor process exits, re-read health so a
     // completed sign-in populates the widget without a restart.
     void bridgeApi.onTerminalExited(exit => {
-      if (exit.sessionId === "provider-login") reloadHealth();
-    }).then(fn => offProviderLogin = fn);
+      if (active && exit.sessionId === "provider-login") reloadHealth();
+    }).then(fn => {
+      if (!active) { fn(); return; }
+      offProviderLogin = fn;
+    });
     // Adapter availability can change after startup (OpenCode catalog discovery
     // runs in the background) — re-read health when the backend says so.
     void bridgeApi.onAdaptersChanged(reloadHealth).then(fn => {
@@ -847,6 +850,7 @@ function AppContent() {
       offLagged = fn;
     });
     void bridgeApi.onAccountUsage(payload => {
+      if (!active) return;
       // Codex quota comes from the versioned shared overview. A legacy
       // rollout tick must not overwrite it with an inferred fresh zero.
       if (payload.provider === "codex") return;
@@ -864,7 +868,10 @@ function AppContent() {
         return;
       }
       setUsageByProvider(current => ({ ...current, [payload.provider]: snapshot }));
-    }).then(fn => offUsage = fn);
+    }).then(fn => {
+      if (!active) { fn(); return; }
+      offUsage = fn;
+    });
     // Native tray (menu-bar meter companion): left-click opens the meter
     // popover, the tray menu's refresh triggers a shared usage refresh. Both
     // route through the same handler as the Usage screen refresh.
@@ -1124,7 +1131,9 @@ function AppContent() {
   );
   useEffect(() => {
     if (!registryHarnessIds) return;
-    void Promise.resolve().then(() => bridgeApi.acpRegistry()).catch(() => undefined);
+    void Promise.resolve()
+      .then(() => bridgeApi.acpRegistry())
+      .catch(cause => { console.warn("[bridge] acpRegistry refresh failed", cause); });
   }, [registryHarnessIds]);
   const adaptersReady = adapters.some(adapter => adapter.available);
   const topSessions = useMemo(() => visibleSessions.filter(s => s.harness !== "shell" && !s.parentSessionId), [visibleSessions]);
@@ -1532,7 +1541,12 @@ function AppContent() {
   // in the browser instead of failing in Notes.
   useEffect(() => {
     let live = true;
-    const read = () => { void bridgeApi.accountStatus().then(status => { if (live) setPagesOrigin(status.state === "signed_in" ? status.pagesOrigin : null); }, () => {}); };
+    const read = () => {
+      void bridgeApi.accountStatus().then(
+        status => { if (live) setPagesOrigin(status.state === "signed_in" ? status.pagesOrigin : null); },
+        cause => { console.warn("[bridge] accountStatus refresh failed", cause); },
+      );
+    };
     read();
     const unlisten = bridgeApi.onAccountChanged(read);
     return () => { live = false; void unlisten.then(stop => stop()); };
@@ -1641,6 +1655,7 @@ function AppContent() {
   }
 
   useEffect(() => {
+    if (!INBOX_PANE_ENABLED) return;
     let active = true;
     const stops: Array<() => void> = [];
     const track = (pending: Promise<() => void>) => {
@@ -2059,7 +2074,7 @@ function AppContent() {
   const refreshVoiceConfig = useCallback(() => {
     void bridgeApi.voiceConfigGet()
       .then(cfg => setVoiceConfig(cfg))
-      .catch(() => {});
+      .catch(cause => { console.warn("[bridge] voiceConfigGet failed", cause); });
   }, []);
   useEffect(() => { refreshVoiceConfig(); }, [refreshVoiceConfig]);
   const voice = useVoiceDictation({
@@ -4041,6 +4056,7 @@ function AppContent() {
     forestCacheRef.current.set(session.id, next);
     setForest(next);
   }, [session]);
+  const [composerCaretRequest, setComposerCaretRequest] = useState<{ text: string; caret: number; nonce: number }>();
   async function applySlash(command: import("./types").SlashCommand) {
     if (session?.kind === "direct" && command.harness !== "bridge" && command.harness !== session.harness) {
       const adapter = adapters.find(item => item.id === command.harness);
@@ -4051,12 +4067,9 @@ function AppContent() {
     const inserted = insertComposerSlash(composer, slashToken, command.name);
     setComposer(inserted.text);
     setComposerSelection([inserted.caret, inserted.caret]);
+    setComposerCaretRequest(prev => ({ text: inserted.text, caret: inserted.caret, nonce: (prev?.nonce ?? 0) + 1 }));
     setSlashIndex(0);
     setSlashDismissed(true);
-    window.setTimeout(() => {
-      const input = composerRef.current;
-      if (input?.value === inserted.text) { input.focus(); input.setSelectionRange(inserted.caret, inserted.caret); }
-    }, 0);
   }
   // The `+` control: the system file dialog, so any file on the machine can be
   // attached to any chat — including one with no folder connected. The chosen
@@ -5075,6 +5088,7 @@ function AppContent() {
                     onVoiceSetup={() => { setSettingsSection("voice"); setView("settings"); }}
                     onVoicePrewarm={voice.prewarm}
                     inputRef={composerRef}
+                    caretRequest={composerCaretRequest}
                     header={<ChatWorkShelf sessionId={session.id} harness={session.harness} prs={chatPrs.prs} onOpen={showWorkInDock} onFix={draftPullRequestFix} />}
                     leading={contextRing}
                     modelControl={composerHasModelPicker
@@ -5602,16 +5616,14 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
   const slashMatches = composerSlashMatches(slashCommandsForHarness(slashCommands, harness), slashToken);
   const slashOpen = !!slashToken && slashMatches.length > 0 && !slashDismissed;
   const completion = useComposerSuggestion(draft, suggestionSettings, `welcome:${harness}`, slashToken !== undefined || /^\s*[$#@]/.test(draft));
+  const [welcomeCaretRequest, setWelcomeCaretRequest] = useState<{ text: string; caret: number; nonce: number }>();
   const applySlash = (command: import("./types").SlashCommand) => {
     if (!slashToken) return;
     const inserted = insertComposerSlash(draft, slashToken, command.name);
     setDraft(inserted.text);
     setSelection([inserted.caret, inserted.caret]);
+    setWelcomeCaretRequest(prev => ({ text: inserted.text, caret: inserted.caret, nonce: (prev?.nonce ?? 0) + 1 }));
     setSlashDismissed(true);
-    window.setTimeout(() => {
-      const input = inputRef.current;
-      if (input?.value === inserted.text) { input.focus(); input.setSelectionRange(inserted.caret, inserted.caret); }
-    }, 0);
   };
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [composerError, setComposerError] = useState<string>();
@@ -5686,6 +5698,7 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
       layout="hero"
       value={draft}
       inputRef={inputRef}
+      caretRequest={welcomeCaretRequest}
       onChange={value => { setDraft(value); setSlashDismissed(false); setSlashIndex(0); onDraftChange(); }}
       onSelectionChange={(start, end) => setSelection([start, end])}
       autocomplete={slashOpen ? { controls: "welcome-slash-listbox", activeDescendant: `welcome-slash-listbox-option-${Math.min(slashIndex, slashMatches.length - 1)}` } : undefined}

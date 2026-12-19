@@ -244,15 +244,14 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
     inputRef.current?.focus();
   };
 
+  const [caretRequest, setCaretRequest] = useState<{ text: string; caret: number; nonce: number }>();
+
   function applySlash(command: SlashCommand) {
     if (!slashToken) return;
     const inserted = insertComposerSlash(draft, slashToken, command.name);
     setDraft(inserted.text);
     setSelection([inserted.caret, inserted.caret]);
-    window.setTimeout(() => {
-      const input = inputRef.current;
-      if (input?.value === inserted.text) { input.focus(); input.setSelectionRange(inserted.caret, inserted.caret); }
-    }, 0);
+    setCaretRequest(prev => ({ text: inserted.text, caret: inserted.caret, nonce: (prev?.nonce ?? 0) + 1 }));
     setSlashIndex(0);
     setSlashDismissed(true);
   }
@@ -408,6 +407,7 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
               activeAction={activeAction}
               activeActionNote={activeTurnInput === "steer" && !adapters.find(adapter => adapter.id === session.harness)?.capabilities.includes("steering") ? "Steer interrupts the current turn and continues with your guidance." : undefined}
               inputRef={inputRef}
+              caretRequest={caretRequest}
             />
           </div>
         </footer>

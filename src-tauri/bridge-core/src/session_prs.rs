@@ -12,8 +12,10 @@ use chrono::Utc;
 use regex::Regex;
 use rusqlite::{params, Connection, Transaction};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::agent::NormalizedEvent;
 use crate::events::CoreEvent;
@@ -660,6 +662,76 @@ fn stale_view(row: &SessionPullRequestRow, error: &str) -> SessionPrView {
 
 // --- the live-turn hook --------------------------------------------------------
 
+struct PendingDetections {
+    counts: Mutex<HashMap<String, usize>>,
+    changed: Condvar,
+}
+
+static PENDING_DETECTIONS: LazyLock<PendingDetections> = LazyLock::new(|| PendingDetections {
+    counts: Mutex::new(HashMap::new()),
+    changed: Condvar::new(),
+});
+
+struct PendingDetectionGuard {
+    session_id: String,
+}
+
+impl PendingDetectionGuard {
+    fn enter(session_id: &str) -> Self {
+        let mut counts = PENDING_DETECTIONS
+            .counts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *counts.entry(session_id.to_owned()).or_insert(0) += 1;
+        Self {
+            session_id: session_id.to_owned(),
+        }
+    }
+}
+
+impl Drop for PendingDetectionGuard {
+    fn drop(&mut self) {
+        let mut counts = PENDING_DETECTIONS
+            .counts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(count) = counts.get_mut(&self.session_id) {
+            if *count <= 1 {
+                counts.remove(&self.session_id);
+            } else {
+                *count -= 1;
+            }
+        }
+        PENDING_DETECTIONS.changed.notify_all();
+    }
+}
+
+/// Wait until any in-flight pull-request detection threads for `session_id`
+/// finish attaching, up to `timeout`. Returns immediately when none are running.
+pub fn wait_for_pending_detection(session_id: &str, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    let mut counts = PENDING_DETECTIONS
+        .counts
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    while counts.get(session_id).copied().unwrap_or(0) > 0 {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        if remaining.is_zero() {
+            break;
+        }
+        let (guard, result) = PENDING_DETECTIONS
+            .changed
+            .wait_timeout(counts, remaining)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        counts = guard;
+        if result.timed_out() {
+            break;
+        }
+    }
+}
+
 /// Called for every completed command tool event. Extraction is cheap and
 /// synchronous; the GitHub verification is detached so a slow or offline `gh`
 /// never stalls the turn loop (which holds the database mutex).
@@ -671,7 +743,9 @@ pub fn detect_pull_request_creation(
     let Some(candidate) = creation_candidate(event) else { return };
     let core = Arc::clone(core);
     let session_id = session_id.to_owned();
+    let guard = PendingDetectionGuard::enter(&session_id);
     std::thread::spawn(move || {
+        let _guard = guard;
         // A rejection here is silent by design: detection is a heuristic
         // sitting on untrusted output, and the explicit Attach PR action is
         // the user's path when capture misses.

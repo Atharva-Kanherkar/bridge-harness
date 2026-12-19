@@ -235,14 +235,14 @@ export function MemoryDialog({
     }
   };
 
+  const showMoreRef = useRef(showMore);
+  useEffect(() => { showMoreRef.current = showMore; });
   const searching = query.trim() !== "" || filter !== null;
   const activeCursor = activeList?.cursor;
   useEffect(() => {
     // Search and the kind filter run over loaded records, so a narrowed view
     // reads the rest of the list first rather than miss what is unloaded.
-    if (open && searching && activeCursor && activeCursor !== failedCursor.current && loadingMore === null) void showMore("active");
-    // showMore is a fresh closure each render; the cursor is what drives this.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (open && searching && activeCursor && activeCursor !== failedCursor.current && loadingMore === null) void showMoreRef.current("active");
   }, [open, searching, activeCursor, loadingMore]);
 
   // A closed dialog keeps no state. The fields reset before the closed frame

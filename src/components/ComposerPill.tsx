@@ -87,6 +87,8 @@ export type ComposerPillProps = {
   /// own — opening the file picker is useless if the user then has to click
   /// into the box to filter it.
   inputRef?: MutableRefObject<HTMLTextAreaElement | null>;
+  /// Programmatic caret placement to apply once the composer commits `text`.
+  caretRequest?: { text: string; caret: number; nonce: number };
   /// Optional control immediately after the attachment button.
   leading?: ReactNode;
   trailing?: ReactNode;
@@ -174,6 +176,7 @@ export function ComposerPill(props: ComposerPillProps) {
   agentsWorking = false,
   stopping = false,
   inputRef,
+  caretRequest,
   leading,
   trailing,
   modelControl,
@@ -220,6 +223,16 @@ export function ComposerPill(props: ComposerPillProps) {
   };
   const reportedSelection = useRef<[number, number]>();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const appliedCaretNonceRef = useRef(0);
+  useLayoutEffect(() => {
+    if (!caretRequest || caretRequest.nonce === appliedCaretNonceRef.current) return;
+    if (draft !== caretRequest.text) return;
+    const node = textareaRef.current;
+    if (!node || node.value !== caretRequest.text) return;
+    appliedCaretNonceRef.current = caretRequest.nonce;
+    node.focus();
+    node.setSelectionRange(caretRequest.caret, caretRequest.caret);
+  }, [caretRequest, draft]);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   // Ghost text only makes sense continuing from where typing left off. Selection
   // changes do not re-render on their own, so a click into the middle of the
