@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { ExportTooLarge } from "../../artifactExport";
 import { renderExportHtml } from "./pageExportRender";
 
 const PNG = "iVBORw0KGgo=";
@@ -32,6 +33,17 @@ describe("renderExportHtml", () => {
     expect([...doc.querySelectorAll("*")].flatMap(node => [...node.attributes].map(attribute => attribute.name)).filter(name => name.startsWith("on"))).toEqual([]);
     expect(doc.querySelector("a")?.getAttribute("href")).toBe("bridge://a/art_0123456789abcdefABCDEFgh");
     expect(document.body.children).toHaveLength(0);
+  });
+
+  it("counts an image at every place it shows, and draws nothing past the cap", async () => {
+    // About 700 KB once, about 70 MB at 100 places, toggles included.
+    const data = "A".repeat(700_000);
+    const line = "![x](assets/0123456789abcdef.png)";
+    const markdown = [...Array.from({ length: 60 }, () => line), "<details><summary>More</summary>", "", ...Array.from({ length: 40 }, () => line), "", "</details>"].join("\n\n");
+    const mounted = vi.spyOn(document.body, "append");
+    await expect(renderExportHtml({ title: "T", markdown, images: [{ shortHash: "0123456789abcdef", mime: "image/png", data }] })).rejects.toBeInstanceOf(ExportTooLarge);
+    expect(mounted).not.toHaveBeenCalled();
+    await expect(renderExportHtml({ title: "T", markdown: line, images: [{ shortHash: "0123456789abcdef", mime: "image/png", data }] })).resolves.toContain("data:image/png");
   });
 
   it("names an image it does not have instead of a broken picture", async () => {

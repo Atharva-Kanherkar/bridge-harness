@@ -7,7 +7,7 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { pagesOrigin } from "../../artifactLinks";
 import type { BundlePiece } from "../../artifactBundle";
-import { staticHtml } from "../../artifactExport";
+import { ExportTooLarge, HTML_EXPORT_LIMIT, staticHtml } from "../../artifactExport";
 import { exportImages } from "../../pageExport";
 import type { NotePageExport } from "../../types";
 import { Markdown } from "../Markdown";
@@ -61,6 +61,23 @@ function blockSources(pieces: BundlePiece[], into = new Map<string, string>()): 
   return into;
 }
 
+/**
+ * Refuse a page whose images, counted at every place they show, would pass the
+ * HTML file's cap: each occurrence becomes its own `data:` URI, so core's
+ * once-per-image count is not enough. Checked before anything is drawn.
+ */
+export function checkExportSize(markdown: string, pieces: BundlePiece[], images: ReadonlyMap<string, string>): void {
+  let bytes = new TextEncoder().encode(markdown).length;
+  const walk = (list: BundlePiece[]) => {
+    for (const piece of list) {
+      if (piece.kind === "image") bytes += images.get(piece.shortHash)?.length ?? 0;
+      else if (piece.kind === "toggle") walk(piece.pieces);
+      if (bytes > HTML_EXPORT_LIMIT) throw new ExportTooLarge(bytes);
+    }
+  };
+  walk(pieces);
+}
+
 async function settled(root: HTMLElement): Promise<void> {
   const until = Date.now() + SETTLE_MS;
   while (root.querySelector('[aria-busy="true"]') && Date.now() < until) {
@@ -71,6 +88,8 @@ async function settled(root: HTMLElement): Promise<void> {
 /** The exported page drawn offscreen, as static self-contained HTML. */
 export async function renderExportHtml(page: NotePageExport): Promise<string> {
   const pieces = readingParts(page.markdown, true);
+  const images = exportImages(page);
+  checkExportSize(page.markdown, pieces, images);
   const host = document.createElement("div");
   host.setAttribute("aria-hidden", "true");
   host.className = "fixed -left-[10000px] top-0 w-[760px]";
@@ -80,7 +99,7 @@ export async function renderExportHtml(page: NotePageExport): Promise<string> {
     flushSync(() => {
       root.render(<article className="note-md font-reading text-foreground">
         <h1 className="m-0 mb-6 font-reading text-note-title font-semibold text-foreground">{page.title || "Untitled"}</h1>
-        <ExportBody pieces={pieces} images={exportImages(page)} />
+        <ExportBody pieces={pieces} images={images} />
       </article>);
     });
     // Effects (a drawing's SVG export) start after the first commit.
