@@ -1,5 +1,6 @@
 // Exporting a published page as files, entirely in the reader's browser (A10).
-// Pure string work shared by the web viewer and, in A10 part 2, Bridge Notes.
+// Shared by the web viewer and Bridge Notes: string work, plus the DOM step
+// that turns a rendered page into static, self-contained HTML.
 
 /** The bundle fields export reads. */
 export interface ExportBundle {
@@ -64,10 +65,11 @@ function table(database: ExportBundle["databases"][number] | undefined, title: s
 
 /**
  * The page as plain Markdown: Notes-only lines outside code fences become
- * their portable form (a database a GFM table, a page link a web link).
+ * their portable form (a database a GFM table, a page link a web link, or a
+ * `bridge://a/` link when no pages origin is known).
  * Image lines keep their readable relative `assets/` reference.
  */
-export function exportMarkdown(bundle: ExportBundle, origin: string): string {
+export function exportMarkdown(bundle: ExportBundle, origin: string | null): string {
   const lines = bundle.markdown.replaceAll("\r\n", "\n").split("\n");
   const out: string[] = [];
   let fence: string | null = null;
@@ -91,7 +93,7 @@ export function exportMarkdown(bundle: ExportBundle, origin: string): string {
     const page = PAGE.exec(line);
     if (page) {
       const title = unescapeText(page[2] ?? "") || "Untitled";
-      out.push(`[${title.replace(/[[\]\\]/g, "\\$&")}](${origin}/a/${page[1]})`);
+      out.push(`[${title.replace(/[[\]\\]/g, "\\$&")}](${origin ? `${origin}/a/${page[1]}` : `bridge://a/${page[1]}`})`);
       continue;
     }
     out.push(line);
@@ -147,3 +149,130 @@ export function fileName(title: string, extension: "md" | "html"): string {
     .trim();
   return `${base || "Untitled"}.${extension}`;
 }
+
+// ---------------------------------------------------------------- DOM
+
+const IMAGE_TYPE = /^image\/(png|jpeg|gif|webp|svg\+xml)$/;
+
+/** An image's type and bytes, or null when it does not load or is not an image. */
+async function imageBytes(src: string, fetcher: typeof fetch): Promise<{ type: string; bytes: Uint8Array } | null> {
+  try {
+    const response = await fetcher(src, { credentials: "same-origin" });
+    const type = (response.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+    if (!response.ok || !IMAGE_TYPE.test(type)) return null;
+    return { type, bytes: new Uint8Array(await response.arrayBuffer()) };
+  } catch {
+    return null;
+  }
+}
+
+const dataPrefix = (type: string) => `data:${type};base64,`;
+
+function dataUri({ type, bytes }: { type: string; bytes: Uint8Array }): string {
+  let binary = "";
+  for (let index = 0; index < bytes.length; index += 0x8000) binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+  return `${dataPrefix(type)}${btoa(binary)}`;
+}
+
+/** At most this many images download at once. */
+const IMAGE_FETCHES = 4;
+
+const FRAME_MARK = "data-export-frame";
+
+/**
+ * The article as static, self-contained HTML: interactive blocks (and the
+ * notices that stand in for them) become sandboxed frames of their own HTML,
+ * the page's images become `data:` URIs within the size cap, `/`-relative
+ * links resolve against `origin` when one is given, and no script, other
+ * frame or inline handler survives.
+ */
+export async function staticHtml(article: HTMLElement, sources: ReadonlyMap<string, string>, fetcher: typeof fetch = fetch, origin: string | null = null): Promise<string> {
+  const copy = article.cloneNode(true) as HTMLElement;
+  for (const node of [...copy.querySelectorAll("script, iframe, object, embed, template, noscript")]) node.remove();
+  for (const block of [...copy.querySelectorAll<HTMLElement>("[data-export-block]")]) {
+    // A running block or, on a site that runs none, its notice: both become the block's own frame.
+    const html = sources.get(block.dataset.exportBlock ?? "");
+    block.removeAttribute("data-export-block");
+    if (html === undefined) continue;
+    const holder = copy.ownerDocument.createElement("div");
+    holder.innerHTML = sandboxFrame(html);
+    holder.firstElementChild?.setAttribute(FRAME_MARK, "");
+    block.replaceWith(...holder.childNodes);
+  }
+  for (const element of [copy, ...copy.querySelectorAll<HTMLElement>("*")]) {
+    for (const attribute of [...element.attributes]) {
+      const name = attribute.name.toLowerCase();
+      if (name.startsWith("on") || ((name === "href" || name === "src" || name === "xlink:href") && /^\s*javascript:/i.test(attribute.value))) element.removeAttribute(attribute.name);
+    }
+    element.removeAttribute("aria-busy");
+  }
+  // A saved file has no site behind it: `/a/<id>` links go back to the viewer; `#` links stay.
+  for (const link of origin ? copy.querySelectorAll<HTMLAnchorElement>("a[href]") : []) {
+    const href = link.getAttribute("href") ?? "";
+    if (href.startsWith("/") && !href.startsWith("//")) link.setAttribute("href", new URL(href, origin ?? undefined).href);
+  }
+  for (const frame of [...copy.querySelectorAll("iframe")]) if (!frame.hasAttribute(FRAME_MARK)) frame.remove();
+  for (const frame of [...copy.querySelectorAll(`[${FRAME_MARK}]`)]) frame.removeAttribute(FRAME_MARK);
+  // Each URL downloads once, a few at a time, and every place it shows is
+  // charged against the cap before its `data:` URI is built, so a page past
+  // the cap stops early instead of filling the tab.
+  const uses = new Map<string, HTMLImageElement[]>();
+  for (const image of copy.querySelectorAll<HTMLImageElement>("img")) {
+    const src = image.getAttribute("src") ?? "";
+    if (src.startsWith("data:")) continue;
+    image.removeAttribute("loading");
+    image.removeAttribute("srcset");
+    uses.set(src, [...(uses.get(src) ?? []), image]);
+  }
+  const alt = (image: HTMLImageElement) => image.replaceWith(copy.ownerDocument.createTextNode(image.getAttribute("alt") ?? ""));
+  let size = new TextEncoder().encode(copy.outerHTML).length;
+  const queue = [...uses.entries()];
+  let stopped = false;
+  const worker = async () => {
+    for (let next = queue.shift(); next && !stopped; next = queue.shift()) {
+      const [src, images] = next;
+      const image = src ? await imageBytes(src, fetcher) : null;
+      if (stopped) return;
+      if (!image) {
+        images.forEach(alt);
+        continue;
+      }
+      const each = dataPrefix(image.type).length + Math.ceil(image.bytes.length / 3) * 4 - src.length;
+      size += each * images.length;
+      if (size > HTML_EXPORT_LIMIT) {
+        stopped = true;
+        throw new ExportTooLarge(size);
+      }
+      const uri = dataUri(image);
+      for (const element of images) element.setAttribute("src", uri);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(IMAGE_FETCHES, queue.length) }, worker));
+  return copy.outerHTML;
+}
+
+/** The page's own stylesheets as text; a sheet the browser will not read is left out. */
+export function pageCss(doc: Document = document): string {
+  const parts: string[] = [];
+  for (const sheet of [...doc.styleSheets]) {
+    try {
+      parts.push([...sheet.cssRules].map((rule) => rule.cssText).join("\n"));
+    } catch {
+      // Another origin's sheet: its rules are not readable, and not needed.
+    }
+  }
+  return parts.join("\n");
+}
+
+export function download(name: string, type: string, text: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.rel = "noopener";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
