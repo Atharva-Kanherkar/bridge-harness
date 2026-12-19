@@ -583,6 +583,10 @@ and Codex `response.completed`, `user_prompt`, `tool_result` and
 `tool_decision`. Cost is what the harness reported, else the list price from
 `usage_rates.json` (the Mac's formula), else unknown. Event ids are derived
 from the key and the record, so an exporter's retry stores each event once.
+Exporters send no session start, so each session a request names gets one
+`session.started` at its earliest event, as the Mac's importer sends; its id
+comes from the key, the subject and the session, so later requests add none.
+The bearer scheme is matched in any case.
 The answer is the OTLP export response; `partialSuccess` counts what was not
 stored and why (unknown event, no time, out of range, unmatched, expired,
 capture off). Metrics are decoded and none are stored: Bridge reads usage

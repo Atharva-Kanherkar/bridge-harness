@@ -23,7 +23,7 @@ import { mapRecord, type Mapped } from "./map";
 /** Events handed to the store at once. */
 export const STORE_CHUNK = 500;
 
-interface Subject {
+export interface Subject {
   personId: string;
   teamIds: string[];
   level: TelemetryLevel;
@@ -68,14 +68,19 @@ function canonicalAttributes(attributes: Attributes): unknown {
 }
 
 /** A UUID from the key and the record, so an exporter's retry is stored once. */
-export async function eventIdFor(keyId: string, record: LogRecord): Promise<string> {
-  const content = JSON.stringify([
+export function eventIdFor(keyId: string, record: LogRecord): Promise<string> {
+  return uuidOf([
     keyId,
     String(record.timeUnixNano),
     record.eventName,
     record.body === undefined ? null : canonical(record.body),
     canonicalAttributes(new Map([...record.resource, ...record.attributes])),
   ]);
+}
+
+/** A version 8 UUID from the SHA-256 of `parts`. */
+async function uuidOf(parts: unknown[]): Promise<string> {
+  const content = JSON.stringify(parts);
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(content)));
   const bytes = hash.slice(0, 16);
   bytes[6] = ((bytes[6] as number) & 0x0f) | 0x80;
@@ -100,6 +105,38 @@ async function personByEmail(db: D1Database, key: IngestKey, email: string): Pro
   if (!source || source.orgId !== key.orgId) return null;
   const effective = effectiveTelemetry(source.policy, source.teamIds, true);
   return { personId, teamIds: source.teamIds, level: effective.level, repositories: effective.repositories };
+}
+
+/**
+ * One `session.started` per session these events name, at the earliest of
+ * them, as the Mac's importer sends for sessions outside Bridge: exporters
+ * send no start, and without one a session never counts as a session. The id
+ * comes from the key, the subject and the session alone, so the first request
+ * that names a session stores its start and every later one is a duplicate.
+ */
+export async function sessionStarts(keyId: string, subject: Subject, events: TelemetryEvent[]): Promise<TelemetryEvent[]> {
+  const first = new Map<string, TelemetryEvent>();
+  for (const event of events) {
+    if (event.session_id === undefined || event.kind === "session.started") continue;
+    const held = first.get(event.session_id);
+    if (held === undefined || Date.parse(event.at) < Date.parse(held.at)) first.set(event.session_id, event);
+  }
+  return Promise.all(
+    [...first].map(async ([session, event]) => {
+      const start: TelemetryEvent = {
+        event_id: await uuidOf(["session.started", keyId, subject.personId, session]),
+        kind: "session.started",
+        at: event.at,
+        session_id: session,
+        origin: "otlp",
+        billing_mode: event.billing_mode ?? "unknown",
+      };
+      if (event.harness !== undefined) start.harness = event.harness;
+      if (event.harness_version !== undefined) start.harness_version = event.harness_version;
+      if (event.repo !== undefined) start.repo = event.repo;
+      return filterEvent(start, subject.level, subject.repositories).event;
+    }),
+  );
 }
 
 function serviceSubject(key: IngestKey): Subject {
@@ -160,7 +197,8 @@ export async function otlpLogsHandler(ctx: PublicContext): Promise<Response> {
 
   let accepted = 0;
   const store = ctx.env.ORG_TELEMETRY.get(ctx.env.ORG_TELEMETRY.idFromName(key.orgId));
-  for (const { subject, events } of groups.values()) {
+  const put = async (subject: Subject, events: TelemetryEvent[]): Promise<number> => {
+    let stored = 0;
     for (let start = 0; start < events.length; start += STORE_CHUNK) {
       const result = await store.ingest(
         { orgId: key.orgId, personId: subject.personId, deviceId: `otlp:${key.id}`, teamIds: subject.teamIds, level: subject.level },
@@ -168,12 +206,18 @@ export async function otlpLogsHandler(ctx: PublicContext): Promise<Response> {
       );
       if ("refused" in result) throw new Error("an organization's telemetry store refused its own organization");
       if ("busy" in result) {
-        await recordKeyUse(db, key.id, new Date(ctx.now).toISOString(), accepted, unmatched);
+        await recordKeyUse(db, key.id, new Date(ctx.now).toISOString(), accepted + stored, unmatched);
         // What earlier chunks stored is stored once more on the retry: ids come from the records.
         throw new HttpError(503, "telemetry_busy", undefined, { "retry-after": String(result.retry_after_s) });
       }
-      accepted += result.accepted;
+      stored += result.accepted;
     }
+    return stored;
+  };
+  for (const { subject, events } of groups.values()) {
+    accepted += await put(subject, events);
+    // Starts go after the events and are not counted: the key counts the records it was sent.
+    await put(subject, await sessionStarts(key.id, subject, events));
   }
   await recordKeyUse(db, key.id, new Date(ctx.now).toISOString(), accepted, unmatched);
   return exportResponse("logs", encoding, tally.total, tally.total > 0 ? `not stored: ${tally.message}` : "");

@@ -185,7 +185,8 @@ export interface IngestKey {
  * revoked key, a wrong secret, or a deleted organization all look the same.
  */
 export async function authenticateIngestKey(db: D1Database, authorization: string | null): Promise<IngestKey | null> {
-  const bearer = authorization?.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
+  // People type this header into exporter settings by hand, and the scheme is case-insensitive (RFC 9110).
+  const bearer = /^bearer\s/i.test(authorization ?? "") ? (authorization ?? "").slice(7).trim() : "";
   const match = TOKEN.exec(bearer);
   if (!match) return null;
   const [, id, secret] = match as unknown as [string, string, string];

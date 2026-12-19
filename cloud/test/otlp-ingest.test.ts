@@ -5,9 +5,10 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { OrgTelemetry } from "../src/org-telemetry";
+import type { OrgTelemetry, TelemetryEvent } from "../src/org-telemetry";
 import { decodeLogs, type LogRecord } from "../src/otlp/decode";
 import { mapRecord } from "../src/otlp/map";
+import { sessionStarts } from "../src/otlp/route";
 import { call, callJson, FakeWorkOS, makeKey, type SigningKey } from "./helpers";
 import codexExec from "./fixtures/otlp/codex-exec-0.172.0.json";
 import { gzip, logsJson, logsProtobuf, metricsProtobuf, type Json, type RecordSpec } from "./otlp-encode";
@@ -123,6 +124,18 @@ describe("POST /v1/otlp/v1/logs", () => {
     expect(await rows(org.id, "SELECT * FROM events")).toEqual([]);
   });
 
+  it("takes the bearer scheme in any case, since people type it into exporter settings", async () => {
+    const org = await organization();
+    await setLevel(org, 2);
+    const { token } = await newKey(org, { label: "CI", identity: "ci:acme/web" });
+    for (const scheme of ["bearer", "BEARER", "Bearer"]) {
+      const response = await post("/v1/otlp/v1/logs", null, logsProtobuf(claude([API_REQUEST])), "application/x-protobuf", { authorization: `${scheme} ${token}` });
+      expect(response.status, scheme).toBe(200);
+    }
+    const basic = await post("/v1/otlp/v1/logs", null, logsProtobuf(claude([API_REQUEST])), "application/x-protobuf", { authorization: `Basic ${token}` });
+    expect(basic.status).toBe(401);
+  });
+
   it("answers 401 for a live key once its organization is deleted", async () => {
     const org = await organization();
     await setLevel(org, 2);
@@ -157,7 +170,10 @@ describe("POST /v1/otlp/v1/logs", () => {
     const response = await post("/v1/otlp/v1/logs", ci.token, await gzip(logsProtobuf(request)), "application/x-protobuf", { "content-encoding": "gzip" });
     expect(response.status).toBe(200);
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array());
-    const stored = await rows(org.id, "SELECT person_id, device_id, origin, repo, kind, harness FROM events ORDER BY at");
+    const stored = await rows(org.id, "SELECT person_id, device_id, origin, repo, kind, harness FROM events WHERE kind != 'session.started' ORDER BY at");
+    expect(await rows(org.id, "SELECT person_id, origin, repo, harness FROM events WHERE kind = 'session.started'")).toEqual([
+      { person_id: `svc:${ci.id}`, origin: "otlp", repo: "acme/web", harness: "claude" },
+    ]);
     expect(stored).toEqual([
       { person_id: `svc:${ci.id}`, device_id: `otlp:${ci.id}`, origin: "otlp", repo: "acme/web", kind: "turn.usage", harness: "claude" },
       { person_id: `svc:${ci.id}`, device_id: `otlp:${ci.id}`, origin: "otlp", repo: "acme/web", kind: "tool.completed", harness: "claude" },
@@ -190,7 +206,7 @@ describe("POST /v1/otlp/v1/logs", () => {
     const response = await sendJson(box.token, request);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ partialSuccess: { rejectedLogRecords: 4, errorMessage: "not stored: 3 unmatched, 1 unknown event" } });
-    expect(await rows(org.id, "SELECT person_id FROM events")).toEqual([{ person_id: org.member.sub }]);
+    expect(await rows(org.id, "SELECT DISTINCT person_id FROM events")).toEqual([{ person_id: org.member.sub }]);
     expect(await rows(other.id, "SELECT * FROM events")).toEqual([]);
     const persons = await env.DB.prepare("SELECT COUNT(*) AS n FROM persons WHERE email IN ('stranger@example.com')").first<{ n: number }>();
     expect(persons?.n).toBe(0);
@@ -219,7 +235,7 @@ describe("POST /v1/otlp/v1/logs", () => {
       { name: "tool_decision", attributes: { tool_name: "Bash", decision: "reject" } },
     ]);
     expect((await sendProtobuf(ci.token, request)).status).toBe(200);
-    const stored = await rows(org.id, "SELECT kind, text_inline, text_ref, tool, approval FROM events ORDER BY at");
+    const stored = await rows(org.id, "SELECT kind, text_inline, text_ref, tool, approval FROM events WHERE kind != 'session.started' ORDER BY at");
     expect(stored).toEqual([
       { kind: "prompt", text_inline: null, text_ref: null, tool: null, approval: null },
       { kind: "tool.completed", text_inline: null, text_ref: null, tool: null, approval: null },
@@ -234,7 +250,12 @@ describe("POST /v1/otlp/v1/logs", () => {
     const request = claude([API_REQUEST, { name: "tool_result", attributes: { tool_name: "Bash" } }]);
     expect((await sendProtobuf(ci.token, request)).status).toBe(200);
     expect((await sendJson(ci.token, request)).status).toBe(200);
-    expect(await rows(org.id, "SELECT COUNT(*) AS n FROM events")).toEqual([{ n: 2 }]);
+    // Two records and their session's one start.
+    expect(await rows(org.id, "SELECT kind, COUNT(*) AS n FROM events GROUP BY kind ORDER BY kind")).toEqual([
+      { kind: "session.started", n: 1 },
+      { kind: "tool.completed", n: 1 },
+      { kind: "turn.usage", n: 1 },
+    ]);
     expect(await env.DB.prepare("SELECT accepted_events FROM ingest_keys WHERE id = ?1").bind(ci.id).first()).toEqual({ accepted_events: 2 });
   });
 
@@ -265,7 +286,10 @@ describe("POST /v1/otlp/v1/logs", () => {
       });
     }
     expect((await sendProtobuf(ci.token, request)).status).toBe(200);
-    expect(await rows(org.id, "SELECT COUNT(*) AS n FROM events")).toEqual([{ n: 1 }]);
+    expect(await rows(org.id, "SELECT kind, COUNT(*) AS n FROM events GROUP BY kind ORDER BY kind")).toEqual([
+      { kind: "session.started", n: 1 },
+      { kind: "turn.usage", n: 1 },
+    ]);
   });
 
   it("stores 2,000 records from one request", async () => {
@@ -275,7 +299,10 @@ describe("POST /v1/otlp/v1/logs", () => {
     const many = claude(Array.from({ length: 2000 }, (_, index) => ({ name: "tool_result", attributes: { tool_name: "Bash", call: String(index) } })), {}, 30);
     const response = await sendProtobuf(ci.token, many);
     expect(response.status).toBe(200);
-    expect(await rows(org.id, "SELECT COUNT(*) AS n FROM events")).toEqual([{ n: 2000 }]);
+    expect(await rows(org.id, "SELECT kind, COUNT(*) AS n FROM events GROUP BY kind ORDER BY kind")).toEqual([
+      { kind: "session.started", n: 1 },
+      { kind: "tool.completed", n: 2000 },
+    ]);
   });
 
   it("takes the recorded Codex run as protobuf and reports what it dropped", async () => {
@@ -289,7 +316,8 @@ describe("POST /v1/otlp/v1/logs", () => {
     // partial_success { rejected_log_records: 21, error_message: "not stored: 21 unknown event" }
     const bytes = new Uint8Array(await response.arrayBuffer());
     expect(new TextDecoder().decode(bytes.subarray(6))).toBe("not stored: 21 unknown event");
-    const kinds = await rows(org.id, "SELECT kind, harness, billing_mode, repo FROM events ORDER BY at");
+    expect(await rows(org.id, "SELECT COUNT(*) AS n FROM events WHERE kind = 'session.started'")).toEqual([{ n: 1 }]);
+    const kinds = await rows(org.id, "SELECT kind, harness, billing_mode, repo FROM events WHERE kind != 'session.started' ORDER BY at");
     expect(kinds.map((row) => row.kind)).toEqual(["turn.usage", "prompt", "turn.usage", "approval.decided", "tool.completed", "tool.completed", "turn.usage"]);
     expect(kinds.every((row) => row.harness === "codex" && row.billing_mode === "subscription" && row.repo === "acme/api")).toBe(true);
   });
@@ -315,6 +343,11 @@ describe("the rollups", () => {
       const outcome = mapRecord(record, { keyRepo: "acme/api", now: Date.now() });
       return "mapped" in outcome ? [{ ...outcome.mapped.event, origin: "import", event_id: crypto.randomUUID() }] : [];
     });
+    // The importer sends a start for each session it finds, as OTLP ingest makes one.
+    const subject = { personId: org.admin.sub, teamIds: [], level: 4 as const, repositories: null };
+    const starts = await sessionStarts("device", subject, events as TelemetryEvent[]);
+    expect(starts.length).toBe(2);
+    events.push(...starts.map((start) => ({ ...start, origin: "import" as const, event_id: crypto.randomUUID() })));
     const device = await callJson("/v1/telemetry:ingest", {
       method: "POST",
       token: org.admin.token,
@@ -326,10 +359,29 @@ describe("the rollups", () => {
     const daily = async (personId: string) =>
       (await rows(org.id, `SELECT * FROM rollup_daily WHERE person_id = '${personId}' ORDER BY harness, model`)).map(({ person_id: _person, ...row }) => row);
     const mine = await daily(org.member.sub);
-    // gpt-6-luna, claude-haiku-4-5 and claude-opus-5-5.
-    expect(mine.length).toBe(3);
+    // gpt-6-luna, claude-haiku-4-5 and claude-opus-5-5, and each harness's session start (no model), as the importer's.
+    expect(mine.map((row) => `${row.harness}:${row.model}`)).toEqual(["claude:", "claude:claude-haiku-4-5", "claude:claude-opus-5-5", "codex:", "codex:gpt-6-luna"]);
     expect(mine).toEqual(await daily(org.admin.sub));
-    expect(mine.every((row) => (row.outside_turns as number) > 0)).toBe(true);
+    expect(mine.every((row) => row.outside_turns === row.turns)).toBe(true);
+    expect(mine.filter((row) => row.model !== "").every((row) => (row.turns as number) > 0)).toBe(true);
+    const sessions = await rows(org.id, `SELECT TOTAL(sessions) AS n FROM rollup_daily WHERE person_id = '${org.member.sub}'`);
+    expect(sessions).toEqual([{ n: 2 }]);
+  });
+
+  it("count each session once, started at its earliest event, however many requests name it", async () => {
+    const org = await organization();
+    await setLevel(org, 2);
+    const ci = await newKey(org, { label: "CI", identity: "ci:acme/web" });
+    const later = claude([{ name: "api_request", attributes: { "session.id": "s-1", model: "claude-haiku-4-5", input_tokens: 5n } }], {}, 2);
+    const earlier = claude([{ name: "api_request", attributes: { "session.id": "s-1", model: "claude-haiku-4-5", input_tokens: 6n } }], {}, 9);
+    const other = claude([{ name: "api_request", attributes: { "session.id": "s-2", model: "claude-haiku-4-5", input_tokens: 7n } }], {}, 4);
+    for (const request of [later, earlier, other]) expect((await sendJson(ci.token, request)).status).toBe(200);
+    expect(await rows(org.id, "SELECT session_id, origin FROM events WHERE kind = 'session.started' ORDER BY session_id")).toEqual([
+      { session_id: "s-1", origin: "otlp" },
+      { session_id: "s-2", origin: "otlp" },
+    ]);
+    expect(await rows(org.id, "SELECT TOTAL(sessions) AS sessions, TOTAL(turns) AS turns FROM rollup_daily")).toEqual([{ sessions: 2, turns: 3 }]);
+    expect(await env.DB.prepare("SELECT accepted_events FROM ingest_keys WHERE id = ?1").bind(ci.id).first()).toEqual({ accepted_events: 3 });
   });
 });
 

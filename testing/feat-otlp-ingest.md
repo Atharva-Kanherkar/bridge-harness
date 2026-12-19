@@ -261,3 +261,12 @@ Changes made during implementation, each covered by a test:
   personal values scrubbed.
 - **Codex websocket prewarm.** Codex sends a `response.completed` for its
   prewarm request (2 input tokens, 0 output), which counts as a turn.
+- **Session starts.** Exporters send no session start, so ingest adds one
+  `session.started` per session a request names, at its earliest event, with
+  an id from the key, the subject and the session (later requests are
+  duplicates). Without it OTLP sessions counted as 0 in Overview and People,
+  unlike imports. The key's accepted count still counts only records sent.
+- **No tokens is unpriced.** A turn whose token counts are all missing or
+  refused has no cost, never $0, even for a known model.
+- **Bearer scheme in any case.** The ingest endpoint takes `bearer` and
+  `BEARER`: people type the header into exporter settings by hand.
