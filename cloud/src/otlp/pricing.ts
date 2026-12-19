@@ -84,6 +84,8 @@ export function listCost(rate: ModelRate, tokens: Tokens): number {
  */
 export function turnCost(model: string | undefined, tokens: Tokens, reportedMicrousd: number | undefined): Cost | undefined {
   if (reportedMicrousd !== undefined) return { reported_microusd: reportedMicrousd, price_source: "provider_reported" };
+  // No count to price is an unknown cost, not a $0 one.
+  if (Object.keys(tokens).length === 0) return undefined;
   const rate = model === undefined ? null : lookupRate(model);
   if (rate === null) return undefined;
   return { estimated_microusd: listCost(rate, tokens), price_source: "model_priced" };

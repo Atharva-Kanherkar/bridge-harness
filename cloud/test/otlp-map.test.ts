@@ -171,6 +171,10 @@ describe("Claude Code", () => {
     expect(unknown.cost).toBeUndefined();
     const empty = eventOf(claude("api_request", { model: "claude-made-up-9" }));
     expect([empty.kind, empty.tokens, empty.cost]).toEqual(["turn.usage", undefined, undefined]);
+    // A known model with every count missing or refused is unknown too, never $0.
+    const refused = eventOf(claude("api_request", { model: "claude-haiku-4-5", input_tokens: -5n, output_tokens: "NaN" }));
+    expect([refused.tokens, refused.cost]).toEqual([undefined, undefined]);
+    expect(turnCost("claude-haiku-4-5", {}, undefined)).toBeUndefined();
   });
 
   it("drops a redacted prompt's text, and reads prompt_text when prompt is absent", () => {
