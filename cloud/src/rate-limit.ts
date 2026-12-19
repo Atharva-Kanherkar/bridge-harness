@@ -26,6 +26,12 @@ export const RATE_LIMITS = {
   RL_PUBLIC_MISS: { limit: 120, period: 60 },
   /** bridge-pages abuse reports, per IP and artifact. */
   RL_REPORT: { limit: 5, period: 60 },
+  /**
+   * bridge-pages' full private access check, per person: only when the
+   * reader has no valid ticket. Each check is several D1 queries, and one
+   * client dropping its ticket at 100 a second overloaded staging D1.
+   */
+  RL_PRIVATE_RECHECK: { limit: 120, period: 60 },
 } as const satisfies Record<string, { limit: number; period: 10 | 60 }>;
 
 export type RateLimitName = keyof typeof RATE_LIMITS;

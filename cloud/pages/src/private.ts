@@ -1,3 +1,4 @@
+import { recordEvent } from "../../src/artifact-events";
 import { ARTIFACT_ID, CONTENT_HASH } from "../../src/artifact-ids";
 import { acceptInvite, requestAccess, type ActingWith } from "../../src/artifact-share";
 import { INVITE_TOKEN } from "../../src/artifact-tokens";
@@ -18,6 +19,7 @@ import {
   type CommentScope,
 } from "../../src/page-comments";
 import { BODY_BYTES as STORAGE_BODY_BYTES, deleteStorage, readStorage, writeStorage, type StorageAnswer, type StorageCaller } from "../../src/page-storage";
+import { rateLimit } from "../../src/rate-limit";
 import { readJson } from "../../src/validate";
 import { readSession, sameOrigin, signInPath } from "./auth";
 import type { PagesEnv } from "./env";
@@ -194,6 +196,8 @@ export async function authorize(env: PagesEnv, request: Request, session: WebSes
 
 /** The full check on the primary, then a fresh ticket. Epochs are read before the role, so a change in between fails the next ticket check. */
 async function recheck(env: PagesEnv, session: WebSession, artifactId: string): Promise<Allowed | Refused> {
+  // Several D1 queries follow; a client that drops its ticket meets this first.
+  await rateLimit(env.RL_PRIVATE_RECHECK, "RL_PRIVATE_RECHECK", `person:${session.personId}`);
   const db = primary(env);
   const person = await db.prepare("SELECT authz_epoch FROM persons WHERE id = ?1").bind(session.personId).first<{ authz_epoch: number }>();
   if (!person || (await sessionRevoked(db, session.sid))) return { ok: false, reason: "signed_out", canRequest: false };
@@ -317,6 +321,8 @@ export async function privateRoute(request: Request, env: PagesEnv, url: URL, pa
     return page(env, request, url, 404, GENERIC_TITLE, { mode: verdict.reason, canRequest: verdict.canRequest, artifactId: verdict.canRequest ? artifactId : null }, clear);
   }
   let allowed: Allowed = verdict;
+  // A fresh ticket means the full D1 check ran; the ticket path skips it.
+  if (verdict.ticket !== null) recordEvent(env, "private_ticket_mint", { org: verdict.marker.orgId, status: 200 });
   const cookies = (headers: Headers) => ticketCookies(headers, artifactId, allowed.ticket, false);
   /**
    * Whether the reader may have this. A publish moves no epoch, so for up to
@@ -338,6 +344,7 @@ export async function privateRoute(request: Request, env: PagesEnv, url: URL, pa
       return page(env, request, url, 404, GENERIC_TITLE, { mode: "no_access", canRequest: false }, cookies);
     }
     const { marker } = allowed;
+    recordEvent(env, "private_view", { org: marker.orgId, status: 200 });
     return page(
       env,
       request,

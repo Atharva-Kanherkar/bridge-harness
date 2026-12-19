@@ -22,6 +22,7 @@ import type { Context } from "./routes";
 import { enqueuePurge, openPublicToken } from "./artifact-tokens";
 import { publicPolicy, type PublicPolicy } from "./policy";
 import { queryInt, readBody, readJson, strictObject, strictQuery } from "./validate";
+import { recordEvent } from "./artifact-events";
 import { currentUsage, ensureUsageRow, QuotaExceededError, releaseOwnerBytes, reserveOwnerBytes, resolveOwnerQuota } from "./quotas";
 
 /**
@@ -718,6 +719,7 @@ export async function putVersionHandler(ctx: Context): Promise<Response> {
       ),
     ]);
   }
+  if (recorded.created) recordEvent(ctx.env, "bundle_publish", { owner: artifact.owner_id, org: artifact.org_id, status: 201, bytesIn: bytes.byteLength });
   return json(recorded.created ? 201 : 200, { created: recorded.created, version: versionView(recorded.version, artifact) });
 }
 

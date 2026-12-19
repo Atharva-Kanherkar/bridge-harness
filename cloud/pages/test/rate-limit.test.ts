@@ -1,6 +1,8 @@
 /** A12 part 2: per-IP limits on bridge-pages, which only run when the cache missed. */
 import { env, exports } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { markerResponse } from "../src/private";
+import { SESSION_COOKIE, sign, type WebSession } from "../src/tickets";
 import { seedArtifact } from "./seed";
 
 const get = (path: string, ip = "203.0.113.7") => exports.default.fetch(new Request(`https://pages.test${path}`, { headers: { "cf-connecting-ip": ip } }));
@@ -44,5 +46,43 @@ describe("sign-in", () => {
     await expectLimited(await get("/auth/start?return_to=%2F", "2001:db8:1:2::9"));
     await expectLimited(await get("/auth/callback?code=x&state=y", "2001:db8:1:2::9"));
     expect(spy).toHaveBeenCalledWith({ key: "ip6:2001:db8:1:2" });
+  });
+});
+
+const nowS = () => Math.floor(Date.now() / 1000);
+
+async function sessionCookie(personId: string): Promise<string> {
+  const session: WebSession = { typ: "web_sess", personId, sid: `session_${personId.slice(-6)}`, email: `${personId}@example.org`, emailVerified: true, iat: nowS(), exp: nowS() + 3600 };
+  return `${SESSION_COOKIE}=${await sign(env, session)}`;
+}
+
+const withCookie = (path: string, cookie: string) => exports.default.fetch(new Request(`https://pages.test${path}`, { redirect: "manual", headers: { cookie, "cf-connecting-ip": "203.0.113.9" } }));
+
+describe("private rechecks", () => {
+  afterEach(() => {
+    delete (env as { SELF?: unknown }).SELF;
+  });
+
+  it("answers 429 on a page and a data route when the full check is past the per-person limit", async () => {
+    const seeded = await seedArtifact();
+    const cookie = await sessionCookie(seeded.personId);
+    const spy = vi.spyOn(env.RL_PRIVATE_RECHECK as RateLimit, "limit").mockResolvedValue({ success: false });
+    await expectLimited(await withCookie(`/a/${seeded.artifactId}`, cookie));
+    await expectLimited(await withCookie(`/a/${seeded.artifactId}/pointer`, cookie));
+    expect(spy).toHaveBeenCalledWith({ key: `person:${seeded.personId}` });
+  });
+
+  it("never asks the limiter while the reader's ticket holds", async () => {
+    const seeded = await seedArtifact();
+    // The markers as the `SELF` binding serves them (see private-auth.test.ts).
+    (env as { SELF?: unknown }).SELF = { fetch: (input: string) => markerResponse(env, new URL(input).pathname.split("/").slice(2)) };
+    const cookie = await sessionCookie(seeded.personId);
+    const first = await withCookie(`/a/${seeded.artifactId}/pointer`, cookie);
+    expect(first.status).toBe(200);
+    const ticket = first.headers.getSetCookie().find((c) => c.startsWith("bridge_at=") && c.includes(`Path=/a/${seeded.artifactId}`))?.split(";")[0] ?? "";
+    expect(ticket).not.toBe("");
+    const spy = vi.spyOn(env.RL_PRIVATE_RECHECK as RateLimit, "limit").mockResolvedValue({ success: false });
+    for (let i = 0; i < 3; i += 1) expect((await withCookie(`/a/${seeded.artifactId}/pointer`, `${cookie}; ${ticket}`)).status).toBe(200);
+    expect(spy).not.toHaveBeenCalled();
   });
 });

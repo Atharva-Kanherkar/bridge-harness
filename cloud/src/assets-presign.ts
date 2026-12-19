@@ -1,4 +1,5 @@
 import { AwsClient } from "aws4fetch";
+import { recordEvent } from "./artifact-events";
 import { iso, sha256Hex } from "./bytes";
 import type { Env } from "./env";
 import { badRequest, HttpError, json, notFound } from "./http";
@@ -251,6 +252,7 @@ export async function commitAssetHandler(ctx: Context): Promise<Response> {
     }
     throw new HttpError(409, "asset_upload_changed");
   }
+  recordEvent(ctx.env, "asset_commit", { owner: ownerId, org: access.page.org_id, status: 200, bytesIn: row.size_bytes });
   return json(200, { status: "committed" });
 }
 
