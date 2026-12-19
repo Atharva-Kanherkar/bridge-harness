@@ -94,7 +94,7 @@ import {
 } from "./workos";
 
 const iso = (ms: number) => new Date(ms).toISOString();
-const ORG_ADMIN_ROLES: readonly Role[] = ["org_owner", "org_admin"];
+export const ORG_ADMIN_ROLES: readonly Role[] = ["org_owner", "org_admin"];
 
 function storeFor(env: Env, ownerId: string) {
   return env.OWNER_STORE.get(env.OWNER_STORE.idFromName(ownerId));

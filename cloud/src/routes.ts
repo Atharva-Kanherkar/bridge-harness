@@ -83,6 +83,15 @@ import {
   updatePolicyHandler,
   updateTeamHandler,
 } from "./orgs";
+import {
+  listOrgArtifactsHandler,
+  listOrgReportsHandler,
+  orgClearTakedownHandler,
+  orgDeleteHandler,
+  orgTakedownHandler,
+  orgUnpublishHandler,
+  resolveOrgReportHandler,
+} from "./org-artifacts";
 import type { Env } from "./env";
 import type { ChangeResult, Page } from "./owner-store";
 import {
@@ -580,6 +589,55 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/telemetry:erase",
     device: "registered",
     handle: telemetryEraseHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/artifacts$/,
+    name: "/v1/organizations/:org_id/artifacts",
+    device: "registered",
+    handle: listOrgArtifactsHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/artifacts\/([^/]+)\/unpublish$/,
+    name: "/v1/organizations/:org_id/artifacts/:id/unpublish",
+    device: "registered",
+    handle: orgUnpublishHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/artifacts\/([^/]+)\/takedown$/,
+    name: "/v1/organizations/:org_id/artifacts/:id/takedown",
+    device: "registered",
+    handle: orgTakedownHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/artifacts\/([^/]+)\/takedown:clear$/,
+    name: "/v1/organizations/:org_id/artifacts/:id/takedown:clear",
+    device: "registered",
+    handle: orgClearTakedownHandler,
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/organizations\/([^/]+)\/artifacts\/([^/]+)$/,
+    name: "/v1/organizations/:org_id/artifacts/:id",
+    device: "registered",
+    handle: orgDeleteHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/artifact-reports$/,
+    name: "/v1/organizations/:org_id/artifact-reports",
+    device: "registered",
+    handle: listOrgReportsHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/artifact-reports\/([^/]+)\/resolve$/,
+    name: "/v1/organizations/:org_id/artifact-reports/:id/resolve",
+    device: "registered",
+    handle: resolveOrgReportHandler,
   },
   {
     method: "GET",

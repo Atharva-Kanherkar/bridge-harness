@@ -23,7 +23,10 @@ export async function takedownArtifact(
   const at = iso(now);
   const [updated] = await env.DB.batch([
     env.DB.prepare(
-      `UPDATE artifacts SET takedown_at = ?2, takedown_by = ?3, takedown_reason = ?4, grant_epoch = grant_epoch + 1, updated_at = ?2
+      // The public link goes too: clearing a takedown never brings it back (A11).
+      `UPDATE artifacts SET takedown_at = ?2, takedown_by = ?3, takedown_reason = ?4,
+         public_link_role = NULL, public_token_hash = NULL, public_token_ciphertext = NULL, public_token_created_at = NULL,
+         grant_epoch = grant_epoch + 1, updated_at = ?2
        WHERE id = ?1 AND deleted_at IS NULL AND takedown_at IS NULL`,
     ).bind(artifact.id, at, by.personId, reason),
     env.DB.prepare(

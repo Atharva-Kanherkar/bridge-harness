@@ -113,7 +113,7 @@ export async function loadGoverned(db: D1Database, artifactId: string): Promise<
   };
 }
 
-const artifactPrefix = (artifactId: string) => `artifacts/${artifactId}/`;
+export const artifactPrefix = (artifactId: string) => `artifacts/${artifactId}/`;
 const versionKey = (artifactId: string, hash: string) => `${artifactPrefix(artifactId)}versions/${hash}.json`;
 
 export async function getArtifact(db: D1Database, artifactId: string): Promise<ArtifactRow | null> {
@@ -426,7 +426,7 @@ export async function reread(env: Env, ctx: Context, artifactId: string): Promis
 // ---------------------------------------------------------------- bookkeeping
 
 /** D1 statements that release removed versions: image refs, bundle bytes, and delayed R2 cleanup. */
-function releaseStatements(db: D1Database, artifact: ArtifactRow, removed: RemovedVersion[], now: number): D1PreparedStatement[] {
+export function releaseStatements(db: D1Database, artifact: ArtifactRow, removed: RemovedVersion[], now: number): D1PreparedStatement[] {
   const at = iso(now);
   const statements: D1PreparedStatement[] = [];
   for (const version of removed) {
