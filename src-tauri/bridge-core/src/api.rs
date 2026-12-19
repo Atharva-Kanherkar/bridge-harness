@@ -12802,6 +12802,10 @@ pub fn reset_artifact_link(core: &Arc<BridgeCore>, params: &wire::ResetArtifactL
     crate::cloud_sync::artifacts::reset_link(core, params)
 }
 
+pub fn put_artifact_og_image(core: &Arc<BridgeCore>, params: &wire::PutArtifactOgImageParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::cloud_sync::artifacts::put_og_image(core, params)
+}
+
 pub fn revoke_artifact_invite(core: &Arc<BridgeCore>, params: &wire::RevokeArtifactInviteParams) -> crate::artifacts::Result<wire::Artifact> {
     crate::cloud_sync::artifacts::revoke_invite(core, params)
 }

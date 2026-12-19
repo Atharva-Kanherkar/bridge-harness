@@ -547,6 +547,7 @@ typed_methods![
     (DeleteArtifactVersion, DeleteArtifactVersionParams, UnitResult),
     (RestoreArtifactVersion, RestoreArtifactVersionParams, Artifact),
     (ResetArtifactLink, ResetArtifactLinkParams, Artifact),
+    (PutArtifactOgImage, PutArtifactOgImageParams, Artifact),
     (RevokeArtifactInvite, RevokeArtifactInviteParams, Artifact),
     (DecideArtifactAccessRequest, DecideArtifactAccessRequestParams, Artifact),
     (OpenArtifactLink, OpenArtifactLinkParams, OpenArtifactLinkResult),

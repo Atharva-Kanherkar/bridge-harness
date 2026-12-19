@@ -561,6 +561,16 @@ pub struct ResetArtifactLinkParams {
     pub artifact_id: String,
 }
 
+/// Set the public link's preview image (A10): a PNG card of at most 500 KB,
+/// shown when the link unfurls. Only while the public link is on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PutArtifactOgImageParams {
+    pub artifact_id: String,
+    /// Base64 PNG bytes.
+    pub png: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RevokeArtifactInviteParams {

@@ -748,6 +748,40 @@ pub fn reset_link_as(core: &Arc<BridgeCore>, params: &wire::ResetArtifactLinkPar
     Ok(artifact)
 }
 
+/// A link card image may be at most this many bytes (the cloud's own cap).
+pub const OG_IMAGE_MAX_BYTES: usize = 500 * 1024;
+
+/// The PNG a preview image must be, decoded and checked before upload.
+pub(crate) fn og_png(base64_png: &str) -> Result<Vec<u8>> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(base64_png.trim()).map_err(|_| invalid("The preview image is not base64."))?;
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err(invalid("The preview image must be a PNG."));
+    }
+    if bytes.len() > OG_IMAGE_MAX_BYTES {
+        return Err(invalid("The preview image is larger than 500 KB."));
+    }
+    Ok(bytes)
+}
+
+/// Set the public link's preview image (A10). Only while the link is on.
+pub fn put_og_image(core: &Arc<BridgeCore>, params: &wire::PutArtifactOgImageParams) -> Result<wire::Artifact> {
+    let bytes = og_png(&params.png)?;
+    let (config, auth) = open(core)?;
+    let mut cloud = session(core, &config, &auth)?;
+    let path = format!("/v1/artifacts/{}/og/{:x}", segment(&params.artifact_id)?, Sha256::digest(&bytes));
+    // The cloud reads the bytes and checks them itself; it ignores the content type.
+    let answer = cloud
+        .session
+        .call(|client, token, device| client.bytes_call(Method::PUT, &path, token, device, &[], bytes.clone()))
+        .map_err(call_error)?
+        .map_err(|refusal| match (refusal.status, refusal.code.as_str()) {
+            (409, "public_link_off") => invalid("Turn the public link on before adding its preview image."),
+            _ => refused(&refusal, 0),
+        })?;
+    parse(answer.get("artifact"))
+}
+
 /// An open email invite stops working.
 pub fn revoke_invite(core: &Arc<BridgeCore>, params: &wire::RevokeArtifactInviteParams) -> Result<wire::Artifact> {
     let (config, auth) = open(core)?;
@@ -799,6 +833,20 @@ pub fn delete(core: &Arc<BridgeCore>, params: &wire::DeleteArtifactParams) -> Re
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_preview_image_must_be_a_png_of_at_most_500_kb() {
+        use base64::Engine;
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend([0u8; 16]);
+        assert_eq!(super::og_png(&encode(&png)).unwrap(), png);
+        assert!(super::og_png("not base64!").unwrap_err().to_string().contains("base64"));
+        assert!(super::og_png(&encode(b"<svg onload=alert(1)>")).unwrap_err().to_string().contains("PNG"));
+        let mut big = b"\x89PNG\r\n\x1a\n".to_vec();
+        big.resize(super::OG_IMAGE_MAX_BYTES + 1, 0);
+        assert!(super::og_png(&encode(&big)).unwrap_err().to_string().contains("500 KB"));
+    }
+
     use super::*;
 
     #[test]

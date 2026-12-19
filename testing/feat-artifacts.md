@@ -1931,6 +1931,57 @@ MD, HTML and PDF; screenshots of the menu (dark, light) and the opened files.
    the export rejects with that message after the deadline, and nothing
    stays mounted.
 
+### A10 part 3 plan (locked before code)
+
+Part 3 is the optional preview image for public links.
+
+- **The card is drawn, not screenshotted.** The issue asked for the page's
+  first viewport. WKWebView taints a canvas that draws HTML through an SVG
+  `foreignObject`, so a DOM screenshot cannot become a PNG in Bridge without a
+  native snapshot. A link card is also read at thumbnail size, where a page's
+  body text is unreadable. Bridge draws the card with Canvas 2D instead:
+  1200x630, the page's published title and summary in the reading face, the
+  Bridge mark, light paper background. It uses the same title and summary the
+  card text already shows, so it reveals nothing new.
+- **Cloud.** `PUT /v1/artifacts/:id/og/:sha256` (registered device, sharing
+  authority as for `link:reset`): the public link must be on (409
+  `public_link_off`), the body is a PNG (magic bytes), at most 500 KB, and
+  hashes to `:sha256`. It is stored at `artifacts/<id>/og/<sha256>.png`,
+  `artifacts.og_image_hash` is set, the replaced image goes to `r2_gc_queue`
+  (kind `og`), and the artifact's purge tags are queued. The same hash again is
+  a no-op 200. Deleting the artifact queues its image too. Takedown blocks the
+  upload (403).
+- **Pages.** `GET /p/:token/og/:sha256.png` resolves the token like `/p`, then
+  answers the image only when `:sha256` is the row's `og_image_hash`
+  (otherwise the uniform 404), with `image/png`, `s-maxage=30`, the same cache
+  tags, `Cross-Origin-Resource-Policy: cross-origin`, `nosniff` and
+  `no-referrer`. A `/p/<token>` card points `og:image` at it when set, and at
+  `og-default.png` otherwise. `/a/` cards never change.
+- **Bridge.** `artifacts/put_artifact_og_image { artifactId, png }` (protocol
+  1.122, base64 PNG) uploads it. The share dialog and the publish panel call it
+  after a publish while the public link is on, and right after the link is
+  turned on. It is best effort: a failure is logged and never shown as a
+  publish error, and nothing waits on it. A headless or agent publish never
+  draws a card, so those links keep the fallback.
+
+### A10 part 3 test plan (locked before code)
+
+- `cloud/test/artifact-og.test.ts`: upload refused while the link is off,
+  for a non-PNG, over 500 KB, on a hash mismatch, under takedown, and for an
+  editor without sharing authority; accepted otherwise with `og_image_hash`
+  set; replacing queues the old key; the same hash is a no-op; delete queues it.
+- `cloud/pages/test/meta-embed.test.ts`: `og:image` names
+  `/p/<token>/og/<hash>.png` when set; the route serves the PNG with the
+  headers above; a wrong hash, an old token and an unpublished artifact give
+  404; `/a/` still shows the generic card.
+- Rust: `put_og_image` sends the bytes to the path and maps 409 to the link
+  message; the protocol gates as in part 2.
+- Frontend: `drawLinkCard` returns a 1200x630 PNG; the share dialog uploads
+  after turning the link on and swallows a failure.
+- Staging: publish, turn the link on, the `/p` card names the image, the
+  image route serves it with CORP, and a link reset still serves it under the
+  new token.
+
 ## A11: admin console and compliance (#1467)
 
 - An org admin lists (filters, keyset pages), unpublishes, takes down with a
