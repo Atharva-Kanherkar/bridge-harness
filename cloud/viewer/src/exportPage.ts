@@ -49,12 +49,13 @@ export async function articleHtml(article: HTMLElement, bundle: Bundle, fetcher:
   const sources = blockSources(bundle);
   for (const node of [...copy.querySelectorAll("script, iframe, object, embed, template, noscript")]) node.remove();
   for (const block of [...copy.querySelectorAll<HTMLElement>("[data-export-block]")]) {
+    // A running block or, on a site that runs none, its notice: both become the block's own frame.
     const html = sources.get(block.dataset.exportBlock ?? "");
+    block.removeAttribute("data-export-block");
+    if (html === undefined) continue;
     const holder = copy.ownerDocument.createElement("div");
-    if (html !== undefined) {
-      holder.innerHTML = sandboxFrame(html);
-      holder.firstElementChild?.setAttribute(FRAME_MARK, "");
-    }
+    holder.innerHTML = sandboxFrame(html);
+    holder.firstElementChild?.setAttribute(FRAME_MARK, "");
     block.replaceWith(...holder.childNodes);
   }
   for (const element of [copy, ...copy.querySelectorAll<HTMLElement>("*")]) {

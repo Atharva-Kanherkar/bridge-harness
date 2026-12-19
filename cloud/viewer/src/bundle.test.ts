@@ -26,8 +26,8 @@ describe("splitPieces", () => {
       { kind: "image", alt: "Chart", shortHash: "0123456789abcdef" },
       { kind: "database", blockId: "db-1", title: "Tasks & owners" },
       { kind: "page", artifactId: "art_ABCDEFGHIJKLMNOPQRSTUVWX", title: "Next steps" },
-      { kind: "notice", block: "html" },
-      { kind: "notice", block: "app" },
+      { kind: "notice", block: "html", blockId: "html-1" },
+      { kind: "notice", block: "app", blockId: "app-1" },
       { kind: "markdown", text: `${fence("mermaid", "graph TD; A-->B")}\n$$x^2$$` },
     ]);
   });
@@ -77,7 +77,11 @@ describe("isBundle", () => {
 describe("interactive blocks", () => {
   it("runs html and app blocks only when asked, and keeps an app fence that names no app as code", () => {
     const markdown = '```html id=calc\n<b></b>\n```\n\n```app\n{"app":"triage"}\n```\n\n```app\n{}\n```\n';
-    expect(splitPieces(markdown)).toEqual([{ kind: "notice", block: "html" }, { kind: "notice", block: "app" }, { kind: "notice", block: "app" }]);
+    expect(splitPieces(markdown)).toEqual([
+      { kind: "notice", block: "html", blockId: "calc" },
+      { kind: "notice", block: "app", blockId: "app-1" },
+      { kind: "notice", block: "app", blockId: "app-2" },
+    ]);
     const pieces = splitPieces(markdown, true);
     expect(pieces.slice(0, 2)).toEqual([{ kind: "html", blockId: "calc", html: "<b></b>" }, { kind: "app", blockId: "app-1", appId: "triage", snapshot: false }]);
     expect(pieces[2]).toMatchObject({ kind: "markdown" });

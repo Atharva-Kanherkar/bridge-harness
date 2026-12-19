@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import type { Bundle } from "./bundle";
 import { articleHtml, blockSources } from "./exportPage";
+import { Page } from "./Page";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -69,6 +74,29 @@ describe("articleHtml", () => {
     expect(images[0]?.hasAttribute("loading")).toBe(false);
     expect(out.textContent).toContain("Gone");
     expect(fetcher).toHaveBeenCalledWith("/p/pub_t/assets/abc", { credentials: "same-origin" });
+  });
+
+  it("turns the notices of a site that runs no blocks into the blocks' own frames", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => root.render(<Page bundle={page()} asset={(sha) => `/p/pub_t/assets/${sha}`} blocks={null} />));
+    const live = host.querySelector("article")!;
+    expect(live.querySelector("iframe")).toBeNull();
+    expect(live.textContent).toContain("This HTML block shows in Bridge only.");
+    const html = await articleHtml(live, page(), (async () => new Response(null, { status: 404 })) as unknown as typeof fetch);
+    act(() => root.unmount());
+    host.remove();
+    const out = document.createElement("div");
+    out.innerHTML = html;
+    const frames = [...out.querySelectorAll("iframe")];
+    expect(frames).toHaveLength(2);
+    expect(frames[0]?.getAttribute("srcdoc")).toContain('<p id="chart">chart</p>');
+    expect(frames[1]?.getAttribute("srcdoc")).toContain("<div>board view</div>");
+    expect(out.querySelector("details iframe")).toBe(frames[1]);
+    expect(out.textContent).not.toContain("shows in Bridge only");
+    expect(out.textContent).not.toContain("runs in Bridge");
+    expect(html).not.toContain("data-export-block");
   });
 
   it("leaves the page on screen untouched", async () => {

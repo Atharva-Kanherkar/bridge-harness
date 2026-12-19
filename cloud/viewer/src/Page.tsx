@@ -194,7 +194,7 @@ function Pieces({ pieces, bundle, asset, blocks }: { pieces: Piece[]; bundle: Bu
             );
           case "notice":
             return (
-              <div key={key} role="note" className="flex items-center gap-2 rounded-lg border border-dashed border-border px-3 py-2 text-ui text-muted-foreground">
+              <div key={key} role="note" data-export-block={piece.blockId} className="flex items-center gap-2 rounded-lg border border-dashed border-border px-3 py-2 text-ui text-muted-foreground">
                 <Code2 size={14} aria-hidden="true" />
                 {piece.block === "app" ? "This app runs in Bridge. Open the page in Bridge to use it." : "This HTML block shows in Bridge only."}
               </div>
