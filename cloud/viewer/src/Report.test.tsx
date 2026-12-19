@@ -1,0 +1,120 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "./App";
+import { readBoot } from "./boot";
+import { pageOf } from "./Report";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let host: HTMLDivElement;
+let root: Root;
+let rendered: { sitekey: string } | null;
+beforeEach(() => {
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  rendered = null;
+  window.history.replaceState(null, "", "/p/pub_token/report");
+  window.turnstile = {
+    render: (_box, options) => {
+      rendered = { sitekey: options.sitekey };
+      options.callback("turnstile-ok");
+      return "w1";
+    },
+    reset: vi.fn(),
+  };
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  vi.restoreAllMocks();
+  delete window.turnstile;
+});
+
+async function settle() {
+  for (let i = 0; i < 5; i += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+}
+
+async function pick(label: string) {
+  const radio = [...host.querySelectorAll("label")].find((node) => node.textContent === label)?.querySelector("[role=radio], button, span[data-slot=radio]") as HTMLElement | null;
+  await act(async () => radio?.click());
+}
+
+function boot(json: unknown) {
+  document.head.innerHTML = `<script type="application/json" id="bridge-boot">${JSON.stringify(json)}</script>`;
+  return readBoot();
+}
+
+describe("report", () => {
+  it("reads the report boot and refuses a malformed site key", () => {
+    expect(boot({ mode: "report", title: "Plan", siteKey: "0x4AAAAAAA_b-1" })).toEqual({ mode: "report", title: "Plan", siteKey: "0x4AAAAAAA_b-1" });
+    expect(boot({ mode: "report", title: "Plan", siteKey: "<script>" })).toEqual({ mode: "report", title: "Plan", siteKey: null });
+    expect(pageOf("/p/pub_x/report")).toBe("/p/pub_x");
+  });
+
+  it("links to the report page from a public page's footer, and not from a private one", async () => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    const page = { schema: 1, title: "Plan", markdown: "hello", features: [], databases: [], apps: [], images: [] };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify(page), { status: 200 }));
+    await act(async () => root.render(<App boot={{ mode: "public", title: "Plan", currentVersion: "a".repeat(64) }} />));
+    await settle();
+    const report = [...host.querySelectorAll("footer a")].find((link) => link.textContent === "Report");
+    expect(report?.getAttribute("href")).toBe("/p/pub_token/report");
+    window.history.replaceState(null, "", "/a/art_ABCDEFGHIJKLMNOPQRSTUVWX");
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () =>
+      root.render(
+        <App boot={{ mode: "private", artifactId: "art_ABCDEFGHIJKLMNOPQRSTUVWX", role: "viewer", title: "Plan", currentVersion: "a".repeat(64), version: "b".repeat(64), history: false }} />,
+      ),
+    );
+    await settle();
+    expect(host.querySelector("footer")?.textContent).toBe("Shared from Bridge");
+  });
+
+  it("sends reason, note and the Turnstile token, then thanks the reader", async () => {
+    const fetched = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response('{"ok":true}', { status: 202 }));
+    await act(async () => root.render(<App boot={{ mode: "report", title: "Launch plan", siteKey: "site-key" }} />));
+    await settle();
+    expect(rendered).toEqual({ sitekey: "site-key" });
+    expect(host.textContent).toContain("Report this page");
+    expect(host.textContent).toContain("Launch plan");
+    const send = [...host.querySelectorAll("button")].find((button) => button.textContent === "Send report") as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    await pick("Phishing or a scam");
+    const note = host.querySelector("textarea") as HTMLTextAreaElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+      setter?.call(note, "asks for a bank login");
+      note.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(send.disabled).toBe(false);
+    await act(async () => send.click());
+    await settle();
+    expect(fetched).toHaveBeenCalledOnce();
+    const [url, init] = fetched.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/p/pub_token/report");
+    expect(JSON.parse(String(init.body))).toEqual({ reason: "phishing", detail: "asks for a bank login", turnstile: "turnstile-ok" });
+    expect(host.textContent).toContain("Thanks for the report");
+    expect(host.querySelector("a")?.getAttribute("href")).toBe("/p/pub_token");
+  });
+
+  it("says when the bot check failed and resets the widget", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response('{"error":"turnstile_failed"}', { status: 403 }));
+    await act(async () => root.render(<App boot={{ mode: "report", title: "Plan", siteKey: "site-key" }} />));
+    await settle();
+    await pick("Something else");
+    const send = [...host.querySelectorAll("button")].find((button) => button.textContent === "Send report") as HTMLButtonElement;
+    await act(async () => send.click());
+    await settle();
+    expect(host.textContent).toContain("The bot check didn't pass");
+    expect(window.turnstile?.reset).toHaveBeenCalledWith("w1");
+  });
+
+  it("says reporting is unavailable without a site key", async () => {
+    await act(async () => root.render(<App boot={{ mode: "report", title: "Plan", siteKey: null }} />));
+    expect(host.textContent).toContain("Reporting isn't available here right now.");
+  });
+});

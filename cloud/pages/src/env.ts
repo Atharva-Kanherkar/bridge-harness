@@ -5,6 +5,12 @@ export interface PagesEnv {
   /** Edge rate limits (A12, `../../src/rate-limit.ts`). Unset, nothing is limited. */
   RL_AUTH?: RateLimit;
   RL_PUBLIC_MISS?: RateLimit;
+  RL_REPORT?: RateLimit;
+  /** Turnstile on the report page (A12). The site key is public; unset secret answers 503. */
+  TURNSTILE_SITE_KEY?: string;
+  TURNSTILE_SECRET_KEY?: string;
+  /** Keys the daily reporter IP hash; falls back to `VIEWER_TICKET_KEY`. */
+  REPORT_IP_SALT?: string;
   /** The same D1 database as `bridge-cloud`; every access read uses the primary. */
   DB: D1Database;
   /** Published bundles and image assets (`artifacts/<id>/versions/<hash>.json`, `owners/<id>/assets/<sha>`). */
