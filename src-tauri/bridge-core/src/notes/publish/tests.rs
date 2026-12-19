@@ -282,6 +282,30 @@ fn an_export_shows_the_page_as_a_publish_would_with_its_images() {
 }
 
 #[test]
+fn no_private_page_id_leaves_through_a_table_or_a_title() {
+    let (_dir, notes) = service();
+    let private = notes.create(CreatePage { title: Some("Draft".into()), ..Default::default() }, PERSON).unwrap().id;
+    let link = format!("[draft](bridge://p/{private})");
+    let db = notes.create(CreatePage { title: Some(format!("Plans {link}")), kind: Some("database".into()), ..Default::default() }, PERSON).unwrap().id;
+    let added = notes
+        .update_schema(&db, &[SchemaOp::Add(NewProperty { name: "See".into(), kind: "text".into(), options: vec![], relation: None, date_format: None })], PERSON)
+        .unwrap();
+    let column = added.added[0].0.clone();
+    let row = notes.create(CreatePage { title: Some(format!("Row {link}")), parent_id: Some(db.clone()), ..Default::default() }, PERSON).unwrap().id;
+    notes.set_values(&row, &[(column, Some(json!(format!("Read {link} first"))))], PERSON).unwrap();
+    let page = notes
+        .create(CreatePage { title: Some(format!("Launch bridge://p/{private}")), content: Some(format!("<database url=\"bridge://p/{db}\">Plans {link}</database>\n")), ..Default::default() }, PERSON)
+        .unwrap()
+        .id;
+    let export = export(&notes, &page, &none).unwrap();
+    assert!(!export.markdown.contains(&private), "{}", export.markdown);
+    assert!(!export.title.contains(&private), "{}", export.title);
+    assert!(export.markdown.contains("Read draft first"), "the cell keeps its words: {}", export.markdown);
+    let bundle = build(&notes, &page, &none).unwrap();
+    assert!(!String::from_utf8(bundle.bytes).unwrap().contains(&private), "a publish carries none either");
+}
+
+#[test]
 fn an_export_too_large_says_export_not_publish() {
     let (_dir, notes) = service();
     let page = notes.create(CreatePage { title: Some("Huge".into()), content: Some("x".repeat(MAX_BUNDLE_BYTES + 10)), ..Default::default() }, PERSON).unwrap().id;

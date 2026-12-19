@@ -85,12 +85,14 @@ pub fn build_with_shared(
     apps: Option<PublishApp<'_>>,
 ) -> Result<Bundle, BridgeError> {
     let page = notes.read(page_id)?;
-    let title = plain_title(page.note.title.as_deref().unwrap_or_default());
+    let title = plain_title(&scrub_words(page.note.title.as_deref().unwrap_or_default()));
     let (markdown, embeds) = scrub(&page.markdown, published_link);
     let mut databases = Vec::new();
     let mut truncated = Vec::new();
     for (index, embed) in embeds.iter().enumerate() {
-        let (database, cut) = database_view(notes, &format!("db-{}", index + 1), embed)?;
+        let (mut database, cut) = database_view(notes, &format!("db-{}", index + 1), embed)?;
+        // Cells, row titles, column names and the title are page text too.
+        scrub_strings(&mut database);
         if cut {
             truncated.push(embed.title.clone());
         }
@@ -467,6 +469,26 @@ pub fn scrub(markdown: &str, published_link: &dyn Fn(&str) -> Option<String>) ->
     let text = regex(&MD_LINK, r"\[([^\]]*)\]\(bridge://p/[^)\s]*\)").replace_all(&text, "$1");
     let text = regex(&BARE, r"bridge://p/[A-Za-z0-9_-]+").replace_all(&text, "");
     (text.into_owned(), embeds)
+}
+
+/// Text outside the page body (a title, a table cell) with every page link
+/// reduced to its words: no `bridge://p/` address survives.
+fn scrub_words(text: &str) -> String {
+    if text.contains("bridge://p/") {
+        scrub(text, &|_| None).0
+    } else {
+        text.to_owned()
+    }
+}
+
+/// [`scrub_words`] on every string inside `value`.
+fn scrub_strings(value: &mut Value) {
+    match value {
+        Value::String(text) if text.contains("bridge://p/") => *text = scrub_words(text),
+        Value::Array(items) => items.iter_mut().for_each(scrub_strings),
+        Value::Object(fields) => fields.values_mut().for_each(scrub_strings),
+        _ => {}
+    }
 }
 
 /// The block kinds a page uses, for a viewer to load only what it needs.
