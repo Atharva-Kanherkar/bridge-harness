@@ -25,6 +25,7 @@ import {
 } from "../projectTree";
 import { useResetOnChange } from "../useResetOnChange";
 import { NO_PROJECT_GROUP_KEY, visibleTreeKeys } from "./sidebarChats";
+import { NO_TREE_SELECTION, resolveTreeActiveTarget, resolveTreeRowHighlight, type RowHighlight, type TreeSelection } from "./sidebarSelection";
 
 // The rail's Project grouping: groups, then projects and plain folders, then
 // each project's checkouts, then chats. The shape comes from `projectTree.ts`;
@@ -121,7 +122,7 @@ function TreeRow({
   icon: Icon,
   count,
   folded,
-  active,
+  highlight,
   drop,
   onToggle,
   action,
@@ -137,7 +138,7 @@ function TreeRow({
   count: number;
   /** Null for a row with nothing under it: it cannot fold. */
   folded: boolean | null;
-  active: boolean;
+  highlight: RowHighlight;
   drop?: Where | null;
   onToggle: () => void;
   action?: ReactNode;
@@ -151,15 +152,22 @@ function TreeRow({
 }) {
   const foldable = folded !== null;
   const named = foldable ? (folded ? `Show ${label}` : `Hide ${label}`) : label;
+  const selected = highlight === "selected";
+  const ancestor = highlight === "ancestor" || drop === "into";
   return (
     <div
       data-tree-row={rowKey}
+      data-active={highlight === "none" ? undefined : highlight}
       data-tree-drop-into={drop === "into" ? "" : undefined}
       onDragOver={drag?.onOver}
       onDrop={drag?.onDrop}
       className={cn(
-        "group/treerow relative flex h-7 w-full items-center rounded-md pl-2 pr-1 text-left text-ui text-foreground/90 transition-colors",
-        active || drop === "into" ? "bg-accent font-medium text-foreground" : "hover:bg-accent/70 hover:text-foreground",
+        "group/treerow relative flex h-7 w-full items-center rounded-md pl-2 pr-1 text-left text-ui transition-colors",
+        selected
+          ? "bg-selection font-medium text-selection-foreground"
+          : ancestor
+            ? "bg-accent font-medium text-foreground"
+            : "text-foreground/90 hover:bg-accent/70 hover:text-foreground",
       )}
     >
       {(drop === "before" || drop === "after") && (
@@ -172,6 +180,7 @@ function TreeRow({
           role="treeitem"
           aria-level={level}
           aria-expanded={foldable ? !folded : undefined}
+          aria-current={selected ? "page" : undefined}
           aria-description={branch ? `Branch ${branch}` : undefined}
           data-tree-key={rowKey}
           data-tree-parent={parentKey}
@@ -191,10 +200,20 @@ function TreeRow({
             size={11}
             strokeWidth={2}
             aria-hidden="true"
-            className={cn("shrink-0 text-muted-foreground/60 transition-transform", !folded && "rotate-90", !foldable && "invisible")}
+            className={cn(
+              "shrink-0 transition-transform",
+              selected ? "text-selection-foreground/75" : ancestor ? "text-foreground/70" : "text-muted-foreground/60",
+              !folded && "rotate-90",
+              !foldable && "invisible",
+            )}
           />
-          <Icon size={13} strokeWidth={1.5} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-          <span className="min-w-0 truncate text-meta text-muted-foreground">{label}</span>
+          <Icon
+            size={13}
+            strokeWidth={1.5}
+            className={cn("shrink-0", selected ? "text-selection-foreground" : ancestor ? "text-foreground" : "text-muted-foreground")}
+            aria-hidden="true"
+          />
+          <span className={cn("min-w-0 truncate text-meta", selected ? "text-selection-foreground" : ancestor ? "text-foreground" : "text-muted-foreground")}>{label}</span>
         </RowButton>
       </Tip>
       {/* No width until the row is hovered or has keyboard focus, or its
@@ -237,7 +256,7 @@ export type SidebarProjectTreeProps = {
   filtering: boolean;
   /** The search, lower-cased and trimmed. */
   needle: string;
-  activeSessionId?: string;
+  selection?: TreeSelection;
   /** Rows can be dragged and moved with Option+Arrow (nothing is filtered). */
   movable: boolean;
   actions: ProjectTreeActions;
@@ -253,7 +272,7 @@ export function SidebarProjectTree({
   unknown,
   filtering,
   needle,
-  activeSessionId,
+  selection = NO_TREE_SELECTION,
   movable,
   actions,
   openDialog,
@@ -287,15 +306,14 @@ export function SidebarProjectTree({
     else toggleIn(setLocalFolds, key);
   };
 
-  // The workspace holding the open chat, and the rows above it: a folded one
-  // of those is filled, so the open chat can be found.
-  const activeKeys = useMemo(() => {
-    const holder = activeSessionId
-      ? [...chatsByWorkspace].find(([, chats]) => chats.some(chat => chat.id === activeSessionId))?.[0]
-      : undefined;
-    const own = holder ? itemKey({ kind: "workspace", id: holder }) : undefined;
-    return { own, path: new Set(own ? [own, ...ancestorsOf(tree, own).map(node => node.key)] : []) };
-  }, [activeSessionId, chatsByWorkspace, tree]);
+  // The deepest visible row representing the open chat or workspace draft:
+  // a workspace draft selects its own row (or a folded ancestor), while an
+  // existing chat selects its ChatRow (or a folded ancestor if hidden).
+  const activeTarget = useMemo(
+    () => resolveTreeActiveTarget(selection, tree, chatsByWorkspace),
+    [selection, tree, chatsByWorkspace],
+  );
+  const activeSessionId = selection.kind === "session" ? selection.sessionId : undefined;
   const looseActive = !!activeSessionId && loose.some(chat => chat.id === activeSessionId);
 
   const counts = useMemo(() => {
@@ -468,7 +486,7 @@ export function SidebarProjectTree({
           icon={iconFor(node)}
           count={counts.get(node.key) ?? 0}
           folded={folded}
-          active={!!folded && activeKeys.path.has(node.key)}
+          highlight={resolveTreeRowHighlight(activeTarget, node.key, folded)}
           drop={drop?.key === node.key ? drop.where : null}
           onToggle={() => toggle(node.key, node.item, node.collapsed)}
           drag={dragFor(node)}
@@ -507,7 +525,7 @@ export function SidebarProjectTree({
     const folded = isFolded(key);
     return (
       <div key={key} role="none" className="mb-2 flex flex-col gap-0.5">
-        <TreeRow rowKey={key} level={1} label={label} icon={icon} count={chats.length} folded={folded} active={folded && active} onToggle={() => toggle(key)} />
+        <TreeRow rowKey={key} level={1} label={label} icon={icon} count={chats.length} folded={folded} highlight={folded && active ? "ancestor" : "none"} onToggle={() => toggle(key)} />
         {!folded && (
           <div role="group" className="flex flex-col gap-0.5 pl-4.75">
             {renderChats(key, chats, 2, key)}

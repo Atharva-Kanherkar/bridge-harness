@@ -11,6 +11,9 @@ import type { ArrangeChatsParams, ArrangeProjectsParams, ChatSearchHit, CreatePr
 import { EMPTY_PROJECT_LAYOUT } from "../projectLayoutRules";
 import { buildProjectTree, placeNames } from "../projectTree";
 import { ProjectTreeDialogs, SidebarProjectTree, type ProjectTreeActions, type TreeDialog } from "./SidebarProjectTree";
+import { NO_SIDEBAR_SELECTION, treeSelectionFrom, type SidebarSelection } from "./sidebarSelection";
+
+export type { SidebarSelection };
 import { SidebarTrailButton } from "./trails/SidebarTrailButton";
 import { trailsBySession } from "../trails";
 import { PullRequestGlyph, type SidebarPullRequests } from "./ChatPullRequests";
@@ -714,8 +717,8 @@ export type BridgeSidebarProps = {
   onRenameProjectGroup?: (id: string, name: string) => void;
   /** Delete a group; what was in it takes its place. */
   onDeleteProjectGroup?: (id: string) => void;
-  activeSessionId?: string;
-  settingsActive: boolean;
+  /** The single place the main canvas is showing beside this rail. */
+  selection?: SidebarSelection;
   accountName: string;
   newChatBusy?: boolean;
   /** Drawer state below the sm breakpoint, where the rail is off-canvas. */
@@ -725,8 +728,6 @@ export type BridgeSidebarProps = {
   /** Opens a new incognito chat draft (erased when the chat ends), or leaves
    *  the one already open. */
   onOpenIncognitoChat?: () => void;
-  /** The open draft is incognito, so its button shows pressed. */
-  incognitoDraftOpen?: boolean;
   /** The "+" on a project, folder or checkout row, grouped-by-project only —
    * skips the picker step since the row already names the workspace (a
    * project's: its main checkout). */
@@ -747,8 +748,6 @@ export type BridgeSidebarProps = {
   /** An app screen, not a chat, is beside the sidebar: the Apps row and the
    *  pins wear the app glyphs and 4px rows. In a chat they keep their icons. */
   appChrome?: boolean;
-  /** The app on screen, so its pin reads as current. */
-  activeApp?: AppKey | null;
   onOpenApp: (key: AppKey) => void;
   /** Absent when the host cannot unpin: the pinned rows then show no Unpin. */
   onUnpinApp?: (key: AppKey) => void;
@@ -818,15 +817,13 @@ export function BridgeSidebar({
   onCreateProjectGroup,
   onRenameProjectGroup,
   onDeleteProjectGroup,
-  activeSessionId,
-  settingsActive,
+  selection = NO_SIDEBAR_SELECTION,
   accountName,
   newChatBusy = false,
   mobileOpen = false,
   onCloseMobile,
   onOpenNewChat,
   onOpenIncognitoChat,
-  incognitoDraftOpen = false,
   onNewChatInProject,
   onArchiveProject,
   onArchiveRepository,
@@ -835,7 +832,6 @@ export function BridgeSidebar({
   appsBadge,
   pinnedApps = [],
   appChrome = false,
-  activeApp,
   onOpenApp,
   onUnpinApp,
   railTrailing,
@@ -861,6 +857,11 @@ export function BridgeSidebar({
   onBack,
   onForward,
 }: BridgeSidebarProps) {
+  const activeSessionId = selection.kind === "session" ? selection.sessionId : undefined;
+  const activeApp = selection.kind === "app" ? selection.app : null;
+  const settingsActive = selection.kind === "settings";
+  const incognitoDraftOpen = selection.kind === "incognito-draft";
+  const treeSelection = useMemo(() => treeSelectionFrom(selection), [selection]);
   const [width, setWidth] = useState(readWidth);
   const [internalCollapsed, setInternalCollapsed] = useState(() => localStorage.getItem(COLLAPSED_KEY) === "1");
   const collapsed = collapsedProp ?? internalCollapsed;
@@ -1636,7 +1637,7 @@ export function BridgeSidebar({
               unknown={treeChats.unknown}
               filtering={filtering}
               needle={needle}
-              activeSessionId={activeSessionId}
+              selection={treeSelection}
               movable={!filtering}
               actions={treeActions}
               openDialog={setTreeDialog}

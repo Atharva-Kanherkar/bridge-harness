@@ -47,6 +47,7 @@ import { addSession, upsertSession } from "./sessionState";
 import { AgentConversation } from "./components/AgentConversation";
 import { appendContinuation, continuesInComposer } from "./components/InterruptedMarker";
 import { BridgeSidebar } from "./components/BridgeSidebar";
+import { deriveSidebarSelection } from "./components/sidebarSelection";
 import { HealthWarnings } from "./components/HealthWarnings";
 import { DaemonConnectionBanner } from "./components/DaemonConnectionBanner";
 import { ComposerContextStrip } from "./components/ComposerContextStrip";
@@ -4527,6 +4528,15 @@ function AppContent() {
     onDismiss: () => setSearchReturn(undefined),
   } : undefined;
 
+  const sidebarSelection = deriveSidebarSelection({
+    view,
+    paradigm,
+    activeApp,
+    sessionId: session?.id,
+    incognitoDraft: !session && !!newChatDraft?.incognito,
+    draftWorkspaceId: resolvedWelcomeWorkspaceId,
+  });
+
   const sidebar = (
     <BridgeSidebar
       mobileOpen={navOpen}
@@ -4551,13 +4561,11 @@ function AppContent() {
       onCreateProjectGroup={createSidebarProjectGroup}
       onRenameProjectGroup={renameSidebarProjectGroup}
       onDeleteProjectGroup={deleteSidebarProjectGroup}
-      activeSessionId={session?.id}
-      settingsActive={view === "settings"}
+      selection={sidebarSelection}
       accountName={localAccountName(health.database, workspace?.path)}
       newChatBusy={busy}
       onOpenNewChat={() => void startChatInCurrentRepo()}
       onOpenIncognitoChat={openIncognitoChat}
-      incognitoDraftOpen={!session && !!newChatDraft?.incognito}
       onNewChatInProject={workspaceId => void startChatInWorkspace(workspaceId)}
       onArchiveProject={workspaceId => void archiveProject(workspaceId)}
       onArchiveRepository={projectId => void archiveRepository(projectId)}
@@ -4566,7 +4574,6 @@ function AppContent() {
       appsBadge={appsBadge(appBadges)}
       pinnedApps={pinEntries.map(app => ({ app, badge: isAppId(app.key) ? badgeText(appBadges[app.key]) : undefined }))}
       appChrome={!(view === "workspace" && paradigm !== "grid")}
-      activeApp={activeApp}
       onOpenApp={openApp}
       onUnpinApp={id => void setPinned(id, false).then(result => { if (!result.ok) setError(result.message); })}
       railTrailing={usageDot}
