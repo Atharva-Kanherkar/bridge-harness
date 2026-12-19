@@ -6,6 +6,11 @@
 // protocol over stdin/stdout. Never opens a microphone, network connection,
 // credential store, or log file. Killing the process releases all allocations.
 
+// -std=c11 hides POSIX on glibc; clock_gettime and CLOCK_MONOTONIC need this.
+#if defined(__linux__) && !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE 1
+#endif
+
 #include <dlfcn.h>
 #include <errno.h>
 #include <stdbool.h>
