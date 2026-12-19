@@ -1897,6 +1897,40 @@ Part 2 of A10 is export from Bridge Notes. The preview image moves to part 3
 **Live:** the real app (release-ish dev bundle) exports the A2 fixture page as
 MD, HTML and PDF; screenshots of the menu (dark, light) and the opened files.
 
+### A10 part 2 review amendments (PR #1622 review, locked before the fixes)
+
+1. **No private page id leaves through tables or titles.** The link policy
+   that scrubs the page body also covers every string in an embedded
+   database (cells, row titles, column names, the database title) and the
+   page title. Links there become their words. Test: a visible text cell
+   `[draft](bridge://p/<private>)`, a database title and a page title
+   naming the private id. The export's Markdown and title contain the words
+   and never the id.
+2. **Markdown exports carry their images.** Image lines outside code fences
+   become `data:` URIs of the exported bytes, so the file opens anywhere.
+   A file over the 50 MiB cap throws `ExportTooLarge` before saving. Test:
+   `![chart](assets/<hash>.png)` exports as `![chart](data:image/png;base64,...)`,
+   the same line inside a fence stays unchanged, and an unknown hash keeps
+   its reference.
+3. **Repeated images are counted before the page is drawn.** Before
+   mounting, the HTML export walks the pieces (toggles included) and charges
+   each image occurrence's encoded size. Over the cap it throws
+   `ExportTooLarge` and mounts nothing. Test: one image referenced 100
+   times, with a size that fits once but not 100 times, throws, and nothing
+   was mounted.
+4. **A failed save never destroys the file it replaces.** The shell writes
+   to a temporary file in the destination folder, syncs it, then renames it
+   over the target. If the write fails, the temporary file is removed and
+   the old file is untouched. Test (Rust): a write step that fails halfway
+   leaves the existing target's bytes intact and no temporary file behind.
+   A successful write replaces the file.
+5. **A drawing that never finishes fails the export.** If anything is still
+   `aria-busy` after the settle deadline, the export throws a retryable
+   message ("A drawing on this page took too long to draw. Try exporting
+   again."). Test: with fake timers and a drawing module that never loads,
+   the export rejects with that message after the deadline, and nothing
+   stays mounted.
+
 ## A11: admin console and compliance (#1467)
 
 - An org admin lists (filters, keyset pages), unpublishes, takes down with a
