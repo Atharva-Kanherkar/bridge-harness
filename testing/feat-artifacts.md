@@ -2128,6 +2128,54 @@ Part 3 is the optional preview image for public links.
   report on the artifact; a report from another org gives 404.
 - An artifact of another organization gives 404 on every mutation.
 
+### A11 part 2 plan (locked before code)
+
+Amendment to the split: the takedown banner in Bridge's Share dialog already
+shipped with A3 (`ShareDialog.tsx`), and the retention keys do not exist until
+part 3, so the retention fields in Policy move to part 3. Part 2 is the console
+screen only.
+
+- A new console screen `artifacts` ("Artifacts"), for org owners and admins
+  only (`admin: true`), with two tabs (`AppTabs`): **Pages** and **Reports**.
+- **Pages tab**: the part 1 catalog.
+  - Filters: visibility (any, private, shared, organization, public), public
+    link (any, on, off), takedown (any, taken down, not taken down), and a
+    title search that sends `q` after the person stops typing (300 ms).
+  - Table: title, owner name, visibility, link, last published (UTC), and a
+    "Taken down" badge with the reason when one is active.
+  - Per row: Unpublish, Take down (a dialog with a required reason, 1 to 500
+    characters), Clear takedown (only when taken down), Delete (a confirm
+    dialog). After an action the first page loads again.
+  - "Load more" follows `next_after`. An answer for older filters is dropped.
+- **Reports tab**: status (open, dismissed, actioned), newest first.
+  - Table: when (UTC), page title, reason, detail, how many open reports the
+    page has.
+  - Open reports get Dismiss and Take down (the same reason dialog). Closed
+    ones show who resolved them and when.
+- New API client methods: `orgArtifacts`, `orgArtifactAction`
+  (unpublish, takedown, clear, delete), `orgReports`, `resolveOrgReport`.
+- New error words for `already_taken_down` and `not_taken_down`.
+- The audit labels for these actions already exist.
+
+### A11 part 2 test plan (locked before code)
+
+- The nav shows Artifacts to org owners and admins, not to members or team
+  admins.
+- Pages: rows render title, owner, visibility, link and a takedown reason;
+  each filter sends its query parameter; typing in search sends one `q`
+  after the pause; "Load more" appends with `after`; an older answer arriving
+  late is dropped.
+- Take down: the confirm button stays disabled until a reason is typed; the
+  POST carries the trimmed reason; the list loads again afterwards. A 409
+  shows the "already taken down" words.
+- Clear shows only on a taken-down row; Unpublish and Delete send their
+  requests after their confirm dialogs.
+- Reports: the status select sends `status`; Dismiss sends
+  `{ action: "dismiss" }`; Take down sends `{ action: "takedown", reason }`;
+  closed reports show no actions.
+- Screenshots of both tabs and the take-down dialog, dark and light, from the
+  console e2e against the a12 preview with a throwaway org.
+
 ## A12: quotas, abuse, cost (#1468)
 
 - Parallel uploads or publishes at `max_artifacts`, `max_total_bytes` or the
