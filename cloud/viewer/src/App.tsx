@@ -78,7 +78,8 @@ export function ExportMenu({ bundle, article }: { bundle: Bundle; article: () =>
         <Download aria-hidden="true" />
         Export
       </Button>
-      <MenuPanel controller={menu} label="Export">
+      {/* The panel portals into <body>, outside the print:hidden row: it hides itself. */}
+      <MenuPanel controller={menu} label="Export" className="print:hidden">
         <MenuItem label="Markdown" leading={<FileText size={14} aria-hidden="true" />} onClick={pick(() => exportAsMarkdown(bundle))} />
         <MenuItem label="HTML" leading={<FileCode2 size={14} aria-hidden="true" />} onClick={pick(() => void html())} />
         <MenuItem label="PDF" leading={<Printer size={14} aria-hidden="true" />} onClick={pick(exportAsPdf)} />

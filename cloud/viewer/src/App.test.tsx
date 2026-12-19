@@ -447,6 +447,31 @@ describe("comments on a shared page", () => {
     expect(posts).toEqual([{ url: `/api/a/${ART}/comments`, body: { body: "Too soon?", anchor: { exact: "Friday", prefix: "We ship on ", suffix: " after the docs land. Another li", start_utf16: 11, end_utf16: 17, version_hash: HASH } } }]);
   });
 
+  it("prints the page only: the Export menu, Comments and the quote popover hide", async () => {
+    window.history.replaceState(null, "", `/a/${ART}`);
+    serve(list("commenter", [thread("c1")]));
+    await render(reading("commenter"));
+    await press("Export");
+    const panel = document.body.querySelector('[role="menu"]');
+    expect(panel?.closest(".print\\:hidden")).not.toBeNull();
+    expect(host.contains(panel)).toBe(false);
+    await press("Comments");
+    expect(button("Comments")?.closest(".print\\:hidden")).not.toBeNull();
+    expect(host.querySelector("aside[aria-label='Comments']")?.closest(".print\\:hidden")).not.toBeNull();
+    const strong = host.querySelector("article strong")!.firstChild!;
+    const range = document.createRange();
+    range.setStart(strong, 3);
+    range.setEnd(strong, 9);
+    Range.prototype.getBoundingClientRect ??= () => new DOMRect(0, 0, 0, 0);
+    await act(async () => {
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    const quote = host.querySelector("article")!.closest("[class~='relative']")!.querySelector(":scope > [data-comment-skip]");
+    expect(quote?.classList.contains("print:hidden")).toBe(true);
+  });
+
   it("an editor sends a thread to the agent and resolves it; a request waiting on the owner says so", async () => {
     window.history.replaceState(null, "", `/a/${ART}`);
     const { posts } = serve(list("editor", [
