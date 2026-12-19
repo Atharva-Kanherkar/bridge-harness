@@ -126,7 +126,7 @@ export function peopleColumns(harnesses: Harnesses, orgId: string): PeopleColumn
       cell: (row) => (
         <div className="flex min-w-40 flex-col">
           <span className="flex items-center gap-2">
-            <AppLink href={`/${orgId}/people/${encodeURIComponent(row.person_id)}`} className="font-medium">
+            <AppLink href={`/${orgId}/people/${encodeURIComponent(row.person_id)}`} className="font-medium wrap-anywhere">
               {personLabel(row)}
             </AppLink>
             {row.service ? (

@@ -242,14 +242,14 @@ export function IngestKeysScreen({ api, org }: ScreenProps) {
                 <tr key={key.id} data-key-id={key.id}>
                   <td className="px-4 py-2">
                     <div className="flex flex-col">
-                      <span className="flex items-center gap-2 font-medium">
+                      <span className="flex items-center gap-2 font-medium wrap-anywhere">
                         {key.label}
                         {key.revoked_at ? <Badge variant="muted">Revoked</Badge> : null}
                       </span>
                       {key.repo ? <span className="text-meta text-muted-foreground">{key.repo}</span> : null}
                     </div>
                   </td>
-                  <td className="px-4 py-2 text-muted-foreground">{key.identity ?? "By email"}</td>
+                  <td className="px-4 py-2 text-muted-foreground wrap-anywhere">{key.identity ?? "By email"}</td>
                   <td className="whitespace-nowrap px-4 py-2 text-muted-foreground">
                     {day(key.created_at)}
                     {key.created_by_name ? ` by ${key.created_by_name}` : ""}
