@@ -21,6 +21,7 @@ import {
   patchArtifactHandler,
   putGrantHandler,
   requestAccessHandler,
+  putOgImageHandler,
   resetLinkHandler,
   revokeInviteHandler,
   shareHandler,
@@ -1378,6 +1379,13 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/artifacts/:artifact_id/link:reset",
     device: "registered",
     handle: resetLinkHandler,
+  },
+  {
+    method: "PUT",
+    pattern: /^\/v1\/artifacts\/([^/]+)\/og\/([^/]+)$/,
+    name: "/v1/artifacts/:artifact_id/og/:sha256",
+    device: "registered",
+    handle: putOgImageHandler,
   },
   {
     method: "PUT",

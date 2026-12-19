@@ -18,7 +18,7 @@ describe("public links", () => {
     expect(h["x-content-type-options"]).toBe("nosniff");
     expect(h["content-security-policy"]).toContain("script-src 'self'");
     expect(h["content-security-policy"]).toContain("frame-ancestors 'none'");
-    expect(h.etag).toMatch(new RegExp(`^"p-${seeded.version}-[0-9a-f]{12}"$`));
+    expect(h.etag).toMatch(new RegExp(`^"p-${seeded.version}-[0-9a-f]{12}-og0"$`));
     expect(response.headers.has("set-cookie")).toBe(false);
     const html = await response.text();
     expect(html).toContain("<title>Launch plan</title>");

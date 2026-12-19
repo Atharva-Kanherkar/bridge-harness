@@ -186,3 +186,50 @@ describe("frame headers", () => {
     }
   });
 });
+
+async function withImage() {
+  const seeded = await seedArtifact({ title: "Launch plan", summary: "What ships in Q1" });
+  const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+  const sha = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  await env.PAGES_BUCKET.put(`artifacts/${seeded.artifactId}/og/${sha}.png`, bytes);
+  await env.DB.prepare("UPDATE artifacts SET og_image_hash = ?2 WHERE id = ?1").bind(seeded.artifactId, sha).run();
+  return { seeded, sha, bytes };
+}
+
+describe("the captured preview image (A10 part 3)", () => {
+  it("names the link's own image in the card, and keeps /a/ generic", async () => {
+    const { seeded, sha } = await withImage();
+    const meta = metaOf(await (await get(`/p/${seeded.token}`)).text());
+    expect(meta["og:image"]).toBe(`${ORIGIN}/p/${seeded.token}/og/${sha}.png`);
+    expect(meta["twitter:image"]).toBe(`${ORIGIN}/p/${seeded.token}/og/${sha}.png`);
+    const cookie = await sessionFor(seeded.personId);
+    const generic = metaOf(await (await get(`/a/${seeded.artifactId}`, { headers: { cookie } })).text());
+    expect(generic["og:image"]).toBe(`${ORIGIN}/og-default.png`);
+  });
+
+  it("serves the image to any origin's unfurler, and only the current one", async () => {
+    const { seeded, sha, bytes } = await withImage();
+    const response = await get(`/p/${seeded.token}/og/${sha}.png`);
+    expect(response.status).toBe(200);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
+    expect(response.headers.get("content-type")).toBe("image/png");
+    expect(response.headers.get("cross-origin-resource-policy")).toBe("cross-origin");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(response.headers.get("cache-control")).toContain("s-maxage=30");
+    expect(response.headers.get("cache-tag")).toContain(`a:${seeded.artifactId}`);
+    expect((await get(`/p/${seeded.token}/og/${"0".repeat(64)}.png`)).status).toBe(404);
+    expect((await get(`/p/${seeded.token}/og/${sha}`)).status).toBe(404);
+    expect((await get(`/p/pub_${"y".repeat(43)}/og/${sha}.png`)).status).toBe(404);
+    await env.DB.prepare("UPDATE artifacts SET public_link_role = NULL, public_token_hash = NULL, public_token_ciphertext = NULL WHERE id = ?1").bind(seeded.artifactId).run();
+    expect((await get(`/p/${seeded.token}/og/${sha}.png`)).status).toBe(404);
+  });
+
+  it("changes the page's ETag when the image changes", async () => {
+    const seeded = await seedArtifact();
+    const before = (await get(`/p/${seeded.token}`)).headers.get("etag");
+    await env.DB.prepare("UPDATE artifacts SET og_image_hash = ?2 WHERE id = ?1").bind(seeded.artifactId, "a".repeat(64)).run();
+    const after = (await get(`/p/${seeded.token}`)).headers.get("etag");
+    expect(after).not.toBe(before);
+  });
+});
