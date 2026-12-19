@@ -576,10 +576,16 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `workspaces/workspace_source_control` and `workspaces/workspace_file_diff`.
 /// Additive: a 1.121 client still pairs and never calls them; a 1.121 daemon
 /// refuses a 1.122 client.
+/// **1.123 adds a public link's preview image** (artifacts A10):
+/// `artifacts/put_artifact_og_image`. Additive: a 1.122 client still pairs and
+/// never calls it; a 1.122 daemon refuses a 1.123 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: SOURCE_CONTROL_MINOR,
+    minor: OG_IMAGE_MINOR,
 };
+
+/// The minor that added a public link's preview image.
+pub const OG_IMAGE_MINOR: u32 = 123;
 
 /// The minor that added the branch-aware source control reads.
 pub const SOURCE_CONTROL_MINOR: u32 = 122;
@@ -2099,12 +2105,22 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: EXPORT_PAGE_MINOR };
         let reads = ProtocolVersion { major: 1, minor: SOURCE_CONTROL_MINOR };
         assert_eq!(SOURCE_CONTROL_MINOR, EXPORT_PAGE_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, reads);
         assert!(reads.accepts(before), "a 1.121 client never calls the source control reads");
         assert!(!before.accepts(reads), "a 1.122 client calls workspaces/workspace_source_control");
         for method in ["workspaces/workspace_source_control", "workspaces/workspace_file_diff"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
+    }
+
+    #[test]
+    fn og_image_is_additive_over_1_122() {
+        let before = ProtocolVersion { major: 1, minor: SOURCE_CONTROL_MINOR };
+        let og = ProtocolVersion { major: 1, minor: OG_IMAGE_MINOR };
+        assert_eq!(OG_IMAGE_MINOR, SOURCE_CONTROL_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, og);
+        assert!(og.accepts(before), "a 1.122 client never calls artifacts/put_artifact_og_image");
+        assert!(!before.accepts(og), "a 1.123 client calls artifacts/put_artifact_og_image");
+        assert!(MethodName::parse("artifacts/put_artifact_og_image").is_some());
     }
 
     #[test]

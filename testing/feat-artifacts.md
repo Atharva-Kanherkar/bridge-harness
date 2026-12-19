@@ -1958,7 +1958,7 @@ Part 3 is the optional preview image for public links.
   `no-referrer`. A `/p/<token>` card points `og:image` at it when set, and at
   `og-default.png` otherwise. `/a/` cards never change.
 - **Bridge.** `artifacts/put_artifact_og_image { artifactId, png }` (protocol
-  1.122, base64 PNG) uploads it. The share dialog and the publish panel call it
+  1.123, base64 PNG) uploads it. The share dialog and the publish panel call it
   after a publish while the public link is on, and right after the link is
   turned on. It is best effort: a failure is logged and never shown as a
   publish error, and nothing waits on it. A headless or agent publish never
