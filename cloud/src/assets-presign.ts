@@ -4,6 +4,7 @@ import type { Env } from "./env";
 import { badRequest, HttpError, json, notFound } from "./http";
 import { atLeast, enforceNotesPolicy, pageAccess, primary } from "./page-access";
 import { parsePageId } from "./pages";
+import { rateLimit } from "./rate-limit";
 import { currentUsage, ensureUsageRow, type OwnerQuota, QuotaExceededError, resolveOwnerQuota } from "./quotas";
 import type { Context } from "./routes";
 import { readJson, strictObject } from "./validate";
@@ -127,6 +128,7 @@ export async function presignAssetHandler(ctx: Context): Promise<Response> {
   const db = primary(ctx.env);
   await enforceNotesPolicy(db, access);
   const ownerId = access.page.owner_id;
+  await rateLimit(ctx.env.RL_PRESIGN, "RL_PRESIGN", `owner:${ownerId}`);
   const existing = await db
     .prepare("SELECT status, size_bytes, mime FROM owner_assets WHERE owner_id = ? AND sha256 = ?")
     .bind(ownerId, input.sha256)

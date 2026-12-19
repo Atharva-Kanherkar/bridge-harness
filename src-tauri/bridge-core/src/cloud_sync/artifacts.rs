@@ -68,6 +68,16 @@ pub(super) fn image_error(error: CallError) -> ArtifactError {
     }
 }
 
+/// The edge limits (A12) answer with a one-minute `Retry-After`; the hourly
+/// invite cap answers without one.
+fn rate_limited(refusal: &Refusal) -> ArtifactError {
+    if refusal.retry_after.is_some_and(|wait| wait.as_secs() <= 60) {
+        invalid("Too many changes to shared pages in a short time. Wait a minute and try again.")
+    } else {
+        invalid("Too many invites or requests in the last hour. Try again later.")
+    }
+}
+
 /// A refused request in the protocol's terms. `current_rev` is what a
 /// conflict reports as the artifact's revision.
 pub(crate) fn refused(refusal: &Refusal, current_rev: u64) -> ArtifactError {
@@ -82,7 +92,7 @@ pub(crate) fn refused(refusal: &Refusal, current_rev: u64) -> ArtifactError {
         (409, "artifact_changed") => invalid("This page's sharing changed while you were editing it, so nothing was changed. Look again and retry."),
         (409, "share_limit") => invalid("This page has as many people and open invites as it can hold. Remove some first."),
         (402 | 429, "quota_exceeded") => quota_refused(refusal),
-        (429, "rate_limited") => invalid("Too many invites or requests in the last hour. Try again later."),
+        (429, "rate_limited") => rate_limited(refusal),
         (503, "artifacts_unavailable") => invalid("This Bridge Cloud cannot make share links yet."),
         (400, code) => invalid(format!("Bridge Cloud did not accept this change ({code}).")),
         (404, _) => invalid("Bridge Cloud has no such shared page, or you cannot change it."),
@@ -844,6 +854,22 @@ mod tests {
     #[test]
     fn refusals_keep_their_protocol_codes() {
         let refusal = |status, code: &str| Refusal::new(status, code);
+        assert!(matches!(refused(&refusal(403, "takedown_active"), 0), ArtifactError::TakedownActive { .. }));
+        assert!(matches!(refused(&refusal(403, "policy_collections_allowed"), 0), ArtifactError::PolicyRefused { reason } if reason == "policy_collections_allowed"));
+        assert!(matches!(refused(&refusal(409, "version_conflict"), 7), ArtifactError::Stale { current_rev: 7 }));
+        assert_eq!(refused(&refusal(409, "version_in_use"), 0).to_string(), IN_USE);
+        // Sharing refusals keep the cloud's own policy code, so the app can name the rule.
+        for code in ["policy_audience_public_link", "policy_people_outside_org", "policy_artifacts_off"] {
+            assert!(matches!(refused(&refusal(403, code), 0), ArtifactError::PolicyRefused { reason } if reason == code));
+        }
+        assert!(refused(&refusal(409, "public_link_off"), 0).to_string().contains("public link"));
+        assert!(refused(&refusal(409, "artifact_changed"), 0).to_string().contains("nothing was changed"));
+        assert!(refused(&refusal(409, "share_limit"), 0).to_string().contains("open invites"));
+        assert!(refused(&refusal(429, "rate_limited"), 0).to_string().contains("Try again later"));
+    }
+
+    #[test]
+    fn quota_and_rate_limit_refusals_read_plainly() {
         let full = Refusal::from_body(
             402,
             None,
@@ -859,18 +885,9 @@ mod tests {
         assert_eq!(odd.quota, None);
         assert!(refused(&odd, 0).to_string().contains("Storage for shared pages is full"));
         assert!(image_error(CallError::Rejected(402)).to_string().contains("Storage for shared pages is full"));
-        assert!(matches!(refused(&refusal(403, "takedown_active"), 0), ArtifactError::TakedownActive { .. }));
-        assert!(matches!(refused(&refusal(403, "policy_collections_allowed"), 0), ArtifactError::PolicyRefused { reason } if reason == "policy_collections_allowed"));
-        assert!(matches!(refused(&refusal(409, "version_conflict"), 7), ArtifactError::Stale { current_rev: 7 }));
-        assert_eq!(refused(&refusal(409, "version_in_use"), 0).to_string(), IN_USE);
-        // Sharing refusals keep the cloud's own policy code, so the app can name the rule.
-        for code in ["policy_audience_public_link", "policy_people_outside_org", "policy_artifacts_off"] {
-            assert!(matches!(refused(&refusal(403, code), 0), ArtifactError::PolicyRefused { reason } if reason == code));
-        }
-        assert!(refused(&refusal(409, "public_link_off"), 0).to_string().contains("public link"));
-        assert!(refused(&refusal(409, "artifact_changed"), 0).to_string().contains("nothing was changed"));
-        assert!(refused(&refusal(409, "share_limit"), 0).to_string().contains("open invites"));
-        assert!(refused(&refusal(429, "rate_limited"), 0).to_string().contains("Try again later"));
+        let burst = Refusal { retry_after: Some(std::time::Duration::from_secs(60)), ..Refusal::new(429, "rate_limited") };
+        assert!(refused(&burst, 0).to_string().contains("Wait a minute"));
+        assert!(refused(&Refusal::new(429, "rate_limited"), 0).to_string().contains("last hour"));
     }
 
     #[test]
