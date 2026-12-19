@@ -2361,6 +2361,107 @@ the page down, and the public link answering 404 afterwards.
    that loads without Turnstile is removed; callbacks after unmount do
    nothing; a throwing `reset` is caught. Tests.
 
+### A12 part 4 plan (locked before code)
+
+- **Hibernation guard.** `cloud/test/hibernation-guard.test.ts`:
+  - A static check over `page-room.ts`, `owner-catalog.ts` and
+    `pages/src/purge-queue.ts` fails on `setInterval(`, on a `setTimeout(`
+    that is not an `AbortController` fetch timeout, and on a raw
+    `.accept()` where `this.ctx.acceptWebSocket(` belongs.
+  - A runtime check:
+    1. connect to a PageRoom;
+    2. "ping" answers "pong" without running `webSocketMessage`;
+    3. push an edit and drain the alarms (catalog flush and compaction);
+    4. disconnect;
+    5. `getAlarm()` is `null`.
+  - The same idle check for PurgeQueue lives in
+    `cloud/pages/test/hibernation-guard.test.ts`, because that class
+    belongs to the pages Worker.
+- **Analytics Engine events.**
+  - The dataset binding is `ARTIFACTS_AE`, declared per environment in both
+    wrangler files. It is optional in code: a Worker without the binding
+    writes nothing.
+  - Each event is one data point:
+    - blobs `[env, event, owner, org or "none", status bucket]`;
+    - doubles `[count, bytes out, bytes in, cpu ms estimate]`;
+    - index `[owner]`.
+  - Writes happen only where our code runs:
+    - bridge-pages: `private_view`, `private_ticket_mint`, `public_cache_miss`
+      and `report_submit`;
+    - bridge-cloud: `bundle_publish`, `asset_commit`, `ws_connect` and
+      `snapshot_compact`.
+  - A cached public hit writes nothing, and the docs say so.
+  - A failed write never fails the request.
+- **`scripts/cloud-cost-report.mjs`** (`--days 7`, unit prices are flags).
+  It prints Markdown built from three sources:
+  1. Workers GraphQL for edge requests and the cache status split on the
+     pages script;
+  2. the Analytics Engine SQL API for the events above and the top 20 owners
+     by bytes;
+  3. optionally, R2 and D1 storage from the account GraphQL.
+
+  It shows a total estimate in USD and the cost per 1,000 views. The
+  credentials are `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from the
+  environment. Pure parsing and costing functions are exported for tests.
+- **`scripts/cloud-load.mjs`** (staging only). It refuses any host that is
+  not `*-staging*` and refuses `bridge-pages.agentclash.dev` outright.
+  - Public run: warm `/p/<token>`, then hold a fixed rate (default 1,000 a
+    second) for a set time. Half the requests use the clean URL and half use
+    random `utm_source`, `fbclid` and `ref` query strings.
+  - It reports:
+    - status counts;
+    - p50, p95 and p99 latency;
+    - the `cf-cache-status` split.
+  - The clean half must be more than 99% HIT. The query half must be 301
+    (or 429 once the per-IP miss limit trips), with errors under 0.1%.
+  - Before and after the steady window, it reads the D1 read count, the
+    PageRoom and OwnerCatalog requests, and the Worker CPU quantiles from
+    GraphQL.
+  - Private run: `/a/<id>/pointer` with a minted `bridge_at` cookie at 100 a
+    second, then Worker CPU p95 from GraphQL.
+- **Docs** (`docs/artifacts.md`, a new "Limits, abuse and cost" section):
+  - quota defaults;
+  - the rate limits and their measured lag, with a WAF rule recommended for
+    hard ceilings;
+  - Turnstile setup;
+  - billing alerts at 50% and 80%;
+  - the account-wide Durable Object spending-limit caveat and its brakes;
+  - what Analytics Engine cannot see;
+  - how to run the cost report and the load script.
+
+### A12 part 4 test plan (locked before code)
+
+- Hibernation guard:
+  - The static check passes on the current files and fails on fixture
+    strings with `setInterval(`, a bare `setTimeout(`, and
+    `server.accept()`.
+  - The runtime check: pong without `webSocketMessage`; alarm `null` after
+    the drain for PageRoom, and for PurgeQueue after its flush.
+- Analytics Engine: a fake dataset records the expected blobs and doubles
+  for:
+  - a public miss;
+  - a private view;
+  - a ticket mint;
+  - a report;
+  - a publish;
+  - an asset commit;
+  - a socket connect.
+
+  A dataset whose `writeDataPoint` throws still answers the request. No
+  binding writes nothing.
+- Cost report: pure functions turn fixture GraphQL and SQL responses into the
+  expected totals, cache split, per-1,000 cost and Markdown. `--help` works
+  without credentials. Missing credentials exit 2 with a message.
+- Load script:
+  - the host guard refuses production, a non-staging host and a missing
+    token;
+  - the percentile helper is exact on known arrays;
+  - the URL mixer makes half clean and half query URLs;
+  - a summary over a known sample is correct.
+- Staging: the load script runs against the a12 preview Workers, short runs
+  first and then 1,000 a second for 5 minutes. The cost report runs against
+  real staging analytics. Both outputs are pasted into the PR.
+
 ## A13: browser editing (#1469)
 
 - A signed-in editor without Bridge edits in Chrome and Safari alongside a
