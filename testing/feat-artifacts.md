@@ -1907,6 +1907,22 @@ the page down, and the public link answering 404 afterwards.
   - what Analytics Engine cannot see;
   - how to run the cost report and the load script.
 
+### A12 part 4 amendment (found by the staging load run)
+
+- One signed-in client that drops its `bridge_at` ticket sends every private
+  request through the full D1 check, about 4 queries each. At 100 requests a
+  second, staging D1 answered `D1 DB is overloaded` and 15% of requests got
+  500. That database also serves sync and telemetry.
+- Fix: `RL_PRIVATE_RECHECK`, 120 a minute per person, counted only when the
+  ticket path fails and the full check is about to run. Past it, the answer
+  is 429 `rate_limited` with `Retry-After: 60`, `no-store`.
+- Tests:
+  - the limiter refusing gives 429 on a page and on a data route;
+  - a reader with a valid ticket never calls the limiter;
+  - the config parity test covers the new binding.
+- Staging: the same 100 a second without a ticket answers 429s, not 500s, and
+  D1 stays healthy.
+
 ### A12 part 4 test plan (locked before code)
 
 - Hibernation guard:
