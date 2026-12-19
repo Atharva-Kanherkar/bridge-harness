@@ -57,6 +57,16 @@ impl ArtifactError {
     }
 }
 
+/// Bytes in the largest unit that reads as at least one.
+pub(crate) fn size_text(bytes: u64) -> String {
+    for (unit, size) in [("GB", 1u64 << 30), ("MB", 1 << 20), ("KB", 1 << 10)] {
+        if bytes >= size {
+            return if bytes % size == 0 { format!("{} {unit}", bytes / size) } else { format!("{:.1} {unit}", bytes as f64 / size as f64) };
+        }
+    }
+    format!("{bytes} bytes")
+}
+
 impl fmt::Display for ArtifactError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -67,6 +77,18 @@ impl fmt::Display for ArtifactError {
                 formatter,
                 "This shared page changed since it was read (now at revision {current_rev}). Read it again and retry."
             ),
+            Self::QuotaExceeded { resource: wire::ArtifactQuotaResource::Artifacts, limit, .. } => {
+                write!(formatter, "Shared pages are at their limit of {limit}. Delete one to share another.")
+            }
+            Self::QuotaExceeded { resource: wire::ArtifactQuotaResource::TotalBytes, limit, used } => write!(
+                formatter,
+                "Storage for shared pages is full ({} of {}). Delete shared pages or old versions to make room.",
+                size_text(*used),
+                size_text(*limit)
+            ),
+            Self::QuotaExceeded { resource: wire::ArtifactQuotaResource::PendingUploads, .. } => {
+                write!(formatter, "Too many images are still uploading. Wait a few minutes and try again.")
+            }
             Self::QuotaExceeded { resource, limit, used } => {
                 let resource = serde_json::to_value(resource).ok().and_then(|value| value.as_str().map(str::to_owned));
                 write!(formatter, "The {} quota is full ({used} of {limit}).", resource.unwrap_or_default().replace('_', " "))
@@ -222,8 +244,14 @@ mod tests {
 
     #[test]
     fn messages_name_the_condition_in_plain_words() {
-        let quota = ArtifactError::QuotaExceeded { resource: wire::ArtifactQuotaResource::TotalBytes, limit: 10, used: 12 };
-        assert_eq!(quota.to_string(), "The total bytes quota is full (12 of 10).");
+        let quota = ArtifactError::QuotaExceeded { resource: wire::ArtifactQuotaResource::StorageKeys, limit: 10, used: 12 };
+        assert_eq!(quota.to_string(), "The storage keys quota is full (12 of 10).");
+        let bytes = ArtifactError::QuotaExceeded { resource: wire::ArtifactQuotaResource::TotalBytes, limit: 512 << 20, used: (512 << 20) - (1 << 19) };
+        assert_eq!(bytes.to_string(), "Storage for shared pages is full (511.5 MB of 512 MB). Delete shared pages or old versions to make room.");
+        let pages = ArtifactError::QuotaExceeded { resource: wire::ArtifactQuotaResource::Artifacts, limit: 200, used: 200 };
+        assert_eq!(pages.to_string(), "Shared pages are at their limit of 200. Delete one to share another.");
+        assert_eq!(size_text(5 << 30), "5 GB");
+        assert_eq!(size_text(100), "100 bytes");
         let missing = not_available::<()>(bridge_protocol::MethodName::ShareArtifact).unwrap_err();
         assert!(missing.to_string().contains("artifacts/share_artifact"), "{missing}");
         let outside = ArtifactError::PolicyRefused { reason: "policy_people_outside_org".into() };

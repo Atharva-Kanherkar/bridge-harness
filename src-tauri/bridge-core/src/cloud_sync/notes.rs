@@ -813,7 +813,11 @@ fn upload_assets(notes: &NotesService, cloud: &mut dyn PageCloud, target: &Space
                 return Ok(false);
             }
             Err(CallError::Rejected(status)) => {
-                let message = format!("an image was refused by Bridge Cloud (HTTP {status})");
+                let message = if status == 402 {
+                    "an image was not uploaded: storage for shared pages is full".to_owned()
+                } else {
+                    format!("an image was refused by Bridge Cloud (HTTP {status})")
+                };
                 notes.with_db(|db| mark_page(db, page_id, Some(&message))).map_err(local)?;
                 report.page_errors.push((page_id.to_owned(), message));
                 continue;
