@@ -242,6 +242,7 @@ describe("console shell", () => {
       "Teams",
       "Members",
       "Seats",
+      "Ingest keys",
       "Plan decisions",
       "Sign-in and directory",
       "Policy",

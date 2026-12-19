@@ -313,6 +313,12 @@ export interface IngestBusy {
  * The Worker addresses each store by its organization id, so this is a bug,
  * never a person's doing; it stores and reads nothing.
  */
+/** What `ingestMany` stored, batch by batch, and the busy answer that stopped it, if one did. */
+export interface IngestManyResult {
+  accepted: number[];
+  busy: IngestBusy | null;
+}
+
 export interface OtherOrganization {
   refused: "another_organization";
 }
@@ -1364,6 +1370,9 @@ function rollupUpsert(table: string, keys: readonly string[], extra: readonly st
  * Summed per turn into `rollup_daily.cost_microusd`, so turns priced
  * differently add up; summing each column first would drop one kind.
  */
+/** Agents run outside Bridge: read from a transcript on the Mac (#1540), or sent over OpenTelemetry (Team Dashboard 18). */
+const isOutside = (event: TelemetryEvent) => event.origin === "import" || event.origin === "otlp";
+
 const turnCost = (event: TelemetryEvent): number | null =>
   event.kind === "turn.usage" ? (event.cost?.reported_microusd ?? event.cost?.estimated_microusd ?? null) : null;
 
@@ -1887,7 +1896,7 @@ export class OrgTelemetry extends DurableObject<Env> {
            SELECT substr(at, 1, 10) AS day, person_id, COALESCE(harness, '') AS harness, COALESCE(model, '') AS model,
              COALESCE(repo, '') AS repo, COALESCE(billing_mode, '') AS billing_mode, COUNT(*) AS turns,
              SUM(COALESCE(json_extract(cost, '$.reported_microusd'), json_extract(cost, '$.estimated_microusd'))) AS cost
-           FROM events WHERE kind = 'turn.usage' AND origin = 'import' GROUP BY 1, 2, 3, 4, 5, 6
+           FROM events WHERE kind = 'turn.usage' AND origin IN ('import', 'otlp') GROUP BY 1, 2, 3, 4, 5, 6
          ) AS outside
          WHERE rollup_daily.day = outside.day AND rollup_daily.person_id = outside.person_id
            AND rollup_daily.harness = outside.harness AND rollup_daily.model = outside.model
@@ -1896,7 +1905,7 @@ export class OrgTelemetry extends DurableObject<Env> {
       sql.exec(
         `UPDATE sessions SET outside = 1 WHERE EXISTS (
            SELECT 1 FROM events WHERE events.person_id = sessions.person_id AND events.session_id = sessions.session_id
-             AND events.origin = 'import')`,
+             AND events.origin IN ('import', 'otlp'))`,
       );
       kv.put(OUTSIDE_FILLED, 1);
     });
@@ -2280,6 +2289,23 @@ export class OrgTelemetry extends DurableObject<Env> {
     }
   }
 
+  /**
+   * `ingest` for several people's batches in one call, in order, so a
+   * request that names many people costs the store one call per chunk, not
+   * one per person. A busy answer stops the call: the batches before it are
+   * stored, and `accepted` has an entry for each of them.
+   */
+  async ingestMany(batches: { source: IngestSource; events: TelemetryEvent[] }[]): Promise<IngestManyResult | OtherOrganization> {
+    const accepted: number[] = [];
+    for (const { source, events } of batches) {
+      const result = await this.ingest(source, events);
+      if ("refused" in result) return result;
+      if ("busy" in result) return { accepted, busy: result };
+      accepted.push(result.accepted);
+    }
+    return { accepted, busy: null };
+  }
+
   /** The stored wrapped data key, as text, or null when there is none. */
   private sealingKeyNow(): string | null {
     const stored = this.ctx.storage.kv.get<WrappedKey>(DATA_KEY);
@@ -2409,7 +2435,7 @@ export class OrgTelemetry extends DurableObject<Env> {
       const dims = [event.harness ?? "", event.model ?? "", event.repo ?? "", event.billing_mode ?? ""];
       const day = event.at.slice(0, 10);
       // A turn from an agent run outside Bridge also counts in the outside ledger (#1540).
-      const outside = event.kind === "turn.usage" && event.origin === "import";
+      const outside = event.kind === "turn.usage" && isOutside(event);
       sql.exec(DAILY_UPSERT, day, source.personId, ...dims, ...values, turnCost(event), outside ? 1 : 0, outside ? turnCost(event) : null);
       sql.exec(ACCOUNT_DAILY_UPSERT, day, source.personId, harness, accountId, accountEmail, accountLabel, ...values);
       for (const teamId of source.teamIds) {
@@ -2505,7 +2531,7 @@ export class OrgTelemetry extends DurableObject<Env> {
         event.kind === "tool.completed" && event.tool?.success === false ? 1 : 0,
         event.kind === "approval.decided" && event.approval?.decision === "deny" ? 1 : 0,
         event.text !== undefined && event.text.length > 0 ? 1 : 0,
-        event.origin === "import" ? 1 : 0,
+        isOutside(event) ? 1 : 0,
       );
     }
     // The level filter removes `text` where prompts are not allowed.

@@ -135,6 +135,39 @@ describe("api client", () => {
     expect(out).toHaveBeenCalledWith("device_revoked");
   });
 
+  it("reads again after a busy answer's Retry-After, twice at most, and never sends a change again", async () => {
+    let answers = 0;
+    const cloud = new FakeCloud().on("GET /v1/me", () =>
+      answers++ < 2 ? busy("busy", "5") : { person: { id: "p" }, owners: [] },
+    );
+    const api = apiFor(cloud);
+    const waits: number[] = [];
+    api.sleep = async (ms) => {
+      waits.push(ms);
+    };
+    await api.me();
+    expect(cloud.sent).toHaveLength(3);
+    expect(waits).toEqual([5000, 5000]);
+
+    const stuck = new FakeCloud().on("GET /v1/me", () => busy("busy", "600"));
+    const tired = apiFor(stuck);
+    const long: number[] = [];
+    tired.sleep = async (ms) => {
+      long.push(ms);
+    };
+    await expect(tired.me()).rejects.toThrow("Bridge Cloud is busy");
+    expect(stuck.sent).toHaveLength(3);
+    expect(long).toEqual([10_000, 10_000]);
+
+    const change = new FakeCloud().on("POST /v1/organizations", () => busy("busy", "5"));
+    const once = apiFor(change);
+    once.sleep = async () => {
+      throw new Error("a change must not wait to go again");
+    };
+    await expect(once.createOrganization("Acme")).rejects.toThrow("Bridge Cloud is busy");
+    expect(change.sent).toHaveLength(1);
+  });
+
   it("says a refusal in words, and an unknown code gets the generic line", async () => {
     const cloud = new FakeCloud()
       .on("GET /v1/organizations/org_1/teams", refusal(403, "role_required"))
@@ -148,3 +181,5 @@ describe("api client", () => {
     await expect(failing.me()).rejects.toThrow("could not be reached");
   });
 });
+
+const busy = (error: string, retryAfter: string) => Response.json({ error }, { status: 503, headers: { "retry-after": retryAfter } });

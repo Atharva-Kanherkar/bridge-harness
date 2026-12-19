@@ -14,6 +14,7 @@ import { PeopleScreen } from "./screens/PeopleScreen";
 import { PeopleUsageScreen } from "./screens/PeopleUsageScreen";
 import { PolicyScreen } from "./screens/PolicyScreen";
 import { RulesScreen } from "./screens/RulesScreen";
+import { IngestKeysScreen } from "./screens/IngestKeysScreen";
 import { SeatsScreen } from "./screens/SeatsScreen";
 import { SessionsScreen } from "./screens/SessionsScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
@@ -79,6 +80,7 @@ export const SCREENS = [
   { slug: "teams", label: "Teams", Screen: TeamsScreen, admin: true },
   { slug: "members", label: "Members", Screen: PeopleScreen, admin: true },
   { slug: "seats", label: "Seats", Screen: SeatsScreen, admin: true },
+  { slug: "ingest-keys", label: "Ingest keys", Screen: IngestKeysScreen, admin: true },
   { slug: "decisions", label: "Plan decisions", Screen: DecisionsScreen, admin: true },
   { slug: "sign-in", label: "Sign-in and directory", Screen: SignInScreen, admin: true },
   { slug: "policy", label: "Policy", Screen: PolicyScreen, admin: true },

@@ -9,7 +9,7 @@ import worker from "../src/index";
 import { EVENT_KINDS, type EventKind, type OrgTelemetry, type TelemetryEvent } from "../src/org-telemetry";
 import { filterEvent, parseBatch, parseEvent } from "../src/telemetry-ingest";
 import { encodeCursor } from "../src/telemetry-read";
-import { call, callJson, FakeWorkOS, makeKey, type SigningKey } from "./helpers";
+import { call, callJson, FakeWorkOS, makeKey, overloadStore, type SigningKey } from "./helpers";
 import { join, manage, orgFixture, type Org, type Person } from "./org-fixture";
 import { WorkosDirectoryFake } from "./workos-fake";
 
@@ -383,6 +383,25 @@ describe("POST /v1/telemetry:ingest", () => {
       });
     }
     expect((await ingest(org.member, [fresh("session.started", { session_id: "session_busy" })])).status).toBe(202);
+  });
+
+  it("answers 503 telemetry_busy with Retry-After when Cloudflare turns the store away for its queue", async () => {
+    const org = await organization();
+    await manage(org.member, org.id);
+    await setLevel(org, 2);
+    const restore = await overloadStore(storeOf(org.id), "ingest");
+    try {
+      const response = await call("/v1/telemetry:ingest", {
+        method: "POST",
+        token: org.member.token,
+        device: org.member.device,
+        body: { schema: 1, events: [fresh("session.started", { session_id: "session_overloaded" })] },
+      });
+      expect([response.status, response.headers.get("retry-after"), await response.json()]).toEqual([503, "5", { error: "telemetry_busy" }]);
+    } finally {
+      restore();
+    }
+    expect((await ingest(org.member, [fresh("session.started", { session_id: "session_overloaded" })])).status).toBe(202);
   });
 
   it("refuses a person no organization manages, and stores nothing", async () => {
@@ -847,3 +866,4 @@ describe("GET /v1/organizations/:org_id/telemetry/...", () => {
     ]);
   });
 });
+
