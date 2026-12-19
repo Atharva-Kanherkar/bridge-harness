@@ -239,7 +239,7 @@ export function CommentRail({ comments, placed, draft, active, actions, onChange
     <Thread key={thread.thread_id} thread={thread} comments={comments} detached={detached(thread)} active={thread.thread_id === active} run={run} actions={actions} onActivate={() => onActivate(thread.thread_id)} />
   );
   return (
-    <aside aria-label="Comments" data-comment-skip="" className="flex w-full flex-col gap-3 lg:sticky lg:top-6 lg:max-h-[calc(100dvh-3rem)] lg:w-80 lg:shrink-0 lg:overflow-y-auto">
+    <aside aria-label="Comments" data-comment-skip="" className="flex w-full print:hidden flex-col gap-3 lg:sticky lg:top-6 lg:max-h-[calc(100dvh-3rem)] lg:w-80 lg:shrink-0 lg:overflow-y-auto">
       <header className="flex items-center gap-2">
         <h2 className="m-0 text-body font-semibold text-foreground">Comments</h2>
         {open > 0 && <span className="text-meta text-muted-foreground">{open}</span>}

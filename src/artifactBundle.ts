@@ -10,7 +10,8 @@ export type BundlePiece =
   | { kind: "toggle"; summary: string; pieces: BundlePiece[] }
   | { kind: "database"; blockId: string; title: string }
   | { kind: "page"; artifactId: string; title: string }
-  | { kind: "notice"; block: "html" | "app" }
+  /** A block shown as a notice; `blockId` is the id it would run under, so an export can still find its code. */
+  | { kind: "notice"; block: "html" | "app"; blockId?: string }
   | { kind: "html"; blockId: string; html: string }
   | { kind: "app"; blockId: string; appId: string; snapshot: boolean };
 
@@ -136,7 +137,16 @@ function splitLines(lines: string[], notices: boolean, blocks: HtmlCount): Bundl
         }
       } else if (notices && (lang === "html" || lang === "app")) {
         flush();
-        pieces.push({ kind: "notice", block: lang });
+        // Counted exactly as the interactive branches count, so the ids match.
+        let blockId: string | undefined;
+        if (lang === "html" && isHtmlInfo(info)) {
+          blocks.position += 1;
+          blockId = htmlBlockId(info, blocks.position, blocks.used);
+        } else if (lang === "app" && blockKindOf(info) === "app") {
+          blocks.apps += 1;
+          blockId = blockIdFor("app", info, blocks.apps, blocks.used);
+        }
+        pieces.push(blockId === undefined ? { kind: "notice", block: lang } : { kind: "notice", block: lang, blockId });
       } else {
         text.push(...lines.slice(index, Math.min(end + 1, lines.length)));
       }

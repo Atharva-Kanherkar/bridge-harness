@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { bridgeApi } from "../../api";
 import { mockAskForAccess, mockPatchArtifact, mockPublishArtifact, mockShareArtifact, resetArtifactsMock } from "../../artifactsMock";
 import type { Artifact } from "../../types";
-import { audienceSentence, ShareDialog } from "./ShareDialog";
+import { audienceSentence, embedCode, ShareDialog } from "./ShareDialog";
 
 let host: HTMLDivElement;
 let root: Root;
@@ -259,4 +259,28 @@ it("shows the space's own members as read-only access, and shares the latest ver
   expect(switchOn("Always share the latest version")).toBe(false);
   await click("Always share the latest version");
   expect(switchOn("Always share the latest version")).toBe(true);
+});
+
+it("offers the embed code only while the public link is on, and copies the iframe", async () => {
+  const writeText = vi.fn(async (_text: string) => {});
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  const artifact = published();
+  await open(artifact);
+  expect(control("Copy embed code")).toBeUndefined();
+  await click("Anyone with the link can view");
+  await click("Copy embed code");
+  const snippet = writeText.mock.lastCall?.[0];
+  expect(snippet).toMatch(/^<iframe src="https:\/\/pages\.bridge\.test\/p\/pub_[^"]+\/embed" title="Launch plan" width="100%" height="600" style="border:0" referrerpolicy="no-referrer" loading="lazy"><\/iframe>$/);
+  expect(document.body.querySelector('[role="status"]')?.textContent).toBe("Embed code copied.");
+  await click("Anyone with the link can view");
+  expect(control("Copy embed code")).toBeUndefined();
+});
+
+it("builds no embed code while the link is paused, and escapes the title", () => {
+  const artifact = published();
+  const on = { ...artifact, publicLinkRole: "viewer" as const, title: `"><script>x</script>`, links: { ...artifact.links, publicUrl: "https://p.test/p/pub_a", embedUrl: "https://p.test/p/pub_a/embed" } };
+  expect(embedCode(on)).toContain('title="&quot;&gt;&lt;script&gt;x&lt;/script&gt;"');
+  expect(embedCode({ ...on, publicLinkSuspended: true })).toBeNull();
+  expect(embedCode({ ...on, publicLinkRole: null })).toBeNull();
+  expect(embedCode({ ...on, links: { ...on.links, embedUrl: null } })).toBeNull();
 });

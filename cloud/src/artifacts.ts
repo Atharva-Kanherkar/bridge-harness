@@ -383,7 +383,7 @@ export async function artifactView(
       web_url: `${pagesOrigin(env)}/a/${artifact.id}`,
       app_url: `bridge://a/${artifact.id}`,
       public_url: publicUrl,
-      embed_url: null,
+      embed_url: publicUrl ? `${publicUrl}/embed` : null,
     },
     current_version: artifact.current_version,
     current_version_room_seq: artifact.current_version_room_seq,

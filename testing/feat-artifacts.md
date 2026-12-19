@@ -1622,6 +1622,223 @@ unless Notes already has an equivalent.
 - Preview capture is skipped for private artifacts and never blocks a headless
   publish.
 
+### A10 ships in two parts
+
+Part 1 (this branch, `feat-artifacts-a10`) is everything a reader on the web
+sees, plus the embed code in Bridge's share dialog: link cards, the embed
+route, frame headers, and export from the web viewer. Part 2 is the desktop:
+export from Bridge Notes (the locked `export_page` method, a native save and
+print), and the optional preview image (`PUT /v1/artifacts/:id/og/:sha256`,
+`GET /p/:token/og/:sha256.png`, capture on public publish). Until part 2,
+every public card uses the static fallback image, which is exactly what a
+headless publish gets, so nothing in part 1 waits on part 2.
+
+### A10 part 1 plan (locked before code)
+
+- **Link cards.** `renderShell` takes a `card` (title, description, image URL)
+  separate from the tab title. `/p/<token>` cards carry the D1
+  `published_title` and `published_summary` (never the R2 bundle), escaped,
+  with ASCII control characters stripped, plus `og:type=article`,
+  `og:image` (absolute, the static fallback `<pages-origin>/og-default.png`,
+  1200x630), `og:image:width/height`, and `twitter:card=summary_large_image`.
+  Every `/a/*` HTML answer carries the generic card only (`og:title` "Bridge
+  Page", `og:description` "Sign in to view this shared page in Bridge.", the
+  same fallback image), even for a signed-in reader with access and even when
+  the page also has a public link. The signed-in reader's tab `<title>` may
+  still be the page's title (private, `no-store`).
+- **Fallback image.** `cloud/viewer/public/og-default.png`, 1200x630, under
+  100 KB, Graphite & Paper, no page content. Served from the viewer build by
+  `bridge-pages`' assets binding.
+- **Embed.** `GET /p/<token>/embed` serves the same viewer page for a live
+  public link with boot `{ mode: "public", embed: true, ... }`, the public
+  cache headers and tags of `/p/<token>`, `Referrer-Policy: no-referrer`, no
+  `X-Frame-Options`, and the viewer CSP with `frame-ancestors *`. Its ETag
+  differs from the page's. Anything after `/embed` is a 404; a query string
+  301s to the bare path like every `/p/` route. A link that does not open
+  (reset, unpublished, taken down, org public links off) is the same uniform
+  404, so with `s-maxage=30` and the existing purge tags an embed dies within
+  30 s. `/a/<id>/embed` is a 404 (it never existed and must not start to).
+  Interactive blocks do not run in an embed: the A9 sandbox relay's
+  `frame-ancestors` names only the pages host and CSP checks every ancestor,
+  so they would draw blank under a third-party page. The embed's boot has
+  `sandboxOrigin: null` and its CSP has no `frame-src`, so HTML and app blocks
+  show their notice. (Found during step 1; locked before the change.)
+  Embedded, the viewer drops the export menu and the "Shared from Bridge"
+  footer for a small "Open in Bridge" link to `/p/<token>`
+  (`target=_blank`, `rel="noopener noreferrer"`).
+- **Frame headers.** Every `/a/*` and every non-embed `/p/*` answer keeps
+  `frame-ancestors 'none'` and `X-Frame-Options: DENY` (already true; now
+  tested per route).
+- **Embed code in Bridge.** `bridge-cloud`'s artifact view fills
+  `links.embed_url = <public_url>/embed` exactly when it fills `public_url`.
+  The share dialog shows **Copy embed code** only while the public link is on
+  and not paused. It copies
+  `<iframe src="<embed_url>" title="<title>" width="100%" height="600" style="border:0" referrerpolicy="no-referrer" loading="lazy"></iframe>`
+  with the title escaped. The mock artifact store fills `embedUrl` the same way.
+- **Export (web viewer).** A small **Export** menu in the reader (not in
+  embeds): Markdown, HTML, PDF. Nothing is sent anywhere.
+  - Shared pure module `src/artifactExport.ts`:
+    - `exportMarkdown(bundle, origin)`: the bundle Markdown, outside code
+      fences: `<database block>` lines become GFM tables from
+      `bundle.databases` (pipes and newlines escaped, a "Showing n of m rows"
+      line when truncated), `<page url="bridge://a/...">` lines become
+      `[Title](<origin>/a/<id>)` links, image lines keep their readable
+      relative `assets/<short>.<ext>` reference. Lines inside fences are never
+      touched.
+    - `sandboxFrame(html)`: `<iframe sandbox="allow-scripts" srcdoc="...">`,
+      the srcdoc carrying a CSP meta `default-src 'none'; script-src
+      'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:;
+      connect-src 'none'` before the block's HTML, attribute-escaped.
+    - `htmlDocument({ title, css, body })`: one self-contained file; title
+      escaped; `</style` and `<!--` in the CSS neutralised; throws
+      `ExportTooLarge` above 50 MiB (UTF-8 bytes).
+    - `fileName(title, ext)`: a safe file name, "Untitled" when empty.
+  - Viewer side (`cloud/viewer/src/exportPage.ts`): clones the rendered
+    article, swaps each `[data-export-block]` (HTML and app blocks) for
+    `sandboxFrame` of the block's HTML (app: its view HTML), inlines each
+    image as a `data:` URI fetched from the page's own asset route, drops
+    every `<script>`, `<iframe>` not made by `sandboxFrame`, and inline
+    event handler, and collects the page's own stylesheets as text.
+  - PDF is `window.print()` with `@media print` rules in `viewer.css` that
+    hide the menu, footer and comments and keep blocks from splitting.
+  - Download is a `Blob` and an `<a download>` click, so no server call.
+    Over the cap the menu says "This page is too large to export as one
+    HTML file." and nothing downloads.
+
+### A10 part 1 test plan (locked before code)
+
+**Unit (`cloud/pages/test/meta-embed.test.ts`, workers pool):**
+- `/p/<token>`: `og:type`, `og:title`, `og:description`, `og:image`
+  (absolute fallback), `twitter:card=summary_large_image`; title and summary
+  `"><script>alert(1)</script>` plus `\u0007` come back escaped and stripped.
+- `/a/<id>` signed out, `/a/<id>` signed in with access, and `/a/<id>` of an
+  artifact whose public link is on: generic card only; the page's title and
+  summary appear in no `og:`/`description` meta tag.
+- `/p/<token>/embed`: 200, `frame-ancestors *`, no `x-frame-options`,
+  `referrer-policy: no-referrer`, the public cache-control and cache-tag,
+  boot has `embed: true`; ETag differs from `/p/<token>`.
+- `/p/<token>/embed` with `SANDBOX_ORIGIN` set: boot `sandboxOrigin: null`,
+  CSP has no `frame-src`, while `/p/<token>` keeps both.
+- `/p/<token>/embed/x` 404, `/p/<token>/embed?utm_source=x` 301 to
+  `/p/<token>/embed`.
+- Embed after link reset, after unpublish, after takedown, and after the org
+  turns public links off: uniform 404.
+- `/a/<id>/embed` 404 signed in with access.
+- `frame-ancestors 'none'` + `X-Frame-Options: DENY` on `/p/<token>`,
+  `/p/<token>/pointer`, `/p/<token>/bundle/<v>.json`, `/p/<token>/assets/<sha>`,
+  public 404, `/a/<id>` (signed out and in), `/a/<id>/bundle/<v>.json`.
+
+**Unit (`cloud/test`, the API Worker):** artifact view `links.embed_url`
+is `<public_url>/embed` when the public link is on for a sharer, and null
+when off or for a non-sharer.
+
+**Unit (`src/artifactExport.test.ts`, node):**
+- GFM database table (escaping `|` and newlines, truncated note), page link,
+  image line kept, a `<database>` line inside a code fence untouched.
+- `sandboxFrame`: `sandbox="allow-scripts"` only, CSP meta first,
+  `"`/`&`/`<` escaped in srcdoc, a block containing `</iframe>` cannot break
+  out.
+- `htmlDocument`: escaped title, `</style` neutralised, 50 MiB cap throws.
+- `fileName`: strips `/ \ : * ? " < > |` and control chars, trims, caps
+  length, "Untitled".
+
+**Component (jsdom):**
+- `cloud/viewer/src/exportPage.test.ts`: an article with an HTML block, an
+  app block, an image, a `<script>` and an `onclick` exports with two
+  sandboxed frames, a `data:image/png;base64,` image, no script, no handler.
+- `cloud/viewer/src/App.test.tsx`: reader shows Export with Markdown, HTML,
+  PDF; embed boot hides Export and the footer and shows "Open in Bridge"
+  pointing at `/p/<token>` with `rel="noopener noreferrer"`;
+  `readBoot` keeps `embed: true` only as a boolean.
+- `src/components/notes/ShareDialog.test.tsx`: Copy embed code absent while
+  off and while paused; present while on, and copies the iframe snippet with
+  the embed URL and escaped title.
+
+**Gates:** `cd cloud && npx vitest run` (API and pages pools),
+`bunx vitest run` for the touched frontend files, `bun run build`,
+`bunx tsc -b`, the viewer build.
+
+### A10 part 1 review amendments (PR #1620 review, locked before the fixes)
+
+1. **An open page notices a revoked link.** A cached page keeps showing after
+   a reset because purges reach new requests only. Every reader (public,
+   embed, private) asks the uncached pointer every 25 seconds while the tab
+   is visible, and again when the tab comes back (`visibilitychange`,
+   `pageshow`). A 401, 403, 404 or 410 replaces the page with "You don't
+   have access to this page"; a 5xx or a network error keeps it. A newer
+   version still takes over as before. Test: a mounted embed whose pointer
+   turns 404 clears the article after the timer, and on resume.
+2. **HTML export keeps interactive blocks when the site runs none.** Without
+   `SANDBOX_ORIGIN` an HTML or app fence is a notice. The notice now carries
+   the block's id (the same id `blockSources` gives), so export swaps it for
+   the sandboxed frame. The live page stays inert. Test: HTML and app
+   fences exported with the sandbox unset give two frames and no notice.
+3. **The size cap holds before images are built.** Images download at most
+   four at a time, each URL once. Every occurrence is charged against the
+   running encoded size before it is added, and the export stops with
+   `ExportTooLarge` the moment the total passes the cap. The final exact
+   check stays. Test: 40 references to one 2 MiB image fetch once and throw
+   `ExportTooLarge` before any `src` is set.
+4. **Child-page links open in a new tab inside an embed**, with
+   `rel="noopener noreferrer"`, inside toggles too. Test: a `<page>` link at
+   the top level and in a toggle of an embed has `target=_blank`.
+5. **Child-page links in a downloaded file are absolute.** Links starting
+   with `/` resolve against the viewer's origin; `#` links stay. Test: the
+   exported link is `https://<host>/a/<id>`, a `#section` link is unchanged.
+6. **Print shows the page only.** The Export menu panel and the Comments
+   controls carry `print:hidden`. Test: with comments loaded, the menu
+   panel, the Comments button and the selection popover all carry
+   `print:hidden`.
+
+### A10 part 1 second review amendments (locked before the fixes)
+
+7. **A history reader loses the page with history.** When the pointer
+   answers `allow_history: false` and the version on screen is not its
+   `current_version`, the page clears as revoked. Test: a mounted private
+   reader on an older version clears after a check that turns history off,
+   and stays while history is on.
+8. **A republish shows only with its bundle.** A newer version is fetched
+   while the old one stays on screen; boot and bundle switch together. A
+   failed bundle fetch leaves the old page and the next check retries.
+   Pointer denials stay terminal. Test: pointer names B, B's bundle 503s
+   once, A stays; the next check loads B.
+9. **Only the newest pointer check counts.** Checks carry a generation; an
+   older answer arriving last is ignored, and a bundle fetch superseded by
+   a newer version never commits. Test: two checks answer C then B (reverse
+   order); the reader shows C and never B.
+
+### A10 part 1 third review amendments (locked before the fixes)
+
+One state machine now loads every version, the first one included. The view
+is `loading`, `failed`, or a boot paired with its bundle. `shown` is the
+version on screen, `wanted` the one loading, and `ticket` identifies the
+newest load. A load commits only while its ticket is still the newest.
+
+10. **Republish never locks out a reader following the latest.** History
+    revocation applies only to readers pinned to an older version. A
+    follower whose pointer says `allow_history: false` hides the old
+    version, loads the new one, and retries on the next check if that load
+    fails. Test: a private viewer and a private commenter on A, after
+    publish B (`allow_history: false`), both show B. With B failing once,
+    A is hidden and the next check shows B.
+11. **A late first load never lands over a newer one.** Test, both orders:
+    the first A load is held, B commits, then A resolves (or fails). The
+    reader keeps B, and a further check for B fetches nothing.
+12. **A pointer that names the version on screen cancels a load for another
+    one.** Test: A shows, a load for B is held, the pointer names A again,
+    then B resolves. A stays. Repeated checks that still want B start no
+    second request, and B then shows.
+
+**Manual / curl (local `wrangler dev` of bridge-pages, or the pages test pool):**
+- `curl -sI <host>/p/<token>/embed` shows `content-security-policy: ... frame-ancestors *`
+  and no `x-frame-options`; `curl -sI <host>/p/<token>` shows `frame-ancestors 'none'` and `x-frame-options: DENY`.
+- A local HTML file with `<iframe src="<host>/p/<token>/embed">` renders the page; the
+  same with `/p/<token>` is refused by the browser.
+- Screenshots: viewer reader with the Export menu open (dark and light),
+  an embed in a third-party page, the share dialog with Copy embed code.
+
+**E2E on staging:** part of A14.
+
 ## A11: admin console and compliance (#1467)
 
 - An org admin lists (filters, keyset pages), unpublishes, takes down with a
