@@ -24,6 +24,8 @@ export const RATE_LIMITS = {
   RL_AUTH: { limit: 30, period: 60 },
   /** bridge-pages `/p/*` when the cache missed, per IP. */
   RL_PUBLIC_MISS: { limit: 120, period: 60 },
+  /** bridge-pages abuse reports, per IP and artifact. */
+  RL_REPORT: { limit: 5, period: 60 },
 } as const satisfies Record<string, { limit: number; period: 10 | 60 }>;
 
 export type RateLimitName = keyof typeof RATE_LIMITS;

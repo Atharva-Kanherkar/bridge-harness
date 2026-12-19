@@ -1,0 +1,135 @@
+/**
+ * A12 part 3: operator triage of reports on personal artifacts. Inert until
+ * ABUSE_REVIEWER_SECRET is set; a takedown locks the page and its owner out
+ * of republishing.
+ */
+import { env, exports } from "cloudflare:workers";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { sha256Hex } from "../src/bytes";
+import { callJson, count, FakeWorkOS, makeKey, type SignedIn, type SigningKey } from "./helpers";
+import { now, orgFixture } from "./org-fixture";
+import { newPageId, Page, pushPage, wireUpdate } from "./pages-fixture";
+import { WorkosDirectoryFake } from "./workos-fake";
+
+const SECRET = "ops-secret-0123456789abcdef0123456789abcdef";
+let key: SigningKey;
+const fixture = orgFixture(() => key);
+
+beforeAll(async () => {
+  key = await makeKey("ops-key");
+});
+
+beforeEach(() => {
+  const workos = new FakeWorkOS();
+  workos.publish("client_test_primary", key);
+  workos.install();
+  new WorkosDirectoryFake().install(workos);
+  (env as { ABUSE_REVIEWER_SECRET?: string }).ABUSE_REVIEWER_SECRET = SECRET;
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  (env as { ABUSE_REVIEWER_SECRET?: string }).ABUSE_REVIEWER_SECRET = undefined;
+});
+
+const ops = (path: string, init: { method?: string; body?: unknown; secret?: string | null } = {}) => {
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  const secret = init.secret === undefined ? SECRET : init.secret;
+  if (secret !== null) headers.authorization = `Bearer ${secret}`;
+  return exports.default.fetch(
+    new Request(`https://cloud.test${path}`, { method: init.method ?? "GET", headers, body: init.body === undefined ? undefined : JSON.stringify(init.body) }),
+  );
+};
+
+async function sharedPage(who: SignedIn, ownerId = who.ownerId): Promise<string> {
+  const pageId = newPageId();
+  expect((await pushPage(who, pageId, ownerId, [await wireUpdate(new Page().type("# Plan"))])).status).toBe(200);
+  const made = await callJson<{ artifact: { id: string } }>(`/v1/pages/${pageId}/artifact`, { method: "POST", token: who.token, device: who.device });
+  expect(made.status).toBe(201);
+  return made.body.artifact.id;
+}
+
+async function fileReport(artifactId: string, orgId: string | null = null, reason = "phishing"): Promise<string> {
+  const id = `arep_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
+  await env.DB.prepare(
+    "INSERT INTO artifact_reports (id, artifact_id, org_id, reason, detail, reporter_ip_hash, status, created_at) VALUES (?1, ?2, ?3, ?4, '', ?5, 'open', ?6)",
+  )
+    .bind(id, artifactId, orgId, reason, "f".repeat(64), now())
+    .run();
+  return id;
+}
+
+async function publish(who: SignedIn, artifactId: string) {
+  const bytes = new TextEncoder().encode(JSON.stringify({ databases: [], features: [], images: [], markdown: crypto.randomUUID(), schema: 1, title: "Plan" }));
+  const response = await exports.default.fetch(
+    new Request(`https://cloud.test/v1/artifacts/${artifactId}/versions/${await sha256Hex(bytes)}`, {
+      method: "PUT",
+      headers: { authorization: `Bearer ${who.token}`, "x-bridge-device": who.device, "content-type": "application/json", "x-bridge-room-seq": "1" },
+      body: bytes,
+    }),
+  );
+  return { status: response.status, body: (await response.json()) as { error?: string } };
+}
+
+describe("access", () => {
+  it("answers 404 with no secret configured, a wrong one, or none sent", async () => {
+    expect((await ops("/v1/ops/artifact-reports", { secret: "nope" })).status).toBe(404);
+    expect((await ops("/v1/ops/artifact-reports", { secret: null })).status).toBe(404);
+    expect((await ops("/v1/ops/artifact-reports", { secret: `${SECRET}x` })).status).toBe(404);
+    (env as { ABUSE_REVIEWER_SECRET?: string }).ABUSE_REVIEWER_SECRET = undefined;
+    expect((await ops("/v1/ops/artifact-reports")).status).toBe(404);
+    expect((await ops(`/v1/ops/artifact-reports/arep_${"a".repeat(24)}/resolve`, { method: "POST", body: { action: "dismiss" } })).status).toBe(404);
+  });
+});
+
+describe("triage", () => {
+  it("lists open personal reports only, never an organization's", async () => {
+    const alice = await fixture.person("alice");
+    const art = await sharedPage(alice);
+    const mine = await fileReport(art);
+    const org = await fixture.organization();
+    const orgReport = await fileReport(art, org.id);
+    const listed = (await (await ops("/v1/ops/artifact-reports")).json()) as { reports: { id: string; open_on_artifact: number }[] };
+    const ids = listed.reports.map((report) => report.id);
+    expect(ids).toContain(mine);
+    expect(ids).not.toContain(orgReport);
+    expect((await ops(`/v1/ops/artifact-reports/${orgReport}/resolve`, { method: "POST", body: { action: "dismiss" } })).status).toBe(404);
+    expect((await ops("/v1/ops/artifact-reports?status=bogus")).status).toBe(400);
+  });
+
+  it("dismisses one report", async () => {
+    const alice = await fixture.person("alice");
+    const art = await sharedPage(alice);
+    const id = await fileReport(art);
+    const response = await ops(`/v1/ops/artifact-reports/${id}/resolve`, { method: "POST", body: { action: "dismiss" } });
+    expect(await response.json()).toEqual({ status: "dismissed" });
+    expect(await count("artifact_reports", "id = ? AND status = 'dismissed' AND resolved_by = 'ops'", id)).toBe(1);
+    expect(await count("artifacts", "id = ? AND takedown_at IS NULL", art)).toBe(1);
+  });
+
+  it("takes the page down, actions every open report on it, and locks the owner out of republishing", async () => {
+    const alice = await fixture.person("alice");
+    const art = await sharedPage(alice);
+    expect((await publish(alice, art)).status).toBe(201);
+    const first = await fileReport(art);
+    const second = await fileReport(art, null, "malware");
+    const epoch = await env.DB.prepare("SELECT grant_epoch FROM artifacts WHERE id = ?").bind(art).first<{ grant_epoch: number }>();
+    expect((await ops(`/v1/ops/artifact-reports/${first}/resolve`, { method: "POST", body: { action: "takedown" } })).status).toBe(400);
+    const response = await ops(`/v1/ops/artifact-reports/${first}/resolve`, { method: "POST", body: { action: "takedown", reason: "Phishing for bank logins" } });
+    expect(await response.json()).toEqual({ status: "actioned", taken_down: true });
+    const row = await env.DB.prepare("SELECT takedown_at, takedown_by, takedown_reason, grant_epoch FROM artifacts WHERE id = ?").bind(art).first<Record<string, unknown>>();
+    expect(row?.takedown_at).toBeTruthy();
+    expect(row?.takedown_by).toBeNull();
+    expect(row?.takedown_reason).toBe("Phishing for bank logins");
+    expect(row?.grant_epoch).toBe((epoch?.grant_epoch ?? 0) + 1);
+    expect(await count("artifact_reports", "artifact_id = ? AND status = 'actioned'", art)).toBe(2);
+    expect(await count("audit_events", "action = 'artifact.takedown' AND target_id = ? AND actor_person_id IS NULL", art)).toBe(1);
+    const again = await publish(alice, art);
+    expect(again.status).toBe(403);
+    expect(again.body.error).toBe("takedown_active");
+    // A second takedown changes nothing.
+    const repeat = await ops(`/v1/ops/artifact-reports/${second}/resolve`, { method: "POST", body: { action: "takedown", reason: "again" } });
+    expect(await repeat.json()).toEqual({ status: "actioned", taken_down: false });
+    expect(await count("audit_events", "action = 'artifact.takedown' AND target_id = ?", art)).toBe(1);
+  });
+});

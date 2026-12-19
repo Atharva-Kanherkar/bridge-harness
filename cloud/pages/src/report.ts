@@ -1,0 +1,129 @@
+import { newArtifactScopedId } from "../../src/artifact-ids";
+import { iso } from "../../src/bytes";
+import { newAuditId } from "../../src/directory";
+import { ipKey, RATE_LIMITS } from "../../src/rate-limit";
+import { sameOrigin } from "./auth";
+import type { PagesEnv } from "./env";
+import { genericCard, renderShell, viewerTemplate } from "./html";
+import { DATA_CSP, SECURITY_HEADERS, VIEWER_CSP, publicNotFound } from "./http";
+import { openLink } from "./public";
+
+/**
+ * Abuse reports on public pages (A12). A reader reports from
+ * `/p/<token>/report`, which carries a Turnstile check. The answer is the same
+ * `202` whether or not the link opens, so the route is no oracle for tokens.
+ * The raw IP is never stored: only a keyed hash, which changes each day.
+ */
+
+export const REPORT_REASONS = ["phishing", "malware", "harassment", "copyright", "pii", "other"] as const;
+export const REPORT_DETAIL_MAX = 1_000;
+const DEDUPE_MS = 24 * 60 * 60 * 1000;
+const TURNSTILE = "https://challenges.cloudflare.com";
+export const SITEVERIFY = `${TURNSTILE}/turnstile/v0/siteverify`;
+
+/** The viewer's policy, plus the Turnstile widget's script and frame. Only the report page carries it. */
+export const REPORT_CSP = VIEWER_CSP.replace("script-src 'self'", `script-src 'self' ${TURNSTILE}`).replace(
+  "base-uri 'none'",
+  `frame-src ${TURNSTILE}; base-uri 'none'`,
+);
+
+function answer(status: number, body: Record<string, unknown>, extra: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...SECURITY_HEADERS, "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "content-security-policy": DATA_CSP, ...extra },
+  });
+}
+
+const accepted = () => answer(202, { ok: true });
+
+/** GET `/p/<token>/report`: the report form, never cached. */
+export async function reportPage(request: Request, env: PagesEnv, url: URL, token: string): Promise<Response> {
+  const artifact = await openLink(env, token);
+  if (!artifact) return publicNotFound();
+  const template = await viewerTemplate(env, url.origin);
+  const html = renderShell(template.html, {
+    title: `Report ${artifact.published_title || "Untitled"}`,
+    card: genericCard(env.PAGES_ORIGIN ?? url.origin),
+    boot: { mode: "report", title: artifact.published_title, siteKey: env.TURNSTILE_SITE_KEY || null },
+  });
+  return new Response(request.method === "HEAD" ? null : html, {
+    headers: { ...SECURITY_HEADERS, "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": REPORT_CSP },
+  });
+}
+
+interface ReportInput {
+  reason: (typeof REPORT_REASONS)[number];
+  detail: string;
+  turnstile: string;
+}
+
+function parse(value: unknown): ReportInput | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const { reason, detail = "", turnstile } = value as Record<string, unknown>;
+  if (typeof reason !== "string" || !(REPORT_REASONS as readonly string[]).includes(reason)) return null;
+  if (typeof detail !== "string" || detail.length > REPORT_DETAIL_MAX) return null;
+  if (typeof turnstile !== "string" || turnstile.length === 0 || turnstile.length > 2_048) return null;
+  return { reason: reason as ReportInput["reason"], detail: detail.trim(), turnstile };
+}
+
+async function passesTurnstile(secret: string, token: string, ip: string | null): Promise<boolean> {
+  const form = new FormData();
+  form.set("secret", secret);
+  form.set("response", token);
+  if (ip) form.set("remoteip", ip);
+  try {
+    const response = await fetch(SITEVERIFY, { method: "POST", body: form });
+    const body = (await response.json()) as { success?: unknown };
+    return response.ok && body.success === true;
+  } catch {
+    return false;
+  }
+}
+
+/** `hex(HMAC-SHA256(key, "<YYYY-MM-DD>:<ip>"))`. */
+export async function reporterHash(key: string, ip: string, now: number): Promise<string> {
+  const encoder = new TextEncoder();
+  const hmac = await crypto.subtle.importKey("raw", encoder.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", hmac, encoder.encode(`${iso(now).slice(0, 10)}:${ip}`));
+  return Array.from(new Uint8Array(mac), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** POST `/p/<token>/report`. */
+export async function submitReport(request: Request, env: PagesEnv, url: URL, token: string, now = Date.now()): Promise<Response> {
+  if (!sameOrigin(env, request, url)) return answer(403, { error: "cross_origin" });
+  const length = Number(request.headers.get("content-length") ?? "0");
+  if (length > 8_192) return answer(413, { error: "too_large" });
+  let input: ReportInput | null;
+  try {
+    input = parse(JSON.parse(await request.text()));
+  } catch {
+    input = null;
+  }
+  if (!input) return answer(400, { error: "bad_request" });
+  const key = env.REPORT_IP_SALT || env.VIEWER_TICKET_KEY;
+  if (!env.TURNSTILE_SECRET_KEY || !key) return answer(503, { error: "reports_unavailable" });
+  const ip = request.headers.get("cf-connecting-ip");
+  if (!(await passesTurnstile(env.TURNSTILE_SECRET_KEY, input.turnstile, ip))) return answer(403, { error: "turnstile_failed" });
+  const artifact = await openLink(env, token);
+  if (!artifact) return accepted();
+  if (env.RL_REPORT && !(await env.RL_REPORT.limit({ key: `${ipKey(request)}:art:${artifact.id}` })).success) {
+    const seconds = RATE_LIMITS.RL_REPORT.period;
+    return answer(429, { error: "rate_limited", retry_after_s: seconds }, { "retry-after": String(seconds) });
+  }
+  const hash = await reporterHash(key, ip ?? "none", now);
+  const at = iso(now);
+  const id = newArtifactScopedId("arep");
+  // One batch: the dedupe check and the insert cannot be split by a racing report.
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO artifact_reports (id, artifact_id, org_id, reason, detail, reporter_ip_hash, status, created_at)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7
+       WHERE NOT EXISTS (SELECT 1 FROM artifact_reports WHERE artifact_id = ?2 AND reporter_ip_hash = ?6 AND created_at > ?8)`,
+    ).bind(id, artifact.id, artifact.g_org, input.reason, input.detail, hash, at, iso(now - DEDUPE_MS)),
+    env.DB.prepare(
+      `INSERT INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
+       SELECT ?1, ?2, NULL, NULL, 'artifact.report', 'artifact', ?3, ?4, ?5 WHERE changes() > 0`,
+    ).bind(newAuditId(), artifact.g_org, artifact.id, JSON.stringify({ report_id: id, reason: input.reason, actor_kind: "anonymous" }), at),
+  ]);
+  return accepted();
+}
