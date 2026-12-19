@@ -94,3 +94,14 @@ export function movedTo(boot: Reading, pointer: unknown): Reading | null {
   if (typeof next !== "string" || !HASH.test(next) || next === boot.currentVersion) return null;
   return boot.mode === "private" ? { ...boot, currentVersion: next, version: next } : { ...boot, currentVersion: next };
 }
+
+/**
+ * Whether a fresh pointer says this reader lost the version on screen: a
+ * private reader on a version other than the current one, once the owner
+ * turned history off for them.
+ */
+export function historyRevoked(boot: Reading, pointer: unknown): boolean {
+  if (boot.mode !== "private") return false;
+  const value = pointer as { current_version?: unknown; allow_history?: unknown } | null;
+  return value?.allow_history === false && typeof value.current_version === "string" && value.current_version !== boot.version;
+}

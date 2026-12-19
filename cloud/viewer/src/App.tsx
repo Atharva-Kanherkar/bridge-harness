@@ -6,7 +6,7 @@ import { ExportTooLarge } from "@/artifactExport";
 import { Button } from "@/components/ui/button";
 import { MenuItem, MenuPanel, useMenuPanel } from "@/components/ui/menu-panel";
 import { Skeleton, SkeletonText } from "@/components/ui/skeleton";
-import { followsLatest, movedTo, routesFor, type Boot, type Reading, type Refusal } from "./boot";
+import { followsLatest, historyRevoked, movedTo, routesFor, type Boot, type Reading, type Refusal } from "./boot";
 import { blocksFor } from "./blocks";
 import { isBundle, sharedSnapshotOf, type Bundle } from "./bundle";
 import { exportAsHtml, exportAsMarkdown, exportAsPdf } from "./exportPage";
@@ -88,6 +88,13 @@ export function ExportMenu({ bundle, article }: { bundle: Bundle; article: () =>
   );
 }
 
+/** A version's bundle, or null when it does not load. */
+async function fetchBundle(url: string): Promise<Bundle | null> {
+  const response = await fetch(url, { credentials: "same-origin" });
+  const value: unknown = response.ok ? await response.json() : null;
+  return isBundle(value) ? value : null;
+}
+
 /** How often an open page asks whether it may still be read: inside the edge cache's 30 seconds. */
 export const REVALIDATE_MS = 25_000;
 /** Pointer answers that mean the reader lost the page. */
@@ -125,6 +132,8 @@ function RequestAccess({ artifactId }: { artifactId: string }) {
 }
 
 function Reader({ boot: opened }: { boot: Reading }) {
+  // What is on screen: a boot and its bundle change together, so comments and
+  // blocks never pair one version's text with another's hash.
   const [boot, setBoot] = useState(opened);
   const routes = routesFor(boot, window.location.pathname);
   const [bundle, setBundle] = useState<Bundle | "failed" | null>(null);
@@ -135,38 +144,60 @@ function Reader({ boot: opened }: { boot: Reading }) {
   useEffect(() => {
     let current = true;
     const load = async () => {
+      let value: Bundle | null = null;
       try {
-        const response = await fetch(routes.bundle, { credentials: "same-origin" });
-        const value: unknown = response.ok ? await response.json() : null;
-        if (current) setBundle(isBundle(value) ? value : "failed");
+        value = await fetchBundle(routesFor(opened, window.location.pathname).bundle);
       } catch {
-        if (current) setBundle("failed");
+        // Shown as failed below.
       }
+      if (current) setBundle(value ?? "failed");
     };
     void load();
     return () => {
       current = false;
     };
-  }, [routes.bundle]);
+  }, [opened]);
   // A cached page can outlive a republish or a revoked link: purges reach new
   // requests only. The uncached pointer is asked every REVALIDATE_MS while the
-  // tab is visible, when it comes back, and once when an image misses.
+  // tab is visible, when it comes back, and once when an image misses. Only the
+  // newest check counts, so overlapping checks never roll the page back. A
+  // newer version shows only once its bundle loads; a failed load leaves the
+  // page as it is and the next check tries again.
+  const shown = useRef(opened);
+  const asked = useRef(0);
+  const pending = useRef<string | null>(null);
   const ask = useRef<() => void>(() => {});
+  useEffect(() => {
+    shown.current = boot;
+  }, [boot]);
   useEffect(() => {
     ask.current = () => {
       const check = async () => {
+        const id = (asked.current += 1);
+        const response = await fetch(routesFor(shown.current, window.location.pathname).pointer, { cache: "no-store", credentials: "same-origin" });
+        if (id !== asked.current) return;
+        if (REVOKED.has(response.status)) return setRevoked(true);
+        if (!response.ok) return;
+        const pointer: unknown = await response.json();
+        if (id !== asked.current) return;
+        if (historyRevoked(shown.current, pointer)) return setRevoked(true);
+        const next = movedTo(shown.current, pointer);
+        if (!next || pending.current === next.currentVersion) return;
+        pending.current = next.currentVersion;
         try {
-          const response = await fetch(routes.pointer, { cache: "no-store", credentials: "same-origin" });
-          if (REVOKED.has(response.status)) return setRevoked(true);
-          const next = response.ok ? movedTo(boot, await response.json()) : null;
-          if (next) setBoot(next);
-        } catch {
-          // Offline, or the server failed: the page stays.
+          const value = await fetchBundle(routesFor(next, window.location.pathname).bundle);
+          if (value && pending.current === next.currentVersion && movedTo(shown.current, { current_version: next.currentVersion })) {
+            setBoot(next);
+            setBundle(value);
+          }
+        } finally {
+          if (pending.current === next.currentVersion) pending.current = null;
         }
       };
-      void check();
+      // Offline, or the server failed: the page stays.
+      void check().catch(() => {});
     };
-  }, [boot, routes.pointer]);
+  }, []);
   useEffect(() => {
     const node = content.current;
     if (!node) return;

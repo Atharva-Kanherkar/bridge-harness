@@ -360,6 +360,76 @@ describe("a revoked link", () => {
   });
 });
 
+describe("checking the pointer", () => {
+  const settle = async () => {
+    for (let i = 0; i < 6; i += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  };
+  const resume = async () => {
+    await act(async () => window.dispatchEvent(new Event("pageshow")));
+    await settle();
+  };
+  const B = "b".repeat(64);
+  const C = "c".repeat(64);
+
+  it("clears an older version once its reader loses history, and keeps it while history is on", async () => {
+    window.history.replaceState(null, "", `/a/${ART}/v/${HASH}`);
+    let history = true;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input) === `/a/${ART}/pointer`) return Response.json({ current_version: C, allow_history: history });
+      return Response.json(bundle("The old text"));
+    });
+    await render({ mode: "private", artifactId: ART, role: "viewer", title: "T", currentVersion: C, version: HASH, history: true });
+    await resume();
+    expect(host.textContent).toContain("The old text");
+    history = false;
+    await resume();
+    expect(host.querySelector("article")).toBeNull();
+    expect([...host.querySelectorAll("button")].some((node) => node.textContent === "Export")).toBe(false);
+    expect(host.textContent).toContain("You don't have access to this page");
+  });
+
+  it("keeps the page while a republish's bundle fails, and shows it on the next check", async () => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    let failures = 1;
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "/p/pub_token/pointer") return Response.json({ current_version: B });
+      if (url === `/p/pub_token/bundle/${B}.json`) return failures-- > 0 ? new Response(null, { status: 503 }) : Response.json(bundle("Version B"));
+      return Response.json(bundle("Version A"));
+    });
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH });
+    await resume();
+    expect(host.textContent).toContain("Version A");
+    expect(host.textContent).not.toContain("didn't load");
+    await resume();
+    expect(host.textContent).toContain("Version B");
+    expect(fetch.mock.calls.filter(([input]) => String(input) === `/p/pub_token/bundle/${B}.json`)).toHaveLength(2);
+  });
+
+  it("ignores an older check that answers last", async () => {
+    window.history.replaceState(null, "", `/a/${ART}`);
+    const answers: ((value: Response) => void)[] = [];
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === `/a/${ART}/pointer`) return new Promise<Response>((resolve) => answers.push(resolve));
+      if (url === `/a/${ART}/bundle/${C}.json`) return Response.json(bundle("Version C"));
+      if (url === `/a/${ART}/bundle/${B}.json`) return Response.json(bundle("Version B"));
+      return Response.json(bundle("Version A"));
+    });
+    await render({ mode: "private", artifactId: ART, role: "owner", title: "T", currentVersion: HASH, version: HASH, history: true });
+    await resume();
+    await resume();
+    expect(answers).toHaveLength(2);
+    await act(async () => answers[1]!(Response.json({ current_version: C, allow_history: true })));
+    await settle();
+    expect(host.textContent).toContain("Version C");
+    await act(async () => answers[0]!(Response.json({ current_version: B, allow_history: true })));
+    await settle();
+    expect(host.textContent).toContain("Version C");
+    expect(fetch.mock.calls.some(([input]) => String(input) === `/a/${ART}/bundle/${B}.json`)).toBe(false);
+  });
+});
+
 describe("comments on a shared page", () => {
   const thread = (id: string, extra: Record<string, unknown> = {}) => ({
     thread_id: id,
