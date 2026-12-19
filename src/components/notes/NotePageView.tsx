@@ -8,7 +8,8 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "rea
 import { sharedConsent } from "../interactive/stores";
 import { useIsolatedPreviews } from "../interactive/useIsolation";
 import { createPortal } from "react-dom";
-import { ChevronDown, FileUp, FolderInput, FolderOpen, History, Link2, MessageSquare, SlidersHorizontal, Spline, Trash2 } from "lucide-react";
+import { ChevronDown, FileCode, FileDown, FileUp, FolderInput, FolderOpen, History, Link2, MessageSquare, Printer, SlidersHorizontal, Spline, Trash2 } from "lucide-react";
+import { exportPage, type ExportFormat } from "../../pageExport";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
 import { relativeTime } from "../../connectorSurface";
@@ -170,6 +171,16 @@ export function NotePageView(props: NotePageViewProps) {
   const update = async (patch: Parameters<typeof bridgeApi.updateNote>[0]) => {
     try { await bridgeApi.updateNote(patch); onChanged(); } catch (error) { fail(error, "Couldn't save the note."); }
   };
+  // Export reads the stored page too. Cancelling the save panel is not an error.
+  const runExport = async (format: ExportFormat) => {
+    try {
+      if (!(await flush())) return;
+      const { renderExportHtml } = await import("./pageExportRender");
+      await exportPage(note.id, format, renderExportHtml);
+    } catch (error) {
+      fail(error, "Couldn't export the page.");
+    }
+  };
   // Passes and chats read the stored page, so everything typed goes first.
   const run = async (kind: "structure" | "tasks", harness: string) => {
     if (!(await flush())) return;
@@ -246,6 +257,7 @@ export function NotePageView(props: NotePageViewProps) {
         onMove={parentId => void update({ id: note.id, ...(parentId ? { parentId } : { clearParent: true }) })}
         onHistory={() => setHistoryOpen(true)}
         onAddToTrail={onAddToTrail ? () => onAddToTrail(note) : undefined}
+        onExport={page.database ? undefined : format => void runExport(format)}
         onDelete={() => void remove()}
       />}
     </>, toolbar)}
@@ -507,7 +519,7 @@ function Author({ note, chatTitle, onOpenChat }: { note: Note; chatTitle: (id: s
 }
 
 /** The page's actions: History first, what moves it next, deleting last. Moving and deleting ask in a dialog. */
-function PageMenu({ note, taskCount, moveTargets, onPromote, onMove, onHistory, onAddToTrail, onDelete }: {
+function PageMenu({ note, taskCount, moveTargets, onPromote, onMove, onHistory, onAddToTrail, onExport, onDelete }: {
   note: Note;
   taskCount: number;
   moveTargets: Note[];
@@ -515,6 +527,7 @@ function PageMenu({ note, taskCount, moveTargets, onPromote, onMove, onHistory, 
   onMove: (parentId: string | null) => void;
   onHistory: () => void;
   onAddToTrail?: () => void;
+  onExport?: (format: ExportFormat) => void;
   onDelete: () => void;
 }) {
   const [asking, setAsking] = useState<"delete" | "move" | null>(null);
@@ -526,6 +539,9 @@ function PageMenu({ note, taskCount, moveTargets, onPromote, onMove, onHistory, 
       onPromote && { label: "Promote to page", icon: FileUp, onSelect: onPromote },
       { label: "Move to…", icon: FolderInput, onSelect: () => setAsking("move") },
       onAddToTrail && { label: "Add to trail…", icon: Spline, onSelect: onAddToTrail },
+      onExport && { label: "Export as Markdown", icon: FileDown, onSelect: () => onExport("markdown") },
+      onExport && { label: "Export as HTML", icon: FileCode, onSelect: () => onExport("html") },
+      onExport && { label: "Print or save as PDF", icon: Printer, onSelect: () => onExport("pdf") },
       { label: "Delete page", icon: Trash2, destructive: true, onSelect: () => setAsking("delete") },
     ]} />
     <Dialog open={asking === "delete"} onOpenChange={next => { if (!next) close(); }}>

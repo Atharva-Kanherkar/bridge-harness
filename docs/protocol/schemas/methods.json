@@ -2004,6 +2004,13 @@
       "resultSchema": "note-page.json"
     },
     {
+      "command": "export_page",
+      "domain": "notes",
+      "method": "notes/export_page",
+      "paramsSchema": "export-page-params.json",
+      "resultSchema": "note-page-export.json"
+    },
+    {
       "command": "capture_note",
       "domain": "notes",
       "method": "notes/capture_note",
@@ -3840,7 +3847,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 120
+    "minor": 121
   },
   "reserved": {
     "cancel": "$/cancel",

@@ -359,6 +359,7 @@ methods![
     // notes: local pages people and agents both write; model passes on request
     (ListNotes, "notes", "list_notes"),
     (ReadPage, "notes", "read_page"),
+    (ExportPage, "notes", "export_page"),
     (CaptureNote, "notes", "capture_note"),
     (CreatePage, "notes", "create_page"),
     (EditPage, "notes", "edit_page"),
