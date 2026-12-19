@@ -318,6 +318,22 @@ describe("POST /v1/otlp/v1/logs", () => {
     expect(counts).toEqual({ accepted_events: 1, unmatched_events: 1 });
   });
 
+  it("keeps a turn Claude Code priced in a day's API-equivalent beside one it did not", async () => {
+    const org = await organization();
+    await setLevel(org, 2);
+    await manage(org.member, org.id);
+    await setEmail(org.member, "dev@example.com");
+    const plan = await newKey(org, { label: "Plan laptops", claude_billing: "subscription" });
+    // One turn Claude Code priced and one it did not, same person, model and day: 100 Haiku input tokens list at 100.
+    const reported = { name: "api_request", attributes: { "user.email": "dev@example.com", model: "claude-haiku-4-5", input_tokens: 100n, cost_usd_micros: 3_000n } };
+    const unreported = { name: "api_request", attributes: { "user.email": "dev@example.com", model: "claude-haiku-4-5", input_tokens: 100n, call: "2" } };
+    expect((await sendJson(plan.token, claude([reported, unreported]))).status).toBe(200);
+    type Kpis = { kpis: { billed_microusd: number; api_equivalent_microusd: number | null } };
+    const overview = await callJson<Kpis>(`/v1/organizations/${org.id}/telemetry/overview`, { token: org.owner.token, device: org.owner.device });
+    // Both turns at list price. Without the priced turn's list price beside its report, the row's sum dropped it: 100.
+    expect(overview.body.kpis.api_equivalent_microusd).toBe(200);
+  });
+
   it("answers 503 telemetry_busy when Cloudflare turns the store away mid-request, and counts each record once over the retry", async () => {
     const org = await organization();
     await setLevel(org, 2);
@@ -380,8 +396,9 @@ describe("POST /v1/otlp/v1/logs", () => {
     ]);
     type Kpis = { kpis: { billed_microusd: number; api_equivalent_microusd: number | null } };
     const overview = await callJson<Kpis>(`/v1/organizations/${org.id}/telemetry/overview`, { token: org.owner.token, device: org.owner.device });
+    // Billed is what Claude Code reported; API-equivalent is the list price (10 Haiku input tokens), as for the Mac's turns.
     expect(overview.body.kpis.billed_microusd).toBe(5_000);
-    expect(overview.body.kpis.api_equivalent_microusd).toBe(3_000);
+    expect(overview.body.kpis.api_equivalent_microusd).toBe(10);
   });
 
   it("stores 2,000 records from one request", async () => {

@@ -152,7 +152,8 @@ describe("Claude Code", () => {
       billing_mode: "unknown",
       model: "claude-haiku-4-5",
       tokens: { uncached_input: 120, cache_read: 4000, cache_write: 300, output: 80 },
-      cost: { reported_microusd: 1234, price_source: "provider_reported" },
+      // Beside the reported cost, the list price, as the Mac sends it: 120×1 + 4,000×0.1 + 300×1.25 + 80×5.
+      cost: { reported_microusd: 1234, estimated_microusd: 1295, price_source: "provider_reported" },
     });
     expect(eventOf(claude("claude_code.api_request", { model: "claude-haiku-4-5", cost_usd: 0.0025 })).cost).toEqual({
       reported_microusd: 2500,
@@ -267,7 +268,8 @@ describe("the usage Action's run", () => {
       billing_mode: "unknown",
       repo: "acme/web",
       tokens: { uncached_input: 10, cache_read: 30, cache_write: 40, output: 20 },
-      cost: { reported_microusd: 420_000, price_source: "provider_reported" },
+      // 10×4 + 30×0.2 + 40×5 + 20×20 at Opus 5.5's list rates.
+      cost: { reported_microusd: 420_000, estimated_microusd: 646, price_source: "provider_reported" },
     });
   });
 });

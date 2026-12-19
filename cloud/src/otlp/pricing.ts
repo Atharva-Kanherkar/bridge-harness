@@ -79,14 +79,18 @@ export function listCost(rate: ModelRate, tokens: Tokens): number {
 }
 
 /**
- * A turn's cost: what the harness reported, else the list price for its
- * model, else nothing (unpriced).
+ * A turn's cost, shaped as the Mac sends it (`team_telemetry/sources.rs`
+ * `cost_of`): what the harness reported, and beside it the list price for
+ * its model whenever there is one. Rollups sum the two apart and a read picks
+ * one per row, so a turn missing the list price would drop out of a row whose
+ * other turns have it. No count to price is an unknown cost, not a $0 one.
  */
 export function turnCost(model: string | undefined, tokens: Tokens, reportedMicrousd: number | undefined): Cost | undefined {
-  if (reportedMicrousd !== undefined) return { reported_microusd: reportedMicrousd, price_source: "provider_reported" };
-  // No count to price is an unknown cost, not a $0 one.
-  if (Object.keys(tokens).length === 0) return undefined;
-  const rate = model === undefined ? null : lookupRate(model);
-  if (rate === null) return undefined;
-  return { estimated_microusd: listCost(rate, tokens), price_source: "model_priced" };
+  const rate = model === undefined || Object.keys(tokens).length === 0 ? null : lookupRate(model);
+  const estimated = rate === null ? undefined : listCost(rate, tokens);
+  if (reportedMicrousd !== undefined) {
+    return { reported_microusd: reportedMicrousd, ...(estimated === undefined ? {} : { estimated_microusd: estimated }), price_source: "provider_reported" };
+  }
+  if (estimated === undefined) return undefined;
+  return { estimated_microusd: estimated, price_source: "model_priced" };
 }

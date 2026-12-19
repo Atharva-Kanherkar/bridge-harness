@@ -313,3 +313,13 @@ Changes made during implementation, each covered by a test:
   JSON allows those: a field set to null is a field not sent, and the three
   strings are its spelling of non-finite doubles. The decoder now takes them
   (protobuf already did); a non-finite cost or count is then unknown.
+- **List price beside a reported cost.** On staging, a Claude plan turn
+  with a reported cost added nothing to Lee's API-equivalent. Rollups sum
+  `reported_microusd` and `estimated_microusd` apart, and API-equivalent
+  reads `COALESCE(estimated, reported)` per row, so once a row held any
+  list-price turn, reported-only turns dropped out. The Mac sends both for a
+  priced turn (`sources.rs` `cost_of`); OTLP now does the same: the reported
+  cost, and the list price beside it whenever the model has a rate. Billed's
+  read (`COALESCE(reported, estimated)` per row) has the mirror gap for an
+  API-key turn with no report beside reported ones. That formula is on
+  main and applies to the Mac's events too, so it is left for its own change.
