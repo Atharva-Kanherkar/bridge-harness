@@ -68,6 +68,16 @@ pub(super) fn image_error(error: CallError) -> ArtifactError {
     }
 }
 
+/// The edge limits (A12) answer with a one-minute `Retry-After`; the hourly
+/// invite cap answers without one.
+fn rate_limited(refusal: &Refusal) -> ArtifactError {
+    if refusal.retry_after.is_some_and(|wait| wait.as_secs() <= 60) {
+        invalid("Too many changes to shared pages in a short time. Wait a minute and try again.")
+    } else {
+        invalid("Too many invites or requests in the last hour. Try again later.")
+    }
+}
+
 /// A refused request in the protocol's terms. `current_rev` is what a
 /// conflict reports as the artifact's revision.
 pub(crate) fn refused(refusal: &Refusal, current_rev: u64) -> ArtifactError {
@@ -82,12 +92,7 @@ pub(crate) fn refused(refusal: &Refusal, current_rev: u64) -> ArtifactError {
         (409, "artifact_changed") => invalid("This page's sharing changed while you were editing it, so nothing was changed. Look again and retry."),
         (409, "share_limit") => invalid("This page has as many people and open invites as it can hold. Remove some first."),
         (402 | 429, "quota_exceeded") => quota_refused(refusal),
-        // The edge limits (A12) answer with a one-minute `Retry-After`; the
-        // hourly invite cap answers without one.
-        (429, "rate_limited") if refusal.retry_after.is_some_and(|wait| wait.as_secs() <= 60) => {
-            invalid("Too many changes to shared pages in a short time. Wait a minute and try again.")
-        }
-        (429, "rate_limited") => invalid("Too many invites or requests in the last hour. Try again later."),
+        (429, "rate_limited") => rate_limited(refusal),
         (503, "artifacts_unavailable") => invalid("This Bridge Cloud cannot make share links yet."),
         (400, code) => invalid(format!("Bridge Cloud did not accept this change ({code}).")),
         (404, _) => invalid("Bridge Cloud has no such shared page, or you cannot change it."),
