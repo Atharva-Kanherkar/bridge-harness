@@ -567,7 +567,9 @@ makes a key and shows the setup for both harnesses.
 secret's SHA-256 is stored, compared in constant time, and the token is shown
 once. At most 50 live keys per organization (409 `too_many_keys`). A key may
 carry an `identity` (such as `ci:acme/web`): its events go to a service row
-`svc:<key id>` at the organization's level, listed as a service in People,
+`svc:<hash>`, one per identity in the organization (the first 24 hex of the
+SHA-256 of the organization id and the identity, so a key made to replace a
+revoked one keeps its history), at the organization's level, listed as a service in People,
 never managed and never in coverage or a team. Without one, each record's
 `user.email` is matched to exactly one person the organization manages, and
 their own effective level and teams apply. A record that matches nobody is

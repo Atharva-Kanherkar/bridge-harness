@@ -9,7 +9,7 @@ import { readJson, strictQuery } from "./validate";
  * Ingest keys (Team Dashboard 18): what CI and machines without Bridge send
  * OpenTelemetry with. An org owner or admin creates one; its token is shown
  * once, and D1 keeps only the SHA-256 of its secret. A key with an `identity`
- * reports as one service row (`svc:<id>`); without one, each event must name
+ * reports as one service row per identity (`svc:<hash>`); without one, each event must name
  * a managed person by email. Org owners and admins only: anyone else gets the
  * same 404 as on Seats.
  */
@@ -24,8 +24,15 @@ const CREATE_KEYS = ["label", "identity", "repo", "claude_billing"];
 export const CLAUDE_BILLING = ["subscription", "api_key", "unknown"] as const;
 export type ClaudeBilling = (typeof CLAUDE_BILLING)[number];
 
-/** The person row a key with an identity reports as. */
-export const serviceId = (keyId: string) => `svc:${keyId}`;
+/**
+ * The person row a key with an identity reports as: one per identity in the
+ * organization, so a new key for the same identity keeps its history. A hash,
+ * because an identity may hold '/', which a URL path segment cannot.
+ */
+export async function serviceId(orgId: string, identity: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${orgId}\n${identity}`));
+  return `svc:${toHex(digest).slice(0, 24)}`;
+}
 export const isServiceId = (personId: string) => personId.startsWith("svc:");
 
 function base64Url(bytes: Uint8Array): string {
@@ -240,13 +247,18 @@ export async function recordKeyUse(db: D1Database, keyId: string, now: string, a
 
 /** The identities of the organization's service rows among `personIds`, by row id. */
 export async function serviceNames(db: D1Database, orgId: string, personIds: string[]): Promise<Map<string, string>> {
-  const keyIds = personIds.filter(isServiceId).map((id) => id.slice(4));
-  if (keyIds.length === 0) return new Map();
+  const wanted = new Set(personIds.filter(isServiceId));
+  if (wanted.size === 0) return new Map();
   const { results } = await db
-    .prepare("SELECT id, identity, label FROM ingest_keys WHERE org_id = ?1 AND id IN (SELECT value FROM json_each(?2))")
-    .bind(orgId, JSON.stringify(keyIds))
-    .all<{ id: string; identity: string | null; label: string }>();
-  return new Map(results.map((row) => [serviceId(row.id), row.identity ?? row.label]));
+    .prepare("SELECT DISTINCT identity FROM ingest_keys WHERE org_id = ?1 AND identity IS NOT NULL")
+    .bind(orgId)
+    .all<{ identity: string }>();
+  const names = new Map<string, string>();
+  for (const { identity } of results) {
+    const id = await serviceId(orgId, identity);
+    if (wanted.has(id)) names.set(id, identity);
+  }
+  return names;
 }
 
 /** Events the organization's keys could not attribute to anyone, all time. */

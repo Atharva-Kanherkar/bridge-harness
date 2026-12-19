@@ -9,6 +9,7 @@ import type { OrgTelemetry, TelemetryEvent } from "../src/org-telemetry";
 import { decodeLogs, type LogRecord } from "../src/otlp/decode";
 import { mapRecord } from "../src/otlp/map";
 import { telemetrySource, telemetrySources } from "../src/directory";
+import { serviceId } from "../src/ingest-keys";
 import { otlpLogsHandler, sessionStarts, storeCalls } from "../src/otlp/route";
 import { call, callJson, FakeWorkOS, makeKey, overloadStore, type SigningKey } from "./helpers";
 import codexExec from "./fixtures/otlp/codex-exec-0.172.0.json";
@@ -172,12 +173,14 @@ describe("POST /v1/otlp/v1/logs", () => {
     expect(response.status).toBe(200);
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array());
     const stored = await rows(org.id, "SELECT person_id, device_id, origin, repo, kind, harness FROM events WHERE kind != 'session.started' ORDER BY at");
+    const svc = await serviceId(org.id, "ci:acme/web");
+    expect(svc).toMatch(/^svc:[0-9a-f]{24}$/);
     expect(await rows(org.id, "SELECT person_id, origin, repo, harness FROM events WHERE kind = 'session.started'")).toEqual([
-      { person_id: `svc:${ci.id}`, origin: "otlp", repo: "acme/web", harness: "claude" },
+      { person_id: svc, origin: "otlp", repo: "acme/web", harness: "claude" },
     ]);
     expect(stored).toEqual([
-      { person_id: `svc:${ci.id}`, device_id: `otlp:${ci.id}`, origin: "otlp", repo: "acme/web", kind: "turn.usage", harness: "claude" },
-      { person_id: `svc:${ci.id}`, device_id: `otlp:${ci.id}`, origin: "otlp", repo: "acme/web", kind: "tool.completed", harness: "claude" },
+      { person_id: svc, device_id: `otlp:${ci.id}`, origin: "otlp", repo: "acme/web", kind: "turn.usage", harness: "claude" },
+      { person_id: svc, device_id: `otlp:${ci.id}`, origin: "otlp", repo: "acme/web", kind: "tool.completed", harness: "claude" },
     ]);
     const persons = await env.DB.prepare("SELECT COUNT(*) AS n FROM persons WHERE id LIKE 'svc:%'").first<{ n: number }>();
     expect(persons?.n).toBe(0);
@@ -675,9 +678,10 @@ describe("the reads", () => {
     type PeopleRow = { person_id: string; name: string | null; service: boolean; managed: boolean };
     const people = await callJson<{ people: PeopleRow[] }>(`/v1/organizations/${org.id}/telemetry/people`, { token: org.owner.token, device: org.owner.device });
     expect(people.status).toBe(200);
-    const service = people.body.people.find((row) => row.person_id === `svc:${ci.id}`);
+    const svc = await serviceId(org.id, "ci:acme/web");
+    const service = people.body.people.find((row) => row.person_id === svc);
     expect(service).toMatchObject({ name: "ci:acme/web", service: true, managed: false });
-    expect(people.body.people.filter((row) => row.person_id !== `svc:${ci.id}`).every((row) => row.service === false)).toBe(true);
+    expect(people.body.people.filter((row) => row.person_id !== svc).every((row) => row.service === false)).toBe(true);
 
     const teamView = await callJson<{ people: PeopleRow[] }>(`/v1/organizations/${org.id}/telemetry/people`, { token: org.teamAdmin.token, device: org.teamAdmin.device });
     expect(teamView.body.people.some((row) => row.service)).toBe(false);
@@ -688,11 +692,32 @@ describe("the reads", () => {
     const teamOverview = await callJson<Overview>(`/v1/organizations/${org.id}/telemetry/overview`, { token: org.teamAdmin.token, device: org.teamAdmin.device });
     expect(teamOverview.body.coverage?.unmatched_events ?? null).toBeNull();
 
-    const one = await callJson<{ person: { name: string; service: boolean } }>(`/v1/organizations/${org.id}/telemetry/people/svc:${ci.id}`, {
+    const one = await callJson<{ person: { name: string; service: boolean } }>(`/v1/organizations/${org.id}/telemetry/people/${svc}`, {
       token: org.owner.token,
       device: org.owner.device,
     });
     expect(one.status).toBe(200);
     expect(one.body.person).toMatchObject({ name: "ci:acme/web", service: true });
+  });
+
+  it("keep one service row per identity, so a key made to replace another keeps its history", async () => {
+    const org = await organization();
+    const other = await organization();
+    await setLevel(org, 2);
+    await setLevel(other, 2);
+    const old = await newKey(org, { label: "Web CI", identity: "ci:acme/web" });
+    expect((await sendJson(old.token, claude([API_REQUEST]))).status).toBe(200);
+    await call(`/v1/organizations/${org.id}/ingest-keys/${old.id}`, { method: "DELETE", token: org.owner.token, device: org.owner.device });
+    const replacement = await newKey(org, { label: "Web CI 2", identity: "ci:acme/web" });
+    expect((await sendJson(replacement.token, claude([{ ...API_REQUEST, attributes: { ...API_REQUEST.attributes, call: "2" } }]))).status).toBe(200);
+    const elsewhere = await newKey(other, { label: "Their CI", identity: "ci:acme/web" });
+    expect((await sendJson(elsewhere.token, claude([API_REQUEST]))).status).toBe(200);
+
+    type PeopleRow = { person_id: string; name: string | null; service: boolean; turns: number };
+    const people = await callJson<{ people: PeopleRow[] }>(`/v1/organizations/${org.id}/telemetry/people`, { token: org.owner.token, device: org.owner.device });
+    const services = people.body.people.filter((row) => row.service);
+    expect(services).toMatchObject([{ person_id: await serviceId(org.id, "ci:acme/web"), name: "ci:acme/web", turns: 2 }]);
+    // The same identity in another organization is another row.
+    expect(await serviceId(other.id, "ci:acme/web")).not.toBe(services[0]?.person_id);
   });
 });

@@ -189,9 +189,9 @@ export async function sessionStarts(keyId: string, subject: Subject, events: Tel
   );
 }
 
-function serviceSubject(key: IngestKey): Subject {
+async function serviceSubject(key: IngestKey, identity: string): Promise<Subject> {
   const effective = effectiveTelemetry(key.policy, [], true);
-  return { personId: serviceId(key.id), teamIds: [], level: effective.level, repositories: effective.repositories };
+  return { personId: await serviceId(key.orgId, identity), teamIds: [], level: effective.level, repositories: effective.repositories };
 }
 
 export async function otlpLogsHandler(ctx: PublicContext): Promise<Response> {
@@ -204,7 +204,7 @@ export async function otlpLogsHandler(ctx: PublicContext): Promise<Response> {
   const cutoff = retentionCutoff(ctx.now, publicPolicy(key.policy).telemetry_retention_days);
 
   // Who each event is about: the key's service row, or every email in the request looked up at once.
-  const service = key.identity !== null ? serviceSubject(key) : null;
+  const service = key.identity !== null ? await serviceSubject(key, key.identity) : null;
   const outcomes = records.map((record) => ({ record, outcome: mapRecord(record, { keyRepo: key.repo, claudeBilling: key.claudeBilling, now: ctx.now }) }));
   const byEmail =
     service === null

@@ -122,7 +122,8 @@ For Codex:
 
 ### Who an event is about
 
-- A key with an `identity` attributes every event to `svc:<key id>`, with no
+- A key with an `identity` attributes every event to `svc:<hash>`, one row
+  per identity in the organization (amended below), with no
   teams. The org's level applies, the same as for a managed person with no
   team.
 - With no identity, `user.email` (case-insensitive) must match a person
@@ -298,3 +299,11 @@ Changes made during implementation, each covered by a test:
   the request stored (as for the store's own busy answer), and every other
   route answers `503 busy` + `Retry-After: 5`. The same flood then stored
   all 100,000 records exactly once.
+- **One service row per identity.** On staging, two keys with identity
+  `ci:qa/web` showed as two People rows with the same name, and replacing a
+  CI key (make a new one, revoke the old) would split its history the same
+  way. The row id is now `svc:` and the first 24 hex of SHA-256 of the
+  organization id and the identity (a hash, because an identity may hold `/`,
+  which the person URL cannot), so every key with that identity in the
+  organization reports to one row, and the same identity in another
+  organization is another row.
