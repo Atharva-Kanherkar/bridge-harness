@@ -1758,6 +1758,38 @@ when off or for a non-sharer.
 `bunx vitest run` for the touched frontend files, `bun run build`,
 `bunx tsc -b`, the viewer build.
 
+### A10 part 1 review amendments (PR #1620 review, locked before the fixes)
+
+1. **An open page notices a revoked link.** A cached page keeps showing after
+   a reset because purges reach new requests only. Every reader (public,
+   embed, private) asks the uncached pointer every 25 seconds while the tab
+   is visible, and again when the tab comes back (`visibilitychange`,
+   `pageshow`). A 401, 403, 404 or 410 replaces the page with "You don't
+   have access to this page"; a 5xx or a network error keeps it. A newer
+   version still takes over as before. Test: a mounted embed whose pointer
+   turns 404 clears the article after the timer, and on resume.
+2. **HTML export keeps interactive blocks when the site runs none.** Without
+   `SANDBOX_ORIGIN` an HTML or app fence is a notice. The notice now carries
+   the block's id (the same id `blockSources` gives), so export swaps it for
+   the sandboxed frame. The live page stays inert. Test: HTML and app
+   fences exported with the sandbox unset give two frames and no notice.
+3. **The size cap holds before images are built.** Images download at most
+   four at a time, each URL once. Every occurrence is charged against the
+   running encoded size before it is added, and the export stops with
+   `ExportTooLarge` the moment the total passes the cap. The final exact
+   check stays. Test: 40 references to one 2 MiB image fetch once and throw
+   `ExportTooLarge` before any `src` is set.
+4. **Child-page links open in a new tab inside an embed**, with
+   `rel="noopener noreferrer"`, inside toggles too. Test: a `<page>` link at
+   the top level and in a toggle of an embed has `target=_blank`.
+5. **Child-page links in a downloaded file are absolute.** Links starting
+   with `/` resolve against the viewer's origin; `#` links stay. Test: the
+   exported link is `https://<host>/a/<id>`, a `#section` link is unchanged.
+6. **Print shows the page only.** The Export menu panel and the Comments
+   controls carry `print:hidden`. Test: with comments loaded, the menu
+   panel, the Comments button and the selection popover all carry
+   `print:hidden`.
+
 **Manual / curl (local `wrangler dev` of bridge-pages, or the pages test pool):**
 - `curl -sI <host>/p/<token>/embed` shows `content-security-policy: ... frame-ancestors *`
   and no `x-frame-options`; `curl -sI <host>/p/<token>` shows `frame-ancestors 'none'` and `x-frame-options: DENY`.
