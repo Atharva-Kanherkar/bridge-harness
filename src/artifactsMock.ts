@@ -139,20 +139,25 @@ export function mockShareArtifact(params: ShareArtifactParams): Artifact {
   if (params.allowViewerSharedStorage != null) change.allowViewerSharedStorage = params.allowViewerSharedStorage;
   if (params.publicLink === "viewer" && !a.publicLinkRole) {
     change.publicLinkRole = "viewer";
-    change.links = { ...a.links, publicUrl: `https://pages.bridge.test/p/pub_${token()}${token()}` };
+    change.links = publicLinks(a.links, `https://pages.bridge.test/p/pub_${token()}${token()}`);
   } else if (params.publicLink === "off" && a.publicLinkRole) {
     change.publicLinkRole = null;
-    change.links = { ...a.links, publicUrl: null };
+    change.links = publicLinks(a.links, null);
     change.grantEpoch = (change.grantEpoch ?? a.grantEpoch) + 1;
   }
   const answer = settle(stored, change);
   return { ...answer, pendingInvites: answer.pendingInvites.map(open => (freshLinks.has(open.id) ? { ...open, inviteUrl: freshLinks.get(open.id) } : open)) };
 }
 
+/** The public link and its embed, filled and cleared together as bridge-cloud does. */
+function publicLinks(links: Artifact["links"], publicUrl: string | null): Artifact["links"] {
+  return { ...links, publicUrl, embedUrl: publicUrl ? `${publicUrl}/embed` : null };
+}
+
 export function mockResetArtifactLink(artifactId: string): Artifact {
   const stored = find(artifactId);
   if (!stored.artifact.publicLinkRole) throw new Error("Turn the public link on before resetting it.");
-  return settle(stored, { links: { ...stored.artifact.links, publicUrl: `https://pages.bridge.test/p/pub_${token()}${token()}` }, grantEpoch: stored.artifact.grantEpoch + 1 });
+  return settle(stored, { links: publicLinks(stored.artifact.links, `https://pages.bridge.test/p/pub_${token()}${token()}`), grantEpoch: stored.artifact.grantEpoch + 1 });
 }
 
 export function mockRevokeArtifactInvite(artifactId: string, inviteId: string): Artifact {
