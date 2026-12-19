@@ -17,6 +17,7 @@ import codexExec from "./fixtures/otlp/codex-exec-0.172.0.json";
 import { gzip, logsJson, logsProtobuf, metricsProtobuf, type Json } from "./otlp-encode";
 
 const json = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+const attribute = (key: string, value: unknown) => ({ key, value });
 
 function failure(run: () => unknown): string {
   try {
@@ -154,7 +155,6 @@ describe("JSON", () => {
   });
 
   it("reads proto3 JSON's NaN, Infinity and null fields instead of refusing the whole request", () => {
-    const attribute = (key: string, value: unknown) => ({ key, value });
     const request = {
       resourceLogs: [
         {
