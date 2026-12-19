@@ -33,6 +33,7 @@ import { createAppControl } from "./app-control.mjs";
 import { connectorsToAwait, isAppRuntime, isDirectCall, wireServerName } from "./briefing.mjs";
 import { allConnected, connectorUnavailableFrame, settleWorkflowConnectors } from "./workflow-connectors.mjs";
 import { createTurnTiming } from "./timing.mjs";
+import { inProcessServers } from "./mcp-proxy.mjs";
 
 // Which copy of the Agent SDK to load.
 //
@@ -131,6 +132,17 @@ const options = config.catalog === true
   ? catalogOptions()
   : buildOptions({ ...config, projectTrusted: isTrustedFolder(config.cwd) }, asks.ask);
 
+// An interactive chat serves Bridge's stdio servers in-process, so Claude Code
+// starts without waiting for every connector first (see mcp-proxy.mjs).
+// Briefings, workflows and catalogue discovery keep their exact options.
+let servedInProcess = {};
+if (config.catalog !== true && !config.briefing && !config.workflow && options.mcpServers) {
+  options.mcpServers = inProcessServers(options.mcpServers, { cwd: options.cwd });
+  servedInProcess = Object.fromEntries(Object.values(options.mcpServers)
+    .filter((entry) => entry?.type === "sdk" && entry.instance?.callTool)
+    .map((entry) => [wireServerName(entry.name), entry.instance]));
+}
+
 const permissions = childPermissions(writeFrame, sessionId);
 if (config.catalog !== true) withChildPermissions(options, permissions);
 const run = query({ prompt: input, options });
@@ -166,6 +178,7 @@ const appControl = createAppControl({
   writeFrame,
   mayRead: appRuntimeServer !== null ? servesAppRuntime : connectorReadPolicy(config),
   serverAllowed: appRuntimeServer !== null ? servesAppRuntime : () => true,
+  callInProcess: (name, tool, args) => servedInProcess[wireServerName(name)]?.callTool(tool, args) ?? null,
 });
 
 // A workflow run, or a briefing turn that loads account connectors natively,
