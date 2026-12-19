@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import { ExportTooLarge } from "../../artifactExport";
-import { renderExportHtml } from "./pageExportRender";
+import { renderExportHtml, SLOW_DRAWING } from "./pageExportRender";
+
+// A drawing whose code never arrives: the export must not print its placeholder.
+vi.mock("./editor/drawingCanvas", () => new Promise(() => {}));
 
 const PNG = "iVBORw0KGgo=";
 
@@ -44,6 +47,19 @@ describe("renderExportHtml", () => {
     await expect(renderExportHtml({ title: "T", markdown, images: [{ shortHash: "0123456789abcdef", mime: "image/png", data }] })).rejects.toBeInstanceOf(ExportTooLarge);
     expect(mounted).not.toHaveBeenCalled();
     await expect(renderExportHtml({ title: "T", markdown: line, images: [{ shortHash: "0123456789abcdef", mime: "image/png", data }] })).resolves.toContain("data:image/png");
+  });
+
+  it("fails, and can be tried again, when a drawing is still drawing at the deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const result = renderExportHtml({ title: "T", markdown: '```excalidraw\n{"type":"excalidraw","elements":[]}\n```', images: [] });
+      const rejected = expect(result).rejects.toThrow(SLOW_DRAWING);
+      await vi.advanceTimersByTimeAsync(8_100);
+      await rejected;
+      expect(document.body.children).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("names an image it does not have instead of a broken picture", async () => {

@@ -13,8 +13,9 @@ import type { NotePageExport } from "../../types";
 import { Markdown } from "../Markdown";
 import { readingParts, SharedDrawing } from "./SharedPages";
 
-/** How long a drawing may take to draw before the export goes without it. */
+/** How long a drawing may take to draw before the export gives up. */
 const SETTLE_MS = 8000;
+export const SLOW_DRAWING = "A drawing on this page took too long to draw. Try exporting again.";
 
 export function ExportBody({ pieces, images }: { pieces: BundlePiece[]; images: Map<string, string> }) {
   const origin = pagesOrigin();
@@ -105,6 +106,8 @@ export async function renderExportHtml(page: NotePageExport): Promise<string> {
     // Effects (a drawing's SVG export) start after the first commit.
     await new Promise(resolve => setTimeout(resolve, 0));
     await settled(host);
+    // A drawing still loading would print as a grey box: say so, and let the person try again.
+    if (host.querySelector('[aria-busy="true"]')) throw new Error(SLOW_DRAWING);
     const article = host.querySelector("article");
     if (!article) throw new Error("Bridge could not draw this page to export it.");
     return await staticHtml(article, blockSources(pieces));
