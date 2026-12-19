@@ -244,6 +244,7 @@ describe("console shell", () => {
       "Seats",
       "Plan decisions",
       "Sign-in and directory",
+      "Artifacts",
       "Policy",
       "Rules",
       "Audit log",

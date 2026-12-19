@@ -28,6 +28,8 @@ const MESSAGES: Record<string, string> = {
   method_not_allowed: "Bridge Cloud could not do that from here.",
   auth_unavailable: "Bridge Cloud could not check your sign-in. Try again in a minute.",
   internal: "Bridge Cloud had a problem. Try again in a minute.",
+  already_taken_down: "This page is already taken down. Reload to see the current state.",
+  not_taken_down: "This page is not taken down any more. Reload to see the current state.",
   network: "Bridge Cloud could not be reached. Check your connection.",
   seat_open: "This person already has an open seat for that harness. Change or end that seat instead.",
   seat_ended: "That seat has already ended. Reload to see the current seats.",
