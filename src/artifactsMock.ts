@@ -160,6 +160,16 @@ export function mockResetArtifactLink(artifactId: string): Artifact {
   return settle(stored, { links: publicLinks(stored.artifact.links, `https://pages.bridge.test/p/pub_${token()}${token()}`), grantEpoch: stored.artifact.grantEpoch + 1 });
 }
 
+/** The mock keeps the last card each artifact was given. */
+export const mockOgImages = new Map<string, string>();
+
+export function mockPutArtifactOgImage(artifactId: string, png: string): Artifact {
+  const stored = find(artifactId);
+  if (!stored.artifact.publicLinkRole) throw new Error("Turn the public link on before adding its preview image.");
+  mockOgImages.set(artifactId, png);
+  return settle(stored, {});
+}
+
 export function mockRevokeArtifactInvite(artifactId: string, inviteId: string): Artifact {
   const stored = find(artifactId);
   return settle(stored, { pendingInvites: stored.artifact.pendingInvites.filter(invite => invite.id !== inviteId) });
