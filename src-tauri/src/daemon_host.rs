@@ -486,27 +486,15 @@ impl DaemonProxy {
     }
 
     fn wait_for_link(&self, timeout: Duration) -> Option<Arc<Link>> {
-        let deadline = Instant::now() + timeout;
-        let mut guard = self.link.lock().unwrap();
-        loop {
-            if let Some(link) = guard.as_ref() {
-                return Some(link.clone());
-            }
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                return None;
-            };
-            if remaining.is_zero() {
-                return None;
-            }
-            let (next_guard, result) = self.link_ready.wait_timeout(guard, remaining).unwrap();
-            guard = next_guard;
-            if let Some(link) = guard.as_ref() {
-                return Some(link.clone());
-            }
-            if result.timed_out() {
-                return None;
-            }
-        }
+        let guard = self
+            .link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (guard, _) = self
+            .link_ready
+            .wait_timeout_while(guard, timeout, |link| link.is_none())
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.as_ref().cloned()
     }
 
     fn install(&self, clients: Vec<Arc<DaemonClient>>) {
@@ -2090,6 +2078,26 @@ mod tests {
             "replacement binary was never started: {error}"
         );
         assert!(launcher.child.is_none());
+    }
+
+    #[test]
+    fn wait_for_link_wakes_on_install_and_times_out_when_empty() {
+        let proxy = Arc::new(DaemonProxy::default());
+        let started = Instant::now();
+        assert!(proxy.wait_for_link(Duration::from_millis(40)).is_none());
+        assert!(started.elapsed() >= Duration::from_millis(30));
+
+        let waiter_proxy = Arc::clone(&proxy);
+        let waiter = std::thread::spawn(move || {
+            let started = Instant::now();
+            let link = waiter_proxy.wait_for_link(Duration::from_secs(2));
+            (link.is_some(), started.elapsed())
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        proxy.install(Vec::new());
+        let (attached, elapsed) = waiter.join().unwrap();
+        assert!(attached);
+        assert!(elapsed < Duration::from_millis(500), "wait_for_link took {elapsed:?}");
     }
 }
 

@@ -145,7 +145,7 @@ import { AccessControl, type AccessMode } from "./components/AccessControl";
 import type { Section as SettingsSection } from "./components/SettingsScreen";
 import { overviewUsage } from "./usageOverview";
 import { SteerComposer } from "./components/SteerComposer";
-import { ComposerHarnessLabel, ComposerPill } from "./components/ComposerPill";
+import { ComposerHarnessLabel, ComposerPill, useCaretRequest } from "./components/ComposerPill";
 import { AutoModeToggle, AutoRunStatePill, SessionModeToggle, chatRunModeDescription, sessionModeDescription } from "./components/SessionModeToggle";
 import { IncognitoBadge, IncognitoIntro, IncognitoNotice } from "./components/IncognitoChat";
 import { useActiveTurnInput } from "./activeTurnSettings";
@@ -4056,7 +4056,7 @@ function AppContent() {
     forestCacheRef.current.set(session.id, next);
     setForest(next);
   }, [session]);
-  const [composerCaretRequest, setComposerCaretRequest] = useState<{ text: string; caret: number; nonce: number }>();
+  const [composerCaretRequest, requestComposerCaret, clearComposerCaret] = useCaretRequest();
   async function applySlash(command: import("./types").SlashCommand) {
     if (session?.kind === "direct" && command.harness !== "bridge" && command.harness !== session.harness) {
       const adapter = adapters.find(item => item.id === command.harness);
@@ -4067,7 +4067,7 @@ function AppContent() {
     const inserted = insertComposerSlash(composer, slashToken, command.name);
     setComposer(inserted.text);
     setComposerSelection([inserted.caret, inserted.caret]);
-    setComposerCaretRequest(prev => ({ text: inserted.text, caret: inserted.caret, nonce: (prev?.nonce ?? 0) + 1 }));
+    requestComposerCaret(inserted.text, inserted.caret);
     setSlashIndex(0);
     setSlashDismissed(true);
   }
@@ -5089,6 +5089,7 @@ function AppContent() {
                     onVoicePrewarm={voice.prewarm}
                     inputRef={composerRef}
                     caretRequest={composerCaretRequest}
+                    onCaretRequestApplied={clearComposerCaret}
                     header={<ChatWorkShelf sessionId={session.id} harness={session.harness} prs={chatPrs.prs} onOpen={showWorkInDock} onFix={draftPullRequestFix} />}
                     leading={contextRing}
                     modelControl={composerHasModelPicker
@@ -5616,13 +5617,13 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
   const slashMatches = composerSlashMatches(slashCommandsForHarness(slashCommands, harness), slashToken);
   const slashOpen = !!slashToken && slashMatches.length > 0 && !slashDismissed;
   const completion = useComposerSuggestion(draft, suggestionSettings, `welcome:${harness}`, slashToken !== undefined || /^\s*[$#@]/.test(draft));
-  const [welcomeCaretRequest, setWelcomeCaretRequest] = useState<{ text: string; caret: number; nonce: number }>();
+  const [welcomeCaretRequest, requestWelcomeCaret, clearWelcomeCaret] = useCaretRequest();
   const applySlash = (command: import("./types").SlashCommand) => {
     if (!slashToken) return;
     const inserted = insertComposerSlash(draft, slashToken, command.name);
     setDraft(inserted.text);
     setSelection([inserted.caret, inserted.caret]);
-    setWelcomeCaretRequest(prev => ({ text: inserted.text, caret: inserted.caret, nonce: (prev?.nonce ?? 0) + 1 }));
+    requestWelcomeCaret(inserted.text, inserted.caret);
     setSlashDismissed(true);
   };
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
@@ -5699,6 +5700,7 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
       value={draft}
       inputRef={inputRef}
       caretRequest={welcomeCaretRequest}
+      onCaretRequestApplied={clearWelcomeCaret}
       onChange={value => { setDraft(value); setSlashDismissed(false); setSlashIndex(0); onDraftChange(); }}
       onSelectionChange={(start, end) => setSelection([start, end])}
       autocomplete={slashOpen ? { controls: "welcome-slash-listbox", activeDescendant: `welcome-slash-listbox-option-${Math.min(slashIndex, slashMatches.length - 1)}` } : undefined}

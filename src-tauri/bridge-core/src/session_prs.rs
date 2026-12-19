@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::agent::NormalizedEvent;
 use crate::events::CoreEvent;
@@ -707,29 +707,20 @@ impl Drop for PendingDetectionGuard {
 }
 
 /// Wait until any in-flight pull-request detection threads for `session_id`
-/// finish attaching, up to `timeout`. Returns immediately when none are running.
-pub fn wait_for_pending_detection(session_id: &str, timeout: Duration) {
-    let deadline = Instant::now() + timeout;
-    let mut counts = PENDING_DETECTIONS
+/// finish attaching, up to `timeout`. Returns `true` if all in-flight
+/// detections drained (or none were running), and `false` on timeout.
+pub fn wait_for_pending_detection(session_id: &str, timeout: Duration) -> bool {
+    let counts = PENDING_DETECTIONS
         .counts
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    while counts.get(session_id).copied().unwrap_or(0) > 0 {
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            break;
-        };
-        if remaining.is_zero() {
-            break;
-        }
-        let (guard, result) = PENDING_DETECTIONS
-            .changed
-            .wait_timeout(counts, remaining)
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        counts = guard;
-        if result.timed_out() {
-            break;
-        }
-    }
+    let (_guard, result) = PENDING_DETECTIONS
+        .changed
+        .wait_timeout_while(counts, timeout, |c| {
+            c.get(session_id).is_some_and(|n| *n > 0)
+        })
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    !result.timed_out()
 }
 
 /// Called for every completed command tool event. Extraction is cheap and
@@ -1233,5 +1224,56 @@ esac
         assert_eq!(stale.state, PullRequestState::Merged, "a merged PR stays merged through an outage");
         assert_eq!(stale.checks.passed, 2, "last known checks survive, labelled stale");
         assert_eq!(stale.fetched_at.as_deref(), Some("earlier"));
+    }
+
+    #[test]
+    fn pending_detection_wait_returns_immediately_wakes_on_drop_and_handles_multiple_guards() {
+        let session = format!("pending-detect-{}", uuid::Uuid::new_v4());
+        // No guard held: returns immediately with true.
+        let started = std::time::Instant::now();
+        assert!(wait_for_pending_detection(&session, Duration::from_secs(2)));
+        assert!(started.elapsed() < Duration::from_millis(200));
+
+        // Single guard: waiter wakes promptly when dropped.
+        let guard = PendingDetectionGuard::enter(&session);
+        let session_for_waiter = session.clone();
+        let waiter = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let drained = wait_for_pending_detection(&session_for_waiter, Duration::from_secs(2));
+            (drained, started.elapsed())
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        drop(guard);
+        let (drained, elapsed) = waiter.join().unwrap();
+        assert!(drained);
+        assert!(elapsed < Duration::from_millis(500), "wait took {elapsed:?}");
+
+        // Guard held past timeout: returns false around timeout.
+        let _stuck = PendingDetectionGuard::enter(&session);
+        let started = std::time::Instant::now();
+        assert!(!wait_for_pending_detection(&session, Duration::from_millis(40)));
+        assert!(started.elapsed() >= Duration::from_millis(30));
+        drop(_stuck);
+
+        // Two guards on the same session: waiter does not return until both drop.
+        let first = PendingDetectionGuard::enter(&session);
+        let second = PendingDetectionGuard::enter(&session);
+        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let finished_for_waiter = Arc::clone(&finished);
+        let session_for_waiter = session.clone();
+        let waiter = std::thread::spawn(move || {
+            let drained = wait_for_pending_detection(&session_for_waiter, Duration::from_secs(2));
+            finished_for_waiter.store(true, std::sync::atomic::Ordering::SeqCst);
+            drained
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        drop(first);
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(
+            !finished.load(std::sync::atomic::Ordering::SeqCst),
+            "waiter must remain blocked while second guard is held"
+        );
+        drop(second);
+        assert!(waiter.join().unwrap());
     }
 }

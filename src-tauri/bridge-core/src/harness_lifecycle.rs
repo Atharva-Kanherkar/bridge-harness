@@ -39,6 +39,8 @@ use crate::{
 use bridge_protocol::messages::{ProviderFailure, ProviderFailureCategory, TurnImage};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// What the host may rely on from one harness.
 ///
@@ -359,6 +361,26 @@ fn narrow_effort_and_speed(descriptor: &AdapterDescriptor, request: &mut StartRe
     request.speed = adapters::supported_model_speed(descriptor, request.model, request.speed);
 }
 
+static HOME_LAUNCH_LOCKS: LazyLock<Mutex<HashMap<(String, Option<String>), Arc<Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Per-`(adapter_id, resolved_home)` lock held during provider process startup
+/// so concurrent launches sharing a provider home do not race to initialize
+/// its state database, while different accounts or harnesses start in parallel.
+pub(crate) fn home_launch_lock(
+    adapter_id: &str,
+    account: Option<&AccountLaunch>,
+) -> Arc<Mutex<()>> {
+    let key = (
+        adapter_id.to_owned(),
+        account.and_then(|acc| acc.home_dir().map(str::to_owned)),
+    );
+    let mut map = HOME_LAUNCH_LOCKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
+}
+
 /// The start stage: hand a prepared launch to the adapter verb it names.
 ///
 /// A plain resume must come back on the session it asked for. Anything else
@@ -369,6 +391,10 @@ pub(crate) fn start_prepared(
     adapter: &dyn HarnessAdapter,
     launch: PreparedLaunch<'_>,
 ) -> Result<StartedAdapter, BridgeError> {
+    let home_lock = home_launch_lock(&launch.adapter_id, launch.authority().account);
+    let _home_guard = home_lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let id = launch.adapter_id;
     let (request, tools) = match launch.plan.repr {
         Plan::Start(request) => return adapter.start_chat(request, None),
@@ -1384,6 +1410,58 @@ mod tests {
             ["send_turn plain", "send_turn_with_context framed", "send_turn_with_images look 1", "stop replaced"]
         );
         assert_eq!(*adapter.calls.lock().unwrap(), ["forget thread-1"], "the session's state is forgotten before the stop");
+    }
+
+    #[test]
+    fn home_launch_lock_serializes_same_home_and_allows_different_accounts_concurrently() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let adapter = format!("lock-test-{}", uuid::Uuid::new_v4());
+        let acc_a = AccountLaunch::for_test_home("codex", Some("/tmp/home-a"));
+        let acc_b = AccountLaunch::for_test_home("codex", Some("/tmp/home-b"));
+
+        // Same (adapter, home): second thread cannot enter while first holds the lock.
+        let lock_a1 = home_launch_lock(&adapter, Some(&acc_a));
+        let lock_a2 = home_launch_lock(&adapter, Some(&acc_a));
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_overlap = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for lock in [lock_a1, lock_a2] {
+            let in_flight = Arc::clone(&in_flight);
+            let max_overlap = Arc::clone(&max_overlap);
+            handles.push(std::thread::spawn(move || {
+                let _guard = lock.lock().unwrap();
+                let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                max_overlap.fetch_max(now, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(30));
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(max_overlap.load(Ordering::SeqCst), 1);
+
+        // Different homes on the same adapter: both enter concurrently without blocking.
+        let lock_a = home_launch_lock(&adapter, Some(&acc_a));
+        let lock_b = home_launch_lock(&adapter, Some(&acc_b));
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let entered = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for lock in [lock_a, lock_b] {
+            let barrier = Arc::clone(&barrier);
+            let entered = Arc::clone(&entered);
+            handles.push(std::thread::spawn(move || {
+                let _guard = lock.lock().unwrap();
+                entered.fetch_add(1, Ordering::SeqCst);
+                barrier.wait();
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(entered.load(Ordering::SeqCst), 2);
     }
 }
 

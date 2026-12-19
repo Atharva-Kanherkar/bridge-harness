@@ -11,6 +11,7 @@ import { Check, ChevronDown, ChevronRight, EyeOff, FileQuestion, FileText, Panel
 import { APP_GLYPHS } from "../apps/registry";
 import { bridgeApi } from "../api";
 import { errorMessage, friendlyError } from "../errors";
+import { useLatest } from "../useLatest";
 import { taskBrief } from "../notesBrief";
 import { noteDisplayTitle, pageTitled, plainPreview } from "../notesDraft";
 import type { AdapterDescriptor, Note, NoteDatabase, NoteDatabaseView, NotePage, NotesList, NotesSettings, Session, Workspace } from "../types";
@@ -274,8 +275,10 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
   // Reads of the same page can overlap (several live updates in a row). Only
   // the newest request applies, and never a version older than the one shown.
   const pageRequest = useRef(0);
+  const refreshErrorReportedFor = useRef<string | null>(null);
   const showPage = useCallback((next: NotePage, ticket: number) => {
     if (ticket !== pageRequest.current || selected.current !== next.note.id) return;
+    if (refreshErrorReportedFor.current === next.note.id) refreshErrorReportedFor.current = null;
     setPage(current => current?.note.id === next.note.id && current.seq > next.seq ? current : next);
   }, []);
   const refreshPage = useCallback(async () => {
@@ -287,11 +290,13 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
     } catch (error) {
       if (selected.current !== id || ticket !== pageRequest.current) return;
       if (isGone(errorMessage(error))) {
+        refreshErrorReportedFor.current = null;
         selected.current = null;
         setSelectedId(null);
         setOpenFailure(null);
         setPage(null);
-      } else {
+      } else if (refreshErrorReportedFor.current !== id) {
+        refreshErrorReportedFor.current = id;
         fail(error, "Couldn't refresh this note.");
       }
     }
@@ -341,17 +346,13 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
       if (ticket === pageRequest.current && selected.current === id) setOpenFailure({ id, detail: errorMessage(error) });
     }
   }, [select, showPage]);
-  const openRef = useRef(open);
-  const onOpenRequestHandledRef = useRef(onOpenRequestHandled);
-  useEffect(() => {
-    openRef.current = open;
-    onOpenRequestHandledRef.current = onOpenRequestHandled;
-  });
+  const openLatest = useLatest(open);
+  const onOpenRequestHandledLatest = useLatest(onOpenRequestHandled);
   useEffect(() => {
     if (!openRequest) return;
-    void openRef.current(openRequest.id);
-    onOpenRequestHandledRef.current?.();
-  }, [openRequest]);
+    void openLatest.current(openRequest.id);
+    onOpenRequestHandledLatest.current?.();
+  }, [openRequest, openLatest, onOpenRequestHandledLatest]);
 
   // A shared page opens as the page itself when this Mac has it, and in the
   // reader otherwise. One the owner stopped sharing opens the reader too,
@@ -486,17 +487,13 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
     }
   };
   const openArtifact = useCallback((artifact: Artifact) => void openArtifactUrl(artifact.links.appUrl), [openArtifactUrl]);
-  const openArtifactUrlRef = useRef(openArtifactUrl);
-  const onArtifactOpenRequestHandledRef = useRef(onArtifactOpenRequestHandled);
-  useEffect(() => {
-    openArtifactUrlRef.current = openArtifactUrl;
-    onArtifactOpenRequestHandledRef.current = onArtifactOpenRequestHandled;
-  });
+  const openArtifactUrlLatest = useLatest(openArtifactUrl);
+  const onArtifactOpenRequestHandledLatest = useLatest(onArtifactOpenRequestHandled);
   useEffect(() => {
     if (!artifactOpenRequest) return;
-    void openArtifactUrlRef.current(artifactOpenRequest.url);
-    onArtifactOpenRequestHandledRef.current?.();
-  }, [artifactOpenRequest]);
+    void openArtifactUrlLatest.current(artifactOpenRequest.url);
+    onArtifactOpenRequestHandledLatest.current?.();
+  }, [artifactOpenRequest, openArtifactUrlLatest, onArtifactOpenRequestHandledLatest]);
 
   const send = async (key: string, body: string) => {
     try {

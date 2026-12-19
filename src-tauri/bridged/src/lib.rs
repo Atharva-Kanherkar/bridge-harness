@@ -44,7 +44,7 @@ use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub use events::EventHub;
 pub use remote::{RemoteConfig, RemoteListener};
@@ -164,28 +164,16 @@ impl DaemonState {
         }
     }
 
-    pub(crate) fn wait_for_connections_drained(&self, timeout: Duration) {
-        let deadline = Instant::now() + timeout;
-        let mut guard = self
+    pub(crate) fn wait_for_connections_drained(&self, timeout: Duration) -> bool {
+        let guard = self
             .connections_drained_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while self.connections.load(Ordering::SeqCst) > 0 {
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                break;
-            };
-            if remaining.is_zero() {
-                break;
-            }
-            let (next_guard, result) = self
-                .connections_drained
-                .wait_timeout(guard, remaining)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard = next_guard;
-            if result.timed_out() {
-                break;
-            }
-        }
+        let (_guard, result) = self
+            .connections_drained
+            .wait_timeout_while(guard, timeout, |_| self.connections.load(Ordering::SeqCst) > 0)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !result.timed_out()
     }
 
     #[cfg(test)]
@@ -849,5 +837,38 @@ mod tests {
         assert!(!token_matches("abc", "abd"));
         assert!(!token_matches("abc", "ab"));
         assert!(!token_matches("abc", ""));
+    }
+
+    #[test]
+    fn wait_for_connections_drained_wakes_on_last_release_and_times_out_when_busy() {
+        let state = DaemonState::for_tests(Duration::from_millis(200));
+        // Zero connections: returns immediately with true.
+        assert!(state.wait_for_connections_drained(Duration::from_secs(1)));
+
+        // Active connection held past timeout: returns false.
+        state.connections.store(1, Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        assert!(!state.wait_for_connections_drained(Duration::from_millis(40)));
+        assert!(started.elapsed() >= Duration::from_millis(30));
+
+        // Two connections: waiter wakes only after both release.
+        state.connections.store(2, Ordering::SeqCst);
+        let finished = Arc::new(AtomicBool::new(false));
+        let waiter_state = Arc::clone(&state);
+        let waiter_finished = Arc::clone(&finished);
+        let waiter = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let drained = waiter_state.wait_for_connections_drained(Duration::from_secs(2));
+            waiter_finished.store(true, Ordering::SeqCst);
+            (drained, started.elapsed())
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        state.release_connection();
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(!finished.load(Ordering::SeqCst), "must wait for final connection");
+        state.release_connection();
+        let (drained, elapsed) = waiter.join().unwrap();
+        assert!(drained);
+        assert!(elapsed < Duration::from_millis(500), "drain wait took {elapsed:?}");
     }
 }

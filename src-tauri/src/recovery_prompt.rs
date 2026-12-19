@@ -433,16 +433,14 @@ impl ExitGuard {
     /// after `Exit` returns. Waiting here lets the recovery finish or roll
     /// back first.
     pub(crate) fn wait_for_recovery(&self) {
-        let mut recovering = self
+        let recovering = self
             .recovering
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while *recovering {
-            recovering = self
-                .recovered
-                .wait(recovering)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
+        let _recovering = self
+            .recovered
+            .wait_while(recovering, |r| *r)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
     }
 }
 
