@@ -4,8 +4,9 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Radio, RadioGroup } from "@/components/ui/radio-group";
 import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
-import type { Api, IngestKey, IngestKeyInput } from "../api";
+import type { Api, ClaudeBilling, IngestKey, IngestKeyInput } from "../api";
 import type { ScreenProps } from "../Console";
 import { claudeCodeSnippet, codexSnippet, keepsPrompts } from "../ingestSnippets";
 import { ConfirmDialog, Heading, Notice } from "../ui";
@@ -17,6 +18,14 @@ import { ConfirmDialog, Heading, Notice } from "../ui";
  */
 
 const day = (at: string | null) => (at ? at.slice(0, 10) : "Never");
+
+/** Claude Code does not report plan or API key, so the admin says, and the cost lands in the column that matches. */
+const CLAUDE_BILLING: { value: ClaudeBilling; name: string; means: string }[] = [
+  { value: "subscription", name: "Claude plan", means: "Pro, Max, Team or Enterprise. Their cost shows as API-equivalent value." },
+  { value: "api_key", name: "API key", means: "The Claude Console, Bedrock or Vertex. Their cost shows as billed spend." },
+  { value: "unknown", name: "Not sure", means: "Their cost shows only in Overview's outside-Bridge total." },
+];
+const billingName = (value: ClaudeBilling) => CLAUDE_BILLING.find((item) => item.value === value)?.name ?? "Not sure";
 const count = (value: number) => value.toLocaleString("en-US");
 
 function Field({ id, label, hint, children }: { id: string; label: string; hint?: string; children: ReactNode }) {
@@ -33,14 +42,15 @@ function CreateDialog({ api, orgId, onClose, onCreated }: { api: Api; orgId: str
   const [label, setLabel] = useState("");
   const [identity, setIdentity] = useState("");
   const [repo, setRepo] = useState("");
+  const [billing, setBilling] = useState<ClaudeBilling | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
   const submit = async () => {
-    if (busy) return;
+    if (busy || billing === null) return;
     setBusy(true);
     setError(null);
-    const input: IngestKeyInput = { label: label.trim() };
+    const input: IngestKeyInput = { label: label.trim(), claude_billing: billing };
     if (identity.trim()) input.identity = identity.trim();
     if (repo.trim()) input.repo = repo.trim();
     try {
@@ -79,13 +89,32 @@ function CreateDialog({ api, orgId, onClose, onCreated }: { api: Api; orgId: str
             <Field id="ingest-repo" label="Repository (optional)" hint="owner/name, for events that name none.">
               <Input id="ingest-repo" value={repo} maxLength={201} autoComplete="off" onChange={(event) => setRepo(event.target.value)} />
             </Field>
+            <div className="flex flex-col gap-2">
+              <span id="ingest-claude-billing" className="font-medium text-ui/5 text-foreground">
+                How do these people pay for Claude Code?
+              </span>
+              <p className="text-meta text-muted-foreground">Claude Code does not report it. Codex does, so this is for Claude Code only.</p>
+              <RadioGroup aria-labelledby="ingest-claude-billing" value={billing} onValueChange={(value) => setBilling(value as ClaudeBilling)}>
+                <div className="flex flex-col gap-3">
+                  {CLAUDE_BILLING.map((item) => (
+                    <label key={item.value} className="flex items-start gap-3">
+                      <Radio value={item.value} aria-label={item.name} className="mt-0.5" />
+                      <span className="min-w-0">
+                        <span className="block text-ui font-medium">{item.name}</span>
+                        <span className="block text-meta text-muted-foreground">{item.means}</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </RadioGroup>
+            </div>
             <Notice error={error} />
           </DialogPanel>
           <DialogFooter>
             <Button type="button" variant="ghost" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" disabled={busy || label.trim() === ""} className={pendingClass(busy) || undefined}>
+            <Button type="submit" disabled={busy || label.trim() === "" || billing === null} className={pendingClass(busy) || undefined}>
               Create key
             </Button>
           </DialogFooter>
@@ -247,6 +276,7 @@ export function IngestKeysScreen({ api, org }: ScreenProps) {
                         {key.revoked_at ? <Badge variant="muted">Revoked</Badge> : null}
                       </span>
                       {key.repo ? <span className="text-meta text-muted-foreground">{key.repo}</span> : null}
+                      <span className="text-meta text-muted-foreground">Claude Code: {billingName(key.claude_billing)}</span>
                     </div>
                   </td>
                   <td className="px-4 py-2 text-muted-foreground wrap-anywhere">{key.identity ?? "By email"}</td>

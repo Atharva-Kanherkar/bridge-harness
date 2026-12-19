@@ -1,3 +1,4 @@
+import type { ClaudeBilling } from "../ingest-keys";
 import type { EventKind, TelemetryEvent } from "../org-telemetry";
 import type { Attributes } from "./decode";
 
@@ -7,6 +8,8 @@ export type Draft = Omit<TelemetryEvent, "event_id">;
 export interface MapContext {
   /** The key's repository, for an event that names none. */
   keyRepo: string | null;
+  /** The key's answer to how its people pay for Claude Code, which Claude Code does not report. */
+  claudeBilling: ClaudeBilling;
   now: number;
 }
 

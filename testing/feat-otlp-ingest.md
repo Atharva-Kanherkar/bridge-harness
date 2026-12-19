@@ -277,6 +277,15 @@ Changes made during implementation, each covered by a test:
   looked up 500 a query and sources read in one batch per 500 people, and
   events go to the store 500 a call (`ingestMany`) instead of one call per
   person: at most 10 queries and 6 store calls for that request, 2 s locally.
+- **Claude Code billing per key.** Claude Code's OpenTelemetry does not say
+  whether a turn ran on a Claude plan or an API key, so its cost reached only
+  Overview's outside-Bridge ledger. A key now carries `claude_billing`:
+  `subscription` (a Claude plan; cost fills API-equivalent), `api_key` (fills
+  Billed) or `unknown` (the API's default). The console's create dialog asks,
+  with no answer preselected. Claude Code records take it as `billing_mode`;
+  Codex keeps `auth_mode`, and the Action's `bridge.agent_run` stays
+  `unknown`. It is in the list, the create audit row, and fixed for the key's
+  life (a new answer is a new key).
 - **Unmatched once across a busy retry.** A 503 records what was stored but
   not the unmatched records: the exporter sends them again and they count
   then, instead of twice.

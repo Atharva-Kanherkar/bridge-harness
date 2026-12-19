@@ -46,6 +46,7 @@ const CONTRACT: Record<string, string[]> = {
     "label",
     "identity",
     "repo",
+    "claude_billing",
     "secret_hash",
     "created_by",
     "created_at",

@@ -315,6 +315,35 @@ describe("POST /v1/otlp/v1/logs", () => {
     expect(counts).toEqual({ accepted_events: 1, unmatched_events: 1 });
   });
 
+  it("puts Claude Code cost in API-equivalent or Billed as the key says its people pay", async () => {
+    const org = await organization();
+    await setLevel(org, 2);
+    for (const [who, email] of [
+      [org.member, "plan@example.com"],
+      [org.admin, "apikey@example.com"],
+      [org.teamAdmin, "unsure@example.com"],
+    ] as const) {
+      await manage(who, org.id);
+      await setEmail(who, email);
+    }
+    const plan = await newKey(org, { label: "Plan laptops", claude_billing: "subscription" });
+    const apiKey = await newKey(org, { label: "API laptops", claude_billing: "api_key" });
+    const unsure = await newKey(org, { label: "Other laptops" });
+    const turn = costedTurn;
+    expect((await sendJson(plan.token, turn("plan@example.com", 3_000n))).status).toBe(200);
+    expect((await sendJson(apiKey.token, turn("apikey@example.com", 5_000n))).status).toBe(200);
+    expect((await sendJson(unsure.token, turn("unsure@example.com", 7_000n))).status).toBe(200);
+    expect(await rows(org.id, "SELECT person_id, billing_mode FROM events WHERE kind = 'turn.usage' ORDER BY billing_mode")).toEqual([
+      { person_id: org.admin.sub, billing_mode: "api_key" },
+      { person_id: org.member.sub, billing_mode: "subscription" },
+      { person_id: org.teamAdmin.sub, billing_mode: "unknown" },
+    ]);
+    type Kpis = { kpis: { billed_microusd: number; api_equivalent_microusd: number | null } };
+    const overview = await callJson<Kpis>(`/v1/organizations/${org.id}/telemetry/overview`, { token: org.owner.token, device: org.owner.device });
+    expect(overview.body.kpis.billed_microusd).toBe(5_000);
+    expect(overview.body.kpis.api_equivalent_microusd).toBe(3_000);
+  });
+
   it("stores 2,000 records from one request", async () => {
     const org = await organization();
     await setLevel(org, 2);
@@ -363,7 +392,7 @@ describe("the rollups", () => {
     // The same turns, sent by the admin's Mac as imported transcripts.
     const records = [codex, claudeRun].flatMap((request) => decodeLogs(new TextEncoder().encode(JSON.stringify(request)), "json"));
     const events = records.flatMap((record: LogRecord) => {
-      const outcome = mapRecord(record, { keyRepo: "acme/api", now: Date.now() });
+      const outcome = mapRecord(record, { keyRepo: "acme/api", claudeBilling: "unknown", now: Date.now() });
       return "mapped" in outcome ? [{ ...outcome.mapped.event, origin: "import", event_id: crypto.randomUUID() }] : [];
     });
     // The importer sends a start for each session it finds, as OTLP ingest makes one.
@@ -407,6 +436,10 @@ describe("the rollups", () => {
     expect(await env.DB.prepare("SELECT accepted_events FROM ingest_keys WHERE id = ?1").bind(ci.id).first()).toEqual({ accepted_events: 3 });
   });
 });
+
+/** One Claude Code turn by `email` that cost `micros`. */
+const costedTurn = (email: string, micros: bigint) =>
+  claude([{ name: "api_request", attributes: { "user.email": email, model: "claude-haiku-4-5", input_tokens: 10n, cost_usd_micros: micros } }]);
 
 /** `n` events with ids `tag0`, `tag1`, ... */
 const numbered = (n: number, tag: string) => Array.from({ length: n }, (_, index) => ({ event_id: `${tag}${index}` }) as TelemetryEvent);

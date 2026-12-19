@@ -585,7 +585,13 @@ revoked key or a deleted organization is 401 `unauthorized`; capture Off is
 Claude Code `api_request`, `user_prompt`, `tool_result` and `tool_decision`,
 and Codex `response.completed`, `user_prompt`, `tool_result` and
 `tool_decision`. Cost is what the harness reported, else the list price from
-`usage_rates.json` (the Mac's formula), else unknown. Event ids are derived
+`usage_rates.json` (the Mac's formula), else unknown. Claude Code does not
+say whether a turn ran on a Claude plan or an API key, so a key carries
+`claude_billing` (`subscription`, `api_key`, or `unknown` by default; the
+console asks when making one), and Claude Code records take it as their
+`billing_mode`: plan cost fills API-equivalent, API-key cost fills Billed.
+Codex's comes from its `auth_mode`; the Action's run stays `unknown`, so it
+counts only in Overview's outside-Bridge ledger. Event ids are derived
 from the key and the record, so an exporter's retry stores each event once.
 Exporters send no session start, so each session a request names gets one
 `session.started` at its earliest event, as the Mac's importer sends; its id

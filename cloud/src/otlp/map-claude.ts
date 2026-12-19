@@ -7,8 +7,8 @@ import { turnCost } from "./pricing";
  * Claude Code's OpenTelemetry events (its monitoring docs): `api_request`,
  * `user_prompt`, `tool_result` and `tool_decision`, named with or without
  * the `claude_code.` prefix. Claude Code reports nothing that says whether a
- * turn was billed to a subscription or an API key, so `billing_mode` stays
- * `unknown`, as on device imports.
+ * turn was billed to a subscription or an API key, so `billing_mode` is the
+ * key's `claude_billing`, which the admin chose for the people behind it.
  */
 
 const PREFIX = "claude_code.";
@@ -20,7 +20,7 @@ function common(base: Base): Partial<Draft> {
     harness_version: text(attributes, "app.version", 64),
     session_id: bridgeId(attributes, "session.id"),
     turn_id: bridgeId(attributes, "prompt.id"),
-    billing_mode: "unknown",
+    billing_mode: base.context.claudeBilling,
     repo:
       repository(rawString(attributes, "vcs.owner.name"), rawString(attributes, "vcs.repository.name")) ??
       base.context.keyRepo ??

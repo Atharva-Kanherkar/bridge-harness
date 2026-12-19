@@ -31,6 +31,7 @@ interface KeyView {
   label: string;
   identity: string | null;
   repo: string | null;
+  claude_billing: string;
   created_by: string;
   created_by_name: string | null;
   created_at: string;
@@ -75,7 +76,19 @@ describe("ingest keys", () => {
     expect(made.status).toBe(201);
     const token = made.body.token ?? "";
     expect(token).toMatch(/^bik1\.ik_[0-9a-f]{24}\.[A-Za-z0-9_-]{43}$/);
-    expect(made.body.key).toMatchObject({ label: "Web CI", identity: "ci:acme/web", repo: "acme/web", created_by: org.owner.sub, revoked_at: null, accepted_events: 0, unmatched_events: 0 });
+    expect(made.body.key).toMatchObject({
+      label: "Web CI",
+      identity: "ci:acme/web",
+      repo: "acme/web",
+      claude_billing: "unknown",
+      created_by: org.owner.sub,
+      revoked_at: null,
+      accepted_events: 0,
+      unmatched_events: 0,
+    });
+    const plan = await create(org.owner, org, { label: "Laptops", claude_billing: "subscription" });
+    expect([plan.status, plan.body.key?.claude_billing]).toEqual([201, "subscription"]);
+    expect((await authenticateIngestKey(env.DB, `Bearer ${plan.body.token}`))?.claudeBilling).toBe("subscription");
 
     const secret = token.split(".")[2] ?? "";
     const stored = await env.DB.prepare("SELECT * FROM ingest_keys WHERE id = ?1").bind(made.body.key?.id).first<Record<string, unknown>>();
@@ -85,9 +98,10 @@ describe("ingest keys", () => {
     const listed = await list(org.owner, org);
     expect(JSON.stringify(listed.body)).not.toContain(secret);
     expect(JSON.stringify(listed.body)).not.toContain(String(stored?.secret_hash));
-    expect(listed.body.keys?.map((row) => row.id)).toEqual([made.body.key?.id]);
+    expect(listed.body.keys?.map((row) => row.id)).toEqual([plan.body.key?.id, made.body.key?.id]);
     expect(Object.keys(listed.body.keys?.[0] ?? {}).toSorted()).toEqual([
       "accepted_events",
+      "claude_billing",
       "created_at",
       "created_by",
       "created_by_name",
@@ -113,6 +127,8 @@ describe("ingest keys", () => {
       { label: "CI", repo: "no-slash" },
       { label: "CI", repo: "../etc" },
       { label: "CI", secret_hash: "0" },
+      { label: "CI", claude_billing: "plan" },
+      { label: "CI", claude_billing: null },
     ];
     for (const body of bad) expect((await create(org.owner, org, body)).status, JSON.stringify(body)).toBe(400);
   });
@@ -135,7 +151,7 @@ describe("ingest keys", () => {
     expect(await revoke(org.owner, org, keyId)).toEqual({ status: 409, body: { error: "key_revoked" } });
 
     expect(await auditRows(org.id)).toEqual([
-      { action: "ingest_key.create", actor_person_id: org.owner.sub, detail: { key_id: keyId, label: "Box", identity: null, repo: null } },
+      { action: "ingest_key.create", actor_person_id: org.owner.sub, detail: { key_id: keyId, label: "Box", identity: null, repo: null, claude_billing: "unknown" } },
       { action: "ingest_key.revoke", actor_person_id: org.admin.sub, detail: { key_id: keyId, label: "Box", identity: null } },
     ]);
     expect(JSON.stringify(await auditRows(org.id))).not.toContain(token.split(".")[2] ?? "-");

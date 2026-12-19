@@ -19,7 +19,10 @@ const TOKEN = /^bik1\.(ik_[0-9a-f]{24})\.([A-Za-z0-9_-]{43})$/;
 const KEY_ID = /^ik_[0-9a-f]{24}$/;
 const IDENTITY = /^[A-Za-z0-9._:/-]{1,64}$/;
 const REPO = /^([A-Za-z0-9._-]{1,100})\/([A-Za-z0-9._-]{1,100})$/;
-const CREATE_KEYS = ["label", "identity", "repo"];
+const CREATE_KEYS = ["label", "identity", "repo", "claude_billing"];
+/** How the people behind a key pay for Claude Code, which its telemetry does not say. */
+export const CLAUDE_BILLING = ["subscription", "api_key", "unknown"] as const;
+export type ClaudeBilling = (typeof CLAUDE_BILLING)[number];
 
 /** The person row a key with an identity reports as. */
 export const serviceId = (keyId: string) => `svc:${keyId}`;
@@ -47,14 +50,15 @@ export interface IngestKeyInput {
   label: string;
   identity: string | null;
   repo: string | null;
+  claudeBilling: ClaudeBilling;
 }
 
 export function parseKeyInput(body: unknown): IngestKeyInput {
   if (typeof body !== "object" || body === null || Array.isArray(body)) throw badRequest("body: an object");
   const raw = body as Record<string, unknown>;
   const extra = Object.keys(raw).find((key) => !CREATE_KEYS.includes(key));
-  if (extra !== undefined) throw badRequest("body: only label, identity and repo");
-  const { label, identity, repo } = raw;
+  if (extra !== undefined) throw badRequest("body: only label, identity, repo and claude_billing");
+  const { label, identity, repo, claude_billing: billing } = raw;
   if (typeof label !== "string" || label.length === 0 || label.length > 64 || !printable(label)) {
     throw badRequest("body.label: printable text of 1 to 64 characters");
   }
@@ -67,7 +71,15 @@ export function parseKeyInput(body: unknown): IngestKeyInput {
     if (!match || match.slice(1).some((part) => part === "." || part === "..")) throw badRequest("body.repo: owner/name");
     repository = match[0].toLowerCase();
   }
-  return { label, identity: typeof identity === "string" ? identity : null, repo: repository };
+  if (billing !== undefined && !CLAUDE_BILLING.includes(billing as ClaudeBilling)) {
+    throw badRequest("body.claude_billing: subscription, api_key or unknown");
+  }
+  return {
+    label,
+    identity: typeof identity === "string" ? identity : null,
+    repo: repository,
+    claudeBilling: billing === undefined ? "unknown" : (billing as ClaudeBilling),
+  };
 }
 
 interface KeyRow {
@@ -75,6 +87,7 @@ interface KeyRow {
   label: string;
   identity: string | null;
   repo: string | null;
+  claude_billing: ClaudeBilling;
   created_by: string;
   created_by_name: string | null;
   created_at: string;
@@ -84,7 +97,7 @@ interface KeyRow {
   unmatched_events: number;
 }
 
-const VIEW_COLUMNS = `k.id, k.label, k.identity, k.repo, k.created_by, p.name AS created_by_name, k.created_at,
+const VIEW_COLUMNS = `k.id, k.label, k.identity, k.repo, k.claude_billing, k.created_by, p.name AS created_by_name, k.created_at,
   k.last_used_at, k.revoked_at, k.accepted_events, k.unmatched_events`;
 
 async function keyView(db: D1Database, orgId: string, keyId: string): Promise<KeyRow | null> {
@@ -123,14 +136,14 @@ export async function createIngestKeyHandler(ctx: Context): Promise<Response> {
   const [inserted] = await db.batch([
     db
       .prepare(
-        `INSERT INTO ingest_keys (id, org_id, label, identity, repo, secret_hash, created_by, created_at)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+        `INSERT INTO ingest_keys (id, org_id, label, identity, repo, claude_billing, secret_hash, created_by, created_at)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?10, ?6, ?7, ?8
          WHERE (SELECT COUNT(*) FROM ingest_keys WHERE org_id = ?2 AND revoked_at IS NULL) < ?9`,
       )
-      .bind(id, orgId, input.label, input.identity, input.repo, await hashSecret(secret), ctx.caller.personId, now, MAX_LIVE_KEYS),
+      .bind(id, orgId, input.label, input.identity, input.repo, await hashSecret(secret), ctx.caller.personId, now, MAX_LIVE_KEYS, input.claudeBilling),
     auditStatement(
       db,
-      { action: "ingest_key.create", targetId: access.orgOwnerId, detail: { key_id: id, label: input.label, identity: input.identity, repo: input.repo } },
+      { action: "ingest_key.create", targetId: access.orgOwnerId, detail: { key_id: id, label: input.label, identity: input.identity, repo: input.repo, claude_billing: input.claudeBilling } },
       { personId: ctx.caller.personId, deviceId: ctx.deviceId },
       now,
       // The key id is generated here, never read from the request.
@@ -177,6 +190,7 @@ export interface IngestKey {
   orgId: string;
   identity: string | null;
   repo: string | null;
+  claudeBilling: ClaudeBilling;
   policy: OrgPolicy;
 }
 
@@ -192,17 +206,25 @@ export async function authenticateIngestKey(db: D1Database, authorization: strin
   const [, id, secret] = match as unknown as [string, string, string];
   const row = await db
     .prepare(
-      `SELECT k.id, k.org_id, k.identity, k.repo, k.secret_hash, org.policy
+      `SELECT k.id, k.org_id, k.identity, k.repo, k.claude_billing, k.secret_hash, org.policy
        FROM ingest_keys k JOIN organizations org ON org.id = k.org_id AND org.deleted_at IS NULL
        WHERE k.id = ?1 AND k.revoked_at IS NULL`,
     )
     .bind(id)
-    .first<{ id: string; org_id: string; identity: string | null; repo: string | null; secret_hash: string; policy: string | null }>();
+    .first<{
+      id: string;
+      org_id: string;
+      identity: string | null;
+      repo: string | null;
+      claude_billing: ClaudeBilling;
+      secret_hash: string;
+      policy: string | null;
+    }>();
   const presented = new TextEncoder().encode(await hashSecret(secret));
   const stored = new TextEncoder().encode(row?.secret_hash ?? "0".repeat(64));
   const same = presented.byteLength === stored.byteLength && crypto.subtle.timingSafeEqual(presented, stored);
   if (!row || !same) return null;
-  return { id: row.id, orgId: row.org_id, identity: row.identity, repo: row.repo, policy: parsePolicy(row.policy) };
+  return { id: row.id, orgId: row.org_id, identity: row.identity, repo: row.repo, claudeBilling: row.claude_billing, policy: parsePolicy(row.policy) };
 }
 
 /** What one request did with a key's events. */

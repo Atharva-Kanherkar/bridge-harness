@@ -15,7 +15,7 @@ import { logsJson, type Json } from "./otlp-encode";
 
 const NOW = Date.parse("2026-12-18T20:00:00Z");
 const AT = "2026-12-18T19:00:00Z";
-const context = { keyRepo: null, now: NOW };
+const context = { keyRepo: null, claudeBilling: "unknown", now: NOW } as const;
 
 const records = (request: Json): LogRecord[] => decodeLogs(new TextEncoder().encode(JSON.stringify(request)), "json");
 const mapped = (outcomes: Outcome[]): Mapped[] => outcomes.flatMap((outcome) => ("mapped" in outcome ? [outcome.mapped] : []));
@@ -204,10 +204,19 @@ describe("Claude Code", () => {
     expect(decision("accept", "user_temporary")).toEqual({ decision: "allow", tool: "Edit" });
   });
 
+  it("takes Claude Code's billing from the key, and leaves Codex's and the Action's alone", () => {
+    const under = billingUnder;
+    const turn = { model: "claude-haiku-4-5", input_tokens: 5n };
+    expect(["subscription", "api_key", "unknown"].map((mode) => under(mode as "subscription", "api_request", turn))).toEqual(["subscription", "api_key", "unknown"]);
+    expect(under("subscription", "claude_code.user_prompt", { prompt: "hi" })).toBe("subscription");
+    expect(under("api_key", "codex.user_prompt", { auth_mode: "Chatgpt" })).toBe("subscription");
+    expect(under("subscription", "bridge.agent_run", { harness: "claude", model: "claude-opus-5-5", input_tokens: 5n, "github.repository": "acme/web" })).toBe("unknown");
+  });
+
   it("reads the repository from vcs attributes, else the key's, and leaves out bad ids", () => {
     expect(eventOf(claude("user_prompt", { "vcs.owner.name": "Acme", "vcs.repository.name": "Web" })).repo).toBe("acme/web");
     const [record] = records(logsJson({}, [{ name: "user_prompt", at: AT, attributes: { "session.id": "has space" } }]));
-    const event = eventOf(mapRecord(record as LogRecord, { keyRepo: "acme/ci", now: NOW }));
+    const event = eventOf(mapRecord(record as LogRecord, { ...context, keyRepo: "acme/ci" }));
     expect([event.repo, event.session_id, event.kind]).toEqual(["acme/ci", undefined, "prompt"]);
   });
 
@@ -219,6 +228,12 @@ describe("Claude Code", () => {
     expect(mapRecord(ahead as LogRecord, context)).toEqual({ skipped: "out_of_range" });
   });
 });
+
+/** The billing mode one record maps to under a key with `claudeBilling`. */
+function billingUnder(claudeBilling: "subscription" | "api_key" | "unknown", name: string, attributes: Json) {
+  const [record] = records(logsJson({}, [{ name, at: AT, attributes: { "session.id": "s-1", ...attributes } }]));
+  return eventOf(mapRecord(record as LogRecord, { ...context, claudeBilling })).billing_mode;
+}
 
 describe("the usage Action's run", () => {
   it("is one turn with the run's totals, session and repository", () => {

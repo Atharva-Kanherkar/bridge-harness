@@ -13,6 +13,7 @@ const key = (id: string, label: string, extra: Partial<IngestKey> = {}): IngestK
   label,
   identity: null,
   repo: null,
+  claude_billing: "unknown",
   created_by: "p_owner",
   created_by_name: "Ada",
   created_at: "2026-12-01T09:00:00.000Z",
@@ -26,7 +27,7 @@ const key = (id: string, label: string, extra: Partial<IngestKey> = {}): IngestK
 function cloud(level = 3) {
   const keys = [
     key("ik_web", "Web CI", { identity: "ci:acme/web", repo: "acme/web", last_used_at: "2026-12-18T10:00:00.000Z", accepted_events: 1234 }),
-    key("ik_box", "Linux box", { unmatched_events: 7 }),
+    key("ik_box", "Linux box", { unmatched_events: 7, claude_billing: "subscription" }),
     key("ik_old", "Old CI", { revoked_at: "2026-12-02T00:00:00.000Z" }),
   ];
   const fake = new FakeCloud()
@@ -65,6 +66,8 @@ describe("ingest keys", () => {
     expect(row("ik_box").textContent).toContain("By email");
     expect(row("ik_box").textContent).toContain("Never");
     expect(row("ik_box").textContent).toContain("7");
+    expect(row("ik_box").textContent).toContain("Claude Code: Claude plan");
+    expect(row("ik_web").textContent).toContain("Claude Code: Not sure");
     expect(row("ik_old").textContent).toContain("Revoked");
     expect(row("ik_old").querySelector("button")).toBeNull();
   });
@@ -78,8 +81,12 @@ describe("ingest keys", () => {
     await type(field("ingest-label"), "Web CI 2");
     await type(field("ingest-identity"), "ci:acme/web");
     await type(field("ingest-repo"), "Acme/Web");
+    // No answer is picked for them: Create waits until they say how their people pay for Claude Code.
+    expect(inDialog("Create key").disabled).toBe(true);
+    expect(document.querySelectorAll('[data-slot="radio"][data-checked]')).toHaveLength(0);
+    await click(document.querySelector('[data-slot="radio"][aria-label="API key"]') as HTMLElement);
     await click(inDialog("Create key"));
-    expect(fake.writes().map((sent) => sent.body)).toEqual([{ label: "Web CI 2", identity: "ci:acme/web", repo: "Acme/Web" }]);
+    expect(fake.writes().map((sent) => sent.body)).toEqual([{ label: "Web CI 2", identity: "ci:acme/web", repo: "Acme/Web", claude_billing: "api_key" }]);
 
     expect(document.querySelector("[data-token]")?.textContent).toBe(TOKEN);
     const base = "https://api.test/v1/otlp";
@@ -94,6 +101,7 @@ describe("ingest keys", () => {
     await click(inDialog("Done"));
     expect(document.body.textContent).not.toContain(TOKEN);
     expect(row("ik_new").textContent).toContain("Web CI 2");
+    expect(row("ik_new").textContent).toContain("Claude Code: API key");
   });
 
   it("leaves prompts out of the setup below Prompts, and says when capture is off", async () => {

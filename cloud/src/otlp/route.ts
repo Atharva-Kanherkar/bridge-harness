@@ -205,7 +205,7 @@ export async function otlpLogsHandler(ctx: PublicContext): Promise<Response> {
 
   // Who each event is about: the key's service row, or every email in the request looked up at once.
   const service = key.identity !== null ? serviceSubject(key) : null;
-  const outcomes = records.map((record) => ({ record, outcome: mapRecord(record, { keyRepo: key.repo, now: ctx.now }) }));
+  const outcomes = records.map((record) => ({ record, outcome: mapRecord(record, { keyRepo: key.repo, claudeBilling: key.claudeBilling, now: ctx.now }) }));
   const byEmail =
     service === null
       ? await subjectsByEmail(db, key, outcomes.flatMap(({ outcome }) => ("mapped" in outcome && outcome.mapped.email !== undefined ? [outcome.mapped.email] : [])))

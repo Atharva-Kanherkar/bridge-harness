@@ -2008,6 +2008,8 @@ async function main() {
         await page.locator('#ingest-label').fill('CI review');
         await page.locator('#ingest-identity').fill('ci:acme/web');
         await page.locator('#ingest-repo').fill('Acme/Web');
+        check(await dialog(page).getByRole('button', { name: 'Create key' }).isDisabled(), 'Create waits for how the people pay for Claude Code');
+        await dialog(page).getByRole('radio', { name: 'API key' }).click();
         await page.mouse.move(0, 0);
         await page.waitForTimeout(400);
         await axe(page, 'create ingest key (light)');
@@ -2053,6 +2055,7 @@ async function main() {
         const cells = async (label) => (await row(page, label).locator('td').allTextContents()).map((cell) => cell.trim());
         const ci = await cells('CI review');
         check(ci.includes('ci:acme/web') && ci.some((cell) => cell.includes('acme/web')) && ci[ci.length - 3] === '1', `the CI key lists its identity, repository and one accepted event (${ci.join(' | ')})`);
+        check(ci[0].includes('Claude Code: API key'), `the CI key says its people pay for Claude Code with an API key (${ci[0]})`);
         const laptops = await cells('Laptops');
         check(laptops.includes('By email') && laptops[laptops.length - 2] === '1', `the by-email key counts one unmatched event (${laptops.join(' | ')})`);
         await axe(page, 'Ingest keys with keys (light)');
@@ -2089,6 +2092,11 @@ async function main() {
         await page.getByRole('button', { name: 'Create key' }).click();
         await dialog(page).waitFor();
         await page.locator('#ingest-label').fill('Release bot');
+        await dialog(page).getByRole('radio', { name: 'Claude plan' }).click();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(400);
+        await axe(page, 'create ingest key (dark)');
+        await shot(page, 'ingest-create-dark.png', false);
         await dialog(page).getByRole('button', { name: 'Create key' }).click();
         await page.getByRole('heading', { name: 'Copy the token now' }).waitFor();
         await axe(page, 'ingest token (dark)');

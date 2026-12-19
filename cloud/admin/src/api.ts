@@ -755,11 +755,15 @@ export interface SeatSummary {
 }
 
 /** An ingest key for OpenTelemetry from CI and machines without Bridge (Team Dashboard 18). */
+/** How the people behind an ingest key pay for Claude Code, which its telemetry does not say. */
+export type ClaudeBilling = "subscription" | "api_key" | "unknown";
+
 export interface IngestKey {
   id: string;
   label: string;
   identity: string | null;
   repo: string | null;
+  claude_billing: ClaudeBilling;
   created_by: string;
   created_by_name: string | null;
   created_at: string;
@@ -773,6 +777,7 @@ export interface IngestKeyInput {
   label: string;
   identity?: string;
   repo?: string;
+  claude_billing?: ClaudeBilling;
 }
 
 export interface SeatList {

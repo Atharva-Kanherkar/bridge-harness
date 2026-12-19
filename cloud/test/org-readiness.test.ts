@@ -710,7 +710,7 @@ describe("the schema C5 proves", () => {
     // Sharing (A3): invite links an owner can copy again. Additive.
     { name: "0003_artifact_sharing.sql", sha256: "d866a5c8785430ddb74251adc0e9ead3974207c3acfe1bbd626d72cfd9a7f600" },
     // Ingest keys (Team Dashboard 18): one new table. Additive.
-    { name: "0004_ingest_keys.sql", sha256: "5c6d83c159d6f8638eb5e2f391b6a26a1d5458c547ce885a13f94b49984c459c" },
+    { name: "0004_ingest_keys.sql", sha256: "53bc6be3e98b60fea2f2979cfac65dc81d46e9ea28fd667ab2537d258a65d6a5" },
   ];
   const OWNER_STORE_SCHEMA_SHA256 = "00cd7f40455f9c03fc7a188f2cdd2de7dc4be2a2407eed83ae793e7ebe380ab9";
 
