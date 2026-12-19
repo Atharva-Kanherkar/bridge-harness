@@ -1402,11 +1402,6 @@ impl AdapterRegistry {
     ) -> Result<Option<WarmStart>, BridgeError> {
         let prepared = self.prepare(id, LaunchPlan::chat(request, tools))?;
         let adapter = self.registered(prepared.adapter_id())?;
-        let home_lock =
-            harness_lifecycle::home_launch_lock(prepared.adapter_id(), prepared.authority().account);
-        let _home_guard = home_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         adapter.prewarm_chat(prepared.start_request(), tools)
     }
 
