@@ -6,6 +6,9 @@ import type { LogEntry } from '../diagnostics/connection-log'
 import { hostKeys } from '../query/keys'
 import type { ConnectionState, HostConnection } from '../transport/connection/host-connection'
 import type { HostEntry } from '../transport/hosts/host-registry'
+import { hostState, type HostStateSnapshot } from '../session/host-state'
+import { sessionFeed, type FeedSnapshot, type SessionFeed } from '../session/session-feed'
+import { MacApi, type Health } from '../transport/rpc/methods'
 import { connectionLog, hostRegistry } from './index'
 
 export function useHosts(): readonly HostEntry[] {
@@ -40,11 +43,11 @@ export function useConnectionLog(): readonly LogEntry[] {
 export function useHostHealth(host: HostEntry | undefined, online: boolean) {
   return useQuery({
     queryKey: hostKeys.health(host?.hostId ?? 'none'),
-    queryFn: async () => {
+    queryFn: async (): Promise<Health> => {
       if (!host) {
         throw new Error('no such Mac')
       }
-      return (await host.connection.request('health/health')) as { ok?: boolean; version?: string }
+      return new MacApi(host.connection).health()
     },
     enabled: Boolean(host) && online
   })
@@ -66,4 +69,24 @@ export function useNow(active: boolean, intervalMs = 1000): number {
     }
   }, [active, intervalMs])
   return now
+}
+
+const NO_STATE: HostStateSnapshot = { state: undefined, readAt: 0, error: null }
+const nothing = (): (() => void) => () => {}
+
+/** The Mac's projects and chats, kept current while this is on screen. */
+export function useHostState(connection: HostConnection | undefined): HostStateSnapshot {
+  const store = connection && hostState(connection)
+  return useSyncExternalStore(store?.subscribe ?? nothing, store?.getSnapshot ?? (() => NO_STATE))
+}
+
+/** One chat, live while this is on screen. */
+export function useSessionFeed(connection: HostConnection, sessionId: string): { feed: SessionFeed; chat: FeedSnapshot } {
+  const [held, setHeld] = useState(() => ({ connection, sessionId, feed: sessionFeed(connection, sessionId) }))
+  let { feed } = held
+  if (held.connection !== connection || held.sessionId !== sessionId) {
+    feed = sessionFeed(connection, sessionId)
+    setHeld({ connection, sessionId, feed })
+  }
+  return { feed, chat: useSyncExternalStore(feed.subscribe, feed.getSnapshot) }
 }

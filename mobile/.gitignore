@@ -9,3 +9,5 @@ expo-env.d.ts
 *.tsbuildinfo
 # The mock Mac's paired phones.
 .mock-mac/
+# Types of the desktop modules the app shares, made by `bun run typecheck`.
+.shared-types/

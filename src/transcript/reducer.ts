@@ -13,6 +13,7 @@
  */
 
 import { stripBridgeFences } from "../humanize";
+import { attachmentUris } from "./attachments";
 import { orderTranscript, type TranscriptEvent } from "./events";
 import { itemIdentity, type ConversationItem, type ConversationItemType } from "./item";
 import { readToolCall } from "./toolCall";
@@ -197,7 +198,8 @@ export function reduceTranscript(events: TranscriptEvent[]): ConversationItem[] 
       ? { ...item, text: stripBridgeFences(stripAutoPlanBlocks(stripWorkerResultBlocks(item.text))) }
       : item)
     .filter(item => item.type !== "reasoning" || item.text.trim().length > 0)
-    .filter(item => item.type !== "message" || item.text.trim().length > 0);
+    // A message of photos alone is still a message.
+    .filter(item => item.type !== "message" || item.text.trim().length > 0 || attachmentUris(item.data).length > 0);
   // Stable, so items that share a sequence keep the order they were folded in.
   reduced.sort((left, right) => left.sequence - right.sequence);
   return reduced.map(withIdentity);
@@ -272,7 +274,7 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
       // instead of a ghost above the real reply.
       const adopted = held ? undefined : adoptStreamingAssistant(fold, event.role, event.text);
       const target = held ?? adopted;
-      if (!event.text && !target) return;
+      if (!event.text && !target && !attachmentUris(envelope.providerData).length) return;
       const item = target ?? place(fold, {
         key, type: "message", eventId: envelope.eventId, role: event.role,
         status: event.status, title: event.title, text: "", data: {},

@@ -62,6 +62,14 @@
         }
       ],
       [
+        "expo-image-picker",
+        {
+          "photosPermission": "Bridge attaches the photos you pick to your messages.",
+          "cameraPermission": "Bridge uses the camera to scan the pairing code your Mac shows.",
+          "microphonePermission": false
+        }
+      ],
+      [
         "expo-splash-screen",
         {
           "image": "./assets/icon.png",

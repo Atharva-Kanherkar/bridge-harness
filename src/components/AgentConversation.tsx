@@ -1,9 +1,12 @@
 import { recordStreamCommit, recordStreamPaintProxy } from "../streamTiming";
+import { composeTranscript, planSteps } from "../transcript/compose";
+import { summarizeRun } from "../transcript/runSummary";
+import { offeredPermissionActions, resolutionCopy, type PermissionAction } from "../permissionActions";
 import { createContext, isValidElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { AlertTriangle, ArrowDown, ArrowUpRight, BookmarkPlus, Brain, Check, ChevronDown, ChevronRight, Circle, Copy, CornerDownRight, FileText, Gauge, GitFork, Info, Navigation, PanelRight, PenLine, Reply, RotateCcw, ShieldAlert, X } from "lucide-react";
 import { APP_GLYPHS } from "../apps/registry";
-import { alignTurns, answeredPending, attachmentUris, compactionInFlight, delegationChildSessionId, deliveryNotes, delegationFacet, foldWorkerDelegations, foldHarnessSubagents, groupItems, isToolItem, mergeConversationProjections, projectActiveProcesses, projectSessionConversation, reduceConversation, sameItem, sameItems, subagentLabel, subagentSource, toolCallDisplay, type ConversationItem, type DeliveryNote, type PendingMessage, type Rendered, type ToolVerb } from "../conversation";
+import { answeredPending, attachmentUris, compactionInFlight, delegationChildSessionId, deliveryNotes, delegationFacet, groupItems, isToolItem, mergeConversationProjections, projectActiveProcesses, projectSessionConversation, reduceConversation, sameItem, sameItems, subagentLabel, subagentSource, toolCallDisplay, type ConversationItem, type DeliveryNote, type PendingMessage, type Rendered } from "../conversation";
 import { isToolLive } from "../transcript/toolCall";
 import { LAUNCH_STEPS, humanizeApprovalReason, humanizeCheckKind, humanizeCheckStatus, humanizeLaunchFailure, humanizeResolution, launchFailureStep } from "../humanize";
 import { projectGreetingLines, welcomeHeadline, type GreetingPart } from "../greetings";
@@ -13,7 +16,7 @@ import type { AgentEvent, ApprovalDecision, CompletionSummary, ContinuationFidel
 import { latestUsageSnapshot, type UsageSnapshot } from "../usage";
 import { describeError, describeFailure, friendlyError, type DescribedError } from "../errors";
 import { failedTurn } from "../failedTurn";
-import { foldRepeatedFailures, readProviderFailure } from "../providerFailure";
+import { readProviderFailure } from "../providerFailure";
 import { looksLikeDiff } from "./highlight";
 import { useTranscriptWindow } from "./transcriptWindow";
 import { PatchView } from "./DiffView";
@@ -218,49 +221,6 @@ function StatusGlyph({ live, failed, succeeded }: { live: boolean; failed: boole
 }
 
 /* ── Tool-call presentation ─────────────────────────────────────────────── */
-
-/// What a collapsed run says it did, in the order the work reads: commands
-/// first, then the files it looked at, then the files it changed. This is the
-/// only description of a hundred steps most readers will ever want, so it
-/// names them by verb and count rather than by a step total alone.
-function summarize(items: ConversationItem[], live: boolean): string {
-  const counts: Record<ToolVerb, number> = { edit: 0, read: 0, run: 0, search: 0, tool: 0 };
-  // A web search and a code search share a verb but not a sentence: `rg` in
-  // the repo is not "searching the web".
-  let web = 0;
-  const counted = new Set<string>();
-  // "Edited 4 files" names files, not calls: a file edited twice is one file,
-  // the way the turn's changes card counts it. A call without a path still
-  // counts on its own.
-  const files: Partial<Record<ToolVerb, Set<string>>> = { edit: new Set(), read: new Set() };
-  for (const item of items) {
-    if (!isToolItem(item)) continue;
-    const call = toolCallDisplay(item);
-    const identity = call.sourceCallId ?? item.identity ?? item.key;
-    if (counted.has(identity)) continue;
-    counted.add(identity);
-    const named = files[call.verb];
-    if (named) {
-      const file = call.path ? `path:${call.path}` : `call:${identity}`;
-      if (named.has(file)) continue;
-      named.add(file);
-    }
-    counts[call.verb] += 1;
-    if (call.verb === "search" && call.glyph === "globe") web += 1;
-  }
-  const code = counts.search - web;
-  const noun = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-  const parts: string[] = [];
-  if (counts.run) parts.push(live ? `running ${noun(counts.run, "command", "commands")}` : `ran ${noun(counts.run, "command", "commands")}`);
-  if (counts.read) parts.push(live ? `reading ${noun(counts.read, "file", "files")}` : `read ${noun(counts.read, "file", "files")}`);
-  if (counts.edit) parts.push(live ? `editing ${noun(counts.edit, "file", "files")}` : `edited ${noun(counts.edit, "file", "files")}`);
-  if (code) parts.push(live ? "searching code" : "searched code");
-  if (web) parts.push(live ? "searching the web" : "searched the web");
-  if (counts.tool) parts.push(live ? `using ${noun(counts.tool, "tool", "tools")}` : `used ${noun(counts.tool, "tool", "tools")}`);
-  if (!parts.length) return live ? "Working" : "Done";
-  const text = parts.join(", ");
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
 
 function formatThoughtDuration(ms: number): string {
   const total = Math.max(1, Math.round(ms / 1000));
@@ -576,7 +536,7 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, autoExpan
     })
     .filter(span => Number.isFinite(span.start));
   const workedMs = spans.length ? Math.max(...spans.map(s => s.end)) - Math.min(...spans.map(s => s.start)) : 0;
-  const summary = summarize(items, live);
+  const summary = summarizeRun(items, live);
   // One faint line, Codex-style: how long the run took, then what it did. With
   // no timestamps the summary is the headline rather than a wrong duration.
   const headline = live ? watching ? "Watching" : "Working" : workedMs > 0 ? `Worked for ${formatThoughtDuration(workedMs)}` : summary;
@@ -946,22 +906,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     [forestEntries, activeLeafId],
   );
   const visibleItems = useMemo(() => {
-    const nextLiveItems = reduceConversation(events);
-    const items = mergeConversationProjections(durableItems, nextLiveItems);
-    // Folded after the merge, not inside either projection: mid-run the spawn is
-    // already durable while the result is still only live.
-    // An unnamed tool start is still retained by both projections. Wait for
-    // its action or output before giving it a row, so an early empty frame
-    // cannot flash a generic tool group. Terminal results always remain.
-    // One provider failure is one card: Codex reports it twice and older
-    // Claude rows kept its synthesized "API Error" message as a reply.
-    const folded = foldWorkerDelegations(foldRepeatedFailures(foldHarnessSubagents(items)).filter(item => item.type !== "raw"
-      && !(item.type === "activity" && item.tool?.pendingIdentity)
-      && !isSessionStartMarker(item)));
-    // Re-stamped last, on one list: the two projections each counted turns from
-    // their own start, so mid-turn a run carries two indices and the grouping
-    // walk cuts it at the seam. See `alignTurns`.
-    return alignTurns(folded);
+    return composeTranscript(durableItems, reduceConversation(events));
   }, [durableItems, events]);
   // The reader's thinking preference, read ahead of every derived list so one
   // subscription feeds every thought row through `ShowThinking`.
@@ -2236,12 +2181,6 @@ export function modelChangeDetail(data: Record<string, unknown>): string | null 
   return parts.join(" · ");
 }
 
-/// A root branch summary that only says the session began. The chat opening is
-/// already that statement; a card saying so is noise before the first message.
-function isSessionStartMarker(item: ConversationItem): boolean {
-  return item.type === "branch-summary" && item.text.trim() === "Session started";
-}
-
 /// A checkpoint, compaction or branch summary as one faint centred line in the
 /// same register as a model change. The detail is a click away, not a card.
 /// A one-line summary is shown whole only while it fits in the line; past this
@@ -2426,43 +2365,6 @@ function PlanCard({ item }: { item: ConversationItem }) {
       <span className="min-w-0">{step.step}</span>
     </div>)}
   </div>;
-}
-
-type PermissionAction = { decision: ApprovalDecision; optionId?: string; label: string };
-
-function offeredPermissionActions(data: Record<string, unknown>): PermissionAction[] {
-  if (!Array.isArray(data.actions)) return [];
-  return data.actions.flatMap(value => {
-    if (!value || typeof value !== "object") return [];
-    const action = value as Record<string, unknown>;
-    const decision = action.decision;
-    const label = action.label;
-    if (!(["accept", "acceptForSession", "decline", "cancel"] as unknown[]).includes(decision) || typeof label !== "string") return [];
-    return [{ decision: decision as ApprovalDecision, optionId: typeof action.optionId === "string" ? action.optionId : undefined, label }];
-  });
-}
-
-function resolutionCopy(item: ConversationItem): string {
-  const actor = typeof item.data.resolvedBy === "string" ? item.data.resolvedBy : "";
-  const reason = typeof item.data.reason === "string" ? item.data.reason : "";
-  const labels: Record<string, string> = {
-    settling: "Applying decision",
-    allowed_once: "Allowed once",
-    allowed_for_session: "Allowed for this session",
-    accept: "Allowed once",
-    acceptForSession: "Allowed for this session",
-    answered: "Answered",
-    declined: "Declined",
-    decline: "Declined",
-    cancelled: "Cancelled",
-    cancel: "Cancelled",
-    failed: "Could not be delivered",
-  };
-  const outcome = labels[item.status ?? ""] ?? item.status ?? "Resolved";
-  const verdict = [outcome, actor ? `by ${actor}` : ""].filter(Boolean).join(" ");
-  // A delivery that failed carries the error as its reason: shown plain, or not at all.
-  const shown = item.status === "failed" ? friendlyError(reason, "") : reason;
-  return shown ? `${verdict} · ${shown}` : verdict;
 }
 
 function PermissionCard({ item, onResolve }: { item: ConversationItem; onResolve: ResolvePermission }) {
@@ -2949,6 +2851,3 @@ function rowTitle(item: ConversationItem, isResult: boolean): string {
 }
 
 function stringList(value: unknown) { return Array.isArray(value) ? value.join("\n") : ""; }
-function planSteps(data: Record<string, unknown>): Array<{ step: string; status: string }> {
-  return Array.isArray(data.plan) ? data.plan.filter((v): v is { step: string; status: string } => !!v && typeof v === "object" && "step" in v && "status" in v) : [];
-}

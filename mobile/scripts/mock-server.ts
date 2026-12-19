@@ -2,7 +2,8 @@
 //
 // It speaks the real phone link with a fixed development host key, prints a
 // pairing link and its QR code, and keeps paired phones in .mock-mac/ so a
-// restart signs the same phone straight back in. Enter makes a new code.
+// restart signs the same phone straight back in. Its chats (mock-scenes.ts)
+// stream, ask and answer. Enter makes a new code.
 //
 //   bun run mock-server [--port 4320] [--host 0.0.0.0]
 
@@ -11,6 +12,7 @@ import { networkInterfaces } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import QRCode from 'qrcode'
+import { sampleChats } from './mock-scenes'
 import { MockMac, type PairedDevice } from '../src/testing/mock-mac/mac'
 import { serveMockMac } from '../src/testing/mock-mac/ws-server'
 
@@ -45,8 +47,10 @@ function lanAddresses(): string[] {
 }
 
 const devices = loadDevices()
+const chats = sampleChats()
 const mac = new MockMac({
   macName: 'Mock Mac',
+  handle: chats.handle,
   devices,
   onPaired: (deviceId, device) => {
     devices[deviceId] = device
@@ -55,6 +59,8 @@ const mac = new MockMac({
     process.stdout.write(`Paired ${device.name}.\n`)
   }
 })
+
+chats.attach(mac)
 
 const server = await serveMockMac(mac, { host, port })
 // The Simulator shares this machine's network, so loopback reaches it; a

@@ -414,6 +414,18 @@ fn the_allowlists_leave_management_out() {
             assert_ne!(method.domain(), refused, "{}", method.as_str());
         }
     }
+    for needed in [
+        MethodName::GetAppStateDelta,
+        MethodName::GetSessionForest,
+        MethodName::ResolveChatSettings,
+        MethodName::CreateConfiguredChatSession,
+    ] {
+        assert!(PHONE_METHODS.contains(&needed), "{}", needed.as_str());
+    }
+    // A phone starts a chat with the Mac's defaults; it never writes them.
+    for refused in [MethodName::SaveAppPreferences, MethodName::UpdateChatOptions, MethodName::UpdateChatTools] {
+        assert!(!PHONE_METHODS.contains(&refused), "{}", refused.as_str());
+    }
     let names: Vec<&str> = PHONE_NOTIFICATIONS.iter().map(|name| name.as_str()).collect();
     for name in ["agent-event", "state-changed", "terminal-frame", "attention/changed", "stream-lagged"] {
         assert!(names.contains(&name), "{name}");

@@ -14,7 +14,16 @@ export const CLASS_TIMEOUT_MS: Readonly<Record<MethodClass, number>> = {
 
 const METHOD_CLASS: Readonly<Record<string, MethodClass>> = {
   'protocol/handshake': 'probe',
-  'health/health': 'probe'
+  'health/health': 'probe',
+  // The agent's process starts, or resumes, inside these calls.
+  'sessions/submit_input': 'long',
+  'sessions/create_configured_chat_session': 'write',
+  'sessions/interrupt_turn': 'write',
+  'approvals/resolve_approval': 'write',
+  'approvals/resolve_question': 'write',
+  'state/get_app_state_delta': 'long',
+  'sessions/get_session_forest': 'long',
+  'sessions/get_earlier_entries': 'long'
 }
 
 export function methodClass(method: string): MethodClass {

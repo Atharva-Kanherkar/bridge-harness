@@ -23,7 +23,8 @@ export function serveMockMac(mac: MockMac, options: { host?: string; port?: numb
       host: options.host ?? '127.0.0.1',
       port: options.port ?? 0,
       path: '/',
-      maxPayload: 1024 * 1024
+      // What the Mac takes from a signed-in phone.
+      maxPayload: 32 * 1024 * 1024
     })
     server.on('error', reject)
     server.on('connection', (socket) => {

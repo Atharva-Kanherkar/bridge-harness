@@ -11,7 +11,7 @@ import { Screen } from '../src/components/Screen'
 import { TextButton } from '../src/components/TextButton'
 import { t } from '../src/i18n'
 import { forgetHost } from '../src/query/forget-host'
-import { appBuild, appVersion, hostRegistry } from '../src/services'
+import { appBuild, appVersion, drafts, hostRegistry } from '../src/services'
 import { useHosts } from '../src/services/hooks'
 
 export default function Settings() {
@@ -37,7 +37,7 @@ export default function Settings() {
                   accessibilityLabel={t('settings.forgetLabel', 'Forget {{name}}', { name: host.macName })}
                   onPress={() =>
                     confirmForget(host.macName, () => {
-                      forgetHost(hostRegistry, queryClient, host.hostId).catch(() => forgetFailed(host.macName))
+                      forgetHost(hostRegistry, queryClient, drafts, host.hostId).catch(() => forgetFailed(host.macName))
                     })
                   }
                 />
