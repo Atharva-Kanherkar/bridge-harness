@@ -9,6 +9,8 @@ import {
   type PolicyRefusal,
   type TelemetryLevel,
   ARTIFACT_AUDIENCES,
+  ARTIFACT_RETENTION,
+  ARTIFACT_RETENTION_KEYS,
 } from "./policy";
 
 /**
@@ -679,6 +681,14 @@ export function parsePolicyPatch(body: unknown): PolicyPatch {
       throw badRequest("body.artifact_agent_comments: off, owner_approve or page_only");
     }
     out.artifact_agent_comments = value;
+  }
+  for (const key of ARTIFACT_RETENTION_KEYS) {
+    if (!(key in obj)) continue;
+    const value = obj[key];
+    if (value !== null && (typeof value !== "number" || !Number.isInteger(value) || value < ARTIFACT_RETENTION.min || value > ARTIFACT_RETENTION.max)) {
+      throw badRequest(`body.${key}: null or a whole number of days from ${ARTIFACT_RETENTION.min} to ${ARTIFACT_RETENTION.max}`);
+    }
+    out[key] = value as number | null;
   }
   return out;
 }

@@ -44,6 +44,16 @@ afterAll(() => {
       expect(parsed.code, line).toMatch(/^[a-z_]+$/);
       continue;
     }
+    // The artifact collector: a constant code, a pass name, and counts.
+    if (parsed.event === "artifact_gc") {
+      expect(["run", "pass_failed", "gave_up"], line).toContain(parsed.code);
+      for (const [name, value] of Object.entries(parsed)) {
+        if (name === "event" || name === "code") continue;
+        if (name === "pass") expect(["expire", "hard_delete", "uploads", "drain", "drift"], line).toContain(value);
+        else expect(Number.isInteger(value), line).toBe(true);
+      }
+      continue;
+    }
     // A store job's line: one of that job's codes, nothing else.
     const jobCodes = STORE_JOB_CODES[String(parsed.event)];
     if (jobCodes) {
