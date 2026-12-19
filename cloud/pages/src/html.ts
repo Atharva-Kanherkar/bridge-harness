@@ -31,6 +31,11 @@ export function fallbackImage(origin: string): string {
   return `${origin}/og-default.png`;
 }
 
+/** A public link's own preview image (A10 part 3). */
+export function ogImage(origin: string, token: string, sha256: string): string {
+  return `${origin}/p/${token}/og/${sha256}.png`;
+}
+
 /** Card text: no ASCII control characters, at most `max` characters. */
 export function cardText(text: string, max: number): string {
   // oxlint-disable-next-line no-control-regex

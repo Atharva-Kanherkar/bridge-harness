@@ -35,9 +35,10 @@ import {
   type ArtifactRow,
 } from "./artifacts";
 import { enqueuePurge, INVITE_TOKEN, newInviteToken, sealPublicToken, tokenHash, tokenKeyReady } from "./artifact-tokens";
-import { iso } from "./bytes";
+import { iso, sha256Hex } from "./bytes";
 import { newAuditId, ownerAccess } from "./directory";
 import { badRequest, HttpError, json, notFound } from "./http";
+import { readBody } from "./validate";
 import { atLeast, grantRole, highest, inheritedRole, primary } from "./page-access";
 import type { ArtifactAudience, PublicPolicy } from "./policy";
 import type { Env } from "./env";
@@ -656,6 +657,52 @@ export async function resetLinkHandler(ctx: Context): Promise<Response> {
       .bind(artifact.id, artifact.public_token_hash, await tokenHash(token), await sealPublicToken(ctx.env, artifact.id, token), plan.at),
     auditArtifact(db, artifact, "artifact.link_reset", ctx, {}, true),
   );
+  for (const tag of artifactPurgeTags(artifact)) plan.purge.add(tag);
+  await commit(plan);
+  return respond(plan);
+}
+
+/** A link card image: a PNG of at most this many bytes. */
+export const OG_IMAGE_MAX_BYTES = 500 * 1024;
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const SHA256 = /^[0-9a-f]{64}$/;
+
+export const ogImageKey = (artifactId: string, sha256: string) => `artifacts/${artifactId}/og/${sha256}.png`;
+
+/**
+ * PUT /v1/artifacts/:id/og/:sha256 (A10): the public link's preview image.
+ * Only someone who may share the page sets it, only while the public link is
+ * on; the image it replaces is queued for deletion.
+ */
+export async function putOgImageHandler(ctx: Context): Promise<Response> {
+  const sha256 = ctx.params[1] ?? "";
+  if (!SHA256.test(sha256)) throw notFound();
+  const plan = await newPlan(ctx);
+  const { artifact, db } = plan;
+  if (artifact.public_link_role === null || artifact.public_token_hash === null) {
+    throw new HttpError(409, "public_link_off", "Turn the public link on before adding its preview image.");
+  }
+  requireNoTakedown(artifact);
+  if (artifact.og_image_hash === sha256) return respond(plan);
+  const bytes = await readBody(ctx.request, OG_IMAGE_MAX_BYTES);
+  if (bytes.byteLength < PNG_MAGIC.length || PNG_MAGIC.some((byte, index) => bytes[index] !== byte)) throw badRequest("body: not a PNG");
+  if ((await sha256Hex(bytes)) !== sha256) throw badRequest("body: does not hash to the image");
+  const key = ogImageKey(artifact.id, sha256);
+  await ctx.env.PAGES_BUCKET.put(key, bytes, { sha256, httpMetadata: { contentType: "image/png" } });
+  plan.statements.push(
+    db.prepare("DELETE FROM r2_gc_queue WHERE r2_key = ?1").bind(key),
+    db.prepare("UPDATE artifacts SET og_image_hash = ?2, updated_at = ?3 WHERE id = ?1 AND deleted_at IS NULL").bind(artifact.id, sha256, plan.at),
+  );
+  if (artifact.og_image_hash) {
+    plan.statements.push(
+      db
+        .prepare(
+          `INSERT INTO r2_gc_queue (r2_key, owner_id, kind, size_bytes, not_before_at, created_at)
+           VALUES (?1, ?2, 'og', 0, ?3, ?3) ON CONFLICT (r2_key) DO NOTHING`,
+        )
+        .bind(ogImageKey(artifact.id, artifact.og_image_hash), artifact.owner_id, plan.at),
+    );
+  }
   for (const tag of artifactPurgeTags(artifact)) plan.purge.add(tag);
   await commit(plan);
   return respond(plan);
