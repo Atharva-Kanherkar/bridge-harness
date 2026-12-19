@@ -293,6 +293,28 @@ describe("POST /v1/otlp/v1/logs", () => {
     ]);
   });
 
+  it("counts a busy request's unmatched records once, when the exporter sends it again", async () => {
+    const org = await organization();
+    await setLevel(org, 2);
+    await manage(org.member, org.id);
+    await setEmail(org.member, "dev@example.com");
+    const box = await newKey(org, { label: "Linux box" });
+    const request = claude([API_REQUEST, { name: "api_request", attributes: { "user.email": "stranger@example.com", model: "claude-haiku-4-5" } }]);
+    await runInDurableObject(storeOf(org.id), (instance: OrgTelemetry) => {
+      Reflect.set(instance, "waitingEvents", 1_000_000);
+    });
+    try {
+      expect((await sendJson(box.token, request)).status).toBe(503);
+    } finally {
+      await runInDurableObject(storeOf(org.id), (instance: OrgTelemetry) => {
+        Reflect.set(instance, "waitingEvents", 0);
+      });
+    }
+    expect((await sendJson(box.token, request)).status).toBe(200);
+    const counts = await env.DB.prepare("SELECT accepted_events, unmatched_events FROM ingest_keys WHERE id = ?1").bind(box.id).first();
+    expect(counts).toEqual({ accepted_events: 1, unmatched_events: 1 });
+  });
+
   it("stores 2,000 records from one request", async () => {
     const org = await organization();
     await setLevel(org, 2);

@@ -269,8 +269,8 @@ export async function otlpLogsHandler(ctx: PublicContext): Promise<Response> {
       if (call[index]?.counted) accepted += stored;
     });
     if (result.busy !== null) {
-      await recordKeyUse(db, key.id, new Date(ctx.now).toISOString(), accepted, unmatched);
-      // What earlier calls stored is stored once more on the retry: ids come from the records.
+      // The retry sends the unmatched records again and counts them then; what earlier calls stored is a duplicate then.
+      await recordKeyUse(db, key.id, new Date(ctx.now).toISOString(), accepted, 0);
       throw new HttpError(503, "telemetry_busy", undefined, { "retry-after": String(result.busy.retry_after_s) });
     }
   }

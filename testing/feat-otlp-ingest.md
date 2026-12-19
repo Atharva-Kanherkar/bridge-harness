@@ -277,3 +277,6 @@ Changes made during implementation, each covered by a test:
   looked up 500 a query and sources read in one batch per 500 people, and
   events go to the store 500 a call (`ingestMany`) instead of one call per
   person: at most 10 queries and 6 store calls for that request, 2 s locally.
+- **Unmatched once across a busy retry.** A 503 records what was stored but
+  not the unmatched records: the exporter sends them again and they count
+  then, instead of twice.
