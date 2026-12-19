@@ -1807,6 +1807,28 @@ when off or for a non-sharer.
    a newer version never commits. Test: two checks answer C then B (reverse
    order); the reader shows C and never B.
 
+### A10 part 1 third review amendments (locked before the fixes)
+
+One state machine now loads every version, the first one included. The view
+is `loading`, `failed`, or a boot paired with its bundle. `shown` is the
+version on screen, `wanted` the one loading, and `ticket` identifies the
+newest load. A load commits only while its ticket is still the newest.
+
+10. **Republish never locks out a reader following the latest.** History
+    revocation applies only to readers pinned to an older version. A
+    follower whose pointer says `allow_history: false` hides the old
+    version, loads the new one, and retries on the next check if that load
+    fails. Test: a private viewer and a private commenter on A, after
+    publish B (`allow_history: false`), both show B. With B failing once,
+    A is hidden and the next check shows B.
+11. **A late first load never lands over a newer one.** Test, both orders:
+    the first A load is held, B commits, then A resolves (or fails). The
+    reader keeps B, and a further check for B fetches nothing.
+12. **A pointer that names the version on screen cancels a load for another
+    one.** Test: A shows, a load for B is held, the pointer names A again,
+    then B resolves. A stays. Repeated checks that still want B start no
+    second request, and B then shows.
+
 **Manual / curl (local `wrangler dev` of bridge-pages, or the pages test pool):**
 - `curl -sI <host>/p/<token>/embed` shows `content-security-policy: ... frame-ancestors *`
   and no `x-frame-options`; `curl -sI <host>/p/<token>` shows `frame-ancestors 'none'` and `x-frame-options: DENY`.
