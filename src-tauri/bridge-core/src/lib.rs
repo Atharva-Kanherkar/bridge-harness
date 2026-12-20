@@ -251,6 +251,7 @@ pub mod title_jobs_live;
 pub mod session_supervisor;
 pub mod sessions;
 pub mod settings_tools;
+pub mod shared_skills;
 pub mod skill_marketplace;
 pub mod slash;
 pub mod sleep_guard;

@@ -10,6 +10,8 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(crate) mod shared;
+
 const INSTALLER_PACKAGE: &str = "skills@1.5.19";
 const CONSENT_TTL_SECONDS: i64 = 300;
 
@@ -155,6 +157,10 @@ pub struct SkillPreview {
     targets: Vec<SkillProvider>,
     changes: Vec<String>,
     installer: &'static str,
+    /// A team's or organization's skill: who wrote it and every file an
+    /// install writes. Absent for a community skill.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shared: Option<bridge_protocol::messages::SharedSkillDetail>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -174,6 +180,9 @@ pub struct SkillConsent {
     targets: Vec<SkillProvider>,
     pinned_ref: String,
     expires_at: i64,
+    /// A shared skill's change, or a publish: what the person saw, kept so
+    /// the execute does exactly that. `None` for a community skill.
+    plan: Option<Box<shared::Plan>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -184,6 +193,37 @@ struct SkillReceipt {
     current_ref: String,
     previous_ref: Option<String>,
     installed_at: String,
+    /// Where a shared skill came from. Receipts written before shared
+    /// skills have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shared: Option<shared::SharedReceipt>,
+}
+
+/// Keep a consent until `expires_at`, dropping any that already expired.
+fn remember_consent(consents: &Mutex<HashMap<String, SkillConsent>>, consent: SkillConsent) -> String {
+    let confirmation_id = Uuid::new_v4().to_string();
+    let mut held = consents.lock().unwrap();
+    let now = Utc::now().timestamp();
+    held.retain(|_, consent| consent.expires_at > now);
+    held.insert(confirmation_id.clone(), consent);
+    confirmation_id
+}
+
+/// Take a consent once. A missing, used or expired one is refused.
+fn take_consent(consents: &Mutex<HashMap<String, SkillConsent>>, confirmation_id: &str) -> Result<SkillConsent, BridgeError> {
+    let consent = consents
+        .lock()
+        .unwrap()
+        .remove(confirmation_id)
+        .ok_or_else(|| BridgeError::Invalid("Skill confirmation is missing, expired, or already used".into()))?;
+    if consent.expires_at <= Utc::now().timestamp() {
+        return Err(BridgeError::Invalid("Skill confirmation expired; preview the change again".into()));
+    }
+    Ok(consent)
+}
+
+fn expiry_text(expires_at: i64) -> String {
+    chrono::DateTime::from_timestamp(expires_at, 0).unwrap_or_default().to_rfc3339()
 }
 
 static CATALOG: OnceLock<Result<Vec<CatalogSkill>, String>> = OnceLock::new();
@@ -283,6 +323,7 @@ fn community_view(entry: &CatalogSkill, home: &Path, store: &Path) -> CommunityS
                 .is_ok_and(|metadata| metadata.file_type().is_file());
             let (receipt, mut receipt_error) = match read_receipt(store, provider, &entry.slug) {
                 ReceiptRead::Valid(receipt) if receipt.skill_id == entry.id => (Some(receipt), None),
+                ReceiptRead::Valid(receipt) if receipt.shared.is_some() => (None, Some("A skill shared by your team uses this name. Remove it from the Team or Org tab to install this one.".into())),
                 ReceiptRead::Valid(_) => (None, Some("Bridge receipt belongs to a different catalog skill; repair or remove the stale receipt before changing this skill.".into())),
                 ReceiptRead::Corrupt(error) => (None, Some(error)),
                 ReceiptRead::Missing => (None, None),
@@ -393,7 +434,25 @@ fn collect_skill_files(root: &Path) -> Vec<(String, PathBuf)> {
     output
 }
 
+/// Every skill folder Bridge installed, for any harness. Another harness that
+/// reads the same root (OpenCode reads `~/.agents/skills`) must not list one
+/// as a Personal skill.
+fn managed_folders(home: &Path, store: &Path) -> HashSet<PathBuf> {
+    let mut folders = HashSet::new();
+    for provider in [SkillProvider::Codex, SkillProvider::Claude, SkillProvider::OpenCode] {
+        let Ok(entries) = fs::read_dir(store.join("receipts").join(provider.agent_name())) else { continue };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some(slug) = name.strip_suffix(".json") {
+                folders.insert(provider.skill_root(home).join(slug));
+            }
+        }
+    }
+    folders
+}
+
 fn personal_skills(home: &Path, store: &Path) -> Vec<PersonalSkill> {
+    let managed = managed_folders(home, store);
     let mut grouped: HashMap<String, PersonalSkill> = HashMap::new();
     for provider in [
         SkillProvider::Codex,
@@ -406,7 +465,9 @@ fn personal_skills(home: &Path, store: &Path) -> Vec<PersonalSkill> {
             .flat_map(|root| collect_skill_files(&root))
         {
             let slug = name.split(':').next_back().unwrap_or(&name);
-            if !matches!(read_receipt(store, provider, slug), ReceiptRead::Missing) {
+            if !matches!(read_receipt(store, provider, slug), ReceiptRead::Missing)
+                || path.parent().is_some_and(|folder| managed.contains(folder))
+            {
                 continue;
             }
             let entry = grouped
@@ -633,19 +694,15 @@ pub fn preview(
         }
     }
     let expires_at = Utc::now().timestamp() + CONSENT_TTL_SECONDS;
-    let confirmation_id = Uuid::new_v4().to_string();
-    consents
-        .lock()
-        .unwrap()
-        .retain(|_, consent| consent.expires_at > Utc::now().timestamp());
-    consents.lock().unwrap().insert(
-        confirmation_id.clone(),
+    let confirmation_id = remember_consent(
+        consents,
         SkillConsent {
             skill_id: entry.id.clone(),
             action,
             targets: targets.clone(),
             pinned_ref: entry.pinned_ref.clone(),
             expires_at,
+            plan: None,
         },
     );
     let changes = targets.iter().map(|target| match action {
@@ -655,14 +712,13 @@ pub fn preview(
     }).collect();
     Ok(SkillPreview {
         confirmation_id,
-        expires_at: chrono::DateTime::from_timestamp(expires_at, 0)
-            .unwrap_or_default()
-            .to_rfc3339(),
+        expires_at: expiry_text(expires_at),
         action,
-        skill: community_view(&entry, home, store),
+        skill: community_view(entry, home, store),
         targets,
         changes,
         installer: INSTALLER_PACKAGE,
+        shared: None,
     })
 }
 
@@ -725,17 +781,9 @@ pub fn execute(
     store: &Path,
     consents: &Mutex<HashMap<String, SkillConsent>>,
 ) -> Result<Vec<SkillActionResult>, BridgeError> {
-    let consent = consents
-        .lock()
-        .unwrap()
-        .remove(confirmation_id)
-        .ok_or_else(|| {
-            BridgeError::Invalid("Skill confirmation is missing, expired, or already used".into())
-        })?;
-    if consent.expires_at <= Utc::now().timestamp() {
-        return Err(BridgeError::Invalid(
-            "Skill confirmation expired; preview the change again".into(),
-        ));
+    let consent = take_consent(consents, confirmation_id)?;
+    if let Some(plan) = consent.plan {
+        return shared::execute(*plan, consent.action, &consent.targets, home, store);
     }
     let entry = catalog_entries()?
         .iter()
@@ -773,6 +821,7 @@ pub fn execute(
                             current_ref: entry.pinned_ref.clone(),
                             previous_ref,
                             installed_at: Utc::now().to_rfc3339(),
+                            shared: None,
                         },
                     )?;
                     Ok(format!(
@@ -802,6 +851,7 @@ pub fn execute(
                                 current_ref: previous_ref.clone(),
                                 previous_ref: Some(receipt.current_ref),
                                 installed_at: Utc::now().to_rfc3339(),
+                                shared: None,
                             },
                         )?;
                         Ok(format!(
@@ -1097,6 +1147,7 @@ mod tests {
                 current_ref: entry.pinned_ref,
                 previous_ref: None,
                 installed_at: Utc::now().to_rfc3339(),
+                shared: None,
             },
         )
         .unwrap();

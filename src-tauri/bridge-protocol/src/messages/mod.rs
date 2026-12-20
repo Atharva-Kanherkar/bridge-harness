@@ -785,6 +785,10 @@ typed_methods![
     (SkillSuggestions, SkillSuggestionsParams, _),
     (PreviewSkillChange, PreviewSkillChangeParams, _),
     (ExecuteSkillChange, ExecuteSkillChangeParams, _),
+    (ListSharedSkills, ListSharedSkillsParams, SharedSkillList),
+    (PreviewSharedSkillPublish, PreviewSharedSkillPublishParams, SharedSkillPublishPreview),
+    (PublishSharedSkill, PublishSharedSkillParams, SharedSkill),
+    (RemoveSharedSkill, RemoveSharedSkillParams, SharedSkillList),
     // automations
     (AutomationCatalog, _, _),
     (SaveAutomation, SaveAutomationParams, _),
