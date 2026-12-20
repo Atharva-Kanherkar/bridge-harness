@@ -249,6 +249,24 @@ pub fn session_changes(repo: &Path, session_id: &str, include_patches: bool) -> 
     })
 }
 
+/// The paths `session_id`'s finished turns changed in `repo`, sorted and
+/// without repeats: what the turn-start team rule reminder matches against.
+/// Read from the snapshot chain alone, so no live snapshot is taken. Empty
+/// for a folder that is not a repository and for a chat with no snapshots.
+pub fn touched_paths(repo: &Path, session_id: &str) -> Result<Vec<String>, BridgeError> {
+    if !git::is_repository(repo) {
+        return Ok(Vec::new());
+    }
+    let mut paths: Vec<String> = read_chain(repo, session_id)?
+        .into_iter()
+        .filter(|snapshot| snapshot.record.phase == Phase::End)
+        .flat_map(|snapshot| snapshot.record.paths)
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    Ok(paths)
+}
+
 /// The ref holding a chat's chain. Session ids are Bridge's own, but a ref
 /// name has rules of its own; anything outside a safe alphabet becomes `-`.
 fn ref_name(session_id: &str) -> String {

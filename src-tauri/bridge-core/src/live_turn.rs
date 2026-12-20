@@ -13339,12 +13339,22 @@ fn send_prepared_input(
     // Commands the person ran with `!` since the last delivery. Read before
     // the adapter map for the same reason as the frame above.
     let shell_context = state.shell_runs.pending_context(session_id);
+    // Team rules whose files this chat's changes reached since its packet,
+    // and the list a commit hook checks (`taste::rule_reminders`). Read
+    // before the adapter map too; the git read inside holds no lock.
+    let (rule_reminder, commit_rules) = crate::taste::rule_reminders::for_turn(&state.db, session_id);
     let adapters = state.adapters.lock().unwrap();
     let runtime = adapters
         .get(session_id)
         .ok_or_else(|| BridgeError::Invalid("Structured adapter session is not running".into()))?;
     let supports_context = runtime.supports_trusted_turn_context();
     let session_frame = session_frame.filter(|_| supports_context);
+    // Admin-written rules are trusted application context; a runtime that
+    // cannot carry that gets no reminder, and none is recorded for it.
+    let rule_reminder = rule_reminder.filter(|_| supports_context);
+    if let Err(error) = runtime.set_commit_rules(&commit_rules) {
+        eprintln!("[bridge] commit rules for {session_id} not sent: {error}");
+    }
     let credential_context = state
         .credential_broker
         .turn_context(session_id, &prepared.outbound);
@@ -13374,7 +13384,7 @@ fn send_prepared_input(
     };
     #[cfg(not(target_os = "macos"))]
     let clone_context: Option<String> = supports_context.then(|| PLAIN_BROWSER_CONTEXT.to_owned());
-    let application_context = [credential_context, browser_context, clone_context]
+    let application_context = [credential_context, browser_context, clone_context, rule_reminder.as_ref().map(|owed| owed.text.clone())]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
@@ -13439,6 +13449,13 @@ fn send_prepared_input(
     }
     if let Some(context) = &shell_context {
         state.shell_runs.record_delivered(session_id, context);
+    }
+    // Recorded only now: a turn the provider refused reminds again next time.
+    if let Some(owed) = &rule_reminder {
+        let db = state.db.lock().unwrap();
+        if let Err(error) = crate::taste::rule_reminders::record(&db, session_id, &owed.ids) {
+            eprintln!("[bridge] team rule reminder for {session_id} not recorded: {error}");
+        }
     }
     Ok(repository_state)
 }
@@ -17615,6 +17632,51 @@ mod submit_input_tests {
             contexts.last().unwrap().iter().any(|c| c.as_str() == frame.text()),
             "the owed frame is re-delivered on the retry",
         );
+    }
+
+    // -- team rule reminders (#1483) -----------------------------------------
+
+    /// A team rule whose files the chat's own turn changed rides in the next
+    /// turn's trusted context, once. A send the provider refused records
+    /// nothing, so the retry still carries it.
+    #[test]
+    fn a_team_rule_reminder_rides_the_next_delivered_turn_once() {
+        use crate::taste::chat_rules::REMINDER_HEADING;
+        use crate::taste::rule_reminders::tests::{in_a_team, repository, team_rule, turn};
+        let (_dir, core, _guard) = core_with_chat("ready");
+        let repo = repository();
+        {
+            let db = core.db.lock().unwrap();
+            db.execute("UPDATE sessions SET cwd=?1 WHERE id='chat'", params![repo.path().to_string_lossy()]).unwrap();
+            in_a_team(&db);
+            team_rule(&db, "own_team", "pbk_tsx_rule", "Components export one default", false, &["src/**/*.tsx"], 1);
+        }
+        let handles = attach_handles(&core, false);
+        let ready = || {
+            core.db.lock().unwrap().execute("UPDATE sessions SET status='ready' WHERE id='chat'", []).unwrap();
+        };
+
+        send_turn(&core, "chat".into(), "first".into()).unwrap();
+        turn(repo.path(), "chat", &["src/app/page.tsx"]);
+        ready();
+        handles.refuse.store(true, Ordering::SeqCst);
+        assert!(send_turn(&core, "chat".into(), "refused".into()).is_err());
+        handles.refuse.store(false, Ordering::SeqCst);
+        ready();
+        send_turn(&core, "chat".into(), "second".into()).unwrap();
+        ready();
+        send_turn(&core, "chat".into(), "third".into()).unwrap();
+
+        assert_eq!(handles.sent.lock().unwrap().as_slice(), ["first", "second", "third"], "the person's words are untouched");
+        let contexts = handles.contexts.lock().unwrap().clone();
+        // The application context arrives as one entry; count the heading in it.
+        let reminders = |turn: usize| contexts[turn].iter().map(|text| text.matches(REMINDER_HEADING).count()).sum::<usize>();
+        assert_eq!(reminders(0), 0, "nothing was changed before the first turn");
+        assert_eq!(reminders(1), 1, "the refused send left it owed: {:?}", contexts[1]);
+        assert!(contexts[1].iter().any(|text| text.contains(&format!("{REMINDER_HEADING}[pbk_tsx_] team rule (Platform) (paths: src/**/*.tsx): Prefer: Components export one default"))));
+        assert_eq!(reminders(2), 0, "once per chat");
+        let recorded = crate::taste::rule_reminders::reminded(&core.db.lock().unwrap(), "chat").unwrap();
+        assert_eq!(recorded.into_iter().collect::<Vec<_>>(), ["pbk_tsx_rule"]);
     }
 
     // -- stop / interrupt ----------------------------------------------------

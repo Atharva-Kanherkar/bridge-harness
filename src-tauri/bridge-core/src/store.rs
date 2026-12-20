@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 143;
+const LATEST_SCHEMA_VERSION: i64 = 144;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1086,6 +1086,10 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
                 crate::apps::published::install_store(&transaction)?;
                 crate::apps::artifact_open::install_store(&transaction)?;
             }
+            // Which team rules each chat was reminded of at a turn's start,
+            // so each is sent again once per chat (#1483). See
+            // `taste::rule_reminders`.
+            144 => crate::taste::rule_reminders::install_store(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
