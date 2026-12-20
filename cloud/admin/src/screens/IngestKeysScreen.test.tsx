@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { IngestKey } from "../api";
 import { claudeCodeSnippet, codexSnippet } from "../ingestSnippets";
-import { apiFor, byText, cleanup, click, FakeCloud, inDialog, noReload, ORG, render, type Sent, type } from "../test/harness";
+import { apiFor, byText, cleanup, click, FakeCloud, inDialog, noReload, ORG, refusal, render, settle, type Sent, type } from "../test/harness";
 import { IngestKeysScreen } from "./IngestKeysScreen";
 
 const KEYS = "/v1/organizations/org_1/ingest-keys";
@@ -110,6 +110,58 @@ describe("ingest keys", () => {
     expect(codexSnippet("https://x/v1/otlp", TOKEN, 4)).toContain("log_user_prompt = true");
     await screen(cloud(0));
     expect(document.body.textContent).toContain("Agent data is off for this organization");
+  });
+
+  it("shows only the error when the keys cannot be read, not an empty table", async () => {
+    await screen(cloud().on(`GET ${KEYS}`, refusal(500, "internal")));
+    expect(document.body.textContent).toContain("Bridge Cloud had a problem");
+    expect(document.querySelector("table")).toBeNull();
+    expect(document.body.textContent).not.toContain("No keys yet.");
+  });
+
+  it("does not tell an admin prompts are not kept when the policy could not be read, and reads it again for the setup", async () => {
+    let reads = 0;
+    const fake = cloud(3).on("GET /v1/organizations/org_1/policy", () => {
+      reads += 1;
+      return reads === 1 ? refusal(500, "internal") : { policy: { version: 1, telemetry_level: 3 } };
+    });
+    let answer: (value: unknown) => void = () => {};
+    const held = new Promise((resolve) => (answer = resolve));
+    await screen(fake);
+    fake.on("GET /v1/organizations/org_1/policy", async () => {
+      await held;
+      reads += 1;
+      return { policy: { version: 1, telemetry_level: 3 } };
+    });
+    await click(byText("Create key"));
+    await type(field("ingest-label"), "Box");
+    await click(document.querySelector('[data-slot="radio"][aria-label="API key"]') as HTMLElement);
+    await click(inDialog("Create key"));
+    // While the level is unknown: prompts left out, and said why.
+    expect(document.body.textContent).toContain("could not read the organization's policy");
+    expect(document.body.textContent).not.toContain("the organization does not keep them");
+    expect(snippet("Claude Code environment")).toContain("OTEL_LOG_USER_PROMPTS=0");
+    answer(null);
+    await settle();
+    expect(reads).toBe(2);
+    expect(snippet("Claude Code environment")).toContain("OTEL_LOG_USER_PROMPTS=1");
+    expect(document.body.textContent).toContain("Prompts are sent, because the organization keeps them.");
+  });
+
+  it("says a copy failed when the browser refuses the clipboard", async () => {
+    const writeText = vi.fn(async () => {
+      throw new DOMException("denied", "NotAllowedError");
+    });
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    await screen(cloud());
+    await click(byText("Create key"));
+    await type(field("ingest-label"), "Box");
+    await click(document.querySelector('[data-slot="radio"][aria-label="API key"]') as HTMLElement);
+    await click(inDialog("Create key"));
+    await click(byText("Copy", '[data-slot="dialog-popup"] button'));
+    await settle();
+    expect(writeText).toHaveBeenCalledWith(TOKEN);
+    expect(byText("Copy failed", '[data-slot="dialog-popup"] button')).toBeTruthy();
   });
 
   it("revokes a key only after confirming", async () => {

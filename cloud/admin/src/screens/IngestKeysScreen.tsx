@@ -125,7 +125,7 @@ function CreateDialog({ api, orgId, onClose, onCreated }: { api: Api; orgId: str
 }
 
 function Copyable({ name, text, multiline = false }: { name: string; text: string; multiline?: boolean }) {
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"no" | "yes" | "failed">("no");
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-center justify-between gap-2">
@@ -135,10 +135,14 @@ function Copyable({ name, text, multiline = false }: { name: string; text: strin
           variant="outline"
           aria-label={`Copy ${name}`}
           onClick={() => {
-            void navigator.clipboard?.writeText(text).then(() => setCopied(true));
+            // Denied clipboard access is said on the button; the text stays there to select.
+            void navigator.clipboard?.writeText(text).then(
+              () => setCopied("yes"),
+              () => setCopied("failed"),
+            );
           }}
         >
-          {copied ? "Copied" : "Copy"}
+          {copied === "yes" ? "Copied" : copied === "failed" ? "Copy failed" : "Copy"}
         </Button>
       </div>
       {multiline ? (
@@ -154,8 +158,13 @@ function Copyable({ name, text, multiline = false }: { name: string; text: strin
   );
 }
 
-/** The new key's token and the setup it goes into, shown this once. */
-function TokenDialog({ token, base, level, onClose }: { token: string; base: string; level: number; onClose: () => void }) {
+/**
+ * The new key's token and the setup it goes into, shown this once. Without
+ * the policy's level, the setup leaves prompts out and says so, rather than
+ * claim the organization does not keep them.
+ */
+function TokenDialog({ token, base, level, onClose }: { token: string; base: string; level: number | null; onClose: () => void }) {
+  const sent = level ?? 0;
   return (
     <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
       <DialogPopup>
@@ -163,13 +172,17 @@ function TokenDialog({ token, base, level, onClose }: { token: string; base: str
           <DialogTitle>Copy the token now</DialogTitle>
           <DialogDescription>
             Bridge shows it once. Put it in a secret, not in the repository.{" "}
-            {keepsPrompts(level) ? "Prompts are sent, because the organization keeps them." : "Prompts are not sent: the organization does not keep them."}
+            {level === null
+              ? "Bridge could not read the organization's policy, so prompts are left out. If it keeps prompts, set OTEL_LOG_USER_PROMPTS=1 and log_user_prompt = true."
+              : keepsPrompts(level)
+                ? "Prompts are sent, because the organization keeps them."
+                : "Prompts are not sent: the organization does not keep them."}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel className="flex flex-col gap-4">
           <Copyable name="Token" text={token} />
-          <Copyable name="Claude Code environment" text={claudeCodeSnippet(base, token, level)} multiline />
-          <Copyable name="Codex config.toml" text={codexSnippet(base, token, level)} multiline />
+          <Copyable name="Claude Code environment" text={claudeCodeSnippet(base, token, sent)} multiline />
+          <Copyable name="Codex config.toml" text={codexSnippet(base, token, sent)} multiline />
         </DialogPanel>
         <DialogFooter>
           <Button onClick={onClose}>Done</Button>
@@ -198,14 +211,19 @@ export function IngestKeysScreen({ api, org }: ScreenProps) {
     }
   }, [api, org.id]);
 
-  useEffect(() => {
-    setKeys(null);
-    void load();
+  // The console mounts this screen afresh for each organization (Console's key={org.id}), so nothing here outlives a switch.
+  const readLevel = useCallback(() => {
     api.policy(org.id).then(
       (policy) => setLevel(policy.telemetry_level),
       () => setLevel(null),
     );
-  }, [api, org.id, load]);
+  }, [api, org.id]);
+
+  useEffect(() => {
+    setKeys(null);
+    void load();
+    readLevel();
+  }, [load, readLevel]);
 
   const revoke = async () => {
     if (!revoking || revokeBusy) return;
@@ -232,11 +250,13 @@ export function IngestKeysScreen({ api, org }: ScreenProps) {
       />
       {level === 0 ? <Notice tone="error" error="Agent data is off for this organization, so keys are refused until Policy turns it on." /> : null}
       <Notice error={error} />
-      {keys === null && !error ? (
-        <SkeletonRegion label="Ingest keys">
-          <SkeletonRows rows={3} />
-        </SkeletonRegion>
-      ) : keys && keys.length === 0 ? (
+      {keys === null ? (
+        error ? null : (
+          <SkeletonRegion label="Ingest keys">
+            <SkeletonRows rows={3} />
+          </SkeletonRegion>
+        )
+      ) : keys.length === 0 ? (
         <p className="text-ui text-muted-foreground">No keys yet.</p>
       ) : (
         <div className="overflow-x-auto rounded-card border border-border">
@@ -267,7 +287,7 @@ export function IngestKeysScreen({ api, org }: ScreenProps) {
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {(keys ?? []).map((key) => (
+              {keys.map((key) => (
                 <tr key={key.id} data-key-id={key.id}>
                   <td className="px-4 py-2">
                     <div className="flex flex-col">
@@ -309,10 +329,12 @@ export function IngestKeysScreen({ api, org }: ScreenProps) {
             setCreating(false);
             setToken(made);
             void load();
+            // The setup depends on the level: one the first read missed is read again.
+            if (level === null) readLevel();
           }}
         />
       ) : null}
-      {token ? <TokenDialog token={token} base={api.otlpBase()} level={level ?? 0} onClose={() => setToken(null)} /> : null}
+      {token ? <TokenDialog token={token} base={api.otlpBase()} level={level} onClose={() => setToken(null)} /> : null}
       <ConfirmDialog
         open={revoking !== null}
         title={`Revoke ${revoking?.label ?? "this key"}?`}
