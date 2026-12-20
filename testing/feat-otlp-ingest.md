@@ -332,3 +332,38 @@ Changes made during implementation, each covered by a test:
   unknown or of a deleted organization (none comes back), so such a sender
   costs one D1 read per instance. Live keys are still read on every request,
   so revoking stays immediate.
+- **Review, Dec 20.** An adversarial review of the PR found these; each has
+  a test:
+  - A leaver's row keeps `managed_org_id`, so the email lookup found two
+    people for an address the active member holds and dropped the member's
+    records as unmatched. Uniqueness is counted among active members only.
+  - One resource shared by 2,000 records was copied into each record and
+    written into each event id: a 100 KB request with a 5,000-attribute
+    resource cost about ten million map inserts and 200 MB hashed. Records
+    look attributes up in their own map, then the resource's, and each
+    resource's canonical form is written once a request.
+  - The synthetic `session.started` id hashed the key, so a session sent
+    over two keys for the same person or identity counted twice. The id is
+    the subject and the session.
+  - `ingestMany` called `ingest` per person, so the queue's 10,000-event
+    guard saw one person's events at a time, and a 500-person call took 500
+    queue turns and transactions. The call now reserves room for all its
+    events and stores them in one turn and one transaction; busy turns the
+    whole call away.
+  - A revoke and its audit row were separate round trips; they now commit
+    in one batch, the audit insert only when the update changed the key.
+  - `cost_usd` below a millionth of a dollar is written `5e-7`; the decimal
+    pattern takes an exponent now.
+  - A JSON number wider than 64 bits is refused as a string already was;
+    `bytesValue` is base64-decoded; a null `resource`, `eventName` or metric
+    kind is a field not sent.
+  - An insight label on a service row is named by the key's identity.
+    Findings run over managed members only, so they never name a service row.
+  - The console's ingest keys screen says when it could not read the policy
+    rather than set up a key as if prompts were not kept, shows no table
+    under a failed first read, and says when the clipboard refused a copy.
+    The screen is mounted afresh per organization (`key={org.id}`), so an
+    organization switch cannot mix two organizations' answers.
+  - The Action reads `codex exec --json` runs (summed `turn.completed`
+    usage; no model or cost) and sends the same body again after a 429,
+    502, 503 or 504, after its `Retry-After` up to 15 seconds, twice at most.
