@@ -70,18 +70,36 @@ function parse(value: unknown): ReportInput | null {
   return { reason: reason as ReportInput["reason"], detail: detail.trim(), turnstile };
 }
 
-async function passesTurnstile(secret: string, token: string, ip: string | null): Promise<boolean> {
+/** The action the widget renders with and siteverify must answer, so a token minted for another form is refused. */
+export const TURNSTILE_ACTION = "report";
+const SITEVERIFY_TIMEOUT_MS = 5_000;
+/** Cloudflare's documented test secrets (always pass, always fail, spent), whose answers carry `example.com`. */
+const TEST_SECRET = /^[123]x0{33}AA$/;
+
+type Verdict = "pass" | "fail" | "unavailable";
+
+/**
+ * Siteverify, with a timeout. A network error or a 5xx is Cloudflare's
+ * outage, not the reader's failure, so it answers `unavailable`. A pass
+ * must carry this form's action and this Worker's hostname.
+ */
+async function turnstileVerdict(secret: string, token: string, ip: string | null, hostname: string): Promise<Verdict> {
   const form = new FormData();
   form.set("secret", secret);
   form.set("response", token);
   if (ip) form.set("remoteip", ip);
+  let response: Response;
+  let body: { success?: unknown; action?: unknown; hostname?: unknown };
   try {
-    const response = await fetch(SITEVERIFY, { method: "POST", body: form });
-    const body = (await response.json()) as { success?: unknown };
-    return response.ok && body.success === true;
+    response = await fetch(SITEVERIFY, { method: "POST", body: form, signal: AbortSignal.timeout(SITEVERIFY_TIMEOUT_MS) });
+    if (response.status >= 500) return "unavailable";
+    body = (await response.json()) as typeof body;
   } catch {
-    return false;
+    return "unavailable";
   }
+  if (!response.ok || body.success !== true || body.action !== TURNSTILE_ACTION) return "fail";
+  const hostOk = body.hostname === hostname || (TEST_SECRET.test(secret) && body.hostname === "example.com");
+  return hostOk ? "pass" : "fail";
 }
 
 /**
@@ -125,7 +143,9 @@ export async function submitReport(request: Request, env: PagesEnv, url: URL, to
     return answer(429, { error: "rate_limited", retry_after_s: seconds }, { "retry-after": String(seconds) });
   }
   const ip = request.headers.get("cf-connecting-ip");
-  if (!(await passesTurnstile(env.TURNSTILE_SECRET_KEY, input.turnstile, ip))) return answer(403, { error: "turnstile_failed" });
+  const verdict = await turnstileVerdict(env.TURNSTILE_SECRET_KEY, input.turnstile, ip, new URL(env.PAGES_ORIGIN ?? url.origin).hostname);
+  if (verdict === "unavailable") return answer(503, { error: "turnstile_unavailable" });
+  if (verdict === "fail") return answer(403, { error: "turnstile_failed" });
   const artifact = await openLink(env, token);
   if (!artifact) return accepted();
   const hash = await reporterHash(key, ipKey(request), now);

@@ -21,7 +21,7 @@ const DETAIL_MAX = 1_000;
 const TURNSTILE_SCRIPT = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 
 interface Turnstile {
-  render(container: HTMLElement, options: { sitekey: string; theme: "auto"; callback: (token: string) => void; "expired-callback": () => void }): string;
+  render(container: HTMLElement, options: { sitekey: string; action: string; theme: "auto"; callback: (token: string) => void; "expired-callback": () => void }): string;
   reset(id?: string): void;
 }
 
@@ -65,7 +65,7 @@ export function Report({ title, siteKey }: { title: string; siteKey: string | nu
       try {
         const turnstile = await loadTurnstile();
         if (!live || !box.current || id.current) return;
-        id.current = turnstile.render(box.current, { sitekey: siteKey, theme: "auto", callback: setToken, "expired-callback": () => setToken(null) });
+        id.current = turnstile.render(box.current, { sitekey: siteKey, action: "report", theme: "auto", callback: setToken, "expired-callback": () => setToken(null) });
         setWidget("ready");
       } catch {
         if (live) setWidget("failed");

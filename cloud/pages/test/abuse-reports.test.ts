@@ -12,17 +12,19 @@ const ORIGIN = "https://pages.test";
 const realFetch = globalThis.fetch;
 let verdict: boolean;
 let verified: FormData[];
+let answer: () => Response | Promise<Response>;
 
 beforeEach(() => {
   verdict = true;
   verified = [];
+  answer = () => new Response(JSON.stringify({ success: verdict, action: "report", hostname: "pages.test" }), { headers: { "content-type": "application/json" } });
   (env as { TURNSTILE_SECRET_KEY?: string }).TURNSTILE_SECRET_KEY = "turnstile-secret";
   (env as { TURNSTILE_SITE_KEY?: string }).TURNSTILE_SITE_KEY = "site-key-1";
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (url === SITEVERIFY) {
       verified.push(init?.body as FormData);
-      return new Response(JSON.stringify({ success: verdict }), { headers: { "content-type": "application/json" } });
+      return answer();
     }
     return realFetch(input, init);
   });
@@ -37,6 +39,8 @@ function report(token: string, body: unknown, { ip = "198.51.100.7", origin = OR
 }
 
 const good = { reason: "phishing", detail: "asks for a bank login", turnstile: "tok" };
+
+const json = (body: unknown, status = 200) => () => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 async function reports(artifactId: string) {
   return (await env.DB.prepare("SELECT * FROM artifact_reports WHERE artifact_id = ?1").bind(artifactId).all<Record<string, unknown>>()).results;
@@ -139,6 +143,31 @@ describe("submitting", () => {
     );
     expect(notJson.status).toBe(415);
     expect(await reports(seeded.artifactId)).toHaveLength(0);
+  });
+
+  it("refuses another action or hostname, and answers 503 when siteverify is down", async () => {
+    const seeded = await seedArtifact();
+    answer = json({ success: true, action: "login", hostname: "pages.test" });
+    expect((await report(seeded.token, good)).status).toBe(403);
+    answer = json({ success: true, action: "report", hostname: "evil.test" });
+    expect((await report(seeded.token, good, { ip: "203.0.113.1" })).status).toBe(403);
+    answer = json({ success: true, action: "report", hostname: "example.com" });
+    expect((await report(seeded.token, good, { ip: "203.0.113.2" })).status).toBe(403);
+    answer = json({ error: "busy" }, 500);
+    const down = await report(seeded.token, good, { ip: "203.0.113.3" });
+    expect(down.status).toBe(503);
+    expect(await down.json()).toEqual({ error: "turnstile_unavailable" });
+    answer = () => Promise.reject(new TypeError("network"));
+    expect((await report(seeded.token, good, { ip: "203.0.113.4" })).status).toBe(503);
+    expect(await reports(seeded.artifactId)).toHaveLength(0);
+  });
+
+  it("takes Cloudflare's test hostname only with a test secret", async () => {
+    const seeded = await seedArtifact();
+    (env as { TURNSTILE_SECRET_KEY?: string }).TURNSTILE_SECRET_KEY = `1x${"0".repeat(33)}AA`;
+    answer = () => new Response(JSON.stringify({ success: true, action: "report", hostname: "example.com" }), { headers: { "content-type": "application/json" } });
+    expect((await report(seeded.token, good)).status).toBe(202);
+    expect(await reports(seeded.artifactId)).toHaveLength(1);
   });
 
   it("answers 429 when the per-IP report limit refuses", async () => {

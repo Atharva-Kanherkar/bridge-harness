@@ -10,7 +10,7 @@ import { pageOf } from "./Report";
 
 let host: HTMLDivElement;
 let root: Root;
-let rendered: { sitekey: string } | null;
+let rendered: { sitekey: string; action: string } | null;
 beforeEach(() => {
   host = document.createElement("div");
   document.body.append(host);
@@ -19,7 +19,7 @@ beforeEach(() => {
   window.history.replaceState(null, "", "/p/pub_token/report");
   window.turnstile = {
     render: (_box, options) => {
-      rendered = { sitekey: options.sitekey };
+      rendered = { sitekey: options.sitekey, action: options.action };
       options.callback("turnstile-ok");
       return "w1";
     },
@@ -78,7 +78,7 @@ describe("report", () => {
     const fetched = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response('{"ok":true}', { status: 202 }));
     await act(async () => root.render(<App boot={{ mode: "report", title: "Launch plan", siteKey: "site-key" }} />));
     await settle();
-    expect(rendered).toEqual({ sitekey: "site-key" });
+    expect(rendered).toEqual({ sitekey: "site-key", action: "report" });
     expect(host.textContent).toContain("Report this page");
     expect(host.textContent).toContain("Launch plan");
     const send = [...host.querySelectorAll("button")].find((button) => button.textContent === "Send report") as HTMLButtonElement;
