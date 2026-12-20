@@ -70,6 +70,7 @@ import {
   parsePolicyPatch,
   parseShareRecordInput,
   parseUpdateTeamInput,
+  isReservedCollection,
   readJson,
   strictQuery,
   validRecordRef,
@@ -416,6 +417,9 @@ export async function lockRecordHandler(ctx: Context): Promise<Response> {
     throw notFound();
   }
   if (!validRecordRef(collection, recordId)) throw notFound();
+  if (isReservedCollection(collection)) {
+    throw new HttpError(400, "reserved_collection", "This kind of record has its own routes.");
+  }
   const { owner } = target;
   if (owner.kind !== "org" || owner.org_id === null) {
     throw new HttpError(403, "lock_org_only", "Only an organization's own records can be locked.");
@@ -820,6 +824,10 @@ export async function shareRecordHandler(ctx: Context): Promise<Response> {
   }
 
   const input = parseShareRecordInput(await readJson(ctx.request));
+  // A skill is published to a team through its own route, never copied.
+  if (isReservedCollection(input.collection)) {
+    throw new HttpError(400, "reserved_collection", "Publish a skill to a team from the Skills page.");
+  }
   // A team's workflow is edited and removed only by its writers, so only a
   // writer may share one there: nobody is left holding a copy they cannot
   // change or take back.

@@ -173,10 +173,12 @@ import {
   telemetryTeamUsageHandler,
 } from "./telemetry-read";
 import { workosWebhook } from "./webhooks";
+import { getSkillHandler, listSkillsHandler, publishSkillHandler, removeSkillHandler, updateSkillHandler } from "./skills";
 import { mintPageTokenHandler, revokePageTokenHandler, type PageToken } from "./page-tokens";
 import { badRequest, HttpError, json, notFound } from "./http";
 import {
   DEVICE_ID,
+  isReservedCollection,
   LIMITS,
   OWNER_ID,
   parseDeviceInput,
@@ -185,7 +187,9 @@ import {
   queryInt,
   readJson,
   refusalFor,
+  RESERVED_COLLECTIONS,
   strictQuery,
+  type Refusal,
 } from "./validate";
 
 export interface Context {
@@ -320,8 +324,14 @@ async function pushRecords(ctx: Context): Promise<Response> {
     throw badRequest("body.device_id: must match X-Bridge-Device");
   }
   // A malformed change keeps its own reason; the store would give it anyway.
-  const refusals = input.changes.map((change) =>
-    refusalFor(change) ? null : policyRefusal(policy, owner.kind, change.collection),
+  // A skill is written only through its own routes, which check its files
+  // and its author; nothing reaches it through a push.
+  const refusals = input.changes.map((change): Refusal | null =>
+    isReservedCollection(change.collection)
+      ? "reserved_collection"
+      : refusalFor(change)
+        ? null
+        : policyRefusal(policy, owner.kind, change.collection),
   );
   const admitted = input.changes.filter((_, index) => refusals[index] === null);
   let applied: ChangeResult[] = [];
@@ -362,7 +372,9 @@ async function pullRecords(ctx: Context): Promise<Response> {
   if (owner.kind === "person" && policy?.personal_sync === "off") {
     return json(200, { records: [], next_after: after, has_more: false });
   }
-  const page = await storeFor(ctx.env, owner.id).pull(after, limit);
+  // Shared skills stay out of sync: a member's Mac reads them when someone
+  // opens the Skills page, not every one on every pull.
+  const page = await storeFor(ctx.env, owner.id).pull(after, limit, RESERVED_COLLECTIONS);
   if ("gone" in page) throw notFound();
   return json(200, null, pageJson(page));
 }
@@ -440,6 +452,41 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/owners/:owner_id/records",
     device: "registered",
     handle: pullRecords,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/owners\/([^/]+)\/skills$/,
+    name: "/v1/owners/:owner_id/skills",
+    device: "registered",
+    handle: publishSkillHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/owners\/([^/]+)\/skills$/,
+    name: "/v1/owners/:owner_id/skills",
+    device: "registered",
+    handle: listSkillsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/owners\/([^/]+)\/skills\/([^/]+)$/,
+    name: "/v1/owners/:owner_id/skills/:skill_id",
+    device: "registered",
+    handle: getSkillHandler,
+  },
+  {
+    method: "PUT",
+    pattern: /^\/v1\/owners\/([^/]+)\/skills\/([^/]+)$/,
+    name: "/v1/owners/:owner_id/skills/:skill_id",
+    device: "registered",
+    handle: updateSkillHandler,
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/owners\/([^/]+)\/skills\/([^/]+)$/,
+    name: "/v1/owners/:owner_id/skills/:skill_id",
+    device: "registered",
+    handle: removeSkillHandler,
   },
   {
     method: "GET",

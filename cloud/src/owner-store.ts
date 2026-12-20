@@ -57,8 +57,43 @@ export interface Writer {
    * Set for an owner inside an organization. A push that applies anything
    * then leaves one `audit_events` row (rule 12).
    */
-  audit: { orgId: string; ownerId: string; share?: { sourceOwnerId: string; sourceRecordId: string } } | null;
+  audit: {
+    orgId: string;
+    ownerId: string;
+    share?: { sourceOwnerId: string; sourceRecordId: string };
+    /**
+     * The row a route names itself (a skill's publish, update or remove),
+     * instead of `records.push`. Written only when a change applied.
+     */
+    event?: { action: AuditAction; detail: Record<string, unknown> };
+  } | null;
+  /**
+   * Checked in the same transaction as the write, so two writers racing
+   * cannot both pass: `unique` names a top-level payload field no other live
+   * record of the collection may share (`duplicate`), and `maxLive` caps the
+   * collection's live records when a change would add one (`limit_reached`).
+   */
+  guard?: { unique?: string; maxLive?: number };
 }
+
+/** One live record's fields, read without its payload (`summaries`). */
+export interface RecordSummary {
+  id: string;
+  rev: number;
+  seq: number;
+  locked: boolean;
+  updated_at: string;
+  updated_by_person: string;
+  /** The stored payload's UTF-8 size. */
+  bytes: number;
+  /** Each asked-for top-level field, as `json_extract` gives it: an array or object comes as its JSON text. */
+  fields: Record<string, unknown>;
+  /** Each asked-for top-level array field's length: 0 for a value that is not an array, null when absent. */
+  lengths: Record<string, number | null>;
+}
+
+/** A top-level payload key `summaries` may read. */
+const FIELD = /^[a-z][a-z0-9_]{0,31}$/;
 
 /** One `audit_events` row, as it waits here for D1. */
 interface PendingAudit {
@@ -192,6 +227,8 @@ export class OwnerStore extends DurableObject<Env> {
       if (change.base_rev !== currentRev) {
         return { status: "stale", collection, id, rev: currentRev };
       }
+      const guarded = change.deleted ? null : this.guardRefusal(writer.guard, change);
+      if (guarded) return { status: "refused", collection, id, reason: guarded };
 
       const rev = currentRev + 1;
       const seq = this.nextSeq();
@@ -226,6 +263,44 @@ export class OwnerStore extends DurableObject<Env> {
     });
   }
 
+  private guardRefusal(guard: Writer["guard"], change: Change): Refusal | null {
+    if (!guard) return null;
+    const sql = this.ctx.storage.sql;
+    const { collection, id } = change;
+    if (guard.unique !== undefined) {
+      if (!FIELD.test(guard.unique)) throw new Error(`not a payload field: ${guard.unique}`);
+      const value = (change.payload as Record<string, unknown> | null)?.[guard.unique];
+      if (typeof value === "string" || typeof value === "number") {
+        const taken = sql
+          .exec(
+            `SELECT 1 FROM records WHERE collection = ? AND id != ? AND deleted_at IS NULL
+               AND json_extract(payload, '$.${guard.unique}') = ? LIMIT 1`,
+            collection,
+            id,
+            value,
+          )
+          .toArray();
+        if (taken.length > 0) return "duplicate";
+      }
+    }
+    if (guard.maxLive !== undefined) {
+      const live = sql
+        .exec<{ live: number }>(
+          "SELECT EXISTS (SELECT 1 FROM records WHERE collection = ? AND id = ? AND deleted_at IS NULL) AS live",
+          collection,
+          id,
+        )
+        .one().live;
+      if (!live) {
+        const count = sql
+          .exec<{ n: number }>("SELECT count(*) AS n FROM records WHERE collection = ? AND deleted_at IS NULL", collection)
+          .one().n;
+        if (count >= guard.maxLive) return "limit_reached";
+      }
+    }
+    return null;
+  }
+
   /** Queue one audit row for the changes that applied. Never a payload. */
   private queueAudit(writer: Writer, changes: Change[], results: ChangeResult[], now: string): void {
     const audit = writer.audit;
@@ -242,10 +317,10 @@ export class OwnerStore extends DurableObject<Env> {
       org_id: audit.orgId,
       actor_person_id: writer.personId,
       actor_device_id: writer.deviceId,
-      action: audit.share ? "record.share" : "records.push",
+      action: audit.event?.action ?? (audit.share ? "record.share" : "records.push"),
       target_kind: "owner",
       target_id: audit.ownerId,
-      detail: JSON.stringify(audit.share ? {
+      detail: JSON.stringify(audit.event ? audit.event.detail : audit.share ? {
         collection: first.collection,
         record_id: first.id,
         source_owner_id: audit.share.sourceOwnerId,
@@ -302,13 +377,16 @@ export class OwnerStore extends DurableObject<Env> {
    * one record when there is one. Sizes are read first, without payloads, so
    * nothing past the page is loaded.
    */
-  pull(after: number, limit: number): Page | Gone {
+  pull(after: number, limit: number, exclude: readonly string[] = []): Page | Gone {
     if (this.wiped()) return { gone: true };
     const sql = this.ctx.storage.sql;
+    const excluded = JSON.stringify(exclude);
     const sizes = sql
       .exec<{ seq: number; bytes: number | null }>(
-        "SELECT seq, length(CAST(payload AS BLOB)) AS bytes FROM records WHERE seq > ? ORDER BY seq LIMIT ?",
+        `SELECT seq, length(CAST(payload AS BLOB)) AS bytes FROM records
+         WHERE seq > ? AND collection NOT IN (SELECT value FROM json_each(?)) ORDER BY seq LIMIT ?`,
         after,
+        excluded,
         limit + 1,
       )
       .toArray();
@@ -326,9 +404,11 @@ export class OwnerStore extends DurableObject<Env> {
       .exec<RecordRow>(
         `SELECT collection, id, scope_key, schema_version, payload, rev, seq, locked,
                 updated_at, updated_by_person, updated_by_device, deleted_at
-         FROM records WHERE seq > ? AND seq <= ? ORDER BY seq`,
+         FROM records WHERE seq > ? AND seq <= ? AND collection NOT IN (SELECT value FROM json_each(?))
+         ORDER BY seq`,
         after,
         last,
+        excluded,
       )
       .toArray();
     const hasMore = sizes.length > take;
@@ -350,6 +430,45 @@ export class OwnerStore extends DurableObject<Env> {
       }),
     );
     return { records, next_after: records.at(-1)?.seq ?? after, has_more: hasMore };
+  }
+
+  /**
+   * Every live record of one collection, newest change first, with the
+   * top-level payload `fields` and array `lengths` asked for, read in SQL so
+   * no payload is loaded into the isolate. A list of shared skills is a few
+   * hundred bytes a row, not every skill's files.
+   */
+  summaries(collection: string, fields: readonly string[], lengths: readonly string[] = []): RecordSummary[] | Gone {
+    if (this.wiped()) return { gone: true };
+    for (const name of [...fields, ...lengths]) {
+      if (!FIELD.test(name)) throw new Error(`not a payload field: ${name}`);
+    }
+    const picks = [
+      ...fields.map((name, index) => `json_extract(payload, '$.${name}') AS f${index}`),
+      ...lengths.map((name, index) => `json_array_length(payload, '$.${name}') AS l${index}`),
+    ];
+    const rows = this.ctx.storage.sql
+      .exec<Record<string, SqlStorageValue>>(
+        `SELECT id, rev, seq, locked, updated_at, updated_by_person,
+                length(CAST(payload AS BLOB)) AS bytes${picks.length ? `, ${picks.join(", ")}` : ""}
+         FROM records WHERE collection = ? AND deleted_at IS NULL ORDER BY seq DESC`,
+        collection,
+      )
+      .toArray();
+    return rows.map((row) => ({
+      id: String(row.id),
+      rev: Number(row.rev),
+      seq: Number(row.seq),
+      locked: Number(row.locked) !== 0,
+      updated_at: String(row.updated_at),
+      updated_by_person: String(row.updated_by_person),
+      bytes: Number(row.bytes ?? 0),
+      fields: Object.fromEntries(fields.map((name, index) => [name, row[`f${index}`] ?? null])),
+      lengths: Object.fromEntries(lengths.map((name, index) => {
+        const value = row[`l${index}`];
+        return [name, value === null || value === undefined ? null : Number(value)];
+      })),
+    }));
   }
 
   /**

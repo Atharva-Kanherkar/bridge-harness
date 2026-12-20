@@ -215,6 +215,32 @@ still applies in order. A managed person's own owner pulls an empty page while
 `403 policy_collections_allowed`. Setting a policy deletes nothing; removing
 what it forbids is the separate call above.
 
+### Shared skills
+
+A member publishes one of their own skills to a team's or the organization's
+page; teammates read it there and install it on their Mac. Contract:
+`testing/feat-team-skills-cloud.md`.
+
+| Route | Does |
+| --- | --- |
+| `POST /v1/owners/{owner_id}/skills` | Any member of the team or organization publishes `{name, slug, description, harnesses, files}`; `201 {skill}`, metadata only. Audit `skill.publish` |
+| `GET /v1/owners/{owner_id}/skills` | Any member; `{skills}`, metadata only (no files), newest first |
+| `GET /v1/owners/{owner_id}/skills/{skill_id}` | Any member; `{skill}` with every file |
+| `PUT /v1/owners/{owner_id}/skills/{skill_id}` | Its author or anyone who can write the owner, with `base_rev`; the version goes up, the author and slug stay. Audit `skill.update` |
+| `DELETE /v1/owners/{owner_id}/skills/{skill_id}` | Its author or anyone who can write the owner. Audit `skill.remove` |
+
+A skill is one record of collection `skill`, written only through these
+routes: a push refuses it `reserved_collection`, a pull never returns it, and
+sharing or locking one answers `400 reserved_collection`. Its files are
+relative paths (no `..`, no leading `/`, unique ignoring case) with a
+`SKILL.md` at the top, text only, at most 64 files and 512 KB in all; no file
+mode is stored. A slug is unique among an owner's live skills (`409
+slug_taken`), checked in the store's own transaction, and an owner holds at
+most 200 (`409 too_many_skills`). A personal owner answers `400
+not_shared_owner`. A policy whose `collections_allowed` leaves out `skill`
+refuses publishing and updating, and reading to everyone but the owner's
+writers, who can still remove what is there.
+
 ### Locked records
 
 | Route | Does |
@@ -284,6 +310,7 @@ fails when code writes one that is not here):
 | `insight.settings` | An org admin changed the digest channels: their kinds, never a URL or signing secret |
 | `finding.acknowledge`, `finding.reopen` | An admin acknowledged a "Needs attention" finding, or opened it again: its id, rule, person and harness |
 | `finding.settings` | An org admin changed the "Needs attention" rules: the fields changed and every setting after |
+| `skill.publish`, `skill.update`, `skill.remove` | A member published a shared skill to a team or the organization, its author or an admin changed it, or one of them removed it: the skill id, slug, version, file count and size, never a file's text |
 | `playbook.create`, `playbook.propose` | An admin wrote a playbook by hand, or a member proposed one: its id, kind, source, target, whether Required, and `via` (`web` or `chat`), never its text |
 | `playbook.keep`, `playbook.flag` | An admin kept a flagged playbook live; the store's daily measurement flagged one (no actor), with the reason (`hurt` or `unused`) and its verdict |
 | `playbook.publish`, `playbook.dismiss`, `playbook.withdraw`, `playbook.retire` | An admin of the target published (with which fields they edited), dismissed or retired a playbook, or its author withdrew their proposal: the same fields. Publishing a rule also leaves the owner store's `records.push` and, when Required, `record.lock` |
