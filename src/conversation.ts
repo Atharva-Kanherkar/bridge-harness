@@ -318,9 +318,141 @@ function adopt(item: ConversationItem, shadow: Shadow): ConversationItem {
   return { ...item, identity: shadow.identity };
 }
 
+const TURN_SCOPED_TYPES: ReadonlySet<ConversationItem["type"]> = new Set(["message", "reasoning"]);
+
+function collectTurnBoundaries(
+  durableItems: readonly ConversationItem[],
+  liveItems: readonly ConversationItem[],
+): number[] {
+  const boundaries: number[] = [];
+  const durableUserIds = new Set<string>();
+  let maxDurableSequence = -Infinity;
+  for (const item of durableItems) {
+    if (item.sequence > maxDurableSequence) maxDurableSequence = item.sequence;
+    if (item.type === "message" && item.role === "user") {
+      boundaries.push(item.sequence);
+      durableUserIds.add(item.identity ?? itemIdentity(item));
+    }
+  }
+  for (const item of liveItems) {
+    if (item.type !== "message" || item.role !== "user") continue;
+    const identity = item.identity ?? itemIdentity(item);
+    if (durableUserIds.has(identity)) continue;
+    // Only a live user message opening a turn beyond the durable frontier
+    // introduces a new turn boundary before the forest poll catches up.
+    if (item.sequence > maxDurableSequence) boundaries.push(item.sequence);
+  }
+  if (boundaries.length <= 1) return boundaries;
+  boundaries.sort((left, right) => left - right);
+  const unique: number[] = [boundaries[0]];
+  for (let i = 1; i < boundaries.length; i += 1) {
+    if (boundaries[i] !== boundaries[i - 1]) unique.push(boundaries[i]);
+  }
+  return unique;
+}
+
+/** Number of turn boundaries at or before `sequence` (0 = before the first user message). */
+function turnBucketFor(sequence: number, boundaries: readonly number[]): number {
+  let low = 0;
+  let high = boundaries.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (boundaries[mid] <= sequence) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+/**
+ * Pairing key for live vs durable reconciliation.
+ *
+ * Always includes item type (and user-vs-assistant role for messages) so a
+ * provider that shares one wire id between a thought and its prose reply never
+ * shadows one with the other. For per-turn prose and thought rows, also scopes
+ * by turn bucket so a restarted process that resets its counter (`step-1`,
+ * `step-5`) cannot drop a new turn's live row against an older durable one or
+ * pull the new durable row backward into an earlier turn.
+ */
+function projectionMatchKey(item: ConversationItem, boundaries: readonly number[]): string {
+  const identity = item.identity ?? itemIdentity(item);
+  const roleGroup = item.type === "message" ? (item.role === "user" ? "user" : "other") : "";
+  const scope = TURN_SCOPED_TYPES.has(item.type) ? String(turnBucketFor(item.sequence, boundaries)) : "*";
+  return `${scope}\0${item.type}\0${roleGroup}\0${identity}`;
+}
+
+function shadowTextKey(item: ConversationItem, text: string, boundaries: readonly number[]): string {
+  return `${turnBucketFor(item.sequence, boundaries)}\0${item.type}\0${text}`;
+}
+
 export function mergeConversationProjections(durableItems: ConversationItem[], liveItems: ConversationItem[]): ConversationItem[] {
-  const durableIds = new Set(durableItems.map(item => item.identity ?? itemIdentity(item)));
-  const liveAnchors = new Map(liveItems.map(item => [item.identity ?? itemIdentity(item), item.sequence]));
+  const boundaries = collectTurnBoundaries(durableItems, liveItems);
+  const durableByKey = new Map<string, number[]>();
+  const liveByKey = new Map<string, number[]>();
+  for (let i = 0; i < durableItems.length; i += 1) {
+    const key = projectionMatchKey(durableItems[i], boundaries);
+    const list = durableByKey.get(key);
+    if (list) list.push(i);
+    else durableByKey.set(key, [i]);
+  }
+  for (let i = 0; i < liveItems.length; i += 1) {
+    const key = projectionMatchKey(liveItems[i], boundaries);
+    const list = liveByKey.get(key);
+    if (list) list.push(i);
+    else liveByKey.set(key, [i]);
+  }
+
+  // Pair durable and live rows one-to-one per match key so a historical turn
+  // with duplicate provider ids inside the same turn neither drops an extra
+  // live row nor pulls a later durable row backward onto an earlier live anchor.
+  const pairedLiveForDurable = new Map<number, number>();
+  const matchedLiveIndices = new Set<number>();
+  for (const [key, liveIndices] of liveByKey) {
+    const durableIndices = durableByKey.get(key);
+    if (!durableIndices) continue;
+    if (durableIndices.length === 1 && liveIndices.length === 1) {
+      pairedLiveForDurable.set(durableIndices[0], liveIndices[0]);
+      matchedLiveIndices.add(liveIndices[0]);
+      continue;
+    }
+    const available = new Set(durableIndices);
+    for (const liveIdx of liveIndices) {
+      const liveItem = liveItems[liveIdx];
+      let chosen: number | undefined;
+      if (TURN_SCOPED_TYPES.has(liveItem.type)) {
+        const liveText = liveItem.text.trim();
+        if (liveText) {
+          for (const durableIdx of available) {
+            const durableText = durableItems[durableIdx].text.trim();
+            if (durableText === liveText || (liveItem.status === "streaming" && durableText.startsWith(liveText))) {
+              chosen = durableIdx;
+              break;
+            }
+          }
+        }
+      }
+      if (chosen === undefined) {
+        let bestAfter: number | undefined;
+        let bestNearest: number | undefined;
+        let bestDistance = Infinity;
+        for (const durableIdx of available) {
+          const dSeq = durableItems[durableIdx].sequence;
+          if (dSeq >= liveItem.sequence && bestAfter === undefined) bestAfter = durableIdx;
+          const dist = Math.abs(dSeq - liveItem.sequence);
+          if (dist < bestDistance) {
+            bestDistance = dist;
+            bestNearest = durableIdx;
+          }
+        }
+        chosen = bestAfter ?? bestNearest;
+      }
+      if (chosen !== undefined) {
+        available.delete(chosen);
+        pairedLiveForDurable.set(chosen, liveIdx);
+        matchedLiveIndices.add(liveIdx);
+      }
+    }
+  }
+
   /**
    * The live row each shadowed text belongs to, and where it sat when it did.
    *
@@ -331,16 +463,21 @@ export function mergeConversationProjections(durableItems: ConversationItem[], l
    */
   const liveShadows = new Map<string, Shadow>();
   const durableTexts = new Set<string>();
-  for (const live of liveItems) {
+  for (let i = 0; i < liveItems.length; i += 1) {
+    if (matchedLiveIndices.has(i)) continue;
+    const live = liveItems[i];
     if (live.status !== "streaming" && live.itemId) continue;
     const text = shadowRowText(live);
     // Preserve find() semantics: the first matching item supplies the shadow,
     // which need not be the smallest sequence in an unsorted input.
-    if (text !== undefined && !liveShadows.has(text)) liveShadows.set(text, shadowOf(live));
+    if (text !== undefined) {
+      const key = shadowTextKey(live, text, boundaries);
+      if (!liveShadows.has(key)) liveShadows.set(key, shadowOf(live));
+    }
   }
   for (const item of durableItems) {
     const text = shadowRowText(item);
-    if (text !== undefined) durableTexts.add(text);
+    if (text !== undefined) durableTexts.add(shadowTextKey(item, text, boundaries));
   }
 
   /**
@@ -354,20 +491,24 @@ export function mergeConversationProjections(durableItems: ConversationItem[], l
    */
   let newestStoredThought: ConversationItem | undefined;
   for (const item of durableItems) if (item.type === "reasoning") newestStoredThought = item;
+  const newestThoughtBucket = newestStoredThought ? turnBucketFor(newestStoredThought.sequence, boundaries) : undefined;
   const streamingInto = newestStoredThought && newestStoredThought.text.trim();
   let arriving: Shadow | undefined;
-  for (const live of liveItems) {
-    if (durableIds.has(live.identity ?? itemIdentity(live))) continue;
-    if (live.status !== "streaming") continue;
+  for (let i = 0; i < liveItems.length; i += 1) {
+    if (matchedLiveIndices.has(i)) continue;
+    const live = liveItems[i];
+    if (live.type !== "reasoning" || live.status !== "streaming") continue;
+    if (newestThoughtBucket !== undefined && turnBucketFor(live.sequence, boundaries) !== newestThoughtBucket) continue;
     const text = shadowRowText(live);
     if (text === undefined || text.length < STREAMED_PREFIX_FLOOR) continue;
     if (streamingInto?.startsWith(text)) arriving = shadowOf(live);
   }
 
-  const items = durableItems.map(item => {
-    const identity = item.identity ?? itemIdentity(item);
+  const items = durableItems.map((item, durableIdx) => {
+    const pairedLiveIdx = pairedLiveForDurable.get(durableIdx);
+    const byIdentity = pairedLiveIdx !== undefined ? liveItems[pairedLiveIdx].sequence : undefined;
     const text = shadowRowText(item);
-    const byIdentity = liveAnchors.get(identity);
+    const textKey = text === undefined ? undefined : shadowTextKey(item, text, boundaries);
     // Paired on text, so the two ids never met. Handing the survivor the live
     // row's identity is what keeps the reader on the row they were already
     // reading: a row keyed off the stored entry instead is a different key, and
@@ -377,17 +518,17 @@ export function mergeConversationProjections(durableItems: ConversationItem[], l
     // which is the pairing no text equality can make.
     const shadow = byIdentity !== undefined ? undefined
       : item === newestStoredThought
-        ? (arriving ?? (text === undefined ? undefined : liveShadows.get(text)))
-        : (text === undefined ? undefined : liveShadows.get(text));
+        ? (arriving ?? (textKey === undefined ? undefined : liveShadows.get(textKey)))
+        : (textKey === undefined ? undefined : liveShadows.get(textKey));
     const anchor = byIdentity ?? shadow?.sequence;
     const anchored = anchor !== undefined && anchor < item.sequence ? { ...item, sequence: anchor } : item;
     return shadow === undefined ? anchored : adopt(anchored, shadow);
   });
-  for (const live of liveItems) {
-    const identity = live.identity ?? itemIdentity(live);
-    if (durableIds.has(identity)) continue;
+  for (let i = 0; i < liveItems.length; i += 1) {
+    if (matchedLiveIndices.has(i)) continue;
+    const live = liveItems[i];
     const text = shadowRowText(live);
-    if ((live.status === "streaming" || !live.itemId) && text !== undefined && durableTexts.has(text)) continue;
+    if ((live.status === "streaming" || !live.itemId) && text !== undefined && durableTexts.has(shadowTextKey(live, text, boundaries))) continue;
     // Dropped in favour of the stored thought it is streaming into, which is the
     // one holding the whole body. That row adopted this one's identity above, so
     // the card the reader is watching mid-thought does not remount when the body

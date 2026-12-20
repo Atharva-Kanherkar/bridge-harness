@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, CornerDownLeft, FileSearch, Folder, FolderOpen, PanelLeft, RefreshCw, X } from "lucide-react";
+import { ChevronRight, CircleSlash, CornerDownLeft, FileSearch, Folder, FolderOpen, GitBranch, PanelLeft, RefreshCw, X } from "lucide-react";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import { ancestorPaths, buildFileTree, collapseChains, rankPaths, type TreeNode } from "../fileTree";
@@ -19,12 +19,14 @@ import { modKey } from "@/lib/platform";
 import { SkeletonDot } from "@/components/ui/skeleton";
 import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
+import { STATUS_LABEL, STATUS_LETTER, STATUS_TONE, ignoredMatcher, statusByFolder, statusByPath } from "../gitStatus";
+import type { SourceControlStatus, WorkspaceSourceControlResult } from "../types";
 
 /** Rows the tree actually paints. Deep repositories stay responsive because
  *  only expanded directories contribute. */
 const MAX_TREE_ROWS = 1500;
 
-/** How often an on-screen Code pane re-reads its open files. Slow on purpose:
+/** How often an on-screen Files pane re-reads its open files. Slow on purpose:
  *  the stats drift is the fast path, this only catches what it cannot see. */
 export const OPEN_FILE_PROBE_MS = 4000;
 
@@ -59,21 +61,31 @@ function flatten(nodes: TreeNode[], expanded: Set<string>, depth = 0, out: Row[]
  * gave a deep tree no visible structure at all — every row was the same
  * monospace grey at a slightly different offset.
  */
-const TreeRow = memo(function TreeRow({ row, active, onToggle, onOpen }: {
+const TreeRow = memo(function TreeRow({ row, active, status, ignored, onToggle, onOpen }: {
   row: Row;
   active: boolean;
+  /** The file's Git status, or the loudest status inside a folder. */
+  status?: SourceControlStatus;
+  /** Gitignored: drawn dimmed. An ignored folder lists nothing inside it. */
+  ignored?: boolean;
   onToggle: (path: string) => void;
   onOpen: (path: string) => void;
 }) {
   const isDir = Boolean(row.node.children);
+  // Git lists an ignored folder once, not what is inside it, so there is
+  // nothing to expand.
+  const sealed = isDir && ignored && row.node.children?.length === 0;
   const { Icon, tint } = isDir
     ? { Icon: row.expanded ? FolderOpen : Folder, tint: "text-muted-foreground" }
     : glyphFor(row.node.path);
-  return <RowButton
+  const label = status ? `${row.node.path}, ${STATUS_LABEL[status].toLowerCase()}` : ignored ? `${row.node.path}, ignored by Git` : undefined;
+  const button = <RowButton
     size="bare"
     active={active}
-    onClick={() => (isDir ? onToggle(row.node.path) : onOpen(row.node.path))}
-    aria-expanded={isDir ? row.expanded : undefined}
+    onClick={() => { if (sealed) return; if (isDir) onToggle(row.node.path); else onOpen(row.node.path); }}
+    aria-expanded={isDir && !sealed ? row.expanded : undefined}
+    aria-label={label}
+    aria-disabled={sealed || undefined}
     className="group/row"
   ><span className="flex h-7 w-full min-w-0 items-stretch truncate pr-2 font-mono text-meta">
     {Array.from({ length: row.depth }, (_, level) => <span
@@ -85,21 +97,31 @@ const TreeRow = memo(function TreeRow({ row, active, onToggle, onOpen }: {
       aria-hidden="true"
     />)}
     <span className="flex min-w-0 flex-1 items-center gap-1 pl-1.5">
-      {isDir
+      {isDir && !sealed
         ? <ChevronRight size={11} className={cn("shrink-0 text-muted-foreground transition-transform", row.expanded && "rotate-90")} aria-hidden="true" />
         : <span className="w-[11px] shrink-0" aria-hidden="true" />}
       {/* Files tint from the syntax ramp — the same palette the file's own
           code is painted with, so the tree previews what you are about to
           open. Directories stay achromatic: they are chrome, not content. */}
-      <Icon size={12} strokeWidth={1.75} className={cn("shrink-0", tint)} aria-hidden="true" />
+      <Icon size={12} strokeWidth={1.75} className={cn("shrink-0", tint, ignored && "opacity-50")} aria-hidden="true" />
       <span className={cn(
         "truncate",
-        // A directory is a container and reads as one: full foreground and a
-        // touch of weight. Files stay quiet until hovered or active.
-        isDir ? "font-medium text-foreground/80" : active ? "text-foreground" : "text-muted-foreground group-hover/row:text-foreground",
+        // A changed path takes its status colour, the way every editor's
+        // explorer paints it. Ignored paths recede. Otherwise a directory
+        // reads as a container (full foreground, a touch of weight) and files
+        // stay quiet until hovered or active.
+        status ? STATUS_TONE[status]
+          : ignored ? "italic text-muted-foreground/60"
+          : isDir ? "font-medium text-foreground/80" : active ? "text-foreground" : "text-muted-foreground group-hover/row:text-foreground",
+        status && isDir && "font-medium",
+        status === "deleted" && !isDir && "line-through",
       )}>{row.node.name}</span>
+      {status
+        ? <span className={cn("ml-auto shrink-0 pl-1 text-caption font-semibold", STATUS_TONE[status], isDir && "opacity-70")} aria-hidden="true">{isDir ? "\u2022" : STATUS_LETTER[status]}</span>
+        : ignored && <CircleSlash size={11} className="ml-auto shrink-0 text-muted-foreground/50" aria-hidden="true" />}
     </span>
   </span></RowButton>;
+  return sealed ? <Tip label="Ignored by Git. Its contents are not listed.">{button}</Tip> : button;
 });
 
 /** ⌘P. Ranked over the same path list the tree is built from. */
@@ -166,7 +188,7 @@ function FilePalette({ paths, onPick, onClose }: { paths: string[]; onPick: (pat
 }
 
 /**
- * The Code tab: a file tree, open-file tabs, and a real editor over the
+ * The Files tab: a file tree, open-file tabs, and a real editor over the
  * workspace's working tree.
  *
  * Agents write this same tree, so every save carries the hash the buffer was
@@ -190,6 +212,9 @@ export function CodePanel({ workspaceId, visible = true, reveal, driftSignal, on
   onSaved?: () => void;
 }) {
   const [paths, setPaths] = useState<string[]>([]);
+  // The checkout's Git state: colours the tree, adds its ignored paths, and
+  // names the branch in the header. A failed read leaves the tree plain.
+  const [git, setGit] = useState<WorkspaceSourceControlResult>();
   const [treeError, setTreeError] = useState<string>();
   const [loadingTree, setLoadingTree] = useState(true);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -198,7 +223,7 @@ export function CodePanel({ workspaceId, visible = true, reveal, driftSignal, on
   const [paletteOpen, setPaletteOpen] = useState(false);
   // Below the container breakpoint the tree is a drawer over the editor. It
   // used to be `hidden` outright, and the dock's default width sits below that
-  // breakpoint, so the Code tab opened with no way to browse at all.
+  // breakpoint, so the tab opened with no way to browse at all.
   const [treeOpen, setTreeOpen] = useState(false);
   // Live buffers live outside React: a keystroke must not re-render the tree.
   const buffers = useRef(new Map<string, string>());
@@ -218,8 +243,18 @@ export function CodePanel({ workspaceId, visible = true, reveal, driftSignal, on
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
 
+  const loadGit = useCallback(async () => {
+    try {
+      const next = await bridgeApi.workspaceSourceControl(workspaceId);
+      if (mounted.current) setGit(next);
+    } catch {
+      // Decorations are a nicety; the tree works without them.
+    }
+  }, [workspaceId]);
+
   const loadTree = useCallback(async (quiet = false) => {
     if (!quiet) setLoadingTree(true);
+    void loadGit();
     try {
       const next = await bridgeApi.listWorkspaceTree(workspaceId);
       if (!mounted.current) return;
@@ -232,12 +267,23 @@ export function CodePanel({ workspaceId, visible = true, reveal, driftSignal, on
     } finally {
       if (!quiet && mounted.current) setLoadingTree(false);
     }
-  }, [workspaceId]);
+  }, [workspaceId, loadGit]);
 
   // oxlint-disable-next-line react/set-state-in-effect -- loadTree raises its own loading flag, shared with the refresh button, then sets state from its answer
   useEffect(() => { void loadTree(); }, [loadTree]);
 
-  const tree = useMemo(() => collapseChains(buildFileTree(paths)), [paths]);
+  // Every file in the checkout: tracked, untracked, and ignored (dimmed).
+  // Ignored folders come once, as `dir/`, rather than everything inside them.
+  const ignoredList = git?.ignored;
+  const treePaths = useMemo(() => {
+    if (!ignoredList?.length) return paths;
+    const known = new Set(paths);
+    return [...paths, ...ignoredList.filter(path => !known.has(path))];
+  }, [paths, ignoredList]);
+  const isIgnored = useMemo(() => ignoredMatcher(ignoredList ?? []), [ignoredList]);
+  const fileStatus = useMemo(() => statusByPath(git?.entries ?? []), [git?.entries]);
+  const folderStatus = useMemo(() => statusByFolder(git?.entries ?? []), [git?.entries]);
+  const tree = useMemo(() => collapseChains(buildFileTree(treePaths)), [treePaths]);
   const rows = useMemo(() => flatten(tree, expanded), [tree, expanded]);
   const active = open.find(file => file.path === activePath);
 
@@ -462,11 +508,23 @@ export function CodePanel({ workspaceId, visible = true, reveal, driftSignal, on
         "w-52 shrink-0 flex-col border-r border-border bg-muted/20",
         treeOpen
           ? "absolute inset-y-0 left-0 z-30 flex bg-background shadow-lg @min-[640px]/code:static @min-[640px]/code:bg-muted/20 @min-[640px]/code:shadow-none"
+          // With nothing open, a narrow pane is the tree, full width: the
+          // dock's default width sits below the breakpoint, and the pane used
+          // to open on an empty "pick a file" card with the files hidden.
+          : !active ? "flex flex-1 border-r-0 @min-[640px]/code:flex-none @min-[640px]/code:border-r"
           : "hidden @min-[640px]/code:flex",
       )}
     >
       <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border pl-3 pr-1.5">
-        <span className="flex-1 truncate text-meta font-medium text-muted-foreground">Files</span>
+        <span className="flex min-w-0 flex-1 items-center gap-1.5 text-meta font-medium text-muted-foreground">
+          <span className="shrink-0">Files</span>
+          {git && git.repositoryState !== "not_git" && <Tip label={git.branch ? `Current branch: ${git.branch}` : "Detached HEAD"}>
+            <span className="flex min-w-0 items-center gap-1 font-mono text-caption font-normal" data-testid="files-branch">
+              <GitBranch size={11} className="shrink-0" aria-hidden="true" />
+              <span className="truncate">{git.branch ?? (git.head ? git.head.slice(0, 7) : "no commits")}</span>
+            </span>
+          </Tip>}
+        </span>
         <Button variant="quiet" size="icon-sm" onClick={() => setPaletteOpen(true)} aria-label="Go to file" tooltip="Go to file">
           <FileSearch size={13} aria-hidden="true" />
         </Button>
@@ -481,6 +539,8 @@ export function CodePanel({ workspaceId, visible = true, reveal, driftSignal, on
             key={`${row.node.path}:${row.node.children ? "d" : "f"}`}
             row={row}
             active={row.node.path === activePath}
+            status={row.node.children ? folderStatus.get(row.node.path) : fileStatus.get(row.node.path)}
+            ignored={isIgnored(row.node.path, Boolean(row.node.children))}
             onToggle={toggleDir}
             onOpen={path => void openFile(path)}
           />)}
@@ -488,7 +548,7 @@ export function CodePanel({ workspaceId, visible = true, reveal, driftSignal, on
       </div>
     </aside>
 
-    <div className="flex min-w-0 flex-1 flex-col">
+    <div className={cn("min-w-0 flex-1 flex-col", active || treeOpen ? "flex" : "hidden @min-[640px]/code:flex")}>
       <div className="flex min-h-10 shrink-0 items-stretch border-b border-border bg-muted/20">
         <Button
           type="button"
@@ -546,7 +606,7 @@ export function CodePanel({ workspaceId, visible = true, reveal, driftSignal, on
       <div className="relative flex min-h-0 flex-1 flex-col bg-code">
         {!active && <PaneState
           icon={FileSearch}
-          title="Pick a file to start editing."
+          title="Pick a file to open."
           action={<div className="flex flex-wrap justify-center gap-2">
             <Button variant="outline" size="sm" className="@min-[640px]/code:hidden" onClick={() => setTreeOpen(true)}>Browse files</Button>
             <Button variant="outline" size="sm" onClick={() => setPaletteOpen(true)}>Go to file <Kbd>{modKey("P")}</Kbd></Button>

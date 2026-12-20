@@ -636,6 +636,57 @@ fn base_branch_divergence_mirrors_core() {
 }
 
 #[test]
+fn source_control_results_mirror_core() {
+    use crate::source_control::*;
+    let entry = |path: &str, area, status| SourceControlEntry {
+        path: path.into(),
+        previous_path: Some("src/old.rs".into()),
+        area,
+        status,
+        additions: Some(3),
+        deletions: None,
+        binary: false,
+    };
+    let state = WorkspaceSourceControl {
+        repository_state: crate::git::WorkspaceRepositoryState::Normal,
+        branch: Some("feature".into()),
+        head: Some("abc".into()),
+        upstream: Some("origin/feature".into()),
+        entries: vec![
+            entry("a", SourceControlArea::Staged, SourceControlStatus::Renamed),
+            entry("b", SourceControlArea::Unstaged, SourceControlStatus::Conflicted),
+            entry("c", SourceControlArea::Untracked, SourceControlStatus::Untracked),
+            entry("d", SourceControlArea::Staged, SourceControlStatus::Copied),
+            entry("e", SourceControlArea::Unstaged, SourceControlStatus::Deleted),
+            entry("f", SourceControlArea::Staged, SourceControlStatus::Added),
+        ],
+        entries_truncated: true,
+        compare: Some(SourceControlCompare {
+            base_ref: "origin/main".into(),
+            merge_base: "def".into(),
+            ahead: 2,
+            behind: 5,
+            entries: vec![entry("g", SourceControlArea::Committed, SourceControlStatus::Modified)],
+            entries_truncated: false,
+        }),
+        compare_unavailable: None,
+        ignored: vec!["target/".into()],
+        ignored_truncated: false,
+    };
+    assert_mirrors::<wire::WorkspaceSourceControlResult>(&state);
+    assert_mirrors::<wire::WorkspaceSourceControlResult>(&WorkspaceSourceControl {
+        compare: None,
+        compare_unavailable: Some("No default branch".into()),
+        ..state
+    });
+    assert_mirrors::<wire::WorkspaceFileDiffResult>(&SourceControlFileDiff {
+        patch: "@@ -1 +1 @@\n-a\n+b\n".into(),
+        truncated: false,
+        binary: false,
+    });
+}
+
+#[test]
 fn worktree_inventory_entry_mirrors_core() {
     assert_mirrors::<wire::WorktreeInventoryEntry>(
         &crate::worktree_registry::WorktreeInventoryEntry {

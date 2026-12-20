@@ -572,10 +572,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `artifacts/call_artifact_app_tool`, and `ArtifactReading.apps`. Additive:
 /// a 1.119 client still pairs, never calls them and ignores the field; a
 /// 1.119 daemon refuses a 1.120 client.
+/// **1.122 adds source control for the Files and Changes panes**:
+/// `workspaces/workspace_source_control` and `workspaces/workspace_file_diff`.
+/// Additive: a 1.121 client still pairs and never calls them; a 1.121 daemon
+/// refuses a 1.122 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: EXPORT_PAGE_MINOR,
+    minor: SOURCE_CONTROL_MINOR,
 };
+
+/// The minor that added the branch-aware source control reads.
+pub const SOURCE_CONTROL_MINOR: u32 = 122;
 
 /// The minor that added exporting a Notes page as files.
 pub const EXPORT_PAGE_MINOR: u32 = 121;
@@ -2088,11 +2095,24 @@ mod tests {
     }
 
     #[test]
+    fn source_control_is_additive_over_1_121() {
+        let before = ProtocolVersion { major: 1, minor: EXPORT_PAGE_MINOR };
+        let reads = ProtocolVersion { major: 1, minor: SOURCE_CONTROL_MINOR };
+        assert_eq!(SOURCE_CONTROL_MINOR, EXPORT_PAGE_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, reads);
+        assert!(reads.accepts(before), "a 1.121 client never calls the source control reads");
+        assert!(!before.accepts(reads), "a 1.122 client calls workspaces/workspace_source_control");
+        for method in ["workspaces/workspace_source_control", "workspaces/workspace_file_diff"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
     fn export_page_is_additive_over_1_120() {
         let before = ProtocolVersion { major: 1, minor: APP_BLOCKS_MINOR };
         let export = ProtocolVersion { major: 1, minor: EXPORT_PAGE_MINOR };
         assert_eq!(EXPORT_PAGE_MINOR, APP_BLOCKS_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, export);
+        assert!(PROTOCOL_VERSION.accepts(export));
         assert!(export.accepts(before), "a 1.120 client never calls notes/export_page");
         assert!(!before.accepts(export), "a 1.121 client calls notes/export_page");
         assert!(MethodName::parse("notes/export_page").is_some());

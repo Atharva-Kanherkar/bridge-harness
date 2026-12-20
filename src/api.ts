@@ -123,6 +123,10 @@ import type {
   DispatchAgentShortcutResult,
   SubmitInputResult,
   WorkspaceChangesResult,
+  WorkspaceSourceControlResult,
+  WorkspaceFileDiffResult,
+  SourceControlArea,
+  SourceControlEntry,
   SessionChangesResult,
   WorkBoard,
   WorkBriefReceipt,
@@ -5784,6 +5788,16 @@ export const bridgeApi = {
     if (hasBackend()) return call("workspaces/archive_workspace", { workspaceId });
     mockState.sessions = mockState.sessions.filter(session => session.workspaceId !== workspaceId); mockState.workspaces = mockState.workspaces.filter(workspace => workspace.id !== workspaceId); emitState(); return snapshot();
   },
+  /** The checkout's branch, its changes by area (staged, unstaged,
+   *  untracked, committed on the branch), the compare with the default
+   *  branch, and its ignored paths. Cheap: no patches. */
+  workspaceSourceControl: (workspaceId: string): Promise<WorkspaceSourceControlResult> =>
+    hasBackend() ? call("workspaces/workspace_source_control", { workspaceId }) : Promise.resolve(mockWorkspaceSourceControl(workspaceId)),
+  /** One file's diff in one area, for the Changes row that was opened. */
+  workspaceFileDiff: async (workspaceId: string, path: string, area: SourceControlArea, previousPath?: string | null): Promise<WorkspaceFileDiffResult> =>
+    hasBackend()
+      ? call("workspaces/workspace_file_diff", { workspaceId, path, area, ...(previousPath ? { previousPath } : {}) })
+      : mockWorkspaceFileDiff(path, area),
   workspaceChanges: (workspaceId: string): Promise<WorkspaceChangesResult> =>
     hasBackend() ? call("workspaces/workspace_changes", { workspaceId }) : Promise.resolve(mockWorkspaceChanges(workspaceId)),
   /** What one chat's own turns changed. Without `includePatches` only the
@@ -6531,6 +6545,55 @@ function mockSessionChanges(sessionId: string, includePatches: boolean): Session
     deletions: files.reduce((sum, file) => sum + file.deletions, 0),
     changes: { ...folder, baseCommit: null, files, totalFiles: files.length },
   };
+}
+
+function mockEntry(path: string, area: SourceControlArea, status: SourceControlEntry["status"], additions: number | null, deletions: number | null, previousPath: string | null = null): SourceControlEntry {
+  return { path, previousPath, area, status, additions, deletions, binary: false };
+}
+
+function mockWorkspaceSourceControl(workspaceId?: string): WorkspaceSourceControlResult {
+  const workspace = mockState.workspaces.find(item => item.id === workspaceId);
+  const branch = workspace?.branch || "feat/files-panel";
+  const clean = workspace?.dirtyFiles === 0;
+  return {
+    repositoryState: "normal",
+    branch,
+    head: mockChatHead,
+    upstream: `origin/${branch}`,
+    entries: clean ? [] : [
+      mockEntry("src-tauri/bridge-core/src/policy.rs", "staged", "modified", 18, 4),
+      mockEntry("src-tauri/bridge-core/src/policy.rs", "unstaged", "modified", 2, 0),
+      mockEntry("src/App.tsx", "unstaged", "modified", 12, 3),
+      mockEntry("src/theme.ts", "unstaged", "deleted", 0, 9),
+      mockEntry("scripts/prepare-daemon.sh", "untracked", "untracked", 31, 0),
+    ],
+    entriesTruncated: false,
+    compare: {
+      baseRef: "origin/main",
+      mergeBase: "a1b2c3d4",
+      ahead: 3,
+      behind: 1,
+      entries: [
+        mockEntry("README.md", "committed", "modified", 6, 2),
+        mockEntry("src/components/Markdown.tsx", "committed", "added", 120, 0),
+        mockEntry("src/main.tsx", "committed", "modified", 4, 1),
+      ],
+      entriesTruncated: false,
+    },
+    compareUnavailable: null,
+    ignored: [".env.local", "dist/", "node_modules/"],
+    ignoredTruncated: false,
+  };
+}
+
+async function mockWorkspaceFileDiff(path: string, area: SourceControlArea): Promise<WorkspaceFileDiffResult> {
+  const known = area === "committed" ? undefined : mockWorkspaceChanges().files.find(file => file.path === path);
+  if (known) return { patch: known.patch, truncated: known.patchTruncated, binary: known.binary };
+  const lines = (mockFiles.get(path) ?? `// ${path}\n`).split("\n").filter(Boolean).slice(0, 6);
+  const body = area === "untracked" || (area === "committed" && path.endsWith("Markdown.tsx"))
+    ? lines.map(line => `+${line}`).join("\n")
+    : [`-${lines[0] ?? ""}`, `+${lines[0] ?? ""} // ${area}`, ...lines.slice(1).map(line => ` ${line}`)].join("\n");
+  return { patch: `@@ -1,${lines.length} +1,${lines.length} @@\n${body}\n`, truncated: false, binary: false };
 }
 
 function mockWorkspaceChanges(workspaceId?: string): WorkspaceChangesResult {

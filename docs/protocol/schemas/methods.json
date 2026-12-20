@@ -457,6 +457,20 @@
       "resultSchema": "workspace-changes-result.json"
     },
     {
+      "command": "workspace_source_control",
+      "domain": "workspaces",
+      "method": "workspaces/workspace_source_control",
+      "paramsSchema": "workspace-source-control-params.json",
+      "resultSchema": "workspace-source-control-result.json"
+    },
+    {
+      "command": "workspace_file_diff",
+      "domain": "workspaces",
+      "method": "workspaces/workspace_file_diff",
+      "paramsSchema": "workspace-file-diff-params.json",
+      "resultSchema": "workspace-file-diff-result.json"
+    },
+    {
       "command": "session_changes",
       "domain": "workspaces",
       "method": "workspaces/session_changes",
@@ -3847,7 +3861,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 121
+    "minor": 122
   },
   "reserved": {
     "cancel": "$/cancel",

@@ -43,12 +43,14 @@ vi.mock("./editor/CodeEditor", async () => {
 vi.mock("../api", () => ({
   bridgeApi: {
     listWorkspaceTree: vi.fn(),
+    workspaceSourceControl: vi.fn(),
     readWorkspaceFile: vi.fn(),
     writeWorkspaceFile: vi.fn(),
   },
 }));
 
 const tree = vi.mocked(bridgeApi.listWorkspaceTree);
+const sourceControl = vi.mocked(bridgeApi.workspaceSourceControl);
 const read = vi.mocked(bridgeApi.readWorkspaceFile);
 const write = vi.mocked(bridgeApi.writeWorkspaceFile);
 
@@ -490,5 +492,83 @@ describe("CodePanel", () => {
     await render({ reveal: { path: "src/App.tsx", nonce: 1 } });
     expect(text()).toContain("too large to open in the editor");
     expect(container.querySelector("[data-testid=editor]")).toBeNull();
+  });
+});
+
+// Contract: testing/feat-files-panel.md §20 to §22.
+describe("CodePanel Git decorations", () => {
+  const entry = (path: string, area: "staged" | "unstaged" | "untracked" | "committed", status: "modified" | "added" | "deleted" | "untracked") =>
+    ({ path, previousPath: null, area, status, additions: 1, deletions: 0, binary: false });
+  const gitState = (overrides = {}) => ({
+    repositoryState: "normal" as const,
+    branch: "feature",
+    head: "abc1234",
+    upstream: null,
+    entries: [entry("src/App.tsx", "unstaged", "modified"), entry("src/components/ui/button.tsx", "untracked", "untracked")],
+    entriesTruncated: false,
+    compare: null,
+    compareUnavailable: null,
+    ignored: ["dist/", ".env.local"],
+    ignoredTruncated: false,
+    ...overrides,
+  });
+  const row = (label: string) => container.querySelector<HTMLButtonElement>(`aside button[aria-label="${label}"]`);
+
+  it("names the current branch in the header (§22)", async () => {
+    sourceControl.mockResolvedValue(gitState());
+    await render();
+    expect(container.querySelector("[data-testid='files-branch']")?.textContent).toBe("feature");
+  });
+
+  it("paints changed files with their status and letter, and folders with the loudest status inside (§20)", async () => {
+    sourceControl.mockResolvedValue(gitState());
+    await render();
+    const folder = row("src, modified");
+    expect(folder, "src carries the loudest status inside it").toBeTruthy();
+    await click(folder);
+    const app = row("src/App.tsx, modified")!;
+    expect(app.textContent).toContain("M");
+    expect(app.querySelector(".text-warning")).toBeTruthy();
+    // A committed-only change does not colour the tree.
+    expect(row("README.md, modified")).toBeNull();
+  });
+
+  it("does not tint a folder for a file deleted inside it (§20)", async () => {
+    sourceControl.mockResolvedValue(gitState({ entries: [entry("src/App.tsx", "unstaged", "deleted")] }));
+    await render();
+    expect(row("src, deleted")).toBeNull();
+    expect(rowNamed("src")).toBeTruthy();
+  });
+
+  it("shows ignored files dimmed and ignored folders sealed (§21)", async () => {
+    sourceControl.mockResolvedValue(gitState());
+    await render();
+    const envFile = row(".env.local, ignored by Git")!;
+    expect(envFile).toBeTruthy();
+    expect(envFile.querySelector(".italic")).toBeTruthy();
+    const dist = row("dist, ignored by Git")!;
+    expect(dist.getAttribute("aria-disabled")).toBe("true");
+    expect(dist.hasAttribute("aria-expanded")).toBe(false);
+    await click(dist);
+    expect(dist.hasAttribute("aria-expanded")).toBe(false);
+  });
+
+  it("opens on the tree, not an empty editor, when nothing is open (§19)", async () => {
+    sourceControl.mockResolvedValue(gitState());
+    await render();
+    const aside = container.querySelector("aside")!;
+    // Below the breakpoint the tree is the whole pane until a file opens.
+    expect(aside.className.split(" ")).not.toContain("hidden");
+    expect(aside.className).toContain("flex-1");
+    await click(rowNamed("README.md"));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(aside.className.split(" ")).toContain("hidden");
+  });
+
+  it("keeps a plain tree when the Git read fails", async () => {
+    sourceControl.mockRejectedValue(new Error("not a repository"));
+    await render();
+    expect(rowNamed("README.md")).toBeTruthy();
+    expect(container.querySelector("[data-testid='files-branch']")).toBeNull();
   });
 });

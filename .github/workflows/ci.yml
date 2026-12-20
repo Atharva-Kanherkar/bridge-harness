@@ -67,6 +67,9 @@ jobs:
       - name: Release scripts and crash report tests
         run: npm run test:release
 
+      - name: GitHub Action tests
+        run: npm run test:actions
+
       - name: Release version consistency
         run: node scripts/release-version.mjs
 
@@ -292,12 +295,15 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
-          # The cloud tests read the org insight and playbook fixtures they share with bridge-core.
+          # The cloud tests read the org insight and playbook fixtures they share with bridge-core,
+          # and OpenTelemetry ingest prices turns from bridge-core's rate table.
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
-            cloud
-            shared/interactive
-            testing/fixtures/org-insights
-            testing/fixtures/org-playbooks
+            /cloud/
+            /shared/interactive/
+            /testing/fixtures/org-insights/
+            /testing/fixtures/org-playbooks/
+            /src-tauri/bridge-core/src/usage_rates.json
 
       - id: diff
         env:
@@ -314,7 +320,7 @@ jobs:
             # A new branch: everything since it left main.
             base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
           fi
-          if [ -z "$base" ] || [ -n "$(git diff --name-only "$base" HEAD -- cloud shared/interactive testing/fixtures/org-insights testing/fixtures/org-playbooks)" ]; then
+          if [ -z "$base" ] || [ -n "$(git diff --name-only "$base" HEAD -- cloud shared/interactive testing/fixtures/org-insights testing/fixtures/org-playbooks src-tauri/bridge-core/src/usage_rates.json)" ]; then
             echo "cloud=true" >> "$GITHUB_OUTPUT"
           else
             echo "cloud=false" >> "$GITHUB_OUTPUT"
@@ -331,11 +337,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
-            cloud
-            shared/interactive
-            testing/fixtures/org-insights
-            testing/fixtures/org-playbooks
+            /cloud/
+            /shared/interactive/
+            /testing/fixtures/org-insights/
+            /testing/fixtures/org-playbooks/
+            /src-tauri/bridge-core/src/usage_rates.json
 
       - uses: actions/setup-node@v4
         with:

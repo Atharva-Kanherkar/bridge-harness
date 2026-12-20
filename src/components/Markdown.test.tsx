@@ -703,7 +703,7 @@ describe("file links out of prose", () => {
 
   it("opens a workspace file named in inline code, at its line", () => {
     mount("The guard moved in `src/App.tsx:42` yesterday.");
-    const button = container.querySelector('button[aria-label="Open src/App.tsx in the Code pane"]')!;
+    const button = container.querySelector('button[aria-label="Open src/App.tsx in Files"]')!;
     expect(button.textContent).toBe("src/App.tsx:42");
     click(button);
     expect(open).toHaveBeenCalledWith("src/App.tsx", 42);
@@ -711,7 +711,7 @@ describe("file links out of prose", () => {
 
   it("opens without a line when the code span has no suffix", () => {
     mount("See `src/api.ts` for the boundary.");
-    click(container.querySelector('button[aria-label="Open src/api.ts in the Code pane"]')!);
+    click(container.querySelector('button[aria-label="Open src/api.ts in Files"]')!);
     expect(open).toHaveBeenCalledWith("src/api.ts", undefined);
   });
 
@@ -723,7 +723,7 @@ describe("file links out of prose", () => {
 
   it("opens a mention in plain message text", () => {
     mount("please fix @src/App.tsx first");
-    const button = container.querySelector('button[aria-label="Open src/App.tsx in the Code pane"]')!;
+    const button = container.querySelector('button[aria-label="Open src/App.tsx in Files"]')!;
     expect(button.textContent).toBe("@src/App.tsx");
     click(button);
     expect(open).toHaveBeenCalledWith("src/App.tsx");

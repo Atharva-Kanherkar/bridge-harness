@@ -137,6 +137,15 @@ describe("overview", () => {
     expect(host.querySelector('[aria-label="Not reporting"]')?.textContent).toBe("dee@acme.testNot signed in");
   });
 
+  it("counts events ingest keys could not attribute, only when there are some", async () => {
+    const covered = (host: HTMLElement) => host.querySelector('[aria-label="Coverage figures"]')?.textContent ?? "";
+    const board = fullBoard();
+    expect(covered(await show(cloudWith(board)))).not.toContain("Unmatched");
+    await cleanup();
+    const coverage = board.coverage ? { ...board.coverage, unmatched_events: 12 } : null;
+    expect(covered(await show(cloudWith({ ...board, coverage })))).toContain("Unmatched ingest events12");
+  });
+
   it("asks once per filter change, with the range, team and harness chosen", async () => {
     const cloud = cloudWith(fullBoard());
     await show(cloud);

@@ -4914,6 +4914,33 @@ async fn workspace_changes(
 }
 
 #[tauri::command]
+async fn workspace_source_control(
+    workspace_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_core::source_control::WorkspaceSourceControl, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Workspace source control", move || {
+        api::workspace_source_control(&core, &workspace_id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn workspace_file_diff(
+    workspace_id: String,
+    path: String,
+    previous_path: Option<String>,
+    area: bridge_protocol::messages::SourceControlArea,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_core::source_control::SourceControlFileDiff, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Workspace file diff", move || {
+        api::workspace_file_diff(&core, &workspace_id, &path, previous_path.as_deref(), area)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn session_changes(
     session_id: String,
     include_patches: Option<bool>,
@@ -6079,6 +6106,8 @@ pub fn run() -> i32 {
             unarchive_project,
             list_archived_projects,
             workspace_changes,
+            workspace_source_control,
+            workspace_file_diff,
             session_changes,
             commit_session_changes,
             prepare_push_session_branch,
