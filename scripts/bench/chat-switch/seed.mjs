@@ -109,7 +109,7 @@ function installAgent(dataDir) {
     args: [],
     env: {},
     path_prepend: [],
-    platform: "darwin-aarch64",
+    platform: `${process.platform === "darwin" ? "darwin" : "linux"}-${process.arch === "arm64" ? "aarch64" : "x86_64"}`,
     installed_at: new Date(0).toISOString(),
   }, null, 2));
   return id;
