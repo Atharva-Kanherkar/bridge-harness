@@ -3,7 +3,7 @@ import { iso } from "./bytes";
 import type { PublicContext } from "./companion";
 import { loadGoverned } from "./artifacts";
 import { primary } from "./page-access";
-import { badRequest, json, notFound } from "./http";
+import { badRequest, HttpError, json, notFound } from "./http";
 import { takedownArtifact } from "./takedown";
 import { readJson, strictObject, strictQuery } from "./validate";
 
@@ -19,7 +19,9 @@ async function digest(text: string): Promise<Uint8Array> {
 }
 
 async function requireReviewer(ctx: PublicContext): Promise<void> {
-  const secret = ctx.env.ABUSE_REVIEWER_SECRET;
+  // Trimmed, so a trailing newline from secret tooling neither breaks the
+  // match nor pads a short secret past the length check.
+  const secret = ctx.env.ABUSE_REVIEWER_SECRET?.trim();
   const header = ctx.request.headers.get("authorization") ?? "";
   if (!secret || secret.length < 32 || !header.startsWith("Bearer ")) throw notFound();
   // Equal-length digests, so the comparison takes the same time whatever was sent.
@@ -72,30 +74,60 @@ export async function listReportsHandler(ctx: PublicContext): Promise<Response> 
   return json(200, { reports, next_before: nextBefore });
 }
 
-/** POST /v1/ops/artifact-reports/:id/resolve { action, reason } */
+/** Whether any character is a control character (C0, DEL or C1). */
+function hasControl(text: string): boolean {
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+export const RESOLVE_REASON_MAX = 500;
+
+function resolveReason(value: unknown): string {
+  if (value === undefined) return "";
+  if (typeof value !== "string") throw badRequest("body.reason: a string");
+  const reason = value.trim();
+  if (reason.length > RESOLVE_REASON_MAX) throw badRequest(`body.reason: at most ${RESOLVE_REASON_MAX} characters`);
+  if (hasControl(reason)) throw badRequest("body.reason: no control characters");
+  return reason;
+}
+
+/**
+ * POST /v1/ops/artifact-reports/:id/resolve { action, reason }. The report
+ * must still be open (else 409) and its artifact live and personal now (else
+ * 404): an owner who joined an organization since is that organization's to
+ * judge, never the operator's.
+ */
 export async function resolveReportHandler(ctx: PublicContext): Promise<Response> {
   await requireReviewer(ctx);
   const id = ctx.params[0] ?? "";
   if (!REPORT_ID.test(id)) throw notFound();
   const body = strictObject(await readJson(ctx.request), ["action", "reason"], "body");
   if (body.action !== "dismiss" && body.action !== "takedown") throw badRequest("body.action: invalid");
-  const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 500) : "";
+  const reason = resolveReason(body.reason);
   if (body.action === "takedown" && reason === "") throw badRequest("body.reason: required for a takedown");
-  const db = ctx.env.DB;
+  const db = primary(ctx.env);
   const report = await db
     .prepare("SELECT id, artifact_id, status FROM artifact_reports WHERE id = ?1 AND org_id IS NULL")
     .bind(id)
     .first<{ id: string; artifact_id: string; status: string }>();
   if (!report) throw notFound();
+  const loaded = await loadGoverned(db, report.artifact_id);
+  if (!loaded || loaded.governingOrg !== null) throw notFound();
+  if (report.status !== "open") throw new HttpError(409, "report_resolved");
   const at = iso(ctx.now);
   if (body.action === "dismiss") {
-    await db.prepare("UPDATE artifact_reports SET status = 'dismissed', resolved_by = 'ops', resolved_at = ?2 WHERE id = ?1 AND status = 'open'").bind(id, at).run();
+    const dismissed = await db
+      .prepare("UPDATE artifact_reports SET status = 'dismissed', resolved_by = 'ops', resolved_at = ?2 WHERE id = ?1 AND status = 'open' AND org_id IS NULL")
+      .bind(id, at)
+      .run();
+    if (dismissed.meta.changes === 0) throw new HttpError(409, "report_resolved");
     return json(200, { status: "dismissed" });
   }
-  const loaded = await loadGoverned(primary(ctx.env), report.artifact_id);
-  const took = loaded ? await takedownArtifact(ctx.env, loaded, { personId: null, label: "ops" }, reason, ctx.now, { report_id: id }) : false;
+  const took = await takedownArtifact(ctx.env, loaded, { personId: null, label: "ops" }, reason, ctx.now, { report_id: id });
   await db
-    .prepare("UPDATE artifact_reports SET status = 'actioned', resolved_by = 'ops', resolved_at = ?2 WHERE artifact_id = ?1 AND status = 'open'")
+    .prepare("UPDATE artifact_reports SET status = 'actioned', resolved_by = 'ops', resolved_at = ?2 WHERE artifact_id = ?1 AND status = 'open' AND org_id IS NULL")
     .bind(report.artifact_id, at)
     .run();
   return json(200, { status: "actioned", taken_down: took });

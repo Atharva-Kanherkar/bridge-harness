@@ -163,10 +163,43 @@ describe("triage", () => {
     const again = await publish(alice, art);
     expect(again.status).toBe(403);
     expect(again.body.error).toBe("takedown_active");
-    // A second takedown changes nothing.
+    // The second report was actioned with the first: resolving it again is a 409 and changes nothing.
     const repeat = await ops(`/v1/ops/artifact-reports/${second}/resolve`, { method: "POST", body: { action: "takedown", reason: "again" } });
-    expect(await repeat.json()).toEqual({ status: "actioned", taken_down: false });
+    expect(repeat.status).toBe(409);
+    expect(await repeat.json()).toMatchObject({ error: "report_resolved" });
     expect(await count("audit_events", "action = 'artifact.takedown' AND target_id = ?", art)).toBe(1);
+  });
+
+  it("refuses resolved reports, org-governed and deleted artifacts, and bad reasons", async () => {
+    const alice = await fixture.person("alice");
+    const art = await sharedPage(alice);
+    const dismissed = await fileReport(art);
+    expect((await ops(`/v1/ops/artifact-reports/${dismissed}/resolve`, { method: "POST", body: { action: "dismiss" } })).status).toBe(200);
+    expect((await ops(`/v1/ops/artifact-reports/${dismissed}/resolve`, { method: "POST", body: { action: "dismiss" } })).status).toBe(409);
+    expect((await ops(`/v1/ops/artifact-reports/${dismissed}/resolve`, { method: "POST", body: { action: "takedown", reason: "x" } })).status).toBe(409);
+    expect(await count("artifacts", "id = ? AND takedown_at IS NULL", art)).toBe(1);
+    const open = await fileReport(art);
+    for (const reason of [42, "x".repeat(501), "fine\u001b[2Jnot"]) {
+      expect((await ops(`/v1/ops/artifact-reports/${open}/resolve`, { method: "POST", body: { action: "takedown", reason } })).status).toBe(400);
+    }
+    // The owner joined an organization: its open reports there are the organization's, and ops cannot touch them.
+    const orgOpen = await fileReport(art, null, "malware");
+    const org = await fixture.organization();
+    await env.DB.prepare("UPDATE owners SET org_id = ?2 WHERE id = ?1").bind(alice.ownerId, org.id).run();
+    const sibling = await fileReport(art, org.id);
+    expect((await ops(`/v1/ops/artifact-reports/${orgOpen}/resolve`, { method: "POST", body: { action: "takedown", reason: "x" } })).status).toBe(404);
+    expect(await count("artifacts", "id = ? AND takedown_at IS NULL", art)).toBe(1);
+    expect(await count("artifact_reports", "id = ? AND status = 'open'", sibling)).toBe(1);
+    await env.DB.prepare("UPDATE owners SET org_id = NULL WHERE id = ?1").bind(alice.ownerId).run();
+    await env.DB.prepare("UPDATE artifacts SET deleted_at = ?2 WHERE id = ?1").bind(art, now()).run();
+    expect((await ops(`/v1/ops/artifact-reports/${open}/resolve`, { method: "POST", body: { action: "takedown", reason: "x" } })).status).toBe(404);
+  });
+
+  it("accepts a secret with a trailing newline, and never a padded short one", async () => {
+    (env as { ABUSE_REVIEWER_SECRET?: string }).ABUSE_REVIEWER_SECRET = `${SECRET}\n`;
+    expect((await ops("/v1/ops/artifact-reports")).status).toBe(200);
+    (env as { ABUSE_REVIEWER_SECRET?: string }).ABUSE_REVIEWER_SECRET = `short${" ".repeat(40)}`;
+    expect((await ops("/v1/ops/artifact-reports", { secret: "short" })).status).toBe(404);
   });
 
   it("purges the page's tags, and a delete then a new artifact on the same page stays down", async () => {
