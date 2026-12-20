@@ -21,7 +21,8 @@ concurrency:
 jobs:
   frontend:
     name: Frontend
-    runs-on: ubuntu-latest
+    # Playwright 1.59 ships a Chromium headless shell for Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -43,6 +44,12 @@ jobs:
 
       - name: Lint ratchet (oxlint, design system and correctness)
         run: bun run lint
+
+      - name: Design gallery (coverage, geometry, themes and interactions)
+        timeout-minutes: 10
+        run: |
+          bunx playwright install --with-deps chromium --only-shell
+          bun run test:design
 
       - name: Web tests (vitest)
         run: bunx vitest run
@@ -180,6 +187,10 @@ jobs:
         with:
           bun-version: 1.3.13
       - run: bun install --frozen-lockfile
+
+      # The real-helper test would otherwise pick up Tauri's executable stub.
+      - name: Build the voice helper for macOS tests
+        run: bun run prepare:voice-helper
 
       # tauri::generate_context! reads frontendDist ("../dist") at compile
       # time; only tests run here, so an empty directory is enough.
