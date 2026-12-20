@@ -638,6 +638,15 @@ fn copy_tree(from: &Path, to: &Path, depth: usize) -> Result<(), BridgeError> {
 }
 
 /// Remove whatever is at `path`, without following a symlink.
+/// Remove a temporary or rollback folder on a path where the change already
+/// failed or finished. A leftover is a hidden folder and harmless, so a
+/// failure is only logged.
+fn tidy(path: &Path) {
+    if let Err(error) = remove_any(path) {
+        eprintln!("bridge: could not remove {}: {error}", path.display());
+    }
+}
+
 fn remove_any(path: &Path) -> std::io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_dir() => fs::remove_dir_all(path),
@@ -671,7 +680,9 @@ fn swap_in(staging: &Path, destination: &Path, aside: Option<&Path>) -> Result<(
     if let Some(aside) = aside {
         fs::rename(destination, aside)?;
         if let Err(error) = fs::rename(staging, destination) {
-            let _ = fs::rename(aside, destination);
+            if let Err(restore) = fs::rename(aside, destination) {
+                eprintln!("bridge: could not put {} back: {restore}", destination.display());
+            }
             return Err(error.into());
         }
         return Ok(());
@@ -700,12 +711,12 @@ fn install(skill: &CloudSkill, provider: SkillProvider, home: &Path, store: &Pat
     fs::create_dir_all(&root)?;
     let staging = temporary(&root, &skill.slug, "new");
     if let Err(error) = write_tree(&staging, &skill.files) {
-        let _ = remove_any(&staging);
+        tidy(&staging);
         return Err(error);
     }
     let aside = there.is_some().then(|| temporary(&root, &skill.slug, "old"));
     if let Err(error) = swap_in(&staging, &destination, aside.as_deref()) {
-        let _ = remove_any(&staging);
+        tidy(&staging);
         return Err(error);
     }
     let rollback = rollback_copy(store, provider, &skill.slug);
@@ -718,12 +729,12 @@ fn install(skill: &CloudSkill, provider: SkillProvider, home: &Path, store: &Pat
         // The same revision again: the earlier rollback copy still stands.
         (Some(shared), aside) => {
             if let Some(aside) = aside {
-                let _ = remove_any(aside);
+                tidy(aside);
             }
             shared.previous
         }
         (None, _) => {
-            let _ = remove_any(&rollback);
+            tidy(&rollback);
             None
         }
     };
@@ -767,13 +778,13 @@ fn rollback(id: &str, provider: SkillProvider, home: &Path, store: &Path) -> Res
     let destination = root.join(&slug);
     let staging = temporary(&root, &slug, "new");
     if let Err(error) = copy_tree(&backup, &staging, 0) {
-        let _ = remove_any(&staging);
+        tidy(&staging);
         return Err(error);
     }
     let there = fs::symlink_metadata(&destination).is_ok_and(|metadata| metadata.file_type().is_dir());
     let aside = there.then(|| temporary(&root, &slug, "old"));
     if let Err(error) = swap_in(&staging, &destination, aside.as_deref()) {
-        let _ = remove_any(&staging);
+        tidy(&staging);
         return Err(error);
     }
     match &aside {
