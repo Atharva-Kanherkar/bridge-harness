@@ -168,12 +168,25 @@ describe("submitting", () => {
     expect(await reports(seeded.artifactId)).toHaveLength(0);
   });
 
-  it("takes Cloudflare's test hostname only with a test secret", async () => {
+  it("takes Cloudflare's own test answer only with a test secret", async () => {
     const seeded = await seedArtifact();
-    (env as { TURNSTILE_SECRET_KEY?: string }).TURNSTILE_SECRET_KEY = `1x${"0".repeat(33)}AA`;
-    answer = () => new Response(JSON.stringify({ success: true, action: "report", hostname: "example.com" }), { headers: { "content-type": "application/json" } });
+    // Cloudflare's documented test answer: example.com and no action.
+    answer = json({ success: true, challenge_ts: "2022-02-28T15:14:30.096Z", hostname: "example.com", "error-codes": [] });
+    expect((await report(seeded.token, good)).status).toBe(403);
+    (env as { TURNSTILE_SECRET_KEY?: string }).TURNSTILE_SECRET_KEY = "1x0000000000000000000000000000000AA";
     expect((await report(seeded.token, good)).status).toBe(202);
     expect(await reports(seeded.artifactId)).toHaveLength(1);
+    answer = json({ success: true, hostname: "example.com", action: "login" });
+    expect((await report(seeded.token, good, { ip: "203.0.113.9" })).status).toBe(403);
+  });
+
+  it("answers 503 for a null body and for Cloudflare's 429", async () => {
+    const seeded = await seedArtifact();
+    answer = json(null);
+    expect((await report(seeded.token, good)).status).toBe(503);
+    answer = json({ "error-codes": ["rate-limited"] }, 429);
+    expect((await report(seeded.token, good, { ip: "203.0.113.5" })).status).toBe(503);
+    expect(await reports(seeded.artifactId)).toHaveLength(0);
   });
 
   it("answers 429 when the per-IP report limit refuses", async () => {

@@ -97,15 +97,20 @@ function parse(value: unknown): ReportInput | null {
 /** The action the widget renders with and siteverify must answer, so a token minted for another form is refused. */
 export const TURNSTILE_ACTION = "report";
 const SITEVERIFY_TIMEOUT_MS = 5_000;
-/** Cloudflare's documented test secrets (always pass, always fail, spent), whose answers carry `example.com`. */
-const TEST_SECRET = /^[123]x0{33}AA$/;
+/**
+ * Cloudflare's documented test secrets (always pass, always fail, spent):
+ * `[123]x`, 31 zeros, `AA`. Their answers carry `example.com` and no action.
+ */
+export const TEST_SECRET = /^[123]x0{31}AA$/;
 
 type Verdict = "pass" | "fail" | "unavailable";
 
 /**
- * Siteverify, with a timeout. A network error or a 5xx is Cloudflare's
- * outage, not the reader's failure, so it answers `unavailable`. A pass
- * must carry this form's action and this Worker's hostname.
+ * Siteverify, with a timeout. A network error, a 429, a 5xx or a body that
+ * is not an object is Cloudflare's trouble, not the reader's failure, so it
+ * answers `unavailable`. A pass must carry this form's action and this
+ * Worker's hostname; with a test secret, Cloudflare's fixed test answer
+ * (`example.com`, no action) passes instead.
  */
 async function turnstileVerdict(secret: string, token: string, ip: string | null, hostname: string): Promise<Verdict> {
   const form = new FormData();
@@ -113,17 +118,19 @@ async function turnstileVerdict(secret: string, token: string, ip: string | null
   form.set("response", token);
   if (ip) form.set("remoteip", ip);
   let response: Response;
-  let body: { success?: unknown; action?: unknown; hostname?: unknown };
+  let parsed: unknown;
   try {
     response = await fetch(SITEVERIFY, { method: "POST", body: form, signal: AbortSignal.timeout(SITEVERIFY_TIMEOUT_MS) });
-    if (response.status >= 500) return "unavailable";
-    body = (await response.json()) as typeof body;
+    if (response.status === 429 || response.status >= 500) return "unavailable";
+    parsed = await response.json();
   } catch {
     return "unavailable";
   }
-  if (!response.ok || body.success !== true || body.action !== TURNSTILE_ACTION) return "fail";
-  const hostOk = body.hostname === hostname || (TEST_SECRET.test(secret) && body.hostname === "example.com");
-  return hostOk ? "pass" : "fail";
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return "unavailable";
+  const body = parsed as { success?: unknown; action?: unknown; hostname?: unknown };
+  if (!response.ok || body.success !== true) return "fail";
+  if (TEST_SECRET.test(secret) && body.hostname === "example.com" && (body.action === undefined || body.action === "")) return "pass";
+  return body.action === TURNSTILE_ACTION && body.hostname === hostname ? "pass" : "fail";
 }
 
 /**
