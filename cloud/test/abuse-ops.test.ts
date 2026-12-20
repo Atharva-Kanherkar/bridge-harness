@@ -6,7 +6,7 @@
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { sha256Hex } from "../src/bytes";
-import { callJson, count, FakeWorkOS, makeKey, type SignedIn, type SigningKey } from "./helpers";
+import { call, callJson, count, FakeWorkOS, makeKey, recordPurges, type SignedIn, type SigningKey } from "./helpers";
 import { now, orgFixture } from "./org-fixture";
 import { newPageId, Page, pushPage, wireUpdate } from "./pages-fixture";
 import { WorkosDirectoryFake } from "./workos-fake";
@@ -41,8 +41,7 @@ const ops = (path: string, init: { method?: string; body?: unknown; secret?: str
   );
 };
 
-async function sharedPage(who: SignedIn, ownerId = who.ownerId): Promise<string> {
-  const pageId = newPageId();
+async function sharedPage(who: SignedIn, ownerId = who.ownerId, pageId = newPageId()): Promise<string> {
   expect((await pushPage(who, pageId, ownerId, [await wireUpdate(new Page().type("# Plan"))])).status).toBe(200);
   const made = await callJson<{ artifact: { id: string } }>(`/v1/pages/${pageId}/artifact`, { method: "POST", token: who.token, device: who.device });
   expect(made.status).toBe(201);
@@ -131,5 +130,25 @@ describe("triage", () => {
     const repeat = await ops(`/v1/ops/artifact-reports/${second}/resolve`, { method: "POST", body: { action: "takedown", reason: "again" } });
     expect(await repeat.json()).toEqual({ status: "actioned", taken_down: false });
     expect(await count("audit_events", "action = 'artifact.takedown' AND target_id = ?", art)).toBe(1);
+  });
+
+  it("purges the page's tags, and a delete then a new artifact on the same page stays down", async () => {
+    const alice = await fixture.person("alice");
+    const pageId = newPageId();
+    const art = await sharedPage(alice, alice.ownerId, pageId);
+    const id = await fileReport(art);
+    const purges = recordPurges();
+    try {
+      const response = await ops(`/v1/ops/artifact-reports/${id}/resolve`, { method: "POST", body: { action: "takedown", reason: "Phishing" } });
+      expect(response.status).toBe(200);
+      expect(purges.tags.flat()).toContain(`a:${art}`);
+    } finally {
+      purges.stop();
+    }
+    const deleted = await call(`/v1/artifacts/${art}`, { method: "DELETE", token: alice.token, device: alice.device });
+    expect(deleted.status).toBeLessThan(300);
+    const remade = await callJson<{ error?: string }>(`/v1/pages/${pageId}/artifact`, { method: "POST", token: alice.token, device: alice.device });
+    expect(remade.status).toBe(403);
+    expect(remade.body.error).toBe("takedown_active");
   });
 });

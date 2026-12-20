@@ -1,7 +1,8 @@
 import { REPORT_ID } from "./artifact-ids";
 import { iso } from "./bytes";
 import type { PublicContext } from "./companion";
-import { getArtifact } from "./artifacts";
+import { loadGoverned } from "./artifacts";
+import { primary } from "./page-access";
 import { badRequest, json, notFound } from "./http";
 import { takedownArtifact } from "./takedown";
 import { readJson, strictObject } from "./validate";
@@ -64,8 +65,8 @@ export async function resolveReportHandler(ctx: PublicContext): Promise<Response
     await db.prepare("UPDATE artifact_reports SET status = 'dismissed', resolved_by = 'ops', resolved_at = ?2 WHERE id = ?1 AND status = 'open'").bind(id, at).run();
     return json(200, { status: "dismissed" });
   }
-  const artifact = await getArtifact(db, report.artifact_id);
-  const took = artifact ? await takedownArtifact(ctx.env, artifact, { personId: null, label: "ops" }, reason, ctx.now, { report_id: id }) : false;
+  const loaded = await loadGoverned(primary(ctx.env), report.artifact_id);
+  const took = loaded ? await takedownArtifact(ctx.env, loaded, { personId: null, label: "ops" }, reason, ctx.now, { report_id: id }) : false;
   await db
     .prepare("UPDATE artifact_reports SET status = 'actioned', resolved_by = 'ops', resolved_at = ?2 WHERE artifact_id = ?1 AND status = 'open'")
     .bind(report.artifact_id, at)
