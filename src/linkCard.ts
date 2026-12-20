@@ -12,30 +12,48 @@ const PAD = 88;
 const READING = '"Source Serif 4 Variable", Georgia, "Hiragino Mincho ProN", "Noto Serif CJK JP", serif';
 const SANS = '"Geist Variable", "Inter Variable", -apple-system, system-ui, sans-serif';
 
-/** `text` as at most `lines` lines no wider than `width`, the last cut with an ellipsis. */
+/**
+ * `text` as at most `lines` lines no wider than `width`, the last cut with an
+ * ellipsis. A word wider than a line (a Japanese title, a URL) breaks by code
+ * points, so no line overflows and no surrogate pair is split.
+ */
 export function wrapLines(measure: (text: string) => number, text: string, width: number, lines: number): string[] {
   const words = text.replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
   const out: string[] = [];
   let line = "";
-  for (let index = 0; index < words.length; index++) {
-    const word = words[index]!;
+  for (const word of words) {
     const next = line ? `${line} ${word}` : word;
-    if (measure(next) <= width || !line) {
+    if (measure(next) <= width) {
       line = next;
       continue;
     }
-    out.push(line);
-    line = word;
-    if (out.length === lines) return ellipsize(measure, out, width);
+    if (line) {
+      out.push(line);
+      if (out.length === lines) return ellipsize(measure, out, width);
+      line = "";
+    }
+    if (measure(word) <= width) {
+      line = word;
+      continue;
+    }
+    for (const char of Array.from(word)) {
+      if (line && measure(line + char) > width) {
+        out.push(line);
+        if (out.length === lines) return ellipsize(measure, out, width);
+        line = char;
+      } else {
+        line += char;
+      }
+    }
   }
   if (line) out.push(line);
   return out.length > lines ? ellipsize(measure, out.slice(0, lines), width) : out;
 }
 
 function ellipsize(measure: (text: string) => number, lines: string[], width: number): string[] {
-  let last = lines[lines.length - 1] ?? "";
-  while (last && measure(`${last}…`) > width) last = last.slice(0, -1).trimEnd();
-  return [...lines.slice(0, -1), `${last}…`];
+  const chars = Array.from(lines[lines.length - 1] ?? "");
+  while (chars.length > 0 && measure(`${chars.join("").trimEnd()}…`) > width) chars.pop();
+  return [...lines.slice(0, -1), `${chars.join("").trimEnd()}…`];
 }
 
 /** Draw the card; null where there is no canvas (tests, a locked-down webview). */

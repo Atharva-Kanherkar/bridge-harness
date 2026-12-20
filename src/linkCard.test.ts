@@ -28,6 +28,19 @@ describe("wrapLines", () => {
     expect(cut.every(line => measure(line) <= 70)).toBe(true);
     expect(wrapLines(measure, "  ", 80, 3)).toEqual([]);
   });
+
+  it("breaks a word wider than the line by code points and never splits a surrogate pair", () => {
+    const long = wrapLines(measure, "計画".repeat(100), 300, 3);
+    expect(long).toHaveLength(3);
+    expect(long.every(line => measure(line) <= 300)).toBe(true);
+    expect(long[2]?.endsWith("…")).toBe(true);
+    const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    const emoji = wrapLines(measure, "ab😀😀😀 cd ef", 60, 1);
+    expect(emoji).toHaveLength(1);
+    expect(measure(emoji[0]!)).toBeLessThanOrEqual(60);
+    expect(lone.test(emoji[0]!)).toBe(false);
+    expect(emoji[0]).toBe("ab😀…");
+  });
 });
 
 describe("drawLinkCard", () => {
