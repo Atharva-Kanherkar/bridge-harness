@@ -8,9 +8,16 @@ import {
   deriveShortTitle,
   findBridgeWorkspace,
   getRecordSessionIds,
+  isVideoCapture,
   rankSessionsForCapture,
   resolveDevCaptureWorkspace,
 } from "./formatters";
+import {
+  formatByteSize,
+  formatVideoDuration,
+  formatVideoTimestamp,
+  selectStoryboardTimestamps,
+} from "./videoCompose";
 import type { DevCaptureRecord, DevCaptureSessionSummary } from "./types";
 
 function sampleRecord(overrides: Partial<DevCaptureRecord> = {}): DevCaptureRecord {
@@ -173,6 +180,68 @@ describe("devCapture formatters", () => {
       "s-pinned-idle",
       "s-other-running",
     ]);
+  });
+
+  it("formats video recording prompts and GitHub drafts with duration and local video path", () => {
+    const videoRecord = sampleRecord({
+      kind: "video",
+      hasVideo: true,
+      hasAnnotated: true,
+      hasCrop: false,
+      element: null,
+      videoDurationSec: 12.4,
+      videoPath: "/Users/dev/Library/Application Support/dev.bridge.deck/dev-captures/cap-1/recording.mp4",
+      note: "Scroll jumps back to the top while streaming a long reply.",
+    });
+
+    expect(isVideoCapture(videoRecord)).toBe(true);
+    expect(isVideoCapture(sampleRecord())).toBe(false);
+
+    const prompt = buildDiscussPrompt(videoRecord);
+    expect(prompt).toContain("recorded a UI/UX issue");
+    expect(prompt).toContain("timestamped storyboard frames");
+    expect(prompt).toContain("Screen recording (0:12)");
+    expect(prompt).toContain("recording.mp4");
+    expect(prompt).not.toContain("Selected region");
+
+    const { body } = buildGithubIssueDraft(videoRecord, "1620");
+    const humansIdx = body.indexOf("## For humans");
+    const agentsIdx = body.indexOf("## For agents");
+    expect(humansIdx).toBeGreaterThanOrEqual(0);
+    expect(agentsIdx).toBeGreaterThan(humansIdx);
+    expect(body.slice(humansIdx + "## For humans".length, agentsIdx).trim().length).toBeGreaterThanOrEqual(40);
+    expect(body.slice(agentsIdx + "## For agents".length).trim().length).toBeGreaterThanOrEqual(40);
+    expect(body).toContain("Recorded (0:12)");
+    expect(body).toContain("recording.mp4");
+  });
+});
+
+describe("devCapture video helpers", () => {
+  it("formats durations, timestamps, and byte sizes cleanly", () => {
+    expect(formatVideoDuration(0)).toBe("0:00");
+    expect(formatVideoDuration(8.4)).toBe("0:08");
+    expect(formatVideoDuration(65.6)).toBe("1:06");
+    expect(formatVideoDuration(null)).toBe("0:00");
+
+    expect(formatVideoTimestamp(0)).toBe("0:00.0");
+    expect(formatVideoTimestamp(4.25)).toBe("0:04.3");
+    expect(formatVideoTimestamp(72.1)).toBe("1:12.1");
+
+    expect(formatByteSize(512)).toBe("512 B");
+    expect(formatByteSize(2048)).toBe("2.0 KB");
+    expect(formatByteSize(2.5 * 1024 * 1024)).toBe("2.5 MB");
+  });
+
+  it("picks 1 frame for tiny clips, 4 for short clips, and 6 for longer clips", () => {
+    expect(selectStoryboardTimestamps(0.2)).toEqual([0]);
+    const shortClip = selectStoryboardTimestamps(5);
+    expect(shortClip).toHaveLength(4);
+    expect(shortClip[0]).toBeGreaterThanOrEqual(0);
+    expect(shortClip[3]).toBeLessThanOrEqual(5);
+
+    const longClip = selectStoryboardTimestamps(15);
+    expect(longClip).toHaveLength(6);
+    expect(longClip[0]).toBeLessThan(longClip[5]);
   });
 });
 

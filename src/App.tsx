@@ -165,6 +165,7 @@ import { ContextRing } from "./components/ContextRing";
 import { ContextLensDialog } from "./components/ContextLensDialog";
 import { DevCaptureOverlay } from "./components/DevCaptureOverlay";
 import { DevCaptureInbox } from "./components/DevCaptureInbox";
+import { DevRecordingControls } from "./components/DevRecordingControls";
 import { getRecentDevErrors } from "./devCapture/errorBuffer";
 import { useDevCapture } from "./devCapture/useDevCapture";
 import { formatShortcut } from "./lib/platform";
@@ -4632,13 +4633,14 @@ function AppContent() {
   });
 
   const captureShortcut = formatShortcut({ meta: true, shift: true }, "B");
+  const recordShortcut = formatShortcut({ meta: true, shift: true }, "R");
   const railTrailing = (
     <div className="flex items-center gap-0.5">
       {devCapture.enabled && (
         <Button
           variant="ghost"
           size={devCapture.openCount > 0 ? "compact" : "icon-compact"}
-          tooltip={`Dev capture inbox (${captureShortcut} to capture)`}
+          tooltip={`Dev capture inbox (${captureShortcut} screenshot · ${recordShortcut} record)`}
           aria-label={devCapture.openCount > 0 ? `Dev capture inbox (${devCapture.openCount} open)` : "Dev capture inbox"}
           onClick={() => devCapture.setInboxOpen(true)}
         >
@@ -5576,6 +5578,17 @@ function AppContent() {
         onComplete={devCapture.completeCapture}
       />
     )}
+    {devCapture.enabled && (devCapture.recording || devCapture.pendingRecording) && (
+      <DevRecordingControls
+        recording={devCapture.recording}
+        recordingBusy={devCapture.recordingBusy}
+        pendingRecording={devCapture.pendingRecording}
+        onStop={devCapture.stopRecording}
+        onCancel={devCapture.cancelRecording}
+        onDiscardPending={devCapture.discardPendingRecording}
+        onCompletePending={devCapture.completeRecording}
+      />
+    )}
     {devCapture.enabled && (
       <DevCaptureInbox
         open={devCapture.inboxOpen}
@@ -5587,7 +5600,9 @@ function AppContent() {
         sessions={devCaptureSessions}
         activeSessionId={session?.id ?? null}
         bridgeRepoPath={devCapture.bridgeRepoPath}
+        recordingActive={!!devCapture.recording || !!devCapture.recordingBusy}
         onStartCapture={() => void devCapture.startCapture()}
+        onStartRecording={fullScreen => void devCapture.startRecording(fullScreen)}
         onDiscussNewChat={devCapture.discussInNewChat}
         onAttachToSession={devCapture.attachToSession}
         onLinkSession={devCapture.linkSession}
