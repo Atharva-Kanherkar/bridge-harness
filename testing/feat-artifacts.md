@@ -2277,6 +2277,61 @@ Staging: Cloudflare's always-pass and always-fail Turnstile test keys. A
 real report, a dedupe, a failed check, the triage script listing and taking
 the page down, and the public link answering 404 afterwards.
 
+### A12 part 3 review amendments (PR #1628 review, locked before the fixes)
+
+1. **A takedown ends shared access, and a page keeps it.** Grants stop
+   counting on a taken-down artifact, so live sockets of grantees close
+   `4403` on the takedown's recheck and new ones are refused; the owner's
+   own access to their notes stays. Creating an artifact on a page whose
+   artifact (live or deleted) was taken down answers 403 `takedown_active`.
+   The takedown reads and writes the primary and logs the governing org.
+   Tests: a grantee's socket closes `4403` and cannot reconnect, the owner's
+   stays; delete then create on the same page is refused; the purge sees the
+   artifact's tags.
+2. **The ops list follows the governing org and pages.** A report counts as
+   personal only when `coalesce(owner org, artifact org)` is null, on a live
+   artifact, read on the primary. Unknown query keys answer 400. The list
+   takes `before=<created_at>|<id>` and `artifact=<id>` and answers
+   `next_before` when more exist. Tests: a report whose owner joined an org
+   drops out; 201 reports page in two; `artifact=` filters.
+3. **Resolving checks the report and the org.** The report must be open (else
+   409 `report_resolved`), its artifact live and personal now (else 404), and
+   the open-report update is scoped to `org_id IS NULL`. A reason that is not
+   a string, over 500 characters, or holds control characters answers 400. The
+   reviewer secret is trimmed before its length check. Tests: each refusal.
+4. **The ops routes stay hidden on a wrong method.** A wrong method on an ops
+   path answers the plain 404, not 405 with `Allow`. Test: both routes.
+5. **`RL_REPORT` runs first.** Before Turnstile and before the link opens,
+   keyed by IP and a hash of the token, so every token, live or not, meets
+   the same limit and siteverify is never called past it. Test: an unknown
+   token gets the same 429, and siteverify is not called.
+6. **The body is read capped.** `readJson` with 8 KiB, whatever the headers
+   say. Test: a chunked body over the cap answers 413.
+7. **The reporter hash uses the rate-limit IP key** (an IPv6 /64), a trimmed
+   key and a `report-ip:v1:` prefix. Test: two addresses in one /64 dedupe.
+8. **Siteverify times out, binds action and hostname, and an outage is 503.**
+   The widget and siteverify both use action `report`; the answer's hostname
+   must be the pages host (Cloudflare's test hostname is allowed only with
+   the test secret). Network errors and 5xx answer 503
+   `turnstile_unavailable`. Tests: wrong action, wrong hostname, 500, throw.
+9. **The report page is `no-store, no-transform`, and hands out the site key
+   only when reports can be taken** (the secret and a hash key are set).
+   Test: no secret means no site key.
+10. **The widget recovers and cleans up.** Error and timeout callbacks show a
+    retry, the script loads once, the widget is removed on unmount. Test.
+11. **One submit at a time, and refusals read the error code.** A second
+    submit while one is in flight sends nothing; only `turnstile_failed`
+    reads as the bot check; the button shows loading and errors are alerts.
+    Test.
+12. **No control characters reach the operator's terminal.** The pages
+    Worker strips them from `detail` on the way in, and the triage script
+    strips them from every field it prints. Test: an escape sequence is gone
+    on both sides.
+13. **The triage script parses strictly.** A flag's value may not be another
+    flag, unknown flags, missing values, `--a=b` and extra arguments print the
+    usage; it runs from a path with spaces; it refuses plain `http://` except
+    for localhost. Tests: each case.
+
 ## A13: browser editing (#1469)
 
 - A signed-in editor without Bridge edits in Chrome and Safari alongside a
