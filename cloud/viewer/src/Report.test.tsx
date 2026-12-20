@@ -11,6 +11,7 @@ import { pageOf } from "./Report";
 let host: HTMLDivElement;
 let root: Root;
 let rendered: { sitekey: string; action: string } | null;
+let latest: { "error-callback": () => void; "timeout-callback": () => void } | null = null;
 beforeEach(() => {
   host = document.createElement("div");
   document.body.append(host);
@@ -20,10 +21,12 @@ beforeEach(() => {
   window.turnstile = {
     render: (_box, options) => {
       rendered = { sitekey: options.sitekey, action: options.action };
+      latest = options;
       options.callback("turnstile-ok");
       return "w1";
     },
     reset: vi.fn(),
+    remove: vi.fn(),
   };
 });
 afterEach(() => {
@@ -111,6 +114,36 @@ describe("report", () => {
     await settle();
     expect(host.textContent).toContain("The bot check didn't pass");
     expect(window.turnstile?.reset).toHaveBeenCalledWith("w1");
+  });
+
+  it("offers a retry when the check errors or times out, and removes the widget on unmount", async () => {
+    await act(async () => root.render(<App boot={{ mode: "report", title: "Plan", siteKey: "site-key" }} />));
+    await settle();
+    await pick("Something else");
+    const send = () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Send report") as HTMLButtonElement;
+    for (const callback of ["error-callback", "timeout-callback"] as const) {
+      await act(async () => latest?.[callback]());
+      expect(host.textContent).toContain("The bot check stopped.");
+      expect(send().disabled).toBe(true);
+      const retry = [...host.querySelectorAll("button")].find((button) => button.textContent === "Try the check again");
+      await act(async () => retry?.click());
+      expect(window.turnstile?.reset).toHaveBeenCalledWith("w1");
+      expect(host.textContent).not.toContain("The bot check stopped.");
+    }
+    const remove = window.turnstile?.remove;
+    act(() => root.unmount());
+    expect(remove).toHaveBeenCalledWith("w1");
+    root = createRoot(host);
+  });
+
+  it("adds the Turnstile script once while it loads", async () => {
+    delete window.turnstile;
+    document.head.innerHTML = "";
+    await act(async () => root.render(<App boot={{ mode: "report", title: "Plan", siteKey: "site-key" }} />));
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(<App boot={{ mode: "report", title: "Plan", siteKey: "site-key" }} />));
+    expect(document.head.querySelectorAll('script[src*="challenges.cloudflare.com"]')).toHaveLength(1);
   });
 
   it("says reporting is unavailable without a site key", async () => {

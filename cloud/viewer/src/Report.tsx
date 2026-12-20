@@ -20,9 +20,20 @@ export const REASONS = [
 const DETAIL_MAX = 1_000;
 const TURNSTILE_SCRIPT = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 
+interface TurnstileOptions {
+  sitekey: string;
+  action: string;
+  theme: "auto";
+  callback: (token: string) => void;
+  "expired-callback": () => void;
+  "error-callback": () => void;
+  "timeout-callback": () => void;
+}
+
 interface Turnstile {
-  render(container: HTMLElement, options: { sitekey: string; action: string; theme: "auto"; callback: (token: string) => void; "expired-callback": () => void }): string;
+  render(container: HTMLElement, options: TurnstileOptions): string;
   reset(id?: string): void;
+  remove(id: string): void;
 }
 
 declare global {
@@ -31,16 +42,26 @@ declare global {
   }
 }
 
+let loading: Promise<Turnstile> | null = null;
+
+/** Load `api.js` once; a failed load is forgotten, so the next mount tries again. */
 function loadTurnstile(): Promise<Turnstile> {
   if (window.turnstile) return Promise.resolve(window.turnstile);
-  return new Promise((resolve, reject) => {
+  loading ??= new Promise<Turnstile>((resolve, reject) => {
     const script = document.createElement("script");
     script.src = TURNSTILE_SCRIPT;
     script.async = true;
     script.addEventListener("load", () => (window.turnstile ? resolve(window.turnstile) : reject(new Error("turnstile"))));
-    script.addEventListener("error", () => reject(new Error("turnstile")));
+    script.addEventListener("error", () => {
+      script.remove();
+      reject(new Error("turnstile"));
+    });
     document.head.append(script);
+  }).catch((error: unknown) => {
+    loading = null;
+    throw error;
   });
+  return loading;
 }
 
 type Sent = "idle" | "sending" | "sent" | "failed" | "busy" | "check";
@@ -55,7 +76,7 @@ export function Report({ title, siteKey }: { title: string; siteKey: string | nu
   const [detail, setDetail] = useState("");
   const [token, setToken] = useState<string | null>(null);
   const [sent, setSent] = useState<Sent>("idle");
-  const [widget, setWidget] = useState<"loading" | "ready" | "failed">("loading");
+  const [widget, setWidget] = useState<"loading" | "ready" | "failed" | "stuck">("loading");
   const box = useRef<HTMLDivElement>(null);
   const id = useRef<string | null>(null);
   useEffect(() => {
@@ -65,7 +86,23 @@ export function Report({ title, siteKey }: { title: string; siteKey: string | nu
       try {
         const turnstile = await loadTurnstile();
         if (!live || !box.current || id.current) return;
-        id.current = turnstile.render(box.current, { sitekey: siteKey, action: "report", theme: "auto", callback: setToken, "expired-callback": () => setToken(null) });
+        // An error or a timeout leaves no token; say so and offer a retry rather than a Send button that never wakes.
+        const stuck = () => {
+          setToken(null);
+          setWidget("stuck");
+        };
+        id.current = turnstile.render(box.current, {
+          sitekey: siteKey,
+          action: "report",
+          theme: "auto",
+          callback: (value) => {
+            setToken(value);
+            setWidget("ready");
+          },
+          "expired-callback": () => setToken(null),
+          "error-callback": stuck,
+          "timeout-callback": stuck,
+        });
         setWidget("ready");
       } catch {
         if (live) setWidget("failed");
@@ -74,8 +111,14 @@ export function Report({ title, siteKey }: { title: string; siteKey: string | nu
     void mount();
     return () => {
       live = false;
+      if (id.current) window.turnstile?.remove(id.current);
+      id.current = null;
     };
   }, [siteKey]);
+  const retryCheck = () => {
+    if (window.turnstile && id.current) window.turnstile.reset(id.current);
+    setWidget("ready");
+  };
   const back = pageOf(window.location.pathname);
   if (!siteKey) {
     return (
@@ -143,6 +186,14 @@ export function Report({ title, siteKey }: { title: string; siteKey: string | nu
         </label>
         <div ref={box} aria-label="Bot check" className="min-h-16" />
         {widget === "failed" && <p className="text-ui text-destructive">The bot check didn't load. Turn off blockers for this page and reload.</p>}
+        {widget === "stuck" && (
+          <div className="flex items-center gap-3">
+            <p className="text-ui text-destructive">The bot check stopped.</p>
+            <Button type="button" variant="outline" size="compact" onClick={retryCheck}>
+              Try the check again
+            </Button>
+          </div>
+        )}
         {sent === "check" && <p className="text-ui text-destructive">The bot check didn't pass. Try it again.</p>}
         {sent === "busy" && <p className="text-ui text-destructive">Too many reports from here. Wait a minute and try again.</p>}
         {sent === "failed" && <p className="text-ui text-destructive">Couldn't send the report. Try again.</p>}
