@@ -165,10 +165,11 @@ export async function subjectsByEmail(db: D1Database, key: IngestKey, emails: It
  * One `session.started` per session these events name, at the earliest of
  * them, as the Mac's importer sends for sessions outside Bridge: exporters
  * send no start, and without one a session never counts as a session. The id
- * comes from the key, the subject and the session alone, so the first request
- * that names a session stores its start and every later one is a duplicate.
+ * comes from the subject and the session alone, not the key, so the first
+ * request that names a session stores its start and every later one is a
+ * duplicate, even one sent with a replacement key or a second key.
  */
-export async function sessionStarts(keyId: string, subject: Subject, events: TelemetryEvent[]): Promise<TelemetryEvent[]> {
+export async function sessionStarts(subject: Subject, events: TelemetryEvent[]): Promise<TelemetryEvent[]> {
   const first = new Map<string, TelemetryEvent>();
   for (const event of events) {
     if (event.session_id === undefined || event.kind === "session.started") continue;
@@ -178,7 +179,7 @@ export async function sessionStarts(keyId: string, subject: Subject, events: Tel
   return Promise.all(
     [...first].map(async ([session, event]) => {
       const start: TelemetryEvent = {
-        event_id: await uuidOf(["session.started", keyId, subject.personId, session]),
+        event_id: await uuidOf(["session.started", subject.personId, session]),
         kind: "session.started",
         at: event.at,
         session_id: session,
@@ -257,7 +258,7 @@ export async function otlpLogsHandler(ctx: PublicContext): Promise<Response> {
   for (const { subject, events } of groups.values()) {
     pieces.push({ subject, events, counted: true });
     // Starts go after the events and are not counted: the key counts the records it was sent.
-    pieces.push({ subject, events: await sessionStarts(key.id, subject, events), counted: false });
+    pieces.push({ subject, events: await sessionStarts(subject, events), counted: false });
   }
   let accepted = 0;
   const store = ctx.env.ORG_TELEMETRY.get(ctx.env.ORG_TELEMETRY.idFromName(key.orgId));

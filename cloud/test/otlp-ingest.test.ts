@@ -501,6 +501,19 @@ describe("POST /v1/otlp/v1/logs", () => {
     const response = await sendJson(box.token, claude([API_REQUEST]));
     expect(await response.json()).toEqual({ partialSuccess: { rejectedLogRecords: 1, errorMessage: "not stored: 1 unmatched" } });
   });
+
+  it("counts a session once when a second key or a replacement key names it", async () => {
+    const org = await organization();
+    await setLevel(org, 2);
+    const first = await newKey(org, { label: "Web CI", identity: "ci:acme/web" });
+    const second = await newKey(org, { label: "Web CI 2", identity: "ci:acme/web" });
+    const turn = (tokens: bigint, minutes: number) =>
+      claude([{ name: "api_request", attributes: { "session.id": "s-1", model: "claude-haiku-4-5", input_tokens: tokens } }], {}, minutes);
+    expect((await sendJson(first.token, turn(5n, 6))).status).toBe(200);
+    expect((await sendJson(second.token, turn(6n, 3))).status).toBe(200);
+    expect(await rows(org.id, "SELECT COUNT(*) AS n FROM events WHERE kind = 'session.started'")).toEqual([{ n: 1 }]);
+    expect(await rows(org.id, "SELECT TOTAL(sessions) AS sessions, TOTAL(turns) AS turns FROM rollup_daily")).toEqual([{ sessions: 1, turns: 2 }]);
+  });
 });
 
 describe("the rollups", () => {
@@ -525,7 +538,7 @@ describe("the rollups", () => {
     });
     // The importer sends a start for each session it finds, as OTLP ingest makes one.
     const subject = { personId: org.admin.sub, teamIds: [], level: 4 as const, repositories: null };
-    const starts = await sessionStarts("device", subject, events as TelemetryEvent[]);
+    const starts = await sessionStarts(subject, events as TelemetryEvent[]);
     expect(starts.length).toBe(2);
     events.push(...starts.map((start) => ({ ...start, origin: "import" as const, event_id: crypto.randomUUID() })));
     const device = await callJson("/v1/telemetry:ingest", {
