@@ -9,7 +9,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { ipKey, RATE_LIMITS } from "../src/rate-limit";
 import CLOUD_CONFIG from "../wrangler.jsonc?raw";
 import PAGES_CONFIG from "../pages/wrangler.jsonc?raw";
-import { call, FakeWorkOS, makeKey, type SigningKey } from "./helpers";
+import { call, callJson, FakeWorkOS, makeKey, type SigningKey } from "./helpers";
 import { orgFixture } from "./org-fixture";
 import { newPageId, Page, pushPage, wireUpdate } from "./pages-fixture";
 
@@ -63,6 +63,15 @@ const WORKERS = [
 const at = (ip: string) => ipKey(new Request("https://x.test", { headers: { "cf-connecting-ip": ip } }));
 const refuse = (binding: RateLimit | undefined) => vi.spyOn(binding as RateLimit, "limit").mockResolvedValue({ success: false });
 
+/** A published-to artifact `who` owns. */
+async function artifactOf(who: Awaited<ReturnType<typeof fixture.person>>): Promise<string> {
+  const pageId = newPageId();
+  expect((await pushPage(who, pageId, who.ownerId, [await wireUpdate(new Page().type("# Plan"))])).status).toBe(200);
+  const made = await callJson<{ artifact: { id: string } }>(`/v1/pages/${pageId}/artifact`, { method: "POST", token: who.token, device: who.device });
+  expect(made.status).toBe(201);
+  return made.body.artifact.id;
+}
+
 async function expectLimited(response: Response) {
   expect(response.status).toBe(429);
   expect(response.headers.get("retry-after")).toBe("60");
@@ -106,10 +115,14 @@ describe("keys", () => {
 });
 
 describe("routes", () => {
-  it("limits a publish per artifact before the handler runs", async () => {
+  it("limits a publish per artifact, only after the caller may publish there", async () => {
     const alice = await fixture.person("alice");
+    const id = await artifactOf(alice);
     const spy = refuse(env.RL_PUBLISH);
-    const id = "art_" + "a".repeat(24);
+    // A stranger who knows the id gets 404 and never spends its budget.
+    const bob = await fixture.person("bob");
+    expect((await call(`/v1/artifacts/${id}/versions/${"0".repeat(64)}`, { method: "PUT", token: bob.token, device: bob.device, body: {} })).status).toBe(404);
+    expect(spy).not.toHaveBeenCalled();
     await expectLimited(await call(`/v1/artifacts/${id}/versions/${"0".repeat(64)}`, { method: "PUT", token: alice.token, device: alice.device, body: {} }));
     expect(spy).toHaveBeenCalledWith({ key: `art:${id}` });
   });
@@ -143,8 +156,8 @@ describe("routes", () => {
 
   it("lets calls through under the limit", async () => {
     const alice = await fixture.person("alice");
+    const id = await artifactOf(alice);
     const spy = vi.spyOn(env.RL_PUBLISH as RateLimit, "limit");
-    const id = "art_" + "d".repeat(24);
     const response = await call(`/v1/artifacts/${id}/versions/${"0".repeat(64)}`, { method: "PUT", token: alice.token, device: alice.device, body: {} });
     expect(response.status).not.toBe(429);
     expect(spy).toHaveBeenCalledOnce();

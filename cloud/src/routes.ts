@@ -213,7 +213,7 @@ export interface Route {
   /** A page token (A6) may call it, for its own page, instead of a WorkOS token. */
   pageToken?: true;
   /** An edge rate limit, keyed by the signed-in person or the artifact in the path (A12). */
-  limit?: { name: "RL_PUBLISH" | "RL_INVITE" | "RL_TOKEN_MINT"; key: "person" | "artifact" };
+  limit?: { name: "RL_INVITE" | "RL_TOKEN_MINT"; key: "person" };
   handle: (ctx: Context) => Promise<Response>;
 }
 
@@ -1467,7 +1467,6 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/artifacts\/([^/]+)\/versions\/([^/]+)$/,
     name: "/v1/artifacts/:artifact_id/versions/:hash",
     device: "registered",
-    limit: { name: "RL_PUBLISH", key: "artifact" },
     handle: putVersionHandler,
   },
   {

@@ -37,8 +37,9 @@ function match(method: string, pathname: string): Match {
 /** The route's edge rate limit, after the caller is known (A12). */
 async function limitRoute(route: Route, ctx: Context): Promise<void> {
   if (!route.limit) return;
-  const key = route.limit.key === "person" ? `person:${ctx.caller.personId}` : `art:${(ctx.params[0] ?? "").slice(0, 64)}`;
-  await rateLimit(ctx.env[route.limit.name], route.limit.name, key);
+  // Route-table limits key only on the caller; a limit on a resource the
+  // caller names runs in its handler, after access is checked.
+  await rateLimit(ctx.env[route.limit.name], route.limit.name, `person:${ctx.caller.personId}`);
 }
 
 /**
