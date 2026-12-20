@@ -190,6 +190,18 @@ describe("JSON", () => {
     }
   });
 
+  it("answers 400 for an integer wider than 64 bits, as a JSON number or a string", () => {
+    const withInt = (intValue: unknown) => ({ resourceLogs: [{ scopeLogs: [{ logRecords: [{ attributes: [attribute("n", { intValue })] }] }] }] });
+    for (const wide of [1e308, 2 ** 64, -(2 ** 63) * 2, "18446744073709551616", "-9223372036854775809"]) {
+      expect(failure(() => decodeLogs(json(withInt(wide)), "json")), String(wide)).toBe("400 bad_request");
+    }
+    const timed = { resourceLogs: [{ scopeLogs: [{ logRecords: [{ timeUnixNano: 1e308 }] }] }] };
+    expect(failure(() => decodeLogs(json(timed), "json"))).toBe("400 bad_request");
+    // The widest that fit still decode: an unsigned 64-bit value wraps to the signed one protobuf would give.
+    expect(decodeLogs(json(withInt("18446744073709551615")), "json")[0]?.attributes.get("n")).toBe(-1n);
+    expect(decodeLogs(json(withInt(-(2 ** 63))), "json")[0]?.attributes.get("n")).toBe(-(2n ** 63n));
+  });
+
   it("takes the observed time when the record has none", () => {
     const request = { resourceLogs: [{ scopeLogs: [{ logRecords: [{ observedTimeUnixNano: "1766052000000000000" }] }] }] };
     expect(decodeLogs(json(request), "json")[0]?.timeUnixNano).toBe(1_766_052_000_000_000_000n);

@@ -384,12 +384,12 @@ function list(value: unknown): unknown[] {
 
 const INT = /^-?\d{1,20}$/;
 
+/** A 64-bit integer, signed or not, written as a JSON number or a decimal string; nothing wider. */
 function jsonInt(value: unknown): bigint {
-  if (typeof value === "number" && Number.isInteger(value)) return BigInt(value);
-  if (typeof value === "string" && INT.test(value)) {
-    const parsed = BigInt(value);
-    if (parsed >= -(2n ** 63n) && parsed < 2n ** 64n) return parsed;
-  }
+  let parsed: bigint | undefined;
+  if (typeof value === "number" && Number.isInteger(value)) parsed = BigInt(value);
+  else if (typeof value === "string" && INT.test(value)) parsed = BigInt(value);
+  if (parsed !== undefined && parsed >= -(2n ** 63n) && parsed < 2n ** 64n) return parsed;
   throw malformed();
 }
 
