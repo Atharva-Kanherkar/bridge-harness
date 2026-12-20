@@ -164,8 +164,9 @@ struct PushAnswer {
     results: Vec<PushResult>,
 }
 
-/// A refusal on a route outside sync's own (the paired-phone routes): the
-/// status and the API's stable error code, never its detail or a body.
+/// A refusal on a route outside sync's own (or an asset upload): the status,
+/// the API's stable error code, optional `Retry-After`, and for `quota_exceeded`,
+/// its structured quota numbers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Refusal {
     pub status: u16,
@@ -192,7 +193,7 @@ impl Refusal {
     /// A refusal from its status, `Retry-After` and JSON body. Only a stable
     /// error code and, for a quota, its resource and numbers are kept.
     pub fn from_body(status: u16, retry_after: Option<Duration>, body: Option<serde_json::Value>) -> Self {
-        let stable = |text: &str, max: usize| text.len() <= max && text.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_');
+        let stable = |text: &str, max: usize| !text.is_empty() && text.len() <= max && text.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_');
         let code = body
             .as_ref()
             .and_then(|body| body.get("error")?.as_str())
@@ -543,15 +544,30 @@ impl Client {
         Self::parse(self.send(self.http.get(url), token, device_id)?)
     }
 
-    pub fn asset_presign(&self, token: &str, device_id: &str, page_id: &str, sha256: &str, mime: &str, size: u64) -> Result<PresignAnswer, CallError> {
-        let url = format!("{}/v1/pages/{}/assets:presign", self.base, path_segment(page_id)?);
+    pub fn asset_presign(
+        &self,
+        token: &str,
+        device_id: &str,
+        page_id: &str,
+        sha256: &str,
+        mime: &str,
+        size: u64,
+    ) -> Result<Result<PresignAnswer, Refusal>, CallError> {
+        let path = format!("/v1/pages/{}/assets:presign", path_segment(page_id)?);
         let body = serde_json::json!({ "sha256": sha256, "mime": mime, "size_bytes": size });
-        Self::parse(self.send(self.http.post(url).json(&body), token, device_id)?)
+        match self.json_call(reqwest::Method::POST, &path, token, device_id, Some(&body))? {
+            Ok(value) => serde_json::from_value(value).map(Ok).map_err(|_| CallError::Malformed),
+            Err(refusal) => Ok(Err(refusal)),
+        }
     }
 
-    pub fn asset_commit(&self, token: &str, device_id: &str, page_id: &str, sha256: &str) -> Result<(), CallError> {
-        let url = format!("{}/v1/pages/{}/assets:commit", self.base, path_segment(page_id)?);
-        self.send(self.http.post(url).json(&serde_json::json!({ "sha256": sha256 })), token, device_id).map(drop)
+    pub fn asset_commit(&self, token: &str, device_id: &str, page_id: &str, sha256: &str) -> Result<Result<(), Refusal>, CallError> {
+        let path = format!("/v1/pages/{}/assets:commit", path_segment(page_id)?);
+        let body = serde_json::json!({ "sha256": sha256 });
+        match self.json_call(reqwest::Method::POST, &path, token, device_id, Some(&body))? {
+            Ok(_) => Ok(Ok(())),
+            Err(refusal) => Ok(Err(refusal)),
+        }
     }
 
     /// An image by its full SHA-256 or the 16-hex prefix a page names it by.

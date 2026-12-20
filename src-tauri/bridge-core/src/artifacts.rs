@@ -57,14 +57,24 @@ impl ArtifactError {
     }
 }
 
-/// Bytes in the largest unit that reads as at least one.
+/// Bytes in the largest unit that reads as at least one, promoting at rounded unit boundaries.
 pub(crate) fn size_text(bytes: u64) -> String {
-    for (unit, size) in [("GB", 1u64 << 30), ("MB", 1 << 20), ("KB", 1 << 10)] {
-        if bytes >= size {
-            return if bytes % size == 0 { format!("{} {unit}", bytes / size) } else { format!("{:.1} {unit}", bytes as f64 / size as f64) };
-        }
+    if bytes < 1024 {
+        return if bytes == 1 { "1 byte".to_owned() } else { format!("{bytes} bytes") };
     }
-    format!("{bytes} bytes")
+    let units = ["KB", "MB", "GB"];
+    let mut value = bytes as f64 / 1024.0;
+    let mut index = 0;
+    while index + 1 < units.len() && (value * 10.0).round() >= 10_240.0 {
+        value /= 1024.0;
+        index += 1;
+    }
+    let tenths = (value * 10.0).round() as u64;
+    if tenths.is_multiple_of(10) {
+        format!("{} {}", tenths / 10, units[index])
+    } else {
+        format!("{:.1} {}", tenths as f64 / 10.0, units[index])
+    }
 }
 
 impl fmt::Display for ArtifactError {
@@ -252,6 +262,9 @@ mod tests {
         assert_eq!(pages.to_string(), "Shared pages are at their limit of 200. Delete one to share another.");
         assert_eq!(size_text(5 << 30), "5 GB");
         assert_eq!(size_text(100), "100 bytes");
+        assert_eq!(size_text(1), "1 byte");
+        assert_eq!(size_text((1 << 20) - 1), "1 MB");
+        assert_eq!(size_text((512 << 20) - 1), "512 MB");
         let missing = not_available::<()>(bridge_protocol::MethodName::ShareArtifact).unwrap_err();
         assert!(missing.to_string().contains("artifacts/share_artifact"), "{missing}");
         let outside = ArtifactError::PolicyRefused { reason: "policy_people_outside_org".into() };
