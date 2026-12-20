@@ -2,61 +2,56 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SessionChangesResult, Workspace, WorkspaceChangesResult, WorkspaceFileChange } from "../types";
-import { CHANGES_POLL_MS, ChangesPanel, STATS_REFRESH_DEBOUNCE_MS, sameChangeset, sinceLabel } from "./ChangesPanel";
+import type { SessionChangesResult, SourceControlEntry, Workspace, WorkspaceSourceControlResult } from "../types";
+import { CHANGES_POLL_MS, ChangesPanel, STATS_REFRESH_DEBOUNCE_MS, sameSourceControl, sinceLabel } from "./ChangesPanel";
 import { bridgeApi } from "../api";
 
-// Contracts: testing/feat-dock-changes.md §1–§4 and
-// testing/fix-issue-191-changes-audit.md §Unit Tests.
+// Contract: testing/feat-files-panel.md §12 to §18.
 
 const workspace = (overrides: Partial<Workspace> = {}): Workspace => ({
   id: "demo-1",
   projectId: "demo-project",
   city: "Kyoto",
   title: "Build session supervisor",
-  branch: "bridge/session-supervisor",
+  branch: "feature",
   path: "/Users/you/bridge/Kyoto",
   status: "working",
-  dirtyFiles: 4,
-  additions: 284,
-  deletions: 31,
+  dirtyFiles: 3,
+  additions: 20,
+  deletions: 4,
   createdAt: new Date().toISOString(),
   ...overrides,
 });
 
-const fileChange = (path: string, overrides: Partial<WorkspaceFileChange> = {}): WorkspaceFileChange => ({
-  path,
-  previousPath: null,
-  changeKind: "modified",
-  additions: 1,
-  deletions: 0,
-  patch: "@@ -1 +1 @@\n-old\n+new\n",
-  patchTruncated: false,
-  binary: false,
-  importance: "low",
-  labels: [],
-  lowSignal: false,
-  ...overrides,
+const entry = (path: string, area: SourceControlEntry["area"], status: SourceControlEntry["status"] = "modified", overrides: Partial<SourceControlEntry> = {}): SourceControlEntry => ({
+  path, previousPath: null, area, status, additions: 2, deletions: 1, binary: false, ...overrides,
 });
 
-const changesResult = (files: WorkspaceFileChange[], overrides: Partial<WorkspaceChangesResult> = {}): WorkspaceChangesResult => ({
-  baseCommit: "a1b2c3d4",
+const sourceControl = (overrides: Partial<WorkspaceSourceControlResult> = {}): WorkspaceSourceControlResult => ({
   repositoryState: "normal",
-  files,
-  totalFiles: files.length,
-  filesTruncated: false,
+  branch: "feature",
+  head: "abc1234def",
+  upstream: "origin/feature",
+  entries: [
+    entry("src/policy.rs", "staged"),
+    entry("src/policy.rs", "unstaged", "modified", { additions: 1, deletions: 0 }),
+    entry("src/app.tsx", "unstaged"),
+    entry("notes/todo.md", "untracked", "untracked", { additions: 5, deletions: 0 }),
+  ],
+  entriesTruncated: false,
+  compare: {
+    baseRef: "origin/main",
+    mergeBase: "base123",
+    ahead: 2,
+    behind: 3,
+    entries: [entry("README.md", "committed"), entry("src/new.ts", "committed", "added", { additions: 40, deletions: 0 })],
+    entriesTruncated: false,
+  },
+  compareUnavailable: null,
+  ignored: ["target/"],
+  ignoredTruncated: false,
   ...overrides,
 });
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
-    resolve = resolvePromise;
-    reject = rejectPromise;
-  });
-  return { promise, resolve, reject };
-}
 
 let container: HTMLDivElement;
 let root: Root;
@@ -75,7 +70,9 @@ const click = async (element: Element) => {
 };
 
 const button = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
-const scrollRoot = () => container.firstElementChild as HTMLElement;
+const sectionNames = () => [...container.querySelectorAll("section")].map(section => section.getAttribute("aria-label"));
+const rowsIn = (name: string) => [...container.querySelectorAll(`section[aria-label="${name}"] button[aria-expanded]`)]
+  .map(node => node.getAttribute("aria-label")).filter(label => label && !label.startsWith(name));
 
 beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -91,412 +88,198 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-describe("ChangesPanel in the dock", () => {
-  it("renders the review with its rank line, totals, and viewed counter", async () => {
+describe("ChangesPanel", () => {
+  it("names the branch, the base it is measured against, and how far apart they are (§12)", async () => {
+    vi.spyOn(bridgeApi, "workspaceSourceControl").mockResolvedValue(sourceControl());
     await mount(<ChangesPanel workspace={workspace()} />);
-    expect(container.textContent).toContain("CHANGES");
-    expect(container.textContent).toContain("4 files changed");
-    expect(container.textContent).toContain("+303");
-    expect(container.textContent).toContain("0/4 viewed");
+    expect(container.querySelector("[data-testid='changes-branch']")?.textContent).toBe("feature");
+    expect(container.querySelector("[data-testid='changes-base']")?.textContent).toBe("origin/main");
+    expect(container.textContent).toContain("↑2");
+    expect(container.textContent).toContain("↓3");
   });
 
-  it("fills its host instead of centering a reading column", async () => {
+  it("says why there is no compare instead of a base (§12)", async () => {
+    vi.spyOn(bridgeApi, "workspaceSourceControl").mockResolvedValue(sourceControl({ compare: null, compareUnavailable: "No default branch to compare against." }));
     await mount(<ChangesPanel workspace={workspace()} />);
-    expect(scrollRoot().className).not.toContain("mx-auto");
-    expect(scrollRoot().className).not.toContain("max-w-3xl");
-    expect(scrollRoot().className).toContain("w-full");
+    expect(container.querySelector("[data-testid='changes-base']")).toBeNull();
+    expect(container.textContent).toContain("No default branch to compare against.");
+    expect(sectionNames()).toEqual(["Staged", "Changes"]);
   });
 
-  it("states the diff basis: branch, uncommitted vs HEAD, base commit", async () => {
+  it("shows a detached HEAD by its commit", async () => {
+    vi.spyOn(bridgeApi, "workspaceSourceControl").mockResolvedValue(sourceControl({ branch: null }));
     await mount(<ChangesPanel workspace={workspace()} />);
-    expect(container.textContent).toContain("bridge/session-supervisor");
-    expect(container.textContent).toContain("uncommitted vs HEAD");
-    expect(container.textContent).toContain("a1b2c3d4");
+    expect(container.querySelector("[data-testid='changes-branch']")?.textContent).toBe("detached at abc1234");
   });
 
-  it("reloads once, in place, after stats drift settles", async () => {
-    const spy = vi.spyOn(bridgeApi, "workspaceChanges");
+  it("lists staged, changed and committed files in their own sections (§13)", async () => {
+    vi.spyOn(bridgeApi, "workspaceSourceControl").mockResolvedValue(sourceControl());
     await mount(<ChangesPanel workspace={workspace()} />);
-    expect(spy).toHaveBeenCalledTimes(1);
-
-    const row = button("Mark src-tauri/bridge-core/src/policy.rs as viewed")!;
-    await click(row);
-    const expander = [...container.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")][0];
-    await click(expander);
-    expect(expander.getAttribute("aria-expanded")).toBe("true");
-    const rootBefore = scrollRoot();
-    rootBefore.scrollTop = 120;
-
-    await mount(<ChangesPanel workspace={workspace({ dirtyFiles: 5, additions: 300 })} />);
-    expect(spy).toHaveBeenCalledTimes(1);
-    await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, STATS_REFRESH_DEBOUNCE_MS + 40));
-    });
-    expect(spy).toHaveBeenCalledTimes(2);
-
-    expect(scrollRoot()).toBe(rootBefore);
-    expect(scrollRoot().scrollTop).toBe(120);
-    expect([...container.querySelectorAll("button[aria-expanded]")][0].getAttribute("aria-expanded")).toBe("true");
-    expect(button("Mark src-tauri/bridge-core/src/policy.rs as not viewed")).not.toBeNull();
+    expect(sectionNames()).toEqual(["Staged", "Changes", "Committed on branch"]);
+    expect(rowsIn("Staged")).toEqual(["src/policy.rs, modified"]);
+    expect(rowsIn("Changes")).toEqual(["notes/todo.md, untracked", "src/app.tsx, modified", "src/policy.rs, modified"]);
+    expect(rowsIn("Committed on branch")).toEqual(["README.md, modified", "src/new.ts, added"]);
+    expect(container.querySelector("section[aria-label='Committed on branch']")?.textContent).toContain("vs origin/main");
+    // Distinct paths across every section: policy.rs counts once.
+    expect(container.querySelector("[data-testid='changes-count']")?.textContent).toBe("5");
   });
 
-  it("does not refetch for identical stats", async () => {
-    const spy = vi.spyOn(bridgeApi, "workspaceChanges");
+  it("hides an empty Staged section but always keeps Changes (§13)", async () => {
+    vi.spyOn(bridgeApi, "workspaceSourceControl").mockResolvedValue(sourceControl({ entries: [], compare: { ...sourceControl().compare!, entries: [entry("README.md", "committed")] } }));
     await mount(<ChangesPanel workspace={workspace()} />);
-    await mount(<ChangesPanel workspace={workspace()} />);
-    await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, STATS_REFRESH_DEBOUNCE_MS + 40));
-    });
-    expect(spy).toHaveBeenCalledTimes(1);
+    expect(sectionNames()).toEqual(["Changes", "Committed on branch"]);
+    expect(container.querySelector("section[aria-label='Changes']")?.textContent).toContain("Nothing here.");
   });
 
-  it("keeps the newest overlapping refresh result", async () => {
-    const older = deferred<WorkspaceChangesResult>();
-    const newer = deferred<WorkspaceChangesResult>();
-    vi.spyOn(bridgeApi, "workspaceChanges")
-      .mockReturnValueOnce(older.promise)
-      .mockReturnValueOnce(newer.promise);
-
+  it("puts conflicts first", async () => {
+    vi.spyOn(bridgeApi, "workspaceSourceControl").mockResolvedValue(sourceControl({ entries: [entry("a.rs", "unstaged", "conflicted"), entry("b.rs", "unstaged")] }));
     await mount(<ChangesPanel workspace={workspace()} />);
-    await mount(<ChangesPanel workspace={workspace({ dirtyFiles: 5 })} />);
-    await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, STATS_REFRESH_DEBOUNCE_MS + 40));
-    });
-
-    await act(async () => {
-      newer.resolve(changesResult([fileChange("newer.ts")]));
-      await newer.promise;
-    });
-    expect(container.textContent).toContain("newer.ts");
-
-    await act(async () => {
-      older.resolve(changesResult([fileChange("older.ts")]));
-      await older.promise;
-    });
-    expect(container.textContent).toContain("newer.ts");
-    expect(container.textContent).not.toContain("older.ts");
+    expect(sectionNames()[0]).toBe("Conflicts");
+    expect(rowsIn("Conflicts")).toEqual(["a.rs, conflict"]);
+    expect(rowsIn("Changes")).toEqual(["b.rs, modified"]);
   });
 
-  it("ignores a stale request error after a newer refresh succeeds", async () => {
-    const older = deferred<WorkspaceChangesResult>();
-    vi.spyOn(bridgeApi, "workspaceChanges")
-      .mockReturnValueOnce(older.promise)
-      .mockResolvedValueOnce(changesResult([fileChange("current.ts")]));
-
+  it("narrows to uncommitted files from the scope menu (§14)", async () => {
+    vi.spyOn(bridgeApi, "workspaceSourceControl").mockResolvedValue(sourceControl());
     await mount(<ChangesPanel workspace={workspace()} />);
-    await mount(<ChangesPanel workspace={workspace({ additions: 285 })} />);
-    await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, STATS_REFRESH_DEBOUNCE_MS + 40));
-    });
-    expect(container.textContent).toContain("current.ts");
-
-    await act(async () => {
-      older.reject(new Error("stale failure"));
-      await older.promise.catch(() => undefined);
-    });
-    expect(container.textContent).toContain("current.ts");
-    expect(container.textContent).not.toContain("stale failure");
+    await click(button("Which changes: All changes")!);
+    const uncommitted = [...document.querySelectorAll("[role='menuitemradio']")].find(item => item.textContent?.includes("Uncommitted"));
+    expect(uncommitted).toBeTruthy();
+    await click(uncommitted!);
+    expect(sectionNames()).toEqual(["Staged", "Changes"]);
+    expect(container.querySelector("[data-testid='changes-count']")?.textContent).toBe("3");
   });
 
-  it("invalidates an old request when the workspace changes", async () => {
-    const oldWorkspace = deferred<WorkspaceChangesResult>();
-    vi.spyOn(bridgeApi, "workspaceChanges")
-      .mockReturnValueOnce(oldWorkspace.promise)
-      .mockResolvedValueOnce(changesResult([fileChange("second.ts")]));
-
-    await mount(<ChangesPanel workspace={workspace()} />);
-    await mount(<ChangesPanel workspace={workspace({ id: "demo-2", title: "Second" })} />);
-    expect(container.textContent).toContain("second.ts");
-
-    await act(async () => {
-      oldWorkspace.resolve(changesResult([fileChange("first.ts")]));
-      await oldWorkspace.promise;
-    });
-    expect(container.textContent).toContain("second.ts");
-    expect(container.textContent).not.toContain("first.ts");
+  it("shows this chat's own files from the scope menu (§14)", async () => {
+    vi.spyOn(bridgeApi, "workspaceSourceControl").mockResolvedValue(sourceControl());
+    const chat: SessionChangesResult = {
+      available: true, turns: 2, since: new Date(Date.now() - 5 * 60_000).toISOString(), additions: 3, deletions: 1,
+      changes: { baseCommit: null, repositoryState: "normal", totalFiles: 1, filesTruncated: false, files: [{
+        path: "src/app.tsx", previousPath: null, changeKind: "modified", additions: 3, deletions: 1,
+        patch: "@@ -1 +1 @@\n-old\n+new\n", patchTruncated: false, binary: false, importance: "low", labels: [], lowSignal: false,
+      }] },
+    };
+    const sessionChanges = vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chat);
+    await mount(<ChangesPanel workspace={workspace()} sessionId="chat-1" />);
+    await click(button("Which changes: All changes")!);
+    const item = [...document.querySelectorAll("[role='menuitemradio']")].find(node => node.textContent?.includes("This chat"));
+    await click(item!);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(sessionChanges).toHaveBeenCalledWith("chat-1", true);
+    expect(sectionNames()).toEqual(["Changed in this chat"]);
+    expect(rowsIn("Changed in this chat")).toEqual(["src/app.tsx, modified"]);
+    expect(container.textContent).toContain("across 2 turns");
   });
 
-  it("renders non-Git and unborn repository guidance", async () => {
-    vi.spyOn(bridgeApi, "workspaceChanges")
-      .mockResolvedValueOnce(changesResult([], { repositoryState: "not_git", baseCommit: null }))
-      .mockResolvedValueOnce(changesResult([fileChange("first.txt", { changeKind: "added" })], { repositoryState: "unborn", baseCommit: null }));
+  it("offers no This chat scope without a chat", async () => {
+    vi.spyOn(bridgeApi, "workspaceSourceControl").mockResolvedValue(sourceControl());
+    await mount(<ChangesPanel workspace={workspace()} />);
+    await click(button("Which changes: All changes")!);
+    const labels = [...document.querySelectorAll("[role='menuitemradio']")].map(node => node.textContent);
+    expect(labels.some(label => label?.includes("This chat"))).toBe(false);
+  });
 
+  it("opens a row's diff, read in that row's own area (§15)", async () => {
+    vi.spyOn(bridgeApi, "workspaceSourceControl").mockResolvedValue(sourceControl());
+    const diff = vi.spyOn(bridgeApi, "workspaceFileDiff").mockResolvedValue({ patch: "@@ -1 +1 @@\n-before\n+after\n", truncated: false, binary: false });
+    await mount(<ChangesPanel workspace={workspace()} />);
+    const committed = container.querySelector<HTMLButtonElement>("section[aria-label='Committed on branch'] button[aria-label='README.md, modified']")!;
+    await click(committed);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(diff).toHaveBeenCalledWith("demo-1", "README.md", "committed", null);
+    expect(committed.getAttribute("aria-expanded")).toBe("true");
+    expect(container.textContent).toContain("after");
+
+    const staged = container.querySelector<HTMLButtonElement>("section[aria-label='Staged'] button[aria-label='src/policy.rs, modified']")!;
+    await click(staged);
+    expect(diff).toHaveBeenLastCalledWith("demo-1", "src/policy.rs", "staged", null);
+  });
+
+  it("opens a file in Files and references it in the composer (§15)", async () => {
+    vi.spyOn(bridgeApi, "workspaceSourceControl").mockResolvedValue(sourceControl());
+    const onOpenFile = vi.fn();
+    const onQuote = vi.fn();
+    await mount(<ChangesPanel workspace={workspace()} onOpenFile={onOpenFile} onQuote={onQuote} />);
+    await click(container.querySelector("section[aria-label='Changes'] button[aria-label='Open src/app.tsx in Files']")!);
+    expect(onOpenFile).toHaveBeenCalledWith("src/app.tsx");
+    await click(container.querySelector("section[aria-label='Changes'] button[aria-label='Reference src/app.tsx in the composer']")!);
+    expect(onQuote).toHaveBeenCalledWith("src/app.tsx");
+  });
+
+  it("never offers to open a deleted file", async () => {
+    vi.spyOn(bridgeApi, "workspaceSourceControl").mockResolvedValue(sourceControl({ entries: [entry("gone.ts", "unstaged", "deleted")] }));
+    await mount(<ChangesPanel workspace={workspace()} onOpenFile={vi.fn()} />);
+    expect(button("Open gone.ts in Files")).toBeNull();
+  });
+
+  it("collapses and expands a section (§16)", async () => {
+    vi.spyOn(bridgeApi, "workspaceSourceControl").mockResolvedValue(sourceControl());
+    await mount(<ChangesPanel workspace={workspace()} />);
+    const header = container.querySelector<HTMLButtonElement>("section[aria-label='Committed on branch'] > button")!;
+    expect(header.getAttribute("aria-expanded")).toBe("true");
+    await click(header);
+    expect(header.getAttribute("aria-expanded")).toBe("false");
+    expect(rowsIn("Committed on branch")).toEqual([]);
+    await click(header);
+    expect(rowsIn("Committed on branch")).toHaveLength(2);
+  });
+
+  it("shows one empty state for a clean checkout with nothing on the branch (§17)", async () => {
+    vi.spyOn(bridgeApi, "workspaceSourceControl").mockResolvedValue(sourceControl({ entries: [], compare: { ...sourceControl().compare!, ahead: 0, entries: [] } }));
+    await mount(<ChangesPanel workspace={workspace()} />);
+    expect(container.textContent).toContain("No changes");
+    expect(container.textContent).toContain("nothing beyond origin/main");
+    expect(sectionNames()).toEqual([]);
+  });
+
+  it("says a folder without Git has no changes view", async () => {
+    vi.spyOn(bridgeApi, "workspaceSourceControl").mockResolvedValue(sourceControl({ repositoryState: "not_git", branch: null, head: null, entries: [], compare: null }));
     await mount(<ChangesPanel workspace={workspace()} />);
     expect(container.textContent).toContain("No Git repository");
-    expect(container.textContent).toContain("Changes needs a Git repository");
-
-    await mount(<ChangesPanel workspace={workspace({ id: "unborn", branch: "main" })} />);
-    expect(container.textContent).toContain("before first commit");
-    expect(container.textContent).toContain("first.txt");
   });
 
-  it("discloses bounded file lists and truncated patches", async () => {
-    vi.spyOn(bridgeApi, "workspaceChanges").mockResolvedValue(changesResult([
-      fileChange("large.ts", { patchTruncated: true }),
-    ], { totalFiles: 12, filesTruncated: true }));
-
-    await mount(<ChangesPanel workspace={workspace()} />);
-    expect(container.textContent).toContain("Showing 1 of 12 changed files");
-    expect(container.textContent).toContain("0/1 shown viewed");
-    await click(container.querySelector("button[aria-expanded]")!);
-    expect(container.textContent).toContain("Patch preview truncated");
-    expect(container.textContent).toContain("additional diff content exists");
-  });
-
-  it("renders every path label on its file row", async () => {
-    vi.spyOn(bridgeApi, "workspaceChanges").mockResolvedValue(changesResult([
-      fileChange("src/auth/policy.rs", { importance: "high", labels: ["auth", "rust"] }),
-    ]));
-
-    await mount(<ChangesPanel workspace={workspace()} />);
-    expect(container.querySelector('[data-tip="Path label: auth"]')?.textContent).toBe("auth");
-    expect(container.querySelector('[data-tip="Path label: rust"]')?.textContent).toBe("rust");
-  });
-
-  it("renders a rename as one old-to-new row", async () => {
-    vi.spyOn(bridgeApi, "workspaceChanges").mockResolvedValue(changesResult([
-      fileChange("src/new.ts", { previousPath: "src/old.ts", changeKind: "renamed" }),
-    ]));
-
-    await mount(<ChangesPanel workspace={workspace()} />);
-    expect(container.querySelectorAll("button[aria-expanded]")).toHaveLength(1);
-    expect(container.textContent).toContain("src/old.ts → src/new.ts");
-    expect(container.textContent).toContain("renamed");
-  });
-
-  it("does not offer Edit for a deleted file", async () => {
-    vi.spyOn(bridgeApi, "workspaceChanges").mockResolvedValue(changesResult([
-      fileChange("removed.ts", { changeKind: "deleted", additions: 0, deletions: 1 }),
-    ]));
-
-    await mount(<ChangesPanel workspace={workspace()} />);
-    await click(container.querySelector("button[aria-expanded]")!);
-    const modeButtons = [...container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")]
-      .map(item => item.textContent);
-    expect(modeButtons).not.toContain("edit");
-    expect(container.textContent).toContain("old");
-  });
-
-  it("does not offer the Code pane handoff for a deleted file", async () => {
-    const onOpenFile = vi.fn();
-    vi.spyOn(bridgeApi, "workspaceChanges").mockResolvedValue(changesResult([
-      fileChange("removed.ts", { changeKind: "deleted", additions: 0, deletions: 1 }),
-    ]));
-
-    await mount(<ChangesPanel workspace={workspace()} onOpenFile={onOpenFile} />);
-    expect(button("Open removed.ts in the Code pane")).toBeNull();
-  });
-
-  it("keeps importance ordering and reversible low-signal disclosure", async () => {
-    await mount(<ChangesPanel workspace={workspace()} />);
-    const rows = [...container.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")];
-    expect(rows[0].textContent).toContain("src-tauri/bridge-core/src/policy.rs");
-    expect(container.textContent).not.toContain("bun.lock");
-
-    const reveal = [...container.querySelectorAll<HTMLButtonElement>("button")]
-      .find(item => item.textContent?.includes("low-signal file"))!;
-    await click(reveal);
-    expect(container.textContent).toContain("bun.lock");
-  });
-
-  it("offers a file quote action to its callback", async () => {
-    const onQuote = vi.fn();
-    await mount(<ChangesPanel workspace={workspace()} onQuote={onQuote} />);
-    await click(button("Reference src-tauri/bridge-core/src/policy.rs in the composer")!);
-    expect(onQuote).toHaveBeenCalledWith("src-tauri/bridge-core/src/policy.rs");
-  });
-
-  it("offers a hunk quote with the range from its own header", async () => {
-    const onQuote = vi.fn();
-    await mount(<ChangesPanel workspace={workspace()} onQuote={onQuote} />);
-    const expander = [...container.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")][0];
-    await click(expander);
-    const hunkQuote = button("Reference lines 10-30 in the composer")!;
-    await click(hunkQuote);
-    expect(onQuote).toHaveBeenCalledWith("src-tauri/bridge-core/src/policy.rs", { start: 10, end: 30 });
-  });
-
-  it("renders no quote or open affordance without the callbacks", async () => {
-    await mount(<ChangesPanel workspace={workspace()} />);
-    expect(button("Reference src-tauri/bridge-core/src/policy.rs in the composer")).toBeNull();
-    expect(button("Open src-tauri/bridge-core/src/policy.rs in the Code pane")).toBeNull();
-  });
-
-  it("hands a file to the Code pane through its callback", async () => {
-    const onOpenFile = vi.fn();
-    await mount(<ChangesPanel workspace={workspace()} onOpenFile={onOpenFile} />);
-    await click(button("Open src-tauri/bridge-core/src/policy.rs in the Code pane")!);
-    expect(onOpenFile).toHaveBeenCalledWith("src-tauri/bridge-core/src/policy.rs");
-  });
-
-  it("re-reads the changeset on a slow clock while on screen", async () => {
-    // An agent rewriting an already-changed line leaves the stats identical,
-    // so the drift signal alone never refreshed the diff.
+  it("rereads after the workspace stats settle, and polls while on screen", async () => {
     vi.useFakeTimers();
-    const spy = vi.spyOn(bridgeApi, "workspaceChanges").mockResolvedValue(changesResult([fileChange("a.ts")]));
-    await act(async () => { root.render(<ChangesPanel workspace={workspace()} visible />); });
+    const read = vi.spyOn(bridgeApi, "workspaceSourceControl").mockResolvedValue(sourceControl());
+    await act(async () => root.render(<ChangesPanel workspace={workspace()} visible />));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-    expect(spy).toHaveBeenCalledTimes(1);
-    spy.mockResolvedValue(changesResult([fileChange("a.ts", { patch: "@@ -1 +1 @@\n-old\n+newer\n" })]));
-    await act(async () => { await vi.advanceTimersByTimeAsync(CHANGES_POLL_MS + 10); });
-    expect(spy).toHaveBeenCalledTimes(2);
-    await click(container.querySelector("button[aria-expanded]")!);
-    expect(container.textContent).toContain("newer");
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => root.render(<ChangesPanel workspace={workspace({ dirtyFiles: 4 })} visible />));
+    await act(async () => { await vi.advanceTimersByTimeAsync(STATS_REFRESH_DEBOUNCE_MS); });
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(CHANGES_POLL_MS); });
+    expect(read.mock.calls.length).toBeGreaterThanOrEqual(3);
   });
 
-  it("does not poll while hidden", async () => {
-    vi.useFakeTimers();
-    const spy = vi.spyOn(bridgeApi, "workspaceChanges").mockResolvedValue(changesResult([fileChange("a.ts")]));
-    await act(async () => { root.render(<ChangesPanel workspace={workspace()} />); });
-    await act(async () => { await vi.advanceTimersByTimeAsync(CHANGES_POLL_MS * 3); });
-    expect(spy).toHaveBeenCalledTimes(1);
-  });
-
-  it("un-marks a viewed file when the agent changes it again", async () => {
-    const spy = vi.spyOn(bridgeApi, "workspaceChanges").mockResolvedValue(changesResult([fileChange("a.ts"), fileChange("b.ts")]));
+  it("keeps the last good list when a poll fails", async () => {
+    const read = vi.spyOn(bridgeApi, "workspaceSourceControl").mockResolvedValue(sourceControl());
     await mount(<ChangesPanel workspace={workspace()} />);
-    await click(button("Mark a.ts as viewed")!);
-    await click(button("Mark b.ts as viewed")!);
-    expect(container.textContent).toContain("2/2 viewed");
-
-    spy.mockResolvedValue(changesResult([fileChange("a.ts", { patch: "@@ -1 +1 @@\n-old\n+again\n" }), fileChange("b.ts")]));
-    await mount(<ChangesPanel workspace={workspace({ additions: 999 })} />);
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, STATS_REFRESH_DEBOUNCE_MS + 40)); });
-    expect(button("Mark a.ts as viewed")).not.toBeNull();
-    expect(button("Mark b.ts as not viewed")).not.toBeNull();
-    expect(container.textContent).toContain("1/2 viewed");
+    read.mockRejectedValue(new Error("git timed out"));
+    await act(async () => root.render(<ChangesPanel workspace={workspace({ dirtyFiles: 9 })} />));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, STATS_REFRESH_DEBOUNCE_MS + 20)); });
+    expect(sectionNames()).toContain("Committed on branch");
+    expect(container.querySelector("[role='alert']")?.textContent).toContain("git timed out");
   });
+});
 
-  it("says the pane is the whole folder, not this chat's turns", async () => {
-    await mount(<ChangesPanel workspace={workspace()} />);
-    expect(container.textContent).toContain("Everything uncommitted in this folder");
+describe("sameSourceControl (§18)", () => {
+  it("treats an identical read as the same state", () => {
+    expect(sameSourceControl(sourceControl(), sourceControl())).toBe(true);
   });
-
-  it("treats an identical poll result as no change", () => {
-    const a = changesResult([fileChange("a.ts", { labels: ["x"] })]);
-    expect(sameChangeset(a, changesResult([fileChange("a.ts", { labels: ["x"] })]))).toBe(true);
-    expect(sameChangeset(a, changesResult([fileChange("a.ts", { labels: ["y"] })]))).toBe(false);
-    expect(sameChangeset(a, changesResult([fileChange("a.ts", { labels: ["x"], patch: "@@ -1 +1 @@\n+z\n" })]))).toBe(false);
-    expect(sameChangeset(undefined, a)).toBe(false);
+  it("notices a changed count, a moved branch, and a new base", () => {
+    const base = sourceControl();
+    expect(sameSourceControl(base, sourceControl({ entries: [entry("src/policy.rs", "staged", "modified", { additions: 9 })] }))).toBe(false);
+    expect(sameSourceControl(base, sourceControl({ branch: "other" }))).toBe(false);
+    expect(sameSourceControl(base, sourceControl({ compare: { ...base.compare!, behind: 4 } }))).toBe(false);
+    expect(sameSourceControl(undefined, base)).toBe(false);
   });
+});
 
-  describe("scoped to the chat", () => {
-    const chatResult = (over: Partial<SessionChangesResult> = {}): SessionChangesResult => ({
-      available: true,
-      unavailableReason: null,
-      turns: 3,
-      since: new Date(Date.now() - 5 * 60_000).toISOString(),
-      additions: 40,
-      deletions: 2,
-      changes: changesResult([fileChange("src/mine.ts", { additions: 40, deletions: 2 })]),
-      ...over,
-    });
-    const scopeButton = (label: string) => [...container.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Which changes"] button')].find(node => node.textContent === label);
-
-    it("uses the session checkout rather than workspace branch and count for commit", async () => {
-      vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chatResult());
-      await mount(<ChangesPanel workspace={workspace({ branch: "main", dirtyFiles: 0 })} sessionId="chat-1" gitActions checkout={{ branch: "feature/chat", dirtyFiles: 2 }} />);
-      const commit = [...container.querySelectorAll("button")].find(node => node.textContent === "Commit")!;
-      expect(commit.disabled).toBe(false);
-      await click(commit);
-      expect(container.textContent).toContain("Commits all 2 uncommitted files on feature/chat");
-      expect(container.textContent).not.toContain("uncommitted files on main");
-    });
-
-    it("keeps a prepared push when a poll fails and the pane falls back to its error state", async () => {
-      vi.useFakeTimers();
-      const read = vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chatResult());
-      vi.spyOn(bridgeApi, "preparePushSessionBranch").mockResolvedValue({ status: "prepared", approvalId: "push-1", expiresAt: new Date(Date.now() + 120_000).toISOString(), statement: "Push 1 commit on feature/chat to origin.", remote: "origin", branch: "feature/chat", headSha: "abc1234" });
-      await act(async () => { root.render(<ChangesPanel workspace={workspace()} sessionId="chat-1" visible gitActions checkout={{ branch: "feature/chat", dirtyFiles: 0 }} />); });
-      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-      await click([...container.querySelectorAll("button")].find(node => node.textContent === "Push")!);
-      expect(container.textContent).toContain("Confirm push");
-      read.mockRejectedValue(new Error("offline"));
-      await act(async () => { await vi.advanceTimersByTimeAsync(CHANGES_POLL_MS + 10); });
-      expect(container.textContent).toContain("Could not load changes");
-      expect(container.textContent).toContain("Push 1 commit on feature/chat to origin.");
-      expect(container.textContent).toContain("Confirm push");
-    });
-
-    it("opens on what this chat's turns changed, with the folder one click away", async () => {
-      vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chatResult());
-      vi.spyOn(bridgeApi, "workspaceChanges").mockResolvedValue(changesResult([fileChange("src/mine.ts"), fileChange("other/agent.ts"), fileChange("leftover.md")]));
-      await mount(<ChangesPanel workspace={workspace()} sessionId="chat-1" />);
-
-      expect(bridgeApi.sessionChanges).toHaveBeenCalledWith("chat-1", true);
-      expect(scopeButton("This chat")!.getAttribute("aria-pressed")).toBe("true");
-      expect(container.textContent).toContain("1 file changed");
-      expect(container.textContent).toContain("3 turns in this chat");
-      expect(container.textContent).toContain("since 5 minutes ago");
-      expect(container.textContent).toContain("Only files this chat's turns changed");
-      expect(container.textContent).toContain("+40");
-      expect(container.textContent).not.toContain("other/agent.ts");
-
-      await click(scopeButton("All uncommitted")!);
-      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
-      expect(scopeButton("All uncommitted")!.getAttribute("aria-pressed")).toBe("true");
-      expect(container.textContent).toContain("3 files changed");
-      expect(container.textContent).toContain("uncommitted vs HEAD");
-      expect(container.textContent).toContain("Everything uncommitted in this folder");
-    });
-
-    it("uses the chat's own totals, which cover files past the shown window", async () => {
-      vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chatResult({
-        additions: 9000,
-        deletions: 7,
-        changes: changesResult([fileChange("a.ts")], { totalFiles: 250, filesTruncated: true }),
-      }));
-      await mount(<ChangesPanel workspace={workspace()} sessionId="chat-1" />);
-      expect(container.textContent).toContain("+9000");
-      expect(container.textContent).toContain("−7");
-      expect(container.textContent).toContain("250 files changed");
-      expect(container.textContent).not.toContain("in the 1 shown");
-    });
-
-    it("says the folder totals cover only the files shown when the list is cut", async () => {
-      vi.spyOn(bridgeApi, "workspaceChanges").mockResolvedValue(changesResult([fileChange("a.ts")], { totalFiles: 1787, filesTruncated: true }));
-      await mount(<ChangesPanel workspace={workspace()} />);
-      expect(container.textContent).toContain("in the 1 shown");
-    });
-
-    it("explains a chat with no turns yet and offers the folder", async () => {
-      vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chatResult({ available: false, unavailableReason: "no_turns", turns: 0, since: null, changes: null, additions: 0, deletions: 0 }));
-      vi.spyOn(bridgeApi, "workspaceChanges").mockResolvedValue(changesResult([fileChange("leftover.md")]));
-      await mount(<ChangesPanel workspace={workspace()} sessionId="chat-1" />);
-      expect(container.textContent).toContain("No turns recorded yet");
-
-      await click([...container.querySelectorAll("button")].find(node => node.textContent === "Show all uncommitted")!);
-      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
-      expect(container.textContent).toContain("leftover.md");
-    });
-
-    it("says when the chat's turns changed nothing", async () => {
-      vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chatResult({ additions: 0, deletions: 0, changes: changesResult([]) }));
-      await mount(<ChangesPanel workspace={workspace()} sessionId="chat-1" />);
-      expect(container.textContent).toContain("No changes from this chat");
-    });
-
-    it("re-reads the chat when its own stats drift", async () => {
-      const spy = vi.spyOn(bridgeApi, "sessionChanges").mockResolvedValue(chatResult());
-      await mount(<ChangesPanel workspace={workspace()} sessionId="chat-1" chatSignal="3:1:40:2" />);
-      expect(spy).toHaveBeenCalledTimes(1);
-      await mount(<ChangesPanel workspace={workspace()} sessionId="chat-1" chatSignal="3:2:41:2" />);
-      await act(async () => { await new Promise(resolve => setTimeout(resolve, STATS_REFRESH_DEBOUNCE_MS + 40)); });
-      expect(spy).toHaveBeenCalledTimes(2);
-    });
-
-    it("offers no scope switch without a chat", async () => {
-      await mount(<ChangesPanel workspace={workspace()} />);
-      expect(container.querySelector('[aria-label="Which changes"]')).toBeNull();
-    });
-
-    it("words the baseline age coarsely", () => {
-      const now = Date.parse("2026-11-21T12:00:00Z");
-      expect(sinceLabel("2026-11-21T11:59:50Z", now)).toBe("just now");
-      expect(sinceLabel("2026-11-21T11:59:00Z", now)).toBe("1 minute ago");
-      expect(sinceLabel("2026-11-21T09:00:00Z", now)).toBe("3 hours ago");
-      expect(sinceLabel("2026-11-15T12:00:00Z", now)).toBe("6 days ago");
-      expect(sinceLabel(null, now)).toBe("");
-    });
+describe("sinceLabel", () => {
+  it("is coarse", () => {
+    const now = Date.parse("2026-12-20T10:00:00Z");
+    expect(sinceLabel("2026-12-20T09:59:50Z", now)).toBe("just now");
+    expect(sinceLabel("2026-12-20T09:18:00Z", now)).toBe("42 minutes ago");
+    expect(sinceLabel(null, now)).toBe("");
   });
 });
