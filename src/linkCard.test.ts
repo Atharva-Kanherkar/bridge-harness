@@ -83,4 +83,38 @@ describe("refreshLinkCard", () => {
     await refreshLinkCard(artifact());
     expect(put).toHaveBeenCalledTimes(2);
   });
+
+  it("sends nothing under takedown", async () => {
+    fakeCanvas();
+    const put = vi.spyOn(bridgeApi, "putArtifactOgImage").mockResolvedValue(artifact());
+    await refreshLinkCard(artifact({ takedown: { reason: "abuse" } as Artifact["takedown"] }));
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it("sends only the newer of two quick refreshes", async () => {
+    fakeCanvas();
+    const put = vi.spyOn(bridgeApi, "putArtifactOgImage").mockResolvedValue(artifact());
+    await Promise.all([refreshLinkCard(artifact({ title: "Old" })), refreshLinkCard(artifact({ title: "New" }))]);
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(texts[0]).toBe("New");
+  });
+
+  it("keeps a newer card's entry when an older upload fails after it was claimed", async () => {
+    fakeCanvas();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let fail!: (cause: Error) => void;
+    const put = vi
+      .spyOn(bridgeApi, "putArtifactOgImage")
+      .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }))
+      .mockResolvedValue(artifact());
+    const older = refreshLinkCard(artifact({ title: "Old" }));
+    await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    const newer = refreshLinkCard(artifact({ title: "New" }));
+    fail(new Error("offline"));
+    await Promise.all([older, newer]);
+    expect(put).toHaveBeenCalledTimes(2);
+    // The failed older card did not evict the newer one, so it is not sent again.
+    await refreshLinkCard(artifact({ title: "New" }));
+    expect(put).toHaveBeenCalledTimes(2);
+  });
 });

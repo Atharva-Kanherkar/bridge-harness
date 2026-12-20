@@ -101,30 +101,52 @@ export function linkCardPng(card: { title: string; summary: string }, doc: Docum
   return url.startsWith("data:image/png;base64,") ? url.slice("data:image/png;base64,".length) : null;
 }
 
+/** Per artifact: the card last sent or in flight, the newest request, and the upload chain. */
 const sent = new Map<string, string>();
+const newest = new Map<string, number>();
+const chains = new Map<string, Promise<void>>();
+let generation = 0;
 
 /**
  * Give a public link its card, once per title and summary. Best effort:
  * nothing waits on it and a failure never reaches the person, so the link
- * keeps the fallback card.
+ * keeps the fallback card. Uploads for one artifact run one at a time, and
+ * one superseded by a newer card before its turn is dropped, so an older
+ * card never lands after a newer one.
  */
 export async function refreshLinkCard(artifact: Artifact, doc: Document = document): Promise<void> {
-  if (!artifact.publicLinkRole || artifact.publicLinkSuspended || artifact.viewerRole !== "owner") return;
+  if (!artifact.publicLinkRole || artifact.publicLinkSuspended || artifact.takedown || artifact.viewerRole !== "owner") return;
+  const id = artifact.id;
   const key = `${artifact.title}\u0000${artifact.summary}`;
-  if (sent.get(artifact.id) === key) return;
-  try {
-    await doc.fonts?.ready;
-    const png = linkCardPng({ title: artifact.title, summary: artifact.summary }, doc);
-    if (!png) return;
-    sent.set(artifact.id, key);
-    await bridgeApi.putArtifactOgImage(artifact.id, png);
-  } catch (cause) {
-    sent.delete(artifact.id);
-    console.warn("[link-card] preview image upload failed", cause);
-  }
+  if (sent.get(id) === key) return;
+  const mine = ++generation;
+  newest.set(id, mine);
+  sent.set(id, key);
+  const upload = async () => {
+    if (newest.get(id) !== mine) return;
+    try {
+      await doc.fonts?.ready;
+      const png = linkCardPng({ title: artifact.title, summary: artifact.summary }, doc);
+      if (!png) {
+        if (sent.get(id) === key) sent.delete(id);
+        return;
+      }
+      await bridgeApi.putArtifactOgImage(id, png);
+    } catch (cause) {
+      // Only clear our own entry: a newer card may have claimed it meanwhile.
+      if (sent.get(id) === key) sent.delete(id);
+      console.warn("[link-card] preview image upload failed", cause);
+    }
+  };
+  const chain = (chains.get(id) ?? Promise.resolve()).then(upload);
+  chains.set(id, chain);
+  await chain;
+  if (chains.get(id) === chain) chains.delete(id);
 }
 
 /** Tests only. */
 export function forgetSentCards(): void {
   sent.clear();
+  newest.clear();
+  chains.clear();
 }
