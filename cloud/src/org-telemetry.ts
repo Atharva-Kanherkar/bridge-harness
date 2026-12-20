@@ -2243,67 +2243,79 @@ export class OrgTelemetry extends DurableObject<Env> {
    * than the queue can take in time, the batch is turned away untouched.
    */
   async ingest(source: IngestSource, events: TelemetryEvent[]): Promise<IngestResult | IngestBusy | OtherOrganization> {
-    if (!this.claim(source.orgId)) return otherOrganization;
+    const result = await this.store([{ source, events }]);
+    if (!Array.isArray(result)) return result;
+    const accepted = result[0] ?? 0;
+    return { accepted, duplicates: events.length - accepted };
+  }
+
+  /**
+   * `ingest` for several people's batches in one call, so a request that
+   * names many people costs the store one call per chunk, not one per
+   * person. The call is one batch to the queue: it waits for room for all
+   * its events, takes one turn and one transaction, and is turned away whole
+   * when busy, with nothing stored.
+   */
+  async ingestMany(batches: { source: IngestSource; events: TelemetryEvent[] }[]): Promise<IngestManyResult | OtherOrganization> {
+    const result = await this.store(batches);
+    if ("refused" in result) return result;
+    if ("busy" in result) return { accepted: [], busy: result };
+    return { accepted: result, busy: null };
+  }
+
+  /** What `ingest` and `ingestMany` share: the events each batch stored, in order. */
+  private async store(batches: { source: IngestSource; events: TelemetryEvent[] }[]): Promise<number[] | IngestBusy | OtherOrganization> {
+    for (const { source } of batches) if (!this.claim(source.orgId)) return otherOrganization;
+    const orgId = batches[0]?.source.orgId;
+    if (orgId === undefined) return [];
+    const events = batches.flatMap((batch) => batch.events);
     if (this.waitingEvents > 0 && this.waitingEvents + events.length > INGEST_QUEUE.maxWaitingEvents) {
       return { busy: true, retry_after_s: retryAfterSeconds(this.waitingEvents) };
     }
     this.waitingEvents += events.length;
     const owned: string[] = [];
     try {
-      const staged = await this.stageBodies(source.orgId, events, owned);
+      const staged = await this.stageBodies(orgId, events, owned);
       return await this.serial(async () => {
-        const from = { ...source, teamIds: [...new Set(source.teamIds)].toSorted() };
         const seen = new Set<string>();
-        const fresh = events.filter((event) => {
-          if (seen.has(event.event_id)) return false;
-          seen.add(event.event_id);
-          return !this.stored(event.event_id);
-        });
+        const work = batches.map(({ source, events: mine }) => ({
+          from: { ...source, teamIds: [...new Set(source.teamIds)].toSorted() },
+          fresh: mine.filter((event) => {
+            if (seen.has(event.event_id)) return false;
+            seen.add(event.event_id);
+            return !this.stored(event.event_id);
+          }),
+        }));
         const keyChanged = staged.sealedWith !== null && this.sealingKeyNow() !== staged.sealedWith;
         const refs = new Map(keyChanged ? [] : staged.refs);
-        const unwritten = fresh.flatMap((event) =>
-          isLong(event) && !refs.has(event.event_id) ? [{ event, text: event.text as string }] : [],
+        const unwritten = work.flatMap(({ fresh }) =>
+          fresh.flatMap((event) => (isLong(event) && !refs.has(event.event_id) ? [{ event, text: event.text as string }] : [])),
         );
         if (unwritten.length > 0) {
-          const dataKey = await this.contentKey(source.orgId);
-          await this.putBodies(source.orgId, dataKey, unwritten, refs);
+          const dataKey = await this.contentKey(orgId);
+          await this.putBodies(orgId, dataKey, unwritten, refs);
         }
-        let accepted = 0;
+        const accepted = work.map(() => 0);
         this.ctx.storage.transactionSync(() => {
-          for (const event of fresh) {
-            if (this.insert(from, event, refs.get(event.event_id) ?? null)) {
-              accepted += 1;
-              this.rollUp(from, event);
+          work.forEach(({ from, fresh }, index) => {
+            for (const event of fresh) {
+              if (this.insert(from, event, refs.get(event.event_id) ?? null)) {
+                accepted[index] = (accepted[index] ?? 0) + 1;
+                this.rollUp(from, event);
+              }
             }
-          }
+          });
         });
-        if (accepted > 0) {
+        if (accepted.some((stored) => stored > 0)) {
           await this.ensureRetention(Date.now());
           await this.ensureFindings(Date.now());
         }
-        return { accepted, duplicates: events.length - accepted };
+        return accepted;
       });
     } finally {
       this.waitingEvents -= events.length;
       for (const key of owned) this.bodies.delete(key);
     }
-  }
-
-  /**
-   * `ingest` for several people's batches in one call, in order, so a
-   * request that names many people costs the store one call per chunk, not
-   * one per person. A busy answer stops the call: the batches before it are
-   * stored, and `accepted` has an entry for each of them.
-   */
-  async ingestMany(batches: { source: IngestSource; events: TelemetryEvent[] }[]): Promise<IngestManyResult | OtherOrganization> {
-    const accepted: number[] = [];
-    for (const { source, events } of batches) {
-      const result = await this.ingest(source, events);
-      if ("refused" in result) return result;
-      if ("busy" in result) return { accepted, busy: result };
-      accepted.push(result.accepted);
-    }
-    return { accepted, busy: null };
   }
 
   /** The stored wrapped data key, as text, or null when there is none. */
