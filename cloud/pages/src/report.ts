@@ -1,6 +1,8 @@
 import { newArtifactScopedId, PUBLIC_TOKEN } from "../../src/artifact-ids";
 import { tokenHash } from "../../src/artifact-tokens";
 import { iso } from "../../src/bytes";
+import { HttpError } from "../../src/http";
+import { readJson } from "../../src/validate";
 import { newAuditId } from "../../src/directory";
 import { ipKey, RATE_LIMITS } from "../../src/rate-limit";
 import { sameOrigin } from "./auth";
@@ -18,6 +20,7 @@ import { openLink } from "./public";
 
 export const REPORT_REASONS = ["phishing", "malware", "harassment", "copyright", "pii", "other"] as const;
 export const REPORT_DETAIL_MAX = 1_000;
+export const REPORT_BODY_MAX = 8_192;
 const DEDUPE_MS = 24 * 60 * 60 * 1000;
 const TURNSTILE = "https://challenges.cloudflare.com";
 export const SITEVERIFY = `${TURNSTILE}/turnstile/v0/siteverify`;
@@ -97,12 +100,13 @@ export async function reportLimitKey(request: Request, token: string): Promise<s
 /** POST `/p/<token>/report`. */
 export async function submitReport(request: Request, env: PagesEnv, url: URL, token: string, now = Date.now()): Promise<Response> {
   if (!sameOrigin(env, request, url)) return answer(403, { error: "cross_origin" });
-  const length = Number(request.headers.get("content-length") ?? "0");
-  if (length > 8_192) return answer(413, { error: "too_large" });
   let input: ReportInput | null;
   try {
-    input = parse(JSON.parse(await request.text()));
-  } catch {
+    // Capped while it streams: a chunked or HTTP/2 body has no length header to trust.
+    input = parse(await readJson(request, REPORT_BODY_MAX));
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 413) return answer(413, { error: "too_large" });
+    if (error instanceof HttpError && error.status === 415) return answer(415, { error: "unsupported_media_type" });
     input = null;
   }
   if (!input) return answer(400, { error: "bad_request" });

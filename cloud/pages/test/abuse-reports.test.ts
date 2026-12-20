@@ -112,6 +112,26 @@ describe("submitting", () => {
     expect(await reports(seeded.artifactId)).toHaveLength(0);
   });
 
+  it("caps the body while reading it, whatever the length header says", async () => {
+    const seeded = await seedArtifact();
+    const big = new TextEncoder().encode(JSON.stringify({ ...good, detail: "x".repeat(20_000) }));
+    const headers = { "content-type": "application/json", "cf-connecting-ip": "198.51.100.7", "sec-fetch-site": "same-origin", origin: ORIGIN };
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let at = 0; at < big.length; at += 1_024) controller.enqueue(big.slice(at, at + 1_024));
+        controller.close();
+      },
+    });
+    const chunked = await exports.default.fetch(new Request(`${ORIGIN}/p/${seeded.token}/report`, { method: "POST", headers, body: stream }));
+    expect(chunked.status).toBe(413);
+    expect(verified).toHaveLength(0);
+    const notJson = await exports.default.fetch(
+      new Request(`${ORIGIN}/p/${seeded.token}/report`, { method: "POST", headers: { ...headers, "content-type": "text/plain" }, body: JSON.stringify(good) }),
+    );
+    expect(notJson.status).toBe(415);
+    expect(await reports(seeded.artifactId)).toHaveLength(0);
+  });
+
   it("answers 429 when the per-IP report limit refuses", async () => {
     const seeded = await seedArtifact();
     const spy = vi.spyOn(env.RL_REPORT as RateLimit, "limit").mockResolvedValue({ success: false });
