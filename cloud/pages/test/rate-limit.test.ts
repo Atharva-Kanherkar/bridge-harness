@@ -1,7 +1,8 @@
 /** A12 part 2: per-IP limits on bridge-pages, which only run when the cache missed. */
 import { env, exports } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { seedArtifact } from "./seed";
+import { sign, SESSION_COOKIE, type WebSession } from "../src/tickets";
+import { seedArtifact, seedPerson } from "./seed";
 
 const get = (path: string, ip = "203.0.113.7") => exports.default.fetch(new Request(`https://pages.test${path}`, { headers: { "cf-connecting-ip": ip } }));
 
@@ -44,5 +45,30 @@ describe("sign-in", () => {
     await expectLimited(await get("/auth/start?return_to=%2F", "2001:db8:1:2::9"));
     await expectLimited(await get("/auth/callback?code=x&state=y", "2001:db8:1:2::9"));
     expect(spy).toHaveBeenCalledWith({ key: "ip6:2001:db8:1:2" });
+  });
+});
+
+const ORIGIN = "https://pages.test";
+
+async function sessionFor(personId: string): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  const session: WebSession = { typ: "web_sess", personId, sid: `session_${personId.slice(-6)}`, email: `${personId}@example.org`, emailVerified: true, iat: now, exp: now + 3600 };
+  return `${SESSION_COOKIE}=${await sign(env, session)}`;
+}
+
+describe("invites and access requests from the web", () => {
+  it("limits access requests and invite accepts per person", async () => {
+    const seeded = await seedArtifact({ org: true });
+    const person = await seedPerson();
+    const cookie = await sessionFor(person);
+    const spy = vi.spyOn(env.RL_INVITE as RateLimit, "limit").mockResolvedValue({ success: false });
+    const headers = { cookie, origin: ORIGIN, "sec-fetch-site": "same-origin", "content-type": "application/json" };
+    const asked = await exports.default.fetch(new Request(`${ORIGIN}/api/a/${seeded.artifactId}/access-requests`, { method: "POST", headers, body: JSON.stringify({ role: "viewer" }) }));
+    expect(asked.status).toBe(429);
+    expect(asked.headers.get("retry-after")).toBe("60");
+    expect(await asked.json()).toEqual({ error: "rate_limited", retry_after_s: 60 });
+    const accepted = await exports.default.fetch(new Request(`${ORIGIN}/i/ainv_${"x".repeat(43)}`, { method: "POST", headers, redirect: "manual" }));
+    expect(accepted.status).toBe(429);
+    expect(spy.mock.calls.map(([options]) => options.key)).toEqual([`person:${person}`, `person:${person}`]);
   });
 });

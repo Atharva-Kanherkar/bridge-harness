@@ -5,6 +5,8 @@ export interface PagesEnv {
   /** Edge rate limits (A12, `../../src/rate-limit.ts`). Unset, nothing is limited. */
   RL_AUTH?: RateLimit;
   RL_PUBLIC_MISS?: RateLimit;
+  /** Per person: access requests and invite accepts from the web. */
+  RL_INVITE?: RateLimit;
   /** The same D1 database as `bridge-cloud`; every access read uses the primary. */
   DB: D1Database;
   /** Published bundles and image assets (`artifacts/<id>/versions/<hash>.json`, `owners/<id>/assets/<sha>`). */

@@ -1424,6 +1424,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/artifact-invites\/accept$/,
     name: "/v1/artifact-invites/accept",
     device: "registered",
+    limit: { name: "RL_INVITE", key: "person" },
     handle: acceptInviteHandler,
   },
   {

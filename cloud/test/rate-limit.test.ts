@@ -57,7 +57,7 @@ interface Limit {
 
 const WORKERS = [
   { label: "bridge-cloud", config: parseJsonc(CLOUD_CONFIG), names: ["RL_PRESIGN", "RL_PUBLISH", "RL_INVITE", "RL_TOKEN_MINT"] },
-  { label: "bridge-pages", config: parseJsonc(PAGES_CONFIG), names: ["RL_AUTH", "RL_PUBLIC_MISS"] },
+  { label: "bridge-pages", config: parseJsonc(PAGES_CONFIG), names: ["RL_AUTH", "RL_PUBLIC_MISS", "RL_INVITE"] },
 ] as const;
 
 const at = (ip: string) => ipKey(new Request("https://x.test", { headers: { "cf-connecting-ip": ip } }));
@@ -139,7 +139,8 @@ describe("routes", () => {
     const id = "art_" + "b".repeat(24);
     await expectLimited(await call(`/v1/artifacts/${id}/invites`, { method: "POST", token: alice.token, device: alice.device, body: {} }));
     await expectLimited(await call(`/v1/artifacts/${id}/access-requests`, { method: "POST", token: alice.token, device: alice.device, body: {} }));
-    expect(invite.mock.calls.map(([options]) => options.key)).toEqual([`person:${alice.sub}`, `person:${alice.sub}`]);
+    await expectLimited(await call("/v1/artifact-invites/accept", { method: "POST", token: alice.token, device: alice.device, body: {} }));
+    expect(invite.mock.calls.map(([options]) => options.key)).toEqual([`person:${alice.sub}`, `person:${alice.sub}`, `person:${alice.sub}`]);
     const mint = refuse(env.RL_TOKEN_MINT);
     await expectLimited(await call(`/v1/pages/${newPageId()}/tokens`, { method: "POST", token: alice.token, device: alice.device, body: {} }));
     expect(mint).toHaveBeenCalledWith({ key: `person:${alice.sub}` });
