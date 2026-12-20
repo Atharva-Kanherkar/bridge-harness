@@ -1982,6 +1982,46 @@ Part 3 is the optional preview image for public links.
   image route serves it with CORP, and a link reset still serves it under the
   new token.
 
+### A10 part 3 review amendments (PR #1623 review, locked before the fixes)
+
+1. **Org policy gates the upload like a link reset.** The upload requires
+   artifacts on and `public_link` among the organization's audiences, and
+   counts as widening, so a takedown or policy change that lands during the
+   upload aborts its commit. Test: 403 when the policy turns artifacts off,
+   403 when `public_link` leaves the audiences, `og_image_hash` unchanged.
+2. **No preview image is ever orphaned.** The replaced image is read and
+   queued in SQL inside the commit, never from the row read before the
+   upload, so two racing uploads queue each other's losers. A commit that
+   fails queues the bytes it just wrote, unless a live row already points at
+   them. Every write that changes or retires an image (upload, publish,
+   delete) ends by unqueuing the live image, so a live key is never queued.
+   Test: two uploads committed against the same stale row leave every
+   non-live key queued; an upload whose commit fails queues its key; a
+   failed upload of the live image does not queue it.
+3. **A changed title or summary retires the old card.** Publishing or
+   restoring a version whose title or summary differs clears
+   `og_image_hash` and queues the old image, so the link falls back to the
+   default card until the owner's Bridge draws the new one. The publish
+   panel draws it after any publish (not only `published`), after a
+   restore, and whenever the artifact refreshes. Test (cloud): an auto
+   publish with a new title clears the hash and queues the image; one with
+   the same title keeps it. Test (frontend): restore uploads the restored
+   card.
+4. **The card never overflows.** A word wider than the line breaks by code
+   points, and the ellipsis trims by code points. Test: a 200-character
+   title with no spaces gives lines all within the width; an emoji at the
+   cut is never split.
+5. **Delete queues the live image.** The delete reads the image to queue in
+   SQL inside its batch. Test: an image set after the row was read is
+   queued by the delete.
+6. **Uploads skip takedown and never race.** No upload under takedown; a
+   failure clears the dedupe entry only if it is still its own; an upload
+   superseded by a newer card for the same artifact is dropped before it is
+   sent. Test: takedown sends nothing; a stale failure keeps the newer
+   entry; two quick refreshes send only the newer card.
+7. **The mock forgets its images.** `resetArtifactsMock` clears
+   `mockOgImages`.
+
 ## A11: admin console and compliance (#1467)
 
 - An org admin lists (filters, keyset pages), unpublishes, takes down with a
