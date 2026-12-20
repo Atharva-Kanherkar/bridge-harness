@@ -2454,6 +2454,12 @@ async fn restore_artifact_version(artifact_id: String, hash: String, core: State
 }
 
 #[tauri::command]
+async fn put_artifact_og_image(artifact_id: String, png: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::put_artifact_og_image(&core, &bridge_protocol::messages::PutArtifactOgImageParams { artifact_id, png })).await
+}
+
+#[tauri::command]
 async fn reset_artifact_link(artifact_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
     let core = core.inner().clone();
     artifact_blocking(move || api::reset_artifact_link(&core, &bridge_protocol::messages::ResetArtifactLinkParams { artifact_id })).await
@@ -5863,6 +5869,7 @@ pub fn run() -> i32 {
             delete_artifact_version,
             restore_artifact_version,
             reset_artifact_link,
+            put_artifact_og_image,
             revoke_artifact_invite,
             decide_artifact_access_request,
             open_artifact_link,

@@ -401,6 +401,7 @@ methods![
     (DeleteArtifactVersion, "artifacts", "delete_artifact_version"),
     (RestoreArtifactVersion, "artifacts", "restore_artifact_version"),
     (ResetArtifactLink, "artifacts", "reset_artifact_link"),
+    (PutArtifactOgImage, "artifacts", "put_artifact_og_image"),
     (RevokeArtifactInvite, "artifacts", "revoke_artifact_invite"),
     (DecideArtifactAccessRequest, "artifacts", "decide_artifact_access_request"),
     (OpenArtifactLink, "artifacts", "open_artifact_link"),

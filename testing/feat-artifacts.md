@@ -1931,6 +1931,97 @@ MD, HTML and PDF; screenshots of the menu (dark, light) and the opened files.
    the export rejects with that message after the deadline, and nothing
    stays mounted.
 
+### A10 part 3 plan (locked before code)
+
+Part 3 is the optional preview image for public links.
+
+- **The card is drawn, not screenshotted.** The issue asked for the page's
+  first viewport. WKWebView taints a canvas that draws HTML through an SVG
+  `foreignObject`, so a DOM screenshot cannot become a PNG in Bridge without a
+  native snapshot. A link card is also read at thumbnail size, where a page's
+  body text is unreadable. Bridge draws the card with Canvas 2D instead:
+  1200x630, the page's published title and summary in the reading face, the
+  Bridge mark, light paper background. It uses the same title and summary the
+  card text already shows, so it reveals nothing new.
+- **Cloud.** `PUT /v1/artifacts/:id/og/:sha256` (registered device, sharing
+  authority as for `link:reset`): the public link must be on (409
+  `public_link_off`), the body is a PNG (magic bytes), at most 500 KB, and
+  hashes to `:sha256`. It is stored at `artifacts/<id>/og/<sha256>.png`,
+  `artifacts.og_image_hash` is set, the replaced image goes to `r2_gc_queue`
+  (kind `og`), and the artifact's purge tags are queued. The same hash again is
+  a no-op 200. Deleting the artifact queues its image too. Takedown blocks the
+  upload (403).
+- **Pages.** `GET /p/:token/og/:sha256.png` resolves the token like `/p`, then
+  answers the image only when `:sha256` is the row's `og_image_hash`
+  (otherwise the uniform 404), with `image/png`, `s-maxage=30`, the same cache
+  tags, `Cross-Origin-Resource-Policy: cross-origin`, `nosniff` and
+  `no-referrer`. A `/p/<token>` card points `og:image` at it when set, and at
+  `og-default.png` otherwise. `/a/` cards never change.
+- **Bridge.** `artifacts/put_artifact_og_image { artifactId, png }` (protocol
+  1.123, base64 PNG) uploads it. The share dialog and the publish panel call it
+  after a publish while the public link is on, and right after the link is
+  turned on. It is best effort: a failure is logged and never shown as a
+  publish error, and nothing waits on it. A headless or agent publish never
+  draws a card, so those links keep the fallback.
+
+### A10 part 3 test plan (locked before code)
+
+- `cloud/test/artifact-og.test.ts`: upload refused while the link is off,
+  for a non-PNG, over 500 KB, on a hash mismatch, under takedown, and for an
+  editor without sharing authority; accepted otherwise with `og_image_hash`
+  set; replacing queues the old key; the same hash is a no-op; delete queues it.
+- `cloud/pages/test/meta-embed.test.ts`: `og:image` names
+  `/p/<token>/og/<hash>.png` when set; the route serves the PNG with the
+  headers above; a wrong hash, an old token and an unpublished artifact give
+  404; `/a/` still shows the generic card.
+- Rust: `put_og_image` sends the bytes to the path and maps 409 to the link
+  message; the protocol gates as in part 2.
+- Frontend: `drawLinkCard` returns a 1200x630 PNG; the share dialog uploads
+  after turning the link on and swallows a failure.
+- Staging: publish, turn the link on, the `/p` card names the image, the
+  image route serves it with CORP, and a link reset still serves it under the
+  new token.
+
+### A10 part 3 review amendments (PR #1623 review, locked before the fixes)
+
+1. **Org policy gates the upload like a link reset.** The upload requires
+   artifacts on and `public_link` among the organization's audiences, and
+   counts as widening, so a takedown or policy change that lands during the
+   upload aborts its commit. Test: 403 when the policy turns artifacts off,
+   403 when `public_link` leaves the audiences, `og_image_hash` unchanged.
+2. **No preview image is ever orphaned.** The replaced image is read and
+   queued in SQL inside the commit, never from the row read before the
+   upload, so two racing uploads queue each other's losers. A commit that
+   fails queues the bytes it just wrote, unless a live row already points at
+   them. Every write that changes or retires an image (upload, publish,
+   delete) ends by unqueuing the live image, so a live key is never queued.
+   Test: two uploads committed against the same stale row leave every
+   non-live key queued; an upload whose commit fails queues its key; a
+   failed upload of the live image does not queue it.
+3. **A changed title or summary retires the old card.** Publishing or
+   restoring a version whose title or summary differs clears
+   `og_image_hash` and queues the old image, so the link falls back to the
+   default card until the owner's Bridge draws the new one. The publish
+   panel draws it after any publish (not only `published`), after a
+   restore, and whenever the artifact refreshes. Test (cloud): an auto
+   publish with a new title clears the hash and queues the image; one with
+   the same title keeps it. Test (frontend): restore uploads the restored
+   card.
+4. **The card never overflows.** A word wider than the line breaks by code
+   points, and the ellipsis trims by code points. Test: a 200-character
+   title with no spaces gives lines all within the width; an emoji at the
+   cut is never split.
+5. **Delete queues the live image.** The delete reads the image to queue in
+   SQL inside its batch. Test: an image set after the row was read is
+   queued by the delete.
+6. **Uploads skip takedown and never race.** No upload under takedown; a
+   failure clears the dedupe entry only if it is still its own; an upload
+   superseded by a newer card for the same artifact is dropped before it is
+   sent. Test: takedown sends nothing; a stale failure keeps the newer
+   entry; two quick refreshes send only the newer card.
+7. **The mock forgets its images.** `resetArtifactsMock` clears
+   `mockOgImages`.
+
 ## A11: admin console and compliance (#1467)
 
 - An org admin lists (filters, keyset pages), unpublishes, takes down with a

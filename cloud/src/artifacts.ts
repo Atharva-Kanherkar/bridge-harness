@@ -114,6 +114,43 @@ export async function loadGoverned(db: D1Database, artifactId: string): Promise<
 const artifactPrefix = (artifactId: string) => `artifacts/${artifactId}/`;
 const versionKey = (artifactId: string, hash: string) => `${artifactPrefix(artifactId)}versions/${hash}.json`;
 
+/** In a publish's UPDATE (title ?4, summary ?5): drop the image when either changes. */
+const RETIRE_OG_SQL = "og_image_hash = CASE WHEN published_title IS ?4 AND published_summary IS ?5 THEN og_image_hash ELSE NULL END";
+const OG_KEY_SQL = "'artifacts/' || id || '/og/' || og_image_hash || '.png'";
+
+/**
+ * Queue the artifact's current preview image, read in SQL so a write that
+ * landed after the row was loaded is never missed. `except` keeps an image
+ * that is staying; `ifRetitled` queues only when the published title or
+ * summary is about to change.
+ */
+export function queueOgImage(
+  db: D1Database,
+  artifactId: string,
+  at: string,
+  options: { except?: string; ifRetitled?: { title: string | null; summary: string | null } } = {},
+): D1PreparedStatement {
+  const retitled = options.ifRetitled ? "AND (published_title IS NOT ?4 OR published_summary IS NOT ?5)" : "";
+  return db
+    .prepare(
+      `INSERT INTO r2_gc_queue (r2_key, owner_id, kind, size_bytes, not_before_at, created_at)
+       SELECT ${OG_KEY_SQL}, owner_id, 'og', 0, ?2, ?2 FROM artifacts
+       WHERE id = ?1 AND og_image_hash IS NOT NULL AND og_image_hash IS NOT ?3 ${retitled}
+       ON CONFLICT (r2_key) DO NOTHING`,
+    )
+    .bind(artifactId, at, options.except ?? null, ...(options.ifRetitled ? [options.ifRetitled.title, options.ifRetitled.summary] : []));
+}
+
+/** Never leave the live preview image queued: the last statement of any batch that queues one. */
+export function unqueueLiveOgImage(db: D1Database, artifactId: string): D1PreparedStatement {
+  return db
+    .prepare(
+      `DELETE FROM r2_gc_queue WHERE r2_key =
+         (SELECT ${OG_KEY_SQL} FROM artifacts WHERE id = ?1 AND deleted_at IS NULL AND og_image_hash IS NOT NULL)`,
+    )
+    .bind(artifactId);
+}
+
 export async function getArtifact(db: D1Database, artifactId: string): Promise<ArtifactRow | null> {
   return db.prepare("SELECT * FROM artifacts WHERE id = ? AND deleted_at IS NULL").bind(artifactId).first<ArtifactRow>();
 }
@@ -559,7 +596,9 @@ export async function deleteArtifactHandler(ctx: Context): Promise<Response> {
   const db = primary(ctx.env);
   const at = iso(ctx.now);
   const auditId = newAuditId();
-  const [deleted] = await db.batch([
+  const [, deleted] = await db.batch([
+    // Read in SQL inside the batch: an image set after the row was loaded is queued too.
+    queueOgImage(db, artifactId, at),
     db
       .prepare(
         `UPDATE artifacts SET deleted_at = ?2, public_link_role = NULL, public_token_hash = NULL, public_token_ciphertext = NULL, public_token_created_at = NULL,
@@ -882,7 +921,7 @@ export async function setCurrentHandler(ctx: Context): Promise<Response> {
     const since = iso(ctx.now - VERSION_LIMITS.autoPublishIntervalMs);
     statement = db
       .prepare(
-        `UPDATE artifacts SET current_version = ?2, current_version_room_seq = ?3, published_title = ?4,
+        `UPDATE artifacts SET current_version = ?2, current_version_room_seq = ?3, ${RETIRE_OG_SQL}, published_title = ?4,
            published_summary = ?5, last_published_at = ?6, updated_at = ?6
          WHERE id = ?1 AND deleted_at IS NULL AND takedown_at IS NULL AND grant_epoch = ?8
            AND share_latest = 1 AND pinned_version IS NULL AND current_version_room_seq < ?3
@@ -892,14 +931,17 @@ export async function setCurrentHandler(ctx: Context): Promise<Response> {
   } else {
     statement = db
       .prepare(
-        `UPDATE artifacts SET current_version = ?2, current_version_room_seq = ?3, published_title = ?4,
+        `UPDATE artifacts SET current_version = ?2, current_version_room_seq = ?3, ${RETIRE_OG_SQL}, published_title = ?4,
            published_summary = ?5, last_published_at = ?6, updated_at = ?6, pinned_version = ?8
          WHERE id = ?1 AND deleted_at IS NULL AND takedown_at IS NULL AND grant_epoch = ?9 AND current_version IS ?7`,
       )
       .bind(artifactId, target, version.room_seq, title, summary, at, expected, mode === "pin" ? target : null, artifact.grant_epoch);
   }
   const action: AuditAction = restore ? "artifact.version_restore" : "artifact.publish";
-  const [result] = await db.batch([
+  // A new title or summary retires the preview image drawn from the old ones:
+  // the link shows the default card until the owner's Bridge draws the new one.
+  const [, result] = await db.batch([
+    queueOgImage(db, artifactId, at, { ifRetitled: { title, summary } }),
     statement,
     db
       .prepare(
@@ -916,6 +958,7 @@ export async function setCurrentHandler(ctx: Context): Promise<Response> {
         JSON.stringify({ before: artifact.current_version, after: target, mode }),
         at,
       ),
+    unqueueLiveOgImage(db, artifactId),
   ]);
   if ((result?.meta.changes ?? 0) === 0) {
     if (mode === "auto") {
