@@ -665,3 +665,19 @@ fn yrs_and_yjs_read_each_others_updates() {
     let encoded = ours.transact().encode_state_as_update_v1(&yrs::StateVector::default());
     assert_eq!(B64.encode(encoded), FROM_YRS, "update the constant here and in cloud/test/yjs-interop.test.ts");
 }
+
+#[test]
+fn a_rate_limited_presign_keeps_its_refusal_and_reads_as_a_short_wait() {
+    // A12: the edge limit answers `429 rate_limited` with a one-minute
+    // Retry-After; publish must say "wait a minute", not "still uploading".
+    let mut cloud = FakeCloud {
+        presign_refusal: Some(Refusal::from_body(429, Some(std::time::Duration::from_secs(60)), Some(serde_json::json!({"error": "rate_limited", "retry_after_s": 60})))),
+        ..FakeCloud::default()
+    };
+    let refusal = crate::cloud_sync::notes::upload_image(&mut cloud, "page_x", &"a".repeat(64), "image/png", vec![1, 2, 3]).unwrap().unwrap_err();
+    assert_eq!((refusal.status, refusal.code.as_str()), (429, "rate_limited"));
+    let message = crate::cloud_sync::artifacts::refused(&refusal, 0).to_string();
+    assert!(message.contains("Wait a minute"), "{message}");
+    assert!(!message.contains("still uploading"), "{message}");
+}
+

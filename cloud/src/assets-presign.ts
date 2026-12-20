@@ -134,12 +134,14 @@ export async function presignAssetHandler(ctx: Context): Promise<Response> {
   const db = primary(ctx.env);
   await enforceNotesPolicy(db, access);
   const ownerId = access.page.owner_id;
-  await rateLimit(ctx.env.RL_PRESIGN, "RL_PRESIGN", `owner:${ownerId}`);
   const existing = await db
     .prepare("SELECT status, size_bytes, mime FROM owner_assets WHERE owner_id = ? AND sha256 = ?")
     .bind(ownerId, input.sha256)
     .first<{ status: string; size_bytes: number; mime: string }>();
   if (existing?.status === "committed") return json(200, { status: "exists" });
+  // Counted only for an upload that will really be presigned, so
+  // republishing a page of known images never runs into it.
+  await rateLimit(ctx.env.RL_PRESIGN, "RL_PRESIGN", `owner:${ownerId}`);
   const client = presigner(ctx.env);
   if (!client) throw new HttpError(503, "assets_unavailable");
   // One statement checks and writes: at most `maxPendingUploads` live pending

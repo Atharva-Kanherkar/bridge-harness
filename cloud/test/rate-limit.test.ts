@@ -173,6 +173,23 @@ describe("routes", () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
+  it("never limits a presign for an image already stored, so republishing known images passes", async () => {
+    const alice = await fixture.person("alice");
+    const pageId = newPageId();
+    expect((await pushPage(alice, pageId, alice.ownerId, [await wireUpdate(new Page().type("hi"))])).status).toBe(200);
+    const sha256 = "e".repeat(64);
+    await env.DB.prepare(
+      "INSERT INTO owner_assets (owner_id, sha256, mime, size_bytes, status, uploaded_by, created_at) VALUES (?1, ?2, 'image/png', 10, 'committed', ?3, ?4)",
+    )
+      .bind(alice.ownerId, sha256, alice.sub, new Date().toISOString())
+      .run();
+    const spy = refuse(env.RL_PRESIGN);
+    const answer = await call(`/v1/pages/${pageId}/assets:presign`, { method: "POST", token: alice.token, device: alice.device, body: { sha256, mime: "image/png", size_bytes: 10 } });
+    expect(answer.status).toBe(200);
+    expect(await answer.json()).toEqual({ status: "exists" });
+    expect(spy).not.toHaveBeenCalled();
+  });
+
   it("lets calls through under the limit", async () => {
     const alice = await fixture.person("alice");
     const id = await artifactOf(alice);
