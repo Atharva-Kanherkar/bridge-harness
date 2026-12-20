@@ -51,7 +51,12 @@ function loadTurnstile(): Promise<Turnstile> {
     const script = document.createElement("script");
     script.src = TURNSTILE_SCRIPT;
     script.async = true;
-    script.addEventListener("load", () => (window.turnstile ? resolve(window.turnstile) : reject(new Error("turnstile"))));
+    script.addEventListener("load", () => {
+      if (window.turnstile) return resolve(window.turnstile);
+      // Loaded but empty (a blocker's stub): drop the tag so a retry adds a fresh one.
+      script.remove();
+      reject(new Error("turnstile"));
+    });
     script.addEventListener("error", () => {
       script.remove();
       reject(new Error("turnstile"));
@@ -91,6 +96,22 @@ export function Report({ title, siteKey }: { title: string; siteKey: string | nu
   const id = useRef<string | null>(null);
   // Set before the first await: a second click in the same tick sends nothing.
   const inFlight = useRef(false);
+  // Turnstile throws on an id it no longer knows; neither call may break the form.
+  const resetWidget = () => {
+    try {
+      if (window.turnstile && id.current) window.turnstile.reset(id.current);
+    } catch {
+      // Gone already; the next render makes a new one.
+    }
+  };
+  const removeWidget = () => {
+    try {
+      if (window.turnstile && id.current) window.turnstile.remove(id.current);
+    } catch {
+      // Gone already.
+    }
+    id.current = null;
+  };
   useEffect(() => {
     if (!siteKey) return;
     let live = true;
@@ -100,22 +121,27 @@ export function Report({ title, siteKey }: { title: string; siteKey: string | nu
         if (!live || !box.current || id.current) return;
         // An error or a timeout leaves no token; say so and offer a retry rather than a Send button that never wakes.
         const stuck = () => {
+          if (!live) return;
           setToken(null);
           setWidget("stuck");
         };
+        // Ready before render: an error Turnstile reports during render() must stay shown.
+        setWidget("ready");
         id.current = turnstile.render(box.current, {
           sitekey: siteKey,
           action: "report",
           theme: "auto",
           callback: (value) => {
+            if (!live) return;
             setToken(value);
             setWidget("ready");
           },
-          "expired-callback": () => setToken(null),
+          "expired-callback": () => {
+            if (live) setToken(null);
+          },
           "error-callback": stuck,
           "timeout-callback": stuck,
         });
-        setWidget("ready");
       } catch {
         if (live) setWidget("failed");
       }
@@ -123,12 +149,11 @@ export function Report({ title, siteKey }: { title: string; siteKey: string | nu
     void mount();
     return () => {
       live = false;
-      if (id.current) window.turnstile?.remove(id.current);
-      id.current = null;
+      removeWidget();
     };
   }, [siteKey]);
   const retryCheck = () => {
-    if (window.turnstile && id.current) window.turnstile.reset(id.current);
+    resetWidget();
     setWidget("ready");
   };
   const back = pageOf(window.location.pathname);
@@ -165,15 +190,21 @@ export function Report({ title, siteKey }: { title: string; siteKey: string | nu
         body: JSON.stringify({ reason, detail, turnstile: token }),
         credentials: "omit",
       });
-      if (response.status === 202) return setSent("sent");
+      if (response.status === 202) {
+        // Accepted: inFlight stays set so nothing else is sent, and the
+        // widget goes before the thanks replaces the form it lived in.
+        removeWidget();
+        setToken(null);
+        setSent("sent");
+        return;
+      }
       setSent(response.status === 429 ? "busy" : (await errorOf(response)) === "turnstile_failed" ? "check" : "failed");
     } catch {
       setSent("failed");
-    } finally {
-      inFlight.current = false;
     }
+    inFlight.current = false;
     setToken(null);
-    if (window.turnstile && id.current) window.turnstile.reset(id.current);
+    resetWidget();
   };
   return (
     <Shell>

@@ -143,7 +143,10 @@ describe("report", () => {
     act(() => root.unmount());
     root = createRoot(host);
     await act(async () => root.render(<App boot={{ mode: "report", title: "Plan", siteKey: "site-key" }} />));
-    expect(document.head.querySelectorAll('script[src*="challenges.cloudflare.com"]')).toHaveLength(1);
+    const scripts = document.head.querySelectorAll('script[src*="challenges.cloudflare.com"]');
+    expect(scripts).toHaveLength(1);
+    // Settle the load so the next test starts with none in flight.
+    await act(async () => scripts[0]?.dispatchEvent(new Event("error")));
   });
 
   it("sends one report for a double click, and reads only turnstile_failed as the bot check", async () => {
@@ -155,8 +158,8 @@ describe("report", () => {
     const send = [...host.querySelectorAll("button")].find((button) => button.textContent === "Send report") as HTMLButtonElement;
     const form = host.querySelector("form") as HTMLFormElement;
     await act(async () => {
-      form.requestSubmit();
-      form.requestSubmit();
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
     expect(fetched).toHaveBeenCalledOnce();
     expect(send.getAttribute("aria-busy")).toBe("true");
@@ -165,6 +168,55 @@ describe("report", () => {
     const alert = host.querySelector("[role=alert]");
     expect(alert?.textContent).toBe("Couldn't send the report. Try again.");
     expect(host.textContent).not.toContain("The bot check didn't pass");
+  });
+
+  it("keeps an error raised during render, ignores callbacks after unmount, and survives a throwing reset", async () => {
+    const turnstile = window.turnstile;
+    if (!turnstile) throw new Error("no stub");
+    turnstile.render = (_box, options) => {
+      latest = options;
+      options["error-callback"]();
+      return "w1";
+    };
+    turnstile.reset = vi.fn(() => {
+      throw new Error("unknown widget");
+    });
+    await act(async () => root.render(<App boot={{ mode: "report", title: "Plan", siteKey: "site-key" }} />));
+    await settle();
+    expect(host.textContent).toContain("The bot check stopped.");
+    const retry = [...host.querySelectorAll("button")].find((button) => button.textContent === "Try the check again");
+    await act(async () => retry?.click());
+    expect(host.textContent).not.toContain("The bot check stopped.");
+    const stale = latest;
+    act(() => root.unmount());
+    expect(() => stale?.["error-callback"]()).not.toThrow();
+    root = createRoot(host);
+  });
+
+  it("removes the widget once the report is accepted, and sends nothing more", async () => {
+    const fetched = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response('{"ok":true}', { status: 202 }));
+    await act(async () => root.render(<App boot={{ mode: "report", title: "Plan", siteKey: "site-key" }} />));
+    await settle();
+    await pick("Something else");
+    const form = host.querySelector("form") as HTMLFormElement;
+    const submit = () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await act(async () => submit());
+    await settle();
+    expect(host.textContent).toContain("Thanks for the report");
+    expect(window.turnstile?.remove).toHaveBeenCalledWith("w1");
+    await act(async () => submit());
+    expect(fetched).toHaveBeenCalledOnce();
+  });
+
+  it("drops a script that loads without Turnstile, so a retry adds a fresh one", async () => {
+    delete window.turnstile;
+    document.head.innerHTML = "";
+    await act(async () => root.render(<App boot={{ mode: "report", title: "Plan", siteKey: "site-key" }} />));
+    const script = document.head.querySelector('script[src*="challenges.cloudflare.com"]');
+    await act(async () => script?.dispatchEvent(new Event("load")));
+    await settle();
+    expect(document.head.querySelector('script[src*="challenges.cloudflare.com"]')).toBeNull();
+    expect(host.textContent).toContain("The bot check didn't load.");
   });
 
   it("says reporting is unavailable without a site key", async () => {
