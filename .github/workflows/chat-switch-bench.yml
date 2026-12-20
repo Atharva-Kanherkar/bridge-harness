@@ -5,18 +5,21 @@ name: Chat switch bench
 # has the fixture, the runner and what each scenario means.
 
 on:
+  workflow_dispatch:
   pull_request:
     paths:
-      - 'src/**'
-      - 'src-tauri/bridge-core/**'
-      - 'src-tauri/bridged/**'
-      - 'src-tauri/bridge-protocol/**'
+      - 'src/App.tsx'
+      - 'src/api.ts'
+      - 'src/sessionHistory.ts'
+      - 'src/forestCache.ts'
+      - 'src/earlierHistory.ts'
+      - 'src/chatViewState.ts'
+      - 'src/components/AgentConversation.tsx'
+      - 'src-tauri/bridge-core/src/store.rs'
+      - 'src-tauri/bridge-core/src/sessions.rs'
+      - 'src-tauri/bridged/src/dispatch.rs'
       - 'scripts/bench/chat-switch/**'
       - '.github/workflows/chat-switch-bench.yml'
-  push:
-    branches:
-      - perf/chat-open-p0
-      - perf/chat-open-p0-bench
 
 permissions:
   contents: read
