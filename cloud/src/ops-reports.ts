@@ -1,6 +1,7 @@
 import { ARTIFACT_ID, REPORT_ID } from "./artifact-ids";
 import { iso } from "./bytes";
 import type { PublicContext } from "./companion";
+import { ABORT } from "./artifact-share";
 import { loadGoverned } from "./artifacts";
 import { primary } from "./page-access";
 import { badRequest, HttpError, json, notFound } from "./http";
@@ -125,10 +126,28 @@ export async function resolveReportHandler(ctx: PublicContext): Promise<Response
     if (dismissed.meta.changes === 0) throw new HttpError(409, "report_resolved");
     return json(200, { status: "dismissed" });
   }
-  const took = await takedownArtifact(ctx.env, loaded, { personId: null, label: "ops" }, reason, ctx.now, { report_id: id });
-  await db
+  // One transaction: the report is still open and personal and its artifact
+  // still live and personal, or nothing is taken down and no report moves.
+  const guard = db
+    .prepare(
+      `SELECT CASE WHEN EXISTS (SELECT 1 FROM artifact_reports WHERE id = ?1 AND status = 'open' AND org_id IS NULL)
+         AND EXISTS (SELECT 1 FROM artifacts a LEFT JOIN owners ow ON ow.id = a.owner_id
+                     WHERE a.id = ?2 AND a.deleted_at IS NULL AND coalesce(ow.org_id, a.org_id) IS NULL)
+       THEN 1 ELSE ${ABORT} END`,
+    )
+    .bind(id, report.artifact_id);
+  const actioned = db
     .prepare("UPDATE artifact_reports SET status = 'actioned', resolved_by = 'ops', resolved_at = ?2 WHERE artifact_id = ?1 AND status = 'open' AND org_id IS NULL")
-    .bind(report.artifact_id, at)
-    .run();
+    .bind(report.artifact_id, at);
+  let took: boolean;
+  try {
+    took = await takedownArtifact(ctx.env, loaded, { personId: null, label: "ops" }, reason, ctx.now, { report_id: id }, { guard, after: [actioned] });
+  } catch (error) {
+    if (!/integer overflow/i.test(String(error))) throw error;
+    // The guard failed: say why from what is there now.
+    const now = await db.prepare("SELECT status FROM artifact_reports WHERE id = ?1 AND org_id IS NULL").bind(id).first<{ status: string }>();
+    if (now && now.status !== "open") throw new HttpError(409, "report_resolved");
+    throw notFound();
+  }
   return json(200, { status: "actioned", taken_down: took });
 }

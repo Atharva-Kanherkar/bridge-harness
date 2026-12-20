@@ -23,11 +23,16 @@ export async function takedownArtifact(
   reason: string,
   now: number,
   detail: Record<string, string> = {},
+  atomic: { guard?: D1PreparedStatement; after?: D1PreparedStatement[] } = {},
 ): Promise<boolean> {
   const { artifact, governingOrg } = loaded;
   const db = primary(env);
   const at = iso(now);
-  const [updated] = await db.batch([
+  // `guard` runs first in the same batch and aborts all of it when it fails;
+  // `after` lands in the same transaction as the takedown.
+  const guard = atomic.guard ? [atomic.guard] : [];
+  const results = await db.batch([
+    ...guard,
     db
       .prepare(
         `UPDATE artifacts SET takedown_at = ?2, takedown_by = ?3, takedown_reason = ?4, grant_epoch = grant_epoch + 1, updated_at = ?2
@@ -40,8 +45,9 @@ export async function takedownArtifact(
          SELECT ?1, ?2, ?3, NULL, 'artifact.takedown', 'artifact', ?4, ?5, ?6 WHERE changes() > 0`,
       )
       .bind(newAuditId(), governingOrg, by.personId, artifact.id, JSON.stringify({ by: by.label, reason, ...detail }), at),
+    ...(atomic.after ?? []),
   ]);
-  if ((updated?.meta.changes ?? 0) === 0) return false;
+  if ((results[guard.length]?.meta.changes ?? 0) === 0) return false;
   await enqueuePurge(env, artifactPurgeTags(artifact));
   await recheckLive(env, artifact.page_id, "artifact_taken_down");
   return true;

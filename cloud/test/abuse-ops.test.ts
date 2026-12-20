@@ -58,6 +58,32 @@ async function fileReport(artifactId: string, orgId: string | null = null, reaso
   return id;
 }
 
+const takedown = (id: string) => ops(`/v1/ops/artifact-reports/${id}/resolve`, { method: "POST", body: { action: "takedown", reason: "Phishing" } });
+
+/** Run `racer` just before the next batch on the primary, as a request landing between the checks and the write would. */
+function raceBeforeBatch(racer: () => Promise<unknown>) {
+  const real = env.DB.withSession.bind(env.DB);
+  let fired = false;
+  return vi.spyOn(env.DB, "withSession").mockImplementation((constraint) => {
+    const session = real(constraint);
+    return new Proxy(session, {
+      get(target, prop) {
+        if (prop === "batch") {
+          return async (statements: D1PreparedStatement[]) => {
+            if (!fired) {
+              fired = true;
+              await racer();
+            }
+            return target.batch(statements);
+          };
+        }
+        const value = Reflect.get(target, prop) as unknown;
+        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+  });
+}
+
 async function publish(who: SignedIn, artifactId: string) {
   const bytes = new TextEncoder().encode(JSON.stringify({ databases: [], features: [], images: [], markdown: crypto.randomUUID(), schema: 1, title: "Plan" }));
   const response = await exports.default.fetch(
@@ -204,6 +230,33 @@ describe("triage", () => {
     await env.DB.prepare("UPDATE owners SET org_id = NULL WHERE id = ?1").bind(alice.ownerId).run();
     await env.DB.prepare("UPDATE artifacts SET deleted_at = ?2 WHERE id = ?1").bind(art, now()).run();
     expect((await ops(`/v1/ops/artifact-reports/${open}/resolve`, { method: "POST", body: { action: "takedown", reason: "x" } })).status).toBe(404);
+  });
+
+  it("changes nothing when a dismiss, a delete or an org join lands between the checks and the takedown", async () => {
+    const alice = await fixture.person("alice");
+    const art = await sharedPage(alice);
+    const dismissed = await fileReport(art);
+    let race = raceBeforeBatch(() => env.DB.prepare("UPDATE artifact_reports SET status = 'dismissed' WHERE id = ?1").bind(dismissed).run());
+    expect((await takedown(dismissed)).status).toBe(409);
+    expect(await count("artifacts", "id = ? AND takedown_at IS NULL", art)).toBe(1);
+    expect(await count("artifact_reports", "id = ? AND status = 'dismissed'", dismissed)).toBe(1);
+    race.mockRestore();
+
+    const gone = await sharedPage(alice);
+    const onGone = await fileReport(gone);
+    race = raceBeforeBatch(() => env.DB.prepare("UPDATE artifacts SET deleted_at = ?2 WHERE id = ?1").bind(gone, now()).run());
+    expect((await takedown(onGone)).status).toBe(404);
+    expect(await count("artifact_reports", "id = ? AND status = 'open'", onGone)).toBe(1);
+    race.mockRestore();
+
+    const joined = await sharedPage(alice);
+    const onJoined = await fileReport(joined);
+    const org = await fixture.organization();
+    race = raceBeforeBatch(() => env.DB.prepare("UPDATE owners SET org_id = ?2 WHERE id = ?1").bind(alice.ownerId, org.id).run());
+    expect((await takedown(onJoined)).status).toBe(404);
+    expect(await count("artifacts", "id = ? AND takedown_at IS NULL", joined)).toBe(1);
+    expect(await count("audit_events", "action = 'artifact.takedown' AND target_id = ?", joined)).toBe(0);
+    race.mockRestore();
   });
 
   it("accepts a secret with a trailing newline, and never a padded short one", async () => {
