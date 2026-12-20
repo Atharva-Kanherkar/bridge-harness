@@ -51,7 +51,7 @@ import { createInvokeQueue } from "./invokeQueue";
 import { activeWebDaemon } from "./webDaemon";
 import { daemonCallStamp, getDaemonConnection, reportDaemonCallFailure, reportDaemonCallSuccess, reportDaemonReattached, reportWebDaemonStatus } from "./daemonConnection";
 import { asWireKind, readWireKind } from "./transcript/wire";
-import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryCleanUpResult, MemoryCleanupSuggestion, MemoryCleanupSuggestions, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
+import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, SessionHistoryPage, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryCleanUpResult, MemoryCleanupSuggestion, MemoryCleanupSuggestions, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
 import type { AutoPlanProposal, AutoRunActionResult } from "./types";
 import type { AgentArtifactChange, Artifact, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, CopySharedPageResult, DecideArtifactAccessRequestParams, DuplicateArtifactResult, OpenArtifactLinkResult, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./types";
@@ -1551,6 +1551,56 @@ export function mockEarlierEntries(entries: readonly SessionEntry[], beforeEntry
   }
   page.reverse();
   return { entries: structuredClone(page), hasMore: !!page[0]?.parentEntryId, trimmedPayloads: 0 };
+}
+/** Does the entry at `index` open a turn? The daemon's rule: a turn starts at
+ * `turn.started`, or at a user message no `turn.started` precedes. */
+function mockOpensTurn(entries: readonly SessionEntry[], index: number): boolean {
+  const kind = entries[index]?.kind;
+  if (kind === "turn.started") return true;
+  return kind === "user.message" && (index === 0 || entries[index - 1]?.kind !== "turn.started");
+}
+
+/** The mock backend's history page, walked exactly as the daemon walks it:
+ * the active branch newest first, cut at the entry or byte budget, then
+ * trimmed back to a turn boundary so a page never opens mid-turn. Cursors
+ * are opaque to the client; this one just names the oldest entry held. */
+export function mockSessionHistory(forest: SessionForestSnapshot, options: { cursor?: string; maxEntries?: number; maxBytes?: number } = {}): SessionHistoryPage {
+  const maxEntries = Math.min(1_500, Math.max(1, options.maxEntries ?? 300));
+  const maxBytes = Math.min(24 * 1024 * 1024, Math.max(64 * 1024, options.maxBytes ?? 2 * 1024 * 1024));
+  const byId = new Map(forest.entries.map(entry => [entry.id, entry]));
+  const revision = `mock:${forest.entries.length}:${forest.head?.activeEntryId ?? ""}:${forest.head?.updatedAt ?? ""}`;
+  let start: SessionEntry | undefined;
+  if (options.cursor !== undefined) {
+    const before = options.cursor.startsWith("mock.") ? byId.get(options.cursor.slice(5)) : undefined;
+    if (!before) throw new Error("history cursor is not one this daemon issued");
+    start = before.parentEntryId ? byId.get(before.parentEntryId) : undefined;
+  } else {
+    start = byId.get(forest.head?.activeEntryId ?? "") ?? forest.entries.at(-1);
+  }
+  const newestFirst: SessionEntry[] = [];
+  let bytes = 0;
+  let cut = false;
+  for (let current = start; current; current = current.parentEntryId ? byId.get(current.parentEntryId) : undefined) {
+    if (newestFirst.length >= maxEntries) { cut = true; break; }
+    const size = JSON.stringify(current.payload).length;
+    if (newestFirst.length > 0 && bytes + size > maxBytes) { cut = true; break; }
+    bytes += size;
+    newestFirst.push(current);
+  }
+  let entries = newestFirst.reverse();
+  if (cut && entries[0]?.parentEntryId && !mockOpensTurn(entries, 0)) {
+    const boundary = entries.findIndex((_, index) => index > 0 && mockOpensTurn(entries, index));
+    if (boundary > 0) entries = entries.slice(boundary);
+  }
+  const oldest = entries[0];
+  return {
+    sessionId: forest.sessionId,
+    head: forest.head ?? null,
+    revision,
+    entries: structuredClone(entries),
+    olderCursor: oldest?.parentEntryId ? `mock.${oldest.id}` : null,
+    trimmedPayloads: 0,
+  };
 }
 function mockForest(sessionId: string): SessionForestSnapshot {
   const existing = mockForests[sessionId];
@@ -3948,6 +3998,20 @@ export const bridgeApi = {
     : Promise.resolve(mockEarlierEntries(mockForest(sessionId).entries, beforeEntryId, limit)),
   // Tens of bytes per poll instead of the entire history; equal digests mean
   // sessionForest would return unchanged store content.
+  /** A chat's history on its own: entries and head only, no Git, workspace
+   * rows or adoption reads, cut on whole turns. Pass `cursor` (the previous
+   * page's `olderCursor`) to read the turns just before it. */
+  sessionHistory: (sessionId: string, options: { cursor?: string; maxEntries?: number; maxBytes?: number } = {}): Promise<SessionHistoryPage> => {
+    if (!hasBackend()) {
+      try { return Promise.resolve(mockSessionHistory(mockForest(sessionId), options)); }
+      catch (error) { return Promise.reject(error); }
+    }
+    const params: { sessionId: string; cursor?: string; maxEntries?: number; maxBytes?: number } = { sessionId };
+    if (options.cursor !== undefined) params.cursor = options.cursor;
+    if (options.maxEntries !== undefined) params.maxEntries = options.maxEntries;
+    if (options.maxBytes !== undefined) params.maxBytes = options.maxBytes;
+    return call("sessions/get_session_history", params) as Promise<SessionHistoryPage>;
+  },
   sessionForestDigest: (sessionId: string): Promise<string> => hasBackend() ? call("sessions/get_session_forest_digest", { sessionId }).then(result => result.digest) : Promise.resolve(`mock-${sessionId}`),
   contextBreakdown: (sessionId: string): Promise<ContextBreakdownResult> => hasBackend() ? call("sessions/get_context_breakdown", { sessionId }) : Promise.resolve(mockContextBreakdown(sessionId)),
   // Same change-token contract as sessionForestDigest, scoped to breakdown

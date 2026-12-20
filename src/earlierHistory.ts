@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { bridgeApi } from "./api";
+import { OLDER_HISTORY_PAGE, type HistoryCursors } from "./sessionHistory";
 import type { SessionEntry } from "./types";
 
 /**
@@ -34,6 +35,14 @@ export function earlierAnchor(entries: readonly SessionEntry[] | undefined, acti
     current = parent;
   }
   return null;
+}
+
+/** Does a window join the entries held? Its oldest entry is held, follows one
+ * held, or is the root of the branch. */
+function joinsHeldEntries(window: readonly SessionEntry[], held: readonly SessionEntry[]): boolean {
+  const oldest = window[0];
+  if (!oldest?.parentEntryId) return true;
+  return held.some(entry => entry.id === oldest.id || entry.id === oldest.parentEntryId);
 }
 
 export interface EarlierHistory {
@@ -80,7 +89,7 @@ function ownEntries(entries: readonly SessionEntry[] | undefined, sessionId: str
  * `ready` says the snapshot is the full window, not a chat's first page, which
  * is still on its way and covers the gap by itself.
  */
-export function useEarlierHistory(sessionId: string | undefined, windowEntries: SessionEntry[] | undefined, activeLeafId: string | null | undefined, ready: boolean): EarlierHistory {
+export function useEarlierHistory(sessionId: string | undefined, windowEntries: SessionEntry[] | undefined, activeLeafId: string | null | undefined, ready: boolean, cursors?: HistoryCursors): EarlierHistory {
   const [held, setHeld] = useState<Held | null>(null);
   const [rawStatus, setStatus] = useState<Status>(() => idle(sessionId));
   const status = rawStatus.sessionId === sessionId ? rawStatus : idle(sessionId);
@@ -90,23 +99,41 @@ export function useEarlierHistory(sessionId: string | undefined, windowEntries: 
   // past the pages held above it.
   const own = sessionId ? ownEntries(windowEntries, sessionId) : [];
   if (current && own.length && current.window !== own) {
-    current = { ...current, entries: mergeEntries(current.entries, own), window: own };
+    // A window that does not join the pages held (the chat ran far ahead, or
+    // a refresh replaced what it showed) starts the held history over: a gap
+    // between the two would read as turns that never happened.
+    current = joinsHeldEntries(own, current.entries)
+      ? { ...current, entries: mergeEntries(current.entries, own), window: own }
+      : { sessionId: current.sessionId, entries: [...own], window: own };
     setHeld(current);
   }
   const entries = current && windowEntries ? current.entries : windowEntries;
   const anchor = useMemo(() => earlierAnchor(entries, activeLeafId), [entries, activeLeafId]);
   const available = ready && !!sessionId && anchor !== null && !status.exhausted.has(anchor);
 
-  const latest = useRef({ sessionId, anchor, own, available });
-  useEffect(() => { latest.current = { sessionId, anchor, own, available }; });
+  const latest = useRef({ sessionId, anchor, own, available, cursors });
+  useEffect(() => { latest.current = { sessionId, anchor, own, available, cursors }; });
   const inFlight = useRef<string | null>(null);
 
   const load = useCallback(() => {
-    const { sessionId: target, anchor: before, own: window, available: open } = latest.current;
+    const { sessionId: target, anchor: before, own: window, available: open, cursors: known } = latest.current;
     if (!target || !before || !open || inFlight.current === target) return;
     inFlight.current = target;
     setStatus(previous => ({ ...(previous.sessionId === target ? previous : idle(target)), loading: true, failed: false }));
-    void bridgeApi.earlierEntries(target, before, EARLIER_PAGE_ENTRIES).then(page => {
+    // A history page brought a cursor for this entry: page back on whole
+    // turns. Otherwise read the entries before it by id.
+    const cursor = known?.get(target, before);
+    const read = cursor
+      ? bridgeApi.sessionHistory(target, { cursor, ...OLDER_HISTORY_PAGE }).then(page => {
+        known?.remember(target, page);
+        return { entries: page.entries, hasMore: !!page.olderCursor };
+      }, error => {
+        // A refused cursor is not retried: the next try reads by entry id.
+        known?.drop(target, before);
+        throw error;
+      })
+      : bridgeApi.earlierEntries(target, before, EARLIER_PAGE_ENTRIES);
+    void read.then(page => {
       if (inFlight.current === target) inFlight.current = null;
       if (latest.current.sessionId !== target) return;
       const own = page.entries.filter(entry => entry.sessionId === target);

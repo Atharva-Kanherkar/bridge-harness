@@ -70,6 +70,7 @@ import type { EarlierHistory } from "../earlierHistory";
 import { useNow } from "../useNow";
 import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
+import { chatViewState } from "../chatViewState";
 
 /** What the transcript needs to page in history past the snapshot window. */
 export type EarlierHistoryControl = Pick<EarlierHistory, "available" | "loading" | "failed" | "load">;
@@ -135,11 +136,13 @@ const WELL = "block select-text rounded-md border border-border bg-code px-2.5 p
 /// so a row present on the first render appears without animating and only the
 /// rows that actually arrive later rise in — switching sessions must not replay
 /// the whole history.
-function TranscriptRow({ tone = "quiet", className, id, entryId, instant = false, children }: {
+function TranscriptRow({ tone = "quiet", className, id, entryId, rowKey, instant = false, children }: {
   tone?: "quiet" | "alert";
   className?: string;
   id?: string;
   entryId?: string;
+  /** The row's transcript key: what a remembered reading position points at. */
+  rowKey?: string;
   /** Mount in place without an entrance animation: the row was already part of
    *  the conversation, it just arrived from a hydration slice. */
   instant?: boolean;
@@ -154,6 +157,7 @@ function TranscriptRow({ tone = "quiet", className, id, entryId, instant = false
     <motion.div
       id={id}
       data-entry-id={entryId}
+      data-row-key={rowKey}
       className={className}
       initial={instant ? false : { opacity: 0, y: alert ? 12 : 6 }}
       animate={{ opacity: 1, y: 0 }}
@@ -391,7 +395,7 @@ const ActionRow = memo(function ActionRow({ item, turnActive = true }: { item: C
   // `null` is "nobody has decided yet", which is not the same as closed: a patch
   // arriving mid-stream should still open the row, while a reader who collapsed
   // one keeps it collapsed.
-  const [toggled, setToggled] = useState<boolean | null>(null);
+  const [toggled, setToggled] = useRemembered<boolean | null>(`row:${item.key}`, null);
   const open = (toggled ?? !!call.patch) && !!body;
   const check = call.check && call.command ? { ...call.check, state: checkState(call, turnActive, runtimeActive) } : undefined;
   // What the call was for, in the harness's own words when it gave any; else
@@ -541,11 +545,13 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, openRun =
     return [...latest.values()].slice(-4);
   }, [tools]);
   const glance = tools.length <= SELF_OPENING_STEPS && tools.some(item => !!toolCallDisplay(item).patch);
-  // `null` is "nobody has decided yet", which is not the same as closed.
-  const [toggled, setToggled] = useState<boolean | null>(null);
+  // `null` is "nobody has decided yet", which is not the same as closed. Kept
+  // per chat, so a return finds the groups the reader opened still open.
+  const groupKey = items[0]?.key ?? "";
+  const [toggled, setToggled] = useRemembered<boolean | null>(`group:${groupKey}`, null);
   // What the reader asked to see when they opened a failed run: the failures
   // alone, until "Show all" says otherwise.
-  const [failuresOnly, setFailuresOnly] = useState(false);
+  const [failuresOnly, setFailuresOnly] = useRemembered(`failures:${groupKey}`, false);
   const expanded = toggled ?? (autoExpandEditActivity && glance);
   const failedItems = useMemo(() => items.filter(item => isToolItem(item) && failedCall(item)), [items]);
   // A live run is never failure-only: the reader opened it to watch the work.
@@ -856,6 +862,23 @@ const TranscriptHarness = createContext<string | null | undefined>(undefined);
 /// same preference from the same subscription.
 const ShowThinking = createContext(true);
 const RuntimeActive = createContext(true);
+/** The chat whose rows are drawn, for choices remembered per chat. */
+const ViewStateChat = createContext<string | undefined>(undefined);
+
+/** A row's own open or closed choice, remembered for its chat so a switch
+ * away and back restores it. Outside a chat it is plain component state. */
+function useRemembered<T>(key: string, initial: T): [T, (value: T) => void] {
+  const chat = useContext(ViewStateChat);
+  const [value, setValue] = useState<T>(() => {
+    const kept = chat ? chatViewState.get<T>(chat, key) : undefined;
+    return kept === undefined ? initial : kept;
+  });
+  const set = useCallback((next: T) => {
+    setValue(next);
+    if (chat) chatViewState.set(chat, key, next);
+  }, [chat, key]);
+  return [value, set];
+}
 
 /// The one "the agent is thinking" row: the harness mark and a pulsing word.
 /// The cold-start wait, a reply whose first token has not landed, and a
@@ -1401,7 +1424,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   heldPlacement.current = cut.placed;
   const blocks = keepStableBlocks(heldBlocks, cut.blocks);
   /* oxlint-enable react/refs */
-  return <MarkedReview.Provider value={markedReview}><FanOutContext.Provider value={fanOutView}><TranscriptHarness.Provider value={session?.harness}><ShowThinking.Provider value={showThinking}><RuntimeActive.Provider value={runtimeActive}><FileLinkContext.Provider value={fileLinks}><ChatRunInTerminal.Provider value={onRunInTerminal ?? null}><FrameActionsContext.Provider value={frameActions}><ScrollFollow sessionKey={transcriptKey} populated={populated} signature={scrollSignature} live={turnActive} windowStart={windowStart} total={shownItems.length} headKey={shownItems[0]?.key} compensate={!fullTranscript} onNearTop={nearTop} className={cn("absolute inset-0 overflow-y-auto overscroll-y-none scroll-smooth [overflow-anchor:none]",
+  return <MarkedReview.Provider value={markedReview}><FanOutContext.Provider value={fanOutView}><TranscriptHarness.Provider value={session?.harness}><ShowThinking.Provider value={showThinking}><RuntimeActive.Provider value={runtimeActive}><ViewStateChat.Provider value={session?.id}><FileLinkContext.Provider value={fileLinks}><ChatRunInTerminal.Provider value={onRunInTerminal ?? null}><FrameActionsContext.Provider value={frameActions}><ScrollFollow sessionKey={transcriptKey} populated={populated} signature={scrollSignature} live={turnActive} windowStart={windowStart} total={shownItems.length} headKey={shownItems[0]?.key} compensate={!fullTranscript} onNearTop={nearTop} className={cn("absolute inset-0 overflow-y-auto overscroll-y-none scroll-smooth [overflow-anchor:none]",
     // a tile is narrow at any viewport width, so compact padding cannot key off `sm:`.
     density === "compact" ? "overflow-x-hidden px-3 pb-6 pt-3" : "px-4 py-5 pb-16 sm:px-8 sm:py-6", besideOverview && OVERVIEW_INSET)}>
     <div data-conversation-content className="mx-auto flex w-full min-w-0 max-w-conversation flex-col gap-5">
@@ -1468,7 +1491,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
       {trailing}
       </div>
       {!readOnly && (onCite || onAskAside) && <SelectionActions key={session?.id} onCite={onCite} onAskAside={onAskAside}/>}
-  </ScrollFollow></FrameActionsContext.Provider></ChatRunInTerminal.Provider></FileLinkContext.Provider></RuntimeActive.Provider></ShowThinking.Provider></TranscriptHarness.Provider></FanOutContext.Provider></MarkedReview.Provider>;
+  </ScrollFollow></FrameActionsContext.Provider></ChatRunInTerminal.Provider></FileLinkContext.Provider></ViewStateChat.Provider></RuntimeActive.Provider></ShowThinking.Provider></TranscriptHarness.Provider></FanOutContext.Provider></MarkedReview.Provider>;
 });
 
 /// Changes that exist only in a worker's own worktree. The parent session cannot
@@ -1559,11 +1582,44 @@ function VerificationCard({ summary, onWaive }: { summary: CompletionSummary; on
 /// than to the top. Module scope, not component state: `ScrollFollow` unmounts
 /// whenever a chat falls back to its greeting, and the record has to outlive
 /// that. `pinned` records "was at the bottom", which reopens at the bottom of
-/// whatever has arrived since rather than at a stale offset.
-const readPositions = new Map<string, { top: number; pinned: boolean }>();
+/// whatever has arrived since rather than at a stale offset. `anchor` is the
+/// row the reader was on and how far its top sat from the viewport's: rows
+/// that arrive above it while the chat is away (a turn finishing, an earlier
+/// page) move every pixel offset, but not that row.
+interface ReadPosition { top: number; pinned: boolean; anchor?: { key: string; offset: number } }
+const readPositions = new Map<string, ReadPosition>();
 const READ_POSITION_LIMIT = 64;
 
-function rememberReadPosition(key: string, position: { top: number; pinned: boolean }) {
+/// The first row whose bottom is below the viewport's top: what the reader is
+/// reading. Rows are in document order, so a binary search reads a handful of
+/// rectangles however long the transcript is.
+function readingAnchor(el: HTMLElement): ReadPosition["anchor"] {
+  const rows = el.querySelectorAll<HTMLElement>("[data-row-key]");
+  if (!rows.length) return undefined;
+  const top = el.getBoundingClientRect().top;
+  let low = 0;
+  let high = rows.length - 1;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (rows[middle]!.getBoundingClientRect().bottom <= top) low = middle + 1;
+    else high = middle;
+  }
+  const row = rows[low]!;
+  const key = row.dataset.rowKey;
+  return key ? { key, offset: row.getBoundingClientRect().top - top } : undefined;
+}
+
+/// Where a remembered anchor row now sits, as a scroll offset; undefined when
+/// the row is not drawn (an unloaded page, another branch).
+function anchorTop(el: HTMLElement, anchor: NonNullable<ReadPosition["anchor"]>): number | undefined {
+  for (const row of el.querySelectorAll<HTMLElement>("[data-row-key]")) {
+    if (row.dataset.rowKey !== anchor.key) continue;
+    return el.scrollTop + row.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.offset;
+  }
+  return undefined;
+}
+
+function rememberReadPosition(key: string, position: ReadPosition) {
   readPositions.delete(key);
   readPositions.set(key, position);
   if (readPositions.size > READ_POSITION_LIMIT) {
@@ -1639,7 +1695,10 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     const remembered = readPositions.get(sessionKey);
     if (remembered && !remembered.pinned && scrollable > 0) {
       landed.current = true;
-      place(el, Math.min(remembered.top, scrollable), false);
+      // The row the reader was on, where it is now; the pixel offset only
+      // when that row is not drawn.
+      const top = remembered.anchor ? anchorTop(el, remembered.anchor) ?? remembered.top : remembered.top;
+      place(el, Math.min(Math.max(0, top), scrollable), false);
       return;
     }
     // No remembered position, a remembered position that was pinned, or
@@ -1701,8 +1760,9 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     if (delta === 0) return;
     const target = place(el, el.scrollTop + delta, false);
     // The reader did not leave their text; the transcript moved under them.
-    // Remember the offset that still points at that text.
-    rememberReadPosition(sessionKey, { top: target, pinned: false });
+    // Remember the offset that still points at that text; the row they are
+    // on, and its place on screen, did not change.
+    rememberReadPosition(sessionKey, { top: target, pinned: false, anchor: readPositions.get(sessionKey)?.anchor });
   });
 
   // The opening placement's second chance, and live follow after it: while the
@@ -1759,7 +1819,7 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, windowSt
     if (placed !== null && Math.abs(el.scrollTop - placed) <= 2) return;
     pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < PIN_SLACK;
     setAway(!pinned.current);
-    rememberReadPosition(sessionKey, { top: el.scrollTop, pinned: pinned.current });
+    rememberReadPosition(sessionKey, { top: el.scrollTop, pinned: pinned.current, anchor: pinned.current ? undefined : readingAnchor(el) });
     askAbove(el);
   }}>{children}</div>
   {/* A sibling of the scroller, not a child: it holds still while the
@@ -2124,14 +2184,15 @@ const TranscriptEntry = memo(function TranscriptEntry({ entry, instant, highligh
     : null;
   // An absorbed worker row can still be its turn's last row; the turn's end
   // (changes card and turn line) keeps its place instead of vanishing with it.
-  if (entry.kind === "item" && fanOutView?.fanOuts.absorbed.has(entry.item.key)) return trailingEnd ? <TranscriptRow instant={instant}>{trailingEnd}</TranscriptRow> : null;
-  if (entry.kind === "group") return <TranscriptRow instant={instant}>
+  if (entry.kind === "item" && fanOutView?.fanOuts.absorbed.has(entry.item.key)) return trailingEnd ? <TranscriptRow instant={instant} rowKey={entry.key}>{trailingEnd}</TranscriptRow> : null;
+  if (entry.kind === "group") return <TranscriptRow instant={instant} rowKey={entry.key}>
     <ActivityGroup items={entry.items} turnActive={itemProps.turnActive} openRun={itemProps.openRun} autoExpandEditActivity={itemProps.autoExpandEditActivity}/>
     {trailingEnd}
   </TranscriptRow>;
-  if (entry.kind === "raw-group") return <TranscriptRow instant={instant}><RawEventGroup items={entry.items}/></TranscriptRow>;
+  if (entry.kind === "raw-group") return <TranscriptRow instant={instant} rowKey={entry.key}><RawEventGroup items={entry.items}/></TranscriptRow>;
   return <TranscriptRow
     instant={instant}
+    rowKey={entry.key}
     tone={(entry.item.type === "error" && entry.item.status !== "retrying") || (entry.item.status === "failed" && !isHtmlRenderItem(entry.item) && !isOutgoingItem(entry.item) && !isPersonalAppItem(entry.item) && !isShellRunItem(entry.item)) ? "alert" : "quiet"}
     id={entry.item.entryId ? `forest-entry-${entry.item.entryId}` : undefined}
     entryId={entry.item.entryId}

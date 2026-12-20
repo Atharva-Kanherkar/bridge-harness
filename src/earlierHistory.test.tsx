@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "./api";
 import { selectActiveBranch } from "./conversation";
 import { EARLIER_PAGE_ENTRIES, earlierAnchor, mergeEntries, useEarlierHistory, type EarlierHistory } from "./earlierHistory";
+import { HistoryCursors } from "./sessionHistory";
 import type { EarlierEntries, SessionEntry } from "./types";
 
 const chain = (sessionId: string, count: number): SessionEntry[] => Array.from({ length: count }, (_, index) => ({
@@ -21,8 +22,8 @@ function pageOf(all: readonly SessionEntry[], beforeEntryId: string, limit = EAR
 }
 
 const seen: { current?: EarlierHistory } = {};
-function Probe({ sessionId, entries, leaf, ready = true }: { sessionId?: string; entries?: SessionEntry[]; leaf?: string | null; ready?: boolean }) {
-  const value = useEarlierHistory(sessionId, entries, leaf, ready);
+function Probe({ sessionId, entries, leaf, ready = true, cursors }: { sessionId?: string; entries?: SessionEntry[]; leaf?: string | null; ready?: boolean; cursors?: HistoryCursors }) {
+  const value = useEarlierHistory(sessionId, entries, leaf, ready, cursors);
   useEffect(() => { seen.current = value; });
   return null;
 }
@@ -39,6 +40,8 @@ async function mount(props: Parameters<typeof Probe>[0]) {
 }
 
 const load = () => act(async () => { latest.load(); await Promise.resolve(); });
+/** A load whose reply takes a few more turns of the microtask queue. */
+const loadAndSettle = async () => { await load(); await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); }); };
 const branchLength = (leaf: string) => selectActiveBranch(latest.entries ?? [], leaf).length;
 
 afterEach(() => { vi.restoreAllMocks(); });
@@ -196,6 +199,44 @@ describe("useEarlierHistory", () => {
     // The session swaps a commit before its forest does.
     await probe.update({ sessionId: "s", entries: chain("t", 10), leaf: "t-9" });
     expect(latest.entries?.every(entry => entry.sessionId === "s")).toBe(true);
+    await probe.unmount();
+  });
+
+  it("pages back by the cursor a history page brought, and by entry id once it is refused", async () => {
+    const all = chain("s", 1000);
+    const cursors = new HistoryCursors();
+    cursors.remember("s", { entries: all.slice(700), olderCursor: "c-700" });
+    const history = vi.spyOn(bridgeApi, "sessionHistory").mockImplementation(async (_sessionId, options = {}) => {
+      if (options.cursor !== "c-700") throw new Error("history cursor is not one this daemon issued");
+      return { sessionId: "s", head: null, revision: "r", entries: all.slice(300, 700), olderCursor: "c-300", trimmedPayloads: 0 };
+    });
+    const earlier = vi.spyOn(bridgeApi, "earlierEntries").mockImplementation(async (_sessionId, before, limit) => pageOf(all, before, limit));
+    const probe = await mount({ sessionId: "s", entries: all.slice(700), leaf: "s-999", cursors });
+    await loadAndSettle();
+    expect(history).toHaveBeenCalledWith("s", expect.objectContaining({ cursor: "c-700" }));
+    expect(branchLength("s-999")).toBe(700);
+    expect(cursors.get("s", "s-300")).toBe("c-300");
+    // The daemon refuses the next cursor (the chat was rewound elsewhere).
+    history.mockRejectedValueOnce(new Error("history cursor names an entry this chat does not have"));
+    await loadAndSettle();
+    expect(latest.failed).toBe(true);
+    expect(cursors.get("s", "s-300")).toBeUndefined();
+    await loadAndSettle();
+    expect(earlier).toHaveBeenCalledWith("s", "s-300", EARLIER_PAGE_ENTRIES);
+    expect(branchLength("s-999")).toBe(1000);
+    await probe.unmount();
+  });
+
+  it("starts over from a window that does not join the pages held, never leaving a gap", async () => {
+    const live = chain("s", 3000);
+    vi.spyOn(bridgeApi, "earlierEntries").mockImplementation(async (_sessionId, before, limit) => pageOf(live, before, limit));
+    const probe = await mount({ sessionId: "s", entries: live.slice(700, 1000), leaf: "s-999" });
+    await loadAndSettle();
+    expect(branchLength("s-999")).toBe(700);
+    // The chat ran far past what was held while the reader was elsewhere.
+    await probe.update({ sessionId: "s", entries: live.slice(2700), leaf: "s-2999" });
+    expect(latest.entries?.map(entry => entry.sequence)).toEqual(live.slice(2700).map(entry => entry.sequence));
+    expect(latest.available).toBe(true);
     await probe.unmount();
   });
 });
