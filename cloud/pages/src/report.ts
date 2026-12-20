@@ -40,13 +40,31 @@ function answer(status: number, body: Record<string, unknown>, extra: Record<str
 
 const accepted = () => answer(202, { ok: true });
 
+interface ReportConfig {
+  siteKey: string | null;
+  secret: string | null;
+  /** `REPORT_IP_SALT`, else `VIEWER_TICKET_KEY`; a blank salt falls through. */
+  hashKey: string | null;
+}
+
+/** The report settings, each trimmed once: a trailing newline from `wrangler secret put` changes nothing. */
+const clean = (value: string | undefined) => value?.trim() || null;
+
+export function reportConfig(env: PagesEnv): ReportConfig {
+  return {
+    siteKey: clean(env.TURNSTILE_SITE_KEY),
+    secret: clean(env.TURNSTILE_SECRET_KEY),
+    hashKey: clean(env.REPORT_IP_SALT) ?? clean(env.VIEWER_TICKET_KEY),
+  };
+}
+
 /**
- * Whether a report can be taken: the site key, the secret and a hash key are
- * all set. Short of that the form says reporting is unavailable up front,
+ * The site key, only when a report can be taken: the secret and a hash key
+ * are set too. Short of that the form says reporting is unavailable up front,
  * rather than failing every submit with a 503.
  */
-function reportsOpen(env: PagesEnv): env is PagesEnv & { TURNSTILE_SITE_KEY: string } {
-  return Boolean(env.TURNSTILE_SITE_KEY && env.TURNSTILE_SECRET_KEY && (env.REPORT_IP_SALT || env.VIEWER_TICKET_KEY));
+function openSiteKey(config: ReportConfig): string | null {
+  return config.secret && config.hashKey ? config.siteKey : null;
 }
 
 /** GET `/p/<token>/report`: the report form, never cached. */
@@ -57,7 +75,7 @@ export async function reportPage(request: Request, env: PagesEnv, url: URL, toke
   const html = renderShell(template.html, {
     title: `Report ${artifact.published_title || "Untitled"}`,
     card: genericCard(env.PAGES_ORIGIN ?? url.origin),
-    boot: { mode: "report", title: artifact.published_title, siteKey: reportsOpen(env) ? env.TURNSTILE_SITE_KEY : null },
+    boot: { mode: "report", title: artifact.published_title, siteKey: openSiteKey(reportConfig(env)) },
   });
   // `no-transform`, like every page here: an edge rewrite would only be blocked by the CSP.
   return new Response(request.method === "HEAD" ? null : html, {
@@ -164,8 +182,8 @@ export async function submitReport(request: Request, env: PagesEnv, url: URL, to
     input = null;
   }
   if (!input) return answer(400, { error: "bad_request" });
-  const key = env.REPORT_IP_SALT || env.VIEWER_TICKET_KEY;
-  if (!env.TURNSTILE_SECRET_KEY || !key) return answer(503, { error: "reports_unavailable" });
+  const { secret, hashKey } = reportConfig(env);
+  if (!secret || !hashKey) return answer(503, { error: "reports_unavailable" });
   // The limit runs before Turnstile and before the link is opened: every
   // token, live or not, meets it the same way, so a 429 says nothing about
   // the token, and siteverify is never called past it.
@@ -174,12 +192,12 @@ export async function submitReport(request: Request, env: PagesEnv, url: URL, to
     return answer(429, { error: "rate_limited", retry_after_s: seconds }, { "retry-after": String(seconds) });
   }
   const ip = request.headers.get("cf-connecting-ip");
-  const verdict = await turnstileVerdict(env.TURNSTILE_SECRET_KEY, input.turnstile, ip, new URL(env.PAGES_ORIGIN ?? url.origin).hostname);
+  const verdict = await turnstileVerdict(secret, input.turnstile, ip, new URL(env.PAGES_ORIGIN ?? url.origin).hostname);
   if (verdict === "unavailable") return answer(503, { error: "turnstile_unavailable" });
   if (verdict === "fail") return answer(403, { error: "turnstile_failed" });
   const artifact = await openLink(env, token);
   if (!artifact) return accepted();
-  const hash = await reporterHash(key, ipKey(request), now);
+  const hash = await reporterHash(hashKey, ipKey(request), now);
   const at = iso(now);
   const id = newArtifactScopedId("arep");
   // One batch: the dedupe check and the insert cannot be split by a racing report.

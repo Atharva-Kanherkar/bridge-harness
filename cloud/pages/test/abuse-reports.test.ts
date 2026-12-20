@@ -238,6 +238,21 @@ describe("the report page", () => {
     expect(JSON.parse(html.match(/id="bridge-boot">(.*?)<\/script>/)?.[1] ?? "null")).toMatchObject({ mode: "report", siteKey: null });
   });
 
+  it("trims the settings: a padded site key boots clean, and a blank salt falls through to the ticket key", async () => {
+    const seeded = await seedArtifact();
+    const target = env as { TURNSTILE_SITE_KEY?: string; REPORT_IP_SALT?: string };
+    target.TURNSTILE_SITE_KEY = "site-key-1\n";
+    target.REPORT_IP_SALT = "\n";
+    try {
+      const html = await (await exports.default.fetch(new Request(`${ORIGIN}/p/${seeded.token}/report`))).text();
+      expect(JSON.parse(html.match(/id="bridge-boot">(.*?)<\/script>/)?.[1] ?? "null")).toMatchObject({ siteKey: "site-key-1" });
+      expect((await report(seeded.token, good)).status).toBe(202);
+      expect(await reports(seeded.artifactId)).toHaveLength(1);
+    } finally {
+      target.REPORT_IP_SALT = undefined;
+    }
+  });
+
   it("answers the uniform 404 when the link does not open", async () => {
     const off = await seedArtifact({ link: false });
     const response = await exports.default.fetch(new Request(`${ORIGIN}/p/${off.token}/report`));
