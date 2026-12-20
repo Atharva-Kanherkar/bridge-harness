@@ -27,6 +27,14 @@ describe("buildFileTree", () => {
       { name: "a", path: "a", children: [{ name: "b", path: "a/b" }] },
     ]);
   });
+
+  it("reads a trailing slash as a folder whose contents are not listed", () => {
+    expect(buildFileTree(["target/", "README.md", "src/a.ts"])).toEqual([
+      { name: "src", path: "src", children: [{ name: "a.ts", path: "src/a.ts" }] },
+      { name: "target", path: "target", children: [] },
+      { name: "README.md", path: "README.md" },
+    ]);
+  });
 });
 
 describe("collapseChains", () => {

@@ -294,6 +294,8 @@ typed_methods![
     (ArrangeProjects, ArrangeProjectsParams, ProjectLayout),
     (SetProjectCollapsed, SetProjectCollapsedParams, ProjectLayout),
     (WorkspaceChanges, WorkspaceChangesParams, WorkspaceChangesResult),
+    (WorkspaceSourceControl, WorkspaceSourceControlParams, WorkspaceSourceControlResult),
+    (WorkspaceFileDiff, WorkspaceFileDiffParams, WorkspaceFileDiffResult),
     (SessionChanges, SessionChangesParams, SessionChangesResult),
     (CommitSessionChanges, CommitSessionChangesParams, CommitSessionChangesResult),
     (PreparePushSessionBranch, PreparePushSessionBranchParams, PreparePushSessionBranchResult),

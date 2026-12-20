@@ -359,7 +359,7 @@ pub fn hash_bytes(bytes: &[u8]) -> String {
 /// `cap_std` directory capability already blocks escapes at open time; this
 /// turns them into a clear error instead of a bare I/O failure, and keeps
 /// absolute paths from being silently reinterpreted.
-fn check_relative(path: &str) -> Result<(), BridgeError> {
+pub(crate) fn check_relative(path: &str) -> Result<(), BridgeError> {
     if path.is_empty() {
         return Err(BridgeError::Invalid("Empty file path".into()));
     }

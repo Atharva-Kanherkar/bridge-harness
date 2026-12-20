@@ -291,8 +291,8 @@ function InlineCode({ text }: { text: string }) {
     variant="ghost"
     size="inline"
     onClick={() => links!.open(ref.path, ref.line)}
-    aria-label={`Open ${ref.path} in the Code pane`}
-    tooltip={`Open ${ref.path} in the Code pane`}
+    aria-label={`Open ${ref.path} in Files`}
+    tooltip={`Open ${ref.path} in Files`}
   ><code className="whitespace-normal">{text}</code></Button>;
 }
 
@@ -351,11 +351,11 @@ function MentionRun({ text }: { text: string }) {
   return <>{parts.map((part, index) => {
     if (part.startsWith("@") && links.has(part.slice(1))) {
       const path = part.slice(1);
-      return <Tip key={index} label={`Open ${path} in the Code pane`}><Button
+      return <Tip key={index} label={`Open ${path} in Files`}><Button
         variant="link"
         size="inline"
         onClick={() => links.open(path)}
-        aria-label={`Open ${path} in the Code pane`}
+        aria-label={`Open ${path} in Files`}
       >{part}</Button></Tip>;
     }
     return <span key={index}>{part}</span>;

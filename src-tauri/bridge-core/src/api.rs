@@ -2189,6 +2189,40 @@ pub fn workspace_changes(
     git::workspace_changeset(Path::new(&path))
 }
 
+/// The checkout's branch, its changes by area (staged, unstaged, untracked,
+/// committed on the branch), the compare with the default branch, and its
+/// ignored paths: what the Files tree and the Changes pane draw. Resolves the
+/// path under the lock, then runs Git outside it.
+pub fn workspace_source_control(
+    core: &Arc<BridgeCore>,
+    workspace_id: &str,
+) -> Result<crate::source_control::WorkspaceSourceControl, BridgeError> {
+    core.workspace_path(workspace_id)?;
+    let path = locked_workspace_path(core, workspace_id)?;
+    crate::source_control::source_control(Path::new(&path))
+}
+
+/// One file's diff in one area, for the Changes row that was opened.
+pub fn workspace_file_diff(
+    core: &Arc<BridgeCore>,
+    workspace_id: &str,
+    path: &str,
+    previous_path: Option<&str>,
+    area: bridge_protocol::messages::SourceControlArea,
+) -> Result<crate::source_control::SourceControlFileDiff, BridgeError> {
+    use crate::source_control::SourceControlArea as Area;
+    use bridge_protocol::messages::SourceControlArea as Wire;
+    let area = match area {
+        Wire::Staged => Area::Staged,
+        Wire::Unstaged => Area::Unstaged,
+        Wire::Untracked => Area::Untracked,
+        Wire::Committed => Area::Committed,
+    };
+    core.workspace_path(workspace_id)?;
+    let root = locked_workspace_path(core, workspace_id)?;
+    crate::source_control::file_diff(Path::new(&root), path, previous_path, area)
+}
+
 /// What one chat's own turns changed, rather than everything uncommitted in
 /// its folder. Resolves the folder under the lock, then runs Git outside it.
 /// See [`crate::chat_changes`].

@@ -322,7 +322,7 @@ describe("the dock in the session view", () => {
     await click(toggle);
     expect(toggle.getAttribute("aria-pressed")).toBe("true");
     expect(container.querySelector('[role="tablist"][aria-label="Dock panes"]')).not.toBeNull();
-    expect(container.textContent).toContain("CHANGES");
+    expect(container.querySelector("[data-testid='changes-branch']")).not.toBeNull();
     expect(composer()).not.toBeNull();
     expect(composer()!.disabled).toBe(false);
   });
@@ -364,7 +364,7 @@ describe("the dock in the session view", () => {
 
     await key({ ...chord, code: "Digit1", key: "1" });
     expect(container.textContent).toContain("Changes needs a repository.");
-    expect(container.textContent).not.toContain("CHANGES");
+    expect(container.querySelector("[data-testid='changes-branch']")).toBeNull();
   });
 
   // Contract: testing/feat-soft-graphite.md. The Overview card holds the
@@ -435,7 +435,7 @@ describe("the dock in the session view", () => {
     expect(dockToggle()!.getAttribute("aria-pressed")).toBe("true");
 
     await key({ ...chord, code: "Digit2", key: "2" });
-    const codeTab = [...container.querySelectorAll('[role="tab"]')].find(tab => tab.getAttribute("aria-label") === "Code")!;
+    const codeTab = [...container.querySelectorAll('[role="tab"]')].find(tab => tab.getAttribute("aria-label") === "Files")!;
     expect(codeTab.getAttribute("aria-selected")).toBe("true");
 
     await key({ ...chord, code: "Enter", key: "Enter" });
@@ -462,36 +462,37 @@ describe("the dock in the session view", () => {
     expect(document.activeElement).toBe(textarea);
 
     // Scoped to the pane: the strip's + button is a collapsed control too.
-    await click(dock.querySelector('[role="tabpanel"][aria-label="Changes"] button[aria-expanded="false"]')!);
+    await click(dock.querySelector('[role="tabpanel"][aria-label="Changes"] button[aria-expanded="false"][aria-label^="src-tauri/bridge-core/src/policy.rs"]')!);
+    await settle(2);
     await click(dock.querySelector('button[aria-label="Reference lines 10-30 in the composer"]')!);
     expect(textarea.value).toMatch(/lines 10-30 $/);
   });
 
-  it("opens a file from the diff in the Code pane", async () => {
+  it("opens a file from the diff in Files", async () => {
     await mountApp();
     // policy.rs is one of demo-2's own changes in the browser mock.
     await openWorkspaceSession("1 file");
     await key({ ...chord, code: "Digit1", key: "1" });
     await settle(3);
 
-    await click(dockAside()!.querySelector('button[aria-label="Open src-tauri/bridge-core/src/policy.rs in the Code pane"]')!);
+    await click(dockAside()!.querySelector('button[aria-label="Open src-tauri/bridge-core/src/policy.rs in Files"]')!);
     await settle(4);
-    const codeTab = [...container.querySelectorAll('[role="tab"]')].find(tab => tab.getAttribute("aria-label") === "Code")!;
+    const codeTab = [...container.querySelectorAll('[role="tab"]')].find(tab => tab.getAttribute("aria-label") === "Files")!;
     expect(codeTab.getAttribute("aria-selected")).toBe("true");
     expect([...container.querySelectorAll("button[data-tip]")].some(node => node.getAttribute("data-tip") === "src-tauri/bridge-core/src/policy.rs")).toBe(true);
   });
 
   // Review fix: ⌘P in the launcher pins; it must not also reach the Code
   // pane's window listener and open its file palette underneath.
-  it("pins from the launcher without opening the Code pane's Open file dialog", async () => {
+  it("pins from the launcher without opening the Files pane's Open file dialog", async () => {
     resetMockApps();
     resetAppsStore();
     await mountApp();
     await openWorkspaceSession("2 files");
     await key({ ...chord, code: "Digit2", key: "2" });
     await settle(3);
-    const codeTab = [...container.querySelectorAll('[role="tab"]')].find(tab => tab.getAttribute("aria-label") === "Code")!;
-    expect(codeTab.getAttribute("aria-selected"), "the Code pane is open").toBe("true");
+    const codeTab = [...container.querySelectorAll('[role="tab"]')].find(tab => tab.getAttribute("aria-label") === "Files")!;
+    expect(codeTab.getAttribute("aria-selected"), "the Files pane is open").toBe("true");
 
     await key({ key: "k", metaKey: true });
     const input = document.body.querySelector<HTMLInputElement>('input[aria-label="Search apps and chats"]')!;
@@ -546,11 +547,11 @@ describe("the dock in the session view", () => {
     });
     await settle(6);
 
-    const mention = container.querySelector<HTMLButtonElement>('button[aria-label="Open src/App.tsx in the Code pane"]');
+    const mention = container.querySelector<HTMLButtonElement>('button[aria-label="Open src/App.tsx in Files"]');
     expect(mention).not.toBeNull();
     await click(mention!);
     await settle(4);
-    const codeTab = [...container.querySelectorAll('[role="tab"]')].find(tab => tab.getAttribute("aria-label") === "Code")!;
+    const codeTab = [...container.querySelectorAll('[role="tab"]')].find(tab => tab.getAttribute("aria-label") === "Files")!;
     expect(codeTab.getAttribute("aria-selected")).toBe("true");
     expect([...container.querySelectorAll("button[data-tip]")].some(node => node.getAttribute("data-tip") === "src/App.tsx")).toBe(true);
   });
