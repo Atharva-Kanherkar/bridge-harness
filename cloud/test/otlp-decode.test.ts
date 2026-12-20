@@ -13,6 +13,7 @@ import {
   type LogRecord,
   type OtlpValue,
 } from "../src/otlp/decode";
+import { eventIdFor } from "../src/otlp/route";
 import codexExec from "./fixtures/otlp/codex-exec-0.172.0.json";
 import { gzip, logsJson, logsProtobuf, metricsProtobuf, type Json } from "./otlp-encode";
 
@@ -200,6 +201,20 @@ describe("JSON", () => {
     // The widest that fit still decode: an unsigned 64-bit value wraps to the signed one protobuf would give.
     expect(decodeLogs(json(withInt("18446744073709551615")), "json")[0]?.attributes.get("n")).toBe(-1n);
     expect(decodeLogs(json(withInt(-(2 ** 63))), "json")[0]?.attributes.get("n")).toBe(-(2n ** 63n));
+  });
+
+  it("reads a JSON bytesValue as the bytes its base64 spells, as protobuf sends them", async () => {
+    const raw = new Uint8Array([0x00, 0xfb, 0xff, 0x10, 0x80]);
+    const request = logsJson({ "service.name": "claude-code" }, [{ name: "api_request", at: "2026-12-18T19:00:00Z", attributes: { trace: raw } }]);
+    const [fromJson] = decodeLogs(json(request), "json");
+    const [fromProtobuf] = decodeLogs(logsProtobuf(request), "protobuf");
+    expect(fromJson?.attributes.get("trace")).toEqual(raw);
+    expect(fromProtobuf?.attributes.get("trace")).toEqual(raw);
+    expect(await eventIdFor("ik_test", fromJson as LogRecord)).toBe(await eventIdFor("ik_test", fromProtobuf as LogRecord));
+    const spelled = (bytesValue: string) => ({ resourceLogs: [{ scopeLogs: [{ logRecords: [{ attributes: [attribute("b", { bytesValue })] }] }] }] });
+    // URL-safe and unpadded spellings are the same bytes; text that is not base64 is refused.
+    expect(decodeLogs(json(spelled("APv_EIA")), "json")[0]?.attributes.get("b")).toEqual(raw);
+    for (const bad of ["not base64!", "A"]) expect(failure(() => decodeLogs(json(spelled(bad)), "json")), bad).toBe("400 bad_request");
   });
 
   it("takes the observed time when the record has none", () => {

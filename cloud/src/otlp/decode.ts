@@ -1,3 +1,4 @@
+import { fromBase64 } from "../bytes";
 import { badRequest, HttpError } from "../http";
 
 /**
@@ -437,8 +438,11 @@ function jsonAnyValue(raw: unknown, depth: number): OtlpValue | undefined {
     return jsonAttributes(kv.values, depth + 1);
   }
   if ("bytesValue" in value) {
+    // Proto3 JSON writes bytes in base64, standard or URL-safe; protobuf sends the bytes themselves.
     if (typeof value.bytesValue !== "string") throw malformed();
-    return new TextEncoder().encode(value.bytesValue);
+    const bytes = fromBase64(value.bytesValue.replaceAll("-", "+").replaceAll("_", "/"));
+    if (bytes === null) throw malformed();
+    return bytes;
   }
   return undefined;
 }

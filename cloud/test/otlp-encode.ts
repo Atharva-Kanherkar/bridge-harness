@@ -3,9 +3,10 @@
 
 export type Json = Record<string, unknown>;
 
-/** An OTLP JSON `AnyValue` from a plain value: string, boolean, bigint (int), number (double), array or object. */
+/** An OTLP JSON `AnyValue` from a plain value: string, bytes, boolean, bigint (int), number (double), array or object. */
 export function anyValue(value: unknown): Json {
   if (typeof value === "string") return { stringValue: value };
+  if (value instanceof Uint8Array) return { bytesValue: btoa(String.fromCharCode(...value)) };
   if (typeof value === "boolean") return { boolValue: value };
   if (typeof value === "bigint") return { intValue: String(value) };
   if (typeof value === "number") return Number.isInteger(value) ? { intValue: String(value) } : { doubleValue: value };
@@ -106,7 +107,7 @@ function pbAny(value: Json): number[] {
     } else if ("kvlistValue" in value) {
       const values = ((value.kvlistValue as Json).values as Json[]) ?? [];
       w.len(6, message((inner) => values.forEach((item) => inner.len(1, pbKeyValue(item)))));
-    }
+    } else if ("bytesValue" in value) w.len(7, [...atob(value.bytesValue as string)].map((char) => char.charCodeAt(0)));
   });
 }
 
