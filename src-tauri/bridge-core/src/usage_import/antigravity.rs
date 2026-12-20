@@ -29,7 +29,7 @@
 //! does not (a rewrite or a revert), the file is read again from its first
 //! row and the upsert replaces what an earlier pass saved.
 
-use super::scan::{finish_source, fnv1a64, persist_records};
+use super::scan::{finish_source, fnv1a64, persist_records, Prewritten};
 use super::{location_fingerprint, ParsedUsage, SourceEnv};
 use crate::analytics::{
     AnalyticsScanResult, CoverageState, DiscoveredAnalyticsSource, ExactTotalFormula,
@@ -522,9 +522,9 @@ fn scan_conversation(
     Ok(FileScan { records, skipped, cursor })
 }
 
-fn stored_cursors(tx: &Transaction<'_>, source_id: &str) -> Result<HashMap<String, ConversationCursor>, BridgeError> {
+fn stored_cursors(db: &Connection, source_id: &str) -> Result<HashMap<String, ConversationCursor>, BridgeError> {
     let mut statement =
-        tx.prepare("SELECT relative_path, cursor FROM agent_usage_file_cursors WHERE source_id=?1")?;
+        db.prepare("SELECT relative_path, cursor FROM agent_usage_file_cursors WHERE source_id=?1")?;
     let rows = statement.query_map(params![source_id], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
@@ -556,14 +556,50 @@ fn save_cursor(tx: &Transaction<'_>, source_id: &str, relative: &str, cursor: &C
     Ok(())
 }
 
-pub(crate) fn scan(
-    tx: &Transaction<'_>,
+/// What one pass read from the conversations: the parsed records, the
+/// cursors that moved or are dropped, and the counts.
+pub(crate) struct AntigravityBatch {
+    pub(crate) records: Vec<(ParsedUsage, String)>,
+    advanced: Vec<(String, ConversationCursor)>,
+    dropped: Vec<String>,
+    skipped: usize,
+    truncated: bool,
+    no_conversations: bool,
+}
+
+/// A pass planned with no lock held: every stored cursor as the plan read
+/// them, and the batch read from there.
+pub(crate) struct AntigravityPlan {
+    seen: HashMap<String, ConversationCursor>,
+    pub(crate) batch: AntigravityBatch,
+}
+
+impl AntigravityPlan {
+    /// Whether the stored cursors are still the ones the plan read.
+    pub(crate) fn still_seen(&self, db: &Connection, source_id: &str) -> Result<bool, BridgeError> {
+        Ok(stored_cursors(db, source_id)? == self.seen)
+    }
+}
+
+/// Read the stored cursors on `read`, a read connection, then read and parse
+/// the changed conversations with no lock held.
+pub(crate) fn plan(
+    read: &Connection,
     source_id: &str,
     source: &DiscoveredAnalyticsSource,
     max_records: usize,
-) -> Result<AnalyticsScanResult, BridgeError> {
+) -> Result<AntigravityPlan, BridgeError> {
+    let seen = stored_cursors(read, source_id)?;
+    let batch = read_batch(source, &seen, max_records);
+    Ok(AntigravityPlan { seen, batch })
+}
+
+fn read_batch(
+    source: &DiscoveredAnalyticsSource,
+    stored: &HashMap<String, ConversationCursor>,
+    max_records: usize,
+) -> AntigravityBatch {
     let files = list_conversations(&source.location);
-    let stored = stored_cursors(tx, source_id)?;
     let present: HashSet<&str> = files.iter().map(|file| file.relative.as_str()).collect();
     let mut dropped: Vec<String> = stored
         .keys()
@@ -605,8 +641,33 @@ pub(crate) fn scan(
             break;
         }
     }
+    AntigravityBatch { records, advanced, dropped, skipped, truncated, no_conversations: files.is_empty() }
+}
+
+/// Read the conversations and save the batch, all inside `tx`: the pass
+/// when no current plan was made.
+pub(crate) fn scan(
+    tx: &Transaction<'_>,
+    source_id: &str,
+    source: &DiscoveredAnalyticsSource,
+    max_records: usize,
+) -> Result<AnalyticsScanResult, BridgeError> {
+    let stored = stored_cursors(tx, source_id)?;
+    let batch = read_batch(source, &stored, max_records);
+    apply(tx, source_id, batch, Prewritten::default())
+}
+
+/// Save `batch` and move the cursors, after any records `prewritten`
+/// already saved from it.
+pub(crate) fn apply(
+    tx: &Transaction<'_>,
+    source_id: &str,
+    batch: AntigravityBatch,
+    prewritten: Prewritten,
+) -> Result<AnalyticsScanResult, BridgeError> {
+    let AntigravityBatch { records, advanced, dropped, mut skipped, truncated, no_conversations } = batch;
     // Records first: a cursor must never move past rows that were not saved.
-    let persisted = persist_records(tx, source_id, AGENT, records, true)?;
+    let persisted = prewritten.joined(persist_records(tx, source_id, AGENT, records, true)?);
     skipped += persisted.ignored;
     for relative in &dropped {
         tx.execute(
@@ -619,7 +680,7 @@ pub(crate) fn scan(
     }
     let coverage = if truncated {
         CoverageState::Partial
-    } else if files.is_empty() {
+    } else if no_conversations {
         CoverageState::Empty
     } else {
         CoverageState::Complete

@@ -6324,27 +6324,9 @@ pub fn reserve_worker_launch_outcome(
         &outcome,
         directive.capability_tier,
     )?;
-    let outbox_created_at = Utc::now().to_rfc3339();
-    store::enqueue_outbox(
-        &transaction,
-        &OutboxMessage {
-            id: Uuid::new_v4().to_string(),
-            destination: "integration".into(),
-            event_type: "worker.spawned".into(),
-            payload: serde_json::json!({
-                "sessionId": session_id,
-                "parentSessionId": parent_session_id,
-                "turnId": turn_id,
-            }),
-            idempotency_key: format!("worker-spawn:{parent_session_id}:{turn_id}:{session_id}"),
-            status: "pending".into(),
-            attempt_count: 0,
-            next_attempt_at: outbox_created_at.clone(),
-            last_error: None,
-            created_at: outbox_created_at,
-            delivered_at: None,
-        },
-    )?;
+    // No outbox row: nothing reads an `integration` destination, so each
+    // spawn used to leave a row pending forever that the idle-release check
+    // then walked on every pass.
     transaction.commit()?;
     Ok(WorkerReservationOutcome::Reserved(
         WorkerLaunchReservation {
@@ -12779,7 +12761,8 @@ pub fn run_history_snapshot_pass(
 pub const WORKTREE_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
 /// Reconcile the worktree inventory against git and the filesystem, then
-/// reclaim what can be proven expendable.
+/// reclaim what can be proven expendable, then sweep the leftovers of
+/// settled background runs (`storage_sweep`).
 ///
 /// Not on the boot path, for the reason `start_history_snapshot_maintenance`
 /// documents: this pass walks directories and spawns git, and boot has to reach
@@ -12789,19 +12772,39 @@ pub const WORKTREE_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30 * 60)
 pub fn start_worktree_maintenance(core: Arc<BridgeCore>) {
     thread::spawn(move || {
         let retention = worktree_registry::WorktreeRetention::default();
+        let chats_dir = core.chats_dir();
         worktree_registry::run_maintenance_pass(&core.db, &core.worktrees, &retention);
+        crate::storage_sweep::run_pass(&core.db, &chats_dir);
         loop {
             thread::sleep(WORKTREE_MAINTENANCE_INTERVAL);
             worktree_registry::run_maintenance_pass(&core.db, &core.worktrees, &retention);
+            crate::storage_sweep::run_pass(&core.db, &chats_dir);
         }
     });
 }
 
-/// Drop telemetry spans past [`store::TELEMETRY_RETENTION`]. One batch per
-/// lock, so the frame handler (which only ever `try_lock`s this database and
-/// skips telemetry when busy) is never held off for long.
-fn prune_telemetry_pass(core: &BridgeCore) {
+/// Set once this process has tried to rebuild an old telemetry file, so a
+/// rebuild that fails (a full disk, say) is not retried every pass.
+static TELEMETRY_CONVERSION_TRIED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Drop telemetry spans past [`store::TELEMETRY_RETENTION`], then hand the
+/// freed pages back to the disk. One batch or vacuum step per lock, so the
+/// frame handler (which only ever `try_lock`s this database and skips
+/// telemetry when busy) is never held off for long.
+fn prune_telemetry_pass(core: &BridgeCore, convert: bool) {
     const BATCH: usize = 5_000;
+    // 2,000 pages is 8 MB at the default page size: short enough that a frame
+    // rarely finds the telemetry lock taken, and its span is only skipped.
+    const VACUUM_STEP_PAGES: u32 = 2_000;
+    if convert
+        && !TELEMETRY_CONVERSION_TRIED.swap(true, std::sync::atomic::Ordering::Relaxed)
+    {
+        let Ok(telemetry) = core.telemetry_db.lock() else { return };
+        if let Err(error) = store::convert_telemetry_to_incremental_vacuum(&telemetry) {
+            eprintln!("bridge: telemetry auto_vacuum conversion failed: {error}");
+        }
+    }
     let cutoff = (Utc::now() - store::TELEMETRY_RETENTION).to_rfc3339();
     loop {
         let deleted = {
@@ -12809,15 +12812,38 @@ fn prune_telemetry_pass(core: &BridgeCore) {
             store::prune_telemetry(&telemetry, &cutoff, BATCH).unwrap_or(0)
         };
         if deleted < BATCH {
-            return;
+            break;
         }
         thread::sleep(Duration::from_millis(5));
+    }
+    // Stops when the free list is empty or a step frees nothing: a file still
+    // in `auto_vacuum = NONE` keeps its free pages whatever this asks.
+    let mut freed_any = false;
+    loop {
+        let (freed, remaining) = {
+            let Ok(telemetry) = core.telemetry_db.lock() else { return };
+            store::telemetry_incremental_vacuum(&telemetry, VACUUM_STEP_PAGES).unwrap_or((0, 0))
+        };
+        freed_any |= freed > 0;
+        if freed <= 0 || remaining == 0 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    if freed_any {
+        if let Ok(telemetry) = core.telemetry_db.lock() {
+            let _ = store::checkpoint_truncate(&telemetry);
+        }
     }
 }
 
 pub fn start_history_snapshot_maintenance(core: Arc<BridgeCore>) {
+    let mut first_pass = true;
     thread::spawn(move || loop {
-        prune_telemetry_pass(&core);
+        // The one-time rebuild of an old telemetry file waits for the second
+        // pass, so it never competes with startup.
+        prune_telemetry_pass(&core, !first_pass);
+        first_pass = false;
         // Every pass, the boot one included, is gated on the newest snapshot's
         // age, so a development restart loop does not export once per restart
         // and a large database is not copied every tick.

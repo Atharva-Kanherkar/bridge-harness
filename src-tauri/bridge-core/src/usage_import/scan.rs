@@ -422,7 +422,7 @@ pub(crate) fn run_listed(
     env: &SourceEnv,
     listing: Option<Vec<ListedFile>>,
 ) -> Result<AnalyticsScanResult, BridgeError> {
-    run_planned(db, request, env, listing, None)
+    run_planned(db, request, env, listing, None, Prewritten::default())
 }
 
 /// What a JSONL pass read from the store before it parsed anything: each
@@ -503,15 +503,177 @@ fn still_seen(db: &Connection, source_id: &str, seen: &JsonlSeen) -> Result<bool
     Ok(true)
 }
 
-/// [`run_listed`] with a JSONL plan made beforehand on a read connection
-/// ([`plan_jsonl`] over the same `listing`). A plan whose stored state moved
-/// meanwhile is thrown away and the pass is parsed here.
+/// A pass over any supported source worked out with no lock held: the stored
+/// state it read on a read connection and what it parsed. The writer saves it
+/// only while the stored state is still exactly what the plan read.
+pub(crate) enum SourcePlan {
+    Jsonl(JsonlPlan),
+    OpenCode(opencode::OpenCodePlan),
+    Antigravity(antigravity::AntigravityPlan),
+}
+
+impl SourcePlan {
+    fn records(&mut self) -> &mut Vec<(ParsedUsage, String)> {
+        match self {
+            SourcePlan::Jsonl(plan) => &mut plan.batch.records,
+            SourcePlan::OpenCode(plan) => &mut plan.batch.records,
+            SourcePlan::Antigravity(plan) => &mut plan.batch.records,
+        }
+    }
+
+    /// Records the plan has not saved yet.
+    pub(crate) fn pending_records(&self) -> usize {
+        match self {
+            SourcePlan::Jsonl(plan) => plan.batch.records.len(),
+            SourcePlan::OpenCode(plan) => plan.batch.records.len(),
+            SourcePlan::Antigravity(plan) => plan.batch.records.len(),
+        }
+    }
+
+    /// Database sources upsert; JSONL ignores a record it already has.
+    fn replace(&self) -> bool {
+        !matches!(self, SourcePlan::Jsonl(_))
+    }
+
+    /// Whether `db` still holds the stored state this plan read.
+    fn still_seen(&self, db: &Connection, source_id: &str) -> Result<bool, BridgeError> {
+        match self {
+            SourcePlan::Jsonl(plan) => still_seen(db, source_id, &plan.seen),
+            SourcePlan::OpenCode(plan) => plan.still_seen(db, source_id),
+            SourcePlan::Antigravity(plan) => plan.still_seen(db, source_id),
+        }
+    }
+}
+
+/// Plan the pass `request` asks for on `read`, a read connection. `listing`
+/// is the JSONL walk; other sources read their own files. `None` for a
+/// source no importer plans.
+pub(crate) fn plan_source(
+    read: &Connection,
+    request: &AnalyticsScanRequest,
+    listing: Option<&[ListedFile]>,
+) -> Result<Option<SourcePlan>, BridgeError> {
+    let source = &request.source;
+    if source.capability == ImporterCapability::Unsupported {
+        return Ok(None);
+    }
+    let source_id = source_id_for(source);
+    Ok(match source.agent.as_str() {
+        "claude" | "codex" => match listing {
+            Some(listing) => plan_jsonl(read, request, listing)?.map(SourcePlan::Jsonl),
+            None => None,
+        },
+        "opencode" => Some(SourcePlan::OpenCode(opencode::plan(
+            read,
+            &source_id,
+            source,
+            request.cursor.as_deref(),
+            request.max_records,
+        )?)),
+        antigravity::AGENT => Some(SourcePlan::Antigravity(antigravity::plan(
+            read,
+            &source_id,
+            source,
+            request.max_records,
+        )?)),
+        _ => None,
+    })
+}
+
+/// What earlier transactions of a planned pass already saved, before the
+/// last one saves the rest with the cursors.
+#[derive(Debug, Default)]
+pub(crate) struct Prewritten {
+    pub observations: Vec<AgentUsageObservation>,
+    pub ignored: usize,
+}
+
+impl Prewritten {
+    /// `persisted` with what earlier chunks saved in front of it.
+    pub(crate) fn joined(self, persisted: Persisted) -> Persisted {
+        let mut observations = self.observations;
+        observations.extend(persisted.observations);
+        Persisted { observations, ignored: self.ignored + persisted.ignored }
+    }
+}
+
+/// Save the first `chunk` of the plan's records in a transaction of their
+/// own, after checking the stored state is still what the plan read. No
+/// cursor moves: those wait for [`run_planned`], after every record. A
+/// record saved here and lost to a crash before then is read again next
+/// pass, and the unique key ignores or replaces it. `false` (nothing saved)
+/// when the plan went stale; the last pass then parses under its lock.
+pub(crate) fn write_plan_chunk(
+    db: &Connection,
+    request: &AnalyticsScanRequest,
+    plan: &mut SourcePlan,
+    chunk: usize,
+    prewritten: &mut Prewritten,
+) -> Result<bool, BridgeError> {
+    let source_id = source_id_for(&request.source);
+    let tx = db.unchecked_transaction()?;
+    let current: Option<String> = tx
+        .query_row(
+            "SELECT importer_version FROM agent_usage_sources WHERE id=?1",
+            params![source_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if current.as_deref() != Some(IMPORTER_VERSION) || !plan.still_seen(&tx, &source_id)? {
+        return Ok(false);
+    }
+    let replace = plan.replace();
+    let records = plan.records();
+    let records: Vec<_> = records.drain(..chunk.min(records.len())).collect();
+    let persisted = persist_records(&tx, &source_id, &request.source.agent, records, replace)?;
+    tx.commit()?;
+    prewritten.observations.extend(persisted.observations);
+    prewritten.ignored += persisted.ignored;
+    Ok(true)
+}
+
+/// Bring a source's row up to date in a transaction of its own: insert or
+/// refresh it, and wipe what an older importer saved. Run before planning,
+/// so the plan reads the wiped state and survives into the save.
+pub(crate) fn prepare_source(db: &Connection, source: &DiscoveredAnalyticsSource) -> Result<(), BridgeError> {
+    let tx = db.unchecked_transaction()?;
+    ensure_source_row(&tx, &source_id_for(source), source)?;
+    tx.commit()?;
+    Ok(())
+}
+
+#[cfg(test)]
+static PARSED_UNDER_LOCK: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Count a pass that parsed its source inside the writer's transaction (no
+/// plan, or a stale one). Tests read it per source, so parallel tests on
+/// other sources do not disturb it.
+fn note_parsed_under_lock(_source_id: &str) {
+    #[cfg(test)]
+    PARSED_UNDER_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(_source_id.to_owned());
+}
+
+#[cfg(test)]
+pub(crate) fn parsed_under_lock(source_id: &str) -> usize {
+    PARSED_UNDER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter(|id| *id == source_id)
+        .count()
+}
+
+/// [`run_listed`] with a plan made beforehand on a read connection
+/// ([`plan_source`] over the same `listing`), whose first records
+/// [`write_plan_chunk`] may already have saved (`prewritten`). A plan whose
+/// stored state moved meanwhile is thrown away and the pass is parsed here.
 pub(crate) fn run_planned(
     db: &Connection,
     request: &AnalyticsScanRequest,
     env: &SourceEnv,
     listing: Option<Vec<ListedFile>>,
-    plan: Option<JsonlPlan>,
+    plan: Option<SourcePlan>,
+    prewritten: Prewritten,
 ) -> Result<AnalyticsScanResult, BridgeError> {
     let source = &request.source;
     let source_id = source_id_for(source);
@@ -542,35 +704,53 @@ pub(crate) fn run_planned(
         });
     }
     let cursor_text = request.cursor.clone().or(stored_cursor);
-    let result = match source.agent.as_str() {
-        "claude" => scan_jsonl_source(
+    let plan = match plan {
+        Some(plan) if plan.still_seen(&tx, &source_id)? => Some(plan),
+        _ => None,
+    };
+    let result = match (source.agent.as_str(), plan) {
+        ("claude", plan) => scan_jsonl_source(
             &tx,
             &source_id,
             source,
             JsonlKind::Claude,
             listing,
             plan,
+            prewritten,
             request.max_records,
         ),
-        "codex" => scan_jsonl_source(
+        ("codex", plan) => scan_jsonl_source(
             &tx,
             &source_id,
             source,
             JsonlKind::Codex,
             listing,
             plan,
+            prewritten,
             request.max_records,
         ),
-        "opencode" => opencode::scan(
-            &tx,
-            &source_id,
-            source,
-            cursor_text.as_deref(),
-            request.max_records,
-            env,
-        ),
-        antigravity::AGENT => antigravity::scan(&tx, &source_id, source, request.max_records),
-        other => Err(BridgeError::Invalid(format!(
+        ("opencode", Some(SourcePlan::OpenCode(plan))) => {
+            opencode::apply(&tx, &source_id, plan.batch, prewritten)
+        }
+        ("opencode", _) => {
+            note_parsed_under_lock(&source_id);
+            opencode::scan(
+                &tx,
+                &source_id,
+                source,
+                cursor_text.as_deref(),
+                request.max_records,
+                env,
+            )
+        }
+        (antigravity::AGENT, Some(SourcePlan::Antigravity(plan))) => {
+            antigravity::apply(&tx, &source_id, plan.batch, prewritten)
+        }
+        (antigravity::AGENT, _) => {
+            note_parsed_under_lock(&source_id);
+            antigravity::scan(&tx, &source_id, source, request.max_records)
+        }
+        (other, _) => Err(BridgeError::Invalid(format!(
             "no usage importer for agent {other:?}"
         ))),
     };
@@ -596,6 +776,9 @@ pub(crate) fn run_planned(
     }
 }
 
+/// A JSONL pass: the plan's batch when one is still current, otherwise the
+/// changed transcripts parsed here. `prewritten` counts only with the plan;
+/// a pass parsed here reads those records again and ignores them.
 #[allow(clippy::too_many_arguments)]
 fn scan_jsonl_source(
     tx: &Transaction<'_>,
@@ -603,31 +786,34 @@ fn scan_jsonl_source(
     source: &DiscoveredAnalyticsSource,
     kind: JsonlKind,
     listing: Option<Vec<ListedFile>>,
-    plan: Option<JsonlPlan>,
+    plan: Option<SourcePlan>,
+    prewritten: Prewritten,
     max_records: usize,
 ) -> Result<AnalyticsScanResult, BridgeError> {
     let files = listing.unwrap_or_else(|| list_jsonl_files(&source.location));
     let planned = match plan {
-        Some(plan) if plan.kind == kind && still_seen(tx, source_id, &plan.seen)? => Some(plan.batch),
+        Some(SourcePlan::Jsonl(plan)) if plan.kind == kind => Some(plan.batch),
         _ => None,
     };
-    let batch = match planned {
-        Some(batch) => batch,
+    let (batch, prewritten) = match planned {
+        Some(batch) => (batch, prewritten),
         None => {
+            note_parsed_under_lock(source_id);
             let stored = stored_files(tx, source_id)?;
-            read_jsonl_batch(
+            let batch = read_jsonl_batch(
                 &files,
                 kind,
                 &stored,
                 |relative| stored_cursor_text(tx, source_id, relative),
                 max_records,
-            )?
+            )?;
+            (batch, Prewritten::default())
         }
     };
     let JsonlBatch { records, advanced, dropped, mut skipped, truncated } = batch;
 
     // Records first: a cursor must never move past rows that were not saved.
-    let persisted = persist_records(tx, source_id, &source.agent, records, false)?;
+    let persisted = prewritten.joined(persist_records(tx, source_id, &source.agent, records, false)?);
     skipped += persisted.ignored;
     for relative in &dropped {
         tx.execute(
