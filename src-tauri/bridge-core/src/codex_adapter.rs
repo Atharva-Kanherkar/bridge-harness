@@ -400,9 +400,9 @@ fn launch(
     // A chat gets Bridge's team-rule commit hook once this Mac has seen team
     // rules with paths; its rules come through a file named in the
     // environment (`taste::commit_hook`).
-    let commit_hook = bridge_server
-        .as_ref()
-        .and_then(|_| crate::taste::commit_hook::CodexHook::for_chat())
+    let commit_hook = (interactive && read_only_sandbox.is_none())
+        .then(crate::taste::commit_hook::CodexHook::for_chat)
+        .flatten()
         .and_then(|hook| Some((hook, crate::taste::commit_hook::RulesFile::for_session(bridge_session_id)?)));
     let hook_overrides = commit_hook.as_ref().map(|(hook, _)| hook.overrides()).unwrap_or_default();
     let spawn = |tools: Option<&ToolLaunch>| -> Result<Spawned, BridgeError> {

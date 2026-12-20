@@ -409,10 +409,10 @@ fn launch(
         .flatten();
     // A 1.x chat loads Bridge's team-rule commit plugin once this Mac has
     // seen team rules with paths; 2.x loads no plugin from inline config.
-    let commit_rules = bridge_server
-        .as_ref()
-        .filter(|_| api == ServerApi::V1)
-        .and_then(|_| crate::taste::commit_hook::opencode_plugin())
+    let chat = matches!(kind, SessionKind::Chat) && request.interactive && request.read_only_sandbox.is_none();
+    let commit_rules = (chat && api == ServerApi::V1)
+        .then(crate::taste::commit_hook::opencode_plugin)
+        .flatten()
         .and_then(|plugin| Some((plugin, crate::taste::commit_hook::RulesFile::for_session(request.session_id)?)));
     apply_chat_config(
         &mut command,
