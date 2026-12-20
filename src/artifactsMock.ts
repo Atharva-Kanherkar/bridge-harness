@@ -200,6 +200,7 @@ export function resetArtifactsMock() {
   byPage.clear();
   revokedShared.clear();
   mirrors.clear();
+  mockOgImages.clear();
   sharedOffline = false;
   counter = 0;
 }
