@@ -1595,8 +1595,10 @@ const READ_POSITION_LIMIT = 64;
 /// rectangles however long the transcript is.
 function readingAnchor(el: HTMLElement): ReadPosition["anchor"] {
   const rows = el.querySelectorAll<HTMLElement>("[data-row-key]");
-  if (!rows.length) return undefined;
-  const top = el.getBoundingClientRect().top;
+  const box = el.getBoundingClientRect();
+  // No layout to read (a hidden pane, a test DOM): the pixel offset stands.
+  if (!rows.length || !box.height) return undefined;
+  const top = box.top;
   let low = 0;
   let high = rows.length - 1;
   while (low < high) {
@@ -1614,7 +1616,9 @@ function readingAnchor(el: HTMLElement): ReadPosition["anchor"] {
 function anchorTop(el: HTMLElement, anchor: NonNullable<ReadPosition["anchor"]>): number | undefined {
   for (const row of el.querySelectorAll<HTMLElement>("[data-row-key]")) {
     if (row.dataset.rowKey !== anchor.key) continue;
-    return el.scrollTop + row.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.offset;
+    const rect = row.getBoundingClientRect();
+    if (!rect.height) return undefined;
+    return el.scrollTop + rect.top - el.getBoundingClientRect().top - anchor.offset;
   }
   return undefined;
 }

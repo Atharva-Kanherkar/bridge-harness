@@ -23,8 +23,9 @@ waiting on Git, worker adoptions or workspace metadata.
 - A valid hit never paints another chat's rows, the greeting or the history
   skeleton in between. An empty chat that is cached as empty shows the
   greeting, which is correct, not a flash.
-- A reply for a chat the reader has left is dropped. A history page older than
-  the one on screen (lower revision) never replaces it.
+- A reply for a chat the reader has left is dropped. Reads for one chat never
+  overlap (one serial poll per open chat), so an older reply never lands after
+  a newer one.
 - Live events keep flowing: the live replay cursor is seeded from the page,
   so frames that land while the page is in flight are replayed, not lost.
 
@@ -41,9 +42,11 @@ waiting on Git, worker adoptions or workspace metadata.
 - A refresh after the head moved forward merges the new newest page. When it
   does not connect to what is held, it pages back until it does (bounded), so
   no gap appears.
-- A rewind or branch switch resets paging: the held pages of the old branch
-  stop counting, the next older page follows the new branch, and a pending
-  approval on the active branch stays on screen through it.
+- A rewind resets paging: the chat's cache entry and every cursor it held are
+  dropped, and the next read follows the new branch. A refused cursor is
+  forgotten and the retry pages by entry id.
+- Pages the reader scrolled back through are cached with the chat, so the
+  reading anchor can be restored on return.
 
 ### View state
 - Per chat, bounded (64 chats, least recently used evicted): expanded or
@@ -81,14 +84,22 @@ waiting on Git, worker adoptions or workspace metadata.
 - `bridged/tests/session_forest.rs`: the method over the daemon socket,
   paging to the root and rejecting unknown params and bad cursors.
 - `protocol_mirror`, `handshake` additive test, Tauri command signature gate.
-- `src/sessionHistory.test.ts`: merge, connect-or-page-back, revision order,
-  rewind reset.
-- `src/App.openChat.test.tsx`: history first and no digest, Git or adoption
-  wait; cache hit on the selection commit with no skeleton; A/B/A race drops
-  the stale reply; eviction falls back to a fresh load; empty chat; failed
-  load then recovery; live replay seeded; older page prepends without a jump.
-- `src/chatViewState.test.ts` and conversation tests: expanded groups, anchor
-  and pinned restored; LRU bound.
+- `src/sessionHistory.test.ts`: history drawn before details with divergence
+  unknown, details merged without replacing entries, join or replace (never a
+  gap), unchanged arrays kept, the digest trusted only when details and
+  history agree, cursor bounds and forgetting, and the mock daemon's turn
+  alignment and cursor refusal.
+- `src/earlierHistory.test.tsx`: pages back by cursor, falls back to entry id
+  after a refused cursor, starts over from a window that does not join.
+- `src/App.openChat.test.tsx`: history first while details wait on Git, no
+  full snapshot on the open path; cursor paging to the first message; a cache
+  hit on the selecting commit with no skeleton and no read; A/B/A drops the
+  stale reply; a failed read recovers on the next poll; hover warms from
+  history only.
+- `src/chatViewState.test.ts` and `AgentConversation.viewState.test.tsx`:
+  expanded and closed groups restored per chat, across a full unmount; LRU
+  bounds. Reading anchor and pinned state ride the existing scroll tests
+  (pixel fallback where there is no layout) and the bench.
 - Bench (`scripts/bench/chat-switch`): release `bridged` and production
   bundle on synthetic fixtures, at least 30 switches per scenario (warm
   return, evicted, first open, each with and without a background stream),

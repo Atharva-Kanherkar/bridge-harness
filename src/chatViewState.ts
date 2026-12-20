@@ -32,6 +32,10 @@ export class ChatViewState {
     this.chats.delete(chatId);
   }
 
+  clear() {
+    this.chats.clear();
+  }
+
   get size() { return this.chats.size; }
   choices(chatId: string) { return this.chats.get(chatId)?.size ?? 0; }
 }

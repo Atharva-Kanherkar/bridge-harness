@@ -123,7 +123,7 @@ export function useEarlierHistory(sessionId: string | undefined, windowEntries: 
     // A history page brought a cursor for this entry: page back on whole
     // turns. Otherwise read the entries before it by id.
     const cursor = known?.get(target, before);
-    const read = cursor
+    const read: Promise<{ entries: SessionEntry[]; hasMore: boolean }> = cursor
       ? bridgeApi.sessionHistory(target, { cursor, ...OLDER_HISTORY_PAGE }).then(page => {
         known?.remember(target, page);
         return { entries: page.entries, hasMore: !!page.olderCursor };
