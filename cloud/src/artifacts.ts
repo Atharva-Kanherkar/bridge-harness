@@ -478,25 +478,25 @@ export async function ensureArtifactHandler(ctx: Context): Promise<Response> {
   // The unique live-per-page index settles a race: the loser's insert is skipped.
   // A new link shares the latest version: an edit reaches it without another
   // Publish. Pinning a version, or turning it off, freezes the link.
-  // The quota is one conditional UPDATE in the same batch: a new artifact the
-  // owner has no slot for is deleted again before the batch commits, so a
-  // parallel burst never leaves more artifacts than the limit.
+  // The quota gates the INSERT directly inside the same batch, so a parallel
+  // burst never leaves more artifacts than the limit and no ghost row is written.
   const quota = await resolveOwnerQuota(db, page.owner_id);
   const results = await db.batch([
     ensureUsageRow(db, page.owner_id, at),
     db
       .prepare(
         `INSERT INTO artifacts (id, page_id, owner_id, org_id, created_by, created_at, updated_at, share_latest)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1) ON CONFLICT DO NOTHING`,
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6, 1
+         WHERE (SELECT artifact_count FROM owner_usage WHERE owner_id = ?3) + 1 <= ?7
+         ON CONFLICT DO NOTHING`,
       )
-      .bind(id, pageId, page.owner_id, page.org_id, ctx.caller.personId, at),
+      .bind(id, pageId, page.owner_id, page.org_id, ctx.caller.personId, at, quota.maxArtifacts),
     db
       .prepare(
         `UPDATE owner_usage SET artifact_count = artifact_count + 1, updated_at = ?2
-         WHERE owner_id = ?1 AND artifact_count + 1 <= ?4 AND EXISTS (SELECT 1 FROM artifacts WHERE id = ?3)`,
+         WHERE owner_id = ?1 AND EXISTS (SELECT 1 FROM artifacts WHERE id = ?3)`,
       )
-      .bind(page.owner_id, at, id, quota.maxArtifacts),
-    db.prepare("DELETE FROM artifacts WHERE id = ?1 AND changes() = 0").bind(id),
+      .bind(page.owner_id, at, id),
     db
       .prepare(
         `INSERT INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
@@ -505,14 +505,16 @@ export async function ensureArtifactHandler(ctx: Context): Promise<Response> {
       .bind(newAuditId(), created.org_id, ctx.caller.personId, ctx.deviceId, id, JSON.stringify({ page_id: pageId }), at),
   ]);
   const inserted = (results[1]?.meta.changes ?? 0) > 0;
-  if (inserted && (results[2]?.meta.changes ?? 0) === 0) {
-    const used = await currentUsage(db, page.owner_id);
-    throw new QuotaExceededError("artifacts", quota.maxArtifacts, used.artifacts, quota.personal);
-  }
   const winner = inserted
     ? id
     : (await db.prepare("SELECT id FROM artifacts WHERE page_id = ? AND deleted_at IS NULL").bind(pageId).first<{ id: string }>())?.id;
-  if (!winner) throw notFound();
+  if (!winner) {
+    const used = await currentUsage(db, page.owner_id);
+    if (used.artifacts >= quota.maxArtifacts) {
+      throw new QuotaExceededError("artifacts", quota.maxArtifacts, used.artifacts, quota.ownerKind);
+    }
+    throw notFound();
+  }
   const access = await artifactAccess(ctx.env, ctx.caller.personId, winner, "editor");
   return json(winner === id ? 201 : 200, { artifact: await artifactView(ctx.env, access) });
 }
@@ -677,10 +679,17 @@ export async function putVersionHandler(ctx: Context): Promise<Response> {
   }
   const prefix = artifactPrefix(artifactId);
   const key = versionKey(artifactId, hash);
+  const pageRoom = room(ctx.env, artifact.page_id);
+  // Idempotent fast path: an already-recorded version succeeds even at or over quota.
+  const existing = await pageRoom.getVersion(artifact.owner_id, prefix, hash);
+  if (existing) {
+    return json(200, { created: false, version: versionView(existing, artifact) });
+  }
   const at = iso(ctx.now);
-  // Reserved before anything reaches R2; given back when the version already
-  // existed or could not be recorded.
+  // Reserved before anything reaches R2; given back when a racing publish
+  // already recorded it or when recording is confirmed not to have committed.
   await reserveOwnerBytes(db, artifact.owner_id, "bundle_bytes", bytes.byteLength, at);
+  let putSucceeded = false;
   let recorded: { created: boolean; version: VersionRow } | null;
   try {
     await ctx.env.PAGES_BUCKET.put(key, bytes, {
@@ -688,7 +697,8 @@ export async function putVersionHandler(ctx: Context): Promise<Response> {
       httpMetadata: { contentType: "application/json" },
       customMetadata: { title, summary },
     });
-    recorded = await room(ctx.env, artifact.page_id).recordVersion(artifact.owner_id, prefix, {
+    putSucceeded = true;
+    recorded = await pageRoom.recordVersion(artifact.owner_id, prefix, {
       hash,
       roomSeq,
       r2Key: key,
@@ -700,11 +710,49 @@ export async function putVersionHandler(ctx: Context): Promise<Response> {
       images,
     });
   } catch (error) {
-    await releaseOwnerBytes(db, artifact.owner_id, "bundle_bytes", bytes.byteLength, at);
+    let committedInRoom = false;
+    if (putSucceeded) {
+      try {
+        committedInRoom = (await pageRoom.getVersion(artifact.owner_id, prefix, hash)) !== null;
+      } catch {
+        // Unknown room state: keep reservation rather than risk double-decrement on later delete.
+        committedInRoom = true;
+      }
+    }
+    if (!committedInRoom) {
+      try {
+        await releaseOwnerBytes(db, artifact.owner_id, "bundle_bytes", bytes.byteLength, at);
+      } catch {
+        // Keep the original error.
+      }
+      if (putSucceeded) {
+        try {
+          await db
+            .prepare(
+              `INSERT INTO r2_gc_queue (r2_key, owner_id, kind, size_bytes, not_before_at, created_at)
+               VALUES (?1, ?2, 'version', ?3, ?4, ?5) ON CONFLICT (r2_key) DO NOTHING`,
+            )
+            .bind(key, artifact.owner_id, bytes.byteLength, iso(ctx.now + ROOM_LIMITS.versionGraceMs), at)
+            .run();
+        } catch {
+          // Best-effort cleanup queue; keep the original error.
+        }
+      }
+    }
     throw error;
   }
-  if (!recorded?.created) await releaseOwnerBytes(db, artifact.owner_id, "bundle_bytes", bytes.byteLength, at);
-  if (!recorded) throw notFound();
+  if (!recorded) {
+    await releaseOwnerBytes(db, artifact.owner_id, "bundle_bytes", bytes.byteLength, at);
+    await db
+      .prepare(
+        `INSERT INTO r2_gc_queue (r2_key, owner_id, kind, size_bytes, not_before_at, created_at)
+         VALUES (?1, ?2, 'version', ?3, ?4, ?5) ON CONFLICT (r2_key) DO NOTHING`,
+      )
+      .bind(key, artifact.owner_id, bytes.byteLength, iso(ctx.now + ROOM_LIMITS.versionGraceMs), at)
+      .run();
+    throw notFound();
+  }
+  if (!recorded.created) await releaseOwnerBytes(db, artifact.owner_id, "bundle_bytes", bytes.byteLength, at);
   if (recorded.created) {
     await db.batch([
       db.prepare("DELETE FROM r2_gc_queue WHERE r2_key = ?1").bind(key),

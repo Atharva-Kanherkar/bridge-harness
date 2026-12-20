@@ -101,22 +101,28 @@ function presigner(env: Env): AwsClient | null {
   });
 }
 
-/** Says which limit a refused presign hit. */
-async function refusePresign(db: D1Database, ownerId: string, sha256: string, quota: OwnerQuota, now: string): Promise<never> {
+/** Answers a presign whose conditional insert touched no rows. */
+async function resolvePresignMiss(db: D1Database, ownerId: string, sha256: string, quota: OwnerQuota, nowMs: number): Promise<Response> {
+  const committed = await db.prepare("SELECT status FROM owner_assets WHERE owner_id = ?1 AND sha256 = ?2").bind(ownerId, sha256).first<{ status: string }>();
+  if (committed?.status === "committed") return json(200, { status: "exists" });
+  const now = iso(nowMs);
   const pending = await db
     .prepare(
-      `SELECT count(*) AS n, coalesce(sum(CASE WHEN sha256 = ?2 THEN 1 ELSE 0 END), 0) AS mine
+      `SELECT count(*) AS n,
+              coalesce(sum(CASE WHEN sha256 = ?2 THEN 1 ELSE 0 END), 0) AS mine,
+              coalesce(sum(size_bytes), 0) AS pending_bytes,
+              min(expires_at) AS earliest_exp
        FROM owner_assets WHERE owner_id = ?1 AND status = 'pending' AND expires_at > ?3`,
     )
     .bind(ownerId, sha256, now)
-    .first<{ n: number; mine: number }>();
+    .first<{ n: number; mine: number; pending_bytes: number; earliest_exp: string | null }>();
   if ((pending?.mine ?? 0) === 0 && (pending?.n ?? 0) >= quota.maxPendingUploads) {
-    throw new QuotaExceededError("pending_uploads", quota.maxPendingUploads, pending?.n ?? 0, quota.personal);
+    const earliestMs = pending?.earliest_exp ? Date.parse(pending.earliest_exp) : Number.NaN;
+    const retryAfter = Number.isFinite(earliestMs) ? Math.max(1, Math.ceil((earliestMs - nowMs) / 1000)) : 60;
+    throw new QuotaExceededError("pending_uploads", quota.maxPendingUploads, pending?.n ?? 0, quota.ownerKind, retryAfter);
   }
-  const committed = await db.prepare("SELECT status FROM owner_assets WHERE owner_id = ?1 AND sha256 = ?2").bind(ownerId, sha256).first<{ status: string }>();
-  if (committed?.status === "committed") throw new HttpError(409, "asset_upload_changed");
   const used = await currentUsage(db, ownerId);
-  throw new QuotaExceededError("total_bytes", quota.maxTotalBytes, used.totalBytes, quota.personal);
+  throw new QuotaExceededError("total_bytes", quota.maxTotalBytes, used.totalBytes + (pending?.pending_bytes ?? 0), quota.ownerKind);
 }
 
 /** POST /v1/pages/:page_id/assets:presign */
@@ -142,7 +148,7 @@ export async function presignAssetHandler(ctx: Context): Promise<Response> {
     .prepare(
       `INSERT INTO owner_assets (owner_id, sha256, mime, size_bytes, status, uploaded_by, expires_at, created_at)
        SELECT ?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7
-       WHERE (EXISTS (SELECT 1 FROM owner_assets WHERE owner_id = ?1 AND sha256 = ?2 AND status = 'pending')
+       WHERE (EXISTS (SELECT 1 FROM owner_assets WHERE owner_id = ?1 AND sha256 = ?2 AND status = 'pending' AND expires_at > ?7)
               OR (SELECT count(*) FROM owner_assets WHERE owner_id = ?1 AND status = 'pending' AND expires_at > ?7) < ?8)
          AND coalesce((SELECT asset_bytes + bundle_bytes + snapshot_bytes FROM owner_usage WHERE owner_id = ?1), 0)
            + coalesce((SELECT sum(size_bytes) FROM owner_assets WHERE owner_id = ?1 AND status = 'pending' AND expires_at > ?7 AND sha256 <> ?2), 0)
@@ -163,7 +169,7 @@ export async function presignAssetHandler(ctx: Context): Promise<Response> {
       quota.maxTotalBytes,
     )
     .run();
-  if ((written.meta.changes ?? 0) === 0) await refusePresign(db, ownerId, input.sha256, quota, iso(ctx.now));
+  if ((written.meta.changes ?? 0) === 0) return resolvePresignMiss(db, ownerId, input.sha256, quota, ctx.now);
   const url = new URL(
     `https://${ctx.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com/${ctx.env.PAGES_BUCKET_NAME}/${assetKey(ownerId, input.sha256)}`,
   );
@@ -219,7 +225,8 @@ export async function commitAssetHandler(ctx: Context): Promise<Response> {
   if (row.mime === "image/svg+xml" && hostileSvg(new TextDecoder().decode(bytes))) return refuse("asset_svg_refused");
   const at = iso(ctx.now);
   // The bytes are counted only within the limit, and the image turns committed
-  // only when they were. A refused image stays pending and expires.
+  // only when they were. A refused image retires its pending row and R2 object
+  // so it does not wedge pending quota or leak uncounted bytes.
   const quota = await resolveOwnerQuota(db, ownerId);
   const [, reserved, updated] = await db.batch([
     ensureUsageRow(db, ownerId, at),
@@ -244,8 +251,15 @@ export async function commitAssetHandler(ctx: Context): Promise<Response> {
     if (current?.status === "committed") return json(200, { status: "committed" });
     const unchanged = current?.status === "pending" && current.mime === row.mime && current.size_bytes === row.size_bytes;
     if (unchanged && (reserved?.meta.changes ?? 0) === 0) {
+      const deleted = await db
+        .prepare("DELETE FROM owner_assets WHERE owner_id = ?1 AND sha256 = ?2 AND status = 'pending' AND mime = ?3 AND size_bytes = ?4")
+        .bind(ownerId, sha256, row.mime, row.size_bytes)
+        .run();
+      if ((deleted.meta.changes ?? 0) > 0) {
+        await ctx.env.PAGES_BUCKET.delete(key);
+      }
       const used = await currentUsage(db, ownerId);
-      throw new QuotaExceededError("total_bytes", quota.maxTotalBytes, used.totalBytes, quota.personal);
+      throw new QuotaExceededError("total_bytes", quota.maxTotalBytes, used.totalBytes, quota.ownerKind);
     }
     throw new HttpError(409, "asset_upload_changed");
   }
