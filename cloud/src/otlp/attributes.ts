@@ -14,7 +14,8 @@ export interface AttributeReader {
 
 const BRIDGE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const REPO_PART = /^[A-Za-z0-9._-]{1,100}$/;
-const DECIMAL = /^\d{1,20}(?:\.\d+)?$/;
+/** A non-negative decimal, as `String(number)` writes one: `0.25`, or `5e-7` below a millionth. */
+const DECIMAL = /^\d{1,20}(?:\.\d+)?(?:[eE][+-]?\d{1,3})?$/;
 
 /**
  * Resource and record attributes together; the record wins. A lookup in
@@ -61,7 +62,10 @@ export function bridgeId(attributes: AttributeReader, key: string): string | und
 function numeric(value: OtlpValue | undefined): number | undefined {
   if (typeof value === "bigint") return value >= 0n && value <= BigInt(INGEST_LIMITS.maxCount) ? Number(value) : undefined;
   if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
-  if (typeof value === "string" && DECIMAL.test(value)) return Number(value);
+  if (typeof value === "string" && DECIMAL.test(value)) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
   return undefined;
 }
 

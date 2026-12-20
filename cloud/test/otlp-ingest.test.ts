@@ -514,6 +514,19 @@ describe("POST /v1/otlp/v1/logs", () => {
     expect(await rows(org.id, "SELECT COUNT(*) AS n FROM events WHERE kind = 'session.started'")).toEqual([{ n: 1 }]);
     expect(await rows(org.id, "SELECT TOTAL(sessions) AS sessions, TOTAL(turns) AS turns FROM rollup_daily")).toEqual([{ sessions: 1, turns: 2 }]);
   });
+
+  it("keeps a cost Claude Code writes in exponent form, as it does below a millionth of a dollar", async () => {
+    const org = await organization();
+    await setLevel(org, 2);
+    const ci = await newKey(org, { label: "CI", identity: "ci:tiny" });
+    const tiny = { name: "api_request", attributes: { model: "claude-haiku-4-5", input_tokens: 1n, cost_usd: String(0.0000015) } };
+    expect(String(0.0000015)).toBe("0.0000015");
+    const smaller = { name: "api_request", attributes: { model: "claude-haiku-4-5", input_tokens: 1n, cost_usd: String(0.0000005), call: "2" } };
+    expect(String(0.0000005)).toBe("5e-7");
+    expect((await sendJson(ci.token, claude([tiny, smaller]))).status).toBe(200);
+    const costs = await rows(org.id, "SELECT cost FROM events WHERE kind = 'turn.usage' ORDER BY at");
+    expect(costs.map((row) => JSON.parse(row.cost as string).reported_microusd)).toEqual([2, 1]);
+  });
 });
 
 describe("the rollups", () => {
