@@ -38,7 +38,7 @@ Locked before implementation. The cloud routes are PR 2 (`testing/feat-team-skil
 - Refusals:
   - a folder with that slug that Bridge did not install, whether a personal skill or anything else;
   - a slug held by a community skill's receipt, or by another shared skill's receipt.
-- An update keeps the installed copy as the rollback copy. Rollback swaps back, or removes a first install. Uninstall removes only the folder and receipt Bridge made, and its rollback copy.
+- An update keeps the installed copy as the rollback copy. Rollback is offered only when that copy exists, and swaps it back. (A rollback that finds no copy removes the install.) Uninstall removes only the folder and receipt Bridge made, and its rollback copy.
 - Uninstall and rollback need no cloud call.
 
 ## Publish

@@ -57,7 +57,7 @@ function view(skill: Stored): SharedSkill {
       const install = installs.get(key(skill.id, provider));
       return {
         provider, installed: !!install, installedVersion: install?.version ?? null,
-        updateAvailable: !!install && install.rev < skill.rev, rollbackAvailable: !!install,
+        updateAvailable: !!install && install.rev < skill.rev, rollbackAvailable: !!install?.previous,
       };
     }),
   };

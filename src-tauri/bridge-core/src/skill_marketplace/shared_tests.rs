@@ -198,6 +198,7 @@ fn an_update_is_offered_never_applied_and_kept_for_rollback() {
             .unwrap()
     };
     assert!(!state(1).update_available);
+    assert!(!state(1).rollback_available, "a first install has nothing to go back to");
     let newer = state(2);
     assert!(newer.installed && newer.update_available && newer.installed_version == Some(1), "{newer:?}");
     assert!(fs::read_to_string(folder(home.path()).join("SKILL.md")).unwrap().ends_with("v1"), "listing changes nothing");
@@ -208,6 +209,7 @@ fn an_update_is_offered_never_applied_and_kept_for_rollback() {
     assert!(!folder(home.path()).join("scripts").exists(), "an update replaces the folder, it does not merge");
     assert_eq!(shared_receipt(store.path()).previous, Some(PreviousCopy { rev: 1, version: 1 }));
     assert!(!state(2).update_available);
+    assert!(state(2).rollback_available, "an update keeps version 1 to go back to");
 
     local_now(SkillAction::Rollback, home.path(), store.path());
     assert!(fs::read_to_string(folder(home.path()).join("SKILL.md")).unwrap().ends_with("v1"));

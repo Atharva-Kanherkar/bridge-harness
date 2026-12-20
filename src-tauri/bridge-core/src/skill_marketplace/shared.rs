@@ -313,7 +313,10 @@ fn install_state(skill: &CloudSkill, provider: SkillProvider, home: &Path, store
             state.installed = on_disk;
             state.installed_version = on_disk.then_some(shared.version);
             state.update_available = on_disk && shared.rev < skill.rev;
-            state.rollback_available = on_disk;
+            // Only an update leaves an earlier version to go back to; a first
+            // install offers Remove instead.
+            state.rollback_available =
+                on_disk && shared.previous.is_some() && rollback_copy(store, provider, &skill.slug).is_dir();
         }
         Ownership::Free => {}
         Ownership::Blocked(reason) => state.blocked = Some(reason),
