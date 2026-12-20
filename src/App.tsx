@@ -1241,7 +1241,8 @@ function AppContent() {
   // The shelf above the composer and the Work pane in the dock say how those
   // PRs and the agent's background work are doing; neither draws in the
   // transcript.
-  const chatPrs = useChatPullRequests(session?.id, workspace?.id);
+  const listPrs = useSidebarPullRequests();
+  const chatPrs = useChatPullRequests(session?.id, workspace?.id, session && listPrs[session.id]);
   // Commit, push and open-pull-request act on a top-level chat's own checkout.
   // One gate for the evidence read and the controls, so no chat shows a row
   // whose evidence was never read.
@@ -1249,7 +1250,6 @@ function AppContent() {
   const { ready: remoteReady, checkout, refresh: refreshRemote, record: recordRemote } = useRemoteBranch(session?.id, workspace?.id, workspace?.branch, chatGitActions);
   // Every chat's PRs for the chat list. The open chat's own read is fresher
   // (it refreshes on open and polls), so it wins for that one row.
-  const listPrs = useSidebarPullRequests();
   const sidebarPrs = useMemo(
     () => (session?.id && chatPrs.loaded ? { ...listPrs, [session.id]: chatPrs.prs } : listPrs),
     [listPrs, session?.id, chatPrs.loaded, chatPrs.prs],
