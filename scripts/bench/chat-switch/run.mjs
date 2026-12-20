@@ -371,6 +371,10 @@ async function main() {
     await open("long");
     await new Promise(done => setTimeout(done, 500));
     results.viewState.expandedAfterReturn = await cdp.evaluate(`(() => { const toggle = ${lastGroup}; return toggle ? toggle.getAttribute('aria-expanded') : null; })()`);
+    // The group sits above the newest message, so bring it on screen for the
+    // screenshots; the measurement above is already taken.
+    await cdp.evaluate(`(() => { ${lastGroup}?.scrollIntoView({ block: 'start' }); })()`);
+    await new Promise(done => setTimeout(done, 300));
     for (const scheme of ["light", "dark"]) {
       await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
       await new Promise(done => setTimeout(done, 400));
