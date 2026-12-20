@@ -75,6 +75,15 @@ describe("submitting", () => {
     expect(await reports(seeded.artifactId)).toHaveLength(3);
   });
 
+  it("dedupes two addresses in one IPv6 /64", async () => {
+    const seeded = await seedArtifact();
+    expect((await report(seeded.token, good, { ip: "2001:db8:1:2::1" })).status).toBe(202);
+    expect((await report(seeded.token, good, { ip: "2001:db8:1:2:abcd:ef01:2345:6789" })).status).toBe(202);
+    expect(await reports(seeded.artifactId)).toHaveLength(1);
+    expect((await report(seeded.token, good, { ip: "2001:db8:1:3::1" })).status).toBe(202);
+    expect(await reports(seeded.artifactId)).toHaveLength(2);
+  });
+
   it("answers the same 202 for an unknown token, a link turned off and a page taken down, and stores nothing", async () => {
     const off = await seedArtifact({ link: false });
     const down = await seedArtifact();

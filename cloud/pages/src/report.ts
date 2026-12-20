@@ -84,11 +84,16 @@ async function passesTurnstile(secret: string, token: string, ip: string | null)
   }
 }
 
-/** `hex(HMAC-SHA256(key, "<YYYY-MM-DD>:<ip>"))`. */
-export async function reporterHash(key: string, ip: string, now: number): Promise<string> {
+/**
+ * `hex(HMAC-SHA256(key, "report-ip:v1:<YYYY-MM-DD>:<ip key>"))`. The IP key is
+ * the rate limit's (an IPv6 /64), so rotating the host half of an address
+ * does not get past the dedupe. The prefix keeps this MAC apart from anything
+ * else the fallback key signs.
+ */
+export async function reporterHash(key: string, address: string, now: number): Promise<string> {
   const encoder = new TextEncoder();
-  const hmac = await crypto.subtle.importKey("raw", encoder.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const mac = await crypto.subtle.sign("HMAC", hmac, encoder.encode(`${iso(now).slice(0, 10)}:${ip}`));
+  const hmac = await crypto.subtle.importKey("raw", encoder.encode(key.trim()), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", hmac, encoder.encode(`report-ip:v1:${iso(now).slice(0, 10)}:${address}`));
   return Array.from(new Uint8Array(mac), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
@@ -123,7 +128,7 @@ export async function submitReport(request: Request, env: PagesEnv, url: URL, to
   if (!(await passesTurnstile(env.TURNSTILE_SECRET_KEY, input.turnstile, ip))) return answer(403, { error: "turnstile_failed" });
   const artifact = await openLink(env, token);
   if (!artifact) return accepted();
-  const hash = await reporterHash(key, ip ?? "none", now);
+  const hash = await reporterHash(key, ipKey(request), now);
   const at = iso(now);
   const id = newArtifactScopedId("arep");
   // One batch: the dedupe check and the insert cannot be split by a racing report.
