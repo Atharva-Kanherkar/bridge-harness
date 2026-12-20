@@ -110,6 +110,12 @@ describe("keys", () => {
     expect(at("2001:DB8:aa:bb:1:2:3:4")).toBe("ip6:2001:db8:aa:bb");
     expect(at("2001:db8::1")).toBe("ip6:2001:db8:0:0");
     expect(at("2001:db8::2")).toBe(at("2001:db8::1"));
+    // `::` inside the prefix: the real /64, one bucket per network.
+    expect(at("2001::1:a:b:c:d")).toBe("ip6:2001:0:0:1");
+    expect(at("2001::1:a:b:c:d")).toBe(at("2001:0:0:1::1"));
+    expect(at("2001::1:a:b:c:d")).not.toBe(at("2001::2:a:b:c:d"));
+    expect(at("2001:0db8::1")).toBe(at("2001:db8::1"));
+    expect(at("::1")).toBe("ip6:0:0:0:0");
     expect(ipKey(new Request("https://x.test"))).toBe("ip:none");
   });
 });

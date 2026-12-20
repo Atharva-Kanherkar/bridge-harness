@@ -45,7 +45,14 @@ export async function rateLimit(binding: RateLimit | undefined, name: RateLimitN
 export function ipKey(request: Request): string {
   const ip = request.headers.get("cf-connecting-ip") ?? "";
   if (!ip.includes(":")) return `ip:${ip || "none"}`;
-  const groups = ip.split("::")[0]?.split(":") ?? [];
-  const full = ip.includes("::") ? [...groups, "0", "0", "0", "0"] : ip.split(":");
-  return `ip6:${full.slice(0, 4).map((group) => group.toLowerCase() || "0").join(":")}`;
+  // Expand `::` against eight groups first: it may sit inside the prefix.
+  const [head = "", tail] = ip.split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail === undefined ? [] : tail ? tail.split(":") : [];
+  const fill = tail === undefined ? 0 : Math.max(0, 8 - left.length - right.length);
+  const full = [...left, ...Array.from({ length: fill }, () => "0"), ...right];
+  return `ip6:${full
+    .slice(0, 4)
+    .map((group) => group.toLowerCase().replace(/^0+(?=.)/, "") || "0")
+    .join(":")}`;
 }
