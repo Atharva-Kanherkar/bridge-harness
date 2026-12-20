@@ -20,4 +20,6 @@ Make an ingest key on the console's **Ingest keys** screen, store it as a reposi
 
 What it sends: `harness`, `model`, input, output, cache-read and cache-creation tokens, the reported cost, the number of turns, the duration, and `github.repository`, `github.workflow`, `github.run_id` and `github.run_attempt`.
 
-It never fails the job. When it cannot send, it prints a warning with the reason or the HTTP status, and never the key, the file or the server's answer.
+For Codex, set `harness: codex` and point `execution-file` at the output of `codex exec --json`, saved to a file. Codex reports tokens for each turn but no model and no cost, so the record carries the summed tokens and the turn count, and the dashboard shows the run without a price.
+
+It never fails the job. When Bridge answers busy (HTTP 429, 502, 503 or 504), it sends the same record again after the wait Bridge asks for, up to 15 seconds, at most twice; Bridge stores a record sent twice once. When it cannot send, it prints a warning with the reason or the HTTP status, and never the key, the file or the server's answer.

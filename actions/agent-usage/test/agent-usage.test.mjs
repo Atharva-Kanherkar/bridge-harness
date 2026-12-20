@@ -86,19 +86,26 @@ test("the endpoint resolves to the logs path once", () => {
   assert.equal(logsUrl("not a url"), null);
 });
 
-function harness({ status = 200, body = "server said: key bik1.secret", fail = false, file = JSON.stringify(EXECUTION), env = ENV } = {}) {
+/** `status` may be a list: one answer a try, the last one repeated. */
+function harness({ status = 200, retryAfter = null, body = "server said: key bik1.secret", fail = false, file = JSON.stringify(EXECUTION), env = ENV } = {}) {
   const logged = [];
   const sent = [];
+  const slept = [];
+  const statuses = [status].flat();
   const fetchImpl = async (url, init) => {
     sent.push({ url, init });
     if (fail) throw new Error("connect ECONNREFUSED");
-    return new Response(body, { status });
+    const answer = statuses[Math.min(sent.length - 1, statuses.length - 1)];
+    return new Response(body, { status: answer, headers: retryAfter === null ? {} : { "retry-after": retryAfter } });
   };
   const read = async () => {
     if (file === null) throw new Error("ENOENT: /tmp/execution.json");
     return file;
   };
-  return { logged, sent, options: { env, fetchImpl, read, log: (line) => logged.push(line), now: () => 1_700_000_000_000 } };
+  const sleep = async (ms) => {
+    slept.push(ms);
+  };
+  return { logged, sent, slept, options: { env, fetchImpl, read, log: (line) => logged.push(line), now: () => 1_700_000_000_000, sleep } };
 }
 
 test("sends the record with the key as a bearer token", async () => {
@@ -131,5 +138,63 @@ test("a failure warns with the status only and never prints the key, file or ans
     for (const secret of ["bik1.", "secret", "ECONNREFUSED", "ENOENT", "claude-opus-5-5", "execution.json"]) {
       assert.ok(!printed.includes(secret), `printed ${secret}: ${printed}`);
     }
+  }
+});
+
+/** A `codex exec --json` run as codex-cli 0.172.0 writes it: two turns, the second partly cached. */
+const CODEX_RUN = [
+  { type: "thread.started", thread_id: "0199a213-81c0-7800-8aa1-bbab2a035a53" },
+  { type: "turn.started" },
+  { type: "item.completed", item: { id: "item_0", type: "agent_message", text: "secret plan" } },
+  { type: "turn.completed", usage: { input_tokens: 24763, cached_input_tokens: 24448, output_tokens: 122, reasoning_output_tokens: 64 } },
+  { type: "turn.started" },
+  { type: "turn.completed", usage: { input_tokens: 1000, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 50, reasoning_output_tokens: 0 } },
+]
+  .map((line) => JSON.stringify(line))
+  .join("\n");
+
+test("reads a codex exec --json run: every turn's tokens, the cached part apart, no model or cost", async () => {
+  const summary = summaryOf(messagesOf(CODEX_RUN), "codex");
+  assert.deepEqual(summary, { input_tokens: 1315, output_tokens: 172, cache_read_tokens: 24448, cache_creation_tokens: undefined, num_turns: 2 });
+  // A Claude run read as Codex, and a Codex run read as Claude, are both nothing.
+  assert.equal(summaryOf(EXECUTION, "codex"), null);
+  assert.equal(summaryOf(messagesOf(CODEX_RUN)), null);
+
+  const { sent, options } = harness({ file: CODEX_RUN, env: { ...ENV, INPUT_HARNESS: "codex" } });
+  assert.equal(await run(options), "Bridge agent usage sent.");
+  const attributes = attributesOf(JSON.parse(sent[0].init.body));
+  assert.equal(attributes.harness, "codex");
+  assert.equal(attributes.input_tokens, "1315");
+  assert.equal(attributes.cache_read_tokens, "24448");
+  assert.equal(attributes.model, undefined);
+  assert.ok(!sent[0].init.body.includes("secret plan"));
+  const { logged, options: empty } = harness({ file: "{\"type\":\"thread.started\"}", env: { ...ENV, INPUT_HARNESS: "codex" } });
+  assert.match(await run(empty), /no turn\.completed entry/);
+  assert.equal(logged.length, 1);
+});
+
+test("sends the same body again after a busy answer's Retry-After, twice at most", async () => {
+  const busyThenOk = harness({ status: [503, 200], retryAfter: "3" });
+  assert.equal(await run(busyThenOk.options), "Bridge agent usage sent.");
+  assert.deepEqual(busyThenOk.slept, [3000]);
+  assert.equal(busyThenOk.sent.length, 2);
+  assert.equal(busyThenOk.sent[0].init.body, busyThenOk.sent[1].init.body);
+
+  const limited = harness({ status: [429, 502, 200] });
+  assert.equal(await run(limited.options), "Bridge agent usage sent.");
+  assert.deepEqual(limited.slept, [5000, 5000]);
+
+  const longWait = harness({ status: [503, 200], retryAfter: "600" });
+  await run(longWait.options);
+  assert.deepEqual(longWait.slept, [15000]);
+
+  const stillBusy = harness({ status: 503, retryAfter: "1" });
+  assert.match(await run(stillBusy.options), /HTTP 503/);
+  assert.equal(stillBusy.sent.length, 3);
+
+  for (const status of [400, 401, 500]) {
+    const refused = harness({ status });
+    assert.match(await run(refused.options), new RegExp(`HTTP ${status}`));
+    assert.equal(refused.sent.length, 1, `HTTP ${status} is not sent again`);
   }
 });

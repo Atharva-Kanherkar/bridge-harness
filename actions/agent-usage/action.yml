@@ -11,7 +11,7 @@ inputs:
     description: An ingest key from the console's Ingest keys screen. Pass it from a secret.
     required: true
   harness:
-    description: The agent that ran, claude or codex.
+    description: The agent that ran, claude or codex. For codex, the execution file is the output of codex exec --json.
     required: false
     default: claude
 runs:
