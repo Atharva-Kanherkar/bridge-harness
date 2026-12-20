@@ -2332,6 +2332,35 @@ the page down, and the public link answering 404 afterwards.
     usage; it runs from a path with spaces; it refuses plain `http://` except
     for localhost. Tests: each case.
 
+### A12 part 3 second review amendments (PR #1628 follow-up review, locked before the fixes)
+
+1. **Cloudflare's test keys work.** A test secret is `[123]x` then 31 zeros
+   then `AA`; with one, siteverify's `example.com` hostname and missing or
+   empty `action` pass. A body that is not a JSON object, a 429 and a 5xx all
+   answer 503 `turnstile_unavailable`. Tests: Cloudflare's own test answer
+   passes with the test secret; `null` and 429 answer 503.
+2. **Report settings are trimmed once.** The site key, the secret and the
+   hash key (`REPORT_IP_SALT`, else `VIEWER_TICKET_KEY`) are trimmed before
+   any check or use; a blank salt falls through to the ticket key. Tests: a
+   newline-only salt still files a report; a site key with a trailing newline
+   reaches the boot clean.
+3. **A takedown through ops is atomic with its report.** One batch: a guard
+   that the report is still open and personal and its artifact live and
+   personal, then the takedown, then the report update. When the guard fails
+   the answer is 409 `report_resolved` if the report is no longer open, else
+   404. Tests: a dismissed-then-takedown race and a delete race leave nothing
+   changed; a second takedown of an actioned report is 409.
+4. **The triage list pages.** `list` takes `--artifact <id>` and `--before
+   <cursor>` and prints the next cursor when there are more. Test: parsing,
+   and the next-page line.
+5. **The triage script guards its input.** The secret is trimmed; a report id
+   must look like `arep_` plus 24 characters; Bidi controls are dropped from
+   printed text; a missing script path does not throw at import. Tests.
+6. **The widget's lifecycle holds.** An error during `render()` stays shown;
+   a sent report removes the widget and accepts no second submit; a script
+   that loads without Turnstile is removed; callbacks after unmount do
+   nothing; a throwing `reset` is caught. Tests.
+
 ## A13: browser editing (#1469)
 
 - A signed-in editor without Bridge edits in Chrome and Safari alongside a
