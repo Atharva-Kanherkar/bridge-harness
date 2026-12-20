@@ -135,4 +135,55 @@ describe("PUT /v1/artifacts/:id/og/:sha256", () => {
     expect((await putOg(org.teamAdmin, id, png(8))).status).toBe(403);
     expect(await ogHash(id)).toBeNull();
   });
+
+  it("never orphans an image when uploads race or a commit fails", async () => {
+    const owner = await fixture.person("og-race");
+    const id = await artifactFor(owner);
+    expect((await send(owner, `/v1/artifacts/${id}`, "PATCH", { public_link_role: "viewer" })).status).toBe(200);
+    const base = await putOg(owner, id, png(20));
+    expect(base.status).toBe(200);
+    const real = env.PAGES_BUCKET.put.bind(env.PAGES_BUCKET);
+    let during: (() => Promise<void>) | null = null;
+    vi.spyOn(env.PAGES_BUCKET, "put").mockImplementation(async (...args: Parameters<R2Bucket["put"]>) => {
+      const stored = await real(...args);
+      const run = during;
+      during = null;
+      if (run) await run();
+      return stored;
+    });
+    const key = (hash: string) => `artifacts/${id}/og/${hash}.png`;
+
+    // A second upload commits while the first is between R2 and D1: both
+    // read the same row, and the loser is still queued.
+    let raced: Awaited<ReturnType<typeof putOg>> | null = null;
+    during = async () => {
+      raced = await putOg(owner, id, png(22));
+    };
+    const winner = await putOg(owner, id, png(21));
+    expect(winner.status).toBe(200);
+    expect(raced!.status).toBe(200);
+    expect(await ogHash(id)).toBe(winner.hash);
+    expect((await queued(id)).toSorted()).toEqual([key(base.hash), key(raced!.hash)].toSorted());
+
+    // A commit that fails (the link was reset meanwhile) queues the bytes it wrote.
+    during = async () => {
+      expect((await send(owner, `/v1/artifacts/${id}/link:reset`, "POST")).status).toBe(200);
+    };
+    const failed = await putOg(owner, id, png(23));
+    expect(failed.status).toBe(409);
+    expect(await ogHash(id)).toBe(winner.hash);
+    expect(await queued(id)).toContain(key(failed.hash));
+    expect(await queued(id)).not.toContain(key(winner.hash));
+
+    // A failed upload of the image that became live meanwhile leaves it unqueued.
+    during = async () => {
+      expect((await putOg(owner, id, png(24))).status).toBe(200);
+      expect((await send(owner, `/v1/artifacts/${id}/link:reset`, "POST")).status).toBe(200);
+    };
+    const same = await putOg(owner, id, png(24));
+    expect(same.status).toBe(409);
+    expect(await ogHash(id)).toBe(same.hash);
+    expect(await queued(id)).not.toContain(key(same.hash));
+  });
+
 });

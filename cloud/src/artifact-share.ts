@@ -28,9 +28,11 @@ import {
   loadGoverned,
   pagesOrigin,
   parseArtifactId,
+  queueOgImage,
   reread,
   requireAgentAllowed,
   requireArtifactsOn,
+  unqueueLiveOgImage,
   type ArtifactAccess,
   type ArtifactRow,
 } from "./artifacts";
@@ -693,22 +695,31 @@ export async function putOgImageHandler(ctx: Context): Promise<Response> {
   if ((await sha256Hex(bytes)) !== sha256) throw badRequest("body: does not hash to the image");
   const key = ogImageKey(artifact.id, sha256);
   await ctx.env.PAGES_BUCKET.put(key, bytes, { sha256, httpMetadata: { contentType: "image/png" } });
+  // The replaced image is read in SQL at commit, so two racing uploads queue
+  // each other's loser; the batch ends by unqueuing whatever is live.
   plan.statements.push(
-    db.prepare("DELETE FROM r2_gc_queue WHERE r2_key = ?1").bind(key),
+    queueOgImage(db, artifact.id, plan.at, { except: sha256 }),
     db.prepare("UPDATE artifacts SET og_image_hash = ?2, updated_at = ?3 WHERE id = ?1 AND deleted_at IS NULL").bind(artifact.id, sha256, plan.at),
+    unqueueLiveOgImage(db, artifact.id),
   );
-  if (artifact.og_image_hash) {
-    plan.statements.push(
-      db
-        .prepare(
-          `INSERT INTO r2_gc_queue (r2_key, owner_id, kind, size_bytes, not_before_at, created_at)
-           VALUES (?1, ?2, 'og', 0, ?3, ?3) ON CONFLICT (r2_key) DO NOTHING`,
-        )
-        .bind(ogImageKey(artifact.id, artifact.og_image_hash), artifact.owner_id, plan.at),
-    );
-  }
   for (const tag of artifactPurgeTags(artifact)) plan.purge.add(tag);
-  await commit(plan);
+  try {
+    await commit(plan);
+  } catch (error) {
+    // The bytes are in R2 but the row never pointed at them: queue them,
+    // unless a live row already does (the same image, uploaded meanwhile).
+    await db
+      .prepare(
+        `INSERT INTO r2_gc_queue (r2_key, owner_id, kind, size_bytes, not_before_at, created_at)
+         SELECT ?1, ?2, 'og', 0, ?3, ?3
+         WHERE NOT EXISTS (SELECT 1 FROM artifacts WHERE id = ?4 AND deleted_at IS NULL AND og_image_hash = ?5)
+         ON CONFLICT (r2_key) DO NOTHING`,
+      )
+      .bind(key, artifact.owner_id, plan.at, artifact.id, sha256)
+      .run()
+      .catch(() => {});
+    throw error;
+  }
   return respond(plan);
 }
 

@@ -114,6 +114,41 @@ export async function loadGoverned(db: D1Database, artifactId: string): Promise<
 const artifactPrefix = (artifactId: string) => `artifacts/${artifactId}/`;
 const versionKey = (artifactId: string, hash: string) => `${artifactPrefix(artifactId)}versions/${hash}.json`;
 
+const OG_KEY_SQL = "'artifacts/' || id || '/og/' || og_image_hash || '.png'";
+
+/**
+ * Queue the artifact's current preview image, read in SQL so a write that
+ * landed after the row was loaded is never missed. `except` keeps an image
+ * that is staying; `ifRetitled` queues only when the published title or
+ * summary is about to change.
+ */
+export function queueOgImage(
+  db: D1Database,
+  artifactId: string,
+  at: string,
+  options: { except?: string; ifRetitled?: { title: string | null; summary: string | null } } = {},
+): D1PreparedStatement {
+  const retitled = options.ifRetitled ? "AND (published_title IS NOT ?4 OR published_summary IS NOT ?5)" : "";
+  return db
+    .prepare(
+      `INSERT INTO r2_gc_queue (r2_key, owner_id, kind, size_bytes, not_before_at, created_at)
+       SELECT ${OG_KEY_SQL}, owner_id, 'og', 0, ?2, ?2 FROM artifacts
+       WHERE id = ?1 AND og_image_hash IS NOT NULL AND og_image_hash IS NOT ?3 ${retitled}
+       ON CONFLICT (r2_key) DO NOTHING`,
+    )
+    .bind(artifactId, at, options.except ?? null, ...(options.ifRetitled ? [options.ifRetitled.title, options.ifRetitled.summary] : []));
+}
+
+/** Never leave the live preview image queued: the last statement of any batch that queues one. */
+export function unqueueLiveOgImage(db: D1Database, artifactId: string): D1PreparedStatement {
+  return db
+    .prepare(
+      `DELETE FROM r2_gc_queue WHERE r2_key =
+         (SELECT ${OG_KEY_SQL} FROM artifacts WHERE id = ?1 AND deleted_at IS NULL AND og_image_hash IS NOT NULL)`,
+    )
+    .bind(artifactId);
+}
+
 export async function getArtifact(db: D1Database, artifactId: string): Promise<ArtifactRow | null> {
   return db.prepare("SELECT * FROM artifacts WHERE id = ? AND deleted_at IS NULL").bind(artifactId).first<ArtifactRow>();
 }
