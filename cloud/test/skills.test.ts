@@ -116,7 +116,9 @@ describe("who may do what with a shared skill", () => {
     expect(listed.status).toBe(200);
     expect(listed.body.skills).toHaveLength(1);
     expect(listed.body.skills[0]).toMatchObject({ id: meta.id, name: "Release notes", harnesses: ["claude", "codex"], file_count: 2, version: 1 });
-    expect(listed.body.skills[0]?.bytes).toBe(meta.bytes);
+    const textBytes = skill().files.reduce((total, file) => total + new TextEncoder().encode(file.text).byteLength, 0);
+    expect(meta.bytes).toBe(textBytes);
+    expect(listed.body.skills[0]?.bytes).toBe(textBytes);
     expect(JSON.stringify(listed.body)).not.toContain("gh pr list");
 
     const one = await read(max, org.teamA, meta.id);
@@ -237,7 +239,8 @@ describe("what a skill's files may hold", () => {
     const fits = "x".repeat(LIMITS.maxSkillPayloadBytes - overhead);
     const exact = await publish(tess, org.teamA, { ...base, files: [{ path: "SKILL.md", text: fits }] });
     expect(exact.status, JSON.stringify(exact.body).slice(0, 200)).toBe(201);
-    expect(exact.body.skill.bytes).toBe(LIMITS.maxSkillPayloadBytes);
+    // The limit is on the stored payload; the size shown is the files' text.
+    expect(exact.body.skill.bytes).toBe(fits.length);
     const over = await publish(tess, org.teamA, { ...base, slug: "release-notez", files: [{ path: "SKILL.md", text: `${fits}x` }] });
     expect(over.status).toBe(413);
     expect(over.body.error).toBe("payload_too_large");
@@ -330,7 +333,7 @@ describe("the policy switch and the audit", () => {
     ]);
     for (const row of rows) {
       expect(row).toMatchObject({ target_kind: "owner", target_id: org.teamA });
-      expect(Object.keys(row.detail).sort()).toEqual(["bytes", "file_count", "skill_id", "slug", "version"]);
+      expect(Object.keys(row.detail).toSorted()).toEqual(["bytes", "file_count", "skill_id", "slug", "version"]);
       expect(JSON.stringify(row.detail)).not.toContain("merged PRs");
     }
     expect(rows[1]?.detail).toMatchObject({ skill_id: made.id, version: 2, file_count: 2 });

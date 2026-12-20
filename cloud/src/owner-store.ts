@@ -90,6 +90,8 @@ export interface RecordSummary {
   fields: Record<string, unknown>;
   /** Each asked-for top-level array field's length: 0 for a value that is not an array, null when absent. */
   lengths: Record<string, number | null>;
+  /** Each asked-for top-level array's total UTF-8 bytes of its items' `text`: 0 when absent or not an array. */
+  text_bytes: Record<string, number>;
 }
 
 /** A top-level payload key `summaries` may read. */
@@ -438,14 +440,25 @@ export class OwnerStore extends DurableObject<Env> {
    * no payload is loaded into the isolate. A list of shared skills is a few
    * hundred bytes a row, not every skill's files.
    */
-  summaries(collection: string, fields: readonly string[], lengths: readonly string[] = []): RecordSummary[] | Gone {
+  summaries(
+    collection: string,
+    fields: readonly string[],
+    lengths: readonly string[] = [],
+    textTotals: readonly string[] = [],
+  ): RecordSummary[] | Gone {
     if (this.wiped()) return { gone: true };
-    for (const name of [...fields, ...lengths]) {
+    for (const name of [...fields, ...lengths, ...textTotals]) {
       if (!FIELD.test(name)) throw new Error(`not a payload field: ${name}`);
     }
     const picks = [
       ...fields.map((name, index) => `json_extract(payload, '$.${name}') AS f${index}`),
       ...lengths.map((name, index) => `json_array_length(payload, '$.${name}') AS l${index}`),
+      ...textTotals.map(
+        (name, index) =>
+          `(SELECT coalesce(sum(length(CAST(json_extract(item.value, '$.text') AS BLOB))), 0)
+            FROM json_each(payload, '$.${name}') AS item
+            WHERE json_type(payload, '$.${name}') = 'array') AS t${index}`,
+      ),
     ];
     const rows = this.ctx.storage.sql
       .exec<Record<string, SqlStorageValue>>(
@@ -468,6 +481,7 @@ export class OwnerStore extends DurableObject<Env> {
         const value = row[`l${index}`];
         return [name, value === null || value === undefined ? null : Number(value)];
       })),
+      text_bytes: Object.fromEntries(textTotals.map((name, index) => [name, Number(row[`t${index}`] ?? 0)])),
     }));
   }
 

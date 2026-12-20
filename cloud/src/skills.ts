@@ -60,6 +60,7 @@ export interface SkillMeta {
   rev: number;
   updated_at: string;
   file_count: number;
+  /** The UTF-8 bytes of the files' text. */
   bytes: number;
 }
 
@@ -200,7 +201,11 @@ async function load(env: Env, ownerId: string, id: string): Promise<Loaded> {
   };
 }
 
-function metaOf(ownerId: string, id: string, payload: SkillPayload, rev: number, updatedAt: string, bytes: number, authorName: string | null): SkillMeta {
+/** What a skill's files come to: the UTF-8 bytes of their text, the size the Mac shows before it shares one. */
+const textBytes = (payload: SkillPayload) =>
+  payload.files.reduce((total, file) => total + new TextEncoder().encode(file.text).byteLength, 0);
+
+function metaOf(ownerId: string, id: string, payload: SkillPayload, rev: number, updatedAt: string, authorName: string | null): SkillMeta {
   return {
     id,
     owner_id: ownerId,
@@ -214,7 +219,7 @@ function metaOf(ownerId: string, id: string, payload: SkillPayload, rev: number,
     rev,
     updated_at: updatedAt,
     file_count: payload.files.length,
-    bytes,
+    bytes: textBytes(payload),
   };
 }
 
@@ -292,7 +297,7 @@ export async function publishSkillHandler(ctx: Context): Promise<Response> {
   const id = `skl_${crypto.randomUUID().replace(/-/g, "")}`;
   const applied = await write(ctx, access, id, payload, 0, "skill.publish", auditDetail(id, payload, bytes));
   const author = (await names(ctx.env.DB, [ctx.caller.personId])).get(ctx.caller.personId) ?? null;
-  return json(201, { skill: metaOf(access.owner.id, id, payload, applied.rev, iso(ctx.now), bytes, author) });
+  return json(201, { skill: metaOf(access.owner.id, id, payload, applied.rev, iso(ctx.now), author) });
 }
 
 /** GET /v1/owners/:owner_id/skills: any member; metadata only, newest first. */
@@ -305,14 +310,16 @@ export async function listSkillsHandler(ctx: Context): Promise<Response> {
     SKILL_COLLECTION,
     ["name", "slug", "description", "harnesses", "author_person_id", "version"],
     ["files"],
+    ["files"],
   );
   if (!Array.isArray(rows)) throw notFound();
   const authors = await names(ctx.env.DB, rows.map((row) => String(row.fields.author_person_id ?? "")));
   return json(200, { skills: rows.map((row) => summaryMeta(access.owner.id, row, authors)) });
 }
 
+const text = (value: unknown) => (typeof value === "string" ? value : "");
+
 function summaryMeta(ownerId: string, row: RecordSummary, authors: Map<string, string | null>): SkillMeta {
-  const text = (value: unknown) => (typeof value === "string" ? value : "");
   let harnesses: string[] = [];
   try {
     const parsed: unknown = JSON.parse(text(row.fields.harnesses) || "[]");
@@ -334,7 +341,7 @@ function summaryMeta(ownerId: string, row: RecordSummary, authors: Map<string, s
     rev: row.rev,
     updated_at: row.updated_at,
     file_count: row.lengths.files ?? 0,
-    bytes: row.bytes,
+    bytes: row.text_bytes.files ?? 0,
   };
 }
 
@@ -348,7 +355,7 @@ export async function getSkillHandler(ctx: Context): Promise<Response> {
   const author = (await names(ctx.env.DB, [loaded.payload.author_person_id])).get(loaded.payload.author_person_id) ?? null;
   return json(200, {
     skill: {
-      ...metaOf(access.owner.id, id, loaded.payload, loaded.rev, loaded.updated_at, loaded.bytes, author),
+      ...metaOf(access.owner.id, id, loaded.payload, loaded.rev, loaded.updated_at, author),
       files: loaded.payload.files,
     },
   });
@@ -378,7 +385,7 @@ export async function updateSkillHandler(ctx: Context): Promise<Response> {
   const bytes = sized(payload);
   const applied = await write(ctx, access, id, payload, baseRev ?? 0, "skill.update", auditDetail(id, payload, bytes));
   const author = (await names(ctx.env.DB, [payload.author_person_id])).get(payload.author_person_id) ?? null;
-  return json(200, { skill: metaOf(access.owner.id, id, payload, applied.rev, iso(ctx.now), bytes, author) });
+  return json(200, { skill: metaOf(access.owner.id, id, payload, applied.rev, iso(ctx.now), author) });
 }
 
 /** DELETE /v1/owners/:owner_id/skills/:id: the author or a writer, even with shared skills off. */
