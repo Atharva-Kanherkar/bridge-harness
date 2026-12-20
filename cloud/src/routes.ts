@@ -227,6 +227,8 @@ export interface PublicRoute {
   pattern: RegExp;
   name: string;
   public: true;
+  /** Answers the plain 404 to a wrong method too, so its path is never confirmed (the ops routes). */
+  hidden?: true;
   handle: (ctx: PublicContext) => Promise<Response>;
 }
 
@@ -1492,12 +1494,13 @@ export const ROUTES: (Route | PublicRoute)[] = [
     device: "registered",
     handle: deleteVersionHandler,
   },
-  { method: "GET", pattern: /^\/v1\/ops\/artifact-reports$/, name: "/v1/ops/artifact-reports", public: true, handle: listReportsHandler },
+  { method: "GET", pattern: /^\/v1\/ops\/artifact-reports$/, name: "/v1/ops/artifact-reports", public: true, hidden: true, handle: listReportsHandler },
   {
     method: "POST",
     pattern: /^\/v1\/ops\/artifact-reports\/([^/]+)\/resolve$/,
     name: "/v1/ops/artifact-reports/:report_id/resolve",
     public: true,
+    hidden: true,
     handle: resolveReportHandler,
   },
   { method: "POST", pattern: /^\/v1\/companion\/pair$/, name: "/v1/companion/pair", public: true, handle: pairPhone },

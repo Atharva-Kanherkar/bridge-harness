@@ -79,6 +79,17 @@ describe("access", () => {
     expect((await ops("/v1/ops/artifact-reports")).status).toBe(404);
     expect((await ops(`/v1/ops/artifact-reports/arep_${"a".repeat(24)}/resolve`, { method: "POST", body: { action: "dismiss" } })).status).toBe(404);
   });
+
+  it("answers the plain 404 to a wrong method, with or without the secret, never 405", async () => {
+    for (const secret of [SECRET, null]) {
+      const post = await ops("/v1/ops/artifact-reports", { method: "POST", body: {}, secret });
+      expect(post.status).toBe(404);
+      expect(post.headers.get("allow")).toBeNull();
+      const get = await ops(`/v1/ops/artifact-reports/arep_${"a".repeat(24)}/resolve`, { secret });
+      expect(get.status).toBe(404);
+      expect(get.headers.get("allow")).toBeNull();
+    }
+  });
 });
 
 describe("triage", () => {
