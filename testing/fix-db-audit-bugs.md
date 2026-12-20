@@ -53,7 +53,8 @@ reads). Epic #1648. Locked before implementation.
   a hidden run kind (`briefing`, `suggestion`, `extraction`,
   `outcome_evaluation`, `consolidation`, `connector`, `chat_search`) with a
   settled status (`idle`, `ended`, `failed`, `stopped`, `completed`,
-  `interrupted`, `cancelled`).
+  `interrupted`, `cancelled`) and an `ended_at`. Every settled hidden run in
+  the audited database has one; a live warm suggestion session has none.
 - The sweep never removes: a non-empty folder (it uses `remove_dir`, which
   refuses one), a folder of any other session kind (`direct`, `orchestrator`,
   `imported`, `harness_subagent`, `workflow`, ...), a folder of a session
@@ -64,10 +65,15 @@ reads). Epic #1648. Locked before implementation.
   other table still references by foreign key is kept.
 - The sweep and the connector purge run on the 30-minute maintenance thread,
   with the database locked only for short batched queries.
-- `store::backup_database` leaves no `<backup>.pending-journal` beside the
-  backup, and `prune_migration_backups` removes old
-  `bridge.db.backup-<stamp>.pending-journal` files whose stamp matches
-  Bridge's backup timestamp format. Other files are left alone.
+- The `.pending-journal` files are left by a backup that was interrupted
+  (the process killed during `VACUUM INTO`): a killed `VACUUM INTO` leaves
+  a 1024-byte `<target>-journal`, the same as the files found. The
+  retention prune already removes the `.pending` copy but not its journal.
+  A backup that completes leaves none.
+- `prune_migration_backups` removes `bridge.db.backup-<stamp>.pending-journal`
+  files whose stamp matches Bridge's backup timestamp format. Other files,
+  including the live database's own journal, are left alone.
+  `store::backup_database` also removes the journal when the copy fails.
 - Orphan rows in `imported_record_provenance` are NOT removed. The import
   purge keeps provenance on purpose as the audit of what was imported
   (`import_placement` tests assert it). That is a design decision for #1645,
@@ -120,8 +126,9 @@ reads). Epic #1648. Locked before implementation.
 - `retired_connector_sessions_without_history_are_removed`: also keeps a
   connector session with entries, one still `working`, and one referenced
   by another table.
-- `a_migration_backup_leaves_no_journal_beside_it`: fails without the fix.
-- `the_backup_prune_removes_stray_journals_only`
+- `a_migration_backup_leaves_no_journal_beside_it`: a regression guard (a
+  completed backup already leaves none; it passes without the fix).
+- `the_backup_prune_removes_stray_journals_only`: fails without the fix.
 
 ### outbox (`live_turn`, `store`)
 - `reserving_a_worker_writes_no_integration_outbox_row`
