@@ -145,6 +145,18 @@ describe("routes", () => {
     expect(mint).toHaveBeenCalledWith({ key: `person:${alice.sub}` });
   });
 
+  it("limits invites sent through /share, and never a share change without invites", async () => {
+    const alice = await fixture.person("alice");
+    const id = await artifactOf(alice);
+    const spy = refuse(env.RL_INVITE);
+    const share = (body: unknown) => call(`/v1/artifacts/${id}/share`, { method: "POST", token: alice.token, device: alice.device, body });
+    await expectLimited(await share({ invites: [{ email: "guest@example.com", role: "viewer" }] }));
+    expect(spy).toHaveBeenCalledWith({ key: `person:${alice.sub}` });
+    spy.mockClear();
+    expect((await share({ public_link_role: null })).status).toBe(200);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
   it("limits presign per owner, after access is checked", async () => {
     const alice = await fixture.person("alice");
     const pageId = newPageId();
