@@ -4984,10 +4984,7 @@ function AppContent() {
                   })}
                 />
               )}
-              {/* A mask, not a painted fade: the canvas can be translucent, and
-                  no opaque color matches it. */}
-              {/* oxlint-disable-next-line shadcn/no-arbitrary-values -- the fade is the last 2rem at any height, which no percentage token expresses */}
-              <div className={cn("flex-1 min-h-0 relative mask-b-from-[calc(100%-2rem)]", overviewShown && "-mr-75")}>
+              <div className={cn("flex-1 min-h-0 relative", overviewShown && "-mr-75")}>
                 <AgentConversation
                   besideOverview={overviewShown}
                   session={session}
@@ -5050,6 +5047,10 @@ function AppContent() {
                   leading={memoryUsedChip}
                   onBackgroundWork={backgroundWork.publish}
                 />
+                {/* Soft bottom fade into the composer without a CSS mask-image
+                    on the scroller ancestor, which triggers WKWebView backing-
+                    store flashes when streaming lines grow the scroll height. */}
+                <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-background to-transparent" />
               </div>
               <div className="relative z-10 flex-none safe-bottom">
                 {/* A follow-up the provider cannot take mid-turn is held, not

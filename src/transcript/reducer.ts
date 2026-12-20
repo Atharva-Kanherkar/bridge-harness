@@ -262,6 +262,7 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
       item.text += event.text;
       item.status = "streaming";
       item.eventId = envelope.eventId;
+      if (envelope.itemId) item.itemId = envelope.itemId;
       if (item.role !== "user") fold.assistantCandidates.update(item);
       if (internalProse) fold.internal.add(item);
       return;

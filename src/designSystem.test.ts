@@ -101,7 +101,7 @@ describe("design system", () => {
         "components/notes/NotesAgentPanel.tsx", "components/notes/editor/views.tsx", "components/settings/StoragePage.tsx",
       ],
       "shadcn/no-arbitrary-values": [
-        "App.tsx", "components/DiagramFigure.tsx", "components/DiagramFigure.tsx", "components/Markdown.tsx", "components/UsageLayoutParts.tsx",
+        "components/DiagramFigure.tsx", "components/DiagramFigure.tsx", "components/Markdown.tsx", "components/UsageLayoutParts.tsx",
       ],
       "bridge/button-standard": ["previews/design/Controls.tsx"],
     };
