@@ -65,6 +65,20 @@ export async function reportPage(request: Request, env: PagesEnv, url: URL, toke
   });
 }
 
+/**
+ * Drop control characters but tab and newline (C0, DEL and C1): nothing a
+ * reader types, and an escape sequence in the operator's terminal.
+ */
+export function withoutControls(text: string): string {
+  let out = "";
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    const control = (code < 0x20 && code !== 0x09 && code !== 0x0a) || (code >= 0x7f && code <= 0x9f);
+    if (!control) out += char;
+  }
+  return out;
+}
+
 interface ReportInput {
   reason: (typeof REPORT_REASONS)[number];
   detail: string;
@@ -77,7 +91,7 @@ function parse(value: unknown): ReportInput | null {
   if (typeof reason !== "string" || !(REPORT_REASONS as readonly string[]).includes(reason)) return null;
   if (typeof detail !== "string" || detail.length > REPORT_DETAIL_MAX) return null;
   if (typeof turnstile !== "string" || turnstile.length === 0 || turnstile.length > 2_048) return null;
-  return { reason: reason as ReportInput["reason"], detail: detail.trim(), turnstile };
+  return { reason: reason as ReportInput["reason"], detail: withoutControls(detail).trim(), turnstile };
 }
 
 /** The action the widget renders with and siteverify must answer, so a token minted for another form is refused. */

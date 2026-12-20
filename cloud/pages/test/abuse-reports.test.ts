@@ -68,6 +68,12 @@ describe("submitting", () => {
     expect(verified[0]?.get("response")).toBe("tok");
   });
 
+  it("strips control characters from the note, keeping its lines", async () => {
+    const seeded = await seedArtifact();
+    expect((await report(seeded.token, { ...good, detail: "line one\n\u001b[2K\u001b]52;c;eA==\u0007fake\u009b line" })).status).toBe(202);
+    expect((await reports(seeded.artifactId))[0]?.detail).toBe("line one\n[2K]52;c;eA==fake line");
+  });
+
   it("keeps one report per IP per artifact within a day, and counts another IP", async () => {
     const seeded = await seedArtifact();
     await Promise.all([report(seeded.token, good), report(seeded.token, good), report(seeded.token, { ...good, reason: "malware" })]);

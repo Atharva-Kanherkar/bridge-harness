@@ -28,6 +28,26 @@ export function parseArgs(argv) {
   return null;
 }
 
+/**
+ * One line of text safe for a terminal: control characters (C0, DEL, C1,
+ * so ANSI and OSC escapes too) dropped and whitespace collapsed. Reports come
+ * from anyone on the internet.
+ */
+export function printable(value) {
+  return String(value ?? "")
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** How `list` prints a report: every field through `printable`. */
+export function formatReport(report) {
+  const down = report.takedown_at ? " [taken down]" : "";
+  const head = `${printable(report.id)}  ${printable(report.created_at)}  ${printable(report.reason).padEnd(10)}  ${printable(report.artifact_id)}  "${printable(report.title)}"${down}  (${printable(report.open_on_artifact)} open on this page)`;
+  const detail = printable(report.detail).slice(0, 200);
+  return detail ? `${head}\n    ${detail}` : head;
+}
+
 async function call(base, secret, method, path, body) {
   const response = await fetch(`${base}${path}`, {
     method,
@@ -51,11 +71,7 @@ async function main() {
   if (args.command === "list") {
     const { reports } = await call(base, secret, "GET", `/v1/ops/artifact-reports?status=${encodeURIComponent(args.status)}`);
     if (reports.length === 0) return console.log(`No ${args.status} reports.`);
-    for (const report of reports) {
-      const down = report.takedown_at ? " [taken down]" : "";
-      console.log(`${report.id}  ${report.created_at}  ${report.reason.padEnd(10)}  ${report.artifact_id}  "${report.title}"${down}  (${report.open_on_artifact} open on this page)`);
-      if (report.detail) console.log(`    ${report.detail.replace(/\s+/g, " ").slice(0, 200)}`);
-    }
+    for (const report of reports) console.log(formatReport(report));
     return;
   }
   const body = args.command === "dismiss" ? { action: "dismiss" } : { action: "takedown", reason: args.reason };
