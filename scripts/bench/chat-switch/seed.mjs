@@ -18,13 +18,11 @@
 // the runner waits for, and nothing else in it means anything.
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, openSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { existsSync, mkdirSync, openSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { startDaemon, stopDaemon } from "./rpc.mjs";
 
-const here = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
 const flag = (name, fallback) => {
   const at = argv.indexOf(name);
@@ -90,31 +88,6 @@ function makeRepo(path) {
   }
 }
 
-function installAgent(dataDir) {
-  const id = "bench-stream";
-  const installDir = join(dataDir, "acp-agents", id, "1.0.0");
-  mkdirSync(installDir, { recursive: true });
-  const executable = join(installDir, "bench-agent.mjs");
-  copyFileSync(join(here, "bench-agent.mjs"), executable);
-  chmodSync(executable, 0o755);
-  writeFileSync(join(dataDir, "acp-agents", id, "receipt.json"), JSON.stringify({
-    schema: 1,
-    agent_id: id,
-    name: "Bench Stream",
-    version: "1.0.0",
-    description: "Synthetic streaming agent for the chat-switch benchmark",
-    distribution: "binary",
-    install_dir: installDir,
-    executable,
-    args: [],
-    env: {},
-    path_prepend: [],
-    platform: `${process.platform === "darwin" ? "darwin" : "linux"}-${process.arch === "arm64" ? "aarch64" : "x86_64"}`,
-    installed_at: new Date(0).toISOString(),
-  }, null, 2));
-  return id;
-}
-
 /** One turn's entries, in the kinds and payload shapes real Claude turns store. */
 function turnEntries(name, turn, last) {
   const turnId = `${name}-turn-${turn}`;
@@ -175,7 +148,6 @@ async function main() {
   console.log(`repo: ${FILES} tracked files`);
   makeRepo(repo);
   const dataDir = join(out, "data");
-  const harness = installAgent(dataDir);
 
   const logPath = flag("--log");
   const daemon = await startDaemon({ bridged, root: out, dataDir, log: logPath ? openSync(logPath, "w") : undefined });
@@ -183,24 +155,35 @@ async function main() {
   let state = await client.result("workspaces/create_workspace", { title: "bench-repo" });
   const workspace = state.workspaces.find(item => item.title === "bench-repo");
   state = await client.result("workspaces/connect_workspace_folder", { workspaceId: workspace.id, path: repo });
-  const names = ["long", ...Array.from({ length: MEDIUM }, (_, index) => `medium-${String(index + 1).padStart(2, "0")}`), "busy", "new"];
-  const ids = {};
-  for (const name of names) {
-    const before = new Set(state.sessions.map(item => item.id));
-    state = await client.result("sessions/create_workspace_session", { workspaceId: workspace.id, kind: "direct", harness });
-    const created = state.sessions.find(item => !before.has(item.id));
-    if (!created) throw new Error(`no session created for ${name}`);
-    ids[name] = created.id;
-  }
+  if (state?.workspaces && !state.workspaces.some(item => item.id === workspace.id && item.path)) throw new Error("the bench workspace did not connect to its folder");
   await stopDaemon(daemon);
 
+  // Chats are written straight into the store, the way the daemon's own tests
+  // seed them: creating one through the daemon needs a working provider, and
+  // the bench must never start one. `claude` is only a label here.
+  const names = ["long", ...Array.from({ length: MEDIUM }, (_, index) => `medium-${String(index + 1).padStart(2, "0")}`), "busy", "new"];
+  const ids = Object.fromEntries(names.map(name => [name, `bench-${name}`]));
+  const harness = "claude";
   const db = new DatabaseSync(join(dataDir, "bridge.db"));
+  const sessionColumns = db.prepare("PRAGMA table_info(sessions)").all();
+  const sessionValues = (name, index) => ({
+    id: ids[name], workspace_id: workspace.id, harness, label: `Bench ${name}`, title: `Bench ${name}`, title_source: "user",
+    status: "ready", metric_source: "reported", kind: "direct", cwd: repo,
+    started_at: new Date(Date.parse("2026-12-01T00:00:00.000Z") + index * 60_000).toISOString(),
+    created_at: new Date(Date.parse("2026-12-01T00:00:00.000Z") + index * 60_000).toISOString(),
+  });
+  const missing = sessionColumns.filter(column => column.notnull && column.dflt_value === null && !column.pk && !(column.name in sessionValues("long", 0)));
+  if (missing.length) throw new Error(`sessions needs columns the seeder does not fill: ${missing.map(column => column.name).join(", ")}`);
+  const known = sessionColumns.map(column => column.name).filter(name => name in sessionValues("long", 0));
+  const insertSession = db.prepare(`INSERT INTO sessions (${known.join(",")}) VALUES (${known.map(() => "?").join(",")})`);
+  names.forEach((name, index) => {
+    const values = sessionValues(name, index);
+    insertSession.run(...known.map(column => values[column]));
+  });
   const columns = db.prepare("PRAGMA table_info(session_entries)").all().map(row => row.name);
   const sizes = {};
   const turnsFor = name => name === "long" ? LONG_TURNS : name === "busy" ? BUSY_TURNS : name === "new" ? 0 : MEDIUM_TURNS;
   for (const name of names) {
-    db.prepare("UPDATE sessions SET title=? WHERE id=?").run(`Bench ${name}`, ids[name]);
-    db.prepare("DELETE FROM session_entries WHERE session_id=?").run(ids[name]);
     sizes[name] = turnsFor(name) ? writeHistory(db, ids[name], name, turnsFor(name), columns) : { entries: 0, payloadBytes: 0, turns: 0 };
     console.log(`${name.padEnd(10)} ${String(sizes[name].entries).padStart(6)} entries ${(sizes[name].payloadBytes / 1e6).toFixed(2)} MB`);
   }
