@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   Crosshair,
@@ -10,6 +10,7 @@ import {
   Paperclip,
   Plus,
   Trash2,
+  Video,
   X,
   XCircle,
 } from "lucide-react";
@@ -25,8 +26,10 @@ import { friendlyError } from "@/errors";
 import { formatShortcut } from "@/lib/platform";
 import {
   readDevCaptureImage,
+  readDevCaptureVideo,
   readStoredIssueLabels,
   readStoredParentIssue,
+  videoPayloadToBlobUrl,
   writeStoredIssueLabels,
   writeStoredParentIssue,
 } from "@/devCapture/api";
@@ -34,9 +37,11 @@ import {
   buildGithubIssueDraft,
   deriveShortTitle,
   getRecordSessionIds,
+  isVideoCapture,
   rankSessionsForCapture,
   type WorkspaceLike,
 } from "@/devCapture/formatters";
+import { formatVideoDuration } from "@/devCapture/videoCompose";
 import type {
   DevCaptureRecord,
   DevCaptureSessionSummary,
@@ -57,7 +62,9 @@ interface DevCaptureInboxProps {
   sessions: DevCaptureSessionSummary[];
   activeSessionId: string | null;
   bridgeRepoPath: string | null;
+  recordingActive?: boolean;
   onStartCapture: () => void;
+  onStartRecording: (fullScreen?: boolean) => void;
   onDiscussNewChat: (record: DevCaptureRecord) => Promise<void>;
   onAttachToSession: (record: DevCaptureRecord, sessionId: string) => Promise<void>;
   onLinkSession: (record: DevCaptureRecord, sessionId: string) => Promise<void>;
@@ -134,7 +141,9 @@ export function DevCaptureInbox({
   sessions,
   activeSessionId,
   bridgeRepoPath,
+  recordingActive = false,
   onStartCapture,
+  onStartRecording,
   onDiscussNewChat,
   onAttachToSession,
   onLinkSession,
@@ -148,7 +157,11 @@ export function DevCaptureInbox({
   const [bucket, setBucket] = useState<FilterBucket>("open");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [imageView, setImageView] = useState<"annotated" | "crop">("annotated");
+  const [videoView, setVideoView] = useState<"video" | "storyboard">("video");
   const [loadedImages, setLoadedImages] = useState<Record<string, string>>({});
+  const [loadedVideos, setLoadedVideos] = useState<Record<string, string>>({});
+  const [videoLoadFailed, setVideoLoadFailed] = useState<Record<string, boolean>>({});
+  const loadedVideosRef = useRef<Record<string, string>>({});
   const [editedNotes, setEditedNotes] = useState<Record<string, string>>({});
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -237,6 +250,7 @@ export function DevCaptureInbox({
   const selectCapture = (id: string) => {
     setSelectedId(id);
     setImageView("annotated");
+    setVideoView("video");
     setGithubFormOpen(false);
     setActionError(null);
     setPickedChatId("");
@@ -245,15 +259,24 @@ export function DevCaptureInbox({
   const changeBucket = (next: FilterBucket) => {
     setBucket(next);
     setImageView("annotated");
+    setVideoView("video");
     setGithubFormOpen(false);
     setActionError(null);
     setPickedChatId("");
   };
 
-  // Lazily load full-resolution annotated / cropped PNG for the selected capture.
+  useEffect(() => () => {
+    for (const url of Object.values(loadedVideosRef.current)) {
+      URL.revokeObjectURL?.(url);
+    }
+    loadedVideosRef.current = {};
+  }, []);
+
+  // Lazily load full-resolution annotated / cropped PNG (or storyboard) for the selected capture.
   useEffect(() => {
     if (!open || !selected) return;
-    const kind = imageView === "crop" && selected.hasCrop ? "crop" : "annotated";
+    const isVideo = isVideoCapture(selected);
+    const kind = !isVideo && imageView === "crop" && selected.hasCrop ? "crop" : "annotated";
     if (kind === "annotated" && !selected.hasAnnotated) return;
     const cacheKey = `${selected.id}:${kind}`;
     if (loadedImages[cacheKey]) return;
@@ -267,6 +290,31 @@ export function DevCaptureInbox({
       cancelled = true;
     };
   }, [imageView, loadedImages, open, selected]);
+
+  // Lazily load saved recording bytes into a revocable Blob URL for inline playback.
+  useEffect(() => {
+    if (!open || !selected || !isVideoCapture(selected)) return;
+    if (loadedVideos[selected.id] || videoLoadFailed[selected.id]) return;
+    let cancelled = false;
+    void readDevCaptureVideo(selected.id)
+      .then(payload => {
+        const url = videoPayloadToBlobUrl(payload);
+        if (cancelled) {
+          URL.revokeObjectURL?.(url);
+          return;
+        }
+        loadedVideosRef.current[selected.id] = url;
+        setLoadedVideos(prev => ({ ...prev, [selected.id]: url }));
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setVideoLoadFailed(prev => ({ ...prev, [selected.id]: true }));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadedVideos, open, selected, videoLoadFailed]);
 
   const openGithubForm = () => {
     if (!selected) return;
@@ -300,8 +348,14 @@ export function DevCaptureInbox({
   };
 
   const captureShortcut = formatShortcut({ meta: true, shift: true }, "B");
-  const activeImageKey = selected ? `${selected.id}:${imageView === "crop" && selected.hasCrop ? "crop" : "annotated"}` : "";
+  const recordShortcut = formatShortcut({ meta: true, shift: true }, "R");
+  const selectedIsVideo = selected ? isVideoCapture(selected) : false;
+  const activeImageKey = selected
+    ? `${selected.id}:${!selectedIsVideo && imageView === "crop" && selected.hasCrop ? "crop" : "annotated"}`
+    : "";
   const previewSrc = (activeImageKey && loadedImages[activeImageKey]) || selected?.thumbnailDataUri || null;
+  const activeVideoUrl = selected && selectedIsVideo ? loadedVideos[selected.id] ?? null : null;
+  const activeVideoFailed = selected && selectedIsVideo ? !!videoLoadFailed[selected.id] : false;
   const openCount = records.filter(item => item.status === "inbox" || item.status === "discussing").length;
 
   return (
@@ -315,7 +369,7 @@ export function DevCaptureInbox({
                 <Badge variant="secondary" size="sm">{openCount} open</Badge>
               </div>
               <DialogDescription>
-                Capture with {captureShortcut}, work in one pinned worktree, and resume any bug&apos;s chat from here.
+                Screenshot ({captureShortcut}) or record ({recordShortcut}), work in one pinned worktree, and resume any bug&apos;s chat from here.
               </DialogDescription>
             </div>
             <div className="flex shrink-0 items-center gap-2">
@@ -331,8 +385,22 @@ export function DevCaptureInbox({
                 ]}
               />
               <Button
+                variant="outline"
+                size="compact"
+                disabled={recordingActive}
+                tooltip={`Record Bridge window (${recordShortcut})`}
+                onClick={() => {
+                  onOpenChange(false);
+                  onStartRecording(false);
+                }}
+              >
+                <Video size={13} aria-hidden="true" />
+                Record
+              </Button>
+              <Button
                 variant="default"
                 size="compact"
+                tooltip={`Capture screenshot (${captureShortcut})`}
                 onClick={() => {
                   onOpenChange(false);
                   onStartCapture();
@@ -377,14 +445,18 @@ export function DevCaptureInbox({
                 <div className="flex h-full flex-col items-center justify-center gap-2 px-4 py-8 text-center">
                   <p className="text-meta text-muted-foreground">No captures in this view.</p>
                   <p className="text-caption text-muted-foreground/80">
-                    Press {captureShortcut} anywhere in Bridge to grab a screenshot and note.
+                    Press {captureShortcut} for a screenshot or {recordShortcut} to record the Bridge window.
                   </p>
                 </div>
               ) : (
                 <div className="flex flex-col gap-1">
                   {visibleRecords.map(item => {
                     const isSelected = selected?.id === item.id;
-                    const title = deriveShortTitle(item.note, `Capture on ${item.appState.view}`);
+                    const itemIsVideo = isVideoCapture(item);
+                    const title = deriveShortTitle(
+                      item.note,
+                      itemIsVideo ? `Recording on ${item.appState.view}` : `Capture on ${item.appState.view}`,
+                    );
                     const itemChats = getRecordSessionIds(item)
                       .map(id => sessionsById.get(id))
                       .filter((chat): chat is DevCaptureSessionSummary => !!chat);
@@ -400,19 +472,28 @@ export function DevCaptureInbox({
                       >
                         <div className="flex w-full flex-col gap-1.5">
                           <div className="flex items-start gap-2">
-                            {item.thumbnailDataUri && (
+                            {item.thumbnailDataUri ? (
                               <img
                                 src={item.thumbnailDataUri}
                                 alt=""
                                 className="h-10 w-14 shrink-0 rounded-sm border border-border object-cover"
                               />
-                            )}
+                            ) : itemIsVideo ? (
+                              <div className="flex h-10 w-14 shrink-0 items-center justify-center rounded-sm border border-border bg-card text-muted-foreground">
+                                <Video size={14} aria-hidden="true" />
+                              </div>
+                            ) : null}
                             <div className="min-w-0 flex-1">
                               <p className="line-clamp-2 text-meta font-medium leading-snug">{title}</p>
                               <div className="mt-1 flex flex-wrap items-center gap-1.5">
                                 <Badge variant={statusVariant(item.status)} size="sm">
                                   {STATUS_LABELS[item.status]}
                                 </Badge>
+                                {itemIsVideo && (
+                                  <Badge variant="outline" size="sm">
+                                    Video · {formatVideoDuration(item.videoDurationSec)}
+                                  </Badge>
+                                )}
                                 {hasRunningChat ? (
                                   <Badge variant="info" size="sm">Running</Badge>
                                 ) : itemChats.length > 0 ? (
@@ -692,15 +773,28 @@ export function DevCaptureInbox({
                   )}
                 </div>
 
-                {/* Screenshot preview */}
-                {previewSrc && (
+                {/* Screenshot or screen recording preview */}
+                {(selectedIsVideo || previewSrc) && (
                   <div className="flex flex-col gap-1.5">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-caption text-muted-foreground">
+                        {selectedIsVideo ? `Recording (${formatVideoDuration(selected.videoDurationSec)}) · ` : ""}
                         {selected.appState.view} · {selected.appState.theme} · {selected.appState.windowWidth}×{selected.appState.windowHeight}
                         {selected.appState.gitSha ? ` · ${selected.appState.gitSha}` : ""}
                       </span>
-                      {selected.hasCrop && (
+                      {selectedIsVideo ? (
+                        selected.hasAnnotated && (
+                          <Segmented
+                            label="Recording view"
+                            value={videoView}
+                            onChange={setVideoView}
+                            options={[
+                              { value: "video", label: "Video" },
+                              { value: "storyboard", label: "Storyboard" },
+                            ]}
+                          />
+                        )
+                      ) : selected.hasCrop ? (
                         <Segmented
                           label="Screenshot view"
                           value={imageView}
@@ -710,14 +804,42 @@ export function DevCaptureInbox({
                             { value: "crop", label: "Crop" },
                           ]}
                         />
-                      )}
+                      ) : null}
                     </div>
                     <div className="overflow-hidden rounded-panel border border-border bg-card">
-                      <img
-                        src={previewSrc}
-                        alt="Captured Bridge screen"
-                        className="max-h-[260px] w-full object-contain"
-                      />
+                      {selectedIsVideo ? (
+                        videoView === "storyboard" && previewSrc ? (
+                          <img
+                            src={previewSrc}
+                            alt="Recorded video storyboard frames"
+                            className="max-h-[260px] w-full object-contain"
+                          />
+                        ) : activeVideoUrl ? (
+                          <video
+                            src={activeVideoUrl}
+                            controls
+                            playsInline
+                            className="max-h-[260px] w-full object-contain"
+                          />
+                        ) : activeVideoFailed ? (
+                          <div className="flex h-[180px] flex-col items-center justify-center gap-1 px-4 text-center text-caption text-muted-foreground">
+                            <span>Couldn&apos;t load the saved recording file.</span>
+                            {selected.videoPath && (
+                              <span className="max-w-full truncate font-mono text-micro">{selected.videoPath}</span>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="flex h-[180px] items-center justify-center text-caption text-muted-foreground">
+                            Loading recording…
+                          </div>
+                        )
+                      ) : previewSrc ? (
+                        <img
+                          src={previewSrc}
+                          alt="Captured Bridge screen"
+                          className="max-h-[260px] w-full object-contain"
+                        />
+                      ) : null}
                     </div>
                   </div>
                 )}
@@ -752,7 +874,9 @@ export function DevCaptureInbox({
                   <div className="flex flex-col gap-2.5 rounded-panel border border-border bg-card p-3">
                     <div className="flex items-center justify-between">
                       <span className="text-meta font-medium text-foreground">File verified GitHub sub-issue</span>
-                      <span className="text-micro text-muted-foreground">Attaches annotated PNG via gh CLI</span>
+                      <span className="text-micro text-muted-foreground">
+                        {selectedIsVideo ? "Attaches recording & storyboard via gh CLI" : "Attaches annotated PNG via gh CLI"}
+                      </span>
                     </div>
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_130px_140px]">
                       <Input
@@ -830,6 +954,17 @@ export function DevCaptureInbox({
                       <p className="truncate font-mono text-micro text-muted-foreground/80">
                         {selected.element.selector}
                       </p>
+                    </>
+                  ) : selectedIsVideo ? (
+                    <>
+                      <p className="text-muted-foreground">
+                        Screen recording ({formatVideoDuration(selected.videoDurationSec)})
+                      </p>
+                      {selected.videoPath && (
+                        <p className="truncate font-mono text-micro text-muted-foreground/80">
+                          {selected.videoPath}
+                        </p>
+                      )}
                     </>
                   ) : (
                     <p className="text-muted-foreground">Full window capture</p>
