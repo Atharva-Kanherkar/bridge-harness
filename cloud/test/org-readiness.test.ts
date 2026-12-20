@@ -711,6 +711,8 @@ describe("the schema C5 proves", () => {
     { name: "0003_artifact_sharing.sql", sha256: "d866a5c8785430ddb74251adc0e9ead3974207c3acfe1bbd626d72cfd9a7f600" },
     // Ingest keys (Team Dashboard 18): one new table. Additive.
     { name: "0004_ingest_keys.sql", sha256: "53bc6be3e98b60fea2f2979cfac65dc81d46e9ea28fd667ab2537d258a65d6a5" },
+    // Quotas (A12): per-owner pending upload index. Additive.
+    { name: "0005_owner_assets_pending_owner.sql", sha256: "4237ca03f98c6057a4e953dc79a1a575169a46714067a0400914a6dcb0535061" },
   ];
   const OWNER_STORE_SCHEMA_SHA256 = "00cd7f40455f9c03fc7a188f2cdd2de7dc4be2a2407eed83ae793e7ebe380ab9";
 
@@ -721,6 +723,7 @@ describe("the schema C5 proves", () => {
       "0002_artifacts.sql",
       "0003_artifact_sharing.sql",
       "0004_ingest_keys.sql",
+      "0005_owner_assets_pending_owner.sql",
     ]);
     expect(await sha256(SCHEMA.join("\n"))).toBe(OWNER_STORE_SCHEMA_SHA256);
 
@@ -754,6 +757,7 @@ describe("the schema C5 proves", () => {
       "index:memberships_person",
       "index:organization_domains_verified",
       "index:owner_assets_pending_exp",
+      "index:owner_assets_pending_owner",
       "index:owners_directory_group",
       "index:owners_one_org_owner",
       "index:owners_org",

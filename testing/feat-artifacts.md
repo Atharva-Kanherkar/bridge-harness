@@ -2061,6 +2061,77 @@ Part 3 is the optional preview image for public links.
 - Billing alerts at 50% and 80%; the Durable Object spending caveat is in
   `docs/artifacts.md`.
 
+### A12 ships in four parts
+
+1. Atomic storage quotas (this part).
+2. Rate limit bindings and the per-artifact publish cap.
+3. Abuse reports: the Report button, Turnstile, operator triage.
+4. Hibernation guard test, cost report, staging load script, docs.
+
+### A12 part 1 plan (locked before code)
+
+- **`cloud/src/quotas.ts`.** Defaults: personal owner 200 artifacts and
+  512 MiB; team or org owner 2,000 artifacts and 5 GiB; 50 pending uploads per
+  owner. `owner_quotas` columns override per owner; a null column falls back.
+  `resolveOwnerQuota(db, ownerId)`, `reserveOwnerBytes`, `releaseOwnerBytes`,
+  `QuotaExceededError`. Every check is one conditional statement inside a D1
+  batch on the primary, never read then write.
+- **Refusal body.** `{ error: "quota_exceeded", resource, limit, used,
+  message }`. `402` for `artifacts` and `total_bytes`, `429` for
+  `pending_uploads`. `used` is read once after the refusal. `HttpError`
+  gains an optional extra body.
+- **Artifact create.** In one batch: make the usage row, insert the artifact,
+  count it only while under the limit, and delete the new artifact again if it
+  was not counted. A parallel burst never leaves more artifacts than the limit.
+- **Presign.** The pending row is written only when the owner holds fewer than
+  50 live pending uploads, or this hash is already pending, and committed
+  bytes plus live pending bytes plus this upload stay under the byte limit.
+- **Commit.** The bytes are counted only when under the byte limit, and the
+  asset turns committed only when they were. A refused commit stays pending
+  and expires as today.
+- **Publish.** Bundle bytes are reserved before the R2 put and released when
+  the version already existed or recording it failed.
+- **Snapshot bytes** keep being counted by `PageRoom`; compaction is never
+  refused (refusing would strand edits). They count toward `total_bytes`.
+- **Mac.** `Refusal` keeps `resource`, `limit`, `used` of a `quota_exceeded`
+  answer. `cloud_sync::artifacts::refused` maps it to
+  `ArtifactError::QuotaExceeded` (3102). Image upload through the sync engine
+  turns a 402 or 429 `quota_exceeded` into the same error. Its message is
+  plain: "This page's owner has used all 512 MB of storage for shared pages."
+  with byte sizes in MB or GB, and "Shared pages are at their limit of 200."
+- No protocol change: `ArtifactQuotaResource` already has `artifacts`,
+  `total_bytes`, `pending_uploads`.
+
+### A12 part 1 test plan (locked before code)
+
+Cloud (`cloud/test/quotas.test.ts`):
+- Defaults: personal 200 and 512 MiB, team 2,000 and 5 GiB; an
+  `owner_quotas` row overrides one column and leaves the other on default.
+- 20 parallel artifact creates on 20 pages with a limit of 5: exactly 5
+  artifacts exist, `artifact_count` is 5, the rest answer 402 with
+  `resource: "artifacts"`, `limit: 5`, `used: 5` and a message.
+- Delete frees a slot: the next create succeeds.
+- 10 parallel commits of distinct assets against a byte limit that fits 3:
+  `asset_bytes` never exceeds the limit, exactly 3 are committed, the others
+  stay pending and answer 402 `total_bytes`.
+- Presign with 50 live pending uploads answers 429 `pending_uploads`; an
+  already pending hash may presign again; an expired pending row does not
+  count.
+- Presign whose size would push committed plus pending past the limit
+  answers 402 `total_bytes`.
+- Publish past the byte limit answers 402 before anything reaches R2; a
+  publish of a version that already exists releases its reservation, so
+  `bundle_bytes` is unchanged.
+
+Rust (`bridge-core`):
+- `refused` maps 402 and 429 `quota_exceeded` with the body's numbers to
+  `QuotaExceeded`; the message names MB or GB.
+
+Staging (throwaway users and orgs on the preview Workers):
+- A personal owner with a 3-artifact override: 12 parallel creates leave 3.
+- Parallel commits against a small byte override never pass it.
+- 60 parallel presigns stop at 50 pending.
+
 ## A13: browser editing (#1469)
 
 - A signed-in editor without Bridge edits in Chrome and Safari alongside a

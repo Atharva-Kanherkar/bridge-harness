@@ -4,6 +4,7 @@ import type { Env } from "./env";
 import { badRequest, HttpError, json, notFound } from "./http";
 import { atLeast, enforceNotesPolicy, pageAccess, primary } from "./page-access";
 import { parsePageId } from "./pages";
+import { currentUsage, ensureUsageRow, type OwnerQuota, QuotaExceededError, resolveOwnerQuota } from "./quotas";
 import type { Context } from "./routes";
 import { readJson, strictObject } from "./validate";
 
@@ -100,6 +101,30 @@ function presigner(env: Env): AwsClient | null {
   });
 }
 
+/** Answers a presign whose conditional insert touched no rows. */
+async function resolvePresignMiss(db: D1Database, ownerId: string, sha256: string, quota: OwnerQuota, nowMs: number): Promise<Response> {
+  const committed = await db.prepare("SELECT status FROM owner_assets WHERE owner_id = ?1 AND sha256 = ?2").bind(ownerId, sha256).first<{ status: string }>();
+  if (committed?.status === "committed") return json(200, { status: "exists" });
+  const now = iso(nowMs);
+  const pending = await db
+    .prepare(
+      `SELECT count(*) AS n,
+              coalesce(sum(CASE WHEN sha256 = ?2 THEN 1 ELSE 0 END), 0) AS mine,
+              coalesce(sum(size_bytes), 0) AS pending_bytes,
+              min(expires_at) AS earliest_exp
+       FROM owner_assets WHERE owner_id = ?1 AND status = 'pending' AND expires_at > ?3`,
+    )
+    .bind(ownerId, sha256, now)
+    .first<{ n: number; mine: number; pending_bytes: number; earliest_exp: string | null }>();
+  if ((pending?.mine ?? 0) === 0 && (pending?.n ?? 0) >= quota.maxPendingUploads) {
+    const earliestMs = pending?.earliest_exp ? Date.parse(pending.earliest_exp) : Number.NaN;
+    const retryAfter = Number.isFinite(earliestMs) ? Math.max(1, Math.ceil((earliestMs - nowMs) / 1000)) : 60;
+    throw new QuotaExceededError("pending_uploads", quota.maxPendingUploads, pending?.n ?? 0, quota.ownerKind, retryAfter);
+  }
+  const used = await currentUsage(db, ownerId);
+  throw new QuotaExceededError("total_bytes", quota.maxTotalBytes, used.totalBytes + (pending?.pending_bytes ?? 0), quota.ownerKind);
+}
+
 /** POST /v1/pages/:page_id/assets:presign */
 export async function presignAssetHandler(ctx: Context): Promise<Response> {
   const pageId = parsePageId(ctx.params[0]);
@@ -115,16 +140,36 @@ export async function presignAssetHandler(ctx: Context): Promise<Response> {
   if (existing?.status === "committed") return json(200, { status: "exists" });
   const client = presigner(ctx.env);
   if (!client) throw new HttpError(503, "assets_unavailable");
-  await db
+  // One statement checks and writes: at most `maxPendingUploads` live pending
+  // rows (this hash already pending does not add one), and committed plus live
+  // pending bytes plus this upload within the owner's byte limit.
+  const quota = await resolveOwnerQuota(db, ownerId);
+  const written = await db
     .prepare(
       `INSERT INTO owner_assets (owner_id, sha256, mime, size_bytes, status, uploaded_by, expires_at, created_at)
-       VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7)
+       SELECT ?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7
+       WHERE (EXISTS (SELECT 1 FROM owner_assets WHERE owner_id = ?1 AND sha256 = ?2 AND status = 'pending' AND expires_at > ?7)
+              OR (SELECT count(*) FROM owner_assets WHERE owner_id = ?1 AND status = 'pending' AND expires_at > ?7) < ?8)
+         AND coalesce((SELECT asset_bytes + bundle_bytes + snapshot_bytes FROM owner_usage WHERE owner_id = ?1), 0)
+           + coalesce((SELECT sum(size_bytes) FROM owner_assets WHERE owner_id = ?1 AND status = 'pending' AND expires_at > ?7 AND sha256 <> ?2), 0)
+           + ?4 <= ?9
        ON CONFLICT (owner_id, sha256) DO UPDATE SET mime = excluded.mime, size_bytes = excluded.size_bytes,
          uploaded_by = excluded.uploaded_by, expires_at = excluded.expires_at
        WHERE owner_assets.status = 'pending'`,
     )
-    .bind(ownerId, input.sha256, input.mime, input.size_bytes, ctx.caller.personId, iso(ctx.now + ASSET_LIMITS.pendingMs), iso(ctx.now))
+    .bind(
+      ownerId,
+      input.sha256,
+      input.mime,
+      input.size_bytes,
+      ctx.caller.personId,
+      iso(ctx.now + ASSET_LIMITS.pendingMs),
+      iso(ctx.now),
+      quota.maxPendingUploads,
+      quota.maxTotalBytes,
+    )
     .run();
+  if ((written.meta.changes ?? 0) === 0) return resolvePresignMiss(db, ownerId, input.sha256, quota, ctx.now);
   const url = new URL(
     `https://${ctx.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com/${ctx.env.PAGES_BUCKET_NAME}/${assetKey(ownerId, input.sha256)}`,
   );
@@ -179,26 +224,44 @@ export async function commitAssetHandler(ctx: Context): Promise<Response> {
   if ((await sha256Hex(bytes)) !== sha256) return refuse("asset_hash_mismatch");
   if (row.mime === "image/svg+xml" && hostileSvg(new TextDecoder().decode(bytes))) return refuse("asset_svg_refused");
   const at = iso(ctx.now);
-  const [updated] = await db.batch([
+  // The bytes are counted only within the limit, and the image turns committed
+  // only when they were. A refused image retires its pending row and R2 object
+  // so it does not wedge pending quota or leak uncounted bytes.
+  const quota = await resolveOwnerQuota(db, ownerId);
+  const [, reserved, updated] = await db.batch([
+    ensureUsageRow(db, ownerId, at),
     db
       .prepare(
-        "UPDATE owner_assets SET status = 'committed', expires_at = NULL WHERE owner_id = ?1 AND sha256 = ?2 AND status = 'pending' AND mime = ?3 AND size_bytes = ?4",
+        `UPDATE owner_usage SET asset_bytes = asset_bytes + ?2, updated_at = ?3
+         WHERE owner_id = ?1 AND asset_bytes + bundle_bytes + snapshot_bytes + ?2 <= ?4
+           AND EXISTS (SELECT 1 FROM owner_assets WHERE owner_id = ?1 AND sha256 = ?5 AND status = 'pending' AND mime = ?6 AND size_bytes = ?2)`,
+      )
+      .bind(ownerId, row.size_bytes, at, quota.maxTotalBytes, sha256, row.mime),
+    db
+      .prepare(
+        "UPDATE owner_assets SET status = 'committed', expires_at = NULL WHERE owner_id = ?1 AND sha256 = ?2 AND status = 'pending' AND mime = ?3 AND size_bytes = ?4 AND changes() > 0",
       )
       .bind(ownerId, sha256, row.mime, row.size_bytes),
-    db
-      .prepare(
-        `INSERT INTO owner_usage (owner_id, asset_bytes, updated_at)
-         SELECT ?1, ?2, ?3 WHERE changes() > 0
-         ON CONFLICT (owner_id) DO UPDATE SET asset_bytes = asset_bytes + ?2, updated_at = ?3`,
-      )
-      .bind(ownerId, row.size_bytes, at),
   ]);
   if ((updated?.meta.changes ?? 0) === 0) {
     const current = await db
-      .prepare("SELECT status FROM owner_assets WHERE owner_id = ?1 AND sha256 = ?2")
+      .prepare("SELECT status, mime, size_bytes FROM owner_assets WHERE owner_id = ?1 AND sha256 = ?2")
       .bind(ownerId, sha256)
-      .first<{ status: string }>();
-    if (current?.status !== "committed") throw new HttpError(409, "asset_upload_changed");
+      .first<{ status: string; mime: string; size_bytes: number }>();
+    if (current?.status === "committed") return json(200, { status: "committed" });
+    const unchanged = current?.status === "pending" && current.mime === row.mime && current.size_bytes === row.size_bytes;
+    if (unchanged && (reserved?.meta.changes ?? 0) === 0) {
+      const deleted = await db
+        .prepare("DELETE FROM owner_assets WHERE owner_id = ?1 AND sha256 = ?2 AND status = 'pending' AND mime = ?3 AND size_bytes = ?4")
+        .bind(ownerId, sha256, row.mime, row.size_bytes)
+        .run();
+      if ((deleted.meta.changes ?? 0) > 0) {
+        await ctx.env.PAGES_BUCKET.delete(key);
+      }
+      const used = await currentUsage(db, ownerId);
+      throw new QuotaExceededError("total_bytes", quota.maxTotalBytes, used.totalBytes, quota.ownerKind);
+    }
+    throw new HttpError(409, "asset_upload_changed");
   }
   return json(200, { status: "committed" });
 }
