@@ -109,6 +109,8 @@ methods![
     (ArrangeProjects, "workspaces", "arrange_projects"),
     (SetProjectCollapsed, "workspaces", "set_project_collapsed"),
     (WorkspaceChanges, "workspaces", "workspace_changes"),
+    (WorkspaceSourceControl, "workspaces", "workspace_source_control"),
+    (WorkspaceFileDiff, "workspaces", "workspace_file_diff"),
     (SessionChanges, "workspaces", "session_changes"),
     (CommitSessionChanges, "workspaces", "commit_session_changes"),
     (PreparePushSessionBranch, "workspaces", "prepare_push_session_branch"),

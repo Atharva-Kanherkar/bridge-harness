@@ -430,6 +430,14 @@ pub fn dispatch(
             let p: wire::WorkspaceChangesParams = decode(method, params)?;
             reply(api::workspace_changes(core, &p.workspace_id))
         }
+        MethodName::WorkspaceSourceControl => {
+            let p: wire::WorkspaceSourceControlParams = decode(method, params)?;
+            reply(api::workspace_source_control(core, &p.workspace_id))
+        }
+        MethodName::WorkspaceFileDiff => {
+            let p: wire::WorkspaceFileDiffParams = decode(method, params)?;
+            reply(api::workspace_file_diff(core, &p.workspace_id, &p.path, p.previous_path.as_deref(), p.area))
+        }
         MethodName::SessionChanges => {
             let p: wire::SessionChangesParams = decode(method, params)?;
             reply(api::session_changes(core, &p.session_id, p.include_patches.unwrap_or(false)))
