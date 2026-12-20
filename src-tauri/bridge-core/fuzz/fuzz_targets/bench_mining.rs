@@ -1,7 +1,3 @@
-//! Which chats become benchmark tasks, on raw stored messages and any answer
-//! Git could give: deciding never panics, always decides the same, and a task
-//! never rests on reverted work, several changes, or a request that needs
-//! something the replay would not have.
 #![no_main]
 
 use bridge_core::bench::mining::{self, Chat, History, Kept, Landing, LinkedPullRequest, Span};
@@ -11,7 +7,6 @@ use chrono::{DateTime, Duration, Utc};
 use libfuzzer_sys::fuzz_target;
 use serde_json::Value;
 
-/// A repository that answers from bits.
 struct Bits(u32);
 
 impl Bits {
@@ -70,8 +65,6 @@ impl History for Bits {
 }
 
 fuzz_target!(|data: &[u8]| {
-    // Four bytes of Git, one of links, then the chat's messages, one JSON
-    // value a line.
     let [a, b, c, d, links, rest @ ..] = data else { return };
     let history = Bits(u32::from_le_bytes([*a, *b, *c, *d]));
     let lines: Vec<Value> = String::from_utf8_lossy(rest)

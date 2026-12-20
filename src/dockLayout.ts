@@ -1,22 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 
-// Layout state for the right-hand dock: a trailing pane beside the
-// conversation that hosts Changes, Code, and Terminal without covering the
-// chat. This module is the pure half — a reducer over a small record plus a
-// persistence round-trip — so the split, the divider, and restart restore can
-// be asserted without mounting anything.
-
 export type DockPaneId = "changes" | "code" | "terminal" | "browser" | "transcript" | "tasks" | "github" | "inbox" | "context" | "work" | "device";
 
 export type DockState = {
   open: boolean;
-  /** Dock width in px. Clamped: the conversation keeps its minimum first. */
   width: number;
   pane: DockPaneId;
-  /** The active pane fills the window; collapsing always clears it. */
   expanded: boolean;
-  /** Panes that have been activated once — they mount lazily and then stay
-   * mounted, so switching away never tears one down. Runtime-only. */
   visited: DockPaneId[];
 };
 
@@ -26,25 +16,17 @@ export type DockAction =
   | { type: "set-width"; width: number; available: number }
   | { type: "toggle-expanded" };
 
-// The order is the ⌥⌘N chord order: new panes append, so no existing chord moves.
-// "work" and "device" are past the nine digit chords: the composer shelf and
-// the + menu are their ways in.
 export const DOCK_PANES: readonly DockPaneId[] = ["changes", "code", "terminal", "browser", "transcript", "tasks", "github", "inbox", "context", "work", "device"];
 
-/** The ⌥⌘ digit that opens a pane, or null past the ninth. */
 export function dockPaneChord(pane: DockPaneId): string | null {
   const index = DOCK_PANES.indexOf(pane);
   return index >= 0 && index < 9 ? String(index + 1) : null;
 }
 
 export const MIN_DOCK_WIDTH = 320;
-/** Generous enough for a browser pane on a large window; the conversation's
- * own minimum still wins via clampDockWidth, and Expand fills the window. */
 export const MAX_DOCK_WIDTH = 1080;
 export const MIN_CONVERSATION_WIDTH = 440;
 export const DEFAULT_DOCK_WIDTH = 440;
-/** Below this section width a split starves one side or the other, so an
- * open dock renders as an overlay sheet instead. */
 export const DOCK_SHEET_THRESHOLD = MIN_DOCK_WIDTH + MIN_CONVERSATION_WIDTH;
 
 const DEFAULT_PANE: DockPaneId = "changes";
@@ -57,9 +39,6 @@ export function defaultDockState(): DockState {
   return { open: false, width: DEFAULT_DOCK_WIDTH, pane: DEFAULT_PANE, expanded: false, visited: [] };
 }
 
-/** The conversation's minimum wins over the dock's maximum; the dock's
- * minimum wins over everything, because sheet mode takes over below the
- * threshold rather than letting the pane shrink into uselessness. */
 export function clampDockWidth(width: number, available: number): number {
   const max = Math.min(MAX_DOCK_WIDTH, available - MIN_CONVERSATION_WIDTH);
   return Math.max(MIN_DOCK_WIDTH, Math.min(max, width));
@@ -85,12 +64,6 @@ export function dockReducer(state: DockState, action: DockAction): DockState {
   }
 }
 
-// ── Persistence ──────────────────────────────────────────────────────────────
-// One record per workspace (direct chats key by session id), versioned so a
-// future shape change can migrate rather than misread. `visited` is not
-// stored: restoring every previously opened pane would mount all of them at
-// startup, so only the active pane of an open dock comes back mounted.
-
 const STORAGE_PREFIX = "bridge.dock.v1.";
 
 export function readDockState(key: string, storage: Pick<Storage, "getItem"> = localStorage): DockState {
@@ -114,7 +87,6 @@ export function readDockState(key: string, storage: Pick<Storage, "getItem"> = l
   if (typeof record.open !== "boolean" || typeof record.expanded !== "boolean" || typeof record.width !== "number" || !Number.isFinite(record.width)) {
     return defaultDockState();
   }
-  // The clone pane folded into Browser; a saved "clone" lands there.
   const saved = record.pane === "clone" ? "browser" : record.pane;
   const pane = isDockPaneId(saved) ? saved : DEFAULT_PANE;
   const width = Math.max(MIN_DOCK_WIDTH, Math.min(MAX_DOCK_WIDTH, record.width));
@@ -132,22 +104,12 @@ export function writeDockState(key: string, state: DockState, storage: Pick<Stor
   try {
     storage.setItem(STORAGE_PREFIX + key, JSON.stringify(record));
   } catch {
-    // A read-only storage should never stop the dock from working.
   }
 }
 
-/**
- * Dock state for one workspace (or one direct chat), restored synchronously so
- * the first paint already has the remembered layout, and written through on
- * every action. Changing key swaps to that key's stored state — two
- * workspaces are two docks.
- */
 export function useDockLayout(key: string | undefined): [DockState, (action: DockAction) => void] {
   const [state, setState] = useState<DockState>(() => (key ? readDockState(key) : defaultDockState()));
 
-  // The swap waits for the commit on purpose: a click that switches chat and
-  // opens a pane dispatches into the old key's state in the same event, and
-  // swapping during render would drop that pane before it ever mounted.
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- an action dispatched beside the key change must reach the screen first
     setState(key ? readDockState(key) : defaultDockState());
@@ -164,8 +126,6 @@ export function useDockLayout(key: string | undefined): [DockState, (action: Doc
   return [state, dispatch];
 }
 
-/** Largest count a pane badge spells out; past it the badge reads "99+" and
- *  the tooltip carries the exact number. */
 export const DOCK_BADGE_MAX = 99;
 
 export function dockBadgeText(count: number): string {

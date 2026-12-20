@@ -29,7 +29,6 @@ async function render(boot: Boot | null) {
   await act(async () => {
     root.render(<App boot={boot} />);
   });
-  // Let fetches resolve and the page draw.
   for (let i = 0; i < 5; i += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
 }
 
@@ -420,7 +419,6 @@ describe("checking the pointer", () => {
       await render({ mode: "private", artifactId: ART, role, title: "T", currentVersion: HASH, version: HASH, history: false });
       expect(host.textContent).toContain("Version A");
       await resume();
-      // A is no longer this reader's to read; B failed once, so the page waits for the next check.
       expect(host.textContent).not.toContain("Version A");
       expect(host.textContent).not.toContain("You don't have access to this page");
       await resume();
@@ -610,7 +608,6 @@ describe("comments on a shared page", () => {
     window.history.replaceState(null, "", `/a/${ART}`);
     serve(list("commenter", [thread("c1")]));
     await render(reading("commenter"));
-    // The quote popover first: the menu's focus would clear the selection.
     const strong = host.querySelector("article strong")!.firstChild!;
     const range = document.createRange();
     range.setStart(strong, 3);

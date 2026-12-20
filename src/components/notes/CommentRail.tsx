@@ -1,8 +1,3 @@
-// The comment rail beside a synced page (A8): threads in page order, the
-// detached ones in their own group, replies, resolve and reopen, and requests
-// for the page owner's agent with their status. Comment words are other
-// people's: shown as text, never as Markdown or HTML.
-
 import { useState, type ReactNode } from "react";
 import { Bot, Check, MessageSquare, RotateCcw, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -26,10 +21,8 @@ const pillOf = (dispatch: CommentDispatch) => dispatchPill(dispatch.status, disp
 export interface CommentRailProps {
   pageId: string;
   comments: PageComments;
-  /** A passage the person chose to comment on, waiting for its first words. */
   draftAnchor: CommentAnchor | null;
   activeThread: string | null;
-  /** Store what was typed in the page first, so a quote's place is current. */
   flush: () => Promise<boolean>;
   onChanged: (next: PageComments) => void;
   onActivate: (threadId: string | null) => void;

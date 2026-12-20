@@ -10,14 +10,12 @@
   },
   "properties": {
     "account": {
-      "description": "The extra Claude or Codex account to sign in with, by its id in the harness's `advanced.accounts`; the harness id is the user's own login. Omitted keeps the chat's account on the same harness and uses the user's own login on another.",
       "type": [
         "string",
         "null"
       ]
     },
     "effort": {
-      "description": "Provider-specific thinking level, validated against the selected model. Omitted preserves the current value when the target model supports it.",
       "type": [
         "string",
         "null"
@@ -27,7 +25,6 @@
       "$ref": "#/definitions/HarnessId"
     },
     "model": {
-      "description": "Explicit model id; omitted selects the harness's default for the chat's tier.",
       "type": [
         "string",
         "null"
@@ -37,7 +34,6 @@
       "type": "string"
     },
     "speed": {
-      "description": "A speed tier id from the selected model's `speedTiers`, or `standard` for the provider's standard speed. Omitted keeps the current speed when the target model offers it.",
       "type": [
         "string",
         "null"

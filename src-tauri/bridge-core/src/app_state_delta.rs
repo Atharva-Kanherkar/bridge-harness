@@ -1,18 +1,3 @@
-//! `state/get_app_state_delta`: the app state as a change since a revision
-//! the client already holds.
-//!
-//! Every `state-changed` makes a client read the app state again, and while
-//! chats run that is many times a minute. Read whole, each read carried every
-//! session the app can list (tens of megabytes on a long history) through the
-//! daemon, the desktop shell and the webview, which parsed it into fresh
-//! objects only to find almost nothing had changed. Here the host remembers a
-//! fingerprint per session for its last few revisions and answers with the
-//! sessions that changed, the ids that went away, and the small lists that
-//! changed, so a read costs what changed rather than what exists.
-//!
-//! The host still builds the whole document on each read: correctness never
-//! depends on which writes remembered to report a change.
-
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
@@ -22,14 +7,8 @@ use serde::Serialize;
 use crate::model::{BridgeEvent, BridgeState, Project, Session, Workspace};
 use crate::BridgeError;
 
-/// Revisions a client may read a change against. One per window that reads
-/// in between two changes is plenty; an older revision gets the whole
-/// document, which is always correct.
 const KEPT_REVISIONS: usize = 8;
 
-/// The app state, whole or as a change. Mirrored on the wire by
-/// `bridge_protocol::messages::AppStateDelta`, which documents how a client
-/// applies it.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppStateDelta {
@@ -48,8 +27,6 @@ pub struct AppStateDelta {
     pub removed_session_ids: Vec<String>,
 }
 
-/// What one revision held: each session's id and a hash of its wire form, in
-/// order, and a hash of each small list.
 #[derive(Debug, PartialEq, Eq)]
 struct Fingerprint {
     sessions: Vec<(String, u64)>,
@@ -87,10 +64,7 @@ struct Revisions {
     recent: VecDeque<(String, Arc<Fingerprint>)>,
 }
 
-/// The last [`KEPT_REVISIONS`] app state revisions this host handed out.
 pub struct AppStateRevisions {
-    /// Differs on every start, so a revision from before a restart is never
-    /// mistaken for one of this run's.
     boot: String,
     revisions: Mutex<Revisions>,
 }
@@ -103,14 +77,11 @@ impl Default for AppStateRevisions {
 }
 
 impl AppStateRevisions {
-    /// Answer a read of `state` by a client that holds `since`.
     pub fn answer(&self, state: BridgeState, since: Option<&str>) -> Result<AppStateDelta, BridgeError> {
         let fingerprint = Fingerprint::of(&state)?;
         let (revision, current, base) = {
             let mut revisions = self.revisions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let (revision, current) = match revisions.recent.back() {
-                // Nothing changed since the newest revision: same name, so a
-                // client already holding it gets an empty change.
                 Some((revision, newest)) if **newest == fingerprint => (revision.clone(), newest.clone()),
                 _ => {
                     revisions.next += 1;
@@ -148,8 +119,6 @@ fn full(revision: String, state: BridgeState) -> AppStateDelta {
     }
 }
 
-/// The change from `base` to `state`, or `state` back when applying a change
-/// would not reproduce its session order.
 fn change(
     revision: String,
     since: Option<String>,
@@ -159,7 +128,6 @@ fn change(
 ) -> Result<AppStateDelta, (String, BridgeState)> {
     let current_ids: HashSet<&str> = current.sessions.iter().map(|(id, _)| id.as_str()).collect();
     let base_hashes: HashMap<&str, u64> = base.sessions.iter().map(|(id, hash)| (id.as_str(), *hash)).collect();
-    // A client keeps the sessions it had, in their order, and appends new ones.
     let kept = base.sessions.iter().map(|(id, _)| id.as_str()).filter(|id| current_ids.contains(id));
     let appended = current.sessions.iter().map(|(id, _)| id.as_str()).filter(|id| !base_hashes.contains_key(id));
     if !kept.chain(appended).eq(current.sessions.iter().map(|(id, _)| id.as_str())) {
@@ -210,7 +178,6 @@ mod tests {
         BridgeState { projects: vec![], workspaces: vec![], sessions, events: vec![] }
     }
 
-    /// What a client does with an answer: the wire contract's rule.
     fn apply(held: &BridgeState, delta: &AppStateDelta) -> BridgeState {
         if let Some(full) = &delta.full {
             return full.clone();
@@ -301,7 +268,6 @@ mod tests {
         let delta = revisions.answer(swapped.clone(), Some(&first.revision)).unwrap();
         assert_eq!(delta.full.as_ref().map(json), Some(json(&swapped)));
 
-        // A new session anywhere but the end is a reorder too.
         let first = revisions.answer(state(vec![session("a", "A"), session("b", "B")]), None).unwrap();
         let inserted = state(vec![session("a", "A"), session("n", "N"), session("b", "B")]);
         let delta = revisions.answer(inserted.clone(), Some(&first.revision)).unwrap();
@@ -334,8 +300,6 @@ mod tests {
 
     #[test]
     fn any_two_revisions_kept_apply_to_the_newest_document() {
-        // Clients read against whichever revision they hold; every kept one
-        // must reproduce the newest document exactly.
         let revisions = AppStateRevisions::default();
         let documents: Vec<BridgeState> = vec![
             state(vec![session("a", "A"), session("b", "B")]),

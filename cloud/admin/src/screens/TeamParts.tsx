@@ -15,19 +15,12 @@ import { pendingClass } from "@/components/ui/skeleton";
 import type { Api, PersonRow, Team } from "../api";
 import { ConfirmDialog, Notice } from "../ui";
 
-/** What the team list and a team's own page share. */
-
 const NO_PARENT = "";
 
-/** People in a team, by its membership in their rows. */
 export function membersOf(people: PersonRow[], teamId: string): PersonRow[] {
   return people.filter((person) => person.teams.some((team) => team.owner_id === teamId));
 }
 
-/**
- * Asks before deleting a team. A team with child teams or members goes with
- * them (cascade); an empty one is just deleted.
- */
 export function DeleteTeamDialog({
   api,
   orgId,
@@ -48,7 +41,6 @@ export function DeleteTeamDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const children = team ? teams.filter((item) => item.parent_owner_id === team.id) : [];
-  // The cascade ends the memberships of the team and of each child team.
   const memberCount = team ? [team.id, ...children.map((item) => item.id)].reduce((sum, id) => sum + membersOf(people, id).length, 0) : 0;
   const cascade = children.length > 0 || memberCount > 0;
   const close = () => {
@@ -119,7 +111,6 @@ export function TeamForm({
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
       <DialogPopup>
-        {/* A flex column, as the popup is, so the panel's scroll area sizes to its content. */}
         <form
           className="flex min-h-0 flex-col"
           onSubmit={(event) => {

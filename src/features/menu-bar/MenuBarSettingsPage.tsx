@@ -41,7 +41,6 @@ export function MenuBarSettingsPage() {
     let active = true;
     const subscriptions: (() => void)[] = [];
     const subscribe = (promise: Promise<() => void>) => { void promise.then(off => { if (active) subscriptions.push(off); else off(); }).catch(error => { if (active) setError(friendlyError(error, "Couldn't keep the menu bar settings up to date.")); }); };
-    // A failed usage read must not prevent disabling or changing the menu.
     void bridgeApi.getMenuBarSettings().then(settings => {
       if (active) { confirmedSettings.current = settings; setSettings(settings); }
     }).catch(error => { if (active) setError(friendlyError(error, "Couldn't load the menu bar settings.")); });
@@ -155,8 +154,6 @@ export function MenuBarSettingsPage() {
       <SettingsGroup anchor="menu-providers" label="Providers & accounts">
         <p className="py-3 text-ui leading-relaxed text-foreground/70">Enable account usage for each provider. Choosing a favorite does not connect its account.</p>
         {providers.map(provider => {
-          // The provider's own login; extra accounts follow it, read with the
-          // same switch, so a second subscription is never invisible here.
           const account = usage?.providers.find(value => value.provider === provider.id && !value.accountId);
           const extra = (usage?.providers ?? []).filter(value => value.provider === provider.id && !!value.accountId);
           return <Fragment key={provider.id}>
@@ -213,8 +210,6 @@ export function MenuBarSettingsPage() {
   </SettingsPage>;
 }
 
-/** Free text saved when you leave the field or press Return, the way the
- *  menu bar helper expects one workspace id rather than every keystroke. */
 function WorkspaceField({ stored, disabled, onSave }: { stored: string | null; disabled: boolean; onSave: (value: string | null) => void }) {
   const [value, setValue] = useState(stored ?? "");
   const commit = () => { const next = value.trim() || null; if (next !== stored) onSave(next); };

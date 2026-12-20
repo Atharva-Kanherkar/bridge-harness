@@ -48,7 +48,6 @@ describe("AcpRegistryPanel", () => {
       expect(view.row(id), id).not.toBeNull();
     }
     expect(view.row("goose")?.querySelector('[data-registry-icon="true"] image')).not.toBeNull();
-    // An agent without a logo still gets a mark.
     expect(view.row("minion-code")?.querySelector("svg")).not.toBeNull();
     expect(view.row("goose")?.textContent).toContain("Apache-2.0");
     expect(view.row("goose")?.querySelector('a[href="https://github.com/block/goose"]')).not.toBeNull();
@@ -60,7 +59,6 @@ describe("AcpRegistryPanel", () => {
     const view = await mount();
     expect(view.host.textContent).toContain("More agents");
     expect(view.host.textContent).toContain("keeps them up to date");
-    // Bridge's own words only: an agent's description is its maker's text.
     const chrome = view.host.cloneNode(true) as HTMLElement;
     chrome.querySelectorAll('[data-testid^="acp-entry-"]').forEach(row => row.remove());
     expect(chrome.textContent).not.toMatch(/registry|agent client protocol|\bACP\b/i);
@@ -105,7 +103,6 @@ describe("AcpRegistryPanel", () => {
     const authenticate = vi.spyOn(bridgeApi, "authenticateAcpAgent");
     const view = await mount();
     const gemini = view.row("gemini");
-    // A newer listed version is Bridge's to apply in the background.
     expect(gemini?.getAttribute("data-state")).toBe("installed");
     expect([...(gemini?.querySelectorAll("button") ?? [])].some(button => /update/i.test(button.textContent ?? "") || /update/i.test(button.getAttribute("aria-label") ?? ""))).toBe(false);
     await view.click(view.button("Log in with Google", gemini));
@@ -150,7 +147,6 @@ describe("AcpRegistryPanel", () => {
     vi.spyOn(bridgeApi, "refreshAcpRegistry").mockImplementation(() => new Promise(resolve => { finishRefresh = resolve; }));
     vi.spyOn(bridgeApi, "installAcpAgent").mockResolvedValue(fresh);
     const view = await mount();
-    // A slow refresh starts, then a faster install answers first.
     await view.click(view.button("Refresh the agent catalog"));
     await view.click(view.button("Add goose", view.row("goose")));
     expect(view.row("goose")?.getAttribute("data-state")).toBe("installed");
@@ -220,7 +216,6 @@ describe("AcpRegistryPanel", () => {
     }],
   });
 
-  // testing/perf-acp-opt-in-prewarm.md E8.
   it("gives an added agent a Start while you type switch that saves the same choice as the dialog", async () => {
     vi.spyOn(bridgeApi, "acpRegistry").mockResolvedValue(antigravity({ signedIn: true }) as never);
     let warmStart: Record<string, boolean> = {};

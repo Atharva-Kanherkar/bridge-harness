@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-// The usage screen's contract (testing/feat-usage-frontend.md): render the
-// summary from the api, toggle the metric without refetching, refetch on a
-// window change with the new params, state provenance and coverage plainly,
-// and let a history scan refetch the summary.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
@@ -57,7 +53,6 @@ function deferred<T>() {
 
 beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  // jsdom under vitest has no storage on the opaque origin; give the screen a minimal one.
   stored = new Map();
   vi.stubGlobal("localStorage", { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value); }, removeItem: (key: string) => { stored.delete(key); } });
   container = document.createElement("div");
@@ -79,7 +74,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** Pin a layout (and optionally a metric) before mounting, the way a returning user would have it stored. */
 function prefer(layout: UsageLayout | string, metric: "cost" | "tokens" = "cost") {
   stored.set(USAGE_PREFERENCES_KEY, JSON.stringify({ metric, windowDays: 30, includeImported: true, layout }));
 }
@@ -563,7 +557,6 @@ describe("UsageScreen layouts", () => {
     await flush();
     expect(section("Selection").textContent).toContain("Whole window");
     expect(days()).toHaveLength(7);
-    // Coming back to the same range is a new window, not the old selection.
     await chooseMenuItem(container, "Time range", "Last 30 days");
     await flush();
     expect(section("Selection").textContent).toContain("Whole window");
@@ -575,7 +568,6 @@ describe("UsageScreen layouts", () => {
     await mount();
     const days = () => [...section("Daily calendar").querySelectorAll<HTMLButtonElement>("button[aria-pressed]")];
     act(() => { days()[2].dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })); });
-    // React synthesises pointerenter from the pointerout on the cell being left.
     act(() => { days()[2].dispatchEvent(new MouseEvent("pointerout", { bubbles: true, relatedTarget: days()[5] })); });
     expect(days().map(day => day.getAttribute("aria-pressed") === "true").indexOf(true)).toBe(2);
     expect(days().filter(day => day.getAttribute("aria-pressed") === "true")).toHaveLength(4);

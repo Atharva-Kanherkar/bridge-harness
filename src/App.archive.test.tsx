@@ -65,7 +65,6 @@ it("automatically archives a working chat and confirms success before refresh fi
   expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("stop automatically"));
   expect(request).toHaveBeenCalledWith("Archive me");
   expect(trigger()).toBeTruthy();
-  // Reopening the menu while shutdown is pending must not send a second call.
   await archive();
   expect(request).toHaveBeenCalledTimes(1);
   expect(window.confirm).toHaveBeenCalledTimes(1);
@@ -77,7 +76,7 @@ it("automatically archives a working chat and confirms success before refresh fi
   expect(trigger("Keep me")).toBeTruthy();
   expect(container.textContent).toContain("Chat archived");
   expect(container.textContent).toContain("Settings > Archived chats");
-  expect(stop).not.toHaveBeenCalled(); // One backend operation owns shutdown.
+  expect(stop).not.toHaveBeenCalled();
   currentState = { ...currentState, sessions: [chat("Keep me")] };
   await act(async () => refresh(currentState));
 });

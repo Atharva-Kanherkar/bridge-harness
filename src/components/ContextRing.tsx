@@ -1,6 +1,3 @@
-// The chat's context ring: how full the selected session's live window is,
-// beside the send button where the usage dot used to sit. Quota lives in the
-// sidebar rail now; this ring is only ever about the model's window.
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { contextTone, TONE_TEXT, type ContextTone } from "../contextWindows";
@@ -9,7 +6,6 @@ export function ContextGauge({ percent, size = 20, className, fillClassName }: {
   percent: number | null | undefined;
   size?: number;
   className?: string;
-  /** Ink for the filled arc; defaults to the pressure tone the composer uses. */
   fillClassName?: string;
 }) {
   const radius = 8;

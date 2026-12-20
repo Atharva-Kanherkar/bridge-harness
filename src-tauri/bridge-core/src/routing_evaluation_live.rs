@@ -1,20 +1,3 @@
-//! The production evaluation run: a hidden bounded session on the profile the
-//! deterministic core chose.
-//!
-//! Same shape as the live extraction run, and bounded the same way: the session
-//! is `kind = 'outcome_evaluation'` so no surface lists it; the briefing policy
-//! is compiled with an empty scope so every tool call is denied; there is
-//! exactly one turn and no repair; and every exit is a settled run row with
-//! observed tokens and spend. The bundle is built and the gate runs under short
-//! database locks — the model call itself holds none.
-//!
-//! Two exits deserve naming, because getting them wrong is how a judge poisons
-//! a learner. A provider that never answers, or answers something the gate
-//! refuses, settles `failed` with no score. A judge that says the evidence does
-//! not settle the rubric settles `skipped`, also with no score. Neither is
-//! written as a zero, because a zero is a statement about the work and neither
-//! of those is one.
-
 use std::io::BufRead;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration as StdDuration, Instant};
@@ -38,14 +21,9 @@ use crate::runtime::BridgeCore;
 const MAX_WALL_SECONDS: i64 = 180;
 const POLL_SECONDS: u64 = 60;
 
-/// The cadence loop, started once per host beside the other maintenance
-/// threads. Every due run funnels through the same lease.
 pub fn start_evaluation_maintenance(core: Arc<BridgeCore>) {
     std::thread::spawn(move || loop {
         std::thread::sleep(StdDuration::from_secs(POLL_SECONDS));
-        // Drain everything due before sleeping again: a learning run queues one
-        // evaluation per unknown outcome, and a backlog that drips out at one
-        // run per tick leaves reports reading "queued" for hours.
         loop {
             let claimed = {
                 let db = core.db.lock().unwrap();
@@ -92,11 +70,6 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedEvaluation) {
     };
     let usage = (output.observed_tokens, output.spend_microusd);
 
-    // Settle before recording. The settle is the lease check: a worker whose
-    // lease was reclaimed, or a run a crash left behind, must not write a
-    // verdict into the evidence a second executor already answered — and a
-    // verdict recorded before its run settles is one a crash turns into a
-    // duplicate paid evaluation.
     match routing_evaluation::gate(&output.text) {
         Ok(verdict) => {
             let status = verdict.settled_status();
@@ -183,8 +156,6 @@ fn settle(
     true
 }
 
-/// Spawn the hidden session, send the prompt as its one turn, and read the
-/// stream to the result marker under a wall-clock deadline.
 fn one_bounded_turn(
     core: &Arc<BridgeCore>,
     harness: &str,

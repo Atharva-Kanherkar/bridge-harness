@@ -55,10 +55,6 @@ async function encodeScaledCanvas(
   return result.dataUri;
 }
 
-/**
- * Composites the selected bounding box onto the captured window screenshot and
- * derives a tight contextual crop plus a lightweight inbox thumbnail.
- */
 export async function composeCaptureImages(
   snapshotDataUri: string,
   region: CaptureRegion,
@@ -82,7 +78,6 @@ export async function composeCaptureImages(
   if (!nearFull) {
     const lineWidth = Math.max(3, Math.round(2.5 * Math.max(scaleX, scaleY)));
     const pad = Math.round(lineWidth / 2);
-    // Subtle outer halo so the highlight stays crisp on both dark and light chrome.
     fullCtx.save();
     fullCtx.strokeStyle = "rgba(0, 0, 0, 0.45)";
     fullCtx.lineWidth = lineWidth + 2;

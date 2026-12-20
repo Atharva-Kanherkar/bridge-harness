@@ -1,13 +1,3 @@
-//! Workflows end to end, through the daemon: the journeys of
-//! `testing/feat-workflows-p1-e2e.md`.
-//!
-//! Only the model is fake. `BRIDGE_CLAUDE_SIDECAR` runs Bridge's real Claude
-//! sidecar (workflow gate, ask relay, control frames) against
-//! `testing/fixtures/workflow-e2e/fake-sdk.mjs`, and a fake `claude` CLI first
-//! on `PATH` reports two connected connectors. Every write the fake model
-//! actually executes is appended to `writes.log` in the run's folder.
-
-// A test harness: a failed unwrap or expect in a helper is the test failing.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use bridged::{Daemon, DaemonConfig, TOKEN_FILE_NAME};
@@ -25,12 +15,8 @@ fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures")
 }
 
-/// The process-wide `BRIDGE_E2E_*` fixture variables the event journeys set.
 const E2E_FIXTURE_VARS: [&str; 4] = ["BRIDGE_E2E_INGRESS", "BRIDGE_E2E_GH_ANSWER", "BRIDGE_E2E_GH_VIEW", "BRIDGE_E2E_APP_EVENTS"];
 
-/// Held by a journey that sets [`E2E_FIXTURE_VARS`], so parallel `cargo test`
-/// threads cannot overwrite each other's. Dropping it clears them, so a
-/// journey that fails partway cannot leak its fixtures into the next.
 struct E2eEnv {
     _lock: MutexGuard<'static, ()>,
 }
@@ -48,15 +34,10 @@ fn env_guard() -> E2eEnv {
     E2eEnv { _lock: LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
 }
 
-/// Every test in this file runs with the fake model; set once, before any
-/// daemon starts, because the environment is process-wide.
 fn fake_model() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let e2e = fixtures().join("workflow-e2e");
-        // `gh-bin` holds a fake `gh` for the GitHub event journeys. It is a
-        // directory of its own: other suites put `bin` first on `PATH` for the
-        // fake `claude` and bring their own `gh`.
         let mut paths = vec![e2e.join("bin"), e2e.join("gh-bin"), e2e.join("codex-bin")];
         paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
         std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
@@ -64,8 +45,6 @@ fn fake_model() {
     });
 }
 
-/// Point OpenCode at a nonexistent executable so background discovery fails
-/// immediately instead of spawning a real OpenCode server.
 fn seed_data_dir(data_dir: &Path) {
     let db = bridge_core::store::open(&data_dir.join("bridge.db")).unwrap();
     let mut opencode = bridge_core::agent_config::state(&db)
@@ -114,8 +93,6 @@ impl RunningDaemon {
     }
 }
 
-/// A real `bridged` process, so a journey can kill it for real. Dropping it
-/// sends SIGKILL, so a failing assertion cannot leave it running.
 struct DaemonProcess(std::process::Child);
 
 impl DaemonProcess {
@@ -142,14 +119,12 @@ impl DaemonProcess {
 
 impl Drop for DaemonProcess {
     fn drop(&mut self) {
-        // One that already exited needs nothing more.
         if self.0.kill().is_ok() {
             self.0.wait().ok();
         }
     }
 }
 
-/// A JSON-RPC client over the daemon's socket.
 struct Rpc {
     reader: BufReader<UnixStream>,
     writer: UnixStream,
@@ -173,7 +148,6 @@ impl Rpc {
     fn request(&mut self, method: &str, params: Value) -> Result<Value, Value> {
         self.next += 1;
         let mut frame = json!({ "jsonrpc": "2.0", "id": self.next, "method": method });
-        // A method without parameters refuses even an empty object.
         if !params.is_null() {
             frame["params"] = params;
         }
@@ -185,7 +159,6 @@ impl Rpc {
             self.reader.read_line(&mut text).expect("a frame arrives");
             assert!(!text.is_empty(), "the daemon closed the connection");
             let frame: Value = serde_json::from_str(&text).unwrap();
-            // Notifications interleave; this client polls instead of following them.
             if frame.get("id") != Some(&json!(self.next)) {
                 continue;
             }
@@ -205,7 +178,6 @@ impl Rpc {
         listed["runs"].as_array().unwrap().clone()
     }
 
-    /// Poll the run until `until` holds; a slow sidecar start is the usual wait.
     fn wait_run(&mut self, workflow_id: &str, run_id: &str, what: &str, until: impl Fn(&Value) -> bool) -> Value {
         let deadline = Instant::now() + Duration::from_secs(90);
         loop {
@@ -219,7 +191,6 @@ impl Rpc {
         }
     }
 
-    /// The newest permission card in a session after `after`, by its sequence.
     fn pending_card(&mut self, session_id: &str, after: i64) -> Option<(i64, String)> {
         let events = self.call("sessions/replay_session_events", json!({ "sessionId": session_id, "afterSequence": after, "limit": 1000 }));
         events
@@ -250,9 +221,6 @@ fn claude_model(rpc: &mut Rpc) -> String {
     claude["defaultModel"].as_str().map(str::to_owned).unwrap_or_else(|| claude["models"][0]["id"].as_str().unwrap().to_owned())
 }
 
-/// The model the fake Codex offers. Until Codex's discovery lands, the options
-/// hold Bridge's built-in list instead, and a model taken from that is refused
-/// by a save that comes after it.
 fn discovered_codex_model(rpc: &mut Rpc) -> String {
     const FAKE_MODEL: &str = "gpt-5.4";
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -285,8 +253,6 @@ fn effects(daemon: &Daemon, run_id: &str) -> Vec<(String, String)> {
     bridge_core::workflow_run::effects(&db, run_id).unwrap().into_iter().map(|(tool, decision, _)| (tool, decision)).collect()
 }
 
-/// The fake clock: one maintenance tick at `now`, dispatching what it claims
-/// exactly as the daemon's own loop would.
 fn tick_at(daemon: &Daemon, now: DateTime<Utc>) -> Vec<String> {
     let claimed = bridge_core::workflow_trigger::tick(&daemon.core, now).unwrap();
     claimed
@@ -309,7 +275,6 @@ fn e1_a_no_project_workflow_is_drafted_scheduled_approved_and_read() {
     let running = RunningDaemon::start(fixture.path());
     let mut rpc = running.rpc();
 
-    // Draft from a sentence: the recorded reply, validated by Bridge. Nothing is saved.
     let sentence = "Every morning at 8:30, post a summary of yesterday's Linear activity to #team on Slack.";
     let draft = rpc.call("workflows/draft_workflow_from_text", json!({ "text": sentence }));
     let mut definition = draft["draft"]["definition"].clone();
@@ -320,7 +285,6 @@ fn e1_a_no_project_workflow_is_drafted_scheduled_approved_and_read() {
     assert!(grants.contains(&json!({ "server": "claude.ai Slack", "read": false, "write": "ask" })), "{grants:?}");
     assert_eq!(rpc.call("workflows/list_workflows", Value::Null)["workflows"], json!([]), "a draft saves nothing");
 
-    // The person edits the instructions, then saves: it needs approval.
     definition["steps"][0]["instructions"] = json!(format!("{} E2E:post", definition["steps"][0]["instructions"].as_str().unwrap()));
     let saved = rpc.call("workflows/save_workflow", json!({ "definition": definition }));
     assert_eq!(saved["needsApproval"], true);
@@ -329,7 +293,6 @@ fn e1_a_no_project_workflow_is_drafted_scheduled_approved_and_read() {
     let refused = rpc.request("workflows/run_workflow", json!({ "workflowId": workflow_id, "requestId": "real-before-approval" }));
     assert!(refused.is_err(), "a real run needs approval first");
 
-    // A dry run before approval: every write becomes a preview.
     let dry = rpc.call("workflows/run_workflow", json!({ "workflowId": workflow_id, "requestId": "dry", "dryRun": true }));
     let dry_id = dry["run"]["id"].as_str().unwrap().to_owned();
     let dry = rpc.wait_run(&workflow_id, &dry_id, "the dry run to finish", |run| run["status"] == json!("succeeded") || run["status"] == json!("failed"));
@@ -338,7 +301,6 @@ fn e1_a_no_project_workflow_is_drafted_scheduled_approved_and_read() {
     assert!(writes(&home).is_empty(), "a dry run executes no write");
     assert_eq!(effects(&running.daemon, &dry_id), vec![(SLACK_POST.to_owned(), "previewed".to_owned())]);
 
-    // Approved, the schedule fires at the next slot on the fake clock.
     rpc.call("workflows/approve_workflow", json!({ "workflowId": workflow_id, "revisionId": revision_id }));
     let summary = rpc.call("workflows/list_workflows", Value::Null)["workflows"][0].clone();
     let next: DateTime<Utc> = summary["nextRunAt"].as_str().expect("an approved schedule has a next run").parse().unwrap();
@@ -347,7 +309,6 @@ fn e1_a_no_project_workflow_is_drafted_scheduled_approved_and_read() {
     assert_eq!(fired.len(), 1, "one slot, one run");
     let run_id = fired[0].clone();
 
-    // The Slack write waits for the person; they allow it once.
     let run = rpc.wait_run(&workflow_id, &run_id, "the write to wait for approval", |run| run["status"] == json!("waiting_approval"));
     assert_eq!(run["triggerKind"], json!("schedule"));
     let session_id = run["sessionId"].as_str().unwrap().to_owned();
@@ -360,7 +321,6 @@ fn e1_a_no_project_workflow_is_drafted_scheduled_approved_and_read() {
     assert_eq!(writes(&home), vec!["slack_send_message".to_owned()], "exactly one write executed");
     assert_eq!(effects(&running.daemon, &run_id), vec![(SLACK_POST.to_owned(), "approved".to_owned())]);
 
-    // In the inbox, unread; openable and forkable into a visible chat.
     let unread = rpc.call("workflows/list_workflow_runs", json!({ "unreadOnly": true, "limit": 50 }));
     assert!(unread["runs"].as_array().unwrap().iter().any(|candidate| candidate["id"] == json!(run_id)));
     let forest = rpc.call("sessions/get_session_forest", json!({ "sessionId": session_id }));
@@ -502,7 +462,6 @@ fn e3_a_daemon_killed_after_one_write_reclaims_the_run_without_repeating_it() {
     let data_dir = fixture.path();
     seed_data_dir(data_dir);
 
-    // A real daemon process, so it can be killed for real.
     let (process, mut rpc) = DaemonProcess::spawn(data_dir, &[]);
     let model = claude_model(&mut rpc);
 
@@ -519,7 +478,6 @@ fn e3_a_daemon_killed_after_one_write_reclaims_the_run_without_repeating_it() {
     let started = rpc.call("workflows/run_workflow", json!({ "workflowId": workflow_id, "requestId": "twice" }));
     let run_id = started["run"]["id"].as_str().unwrap().to_owned();
 
-    // One write approved and executed; the second waits when the daemon dies.
     let run = rpc.wait_run(&workflow_id, &run_id, "the first write to wait", |run| run["status"] == json!("waiting_approval"));
     let session_id = run["sessionId"].as_str().unwrap().to_owned();
     let first = rpc.wait_card(&session_id, 0, "slack_send_message");
@@ -531,15 +489,10 @@ fn e3_a_daemon_killed_after_one_write_reclaims_the_run_without_repeating_it() {
     drop(process);
     drop(rpc);
 
-    // A new owner of the directory. A data directory has one owner, so every
-    // lease it finds is the dead one's: it settles the run at boot instead of
-    // leaving a dead run holding the workflow's slot until the lease expires.
-    // The executed write is not repeated.
     let running = RunningDaemon::start(data_dir);
     let mut rpc = running.rpc();
     let run = rpc.wait_run(&workflow_id, &run_id, "the boot settlement", |run| run["status"] == json!("failed"));
     assert_eq!(run["failureCode"], json!("interrupted"));
-    // Run now works straight away rather than returning the dead run.
     let again = rpc.call("workflows/run_workflow", json!({ "workflowId": workflow_id, "requestId": "after-restart", "dryRun": true }));
     assert_eq!(again["created"], json!(true));
     assert_ne!(again["run"]["id"], json!(run_id));
@@ -550,20 +503,11 @@ fn e3_a_daemon_killed_after_one_write_reclaims_the_run_without_repeating_it() {
     running.stop();
 }
 
-/// Refresh ingress until the Inbox holds the one item `arrived` matches.
-///
-/// A refresh reports only what its own cycle announced, and it can honestly
-/// report none while the item still arrives: a cycle that was already running
-/// answers for it through the recheck it queued, and a cycle that failed (a
-/// slow sidecar on a loaded runner) records why and leaves the item for the
-/// next one, as the timer would. So the journey waits for the arrival rather
-/// than a count, and says what each poll recorded if it never comes.
 fn refresh_until_arrived(rpc: &mut Rpc, family: &str, arrived: impl Fn(&Value) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(90);
     let mut polls = Vec::new();
     loop {
         let refreshed = rpc.call("connectors/connector_refresh", json!({ "family": family }));
-        // `viewing: false`: a test read must not keep ingress polling on.
         let inbox = rpc.call("connectors/connector_inbox", json!({ "viewing": false }));
         let landed = inbox["items"]
             .as_array()
@@ -586,7 +530,6 @@ fn refresh_until_arrived(rpc: &mut Rpc, family: &str, arrived: impl Fn(&Value) -
 
 fn save_and_approve(rpc: &mut Rpc, definition: Value) -> String {
     let saved = rpc.call("workflows/save_workflow", json!({ "definition": definition }));
-    // A save without an id fails the approve call below, which says why.
     let workflow_id = saved["workflow"]["id"].as_str().unwrap_or_default().to_owned();
     rpc.call("workflows/approve_workflow", json!({ "workflowId": workflow_id, "revisionId": saved["workflow"]["revisionId"] }));
     workflow_id
@@ -612,9 +555,6 @@ fn e5_a_slack_mention_starts_one_run_carrying_it_and_a_replay_starts_none() {
     let summary = rpc.call("workflows/list_workflows", Value::Null)["workflows"][0].clone();
     assert_eq!(summary["trigger"]["kind"], json!("event"));
 
-    // Inbox ingress reads Slack (the fake model answers the real ingress
-    // prompt) and finds a mention that arrived after the approval. The
-    // production poll, not a test helper, must hand it to the workflow (R1).
     let arrived = Utc::now() + ChronoDuration::seconds(1);
     let ingress = fixture.path().join("ingress.json");
     std::fs::write(&ingress, json!({ "items": [{
@@ -634,13 +574,11 @@ fn e5_a_slack_mention_starts_one_run_carrying_it_and_a_replay_starts_none() {
     assert!(run["event"]["title"].as_str().unwrap().contains("#eng · Priya"), "{run}");
     assert!(run["summary"].as_str().unwrap().starts_with("Handled 1 event: #eng · Priya"), "the run's first turn carried the event: {run}");
 
-    // The same ingress cycle replayed, and another tick: nothing new.
     let replayed = rpc.call("connectors/connector_refresh", json!({ "family": "slack" }));
     assert_eq!(replayed["announced"], json!(0), "{replayed}");
     std::env::remove_var("BRIDGE_E2E_INGRESS");
     assert!(tick_at(&running.daemon, arrived + ChronoDuration::seconds(5)).is_empty());
 
-    // The preview reads the same ledger.
     let preview = rpc.call("workflows/preview_workflow_trigger", json!({ "trigger": { "kind": "event", "event": "slack_mention" } }));
     assert_eq!(preview["supported"], json!(true), "{preview}");
     assert_eq!(preview["matches"], json!(1), "the preview reads what Inbox ingress recorded: {preview}");
@@ -655,7 +593,6 @@ fn e6_a_github_source_baselines_then_fires_once_per_new_pull_request() {
     seed_data_dir(fixture.path());
     let answer = fixture.path().join("gh-answer.json");
     std::env::set_var("BRIDGE_E2E_GH_ANSWER", &answer);
-    // The run reads the new PR in full before it starts.
     let view = fixture.path().join("gh-view.json");
     let details = json!({ "body": "Adds retries to the uploader.", "labels": [{ "name": "infra" }], "additions": 12, "deletions": 3, "files": [{ "path": "src/upload.rs", "additions": 12, "deletions": 3 }] });
     std::env::set_var("BRIDGE_E2E_GH_VIEW", &view);
@@ -721,8 +658,6 @@ fn e8_a_linear_assignment_found_by_the_app_read_starts_one_run() {
     std::env::set_var("BRIDGE_E2E_APP_EVENTS", &answer);
     let read = |items: Vec<Value>| {
         std::fs::write(&answer, json!({ "items": items }).to_string()).unwrap();
-        // The production read: the signed-in connector, the ingress policy,
-        // the real sidecar (answered by the fake model).
         bridge_core::workflow_ingress::poll_scope(&running.daemon.core, bridge_core::work_connectors::ConnectorFamily::Linear, "", &bridge_core::workflow_ingress::LiveTurn, Utc::now()).unwrap()
     };
     assert_eq!(read(vec![issue("ENG-1", "Platform")]), 0, "the first read is a baseline");
@@ -734,7 +669,6 @@ fn e8_a_linear_assignment_found_by_the_app_read_starts_one_run() {
     assert_eq!(run["triggerKind"], json!("event"));
     assert!(run["summary"].as_str().unwrap_or_default().starts_with("Handled 1 event: ENG-2 · Fix the importer"), "{run}");
 
-    // The same read again, and another tick: nothing new.
     assert_eq!(read(vec![issue("ENG-1", "Platform"), issue("ENG-2", "Platform")]), 0);
     assert!(tick_at(&running.daemon, Utc::now() + ChronoDuration::seconds(5)).is_empty());
     let preview = rpc.call("workflows/preview_workflow_trigger", json!({ "trigger": { "kind": "event", "event": "linear_issue_assigned" } }));
@@ -773,8 +707,6 @@ fn e9_two_steps_run_in_order_each_with_its_own_connector_and_the_first_one_hands
     let workflow_id = save_and_approve(&mut rpc, definition("E2E:step-read", "Bugs from Slack"));
     let started = rpc.call("workflows/run_workflow", json!({ "workflowId": workflow_id, "requestId": "two-steps" }));
     let run_id = started["run"]["id"].as_str().unwrap().to_owned();
-    // A saved definition grants nothing: step 2's Linear write asks, and the
-    // person answers the card with "always allow", which is their own grant.
     let waiting = rpc.wait_run(&workflow_id, &run_id, "step 2's write to ask", |run| run["status"] == json!("waiting_approval"));
     let session_id = waiting["sessionId"].as_str().unwrap().to_owned();
     let card = rpc.wait_card(&session_id, 0, "save_issue");
@@ -789,14 +721,11 @@ fn e9_two_steps_run_in_order_each_with_its_own_connector_and_the_first_one_hands
     assert_ne!(steps[0]["sessionId"], steps[1]["sessionId"], "each step has its own session");
     assert_eq!(run["sessionId"], steps[1]["sessionId"], "the run follows its current step");
     assert!(steps[0]["finishedAt"].as_str().unwrap() <= steps[1]["startedAt"].as_str().unwrap(), "in order: {run}");
-    // Step 1's summary reached step 2 as data, and the run reports step 2's.
     assert_eq!(steps[0]["summary"], json!("Two bugs: login and export."));
     assert_eq!(run["summary"], json!("Filed an issue. Step 1 said: Two bugs: login and export."), "{run}");
-    // Slack was step 1's alone; Linear's always-allowed write ran once, in step 2.
     let folder = session_cwd(&running.daemon, steps[1]["sessionId"].as_str().unwrap());
     assert_eq!(writes(&folder), ["step 1 read slack", "save_issue"], "step 2 could not reach Slack");
 
-    // A first step that does not finish stops the run: step 2 never starts.
     let stopped_id = save_and_approve(&mut rpc, definition("E2E:step-read E2E:step-fail", "Quiet Slack"));
     let started = rpc.call("workflows/run_workflow", json!({ "workflowId": stopped_id, "requestId": "stops" }));
     let stopped_run = started["run"]["id"].as_str().unwrap().to_owned();
@@ -874,7 +803,6 @@ fn e10_project_workflow_exports_updates_and_removes_its_repo_file() {
     let project_id = state["projects"].as_array().unwrap()[0]["id"].as_str().unwrap().to_owned();
     let model = claude_model(&mut rpc);
 
-    // 1. No-project workflow writes no repo file.
     let no_project = rpc.call("workflows/save_workflow", json!({ "definition": {
         "name": "Personal Brief",
         "projectId": null,
@@ -886,7 +814,6 @@ fn e10_project_workflow_exports_updates_and_removes_its_repo_file() {
     assert!(no_project["workflow"].get("repoFilePath").is_none());
     assert!(!repo.join(".bridge").exists());
 
-    // 2. Project workflow exports `.bridge/workflows/<slug>.toml` in the main checkout.
     let saved = rpc.call("workflows/save_workflow", json!({ "definition": {
         "name": "PR Triage",
         "projectId": project_id,
@@ -911,7 +838,6 @@ fn e10_project_workflow_exports_updates_and_removes_its_repo_file() {
         bridge_core::workflows::definition_digest(&expected).unwrap()
     );
 
-    // 3. Editing updates the same file and keeps the path stable in both get and list.
     let mut updated_def = saved["workflow"]["definition"].clone();
     updated_def["name"] = json!("Morning PR Triage");
     updated_def["steps"][0]["instructions"] = json!("Check PRs and note flaky tests.");
@@ -926,14 +852,12 @@ fn e10_project_workflow_exports_updates_and_removes_its_repo_file() {
     let updated_text = std::fs::read_to_string(&full_path).unwrap();
     assert!(updated_text.contains("Check PRs and note flaky tests."));
 
-    // 4. Deleting the workflow removes its exported file.
     rpc.call("workflows/delete_workflow", json!({ "workflowId": workflow_id }));
     assert!(!full_path.exists(), "deleting the workflow removes its exported repo file");
 
     running.stop();
 }
 
-/// A fresh repository with one commit on `main`.
 fn init_repo(repo: &Path, readme: &str) {
     std::fs::create_dir_all(repo).unwrap();
     git(repo, &["init", "-q", "-b", "main"]);
@@ -944,7 +868,6 @@ fn init_repo(repo: &Path, readme: &str) {
     git(repo, &["commit", "-q", "-m", "init"]);
 }
 
-/// One Slack mention in `#eng`, as the ingress fixture serves it.
 fn eng_mention(ts: &str, author: &str, text: &str, at: DateTime<Utc>) -> Value {
     json!({
         "channelId": "C-eng", "channelLabel": "#eng", "messageTs": ts, "author": author, "kind": "mention",
@@ -952,7 +875,6 @@ fn eng_mention(ts: &str, author: &str, text: &str, at: DateTime<Utc>) -> Value {
     })
 }
 
-/// One open pull request on `acme/app`, as the fake `gh` lists it.
 fn acme_pr(number: i64, created: DateTime<Utc>) -> Value {
     json!({
         "number": number, "title": format!("PR {number}"), "url": format!("https://github.com/acme/app/pull/{number}"),
@@ -964,9 +886,6 @@ fn is_done(run: &Value) -> bool {
     run["status"] == json!("succeeded") || run["status"] == json!("failed")
 }
 
-/// The `slack-mention-triage` template from the catalog, customized into a
-/// project-bound workflow of three steps: Claude reads Slack, Codex patches
-/// the worktree with connectors off, and Claude asks to file a Linear issue.
 fn triage_definition(rpc: &mut Rpc, project_id: &str) -> Value {
     let options = rpc.call("workflows/workflow_options", Value::Null);
     let harness = |id: &str| options["harnesses"].as_array().unwrap().iter().find(|harness| harness["id"] == json!(id)).cloned();
@@ -1013,8 +932,6 @@ fn triage_definition(rpc: &mut Rpc, project_id: &str) -> Value {
     definition
 }
 
-/// Saving a project workflow exports `.bridge/workflows/<slug>.toml`, which
-/// parses back to the saved definition. Returns the file's path.
 fn assert_repo_file_round_trips(repo: &Path, saved: &Value, project_id: &str) -> PathBuf {
     let rel_path = saved["workflow"]["repoFilePath"].as_str().expect("repo file exported");
     assert_eq!(rel_path, ".bridge/workflows/slack-mention-to-pr-linear.toml");
@@ -1031,8 +948,6 @@ fn assert_repo_file_round_trips(repo: &Path, saved: &Value, project_id: &str) ->
     repo_file
 }
 
-/// Every step succeeded on the agent chosen for it, in order, each in a
-/// session of its own.
 fn assert_steps_ran_in_order(run: &Value, harnesses: &[&str]) {
     let steps = run["steps"].as_array().unwrap();
     assert_eq!(steps.len(), harnesses.len(), "{run}");
@@ -1045,8 +960,6 @@ fn assert_steps_ran_in_order(run: &Value, harnesses: &[&str]) {
     }
 }
 
-/// A finished run waits unread in the inbox, its chat forks, and marking it
-/// read clears the inbox.
 fn assert_inbox_result_forks_and_clears(rpc: &mut Rpc, run_id: &str, session_id: &str) {
     let unread = rpc.call("workflows/list_workflow_runs", json!({ "unreadOnly": true, "limit": 20 }));
     assert!(unread["runs"].as_array().unwrap().iter().any(|run| run["id"] == json!(run_id)), "finished run is in the unread inbox: {unread}");
@@ -1074,15 +987,12 @@ fn e11_template_to_event_multi_agent_worktree_approval_inbox_and_repo_file() {
     let state = rpc.call("projects/add_project", json!({ "path": repo.to_string_lossy() }));
     let project_id = state["projects"].as_array().unwrap()[0]["id"].as_str().unwrap().to_owned();
 
-    // 1-3. A template customized into three steps on two agents saves for
-    // approval and exports its repo file.
     let definition = triage_definition(&mut rpc, &project_id);
     let saved = rpc.call("workflows/save_workflow", json!({ "definition": definition }));
     assert_eq!(saved["needsApproval"], json!(true));
     let workflow_id = saved["workflow"]["id"].as_str().unwrap().to_owned();
     let repo_file = assert_repo_file_round_trips(&repo, &saved, &project_id);
 
-    // 4. Approve, then deliver a Slack mention through production ingress.
     rpc.call("workflows/approve_workflow", json!({ "workflowId": workflow_id, "revisionId": saved["workflow"]["revisionId"] }));
     let arrived = Utc::now() + ChronoDuration::seconds(1);
     let ingress = fixture.path().join("ingress-e11.json");
@@ -1094,14 +1004,12 @@ fn e11_template_to_event_multi_agent_worktree_approval_inbox_and_repo_file() {
     assert_eq!(fired.len(), 1, "one event starts one multi-step run");
     let run_id = fired[0].clone();
 
-    // 5. Steps 1 (Claude) and 2 (Codex) finish; step 3 (Claude) waits for its write.
     let waiting = rpc.wait_run(&workflow_id, &run_id, "step 3 write approval", |run| run["status"] == json!("waiting_approval") || run["status"] == json!("failed"));
     assert_eq!(waiting["status"], json!("waiting_approval"), "{waiting}");
     let step3_session = waiting["sessionId"].as_str().unwrap().to_owned();
     let card_seq = rpc.wait_card(&step3_session, 0, "save_issue");
     rpc.call("approvals/resolve_approval", json!({ "sessionId": step3_session, "eventId": card_seq, "decision": "accept" }));
 
-    // 6. The run succeeds across Claude, Codex and Claude.
     let run = rpc.wait_run(&workflow_id, &run_id, "the multi-agent run to succeed", is_done);
     assert_eq!(run["status"], json!("succeeded"), "{run}");
     assert_eq!(run["triggerKind"], json!("event"));
@@ -1110,7 +1018,6 @@ fn e11_template_to_event_multi_agent_worktree_approval_inbox_and_repo_file() {
     assert_steps_ran_in_order(&run, &["claude", "codex", "claude"]);
     let steps = run["steps"].as_array().unwrap();
 
-    // Codex edited its own worktree; the checkout holds only what it had.
     let worktree = session_cwd(&running.daemon, steps[1]["sessionId"].as_str().unwrap());
     assert_ne!(worktree, repo, "Codex step ran in its own worktree");
     let fix_text = std::fs::read_to_string(worktree.join("CODEX_FIX.md")).expect("Codex wrote CODEX_FIX.md in worktree");
@@ -1118,20 +1025,16 @@ fn e11_template_to_event_multi_agent_worktree_approval_inbox_and_repo_file() {
     assert!(!repo.join("CODEX_FIX.md").exists(), "main checkout must stay clean of worktree edits");
     assert!(repo_file.exists(), "exported repo file remains intact in main checkout");
 
-    // Step 3 carried both earlier summaries, made one approved Linear write,
-    // and never reached Slack.
     let summary = run["summary"].as_str().unwrap();
     assert!(summary.contains("Triaged #eng · Priya") && summary.contains("Codex patched CODEX_FIX.md"), "{run}");
     let step3_folder = session_cwd(&running.daemon, steps[2]["sessionId"].as_str().unwrap());
     assert!(!writes(&step3_folder).iter().any(|line| line.contains("step 2 read slack")), "step 3 could not reach Slack");
     assert_eq!(effects(&running.daemon, &run_id), vec![("mcp__claude_ai_Linear__save_issue".to_owned(), "approved".to_owned())]);
 
-    // 7. The result is unread in the inbox, forks as a chat, and clears once read.
     assert_inbox_result_forks_and_clears(&mut rpc, &run_id, &step3_session);
     running.stop();
 }
 
-/// Wait until `workflow_id` has exactly `count` runs and all succeeded.
 fn wait_succeeded_runs(rpc: &mut Rpc, workflow_id: &str, count: usize) -> Vec<Value> {
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
@@ -1145,7 +1048,6 @@ fn wait_succeeded_runs(rpc: &mut Rpc, workflow_id: &str, count: usize) -> Vec<Va
     }
 }
 
-/// The fixture files the restart journey's event sources read.
 struct EventFiles {
     ingress: PathBuf,
     gh_answer: PathBuf,
@@ -1186,8 +1088,6 @@ fn e12_event_replayed_after_daemon_restart_produces_no_second_run() {
     files.pull_requests(&[acme_pr(10, start - ChronoDuration::days(2))]);
     std::fs::write(&files.gh_view, json!({ "body": "Restart dedupe PR.", "labels": [], "additions": 4, "deletions": 1, "files": [] }).to_string()).unwrap();
 
-    // 1. A real `bridged` process handles one Slack mention on its own loop,
-    // then is killed with SIGKILL.
     let (process, mut rpc) = DaemonProcess::spawn(
         &data_dir,
         &[("BRIDGE_E2E_INGRESS", &files.ingress), ("BRIDGE_E2E_GH_ANSWER", &files.gh_answer), ("BRIDGE_E2E_GH_VIEW", &files.gh_view)],
@@ -1208,7 +1108,6 @@ fn e12_event_replayed_after_daemon_restart_produces_no_second_run() {
         "files": "none",
         "budget": budget(),
     }));
-    // Delivered after approval, so it occurred after the workflow's anchor.
     let arrived = Utc::now() + ChronoDuration::seconds(1);
     let first_ping = eng_mention("300.1", "Priya", "first ping", arrived);
     files.mentions(std::slice::from_ref(&first_ping));
@@ -1218,8 +1117,6 @@ fn e12_event_replayed_after_daemon_restart_produces_no_second_run() {
     drop(process);
     drop(rpc);
 
-    // 2. A new daemon on the same directory: the replayed mention starts
-    // nothing, and a new pull request starts one run.
     files.set_env();
     let running = RunningDaemon::start(&data_dir);
     let mut rpc = running.rpc();
@@ -1239,8 +1136,6 @@ fn e12_event_replayed_after_daemon_restart_produces_no_second_run() {
     drop(rpc);
     running.stop();
 
-    // 3. A third daemon: PR #11 polled again starts nothing, and a genuinely
-    // new mention starts exactly one run, so dedupe is per event, not wedged.
     let running = RunningDaemon::start(&data_dir);
     let mut rpc = running.rpc();
     let later = t_gh + ChronoDuration::minutes(2);
@@ -1276,7 +1171,6 @@ fn e13_an_n8n_export_imports_as_a_draft_that_saves_only_when_asked() {
     let draft = &drafts[0]["draft"];
     let definition = draft["definition"].clone();
     assert_eq!(definition["trigger"], json!({ "kind": "schedule", "cron": "30 9 * * 1-5", "timezone": "Europe/London" }));
-    // The fake `claude` holds Slack and Linear: GitHub is a note, not a grant.
     assert_eq!(definition["grants"], json!([{ "server": "claude.ai Slack", "read": false, "write": "ask" }]), "{definition}");
     let notes: Vec<&str> = draft["notes"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(notes.iter().any(|note| note.contains("Connect GitHub in Claude first")), "{notes:?}");
@@ -1306,8 +1200,6 @@ fn e14_an_oversized_export_gets_an_import_error_and_keeps_the_connection() {
         &std::fs::read_to_string(fixtures().join("workflow-import/n8n-standup.json")).unwrap(),
     )
     .unwrap();
-    // Just under the limit, with every byte escaped again in the request frame
-    // (about 4 MiB on the wire): the frame still fits, so the core drafts it.
     export["staticData"] = json!({ "cachedData": "\\".repeat(1000 * 1024) });
     let fits = rpc.request(
         "workflows/draft_workflow_from_import",

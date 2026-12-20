@@ -1,13 +1,3 @@
-//! Randomized plan-then-commit: transcripts change between the plan and the
-//! save (appends, half-written lines, rewrites, truncation, removal) and
-//! another scan or an importer reset may land in between. Whatever happens,
-//! the planned save must leave the store exactly as one fully locked scan
-//! would have, either of the transcripts the plan read or of the ones on disk
-//! when the writer saves; with nothing in between, the former.
-//!
-//! The default suite runs a few dozen cases. A longer run:
-//! `BRIDGE_USAGE_PLAN_SECS=900 cargo test -p bridge-core --lib plan_property -- --nocapture`.
-
 use super::*;
 use proptest::prelude::*;
 use rusqlite::params;
@@ -15,13 +5,11 @@ use proptest::test_runner::{Config, TestCaseError, TestRunner};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Files 0..3 are Claude transcripts, 3..5 Codex rollouts.
 const FILES: u8 = 5;
 
 #[derive(Debug, Clone)]
 enum FileOp {
     Append { file: u8, lines: u8 },
-    /// A line cut short, as a writer leaves it mid-append.
     Partial { file: u8, cut: u8 },
     Rewrite { file: u8, lines: u8, reuse: bool },
     Truncate { file: u8, keep_pct: u8 },
@@ -73,7 +61,6 @@ fn step() -> impl Strategy<Value = Step> {
         .prop_map(|(codex, before, budget, after_plan, between)| Step { codex, before, budget, after_plan, between })
 }
 
-/// The transcripts on disk and what a writer still owes each of them.
 struct Files {
     env: SourceEnv,
     next_id: usize,
@@ -133,7 +120,6 @@ impl Files {
     }
 
     fn tick(&mut self, file: u8) {
-        // Every change gets a distinct mtime, so the stat prefilter sees it.
         self.clock += 1;
         let path = self.path(file);
         if let Ok(handle) = fs::File::options().write(true).open(&path) {
@@ -234,7 +220,6 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// The store as it is now, opened as a separate file.
 fn snapshot(db: &Connection, dir: &Path, name: &str) -> Connection {
     let path = dir.join(name);
     drop(fs::remove_file(&path));
@@ -263,8 +248,6 @@ fn run_case(steps: Vec<Step>) -> Result<(), TestCaseError> {
         let listing = list_source_files(&request.source).unwrap();
         let plan = plan_listed(&t.reader, &request, Some(&listing));
         prop_assert!(plan.is_some(), "step {index}: a JSONL source plans");
-        // A source an older importer wrote is wiped inside the save, before
-        // the plan is checked: that plan is redone whatever happens after it.
         let written_by_older_importer = db
             .query_row(
                 "SELECT COUNT(*) FROM agent_usage_sources WHERE id=?1 AND importer_version<>?2",
@@ -274,7 +257,6 @@ fn run_case(steps: Vec<Step>) -> Result<(), TestCaseError> {
             .unwrap()
             > 0;
 
-        // The transcripts exactly as the plan read them.
         let frozen = scratch.path().join(format!("frozen-{index}"));
         if root.exists() {
             copy_tree(&root, &frozen);
@@ -301,7 +283,6 @@ fn run_case(steps: Vec<Step>) -> Result<(), TestCaseError> {
             }
         }
 
-        // One locked scan of what the plan read, and one of what is on disk.
         let read = snapshot(db, scratch.path(), "read.db");
         let read_result = scan_listed(&read, &request, &env, Some(frozen_listing)).unwrap();
         let as_read: Outcome = (read_result, imported(&read));
@@ -324,7 +305,6 @@ fn run_case(steps: Vec<Step>) -> Result<(), TestCaseError> {
                 "step {index}: the save matches neither locked scan\n got {got:#?}\n as read {as_read:#?}\n as now {as_now:#?}"
             ),
         }
-        // No observation is ever saved twice.
         prop_assert_eq!(
             count(db, "SELECT COUNT(*) FROM agent_usage_observations"),
             count(db, "SELECT COUNT(DISTINCT source_id || '|' || native_record_id) FROM agent_usage_observations")
@@ -379,9 +359,6 @@ fn a_plan_for_one_agent_is_never_saved_for_another() {
 
 #[test]
 fn a_plan_of_a_source_an_older_importer_wrote_is_redone_under_the_lock() {
-    // Found by the randomized run: the reset lands before the plan, and the
-    // save wipes the source before it checks the plan, so the plan of the
-    // partly read transcript is thrown away and the deleted file is read now.
     let steps = vec![
         Step { codex: false, before: vec![FileOp::Append { file: 0, lines: 1 }], budget: 1, after_plan: vec![], between: Between::Nothing },
         Step { codex: true, before: vec![], budget: 1, after_plan: vec![], between: Between::ImporterReset },

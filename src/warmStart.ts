@@ -1,17 +1,11 @@
-// Starting an ACP agent while a new chat's first message is typed. Claude is
-// warmed with no choice; an ACP agent only once the person says so, because
-// it saves every session it opens and an unsent draft leaves one behind.
-
 import { useCallback, useEffect, useState } from "react";
 import { bridgeApi } from "./api";
 import { BUILT_IN_HARNESSES } from "./acpRegistry";
 
-/** A registry ACP agent: started early only when the person chose it. */
 export function asksBeforeWarmStart(harness: string | null | undefined): harness is string {
   return !!harness && !BUILT_IN_HARNESSES.has(harness);
 }
 
-/** Whether a draft on `harness` may be started early, given the choices. */
 export function mayWarmStart(harness: string, choices: Record<string, boolean> | undefined): boolean {
   return harness === "claude" || (asksBeforeWarmStart(harness) && choices?.[harness] === true);
 }
@@ -23,12 +17,10 @@ export const warmStartCost = (name: string) =>
   `${name} saves every session it opens, so each new chat you start and never send leaves an empty conversation in ${name}'s own history.`;
 
 export type WarmStart = {
-  /** By agent id. Undefined until read, so nothing asks before the answer is known. */
   choices: Record<string, boolean> | undefined;
   choose: (harness: string, on: boolean) => Promise<void>;
 };
 
-/** The person's warm-start choices, kept current with the core. */
 export function useWarmStart(): WarmStart {
   const [choices, setChoices] = useState<Record<string, boolean>>();
   useEffect(() => {

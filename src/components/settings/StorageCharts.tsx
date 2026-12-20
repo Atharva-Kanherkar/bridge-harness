@@ -21,9 +21,6 @@ function measured(listing: DiskListing | null) {
   return (incomplete(listing) ? "≥ " : "") + diskBytes(listing.sizeBytes);
 }
 
-/** Capacity comes from macOS. Folder scans can be incomplete, and shared or
- * purgeable blocks can push their sum above reported usage. In that case
- * show only used vs available on the ring and keep the raw sizes alongside. */
 export function DiskSummary({ overview, home, apps, onRoot }: {
   overview: DiskOverview | null;
   home: DiskListing | null;
@@ -101,7 +98,6 @@ export function DiskSummary({ overview, home, apps, onRoot }: {
   </section>;
 }
 
-// Both views use the same rank and the same six context colours.
 export const SERIES = [
   { bar: "bg-ctx-1", ink: "text-ctx-1" },
   { bar: "bg-ctx-2", ink: "text-ctx-2" },
@@ -133,8 +129,6 @@ export function shareLabel(bytes: number, total: number) {
   return percent < 1 && bytes > 0 ? "<1%" : `${Math.round(percent)}%`;
 }
 
-/** The map compares the largest items. Tiny siblings stay in the ranked list
- * instead of making an oversized "other" tile in a wide directory. */
 export function FolderMap({ listing, onOpen, onLocate }: {
   listing: DiskListing;
   onOpen: (path: string) => void;
@@ -142,8 +136,6 @@ export function FolderMap({ listing, onOpen, onLocate }: {
 }) {
   const area = useRef<HTMLDivElement>(null);
   const { width } = useMeasuredSize(area);
-  // Keep the tiles squarish even when the assistant rail is dragged wide.
-  // Fit as many leading items as can display a name and a size on two lines.
   const available = width || 672;
   const bounds = { x: 0, y: 0, w: Math.min(available, 480), h: 260 };
   const items = listing.entries.slice(0, SERIES.length).map(item => ({ item, value: item.sizeBytes ?? 0 }));

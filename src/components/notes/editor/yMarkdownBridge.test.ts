@@ -15,7 +15,6 @@ function open(markdown: string): Editor {
   return editor;
 }
 
-/** Every caret position before a character of text, with that character. */
 function textPositions(editor: Editor): { pos: number; char: string }[] {
   const out: { pos: number; char: string }[] = [];
   editor.state.doc.descendants((node, pos, parent) => {
@@ -57,7 +56,6 @@ describe("positions and Markdown offsets", () => {
   }
 
   it("counts offsets in the page's own bytes where it writes a block differently", () => {
-    // The editor writes `**bold**`; the page keeps `__bold__` untouched.
     const markdown = "Keep __bold__ and _this_ as written.";
     const editor = open(markdown);
     for (const { pos, char } of textPositions(editor)) {

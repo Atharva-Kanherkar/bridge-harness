@@ -20,10 +20,6 @@ export function isTauriShell(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-/**
- * Dev Capture Mode is active automatically in Vite dev builds (`tauri dev` /
- * `bun run dev`), or can be opted into explicitly via localStorage.
- */
 export function isDevCaptureEnabled(): boolean {
   if (import.meta.env.DEV) return true;
   try {
@@ -47,7 +43,6 @@ export function writeStoredParentIssue(value: string): void {
     if (trimmed) localStorage.setItem(DEV_CAPTURE_PARENT_KEY, trimmed);
     else localStorage.removeItem(DEV_CAPTURE_PARENT_KEY);
   } catch {
-    // Ignore storage failures in restricted contexts.
   }
 }
 
@@ -63,7 +58,6 @@ export function writeStoredIssueLabels(value: string): void {
   try {
     localStorage.setItem(DEV_CAPTURE_LABELS_KEY, value.trim());
   } catch {
-    // Ignore storage failures in restricted contexts.
   }
 }
 
@@ -82,7 +76,6 @@ export function writeStoredDevWorkspaceId(workspaceId: string | null): void {
     if (trimmed) localStorage.setItem(DEV_CAPTURE_WORKSPACE_KEY, trimmed);
     else localStorage.removeItem(DEV_CAPTURE_WORKSPACE_KEY);
   } catch {
-    // Ignore storage failures in restricted contexts.
   }
 }
 

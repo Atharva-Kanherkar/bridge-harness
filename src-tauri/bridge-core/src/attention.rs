@@ -1,23 +1,3 @@
-//! The attention ledger: what a person should know about, decided once, in core.
-//!
-//! The desktop webview used to work this out by diffing two session-list
-//! snapshots, so no other client could see the decision, a worker finishing
-//! pinged the person, and a worker approval (which never moves the worker's
-//! status to `waiting`) pinged nobody. Here the decision is made where history
-//! is written: [`store::append_session_entry_tx`](crate::store) calls
-//! [`record_in_transaction`] for every forest entry, so a row commits or rolls
-//! back with the entry that caused it. Imports and forks copy history with
-//! direct inserts and never pass through it, so old history raises nothing.
-//!
-//! Clients learn that the ledger moved from the `attention/changed` refetch
-//! hint and read it with [`list`]. The hint carries no rows, for the same
-//! reason `memory-changed` carries no records: a client that rebuilt state
-//! from a notification would keep showing what the ledger already closed.
-//!
-//! Only rows for the person exist so far (`audience = 'human'`). The column is
-//! there for orchestrator wait conditions, which will route worker outcomes to
-//! an agent instead.
-
 use crate::BridgeError;
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -29,10 +9,6 @@ pub const DEFAULT_LIST_LIMIT: u32 = 100;
 pub const MAX_LIST_LIMIT: u32 = 500;
 
 pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
-    // AUTOINCREMENT, not a plain rowid: the sequence is every client's cursor,
-    // and a reused number after a delete would hide a row from a client whose
-    // cursor already passed it. Kinds are not CHECK-constrained because the
-    // next slices add kinds, and SQLite cannot alter a CHECK in place.
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS attention_events(
             sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -66,17 +42,10 @@ pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttentionKind {
-    /// A top-level chat finished a turn.
     Finished,
-    /// A top-level chat's turn ended in an error.
     Failed,
-    /// Any visible chat, workers included, is waiting on a person.
     NeedsYou,
-    /// Input queued for a chat whose adapter is gone, waiting past the bound.
-    /// Raised by [`escalate_stranded`], not by a forest entry.
     Escalation,
-    /// An agent asked for the person through [`post`]: a decision or a
-    /// blocker, in its own words.
     Posted,
 }
 
@@ -104,7 +73,6 @@ impl AttentionKind {
 
     pub const fn severity(self) -> Severity {
         match self {
-            // A post says its own severity; this is the default.
             Self::Finished | Self::Posted => Severity::Informational,
             Self::Failed | Self::NeedsYou | Self::Escalation => Severity::Actionable,
         }
@@ -134,27 +102,15 @@ impl Severity {
     }
 }
 
-/// What a forest entry does to the ledger, judged from its kind and status
-/// alone. Everything that is not [`Effect::Ignore`] is a trigger kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
     Open(AttentionKind),
-    /// A request was answered; close the row it opened.
     Close,
     Ignore,
 }
 
-/// Forest kinds that ask a person for something. `delegation.requested` is not
-/// one: it means the launch was queued (`RouteDecision::Queue`), and a launch
-/// that needs approval is written as `approval.requested`.
 const REQUEST_KINDS: &[&str] = &["approval.requested", "permission.requested", "question.requested"];
 
-/// Forest kinds that answer one of those requests, by a person or by policy.
-///
-/// Not `delegation.approved` or `delegation.rejected`: `policy::record_decision`
-/// writes those for ordinary routing, with no request id, so treating them as
-/// answers would close a scope approval still waiting on the person. A scope
-/// approval is answered by the `approval.resolved` its resolution writes.
 const RESOLUTION_KINDS: &[&str] = &[
     "approval.resolved",
     "approval.settled",
@@ -164,9 +120,6 @@ const RESOLUTION_KINDS: &[&str] = &[
     "question.rejected",
 ];
 
-/// Pure and allocation-free, because the forest append runs it for every
-/// streamed tool event: anything that is not a trigger kind returns here,
-/// before any SQL.
 pub fn effect(kind: &str, status: Option<&str>) -> Effect {
     if kind == "turn.completed" {
         return match status {
@@ -174,13 +127,9 @@ pub fn effect(kind: &str, status: Option<&str>) -> Effect {
             Some(status) if status == "failed" || status.starts_with("error") => {
                 Effect::Open(AttentionKind::Failed)
             }
-            // Cancelled and interrupted turns were stopped by the person, who
-            // does not need telling.
             _ => Effect::Ignore,
         };
     }
-    // Not every fatal outcome has a boundary: an ACP connection close, for one,
-    // persists only this. A provider that sends both raises one row; see `open`.
     if kind == "error" && status == Some("failed") {
         return Effect::Open(AttentionKind::Failed);
     }
@@ -193,14 +142,10 @@ pub fn effect(kind: &str, status: Option<&str>) -> Effect {
     Effect::Ignore
 }
 
-/// Whether a forest entry can move the ledger. The event bus uses it to decide
-/// when to send `attention/changed`, and the forest append to skip the
-/// savepoint for everything else.
 pub fn is_trigger(kind: &str, status: Option<&str>) -> bool {
     kind == "turn.completed" || effect(kind, status) != Effect::Ignore
 }
 
-/// The session facts classification needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionFacts {
     pub kind: Option<String>,
@@ -234,11 +179,6 @@ impl SessionFacts {
     }
 }
 
-/// The effect after looking at who the session is. Hidden kinds (briefings,
-/// suggestions, connector polls and the like) never reach a person, and a
-/// worker's finished or failed turn belongs to its orchestrator, which already
-/// receives a `bridge-worker-result`. A worker asking for approval still
-/// reaches the person: nobody else can answer it.
 pub fn classify(effect: Effect, session: Option<&SessionFacts>) -> Effect {
     let Some(session) = session else { return Effect::Ignore };
     if crate::work_briefing_config::is_hidden_session_kind(session.kind.as_deref()) {
@@ -250,7 +190,6 @@ pub fn classify(effect: Effect, session: Option<&SessionFacts>) -> Effect {
     }
 }
 
-/// Mirrors `PLACEHOLDER_LABELS` and `chatName` in `src/components/sidebarChats.ts`.
 fn chat_name(session: &SessionFacts) -> String {
     if let Some(title) = session.title.as_deref().map(str::trim).filter(|title| !title.is_empty()) {
         return title.to_owned();
@@ -266,7 +205,6 @@ fn chat_name(session: &SessionFacts) -> String {
     }
 }
 
-/// Mirrors `harnessLabel` in `src/utils.ts`.
 fn harness_label(harness: &str) -> String {
     match harness {
         "bridge" => "Bridge".into(),
@@ -287,8 +225,6 @@ fn harness_label(harness: &str) -> String {
     }
 }
 
-/// Server-side copy, matching `src/attentionCopy.ts`, so every client says the
-/// same thing about the same row.
 pub fn copy(kind: AttentionKind, session: &SessionFacts) -> (String, String) {
     let who = format!("{} · {}", chat_name(session), harness_label(&session.harness));
     match kind {
@@ -296,13 +232,10 @@ pub fn copy(kind: AttentionKind, session: &SessionFacts) -> (String, String) {
         AttentionKind::Failed => ("Turn failed".into(), format!("{who} ended this turn with an error")),
         AttentionKind::Finished => ("Turn completed".into(), format!("{who} finished its turn")),
         AttentionKind::Escalation => escalation_copy(session, 1),
-        // A post carries the agent's own words; this is only a fallback.
         AttentionKind::Posted => ("Your agent asks for you".into(), format!("{who} sent you a message")),
     }
 }
 
-/// Copy for an agent's question: the banner says who is asking and what, so
-/// the person can tell a question from a permission prompt before switching.
 pub fn question_copy(session: &SessionFacts, payload: &serde_json::Value) -> (String, String) {
     let asked = payload
         .pointer("/data/questions/0/question")
@@ -325,15 +258,12 @@ pub fn question_copy(session: &SessionFacts, payload: &serde_json::Value) -> (St
     (title, body)
 }
 
-/// Copy for a stranded queue: who stopped, and how much is waiting for it.
 pub fn escalation_copy(session: &SessionFacts, waiting: i64) -> (String, String) {
     let who = format!("{} · {}", chat_name(session), harness_label(&session.harness));
     let updates = if waiting == 1 { "1 update".to_owned() } else { format!("{waiting} updates") };
     ("A result is waiting".into(), format!("{who} stopped before it read {updates}"))
 }
 
-/// The request a resolution answers, when it says. Typed entries carry
-/// `requestEventId` at the root; adapter events carry it under `data`.
 fn answered_request(payload: &serde_json::Value) -> Option<i64> {
     payload
         .get("requestEventId")
@@ -342,8 +272,6 @@ fn answered_request(payload: &serde_json::Value) -> Option<i64> {
         .filter(|sequence| *sequence > 0)
 }
 
-/// Apply one forest entry to the ledger, inside the caller's transaction.
-/// Returns whether a row was opened or closed.
 pub fn record_in_transaction(
     transaction: &Transaction<'_>,
     session_id: &str,
@@ -356,8 +284,6 @@ pub fn record_in_transaction(
     if effect == Effect::Ignore {
         return Ok(false);
     }
-    // A checkpoint turn's boundary and failures are maintenance. Its own
-    // requests and answers still count: they are real.
     let checkpoint = payload.pointer("/data/bridgeCheckpointTurn").and_then(serde_json::Value::as_bool) == Some(true);
     if checkpoint && matches!(effect, Effect::Open(AttentionKind::Finished | AttentionKind::Failed)) {
         return Ok(false);
@@ -383,8 +309,6 @@ fn bump(db: &Connection) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// The committed ledger's revision. It moves on every change, including
-/// closes and seen stamps that leave the newest sequence where it was.
 pub fn revision(db: &Connection) -> Result<i64, BridgeError> {
     Ok(db
         .query_row("SELECT revision FROM attention_meta WHERE id=1", [], |row| row.get(0))
@@ -406,8 +330,6 @@ fn open(
     entry_sequence: i64,
 ) -> Result<Option<i64>, BridgeError> {
     if kind == AttentionKind::Failed && newest_is_unseen_failure(db, session_id)? {
-        // One failure, two frames (`error` and a failed boundary, in either
-        // order): the person hears about it once.
         return Ok(None);
     }
     let (title, body) = if forest_kind == "question.requested" {
@@ -416,8 +338,6 @@ fn open(
         copy(kind, session)
     };
     let request = (kind == AttentionKind::NeedsYou).then_some(entry_sequence);
-    // Only approvals and permissions are answered through resolve_approval; a
-    // question has its own reply channel, so it offers no approval id.
     let approval = request.filter(|_| matches!(forest_kind, "approval.requested" | "permission.requested"));
     insert_row(db, session_id, kind, &title, &body, approval, request).map(Some)
 }
@@ -475,7 +395,6 @@ fn insert_row_as(
         ],
     )?;
     let sequence = db.last_insert_rowid();
-    // Newest per session wins. A row the person already saw stays as it was.
     db.execute(
         "UPDATE attention_events SET superseded_by=?1
          WHERE session_id=?2 AND audience=?3 AND sequence<?1 AND seen_at IS NULL AND superseded_by IS NULL",
@@ -493,8 +412,6 @@ fn close(db: &Connection, session_id: &str, request: Option<i64>) -> Result<usiz
                AND request_event_id=?4",
             params![at, session_id, HUMAN, request],
         )?,
-        // No request id (Claude's `permission.denied`, Cursor's settle):
-        // close whatever this session still has open.
         None => db.execute(
             "UPDATE attention_events SET resolved_at=?1
              WHERE session_id=?2 AND audience=?3 AND kind='needs_you' AND resolved_at IS NULL",
@@ -504,27 +421,14 @@ fn close(db: &Connection, session_id: &str, request: Option<i64>) -> Result<usiz
     Ok(changed)
 }
 
-/// How long queued input may wait for a chat with no live adapter before the
-/// person is told.
 pub const STRANDED_AFTER: chrono::Duration = chrono::Duration::seconds(30);
-/// Older leftovers are left alone, so an upgrade does not raise a storm of
-/// escalations for input that went stale long ago.
 pub const STRANDED_LOOKBACK: chrono::Duration = chrono::Duration::hours(24);
 
-/// Tell the person about queued input that is waiting on a chat whose adapter
-/// is gone, and close what has since been delivered. Called by the queued-input
-/// sweep; never starts a provider. Returns whether the ledger changed.
-///
-/// One open escalation per chat: a seen but unresolved one is not raised again,
-/// because the person already knows. A superseded one does not count: no
-/// client shows it, and the remedy has to stay reachable. It closes once that chat has nothing
-/// queued or mid-delivery, whichever route emptied it.
 pub fn escalate_stranded(
     db: &Connection,
     live_adapters: &std::collections::HashSet<String>,
     now: chrono::DateTime<Utc>,
 ) -> Result<bool, BridgeError> {
-    // One transaction, so the revision moves with exactly what it covers.
     let transaction = db.unchecked_transaction()?;
     let changed = escalate_stranded_in(&transaction, live_adapters, now)?;
     if changed {
@@ -561,9 +465,6 @@ fn escalate_stranded_in(
             continue;
         }
         let Some(session) = SessionFacts::load(db, &session_id)? else { continue };
-        // A worker's stranded input belongs to its orchestrator's lifecycle:
-        // the only remedy here is resuming it, which must not happen outside
-        // its pool reservation and sandbox.
         if session.is_worker() || crate::work_briefing_config::is_hidden_session_kind(session.kind.as_deref()) {
             continue;
         }
@@ -581,8 +482,6 @@ fn escalate_stranded_in(
         insert_row(db, &session_id, AttentionKind::Escalation, &title, &body, None, None)?;
         changed = true;
     }
-    // A `claiming` row is mid-delivery, not delivered: if the write fails,
-    // release() puts it back to `queued` and the card must still be there.
     let closed = db.execute(
         "UPDATE attention_events SET resolved_at=?1
          WHERE audience=?2 AND kind='escalation' AND resolved_at IS NULL
@@ -593,7 +492,6 @@ fn escalate_stranded_in(
     Ok(changed || closed > 0)
 }
 
-/// Posts one chat may make in [`POST_WINDOW`].
 pub const POST_LIMIT: i64 = 3;
 pub const POST_WINDOW: chrono::Duration = chrono::Duration::minutes(5);
 pub const POST_TITLE_MAX: usize = 80;
@@ -601,22 +499,16 @@ pub const POST_BODY_MAX: usize = 240;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PostOutcome {
-    /// The row's sequence.
     Shown(i64),
     RateLimited,
 }
 
-/// Strip control characters, collapse whitespace, trim, and cut to `max`
-/// characters (never inside one).
 pub fn clean_post_text(text: &str, max: usize) -> String {
     let spaced: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let collapsed = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
     collapsed.chars().take(max).collect::<String>().trim_end().to_owned()
 }
 
-/// An agent asks for the person. Writes one `posted` row for the chat, or
-/// refuses past [`POST_LIMIT`] posts in [`POST_WINDOW`]. Grants nothing: it is
-/// text and a link to the chat.
 pub fn post(
     db: &Connection,
     session_id: &str,
@@ -657,7 +549,6 @@ pub fn post(
     Ok(PostOutcome::Shown(sequence))
 }
 
-/// One ledger row as clients see it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttentionRow {
     pub sequence: i64,
@@ -681,8 +572,6 @@ pub struct AttentionPage {
 
 const ROW_COLUMNS: &str = "sequence,id,kind,severity,session_id,approval_event_id,title,body,created_at,resolved_at,seen_at";
 
-/// One row from a `SELECT ROW_COLUMNS`, or `None` for a kind or severity this
-/// build does not know (written by a newer build sharing the directory).
 fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<AttentionRow>> {
     let kind: String = row.get(2)?;
     let severity: String = row.get(3)?;
@@ -704,7 +593,6 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<AttentionRow>> {
     }))
 }
 
-/// The chat's request still waiting on the person, if its newest row is one.
 pub fn open_request(db: &Connection, session_id: &str) -> Result<Option<AttentionRow>, BridgeError> {
     let row = db
         .query_row(
@@ -720,8 +608,6 @@ pub fn open_request(db: &Connection, session_id: &str) -> Result<Option<Attentio
     Ok(row.filter(|row| row.kind == AttentionKind::NeedsYou && row.resolved_at.is_none()))
 }
 
-/// The chat's first finished or failed turn after `after`, superseded or not:
-/// a later row hiding it from clients does not undo that the turn ended.
 pub fn first_turn_end_after(db: &Connection, session_id: &str, after: i64) -> Result<Option<AttentionRow>, BridgeError> {
     Ok(db
         .query_row(
@@ -737,8 +623,6 @@ pub fn first_turn_end_after(db: &Connection, session_id: &str, after: i64) -> Re
         .flatten())
 }
 
-/// The person's rows after `after_sequence`, oldest first, without superseded
-/// ones. `latest_sequence` lets a fresh client start its cursor without paging.
 pub fn list(
     db: &Connection,
     after_sequence: Option<i64>,
@@ -754,8 +638,6 @@ pub fn list(
     let rows = statement.query_map(params![HUMAN, after_sequence.unwrap_or(0), unseen_only, limit], read_row)?;
     let mut items = Vec::new();
     for row in rows {
-        // A kind this build does not know came from a newer one sharing the
-        // data directory; skipping it beats failing the whole read.
         if let Some(item) = row? {
             items.push(item);
         }
@@ -767,7 +649,6 @@ pub fn latest_sequence(db: &Connection) -> Result<i64, BridgeError> {
     Ok(db.query_row("SELECT COALESCE(MAX(sequence),0) FROM attention_events", [], |row| row.get(0))?)
 }
 
-/// Stamp every unseen row of one session as seen. Returns how many it stamped.
 pub fn mark_seen(db: &Connection, session_id: &str) -> Result<usize, BridgeError> {
     let transaction = db.unchecked_transaction()?;
     let stamped = transaction.execute(
@@ -781,11 +662,6 @@ pub fn mark_seen(db: &Connection, session_id: &str) -> Result<usize, BridgeError
     Ok(stamped)
 }
 
-/// The person marks a session unread by hand: clear the seen stamp on its
-/// newest row, so the session reads as unread again. Only an unanswered row
-/// can be: an answered request waits on nobody. No row is added, so no toast
-/// or banner fires for it. Returns how many rows it changed, 0 or 1; 0 means
-/// the session has nothing to mark, or is unread already.
 pub fn mark_unread(db: &Connection, session_id: &str) -> Result<usize, BridgeError> {
     let transaction = db.unchecked_transaction()?;
     let changed = transaction.execute(
@@ -801,22 +677,17 @@ pub fn mark_unread(db: &Connection, session_id: &str) -> Result<usize, BridgeErr
     Ok(changed)
 }
 
-/// What is still unread, per session and rolled up to the chats a person sees.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UnreadSummary {
-    /// Top-level chat -> the strongest unread kind in its tree.
     pub by_chat: BTreeMap<String, AttentionKind>,
-    /// Session -> its own unread kind, workers included.
     pub by_session: BTreeMap<String, AttentionKind>,
 }
 
 impl UnreadSummary {
-    /// Marked chats, so a badge matches the marked sidebar rows.
     pub fn total(&self) -> usize {
         self.by_chat.len()
     }
 
-    /// Marked chats that wait on the person to act: a request or waiting input.
     pub fn needs_you(&self) -> usize {
         self.by_chat
             .values()
@@ -825,7 +696,6 @@ impl UnreadSummary {
     }
 }
 
-/// How strongly a kind claims a chat's row when several of its sessions are unread.
 const fn strength(kind: AttentionKind) -> u8 {
     match kind {
         AttentionKind::NeedsYou => 5,
@@ -836,11 +706,6 @@ const fn strength(kind: AttentionKind) -> u8 {
     }
 }
 
-/// A session is unread when its newest row is unseen and unresolved. A seen or
-/// answered newest row means nothing there waits, even if an older row was
-/// never seen: it was superseded. Each unread session rolls up to the
-/// top-level chat above it, through sessions that still exist and are not
-/// archived. Read-only.
 pub fn unread_summary(db: &Connection) -> Result<UnreadSummary, BridgeError> {
     let unread: Vec<(String, String)> = {
         let mut statement = db.prepare(
@@ -859,7 +724,6 @@ pub fn unread_summary(db: &Connection) -> Result<UnreadSummary, BridgeError> {
     for (session_id, kind) in unread {
         let Some(kind) = AttentionKind::parse(&kind) else { continue };
         summary.by_session.insert(session_id.clone(), kind);
-        // Walk up to the top-level chat. The visited set guards a corrupt cycle.
         let mut current = session_id;
         let mut visited = std::collections::HashSet::new();
         let root = loop {
@@ -1055,13 +919,11 @@ mod tests {
         let db = store();
         session(&db, "a", "direct", None, None);
         session(&db, "b", "direct", None, None);
-        // Typed entries carry the request at the root, adapter events under data.
         record(&db, "a", "approval.requested", json!({}), 7);
         assert!(record(&db, "a", "approval.resolved", json!({"requestEventId": 7}), 8));
         record(&db, "b", "permission.requested", json!({}), 3);
         assert!(!record(&db, "b", "permission.resolved", json!({"data": {"requestEventId": 99}}), 4));
         assert!(record(&db, "b", "permission.resolved", json!({"data": {"requestEventId": 3}}), 5));
-        // No request id at all: close whatever the session still has open.
         record(&db, "b", "permission.requested", json!({}), 6);
         assert!(record(&db, "b", "permission.denied", json!({"data": {"tool_name": "Bash"}}), 7));
         assert!(!record(&db, "a", "question.resolved", json!({}), 9));
@@ -1073,9 +935,7 @@ mod tests {
     fn routing_decisions_leave_a_pending_approval_open() {
         let db = store();
         session(&db, "parent", "orchestrator", None, None);
-        // A write-scope approval for one worker is pending...
         record(&db, "parent", "approval.requested", json!({"approvalId": "scope:1"}), 7);
-        // ...while the same turn routes another worker with no approval at all.
         assert!(!record(&db, "parent", "delegation.approved", json!({"requestId": "turn-1"}), 8));
         assert!(!record(&db, "parent", "delegation.rejected", json!({"requestId": "turn-1"}), 9));
         assert!(!rows(&db)[0].3, "the scope approval is still waiting on the person");
@@ -1096,9 +956,7 @@ mod tests {
             .into_iter()
             .map(|row| (row.session_id.unwrap(), row.approval_event_id))
             .collect();
-        // A question is answered through resolve_question, never resolve_approval.
         assert_eq!(approval_ids, vec![("s".to_owned(), None), ("w".to_owned(), Some(3))]);
-        // Its request id still matches the answer that closes it.
         assert!(record(&db, "s", "question.resolved", json!({"data": {"requestEventId": 5}}), 6));
         assert!(list(&db, None, None, false).unwrap().items[0].resolved_at.is_some());
     }
@@ -1108,7 +966,6 @@ mod tests {
         let db = store();
         session(&db, "cursor", "direct", None, None);
         session(&db, "w", "orchestrator", Some("cursor"), None);
-        // An ACP connection close persists only `error` with status failed.
         assert!(record(&db, "cursor", "error", json!({"status": "failed", "text": "connection closed"}), 4));
         assert!(!record(&db, "w", "error", json!({"status": "failed"}), 2), "a worker failure is its orchestrator's");
         assert!(!record(&db, "cursor", "error", json!({"status": "retrying"}), 5));
@@ -1126,7 +983,6 @@ mod tests {
         assert!(record(&db, "b", "turn.completed", json!({"status": "error_during_execution"}), 4));
         assert!(!record(&db, "b", "error", json!({"status": "failed"}), 5), "either order raises one row");
         assert_eq!(list(&db, None, None, false).unwrap().items.len(), 2);
-        // Once seen, the next failure is news again.
         mark_seen(&db, "a").unwrap();
         assert!(record(&db, "a", "error", json!({"status": "failed"}), 9));
     }
@@ -1310,7 +1166,6 @@ mod tests {
         queued(&db, "q1", "orch", "queued", chrono::Duration::minutes(2), now);
         let live = std::collections::HashSet::new();
         escalate_stranded(&db, &live, now).unwrap();
-        // A failed turn supersedes the unseen escalation; the input is still stranded.
         record(&db, "orch", "turn.completed", json!({"status": "failed"}), 4);
         assert!(escalate_stranded(&db, &live, now).unwrap(), "the remedy must stay reachable");
         let visible: Vec<AttentionKind> = list(&db, None, None, false).unwrap().items.into_iter().map(|row| row.kind).collect();
@@ -1342,7 +1197,6 @@ mod tests {
         db.execute("UPDATE queued_session_input SET state='delivered' WHERE id='q1'", []).unwrap();
         assert!(escalate_stranded(&db, &live, now).unwrap(), "closing is a change");
         assert_eq!(escalations(&db), vec![("orch".to_owned(), "New chat · Codex stopped before it read 1 update".to_owned(), true)]);
-        // A later strand raises a new one.
         queued(&db, "q2", "orch", "queued", chrono::Duration::minutes(1), now);
         assert!(escalate_stranded(&db, &live, now).unwrap());
         assert_eq!(escalations(&db).iter().filter(|row| !row.2).count(), 1);
@@ -1382,13 +1236,11 @@ mod tests {
         let db = unread_store();
         record(&db, "chat", "turn.completed", json!({"status": "completed"}), 2);
         mark_seen(&db, "chat").unwrap();
-        // The newest row was answered: the older unseen one it superseded does not resurface.
         record(&db, "other", "turn.completed", json!({"status": "completed"}), 3);
         record(&db, "other", "permission.requested", json!({}), 4);
         record(&db, "other", "permission.resolved", json!({"requestEventId": 4}), 5);
         let summary = unread_summary(&db).unwrap();
         assert_eq!(summary, UnreadSummary::default());
-        // A newer row after a seen one is unread again.
         record(&db, "chat", "turn.completed", json!({"status": "failed"}), 6);
         assert_eq!(kinds(&unread_summary(&db).unwrap().by_chat), vec![("chat", AttentionKind::Failed)]);
     }
@@ -1401,7 +1253,6 @@ mod tests {
         assert_eq!(kinds(&summary.by_chat), vec![("chat", AttentionKind::NeedsYou)]);
         assert_eq!(kinds(&summary.by_session), vec![("nested", AttentionKind::NeedsYou)]);
         assert_eq!((summary.total(), summary.needs_you()), (1, 1));
-        // Opening the chat does not answer its worker's request.
         mark_seen(&db, "chat").unwrap();
         assert_eq!(unread_summary(&db).unwrap().total(), 1);
         mark_seen(&db, "nested").unwrap();
@@ -1421,7 +1272,6 @@ mod tests {
         assert_eq!(summary.by_chat["chat"], AttentionKind::NeedsYou);
         assert_eq!(summary.by_session.len(), 3);
         assert_eq!((summary.total(), summary.needs_you()), (1, 1));
-        // Order does not matter: a weaker kind arriving last does not demote it.
         raise(&db, "other", AttentionKind::Escalation);
         raise(&db, "chat", AttentionKind::Finished);
         let summary = unread_summary(&db).unwrap();
@@ -1453,13 +1303,10 @@ mod tests {
         let before = revision(&db).unwrap();
         assert_eq!(mark_unread(&db, "chat").unwrap(), 1);
         assert!(revision(&db).unwrap() > before, "clients hear about it through attention/changed");
-        // The newest row comes back, not the older failure it superseded.
         assert_eq!(kinds(&unread_summary(&db).unwrap().by_chat), vec![("chat", AttentionKind::Finished)]);
-        // Already unread: nothing to change, and the revision stays.
         let unread = revision(&db).unwrap();
         assert_eq!(mark_unread(&db, "chat").unwrap(), 0);
         assert_eq!(revision(&db).unwrap(), unread);
-        // Marking it seen again clears it, like any unread row.
         mark_seen(&db, "chat").unwrap();
         assert_eq!(unread_summary(&db).unwrap(), UnreadSummary::default());
     }
@@ -1467,15 +1314,12 @@ mod tests {
     #[test]
     fn mark_unread_leaves_answered_requests_and_quiet_sessions_alone() {
         let db = unread_store();
-        // A session with no row has nothing to mark.
         assert_eq!(mark_unread(&db, "other").unwrap(), 0);
-        // An answered request waits on nobody, even after it was seen.
         record(&db, "chat", "permission.requested", json!({}), 2);
         record(&db, "chat", "permission.resolved", json!({"requestEventId": 2}), 3);
         mark_seen(&db, "chat").unwrap();
         assert_eq!(mark_unread(&db, "chat").unwrap(), 0);
         assert_eq!(unread_summary(&db).unwrap(), UnreadSummary::default());
-        // Only the named session moves.
         raise(&db, "other", AttentionKind::Finished);
         mark_seen(&db, "other").unwrap();
         raise(&db, "worker", AttentionKind::Posted);
@@ -1502,11 +1346,9 @@ mod tests {
         queued(&db, "q1", "orch", "queued", chrono::Duration::minutes(1), now);
         let live = std::collections::HashSet::new();
         escalate_stranded(&db, &live, now).unwrap();
-        // Deliver now has claimed the row; the provider write is in flight.
         db.execute("UPDATE queued_session_input SET state='claiming' WHERE id='q1'", []).unwrap();
         assert!(!escalate_stranded(&db, &live, now).unwrap(), "an in-flight delivery is not an empty queue");
         assert_eq!(escalations(&db).iter().filter(|row| !row.2).count(), 1);
-        // The write failed and release() put it back: the card is still there.
         db.execute("UPDATE queued_session_input SET state='queued' WHERE id='q1'", []).unwrap();
         assert!(!escalate_stranded(&db, &live, now).unwrap());
         assert_eq!(escalations(&db).len(), 1, "the same escalation, not a second one");
@@ -1563,7 +1405,6 @@ mod tests {
         assert_eq!(post(&db, "chat", "Need a decision", None, Severity::Actionable, now).unwrap(), PostOutcome::RateLimited);
         assert_eq!(revision(&db).unwrap(), before, "a refused post writes nothing");
         assert!(matches!(post(&db, "other", "Elsewhere", None, Severity::Actionable, now).unwrap(), PostOutcome::Shown(_)), "the limit is per chat");
-        // Once the window has passed, the chat may post again.
         assert!(matches!(post(&db, "chat", "Later", None, Severity::Actionable, now + POST_WINDOW + chrono::Duration::seconds(1)).unwrap(), PostOutcome::Shown(_)));
     }
 

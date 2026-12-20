@@ -59,7 +59,6 @@ function decodeDurable(entry: SessionEntry): TranscriptEvent {
   return event!;
 }
 
-/** The host turn path's payload. */
 function hostPayload(status: string, overrides: Record<string, unknown> = {}) {
   return {
     itemId: "auto-run:run-1",
@@ -180,8 +179,6 @@ describe("auto.run_completed codec", () => {
     expect(event).toMatchObject({ text: "boom", error: "boom" });
   });
 
-  // An unknown status did not provably succeed, so it reads as a failed run
-  // rather than disappearing or crashing the transcript.
   it("reads an unknown or missing status as failed", () => {
     for (const raw of [live("auto.run_completed", { status: "exploded" }), live("auto.run_completed", { status: null, data: { status: 42 } }), live("auto.run_completed")]) {
       const event = decodeLive(raw);
@@ -340,8 +337,6 @@ describe("auto.run_completed reducer", () => {
     expect(items.some(item => "outcome" in item.data)).toBe(false);
   });
 });
-
-/* ── Randomized payloads ─────────────────────────────────────────────── */
 
 function mulberry32(seed: number) {
   let state = seed >>> 0;

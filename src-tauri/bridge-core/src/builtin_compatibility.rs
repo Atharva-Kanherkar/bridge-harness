@@ -1,9 +1,3 @@
-//! Stable compatibility metadata for Bridge's built-in agent integrations.
-//!
-//! This is deliberately independent of local installation state. The managed
-//! payload work can change where a runtime is found, but it must not silently
-//! change the transport, credential boundary, or normalized Bridge surface.
-
 use crate::model::SandboxMode;
 use serde::Serialize;
 
@@ -21,11 +15,6 @@ pub enum NativeResumeContract {
     WhenRuntimeAvailable,
     WhenProtocolAdvertises,
     WhenCatalogDiscovered,
-    /// Offered only where the agent advertised `session/resume` at the
-    /// handshake. Distinct from `when_protocol_advertises`, which is Codex's
-    /// runtime feature list: this is a capability the agent states per build,
-    /// and an agent that advertises history replay without it gets a
-    /// checkpoint handoff rather than a resume Bridge cannot perform.
     WhenSessionAdvertises,
 }
 
@@ -86,18 +75,12 @@ const CLAUDE_CAPABILITIES: &[&str] = &[
     "reasoning",
     "tools",
     "commands",
-    // Claude's adapter normalizes Edit/Write/MultiEdit/NotebookEdit into
-    // file_change.* events (synthesizing a unified diff), so it advertises the
-    // same file_changes surface as Codex/OpenCode rather than flat tool rows.
     "file_changes",
     "approvals",
     "usage",
     "interrupt",
     "briefings",
-    // The sidecar drives one streaming-input query. Codex uses turn/steer;
-    // OpenCode needs interrupt-and-continue rather than a competing turn.
     "steering",
-    // A hidden PR reviewer runs inside the offline read-only sandbox.
     "reviews",
 ];
 
@@ -106,11 +89,6 @@ const OPENCODE_CAPABILITIES: &[&str] = &[
     "file_changes", "approvals", "usage", "history", "interrupt", "briefings", "reviews",
 ];
 
-/// Cursor is reached through the shared ACP client, so its surface is whatever
-/// that client normalizes. `interrupt` is here because a cancel is a real
-/// protocol notification the runtime sends. Image delivery is negotiated per
-/// session through promptCapabilities.image, rather than assumed from the id.
-/// The adapter descriptor reads this list rather than restating it.
 pub(crate) const CURSOR_CAPABILITIES: &[&str] = &[
     "messages",
     "streaming",
@@ -125,12 +103,6 @@ pub(crate) const CURSOR_CAPABILITIES: &[&str] = &[
     "interrupt",
 ];
 
-/// What an ACP adapter's descriptor (Cursor, Grok, a registry agent)
-/// advertises: [`CURSOR_CAPABILITIES`], plus `reviews` where Bridge can run
-/// an ACP agent inside the offline sandbox a PR reviewer needs
-/// (`worker_sandbox::ACP_READ_ONLY_SUPPORTED`, macOS). The platform part stays
-/// out of the contract, so the compatibility report reads the same on every
-/// platform.
 pub(crate) fn acp_descriptor_capabilities() -> Vec<String> {
     CURSOR_CAPABILITIES
         .iter()
@@ -315,9 +287,6 @@ mod builtin_compatibility_tests {
                     .get("output_tokens")
                     .or_else(|| usage.get("outputTokens"))
                     .and_then(Value::as_u64),
-                // Adapters do not share one spelling for a cache read:
-                // OpenCode says `cached_input_tokens`, Codex is normalized to
-                // the ledger's own `cache_read_tokens`.
                 cached_input_tokens: usage
                     .get("cached_input_tokens")
                     .or_else(|| usage.get("cachedInputTokens"))

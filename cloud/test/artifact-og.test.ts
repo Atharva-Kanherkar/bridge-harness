@@ -1,9 +1,3 @@
-/**
- * A10 part 3: a public link's preview image. Only someone who may share the
- * page sets it, only while the public link is on, and only as a real PNG of
- * at most 500 KB that hashes to its path; a replaced or deleted image is
- * queued for deletion.
- */
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { sha256Hex } from "../src/bytes";
@@ -95,7 +89,6 @@ describe("PUT /v1/artifacts/:id/og/:sha256", () => {
     expect(stored?.httpMetadata?.contentType).toBe("image/png");
     expect(stored?.size).toBe(500 * 1024);
 
-    // The same image again changes nothing; a new one queues the old.
     expect((await putOg(owner, id, png(5, 500 * 1024))).status).toBe(200);
     expect(await queued(id)).toEqual([]);
     const second = await putOg(owner, id, png(6));
@@ -103,7 +96,6 @@ describe("PUT /v1/artifacts/:id/og/:sha256", () => {
     expect(await ogHash(id)).toBe(second.hash);
     expect(await queued(id)).toEqual([`artifacts/${id}/og/${first.hash}.png`]);
 
-    // Deleting the artifact queues the current image too.
     expect((await send(owner, `/v1/artifacts/${id}`, "DELETE")).status).toBe(200);
     expect((await queued(id)).toSorted()).toEqual([`artifacts/${id}/og/${first.hash}.png`, `artifacts/${id}/og/${second.hash}.png`].toSorted());
   });
@@ -120,7 +112,6 @@ describe("PUT /v1/artifacts/:id/og/:sha256", () => {
     expect([403, 404]).toContain(editor.status);
     expect(await ogHash(id)).toBeNull();
 
-    // Org policy gates it like a link reset.
     expect((await send(org.owner, `/v1/organizations/${org.id}/policy`, "PATCH", { artifact_audiences: ["people", "team", "organization"] })).status).toBe(200);
     const noLinks = await putOg(org.teamAdmin, id, png(9));
     expect(noLinks.status).toBe(403);
@@ -153,8 +144,6 @@ describe("PUT /v1/artifacts/:id/og/:sha256", () => {
     });
     const ogKey = (hash: string) => `artifacts/${id}/og/${hash}.png`;
 
-    // A second upload commits while the first is between R2 and D1: both
-    // read the same row, and the loser is still queued.
     const raced: { status: number; hash: string }[] = [];
     during = async () => {
       raced.push(await putOg(owner, id, png(22)));
@@ -165,7 +154,6 @@ describe("PUT /v1/artifacts/:id/og/:sha256", () => {
     expect(await ogHash(id)).toBe(winner.hash);
     expect((await queued(id)).toSorted()).toEqual([ogKey(base.hash), ogKey(raced[0]?.hash ?? "")].toSorted());
 
-    // A commit that fails (the link was reset meanwhile) queues the bytes it wrote.
     during = async () => {
       expect((await send(owner, `/v1/artifacts/${id}/link:reset`, "POST")).status).toBe(200);
     };
@@ -175,7 +163,6 @@ describe("PUT /v1/artifacts/:id/og/:sha256", () => {
     expect(await queued(id)).toContain(ogKey(failed.hash));
     expect(await queued(id)).not.toContain(ogKey(winner.hash));
 
-    // A failed upload of the image that became live meanwhile leaves it unqueued.
     during = async () => {
       expect((await putOg(owner, id, png(24))).status).toBe(200);
       expect((await send(owner, `/v1/artifacts/${id}/link:reset`, "POST")).status).toBe(200);
@@ -191,7 +178,6 @@ describe("PUT /v1/artifacts/:id/og/:sha256", () => {
     const id = await artifactFor(owner);
     expect((await send(owner, `/v1/artifacts/${id}`, "PATCH", { public_link_role: "viewer" })).status).toBe(200);
     const late = "b".repeat(64);
-    // Land the image between the delete's read and its batch.
     const session = env.DB.withSession("first-primary");
     const batch = session.batch.bind(session);
     let armed = true;

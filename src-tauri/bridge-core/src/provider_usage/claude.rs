@@ -55,8 +55,6 @@ fn decode_credentials(content: &str, now_ms: i64) -> Result<(String, Option<Stri
 
 fn subscription_plan(oauth: &Value) -> Option<String> {
     let subscription = public_text(&oauth["subscriptionType"])?;
-    // CodexBar's ClaudePlan keeps Max's allowance multiplier separate from
-    // utilization. Do not collapse Max 5x and Max 20x into the same plan label.
     let label = match subscription.to_ascii_lowercase().as_str() {
         "max" => "Max",
         "pro" => "Pro",
@@ -98,7 +96,6 @@ fn read_with_credentials(token: String, plan: Option<String>, interactive: bool)
     )?;
     let mut parsed = parse(&usage, chrono::Utc::now().timestamp())?;
     parsed.plan = plan;
-    // Profile is optional. Never infer identity from a previously cached account.
     if let Ok(profile) = http::json(
         http::secret(
             client.get("https://api.anthropic.com/api/oauth/profile"),
@@ -148,9 +145,6 @@ where
     if explicit {
         return direct();
     }
-    // Claude owns default-profile credentials and renewal. Never inspect its
-    // Keychain as a compatibility fallback: background collection must not
-    // prompt, and an old credential must not substitute for the active login.
     sdk()
 }
 
@@ -160,8 +154,6 @@ fn read_explicit_credentials(interactive: bool) -> Result<AccountUsage, String> 
 }
 
 pub(super) fn read_interactive(core: &crate::BridgeCore) -> Result<AccountUsage, String> {
-    // Explicit credentials identify an account chosen by the caller. Never
-    // replace that identity with whichever account the global CLI is using.
     if explicit_credentials() {
         return read_explicit_credentials(true);
     }
@@ -169,8 +161,6 @@ pub(super) fn read_interactive(core: &crate::BridgeCore) -> Result<AccountUsage,
         || super::claude_sdk::read(core),
         || super::claude_cli::read(core),
     )?;
-    // A default-profile credential file is optional. It is only consulted on
-    // a user refresh, and must prove the same account as the SDK/CLI reading.
     if let (Some(account), Ok((token, _))) = (usage.account.as_deref(), legacy_file_credentials()) {
         if let Some((credits, scope)) = read_reset_status(&token, Some(account)) {
             usage.reset_credits = Some(credits);
@@ -291,8 +281,6 @@ pub(super) fn claim(
 ) -> Result<bridge_protocol::messages::RedeemProviderUsageResetResult, String> {
     use bridge_protocol::messages::RedeemProviderUsageResetResult;
     let (token, _) = credentials()?;
-    // Re-read the active profile immediately before the write. A stale cached
-    // account or a changed organization must never spend a different grant.
     let (current, org) = read_reset_status(&token, Some(expected_account))
         .ok_or("Claude account or reset program changed. Refresh usage before redeeming.")?;
     if org != expected_org { return Err("Claude organization changed. Refresh usage before redeeming.".into()); }
@@ -380,8 +368,6 @@ pub(super) fn parse(value: &Value, now: i64) -> Result<AccountUsage, String> {
     if let Some(limits) = value["limits"].as_array() {
         let mut seen = std::collections::HashSet::new();
         for limit in limits.iter().take(32) {
-            // CodexBar's ClaudeScopedWeeklyLimitMapper (928166f) deliberately
-            // keeps is_active:false: enforceable Fable limits report that value.
             if limit["group"].as_str() != Some("weekly")
                 || limit["kind"].as_str() != Some("weekly_scoped")
             {

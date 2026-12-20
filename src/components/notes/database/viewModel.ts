@@ -1,13 +1,8 @@
-// What a view's filter, sorts and grouping can say, as #888's planner reads
-// them: the ops each property takes, a fresh condition per property, and
-// path edits on the filter tree (one group deep, at most 20 conditions).
-
 import type { NoteDatabase, NoteProperty } from "../../../types";
 import { TYPE_LABELS } from "./formatValue";
 
 export interface Condition { property: string; op: string; value?: unknown }
 export interface Group { join: "and" | "or"; items: (Condition | Group)[] }
-/** `[]` is the top group, `[i]` an item in it, `[i, j]` an item in the group at `i`. */
 export type Path = number[];
 
 export const MAX_CONDITIONS = 20;
@@ -15,12 +10,10 @@ export const KIND_OPTIONS = ["note", "idea", "task", "question", "database"];
 export const STATE_OPTIONS = ["inbox", "open", "doing", "done", "archived"];
 export const WITHIN = [["pastWeek", "the past week"], ["nextWeek", "the next week"], ["thisWeek", "this week"], ["thisMonth", "this month"], ["pastMonth", "the past month"], ["nextMonth", "the next month"]] as const;
 
-/** A property a view can name: a schema property or a page field. */
 export interface FieldColumn { id: string; name: string; type: string; property?: NoteProperty }
 
 const SYSTEM_FIELDS: [string, string][] = [["title", "Title"], ["kind", "Type"], ["state", "State"], ["tags", "Tags"], ["project", "Project"], ["chats", "Chats"], ["parent", "Parent"], ["created", "Created"], ["updated", "Updated"], ["createdBy", "Created by"]];
 
-/** Every property a filter can name: the schema's, then the page fields. */
 export function filterColumns(database: NoteDatabase): FieldColumn[] {
   const schema = [...database.properties].sort((a, b) => a.order - b.order).map(property => ({ id: property.id, name: property.name, type: property.type, property }));
   return [...schema, ...SYSTEM_FIELDS.map(([id, name]) => ({ id, name, type: id }))];
@@ -47,7 +40,6 @@ const OPS: Record<string, string[]> = {
 
 export const familyOf = (type: string) => FAMILY[type] ?? "text";
 
-/** The ops a property takes, as the planner does. */
 export function opsFor(column: Pick<FieldColumn, "type">): string[] {
   const ops = OPS[familyOf(column.type)];
   return column.type === "status" ? [...ops, "inGroup"] : ops;
@@ -64,7 +56,6 @@ export const OP_LABELS: Record<string, string> = {
 export const needsValue = (op: string) => op !== "isEmpty" && op !== "isNotEmpty";
 const LIST_OPS = new Set(["isAnyOf", "isNoneOf", "containsAny"]);
 
-/** The choices a choice-like column offers, as [value, label]. */
 export function choicesOf(column: FieldColumn, workspaces: { id: string; title: string }[] = []): [string, string][] {
   if (column.property?.options) return column.property.options.map(option => [option.id, option.name]);
   if (column.type === "kind") return KIND_OPTIONS.map(kind => [kind, kind[0].toUpperCase() + kind.slice(1)]);
@@ -73,7 +64,6 @@ export function choicesOf(column: FieldColumn, workspaces: { id: string; title: 
   return [];
 }
 
-/** An empty value of the shape `op` takes on `column`. */
 export function emptyValue(column: FieldColumn, op: string, workspaces: { id: string; title: string }[] = []): unknown {
   if (!needsValue(op)) return undefined;
   if (op === "within") return "pastWeek";
@@ -87,14 +77,12 @@ export function emptyValue(column: FieldColumn, op: string, workspaces: { id: st
   return "";
 }
 
-/** A fresh condition on `column`: its first op, with an empty value. */
 export function defaultCondition(column: FieldColumn, workspaces: { id: string; title: string }[] = []): Condition {
   const op = opsFor(column)[0];
   const value = emptyValue(column, op, workspaces);
   return value === undefined ? { property: column.id, op } : { property: column.id, op, value };
 }
 
-/** The condition with `op`, keeping a value that still fits. */
 export function retarget(condition: Condition, column: FieldColumn, op: string, workspaces: { id: string; title: string }[] = []): Condition {
   if (!needsValue(op)) return { property: condition.property, op };
   const before = condition.value;
@@ -108,7 +96,6 @@ export function retarget(condition: Condition, column: FieldColumn, op: string, 
 
 export const isGroup = (item: Condition | Group): item is Group => "items" in item;
 
-/** #888's JSON as a tree to edit; a bare condition or nothing is an `and` group. */
 export function readFilter(filter: unknown): Group {
   const read = (node: unknown): Condition | Group | null => {
     if (!node || typeof node !== "object" || Array.isArray(node)) return null;
@@ -124,7 +111,6 @@ export function readFilter(filter: unknown): Group {
   return isGroup(top) ? top : { join: "and", items: [top] };
 }
 
-/** The tree as #888's JSON; an empty tree is no filter. */
 export function writeFilter(group: Group): unknown {
   const write = (item: Condition | Group): unknown => isGroup(item) ? { [item.join]: item.items.map(write) } : item;
   return group.items.length ? write(group) : null;
@@ -137,13 +123,11 @@ export const canAdd = (group: Group) => countConditions(group) < MAX_CONDITIONS;
 
 const groupAt = (top: Group, path: Path): Group => path.length ? top.items[path[0]] as Group : top;
 
-/** Add a condition to the top group (`[]`) or the group at `[i]`. */
 export function addCondition(top: Group, path: Path, condition: Condition): Group {
   if (!canAdd(top)) return top;
   return update(top, path, group => ({ ...group, items: [...group.items, condition] }));
 }
 
-/** Add a group holding `condition` to the top group; groups nest one deep. */
 export function addGroup(top: Group, condition: Condition): Group {
   if (!canAdd(top)) return top;
   return { ...top, items: [...top.items, { join: top.join === "and" ? "or" : "and", items: [condition] }] };
@@ -155,7 +139,6 @@ export function setCondition(top: Group, path: Path, condition: Condition): Grou
   return update(top, parent, group => ({ ...group, items: group.items.map((item, at) => at === index ? condition : item) }));
 }
 
-/** Remove the item at `path`; a nested group left empty goes too. */
 export function removeAt(top: Group, path: Path): Group {
   const parent = path.slice(0, -1);
   const index = path[path.length - 1];
@@ -174,14 +157,12 @@ function update(top: Group, path: Path, change: (group: Group) => Group): Group 
   return { ...top, items: top.items.map((item, at) => at === path[0] ? change(target) : item) };
 }
 
-/** Whether a condition is complete enough to send: a number must be finite. */
 export function isComplete(condition: Condition, column: FieldColumn | undefined): boolean {
   if (!column || !needsValue(condition.op)) return !!column;
   if (familyOf(column.type) === "number") return typeof condition.value === "number" && Number.isFinite(condition.value);
   return condition.value !== undefined;
 }
 
-/** The tree with incomplete conditions left out, for sending. */
 export function completeOnly(top: Group, columns: FieldColumn[]): Group {
   const byId = new Map(columns.map(column => [column.id, column]));
   const keep = (group: Group): Group => ({

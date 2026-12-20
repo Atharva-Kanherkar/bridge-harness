@@ -47,7 +47,6 @@ test("a read-only worker cannot start a Claude subagent", async () => {
     const options = readOnlyOptions({ networkAllowed, mcpServers: { notion: {} } });
     assert.ok(!options.tools.includes("Agent"), `networkAllowed=${networkAllowed}`);
     assert.ok(!options.tools.includes("Task"), `networkAllowed=${networkAllowed}`);
-    // The hook that Bridge hands to the SDK, and one made on its own.
     const hooks = [options.hooks.PreToolUse[0].hooks[0], makeReadOnlyHook({ networkAllowed, mcpServers: { notion: {} } })];
     for (const hook of hooks) {
       for (const tool_name of ["Agent", "Task"]) {

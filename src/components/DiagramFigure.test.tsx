@@ -68,12 +68,6 @@ describe("layoutDiagram", () => {
   });
 
   it("drops labels below the line when a horizontal edge would strike through them", () => {
-    // The exact shape two live tests produced: a horizontal client→server→db
-    // chain. A right-side label sits at the node's own y — the same y the
-    // connecting edge runs along — so wider columns alone still rendered the
-    // text struck through by the edge. Any label a same-row edge crosses
-    // must drop below the line; the last node has no edge to its right, so
-    // its label stays put (it was the only legible one in the live test).
     const spec: DiagramSpec = {
       nodes: [
         { id: "client", row: 0, col: 0, label: "Client (UI)" },
@@ -91,10 +85,7 @@ describe("layoutDiagram", () => {
     expect(labelSides.client).toBe("below");
     expect(labelSides.server).toBe("below");
     expect(labelSides.db).toBe("right");
-    // Column pitch grew past the 66px floor so the below-labels clear each other.
     expect(positions.server.x - positions.client.x).toBeGreaterThan(66);
-    // The leftmost below-label is centered on its node, so the left margin
-    // grew to keep it inside the viewBox instead of clipping ("bandoned"-style).
     expect(positions.client.x).toBeGreaterThan(20);
   });
 
@@ -187,9 +178,6 @@ describe("DiagramFigure rendering", () => {
   });
 
   it("displays larger than native scale so labels read at prose size", () => {
-    // The viewBox stays at native geometry; the width/height attributes
-    // scale the rendered size up so the 11px labels land near the chat's
-    // 15px prose instead of reading like fine print.
     const { width, height } = layoutDiagram(BASIC);
     const html = renderToStaticMarkup(<DiagramFigure spec={BASIC} />);
     expect(html).toContain(`width="${width * 1.35}"`);

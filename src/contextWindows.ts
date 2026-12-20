@@ -7,7 +7,6 @@ import type { ContextWindowReading, ContextWindowSegment, ContextWindowsResult }
 
 export type ContextTone = ContextPressure["level"];
 
-/** The ring's tone, from the same thresholds the pressure card explains. */
 export function contextTone(percent: number | null | undefined): ContextTone {
   return contextPressure(percent ?? undefined).level;
 }
@@ -21,16 +20,11 @@ export const TONE_TEXT: Record<ContextTone, string> = {
 };
 
 export interface WindowComposition {
-  /** Segments that occupy the window, largest first. */
   used: ContextWindowSegment[];
-  /** Occupied tokens the harness did not attribute to any segment. */
   unattributed: number;
-  /** Headroom: the window minus what is occupied. */
   free: number;
 }
 
-/** Split a reading into drawable parts without inventing any: segments only
- *  where the harness named them, the rest of the occupied space hatched. */
 export function windowComposition(reading: ContextWindowReading): WindowComposition {
   const used = reading.segments.filter(segment => segment.kind === "used" && segment.tokens > 0);
   const attributed = used.reduce((sum, segment) => sum + segment.tokens, 0);
@@ -61,15 +55,9 @@ type TimerHandle = ReturnType<typeof setTimeout>;
 
 export interface ContextWindowsState {
   result: ContextWindowsResult | null;
-  /** Polling gave up: the daemon lacks the method or kept failing. */
   unavailable: boolean;
 }
 
-/**
- * Serial polling for one chat's windows while the pane is visible, plus an
- * immediate refetch whenever `refreshKey` changes (the chat's context percent
- * moved). Switching chats discards the previous chat's result first.
- */
 export function useContextWindows(
   sessionId: string | null | undefined,
   enabled: boolean,

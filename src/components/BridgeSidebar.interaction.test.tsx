@@ -9,9 +9,6 @@ import { BridgeSidebar, type BridgeSidebarProps } from "./BridgeSidebar";
 import { CHAT_VIEW_KEY, importedSubagents } from "./sidebarChats";
 import { SIDEBAR_CHAT_DRAG } from "./missionControl/drag";
 
-// The static suite covers what the rail renders. This one covers what it does:
-// folding a group and following the chat that just opened.
-
 const session = (id: string, overrides: Partial<Session> = {}): Session => ({
   id,
   workspaceId: null,
@@ -61,7 +58,6 @@ function mount(overrides: Partial<BridgeSidebarProps> = {}) {
 const text = () => container.textContent ?? "";
 const groupHeader = (label: string) =>
   [...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.getAttribute("aria-expanded") !== null && button.textContent?.includes(label))!;
-/** The hint a control shows on keyboard focus. */
 const hint = (element: HTMLElement) => {
   act(() => element.focus());
   const shown = document.querySelector('[data-slot="tooltip-popup"]')?.textContent ?? "";
@@ -76,8 +72,6 @@ const click = (element: Element) => {
 
 beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  // This jsdom instance has no storage of its own, and the rail reads persisted
-  // width/collapse/view during render.
   const store = new Map<string, string>();
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
@@ -132,7 +126,6 @@ describe("BridgeSidebar group folding", () => {
     click(header);
     expect(groupHeader("Today").getAttribute("aria-expanded")).toBe("false");
     expect(text()).not.toContain("Japan relocation");
-    // The header survives, so there is something to unfold from.
     expect(text()).toContain("Today");
 
     click(groupHeader("Today"));
@@ -154,7 +147,6 @@ describe("BridgeSidebar group folding", () => {
 describe("BridgeSidebar group cap", () => {
   const PROJECT_VIEW = JSON.stringify({ status: "all", agent: "all", groupBy: "project", sortBy: "recency" });
   const second = { id: "ws-2", title: "landing", branch: "main", status: "ready", dirtyFiles: 0 } as Workspace;
-  // Oldest first, so "<prefix> 0" is the row the cap hides.
   const chatsIn = (workspaceId: string, prefix: string, count: number) => Array.from({ length: count }, (_, index) =>
     session(`${workspaceId}-${index}`, { title: `${prefix} ${index}`, workspaceId, startedAt: new Date(Date.UTC(2026, 9, 1, index)).toISOString() }));
   const capButton = (label: RegExp) =>
@@ -242,8 +234,6 @@ describe("BridgeSidebar apps", () => {
     expect(onOpenApp).toHaveBeenCalledWith("notes");
   });
 
-  // The marks are the same beside an app screen and a chat; only the row's
-  // corners follow the screen's look.
   it("draws the app glyphs and 4px rows beside an app screen", () => {
     mount({ appChrome: true, pinnedApps: [{ app: builtinEntry(appById("workflows")) }, { app: builtinEntry(appById("usage")) }], selection: { kind: "app", app: "workflows" } });
     const apps = container.querySelector('button[aria-label="Apps"]')!;
@@ -282,7 +272,6 @@ describe("BridgeSidebar action rows", () => {
     expect(onOpenSession).not.toHaveBeenCalled();
   });
   it("opens a chat through the newest handler after the sidebar re-renders", () => {
-    // Rows are memoized on stable actions; the actions must still reach today's handler.
     const first = vi.fn();
     const latest = vi.fn();
     mount({ onOpenSession: first });
@@ -317,7 +306,6 @@ describe("BridgeSidebar action rows", () => {
     click(container.querySelector('button[aria-label="Search"]')!);
     const input = container.querySelector<HTMLInputElement>('input[aria-label="Filter chats and projects"]')!;
     expect(input).toBeTruthy();
-    // The input takes the wide slot, with compose still available beside it.
     expect(container.querySelector('button[aria-label="Search"]')).toBeNull();
     act(() => {
       input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -338,8 +326,6 @@ describe("BridgeSidebar action rows", () => {
     mount({ onOpenNewChat });
     click(container.querySelector('button[aria-label="Search"]')!);
     const compose = container.querySelector<HTMLButtonElement>('button[aria-label="New Chat"]')!;
-    // A mouse click focuses the button before mouseup. Closing the input on
-    // that blur would move compose away from the pointer and lose the click.
     act(() => compose.focus());
     expect(container.querySelector('input[aria-label="Filter chats and projects"]')).not.toBeNull();
     click(compose);
@@ -375,7 +361,6 @@ describe("BridgeSidebar collapse", () => {
     mount({ collapsed: true, onCollapsedChange: noop });
     const aside = container.querySelector("aside")!;
     expect(aside.style.getPropertyValue("--sidebar-w")).toBe("0px");
-    // `inert` is what makes it unreachable: no click, no focus, no screen reader.
     expect(aside.hasAttribute("inert")).toBe(true);
     expect(aside.getAttribute("aria-hidden")).toBe("true");
     expect(aside.className).not.toContain("border-r");
@@ -417,7 +402,6 @@ describe("mobile drawer scrim", () => {
     expect(scrim()).not.toBeNull();
 
     mount({ mobileOpen: false });
-    // Still mounted: AnimatePresence is holding it for its fade.
     expect(scrim()).not.toBeNull();
 
     await act(async () => {
@@ -455,7 +439,6 @@ describe("BridgeSidebar pinned Notes", () => {
     mount({ pinnedApps: [{ app: builtinEntry(appById("notes")) }, { app: builtinEntry(appById("pulls")) }], onOpenApp, onUnpinApp });
     expect(container.querySelector("button[aria-label='Unpin Apps']")).toBeNull();
     const unpin = container.querySelector<HTMLButtonElement>("button[aria-label='Unpin Pulls']")!;
-    // A sibling of the row button, never nested inside it.
     expect(unpin.closest("button[aria-label='Pulls']")).toBeNull();
     click(unpin);
     expect(onUnpinApp).toHaveBeenCalledWith("pulls");
@@ -516,7 +499,6 @@ describe("imported subagents in the rail", () => {
   });
 });
 
-
 describe("sidebar trail button", () => {
   const trail = {
     id: "trail-1", title: "Archive a chat", state: "needsYou", stage: 3, harnesses: [{ harness: "codex", chats: 1 }],
@@ -529,9 +511,7 @@ describe("sidebar trail button", () => {
     const buttons = [...container.querySelectorAll<HTMLButtonElement>("[data-sidebar-trail]")];
     expect(buttons).toHaveLength(1);
     expect(buttons[0].getAttribute("aria-label")).toBe("Trail: Archive a chat");
-    // It belongs to the "Japan relocation" row, not the other chat.
     expect(buttons[0].closest(".group\\/row")?.textContent).toContain("Japan relocation");
-    // Hidden at rest; the row's hover, focus inside it or an open card reveals it.
     expect(buttons[0].className).toContain("hidden");
     for (const reveal of ["group-hover/row:grid", "group-focus-within/row:grid", "data-popup-open:grid"]) expect(buttons[0].className).toContain(reveal);
   });

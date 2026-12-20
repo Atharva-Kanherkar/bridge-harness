@@ -7,18 +7,6 @@ import { REVEAL_MS } from "./smoothText";
 import { asWireKind } from "../transcript/wire";
 import type { AgentEvent, Session, SessionEntry } from "../types";
 
-/**
- * What a live frame costs a long chat.
- *
- * A streaming reply lands twenty times a second, and each frame hands the
- * transcript fresh row wrappers, a fresh fan-out context and a new clock. The
- * row contents were already memoized (see AgentConversation.memo.test.tsx),
- * but every row's animated wrapper still re-rendered: hundreds of framer
- * components per token in a long chat, which is what kept the composer
- * waiting. A row's wrapper is the `motion.div` carrying `data-entry-id`, so
- * the test counts those renders.
- */
-
 const renders = vi.hoisted(() => ({ historyRows: 0 }));
 
 vi.mock("framer-motion", async importOriginal => {
@@ -49,7 +37,6 @@ const delta = (id: number, text: string): AgentEvent => ({
   data: {}, providerMeta: {}, createdAt: "now",
 });
 
-// Run idle hydration slices by hand, so the whole history is mounted before counting.
 const pendingIdle = new Map<number, () => void>();
 let nextIdleId = 1;
 
@@ -107,8 +94,6 @@ describe("a live frame in a long chat", () => {
     expect(reply).not.toBeNull();
     draw([delta(1, "Reading "), delta(2, "the store.")]);
     draw([delta(1, "Reading "), delta(2, "the store."), delta(3, " Then the callers.")]);
-    // Because the streaming row stays mounted across deltas instead of
-    // remounting, `useSmoothText` drains the newly appended text over REVEAL_MS.
     for (let elapsed = 0; elapsed <= REVEAL_MS + 16; elapsed += 16) {
       await act(async () => { vi.advanceTimersByTime(16); });
     }

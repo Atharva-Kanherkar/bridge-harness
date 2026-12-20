@@ -13,10 +13,6 @@ export interface WorkspaceLike {
   projectName?: string | null;
 }
 
-/**
- * Prefers the Bridge repository workspace (`bridge-harness`) when discussing a
- * Bridge UI/UX capture, falling back to the active workspace or first available.
- */
 export function findBridgeWorkspace(
   workspaces: WorkspaceLike[],
   fallbackWorkspaceId?: string | null,
@@ -34,11 +30,6 @@ export function findBridgeWorkspace(
   return workspaces[0] ?? null;
 }
 
-/**
- * Resolves the single worktree used by all Dev Capture discussions and GitHub
- * filings: honors the user's explicit bug-panel pick first, falling back to
- * `findBridgeWorkspace` when unset or no longer present.
- */
 export function resolveDevCaptureWorkspace(
   workspaces: WorkspaceLike[],
   pinnedWorkspaceId?: string | null,
@@ -51,11 +42,6 @@ export function resolveDevCaptureWorkspace(
   return findBridgeWorkspace(workspaces, fallbackWorkspaceId);
 }
 
-/**
- * Returns all chat session IDs linked to a capture, deduped with the most
- * recently used session first. Compatible with older records that only stored
- * `sessionId`.
- */
 export function getRecordSessionIds(record: Pick<DevCaptureRecord, "sessionId" | "sessionIds">): string[] {
   const ordered: string[] = [];
   const push = (raw?: string | null) => {
@@ -68,10 +54,6 @@ export function getRecordSessionIds(record: Pick<DevCaptureRecord, "sessionId" |
   return ordered;
 }
 
-/**
- * Orders candidate existing sessions for linking/attaching to a bug capture:
- * sessions in the pinned worktree and currently running chats come first.
- */
 export function rankSessionsForCapture(
   sessions: readonly DevCaptureSessionSummary[],
   pinnedWorkspaceId: string | null,
@@ -163,10 +145,6 @@ function formatContextLines(record: DevCaptureRecord): string[] {
   return lines;
 }
 
-/**
- * Formats an opening discussion message for a Bridge chat so the agent
- * investigates the screenshot or recording and discusses root cause before editing or filing.
- */
 export function buildDiscussPrompt(record: DevCaptureRecord): string {
   const video = isVideoCapture(record);
   const note = record.note.trim()
@@ -187,10 +165,6 @@ export function buildDiscussPrompt(record: DevCaptureRecord): string {
   ].join("\n");
 }
 
-/**
- * Generates a Bridge-compliant two-audience GitHub issue body (`## For humans`
- * and `## For agents`, each >= 40 chars) ready to edit after discussion.
- */
 export function buildGithubIssueDraft(record: DevCaptureRecord, parentIssue?: string | null): {
   title: string;
   body: string;

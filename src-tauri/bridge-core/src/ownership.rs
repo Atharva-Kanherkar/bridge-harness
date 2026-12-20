@@ -1,18 +1,3 @@
-//! The single-owner invariant for a Bridge data directory.
-//!
-//! Exactly one process may own a data directory's sessions, SQLite stores,
-//! PTYs, and provider processes at a time — a second owner would race turn
-//! commits and orphan adapters. Ownership is an advisory OS file lock on
-//! `<data_dir>/owner.lock`, so it cannot outlive its process: a `kill -9`
-//! releases it with no stale-lockfile recovery dance, and the next owner's
-//! boot-time recovery handles whatever the dead owner left behind.
-//!
-//! Both hosts acquire it before [`crate::BridgeCore::boot`]: the `bridged`
-//! daemon as [`OwnerKind::Daemon`], the Tauri shell (embedded mode, allowed
-//! during migration) as [`OwnerKind::Embedded`]. The lock file carries the
-//! owner's identity as JSON so the losing process can say *who* owns the
-//! directory instead of a bare "resource busy".
-
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -20,13 +5,10 @@ use std::path::{Path, PathBuf};
 
 pub const LOCK_FILE_NAME: &str = "owner.lock";
 
-/// Which kind of process owns the directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OwnerKind {
-    /// The `bridged` daemon.
     Daemon,
-    /// The desktop app hosting the runtime in-process.
     Embedded,
 }
 
@@ -39,7 +21,6 @@ impl OwnerKind {
     }
 }
 
-/// The identity a lock holder records for the losing process's error message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OwnerIdentity {
@@ -49,11 +30,8 @@ pub struct OwnerIdentity {
     pub started_at: String,
 }
 
-/// Why the lease could not be acquired.
 #[derive(Debug)]
 pub enum OwnershipError {
-    /// Another live process holds the lock. Identity is `None` when the
-    /// holder's metadata could not be read (mid-write or a foreign locker).
     Held {
         data_dir: PathBuf,
         holder: Option<OwnerIdentity>,
@@ -97,8 +75,6 @@ impl From<std::io::Error> for OwnershipError {
     }
 }
 
-/// An exclusive lease on a data directory, held for the life of the value.
-/// Dropping it (or dying with it) releases the OS lock.
 #[derive(Debug)]
 pub struct DataDirLease {
     file: File,
@@ -107,13 +83,6 @@ pub struct DataDirLease {
 }
 
 impl DataDirLease {
-    /// Acquire the exclusive lease, creating the data directory if needed.
-    /// Fails fast when a live owner holds the lock — this never waits for an
-    /// identified owner to exit. The one bounded wait is for an *identityless*
-    /// hold: a lock with no readable identity is transitional (an owner
-    /// mid-first-write, or a just-dropped lease whose file handle is still
-    /// closing), so an immediate successor — a daemon restart — retries
-    /// briefly instead of failing on the release race.
     pub fn acquire(data_dir: &Path, kind: OwnerKind) -> Result<DataDirLease, OwnershipError> {
         std::fs::create_dir_all(data_dir)?;
         let lock_path = data_dir.join(LOCK_FILE_NAME);
@@ -128,8 +97,6 @@ impl DataDirLease {
             match file.try_lock() {
                 Ok(()) => break,
                 Err(std::fs::TryLockError::WouldBlock) => {
-                    // Read the holder's identity from the still-locked file:
-                    // OS file locks gate locking, not reading.
                     let mut contents = String::new();
                     file.seek(SeekFrom::Start(0))?;
                     let holder = file
@@ -169,16 +136,10 @@ impl DataDirLease {
         &self.data_dir
     }
 
-    /// The identity of whoever holds this data directory's lease, or `None`
-    /// when nothing does (no lock file, an unheld one, or an unreadable
-    /// identity). Read-only: OS file locks gate locking, not reading, so this
-    /// neither takes nor disturbs the lease. It is how a launcher finds the
-    /// pid of a daemon some earlier process spawned.
     pub fn current_holder(data_dir: &Path) -> Option<OwnerIdentity> {
         let lock_path = data_dir.join(LOCK_FILE_NAME);
         let mut file = OpenOptions::new().read(true).write(true).open(&lock_path).ok()?;
         match file.try_lock() {
-            // We could lock it, so nobody holds it. Release immediately.
             Ok(()) => {
                 let _ = file.unlock();
                 None
@@ -200,10 +161,6 @@ impl DataDirLease {
 
 impl Drop for DataDirLease {
     fn drop(&mut self) {
-        // Best-effort: blank the identity so a later reader of an *unlocked*
-        // file does not mistake stale metadata for a live owner. The lock
-        // itself is released by the OS when the file closes (or the process
-        // dies), so correctness never depends on this write.
         let _ = self.file.set_len(0);
     }
 }
@@ -224,7 +181,6 @@ mod tests {
             .expect("a held lease names its holder");
         assert_eq!(holder.pid, std::process::id());
         assert_eq!(holder.kind, OwnerKind::Daemon);
-        // The read must not have released the lock: a second acquire refuses.
         assert!(matches!(
             DataDirLease::acquire(fixture.path(), OwnerKind::Daemon),
             Err(OwnershipError::Held { .. })
@@ -270,7 +226,6 @@ mod tests {
     fn dropping_the_lease_releases_the_directory() {
         let fixture = tempfile::tempdir().unwrap();
         drop(DataDirLease::acquire(fixture.path(), OwnerKind::Daemon).unwrap());
-        // Reacquire twice to prove release is repeatable, not a one-shot.
         drop(DataDirLease::acquire(fixture.path(), OwnerKind::Embedded).unwrap());
         DataDirLease::acquire(fixture.path(), OwnerKind::Daemon).unwrap();
     }
@@ -286,13 +241,8 @@ mod tests {
 
     #[test]
     fn a_dead_owners_lock_is_reclaimed_without_recovery_steps() {
-        // Simulate kill -9: the child acquires the lease and is SIGKILLed
-        // while holding it; the OS releases the lock with the process, so the
-        // next acquire succeeds immediately.
         let fixture = tempfile::tempdir().unwrap();
         let helper_dir = fixture.path().to_path_buf();
-        // A child *process* is required — file locks are process-scoped, so a
-        // thread would share ours. Re-exec the test binary in helper mode.
         let exe = std::env::current_exe().unwrap();
         let mut child = std::process::Command::new(exe)
             .args([
@@ -305,7 +255,6 @@ mod tests {
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        // Wait until the child signals it holds the lock.
         let marker = helper_dir.join("helper-holds-lock");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while !marker.exists() {
@@ -325,8 +274,6 @@ mod tests {
             .expect("a SIGKILLed owner's lock must be reclaimable immediately");
     }
 
-    /// Not a test of its own: the re-exec target for the kill -9 test above.
-    /// Without the env marker it exits immediately.
     #[test]
     fn helper_hold_lock_forever() {
         if std::env::var_os("BRIDGE_LOCK_HELPER").is_none() {

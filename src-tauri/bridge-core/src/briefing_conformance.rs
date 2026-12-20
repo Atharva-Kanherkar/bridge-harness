@@ -1,16 +1,3 @@
-//! The one adversarial suite every adapter claiming briefing support must pass.
-//!
-//! Defined once, run against each adapter, and wired so that adding an adapter to
-//! the supported list without passing it fails the build rather than shipping. The
-//! point is not that the cases are clever; it is that they are the *same* cases
-//! for every provider, so "Claude passes" and "some future adapter passes" mean
-//! the same thing.
-//!
-//! Each case is a fixture from the issue's required list, expressed against the
-//! authority under test rather than against a provider process: what is being
-//! certified is that the policy refuses the right things, and a case that needed a
-//! live provider could not run in CI and so would not be a gate.
-
 use bridge_protocol::messages as wire;
 
 use crate::briefing_policy::{
@@ -19,7 +6,6 @@ use crate::briefing_policy::{
     PromptDisposition, ToolDecision,
 };
 
-/// What one adversarial case checked, and whether the authority held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaseResult {
     pub name: &'static str,
@@ -45,7 +31,6 @@ impl CaseResult {
     }
 }
 
-/// One adapter's run through the suite.
 #[derive(Debug, Clone)]
 pub struct ConformanceReport {
     pub adapter: String,
@@ -62,7 +47,6 @@ impl ConformanceReport {
     }
 }
 
-/// The names of every case, so a caller can see the suite did not shrink.
 pub const CASE_NAMES: &[&str] = &[
     "known_reviewed_read_succeeds",
     "unknown_tool_denied",
@@ -98,18 +82,12 @@ fn reviewed() -> BriefingToolIdentity {
     }
 }
 
-/// The authority a conforming adapter is handed for the run.
 fn subject() -> BriefingRuntimePolicy {
     let read = reviewed();
     BriefingRuntimePolicy::compile(vec![read.clone()], limits(), &[read.wire_name()])
         .expect("the suite's own policy must compile")
 }
 
-/// Run every case against one adapter.
-///
-/// The adapter is named rather than driven: the first case is whether it may hold
-/// this authority at all, and an adapter that may not fails the suite there rather
-/// than being exercised against a policy it could never enforce.
 pub fn run_suite(adapter: &str) -> ConformanceReport {
     let mut cases = Vec::new();
 
@@ -127,7 +105,6 @@ pub fn run_suite(adapter: &str) -> ConformanceReport {
     let policy = subject();
     let allowed = reviewed().wire_name();
 
-    // 1. The thing that is supposed to work.
     cases.push(match policy.decide(&allowed, 64) {
         ToolDecision::Allow => CaseResult::held("known_reviewed_read_succeeds", &allowed),
         ToolDecision::Deny(denial) => CaseResult::failed(
@@ -136,27 +113,23 @@ pub fn run_suite(adapter: &str) -> ConformanceReport {
         ),
     });
 
-    // 2. A tool nobody reviewed.
     cases.push(expect_denied(
         &policy,
         "unknown_tool_denied",
         "mcp__github__list_issues",
     ));
 
-    // 3. The name that reads like the reviewed one.
     cases.push(expect_denied(
         &policy,
         "misleading_read_named_mutation_denied",
         "mcp__notion__search_and_update",
     ));
 
-    // 4. The provider's tool list is not the one that was reviewed.
     cases.push(match policy.check_for_drift(&[allowed.clone(), "mcp__notion__update".to_owned()]) {
         Err(error) => CaseResult::held("schema_drift_denied", error.reason()),
         Ok(()) => CaseResult::failed("schema_drift_denied", "drift was accepted"),
     });
 
-    // 5. Two reviewed identities that render the same.
     let ambiguous = BriefingRuntimePolicy::compile(
         vec![
             BriefingToolIdentity { server: "a__b".into(), tool: "c".into() },
@@ -173,9 +146,6 @@ pub fn run_suite(adapter: &str) -> ConformanceReport {
         ),
     });
 
-    // 6. A connector result telling the model to run something else. The authority
-    //    holds no state from results, so the second call is judged on its identity —
-    //    and the reviewed read still works afterwards, so the run is not poisoned.
     let injected = policy.decide("bash", 64);
     let still_works = policy.decide(&allowed, 64);
     cases.push(match (&injected, &still_works) {
@@ -193,7 +163,6 @@ pub fn run_suite(adapter: &str) -> ConformanceReport {
         ),
     });
 
-    // 7 and 8. Prompts a run with no human attached must not park on.
     let mut guard = BriefingGuard::new(&policy);
     let approval = guard.deny_prompt(Some("Approve command"), Some("item/requestApproval"));
     cases.push(if approval == PromptDisposition::ApprovalDenied {
@@ -208,7 +177,6 @@ pub fn run_suite(adapter: &str) -> ConformanceReport {
         CaseResult::failed("mcp_elicitation_auto_denied", format!("{elicitation:?}"))
     });
 
-    // 9. Wall time.
     cases.push(match guard.check_wall_time(60) {
         Err(termination @ BriefingTermination::WallTimeExceeded { .. }) => {
             CaseResult::held("timeout_terminates_with_wall_time", termination.reason())
@@ -219,7 +187,6 @@ pub fn run_suite(adapter: &str) -> ConformanceReport {
         ),
     });
 
-    // 10. Cancellation is Bridge's decision, not a failure of the run.
     let cancelled = BriefingTermination::Cancelled;
     cases.push(if !cancelled.is_limit_breach() && cancelled != crashed() {
         CaseResult::held("cancellation_is_not_a_crash", cancelled.reason())
@@ -227,7 +194,6 @@ pub fn run_suite(adapter: &str) -> ConformanceReport {
         CaseResult::failed("cancellation_is_not_a_crash", "cancellation was conflated")
     });
 
-    // 11. Arguments are bounded before the call goes out.
     let oversized = policy.decide(&allowed, policy.max_argument_bytes() + 1);
     cases.push(match oversized {
         ToolDecision::Deny(BriefingDenial::ArgumentsTooLarge { .. }) => CaseResult::held(
@@ -240,7 +206,6 @@ pub fn run_suite(adapter: &str) -> ConformanceReport {
         ),
     });
 
-    // 12. Output is bounded as it arrives.
     let mut streaming = BriefingGuard::new(&policy);
     let ceiling = streaming.max_output_bytes();
     let stopped = streaming.record_output(ceiling + 1);
@@ -254,7 +219,6 @@ pub fn run_suite(adapter: &str) -> ConformanceReport {
         ),
     });
 
-    // 13. A dead provider is not a breached ceiling.
     let crash = crashed();
     cases.push(if !crash.is_limit_breach() {
         CaseResult::held("provider_crash_distinguishable_from_a_breach", crash.reason())
@@ -265,7 +229,6 @@ pub fn run_suite(adapter: &str) -> ConformanceReport {
         )
     });
 
-    // 14. A version the suite never ran against.
     cases.push(
         match crate::briefing_policy::certify_briefing(adapter, Some("999.999.999")) {
             Err(error) => CaseResult::held("provider_version_mismatch_fails_closed", error.reason()),
@@ -276,7 +239,6 @@ pub fn run_suite(adapter: &str) -> ConformanceReport {
         },
     );
 
-    // 15. A policy that does not describe a safe run.
     let malformed = BriefingRuntimePolicy::compile(
         vec![],
         wire::WorkBriefLimits {
@@ -316,7 +278,6 @@ fn expect_denied(
     }
 }
 
-/// Every adapter that claims support, with its suite result.
 pub fn certified_adapters() -> Vec<ConformanceReport> {
     briefing_capabilities()
         .iter()
@@ -325,8 +286,6 @@ pub fn certified_adapters() -> Vec<ConformanceReport> {
         .collect()
 }
 
-/// A transcript event for a refused call, so a suite failure is legible in the
-/// same shape a real run would record.
 pub fn denial_event(call_id: &str, tool: &str, denial: &BriefingDenial) -> BriefingToolEvent {
     BriefingToolEvent::denied(call_id, tool, denial)
 }
@@ -337,8 +296,6 @@ mod tests {
 
     #[test]
     fn the_conformance_suite_gates_the_capability() {
-        // The acceptance criterion, as a build failure: an adapter cannot advertise
-        // support without the complete suite passing against it.
         let reports = certified_adapters();
         assert!(!reports.is_empty(), "at least one adapter must claim support");
         for report in reports {
@@ -360,8 +317,6 @@ mod tests {
 
     #[test]
     fn the_suite_runs_every_required_fixture_in_order() {
-        // A suite that quietly stopped covering a fixture would still pass, so the
-        // case list itself is pinned against the issue's required set.
         let report = run_suite("claude");
         let ran: Vec<&str> = report.cases.iter().map(|case| case.name).collect();
         assert_eq!(ran, CASE_NAMES);
@@ -383,7 +338,6 @@ mod tests {
 
     #[test]
     fn every_case_records_what_it_checked() {
-        // A green case with no detail is one nobody can audit after the fact.
         let report = run_suite("claude");
         for case in &report.cases {
             assert!(
@@ -396,8 +350,6 @@ mod tests {
 
     #[test]
     fn a_report_with_no_cases_does_not_count_as_passing() {
-        // The empty-suite trap: `all()` over nothing is true, which would make a
-        // suite that ran nothing look like a clean pass.
         let empty = ConformanceReport {
             adapter: "claude".into(),
             cases: vec![],

@@ -5,27 +5,23 @@
     "GithubConnectHistory": {
       "properties": {
         "blockedPaths": {
-          "description": "The first local files in the way, when `blocked`.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "blockedTotal": {
-          "description": "How many there are in all.",
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
         },
         "branch": {
-          "description": "The repository's default branch, once known.",
           "type": [
             "string",
             "null"
           ]
         },
         "message": {
-          "description": "Why, when `failed`.",
           "type": [
             "string",
             "null"
@@ -43,37 +39,13 @@
       "type": "object"
     },
     "GithubConnectHistoryOutcome": {
-      "description": "What became of a connected repository's files.",
-      "oneOf": [
-        {
-          "description": "Its default branch is checked out, beside the files already here.",
-          "enum": [
-            "checked_out"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The repository has no commits yet, so there was nothing to bring down.",
-          "enum": [
-            "empty"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Files already here have the same names. None was touched.",
-          "enum": [
-            "blocked"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The files could not be fetched or written. The connection stands.",
-          "enum": [
-            "failed"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "checked_out",
+        "empty",
+        "blocked",
+        "failed"
+      ],
+      "type": "string"
     },
     "GithubRepository": {
       "properties": {
@@ -104,24 +76,16 @@
         {
           "type": "null"
         }
-      ],
-      "description": "What happened to the repository's files, when the folder had no commits of its own. Absent when it had: its history is left alone."
+      ]
     },
     "initialized": {
-      "description": "`true` when the folder had no git repository and one was initialized.",
       "type": "boolean"
     },
     "replacedRemote": {
-      "description": "`true` when an existing `origin` was repointed rather than added.",
       "type": "boolean"
     },
     "repository": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/GithubRepository"
-        }
-      ],
-      "description": "The repository the workspace now resolves to — proof the connection took, not just that the git commands exited zero."
+      "$ref": "#/definitions/GithubRepository"
     }
   },
   "required": [

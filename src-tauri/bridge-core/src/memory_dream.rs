@@ -1,29 +1,3 @@
-//! Nightly dreaming: the bounded half of consolidation, once a night, over the
-//! whole scope with the review queue in view, a report of every change and an
-//! undo for each.
-//!
-//! The cadence lives in [`crate::memory_consolidation`]; this module decides
-//! what a dream reads, what an answer may do and what lands. Like extraction,
-//! it is written against [`ConsolidationModel`] so every decision is checkable
-//! without a network, and the live binding
-//! ([`crate::memory_consolidation_live`]) only supplies the model call.
-//!
-//! The choices worth naming:
-//!
-//! * The model sees aliases (`r1`, `r2`, …), never ids, and an operation may
-//!   only name aliases from the batch it answers. A raw id, an alias from
-//!   another batch, or text inside a record that looks like one names nothing.
-//! * A merged or corrected body may only use words its sources already hold.
-//!   Rewording is the job; a fact nobody wrote down is not. Lexical, so it
-//!   is checkable and conservative: a paraphrase that reaches for a new word
-//!   is refused and the sources stay as they were.
-//! * Pins, and anything an undo brought back, accept only `keep`. A person's
-//!   own words are not the dream's to edit, and a change they already took
-//!   back is not the dream's to make again.
-//! * Every applied operation records a full snapshot of each record it
-//!   touched, before and after, so the undo is a read of the report rather
-//!   than a guess about what the model meant.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use bridge_protocol::messages::MemoryRecord;
@@ -41,20 +15,14 @@ use crate::memory_ledger;
 use crate::memory_similarity;
 use crate::BridgeError;
 
-/// How many active and waiting records one dream reads at most.
 const MAX_DREAM_RECORDS: i64 = 600;
 pub const MAX_BATCH_RECORDS: usize = 60;
 const MAX_BATCH_CHARS: usize = 16_000;
-/// Bounded turns per dream. Records past them wait for the next night.
 pub const MAX_BATCHES: usize = 6;
 const MAX_BODY_CHARS: usize = 400;
 pub const MAX_OPERATIONS_PER_BATCH: usize = 20;
 const MAX_TARGETS_PER_OPERATION: usize = 10;
-/// Applied operations per dream. A dream that wants to change more than this
-/// in one night is more likely confused than right.
 pub const MAX_APPLIED_PER_DREAM: usize = 60;
-/// Spend per dream. Checked before each batch: a batch is never started once
-/// the dream has spent this much.
 pub const SPEND_CAP_MICROUSD: i64 = 500_000;
 const MAX_REASON_CHARS: usize = 200;
 const MAX_SUBJECT_CHARS: usize = 80;
@@ -62,9 +30,6 @@ const MIN_EXPIRY_DAYS: i64 = 1;
 const MAX_EXPIRY_DAYS: i64 = 3_650;
 const PROVENANCE_PIN: &str = "user_explicit";
 const PROVENANCE_CONSOLIDATION: &str = "model_consolidation";
-/// Words a merged body may add without its sources holding them: grammar,
-/// pronouns, and the framing a memory is written in. A negation is never
-/// here, so a merge cannot flip a claim's polarity.
 const GROUNDING_EXEMPT: &[&str] = &[
     "about", "after", "all", "also", "any", "before", "both", "but", "can", "could", "do",
     "does", "each", "either", "every", "has", "have", "he", "her", "here", "his", "i", "if",
@@ -74,19 +39,15 @@ const GROUNDING_EXEMPT: &[&str] = &[
     "while", "who", "will", "would", "you", "your",
 ];
 
-/// One record as the dream reads it.
 #[derive(Debug, Clone)]
 pub struct DreamRecord {
     pub record: MemoryRecord,
     pub last_used_at: Option<String>,
-    /// A pin or a record an undo restored: only `keep` applies.
     pub locked: bool,
 }
 
-/// One bounded turn's worth of records.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DreamBatch {
-    /// Alias to record id, in the order shown.
     pub aliases: Vec<(String, String)>,
     pub payload: String,
 }
@@ -110,7 +71,6 @@ impl DreamBatch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DreamPlan {
     pub batches: Vec<DreamBatch>,
-    /// Records read but past [`MAX_BATCHES`]; the next dream reads them.
     pub deferred: usize,
     pub sha256: String,
 }
@@ -143,7 +103,6 @@ pub(crate) fn is_locked(db: &Connection, record: &MemoryRecord) -> Result<bool, 
     Ok(held.is_some())
 }
 
-/// Every active and waiting record in the scope, oldest first.
 pub fn dream_records(db: &Connection, scope_key: &str) -> Result<Vec<DreamRecord>, BridgeError> {
     let scope_key = memory_ledger::parse_scope_key(scope_key)?;
     let held = held_ids(db)?;
@@ -167,8 +126,6 @@ pub fn dream_records(db: &Connection, scope_key: &str) -> Result<Vec<DreamRecord
     Ok(records)
 }
 
-/// Two records worth reading side by side: at least two shared content terms
-/// that cover a third of the shorter one.
 fn similar(left: &BTreeSet<String>, right: &BTreeSet<String>) -> bool {
     let shared = left.intersection(right).count();
     shared >= 2 && shared * 3 >= left.len().min(right.len())
@@ -183,9 +140,6 @@ fn find(parent: &mut [usize], index: usize) -> usize {
     index
 }
 
-/// Records that belong in one batch: the same conflict group, an update with
-/// its target, or similar text. A duplicate split across two batches is a
-/// merge no turn can see, so the packing keeps a cluster together.
 fn clusters(records: &[DreamRecord]) -> Vec<Vec<usize>> {
     let count = records.len();
     let terms: Vec<BTreeSet<String>> = records
@@ -261,10 +215,8 @@ fn entry_json(
     serde_json::Value::Object(fields)
 }
 
-/// What one dream will read, split into bounded batches.
 pub fn plan(db: &Connection, scope_key: &str) -> Result<DreamPlan, BridgeError> {
     let records = dream_records(db, scope_key)?;
-    // Size with a placeholder alias; the real ones are no longer.
     let empty = HashMap::new();
     let sizes: Vec<usize> = records
         .iter()
@@ -328,9 +280,6 @@ pub fn plan(db: &Connection, scope_key: &str) -> Result<DreamPlan, BridgeError> 
     Ok(DreamPlan { batches, deferred, sha256: format!("{:x}", digest.finalize()) })
 }
 
-/// The vocabulary for one night, in one place so it can be tuned without
-/// touching the gate. Review-first mode leaves waiting proposals to the
-/// person, except to fold one into a duplicate.
 pub fn dream_instructions(automatic: bool) -> String {
     let review = if automatic {
         format!(
@@ -376,8 +325,6 @@ pub fn dream_instructions(automatic: bool) -> String {
     )
 }
 
-/// Author-controlled framing, then the untrusted records, then the rules, so
-/// the last word is Bridge's.
 pub fn compose_prompt(batch: &DreamBatch, automatic: bool, now: DateTime<Utc>) -> String {
     let mode = if automatic {
         "Automatic review is on, so waiting proposals are yours to approve or reject."
@@ -395,7 +342,6 @@ pub fn compose_prompt(batch: &DreamBatch, automatic: bool, now: DateTime<Utc>) -
     )
 }
 
-/// Every column a record row holds, so an undo can put it back as it was.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
@@ -463,7 +409,6 @@ fn snapshots(db: &Connection, ids: &[String]) -> Result<Vec<Snapshot>, BridgeErr
     Ok(found)
 }
 
-/// One applied change and every record it touched, before and after.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DreamOperation {
@@ -471,38 +416,29 @@ pub struct DreamOperation {
     pub operation: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// Rows the operation changed, as they stood before it. A row it created
-    /// has no entry here.
     pub before: Vec<Snapshot>,
-    /// Every row the operation changed or created, as it left them.
     pub after: Vec<Snapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undone_at: Option<String>,
 }
 
-/// What one dream did, stored on its run row.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DreamReport {
     pub operations: Vec<DreamOperation>,
     pub kept: usize,
-    /// Refused operations by reason.
     pub refused: BTreeMap<String, usize>,
-    /// Elements that were not an operation at all.
     pub invalid: usize,
     pub deferred: usize,
     pub batches: usize,
     #[serde(default)]
     pub failed_batches: usize,
-    /// What sorting into topics did, when the dream sorted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topics: Option<crate::memory_topics::TopicSort>,
-    /// Why the dream tried to sort into topics and could not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topics_failed: Option<String>,
 }
 
-/// Per-kind counts of what a dream applied, and how much was undone.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DreamTally {
     pub merged: i64,
@@ -597,7 +533,6 @@ struct RawOperation {
 }
 
 impl RawOperation {
-    /// Fields this element carries beyond `operation` and `targets`.
     fn extras(&self) -> Vec<&'static str> {
         let mut extras = Vec::new();
         if self.body.is_some() {
@@ -622,7 +557,6 @@ impl RawOperation {
     }
 }
 
-/// Why the gate would not carry an operation out. Counted, never fatal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Refusal(&'static str);
 
@@ -639,8 +573,6 @@ impl From<rusqlite::Error> for Refusal {
     }
 }
 
-/// The last fenced block wins, as in consolidation before: a block quoted
-/// from a record body cannot outrank the model's real answer.
 pub(crate) fn fenced_payload<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let mut search = text;
     while let Some(start) = search.rfind(tag) {
@@ -662,7 +594,6 @@ fn fold(term: &str) -> String {
     }
 }
 
-/// Whether every content word of `body` is one its sources already use.
 pub fn grounded(body: &str, sources: &[&str]) -> bool {
     let known: BTreeSet<String> = sources
         .iter()
@@ -674,9 +605,6 @@ pub fn grounded(body: &str, sources: &[&str]) -> bool {
         .all(|term| GROUNDING_EXEMPT.contains(&term.as_str()) || known.contains(&fold(term)))
 }
 
-/// A waiting proposal that repeats another record, by the rule extraction
-/// uses for similar memories: two shared terms, or one that is most of a very
-/// short record.
 fn repeats(proposal: &str, other: &str) -> bool {
     let (left, right) = (memory_similarity::terms(proposal), memory_similarity::terms(other));
     let shared = left.intersection(&right).count();
@@ -692,7 +620,6 @@ fn merged_kind(targets: &[MemoryRecord]) -> String {
     }
 }
 
-/// The gate's state across one dream's batches.
 pub struct DreamGate {
     scope_key: String,
     automatic: bool,
@@ -717,8 +644,6 @@ impl DreamGate {
         self.automatic
     }
 
-    /// Gate one batch's answer and apply what passes. An answer with no block
-    /// or no array is an error for the batch; everything else is counted.
     pub fn apply(
         &mut self,
         db: &Connection,
@@ -744,10 +669,6 @@ impl DreamGate {
                 Err(_) => self.report.invalid += 1,
             }
         }
-        // Approvals go last, whatever order the answer listed them in. An
-        // answer that retires a stale claim and approves its replacement
-        // means both; checked in the other order, the approval would meet the
-        // stale claim still active and be refused as a conflict.
         operations.sort_by_key(|raw| raw.operation == OPERATION_APPROVE);
         for raw in operations {
             match self.apply_one(db, batch, &raw, &at) {
@@ -980,8 +901,6 @@ impl DreamGate {
             .filter(|subject| !subject.is_empty() && subject.chars().count() <= MAX_SUBJECT_CHARS)
             .ok_or(Refusal("bad_fields"))?;
         let key = crate::memory_consolidation::conflict_group_key(subject);
-        // The group may already hold active members this batch never named;
-        // they change too, so they are guarded and snapshotted as well.
         let mut members: Vec<MemoryRecord> = targets.to_vec();
         let mut statement = db.prepare(
             "SELECT id FROM memory_records WHERE scope_key=?1 AND conflict_group=?2 AND status='active'",
@@ -1044,8 +963,6 @@ impl DreamGate {
             self.guard_changes(db, std::slice::from_ref(&record))?;
             ids.push(target.clone());
         }
-        // A claim close to an active memory is a duplicate to reject or a
-        // contradiction to settle, never a second active memory beside it.
         let mut statement = db.prepare(
             "SELECT id, body FROM memory_records WHERE scope_key=?1 AND layer='memory' AND status='active'",
         )?;
@@ -1116,9 +1033,6 @@ impl DreamGate {
     }
 }
 
-/// Where a dream reads and writes: a bare connection in tests and evals, the
-/// core's locked store live. Each call holds the store only for `work`, so
-/// no lock is ever held across a model call.
 pub trait DreamDb {
     fn with<R>(&self, work: impl FnOnce(&Connection) -> R) -> R;
 }
@@ -1133,18 +1047,9 @@ impl DreamDb for Connection {
 pub struct DreamOutcome {
     pub report: DreamReport,
     pub output: ConsolidationOutput,
-    /// Digest of everything the dream read; `None` when there was nothing.
     pub sha256: Option<String>,
 }
 
-/// One dream: plan, then one bounded call per batch under the spend cap, each
-/// answer gated as it arrives.
-///
-/// `after_batch` runs under the store after every gated batch, with the
-/// report so far; returning `false` stops the dream (a lost lease). A model
-/// error on the first batch fails the dream; on a later one it stops it,
-/// keeping what the earlier batches applied. `on_change` runs outside the
-/// store after a batch that applied something.
 pub fn drive<D: DreamDb>(
     db: &D,
     model: &mut dyn ConsolidationModel,
@@ -1201,7 +1106,6 @@ pub fn drive<D: DreamDb>(
     Ok(DreamOutcome { report: gate.report, output: spent, sha256: Some(plan.sha256) })
 }
 
-/// [`drive`] on one connection with nothing to persist between batches.
 pub fn run_dream(
     db: &Connection,
     model: &mut dyn ConsolidationModel,
@@ -1212,13 +1116,11 @@ pub fn run_dream(
     Ok((outcome.report, outcome.output))
 }
 
-/// A dream's run row and its report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredDream {
     pub run_id: String,
     pub trigger: Option<String>,
     pub status: String,
-    /// When the run last changed: its settle time once settled.
     pub at: String,
     pub spend_microusd: i64,
     pub report: DreamReport,
@@ -1249,8 +1151,6 @@ fn store_report(db: &Connection, run_id: &str, report: &DreamReport) -> Result<(
     Ok(())
 }
 
-/// Whether a row is still as the dream left it. The one change allowed is
-/// the expiry sweep closing an expiry the dream itself set.
 fn unchanged(current: &Snapshot, after: &Snapshot) -> bool {
     (current.status == after.status && current.updated_at == after.updated_at)
         || (after.status == "active"
@@ -1259,7 +1159,6 @@ fn unchanged(current: &Snapshot, after: &Snapshot) -> bool {
             && current.valid_to == after.expires_at)
 }
 
-/// Why an operation cannot be undone now, if it cannot.
 fn undo_blocker(db: &Connection, operation: &DreamOperation) -> Result<Option<String>, BridgeError> {
     if operation.undone_at.is_some() {
         return Ok(Some("This change is already undone.".into()));
@@ -1280,7 +1179,6 @@ fn before_of<'a>(operation: &'a DreamOperation, id: &str) -> Option<&'a Snapshot
     operation.before.iter().find(|row| row.id == id)
 }
 
-/// How many active memories undoing an operation adds, net.
 fn undo_growth(db: &Connection, operation: &DreamOperation) -> Result<i64, BridgeError> {
     let mut growth = 0i64;
     for after in &operation.after {
@@ -1312,9 +1210,6 @@ fn enforce_undo_budget(db: &Connection, growth: i64) -> Result<(), BridgeError> 
 
 const ACCOUNT_SCOPE: &str = bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE;
 
-/// A new row carrying `from` as it was, under a fresh id. Active copies open
-/// now and point back at the row they restore; a waiting copy keeps what its
-/// original would have replaced.
 fn insert_copy(db: &Connection, from: &Snapshot, restores: &str, now: &str) -> Result<String, BridgeError> {
     let id = uuid::Uuid::new_v4().to_string();
     let waiting = from.status == "proposed";
@@ -1355,9 +1250,6 @@ pub(crate) fn hold(db: &Connection, record_id: &str, run_id: &str, now: &str) ->
     Ok(())
 }
 
-/// Put back what one operation changed. Read from its snapshots alone: rows
-/// it closed come back as copies, rows it created are closed, and rows it
-/// edited in place get their old fields back. Everything restored is held.
 fn undo_one(db: &Connection, operation: &DreamOperation, run_id: &str, now: &str) -> Result<(), BridgeError> {
     let mut restored: Vec<String> = Vec::new();
     let mut created: Vec<&Snapshot> = Vec::new();
@@ -1370,7 +1262,6 @@ fn undo_one(db: &Connection, operation: &DreamOperation, run_id: &str, now: &str
         };
         let swept = current.status == memory_ledger::STATUS_EXPIRED && after.status == "active";
         if before.status == after.status && !swept {
-            // Edited in place: an expiry or a conflict group.
             db.execute(
                 "UPDATE memory_records SET expires_at=?2, conflict_group=?3, updated_at=?4 WHERE id=?1",
                 params![after.id, before.expires_at, before.conflict_group, now],
@@ -1384,7 +1275,6 @@ fn undo_one(db: &Connection, operation: &DreamOperation, run_id: &str, now: &str
             hold(db, &after.id, run_id, now)?;
         } else {
             if current.status == "active" {
-                // An approval: the approved row stops holding now.
                 db.execute(
                     "UPDATE memory_records SET status='superseded', valid_to=?2, updated_at=?2 WHERE id=?1",
                     params![after.id, now],
@@ -1392,8 +1282,6 @@ fn undo_one(db: &Connection, operation: &DreamOperation, run_id: &str, now: &str
             }
             let copy = insert_copy(db, before, &after.id, now)?;
             if current.status == memory_ledger::STATUS_EXPIRED {
-                // As a restore from Retired does: the retired row points at
-                // its return and leaves the Retired list.
                 db.execute(
                     "UPDATE memory_records SET status='superseded', superseded_by=?2 WHERE id=?1",
                     params![after.id, copy],
@@ -1481,7 +1369,6 @@ fn require_settled(stored: &StoredDream) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Undo one change of one dream, or refuse and change nothing.
 pub fn undo_operation(
     db: &Connection,
     run_id: &str,
@@ -1509,8 +1396,6 @@ pub fn undo_operation(
     Ok(stored)
 }
 
-/// Undo every change of one dream that can still be undone, newest first, in
-/// one transaction. Changes edited since are skipped and returned with why.
 pub fn undo_dream(
     db: &Connection,
     run_id: &str,
@@ -1573,7 +1458,6 @@ mod tests {
         memory_ledger::insert_proposal(db, ACCOUNT_MEMORY_SCOPE, body, "preference", Some(9_000), Some("said so"), "s1").unwrap()
     }
 
-    /// An active memory that is not a pin: an approved proposal.
     fn active(db: &Connection, body: &str) -> MemoryRecord {
         let proposal = waiting(db, body);
         memory_ledger::approve(db, &proposal.id).unwrap()
@@ -1595,7 +1479,6 @@ mod tests {
         format!("Done.\n```bridge-memory-operations\n{json}\n```\n")
     }
 
-    /// Answers each batch with whatever the closure makes of its prompt.
     struct Scripted<F: FnMut(&str) -> String> {
         answer: F,
         spend: i64,
@@ -1618,7 +1501,6 @@ mod tests {
         move |_| text.clone()
     }
 
-    /// The refs a prompt shows, in order.
     fn refs(prompt: &str) -> Vec<String> {
         prompt
             .match_indices("\"ref\":\"")
@@ -2027,8 +1909,6 @@ mod tests {
         assert_eq!(dated.status, "active");
     }
 
-    /// One settled manual dream whose report is stored, as the live loop
-    /// leaves it.
     fn dreamed(db: &Connection, answer: impl FnMut(&str) -> String, now: DateTime<Utc>) -> String {
         crate::memory_model::set(db, Some("claude"), Some("haiku")).unwrap();
         let memory = crate::memory_model::resolve_with(db, |_| None, || Err("no standard choice".into())).unwrap();
@@ -2161,7 +2041,6 @@ mod tests {
         let now = Utc::now();
         let run_id = dreamed(&db, answer(fenced(&ops)), now);
         assert_eq!(read_dream(&db, &run_id).unwrap().report.applied(), 8, "{:?}", read_dream(&db, &run_id).unwrap().report);
-        // The one-day expiry has run out by the time of the undo.
         memory_ledger::sweep_expired(&db, now + Duration::days(2)).unwrap();
         assert_eq!(status(&db, &swept.id), "expired");
 

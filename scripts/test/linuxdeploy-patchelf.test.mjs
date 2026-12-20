@@ -10,7 +10,6 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const wrapper = join(root, "scripts/linuxdeploy-patchelf.sh");
 const sdkBinary = "/AppDir/usr/lib/Bridge/sidecar/claude-agent/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude";
 
-// A stand-in patchelf that records how it was called.
 function fakePatchelf(t) {
   const dir = mkdtempSync(join(tmpdir(), "bridge-patchelf-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -43,7 +42,6 @@ test("passes every other file through unchanged", (t) => {
   const patchelf = fakePatchelf(t);
   const library = "/AppDir/usr/lib/libgtk-3.so.0";
   assert.equal(patchelf.run("--set-rpath", "$ORIGIN", library).status, 0);
-  // A file merely named claude elsewhere is not the SDK binary.
   assert.equal(patchelf.run("--set-rpath", "$ORIGIN", "/AppDir/usr/bin/claude").status, 0);
   assert.deepEqual(patchelf.calls(), [`--set-rpath $ORIGIN ${library}`, "--set-rpath $ORIGIN /AppDir/usr/bin/claude"]);
 });

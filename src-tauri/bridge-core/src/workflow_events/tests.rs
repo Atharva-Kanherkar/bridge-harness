@@ -18,7 +18,6 @@ fn event_trigger(event: wire::WorkflowEventKind) -> wire::WorkflowTrigger {
     wire::WorkflowTrigger::Event { event, repo: None, channel: None, from: None, batch: None }
 }
 
-/// A saved, approved workflow listening for `trigger`, approved at `approved_at`.
 fn listening_workflow(db: &Connection, dir: &std::path::Path, trigger: wire::WorkflowTrigger, approved_at: &str) -> wire::Workflow {
     let mut definition = test_support::definition();
     definition.trigger = trigger;
@@ -50,8 +49,6 @@ fn pending(db: &Connection, workflow_id: &str) -> Vec<String> {
         .collect::<Result<_, _>>()
         .unwrap()
 }
-
-// --- migration -----------------------------------------------------------------------
 
 #[test]
 fn the_migration_keeps_every_run_and_admits_event_runs() {
@@ -85,13 +82,10 @@ fn the_migration_keeps_every_run_and_admits_event_runs() {
         "INSERT INTO workflow_runs(id,workflow_id,revision_id,trigger_kind,occasion,idempotency_key,status,created_at,trigger_event) VALUES('e','w','r','event','k','ke','succeeded','t','[]')",
         [],
     ).unwrap();
-    // The constraints came across: one active run per workflow, and the lease pair.
     assert!(connection.execute("INSERT INTO workflow_runs(id,workflow_id,revision_id,trigger_kind,occasion,idempotency_key,status,lease_owner,lease_expires_at,created_at) VALUES('a','w','r','manual','k','ka','queued','o','x','t')", []).is_err());
     assert!(connection.execute("INSERT INTO workflow_runs(id,workflow_id,revision_id,trigger_kind,occasion,idempotency_key,status,lease_owner,created_at) VALUES('b','w','r','manual','k','kb','succeeded','o','t')", []).is_err());
     assert!(connection.execute("INSERT INTO workflow_runs(id,workflow_id,revision_id,trigger_kind,occasion,idempotency_key,status,created_at) VALUES('c','w','r','sometime','k','kc','succeeded','t')", []).is_err());
 }
-
-// --- validation and matching ------------------------------------------------------------
 
 #[test]
 fn each_malformed_event_trigger_is_refused_with_its_reason() {
@@ -134,7 +128,6 @@ fn each_malformed_event_trigger_is_refused_with_its_reason() {
         trigger(K::GmailMessageReceived, None, None, Some("alice@acme.test"), None),
         trigger(K::LinearIssueAssigned, None, Some("Platform"), None, Some(("0 9 * * 1-5", "Asia/Tokyo"))),
         trigger(K::NotionPageCreated, None, Some("Roadmap"), Some("Priya"), None),
-        // Exactly the limit, counted in characters rather than bytes.
         trigger(K::SlackMention, None, Some(&longest), Some(&longest), None),
     ] {
         assert_eq!(validate(&EventTrigger::of(&ok).unwrap()), Ok(()), "{ok:?}");
@@ -155,8 +148,6 @@ fn slack_filters_ignore_case_and_a_leading_hash() {
     let dm = EventTrigger { event: wire::WorkflowEventKind::SlackDirectMessage, repo: None, channel: None, from: None, batch: None };
     assert!(!matches(&dm, &item), "another kind of event never matches");
 }
-
-// --- GitHub ------------------------------------------------------------------------------
 
 const PRS: &str = r#"[
   {"number": 12, "title": "Add retries", "url": "https://github.com/acme/app/pull/12", "author": {"login": "sam"}, "createdAt": "2026-11-23T10:00:00Z"},
@@ -192,7 +183,6 @@ fn gh_reads_each_source_with_its_own_query() {
     assert!(gh_args(K::GithubReviewRequested, Some("acme/app"), 100).ends_with(&["--repo".to_owned(), "acme/app".to_owned()]));
 }
 
-/// A `gh` that answers from a script and counts its calls.
 struct FakeGh {
     answer: Mutex<Result<String, String>>,
     calls: Mutex<usize>,
@@ -237,24 +227,18 @@ fn a_github_source_baselines_first_then_fires_each_new_pull_request_once() {
     };
     let gh = FakeGh::answering(&format!("[{}]", pr(5, "2026-11-22T00:00:00Z")));
     let start = at("2026-11-24T00:00:00Z");
-    // The first read is history, even though PR 5 came after the approval.
     assert_eq!(poll_github(&core, &gh, start).unwrap(), 0);
     assert!(pending(&core.db.lock().unwrap(), &workflow.id).is_empty());
-    // Not due again within the poll interval: no second `gh` call.
     poll_github(&core, &gh, start + Duration::seconds(10)).unwrap();
     poll_github(&core, &gh, start + Duration::seconds(GITHUB_POLL_SECONDS - 1)).unwrap();
     assert_eq!(*gh.calls.lock().unwrap(), 1);
 
-    // PR 6 is opened; PR 4 appears late but was opened before the anchor.
-    // Due again exactly one interval after the last read.
     gh.set(Ok(&format!("[{}, {}, {}]", pr(6, "2026-11-24T00:00:30Z"), pr(5, "2026-11-22T00:00:00Z"), pr(4, "2026-11-19T00:00:00Z"))));
     let later = start + Duration::seconds(GITHUB_POLL_SECONDS);
     assert_eq!(poll_github(&core, &gh, later).unwrap(), 1);
     assert_eq!(pending(&core.db.lock().unwrap(), &workflow.id), vec!["github:pr:acme/app#6"]);
-    // The same read again records nothing: exactly once.
     assert_eq!(poll_github(&core, &gh, later + Duration::seconds(GITHUB_POLL_SECONDS + 1)).unwrap(), 0);
 
-    // A failed read is recorded for the person and changes nothing else.
     gh.set(Err("gh: not logged in"));
     poll_github(&core, &gh, later + Duration::seconds(3 * GITHUB_POLL_SECONDS)).unwrap();
     assert_eq!(source_error(&core.db.lock().unwrap(), &workflow.id).as_deref(), Some("gh: not logged in"));
@@ -293,8 +277,6 @@ fn pointing_a_github_trigger_at_another_repository_baselines_it_again() {
     assert_eq!(poll_github(&core, &gh, start + Duration::minutes(4)).unwrap(), 0, "the new repository's existing requests are its baseline");
 }
 
-// --- the ledger and claims --------------------------------------------------------------
-
 #[test]
 fn a_slack_arrival_is_one_event_per_matching_workflow_and_never_history() {
     let (dir, db) = db();
@@ -311,7 +293,6 @@ fn a_slack_arrival_is_one_event_per_matching_workflow_and_never_history() {
     assert_eq!(pending(&db, &dms.id), vec!["slack:C-Sam:2.0"]);
     assert_eq!(observe_inbox(&db, &arrivals, now).unwrap(), 0, "a replayed ingress cycle adds nothing");
 
-    // Paused, disabled or awaiting approval: nothing is recorded.
     crate::workflow_trigger::write_settings(&db, wire::WorkflowSettings { paused: true, quota_reserve_percent: 25, max_concurrent_runs: 2 }, now).unwrap();
     assert_eq!(observe_inbox(&db, &[slack(ItemKind::Mention, "#eng", "Alex", "3.0", "2026-11-24T00:50:00Z")], now).unwrap(), 0);
 }
@@ -338,12 +319,9 @@ fn per_event_runs_go_one_at_a_time_and_events_wait_for_an_active_run() {
     assert_eq!(first.run.event_count, 1);
     assert_eq!(pending(&db, &workflow.id), vec!["slack:C-#eng:2.0"]);
     assert!(due_occasions(&db, now).unwrap().is_empty(), "the next event waits for the active run");
-    // A racing claim of the next event during the active run is an overlap,
-    // and the event stays pending rather than being skipped.
     let next = Occasion::event(&workflow.id, waiting(&db, &workflow.id, None, 1).unwrap());
     assert!(matches!(claim(&db, &workflow.id, &next, false, now).unwrap(), ClaimOutcome::Overlap { skipped: None, .. }));
     assert_eq!(pending(&db, &workflow.id).len(), 1);
-    // The first run finishes; the second event runs next, and once.
     crate::workflow_trigger::finish(&db, &first.run.id, &first.lease_owner, wire::WorkflowRunStatus::Succeeded, &Default::default(), now).unwrap();
     let due = due_occasions(&db, now).unwrap();
     assert_eq!(due[0].1.events[0].key, "slack:C-#eng:2.0");
@@ -376,8 +354,6 @@ fn a_batch_runs_once_per_slot_with_what_was_observed_by_it() {
     assert_eq!(crate::workflow_trigger::run_events(&db, &run.id).unwrap().len(), 2);
     assert_eq!(pending(&db, &workflow.id), vec!["slack:C-#eng:3.0"]);
 }
-
-// --- preview and the run's turn -----------------------------------------------------------
 
 #[test]
 fn a_slack_preview_counts_the_weeks_matches_from_the_ledger() {
@@ -419,7 +395,6 @@ fn a_slack_preview_counts_the_weeks_matches_from_the_ledger() {
     }
     assert_eq!(preview(&core, &trigger, &gh, now).matches, 4);
 
-    // Each kind reads back as itself: a DM and a thread reply are not mentions.
     {
         let db = core.db.lock().unwrap();
         let stamp = workflow_trigger::stamp(now - Duration::hours(1));
@@ -444,13 +419,11 @@ fn a_github_preview_counts_the_last_week_and_says_why_it_cannot() {
     let result = preview(&core, &trigger, &gh, now);
     assert!(result.supported);
     assert_eq!(result.matches, 1, "PR 11 is three weeks old");
-    // A busy repository: every one of gh's 30 answers is from this week.
     let busy: Vec<String> = (0..30).map(|number| pr(100 + number, "2026-11-23T00:00:00Z")).collect();
     gh.set(Ok(&format!("[{}]", busy.join(","))));
     let capped = preview(&core, &trigger, &gh, now);
     assert_eq!(capped.matches, 30);
     assert!(capped.note.as_deref().is_some_and(|note| note.starts_with("At least 30")), "{:?}", capped.note);
-    // A full answer reaching past the week, or a short one, is the whole count.
     let mut reaching = busy.clone();
     reaching[29] = pr(129, "2026-11-01T00:00:00Z");
     gh.set(Ok(&format!("[{}]", reaching.join(","))));
@@ -477,8 +450,6 @@ fn a_runs_events_are_fenced_as_data_and_cannot_close_the_fence() {
     assert!(event_turn(&[event.clone(), event]).contains("the 2 events below"));
 }
 
-// --- properties ------------------------------------------------------------------------------
-
 fn arbitrary_json() -> impl Strategy<Value = Value> {
     let leaf = prop_oneof![
         Just(Value::Null),
@@ -501,7 +472,6 @@ proptest! {
     #[test]
     fn github_parsing_never_panics_on_any_answer(value in arbitrary_json(), raw in ".{0,64}") {
         for kind in [wire::WorkflowEventKind::GithubPullRequestOpened, wire::WorkflowEventKind::GithubReviewRequested] {
-            // Ok or Err, never a panic; and nothing parsed without what identifies it.
             if let Ok(samples) = parse_github(kind, Some("acme/app"), &value.to_string()) {
                 prop_assert!(samples.iter().all(|sample| sample.key.starts_with("github:")));
             }
@@ -530,12 +500,8 @@ proptest! {
 }
 
 proptest! {
-    // Each case builds a store and runs up to 40 steps: 64 cases cover the
-    // interleavings without a minute of CI per run.
     #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
 
-    /// Whatever order observe, replay and claims interleave in, every event
-    /// becomes at most one run, and every run is for an observed event.
     #[test]
     fn events_become_at_most_one_run_each(script in prop::collection::vec((0u8..3, 0u8..6), 1..40)) {
         let (dir, db) = db();
@@ -555,7 +521,6 @@ proptest! {
                     }
                 }
                 _ => {
-                    // Settle whatever is active, as a finished run would.
                     db.execute("UPDATE workflow_runs SET status='succeeded', lease_owner=NULL, lease_expires_at=NULL WHERE status IN ('queued','running')", []).unwrap();
                 }
             }
@@ -570,7 +535,6 @@ proptest! {
     }
 }
 
-/// Answers each `gh … view` from a closure and records its arguments.
 struct ViewGh {
     answer: Box<dyn Fn(&[String]) -> Result<String, String> + Send + Sync>,
     calls: Mutex<Vec<Vec<String>>>,
@@ -626,10 +590,8 @@ fn a_pull_request_event_carries_its_description_size_and_files_into_the_run() {
     assert_eq!(details["filesNotListed"], json!(5));
     assert_eq!(details["number"], json!(7), "what identified it stays");
     assert!(details.get("detailsUnavailable").is_none());
-    // The run's first turn carries it, fenced.
     assert!(event_turn(&events).contains("fix/upload"));
 
-    // Exactly the most it lists: every file, and no note of more.
     let exact: Vec<Value> = (0..MAX_FILES).map(|index| json!({ "path": format!("f{index}") })).collect();
     let answer = json!({ "files": exact }).to_string();
     let mut events = vec![github_event(wire::WorkflowEventKind::GithubPullRequestOpened, 8)];
@@ -705,7 +667,6 @@ proptest! {
 
 #[test]
 fn an_unapproved_event_workflow_records_nothing_and_starts_no_ingress() {
-    // A template saved by "Try it" is a draft: it must not listen.
     let (dir, core) = test_support::core();
     let db = core.db.lock().unwrap();
     let draft = listening_workflow(&db, dir.path(), event_trigger(wire::WorkflowEventKind::SlackMention), "2026-11-20T00:00:00Z");
@@ -740,7 +701,6 @@ fn a_repository_is_owner_slash_name_in_githubs_own_charset() {
 
 #[test]
 fn a_batch_finds_its_latest_slot_past_a_thousand_of_them() {
-    // Every 15 minutes for 30 days is 2,880 slots: more than one page.
     let (dir, core) = test_support::core();
     let db = core.db.lock().unwrap();
     let batch = wire::WorkflowBatch { cron: "*/15 * * * *".into(), timezone: "UTC".into() };
@@ -780,7 +740,6 @@ fn a_dry_run_on_a_past_event_leaves_the_real_event_waiting() {
     let workflow = listening_workflow(&db, dir.path(), trigger, "2026-11-20T00:00:00Z");
     let fresh = [slack(ItemKind::Mention, "#eng", "Priya", "1.0", "2026-11-24T00:00:00Z")];
     assert_eq!(observe_inbox(&db, &fresh, at("2026-11-24T00:00:01Z")).unwrap(), 1);
-    // "Dry run on the latest event", as `run_workflow` builds it.
     let mut occasion = Occasion::manual(&workflow.id, "try-1");
     occasion.events = vec![sample_from_inbox(&fresh[0])];
     assert!(matches!(claim(&db, &workflow.id, &occasion, true, at("2026-11-24T00:00:02Z")).unwrap(), ClaimOutcome::Claimed(_)));
@@ -793,12 +752,10 @@ fn a_changed_listener_never_runs_what_the_old_one_recorded() {
     let db = core.db.lock().unwrap();
     let issue_on = |repo: &str| wire::WorkflowTrigger::Event { event: wire::WorkflowEventKind::GithubIssueOpened, repo: Some(repo.into()), channel: None, from: None, batch: None };
     let workflow = listening_workflow(&db, dir.path(), issue_on("acme/app"), "2026-11-20T00:00:00Z");
-    // An `acme/app` issue is waiting (its run never started)...
     let stdout = format!("[{}]", pr(3, "2026-11-23T00:00:00Z"));
     let mut issue = parse_github(wire::WorkflowEventKind::GithubIssueOpened, Some("acme/app"), &stdout).unwrap().remove(0);
     issue.kind = wire::WorkflowEventKind::GithubIssueOpened;
     assert_eq!(observe(&db, std::slice::from_ref(&issue), at("2026-11-23T00:00:01Z")).unwrap(), 1);
-    // ...when the person points the trigger at `acme/web` and approves it.
     let mut definition = workflow.definition.clone();
     definition.trigger = issue_on("acme/web");
     let saved = workflows::save(&db, dir.path(), Some(&workflow.id), &definition, workflows::CreatedBy::User).unwrap().workflow;
@@ -810,7 +767,6 @@ fn a_changed_listener_never_runs_what_the_old_one_recorded() {
 
 #[test]
 fn a_batch_overflow_still_waits_for_the_next_slot() {
-    // The slot a batch ran at must not retire the events it had no room for.
     let (dir, core) = test_support::core();
     let db = core.db.lock().unwrap();
     let batch = wire::WorkflowBatch { cron: "0 9 * * *".into(), timezone: "UTC".into() };
@@ -838,12 +794,10 @@ fn a_review_request_that_arrived_while_paused_never_runs() {
     assert_eq!(poll_github(&core, &gh, at("2026-11-24T00:00:00Z")).unwrap(), 0, "the baseline");
     let settings = |paused| wire::WorkflowSettings { paused, quota_reserve_percent: 25, max_concurrent_runs: 2 };
     crate::workflow_trigger::write_settings(&core.db.lock().unwrap(), settings(true), at("2026-11-24T01:00:00Z")).unwrap();
-    // While paused, #8 asks for a review. Workflows resume an hour later.
     gh.set(Ok(&format!("[{}, {}]", request(8), request(7))));
     crate::workflow_trigger::write_settings(&core.db.lock().unwrap(), settings(false), at("2026-11-24T02:00:00Z")).unwrap();
     assert_eq!(poll_github(&core, &gh, at("2026-11-24T02:00:30Z")).unwrap(), 0, "the resumed listener reads a new baseline");
     assert!(pending(&core.db.lock().unwrap(), &workflow.id).is_empty());
-    // A request after the resume runs.
     gh.set(Ok(&format!("[{}, {}, {}]", request(9), request(8), request(7))));
     assert_eq!(poll_github(&core, &gh, at("2026-11-24T02:02:00Z")).unwrap(), 1);
     assert_eq!(pending(&core.db.lock().unwrap(), &workflow.id), vec!["github:review:acme/app#9"]);
@@ -860,7 +814,6 @@ fn a_poll_after_a_long_gap_pages_back_to_what_it_has_seen() {
         }
         listening_workflow(&db, dir.path(), trigger, "2026-11-20T00:00:00Z")
     };
-    // `gh` answers its newest `--limit` PRs, newest first.
     let prs = std::sync::Arc::new(Mutex::new(vec![pr(1, "2026-11-21T00:00:00Z")]));
     let shown = std::sync::Arc::clone(&prs);
     let gh = ViewGh::new(move |args| {
@@ -869,13 +822,11 @@ fn a_poll_after_a_long_gap_pages_back_to_what_it_has_seen() {
         Ok(format!("[{}]", all.iter().rev().take(limit).cloned().collect::<Vec<_>>().join(",")))
     });
     assert_eq!(poll_github(&core, &gh, at("2026-11-22T00:00:00Z")).unwrap(), 0, "the baseline");
-    // Overnight, 31 PRs are opened: more than one page.
     prs.lock().unwrap().extend((2..=32).map(|number| pr(number, &format!("2026-11-23T{:02}:{:02}:00Z", number / 60, number % 60))));
     assert_eq!(poll_github(&core, &gh, at("2026-11-24T00:00:00Z")).unwrap(), 31, "none is lost");
     assert_eq!(pending(&core.db.lock().unwrap(), &workflow.id).len(), 31);
     let limits: Vec<String> = gh.calls.lock().unwrap().iter().map(|args| args[args.iter().position(|arg| arg == "--limit").unwrap() + 1].clone()).collect();
     assert_eq!(limits, ["30", "30", "100"], "a baseline page, then a full page that never reached the last seen PR, then a larger read");
-    // A quiet poll reads one page.
     assert_eq!(poll_github(&core, &gh, at("2026-11-24T00:02:00Z")).unwrap(), 0);
     assert_eq!(gh.calls.lock().unwrap().len(), 4);
 }

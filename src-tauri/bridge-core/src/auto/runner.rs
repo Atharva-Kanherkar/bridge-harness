@@ -1,16 +1,3 @@
-//! End-to-end Auto sandbox runner, session run lock, and Direct/Orchestrator
-//! executors.
-//!
-//! Runs approved Auto goals unattended inside an isolated sandbox with
-//! `EgressPolicy::guardrail()`, placeholder-only [`ScopedSecretGrant`]
-//! injection, before/after host toolchain inventory diffing, wall-clock
-//! stopping, immediate cancellation teardown, streaming evidence collection,
-//! best-effort snapshot caching, local-only repo bootstrapping, and safe
-//! task-branch PR creation/update.
-//!
-//! Bridge never judges or gates completion on evidence content and never emits
-//! `CompletionVerdict::Verified`.
-
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -59,8 +46,6 @@ struct ActiveAutoRun {
     teardown_cb: Option<Box<dyn FnOnce() + Send>>,
 }
 
-/// Process-wide per-session run lock and cancellation coordinator for active
-/// Auto sandbox runs.
 #[derive(Default)]
 pub struct AutoRunRegistry {
     active: Mutex<HashMap<String, ActiveAutoRun>>,
@@ -79,8 +64,6 @@ impl std::fmt::Debug for AutoRunRegistry {
     }
 }
 
-/// RAII lock guard returned by [`AutoRunRegistry::acquire`]. Removes the entry
-/// automatically on drop if the same `run_id` is still registered.
 pub struct AutoRunGuard {
     registry: Arc<AutoRunRegistry>,
     session_id: String,
@@ -124,8 +107,6 @@ impl AutoRunRegistry {
         Self::default()
     }
 
-    /// Acquires the exclusive run lock for `session_id`. Refuses concurrent
-    /// runs on the same session with error code `auto.run_already_active`.
     pub fn acquire(
         self: &Arc<Self>,
         session_id: impl Into<String>,
@@ -163,8 +144,6 @@ impl AutoRunRegistry {
         })
     }
 
-    /// Registers a sandbox teardown callback for the currently active `run_id`.
-    /// If the run was already cancelled, runs `cb` immediately outside the lock.
     pub fn attach_teardown(&self, session_id: &str, run_id: &str, cb: Box<dyn FnOnce() + Send>) {
         let run_now = {
             let mut map = self
@@ -188,10 +167,6 @@ impl AutoRunRegistry {
         }
     }
 
-    /// Cancels the active Auto run for `session_id` and invokes its sandbox
-    /// teardown callback immediately. The session lock entry stays registered
-    /// until the running thread drops its [`AutoRunGuard`], preventing a second
-    /// run from starting while the cancelled run unwinds.
     pub fn cancel(&self, session_id: &str) -> bool {
         let teardown = {
             let mut map = self
@@ -212,7 +187,6 @@ impl AutoRunRegistry {
         true
     }
 
-    /// Returns `true` when `session_id` currently holds the active run lock.
     pub fn is_active(&self, session_id: &str) -> bool {
         self.active
             .lock()
@@ -221,8 +195,6 @@ impl AutoRunRegistry {
     }
 }
 
-/// Ensures `provider.teardown(&handle)` executes at most once across both
-/// normal/error unwind and out-of-band cancellation.
 struct TeardownGuard {
     provider: Arc<dyn SandboxProvider>,
     handle: SandboxHandle,
@@ -265,7 +237,6 @@ impl Drop for TeardownGuard {
     }
 }
 
-/// Terminal state of one Auto sandbox run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoRunStatus {
     Completed,
@@ -285,7 +256,6 @@ impl AutoRunStatus {
     }
 }
 
-/// Result returned by an [`AutoExecutor`].
 #[derive(Debug, Clone, Default)]
 pub struct AutoExecOutcome {
     pub exit_code: Option<i32>,
@@ -295,9 +265,6 @@ pub struct AutoExecOutcome {
     pub delegated_steps: usize,
 }
 
-/// Mutable execution context handed to an [`AutoExecutor`] inside a prepared
-/// sandbox. Enforces cancellation, wall-clock clamping, secret scrubbing, and
-/// command recording for [`extract_observed_installs`].
 pub struct AutoExecContext<'a> {
     pub provider: &'a dyn SandboxProvider,
     pub handle: &'a SandboxHandle,
@@ -347,9 +314,6 @@ impl<'a> AutoExecContext<'a> {
         &self.observed_commands
     }
 
-    /// Runs a command inside the prepared sandbox, clamping its timeout to the
-    /// remaining wall-clock budget, checking cancellation, recording the
-    /// command for toolchain install extraction, and scrubbing output secrets.
     pub fn run_command(&mut self, mut spec: ExecSpec) -> Result<ExecOutput, SandboxError> {
         if self.cancel_flag.load(Ordering::SeqCst) {
             self.cancelled = true;
@@ -424,7 +388,6 @@ fn command_string_for_ledger(argv: &[String]) -> String {
     argv.join(" ")
 }
 
-/// Strategy that drives the agent inside an already-prepared sandbox.
 pub trait AutoExecutor: Send + Sync {
     fn mode(&self) -> WorkspaceSessionKind;
     fn execute(&self, ctx: &mut AutoExecContext<'_>) -> Result<AutoExecOutcome, SandboxError>;
@@ -433,8 +396,6 @@ pub trait AutoExecutor: Send + Sync {
 type DirectHook =
     Box<dyn Fn(&mut AutoExecContext<'_>) -> Result<AutoExecOutcome, SandboxError> + Send + Sync>;
 
-/// Direct execution: launches the single harness recipe unattended inside the
-/// sandbox with `$FACTORY_PROMPT` set.
 #[derive(Default)]
 pub struct DirectExecutor {
     custom: Option<DirectHook>,
@@ -512,9 +473,6 @@ type OrchestratorWorker = Box<
     dyn Fn(&str, &mut AutoExecContext<'_>) -> Result<AutoExecOutcome, SandboxError> + Send + Sync,
 >;
 
-/// Orchestrator execution: delegates each approved step to a worker inside the
-/// same prepared sandbox, checking cancellation and wall-clock timeout between
-/// delegations.
 pub struct OrchestratorExecutor {
     worker: OrchestratorWorker,
 }
@@ -575,7 +533,6 @@ impl AutoExecutor for OrchestratorExecutor {
     }
 }
 
-/// Optional GitHub PR delivery configuration. Absent for local-only goals.
 pub struct RemoteDeliveryConfig<'a> {
     pub slug: RepoSlug,
     pub base_branch: String,
@@ -587,7 +544,6 @@ pub struct RemoteDeliveryConfig<'a> {
     pub workspace_id: Option<&'a str>,
 }
 
-/// Inputs to [`execute_auto_run`].
 pub struct ExecuteAutoRunParams<'a> {
     pub registry: Arc<AutoRunRegistry>,
     pub provider: Arc<dyn SandboxProvider>,
@@ -600,41 +556,28 @@ pub struct ExecuteAutoRunParams<'a> {
     pub goal_title: &'a str,
     pub steps: &'a [String],
     pub goal_spec: &'a AutoGoalSpec,
-    /// Optional follow-up user reply when resuming a prior run.
     pub follow_up_instruction: Option<&'a str>,
-    /// Existing local git repo path, or `None` to bootstrap a local-only repo
-    /// under `workspace_root/<run_id>`.
     pub local_repo: Option<PathBuf>,
-    /// Parent directory used when bootstrapping a local-only repository.
     pub workspace_root: &'a Path,
-    /// Base data directory where `<data_dir>/auto-artifacts/<run_id>/` lives.
     pub data_dir: &'a Path,
     pub base_ref: &'a str,
     pub repo_slug: RepoSlug,
     pub secrets: ScopedSecretGrant,
-    /// Extra secret values scrubbed from exec output and collected text files.
     pub extra_redaction_values: Vec<String>,
     pub export_max_bytes: u64,
     pub pinned_base_image: Option<&'a str>,
     pub registry_lookup: Option<&'a dyn RegistryMetadataLookup>,
-    /// Prior run record to resume on the same task branch, snapshot digest,
-    /// and pull request.
     pub resume_from: Option<&'a AutoRunRecord>,
-    /// Optional SQLite connection for persisting `auto_runs` rows.
     pub db: Option<&'a Connection>,
-    /// Optional remote PR delivery settings (skipped automatically for
-    /// local-only bootstrapped repositories).
     pub delivery: Option<RemoteDeliveryConfig<'a>>,
 }
 
-/// Event payloads suitable for emission on Bridge's session event stream.
 #[derive(Debug, Clone)]
 pub struct AutoRunEventPayloads {
     pub evidence_collected: Option<Value>,
     pub run_completed: Value,
 }
 
-/// Outcome of one [`execute_auto_run`] invocation.
 #[derive(Debug, Clone)]
 pub struct AutoRunOutcome {
     pub status: AutoRunStatus,
@@ -656,8 +599,6 @@ pub struct AutoRunOutcome {
     pub events: AutoRunEventPayloads,
 }
 
-/// Verifies that `provider` is available and satisfies `resources` BEFORE any
-/// sandbox VM is prepared.
 pub fn preflight_provider_resources(
     provider: &dyn SandboxProvider,
     resources: &AutoResourceRequest,
@@ -728,9 +669,6 @@ pub fn preflight_provider_resources(
     Ok(report)
 }
 
-/// Returns `(repo_path, is_local_only)`. When `local_repo` is `None`, creates a
-/// fresh local git repository under `workspace_root/<run_id>` with an initial
-/// commit on `main` so sandbox branching works without any GitHub remote.
 pub fn bootstrap_local_repo_if_needed(
     local_repo: Option<PathBuf>,
     workspace_root: &Path,
@@ -796,8 +734,6 @@ fn run_local_git(repo: &Path, args: &[&str]) -> Result<String, SandboxError> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// Builds the unattended prompt injected into the sandboxed harness via
-/// `$FACTORY_PROMPT`.
 pub fn build_sandbox_prompt(
     goal_title: &str,
     steps: &[String],
@@ -915,9 +851,7 @@ struct ResolvedRunTarget {
     repo_path: PathBuf,
     is_local_only: bool,
     branch: TaskBranch,
-    /// Original PR base branch/ref preserved across resumes.
     base_ref: String,
-    /// Commit or ref used to seed the sandbox VM (`prior.head_sha` when resuming).
     seed_ref: String,
     prior_head_sha: Option<String>,
     prior_snapshot: Option<SnapshotHandle>,
@@ -927,7 +861,6 @@ struct ResolvedRunTarget {
 fn resolve_run_target(params: &ExecuteAutoRunParams<'_>) -> Result<ResolvedRunTarget, SandboxError> {
     if let Some(prior) = params.resume_from {
         if let Some(db) = params.db {
-            // Transition completed Auto session back to running when resuming.
             auto_run::resume_completed_run(db, params.session_id).ok();
         }
         let branch = TaskBranch::new(&prior.branch)
@@ -978,8 +911,6 @@ fn resolve_run_target(params: &ExecuteAutoRunParams<'_>) -> Result<ResolvedRunTa
     })
 }
 
-/// Ensures `.bridge/` is ignored locally inside the VM repo so agent `git add -A`
-/// calls never commit Bridge bookkeeping files into the user's pull request.
 fn ensure_bridge_git_exclude(provider: &dyn SandboxProvider, handle: &SandboxHandle) {
     let script = concat!(
         "ex=$(git rev-parse --git-path info/exclude 2>/dev/null || echo .git/info/exclude); ",
@@ -995,9 +926,6 @@ fn ensure_bridge_git_exclude(provider: &dyn SandboxProvider, handle: &SandboxHan
     provider.exec(handle, &spec).ok();
 }
 
-/// Expands a resumed branch export (`prior_head..new_head`) back to the original
-/// PR base (`base_ref..new_head`) so workflow guards and PR commit listings cover
-/// the full branch rather than only the follow-up slice.
 fn expand_exported_for_pr(
     repo_path: &Path,
     exported: &ExportedBranch,
@@ -1395,7 +1323,6 @@ fn collect_run_evidence(
     collect_evidence(params.provider.as_ref(), handle, &ev_params)
 }
 
-/// Runs an approved Auto goal end to end inside a sandbox.
 pub fn execute_auto_run(params: ExecuteAutoRunParams<'_>) -> Result<AutoRunOutcome, SandboxError> {
     let guard = params.registry.acquire(params.session_id, params.run_id)?;
     if params.delivery.is_some() && params.provider.kind() == SandboxProviderKind::Container {

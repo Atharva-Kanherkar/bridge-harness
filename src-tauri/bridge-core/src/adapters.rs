@@ -27,25 +27,12 @@ use std::{
     time::Duration,
 };
 
-/// Trusted, application-owned context for one turn: Bridge's own words, never
-/// folded into the visible user message.
-///
-/// Two named things rather than one blob, because they are owed for different
-/// reasons and a provider that can name its context entries must not label one
-/// as the other. `session` is the launch's session-context frame
-/// (`session_context.rs`) — capabilities and memory, delivered in the
-/// conversation tail so the system prompt stays byte-stable across restarts.
-/// `credentials` is the per-turn capability contract, present only when the
-/// visible text carries a `[secret:]` marker registered to this session.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TurnContext<'a> {
     pub session: Option<&'a str>,
     pub credentials: Option<&'a str>,
 }
 
-/// One present context entry. `name` is the wire key for providers that carry
-/// named context entries (Codex's `additionalContext`); providers whose only
-/// channel is the message body use `value` alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TurnContextEntry<'a> {
     pub name: &'static str,
@@ -53,8 +40,6 @@ pub struct TurnContextEntry<'a> {
 }
 
 impl<'a> TurnContext<'a> {
-    /// The entries actually present, in delivery order: the session frame
-    /// first, because it is the standing contract the per-turn note refines.
     pub fn entries(&self) -> impl Iterator<Item = TurnContextEntry<'a>> {
         [
             ("bridge.session", self.session),
@@ -72,13 +57,6 @@ impl<'a> TurnContext<'a> {
     }
 }
 
-/// The message a provider gets when the message body is its only channel.
-///
-/// ACP has no system prompt: Cursor and Grok already receive the compiled
-/// prompt folded into their first user message, so Bridge's per-turn context
-/// has nowhere else to go either. Order matters — the launch's instructions,
-/// then the session frame, then the per-turn note, then the user's words,
-/// which stay last and unedited.
 pub fn folded_message(
     pending_instructions: Option<String>,
     context: TurnContext<'_>,
@@ -94,19 +72,10 @@ pub fn folded_message(
     parts.join("\n\n")
 }
 
-/// What a harness can do with a `/compact` Bridge hands it.
-///
-/// Three states rather than a bool, because the difference between the two
-/// supported ones is something the reply has to say out loud: a harness that
-/// compacts the whole conversation cannot honour a focus, and dropping the
-/// focus in silence would leave the user believing it was applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeCompaction {
-    /// No command exists. Bridge writes its own checkpoint instead.
     Unsupported,
-    /// The harness compacts its context and takes a focus instruction.
     WithFocus,
-    /// The harness compacts its whole context. A focus cannot be forwarded.
     WholeConversation,
 }
 
@@ -122,44 +91,26 @@ impl NativeCompaction {
 
 pub type InterruptRequest = Box<dyn FnOnce() -> Result<(), BridgeError> + Send>;
 
-/// The provider's own name for one background process, resolved from the
-/// task's latest stored snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackgroundTaskTarget {
-    /// The task's item id in Bridge, which a stop failure is reported against.
     pub item_id: String,
-    /// Claude's task id, or Codex's process id.
     pub provider_id: String,
-    /// The provider thread the process belongs to, when it is not the
-    /// runtime's own (a Codex subagent's thread).
     pub thread_id: Option<String>,
 }
-/// One read of the MCP servers of a warm chat, run after the adapter map is
-/// released.
 pub type McpListRequest = Box<dyn FnOnce() -> Result<Value, BridgeError> + Send>;
 
 pub trait AdapterRuntime: Send {
     fn process_id(&self) -> u32;
     fn provider_session_id(&self) -> &str;
-    /// Live event-queue pressure for diagnostics; `None` for providers
-    /// without a bounded frame queue.
     fn event_queue_metrics(&self) -> Option<crate::frame_queue::QueueMetricsSnapshot> {
         None
     }
     fn current_turn(&self) -> Arc<Mutex<Option<String>>>;
-    /// Adapter-owned observations recorded at the provider injection points.
-    /// The inventory is deliberately separate from Bridge prompt accounting.
     fn context_inventory(&self) -> Vec<crate::context_inventory::AdapterContextInventory> {
         Vec::new()
     }
-    /// Whether hidden application context can be delivered without exposing it
-    /// as visible user text. Hosts omit optional capabilities and do not record
-    /// delivery when a runtime opts out; actual credential turns still refuse.
     fn supports_trusted_turn_context(&self) -> bool { true }
     fn send_turn(&self, text: &str) -> Result<(), BridgeError>;
-    /// Send a user turn with trusted, application-owned context that must not
-    /// be folded into the visible user message. Providers that cannot attach
-    /// per-turn context retain their startup instructions and send normally.
     fn send_turn_with_context(
         &self,
         text: &str,
@@ -167,18 +118,9 @@ pub trait AdapterRuntime: Send {
     ) -> Result<(), BridgeError> {
         self.send_turn(text)
     }
-    /// Whether this provider can receive base64 image content blocks beside
-    /// the user's text. Kept in step with a `send_turn_with_images` override:
-    /// advertising `true` while keeping the default delivery would route
-    /// image turns straight into the refusal below.
     fn supports_images(&self) -> bool {
         false
     }
-    /// Send a turn whose message carries image attachments as provider-shaped
-    /// content. `application_context` matches `send_turn_with_context`'s
-    /// trusted-context contract. The default errs rather than dropping: a
-    /// provider without the capability must fail loudly at the routing seam,
-    /// never quietly on the wire.
     fn send_turn_with_images(
         &self,
         _text: &str,
@@ -189,54 +131,26 @@ pub trait AdapterRuntime: Send {
             "This provider does not accept image attachments".into(),
         ))
     }
-    /// Call one MCP tool through the provider's own MCP client, with no model
-    /// turn. The answer arrives on the output stream as an `mcp_call_result`
-    /// frame carrying `id`. Only a launch whose briefing carries an exact
-    /// approved action honours it, and only for that action. The default
-    /// refuses, so a provider without the capability fails at this seam and
-    /// never on the wire.
     fn call_tool(&self, _id: &str, _tool: &str, _arguments: &Value) -> Result<(), BridgeError> {
         Err(BridgeError::Invalid(
             "This provider cannot call a tool without a model turn".into(),
         ))
     }
-    /// One MCP server's connection status, for agents with no tool inventory
-    /// to read (OpenCode). `{name, status}`.
     fn mcp_status(&self, _server: &str) -> Result<Value, BridgeError> {
         Err(BridgeError::Invalid("This provider cannot report an MCP server's status".into()))
     }
-    /// Inventory or a preview read on this chat's existing MCP connection.
     fn app_control(&self, _id: &str, _request: &Value) -> Result<(), BridgeError> {
         Err(BridgeError::Invalid("This provider cannot preview personal apps".into()))
     }
-    /// A snapshot read of the MCP server list of this chat, for the tools
-    /// picker. It runs without the adapter map. `None` when the provider has
-    /// no such list.
     fn mcp_list_request(&self) -> Option<McpListRequest> {
         None
     }
-    /// Whether this provider can take a user message while one of its own
-    /// turns is still running, and fold it into that turn.
-    ///
-    /// The default is `false` on purpose: for most providers a second
-    /// `turn/start` against a live turn is either rejected or silently races the
-    /// one in flight, so Bridge queues instead of guessing. A provider only
-    /// advertises `true` where its transport is genuinely a stream of user
-    /// messages the running turn consumes.
-    ///
-    /// Keep this in step with the `steering` capability on the harness
-    /// descriptor — that string is how the UI knows to offer Steer instead of
-    /// Queue before the input is submitted.
     fn supports_active_turn_steering(&self) -> bool {
         false
     }
-    /// Native steering that names the provider's turn cannot be sent between
-    /// asking for a turn and the provider acknowledging it.
     fn steer_requires_acknowledged_turn(&self) -> bool {
         false
     }
-    /// Deliver to the existing turn. Streaming transports share their input
-    /// channel; request/response transports override this with a native verb.
     fn steer_turn(&self, text: &str, context: TurnContext<'_>, images: &[bridge_protocol::messages::TurnImage]) -> Result<(), BridgeError> {
         if images.is_empty() {
             self.send_turn_with_context(text, context)
@@ -248,23 +162,13 @@ pub trait AdapterRuntime: Send {
     fn stop_subagent(&self, _provider_id: &str, _turn_id: Option<&str>) -> Result<(), BridgeError> {
         Err(BridgeError::Invalid("This harness does not support subagent Stop".into()))
     }
-    /// Snapshot a subagent Stop that can run without retaining the adapter map.
     fn stop_subagent_request(&self, _provider_id: &str, _turn_id: Option<&str>) -> Option<InterruptRequest> { None }
-    /// Stop one process this runtime reports as a background task, through
-    /// the provider's own call. The default says why nothing can happen, so a
-    /// Stop on a provider without the call is never a silent no-op.
     fn stop_background_task(&self, _task: &BackgroundTaskTarget) -> Result<(), BridgeError> {
         Err(BridgeError::Invalid("This agent cannot stop its background processes".into()))
     }
-    /// Snapshot a background-task Stop that can run without retaining the
-    /// adapter map. `None` falls back to [`Self::stop_background_task`].
     fn stop_background_task_request(&self, _task: &BackgroundTaskTarget) -> Option<InterruptRequest> { None }
-    /// Snapshot an interrupt that can run without retaining the adapter map.
-    /// Unsupported transports use the host's bounded process fallback.
     fn interrupt_request(&self) -> Option<InterruptRequest> { None }
     fn respond(&self, request_id: Value, decision: &str) -> Result<(), BridgeError>;
-    /// Resolve a permission with the exact provider option advertised on the
-    /// request. Providers without option ids use the decision vocabulary.
     fn respond_with_option(
         &self,
         request_id: Value,
@@ -273,80 +177,43 @@ pub trait AdapterRuntime: Send {
     ) -> Result<(), BridgeError> {
         self.respond(request_id, decision)
     }
-    /// Answer a pending question this provider raised on its own channel —
-    /// distinct from `respond`, which grants or denies a permission decision.
-    /// `answers` is provider-shaped (OpenCode expects one array of chosen
-    /// values per question asked); callers that build it own that shape.
-    ///
-    /// The default errs: only a provider that actually raises question-shaped
-    /// requests overrides this, so routing a typed reply here for any other
-    /// provider fails loudly instead of silently doing nothing.
     fn answer_question(&self, _request_id: Value, _answers: Value) -> Result<(), BridgeError> {
         Err(BridgeError::Invalid(
             "This provider does not raise question-shaped requests".into(),
         ))
     }
-    /// Reject a pending question this provider raised, as a dedicated channel
-    /// from `respond`'s permission decline. See `answer_question`.
     fn reject_question(&self, _request_id: Value) -> Result<(), BridgeError> {
         Err(BridgeError::Invalid(
             "This provider does not raise question-shaped requests".into(),
         ))
     }
-    /// Ask the provider to report current subscription rate-limit usage.
-    /// The response arrives asynchronously on the session's event stream.
-    /// Providers without an on-demand usage query keep the default no-op.
     fn read_usage(&self) -> Result<(), BridgeError> {
         Ok(())
     }
-    /// What this harness does with a compaction request Bridge forwards.
-    ///
-    /// The harness owns its live context window, so `/compact` belongs to it
-    /// wherever it has a command for the job. The default is `Unsupported`,
-    /// which is what routes the request to a Bridge checkpoint instead. See
-    /// `docs/compaction-and-resume.md`.
     fn native_compaction(&self) -> NativeCompaction {
         NativeCompaction::Unsupported
     }
-    /// Ask the harness to compact its own context.
-    ///
-    /// `focus` is only ever passed to a runtime that answered
-    /// [`NativeCompaction::WithFocus`]. The default errs rather than returning
-    /// `Ok`: a provider with no compaction command must fail at this seam, not
-    /// report success for a compaction that never happened.
     fn compact_native(&self, _focus: Option<&str>) -> Result<(), BridgeError> {
         Err(BridgeError::Invalid(
             "This provider has no compaction command".into(),
         ))
     }
-    /// Why the provider process died, once it has: exit status plus a bounded
-    /// stderr tail. `None` while it is still running or when nothing useful
-    /// was captured. Supervisors attach this to the synthetic failure they
-    /// report when a worker exits without a typed result — the difference
-    /// between "ended without reporting" and the provider's actual error.
     fn failure_context(&mut self) -> Option<String> {
         None
     }
     fn stop(&mut self, reason: ShutdownReason);
 }
 
-/// How much of a provider's stderr is retained for failure reporting. Enough
-/// for a CLI's final error paragraph; never an unbounded transcript.
 const STDERR_TAIL_LINES: usize = 30;
 const STDERR_LINE_MAX_BYTES: usize = 500;
 
-/// A bounded rolling tail of a child process's stderr, filled by a detached
-/// reader thread so the pipe never backpressures the provider.
 #[derive(Clone, Default)]
 pub struct StderrTail {
     lines: Arc<Mutex<std::collections::VecDeque<String>>>,
-    /// True when the reader thread read the end of the pipe.
     closed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl StderrTail {
-    /// Start capturing `child`'s stderr, if it was piped. Always returns a
-    /// tail handle — an empty one when there is nothing to read.
     pub fn capture(child: &mut std::process::Child) -> StderrTail {
         let tail = StderrTail::default();
         let Some(stderr) = child.stderr.take() else {
@@ -383,7 +250,6 @@ impl StderrTail {
         tail
     }
 
-    /// True when the tail holds the last line that the process wrote.
     pub fn is_closed(&self) -> bool {
         self.closed.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -397,8 +263,6 @@ impl StderrTail {
     }
 }
 
-/// The standard [`AdapterRuntime::failure_context`] body for process-backed
-/// runtimes: exit status (when the child has exited) plus the stderr tail.
 pub fn process_failure_context(
     child: &mut std::process::Child,
     stderr_tail: &StderrTail,
@@ -418,13 +282,8 @@ pub fn process_failure_context(
     }
 }
 
-/// The longest wait of [`with_startup_stderr`] for the exit and for the
-/// last stderr lines.
 const STARTUP_STDERR_WAIT: Duration = Duration::from_secs(1);
 
-/// The error of a handshake that failed, with the exit status and the stderr
-/// tail of the process. A config that a provider refuses shows only on
-/// stderr, for example a Codex server key that left the config.
 pub fn with_startup_stderr(
     error: BridgeError,
     child: &mut std::process::Child,
@@ -433,7 +292,6 @@ pub fn with_startup_stderr(
     with_startup_stderr_within(error, child, stderr_tail, STARTUP_STDERR_WAIT)
 }
 
-/// [`with_startup_stderr`] with `wait` as the longest wait.
 fn with_startup_stderr_within(
     error: BridgeError,
     child: &mut std::process::Child,
@@ -441,8 +299,6 @@ fn with_startup_stderr_within(
     wait: Duration,
 ) -> BridgeError {
     let deadline = std::time::Instant::now() + wait;
-    // The first line can arrive before the line that names the reason. The
-    // pipe closes only after the last line.
     while std::time::Instant::now() < deadline
         && !(stderr_tail.is_closed() && matches!(child.try_wait(), Ok(Some(_))))
     {
@@ -456,21 +312,6 @@ fn with_startup_stderr_within(
 
 pub const PARENT_WATCHDOG_DISABLE_ENV: &str = "BRIDGE_DISABLE_PARENT_WATCHDOG";
 
-/// Kills the wrapped child when the supervisor that spawned it dies. `Drop`
-/// never runs after SIGKILL, a crash, or an aborted test binary, and boot
-/// recovery only helps once something boots again — this monitor closes the
-/// window in between by polling its own parentage and tearing the child down
-/// the moment it is re-parented to init.
-// The wrapper is its own process-group leader (configure_process_group runs
-// on it), so `-$$` names the whole group: the child and anything it forked.
-// Killing only `$child` would leave forked helpers as the very PID-1 orphans
-// this monitor exists to prevent. TERM is ignored first so the group signal
-// does not interrupt the wrapper's own escalation.
-//
-// `/bin/kill` is invoked by full path rather than as a bare `kill`: dash's
-// builtin (the `/bin/sh` on Debian/Ubuntu, unlike bash on macOS) rejects
-// `-- -$$` with "Illegal number: -" and silently no-ops behind the
-// `2>/dev/null` redirect, so the group was never actually signaled on Linux.
 #[cfg(unix)]
 const PARENT_WATCHDOG_SCRIPT: &str = r#"cmd="$1"; shift
 # POSIX shells may attach /dev/null to an asynchronous command's stdin when
@@ -496,10 +337,6 @@ while kill -0 "$child" 2>/dev/null; do
 done
 wait "$child""#;
 
-/// A `Command` for `executable` wrapped in the parent-death watchdog. The
-/// wrapper shares the child's process group, so group termination and the
-/// existing identity/tracking primitives keep working against the returned
-/// process id; the child's exit status propagates through the wrapper.
 #[cfg(unix)]
 pub fn supervised_command<I, S>(executable: &Path, args: I) -> Command
 where
@@ -534,12 +371,6 @@ where
     command
 }
 
-/// The executable and argument vector for an ACP child protected by the same
-/// parent-death watchdog as Bridge's `std::process::Command` children.
-///
-/// `agent-client-protocol` owns ACP spawning and accepts command parts rather
-/// than a prepared [`Command`], so this adapts the shared watchdog to that
-/// boundary. ACP arguments are already UTF-8 by the protocol crate contract.
 #[cfg(unix)]
 pub fn supervised_acp_parts(executable: &Path, args: &[String]) -> (PathBuf, Vec<String>) {
     crate::runtime::assert_not_holding_db_for_process("adapter");
@@ -600,9 +431,6 @@ fn process_group_is_running(pid: u32) -> bool {
 #[cfg(unix)]
 pub fn terminate_process_group(pid: u32) -> bool {
     let target = format!("-{pid}");
-    // The "--" is load-bearing on Linux: procps kill otherwise treats the
-    // negative pid as another option token and exits 0 without signalling
-    // anything. macOS's kill happens to tolerate the bare form.
     let signal = |value: &str| {
         Command::new("kill")
             .args([value, "--", &target])
@@ -662,17 +490,10 @@ impl ShutdownReason {
     }
 }
 
-/// A cold-start phase observed at a real launch boundary — never emitted on a
-/// timer, and never emitted for a harness where the boundary was not actually
-/// reached. See [`crate::events::CoreEvent::SessionStartup`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartupPhase {
-    /// The provider's child process is about to be spawned (or has just been).
     Spawning,
-    /// Waiting on the provider to become responsive: an OpenCode health poll,
-    /// a Codex `initialize` round trip, the Claude Node sidecar booting.
     Handshake,
-    /// The provider session itself (create or resume) has completed.
     SessionOpen,
 }
 
@@ -686,49 +507,24 @@ impl StartupPhase {
     }
 }
 
-/// A launch-progress sink. Adapters call it at the real boundaries they
-/// observe; callers with nothing to narrate (worker delegation, briefings,
-/// suggestions) pass `None` rather than a no-op closure.
 pub type StartupProgress<'a> = &'a dyn Fn(StartupPhase);
 
 #[derive(Clone, Copy)]
 pub struct StartRequest<'a> {
-    /// The Bridge session this process serves, when there is one. Lets an
-    /// interactive chat's tool server act for that chat (the notes tools).
     pub session_id: Option<&'a str>,
     pub cwd: &'a str,
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
-    /// The chat's speed tier, by the id the model's catalog row listed it
-    /// under (`ModelOption::speed_tiers`): Claude `fast`, Codex `priority` or
-    /// `ultrafast`. `None` is the provider's standard speed. Adapters without
-    /// speed tiers ignore it.
     pub speed: Option<&'a str>,
     pub instructions: Option<&'a str>,
     pub write_mode: Option<WriteMode>,
     pub read_only_sandbox: Option<&'a ReadOnlySandbox>,
-    /// Briefing authority, when this session is a briefing run.
-    ///
-    /// A separate axis from `write_mode`, not a rung of it: see
-    /// [`crate::briefing_policy`]. Stated at every start site rather than
-    /// defaulted, because an adapter that silently ignores it would run a
-    /// briefing with a coding agent's tools.
     pub briefing: Option<&'a BriefingRuntimePolicy>,
-    /// A top-level chat a person reads, as opposed to a worker or a background
-    /// job. Decides attachments such as the `bridge` server. A separate axis from
-    /// `write_mode`: configured chats carry an explicit write authority too.
     pub interactive: bool,
-    /// The extra account this chat signs in with: the variables to set and to
-    /// remove, prepared by [`crate::provider_accounts::prepare_launch`].
-    /// `None` inherits the user's own login. Adapters without accounts ignore
-    /// it; the others hand it to [`crate::provider_accounts::apply_account`].
     pub account: Option<&'a crate::provider_accounts::AccountLaunch>,
-    /// See [`StartupProgress`].
     pub on_progress: Option<StartupProgress<'a>>,
 }
 
-// Manual, not derived: `on_progress` is a `&dyn Fn`, which has no `Debug` impl
-// to derive against. Everything else prints as it always did.
 impl std::fmt::Debug for StartRequest<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StartRequest")
@@ -750,30 +546,19 @@ impl std::fmt::Debug for StartRequest<'_> {
 
 #[derive(Clone, Copy)]
 pub struct ResumeRequest<'a> {
-    /// See [`StartRequest::session_id`]. A resumed or forked chat keeps its
-    /// notes tools only if this is carried.
     pub session_id: Option<&'a str>,
     pub provider_session_id: &'a str,
-    /// Fork `provider_session_id` into a NEW thread instead of resuming it in
-    /// place. Codex-only (`thread/fork`); other adapters ignore it — which is
-    /// why the native-fork restoration plan refuses adapters without native
-    /// fork support before ever building this request.
     pub fork: bool,
     pub cwd: &'a str,
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
-    /// See [`StartRequest::speed`].
     pub speed: Option<&'a str>,
     pub instructions: Option<&'a str>,
     pub write_mode: Option<WriteMode>,
     pub read_only_sandbox: Option<&'a ReadOnlySandbox>,
-    /// See [`StartRequest::briefing`].
     pub briefing: Option<&'a BriefingRuntimePolicy>,
-    /// See [`StartRequest::interactive`].
     pub interactive: bool,
-    /// See [`StartRequest::account`].
     pub account: Option<&'a crate::provider_accounts::AccountLaunch>,
-    /// See [`StartupProgress`].
     pub on_progress: Option<StartupProgress<'a>>,
 }
 
@@ -799,8 +584,6 @@ impl std::fmt::Debug for ResumeRequest<'_> {
 }
 
 impl<'a> ResumeRequest<'a> {
-    /// The launch a resume makes: every start field, the Bridge session
-    /// included. Adapters resume through this so no field is dropped.
     pub fn as_start(&self) -> StartRequest<'a> {
         StartRequest {
             session_id: self.session_id,
@@ -823,23 +606,15 @@ pub struct StartedAdapter {
     pub runtime: Box<dyn AdapterRuntime>,
     pub reader: Box<dyn BufRead + Send>,
     pub startup_messages: Vec<Value>,
-    /// True when the launch dropped the skills part of its tool launch. Only
-    /// a Codex launch drops it, when its config has a `skills` key of the
-    /// user or Bridge cannot read that config.
     pub skills_dropped: bool,
 }
 
-/// What one chat launch would run, one SHA-256 per named component: the
-/// adoption key of a warm process (`crate::chat_prewarm`). Built from the
-/// prepared command, never from the request that asked for it. Values are
-/// hashed, never kept.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LaunchFingerprint {
     parts: BTreeMap<String, String>,
 }
 
 impl LaunchFingerprint {
-    /// Set one component to the hash of `value`.
     pub fn insert(&mut self, component: &str, value: impl AsRef<[u8]>) {
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(value.as_ref());
@@ -847,8 +622,6 @@ impl LaunchFingerprint {
         self.parts.insert(component.to_owned(), hex);
     }
 
-    /// The names of the components that differ, present on one side only
-    /// included. Empty when the two launches are the same.
     pub fn diff(&self, other: &Self) -> Vec<String> {
         let mut names: Vec<String> = self
             .parts
@@ -863,21 +636,12 @@ impl LaunchFingerprint {
     }
 }
 
-/// A warm chat launch: the process a chat start would spawn, spawned before
-/// the chat exists and sent nothing, with the fingerprint of what it runs.
 pub struct WarmStart {
     pub started: StartedAdapter,
     pub fingerprint: LaunchFingerprint,
-    /// Keep what the process says before adoption and hand it to the chat,
-    /// instead of dropping it. Only for a harness that says nothing a chat
-    /// must not see before its first prompt (an ACP agent's command list and
-    /// config options).
     pub keep_early_frames: bool,
 }
 
-/// A `BufRead` over lines handed through a frame queue: the reader a session
-/// gets when another thread owns its process's stdout (an OpenCode event
-/// stream, a prewarm pump). An empty read is the end of the stream.
 pub struct ChannelReader {
     receiver: crate::frame_queue::FrameReceiver,
     buffer: Vec<u8>,
@@ -930,105 +694,49 @@ pub trait HarnessAdapter: Send + Sync + Any {
     fn as_any(&self) -> &dyn Any;
     fn descriptor(&self) -> AdapterDescriptor;
     fn start(&self, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError>;
-    /// Text completion has no workspace tools. Adapters with a separate
-    /// transport/tool policy can override this without changing worker modes.
     fn start_completion(&self, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
         validate_start_compatibility(&self.descriptor(), &request)?;
         self.start(request)
     }
-    /// A hidden PR reviewer: read-only file tools, no shell and no network,
-    /// every permission request answered by Bridge. The default is a
-    /// read-only start inside the caller's offline sandbox; an adapter whose
-    /// read-only mode still asks before a shell (OpenCode) overrides it.
     fn start_reviewer(&self, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
         validate_start_compatibility(&self.descriptor(), &request)?;
         self.start(request)
     }
-    /// A personal-app courier session that may ask for exactly one MCP tool
-    /// (see `apps::courier`). Unsupported unless an adapter overrides it.
     fn start_app_courier(&self, _request: StartRequest<'_>, _permission: &str, _server: &str) -> Result<StartedAdapter, BridgeError> {
         Err(BridgeError::Invalid(format!("{} cannot run a personal app courier", self.descriptor().label)))
     }
     fn resume(&self, request: ResumeRequest<'_>) -> Result<StartedAdapter, BridgeError>;
-    /// Start an interactive chat. The tool launch travels beside the request.
-    /// The default ignores it, so an adapter without tool levers starts as
-    /// before.
     fn start_chat(&self, request: StartRequest<'_>, _tools: Option<&ToolLaunch>) -> Result<StartedAdapter, BridgeError> {
         self.start(request)
     }
-    /// Resume an interactive chat, with its tool launch beside the request.
     fn resume_chat(&self, request: ResumeRequest<'_>, _tools: Option<&ToolLaunch>) -> Result<StartedAdapter, BridgeError> {
         self.resume(request)
     }
-    /// Spawn exactly what [`Self::start_chat`] would spawn for `request`,
-    /// write nothing to it, and say what it runs. `None` for a harness that
-    /// cannot be warmed, which is every harness but Claude.
     fn prewarm_chat(&self, _request: StartRequest<'_>, _tools: Option<&ToolLaunch>) -> Result<Option<WarmStart>, BridgeError> {
         Ok(None)
     }
-    /// The fingerprint of the launch [`Self::start_chat`] would make for
-    /// `request`, without spawning anything. `None` where
-    /// [`Self::prewarm_chat`] is.
     fn chat_fingerprint(&self, _request: StartRequest<'_>, _tools: Option<&ToolLaunch>) -> Result<Option<LaunchFingerprint>, BridgeError> {
         Ok(None)
     }
     fn supports_native_resume(&self) -> bool;
-    /// Whether [`ResumeRequest::fork`] can fork a stored provider thread into
-    /// a new one. Defaults to false: only harnesses with an explicit fork verb
-    /// (Codex `thread/fork`) opt in.
     fn supports_native_fork(&self) -> bool {
         false
     }
-    /// Whether this harness has a compaction command at all.
-    ///
-    /// The static half of the capability, asked without the adapters mutex
-    /// held, because answering it can cost a process launch: Codex reads its
-    /// app-server schema exactly as it does for resume and fork. The runtime's
-    /// [`AdapterRuntime::native_compaction`] refines this with per-session
-    /// state that only the live process knows.
     fn supports_native_compaction(&self) -> bool {
         false
     }
-    /// Whether a thread of this harness can move to another account's home
-    /// and resume there: its transcript is one file Bridge can copy
-    /// ([`crate::thread_carry`]). Defaults to false.
     fn supports_cross_account_continuation(&self) -> bool {
         false
     }
     fn normalize(&self, value: &Value) -> Vec<agent::NormalizedEvent>;
-    /// Drop any normalization state kept for `provider_session_id`. Called
-    /// when the session's runtime is gone; adapters without per-session state
-    /// ignore it.
     fn forget_session(&self, _provider_session_id: &str) {}
-    /// Give the normalization state of `provider_session_id` the session
-    /// totals of a stored `usage.updated` entry. `usage_event` is the stored
-    /// payload of that entry. A native resume calls this before the first
-    /// frame. Adapters whose usage needs no earlier totals ignore it.
     fn seed_usage_totals(&self, _provider_session_id: &str, _usage_event: &Value) {}
-    /// Look again at whatever decides this harness's availability.
-    ///
-    /// A default no-op, because most adapters read availability fresh on every
-    /// descriptor and have nothing recorded to go stale. An adapter that proves
-    /// availability with a handshake and records the answer overrides this to
-    /// take the probe again — off-thread, announcing through the discovery
-    /// notify when it lands — because the recorded answer can be changed by
-    /// things Bridge does not observe, a sign-in above all.
     fn refresh_availability(&self) {}
 
-    /// Explicit first-run check for agents whose auth/catalog require session/new.
-    /// Discovery remains passive; this check must not send a prompt.
     fn prepare_setup(&self) -> Result<(), BridgeError> {
         Ok(())
     }
 
-    // The shared lifecycle (`harness_lifecycle`, `docs/harness-lifecycle.md`).
-    // Each stage defaults to what Bridge did before the contract existed, so
-    // an adapter that overrides none of them behaves as it always has. The
-    // start stage is the launch verbs above, reached through a
-    // [`PreparedLaunch`].
-
-    /// What the host may rely on from this harness. `descriptor` is this
-    /// adapter's own, read once by the caller.
     fn host_capabilities(&self, descriptor: &AdapterDescriptor) -> HostCapabilities {
         HostCapabilities::derive(
             descriptor,
@@ -1037,22 +745,15 @@ pub trait HarnessAdapter: Send + Sync + Any {
             self.supports_native_compaction(),
         )
     }
-    /// The adapter's own look at a launch the host has already gated. It may
-    /// refuse; it cannot change the launch. It must not start a process or
-    /// touch a provider session: failover prepares candidates it never starts.
     fn prepare(&self, _launch: &PreparedLaunch<'_>) -> Result<(), BridgeError> {
         Ok(())
     }
-    /// Deliver one user turn to a running session of this harness.
     fn send(&self, runtime: &dyn AdapterRuntime, input: TurnInput<'_>) -> Result<(), BridgeError> {
         harness_lifecycle::send_default(runtime, input)
     }
-    /// Say how a turn ended. The default reads a safety block first, then the
-    /// provider's limit wording, then the failure class.
     fn resolve_outcome(&self, signal: &TerminalSignal<'_>) -> TurnOutcome {
         harness_lifecycle::resolve_default(signal)
     }
-    /// Let go of a session: forget its normalization state, stop its process.
     fn cleanup(&self, runtime: &mut dyn AdapterRuntime, reason: ShutdownReason) {
         harness_lifecycle::cleanup_default(self, runtime, reason)
     }
@@ -1060,15 +761,9 @@ pub trait HarnessAdapter: Send + Sync + Any {
 
 pub struct AdapterRegistry {
     adapters: HashMap<String, Box<dyn HarnessAdapter>>,
-    /// Agents installed from the ACP Registry. Separate from the built-ins
-    /// because they come and go while Bridge runs (install, update, remove)
-    /// and the built-ins never do; one [`AdapterRegistry::lookup`] serves both.
     registry_agents: RwLock<BTreeMap<String, Arc<dyn HarnessAdapter>>>,
 }
 
-/// An adapter found by [`AdapterRegistry::lookup`]: borrowed for a built-in,
-/// shared for a registry agent so a concurrent removal cannot pull it out from
-/// under a call in flight.
 enum AdapterRef<'a> {
     Builtin(&'a dyn HarnessAdapter),
     Registry(Arc<dyn HarnessAdapter>),
@@ -1085,9 +780,6 @@ impl std::ops::Deref for AdapterRef<'_> {
     }
 }
 
-/// One compatibility contract for settings, routing, and adapter startup.
-/// Roles map to the authority they require; descriptors state what the runtime
-/// can enforce. Orchestrators additionally require the briefing boundary.
 pub fn descriptor_supports_agent_role(descriptor: &AdapterDescriptor, role: &str) -> bool {
     match role {
         "orchestrator" => {
@@ -1105,21 +797,14 @@ pub fn descriptor_supports_agent_role(descriptor: &AdapterDescriptor, role: &str
     }
 }
 
-/// A speed the launch model does not list is dropped, not sent: a provider
-/// can refuse an unknown service tier outright, and a stale choice must not
-/// fail a turn after a model change.
 pub(crate) fn supported_model_speed<'a>(descriptor: &AdapterDescriptor, model: Option<&str>, speed: Option<&'a str>) -> Option<&'a str> {
     let selected = descriptor.models.iter().find(|option|
         Some(option.id.as_str()) == model.or(descriptor.default_model.as_deref()));
     speed.filter(|value| selected.is_some_and(|model|
         model.speed_tiers.iter().any(|tier| tier.id == *value)
-            // An explicit return to standard matters only where a faster tier
-            // exists to return from.
             || (*value == STANDARD_SPEED && !model.speed_tiers.is_empty())))
 }
 
-/// The speed a person chose to go back to after a faster tier. Distinct from
-/// no choice at all (`None`), which leaves the provider's own default alone.
 pub const STANDARD_SPEED: &str = "standard";
 
 pub(crate) fn supported_model_effort<'a>(descriptor: &AdapterDescriptor, model: Option<&str>, effort: Option<&'a str>) -> Option<&'a str> {
@@ -1173,8 +858,6 @@ pub struct ModelResolution {
 }
 
 impl AdapterRegistry {
-    /// A registry with no adapters and no background discovery. For hosts and
-    /// tests that need a `BridgeCore` without spawning provider processes.
     pub fn empty() -> Self {
         Self {
             adapters: HashMap::new(),
@@ -1182,8 +865,6 @@ impl AdapterRegistry {
         }
     }
 
-    /// Claude alone, for the live chat-search measurement: no Codex or
-    /// OpenCode discovery processes.
     #[cfg(test)]
     pub(crate) fn claude_only() -> Result<Self, BridgeError> {
         let mut registry = Self::empty();
@@ -1201,11 +882,6 @@ impl AdapterRegistry {
         Self::built_in_with_opencode_notify(opencode_settings, None)
     }
 
-    /// `on_discovered` fires once a background adapter discovery finishes
-    /// (successfully or not), so the host can tell the frontend to re-read
-    /// adapter availability. Every adapter that discovers itself off-thread
-    /// gets one: a probe that lands silently leaves its harness greyed out in
-    /// the picker until some unrelated read happens to refresh health.
     pub fn built_in_with_opencode_notify(
         opencode_settings: opencode_adapter::OpenCodeSettings,
         on_discovered: Option<Box<dyn Fn() + Send + Sync>>,
@@ -1227,11 +903,6 @@ impl AdapterRegistry {
             on_discovered.clone(),
             opencode_cache_path,
         )))?;
-        // Cursor discovers itself the same way, and for a stronger reason: its
-        // protocol support cannot be read off the filesystem and has to be
-        // proved with a handshake, which is not something application setup can
-        // wait on. It keeps the shared notify rather than a one-shot: its probe
-        // is retaken after a sign-in, and each retake announces itself too.
         registry.register(Box::new(cursor_adapter::CursorAdapter::new(
             on_discovered.clone(),
         )))?;
@@ -1267,9 +938,6 @@ impl AdapterRegistry {
             .map(AdapterRef::Registry)
     }
 
-    /// Add, or replace after an update, an agent installed from the ACP
-    /// Registry. A registry agent can never take a built-in's id: the
-    /// built-in always wins, so an install cannot shadow Claude or Codex.
     pub fn register_registry_agent(&self, adapter: Arc<dyn HarnessAdapter>) -> Result<(), BridgeError> {
         let id = adapter.descriptor().id;
         bridge_protocol::messages::HarnessId::parse(&id)
@@ -1286,7 +954,6 @@ impl AdapterRegistry {
         Ok(())
     }
 
-    /// Remove a registry agent. Returns whether one was registered.
     pub fn unregister_registry_agent(&self, id: &str) -> bool {
         self.registry_agents
             .write()
@@ -1295,7 +962,6 @@ impl AdapterRegistry {
             .is_some()
     }
 
-    /// Run `f` against an installed registry agent's adapter.
     pub fn with_registry_agent<R>(
         &self,
         id: &str,
@@ -1313,8 +979,6 @@ impl AdapterRegistry {
             .map(f)
     }
 
-    /// Display label, primary variable, and override variables for an installed
-    /// registry ACP agent that authenticates with an environment variable.
     pub fn env_var_account_driver(&self, harness: &str) -> Option<(String, String, Vec<String>)> {
         self.with_registry_agent(harness, |adapter| {
             adapter
@@ -1333,10 +997,6 @@ impl AdapterRegistry {
             .collect()
     }
 
-    /// Ask one adapter to re-establish its availability.
-    ///
-    /// A no-op for an unknown id: the caller names whichever provider just
-    /// finished a sign-in, and not every provider has a structured adapter.
     pub fn refresh_availability(&self, id: &str) {
         if let Some(adapter) = self.lookup(id) {
             adapter.refresh_availability();
@@ -1360,9 +1020,6 @@ impl AdapterRegistry {
         Ok(adapter.descriptor())
     }
 
-    /// One adapter's descriptor. Building a descriptor can run the harness's
-    /// `--version` or a Keychain lookup, so a caller that needs one harness
-    /// must not pay for all of them.
     pub fn descriptor(&self, id: &str) -> Option<AdapterDescriptor> {
         self.lookup(id).map(|adapter| adapter.descriptor())
     }
@@ -1386,8 +1043,6 @@ impl AdapterRegistry {
         self.start_chat(id, request, None)
     }
 
-    /// `start` for an interactive chat, with its tool launch beside the
-    /// request.
     pub fn start_chat(
         &self,
         id: &str,
@@ -1397,8 +1052,6 @@ impl AdapterRegistry {
         self.launch(self.prepare(id, LaunchPlan::chat(request, tools))?)
     }
 
-    /// A warm chat launch on `id`, through the same gates and narrowing as
-    /// [`Self::start_chat`]. `None` when the harness cannot be warmed.
     pub fn prewarm_chat(
         &self,
         id: &str,
@@ -1410,8 +1063,6 @@ impl AdapterRegistry {
         adapter.prewarm_chat(prepared.start_request(), tools)
     }
 
-    /// The fingerprint of the chat launch [`Self::start_chat`] would make on
-    /// `id`, after the same gates and narrowing. Spawns nothing.
     pub fn chat_fingerprint(
         &self,
         id: &str,
@@ -1443,8 +1094,6 @@ impl AdapterRegistry {
         self.resume_chat(id, request, None)
     }
 
-    /// `resume` for an interactive chat, with its tool launch beside the
-    /// request.
     pub fn resume_chat(
         &self,
         id: &str,
@@ -1454,15 +1103,11 @@ impl AdapterRegistry {
         self.launch(self.prepare(id, LaunchPlan::resume_chat(request, tools))?)
     }
 
-    /// A built-in or an installed registry agent, as [`Self::lookup`] finds it.
     fn registered(&self, id: &str) -> Result<AdapterRef<'_>, BridgeError> {
         self.lookup(id)
             .ok_or_else(|| BridgeError::Invalid(format!("No structured adapter is registered for {id}")))
     }
 
-    /// The prepare stage: run the host gates for a launch on `id`, then let
-    /// the adapter refuse it. Starts nothing, so failover can ask it of every
-    /// candidate before choosing one. Every launch verb goes through here.
     pub fn prepare<'a>(&self, id: &str, plan: LaunchPlan<'a>) -> Result<PreparedLaunch<'a>, BridgeError> {
         let adapter = self.registered(id)?;
         let prepared = harness_lifecycle::prepare_launch(id, &*adapter, plan)?;
@@ -1470,21 +1115,16 @@ impl AdapterRegistry {
         Ok(prepared)
     }
 
-    /// The start stage: launch what [`Self::prepare`] passed, on the adapter
-    /// it was prepared for.
     pub fn launch(&self, prepared: PreparedLaunch<'_>) -> Result<StartedAdapter, BridgeError> {
         let adapter = self.registered(prepared.adapter_id())?;
         harness_lifecycle::start_prepared(&*adapter, prepared)
     }
 
-    /// What the host may rely on from `id`, or `None` for an unknown id.
-    /// Reads the descriptor, which can cost a `--version` run.
     pub fn host_capabilities(&self, id: &str) -> Option<HostCapabilities> {
         let adapter = self.lookup(id)?;
         Some(adapter.host_capabilities(&adapter.descriptor()))
     }
 
-    /// The resolve stage for `id`. An unknown id gets the default reading.
     pub fn resolve_outcome(&self, id: &str, signal: &TerminalSignal<'_>) -> TurnOutcome {
         match self.lookup(id) {
             Some(adapter) => adapter.resolve_outcome(signal),
@@ -1492,8 +1132,6 @@ impl AdapterRegistry {
         }
     }
 
-    /// The cleanup stage for `id`. An unknown id still has its process
-    /// stopped.
     pub fn cleanup(&self, id: &str, runtime: &mut dyn AdapterRuntime, reason: ShutdownReason) {
         match self.lookup(id) {
             Some(adapter) => adapter.cleanup(runtime, reason),
@@ -1521,9 +1159,6 @@ impl AdapterRegistry {
             .is_some_and(|adapter| adapter.supports_cross_account_continuation())
     }
 
-    /// Every provider frame passes through here, so this is where each
-    /// `error` event gets its failure class (`data.failure`), once, for every
-    /// adapter alike.
     pub fn normalize(&self, id: &str, value: &Value) -> Vec<agent::NormalizedEvent> {
         let mut events = self
             .lookup(id)
@@ -1662,11 +1297,6 @@ impl AdapterRegistry {
         })
     }
 
-    /// Resolve a model a session pinned itself to, preserving the pinned model's
-    /// own tier when it is still selectable. A pin that has dropped out of the
-    /// live catalogue (a renamed or retired id, e.g. an old `fable-5-1`) falls
-    /// back to the Standard tier default with a warning rather than failing the
-    /// session start with a raw provider "unknown model" error.
     pub fn resolve_pinned_model(
         &self,
         id: &str,
@@ -1694,9 +1324,6 @@ impl AdapterRegistry {
 
 struct OpenCodeAdapter {
     streams: Mutex<HashMap<String, agent::OpenCodeStreamState>>,
-    /// Child session id → root session id. The `task` tool's subagent
-    /// sessions are normalized in their root's stream, so a child's frames
-    /// never open a second turn and can be tagged as subagent work.
     session_roots: Mutex<HashMap<String, String>>,
     settings: RwLock<opencode_adapter::OpenCodeSettings>,
     catalog: Arc<RwLock<Option<opencode_adapter::OpenCodeCatalog>>>,
@@ -1747,8 +1374,6 @@ impl OpenCodeAdapter {
         let cache_path = self.cache_path.clone();
         let refreshing = self.refreshing.clone();
         let notify = self.notify.clone();
-        // An old discovery error must not keep reporting a repaired runtime's
-        // start blocker while its new catalog is being loaded.
         let revision = self.catalog_revision.clone();
         let (generation, settings) = {
             let mut current = revision.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1764,8 +1389,6 @@ impl OpenCodeAdapter {
             .name("opencode-discover".into())
             .spawn(move || {
                 let discovered = discover(&settings, &directory);
-                // A settings edit or provider sign-in may have published a newer
-                // catalog while this process was running. Never overwrite it.
                 let current = revision.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if *current == generation {
                     match discovered {
@@ -1875,9 +1498,6 @@ impl OpenCodeAdapter {
                 Ok(catalog)
             }
             Err(error) => {
-                // Keep the last known-good catalog so a transient discovery
-                // failure does not degrade a working setup; the error is
-                // surfaced alongside it.
                 let message = error.to_string();
                 let failed = model_catalog::resolve(
                     "opencode",
@@ -1954,16 +1574,6 @@ impl OpenCodeAdapter {
 pub(crate) const OPENCODE_NO_MODELS: &str = "OpenCode has no connected provider models selected";
 pub(crate) const OPENCODE_STARTING: &str = "OpenCode has not finished starting";
 
-/// Whether OpenCode can start, and if not why and which kind of problem it
-/// is. The runtime comes first (not installed, a configured path that is gone,
-/// a version that cannot be read or is too old: it cannot start), then the
-/// catalog (no connected models, still starting, or the error discovery
-/// reported: it starts but is not ready, and a signed-out OpenCode reports
-/// these too, so signing in may be the repair).
-///
-/// Every unavailable state names a reason: install status must be
-/// distinguishable from auth status, and "unavailable" with no reason reads as
-/// a signed-out problem to the usage widget.
 pub(crate) fn opencode_availability(
     runtime: &crate::agent_availability::AgentAvailability,
     models_ready: bool,
@@ -2001,9 +1611,6 @@ impl HarnessAdapter for OpenCodeAdapter {
         let resolved_catalog = self.model_catalog.read().unwrap().clone();
         let models = resolved_catalog.models;
         let default_model = model_catalog::preselected_default(&models).map(|model| model.id.clone());
-        // The executable a start would run, checked before the models: a
-        // cached model list must not make an OpenCode that cannot start read
-        // as available.
         let runtime = opencode_adapter::runtime_availability(&self.settings());
         let models_ready = models.iter().any(|model| model.available && model.compatible);
         let catalog_error = self.catalog_error.read().unwrap().clone();
@@ -2032,9 +1639,6 @@ impl HarnessAdapter for OpenCodeAdapter {
             .into_iter()
             .map(str::to_owned)
             .collect(),
-            // A read-only worker runs `opencode serve` inside the read-only
-            // sandbox; only `BRIDGE_READ_ONLY_NETWORK=deny`, which takes its
-            // loopback socket away, removes that mode.
             sandbox_modes: crate::opencode_adapter::sandbox_modes(),
             unavailable_kind: availability.unavailable_kind,
             unavailable_reason: availability.unavailable_reason,
@@ -2097,8 +1701,6 @@ impl HarnessAdapter for OpenCodeAdapter {
     fn supports_native_compaction(&self) -> bool {
         true
     }
-    /// Every session takes image attachments: the runtime's
-    /// `supports_images` is a constant `true`.
     fn host_capabilities(&self, descriptor: &AdapterDescriptor) -> HostCapabilities {
         HostCapabilities {
             images: Some(true),
@@ -2129,8 +1731,6 @@ impl HarnessAdapter for OpenCodeAdapter {
         agent::normalize_opencode_message_with_state(value, state)
     }
     fn forget_session(&self, provider_session_id: &str) {
-        // "default" aggregates events that arrive without a session id;
-        // per-session teardown must not evict it.
         if provider_session_id == "default" {
             return;
         }
@@ -2149,10 +1749,6 @@ fn inferred_tier(id: &str, label: &str) -> CapabilityTier {
         .any(|part| name.contains(part))
     {
         CapabilityTier::Fast
-    // `astra` is OpenAI's top Codex tier (GPT-6-Astra, "our most capable model
-    // for complex, demanding work"). Without it the strongest model a provider
-    // offers falls through to standard, which is the one mistake this heuristic
-    // must not make.
     } else if ["opus", "fable", "sol", "astra", "strong", "pro", "max"]
         .iter()
         .any(|part| name.contains(part))
@@ -2163,32 +1759,17 @@ fn inferred_tier(id: &str, label: &str) -> CapabilityTier {
     }
 }
 
-/// One model a provider reports at discovery time, before Bridge's promotion
-/// policy runs. Adapters supply facts only; `is_default` and the effort levels
-/// come straight off the provider's own catalogue row.
 #[derive(Debug, Clone)]
 pub struct DiscoveredModel {
     pub id: String,
     pub label: String,
-    /// The provider marks this as its own default for the (inferred) tier.
     pub is_default: bool,
-    /// Reasoning effort levels the provider says this model accepts.
-    /// `None` means the row omitted the ladder, so a curated ladder can stay.
-    /// `Some`, including an empty list, is the provider's answer.
     pub supported_effort_levels: Option<Vec<String>>,
-    /// Faster service tiers the provider lists for this model.
     pub speed_tiers: Vec<crate::model::SpeedTier>,
 }
 
-/// Priority handed to a discovered model the provider marks as its default. Set
-/// far above any curated priority so the provider's newest default wins its tier
-/// promotion over Bridge's curated fallback.
 const DISCOVERED_DEFAULT_PRIORITY: i64 = 1_000;
 
-/// The id a descriptor advertises as its default: Bridge's promoted Standard
-/// model, else any promoted tier default, else the provider's own fallback id.
-/// Reflects a live catalogue whose promoted default outran the curated one,
-/// rather than a hardcoded model that discovery has since superseded.
 fn promoted_default_model(models: &[crate::model::ModelOption], fallback: &str) -> Option<String> {
     model_catalog::preselected_default(models.iter().filter(|model| model.available && model.compatible))
         .map(|model| model.id.clone())
@@ -2211,18 +1792,9 @@ fn runtime_candidates_with_fallbacks(
                 speed_tiers,
             } = model;
             match fallbacks.iter().find(|fallback| fallback.id == id) {
-                // Curated entries stay authoritative for tier; discovery
-                // refreshes the display name and effort levels. A model the
-                // provider now marks default outranks the curated priority so
-                // the live default wins its tier, otherwise curation holds. This
-                // keeps tier defaults deterministic across machines whatever
-                // order a live provider lists its models in.
                 Some(fallback) => {
                     let mut merged = fallback.clone();
                     merged.label = label;
-                    // An omitted ladder keeps curation. An explicit list,
-                    // including an empty one, replaces it — a model that
-                    // reports no effort knob must not inherit a false control.
                     if let Some(levels) = supported_effort_levels {
                         merged.supported_effort_levels = levels;
                     }
@@ -2237,9 +1809,6 @@ fn runtime_candidates_with_fallbacks(
                         id.clone(),
                         label.clone(),
                         inferred_tier(&id, &label),
-                        // A provider default wins its tier; every other
-                        // discovery stays strictly below curated priority so it
-                        // never steals a tier default.
                         if is_default {
                             DISCOVERED_DEFAULT_PRIORITY
                         } else {
@@ -2284,9 +1853,6 @@ impl CodexAdapter {
         adapter
     }
 }
-/// Reasoning efforts the curated Codex catalog advertises until live discovery
-/// reports `supportedReasoningEfforts`. Order is the picker's low-to-ceiling
-/// ladder; a live list replaces it, and an explicit empty list clears it.
 const CODEX_CURATED_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max", "ultra"];
 
 fn codex_fallback_model(
@@ -2316,9 +1882,6 @@ impl HarnessAdapter for CodexAdapter {
     }
     fn descriptor(&self) -> AdapterDescriptor {
         let availability = codex_adapter::availability();
-        // One owned snapshot releases the read lock before building the
-        // descriptor. Re-entering it can deadlock behind a pending refresh
-        // writer while an earlier field's temporary guard is still alive.
         let catalog = self.models.read().unwrap().clone();
         let default_model = promoted_default_model(&catalog.models, "gpt-5.6-luna");
         AdapterDescriptor {
@@ -2428,9 +1991,6 @@ impl HarnessAdapter for CodexAdapter {
     fn supports_cross_account_continuation(&self) -> bool {
         true
     }
-    /// Every session takes image attachments: the runtime's
-    /// `supports_images` is a constant `true`. Its failures carry typed
-    /// codes, which `codex_adapter::failure::read` reads.
     fn host_capabilities(&self, descriptor: &AdapterDescriptor) -> HostCapabilities {
         HostCapabilities {
             images: Some(true),
@@ -2438,13 +1998,9 @@ impl HarnessAdapter for CodexAdapter {
             ..HostCapabilities::derive(descriptor, self.supports_native_resume(), self.supports_native_fork(), self.supports_native_compaction())
         }
     }
-    /// Codex's own typed codes decide a limit; see `codex_adapter::failure`.
     fn resolve_outcome(&self, signal: &TerminalSignal<'_>) -> TurnOutcome {
         codex_adapter::failure::resolve_outcome_at(signal, chrono::Utc::now())
     }
-    // `cleanup` stays on the default: Codex's normalization state is keyed by
-    // the session's provider id, so forgetting that id and then stopping the
-    // process is already its whole teardown.
     fn normalize(&self, value: &Value) -> Vec<agent::NormalizedEvent> {
         let session_key = value.get("_bridgeRootThreadId")
             .or_else(|| value.pointer("/params/threadId"))
@@ -2499,8 +2055,6 @@ impl HarnessAdapter for ClaudeAdapter {
     }
     fn descriptor(&self) -> AdapterDescriptor {
         let availability = claude_adapter::availability();
-        // Keep the model list, default, and diagnostics from the same read,
-        // without recursively locking against a concurrent discovery writer.
         let catalog = self.models.read().unwrap().clone();
         let default_model = promoted_default_model(&catalog.models, claude_adapter::DEFAULT_MODEL);
         AdapterDescriptor {
@@ -2515,17 +2069,11 @@ impl HarnessAdapter for ClaudeAdapter {
                 "reasoning",
                 "tools",
                 "commands",
-                // Edit/Write/MultiEdit/NotebookEdit normalize to file_change.*
-                // events with a synthesized diff, so Claude advertises the same
-                // file_changes surface as Codex/OpenCode.
                 "file_changes",
                 "approvals",
                 "usage",
                 "interrupt",
                 "briefings",
-                // The sidecar drives one streaming-input query, so a user
-                // message written mid-turn is consumed by the turn in flight
-                // rather than starting a second one.
                 "steering",
                 "reviews",
             ]
@@ -2541,8 +2089,6 @@ impl HarnessAdapter for ClaudeAdapter {
         }
     }
     fn refresh_availability(&self) {
-        // "Check again" lands here: read `node --version` afresh, since a
-        // version-manager shim changes version without its file changing.
         claude_adapter::forget_node_version();
         if self.refreshing.swap(true, Ordering::AcqRel) { return; }
         let refreshing = self.refreshing.clone();
@@ -2627,9 +2173,6 @@ impl HarnessAdapter for ClaudeAdapter {
     fn supports_cross_account_continuation(&self) -> bool {
         true
     }
-    /// Every session takes image attachments: the runtime's
-    /// `supports_images` is a constant `true`. Its failures carry typed
-    /// codes, which `claude_adapter::failure::read` reads.
     fn host_capabilities(&self, descriptor: &AdapterDescriptor) -> HostCapabilities {
         HostCapabilities {
             images: Some(true),
@@ -2637,13 +2180,9 @@ impl HarnessAdapter for ClaudeAdapter {
             ..HostCapabilities::derive(descriptor, self.supports_native_resume(), self.supports_native_fork(), self.supports_native_compaction())
         }
     }
-    /// Claude's own typed codes decide a limit; see `claude_adapter::failure`.
     fn resolve_outcome(&self, signal: &TerminalSignal<'_>) -> TurnOutcome {
         claude_adapter::failure::resolve_outcome_at(signal, chrono::Utc::now())
     }
-    // `cleanup` stays on the default: Claude's normalization state is keyed by
-    // the session's provider id, so forgetting that id and then stopping the
-    // process is already its whole teardown.
     fn normalize(&self, value: &Value) -> Vec<agent::NormalizedEvent> {
         let session_key = value
             .get("session_id")
@@ -2660,8 +2199,6 @@ impl HarnessAdapter for ClaudeAdapter {
         }
         self.streams.lock().unwrap().remove(provider_session_id);
     }
-    /// The SDK restores the session totals at a resume, so the first result
-    /// of the new process is a share of one turn only after this seed.
     fn seed_usage_totals(&self, provider_session_id: &str, usage_event: &Value) {
         let Some(seed) = agent::claude_usage_seed(usage_event, provider_session_id) else {
             return;
@@ -2704,7 +2241,6 @@ mod tests {
         crate::notes::tool::serve_listener().unwrap();
         let env = crate::notes::tool::launch_env(start.session_id.unwrap());
         assert!(env.iter().any(|(key, value)| key == crate::notes::tool::ENV_URL && value.ends_with("/chat-1")));
-        // Every adapter resumes through `as_start`, so none can drop the session.
         for source in [include_str!("claude_adapter.rs"), include_str!("codex_adapter.rs"), include_str!("opencode_adapter.rs")] {
             let resume = &source[source.find("pub fn resume").expect("a resume entry point")..];
             let body = &resume[..resume.find("\n}\n").unwrap()];
@@ -2763,8 +2299,6 @@ mod tests {
             }
             done.send(()).unwrap();
         });
-        // A recursive read can deadlock behind the pending refresh writer on
-        // Linux. Bound the regression itself so it fails instead of hanging CI.
         let result = completed.recv_timeout(Duration::from_secs(30));
         stop.store(true, Ordering::Release);
         result.expect("descriptor reads must complete while the catalog is refreshed");
@@ -2774,9 +2308,6 @@ mod tests {
 
     #[test]
     fn a_provider_with_no_compaction_command_says_so_at_the_seam() {
-        // The default must not be a silent Ok: reporting success for a
-        // compaction that never happened would leave the reader believing a
-        // full context had been relieved.
         struct Bare;
         impl AdapterRuntime for Bare {
             fn process_id(&self) -> u32 { 0 }
@@ -2793,16 +2324,11 @@ mod tests {
         assert!(!bare.native_compaction().accepts_focus());
         assert!(bare.compact_native(None).is_err());
         assert!(bare.compact_native(Some("the failing test")).is_err());
-        // Same rule for a direct tool call: a provider without one refuses at
-        // the seam rather than writing a frame nothing will ever answer.
         assert!(bare.call_tool("c1", "mcp__s__t", &serde_json::json!({})).is_err());
     }
 
     #[test]
     fn the_static_capability_defaults_to_no_command() {
-        // Read through the registry, off the adapters mutex, because a harness
-        // may have to launch a process to answer. A harness that has not opted
-        // in must answer no without being asked to prove it.
         struct Bare;
         impl HarnessAdapter for Bare {
             fn as_any(&self) -> &dyn Any {
@@ -2847,9 +2373,6 @@ mod tests {
         );
     }
 
-    /// A native resume that comes back on another session is not a resume:
-    /// the new process is stopped and the caller's fallback runs, so a chat
-    /// never quietly carries on in someone else's conversation.
     #[test]
     fn a_resume_onto_another_session_is_refused_and_stopped() {
         struct Drifting { reports: &'static str, stopped: Arc<AtomicBool> }
@@ -2929,7 +2452,6 @@ mod tests {
         assert_eq!((result.unwrap(), stopped), (String::new(), false), "an id reported later is not a mismatch");
     }
 
-    /// A harness without tool levers that records each start and resume.
     struct PlainAdapter {
         calls: Arc<Mutex<Vec<String>>>,
     }
@@ -3003,9 +2525,6 @@ mod tests {
         }
     }
 
-    /// A harness without tool levers starts and resumes as before: the default
-    /// `start_chat` and `resume_chat` hand the same request to `start` and
-    /// `resume`, and the registry keeps each of its checks.
     #[test]
     fn the_default_start_chat_and_resume_chat_ignore_the_tool_launch() {
         let tools = ToolLaunch {
@@ -3052,8 +2571,6 @@ mod tests {
         assert_eq!(with_tools[0].as_deref(), Some("plain start"));
         assert_eq!(with_tools[3].as_deref(), Some("plain resume"));
 
-        // A tool launch does not skip a registry check: a sandbox that the
-        // harness cannot enforce still refuses before the adapter runs.
         calls.lock().unwrap().clear();
         let refusal = error(registry.start_chat("claude", plain_start(Some(WriteMode::Full)), Some(&tools))).unwrap();
         assert!(refusal.contains("cannot enforce"), "{refusal}");
@@ -3093,7 +2610,6 @@ mod tests {
         let adapter = availability_opencode(&executable);
         assert!(!adapter.descriptor().available);
         std::fs::write(&answer, "2.1.1\n").unwrap();
-        // Keep this test focused on the version refresh, without a server.
         adapter.refreshing.store(true, Ordering::Release);
         adapter.refresh_availability();
         let descriptor = adapter.descriptor();
@@ -3150,12 +2666,10 @@ mod tests {
         assert!(descriptor.available, "{:?}", descriptor.unavailable_reason);
         assert_eq!(descriptor.auth_state, crate::model::AuthState::SignedIn);
         assert_eq!(descriptor.models[0].id, "provider/model");
-        // A subsequent failed discovery keeps the usable catalog and notifies again.
         adapter.refresh_catalog_with(|_, _| Err(BridgeError::Invalid("transient failure".into())));
         notified.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
         assert!(adapter.descriptor().available);
         assert_eq!(adapter.catalog_error.read().unwrap().as_deref(), Some("transient failure"));
-        // The public Check again hook must actually schedule discovery too.
         crate::agent_availability::tests::script(dir.path(), "opencode", "1.0.0", 0);
         adapter.refresh_availability();
         notified.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
@@ -3189,8 +2703,6 @@ mod tests {
         }
     }
 
-    /// Codex whose installed copy is too old: every start is refused with the
-    /// adapter's own sentence, word for word, and the adapter never runs.
     struct OldCodexAdapter {
         calls: Arc<Mutex<Vec<String>>>,
     }
@@ -3225,15 +2737,12 @@ mod tests {
         fn normalize(&self, _value: &Value) -> Vec<agent::NormalizedEvent> { vec![] }
     }
 
-    /// "Check again" reaches every adapter through `refresh_model_catalogs`,
-    /// and for OpenCode that reads a failed `--version` again.
     #[cfg(unix)]
     #[test]
     fn check_again_reads_a_failed_opencode_version_again() {
         let dir = tempfile::tempdir().unwrap();
         let answer = dir.path().join("answer");
         let executable = dir.path().join("opencode");
-        // The executable's file never changes; what it prints does.
         crate::test_exec::write_executable(&executable, format!("#!/bin/sh\ncat '{}' || exit 1\n", answer.display())).unwrap();
         let adapter = availability_opencode(&executable);
         adapter.refreshing.store(true, Ordering::Release);
@@ -3244,7 +2753,6 @@ mod tests {
 
         let unreadable = opencode_adapter::unreadable_version_message(&executable);
         assert_eq!(reason(&registry).as_deref(), Some(unreadable.as_str()));
-        // The descriptor copies the kind from the same answer as the sentence.
         assert_eq!(descriptor(&registry).unavailable_kind, Some(crate::model::UnavailableKind::CannotStart));
         std::fs::write(&answer, "1.0.0\n").unwrap();
         registry.refresh_model_catalogs();
@@ -3255,8 +2763,6 @@ mod tests {
         assert_eq!(descriptor(&registry).unavailable_kind, Some(crate::model::UnavailableKind::CannotStart));
     }
 
-    /// An OpenCode that starts but has no models yet sends the readiness
-    /// sentence with `NotReady`; once a usable model arrives it sends neither.
     #[cfg(unix)]
     #[test]
     fn an_opencode_descriptor_is_not_ready_until_a_model_is_usable() {
@@ -3265,8 +2771,6 @@ mod tests {
         let executable = dir.path().join("opencode");
         crate::test_exec::write_executable(&executable, "#!/bin/sh\necho 1.18.3\n").unwrap();
         crate::binary::forget_version(&executable);
-        // Built by hand: `new` starts a real discovery in the background,
-        // which would race the states this test sets.
         let adapter = availability_opencode(&executable);
         *adapter.model_catalog.write().unwrap() = model_catalog::ResolvedCatalog {
             models: vec![],
@@ -3360,22 +2864,18 @@ mod tests {
             let data = events.into_iter().find(|event| event.kind == "usage.updated").unwrap().data;
             (data["modelUsage"]["m"]["inputTokens"].as_i64().unwrap(), data["totalCostUsd"].as_f64().unwrap())
         };
-        // The first seed sets the totals. A second seed finds them and changes nothing.
         claude.seed_usage_totals("s", &stored(100, 1.0));
         claude.seed_usage_totals("s", &stored(500, 5.0));
         let (tokens, cost) = share(claude.normalize(&result(130, 1.25)));
         assert_eq!(tokens, 30);
         assert!((cost - 0.25).abs() < 1e-9, "{cost}");
-        // A seed after a result of this process keeps the totals of the process.
         claude.seed_usage_totals("s", &stored(10, 0.1));
         let (tokens, cost) = share(claude.normalize(&result(150, 1.5)));
         assert_eq!(tokens, 20);
         assert!((cost - 0.25).abs() < 1e-9, "{cost}");
-        // A refused seed makes no state.
         claude.seed_usage_totals("t", &serde_json::json!({"data": {"totalCostUsd": 1.0}, "providerMeta": {"adapter": "codex"}}));
         assert!(!claude.streams.lock().unwrap().contains_key("t"));
 
-        // Codex and OpenCode keep the default, which does nothing.
         let codex = CodexAdapter { streams: Mutex::new(HashMap::new()), models: models("codex"), notify: None, refreshing: Arc::new(AtomicBool::new(false)) };
         codex.seed_usage_totals("s", &stored(100, 1.0));
         assert!(codex.streams.lock().unwrap().is_empty());
@@ -3456,8 +2956,6 @@ mod tests {
 
     #[test]
     fn claude_sdk_catalogue_lists_newest_first() {
-        // The SDK's own order: its default first, then aliases, then older
-        // releases oldest first.
         let line = r#"{"models":[
             {"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)","description":"Opus 5.5 · Best for everyday, complex tasks"},
             {"value":"fable","resolvedModel":"claude-fable-5-2","displayName":"Fable 5.2","description":"For your toughest challenges"},
@@ -3482,7 +2980,6 @@ mod tests {
             labels,
             ["Haiku 5.5", "Opus 5.5", "Opus 5", "Opus 4.8", "Opus 4.7", "Opus 4.6", "Fable 5.2", "Fable 5.1"]
         );
-        // Promotion is untouched: the SDK default still wins Strong.
         assert_eq!(tier_defaults(&resolved.models), ["claude-haiku-5-5", "claude-opus-5-5"]);
     }
 
@@ -3535,8 +3032,6 @@ mod tests {
         );
         let sonnet = resolved.iter().find(|model| model.id == "sonnet").unwrap();
         assert_eq!(sonnet.supported_effort_levels, ["low", "high", "xhigh"]);
-        // A model that reports no effort levels stays empty — the picker hides
-        // the control rather than offering a fixed list it does not accept.
         let haiku = resolved.iter().find(|model| model.id == "haiku").unwrap();
         assert!(haiku.supported_effort_levels.is_empty());
     }
@@ -3593,9 +3088,6 @@ mod tests {
             .iter()
             .find(|model| model.tier == CapabilityTier::Standard && model.default_for_tier)
             .unwrap();
-        // A discovery the provider does not mark default keeps curation
-        // authoritative; discovery only refreshed the display name and added the
-        // new release alongside it.
         assert_eq!(standard_default.id, "gpt-5.6-terra");
         assert_eq!(standard_default.label, "GPT Terra Refreshed");
         assert!(resolved
@@ -3606,9 +3098,6 @@ mod tests {
     #[test]
     fn a_discovered_provider_default_becomes_the_tier_default() {
         let fallback = codex_fallback_candidates();
-        // A brand-new model the provider now marks as its own default. Its name
-        // carries no tier keyword, so it infers to Standard and must outrank the
-        // curated Standard default.
         let mut vega = discovered("gpt-6-vega", "GPT Vega");
         vega.is_default = true;
         let candidates = runtime_candidates_with_fallbacks(
@@ -3622,15 +3111,11 @@ mod tests {
             .find(|model| model.tier == CapabilityTier::Standard && model.default_for_tier)
             .unwrap();
         assert_eq!(standard_default.id, "gpt-6-vega");
-        // The curated model is still selectable, just no longer the default.
         assert!(resolved
             .iter()
             .any(|model| model.id == "gpt-5.6-terra" && !model.default_for_tier));
     }
 
-    /// Every tier keyword earns its place by naming a model a provider actually
-    /// ships, and the strongest model on offer must never fall through to
-    /// standard — `gpt-6-astra` is OpenAI's top Codex tier and did exactly that.
     #[test]
     fn the_strongest_and_fastest_models_each_provider_ships_infer_their_tier() {
         for (id, label, expected) in [
@@ -3729,8 +3214,6 @@ mod tests {
         registry.register(Box::new(Fake)).unwrap();
         registry.refresh_availability("refreshing");
         assert_eq!(REFRESHED.load(Ordering::SeqCst), 1);
-        // The default is a no-op and an unknown id has nothing to do — both
-        // must be safe to call with whatever provider a login pane just ran.
         registry.refresh_availability("fake");
         registry.refresh_availability("no-such-provider");
         assert_eq!(REFRESHED.load(Ordering::SeqCst), 1);
@@ -3738,14 +3221,12 @@ mod tests {
 
     #[test]
     fn registry_agents_register_and_unregister_at_runtime() {
-        // A shared registry, the way the core holds it: no `&mut` after boot.
         let registry = Arc::new(AdapterRegistry::empty());
         assert!(registry.descriptor("fake").is_none());
         registry.register_registry_agent(Arc::new(Fake)).unwrap();
         assert_eq!(registry.descriptor("fake").unwrap().label, "Fake");
         assert!(registry.descriptors().iter().any(|descriptor| descriptor.id == "fake"));
         assert!(!registry.supports_native_resume("fake"));
-        // An update replaces it in place.
         registry.register_registry_agent(Arc::new(Fake)).unwrap();
         assert_eq!(registry.descriptors().iter().filter(|descriptor| descriptor.id == "fake").count(), 1);
         assert!(registry.unregister_registry_agent("fake"));
@@ -3753,9 +3234,6 @@ mod tests {
         assert!(!registry.unregister_registry_agent("fake"));
     }
 
-    /// The lifecycle stages find an installed ACP agent the way every other
-    /// registry call does: a launch reaches its adapter rather than failing as
-    /// unregistered, and it has capabilities. Once removed, it is unknown again.
     #[test]
     fn the_lifecycle_stages_reach_an_installed_registry_agent() {
         let registry = AdapterRegistry::empty();
@@ -3811,10 +3289,6 @@ mod tests {
         assert!(descriptor_supports_agent_role(&descriptor, "orchestrator"));
     }
 
-    /// The descriptor is the router's only source of truth about what a harness
-    /// can start. OpenCode runs read-only workers inside the sandbox, and only
-    /// a deny-all network setting (no loopback for its own server) takes that
-    /// mode away, so the descriptor advertises exactly that.
     #[test]
     fn opencode_advertises_read_only_unless_runtime_network_is_denied() {
         let registry = AdapterRegistry::built_in().unwrap();
@@ -3868,10 +3342,6 @@ mod tests {
         }
     }
 
-    /// Install status and auth status are reported through separate fields:
-    /// an unresolved binary must never coerce the credential probe into
-    /// `SignedOut`, since the two can genuinely disagree (a user can sign in
-    /// once and later uninstall the CLI).
     #[test]
     fn missing_binary_is_not_reported_as_signed_out() {
         for descriptor in AdapterRegistry::built_in().unwrap().descriptors() {
@@ -3966,8 +3436,6 @@ mod tests {
     #[test]
     fn a_stale_pinned_model_falls_back_to_the_tier_default_with_a_warning() {
         let registry = AdapterRegistry::built_in().unwrap();
-        // A model id that has dropped out of the live catalogue must not fail the
-        // session start; it resolves to the Standard tier default and warns.
         let stale = registry
             .resolve_pinned_model("claude", "fable-5-1-retired")
             .unwrap();
@@ -3977,7 +3445,6 @@ mod tests {
             .as_deref()
             .is_some_and(|text| text.contains("fable-5-1-retired")));
 
-        // A model still in the catalogue keeps its own tier and never warns.
         let known = registry.resolve_pinned_model("claude", "opus").unwrap();
         assert_eq!(known.actual_model, "opus");
         assert!(known.warning.is_none());
@@ -3997,8 +3464,6 @@ mod tests {
             .unwrap();
         let tail = StderrTail::capture(&mut child);
         child.wait().unwrap();
-        // Waiting for the child does not drain the capture thread. Seeing the
-        // first line ("boot") is not evidence that its final error arrived.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while tail
             .snapshot()
@@ -4018,8 +3483,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_failed_handshake_carries_the_last_stderr_line() {
-        // The reason comes after a pause, so a wait for the first line alone
-        // would lose it.
         let mut child = Command::new("/bin/sh")
             .args([
                 "-c",
@@ -4030,15 +3493,12 @@ mod tests {
             .spawn()
             .unwrap();
         let tail = StderrTail::capture(&mut child);
-        // A long limit: the wait ends when the pipe closes and the child
-        // exits, so a slow machine cannot cut the tail.
         let ended = BridgeError::Adapter("the handshake ended".into());
         let error = with_startup_stderr_within(ended, &mut child, &tail, Duration::from_secs(60)).to_string();
         assert!(error.contains("the handshake ended"), "{error}");
         assert!(error.contains("exit status: 1"), "{error}");
         assert!(error.contains("invalid transport in mcp_servers.github"), "{error}");
 
-        // A process that does not stop keeps the first error after the wait.
         let mut silent = Command::new("/bin/sh").args(["-c", "sleep 5"]).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
         let tail = StderrTail::capture(&mut silent);
         let error =
@@ -4125,8 +3585,6 @@ mod tests {
         adapter.normalize(&serde_json::json!({"type": "session.status", "properties": {"sessionID": "root", "status": {"type": "busy"}}}));
         assert_eq!(adapter.normalize(&created("child", Some("root")))[0].kind, "subagent.started");
         assert_eq!(adapter.normalize(&created("grandchild", Some("child")))[0].kind, "subagent.started");
-        // A child's completion must not close the root's turn, and its text is
-        // tagged as subagent work inside the root's stream.
         assert!(adapter.normalize(&serde_json::json!({"type": "session.status", "properties": {"sessionID": "grandchild", "status": {"type": "idle"}}})).is_empty());
         adapter.normalize(&serde_json::json!({"type": "message.updated", "properties": {"sessionID": "grandchild", "info": {"id": "m1", "role": "assistant"}}}));
         let text = adapter.normalize(&serde_json::json!({"type": "message.part.updated", "properties": {"sessionID": "grandchild", "part": {"id": "p1", "messageID": "m1", "type": "text", "text": "nested", "time": {"start": 1, "end": 2}}}}));
@@ -4164,13 +3622,9 @@ mod tests {
             refreshing: Arc::new(AtomicBool::new(false)),
             catalog_revision: Arc::new(Mutex::new(0)),
         };
-        // Open a root turn.
         assert_eq!(adapter.normalize(&serde_json::json!({"type": "session.created", "properties": {"sessionID": "root", "info": {"id": "root", "title": "root"}}})).first().map(|event| event.kind.as_str()), Some("session.started"));
         let busy = adapter.normalize(&serde_json::json!({"type": "session.status", "properties": {"sessionID": "root", "status": {"type": "busy"}}}));
         assert!(busy.iter().any(|event| event.kind == "turn.started"), "the root turn opens: {busy:?}");
-        // The reader stamps an id-less `session.error` with the root id before
-        // it reaches the queue; the registry must then fail the *root* turn —
-        // not a shared "default" state — so the next busy opens a fresh turn.
         let stamped = serde_json::json!({"type": "session.error", "properties": {"sessionID": "root", "error": {"message": "plugin died"}}});
         let failed = adapter.normalize(&stamped);
         assert!(failed.iter().any(|event| event.kind == "error" && event.status.as_deref() == Some("failed")), "{failed:?}");
@@ -4230,8 +3684,6 @@ mod tests {
         use std::io::Write;
 
         let mut shells = vec![PathBuf::from("/bin/sh")];
-        // macOS's /bin/sh is bash; exercise dash there too when available.
-        // Linux CI already exercises dash through /bin/sh.
         if let Ok(dash) = which::which("dash") {
             shells.push(dash);
         }
@@ -4245,7 +3697,6 @@ mod tests {
             configure_process_group(&mut command);
             let mut child = command.spawn().unwrap();
             let input = b"first protocol frame\nsecond protocol frame\n";
-            // Drop the writer before waiting so the real child observes EOF.
             let write_result = child.stdin.take().unwrap().write_all(input);
             let output = child.wait_with_output().unwrap();
             assert!(write_result.is_ok(), "{} closed its input: {write_result:?}", shell.display());
@@ -4254,10 +3705,6 @@ mod tests {
         }
     }
 
-    /// The wrapped child — and anything it forked into the group — must die
-    /// when the supervisor is SIGKILLed, the path where no destructor, drain,
-    /// or boot recovery can help; and everything must stay up while the
-    /// supervisor lives.
     #[cfg(unix)]
     #[test]
     fn watchdog_reaps_child_and_group_mates_after_supervisor_sigkill() {
@@ -4265,8 +3712,6 @@ mod tests {
         let stamp = std::process::id() % 1000;
         let mate_marker = format!("300.1{stamp:03}");
         let child_marker = format!("300.2{stamp:03}");
-        // Exact-command patterns so neither the shells nor the intermediate
-        // supervisor (whose argv carries the markers) satisfy the probes.
         let probe = |marker: &str| {
             let pattern = format!("^/bin/sleep {marker}$");
             Command::new("pgrep")
@@ -4276,15 +3721,6 @@ mod tests {
                 .status()
                 .is_ok_and(|status| status.success())
         };
-        // The wrapped command forks a group-mate, then execs into the pid the
-        // watchdog tracks — killing only that pid would leave the mate as a
-        // PID-1 orphan. `setsid` (Linux, always present via util-linux)
-        // gives the watchdog its own process group, as configure_process_group
-        // does in production. `set -m` (shell job control) does the same on
-        // an interactive shell, but silently no-ops without a controlling
-        // TTY — which a CI runner never has and macOS's setsid-less coreutils
-        // never provide either — so prefer setsid where it exists and fall
-        // back to job control for local development.
         let mut intermediate = Command::new("/bin/sh");
         intermediate
             .env("BRIDGE_WATCHDOG_UNDER_TEST", PARENT_WATCHDOG_SCRIPT)
@@ -4313,8 +3749,6 @@ mod tests {
             thread::sleep(Duration::from_millis(100));
         }
 
-        // Longer than a watchdog poll interval: a false trigger would have
-        // reaped by now.
         thread::sleep(Duration::from_millis(2_500));
         assert!(
             probe(&mate_marker) && probe(&child_marker),
@@ -4335,13 +3769,8 @@ mod tests {
             thread::sleep(Duration::from_millis(200));
         }
 
-        // The intermediate's own `sleep 600` shares its group; sweep it so
-        // the test leaves nothing behind.
         let _ = terminate_process_group(supervisor.id());
     }
-    /// Adoption compares against what the Claude adapter answers, so it must
-    /// answer with the fingerprint of the launch it would make: never `None`
-    /// (no warm process could ever be adopted) and never an empty one.
     #[test]
     fn launch_fingerprint_is_what_the_claude_adapter_answers() {
         let scratch = tempfile::tempdir().unwrap();
@@ -4360,7 +3789,6 @@ mod tests {
             account: None,
             on_progress: None,
         };
-        // Built directly: `ClaudeAdapter::new` would start a model refresh.
         let adapter = ClaudeAdapter {
             streams: Mutex::new(HashMap::new()),
             models: Arc::new(RwLock::new(model_catalog::resolve(
@@ -4420,8 +3848,6 @@ mod turn_context_tests {
             "compiled prompt\n\n<bridge-session-context>frame</bridge-session-context>\n\ncontract\n\nship it"
         );
 
-        // Nothing to prepend must not reshape the message at all: that is the
-        // wire every turn after the first one takes.
         assert_eq!(
             folded_message(None, TurnContext::default(), "ship it"),
             "ship it"
@@ -4431,9 +3857,6 @@ mod turn_context_tests {
             "<bridge-session-context>frame</bridge-session-context>\n\ncontract\n\nship it"
         );
     }
-    /// The registry is the one place every provider frame passes, so it is
-    /// where an `error` event gets its failure class. The class must survive
-    /// the wire as the generated type, not as a hand-built object.
     #[test]
     fn registry_normalize_stamps_failures_on_error_events() {
         use bridge_protocol::messages::{ProviderFailure, ProviderFailureCategory};
@@ -4457,7 +3880,6 @@ mod turn_context_tests {
         let error = opencode.iter().find(|event| event.kind == "error").expect("opencode error event");
         let failure: ProviderFailure = serde_json::from_value(error.data["failure"].clone()).unwrap();
         assert_eq!(failure.category, ProviderFailureCategory::ContextFull);
-        // Nothing but errors is touched.
         assert!(opencode.iter().filter(|event| event.kind != "error").all(|event| event.data.get("failure").is_none()));
     }
 }

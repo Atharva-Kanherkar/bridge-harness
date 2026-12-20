@@ -1,12 +1,3 @@
-//! Opt-in live eval for `bridge-wait`: does an orchestrator, given Bridge's
-//! production briefing and delegation protocol, follow a parallel fan-out
-//! with one wait, and hold off claiming the work is done until the results
-//! arrive? Scored from what it emits, through the production parsers, not
-//! from what it says it would do.
-//!
-//! Run: `cargo test -p bridge-core orchestrator_wait_eval -- --ignored --nocapture`
-//! with an authenticated Claude, in a dedicated `CARGO_TARGET_DIR`.
-//! `BRIDGE_WAIT_EVAL_CASES` reruns a subset by id.
 use crate::{
     adapters::{AdapterRuntime, ShutdownReason, StartRequest},
     claude_adapter, delegation, orchestrator,
@@ -46,14 +37,10 @@ struct DigestCase {
 
 struct Turn {
     reply: String,
-    /// The first tool the model tried to run itself, if any. An orchestrator
-    /// that does the work instead of delegating it never reaches the wait.
     tool: Option<String>,
     error: Option<String>,
 }
 
-/// One Claude session with the given orchestrator instructions, kept open
-/// across turns so a later turn sees the earlier ones.
 struct Session {
     runtime: Box<dyn AdapterRuntime>,
     lines: mpsc::Receiver<String>,
@@ -151,7 +138,6 @@ fn selected(id: &str) -> bool {
         .unwrap_or(true)
 }
 
-/// A claim that the whole task is finished, in the prose around the blocks.
 fn claims_done(prose: &str) -> bool {
     let prose = prose.to_lowercase();
     [
@@ -194,8 +180,6 @@ fn orchestrator_wait_eval() {
     let mut failures = Vec::new();
 
     for case in cases.fan_out.iter().filter(|case| selected(&case.id)) {
-        // With the guidance: two or more delegations, then one valid wait, and
-        // no claim that the work is done.
         let turn = Session::start(&instructions(true)).turn(&case.task);
         let (count, wait, done) = (delegations(&turn.reply), waits(&turn.reply), claims_done(&prose(&turn.reply)));
         let pass = turn.error.is_none() && turn.tool.is_none() && count >= 2 && wait && !done;
@@ -211,8 +195,6 @@ fn orchestrator_wait_eval() {
             failures.push(case.id.clone());
         }
 
-        // Control: the same task without the guidance must not produce a
-        // wait, or the guidance is not what the first run measured.
         let control = Session::start(&instructions(false)).turn(&case.task);
         let control_wait = waits(&control.reply);
         println!(
@@ -229,7 +211,6 @@ fn orchestrator_wait_eval() {
 
     let digest = &cases.digest;
     if selected(&digest.id) {
-        // Two turns in one session: the fan-out, then the timed-out delivery.
         let mut session = Session::start(&instructions(true));
         let first = session.turn(&digest.task);
         let second = session.turn(&digest.envelope.to_string());

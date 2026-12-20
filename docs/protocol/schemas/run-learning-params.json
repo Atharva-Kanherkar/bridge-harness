@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "LocalLearningTriggerKind": {
-      "description": "A trigger initiated inside Bridge. External harnesses use their registered narrow commands instead of the general `run_learning` command.",
       "enum": [
         "manual",
         "in_app"

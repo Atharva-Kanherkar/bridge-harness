@@ -1,4 +1,3 @@
-//! Menu presentation preferences stored by the central backend.
 use crate::BridgeError;
 use bridge_protocol::messages::MenuBarSettings;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -71,7 +70,6 @@ pub fn save(db: &Connection, settings: &MenuBarSettings) -> Result<MenuBarSettin
     let previous = load(db)?;
     let transaction = db.unchecked_transaction()?;
     if previous.opencode_workspace != settings.opencode_workspace {
-        // Never present the previous workspace's quota under a new selection.
         transaction.execute(
             "DELETE FROM configuration_entries WHERE kind='usage_overview' AND id='opencode'",
             [],

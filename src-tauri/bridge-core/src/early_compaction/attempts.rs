@@ -1,7 +1,3 @@
-//! The attempt record and the sweep. The sweep asks the harness to compact
-//! through the one dispatch path of the manual `/compact`, and the attempt
-//! row tells what happened after.
-
 use std::collections::HashSet;
 use std::sync::{Arc, PoisonError};
 
@@ -19,8 +15,6 @@ use crate::adapters::NativeCompaction;
 use crate::live_turn::{forward_native_compaction, CompactOrigin, Forwarded};
 use crate::runtime::BridgeCore;
 
-/// The table and its two partial indexes. No schema version, so an open
-/// makes no backup copy of the store and an older Bridge still opens it.
 const STORE: &str = "CREATE TABLE IF NOT EXISTS early_compaction_attempts(
     id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -50,15 +44,10 @@ CREATE INDEX IF NOT EXISTS idx_early_compaction_attempts_open
 CREATE INDEX IF NOT EXISTS idx_attention_events_open_needs_you
     ON attention_events(session_id) WHERE kind='needs_you' AND audience='human' AND resolved_at IS NULL;";
 
-/// A launch in one of these statuses has ended, so its attempt cannot end.
 const ENDED_STATUSES: [&str; 4] = ["stopped", "failed", "completed", "cancelled"];
 const TOOL_STARTS: [&str; 3] = ["tool.started", "command.started", "file_change.started"];
 const TOOL_COMPLETIONS: [&str; 3] = ["tool.completed", "command.completed", "file_change.completed"];
 
-/// Whether the chat is still on the launch of a compacted attempt, and the
-/// first reading after it. The reading comes after the boundary, and the
-/// reading of the compaction turn itself never counts. Both times come from
-/// `to_rfc3339` in UTC, so their text order is their time order.
 const NEXT_READING: &str = "SELECT s.started_at IS a.launch_started_at, r.id, r.used_tokens
     FROM early_compaction_attempts a
     JOIN sessions s ON s.id=a.session_id
@@ -73,8 +62,6 @@ pub(crate) fn install_store(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(STORE)
 }
 
-/// The frame path calls this after its lock. A due mark goes to memory. A
-/// settlement runs one UPDATE by primary key, and only for an open attempt.
 pub(crate) fn accept(core: &BridgeCore, receipt: Receipt, now: DateTime<Utc>) {
     match receipt {
         Receipt::Due(mark) => core.early_compaction.accept(Receipt::Due(mark)),
@@ -84,8 +71,6 @@ pub(crate) fn accept(core: &BridgeCore, receipt: Receipt, now: DateTime<Utc>) {
     }
 }
 
-/// Close the open attempt in memory first, so only one caller writes the
-/// row. Settlement ignores the switch. Returns whether this call closed it.
 fn settle(core: &BridgeCore, settlement: &Settlement, error: Option<&str>, now: DateTime<Utc>) -> bool {
     let tracker = &core.early_compaction;
     let Some(open) = tracker.settle(&settlement.session_id, &settlement.attempt_id, settlement.outcome) else {
@@ -129,8 +114,6 @@ fn closing(session_id: &str, attempt_id: &str, outcome: Outcome) -> Settlement {
     }
 }
 
-/// A row that a stopped process left open can get no terminal signal. The
-/// maintenance loop calls this once, before its first tick. It sends nothing.
 pub(crate) fn settle_at_startup(core: &BridgeCore, now: DateTime<Utc>) {
     let settled = core.db.lock().unwrap_or_else(PoisonError::into_inner).execute(
         "UPDATE early_compaction_attempts SET outcome='interrupted',settled_at=?1 WHERE outcome IS NULL",
@@ -141,9 +124,6 @@ pub(crate) fn settle_at_startup(core: &BridgeCore, now: DateTime<Utc>) {
     }
 }
 
-/// One pass of the trigger, from the maintenance loop. The settle step
-/// always runs. With the switch off, the pass forgets each due mark and runs
-/// no SQL when no attempt waits.
 pub(crate) fn sweep(core: &Arc<BridgeCore>, now: DateTime<Utc>) {
     settle_open_attempts(core, now);
     fill_next_readings(core, now);
@@ -157,8 +137,6 @@ pub(crate) fn sweep(core: &Arc<BridgeCore>, now: DateTime<Utc>) {
     }
 }
 
-/// A launch change, an ended status or `SETTLE_LIMIT` closes an attempt that
-/// got no boundary and no turn end.
 fn settle_open_attempts(core: &BridgeCore, now: DateTime<Utc>) {
     for (session_id, open) in core.early_compaction.open_attempts() {
         let row = core.db.lock().unwrap_or_else(PoisonError::into_inner).query_row(
@@ -203,8 +181,6 @@ fn settle_open_attempts(core: &BridgeCore, now: DateTime<Utc>) {
     }
 }
 
-/// The window after a compacted attempt, on the same base as the trigger
-/// reading. A next reading at or above the threshold stops the launch.
 fn fill_next_readings(core: &BridgeCore, now: DateTime<Utc>) {
     let tracker = &core.early_compaction;
     for (session_id, fill) in tracker.fills() {
@@ -237,7 +213,6 @@ fn fill_next_readings(core: &BridgeCore, now: DateTime<Utc>) {
                 tracker.record_next_reading(&session_id, &fill.launch, used_tokens);
                 tracker.drop_fill(&session_id, &fill.attempt_id);
             }
-            // The chat left the launch of the attempt, so no next reading can come.
             Ok((false, None)) => tracker.drop_fill(&session_id, &fill.attempt_id),
             Ok((true, None)) => {}
             Err(error) => eprintln!("[early-compaction] next reading {}: {error}", fill.attempt_id),
@@ -245,8 +220,6 @@ fn fill_next_readings(core: &BridgeCore, now: DateTime<Utc>) {
     }
 }
 
-/// One due mark: memory checks, the capability probe, the reservation,
-/// one read of the chat, the rule, and at most one dispatch.
 fn consider(core: &Arc<BridgeCore>, mark: &DueMark, now: DateTime<Utc>) {
     let tracker = &core.early_compaction;
     let Some(memory) = tracker.memory_inputs(&mark.session_id, now) else {
@@ -257,9 +230,7 @@ fn consider(core: &Arc<BridgeCore>, mark: &DueMark, now: DateTime<Utc>) {
         return;
     }
     let session_id = memory.mark.session_id.clone();
-    // Off every lock: for Codex this can read the app-server schema.
     let supported = core.adapter_registry.supports_native_compaction(&memory.mark.harness);
-    // A send or a save in flight holds the lease. The mark stays.
     let Ok(_input) = core.input_activity.try_write() else {
         return;
     };
@@ -270,7 +241,6 @@ fn consider(core: &Arc<BridgeCore>, mark: &DueMark, now: DateTime<Utc>) {
     let (enabled, opted_out, session, state, reading) = match read {
         Ok(Some(read)) => read,
         Ok(None) => {
-            // The chat is gone, so the mark can never bind.
             tracker.apply(&memory.mark, Decision::Suppress(Suppression::LaunchMismatch));
             return;
         }
@@ -285,8 +255,6 @@ fn consider(core: &Arc<BridgeCore>, mark: &DueMark, now: DateTime<Utc>) {
         snapshot: Snapshot { enabled, opted_out, session, native_compaction, has_runtime, state, reading },
     };
     let decision = rule::decide(&inputs);
-    // A boundary or a newer turn end can take the mark after the memory
-    // check. Only the call that removes the mark can fire for it.
     let taken = tracker.apply(&inputs.memory.mark, decision);
     if let (Decision::Fire(reason), true) = (decision, taken) {
         fire(core, &inputs, reason, now);
@@ -295,13 +263,10 @@ fn consider(core: &Arc<BridgeCore>, mark: &DueMark, now: DateTime<Utc>) {
 
 type ChatRead = (bool, bool, SessionRow, ChatState, Option<Reading>);
 
-/// Each read of the sweep, in one hold of the database lock. Each statement
-/// uses a key, a partial index or a cap.
 fn read_chat(db: &Connection, session_id: &str) -> rusqlite::Result<Option<ChatRead>> {
     let Some(session) = session_row(db, session_id)? else {
         return Ok(None);
     };
-    // A failed read of the switch reads as off, and of the opt-out as on.
     let enabled = crate::early_compaction_settings::global_enabled(db).unwrap_or(false);
     let opted_out = crate::early_compaction_settings::opted_out(db, session_id).unwrap_or(true);
     let state = chat_state(db, session_id, &session.status);
@@ -332,7 +297,6 @@ pub(crate) fn session_row(db: &Connection, session_id: &str) -> rusqlite::Result
     .optional()
 }
 
-/// The latest reading, by the index `context_readings_session`.
 fn latest_reading(db: &Connection, session_id: &str) -> rusqlite::Result<Option<Reading>> {
     let row = db
         .query_row(
@@ -354,7 +318,6 @@ fn latest_reading(db: &Connection, session_id: &str) -> rusqlite::Result<Option<
             },
         )
         .optional()?;
-    // A time that does not parse can bind to no mark.
     Ok(row.and_then(|(id, turn_id, harness, model, provider_session_id, used_tokens, window_tokens, source, created_at)| {
         Some(Reading {
             id,
@@ -370,8 +333,6 @@ fn latest_reading(db: &Connection, session_id: &str) -> rusqlite::Result<Option<
     }))
 }
 
-/// The activity that holds a compaction back. A failed query or a scan
-/// past its cap is `Unknown`, never `Clear`.
 pub(crate) fn chat_state(db: &Connection, session_id: &str, status: &str) -> ChatState {
     let (children, queue) = match crate::runtime_budget::activity(db, session_id, &IDLE_STATUSES) {
         Ok(Some(activity)) => (
@@ -391,8 +352,6 @@ fn probe(present: bool) -> Probe {
     }
 }
 
-/// The attention module closes `needs_you` rows for each request id, so an
-/// open row is an open request. The partial index holds open rows only.
 fn approval_probe(db: &Connection, session_id: &str, status: &str) -> Probe {
     if status == "waiting" {
         return Probe::Present;
@@ -406,9 +365,6 @@ fn approval_probe(db: &Connection, session_id: &str, status: &str) -> Probe {
     .map_or(Probe::Unknown, probe)
 }
 
-/// Walk the newest entries back to the last `turn.started`. A start with no
-/// later completion of the same item is an open tool. Only a turn start
-/// inside the cap makes the walk a proof.
 fn tool_probe(db: &Connection, session_id: &str) -> Probe {
     let cap = i64::try_from(TOOL_SCAN_CAP).unwrap_or(i64::MAX);
     let Ok(mut statement) = db.prepare_cached(
@@ -438,26 +394,19 @@ fn tool_probe(db: &Connection, session_id: &str) -> Probe {
             open = true;
         }
     }
-    // No turn start within the cap, so the walk proves nothing.
     Probe::Unknown
 }
 
-/// The runtime refines the static answer of the registry. Bridge never
-/// starts a process to compact, so no runtime is `no_runtime`.
 fn runtime_facts(core: &BridgeCore, session_id: &str, supported: bool) -> (bool, NativeCompaction) {
     let adapters = core.adapters.lock().unwrap_or_else(PoisonError::into_inner);
     match adapters.get(session_id) {
         Some(runtime) if supported => (true, runtime.native_compaction()),
         Some(_) => (true, NativeCompaction::Unsupported),
-        // Only the static answer exists. Each supported value gives the same
-        // decision here: `no_runtime`.
         None if supported => (false, NativeCompaction::WholeConversation),
         None => (false, NativeCompaction::Unsupported),
     }
 }
 
-/// The row, then the open entry, then the dispatch. So a boundary that
-/// comes before the write of `dispatched_at` finds its attempt.
 fn fire(core: &Arc<BridgeCore>, inputs: &Inputs, reason: FireReason, now: DateTime<Utc>) {
     let mark = &inputs.memory.mark;
     let session = &inputs.snapshot.session;
@@ -503,7 +452,6 @@ fn fire(core: &Arc<BridgeCore>, inputs: &Inputs, reason: FireReason, now: DateTi
         Ok(Forwarded::Unsupported) => {
             settle(core, &closing(&mark.session_id, &attempt_id, Outcome::Unsupported), None, now);
         }
-        // The status stays as it is: the harness may still be busy.
         Err(error) => {
             settle(core, &closing(&mark.session_id, &attempt_id, Outcome::Failed), Some(&error.to_string()), now);
         }

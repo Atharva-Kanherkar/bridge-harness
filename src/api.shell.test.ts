@@ -3,8 +3,6 @@ import { bridgeApi } from "./api";
 import { readWireKind } from "./transcript/wire";
 import type { AgentEvent } from "./types";
 
-// Contract: testing/feat-composer-shell-mode.md.
-
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 afterEach(() => {

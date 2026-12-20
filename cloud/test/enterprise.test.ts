@@ -1,8 +1,3 @@
-/**
- * Slice O2: enterprise sign-in. WorkOS webhooks (signature, replay, order),
- * directory groups and users, SSO-managed people, offboarding, domains, the
- * Admin Portal link, and refusals of hand edits to what the directory owns.
- */
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
@@ -168,7 +163,6 @@ describe("webhook endpoint", () => {
     const after = await directoryRowCount();
     expect(await count("audit_events", "id = ?1", markerId(id))).toBe(1);
 
-    // The same delivery again, and the same id carrying different data.
     const again = await deliver("organization_domain.verified", domainData(org, "acme.test", "verified"), { id });
     const altered = await deliver("organization_domain.deleted", domainData(org, "acme.test", "verified"), { id });
     for (const answer of [again, altered]) {
@@ -191,7 +185,6 @@ describe("organization domains", () => {
     await deliver("organization_domain.verified", domainData(acme, name, "verified"));
     expect((await domains(acme.id))[0]?.verified_at).not.toBeNull();
 
-    // Another organization claims the same domain: listed, never verified.
     await deliver("organization_domain.verified", domainData(other, name, "verified"));
     expect(await domains(other.id)).toEqual([]);
     await deliver("organization_domain.created", domainData(other, name, "pending"));
@@ -208,13 +201,10 @@ describe("organization domains", () => {
   });
 });
 
-// ---------------------------------------------------------------- directory
-
 interface Member extends Person {
   email: string;
 }
 
-/** A person who signed in to Bridge and is an AuthKit user in the org's WorkOS organization. */
 async function employee(org: Org, prefix = "emp"): Promise<Member> {
   const who = await person(prefix);
   const email = `${who.sub}@acme.test`;
@@ -320,7 +310,6 @@ describe("directory groups", () => {
     expect(await count("memberships", "owner_id = ?1", teamId)).toBe(0);
     expect((await me(ana)).body.owners.map((owner) => owner.id)).not.toContain(teamId);
     expect(await pull(ana, "", teamId)).toEqual({ status: 404, body: { error: "not_found" } });
-    // Archived, not emptied: the company's records stay in the team's store.
     const kept = await storeOf(teamId).pull(0, 10);
     expect("records" in kept ? kept.records.map((record) => record.id) : kept).toEqual(["ops-rule"]);
     expect(await count("audit_events", "action = 'team.archive' AND target_id = ?1", teamId)).toBe(1);
@@ -356,7 +345,6 @@ describe("directory users", () => {
     const org = await organization();
     const stranger = await person("stranger");
     const before = await directoryRowCount();
-    // Same email as nobody in WorkOS, then a WorkOS user outside the organization.
     const nobody = { ...stranger, email: `${stranger.sub}@acme.test` };
     expect(await userAdded(org, nobody, next("directory_group"))).toEqual({
       status: 503,
@@ -373,7 +361,6 @@ describe("directory users", () => {
     const ana = await employee(org, "ana");
     expect(await push(ana, [change({ id: "theme" })])).toMatchObject({ status: 200 });
     await userAdded(org, ana, groupId);
-    // Their own space is inside the company now, and still not the admin's.
     expect(
       (await env.DB.prepare("SELECT org_id FROM owners WHERE id = ?1").bind(ana.ownerId).first())?.org_id,
     ).toBe(org.id);
@@ -478,14 +465,12 @@ describe("directory users", () => {
     expect(mine.body.person.managed_org_id).toBe(acme.id);
     expect(mine.body.owners.find((owner) => owner.kind === "person")?.org_id).toBe(acme.id);
 
-    // Already managed by Acme: Globex's SSO does not take them over.
     await sso(globex, ana);
     expect((await me(ana)).body.person.managed_org_id).toBe(acme.id);
     expect(
       (await env.DB.prepare("SELECT org_id FROM owners WHERE id = ?1").bind(ana.ownerId).first())?.org_id,
     ).toBe(acme.id);
 
-    // Someone managed before their first Bridge call gets their own space inside the company.
     const cy = "user_first_call_" + next("cy");
     await sso(acme, { sub: cy } as Person);
     const first = await me(await signIn(key, cy, `${next("device")}_mac`).then((s) => ({ ...s, sub: cy })));
@@ -499,18 +484,15 @@ describe("directory users", () => {
     await userAdded(org, ana, groupId, at(30));
     const teamId = await teamIdOf(org, groupId);
 
-    // Removed at -10, then a late add from -20: stays removed.
     await userRemoved(org, ana, groupId, at(10));
     expect(await userAdded(org, ana, groupId, at(20))).toEqual({ status: 200, body: { received: true } });
     expect(await count("memberships", "owner_id = ?1 AND person_id = ?2", teamId, ana.sub)).toBe(0);
 
-    // Offboarded at -5, then a late add to another group from -8: stays out.
     await deliver("dsync.user.deleted", directoryUser(org, ana.email, "inactive"), { createdAt: at(5) });
     fake.addMembership(ana.sub, org.workosId);
     await userAdded(org, ana, next("directory_group"), at(8));
     expect(await memberships(ana.sub, org.id)).toEqual([]);
 
-    // A newer group removal never hides an older offboarding.
     const ben = await employee(org, "ben");
     await userAdded(org, ben, groupId, at(30));
     await userRemoved(org, ben, groupId, at(2));
@@ -518,8 +500,6 @@ describe("directory users", () => {
     expect(await memberships(ben.sub, org.id)).toEqual([]);
   });
 });
-
-// ---------------------------------------------------------------- admin
 
 describe("Admin Portal link", () => {
   it("gives org owners and admins a link for their IT team, and no one else", async () => {

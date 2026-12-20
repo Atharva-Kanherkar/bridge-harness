@@ -69,10 +69,6 @@ fn main() {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
     println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
-    // `tauri dev` runs a bare binary, which Notification Center refuses, so
-    // the shell posts banners through this helper bundle instead
-    // (notifier/main.swift). Release builds are app bundles and post in
-    // process, so they skip it.
     if env::var("PROFILE").as_deref() != Ok("release") {
         match build_dev_notifier(&out, &target) {
             Ok(app) => println!("cargo:rustc-env=BRIDGE_DEV_NOTIFIER_APP={}", app.display()),
@@ -81,7 +77,6 @@ fn main() {
     }
 }
 
-/// What Notification Center and System Settings show for dev builds.
 const DEV_NOTIFIER_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -100,8 +95,6 @@ const DEV_NOTIFIER_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 "#;
 
-/// `Bridge (dev).app`: Notifications.swift plus the helper's entry point, with
-/// Bridge's icon, signed ad hoc so macOS keeps one identity for it.
 fn build_dev_notifier(out: &Path, target: &str) -> Result<PathBuf, String> {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").ok_or("no CARGO_MANIFEST_DIR")?);
     let app = out.join("BridgeDevNotifier.app");

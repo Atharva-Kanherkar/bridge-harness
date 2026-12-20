@@ -14,7 +14,6 @@ let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
-  // The SDK transport narrates every message at debug level.
   vi.spyOn(console, "debug").mockImplementation(() => undefined);
   container = document.createElement("div");
   document.body.append(container);
@@ -33,11 +32,6 @@ async function until(check: () => boolean) {
   expect(check()).toBe(true);
 }
 
-/**
- * Plays the view's side of MCP Apps. jsdom does not set `event.source` on
- * postMessage, so messages "from the view" are dispatched with the frame's
- * window as their source, and the host's replies are read off that window.
- */
 async function mountView(props: Partial<Parameters<typeof McpAppFrame>[0]> = {}) {
   const render = (extra: Partial<Parameters<typeof McpAppFrame>[0]> = {}) => act(() => root.render(
     <McpAppFrame input={input} theme="dark" title="Spend" personalView={view} {...props} {...extra} />,
@@ -69,8 +63,6 @@ async function mountView(props: Partial<Parameters<typeof McpAppFrame>[0]> = {})
 
 describe("McpAppFrame", () => {
   it("reads the host tokens where the frame sits, not only on the document", () => {
-    // Mission Control's classic scope re-declares the tokens on the canvas;
-    // a view inside it must be themed from there.
     document.documentElement.style.setProperty("--card", "#0b0b0c");
     const scope = document.createElement("div");
     scope.style.setProperty("--card", "#141416");
@@ -101,9 +93,6 @@ describe("McpAppFrame", () => {
       const doc = viewDocument(html);
       expect(doc.indexOf("Content-Security-Policy")).toBeLessThan(doc.indexOf(html.replace(/^<!doctype html>/i, "")));
     }
-    // Both schemes are declared before any model markup, so a view that
-    // paints no background shows Bridge's card in dark mode, not a white
-    // canvas with black text. A view's own color-scheme still overrides it.
     const themed = viewDocument("<p>hi</p>");
     expect(themed).toContain('<meta name="color-scheme" content="light dark">');
     expect(themed.indexOf('name="color-scheme"')).toBeLessThan(themed.indexOf("<p>hi</p>"));
@@ -171,7 +160,6 @@ describe("a frame that fails to start", () => {
   type Modules = Awaited<ReturnType<typeof frameRuntime.bridge>>;
   const alert = () => container.querySelector('[role="alert"]');
   const tryAgain = () => [...container.querySelectorAll("button")].find(button => button.textContent?.includes("Try again"));
-  /** A bridge whose connection the test decides, and whose close it counts. */
   function fakeModules(connect: () => Promise<void>) {
     const close = vi.fn(async () => undefined);
     class FakeBridge {
@@ -194,7 +182,6 @@ describe("a frame that fails to start", () => {
     expect(alert()!.textContent).toContain("Spend didn't start.");
     expect(alert()!.textContent).toContain("Bridge couldn't load what this view needs.");
     expect(container.querySelector("iframe"), "no blank frame left behind").toBeNull();
-    // A healthy frame beside it is not touched by the retry.
     const beside = document.createElement("div");
     document.body.append(beside);
     const besideRoot = createRoot(beside);
@@ -340,7 +327,6 @@ describe("a view that never starts", () => {
     const next = container.querySelector("iframe")!;
     for (let turn = 0; turn < 50 && !next.getAttribute("srcdoc"); turn += 1) await act(async () => { await Promise.resolve(); });
     expect(states.slice(3)).toEqual(["loading", "waiting"]);
-    // The first attempt's window speaks up at last: nobody is listening.
     act(() => { window.dispatchEvent(new MessageEvent("message", { data: { jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }, source: silent })); });
     await act(async () => { await Promise.resolve(); });
     expect(states.at(-1), "the retried frame is still waiting for its own view").toBe("waiting");
@@ -369,7 +355,6 @@ it("locking a draft keeps its initialized view: the frame is not built or initia
   await until(() => states.includes("ready"));
   const inputs = () => app.received.filter(message => message.method === "ui/notifications/tool-input").length;
   await until(() => inputs() === 1);
-  // Lock flips the policy. Whatever the person typed in the view stays.
   app.render({ requireHandshake: false, onState });
   await settle(); await settle();
   expect(container.querySelector("iframe"), "the same element").toBe(app.frame);

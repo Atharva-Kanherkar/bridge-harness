@@ -1,7 +1,3 @@
-//! Saving an exported page (A10). The save panel runs here, in the shell, so
-//! the webview never names a path: it hands over a suggested name and the
-//! bytes, and the person picks where they go.
-
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
@@ -9,10 +5,8 @@ use std::path::Path;
 use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 
-/// The largest file an export may write: the HTML export's own cap.
 const MAX_EXPORT_BYTES: usize = 50 * 1024 * 1024;
 
-/// The extensions an export writes, with their save-panel labels.
 fn filter(extension: &str) -> Option<&'static str> {
     match extension {
         "md" => Some("Markdown"),
@@ -21,8 +15,6 @@ fn filter(extension: &str) -> Option<&'static str> {
     }
 }
 
-/// A file name the save panel can suggest: no path separators or control
-/// characters, never empty.
 fn suggested(name: &str, extension: &str) -> String {
     let cleaned: String = name.chars().filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':')).collect();
     let cleaned = cleaned.trim().trim_start_matches('.');
@@ -34,8 +26,6 @@ fn suggested(name: &str, extension: &str) -> String {
     }
 }
 
-/// Ask where to save `contents` and write it there. Answers the chosen path,
-/// or `None` when the person cancelled.
 #[tauri::command(async)]
 pub fn save_export_file(app: AppHandle, name: String, extension: String, contents: String) -> Result<Option<String>, String> {
     let label = filter(&extension).ok_or_else(|| "Bridge can only save Markdown or HTML exports.".to_owned())?;
@@ -50,10 +40,6 @@ pub fn save_export_file(app: AppHandle, name: String, extension: String, content
     Ok(Some(path.to_string_lossy().into_owned()))
 }
 
-/// Write `path` without ever leaving it half written: `write` fills a
-/// temporary file beside it, which is synced and renamed over `path` only
-/// once it is complete. A failed write removes the temporary file, and a
-/// file that was already at `path` stays as it was.
 fn write_replacing(path: &Path, write: impl FnOnce(&mut File) -> std::io::Result<()>) -> std::io::Result<()> {
     let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let name = path.file_name().map_or_else(|| "export".into(), |name| name.to_string_lossy().into_owned());
@@ -65,7 +51,6 @@ fn write_replacing(path: &Path, write: impl FnOnce(&mut File) -> std::io::Result
         std::fs::rename(&temporary, path)
     })();
     if result.is_err() {
-        // Best effort: the write already failed, and that is the error to report.
         std::fs::remove_file(&temporary).ok();
     }
     result
@@ -73,8 +58,6 @@ fn write_replacing(path: &Path, write: impl FnOnce(&mut File) -> std::io::Result
 
 pub const COMMANDS: &[&str] = &["save_export_file"];
 
-/// Answered by this process in every host mode: the daemon may not share the
-/// window's screen or disk, so the invoke is never proxied.
 pub fn commands(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
     let handler: Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> = Box::new(tauri::generate_handler![save_export_file]);
     handler(invoke)

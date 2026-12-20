@@ -23,7 +23,6 @@ class MemoryStorage {
 
 describe("makeUsageWindow", () => {
   it("uses calendar days in the requested zone, inclusive on both ends", () => {
-    // 2026-03-08 03:30 UTC is still 2026-03-07 in Los Angeles, and DST starts that day.
     const now = new Date("2026-03-08T03:30:00Z");
     const window = makeUsageWindow(7, now, "America/Los_Angeles");
     expect(window).toEqual({ sinceDay: "2026-03-01", untilDay: "2026-03-07", timeZone: "America/Los_Angeles", resolution: "day" });
@@ -187,8 +186,6 @@ describe("preferences", () => {
   it("round-trips through storage and falls back on garbage", () => {
     const storage = new MemoryStorage();
     expect(readUsagePreferences(storage)).toEqual(DEFAULT_USAGE_PREFERENCES);
-    // Local history is always included now; a stored `false` from the retired
-    // toggle reads back as true.
     writeUsagePreferences({ metric: "tokens", windowDays: 7, includeImported: false, layout: "strips" }, storage);
     expect(readUsagePreferences(storage)).toEqual({ metric: "tokens", windowDays: 7, includeImported: true, layout: "strips" });
     storage.setItem(USAGE_PREFERENCES_KEY, "{\"metric\":\"limits\",\"windowDays\":3}");

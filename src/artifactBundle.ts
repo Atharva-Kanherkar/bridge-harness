@@ -1,8 +1,3 @@
-// How a published page's Markdown splits into Markdown runs and the Notes-only
-// blocks between them (drawings, images, child-page links, toggles, databases,
-// and web-only notices). Shared by Notes' shared-page reader and the web viewer
-// (`cloud/viewer/src/bundle.ts`) so both recognize the exact same syntax.
-
 export type BundlePiece =
   | { kind: "markdown"; text: string }
   | { kind: "drawing"; body: string }
@@ -10,24 +5,14 @@ export type BundlePiece =
   | { kind: "toggle"; summary: string; pieces: BundlePiece[] }
   | { kind: "database"; blockId: string; title: string }
   | { kind: "page"; artifactId: string; title: string }
-  /** A block shown as a notice; `blockId` is the id it would run under, so an export can still find its code. */
   | { kind: "notice"; block: "html" | "app"; blockId?: string }
   | { kind: "html"; blockId: string; html: string }
   | { kind: "app"; blockId: string; appId: string; snapshot: boolean };
 
-/** A block id: what an interactive block's storage is keyed by (A9). */
 export const BLOCK_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 export type BlockKind = "html" | "app";
 
-/**
- * An interactive block's id, the same in Bridge, the web viewer and
- * `notes/publish.rs`: the `id=<id>` word of its fence's info string when that
- * is a valid id, starts with neither `html-` nor `app-` and no earlier block
- * of either kind took it; otherwise `html-<n>` or `app-<n>`, its 1-based
- * position among the page's fences of its kind. `used` collects the ids
- * handed out so far, in page order, across both kinds.
- */
 export function blockIdFor(kind: BlockKind, info: string, position: number, used: Set<string>): string {
   const explicit = info.trim().split(/\s+/).slice(1).find(word => word.startsWith("id="))?.slice(3);
   const ok = explicit !== undefined && BLOCK_ID.test(explicit) && !explicit.startsWith("html-") && !explicit.startsWith("app-") && !used.has(explicit);
@@ -36,20 +21,15 @@ export function blockIdFor(kind: BlockKind, info: string, position: number, used
   return id;
 }
 
-/** An HTML block's id (see {@link blockIdFor}). */
 export const htmlBlockId = (info: string, position: number, used: Set<string>) => blockIdFor("html", info, position, used);
 
-/** The interactive block kind a fence's info string makes, by its first word. */
 export function blockKindOf(info: string): BlockKind | null {
   const word = (info.trim().split(/\s+/)[0] ?? "").toLowerCase();
   return word === "html" || word === "app" ? word : null;
 }
 
-/** Whether a fence's info string makes it an HTML block: its first word is `html`. */
 export const isHtmlInfo = (info: string) => blockKindOf(info) === "html";
 
-/** What an app block's body names: exactly `{"app": "<id>"}`, optionally with
- *  `"snapshot": true|false`; anything else is plain code, as in `notes/publish.rs`. */
 export function appFenceBody(body: string): { appId: string; snapshot: boolean } | null {
   let value: unknown;
   try {
@@ -65,7 +45,6 @@ export function appFenceBody(body: string): { appId: string; snapshot: boolean }
   return { appId: record.app, snapshot: record.snapshot === true };
 }
 
-/** A personal app id: kebab-case, at most 40 characters (`apps/manifest.rs`). */
 const APP_ID = /^(?=.{1,40}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 const ENTITIES: Record<string, string> = { "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&amp;": "&" };
@@ -79,11 +58,6 @@ const DETAILS_OPEN = /^ {0,3}<details(?:\s[^>]*)?>\s*(?:<summary>(.*?)<\/summary
 const SUMMARY = /^ {0,3}<summary>(.*?)<\/summary>\s*$/;
 const DETAILS_CLOSE = /^ {0,3}<\/details>\s*$/;
 
-/** The page split into pieces, in order. Fenced code is never looked inside.
- *  `interactive` makes each `html` fence an `html` piece with its block id, to
- *  run in an interactive block; otherwise `notices` turns `html` and `app`
- *  fences into web-only placeholders. Pass both `false` inside Bridge to keep
- *  `html` fences in the Markdown, for Bridge's static frame. */
 export function splitBundlePieces(markdown: string, options: { notices?: boolean; interactive?: boolean } = {}): BundlePiece[] {
   const blocks: HtmlCount = { interactive: options.interactive ?? false, position: 0, apps: 0, used: new Set() };
   return splitLines(markdown.replaceAll("\r\n", "\n").split("\n"), options.notices ?? true, blocks);
@@ -91,9 +65,7 @@ export function splitBundlePieces(markdown: string, options: { notices?: boolean
 
 interface HtmlCount {
   interactive: boolean;
-  /** HTML fences seen so far. */
   position: number;
-  /** App fences seen so far. */
   apps: number;
   used: Set<string>;
 }
@@ -125,7 +97,6 @@ function splitLines(lines: string[], notices: boolean, blocks: HtmlCount): Bundl
         blocks.position += 1;
         pieces.push({ kind: "html", blockId: htmlBlockId(info, blocks.position, blocks.used), html: body });
       } else if (blocks.interactive && lang === "app" && blockKindOf(info) === "app") {
-        // Counted and given its id even when its body is not an app, as `notes/publish.rs` does.
         blocks.apps += 1;
         const blockId = blockIdFor("app", info, blocks.apps, blocks.used);
         const app = appFenceBody(body);
@@ -137,7 +108,6 @@ function splitLines(lines: string[], notices: boolean, blocks: HtmlCount): Bundl
         }
       } else if (notices && (lang === "html" || lang === "app")) {
         flush();
-        // Counted exactly as the interactive branches count, so the ids match.
         let blockId: string | undefined;
         if (lang === "html" && isHtmlInfo(info)) {
           blocks.position += 1;
@@ -183,7 +153,6 @@ function splitLines(lines: string[], notices: boolean, blocks: HtmlCount): Bundl
           start += 1;
         }
       }
-      // The matching close, counting nested toggles and skipping fenced code.
       let depth = 1;
       let end = start;
       let inFence: string | null = null;

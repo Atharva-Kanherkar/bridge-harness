@@ -1,14 +1,7 @@
-//! The reservation, the warm slot, its cleanup triggers, the kill switch and
-//! the pump (`testing/perf-prewarm-claude-launch.md`: K, T, O1, P2, P3, R3).
-//! The fake Claude adapter in [`fake`] is shared with
-//! `live_turn::tests::prewarm`.
-
 use super::*;
 use crate::chat_prewarm::tests::fake::*;
 use serde_json::json;
 
-/// A recording Claude adapter that implements the warm verb, and a core
-/// that uses it.
 pub(crate) mod fake {
     use crate::adapters::{
         AdapterRegistry, AdapterRuntime, HarnessAdapter, LaunchFingerprint, ResumeRequest,
@@ -27,7 +20,6 @@ pub(crate) mod fake {
     use std::sync::{mpsc, Arc, Condvar, Mutex};
     use std::time::Duration;
 
-    /// Every field of one start request, owned.
     #[derive(Debug, Clone, PartialEq)]
     pub(crate) struct Req {
         pub session_id: Option<String>,
@@ -68,8 +60,6 @@ pub(crate) mod fake {
             }
         }
 
-        /// The same request with the chat's id written as `<id>`, so two
-        /// launches of different chats compare.
         pub(crate) fn without_id(&self) -> Self {
             let mut copy = self.clone();
             if let Some(id) = copy.session_id.take() {
@@ -80,24 +70,16 @@ pub(crate) mod fake {
         }
     }
 
-    /// What the fake saw and did.
     #[derive(Default)]
     pub(crate) struct Log {
-        /// `warm-N spawn`, `warm-N stop`, `cold-N spawn`, `cold-N stop`.
         pub events: Vec<String>,
         pub warm: Vec<(Req, Option<ToolLaunch>)>,
         pub cold: Vec<(Req, Option<ToolLaunch>)>,
-        /// The requests the cold fingerprint was computed from.
         pub fingerprinted: Vec<(Req, Option<ToolLaunch>)>,
-        /// `(provider, text)` of every user frame written.
         pub sent: Vec<(String, String)>,
-        /// The stdout of each live process, by provider id.
         pub feeds: HashMap<String, mpsc::Sender<Vec<u8>>>,
-        /// Lines a warm process prints as soon as it spawns.
         pub boot: Vec<Value>,
-        /// The next warm spawn fails.
         pub fail_warm: bool,
-        /// The prewarm verb answers `None` (a harness with no warm verb).
         pub no_warm_verb: bool,
     }
 
@@ -112,10 +94,8 @@ pub(crate) mod fake {
 
     pub(crate) type Shared = Arc<Mutex<Log>>;
 
-    /// Holds warm spawns in flight while closed.
     #[derive(Default)]
     pub(crate) struct Gate {
-        /// Closed, and how many spawns reached the gate.
         state: Mutex<(bool, usize)>,
         changed: Condvar,
     }
@@ -128,7 +108,6 @@ pub(crate) mod fake {
             self.state.lock().unwrap().0 = false;
             self.changed.notify_all();
         }
-        /// Wait until `count` warm spawns reached the gate.
         pub(crate) fn wait_entered(&self, count: usize) {
             let mut state = self.state.lock().unwrap();
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -147,7 +126,6 @@ pub(crate) mod fake {
         }
     }
 
-    /// A process's stdout: what the test sends, until the sender is dropped.
     pub(crate) struct Feed {
         receiver: mpsc::Receiver<Vec<u8>>,
         buffer: Vec<u8>,
@@ -182,7 +160,6 @@ pub(crate) mod fake {
     pub(crate) struct FakeClaude {
         pub log: Shared,
         pub gate: Arc<Gate>,
-        /// The settings stamp both fingerprints read.
         pub stamp: Arc<Mutex<String>>,
     }
 
@@ -319,8 +296,6 @@ pub(crate) mod fake {
     }
 
     impl AdapterRuntime for FakeRuntime {
-        /// The pid of the test: the ledger and the row record the identity of
-        /// a real process.
         fn process_id(&self) -> u32 {
             std::process::id()
         }
@@ -340,7 +315,6 @@ pub(crate) mod fake {
         fn respond(&self, _: Value, _: &str) -> Result<(), BridgeError> {
             Ok(())
         }
-        /// Stopping ends the process: its stdout closes.
         fn stop(&mut self, _: ShutdownReason) {
             let mut log = self.log.lock().unwrap();
             log.events.push(format!("{} stop", self.provider));
@@ -356,10 +330,6 @@ pub(crate) mod fake {
         pub stamp: Arc<Mutex<String>>,
     }
 
-    /// Retire the core and close every fake stdout, so the prewarm worker,
-    /// its pumps and the chat readers end and the core is freed. Without it
-    /// each test keeps a dozen threads alive and a full run hits the
-    /// thread limit.
     impl Drop for World {
         fn drop(&mut self) {
             self.core.retire();
@@ -398,7 +368,6 @@ pub(crate) mod fake {
         World { dir, core: Arc::new(core), log, gate, stamp }
     }
 
-    /// One draft as the app holds it.
     #[derive(Clone)]
     pub(crate) struct Draft {
         pub workspace: Option<&'static str>,
@@ -407,7 +376,6 @@ pub(crate) mod fake {
         pub speed: Option<&'static str>,
     }
 
-    /// A direct Claude chat on Sonnet with ask access, no project.
     pub(crate) fn direct() -> Draft {
         Draft {
             workspace: None,
@@ -452,7 +420,6 @@ pub(crate) mod fake {
         }
     }
 
-    /// Ask for a warm process for `draft` as connection `owner`.
     pub(crate) fn prewarm_as(world: &World, draft: &Draft, reserved: Option<&str>, owner: Option<&str>) -> wire::PrewarmChatResult {
         crate::api::prewarm_chat(&world.core, &prewarm_params(world, draft, reserved), owner.map(str::to_owned)).unwrap()
     }
@@ -461,7 +428,6 @@ pub(crate) mod fake {
         prewarm_as(world, draft, reserved, None)
     }
 
-    /// Prewarm and wait for the spawn: the reserved id.
     pub(crate) fn warm(world: &World, draft: &Draft) -> String {
         let answer = prewarm(world, draft, None);
         assert_eq!(answer.outcome, wire::PrewarmOutcome::Warming, "{answer:?}");
@@ -473,8 +439,6 @@ pub(crate) mod fake {
         assert!(world.core.chat_prewarm.wait_idle(Duration::from_secs(10)), "the prewarm worker never settled");
     }
 
-    /// Create the chat the way the app does on Send: the create with the
-    /// reserved id, then the draft speed.
     pub(crate) fn create(world: &World, draft: &Draft, reserved: Option<&str>) -> String {
         let params = wire::CreateConfiguredChatSessionParams {
             workspace_id: draft.workspace.map(str::to_owned),
@@ -509,7 +473,6 @@ pub(crate) mod fake {
         id
     }
 
-    /// The `prewarm` body of the chat's `latency.launch` row.
     pub(crate) fn prewarm_report(world: &World, id: &str) -> Value {
         let body: String = world
             .core
@@ -521,18 +484,15 @@ pub(crate) mod fake {
         serde_json::from_str::<Value>(&body).unwrap()["prewarm"].clone()
     }
 
-    /// The provider of the runtime the chat runs on.
     pub(crate) fn runtime_of(world: &World, id: &str) -> Option<String> {
         world.core.adapters.lock().unwrap().get(id).map(|runtime| runtime.provider_session_id().to_owned())
     }
 
-    /// Send `value` as one stdout line of the process `provider`.
     pub(crate) fn emit(world: &World, provider: &str, value: Value) {
         let log = world.log.lock().unwrap();
         log.feeds[provider].send(format!("{value}\n").into_bytes()).unwrap();
     }
 
-    /// The process-ledger records of this core: `(kind, label)`.
     pub(crate) fn ledger(world: &World) -> Vec<(String, String)> {
         let dir = world.dir.path().join("process-ledger");
         let Ok(entries) = std::fs::read_dir(&dir) else { return Vec::new() };
@@ -546,7 +506,6 @@ pub(crate) mod fake {
         records
     }
 
-    /// Wait for `check`, for up to five seconds.
     pub(crate) fn eventually(what: &str, mut check: impl FnMut() -> bool) {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !check() {
@@ -560,7 +519,6 @@ fn skipped(reason: PrewarmSkipReason) -> PrewarmChatResult {
     PrewarmChatResult { reserved_id: None, outcome: PrewarmOutcome::Skipped, reason: Some(reason) }
 }
 
-/// K1
 #[test]
 fn the_kill_switch_reads_off_and_only_off() {
     for off in ["off", "OFF", "Off", "0", "false", "FALSE", "disabled", "Disabled", " off "] {
@@ -569,19 +527,16 @@ fn the_kill_switch_reads_off_and_only_off() {
     for on in [None, Some(""), Some("on"), Some("1"), Some("true"), Some("yes"), Some("offline"), Some("no")] {
         assert!(switch_is_on(on), "{on:?}");
     }
-    // A core's slot follows the variable: on unless it says off.
     let expected = switch_is_on(std::env::var("BRIDGE_PREWARM").ok().as_deref());
     assert_eq!(ChatPrewarm::default().enabled, expected);
 }
 
-/// K2
 #[test]
 fn off_skips_everything_and_costs_a_start_nothing() {
     let world = world_with(false);
     assert_eq!(prewarm(&world, &direct(), None), skipped(PrewarmSkipReason::Disabled));
     assert!(world.core.chat_prewarm.wait_idle(Duration::from_millis(100)));
     assert!(world.log.lock().unwrap().warm.is_empty(), "no spawn");
-    // A reserved id on the create is ignored: no reservation exists.
     let id = create(&world, &direct(), Some("00000000-0000-4000-8000-000000000001"));
     assert_ne!(id, "00000000-0000-4000-8000-000000000001");
     crate::api::start_chat_session(&world.core, id.clone()).unwrap();
@@ -590,7 +545,6 @@ fn off_skips_everything_and_costs_a_start_nothing() {
     assert!(prewarm_report(&world, &id).is_null());
 }
 
-/// T1
 #[test]
 fn an_idle_warm_process_expires_after_three_minutes() {
     let world = world();
@@ -608,11 +562,9 @@ fn an_idle_warm_process_expires_after_three_minutes() {
     assert_eq!(world.log.lock().unwrap().count("warm-1 stop"), 1);
     assert!(ledger(&world).is_empty(), "the ledger file is gone");
     assert!(!scratch.exists(), "the reserved scratch folder is removed");
-    // The reservation is released: a create naming it gets a fresh id.
     assert_ne!(create(&world, &direct(), Some(&id)), id);
 }
 
-/// T2
 #[test]
 fn a_touch_keeps_the_process_and_new_settings_replace_it() {
     let world = world();
@@ -623,7 +575,6 @@ fn a_touch_keeps_the_process_and_new_settings_replace_it() {
     assert_eq!((touch.outcome, touch.reserved_id.as_deref()), (PrewarmOutcome::Kept, Some(id.as_str())));
     settle(&world);
     assert_eq!(world.core.chat_prewarm.counters().spawns, 1, "a touch spawns nothing");
-    // The touch moved the deadline past the first one.
     world.core.chat_prewarm.tick(&world.core, first + IDLE_TTL + Duration::from_millis(100));
     assert_eq!(world.core.chat_prewarm.warm_id().as_deref(), Some(id.as_str()));
 
@@ -635,7 +586,6 @@ fn a_touch_keeps_the_process_and_new_settings_replace_it() {
     assert_eq!(log.warm[1].0.effort.as_deref(), Some("low"));
 }
 
-/// T3
 #[test]
 fn cancel_stops_only_its_own_outstanding_reservation() {
     let world = world();
@@ -646,7 +596,6 @@ fn cancel_stops_only_its_own_outstanding_reservation() {
     assert_eq!(world.core.chat_prewarm.warm_id(), None);
     assert_eq!(world.log.lock().unwrap().count("warm-1 stop"), 1);
 
-    // A consumed reservation: the cancel does nothing.
     let id = warm(&world, &direct());
     assert_eq!(create(&world, &direct(), Some(&id)), id);
     assert!(!crate::api::cancel_chat_prewarm(&world.core, &wire_cancel(&id)).unwrap().cancelled);
@@ -657,7 +606,6 @@ fn wire_cancel(id: &str) -> bridge_protocol::messages::CancelChatPrewarmParams {
     bridge_protocol::messages::CancelChatPrewarmParams { reserved_id: id.to_owned() }
 }
 
-/// T4
 #[test]
 fn claude_settings_changes_stop_the_warm_process() {
     let world = world();
@@ -667,7 +615,6 @@ fn claude_settings_changes_stop_the_warm_process() {
     };
     let stops = |world: &World| world.core.chat_prewarm.counters().stops;
 
-    // A Codex save leaves it.
     warm(&world, &direct());
     let codex = {
         let db = world.core.db.lock().unwrap();
@@ -677,16 +624,13 @@ fn claude_settings_changes_stop_the_warm_process() {
     assert_eq!(stops(&world), 0);
     assert!(world.core.chat_prewarm.warm_id().is_some());
 
-    // A Claude save stops it.
     crate::api::save_harness_config(&world.core, claude(&world)).unwrap();
     assert_eq!((stops(&world), world.core.chat_prewarm.warm_id()), (1, None));
 
-    // A reset stops it.
     warm(&world, &direct());
     crate::api::reset_harness_config(&world.core, "claude").unwrap();
     assert_eq!((stops(&world), world.core.chat_prewarm.warm_id()), (2, None));
 
-    // Disabling Claude stops it, and the next prewarm is refused.
     warm(&world, &direct());
     let params = prewarm_params(&world, &direct(), None);
     let mut disabled = claude(&world);
@@ -696,7 +640,6 @@ fn claude_settings_changes_stop_the_warm_process() {
     assert_eq!(crate::api::prewarm_chat(&world.core, &params, None).unwrap(), skipped(PrewarmSkipReason::HarnessDisabled));
 }
 
-/// T6 (core half): retiring the core stops the warm process and refuses more.
 #[test]
 fn shutdown_stops_the_warm_process() {
     let world = world();
@@ -708,26 +651,21 @@ fn shutdown_stops_the_warm_process() {
     assert!(!world.core.chat_prewarm.claim(&id), "an outstanding id is released");
 }
 
-/// T7
 #[test]
 fn a_consumed_warm_process_is_pinned_then_stopped() {
     let world = world();
     let id = warm(&world, &direct());
     assert_eq!(create(&world, &direct(), Some(&id)), id);
-    // Another draft cannot take the slot from a chat already sent.
     assert_eq!(prewarm(&world, &direct().with("access", json!("full")), None), skipped(PrewarmSkipReason::Pinned));
-    // And the consumed id cannot warm again.
     assert_eq!(prewarm(&world, &direct(), Some(&id)), skipped(PrewarmSkipReason::Consumed));
     world.core.chat_prewarm.tick(&world.core, Instant::now() + PIN - Duration::from_secs(5));
     assert_eq!(world.core.chat_prewarm.warm_id().as_deref(), Some(id.as_str()));
     world.core.chat_prewarm.tick(&world.core, Instant::now() + PIN + Duration::from_secs(1));
     assert_eq!(world.core.chat_prewarm.warm_id(), None);
     assert_eq!(world.log.lock().unwrap().count("warm-1 stop"), 1);
-    // The chat's scratch folder belongs to its row now.
     assert!(world.core.chat_scratch_dir(&id).is_dir());
 }
 
-/// T8
 #[test]
 fn a_warm_process_that_exits_clears_the_slot() {
     let world = world();
@@ -739,14 +677,11 @@ fn a_warm_process_that_exits_clears_the_slot() {
     assert_eq!(runtime_of(&world, &id).as_deref(), Some("cold-1"));
 }
 
-/// T8, the race: the process dies after the create and before the start.
 #[test]
 fn a_dead_warm_process_at_the_start_launches_cold() {
     let world = world();
     let id = warm(&world, &direct());
     assert_eq!(create(&world, &direct(), Some(&id)), id);
-    // Take the process's exit into account before the worker's next tick
-    // can: hold the slot's lock while its stdout closes.
     {
         let state = world.core.chat_prewarm.shared.lock();
         world.log.lock().unwrap().feeds.remove("warm-1");
@@ -760,7 +695,6 @@ fn a_dead_warm_process_at_the_start_launches_cold() {
     assert!(report["outcome"] == "dead" || report.is_null(), "{report}");
 }
 
-/// O1
 #[test]
 fn a_warm_spawn_is_ledgered_and_unledgered() {
     let world = world();
@@ -769,7 +703,6 @@ fn a_warm_spawn_is_ledgered_and_unledgered() {
     world.core.chat_prewarm.cancel(&world.core, &id);
     assert!(ledger(&world).is_empty());
 
-    // A failed or refused spawn leaves no file and no slot.
     world.log.lock().unwrap().fail_warm = true;
     warm(&world, &direct());
     assert_eq!((ledger(&world), world.core.chat_prewarm.warm_id()), (Vec::new(), None));
@@ -779,8 +712,6 @@ fn a_warm_spawn_is_ledgered_and_unledgered() {
     assert!(!world.core.chat_scratch_dir(&id).exists(), "a refused warm-up leaves no scratch folder");
 }
 
-/// T5 (core half): a connection's close stops what it asked for, and only
-/// that. The bridged test checks the close is wired.
 #[test]
 fn an_owner_release_stops_only_its_own() {
     let world = world();
@@ -794,7 +725,6 @@ fn an_owner_release_stops_only_its_own() {
     assert_ne!(create(&world, &direct(), Some(&id)), id, "the released id is gone");
 }
 
-/// R3
 #[test]
 fn prewarm_refuses_what_it_cannot_warm() {
     let world = world();
@@ -808,11 +738,9 @@ fn prewarm_refuses_what_it_cannot_warm() {
         let params = prewarm_params_loose(&world, &draft);
         match crate::api::prewarm_chat(&world.core, &params, None) {
             Ok(answer) => assert_eq!(answer, skipped(reason), "{}", draft.overrides),
-            // A draft the defaults refuse outright is not warmed either.
             Err(error) => assert!(matches!(reason, PrewarmSkipReason::NotClaude | PrewarmSkipReason::Agent), "{error}"),
         }
     }
-    // A stale revision is skipped, not an error.
     let mut stale = prewarm_params(&world, &direct(), None);
     stale.expected_revision.application += 7;
     assert_eq!(crate::api::prewarm_chat(&world.core, &stale, None).unwrap(), skipped(PrewarmSkipReason::StaleDefaults));
@@ -820,8 +748,6 @@ fn prewarm_refuses_what_it_cannot_warm() {
     assert!(world.log.lock().unwrap().warm.is_empty(), "nothing spawned");
 }
 
-/// Prewarm params for a draft the defaults may refuse: the revision of the
-/// current defaults, whatever the draft says.
 fn prewarm_params_loose(world: &World, draft: &Draft) -> bridge_protocol::messages::PrewarmChatParams {
     let mut params = prewarm_params(world, &direct(), None);
     params.workspace_id = draft.workspace.map(str::to_owned);
@@ -829,7 +755,6 @@ fn prewarm_params_loose(world: &World, draft: &Draft) -> bridge_protocol::messag
     params
 }
 
-/// P2
 #[test]
 fn the_pump_never_splits_a_line_at_adoption() {
     for _ in 0..50 {
@@ -859,9 +784,6 @@ fn the_pump_never_splits_a_line_at_adoption() {
     }
 }
 
-/// E4 (`testing/perf-acp-opt-in-prewarm.md`): a pump that keeps early
-/// frames hands every line said before adoption to the chat, whole and in
-/// order, then what follows; it drops nothing.
 #[test]
 fn a_keeping_pump_hands_early_lines_to_the_chat_in_order() {
     let (sender, feed) = Feed::new();
@@ -889,7 +811,6 @@ fn a_keeping_pump_hands_early_lines_to_the_chat_in_order() {
     assert_eq!(shared.dropped.load(Ordering::SeqCst), 0);
 }
 
-/// P3
 #[test]
 fn the_pump_drains_a_noisy_boot() {
     use std::io::Write;
@@ -920,7 +841,6 @@ fn the_pump_drains_a_noisy_boot() {
     eventually("the pump ends with the stream", || exited.load(Ordering::SeqCst));
 }
 
-/// A6
 #[test]
 fn reserved_ids_are_honoured_only_when_issued() {
     let world = world();
@@ -930,7 +850,6 @@ fn reserved_ids_are_honoured_only_when_issued() {
         assert_ne!(id, bogus);
         v4(&id);
     }
-    // Issued and unused: honoured once.
     let id = prewarm(&world, &direct(), None).reserved_id.unwrap();
     settle(&world);
     assert_eq!(create(&world, &direct(), Some(&id)), id);
@@ -938,9 +857,7 @@ fn reserved_ids_are_honoured_only_when_issued() {
     assert_ne!(again, id, "a consumed id is never used twice");
     v4(&again);
 
-    // Expired: fresh.
     let expired = prewarm(&world, &direct().with("access", json!("full")), None);
-    // The pinned chat above keeps the slot; the reservation is still issued.
     assert_eq!(expired, skipped(PrewarmSkipReason::Pinned));
     world.core.chat_prewarm.tick(&world.core, Instant::now() + PIN + Duration::from_secs(1));
     let expired = prewarm(&world, &direct(), None).reserved_id.unwrap();
@@ -948,7 +865,6 @@ fn reserved_ids_are_honoured_only_when_issued() {
     world.core.chat_prewarm.tick(&world.core, Instant::now() + IDLE_TTL + Duration::from_secs(1));
     assert_ne!(create(&world, &direct(), Some(&expired)), expired);
 
-    // Two concurrent creates of one reserved id: both succeed, one gets it.
     let id = prewarm(&world, &direct(), None).reserved_id.unwrap();
     settle(&world);
     let barrier = Arc::new(std::sync::Barrier::new(2));
@@ -966,7 +882,6 @@ fn reserved_ids_are_honoured_only_when_issued() {
     });
     assert_eq!(ids.iter().filter(|created| **created == id).count(), 1, "{ids:?}");
 
-    // A failed create gives the reservation back.
     world.core.chat_prewarm.tick(&world.core, Instant::now() + PIN + Duration::from_secs(1));
     let id = prewarm(&world, &direct(), None).reserved_id.unwrap();
     settle(&world);
@@ -989,8 +904,6 @@ fn reserved_ids_are_honoured_only_when_issued() {
     assert_eq!(create(&world, &direct(), Some(&id)), id, "the failed create returned the reservation");
 }
 
-/// S: a spawn in flight for another draft does not hold the slot (latest
-/// wins); a spawn in flight for a chat already created does.
 #[test]
 fn only_a_spawn_for_a_created_chat_holds_the_slot() {
     let world = world();
@@ -1005,8 +918,6 @@ fn only_a_spawn_for_a_created_chat_holds_the_slot() {
     settle(&world);
 }
 
-/// A touch while the same request is spawning, or waiting behind another
-/// spawn, keeps it rather than starting it again.
 #[test]
 fn a_touch_keeps_a_request_in_flight_or_waiting() {
     let world = world();
@@ -1022,8 +933,6 @@ fn a_touch_keeps_a_request_in_flight_or_waiting() {
     assert_eq!(world.core.chat_prewarm.counters().spawns, 2, "each request spawned once");
 }
 
-/// Latest wins: a spawn superseded while in flight is stopped when it lands,
-/// even when the request that superseded it is cancelled before then.
 #[test]
 fn a_superseded_spawn_is_stopped_when_it_lands() {
     let world = world();
@@ -1039,8 +948,6 @@ fn a_superseded_spawn_is_stopped_when_it_lands() {
     assert_eq!(world.core.chat_prewarm.warm_id(), None);
 }
 
-/// T4: a settings change while a spawn is in flight stops that spawn when it
-/// lands, because it was launched with what no longer holds.
 #[test]
 fn a_spawn_in_flight_at_a_settings_change_is_stopped_when_it_lands() {
     let world = world();
@@ -1055,9 +962,6 @@ fn a_spawn_in_flight_at_a_settings_change_is_stopped_when_it_lands() {
     assert_eq!(create(&world, &direct(), Some(&id)), id, "the reservation stays");
 }
 
-/// A chat that starts in a way that cannot adopt (a restore) discards its
-/// warm process; one still spawning is stopped when it lands, although its
-/// used reservation is still known.
 #[test]
 fn a_discarded_spawn_in_flight_is_stopped_when_it_lands() {
     let world = world();
@@ -1072,8 +976,6 @@ fn a_discarded_spawn_in_flight_is_stopped_when_it_lands() {
     assert_eq!(world.core.chat_prewarm.warm_id(), None);
 }
 
-/// B1: the tool listing the warm process's `bridge` server was answered is
-/// what its fingerprint keeps, whatever the spawn computed.
 #[test]
 fn the_listing_a_warm_process_was_served_is_what_it_is_compared_by() {
     let world = world();
@@ -1093,8 +995,6 @@ fn the_listing_a_warm_process_was_served_is_what_it_is_compared_by() {
     assert_eq!(kept.diff(&stale), [CHAT_TOOLS]);
 }
 
-/// A used id is refused to a late prewarm of its draft for the last
-/// `CONSUMED_KEPT` creates, and only the oldest beyond that is forgotten.
 #[test]
 fn the_last_consumed_ids_stay_refused() {
     let world = world();
@@ -1112,9 +1012,6 @@ fn the_last_consumed_ids_stay_refused() {
     assert_ne!(prewarm(&world, &direct(), Some(&ids[0])), skipped(PrewarmSkipReason::Consumed), "the oldest is forgotten");
 }
 
-/// A6: a create that fails after it claimed the id (here, making a worktree
-/// in a folder that is not a Git repository) gives the reservation back. The
-/// stale revision above fails before the claim, so it cannot show this.
 #[test]
 fn a_create_failing_after_its_claim_gives_the_id_back() {
     let world = world();
@@ -1139,5 +1036,4 @@ fn a_create_failing_after_its_claim_gives_the_id_back() {
     assert_eq!(create(&world, &direct(), Some(&id)), id, "the failed create returned the reservation");
 }
 
-/// The slot against a reference model.
 mod model;

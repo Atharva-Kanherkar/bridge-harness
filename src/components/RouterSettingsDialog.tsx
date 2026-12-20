@@ -60,9 +60,6 @@ function validatePercent(value: string): string | undefined {
   return undefined;
 }
 
-// The schedule crosses to Rust as an i64; a fractional value must never reach
-// canSubmit, or Save fails downstream with a raw deserialization error instead
-// of this message.
 function validateCadence(value: number): string | undefined {
   if (!Number.isInteger(value)) return "Cadence must be a whole number of minutes.";
   if (value < 15) return "Cadence must be at least 15 minutes.";
@@ -75,13 +72,11 @@ function validateNonNegativeInteger(value: number): string | undefined {
   return undefined;
 }
 
-/** Cadence, mode, and enabled — not nextRunAt or the unused evaluator ceilings. */
 export function scheduleUserFieldsChanged(saved: LearningSchedule, draft: LearningSchedule): boolean {
   return saved.enabled !== draft.enabled || saved.cadenceMinutes !== draft.cadenceMinutes || saved.mode !== draft.mode
     || saved.runBudgetMicrousd !== draft.runBudgetMicrousd || saved.runBudgetTokens !== draft.runBudgetTokens;
 }
 
-/** Exhaustive over the contract so a new execution state is a compile error, not a stale label. */
 export function evaluatorExecutionLabel(execution: LearningReport["evaluationExecution"]): string {
   switch (execution) {
     case "deterministic_only":
@@ -94,15 +89,12 @@ export function evaluatorExecutionLabel(execution: LearningReport["evaluationExe
       return "bounded model evaluation executed";
     case "evaluation_failed":
       return "bounded model evaluation reached no verdict";
-    // Reports persisted before the executor existed still say "deferred";
-    // stored history renders honestly rather than as an empty label.
     case "deferred":
     case "not_run":
       return "not run";
   }
 }
 
-/** A draft the user is actively editing wins over a background refresh, unless nothing user-facing changed. */
 function mergeLearningState(fresh: LearningState, saved: LearningSchedule | null, draftSchedule: LearningSchedule): LearningState {
   if (!saved || !scheduleUserFieldsChanged(saved, draftSchedule)) return fresh;
   return { ...fresh, schedule: draftSchedule };
@@ -150,8 +142,6 @@ export function RouterSettingsDialog({
     defaultValues: defaultFormValues,
     onSubmit: async ({ value }) => { await save(value); },
   });
-  // The last percentage a blur committed. An emptied input reverts to this on
-  // blur rather than committing a 0% quality floor on the way to typing a number.
   const lastValidPassPercentRef = useRef(defaultFormValues.passFloorPercent);
   const [modelSetup, setModelSetup] = useState<ModelSetupState>();
   const [profiles, setProfiles] = useState<ModelProfileDraft[]>([]);
@@ -159,10 +149,6 @@ export function RouterSettingsDialog({
   const [busy, setBusy] = useState(open && !!workspaceId);
   const [running, setRunning] = useState(false);
   const savedScheduleRef = useRef<LearningSchedule | null>(null);
-  // Which learning-state read is the newest. The notify handler, the four action
-  // buttons, and the initial load all read, so a slow earlier call can land after
-  // a fast later one; without this it would write its own result over the newer
-  // state. Same shape as App.tsx's workReadGeneration.
   const learningReadGeneration = useRef(0);
   const models = useMemo(() => adapters.flatMap(adapter => adapter.models.map(model => ({ ...model, harness: adapter.id, harnessLabel: adapter.label }))), [adapters]);
 
@@ -175,9 +161,6 @@ export function RouterSettingsDialog({
     form.setFieldValue("schedule", next.schedule);
   };
 
-  // A closed dialog keeps no state: unsaved schedule edits must not greet
-  // the next open, and an in-flight read must not land on it. The state resets
-  // before the closed frame paints and the read counter moves in that commit.
   useResetOnChange([open], () => { if (!open) setLearning(undefined); });
   useLayoutEffect(() => {
     if (open) return;
@@ -185,7 +168,6 @@ export function RouterSettingsDialog({
     learningReadGeneration.current += 1;
   }, [open]);
 
-  // Opening reads the settings; the dialog is busy from its first frame.
   useResetOnChange([open, workspaceId], () => { if (open && workspaceId) setBusy(true); });
   useEffect(() => {
     if (!open || !workspaceId) return;

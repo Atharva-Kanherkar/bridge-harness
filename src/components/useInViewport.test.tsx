@@ -17,7 +17,7 @@ class MockIntersectionObserver {
     MockIntersectionObserver.instances.push(this);
   }
   observe(element: Element) { this.observed.push(element); }
-  unobserve() { /* one-shot hook never unobserves */ }
+  unobserve() { }
   disconnect() { this.disconnected = true; }
   takeRecords(): IntersectionObserverEntry[] { return []; }
   trigger(isIntersecting: boolean, target: Element = this.observed[0]) {
@@ -76,8 +76,6 @@ describe("useInViewport", () => {
     expect(element.dataset.visible).toBe("yes");
     expect(observer.disconnected).toBe(true);
 
-    // Leaving the viewport must not flip it back: colour already paid for is
-    // kept, and no second tokenization is scheduled.
     await act(async () => observer.trigger(false));
     expect(element.dataset.visible).toBe("yes");
   });
@@ -88,8 +86,6 @@ describe("useInViewport", () => {
     const scroller = await mount(<ScrollProbe />);
     expect(MockIntersectionObserver.instances).toHaveLength(1);
     const observer = MockIntersectionObserver.instances[0];
-    // The default viewport root sees nothing: the scroller clips a fence
-    // before the page does, so the 200px look-ahead has to grow the scroller.
     expect(observer.options.root).toBe(scroller);
     expect(observer.options.rootMargin).toBe("200px");
 

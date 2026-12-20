@@ -1,19 +1,11 @@
-// The four primitives the phone link uses, behind one seam: X25519, Ed25519
-// and NaCl secretbox from tweetnacl, SHA-256 and HKDF from @noble/hashes.
-// Both run on Hermes without native code. The app installs a native random
-// source at startup (tweetnacl's setPRNG); tests use Node's.
-
 import { hkdf } from '@noble/hashes/hkdf'
 import { sha256 } from '@noble/hashes/sha2'
 import nacl from 'tweetnacl'
 
-/** Fills a fresh array with cryptographically secure random bytes. */
 export type RandomBytes = (length: number) => Uint8Array
 
 export const systemRandom: RandomBytes = (length) => nacl.randomBytes(length)
 
-// tweetnacl checks `instanceof Uint8Array`; arrays from other realms (Hermes
-// natives, Node Buffers) fail that, so copy into a plain one.
 function plain(bytes: Uint8Array): Uint8Array {
   return new Uint8Array(bytes)
 }
@@ -22,7 +14,6 @@ export function x25519PublicKey(secret: Uint8Array): Uint8Array {
   return nacl.scalarMult.base(plain(secret))
 }
 
-/** Raw X25519, or null when the peer key is low order (an all-zero result). */
 export function x25519(secret: Uint8Array, peerPublic: Uint8Array): Uint8Array | null {
   const shared = nacl.scalarMult(plain(secret), plain(peerPublic))
   let any = 0
@@ -40,7 +31,6 @@ export function hkdfSha256(ikm: Uint8Array, salt: Uint8Array, info: Uint8Array, 
   return hkdf(sha256, ikm, salt, info, length)
 }
 
-/** NaCl secretbox: the 16-byte tag followed by the ciphertext. */
 export function secretboxSeal(plaintext: Uint8Array, nonce: Uint8Array, key: Uint8Array): Uint8Array {
   return nacl.secretbox(plain(plaintext), plain(nonce), plain(key))
 }

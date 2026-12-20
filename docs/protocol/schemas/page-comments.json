@@ -4,7 +4,6 @@
   "definitions": {
     "CommentAnchor": {
       "additionalProperties": false,
-      "description": "A W3C Web Annotation `TextQuoteSelector` over the page's Markdown, with where it was when written.",
       "properties": {
         "endUtf16": {
           "format": "uint32",
@@ -36,7 +35,6 @@
         },
         "versionHash": {
           "default": null,
-          "description": "The published version the quote was taken from (the web viewer).",
           "type": [
             "string",
             "null"
@@ -83,7 +81,6 @@
           "$ref": "#/definitions/CommentDispatchStatus"
         },
         "waitingForYou": {
-          "description": "The signed-in person is the one who decides (`waiting_for_owner`).",
           "type": "boolean"
         }
       },
@@ -99,57 +96,27 @@
       "type": "object"
     },
     "CommentDispatchStatus": {
-      "description": "What became of a request that the owner's agent answer a thread.",
-      "oneOf": [
-        {
-          "enum": [
-            "queued",
-            "claimed",
-            "running",
-            "replied",
-            "failed",
-            "canceled",
-            "expired"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Queued, and the agent's person has to decide first.",
-          "enum": [
-            "waiting_for_owner"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "queued",
+        "waiting_for_owner",
+        "claimed",
+        "running",
+        "replied",
+        "failed",
+        "canceled",
+        "expired"
+      ],
+      "type": "string"
     },
     "CommentPlacement": {
-      "description": "Where a thread sits in the page as this install reads it now.",
-      "oneOf": [
-        {
-          "description": "On the page as a whole.",
-          "enum": [
-            "page"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "On a passage, at `startUtf16..endUtf16`.",
-          "enum": [
-            "anchored"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Its passage is gone; the thread keeps its quote.",
-          "enum": [
-            "detached"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "page",
+        "anchored",
+        "detached"
+      ],
+      "type": "string"
     },
     "CommentRole": {
-      "description": "The reader's role on the page as Cloud sees it.",
       "enum": [
         "viewer",
         "commenter",
@@ -168,8 +135,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "The quote as written, for a detached thread and for the web."
+          ]
         },
         "comments": {
           "items": {
@@ -185,8 +151,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "The thread's newest request to the agent, if any."
+          ]
         },
         "endUtf16": {
           "format": "uint32",
@@ -209,7 +174,6 @@
           ]
         },
         "startUtf16": {
-          "description": "The passage now, when `anchored`.",
           "format": "uint32",
           "minimum": 0.0,
           "type": [
@@ -232,7 +196,6 @@
     "PageComment": {
       "properties": {
         "actor": {
-          "description": "`person` or `agent:<harness>`.",
           "type": "string"
         },
         "authorName": {
@@ -254,7 +217,6 @@
           "type": "string"
         },
         "label": {
-          "description": "How Bridge names the author: \"Alice\", or \"Claude via Alice\".",
           "type": "string"
         },
         "mine": {
@@ -285,7 +247,6 @@
       "type": "object"
     }
   },
-  "description": "`notes/list_page_comments` and every comment change answer this.",
   "properties": {
     "canComment": {
       "type": "boolean"
@@ -297,7 +258,6 @@
       "type": "boolean"
     },
     "notice": {
-      "description": "Something the person should read, such as a refused agent request.",
       "type": [
         "string",
         "null"

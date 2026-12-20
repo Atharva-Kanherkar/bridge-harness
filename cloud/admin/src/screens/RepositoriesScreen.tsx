@@ -11,11 +11,6 @@ import { AppLink, Heading, Notice } from "../ui";
 import { formatCost, formatCount, formatTokens, harnessName, RANGES, type Range, rangeOf } from "../usage";
 import { RepositoryScreen } from "./RepositoryScreen";
 
-/**
- * Repositories (#1433): which codebases the caller's people work in with
- * agents, and what it costs there. `/{org_id}/repositories/{owner}/{name}`
- * opens one repository.
- */
 export function RepositoriesScreen(props: ScreenProps) {
   const [, , , owner, name] = usePath().split("/");
   let repo: string | null = null;

@@ -2,7 +2,6 @@ import type { ReactNode } from 'react'
 import { ScrollView, StyleSheet, View } from 'react-native'
 import { space, useTheme } from '../theme'
 
-/** A screen's scrolling body under the native header. */
 export function Screen(props: { children: ReactNode; scroll?: boolean }) {
   const { colors } = useTheme()
   if (props.scroll === false) {

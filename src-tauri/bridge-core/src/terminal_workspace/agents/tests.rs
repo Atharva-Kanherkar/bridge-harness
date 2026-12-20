@@ -1,4 +1,3 @@
-//! testing/fix-fleet-typed-agents.md A1-A2 and T1-T6.
 use super::super::tests::{fixture, params, type_line, wait_for};
 use super::super::{create, rename, snapshot};
 use super::*;
@@ -100,8 +99,6 @@ fn t6_claude_session_comes_from_the_live_process_file() {
     assert_eq!(claude_session(&projects, 42, now), None);
 }
 
-/// A fake agent CLI: raw mode and window titles, as the real ones do, until a
-/// key is pressed. With `-p` it answers in line mode and ends.
 fn fake_agent(dir: &Path, name: &str, topic: &str) -> String {
     let path = dir.join(name);
     let script = format!(
@@ -139,7 +136,6 @@ fn t1_t3_t4_a_typed_agent_becomes_a_titled_session() {
         told |= matches!(event, CoreEvent::TerminalChanged { terminal_id, .. } if terminal_id == "pane");
     }
     assert!(told, "clients hear about it at once");
-    // Back in the shell, its own titles say nothing about the conversation.
     type_line(&core, "q");
     std::thread::sleep(Duration::from_millis(400));
     type_line(&core, "printf '\\033]0;me@host\\007'; echo BACK_$((1+1))\r");
@@ -148,7 +144,6 @@ fn t1_t3_t4_a_typed_agent_becomes_a_titled_session() {
     let after = snapshot(&core, "w", "pane").unwrap().record;
     assert_eq!(after.agent_id.as_deref(), Some("claude"));
     assert_eq!(after.agent_title.as_deref(), Some("WAL file growth"));
-    // Another agent in the same shell takes over.
     type_line(&core, &format!("'{opencode}'\r"));
     let next = wait_for(&core, |s| s.record.agent_title.as_deref() == Some("Retry budgets")).record;
     assert_eq!(next.agent_id.as_deref(), Some("opencode"));

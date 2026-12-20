@@ -1,7 +1,3 @@
-//! The `usage/list_history_sources` and `usage/scan_history` bodies: what the
-//! history importers can see on this machine, joined to what they have
-//! already indexed, and one bounded incremental pass over them.
-
 use crate::analytics::{AnalyticsScanRequest, CoverageState, ImporterCapability};
 use crate::usage_import::{self, ScanReport, SourceEnv, SourceScanOutcome};
 use crate::{BridgeCore, BridgeError};
@@ -9,22 +5,12 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
-/// The most records one scan call will import per source.
 pub const MAX_RECORDS_PER_SCAN: usize = 10_000;
 
-/// The most records saved per hold of the database lock. A whole batch in
-/// one transaction held the lock for seconds on a first import; five hundred
-/// records stays near a tenth of that in a debug build.
 pub const WRITE_CHUNK: usize = 500;
 
-/// One scan at a time across the process. Two overlapping scans would each
-/// plan against cursors the other is about to move, and the loser would parse
-/// its whole batch again under the lock.
 static SCAN_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// A discovered source with the importer's standing on it. Discovery says
-/// what is on disk and whether the importer understands it; the
-/// `agent_usage_sources` row, when one exists, says what has been indexed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageHistorySource {
@@ -80,7 +66,6 @@ fn indexed_source(db: &Connection, id: &str) -> Result<Option<IndexedSource>, Br
         .optional()?)
 }
 
-/// Every source the importers know how to look for, present or not.
 pub fn list_history_sources(
     db: &Connection,
     env: &SourceEnv,
@@ -107,8 +92,6 @@ pub fn list_history_sources(
             last_error: None,
         };
         if let Some(indexed) = indexed {
-            // A source the disk no longer holds stays `empty`/`unsupported` as
-            // discovered; otherwise the last scan knows the coverage best.
             if discovered.capability == ImporterCapability::Supported
                 && discovered.coverage != CoverageState::Empty
             {
@@ -129,14 +112,6 @@ pub fn list_history_sources(
     Ok(sources)
 }
 
-/// One bounded pass over the chosen sources (all of them when `source_ids`
-/// is `None`). Discovery, the file walk and the parse of everything that
-/// changed run without the database lock: the plan reads its cursors on a
-/// read connection. The writer then holds the lock only in short steps:
-/// to bring the source row up to date before planning, to save the records
-/// a chunk at a time, and to check the cursors did not move and save them
-/// with the last chunk. With the read pool off every source is parsed under
-/// the lock, as before.
 pub fn scan_history(
     core: &BridgeCore,
     env: &SourceEnv,
@@ -198,13 +173,8 @@ pub fn scan_history(
                 max_records,
             };
             let listing = usage_import::list_source_files(&source);
-            // With the read pool off, planning would only parse under the
-            // primary lock twice; the scan then parses once, as before.
             let pooled = core.reads.path().is_some();
             if pooled {
-                // A row an older importer wrote is wiped here, before the
-                // plan reads it, so the plan is not thrown away at the save.
-                // A failure is left for the save to report.
                 let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 usage_import::prepare_source(&db, &source).ok();
             }
@@ -319,8 +289,6 @@ mod tests {
             .filter(|(label, _, _)| label.contains("usage_history.rs"))
             .map(|(_, calls, _)| calls)
             .sum();
-        // Per source: the row step and the last save, plus two chunks of
-        // Claude's records before that last save.
         assert!(writes >= 2 + 2, "the records went in chunks: {writes} lock holds");
     }
 

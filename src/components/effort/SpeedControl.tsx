@@ -1,18 +1,11 @@
-// The chat's speed: standard, or a faster service tier the selected model
-// lists (Claude Code's fast mode, Codex's Fast and Ultrafast). A segmented
-// radio group in the model picker's footer; it renders nothing for a model
-// with no faster tier, so most pickers never show it.
-
 import { Zap } from "lucide-react";
 import { SegmentedRadio } from "@/components/ui/segmented";
 import type { AdapterDescriptor } from "../../types";
 import type { SpeedTier } from "../../protocol/generated/protocol";
 import { Tip } from "@/components/ui/tooltip";
 
-/** The wire value for going back to the provider's standard speed. */
 export const STANDARD_SPEED = "standard";
 
-/** The faster tiers a catalog lists for a model; `null` is the adapter's default. */
 export function speedTiersOf(adapters: readonly Pick<AdapterDescriptor, "id" | "models" | "defaultModel">[], harness: string, model: string | null): SpeedTier[] {
   const adapter = adapters.find(item => item.id === harness);
   return adapter?.models.find(item => item.id === (model ?? adapter.defaultModel))?.speedTiers ?? [];
@@ -20,8 +13,6 @@ export function speedTiersOf(adapters: readonly Pick<AdapterDescriptor, "id" | "
 
 export type SpeedControlProps = {
   tiers: readonly SpeedTier[];
-  /** The chat's speed. Null, `standard` or an id the model no longer lists
-   *  all read as Standard. */
   value: string | null | undefined;
   onChange?: (speed: string) => void;
   disabled?: boolean;

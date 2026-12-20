@@ -41,7 +41,6 @@ describe("detectStructuredOutput", () => {
 
   it("falls back to a JSON tree for anything else that parses", () => {
     expect(detectStructuredOutput("cat package.json", '{"name":"x"}')?.kind).toBe("json");
-    // A PR-shaped document from a command that is not gh is still just JSON.
     expect(detectStructuredOutput("cat pr.json", JSON.stringify(PR))?.kind).toBe("json");
   });
 

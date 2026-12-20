@@ -1,12 +1,5 @@
 import { repoUrl } from "../content/site";
 
-/*
- * Secondary action next to the download buttons: same edge-glow language as
- * ActionButton, but icon-led and dimmer at rest so it reads as "also
- * available here" rather than the primary call to action. The word sits
- * beside the mark, so the target is named on the page and not only for
- * assistive technology (WCAG 2.4.4, 2.5.3).
- */
 export default function GithubButton() {
   return (
     <span className="group relative inline-block">

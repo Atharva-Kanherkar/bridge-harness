@@ -52,8 +52,6 @@ function serviceSourceUrl(service: MarketplaceService): string | null {
   return source?.repository?.startsWith("http") ? source.repository : source?.source?.startsWith("http") ? source.source : null;
 }
 
-// One restrained tile for every plugin. Identity comes from the vendor's own
-// logo — or its initials — not from a rotating set of brand gradients.
 function ServiceIcon({ service, size = "md" }: { service: MarketplaceService; size?: "sm" | "md" | "lg" }) {
   const [failedIcons, setFailedIcons] = useState<string[]>([]);
   const initials = service.name.trim().split(/\s+/).slice(0, 2).map(word => word[0]).join("").toUpperCase() || "P";
@@ -196,8 +194,6 @@ function ShowMore({ remaining, onClick }: { remaining: number; onClick: () => vo
   return <div className="mt-4"><Button variant="ghost" data-testid="plugin-show-more" onClick={onClick}>Show {Math.min(remaining, PAGE_SIZE)} more</Button></div>;
 }
 
-/** The harnesses' plugins. The Store's toolbar owns the search and, while a
- *  plugin is open, the way back, so both live in its parent. */
 function PluginMarketplace({ query, openId, onOpen }: { query: string; openId: string | null; onOpen: (plugin: { id: string; name: string } | null) => void }) {
   const [catalog, setCatalog] = useState<MarketplaceCatalog>();
   const [appStates, setAppStates] = useState<MarketplaceAppAuthState[]>();
@@ -231,17 +227,12 @@ function PluginMarketplace({ query, openId, onOpen }: { query: string; openId: s
     void refreshAuth();
     const timer = window.setInterval(() => {
       const needsAuthRefresh = resolvedRef.current?.providers.some(item => item.variants.some(variant => variant.installed && variant.authenticationState.toLowerCase() !== "connected" && (variant.appConnectorIds.length > 0 || variant.connectorType === "app")));
-      // A failed or never-completed identity load keeps polling, so a single
-      // transient failure cannot hide app rows until the screen is reopened.
       if (needsAuthRefresh || !appStatesRef.current) void refreshAuth();
     }, 15_000);
     return () => window.clearInterval(timer);
   }, [refreshAuth]);
   useResetOnChange([query, provider, scope, view, category], () => setPageLimit(PAGE_SIZE));
 
-  // App identities arrive after the catalog (Codex app/list is slow, and it is
-  // the same call the auth poll makes). Keeping them in separate state means a
-  // late catalog can never drop a resolved name.
   const resolved = useMemo(() => catalog ? applyAppAuthStates(catalog, appStates ?? []) : undefined, [catalog, appStates]);
   useEffect(() => { appStatesRef.current = appStates; }, [appStates]);
   useEffect(() => { resolvedRef.current = resolved; }, [resolved]);
@@ -273,7 +264,6 @@ function PluginMarketplace({ query, openId, onOpen }: { query: string; openId: s
         return b.count - a.count || a.label.localeCompare(b.label);
       });
   }, [services]);
-  // A category the catalog no longer has falls back to All before it paints.
   if (category !== "all" && !categories.some(item => item.key === category)) setCategory("all");
   const visible = useMemo(() => {
     if (searching) return services;
@@ -376,14 +366,12 @@ const SEARCH: Record<StoreSection, { label: string; placeholder: string }> = {
   skills: { label: "Search skills", placeholder: "Search skills or publishers" },
 };
 
-/** The Store: Bridge's own apps, the harnesses' plugins, and skills. */
 export function MarketplaceScreen({ onOpenApp }: { onOpenApp?: (key: AppKey) => void } = {}) {
   const [section, setSection] = useState<StoreSection>("apps");
   const [queries, setQueries] = useState<Record<StoreSection, string>>({ apps: "", plugins: "", skills: "" });
   const [plugin, setPlugin] = useState<{ id: string; name: string } | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const open = section === "plugins" ? plugin : null;
-  // A plugin's page opens at its top, whatever the list was scrolled to.
   useEffect(() => { if (open && scroll.current) scroll.current.scrollTop = 0; }, [open]);
   return <AppScreen app="store" lead={open ? "heading" : "tabs"} scrollRef={scroll}
     crumbs={open ? [{ label: "Plugins", onClick: () => setPlugin(null) }, { label: open.name }] : undefined}

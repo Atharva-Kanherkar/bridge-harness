@@ -4,7 +4,6 @@ import { products, readsAsAbsence, type CompareTable as Table } from "../content
 
 const BRIDGE = 0;
 
-/** A cell that reads as a plain yes, so it can carry the mark instead of the word. */
 function isAffirmative(value: string) {
   return value === "Yes";
 }

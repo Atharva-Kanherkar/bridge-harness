@@ -46,7 +46,6 @@ fn session(core: &BridgeCore, id: &str, status: &str, parent: Option<&str>) {
         .unwrap();
 }
 
-/// One ledger row, `minutes` old. Returns its sequence.
 fn notice(core: &BridgeCore, kind: &str, title: &str, session_id: Option<&str>, resolved: bool) -> i64 {
     let db = core.db.lock().unwrap();
     db.execute(
@@ -66,7 +65,6 @@ fn notice(core: &BridgeCore, kind: &str, title: &str, session_id: Option<&str>, 
     db.last_insert_rowid()
 }
 
-/// Turn a provider on in the menu bar and give it cached windows.
 fn limits(core: &BridgeCore, provider: MenuBarProvider, windows: Value, observed_at: i64) {
     let db = core.db.lock().unwrap();
     let mut menu = crate::menu_bar::load(&db).unwrap();
@@ -117,7 +115,6 @@ fn limits_show_each_providers_fullest_current_window_favorites_first() {
     let now = Utc::now().timestamp();
     let reset = now + 3_600;
     limits(&core, MenuBarProvider::Claude, json!([window("session", "5-hour", 40.0, Some(reset)), window("weekly", "Weekly", 74.6, Some(reset + 1))]), now);
-    // Cursor's reading is an hour old: stale, so it is left out rather than shown.
     limits(&core, MenuBarProvider::Cursor, json!([window("plan", "Monthly", 90.0, None)]), now - 3_600);
     limits(&core, MenuBarProvider::OpenCode, json!([window("weekly", "Weekly", 12.0, Some(now - 5))]), now);
     let db = core.db.lock().unwrap();
@@ -125,12 +122,10 @@ fn limits_show_each_providers_fullest_current_window_favorites_first() {
     menu.pinned_providers = vec![MenuBarProvider::OpenCode, MenuBarProvider::Claude];
     crate::menu_bar::save(&db, &menu).unwrap();
     let found = status::limits(&db, now).unwrap();
-    // OpenCode's window reset already: its percentage is stale, not 0%.
     assert_eq!(
         found,
         vec![status::Limit { provider: "claude".into(), label: "Claude".into(), window: "Weekly".into(), used: 75, resets_at: Some(reset + 1) }]
     );
-    // Codex is on by default but has no reading at all: nothing to show.
     assert!(found.iter().all(|limit| limit.provider != "codex"));
 }
 
@@ -199,12 +194,10 @@ fn new_notices_go_out_oldest_first_filtered_and_capped() {
     assert_eq!(planned.events[0]["notification"]["body"], "Ask 2 body");
     assert!(planned.events.iter().all(|event| event["status"].is_object()));
 
-    // Limits off: notifications go without a status, and none goes alone.
     let mut state = RelayState { cursor: Some(start), ..Default::default() };
     let no_limits = CompanionSettings { limits: false, ..settings.clone() };
     let planned = plan(&db, &no_limits, &mut state, last, None, Utc::now()).unwrap();
     assert!(planned.events.iter().all(|event| event.get("status").is_none()));
-    // Notifications off: the cursor jumps to the end and nothing is read.
     let mut state = RelayState { cursor: Some(start), ..Default::default() };
     let no_notes = CompanionSettings { notifications: false, ..settings };
     let planned = plan(&db, &no_notes, &mut state, last, None, Utc::now()).unwrap();
@@ -223,16 +216,12 @@ fn a_status_goes_out_when_it_changed_no_faster_than_the_gap_and_as_a_heartbeat_w
         let mut state = RelayState { cursor: Some(0), ..Default::default() };
         plan(&db, &settings, &mut state, 0, Some(&last), now).unwrap()
     };
-    // Same picture, idle: nothing, whenever.
     assert!(run((status_of(0), at(HEARTBEAT * 2))).events.is_empty());
-    // Changed, too soon: nothing yet, and the next pass comes when the gap is up.
     let soon = run((status_of(3), at(5)));
     assert!(soon.events.is_empty());
     assert!(soon.wait <= Duration::from_secs((MIN_STATUS_GAP - 5) as u64));
-    // Changed, after the gap: sent.
     assert_eq!(run((status_of(3), at(MIN_STATUS_GAP))).events.len(), 1);
     drop(db);
-    // Busy and unchanged: a heartbeat after 15 minutes, not before.
     session(&core, "chat", "working", None);
     let db = core.db.lock().unwrap();
     let run = |last: (Status, i64)| {
@@ -242,8 +231,6 @@ fn a_status_goes_out_when_it_changed_no_faster_than_the_gap_and_as_a_heartbeat_w
     assert!(run((status_of(1), at(HEARTBEAT - 1))).events.is_empty());
     assert_eq!(run((status_of(1), at(HEARTBEAT))).events.len(), 1);
 }
-
-// ---------------------------------------------------------------- the wire
 
 struct FakeAuth;
 
@@ -263,7 +250,6 @@ impl crate::cloud_sync::engine::Auth for FakeAuth {
 
 #[derive(Default)]
 struct Cloudy {
-    /// "METHOD path" with the body, in order.
     calls: Vec<(String, Value)>,
     phones: u32,
     fail: Option<(u16, &'static str)>,
@@ -348,7 +334,6 @@ fn signed_out_answers_the_reason_and_asks_the_cloud_nothing() {
     assert_eq!(list_with(&core, None, true, &FakeAuth).unwrap().reason.as_deref(), Some(NO_ADDRESS));
     sign_in(&core, "user_1");
     assert_eq!(list_with(&core, Some(&cloud.config), false, &FakeAuth).unwrap().reason.as_deref(), Some(NO_ACCOUNT));
-    // And a pass with nothing to do makes no request either.
     sign_out_and_pass(&core, &cloud);
     assert!(cloud.calls().is_empty());
 }
@@ -417,10 +402,8 @@ fn the_relay_asks_for_phones_once_then_sends_a_changed_status_and_nothing_more()
     let sent = cloud.bodies("POST /v1/companions/events");
     assert_eq!(sent[0]["status"]["running"], 0);
     assert!(sent[0].get("notification").is_none());
-    // Nothing changed: no request.
     run_pass(&core, Some(&cloud.config), true, &FakeAuth, now + Span::seconds(30));
     assert_eq!(cloud.calls().len(), 2);
-    // A notice goes at once, with the status.
     session(&core, "chat", "waiting", None);
     notice(&core, "needs_you", "Approve a write", Some("chat"), false);
     run_pass(&core, Some(&cloud.config), true, &FakeAuth, now + Span::seconds(31));
@@ -444,7 +427,6 @@ fn with_no_phone_the_relay_stays_quiet_and_keeps_the_cursor_at_the_end() {
     let latest = notice(&core, "needs_you", "Still before pairing", None, false);
     run_pass(&core, Some(&cloud.config), true, &FakeAuth, Utc::now());
     assert_eq!(settings::load_state(&core.db.lock().unwrap()).unwrap().cursor, Some(latest));
-    // A phone pairs: the page's list tells the relay, and it sends the status, not the old notices.
     cloud.state.lock().unwrap().phones = 1;
     list_with(&core, Some(&cloud.config), true, &FakeAuth).unwrap();
     run_pass(&core, Some(&cloud.config), true, &FakeAuth, Utc::now());

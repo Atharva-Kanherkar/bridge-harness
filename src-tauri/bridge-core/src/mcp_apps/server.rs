@@ -1,10 +1,3 @@
-//! The `bridge` MCP server: newline-delimited JSON-RPC 2.0 over stdio.
-//!
-//! Runs as `bridged --bridge-mcp-visualize`, spawned by the harness that
-//! attached it. Stateless: the HTML tools run here, every other tool is
-//! forwarded to the core. A malformed line gets a parse error and the server
-//! keeps serving; stdin EOF ends it.
-
 use std::io::{BufRead, Write};
 
 use serde_json::{json, Value};
@@ -13,13 +6,10 @@ use super::notes_tools::NotesLink;
 use super::tool;
 use crate::{html_render, tool_limit};
 
-/// Protocol revisions this server speaks. It answers with the client's
-/// requested revision when it knows it, and its newest otherwise.
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 #[derive(Default)]
 pub struct BridgeServer {
-    /// The chat's notes, when the server was launched for one.
     notes: Option<NotesLink>,
 }
 
@@ -31,8 +21,6 @@ fn failure(id: &Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-/// Whether `name` is a chat tool this server forwards to the core, which
-/// checks the chat's token and access on every call.
 pub fn forwards_to_core(name: &str) -> bool {
     name.starts_with("notes_")
         || name.starts_with("artifacts_")
@@ -51,8 +39,6 @@ impl BridgeServer {
         Self { notes }
     }
 
-    /// What the model reads about this server: visual replies, then a
-    /// paragraph for each group of chat tools the core lists for this chat.
     fn instructions(&self) -> String {
         let visuals = "Use html_render to show a chart, diagram, table or other visual as a self-contained HTML page inline in the chat when it carries the answer better than prose; check the page with html_preview first. Most turns need no visual.";
         match self.notes.as_ref().map(NotesLink::instructions).filter(|text| !text.is_empty()) {
@@ -62,7 +48,6 @@ impl BridgeServer {
         }
     }
 
-    /// Handle one JSON-RPC message. `None` for notifications.
     pub fn handle(&mut self, message: &Value) -> Option<Value> {
         let Some(object) = message.as_object() else {
             return Some(failure(
@@ -73,7 +58,6 @@ impl BridgeServer {
         };
         let method = object.get("method").and_then(Value::as_str).unwrap_or("");
         let Some(id) = object.get("id") else {
-            // Notifications (initialized, cancelled, …) need no answer.
             return None;
         };
         let params = object.get("params").cloned().unwrap_or(Value::Null);
@@ -106,9 +90,6 @@ impl BridgeServer {
                 }
                 reply(id, json!({"tools": tools}))
             }
-            // Each reply passes the limiter here, the one point that every
-            // harness reads through. The core and its loopback route return the
-            // full result.
             "tools/call" => {
                 let name = params["name"].as_str().unwrap_or("");
                 if let (Some(notes), true) = (&self.notes, forwards_to_core(name)) {
@@ -132,7 +113,6 @@ impl BridgeServer {
         })
     }
 
-    /// Serve until EOF.
     pub fn serve(&mut self, input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
         for line in input.lines() {
             let line = line?;
@@ -258,7 +238,6 @@ mod tests {
         assert!(instructions.contains("memory_propose") && instructions.contains("never in a note"), "{instructions}");
         assert!(instructions.contains("bridge://p/<id>") && instructions.contains("[Title](link)"), "{instructions}");
         assert!(!instructions.contains("outgoing_draft"), "this chat lists no outgoing_draft, so it is not told about it: {instructions}");
-        // Without a chat link there is nothing to forward to.
         let unknown = BridgeServer::default().handle(&request(4, "tools/call", json!({"name": "memory_search", "arguments": {"query": "x"}}))).unwrap();
         assert_eq!(unknown["error"]["code"], -32602);
     }
@@ -298,7 +277,6 @@ mod tests {
         let instructions = chat.handle(&request(3, "initialize", json!({}))).unwrap()["result"]["instructions"].as_str().unwrap().to_owned();
         assert!(instructions.contains("chats_search"), "{instructions}");
 
-        // A worker's core lists neither, and refuses a call that names one anyway.
         let mut worker = BridgeServer::with_notes(Some(NotesLink::new(Box::new(HistoryCore { calls: calls.clone(), top_level: false }))));
         let names = tool_names(&mut worker);
         assert!(!names.iter().any(|name| name.starts_with("chats_")), "{names:?}");
@@ -306,7 +284,6 @@ mod tests {
         assert_eq!(refused["result"]["isError"], true);
         let refused = worker.handle(&request(6, "tools/call", json!({"name": "chats_history", "arguments": {}}))).unwrap();
         assert_eq!(refused["result"]["isError"], true, "a worker never reads its own history either");
-        // Without a chat link there is nothing to forward to.
         let unknown = BridgeServer::default().handle(&request(5, "tools/call", json!({"name": "chats_search", "arguments": {"query": "x"}}))).unwrap();
         assert_eq!(unknown["error"]["code"], -32602);
     }
@@ -340,8 +317,6 @@ mod tests {
         assert_eq!(schema["required"], json!(["body", "kind", "rationale"]));
     }
 
-    /// Codex passes on 250 characters of these instructions and Claude about
-    /// 2000. A chat that may use devices has to learn it inside both.
     #[test]
     fn a_chat_with_devices_reads_about_them_before_any_harness_cuts_the_text() {
         struct Devices;
@@ -370,10 +345,8 @@ mod tests {
         assert_eq!(calls.lock().unwrap()[0].0, "notes_create");
         let init = server.handle(&request(3, "initialize", json!({}))).unwrap();
         assert!(init["result"]["instructions"].as_str().unwrap().contains("notes_*"));
-        // A core that cannot be asked lists no notes tools rather than tools that only fail.
         let (mut unreachable, _) = with_core(None);
         assert_eq!(tool_names(&mut unreachable), HTML_TOOLS);
-        // Env-driven construction needs both variables.
         std::env::remove_var(crate::notes::tool::ENV_URL);
         assert!(NotesLink::from_env().is_none());
     }
@@ -494,7 +467,6 @@ mod tests {
         assert_eq!(lines[1]["result"], json!({}));
     }
 
-    /// A core that answers each call with what `answer` gives for the tool.
     struct ReplyCore {
         answer: fn(&str) -> Value,
     }
@@ -567,7 +539,6 @@ mod tests {
         let expected = html_render::render(&chart_page());
         let response = BridgeServer::default().handle(&request(1, "tools/call", json!({"name": "html_render", "arguments": chart_page()}))).unwrap();
         assert_eq!(serde_json::to_string(&response["result"]).unwrap(), serde_json::to_string(&expected).unwrap());
-        // A small error keeps its bytes too.
         let (_, calls) = with_core(Some("read"));
         let refused = NotesLink::new(Box::new(FakeCore { access: Some("read"), calls })).call("notes_create", &json!({"title": "x"}));
         let (mut server, _) = with_core(Some("read"));
@@ -585,8 +556,6 @@ mod tests {
         let content: String = (0..3000).map(|line| format!("Line {line} of the plan: é漢😀 \"quoted\" back\\slash\ttab.\n")).collect();
         let page = crate::notes::service::CreatePage { title: Some("Plan".into()), ..Default::default() };
         let id = core.notes.create(page, crate::notes::service::PERSON).unwrap().id;
-        // One append is one insert. A body in `create` is a diff of each
-        // character, which is slow for this size in a debug build.
         let append = bridge_protocol::messages::NoteAppend { content, position: "end".into() };
         core.notes.edit(crate::notes::service::EditPage { id: id.clone(), append: Some(append), ..Default::default() }, crate::notes::service::PERSON).unwrap();
         let (status, body) = serve_for(&core, "chat", "notes_read", json!({"id": id}).to_string().as_bytes());
@@ -594,8 +563,6 @@ mod tests {
         let full = serde_json::from_str::<Value>(&body).unwrap()["markdown"].as_str().unwrap().to_owned();
         assert!(full.len() > 3 * tool_limit::DOCUMENT_CEILING, "{}", full.len());
 
-        // The loopback route of `respond`, against this test's core: `install`
-        // holds one core for the whole process.
         let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
         let port = server.server_addr().to_ip().unwrap().port();
         let (serving, routed) = (server.clone(), core.clone());

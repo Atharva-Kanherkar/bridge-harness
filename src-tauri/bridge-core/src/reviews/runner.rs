@@ -1,15 +1,3 @@
-//! The review runner: Bridge's own background loop that drives review jobs,
-//! with its own slots, never the chat worker pool.
-//!
-//! Each tick reclaims expired leases, then claims queued jobs FIFO while a
-//! slot is free (`maxConcurrentReviews`, default 2) and drives each on its own
-//! thread. A driven job holds a lease its heartbeat renews; when renewal
-//! fails (the job was cancelled or reclaimed) the job's cancel token trips and
-//! its step stops. Transient step errors retry with backoff, a harness that
-//! cannot run moves the pass to the next fallback harness, and every post is
-//! preceded by a marker check, so a retried post never creates a second
-//! review.
-
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -26,23 +14,15 @@ use super::store::{self, JobRow};
 use crate::runtime::BridgeCore;
 use crate::BridgeError;
 
-/// The longest a rate-limited step waits before its next attempt, whatever
-/// GitHub asked for. The job keeps its lease meanwhile.
 pub const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(15 * 60);
 
-/// How often a second pass waiting for a runner slot looks again.
 const SECOND_PASS_POLL: Duration = Duration::from_millis(20);
 
-/// The runner's live state in one process.
 pub struct ReviewRuntime {
     steps: RwLock<Arc<dyn ReviewSteps>>,
-    /// job id -> (claim, token) of the claim this process drives.
     tokens: Mutex<HashMap<String, (String, CancelToken)>>,
     wake: (Mutex<bool>, Condvar),
-    /// Held while a review checkout is reserved and cut, and while one is
-    /// removed or swept, so a sweep never mistakes one being cut for an orphan.
     checkouts: Mutex<()>,
-    /// Auto-review on push: what it watches and has seen.
     pub auto: super::auto::AutoReview,
 }
 
@@ -70,15 +50,10 @@ impl ReviewRuntime {
         self.steps.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
-    /// Replace the steps jobs run. Hosts install the real pipeline; tests a
-    /// scripted one.
     pub fn set_steps(&self, steps: Arc<dyn ReviewSteps>) {
         *self.steps.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = steps;
     }
 
-    /// Register the cancel token of a claim this process now drives. A token
-    /// an earlier claim of the same job left (its driver lost the job) is
-    /// tripped, so that driver stops too.
     fn register(&self, job_id: &str, claim: &str) -> CancelToken {
         let token = CancelToken::new();
         let previous = self
@@ -92,7 +67,6 @@ impl ReviewRuntime {
         token
     }
 
-    /// Remove a claim's token, unless a newer claim of the job replaced it.
     fn unregister(&self, job_id: &str, claim: &str) {
         let mut tokens = self.tokens.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if tokens.get(job_id).is_some_and(|(current, _)| current == claim) {
@@ -100,8 +74,6 @@ impl ReviewRuntime {
         }
     }
 
-    /// Trip the cancel token of a job this process is driving. False when no
-    /// runner here holds it.
     pub fn trip(&self, job_id: &str) -> bool {
         let tokens = self.tokens.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         match tokens.get(job_id) {
@@ -113,13 +85,10 @@ impl ReviewRuntime {
         }
     }
 
-    /// Hold while reserving and cutting, or removing and sweeping, review
-    /// checkouts. Take it before the store lock, never while holding it.
     pub fn checkouts(&self) -> std::sync::MutexGuard<'_, ()> {
         self.checkouts.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Ask the loop to tick now: a job was queued or a slot freed.
     pub fn wake(&self) {
         let (flag, signal) = &self.wake;
         *flag.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
@@ -136,16 +105,11 @@ impl ReviewRuntime {
     }
 }
 
-/// Timings, adjustable so tests run in milliseconds.
 #[derive(Debug, Clone)]
 pub struct RunnerConfig {
-    /// How often a driven job renews its lease. A third of the lease.
     pub renew_every: Duration,
-    /// The first retry's delay; each later one doubles it.
     pub retry_backoff: Duration,
-    /// Retries after the first attempt of a step that failed transiently.
     pub step_retries: u32,
-    /// How long an idle loop waits for a wake before it ticks anyway.
     pub poll: Duration,
 }
 
@@ -162,7 +126,6 @@ impl Default for RunnerConfig {
 
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
-/// One runner: an owner id for its leases, its busy slots, its timings.
 pub struct Runner {
     core: Arc<BridgeCore>,
     owner: String,
@@ -184,13 +147,10 @@ impl Runner {
         &self.owner
     }
 
-    /// Jobs this runner is driving now.
     pub fn active(&self) -> usize {
         self.active.load(Ordering::SeqCst)
     }
 
-    /// At boot, before the first tick: nothing in flight survived the
-    /// restart. Interrupt it and remove what it left on disk.
     pub fn recover(&self) -> Result<Vec<String>, BridgeError> {
         let interrupted = {
             let db = super::lock_db(&self.core);
@@ -201,13 +161,10 @@ impl Runner {
             steps.cleanup(id);
             super::publish(&self.core, id);
         }
-        // Whatever an earlier run left that no live job owns.
         steps.reap();
         Ok(interrupted)
     }
 
-    /// Reclaim expired leases, then claim what fits in the free slots. The
-    /// handles are for tests; the loop drops them.
     pub fn tick(&self) -> Result<Vec<JoinHandle<()>>, BridgeError> {
         let now = (self.clock)();
         let (reclaimed, limit) = {
@@ -220,10 +177,7 @@ impl Runner {
         };
         let steps = self.core.reviews.steps();
         for id in &reclaimed {
-            // A driver here that held the expired lease is superseded: stop it
-            // now rather than at its next renewal.
             self.core.reviews.trip(id);
-            // A job the final reclaim failed has no driver left to clean up.
             let terminal = {
                 let db = super::lock_db(&self.core);
                 store::get_job(&db, id)?.is_some_and(|job| job.status.is_terminal())
@@ -234,19 +188,12 @@ impl Runner {
             super::publish(&self.core, id);
         }
         let mut handles = Vec::new();
-        // Every slot, a job's or a second pass's, is reserved through one
-        // bounded compare-and-swap before it is used, so a second pass taking
-        // the last slot between a check and a claim cannot push past `limit`.
         while let Some(slot) = reserve_slot(&self.active, limit) {
-            // A full checkout budget leaves queued jobs queued; posting needs
-            // no checkout, so a posting job is still claimed.
             let take_queued = steps.has_capacity();
             let claimed = {
                 let db = super::lock_db(&self.core);
                 store::claim(&db, &self.owner, (self.clock)(), take_queued)?
             };
-            // Nothing claimed (or a failed claim, via `?`): the reservation
-            // drops here and the slot is free again.
             let Some(job) = claimed else { break };
             let Some(claim) = job.lease_owner.clone() else { continue };
             super::publish(&self.core, &job.id);
@@ -261,11 +208,8 @@ impl Runner {
     }
 }
 
-/// How often the loop removes review checkouts no live job owns.
 const REAP_EVERY: Duration = Duration::from_secs(10 * 60);
 
-/// Started once per host beside the other maintenance loops. Installs the live
-/// steps first, so recovery and every job use them.
 pub fn start_review_maintenance(core: Arc<BridgeCore>) {
     core.reviews.set_steps(Arc::new(super::prepare::LiveSteps::new(&core)));
     let spawned = std::thread::Builder::new().name("review-runner".into()).spawn(move || {
@@ -290,10 +234,8 @@ pub fn start_review_maintenance(core: Arc<BridgeCore>) {
     }
 }
 
-/// Frees its slot however the driver ends, panics included.
 struct SlotGuard(Arc<AtomicUsize>);
 
-/// Take one of `limit` slots, if one is free: the only way a slot is taken.
 fn reserve_slot(active: &Arc<AtomicUsize>, limit: usize) -> Option<SlotGuard> {
     let mut current = active.load(Ordering::SeqCst);
     loop {
@@ -315,7 +257,6 @@ impl Drop for SlotGuard {
 
 struct Driver {
     core: Arc<BridgeCore>,
-    /// This claim's lease token. Every write presents it.
     claim: String,
     config: RunnerConfig,
     clock: Clock,
@@ -350,8 +291,6 @@ impl Driver {
         self.core.reviews.wake();
     }
 
-    /// Renew the lease until the job ends. A failed renewal trips the token:
-    /// someone else owns the job now, or nobody should.
     fn heartbeat(&self, job_id: &str, token: &CancelToken, finished: &Arc<AtomicBool>) -> Option<JoinHandle<()>> {
         let core = self.core.clone();
         let claim = self.claim.clone();
@@ -401,9 +340,6 @@ impl Driver {
                     store::HeadUpdate::Moved => job.head_sha = prepared.head_sha.clone(),
                     store::HeadUpdate::Lost => return Err(StepError::Cancelled),
                     store::HeadUpdate::Superseded { by } => {
-                        // Another live review already covers this head: retire
-                        // this one rather than review and post the same commit
-                        // twice. `settle` cleans up once it sees it terminal.
                         let reason = format!("Superseded by review {by}, which covers this head");
                         let db = super::lock_db(&self.core);
                         store::finish(&db, &job.id, Some(&self.claim), Status::Cancelled, Some(&reason), self.now())
@@ -414,7 +350,6 @@ impl Driver {
             }
             self.advance(&job, Status::Preparing, Status::Reviewing, false)?;
             let summaries = self.review(&job, &prepared, steps.as_ref(), token)?;
-            // A re-review says what it covers before anything else.
             let head = if prepared.head_sha.is_empty() { job.head_sha.as_str() } else { prepared.head_sha.as_str() };
             let lead = prepared.incremental.summary_lead(head);
             let with_lead = |summary: String| match &lead {
@@ -430,15 +365,10 @@ impl Driver {
                 store::finish_review(&db, &job.id, &self.claim, &summary, named.as_deref(), !auto).map_err(fatal)?
             };
             if !drafted {
-                // Cancelled or reclaimed: the job, and its worktree, belong to
-                // someone else now.
                 return Err(StepError::Cancelled);
             }
             super::publish(&self.core, &job.id);
             super::handoff::after(&self.core, &job.id, super::handoff::Moment::Drafted);
-            // Only the claim that drafted the job reaches this, so a superseded
-            // driver never removes a replacement's worktree. Posting reads the
-            // stored findings, not the worktree.
             steps.cleanup(&job.id);
             if !auto {
                 return Ok(());
@@ -454,14 +384,12 @@ impl Driver {
             store::advance(&db, &job.id, &self.claim, from, to, release).map_err(fatal)?
         };
         if !moved {
-            // Cancelled or reclaimed: the job is not ours to move any more.
             return Err(StepError::Cancelled);
         }
         super::publish(&self.core, &job.id);
         Ok(())
     }
 
-    /// Run a step, retrying transient failures with doubling backoff.
     fn retrying<T>(&self, token: &CancelToken, mut step: impl FnMut() -> Result<T, StepError>) -> Result<T, StepError> {
         let mut attempt = 0;
         loop {
@@ -476,7 +404,6 @@ impl Driver {
                         return Err(StepError::Cancelled);
                     }
                 }
-                // Throttled: wait as long as GitHub asked, within reason.
                 Err(StepError::RateLimited(_, wait)) if attempt < self.config.step_retries => {
                     let delay = wait.max(self.config.retry_backoff).min(MAX_RATE_LIMIT_WAIT);
                     attempt += 1;
@@ -490,15 +417,6 @@ impl Driver {
         }
     }
 
-    /// One pass per requested harness. Two passes (a second opinion) run at
-    /// once when the runner has another free slot, which the second pass then
-    /// holds; otherwise the second runs after the first. A harness that cannot run hands
-    /// its pass to the next fallback harness not tried yet and not in use by
-    /// the other pass. The job goes on while at least one pass finished: the
-    /// summary then names the reviewer that failed. Findings both reviewers
-    /// flagged are merged. Every write is checked against this claim, so a
-    /// driver that lost the job stores nothing, even a pass it finished.
-    /// Returns the summaries.
     fn review(&self, job: &JobRow, prepared: &Prepared, steps: &dyn ReviewSteps, token: &CancelToken) -> Result<Summaries, StepError> {
         let (fallbacks, limit) = {
             let db = super::lock_db(&self.core);
@@ -515,9 +433,6 @@ impl Driver {
         let in_use = Mutex::new(job.harnesses.clone());
         let run_slot = |slot: usize| self.run_slot(job, prepared, steps, token, slot, &fallbacks, &in_use);
         let ends = if job.harnesses.len() == 2 {
-            // The second pass starts as soon as a runner slot is free while the
-            // first runs (a tick may hold one for a moment), and otherwise
-            // runs after it in this job's own slot.
             let first_done = AtomicBool::new(false);
             std::thread::scope(|scope| {
                 let second = scope.spawn(|| loop {
@@ -570,7 +485,6 @@ impl Driver {
         Ok(summaries(&finished, &failed))
     }
 
-    /// Merge what both reviewers flagged, under this claim.
     fn merge(&self, job: &JobRow) -> Result<(), StepError> {
         let written = {
             let db = super::lock_db(&self.core);
@@ -585,13 +499,10 @@ impl Driver {
         Ok(())
     }
 
-    /// Take one more runner slot for a job's second pass, if one is free.
     fn extra_slot(&self, limit: usize) -> Option<SlotGuard> {
         reserve_slot(&self.slot.0, limit)
     }
 
-    /// Run one slot's pass, falling back as needed. `Err` only when the job
-    /// is no longer this claim's (or the store failed): the whole job stops.
     #[allow(clippy::too_many_arguments)]
     fn run_slot(
         &self,
@@ -619,7 +530,6 @@ impl Driver {
             let request = PassRequest { job, prepared, pass_id: &pass_id, harness: &harness, usage: &meter };
             let failure = match self.retrying(token, || steps.review(request, token)) {
                 Ok(mut outcome) => {
-                    // Every attempt's spend, plus what the outcome itself reports.
                     let spent = meter.total().plus(PassUsage {
                         tokens_in: outcome.tokens_in,
                         tokens_out: outcome.tokens_out,
@@ -630,7 +540,6 @@ impl Driver {
                     outcome.tokens_out = spent.tokens_out;
                     outcome.cost_microusd = spent.cost_microusd;
                     outcome.denied_requests = spent.denied_requests;
-                    // Fix marks only on findings git placed before this head.
                     outcome.fixed.retain(|id| prepared.fixable.contains(id));
                     let stored = {
                         let db = super::lock_db(&self.core);
@@ -659,8 +568,6 @@ impl Driver {
             match failure {
                 StepError::Cancelled => return Err(StepError::Cancelled),
                 StepError::Harness(message) => {
-                    // Pick the next fallback and mark it in use in one step, so
-                    // the two passes never land on one harness.
                     let next = {
                         let mut in_use = in_use.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                         let next = fallbacks
@@ -691,7 +598,6 @@ impl Driver {
         }
     }
 
-    /// Post, after looking for a review this job already posted.
     fn post(&self, job: &JobRow, steps: &dyn ReviewSteps, token: &CancelToken) -> Result<(), StepError> {
         let posted = self.retrying(token, || match steps.find_posted(job)? {
             Some(posted) => Ok(posted),
@@ -709,19 +615,13 @@ impl Driver {
         Ok(())
     }
 
-    /// Write how the drive ended, clean up after a terminal job, and tell
-    /// clients.
     fn settle(&self, job_id: &str, outcome: Result<(), StepError>) {
         let now = self.now();
         let settled = {
             let db = super::lock_db(&self.core);
             match &outcome {
-                // Cancelled by a person (already written) or the lease was
-                // lost (another claim owns the job): nothing to write.
                 Ok(()) | Err(StepError::Cancelled) => Ok(()),
                 Err(error) => store::get_job(&db, job_id).and_then(|job| match job {
-                    // A post a person asked for failed: back to the draft,
-                    // where they can post again.
                     Some(job) if job.status == Status::Posting && job.post_mode == ReviewPostMode::Draft => {
                         store::return_to_draft(&db, job_id, &self.claim, &error.message()).map(|_| ())
                     }
@@ -743,36 +643,23 @@ impl Driver {
     }
 }
 
-/// How one slot of a job ended.
 enum SlotEnd {
-    /// The pass finished on this harness, with its summary.
     Finished(String, String),
-    /// Every harness this slot tried failed: the last one, why in a few
-    /// words for the summary, and the error the job fails with if no other
-    /// pass finished.
     Failed(String, String, StepError),
 }
 
-/// A reviewer's display name: the harness's own label (`Claude`, `Grok
-/// Build`), or the id a registry agent was installed by.
 fn harness_name(harness: &str) -> String {
     crate::model::Harness::parse(harness)
         .map(|parsed| parsed.label().into_owned())
         .unwrap_or_else(|_| harness.to_owned())
 }
 
-/// A draft's summary twice: `anonymous` names no reviewer and is what posts
-/// while attribution is hidden; `named` labels each reviewer and says why one
-/// failed, and is absent when it would read the same.
 #[derive(Debug, Clone, PartialEq)]
 struct Summaries {
     anonymous: String,
     named: Option<String>,
 }
 
-/// A reviewer that failed is mentioned first, then each finished reviewer's
-/// summary, labelled when there are two. Reviewers are numbered by slot in
-/// the anonymous form, so naming them is the only difference.
 fn summaries(finished: &[(String, String)], failed: &[(String, String)]) -> Summaries {
     let mut anonymous = Vec::new();
     let mut named = Vec::new();

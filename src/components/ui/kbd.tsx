@@ -2,8 +2,6 @@ import type * as React from "react";
 import { cn } from "@/lib/utils";
 import { useLook, type Look } from "@/components/ui/look";
 
-/** A key cap: 4px corners and a hairline ring on app screens and the launcher;
- *  chat keeps its filled one, except where a caller asks for `look="app"`. */
 export function Kbd({
   className,
   look: chosen,

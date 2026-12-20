@@ -1,41 +1,22 @@
-//! The headless browser behind `html_preview`.
-//!
-//! Each preview starts a Chrome-family browser the person already has, on a
-//! temporary profile, driven over `--remote-debugging-pipe` (the same launcher
-//! as browser clones: no TCP debugging port, no inherited descriptors), loads
-//! the page with the head the chat frame injects, measures it, takes one PNG,
-//! and kills the browser's process group. Nothing outlives the call.
-//!
-//! Blocking: it runs inside the stdio MCP helper, one call at a time.
-
 use super::Appearance;
 
-/// A finished preview.
 #[derive(Debug, Clone)]
 pub struct Capture {
     pub png_base64: String,
     pub width: u32,
     pub content_height: u32,
     pub captured_height: u32,
-    /// `(level, text)`: console calls, uncaught exceptions and browser log
-    /// entries such as a blocked load.
     pub console: Vec<(String, String)>,
 }
 
-/// Overrides which browser the preview starts (tests, unusual installs).
 pub const BROWSER_ENV: &str = "BRIDGE_HTML_PREVIEW_BROWSER";
-/// The tallest PNG returned. A taller page is measured in full but captured
-/// only to here, to keep the image the model reads small.
 pub const MAX_CAPTURE_HEIGHT: u32 = 4000;
 pub const MAX_CONSOLE_MESSAGES: usize = 20;
 pub const MAX_CONSOLE_CHARS: usize = 500;
 
-/// The page's own height, measured the way the frame's bootstrap measures it.
 pub const HEIGHT_EXPRESSION: &str = "(() => { const root = document.documentElement; return Math.ceil(root.scrollHeight > root.clientHeight ? root.scrollHeight : root.getBoundingClientRect().height); })()";
-/// Fonts, two paint frames, then a short pause for an opening animation.
 const SETTLE_EXPRESSION: &str = "document.fonts.ready.then(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => resolve(true), 300)))))";
 
-/// Keep one console line short enough to read and cheap to send back.
 pub fn console_line(text: &str) -> String {
     let text = text.trim();
     match text.char_indices().nth(MAX_CONSOLE_CHARS) {
@@ -44,7 +25,6 @@ pub fn console_line(text: &str) -> String {
     }
 }
 
-/// `(level, text)` for a CDP event of `session`, when it is console output.
 pub fn console_entry(event: &serde_json::Value, session: &str) -> Option<(String, String)> {
     use serde_json::Value;
     if event.get("sessionId").and_then(Value::as_str) != Some(session) {
@@ -127,9 +107,7 @@ mod mac {
     use super::{console_entry, Appearance, Capture, BROWSER_ENV, HEIGHT_EXPRESSION, MAX_CAPTURE_HEIGHT, MAX_CONSOLE_MESSAGES, SETTLE_EXPRESSION};
     use crate::browser_clone::{self, CdpPipe};
 
-    /// The whole preview, from launch to the last byte of the PNG.
     const TOTAL_TIMEOUT: Duration = Duration::from_secs(25);
-    /// How long the page may take to finish loading before it is captured as is.
     const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
     const DISK_CACHE_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -176,8 +154,6 @@ mod mac {
         fs::write(&page, document).map_err(|error| format!("could not write the page: {error}"))?;
         let (mut child, pipe) = browser_clone::launch(&binary, &launch_args(&profile)).map_err(|error| error.to_string())?;
         let result = drive(&pipe, &page, width, appearance);
-        // The browser runs in its own process group (pgid = its pid). The
-        // group kill ends it; kill and wait then reap the child.
         browser_clone::kill_group_now(child.id());
         let killed = child.kill();
         let reaped = child.wait();

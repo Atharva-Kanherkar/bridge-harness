@@ -1,16 +1,3 @@
-//! Model rate lookup and cost arithmetic for the usage ledger.
-//!
-//! Rates come from LiteLLM's `model_prices_and_context_window.json`, projected
-//! to the handful of fields Bridge prices against and bundled into the binary
-//! as `usage_rates.json`. A fresher copy is fetched only by the explicit
-//! `usage/refresh_rates` method and cached in `usage_rate_cache`; nothing here
-//! touches the network on its own.
-//!
-//! Every figure is an integer: rates are micro-USD per million tokens, costs
-//! are micro-USD, and rounding is half-up on the final sum. Base tier only —
-//! LiteLLM's long-context and service tiers are not known per request, so a
-//! `[1m]` variant suffix is stripped and the base rate used.
-
 use crate::analytics::TokenUsage;
 use crate::BridgeError;
 use chrono::Utc;
@@ -26,9 +13,6 @@ pub const RATE_SOURCE_URL: &str =
 
 const MICRO_PER_MILLION: i128 = 1_000_000;
 
-/// Micro-USD per million tokens for one model. Cache rates fall back to the
-/// input rate when a provider does not publish them: cached input priced as
-/// plain input is a conservative figure, cached input priced as free is not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelRate {
@@ -38,7 +22,6 @@ pub struct ModelRate {
     pub cache_write: i64,
 }
 
-/// The snapshot document, as bundled and as cached.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RateDocument {
@@ -60,14 +43,12 @@ struct RawRate {
     cache_write: Option<i64>,
 }
 
-/// Parsed rates plus the bare-name aliases that resolve unambiguously.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RateTable {
     rates: BTreeMap<String, ModelRate>,
     aliases: BTreeMap<String, ModelRate>,
 }
 
-/// A rate table with the provenance of the document it was built from.
 #[derive(Debug, Clone)]
 pub struct RateSnapshot {
     pub table: RateTable,
@@ -75,9 +56,6 @@ pub struct RateSnapshot {
     pub source: String,
 }
 
-/// Models never priced, regardless of the table. `<synthetic>` marks locally
-/// generated messages that were never billed; bare family names are ambiguous
-/// across generations, so they report as unpriced rather than guess one.
 const UNPRICEABLE_MODELS: &[&str] = &["<synthetic>", "synthetic", "opus", "sonnet", "haiku", "fable"];
 
 impl RateTable {
@@ -98,9 +76,6 @@ impl RateTable {
                 },
             );
         }
-        // A bare name is an alias only when no canonical entry exists for it
-        // and every qualified entry agrees on the rate. `None` marks a bare
-        // name claimed at conflicting rates.
         let mut candidates: BTreeMap<String, Option<ModelRate>> = BTreeMap::new();
         for (key, rate) in &table {
             let bare = bare_model_name(key);
@@ -136,12 +111,6 @@ impl RateTable {
         self.rates.iter().map(|(key, rate)| (key.as_str(), rate))
     }
 
-    /// The base-tier rate for a model id as a harness reports it.
-    ///
-    /// Lowercases, strips a `[1m]`-style variant suffix, and resolves a
-    /// provider-prefixed id to its bare name only when that is unambiguous:
-    /// either a canonical bare entry exists, or every qualified entry sharing
-    /// the bare name agrees on the rate. Bare family names never resolve.
     pub fn lookup_rate(&self, model: &str) -> Option<ModelRate> {
         let key = strip_variant_suffix(&normalize_rate_key(model));
         let bare = bare_model_name(&key);
@@ -165,8 +134,6 @@ fn bare_model_name(key: &str) -> &str {
     key.rsplit('/').next().unwrap_or(key)
 }
 
-/// Drops a bracketed variant suffix such as `claude-opus-4-6[1m]`, which
-/// Claude Code writes for the 1M context tier.
 pub(crate) fn strip_variant_suffix(key: &str) -> String {
     match key.find('[') {
         Some(index) => key[..index].to_owned(),
@@ -184,16 +151,11 @@ fn parse_snapshot(json: &str) -> Result<RateSnapshot, BridgeError> {
     })
 }
 
-/// The rate table compiled into the binary.
 pub fn bundled() -> &'static RateSnapshot {
     static BUNDLED: OnceLock<RateSnapshot> = OnceLock::new();
     BUNDLED.get_or_init(|| parse_snapshot(BUNDLED_RATES_JSON).expect("the bundled rate table parses"))
 }
 
-/// LiteLLM providers whose entries name models a Claude Code, Codex, OpenCode
-/// or Cursor session can plausibly run. Everything else — regional Bedrock
-/// duplicates, resellers, image and audio models — is left out so the table
-/// stays small and unambiguous.
 const KEPT_PROVIDERS: &[&str] = &[
     "anthropic", "openai", "gemini", "xai", "moonshot", "deepseek", "zai", "dashscope", "minimax",
 ];
@@ -206,7 +168,6 @@ const DROPPED_FRAGMENTS: &[&str] = &[
     "computer-use", "live", "native", "batch", "preview-",
 ];
 
-/// USD per token → micro-USD per million tokens, rounded half up.
 fn usd_per_token_to_micro_per_million(value: f64) -> Option<i64> {
     if !value.is_finite() || value < 0.0 {
         return None;
@@ -214,8 +175,6 @@ fn usd_per_token_to_micro_per_million(value: f64) -> Option<i64> {
     Some((value * 1e12).round() as i64)
 }
 
-/// Projects a raw LiteLLM document to the snapshot shape the bundled file
-/// uses: base-tier input/output/cache rates for the models Bridge can meet.
 pub fn project_litellm_document(document: &Value, snapshot_date: &str) -> String {
     let mut rates: BTreeMap<String, RawRate> = BTreeMap::new();
     let Some(entries) = document.as_object() else {
@@ -251,8 +210,6 @@ pub fn project_litellm_document(document: &Value, snapshot_date: &str) -> String
         ) else {
             continue;
         };
-        // A free experimental tier is not a price; leaving it out keeps the
-        // model honestly unpriced instead of costing nothing.
         if input == 0 && output == 0 {
             continue;
         }
@@ -285,8 +242,6 @@ fn serialize_document(snapshot_date: &str, rates: &BTreeMap<String, RawRate>) ->
     .expect("rate documents serialize")
 }
 
-/// Why a cost is what it is. The wire spelling is snake_case, matching the
-/// `cost_source` column the ledger already carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CostSource {
@@ -316,13 +271,10 @@ impl CostSource {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PricedUsage {
-    /// `None` only when unpriced: tokens are known, rates are not.
     pub cost_microusd: Option<i64>,
     pub cost_source: CostSource,
 }
 
-/// A user's own rate for a model, in micro-USD per million tokens. The key
-/// keeps its case, prefix, and suffix exactly as entered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PriceOverride {
@@ -347,11 +299,9 @@ impl PriceOverride {
     }
 }
 
-/// Provenance for the rate table, so a reader can judge the cost figures.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PricingStatus {
-    /// `bundled`, `fresh`, `cached`, or `unavailable`.
     pub status: String,
     pub fetched_at: Option<String>,
     pub snapshot_date: String,
@@ -360,20 +310,15 @@ pub struct PricingStatus {
     pub overrides: i64,
 }
 
-/// Everything needed to price a row: the rate table in force, the user's
-/// overrides, and where the table came from.
 #[derive(Debug, Clone)]
 pub struct Pricing {
     table: RateTable,
-    /// The bundled snapshot, consulted when a refreshed table lacks a model
-    /// Bridge already knows how to price (a model newer than the refresh).
     fallback: Option<RateTable>,
     overrides: BTreeMap<String, ModelRate>,
     status: PricingStatus,
 }
 
 impl Pricing {
-    /// The bundled table with no overrides — for callers without a database.
     pub fn bundled_only() -> Self {
         let snapshot = bundled();
         Self {
@@ -391,9 +336,6 @@ impl Pricing {
         }
     }
 
-    /// The table in force for this data directory: the explicitly refreshed
-    /// cache when one exists and parses, backed by the bundled snapshot for
-    /// models the cache predates; otherwise the bundled snapshot alone.
     pub fn load(db: &Connection) -> Result<Self, BridgeError> {
         let mut pricing = Self::load_list_prices(db)?;
         let overrides = list_price_overrides(db)?;
@@ -405,9 +347,6 @@ impl Pricing {
         Ok(pricing)
     }
 
-    /// The same table without this person's own rate overrides: list prices,
-    /// as an organization's figures use, so one person's override never
-    /// changes what their organization sees.
     pub fn load_list_prices(db: &Connection) -> Result<Self, BridgeError> {
         let mut pricing = Self::bundled_only();
         if let Some(cached) = rate_cache(db)? {
@@ -447,16 +386,10 @@ impl Pricing {
         self.overrides.get(model.trim()).copied()
     }
 
-    /// The rate that would price `model`: a user override first, then the
-    /// table.
     pub fn lookup_rate(&self, model: &str) -> Option<ModelRate> {
         self.override_for(model).or_else(|| self.table_rate(model))
     }
 
-    /// Prices one request. An override beats a reported cost (the user said
-    /// so), a reported cost beats the table, and no rate means unpriced —
-    /// never a zero dressed up as a price. Reasoning tokens are not charged:
-    /// they are already inside `output_tokens`.
     pub fn price(
         &self,
         model: Option<&str>,
@@ -485,8 +418,6 @@ impl Pricing {
         }
     }
 
-    /// What the cached input would have cost at the full input rate minus
-    /// what it did cost. Zero when the model has no rate.
     pub fn cache_savings(&self, model: Option<&str>, tokens: &TokenUsage) -> i64 {
         let Some(rate) = model.and_then(|model| self.lookup_rate(model)) else {
             return 0;
@@ -497,7 +428,6 @@ impl Pricing {
     }
 }
 
-/// Σ tokens × rate, in micro-USD, rounded half up once on the total.
 pub fn cost_microusd(rate: &ModelRate, tokens: &TokenUsage) -> i64 {
     let count = |value: Option<i64>| value.unwrap_or(0).max(0) as i128;
     let total = count(tokens.uncached_input_tokens) * rate.input as i128
@@ -516,12 +446,9 @@ fn round_micro(total: i128) -> i64 {
     rounded.clamp(i64::MIN as i128, i64::MAX as i128) as i64
 }
 
-/// USD as a float from a provider frame → micro-USD, half-up.
 pub fn usd_to_microusd(value: f64) -> Option<i64> {
     value.is_finite().then(|| (value * 1_000_000.0).round() as i64)
 }
-
-// --- store ------------------------------------------------------------------
 
 pub fn list_price_overrides(db: &Connection) -> Result<Vec<PriceOverride>, BridgeError> {
     let mut statement = db.prepare(
@@ -588,7 +515,6 @@ pub fn set_price_override(
     })
 }
 
-/// Returns whether an override existed.
 pub fn clear_price_override(db: &Connection, model: &str) -> Result<bool, BridgeError> {
     Ok(db.execute(
         "DELETE FROM usage_price_overrides WHERE model=?1",
@@ -628,8 +554,6 @@ fn store_rate_cache(db: &Connection, cached: &CachedRates) -> Result<(), BridgeE
     Ok(())
 }
 
-/// Fetches the raw LiteLLM table. The only network call in this module, and
-/// it runs only when a client asks for it.
 pub fn fetch_rate_document() -> Result<Value, BridgeError> {
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
@@ -645,13 +569,10 @@ pub fn fetch_rate_document() -> Result<Value, BridgeError> {
     Ok(document)
 }
 
-/// Fetch, project, and cache in one step — for hosts that hold no lock.
 pub fn refresh_rates(db: &Connection) -> Result<PricingStatus, BridgeError> {
     refresh_rates_from_document(db, &fetch_rate_document()?)
 }
 
-/// The refresh with the fetch factored out, so the projection and cache path
-/// are testable without a network.
 pub fn refresh_rates_from_document(
     db: &Connection,
     document: &Value,
@@ -697,7 +618,6 @@ mod tests {
         }
     }
 
-    /// `(name, input, output, cache_read, cache_write)`.
     type Entry<'a> = (&'a str, i64, i64, Option<i64>, Option<i64>);
 
     fn table(entries: &[Entry<'_>]) -> RateTable {
@@ -728,7 +648,6 @@ mod tests {
             assert!(rate.input > 0 && rate.output > 0, "{name} has no usable rate: {rate:?}");
             assert!(rate.cache_read >= 0 && rate.cache_write >= 0, "{name}: {rate:?}");
         }
-        // The ids Bridge's own catalog names are priceable.
         for model in ["claude-opus-4-6", "gpt-5", "gpt-5-codex", "o3", "gpt-4.1", "gemini/gemini-2.5-pro"] {
             assert!(snapshot.table.lookup_rate(model).is_some(), "{model} is unpriced");
         }
@@ -746,15 +665,12 @@ mod tests {
         let opus = table.lookup_rate("claude-opus-4-6").unwrap();
         assert_eq!(table.lookup_rate("Claude-Opus-4-6[1m]"), Some(opus));
         assert_eq!(table.lookup_rate("anthropic/claude-opus-4-6"), Some(opus));
-        // A qualified-only entry aliases its bare name when nothing conflicts…
         assert_eq!(table.lookup_rate("grok-4").unwrap().input, 3_000_000);
-        // …and stays unresolved when two providers disagree.
         assert_eq!(table.lookup_rate("qwen3-max"), None);
         assert_eq!(table.lookup_rate("dashscope/qwen3-max").unwrap().input, 1_000);
         for family in ["opus", "sonnet", "haiku", "fable", "<synthetic>", "anthropic/opus", ""] {
             assert_eq!(table.lookup_rate(family), None, "{family} must never price");
         }
-        // Missing cache rates fall back to the input rate.
         let grok = table.lookup_rate("xai/grok-4").unwrap();
         assert_eq!((grok.cache_read, grok.cache_write), (grok.input, grok.input));
     }
@@ -771,7 +687,6 @@ mod tests {
 
         let priced = pricing.price(Some("claude-opus-4-6"), &usage, None);
         assert_eq!(priced.cost_source, CostSource::ModelPriced);
-        // 1 000 × $5/M + 100 × $25/M = 5 000 + 2 500 µUSD.
         assert_eq!(priced.cost_microusd, Some(7_500));
 
         let unpriced = pricing.price(Some("mystery-model"), &usage, None);
@@ -791,9 +706,6 @@ mod tests {
     #[test]
     fn the_bundled_snapshot_prices_gemini_4() {
         let pricing = Pricing::bundled_only();
-        // Google AI Studio's published rates, per million tokens; Gemini 4
-        // caches implicitly, so there is no cache write rate and the input
-        // rate stands in.
         for (model, input, cache_read, output) in [
             ("gemini-4-neon", 3_000_000, 150_000, 15_000_000),
             ("gemini-4-carbon", 4_000_000, 200_000, 20_000_000),
@@ -822,7 +734,6 @@ mod tests {
     fn micro_usd_arithmetic_is_exact_integer_math() {
         let rate = ModelRate { input: 3_000_000, output: 0, cache_read: 0, cache_write: 0 };
         assert_eq!(cost_microusd(&rate, &tokens(1_000_000, 0, 0, 0)), 3_000_000);
-        // Half-up: 1 token at $0.0000015 = 1.5 µUSD → 2.
         let tiny = ModelRate { input: 1_500_000, output: 0, cache_read: 0, cache_write: 0 };
         assert_eq!(cost_microusd(&tiny, &tokens(1, 0, 0, 0)), 2);
         assert_eq!(usd_to_microusd(0.012345), Some(12_345));
@@ -850,7 +761,6 @@ mod tests {
         assert_eq!(pricing.lookup_rate("claude-opus-4-6").unwrap().cache_write, 6_250_000);
         assert_eq!(pricing.lookup_rate("gpt-5").unwrap().cache_read, 1_250_000);
         assert!(pricing.lookup_rate("gpt-5-audio").is_none());
-        // A model newer than the refresh still prices from the bundled table.
         assert_eq!(pricing.lookup_rate("claude-opus-5-5[1m]").unwrap().input, 4_000_000);
         let usage = tokens(1_000_000, 0, 0, 0);
         assert_eq!(pricing.price(Some("claude-opus-5-5"), &usage, None).cost_microusd, Some(4_000_000));

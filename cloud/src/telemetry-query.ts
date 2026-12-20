@@ -1,23 +1,7 @@
-/**
- * One read-only SQL question over an organization's agent telemetry (#1438).
- *
- * An agent's `sql_select` reaches here. Nothing is filtered by keyword: the
- * statement is tokenized and must be exactly one `SELECT` (or a `WITH` that
- * ends in one) whose every relation is one of the views below or a CTE named
- * at its top, whose every function is on an allowlist, and which names
- * nothing the store itself holds. The views are built for each request from
- * the caller's #1428 access and prepended as CTEs, so a row the caller may
- * not see never reaches the query. The store wraps the statement, caps it at
- * {@link QUERY_LIMITS.rows} rows, and the Worker gives it a time budget.
- */
-
-/** Rows a query may return, the Worker's time budget, and the statement's size. */
 export const QUERY_LIMITS = { rows: 1000, budgetMs: 2000, maxChars: 8000, maxRelations: 8, maxResponseBytes: 2 * 1024 * 1024 } as const;
 
-/** Mutable for tests that need a query to run past its budget. */
 export const QUERY_BUDGET = { ms: QUERY_LIMITS.budgetMs as number };
 
-/** The views a query may name, with the columns each has, for the tool's description and errors. */
 export const VIEWS = {
   v_rollup_daily: [
     "day",
@@ -67,12 +51,9 @@ export const VIEWS = {
 
 export type ViewName = keyof typeof VIEWS;
 export const VIEW_NAMES = Object.keys(VIEWS) as ViewName[];
-/** Every column of every view: a store table may share one's name (`sessions`), and that is no reference to it. */
 const VIEW_COLUMNS = new Set<string>(Object.values(VIEWS).flat());
 
-/** Functions a query may call. Readers and arithmetic only: nothing that writes, sizes memory, or reads the engine. */
 export const FUNCTIONS = new Set([
-  // Aggregates and windows.
   "avg",
   "count",
   "group_concat",
@@ -92,7 +73,6 @@ export const FUNCTIONS = new Set([
   "first_value",
   "last_value",
   "nth_value",
-  // Scalars.
   "abs",
   "coalesce",
   "ifnull",
@@ -115,14 +95,12 @@ export const FUNCTIONS = new Set([
   "unicode",
   "like",
   "glob",
-  // Dates.
   "date",
   "time",
   "datetime",
   "julianday",
   "unixepoch",
   "strftime",
-  // Math.
   "ceil",
   "ceiling",
   "floor",
@@ -137,7 +115,6 @@ export const FUNCTIONS = new Set([
   "sqrt",
   "mod",
   "pi",
-  // JSON readers, for v_people's team lists.
   "json",
   "json_array",
   "json_array_length",
@@ -151,14 +128,8 @@ export const FUNCTIONS = new Set([
   "json_tree",
 ]);
 
-/** Functions that may stand where a table does. */
 const TABLE_FUNCTIONS = new Set(["json_each", "json_tree"]);
 
-/**
- * Keywords that can be followed by `(` as syntax rather than as a call. An
- * identifier before `(` that is neither one of these nor an allowed function
- * is refused.
- */
 const SYNTAX_BEFORE_PAREN = new Set([
   "all",
   "and",
@@ -196,21 +167,17 @@ const SYNTAX_BEFORE_PAREN = new Set([
   "window",
 ]);
 
-/** Words that strictly end a FROM clause at the same depth (outside `.col` or `AS`). */
 const STRICT_FROM_ENDS = new Set(["where", "having", "limit", "union", "intersect", "except", "select"]);
-/** Keywords that end a FROM clause only when followed by `BY`. */
 const BY_FROM_ENDS = new Set(["group", "order"]);
 
 export type TokenKind = "word" | "quoted" | "string" | "number" | "op";
 
 export interface Token {
   kind: TokenKind;
-  /** Lower-cased for words and quoted identifiers; the literal's value for strings. */
   text: string;
   at: number;
 }
 
-/** Why a statement was refused. `detail` names the rule, never the caller's text. */
 export class QueryRefused extends Error {
   constructor(readonly detail: string) {
     super(detail);
@@ -227,7 +194,6 @@ const isDigit = (code: number) => code >= 48 && code <= 57;
 
 const OPERATORS = ["||", "<<", ">>", "<=", ">=", "==", "!=", "<>", "->>", "->", "*", "/", "%", "+", "-", "&", "|", "<", ">", "=", ".", ",", "(", ")", ";", "~"];
 
-/** SQLite's tokens, with comments and whitespace dropped. Anything it cannot place is refused. */
 export function tokenize(sql: string): Token[] {
   if (sql.includes("\0")) refuse("a NUL byte");
   const tokens: Token[] = [];
@@ -314,11 +280,9 @@ const isName = (token: Token | undefined): token is Token => token !== undefined
 const isOp = (token: Token | undefined, text: string) => token !== undefined && token.kind === "op" && token.text === text;
 const isWord = (token: Token | undefined, text: string) => token !== undefined && token.kind === "word" && token.text === text;
 
-/** Names that reach the engine or its storage, whatever the store's schema. */
 const ENGINE_NAMES = new Set(["main", "temp", "temporary"]);
 const enginePrefix = (name: string) => name.startsWith("sqlite_") || name.startsWith("pragma_") || name.startsWith("_cf_");
 
-/** The index of the `)` that closes the `(` at `open`. */
 function closing(tokens: Token[], open: number): number {
   let depth = 0;
   for (let i = open; i < tokens.length; i += 1) {
@@ -332,24 +296,18 @@ function closing(tokens: Token[], open: number): number {
 }
 
 export interface CheckedQuery {
-  /** The statement as sent, without its trailing `;`. */
   sql: string;
-  /** The views it names. */
   views: ViewName[];
-  /** CTE names it declares at its top. */
   ctes: string[];
 }
 
-/** A CTE declared at the top: its name and the tokens of its body. */
 interface Cte {
   name: string;
-  /** The token index of its name. */
   at: number;
   open: number;
   close: number;
 }
 
-/** The CTEs at the top of `body`, and the index of the SELECT they lead to. */
 function header(body: Token[]): { ctes: Cte[]; start: number } {
   const ctes: Cte[] = [];
   if (!isWord(body[0], "with")) return { ctes, start: 0 };
@@ -377,17 +335,10 @@ function header(body: Token[]): { ctes: Cte[]; start: number } {
   return { ctes, start: i };
 }
 
-/**
- * Check one statement. `storeNames` are the lower-cased names in the store's
- * `sqlite_master` (tables, indexes, triggers): none may appear as a name,
- * unless it is also a view's column. Without them (the Worker's early check)
- * only the shape is checked; the store checks again with them.
- */
 export function checkSelect(raw: unknown, storeNames: ReadonlySet<string> = new Set()): CheckedQuery {
   if (typeof raw !== "string" || raw.trim() === "") return refuse("query: one SELECT statement");
   if (raw.length > QUERY_LIMITS.maxChars) return refuse(`query: at most ${QUERY_LIMITS.maxChars} characters`);
   const tokens = tokenize(raw);
-  // One statement: a single `;` may end it and nothing may follow.
   const semicolon = tokens.findIndex((token) => isOp(token, ";"));
   if (semicolon !== -1 && semicolon !== tokens.length - 1) refuse("query: exactly one statement");
   const body = semicolon === -1 ? tokens : tokens.slice(0, -1);
@@ -407,7 +358,6 @@ export function checkSelect(raw: unknown, storeNames: ReadonlySet<string> = new 
     if (!isName(token)) continue;
     if (ENGINE_NAMES.has(token.text)) refuse("query: a schema name; name the views directly");
     if (enginePrefix(token.text) || (storeNames.has(token.text) && !VIEW_COLUMNS.has(token.text))) refuse(viewsOnly);
-    // A call: a name followed by `(`, other than a CTE's own column list.
     if (isOp(body[index + 1], "(")) {
       const declaring = ctes.some((cte) => cte.at === index);
       if (!declaring && !(token.kind === "word" && SYNTAX_BEFORE_PAREN.has(token.text)) && !FUNCTIONS.has(token.text)) {
@@ -416,9 +366,6 @@ export function checkSelect(raw: unknown, storeNames: ReadonlySet<string> = new 
     }
   }
 
-  // Every relation in every FROM and JOIN must be a view, an earlier CTE (a
-  // CTE that names itself or a later one would recurse), a subquery, or
-  // json_each / json_tree.
   let relations = 0;
   const views = new Set<ViewName>();
   const expectRelation = (at: number): "subquery" | "list" | "name" => {
@@ -427,7 +374,6 @@ export function checkSelect(raw: unknown, storeNames: ReadonlySet<string> = new 
       const inner = body[at + 1];
       return isWord(inner, "select") || isWord(inner, "values") || isWord(inner, "with") ? "subquery" : "list";
     }
-    // `((SELECT ...))`: a subquery one parenthesis deeper; its own FROM is checked.
     if (isWord(next, "select") || isWord(next, "values")) return "subquery";
     if (!isName(next)) return refuse("query: FROM and JOIN take a view name");
     relations += 1;
@@ -446,9 +392,6 @@ export function checkSelect(raw: unknown, storeNames: ReadonlySet<string> = new 
     views.add(next.text as ViewName);
     return "name";
   };
-  // Whether `body[index]` really starts a clause that ends the current FROM,
-  // rather than an alias (like `FROM v_people AS window, ...` or `FROM v_people window, ...`)
-  // or a column name in an ON expression (like `ON window = 1`).
   const endsFrom = (index: number): boolean => {
     const token = body[index];
     if (!token || token.kind !== "word") return false;
@@ -461,7 +404,6 @@ export function checkSelect(raw: unknown, storeNames: ReadonlySet<string> = new 
   };
   const inFrom: boolean[] = [false];
   let depth = 0;
-  // Set when the `(` at the next token opens a parenthesized table list.
   let listOpens = false;
   for (const [index, token] of body.entries()) {
     if (isOp(token, "(")) {
@@ -491,7 +433,6 @@ export function checkSelect(raw: unknown, storeNames: ReadonlySet<string> = new 
   return { sql, views: [...views], ctes: cteNames };
 }
 
-/** One person in the caller's view of the directory. */
 export interface DirectoryPerson {
   person_id: string;
   name: string | null;
@@ -500,23 +441,15 @@ export interface DirectoryPerson {
   team_names: string[];
 }
 
-/** What the views are built from: who the caller may name, and whose seats they may read. */
 export interface ViewScope {
-  /** People whose rows may be read; null is everyone. */
   people: string[] | null;
   selfId: string;
-  /** Whether the whole seat ledger may be read (org owners and admins). */
   allSeats: boolean;
   directory: DirectoryPerson[];
 }
 
 const IN_SCOPE = "(?1 IS NULL OR person_id IN (SELECT value FROM json_each(?1)))";
 
-/**
- * The views as CTEs over the store's tables, in the order SQLite reads them.
- * Bound: ?1 the people list (JSON or NULL), ?2 the directory (JSON), ?3 the
- * caller, ?4 whether every seat may be read.
- */
 export const VIEW_SQL: Record<ViewName, string> = {
   v_rollup_daily: `SELECT day, person_id, NULLIF(harness, '') AS harness, NULLIF(model, '') AS model, NULLIF(repo, '') AS repo,
       NULLIF(billing_mode, '') AS billing_mode, sessions, turns, uncached_input, cache_read, cache_write, output, reasoning,
@@ -547,11 +480,6 @@ export const VIEW_SQL: Record<ViewName, string> = {
     FROM json_each(?2)`,
 };
 
-/**
- * The statement the store runs: the views, optionally an inner `WITH` that
- * shadows every raw table from `sqlite_master` with an empty relation (engine-level
- * isolation after the views bind), then the caller's query capped at one row past the limit.
- */
 export function wrappedQuery(query: CheckedQuery, shadowTables: readonly string[] = []): string {
   const views = VIEW_NAMES.map((name) => `${name} AS (${VIEW_SQL[name]})`).join(",\n");
   const shadows = [...new Set(shadowTables)]
@@ -562,12 +490,10 @@ export function wrappedQuery(query: CheckedQuery, shadowTables: readonly string[
   return `WITH ${views}\nSELECT * FROM (\n${inner}\n) LIMIT ${QUERY_LIMITS.rows + 1}`;
 }
 
-/** The bindings for {@link wrappedQuery}. */
 export function bindings(scope: ViewScope): [string | null, string, string, number] {
   return [scope.people === null ? null : JSON.stringify(scope.people), JSON.stringify(scope.directory), scope.selfId, scope.allSeats ? 1 : 0];
 }
 
-/** A value a view's column can hold. */
 export type QueryCell = string | number | null;
 
 export interface QueryAnswer {
@@ -577,13 +503,11 @@ export interface QueryAnswer {
   truncated: boolean;
 }
 
-/** Why the store did not answer: the statement was refused, or SQLite could not run it. */
 export interface QueryProblem {
   problem: "query_refused" | "query_failed";
   detail: string;
 }
 
-/** A cell as JSON can carry it. Non-finite numbers normalize to null. */
 export function queryCell(value: unknown): QueryCell {
   if (typeof value === "string") return value;
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
@@ -594,7 +518,6 @@ export function queryCell(value: unknown): QueryCell {
   return null;
 }
 
-/** Approximate JSON byte weight of one cell, for bounding query memory. */
 export function queryCellBytes(cell: QueryCell): number {
   if (typeof cell === "string") return cell.length + 3;
   if (typeof cell === "number") return 16;

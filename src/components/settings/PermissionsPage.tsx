@@ -1,9 +1,3 @@
-// Permissions: provider convenience, host authorization, and the decision log.
-//
-// The switch renders from what the host stored, never from what was clicked. It
-// is a security control, so showing it on because a request was sent would be a
-// lie the moment the request failed.
-
 import type { ReactNode } from "react";
 import { Lock as LockSimple } from "lucide-react";
 import type { BridgeEvent, PermissionPolicy } from "../../types";
@@ -12,12 +6,6 @@ import { PAGES } from "./sections";
 import { DeviceToolsSetting } from "./DeviceToolsSetting";
 import { OpencodeAppsSetting } from "./OpencodeAppsSetting";
 
-/// Host gates that outlive the provider convenience switch.
-///
-/// Named in the UI, not only in a doc comment, because the issue makes the copy
-/// part of the contract: a switch that claims to silence everything and then
-/// still prompts has to say up front where and why. Worker write scope is not
-/// here: Full access authorizes it like any other approval.
 const SURVIVING_GATES = [
   {
     title: "Sending or publishing from a browser",
@@ -56,8 +44,6 @@ export function PermissionsSection({ policy, autoApprovals, busy, saved, onChang
         />}
       />
     </SettingsGroup>
-
-
 
     <SettingsGroup anchor="always-asks" label="Always asks" note="These keep asking either way">
       {SURVIVING_GATES.map(gate => <SettingsRow

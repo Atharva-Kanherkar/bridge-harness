@@ -20,7 +20,6 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); });
 
-/** Open a kit select and pick an option by its visible label. */
 async function pick(label: string, option: string) {
   await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click());
   const choice = [...document.querySelectorAll<HTMLElement>(`[role="listbox"][aria-label="${label}"] [role="option"]`)].find(node => node.textContent?.includes(option))!;

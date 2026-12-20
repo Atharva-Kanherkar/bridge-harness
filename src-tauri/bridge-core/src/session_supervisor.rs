@@ -17,13 +17,7 @@ use std::{collections::HashSet, str::FromStr};
 
 pub struct SessionSupervisor;
 
-/// Where derived repository evidence rides on a `worker.result` entry. Prefixed
-/// like the other Bridge annotations so it is stripped before the payload is
-/// deserialized back into a typed `WorkerResult`.
 pub const REPOSITORY_EVIDENCE_KEY: &str = "_bridgeRepoEvidence";
-/// Durable artifacts a read-only worker produced. A sibling annotation, like the
-/// repository evidence: the typed `WorkerResult` stays exactly what the worker
-/// reported, and the delivery can still name a file the parent can open.
 pub const WORKER_ARTIFACTS_KEY: &str = "_bridgeArtifacts";
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -38,12 +32,8 @@ pub(crate) struct WorkerResultDelivery {
     pub child_session_id: String,
     pub result: WorkerResult,
     pub repository: Option<serde_json::Value>,
-    /// The attempt this result was reported against, even if the worker is
-    /// reused before the durable result is delivered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification_attempt_id: Option<String>,
-    /// Survives a daemon restart with the outbox row, so a pending delivery
-    /// still names the artifact after a reload.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artifacts: Vec<crate::worker_artifacts::PersistedArtifact>,
 }
@@ -147,9 +137,6 @@ impl SessionSupervisor {
                 params![session_id],
             )?;
             let now = Utc::now().to_rfc3339();
-            // A chat that was `working` or `waiting` was already stopped and
-            // marked `interrupted` by `store::open`, so it is not active here
-            // and gets no second entry. This path covers the other live states.
             let reason = StopReason::SupervisorRestartOrphan;
             let warning = reason.warning(was_mid_turn);
             if active {
@@ -192,9 +179,6 @@ impl SessionSupervisor {
         Ok(entry)
     }
 
-    /// Apply a worker transition inside a caller-owned transaction. Interaction
-    /// resolution uses this so the durable answer and the worker leaving its
-    /// waiting state cannot commit separately.
     pub(crate) fn transition_in_transaction(
         transaction: &Transaction<'_>,
         session_id: &str,
@@ -231,10 +215,6 @@ impl SessionSupervisor {
             "UPDATE worker_runtime SET lifecycle_state=?2,updated_at=?3 WHERE session_id=?1",
             params![session_id, next.as_str(), now],
         )?;
-        // The approval deadline measures `waiting_since`, so entering and leaving
-        // `waiting` must always move it — otherwise a resolved approval would
-        // keep an expired-looking stamp and the deadline would fire on a worker
-        // that is back at work.
         if next == WorkerLifecycleState::Waiting {
             transaction.execute(
                 "UPDATE worker_runtime SET waiting_since=COALESCE(waiting_since,?2),waiting_reason=COALESCE(?3,waiting_reason) WHERE session_id=?1",
@@ -265,10 +245,6 @@ impl SessionSupervisor {
         Self::record_result_with_evidence(db, session_id, result, None)
     }
 
-    /// Record a worker result, optionally carrying the repository evidence it was
-    /// checked against. The evidence rides along on the canonical parent-facing
-    /// entry so the parent sees the derived revision and diffstat, not only the
-    /// worker's prose.
     pub fn record_result_with_evidence(
         db: &Connection,
         session_id: &str,
@@ -278,9 +254,6 @@ impl SessionSupervisor {
         Self::record_result_with_artifacts(db, session_id, result, evidence, &[])
     }
 
-    /// As [`Self::record_result_with_evidence`], plus the durable artifacts the
-    /// parent is told about. Kept as a separate entry point so the existing
-    /// delivery tests and callers do not have to thread an empty slice.
     pub fn record_result_with_artifacts(
         db: &Connection,
         session_id: &str,
@@ -351,8 +324,6 @@ impl SessionSupervisor {
             parent_session_id,
             evidence_id: parent_entry.id,
         };
-        // A stored result is not a model delivery receipt. Commit the delivery
-        // obligation with the result so a crash or absent parent cannot lose it.
         crate::store::enqueue_outbox(&transaction, &crate::model::OutboxMessage {
             id: report.evidence_id.clone(),
             destination: "parent".into(),
@@ -744,7 +715,6 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        // The delivery obligation survives a reload with the artifact list.
         let payload: String = db
             .query_row(
                 "SELECT payload FROM durable_outbox WHERE id=?1",
@@ -758,7 +728,6 @@ mod tests {
             delivery["artifacts"][0]["path"],
             "/data/worker-artifacts/child/report.json"
         );
-        // The canonical parent-facing entry names the same file.
         let entry_payload: String = db
             .query_row(
                 "SELECT payload FROM session_entries WHERE session_id='parent' ORDER BY id DESC LIMIT 1",
@@ -768,7 +737,6 @@ mod tests {
             .unwrap();
         let entry: serde_json::Value = serde_json::from_str(&entry_payload).unwrap();
         assert_eq!(entry["_bridgeArtifacts"][0]["sha256"], "a".repeat(64));
-        // The typed result itself stays exactly what the worker reported.
         assert!(entry.get("artifacts").is_none());
     }
 

@@ -4,9 +4,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ComposerRowPreview } from "./ComposerRowPreview";
 
-// Contract: testing/fix-composer-zoom-overlap-1565.md §Unit Tests. The layout
-// itself is checked in a browser by scripts/check-composer-row.mjs; this only
-// pins the fixture that check depends on.
 let host: HTMLDivElement;
 let root: Root;
 beforeEach(async () => {
@@ -14,7 +11,6 @@ beforeEach(async () => {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
-  // The tools control loads its state from the mock backend; let it land.
   await act(async () => { root.render(<ComposerRowPreview />); await new Promise(resolve => setTimeout(resolve, 0)); });
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); });

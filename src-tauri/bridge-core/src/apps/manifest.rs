@@ -1,8 +1,3 @@
-//! Manifest validation: the rules every app, built-in or not, must meet.
-//!
-//! Conflicts fail here, when the registry is built, never when a tool is
-//! called: an unknown slot, a tool listed twice, a tool two apps claim.
-
 use std::collections::BTreeMap;
 
 use bridge_protocol::messages::{AppManifest, AppSlot};
@@ -19,13 +14,10 @@ pub(crate) fn is_kebab(text: &str) -> bool {
         && text.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-/// The namespace an app's event types start with: its id without dashes, so
-/// `mission-control` records `missioncontrol.*`.
 pub fn event_namespace(id: &str) -> String {
     id.replace('-', "")
 }
 
-/// Check one manifest on its own. The message names the app and the rule.
 pub fn validate(manifest: &AppManifest) -> Result<(), String> {
     let id = manifest.id.as_str();
     if id.chars().count() > MAX_ID_CHARS || !is_kebab(id) {
@@ -66,9 +58,6 @@ pub fn validate(manifest: &AppManifest) -> Result<(), String> {
     Ok(())
 }
 
-/// Check a set of manifests together: each on its own, then that ids are
-/// unique, that no tool is claimed by two apps, and that no app claims a
-/// name in `reserved` (the core tools).
 pub fn validate_set<'a>(manifests: impl IntoIterator<Item = &'a AppManifest>, reserved: &[&str]) -> Result<(), String> {
     let mut ids = Vec::new();
     let mut owners: BTreeMap<&str, &str> = BTreeMap::new();

@@ -36,7 +36,6 @@ for bar in range(int(seconds/(beat*8))+1):
   if 6<at<seconds-5:
    note(48,at,.4,.16,0,'kick')
    note(0,at+beat/2,.14,.026,.25,'hat')
-# Gentle echoes make a continuous bed; no external or copyrighted samples.
 delay=int(beat*.75*sr);mix[delay:]+=mix[:-delay].copy()*.16
 fade=np.minimum(np.arange(len(mix))/sr/3,1)*np.minimum((len(mix)-np.arange(len(mix)))/sr/4,1)
 mix*=fade[:,None];mix*=.78/max(np.max(np.abs(mix)),.001)

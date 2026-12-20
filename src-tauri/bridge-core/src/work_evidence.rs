@@ -1,19 +1,3 @@
-//! The run-local evidence ledger, and what each source got up to.
-//!
-//! A briefing's output is only worth committing if every claim in it can be traced to
-//! something Bridge watched happen. This module is that record.
-//!
-//! One rule decides its whole shape: **a reference is earned, never granted.** It
-//! exists because a call was allowed by the policy, belonged to this run, and returned
-//! successfully. A failed call earns nothing, a denied call earns nothing, and another
-//! run's evidence is not in this run's ledger — so the parser's citation check refuses
-//! all three without knowing the difference between them.
-//!
-//! The other rule is about what gets stored: **digests and Bridge-derived identity, no
-//! payloads.** A connector result is untrusted text that may be large, may contain
-//! secrets, and is not something a board needs. What a board needs is to know the
-//! result was real and to be able to recognise the same thing again.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use bridge_protocol::messages as wire;
@@ -22,31 +6,21 @@ use sha2::{Digest, Sha256};
 use crate::work_brief_parser::EvidenceLedger;
 use crate::work_connectors::{resolve_evidence, ConnectorFamily, EvidenceTarget, ResolvedEvidence};
 
-/// One earned piece of evidence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvidenceEntry {
-    /// The reference a brief cites. Namespaced by run, so a citation from another run
-    /// cannot resolve here even by coincidence.
     pub evidence_ref: String,
-    /// The provider's id for the call that earned this, kept so a transcript can be
-    /// lined up with the ledger.
     pub tool_call_id: String,
     pub connector_instance_id: String,
     pub account_identity: Option<String>,
     pub canonical_resource_id: Option<String>,
     pub source_kind: String,
     pub tool_definition_digest: String,
-    /// A digest of the result, not the result. Enough to show it did not change under
-    /// us; nothing anybody could read back out.
     pub result_digest: String,
     pub target: EvidenceTarget,
-    /// When Bridge saw the result, not when the connector says the thing happened.
     pub observed_at: String,
     pub source_activity_at: Option<String>,
 }
 
-/// Digest a connector result. Prefixed and versioned so a digest cannot be mistaken
-/// for one computed over something else.
 pub fn result_digest(result: &serde_json::Value) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"bridge-connector-result-v1\0");
@@ -54,11 +28,6 @@ pub fn result_digest(result: &serde_json::Value) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-/// One connector instance's progress through a run.
-///
-/// The six states are separate facts, and the ledger tracks the furthest each source
-/// reached. "Available" is not "was read": a run that offered three sources, had the
-/// model call two, and got one useful answer must be readable as exactly that.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceCoverage {
     pub connector_instance_id: String,
@@ -68,11 +37,6 @@ pub struct SourceCoverage {
     pub observed_at: Option<String>,
 }
 
-/// How far along a status is, so a source's furthest point is what gets recorded.
-///
-/// Deliberately not a simple "latest wins": a failed call after a successful one must
-/// not erase the fact that this source produced usable evidence, and a source that
-/// succeeded once has succeeded.
 fn progress(status: wire::WorkSourceStatus) -> u8 {
     match status {
         wire::WorkSourceStatus::Ineligible => 0,
@@ -84,7 +48,6 @@ fn progress(status: wire::WorkSourceStatus) -> u8 {
     }
 }
 
-/// The ledger for one run.
 #[derive(Debug, Clone)]
 pub struct RunLedger {
     run_id: String,
@@ -111,8 +74,6 @@ impl RunLedger {
         &self.run_id
     }
 
-    /// Note that a source was offered, refused, or needs signing in. Called before the
-    /// model runs, from `work_connectors::eligibility`.
     pub fn record_source(
         &mut self,
         instance_id: &str,
@@ -128,7 +89,6 @@ impl RunLedger {
             detail: detail.clone(),
             observed_at: observed_at.clone(),
         });
-        // One row per connector per run, holding the furthest point it reached.
         if progress(status) >= progress(entry.status) {
             entry.status = status;
             entry.detail = detail;
@@ -138,13 +98,10 @@ impl RunLedger {
         }
     }
 
-    /// A call the model made. Recorded whatever it returns, because "the model called
-    /// it" is a fact worth having even when the call failed.
     pub fn record_consulted(&mut self, instance_id: &str, family: &str) {
         self.record_source(instance_id, family, wire::WorkSourceStatus::Consulted, None, None);
     }
 
-    /// A call that failed. Earns no reference.
     pub fn record_failed(&mut self, instance_id: &str, family: &str, detail: impl Into<String>) {
         self.record_source(
             instance_id,
@@ -155,11 +112,6 @@ impl RunLedger {
         );
     }
 
-    /// A call that succeeded: derive provenance and earn a reference.
-    ///
-    /// Evidence without a canonical id is kept for this run and produces an ephemeral task.
-    /// The caller must only reach here for a call the policy allowed; a denied call has
-    /// no result to record.
     pub fn record_succeeded(
         &mut self,
         family: ConnectorFamily,
@@ -176,16 +128,10 @@ impl RunLedger {
             target,
         } = resolve_evidence(family, instance_id, result);
 
-        // The same resource read twice in one run is one piece of evidence. Returning
-        // the existing reference rather than a second one keeps a brief from citing the
-        // same thing twice under two names.
         if let Some(existing) = canonical_resource_id.as_ref().and_then(|canonical_id| {
             self.entries.iter_mut().find(|entry| entry.canonical_resource_id.as_ref() == Some(canonical_id))
         }) {
             let reused = existing.evidence_ref.clone();
-            // Duplicate calls share a resource reference. Keep metadata earned
-            // by an earlier read when a later search/partial response omits it.
-            // Supplied fields still refresh independently of one another.
             if target != EvidenceTarget::None {
                 existing.target = target;
             }
@@ -246,12 +192,10 @@ impl RunLedger {
         self.entries.iter().find(|entry| entry.evidence_ref == evidence_ref)
     }
 
-    /// Coverage rows, ordered by connector so a report does not depend on call order.
     pub fn coverage(&self) -> Vec<SourceCoverage> {
         self.coverage.values().cloned().collect()
     }
 
-    /// How many sources reached at least this far. The accounting the run reports.
     pub fn count_at_least(&self, status: wire::WorkSourceStatus) -> usize {
         self.coverage
             .values()
@@ -259,13 +203,11 @@ impl RunLedger {
             .count()
     }
 
-    /// Sources that reached exactly this state.
     pub fn count_exactly(&self, status: wire::WorkSourceStatus) -> usize {
         self.coverage.values().filter(|entry| entry.status == status).count()
     }
 }
 
-/// The parser asks one question, and this is the answer for this run.
 impl EvidenceLedger for RunLedger {
     fn contains(&self, evidence_ref: &str) -> bool {
         self.refs.contains(evidence_ref)
@@ -304,10 +246,6 @@ mod tests {
         (ledger, reference)
     }
 
-    // -----------------------------------------------------------------------
-    // A reference is earned
-    // -----------------------------------------------------------------------
-
     #[test]
     fn only_a_successful_allowlisted_call_earns_a_reference() {
         let (ledger, reference) = ledger_with_one_success();
@@ -323,15 +261,11 @@ mod tests {
         ledger.record_failed("slack-1", "slack", "the connector returned 503");
         assert!(ledger.entries().is_empty(), "a failure has no result to vouch for");
         assert_eq!(ledger.count_exactly(wire::WorkSourceStatus::Failed), 1);
-        // And nothing can be cited, which is what makes the parser refuse a brief that
-        // tries to cite it.
         assert!(!ledger.contains("run-7:ev-1"));
     }
 
     #[test]
     fn a_denied_call_earns_nothing() {
-        // A denied call never reaches record_succeeded, so the ledger stays empty and
-        // the source's furthest point is that the model tried.
         let mut ledger = RunLedger::new("run-7");
         ledger.record_consulted("slack-1", "slack");
         assert!(ledger.entries().is_empty());
@@ -370,8 +304,6 @@ mod tests {
 
     #[test]
     fn the_same_resource_read_twice_is_one_piece_of_evidence() {
-        // Otherwise a brief could cite the same message twice under two names and look
-        // like it had two sources.
         let mut ledger = RunLedger::new("run-7");
         let first = ledger
             .record_succeeded(ConnectorFamily::Slack, "slack-1", None, "c1", "d", &slack_result(), SEEN)
@@ -394,9 +326,6 @@ mod tests {
 
     #[test]
     fn a_brief_citing_another_runs_evidence_is_refused_by_the_parser() {
-        // The two halves meeting: the ledger only holds what this run earned, and the
-        // parser refuses a citation it cannot find. Neither knows about the other's
-        // rules.
         let (ledger, _) = ledger_with_one_success();
         let payload = format!(
             "```bridge-work-brief\n{}\n```",
@@ -420,17 +349,12 @@ mod tests {
         assert!(parse_brief(&payload, &ledger).is_ok());
     }
 
-    // -----------------------------------------------------------------------
-    // What is stored
-    // -----------------------------------------------------------------------
-
     #[test]
     fn the_ledger_stores_digests_and_never_a_payload() {
         let (ledger, reference) = ledger_with_one_success();
         let entry = ledger.entry(&reference).unwrap();
         assert_eq!(entry.result_digest.len(), 64, "a sha256, not the result");
         assert_eq!(entry.tool_definition_digest, "digest-abc");
-        // The result carried a secret. Nothing rendered from the entry may contain it.
         let rendered = format!("{entry:?}");
         assert!(!rendered.contains("sk-ant"), "no payload text is retained");
         assert!(!rendered.contains("a-secret-that-must-not-be-stored"));
@@ -480,10 +404,6 @@ mod tests {
         assert_eq!(entry.target, EvidenceTarget::None, "an off-allowlist link is no link");
     }
 
-    // -----------------------------------------------------------------------
-    // Coverage is six separate facts
-    // -----------------------------------------------------------------------
-
     #[test]
     fn the_six_states_are_tracked_independently() {
         let mut ledger = RunLedger::new("run-7");
@@ -511,7 +431,6 @@ mod tests {
 
     #[test]
     fn consulted_is_not_succeeded() {
-        // "Available" is not "was read", and "was read" is not "answered usefully".
         let mut ledger = RunLedger::new("run-7");
         ledger.record_source("a", "slack", wire::WorkSourceStatus::Eligible, None, None);
         ledger.record_consulted("a", "slack");
@@ -539,8 +458,6 @@ mod tests {
 
     #[test]
     fn a_later_failure_does_not_erase_a_success() {
-        // A source that produced usable evidence produced it, whatever a second call
-        // did afterwards.
         let mut ledger = RunLedger::new("run-7");
         ledger
             .record_succeeded(ConnectorFamily::Slack, "a", None, "c1", "d", &json!({"ts": "1.1"}), SEEN)

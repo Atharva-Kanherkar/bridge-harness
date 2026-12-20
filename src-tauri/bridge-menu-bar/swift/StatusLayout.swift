@@ -1,7 +1,5 @@
 import AppKit
 
-// Adapted to Bridge's bounded token contract from CodexBar's MenuBarLayout
-// compositor. An unavailable field remains explicit; no expression evaluation.
 struct StatusLayout {
     let lines: [[String]]
     let presentation: Presentation
@@ -80,14 +78,10 @@ struct StatusLayout {
             attachment.bounds = NSRect(x: 0, y: stacked ? -1 : -3, width: size, height: size)
             result.replaceCharacters(in: NSRange(location: index, length: 1), with: NSAttributedString(attachment: attachment))
         }
-        // NSTextAttachment's replacement string otherwise resets the first
-        // paragraph to default typography and makes a two-line label too tall.
         result.addAttributes([.font: font, .paragraphStyle: style, .foregroundColor: monochrome ? NSColor.black : NSColor.labelColor], range: NSRange(location: 0, length: result.length))
         return result
     }
 
-    // Stacked/inline icons and text form one alpha mask. AppKit then applies
-    // menu-bar contrast, highlight and inactive-display tint to the whole item.
     func templateImage(icon: NSImage) -> NSImage {
         let title = attributedTitle(icon: icon, monochrome: true)
         let textSize = title.size()

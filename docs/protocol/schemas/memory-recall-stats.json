@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "MemoryExclusionCount": {
-      "description": "How many packets left a record out for one reason, as the audit coded it.",
       "properties": {
         "code": {
           "type": "string"
@@ -20,7 +19,6 @@
       "type": "object"
     },
     "MemoryKindUse": {
-      "description": "Active records of one kind and how many of them reached a packet.",
       "properties": {
         "active": {
           "format": "int64",
@@ -30,7 +28,6 @@
           "type": "string"
         },
         "recalled": {
-          "description": "Active records of this kind recalled at least once in the window.",
           "format": "int64",
           "type": "integer"
         },
@@ -48,10 +45,8 @@
       "type": "object"
     },
     "MemoryRecallStat": {
-      "description": "One record's recall history over the last 14 days of packet audits.",
       "properties": {
         "daily": {
-          "description": "14-day recall series, oldest first.",
           "items": {
             "format": "int64",
             "type": "integer"
@@ -62,12 +57,10 @@
           "type": "string"
         },
         "inPacketRatio": {
-          "description": "recalls / packets built in the window.",
           "format": "double",
           "type": "number"
         },
         "lastRecalledDay": {
-          "description": "Day bucket of the last recall (0 = 13 days ago, 13 = today); -1 if none.",
           "format": "int64",
           "type": "integer"
         },
@@ -86,7 +79,6 @@
       "type": "object"
     }
   },
-  "description": "Recall analytics for the account scope, folded from the retrieval audits. It measures delivery (what reached a prompt), not whether the model used it.",
   "properties": {
     "activeRecords": {
       "format": "int64",
@@ -113,7 +105,6 @@
       "type": "array"
     },
     "injectionsPerDay": {
-      "description": "Packets built per day bucket, oldest first, 14 entries.",
       "items": {
         "format": "int64",
         "type": "integer"
@@ -121,7 +112,6 @@
       "type": "array"
     },
     "packets": {
-      "description": "Packets built in the window, and how many carried at least one memory.",
       "format": "int64",
       "type": "integer"
     },
@@ -136,7 +126,6 @@
       "type": "array"
     },
     "recalledRecords": {
-      "description": "Active records recalled at least once in the window.",
       "format": "int64",
       "type": "integer"
     }

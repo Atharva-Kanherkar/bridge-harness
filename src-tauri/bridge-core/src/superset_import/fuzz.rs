@@ -1,17 +1,3 @@
-//! Fuzzing Superset's import (property-based, with `proptest`).
-//!
-//! - **Store**: random workspaces, chats, terminal sessions, configurations
-//!   and journal events, with garbage of every type, on the rebuilt schema
-//!   heads. It reads, never panics, queries only allowed tables, never
-//!   yields a secret, and reads back what was written.
-//! - **Schema mutation**: the newest schemas with columns renamed, tables
-//!   dropped and journals shifted. It fails closed or reads correctly
-//!   against an independent oracle; it never panics.
-//! - **Plan**: random chats and terminal sessions and random sessions found.
-//!   Every live native session comes over exactly one way, the rest never,
-//!   and each worktree is a candidate once.
-//! - **Parsers**: journal items and project configs of any shape never panic.
-
 use super::fixture::{agent, user, ChatRow, Fixture, WorkspaceRow, CANARY, CHAT_HEADS, HOST_HEADS};
 use super::store::{self, Body, Kind, NativeSession};
 use super::*;
@@ -19,7 +5,6 @@ use crate::import_sqlite::STATEMENTS;
 use proptest::prelude::*;
 use rusqlite::types::Value as Sql;
 
-/// A random value of any SQLite type, garbage included.
 fn any_value() -> impl Strategy<Value = Sql> {
     prop_oneof![
         Just(Sql::Null),
@@ -33,7 +18,6 @@ fn any_value() -> impl Strategy<Value = Sql> {
     ]
 }
 
-/// A random JSON value, nested a little.
 fn any_json() -> impl Strategy<Value = Value> {
     let leaf = prop_oneof![
         Just(Value::Null),
@@ -86,7 +70,6 @@ fn fill(fixture: &Fixture, specs: &[Spec], archived: bool, host_head: i64) {
     fixture.project("p1", Path::new("/code/shop"), "shop");
     for (index, path) in TREES.iter().enumerate() {
         let id = format!("w{index}");
-        // Project-less workspaces arrived with 0020.
         let project = if KINDS[index] == "session" && host_head >= 20 { None } else { Some("p1") };
         fixture.workspace(&WorkspaceRow { id: &id, project, path: Path::new(path), branch: "b", name: "n", kind: KINDS[index], archived: archived && index == 1 });
     }
@@ -106,8 +89,6 @@ fn fill(fixture: &Fixture, specs: &[Spec], archived: bool, host_head: i64) {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 200, ..ProptestConfig::default() })]
 
-    /// Random chats on the rebuilt heads read back as written; garbage in
-    /// any column never panics, never leaks, and only allowed tables are read.
     #[test]
     fn random_rows_on_the_rebuilt_heads_read_safely(
         host_head in proptest::sample::select(HOST_HEADS.to_vec()),
@@ -121,7 +102,6 @@ proptest! {
         fill(&fixture, &specs, archived, host_head);
         STATEMENTS.with(|statements| statements.borrow_mut().clear());
         let store = read(&Paths::at(dir.path())).unwrap();
-        // The oracle: what was written, read independently of the reader.
         let org = &store.orgs[0];
         let expected: BTreeSet<&str> = specs.iter().map(|spec| spec.id.as_str()).collect();
         let got: BTreeSet<&str> = org.chats.iter().map(|chat| chat.id.as_str()).collect();
@@ -136,7 +116,6 @@ proptest! {
             prop_assert_eq!(is_archived(org, &chat.workspace), archived && spec.workspace == 1 && host_head >= 20);
         }
         let candidates = worktree_candidates(&store);
-        // Before workspaces had a type (0017) the session folder read as a worktree too; the project's checkout never does.
         prop_assert_eq!(candidates.len(), if host_head >= 17 { 2 } else { 3 }, "{:?}", candidates);
 
         for (target, value) in &garbage {
@@ -147,7 +126,6 @@ proptest! {
                 3 => (&fixture.host, "UPDATE host_agent_configs SET env_json = ?1"),
                 _ => (&fixture.host, "UPDATE projects SET repo_path = ?1"),
             };
-            // NOT NULL columns refuse a null, and old heads lack some tables; that is fine.
             conn.execute(sql, params![value]).unwrap_or_default();
         }
         if let Ok(store) = read(&Paths::at(dir.path())) {
@@ -211,7 +189,6 @@ fn mutation() -> impl Strategy<Value = Mutation> {
     ]
 }
 
-/// Apply a mutation; a second rename or drop of the same thing does nothing.
 fn apply(fixture: &Fixture, mutation: &Mutation) {
     let rename = |conn: &Connection, table: &str, column: &str| {
         drop(conn.execute_batch(&format!("ALTER TABLE {table} RENAME COLUMN {column} TO {column}_gone")));
@@ -233,7 +210,6 @@ fn apply(fixture: &Fixture, mutation: &Mutation) {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 300, ..ProptestConfig::default() })]
 
-    /// A changed schema fails closed or reads correctly; it never panics.
     #[test]
     fn a_mutated_schema_fails_closed_or_reads_correctly(
         specs in proptest::collection::vec(spec(), 1..5).prop_map(unique),
@@ -247,7 +223,6 @@ proptest! {
             apply(&fixture, mutation);
         }
         let result = read(&Paths::at(dir.path()));
-        // The independent oracle, asked of SQLite: what a correct reader must do.
         let fails = !readable(&fixture.host, store::HOST_MIGRATIONS, &[("projects", "id"), ("projects", "repo_path"), ("workspaces", "id"), ("workspaces", "worktree_path")], store::HOST_NEWEST_READS)
             || !readable(fixture.chat_conn(), store::CHAT_MIGRATIONS, &[("chat_sessions_local", "session_id"), ("chat_sessions_local", "scope_id"), ("chat_sessions_local", "harness")], store::CHAT_NEWEST_READS);
         prop_assert_eq!(result.is_err(), fails, "{:?} gave {:?}", mutations, result.as_ref().err());
@@ -278,9 +253,6 @@ proptest! {
     }
 }
 
-/// Whether a drizzle database must be read: a version no older than the
-/// oldest, the columns always needed, and for a version newer than the
-/// newest checked every column of `newest_reads`.
 fn readable(conn: &Connection, versions: crate::import_sqlite::Versions, needed: &[(&str, &str)], newest_reads: crate::import_sqlite::Reads) -> bool {
     let has = |table: &str, column: &str| -> bool {
         conn.query_row(&format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name=?1"), [column], |row| row.get::<_, i64>(0)).unwrap_or(0) > 0
@@ -345,9 +317,6 @@ fn store_strategy() -> impl Strategy<Value = Store> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 2000, ..ProptestConfig::default() })]
 
-    /// Every live native session comes over exactly one way: natively when
-    /// found, else (for a chat) as Superset's copy, else (for a terminal)
-    /// counted as gone. Nothing else ever comes over.
     #[test]
     fn every_live_session_comes_over_exactly_one_way(
         store in store_strategy(),
@@ -379,8 +348,6 @@ proptest! {
         prop_assert_eq!(candidates.len(), if deleted { 0 } else { 2 });
     }
 
-    /// A journal item of any shape never panics, and only conversation of
-    /// this chat's own becomes an entry.
     #[test]
     fn any_journal_item_reads_safely(item in any_json()) {
         if let Some(read) = store::item_of(&item) {
@@ -393,7 +360,6 @@ proptest! {
         }
     }
 
-    /// Project configs of any shape never panic.
     #[test]
     fn project_configs_never_panic(raw in "[ -~\n]{0,200}", value in any_json()) {
         let _ = store::json_scripts(&raw);

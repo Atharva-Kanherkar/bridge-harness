@@ -1,7 +1,3 @@
-//! The taste layer: what a person keeps, edits and drops, learned once and
-//! taught to every agent (#1196). This module holds its decision log; rules
-//! live on the memory ledger with `layer = taste`.
-
 pub mod chat_rules;
 pub mod export;
 pub mod learn;

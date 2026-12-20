@@ -1,8 +1,3 @@
-//! Cursor keeps `~/.cursor/chats/**/store.db` and
-//! `~/.cursor/ai-tracking/ai-code-tracking.db`. Neither holds a token count,
-//! so the source is discovered and reported honestly as unsupported; nothing
-//! is imported and no number is invented.
-
 use super::{location_fingerprint, SourceEnv};
 use crate::analytics::{CoverageState, DiscoveredAnalyticsSource, ImporterCapability};
 

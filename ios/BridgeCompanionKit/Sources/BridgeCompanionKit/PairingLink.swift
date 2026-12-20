@@ -1,9 +1,5 @@
 import Foundation
 
-/// The link a Mac shows as a QR code:
-/// `bridge-companion://pair?v=1&cloud=<origin>&hub=<64 hex>&code=<27 base64url>`.
-/// The Camera app opens Bridge with it. It is a password for ten minutes, so
-/// it is used once and never stored.
 public struct PairingLink: Equatable, Sendable {
     /// The Bridge Cloud origin, such as `https://bridge-cloud.agentclash.dev`.
     public let cloud: URL
@@ -12,9 +8,7 @@ public struct PairingLink: Equatable, Sendable {
 
     public static let scheme = "bridge-companion"
 
-    /// Nil for anything that is not exactly a version 1 pairing link to an
     /// `https` origin. `allowLoopback` also takes `http://127.0.0.1`, for a
-    /// debug build against a local Cloud API.
     public init?(url: URL, allowLoopback: Bool = false) {
         guard url.scheme == Self.scheme, url.host == "pair",
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -33,7 +27,6 @@ public struct PairingLink: Equatable, Sendable {
         self.code = code
     }
 
-    /// A bare origin: no path, query, fragment or credentials.
     static func origin(_ text: String, allowLoopback: Bool) -> URL? {
         guard let components = URLComponents(string: text),
               let host = components.host, !host.isEmpty,
@@ -60,7 +53,6 @@ public struct PairingLink: Equatable, Sendable {
         text.count == 27 && isBase64URL(text)
     }
 
-    /// Lowercase hex only.
     static func isHex(_ text: some StringProtocol) -> Bool {
         text.allSatisfy { $0.isASCII && $0.isHexDigit && ($0.isNumber || $0.isLowercase) }
     }
@@ -70,8 +62,6 @@ public struct PairingLink: Equatable, Sendable {
     }
 }
 
-/// What pairing hands the phone: `bcp1.<hub>.<companion id>.<secret>`. It
-/// reaches only the phone's own routes. Kept in the Keychain.
 public struct CompanionCredential: Equatable, Sendable, Codable {
     public let cloud: URL
     public let value: String
@@ -87,7 +77,6 @@ public struct CompanionCredential: Equatable, Sendable, Codable {
 
     enum CodingKeys: String, CodingKey { case cloud, value }
 
-    /// A stored credential is checked like a fresh one.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let cloud = try container.decode(URL.self, forKey: .cloud)

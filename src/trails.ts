@@ -1,20 +1,12 @@
-/**
- * Pure helpers for the Trails screens: how summaries group, what a stage is
- * called, how a timeline splits into days, and what a brief selection costs.
- */
-
 import type { TrailBriefItem, TrailEvent, TrailMemberRef, TrailState, TrailSummary } from "./protocol/generated/protocol";
 
-/** One record the core's automatic sweep put on a trail. */
 export type TrailMemberAdded = {
   trailId: string;
   trailTitle: string;
   member: TrailMemberRef;
-  /** `PR #12 Fix login`, `Chat “Fix login”`. */
   label: string;
 };
 
-/** Starting a chat on a trail stopped before its first message was sent. */
 export class TrailStartError extends Error {
   constructor(message: string) {
     super(message);
@@ -22,7 +14,6 @@ export class TrailStartError extends Error {
   }
 }
 
-/** The `trails/changed` notification. */
 export type TrailsChangedPayload = {
   trailId?: string | null;
   added: TrailMemberAdded[];
@@ -36,7 +27,6 @@ export const TRAIL_STATE_LABEL: Record<TrailState, string> = {
   shipped: "Shipped",
 };
 
-/** Stage 1 to 4 as the bar names them; 0 means nothing yet. */
 export const TRAIL_STAGES = ["Plan", "Chats", "Pull request", "Shipped"] as const;
 
 export function stageLabel(stage: number): string {
@@ -45,7 +35,6 @@ export function stageLabel(stage: number): string {
 
 export type TrailSection = { state: TrailState; label: string; trails: TrailSummary[] };
 
-/** Needs you, in progress, shipped; empty sections dropped; core order kept. */
 export function groupTrails(trails: TrailSummary[]): TrailSection[] {
   return TRAIL_STATE_ORDER
     .map(state => ({ state, label: TRAIL_STATE_LABEL[state], trails: trails.filter(trail => trail.state === state && !trail.archivedAt) }))
@@ -56,7 +45,6 @@ export function needsYouCount(trails: TrailSummary[]): number {
   return trails.filter(trail => trail.state === "needsYou" && !trail.archivedAt).length;
 }
 
-/** The trail a chat sits on, if any. */
 export function trailForSession(trails: TrailSummary[], sessionId: string | undefined | null): TrailSummary | undefined {
   if (!sessionId) return undefined;
   return trails.find(trail => trail.sessionIds.includes(sessionId));
@@ -81,7 +69,6 @@ export function dayLabel(at: string, now = new Date()): string {
 
 export type TrailDay = { key: string; label: string; events: TrailEvent[] };
 
-/** Events in the order given, grouped into consecutive local days. */
 export function groupByDay(events: TrailEvent[], now = new Date()): TrailDay[] {
   const days: TrailDay[] = [];
   for (const event of events) {
@@ -98,7 +85,6 @@ export function timeLabel(at: string): string {
   return Number.isNaN(date.getTime()) ? "" : date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
-/** When something last changed, short: `14:05` today, `Yesterday`, then `14 Nov`. */
 export function whenLabel(at: string, now = new Date()): string {
   const day = dayLabel(at, now);
   if (day === "Undated") return "";
@@ -108,7 +94,6 @@ export function whenLabel(at: string, now = new Date()): string {
   return date.toLocaleDateString(undefined, { day: "numeric", month: "short", ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) });
 }
 
-/** `2.9k`, `640`. */
 export function formatTokens(tokens: number): string {
   if (tokens < 1000) return String(tokens);
   return `${(tokens / 1000).toFixed(tokens < 10_000 ? 1 : 0).replace(/\.0$/, "")}k`;
@@ -122,12 +107,10 @@ export function defaultBriefSelection(items: TrailBriefItem[]): Set<string> {
   return new Set(items.filter(item => item.defaultOn).map(item => item.id));
 }
 
-/** Brief ids in the core's carry order (the preview's order). */
 export function chosenInOrder(items: TrailBriefItem[], chosen: ReadonlySet<string>): string[] {
   return items.filter(item => chosen.has(item.id)).map(item => item.id);
 }
 
-/** What a member is, in words, for a remove button's accessible name. */
 export function memberNoun(ref: TrailMemberRef): string {
   switch (ref.kind) {
     case "session": return "chat";
@@ -153,7 +136,6 @@ export function briefKind(id: string): BriefKind {
   }
 }
 
-/** The newest `count` events, newest first; a removal record is not news. */
 export function latestEvents(events: readonly TrailEvent[], count: number): TrailEvent[] {
   const latest: TrailEvent[] = [];
   for (let index = events.length - 1; index >= 0 && latest.length < count; index--) {
@@ -162,7 +144,6 @@ export function latestEvents(events: readonly TrailEvent[], count: number): Trai
   return latest;
 }
 
-/** Each chat's trail, the first in list order winning, as `trailForSession` picks. */
 export function trailsBySession(trails: readonly TrailSummary[]): Map<string, TrailSummary> {
   const bySession = new Map<string, TrailSummary>();
   for (const trail of trails) {

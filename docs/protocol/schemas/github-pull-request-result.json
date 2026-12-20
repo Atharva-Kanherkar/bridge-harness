@@ -54,7 +54,6 @@
     "GithubActor": {
       "properties": {
         "avatarUrl": {
-          "description": "The account's avatar, present on reads that asked GitHub for it.",
           "type": [
             "string",
             "null"
@@ -130,7 +129,6 @@
       "type": "string"
     },
     "PullRequestCommit": {
-      "description": "One commit on a pull request's head branch. `abbreviated_oid` is derived here rather than in the client so every surface shortens a SHA the same way.",
       "properties": {
         "abbreviatedOid": {
           "type": "string"
@@ -393,7 +391,6 @@
           "type": "array"
         },
         "diffHunk": {
-          "description": "The diff hunk the conversation was opened on.",
           "type": [
             "string",
             "null"
@@ -429,17 +426,14 @@
         },
         "viewerCanReply": {
           "default": false,
-          "description": "Whether the signed-in account may reply in this conversation.",
           "type": "boolean"
         },
         "viewerCanResolve": {
           "default": false,
-          "description": "Whether the signed-in account may resolve this conversation.",
           "type": "boolean"
         },
         "viewerCanUnresolve": {
           "default": false,
-          "description": "Whether the signed-in account may reopen this conversation.",
           "type": "boolean"
         }
       },

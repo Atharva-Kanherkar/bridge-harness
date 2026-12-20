@@ -5,7 +5,6 @@
   "properties": {
     "sessionId": {
       "default": null,
-      "description": "Orchestrator session whose effective level to resolve; absent returns only the global level.",
       "type": [
         "string",
         "null"

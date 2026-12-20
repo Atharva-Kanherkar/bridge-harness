@@ -1,32 +1,16 @@
-// What retention, a person's deletion and an erase remove from an org store
-// (#1436), as SQL over its tables. The store's methods run these inside its
-// own transactions; nothing here awaits.
-
 const DAY_MS = 86_400_000;
 
-/**
- * Events one retention batch removes, and batches one alarm runs before it
- * lets the next alarm go on. Mutable for tests.
- */
 export const RETENTION = { batch: 500, batchesPerRun: 10 };
-/** The hour, UTC, the daily retention run is set for. */
 const RETENTION_HOUR_UTC = 3;
 
-/** The next 03:00 UTC strictly after `nowMs`. */
 export function nextRetentionAt(nowMs: number): number {
   const day = new Date(nowMs);
   const today = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), RETENTION_HOUR_UTC);
   return today > nowMs ? today : today + DAY_MS;
 }
 
-/** The first moment kept: events before it have outlived `days`. */
 export const retentionCutoff = (nowMs: number, days: number) => new Date(nowMs - days * DAY_MS).toISOString();
 
-/**
- * Tables whose rows each belong to one person, besides `events`. A person's
- * deletion removes their rows from every one; a test checks that every table
- * with a `person_id` is here or is a business record (seats, decisions).
- */
 export const PERSON_TABLES = [
   "rollup_daily",
   "rollup_hourly",
@@ -43,27 +27,14 @@ export const PERSON_TABLES = [
   "findings",
 ] as const;
 
-/** Every table an erase empties. Seats, budgets and decisions are records, not telemetry, and stay. */
 export const TELEMETRY_TABLES = ["events", "events_fts", "events_fts_ids", "rollup_team_daily", ...PERSON_TABLES] as const;
 
-/**
- * The per-person tables a person's own deletion empties: content and what was
- * found about them, not the totals budgets and seats rest on.
- */
 export const CONTENT_TABLES = ["sessions", "findings"] as const;
 
-/** Team keys one statement binds, so no bound JSON grows past what the store takes. */
 const TEAM_KEYS_PER_STATEMENT = 500;
 
-/** The key columns `rollup_team_daily` and `rollup_team_person_daily` share. */
 const TEAM_KEYS = ["day", "team_id", "harness", "model", "repo", "billing_mode"] as const;
 
-/**
- * Delete these events and their `events_fts` rows, and clear `has_text` on
- * each of their sessions left with no text. A search row is found through
- * `events_fts_ids`; until every older row is mapped (`ftsMapped` false), a
- * prompt with no map row is found by a scan. Returns the events deleted.
- */
 export function deleteEvents(sql: SqlStorage, eventIds: string[], ftsMapped: boolean): number {
   if (eventIds.length === 0) return 0;
   const ids = JSON.stringify(eventIds);
@@ -106,12 +77,6 @@ export function deleteEvents(sql: SqlStorage, eventIds: string[], ftsMapped: boo
   return deleted;
 }
 
-/**
- * Remove one person's rows from every per-person table, then set each team
- * day they touched to the sum of the people left in it, or delete it when no
- * one is. `rollup_team_daily` always equals that sum, so the team totals drop
- * by exactly the person's share. Returns the rows deleted.
- */
 export function deletePersonRows(sql: SqlStorage, personId: string): number {
   const keyList = TEAM_KEYS.join(", ");
   const touchedKeys = sql
@@ -127,7 +92,6 @@ export function deletePersonRows(sql: SqlStorage, personId: string): number {
     .filter((name) => !(TEAM_KEYS as readonly string[]).includes(name));
   const inTouched = `(${keyList}) IN (SELECT ${TEAM_KEYS.map((_, at) => `json_extract(value, '$[${at}]')`).join(", ")} FROM json_each(?))`;
   const match = TEAM_KEYS.map((key) => `rollup_team_daily.${key} = remaining.${key}`).join(" AND ");
-  // As ingest sums them: NULL while no row knows the figure, else an integer. TOTAL() never overflows as SUM() can.
   const sums = measures.map((column) => `CASE WHEN COUNT(${column}) = 0 THEN NULL ELSE CAST(TOTAL(${column}) AS INTEGER) END AS ${column}`).join(", ");
   for (let start = 0; start < touchedKeys.length; start += TEAM_KEYS_PER_STATEMENT) {
     const touched = JSON.stringify(touchedKeys.slice(start, start + TEAM_KEYS_PER_STATEMENT));

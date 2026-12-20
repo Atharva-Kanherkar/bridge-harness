@@ -7,7 +7,6 @@ const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(), emit: vi.fn() }));
 
-/** A web daemon that answers every call with `answer`. */
 function pinDaemon(answer: (method: string, params: unknown) => Promise<unknown>) {
   const client = {
     onStatus: (handler: (status: { state: string }) => void) => { handler({ state: "connected" }); return () => {}; },
@@ -35,7 +34,6 @@ describe("chat prewarm bindings", () => {
     ]);
   });
 
-  // PR5: a 1.94 daemon has neither method.
   it("resolves skipped, marked unsupported, when the daemon has no such method", async () => {
     const missing = JSON.stringify({ code: -32601, kind: "method_not_found", message: "unknown method sessions/prewarm_chat" });
     pinDaemon(async () => { throw missing; });

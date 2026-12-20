@@ -14,7 +14,6 @@ assert audio['codec_name']=='aac' and audio['channels']==2
 expected=sum(map(int,re.findall(r'seconds:\s*(\d+)',(root/'src/scenes.ts').read_text())))
 assert abs(float(info['format']['duration'])-expected)<.1
 subprocess.run(['ffmpeg','-v','error','-i',str(movie),'-f','null','-'],check=True)
-# Same frame positions as render.mjs --stills.
 durations=list(map(int,re.findall(r'seconds:\s*(\d+)',(root/'src/scenes.ts').read_text())))
 start=0;comparisons=[]
 for i,(seconds,still) in enumerate(zip(durations,sorted((root/'out').glob('[0-9]*.png')))):

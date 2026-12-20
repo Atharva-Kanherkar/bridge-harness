@@ -4,11 +4,9 @@
   "additionalProperties": false,
   "properties": {
     "scopeKey": {
-      "description": "`project:<owner>/<repo>`.",
       "type": "string"
     },
     "targets": {
-      "description": "Files to write; absent is all three.",
       "items": {
         "type": "string"
       },
@@ -18,14 +16,12 @@
       ]
     },
     "workspaceId": {
-      "description": "The checkout to write into; absent uses the first one Bridge knows.",
       "type": [
         "string",
         "null"
       ]
     },
     "write": {
-      "description": "False previews; true writes. Bridge never commits.",
       "type": "boolean"
     }
   },

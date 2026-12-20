@@ -2,16 +2,10 @@ import { Check } from "lucide-react";
 import { cn } from "../lib/utils";
 import { HarnessMark } from "./harnessMarks";
 
-/** Where a provider sign-in is. `preparing` covers the call that creates an
- * account's folder and spawns the CLI; `starting` is the CLI booting before
- * it has printed a link; `browser` waits on the person; `checking` confirms
- * the result after the CLI exits. */
 export type SignInStage = "preparing" | "starting" | "browser" | "checking" | "done";
 
 type Step = { stage: Exclude<SignInStage, "done">; label: string };
 
-/** The steps a sign-in walks through. An account adds its folder step first,
- * since that is the part Bridge now does for the person. */
 export function signInSteps(account: boolean): Step[] {
   return [
     ...(account ? [{ stage: "preparing" as const, label: "Set up folder" }] : []),
@@ -21,16 +15,13 @@ export function signInSteps(account: boolean): Step[] {
   ];
 }
 
-/** The index of the step in progress; `steps.length` once everything is done. */
 export function activeStepIndex(steps: readonly Step[], stage: SignInStage): number {
   if (stage === "done") return steps.length;
-  // Without an account, `preparing` and `starting` are one step.
   const effective = stage === "starting" && !steps.some(step => step.stage === "starting") ? "preparing" : stage;
   const index = steps.findIndex(step => step.stage === effective);
   return index < 0 ? 0 : index;
 }
 
-/** The one line narrating what Bridge is waiting on right now. */
 export function signInNarration(stage: SignInStage, label: string, account: boolean, slow: boolean): string {
   switch (stage) {
     case "preparing": return account ? "Creating this account's folder" : `Starting ${label}`;
@@ -41,10 +32,6 @@ export function signInNarration(stage: SignInStage, label: string, account: bool
   }
 }
 
-/** Sign-in progress: the agent's mark breathing inside a halo, one line of
- * narration, and a step rail whose active segment carries a travelling light.
- * It replaces a bare spinner so a CLI that is slow to print still reads as
- * work in progress. */
 export function SignInProgress({ harness, label, stage, account = false, slow = false }: {
   harness: string;
   label: string;

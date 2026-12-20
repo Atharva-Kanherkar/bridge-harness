@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "RiskTier": {
-      "description": "A file's importance for review triage. Mirrors `bridge_core::completion::RiskTier`.",
       "enum": [
         "low",
         "medium",
@@ -12,7 +11,6 @@
       "type": "string"
     },
     "SessionChangesUnavailable": {
-      "description": "Why a chat has no scoped changes view. Mirrors `bridge_core::chat_changes::SessionChangesUnavailable`.",
       "enum": [
         "no_folder",
         "not_git",
@@ -32,7 +30,6 @@
       "type": "string"
     },
     "WorkspaceChangesResult": {
-      "description": "`workspaces/workspace_changes`' result: every path that differs from `HEAD` in the workspace's working tree, tracked or not. Mirrors `bridge_core::git::WorkspaceChangeset`.",
       "properties": {
         "baseCommit": {
           "type": [
@@ -69,7 +66,6 @@
       "type": "object"
     },
     "WorkspaceFileChange": {
-      "description": "One file's working-tree diff against `HEAD`. Mirrors `bridge_core::git::WorkspaceFileChange`.",
       "properties": {
         "additions": {
           "format": "int64",
@@ -95,11 +91,9 @@
           "type": "array"
         },
         "lowSignal": {
-          "description": "Lockfiles, generated output, vendored trees: real changes, low review signal. A UI may collapse these by default, but never omit them.",
           "type": "boolean"
         },
         "patch": {
-          "description": "Unified diff text; empty for files detected as binary.",
           "type": "string"
         },
         "patchTruncated": {
@@ -138,10 +132,8 @@
       "type": "string"
     }
   },
-  "description": "`workspaces/session_changes`' result: what one chat's own turns changed, measured from the snapshot taken before its first turn and kept to the paths its turns touched. Mirrors `bridge_core::chat_changes::SessionChanges`.",
   "properties": {
     "additions": {
-      "description": "Line totals across every changed file, including any past the bounded `changes.files` window.",
       "format": "int64",
       "type": "integer"
     },
@@ -163,14 +155,12 @@
       "type": "integer"
     },
     "since": {
-      "description": "When the chat's baseline was taken (RFC 3339).",
       "type": [
         "string",
         "null"
       ]
     },
     "turns": {
-      "description": "Turns recorded for the chat.",
       "format": "uint",
       "minimum": 0.0,
       "type": "integer"

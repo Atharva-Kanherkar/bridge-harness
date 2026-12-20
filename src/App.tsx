@@ -138,8 +138,6 @@ import { DOCK_PANES, DOCK_SHEET_THRESHOLD, useDockLayout } from "./dockLayout";
 import { SessionRecallSearch } from "./components/SessionRecallSearch";
 import { AppTitleBar } from "./components/AppTitleBar";
 import { WindowHistoryChevrons, WindowHomeButton, WindowPanelButton } from "./components/WindowNavButtons";
-// The connector Inbox pane is unmounted until it works end to end. The code
-// stays; flip this to bring the tab and its toasts back.
 const INBOX_PANE_ENABLED = false;
 const AgentFleet = lazy(() => import("./components/AgentFleet").then(module => ({ default: module.AgentFleet })));
 const TrailsScreen = lazy(() => import("./components/TrailsScreen").then(module => ({ default: module.TrailsScreen })));
@@ -249,26 +247,16 @@ import { Skeleton, SkeletonPanel, SkeletonRegion, SkeletonRows } from "@/compone
 import type { NoteChatRequest, NotesCopilotHost } from "./components/NotesScreen";
 import { useLatest } from "./useLatest";
 import { plainFolderId, usePlainFolderWatch } from "./usePlainFolderWatch";
-/** Longest rest between two state reads triggered by `state-changed`. Ten
- *  running chats send one on every turn start and usage update, and slow
- *  reads used to run end to end for as long as the chats did. */
 const STATE_RELOAD_MAX_PAUSE_MS = 750;
-/** Views drawn by SettingsScreen, which replaces the sidebar while open. */
 const SETTINGS_VIEWS: ReadonlySet<AppView> = new Set<AppView>(["settings", "archives", "briefing-settings"]);
-/** Any full-screen view other than a chat: every app, the Work board, a
- *  personal app, and the grid of chats. Settings pages are checked first. */
 function isAppView(view: AppView, paradigm: "single" | "grid"): boolean {
   return view !== "workspace" || paradigm === "grid";
 }
-/** Below this the sidebar is a drawer (`sm` in BridgeSidebar). */
 const isDrawerWidth = () => typeof window.matchMedia === "function" && window.matchMedia("(width < 40rem)").matches;
 const SettingsScreen = lazy(() => import("./components/SettingsScreen").then(module => ({ default: module.SettingsScreen })));
 const WorkView = lazy(() => import("./components/WorkView").then(module => ({ default: module.WorkView })));
 const TerminalPane = lazy(() => import("./components/TerminalPane").then(module => ({ default: module.TerminalPane })));
 const CodePanel = lazy(() => import("./components/CodePanel").then(module => ({ default: module.CodePanel })));
-// Lazy for the same reason as CodePanel: CodeMirror is a large dependency, and
-// a static import here would drag it into the startup bundle for everyone,
-// including sessions that never open a diff.
 
 type HarnessShortcutOpenResult =
   | { kind: "notShortcut" }
@@ -286,19 +274,13 @@ function harnessShortcutError(result: Exclude<HarnessShortcutOpenResult, { kind:
 const emptyState: BridgeState = { projects: [], workspaces: [], sessions: [], events: [] };
 const liveStatuses: SessionStatus[] = ["working", "waiting", "ready"];
 
-// A new chat remains an unstarted draft. Only explicit overrides live here;
-// inherited values are resolved by the host for the selected workspace.
 type NewChatDraft = {
   overrides?: ChatDefaults;
   workspaceId: string | null;
   carryFromSessionId?: string;
-  /** Start the chat on a trail, carrying these brief items first. */
   trailCarry?: { trailId: string; items: string[] };
-  /** The first tool choice. It commits with the create of the chat, or the create fails. */
   toolSelection?: ChatToolSelection | null;
-  /** Whether the new chat starts in Auto mode (plan-approval gate before unattended execution). */
   autoMode?: boolean;
-  /** A temporary direct chat outside any project: Bridge erases it when it ends. */
   incognito?: boolean;
 };
 
@@ -319,8 +301,6 @@ export function App() {
 }
 
 function AppContent() {
-  // One watcher for the whole app, started before any early return below so the
-  // startup screens see a lost or refused connection too.
   useEffect(() => watchDaemonConnection(), []);
   const modal = useUiStore(state => state.modal);
   const openModal = useUiStore(state => state.openModal);
@@ -334,9 +314,7 @@ function AppContent() {
   const [agentEvents, setAgentEvents] = useState<AgentEvent[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string>();
   const [view, setView] = useState<AppView>("workspace");
-  // The terminal the sidebar or Archived chats asked Agent Fleet to show.
   const [fleetFocus, setFleetFocus] = useState<FleetFocus | null>(null);
-  // The personal app on screen in the `personal-app` view.
   const [personalAppId, setPersonalAppId] = useState<string | null>(null);
   const loginSessionRef = useRef<{ id: string; harness: string; account?: string | null } | undefined>();
   loginSessionRef.current = state.sessions.find(item => item.id === selectedSessionId);
@@ -350,70 +328,37 @@ function AppContent() {
     catch { return false; }
   });
   useEffect(() => {
-    try { localStorage.setItem("bridge.sidebar.collapsed", sidebarCollapsed ? "1" : "0"); } catch { /* storage unavailable */ }
+    try { localStorage.setItem("bridge.sidebar.collapsed", sidebarCollapsed ? "1" : "0"); } catch { }
   }, [sidebarCollapsed]);
-  // Mission Control opens full screen like every app, but its board takes chats
-  // dragged from the sidebar. Its own state, so a look at the list there never
-  // changes whether chats show their sidebar.
   const [missionSidebarOpen, setMissionSidebarOpen] = useState(false);
   const [workBriefingError, setWorkBriefingError] = useState<string>();
   const [navOpen, setNavOpen] = useState(false);
-  // `/find` hands its query to the sidebar search; the nonce repeats a
-  // request for the same words.
   const [sidebarSearch, setSidebarSearch] = useState<ChatSearchRequest>();
-  // An archived chat chosen from the sidebar search, and the way back to
-  // that search. Memory only: leaving Settings another way, or another
-  // account's data, drops it.
   const [searchReturn, setSearchReturn] = useState<{ chat: ArchivedReadTarget; snapshot: ChatSearchSnapshot; place: AppPlace }>();
   const inSettings = SETTINGS_VIEWS.has(view);
   useResetOnChange([inSettings], () => { if (!inSettings) setSearchReturn(undefined); });
   useResetOnChange([health?.database], () => setSearchReturn(undefined));
-  // Two ways to look at the workspace: the classic single-session view, or the
-  // Agent Fleet grid where every live agent is its own window at once.
   const [paradigm, setParadigm] = useState<"single" | "grid">("single");
   const [dockSectionWidth, setDockSectionWidth] = useState(1280);
-  // Fullscreen only squares the native frame. The sidebar and canvas keep the
-  // same side-by-side geometry as windowed mode; native fullscreen and zoom
-  // arrive as `data-flush-window` from the shell.
   const [fullscreen, setFullscreen] = useState(false);
   const [flushWindow, setFlushWindow] = useState(isFlushWindowDocument);
-  /// The worker whose full activity feed is open over the chat. Owned here, not
-  /// in the conversation, because the overlay covers the whole session pane and
-  /// has to survive the transcript re-rendering underneath it.
-  // Tabs mount on first visit and then stay mounted. Unmounting the Changes
-  // and Code panels on every tab switch would throw away open files, expanded
-  // diffs, and — now that both tabs can edit — unsaved text.
-  // A too-long "Remember this" lands here so the dialog opens pre-filled for
-  // trimming; it is never saved on the user's behalf.
   const [memoryDraft, setMemoryDraft] = useState<string | null>(null);
-  // Bumped by `toggle-notes-list` while Notes is open.
   const noticeHost = useNoticeHost();
   const [notesListToggle, setNotesListToggle] = useState(0);
-  // ⌘B inside Agent Fleet folds its session history, not the hidden sidebar.
   const [fleetHistoryToggle, setFleetHistoryToggle] = useState(0);
-  // Bumped by `capture-note`: Notes opens with its capture box focused.
   const [noteCaptureRequest, setNoteCaptureRequest] = useState(0);
-  // A `bridge://p/<id>` link clicked anywhere: Notes opens on that page.
   const [noteOpenRequest, setNoteOpenRequest] = useState<{ id: string; nonce: number } | undefined>();
   const [artifactOpenRequest, setArtifactOpenRequest] = useState<{ url: string; nonce: number } | undefined>();
-  // Notes acts on a link's request once; a later visit to Notes must not replay it.
   const consumeNoteOpenRequest = useCallback(() => setNoteOpenRequest(undefined), []);
   const consumeArtifactOpenRequest = useCallback(() => setArtifactOpenRequest(undefined), []);
-  // A `bridge://insights/<org>?scope=` link clicked anywhere: Usage opens on
-  // the Organization insights panel with that scope chosen. Never a run.
   const [insightRequest, setInsightRequest] = useState<import("./components/OrgInsights").InsightRequest | undefined>();
-  // Acted on once: a later visit to Usage opens where it always does.
   useEffect(() => { if (view !== "usage") setInsightRequest(undefined); }, [view]);
   const [notesChatDefault, setNotesChatDefault] = useState<string | null>(null);
-  // Each harness's saved defaults (Settings, Coding agents), for chats started
-  // on a harness other than the composer's.
   const [harnessConfigs, setHarnessConfigs] = useState<HarnessConfig[]>([]);
   const [packetAudit, setPacketAudit] = useState<import("./types").MemoryPacketAudit | null>(null);
   const [pendingWorkspaceId, setPendingWorkspaceId] = useState<string>();
   const worktreeBySessionRef = useRef(new Map<string, boolean>());
   const [composer, setComposerValue] = useState("");
-  // Keep a revision even for an edit-away-and-back in one React batch. Async
-  // dictation must observe mutations immediately, not only after a render.
   const composerDraftRef = useRef({ text: "", revision: 0 });
   const setComposer = useCallback((change: string | ((current: string) => string)) => {
     const current = composerDraftRef.current;
@@ -439,7 +384,6 @@ function AppContent() {
   const [agentShortcutDismissed, setAgentShortcutDismissed] = useState(false);
   const [configuredAgents, setConfiguredAgents] = useState<AgentDefinition[]>([]);
   const [agentShortcutTargets, setAgentShortcutTargets] = useState<AgentDefinition[]>([]);
-  // Extra Claude Code and Codex sign-ins, offered as their own picker groups.
   const [providerAccounts, setProviderAccounts] = useState<AccountChoice[]>([]);
   const [busy, setBusy] = useState(false);
   const [terminalActivity, setTerminalActivity] = useState<TerminalActivity>();
@@ -448,10 +392,6 @@ function AppContent() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [highlightEntryId, setHighlightEntryId] = useState<string | null>(null);
   const [error, setError] = useState<string>();
-  // Screen Time: report the minutes this window is in front and in use. The
-  // minutes stay in the local database; the Time tab under Usage reads them.
-  // Each minute also names the chat open then, so the tab can split your
-  // time by project.
   const presenceChatRef = useRef<string | null>(null);
   useEffect(() => startPresenceTracking(presence => bridgeApi.recordPresence(presence), window, () => presenceChatRef.current), []);
 
@@ -461,22 +401,11 @@ function AppContent() {
   const [forkBusy, setForkBusy] = useState(false);
   const [forkError, setForkError] = useState<string | null>(null);
   const [loadedForest, setForest] = useState<SessionForestSnapshot>();
-  // Completion blocks while a child's changes live only in its own worktree, so
-  // the user must be able to see and resolve that here — otherwise the session
-  // waits forever with no visible cause.
   const [pendingAdoptions, setPendingAdoptions] = useState<WorkerRepositoryBinding[]>([]);
   const [pending, setPending] = useState<{ key: string; sessionId: string; text: string; after?: number; delivery?: "steered" | "queued"; attachments: string[] }[]>([]);
-  // Image attachments pasted into the composer, waiting to ride the next send.
-  // Cleared on success, restored on failure — a refused send must not eat the
-  // user's clipboard work.
   const [loginTarget, setLoginTarget] = useState<SignInTarget | null>(null);
-  // What to resend once sign-in succeeds. A failed send knows its exact
-  // payload. A failed turn's prompt is read from the transcript at retry time,
-  // when the forest has caught up with it.
   const [loginRetry, setLoginRetry] = useState<SignInRetry | null>(null);
   const [agentOnboardingComplete, setAgentOnboardingComplete] = useState(readAgentOnboardingComplete);
-  // The first-run guide opens only when the setup wizard finishes here, so
-  // someone who already had Bridge data never sees it.
   const [firstRunMark, setFirstRunMark] = useState<FirstRunMark | null>(readFirstRun);
   const finishAgentOnboarding = useCallback((setup?: ModelSetupState) => {
     writeAgentOnboardingComplete();
@@ -485,24 +414,12 @@ function AppContent() {
     if (setup) acceptModelSetup(setup);
   }, [acceptModelSetup]);
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
-  // The earlier agent reply the next message answers. Part of the chat's
-  // draft, so it waits with that chat's words when another chat is opened.
   const [replyTo, setReplyTo] = useState<ReplyTarget | undefined>();
-  // Draft context belongs to its task. It is intentionally not persisted: a
-  // reloaded page must be selected again instead of reusing stale DOM evidence.
   const [browserSelections, setBrowserSelections] = useState<BrowserSelectionContext[]>([]);
   const browserSelectionsRef = useRef(browserSelections);
   browserSelectionsRef.current = browserSelections;
   const selectedSessionIdRef = useRef(selectedSessionId);
   selectedSessionIdRef.current = selectedSessionId;
-  // Drafts belong to their chat. The composer's state is the draft of the chat
-  // that owns it (`draftOwnerRef`); every other chat's draft waits in `drafts`
-  // until that chat is opened again. One composer shared by every chat used to
-  // carry half-written text and pasted images into whichever chat was opened
-  // next, and Enter sent them there.
-  //
-  // A layout effect, so the swap lands before paint: the chat never shows
-  // another chat's draft, even for a frame.
   const drafts = useRef(new ComposerDrafts()).current;
   const draftOwnerRef = useRef(selectedSessionId);
   const liveDraftRef = useRef<ComposerDraft>(EMPTY_DRAFT);
@@ -511,9 +428,6 @@ function AppContent() {
     const previous = draftOwnerRef.current;
     if (previous === selectedSessionId) return;
     draftOwnerRef.current = selectedSessionId;
-    // The text from the ref, not this render: the composer hands App its
-    // keystrokes in a transition, so a chat opened mid-word can render before
-    // the last ones land.
     if (previous) drafts.put(previous, { ...liveDraftRef.current, text: composerDraftRef.current.text });
     const next = selectedSessionId ? drafts.take(selectedSessionId) : EMPTY_DRAFT;
     setComposer(next.text);
@@ -521,14 +435,10 @@ function AppContent() {
     setReplyTo(next.replyTo);
     setComposerSelection(undefined);
     refreshReferences(next.text);
-    // Only a change of chat swaps the draft; `drafts` and `setComposer` never
-    // change identity.
   }, [selectedSessionId, drafts, setComposer]);
-  // A draft is only worth holding while its chat exists.
   useEffect(() => {
     if (stateLoaded && drafts.size) drafts.retain(new Set(state.sessions.map(item => item.id)));
   }, [drafts, state.sessions, stateLoaded]);
-  /** Give a chat its draft, wherever that draft lives right now. */
   const seedDraft = (sessionId: string, text: string) => {
     if (draftOwnerRef.current === sessionId) {
       setComposer(text);
@@ -539,9 +449,7 @@ function AppContent() {
       drafts.put(sessionId, { text, attachments: [] });
     }
   };
-  /** For stable callbacks that seed a draft after an await. */
   const seedDraftRef = useLatest(seedDraft);
-  /** Take what a send used out of the chat's draft, keeping anything added since. */
   const consumeDraft = (sessionId: string | undefined, sent: ComposerDraft) => {
     if (draftOwnerRef.current === sessionId) {
       setComposer(current => withoutSentText(current, sent.text));
@@ -551,7 +459,6 @@ function AppContent() {
       drafts.put(sessionId, withoutSent(drafts.peek(sessionId), sent));
     }
   };
-  /** Hand a failed send back to the chat it came from, ahead of anything typed since. */
   const restoreFailedSend = (sessionId: string | undefined, failed: ComposerDraft) => {
     if (draftOwnerRef.current === sessionId) {
       setComposer(current => mergeFailedText(current, failed.text));
@@ -571,24 +478,15 @@ function AppContent() {
   const invalidateBrowserSelection = useCallback((sessionId: string, tabId: string, navigationId?: number) => {
     setBrowserSelections(current => current.filter(item => item.sessionId !== sessionId || item.tabId !== tabId || (navigationId !== undefined && item.navigationId === navigationId)));
   }, []);
-  /** A model switch in flight, so the conversation can narrate it honestly. */
   const [modelSwitch, setModelSwitch] = useState<{ sessionId: string; harness: string; label: string } | null>(null);
-  /** Exact source/aside ownership and lifecycle - see `openHarnessShortcut`. */
   const [asideLifecycle, setAsideLifecycle] = useState<AsideLifecycle>();
-  // The rail opens blank; earlier storage chats stay one click away in Recent.
   const [storageChatId, setStorageChatId] = useState<string | null>(null);
   const [storageChatHistory, setStorageChatHistory] = useState(readStorageChatHistory);
   const [storageChatStarting, setStorageChatStarting] = useState(false);
   const [notesChatId, setNotesChatId] = useState(readNotesChatId);
   const [notesChatStarting, setNotesChatStarting] = useState(false);
   const [askOriginChat, setAskOriginChat] = useState(readAskOriginChat);
-  // The composer's inline typeahead. Loaded once and kept fresh by Settings'
-  // own save path (`onSuggestionSettingsChange`) — off by default, so no
-  // request fires until the user opts in.
   const [suggestionSettings, setSuggestionSettings] = useState<SuggestionSettingsSnapshot>();
-  // Reference chips: `brio_…` aliases and `@session:` mentions in the draft are
-  // resolved before send and shown as chips above the composer. An unresolved
-  // token stays plain text — the chip is never a broken promise.
   const refreshReferences = (text: string) => {
     const tokens = findReferences(text);
     const missing = tokens.filter(token => !resolvedReferences.current.has(token));
@@ -601,18 +499,13 @@ function AppContent() {
         missing.forEach((token, index) => resolvedReferences.current.set(token, results[index]));
         setReferenceChips(tokens.map(token => ({ token, alias: referenceAlias(token), resolved: resolvedReferences.current.get(token)! })));
       })
-      .catch(() => { /* a failed resolve leaves the token as literal text */ });
+      .catch(() => { });
   };
-  // Chips are a preview, not an action: the backend attaches the referenced
-  // chat's history to the turn on send. The only thing to do here is remove
-  // the token again.
   const removeReference = (chip: ReferenceChipModel) => {
     resolvedReferences.current.delete(chip.token);
     setReferenceChips(current => current.filter(candidate => candidate.token !== chip.token));
     setComposer(current => removeReferenceToken(current, chip.token));
   };
-  // Sidebar "Mention in current chat": drop the alias into the draft and
-  // resolve it right away so the chip appears before the person types more.
   const mentionChat = (chat: Session) => {
     setComposer(current => {
       const next = insertMention(current, chat.id);
@@ -620,14 +513,9 @@ function AppContent() {
       return next;
     });
   };
-  // Workflow runs, app-wide: the sidebar count, Mission Control's strip, and a
-  // native notification once per run and status (see workflows/notify.ts).
   const [workflowRuns, setWorkflowRuns] = useState<WorkflowRun[]>([]);
   const [workflowNames, setWorkflowNames] = useState<Map<string, string>>(() => new Map());
   const [focusWorkflowRun, setFocusWorkflowRun] = useState<{ workflowId: string; runId: string } | null>(null);
-  // A review row in the sidebar's Active group names the job the Reviews
-  // screen opens on. The screen clears it once taken, so a later visit to
-  // Reviews opens on the overview.
   const [reviewFocus, setReviewFocus] = useState<string>();
   const clearReviewFocus = useCallback(() => setReviewFocus(undefined), []);
   const activeReviews = useActiveReviews();
@@ -645,7 +533,6 @@ function AppContent() {
         setWorkflowNames(new Map(list.workflows.map(workflow => [workflow.id, workflow.name])));
         setWorkflowRuns(recent.runs);
       } catch {
-        // Workflows are optional: an older daemon without them leaves the count at zero.
       }
     };
     void refresh();
@@ -658,7 +545,6 @@ function AppContent() {
         : Promise.resolve(false);
       void wantsSuccess.then(onSuccess => {
         const notice = workflowNotification(run, name, onSuccess, notifiedWorkflowRuns.current);
-        // No session: a run's chat is hidden, so a notification only raises Bridge.
         if (notice) void notifyAttention(notice.title, notice.body);
       });
     }).then(stop => disposed ? stop() : stops.push(stop));
@@ -669,8 +555,6 @@ function AppContent() {
     setView("workflows");
   }, []);
 
-  // Sidebar "Save as workflow…": draft from the chat (no model call) and open
-  // the Workflows page with the editor prefilled. Nothing is saved yet.
   const [workflowDraft, setWorkflowDraft] = useState<WorkflowDraft | null>(null);
   const clearWorkflowDraft = useCallback(() => setWorkflowDraft(null), []);
   const saveChatAsWorkflow = async (chat: Session) => {
@@ -683,8 +567,6 @@ function AppContent() {
     }
   };
 
-  // Sidebar "Fork chat…": the dialog needs an entry to fork at, so resolve the
-  // chat's head first. A chat with no messages has nothing to fork.
   const forkChatFromSidebar = async (chat: Session) => {
     try {
       const resolved = await bridgeApi.resolveReference(chat.id);
@@ -698,49 +580,30 @@ function AppContent() {
     }
   };
 
-  // Shown once per fallback episode, not on every debounce firing while the
-  // configured model stays in cooldown.
   const [fallbackNotice, setFallbackNotice] = useState<string>();
   const [agentDispatchNotice, setAgentDispatchNotice] = useState<string>();
   const [archiveNotice, setArchiveNotice] = useState<{ title?: string; message: string; retained: boolean }>();
   const archivingChatIds = useRef(new Set<string>());
   const fallbackNoticeShownRef = useRef(false);
   const [usageByProvider, setUsageByProvider] = useState<Partial<Record<UsageProvider, UsageSnapshot>>>({});
-  // These handlers must be initialized before the startup effects subscribe.
-  // The first render returns the loading shell, so handlers declared below
-  // that return leave the tray listener with an uninitialized closure forever.
   const refreshMeter = useCallback(() => {
     Promise.all([bridgeApi.refreshMeter(), bridgeApi.refreshUsageOverview()])
       .catch(value => setError(errorMessage(value)));
   }, []);
-  // The meter lives in the menu bar, in its own window. Opening it from the
-  // Usage screen opens that same panel rather than a second, in-app copy —
-  // one meter, one surface, wherever you ask for it from.
   const openMeter = useCallback(() => {
     void bridgeApi.openMeterPanel().catch(value => setError(errorMessage(value)));
     refreshMeter();
   }, [refreshMeter]);
   const startedRef = useRef<Set<string>>(new Set());
-  // The first message of a just-created chat, tagged with its target session id so
-  // the delivery effect can only ever hand it to that chat — never to a session that
-  // became active while the create awaited (#350).
   const pendingWelcomeMessageRef = useRef<{ sessionId: string; text: string; attachments: ComposerAttachment[] } | null>(null);
   const forestKeyRef = useRef("");
-  // One entry per session, so switching back to a chat that already loaded its
-  // forest shows it immediately instead of flashing to empty while the poll
-  // refetches. Never read across sessions.
   const forestCacheRef = useRef(new ForestCache());
-  // Pointing at a chat in the sidebar reads its newest page into the cache, so
-  // the click that usually follows paints from memory. One read per chat at a
-  // time; never over anything already cached, and never for the open chat.
   const prefetchingRef = useRef(new Set<string>());
   const prefetchSession = useCallback((sessionId: string) => {
     if (sessionId === selectedSessionIdRef.current || forestCacheRef.current.has(sessionId) || prefetchingRef.current.has(sessionId)) return;
     prefetchingRef.current.add(sessionId);
     void (async () => {
       try {
-        // The digest first, so a page that turns out complete can be trusted
-        // under it, the same order the open path uses.
         const digest = await bridgeApi.sessionForestDigest(sessionId).catch(() => undefined);
         const page = await bridgeApi.sessionForest(sessionId, { limit: FIRST_PAGE_ENTRIES }).catch(() => undefined);
         if (!page || forestCacheRef.current.has(sessionId) || sessionId === selectedSessionIdRef.current) return;
@@ -751,8 +614,6 @@ function AppContent() {
       }
     })();
   }, []);
-  // Durable frames the live channel dropped, put back from each session's
-  // cursor. The forest poll alone was too slow to be the only recovery.
   const [liveReplay] = useState(() => createLiveReplay({
     replay: (sessionId, afterSequence, limit) => bridgeApi.replaySessionEvents(sessionId, afterSequence, limit),
     deliver: events => startTransition(() => setAgentEvents(current => appendAgentEventBatch(current, events))),
@@ -766,9 +627,6 @@ function AppContent() {
     const [nextState, config] = await Promise.all([bridgeApi.state(), bridgeApi.configState()]);
     setState(nextState);
     setStateLoaded(true);
-    // Re-read with the state it was published alongside: `save_permission_policy`
-    // publishes StateChanged precisely so the badge repaints, and another window
-    // flipping the switch has to reach this one too.
     setPermissionPolicy(config.permissionPolicy);
     setAgentShortcutTargets(config.agents);
     const enabledHarnesses = new Set(config.harnesses.filter(harness => harness.enabled).map(harness => harness.id));
@@ -776,8 +634,6 @@ function AppContent() {
     setProviderAccounts(accountChoices(config.harnesses));
     setHarnessConfigs(config.harnesses);
   }, { maxPauseMs: STATE_RELOAD_MAX_PAUSE_MS }), []);
-  // The first reload can fail because a browser tab's daemon was not up yet.
-  // When it attaches, load again and drop an error that only said so.
   useEffect(() => bridgeApi.onBackendAttached(() => {
     void reload()
       .then(() => setError(current => isTransportError(current) ? undefined : current))
@@ -799,32 +655,21 @@ function AppContent() {
       if (!active) { fn(); return; }
       offState = fn;
     });
-    // The provider-login flow runs as an ordinary PTY under the "provider-login"
-    // pseudo-workspace; when the vendor process exits, re-read health so a
-    // completed sign-in populates the widget without a restart.
     void bridgeApi.onTerminalExited(exit => {
       if (active && exit.sessionId === "provider-login") reloadHealth();
     }).then(fn => {
       if (!active) { fn(); return; }
       offProviderLogin = fn;
     });
-    // Adapter availability can change after startup (OpenCode catalog discovery
-    // runs in the background) — re-read health when the backend says so.
     void bridgeApi.onAdaptersChanged(reloadHealth).then(fn => {
       if (!active) { fn(); return; }
       offAdapters = fn;
-      // Fetch only after the listener is installed: discovery can complete
-      // during startup, and Tauri events are not buffered for the webview.
       reloadHealth();
     }).catch(value => {
       if (!active) return;
       setError(errorMessage(value));
       reloadHealth();
     });
-    // Streamed frames draw in a transition. Every chat's frames re-render the
-    // app, and with a long chat or several streaming at once that work filled
-    // the main thread: a keystroke waited behind it. A transition renders in
-    // slices and gives way to the keystroke, then carries on.
     const display = createDisplayScheduler(batch => {
       startTransition(() => setAgentEvents(current => appendAgentEventBatch(current, batch)));
     }, {
@@ -850,8 +695,6 @@ function AppContent() {
       offAgent = fn;
     });
     void bridgeApi.onStreamLagged(() => {
-      // Frames were dropped: refill them now, and make the next forest poll
-      // refetch instead of trusting a digest it may already have seen.
       forestKeyRef.current = "";
       liveReplay.lagged();
     }).then(fn => {
@@ -860,13 +703,8 @@ function AppContent() {
     });
     void bridgeApi.onAccountUsage(payload => {
       if (!active) return;
-      // Codex quota comes from the versioned shared overview. A legacy
-      // rollout tick must not overwrite it with an inferred fresh zero.
       if (payload.provider === "codex") return;
       const snapshot = extractUsageSnapshot({ rateLimits: payload.rateLimits });
-      // An unreadable frame means the provider has no current limits — its
-      // last window reset with nothing running, say. Dropping the snapshot
-      // keeps error explanations from using a limit that has expired.
       if (!snapshot) {
         setUsageByProvider(current => {
           if (!(payload.provider in current)) return current;
@@ -881,13 +719,7 @@ function AppContent() {
       if (!active) { fn(); return; }
       offUsage = fn;
     });
-    // Native tray (menu-bar meter companion): left-click opens the meter
-    // popover, the tray menu's refresh triggers a shared usage refresh. Both
-    // route through the same handler as the Usage screen refresh.
     let offMeter: (() => void) | undefined;
-    // The tray opens the panel itself, natively — the app is not involved in
-    // showing the meter, which is what stops a menu-bar click raising the
-    // window. All the app does is service the refresh the tray asks for.
     void bridgeApi.onMeterTray(action => {
       if (active && action === "refresh") refreshMeter();
     }).then(fn => { if (!active) { fn(); return; } offMeter = fn; });
@@ -897,7 +729,6 @@ function AppContent() {
       display.dispose();
     };
   }, [invalidateHealth, liveReplay, openMeter, refreshMeter, reload]);
-  // A browser notification clicked (web client): open the chat it was about.
   useEffect(() => {
     const open = (event: Event) => {
       const sessionId = (event as CustomEvent<{ sessionId?: unknown }>).detail?.sessionId;
@@ -906,9 +737,7 @@ function AppContent() {
     window.addEventListener(WEB_NOTIFICATION_OPEN, open);
     return () => window.removeEventListener(WEB_NOTIFICATION_OPEN, open);
   }, []);
-  // A notification button clicked: resolve through the in-app card's path.
   useEffect(() => {
-    // Linux (notify-rust) and macOS (Notification Center) both report clicks.
     if (!("__TAURI_INTERNALS__" in window)) return;
     let unlisten: (() => void) | undefined;
     let cancelled = false;
@@ -929,13 +758,6 @@ function AppContent() {
     });
     return () => { cancelled = true; unlisten?.(); };
   }, [reload]);
-  // Attention notifications come from the core ledger: core decides what a
-  // person should know about (a worker finishing is its orchestrator's
-  // business; a worker asking for approval is the person's), and the feed
-  // hands over each new row once. `decide` turns it into a toast, an OS
-  // banner, or nothing: nothing for the chat on screen in a focused window,
-  // and a banner only while Bridge is in the background. On Linux the row's
-  // approval id lets the banner answer it in place.
   const [attentionToasts, setAttentionToasts] = useState<AttentionToast[]>([]);
   const attentionSessionsRef = useRef<Session[]>(state.sessions);
   attentionSessionsRef.current = state.sessions;
@@ -956,51 +778,27 @@ function AppContent() {
       durationMs: decision.durationMs,
       ...(item.kind === "escalation" ? { actionLabel: "Deliver now" } : {}),
     };
-    // Newest per chat wins, like the ledger itself.
     if (decision.toast) setAttentionToasts(current => [...current.filter(existing => existing.sessionId !== sessionId), toast].slice(-TOAST_QUEUE_MAX));
     if (decision.banner) void notifyAttention(copy.headline, copy.detail, { sessionId, approvalEventId: item.approvalEventId ?? null });
     if (decision.sound) playAttentionSound(item.kind, item.severity);
   }, []);
   useAttentionFeed(showAttention);
-  // Opening a chat is seeing it, on every client. Keyed on the view too: the
-  // selection survives a trip to Memory or Settings, and coming back to the
-  // chat is seeing what landed meanwhile. `openSession` also stamps directly,
-  // for an open that changes neither.
   useEffect(() => {
     if (selectedSessionId && view === "workspace") void bridgeApi.markAttentionSeen(selectedSessionId).catch(() => undefined);
   }, [selectedSessionId, view]);
-  // Everything a human may meet. Filtered once, here, because the rail, Agent Fleet
-  // and default selection disagreeing about what exists is how a briefing run ends up
-  // on a grid nobody can focus.
   const visibleSessions = useMemo(() => state.sessions.filter(s => !isHiddenSession(s)), [state.sessions]);
-  // What is still unread: the sidebar dots and the dock badge. Keyed on the
-  // visible session ids too, because archiving a chat changes the count without
-  // moving the ledger, while background runs must not re-trigger unread polls.
   const sessionIdsKey = useMemo(() => visibleSessions.map(item => item.id).sort().join(","), [visibleSessions]);
   const unread = useUnreadSummary(sessionIdsKey);
-  // Keyed on needsYou too: the native menu bar wakes on this event and words
-  // its row from it, so a finished chat that starts waiting at the same total
-  // must still be sent. The Dock just sets the same count again.
   useEffect(() => { void bridgeApi.setUnreadBadge(unread.total).catch(() => undefined); }, [unread.total, unread.needsYou]);
-  // A chat on screen in a focused window never stays unread: a turn that
-  // ends while you watch, or one that ended while Bridge was in the
-  // background, is seen once you are looking at it. On screen is the chat
-  // open in the single view, or every tile on Mission Control's stage: a tile
-  // shows the conversation and takes replies, so reading it there is reading
-  // the chat.
   const windowFocused = useWindowFocused();
   const [missionStage, setMissionStage] = useState<string[]>([]);
   const onScreenKey = view === "workspace" && paradigm !== "grid" ? selectedSessionId ?? "" : missionStage.join(",");
   const onScreenIds = useMemo(() => onScreenKey ? onScreenKey.split(",") : [], [onScreenKey]);
-  // Mark as unread on a chat you are looking at holds it unread until it
-  // leaves the screen; otherwise the stamp below would undo the click at once.
   const heldUnreadRef = useRef<ReadonlySet<string>>(new Set());
   useEffect(() => {
     const held = [...heldUnreadRef.current].filter(id => onScreenIds.includes(id));
     if (held.length !== heldUnreadRef.current.size) heldUnreadRef.current = new Set(held);
   }, [onScreenIds]);
-  // Core names one client to post OS banners, so a second client on the same
-  // daemon does not raise a second banner for the same event.
   const bannerOwner = useBannerOwner(windowFocused);
   presenceRef.current = { focused: windowFocused, onScreen: new Set(onScreenIds), bannerOwner };
   useEffect(() => {
@@ -1009,9 +807,6 @@ function AppContent() {
       if (unread.bySession[id] && !heldUnreadRef.current.has(id)) void bridgeApi.markAttentionSeen(id).catch(() => undefined);
     }
   }, [windowFocused, onScreenIds, unread]);
-  // The row menu's Mark as read clears the chat's dot, so it stamps every
-  // unread session in the chat's tree: a worker's request or post rolls up to
-  // the chat, and opening the chat alone does not stamp it.
   const markChatRead = useCallback((chatId: string) => {
     heldUnreadRef.current = new Set([...heldUnreadRef.current].filter(id => id !== chatId));
     const parentOf = new Map(state.sessions.map(item => [item.id, item.parentSessionId]));
@@ -1029,7 +824,6 @@ function AppContent() {
     const tree = Object.keys(unread.bySession).filter(id => rootOf(id) === chatId);
     for (const id of new Set([chatId, ...tree])) void bridgeApi.markAttentionSeen(id).catch(() => undefined);
   }, [state.sessions, unread.bySession]);
-  // A refused arrange already puts core's layout back on screen.
   const arrangeSidebarChats = useCallback((params: ArrangeChatsParams) => {
     void arrangeChats(params).then(result => { if (!result.ok) setError(result.message); });
   }, []);
@@ -1039,17 +833,12 @@ function AppContent() {
   }, [onScreenIds]);
   useThemePreference();
   useEffect(() => { setNavOpen(false); setRecallOpen(false); setHighlightEntryId(null); }, [view, selectedSessionId]);
-  // Navigating away from an unstarted draft discards it silently — nothing was
-  // created, so there is nothing to clean up (#350). A draft only lives on the
-  // single-chat empty surface (workspace view, no session selected).
   useEffect(() => {
     if (selectedSessionId || view !== "workspace" || paradigm !== "single") setNewChatDraft(null);
   }, [selectedSessionId, view, paradigm]);
   useEffect(() => {
     if (view !== "memory") setMemoryDraft(null);
   }, [view]);
-  // Read each time Notes opens, so a default changed in Settings is the one
-  // the pickers start from.
   useEffect(() => {
     if (view !== "notes") return;
     let current = true;
@@ -1059,13 +848,7 @@ function AppContent() {
     return () => { current = false; };
   }, [view]);
 
-  // Re-applies the remembered zoom level and answers pinch gestures. The chords
-  // are in the command table below; the wheel listener is ours because turning
-  // off `zoomHotkeysEnabled` also removes the polyfill's own, and losing pinch
-  // to fix a pinch that overshoots would be a poor trade.
   useEffect(() => installZoom(), []);
-  // Theme, skin and transcript display follow the core's record, so a chat
-  // (settings_change) or another window can change them while this one is open.
   useEffect(() => startAppPreferenceSync(bridgeApi), []);
 
   useEffect(() => {
@@ -1101,8 +884,6 @@ function AppContent() {
 
   const canBack = navPlaces.index > 0;
   const canForward = navPlaces.index < navPlaces.stack.length - 1;
-  // Settings' Back row returns to the last place that was not a settings page,
-  // so a hop from Archived chats to Permissions still leaves in one click.
   const leaveSettings = useCallback(() => {
     const place = navPlaces.stack.slice(0, navPlaces.index).reverse().find(entry => !SETTINGS_VIEWS.has(entry.view))
       ?? { view: "workspace" as const, sessionId: selectedSessionId ?? null, paradigm: "single" as const };
@@ -1111,8 +892,6 @@ function AppContent() {
     setParadigm(place.paradigm);
     setView(place.view);
   }, [navPlaces, selectedSessionId]);
-  // An app's Home button returns to the last chat on screen before it, so a
-  // hop from Notes to Usage still lands back in that chat in one click.
   const goHome = useCallback(() => {
     const place = navPlaces.stack.slice(0, navPlaces.index).reverse().find(entry => entry.view === "workspace" && entry.paradigm === "single");
     setSelectedSessionId((place ? place.sessionId : selectedSessionId) ?? undefined);
@@ -1131,9 +910,6 @@ function AppContent() {
   }, [selectedSessionId]);
 
   const adapters = useMemo(() => health?.adapters ?? [], [health?.adapters]);
-  // Logos and names of agents installed from the ACP Registry, for every place
-  // that draws a harness. Read again only when the set of such harnesses
-  // changes (an install or a removal), not on every availability event.
   const registryHarnessIds = useMemo(
     () => adapters.map(adapter => adapter.id).filter(id => !BUILT_IN_HARNESSES.has(id)).sort().join(" "),
     [adapters],
@@ -1146,24 +922,15 @@ function AppContent() {
   }, [registryHarnessIds]);
   const adaptersReady = adapters.some(adapter => adapter.available);
   const topSessions = useMemo(() => visibleSessions.filter(s => s.harness !== "shell" && !s.parentSessionId), [visibleSessions]);
-  // Resolve across every session, not just top-level ones: a worker can be
-  // opened directly (from Agent Fleet or a blocked-approval link) so its own
-  // conversation — and the approval card that lives on it — is reachable.
   const session = state.sessions.find(s => s.id === selectedSessionId && s.harness !== "shell" && !isHiddenSession(s));
   const composerOwnerRef = useRef<string>();
   composerOwnerRef.current = view === "workspace" && paradigm !== "grid" ? session?.id : undefined;
   presenceChatRef.current = view === "workspace" ? session?.id ?? null : null;
-  // Selection changes before the history effect runs. Never paint the prior
-  // chat under the new header, even for that first render.
   const forest = loadedForest?.sessionId === session?.id ? loadedForest : undefined;
   const workspace = session?.workspaceId ? state.workspaces.find(w => w.id === session.workspaceId) : undefined;
-  // The new-thread hero names the project when it can, dotted-underlined.
   const projectName = (workspace?.projectId ? state.projects.find(p => p.id === workspace.projectId)?.name : undefined) ?? workspace?.title ?? undefined;
   const hasRepo = !!workspace?.path;
-  // Where a `!` command runs: the chat's own folder, named by its last part.
   const shellFolder = folderName(session?.cwd ?? workspace?.path);
-  // The workspace a GitHub link could be routed into, if any — the same
-  // condition that decides whether the pane is available at all.
   const githubWorkspaceId = hasRepo ? workspace?.id : undefined;
   const isDirectChat = session?.kind === "direct";
   const importedSource = useMemo(() => {
@@ -1177,8 +944,6 @@ function AppContent() {
     };
   }, [forest?.entries, session?.id, session?.kind]);
   useEffect(() => { setAgentDispatchNotice(undefined); }, [session?.id]);
-  // An imported chat is history: the next message continues it in a new chat,
-  // natively when the tool still has the session. Say which before the send.
   const [importContinuation, setImportContinuation] = useState<{ sessionId: string; plan: ImportContinuation }>();
   useEffect(() => {
     if (session?.kind !== "imported") return;
@@ -1192,19 +957,12 @@ function AppContent() {
   const continuation = session?.kind === "imported" && importContinuation?.sessionId === session.id
     ? continuationNotice(importContinuation.plan, importedSource?.tool) : undefined;
 
-  // The dock is a workspace possession: width, active pane, and expand state
-  // belong to the tree being worked on, so direct chats key by session instead.
   const dockKey = workspace?.id ?? session?.id;
   const [dock, dispatchDock] = useDockLayout(dockKey);
   const dockRef = useRef(dock);
   dockRef.current = dock;
   const dockSheet = dockSectionWidth < DOCK_SHEET_THRESHOLD;
-  // The Overview card stands in for the shut dock beside a wide conversation.
   const [overviewPreferred, setOverviewPreferred] = useOverviewPreference();
-  // A callback ref, so the observer is keyed to the element itself: the
-  // section unmounts and remounts on view and paradigm switches while the
-  // session id stays put, and an effect keyed on the id would keep watching
-  // the detached node — freezing the width and with it the sheet threshold.
   const dockSectionObserver = useRef<ResizeObserver | null>(null);
   const dockSectionRef = useCallback((element: HTMLElement | null) => {
     dockSectionObserver.current?.disconnect();
@@ -1217,8 +975,6 @@ function AppContent() {
     observer.observe(element);
     dockSectionObserver.current = observer;
   }, []);
-  // Counted from the same rows the pane lists, so the tab's number is the
-  // number of agents you will find behind it.
   const dockTaskBadge = useMemo(() => {
     const rows = session ? activeAgentRows(session.id, visibleSessions, forest?.workerRuntimes ?? [], new Set()) : [];
     const tones = rows.map(row => workerStatus(row.session, row.runtime).tone);
@@ -1226,80 +982,49 @@ function AppContent() {
     const attention = tones.includes("waiting");
     return { running, attention };
   }, [session, forest?.workerRuntimes, visibleSessions, terminalActivity?.running]);
-  // Connector inbox state, declared here because the dock descriptor below
-  // reads its unread count. The rest of the glue is further down.
   const [connectorToasts, setConnectorToasts] = useState<ConnectorToast[]>([]);
   const [connectorUnread, setConnectorUnread] = useState(0);
   const [connectorFocus, setConnectorFocus] = useState<string>();
   const connectorAttention = connectorToasts.some(toast => !toast.settled);
-  // The composer ring opens the Context lens over the chat it belongs to.
-  // Switching chats closes it, so a stale chat's windows are never shown.
   const [contextLensFor, setContextLensFor] = useState<string | null>(null);
   useEffect(() => setContextLensFor(null), [selectedSessionId]);
 
-  // The PRs this chat opened (or had attached), kept live after the turn ends.
-  // The shelf above the composer and the Work pane in the dock say how those
-  // PRs and the agent's background work are doing; neither draws in the
-  // transcript.
   const chatPrs = useChatPullRequests(session?.id, workspace?.id);
-  // Commit, push and open-pull-request act on a top-level chat's own checkout.
-  // One gate for the evidence read and the controls, so no chat shows a row
-  // whose evidence was never read.
   const chatGitActions = hasRepo && !session?.parentSessionId && session?.kind !== "worker";
   const { ready: remoteReady, checkout, refresh: refreshRemote, record: recordRemote } = useRemoteBranch(session?.id, workspace?.id, workspace?.branch, chatGitActions);
-  // Every chat's PRs for the chat list. The open chat's own read is fresher
-  // (it refreshes on open and polls), so it wins for that one row.
   const listPrs = useSidebarPullRequests();
   const sidebarPrs = useMemo(
     () => (session?.id && chatPrs.loaded ? { ...listPrs, [session.id]: chatPrs.prs } : listPrs),
     [listPrs, session?.id, chatPrs.loaded, chatPrs.prs],
   );
   const backgroundTaskCount = useBackgroundTaskCount(session?.id);
-  // What this chat's own turns changed, for the Review badge and the dock's
-  // Changes count. The folder's whole uncommitted state is the fallback.
   const chatChanges = useChatChanges(session?.id, hasRepo && !!workspace);
   const review = workspace ? reviewBadge(chatChanges.result, chatChanges.loaded, workspace) : null;
-  // The same count, for the cut-off warning's Review action. Kept stable so
-  // the memoized transcript does not redraw on every poll.
   const reviewScope = review?.scope;
   const reviewFiles = review?.files;
   const cutOffReview = useMemo(() => reviewScope && reviewFiles ? { scope: reviewScope, files: reviewFiles } : undefined, [reviewScope, reviewFiles]);
   const dockPanes: DockPaneDescriptor[] = [
-    // First in the strip, always available: a chat's PRs and background work
-    // need no repository of their own to be listed.
     { id: "work", label: "Work", icon: ListChecks, available: true, badge: (chatPrs.prs.length + backgroundTaskCount) || undefined, alert: chatPrs.prs.some(pr => ["failing", "conflicts"].includes(chatPrStatus(pr).phase)) || undefined },
     { id: "changes", label: "Changes", icon: FileCode2, available: hasRepo && !!workspace, unavailableReason: "Changes needs a repository. This chat has no worktree to diff.", badge: review?.files || undefined },
     { id: "code", label: "Files", icon: FolderTree, available: hasRepo && !!workspace, unavailableReason: "Files needs a repository. This chat has no worktree to read files from." },
     { id: "terminal", label: "Terminal", icon: APP_GLYPHS.terminals, available: hasRepo && !!workspace, unavailableReason: "The terminal needs a repository. This chat has no worktree to run a shell in.", badge: terminalActivity && terminalActivity.running > 1 ? terminalActivity.running : undefined, alert: terminalActivity?.attention || undefined },
-    // One browser: your own pages.
     { id: "browser", label: "Browser", icon: Monitor, available: true },
     { id: "device", label: "Device", icon: Smartphone, available: true },
     { id: "transcript", label: "Transcript", icon: Braces, available: true },
     { id: "tasks", label: "Agents", icon: Activity, available: true, badge: dockTaskBadge.running || undefined, alert: dockTaskBadge.attention || undefined },
     { id: "github", label: "GitHub", icon: APP_GLYPHS.pulls, available: hasRepo && !!workspace, unavailableReason: "GitHub needs a repository. This chat has no worktree with a remote." },
-    // Always available: an inbox is about an account, not a repository, so
-    // gating it on a worktree would hide it exactly where a direct chat is.
     ...(INBOX_PANE_ENABLED ? [{ id: "inbox" as const, label: "Inbox", icon: Inbox, available: true, badge: connectorUnread || undefined, alert: connectorAttention || undefined }] : []),
   ];
-  // The strip shows what this chat uses; the rest waits behind the + menu.
   const [addedDockPanes, addDockPane] = useAddedPanes(session?.id);
   const dockStrip = splitDockPanes(dockPanes, { active: dock.pane, added: addedDockPanes, visited: dock.visited });
-  // A dock persisted on the Inbox would otherwise open onto an empty pane.
   useEffect(() => {
     if (!INBOX_PANE_ENABLED && dock.open && dock.pane === "inbox") dispatchDock({ type: "open-pane", pane: "transcript" });
   }, [dock.open, dock.pane, dispatchDock]);
   const dockExpandedVisible = dock.open && dock.expanded && !fullscreen;
-  // The overview card floats over the conversation, whose scroll runs under it.
   const overviewShown = overviewPreferred && !dock.open && !dockSheet && !fullscreen;
 
-  // Cross-pane intents. Quoting names what a message is about instead of
-  // describing it; revealing hands a file from the diff to the editor. The
-  // nonce distinguishes "open it again" from a re-render.
   const [codeReveal, setCodeReveal] = useState<{ path: string; line?: number; nonce: number }>();
   const revealNonce = useRef(0);
-  // The intent names a path in one worktree; a remounted CodePanel in another
-  // workspace resets its nonce guard and would honour it against the wrong
-  // tree. Changing workspaces retires the request.
   useEffect(() => {
     setCodeReveal(undefined);
   }, [workspace?.id]);
@@ -1310,71 +1035,49 @@ function AppContent() {
     });
     composerRef.current?.focus();
   }
-  // A follow-up a visual proposed: it lands in the composer for the reader to
-  // edit or send. Nothing a view asks for is ever sent on its own.
   const followUpToComposer = useCallback((text: string) => {
     setComposer(current => current.trim() ? `${current.trimEnd()}\n${text}` : text);
     composerRef.current?.focus();
   }, [setComposer]);
-  // Continue a chat Bridge closed mid-turn: a note lands in the composer and
-  // waits for Send. A draft already there is kept; the note joins it below.
   const continueToComposer = useCallback(() => {
     setComposer(current => appendContinuation(current));
     composerRef.current?.focus();
   }, [setComposer]);
-  // Reply on an earlier agent message: the composer answers that message
-  // next. One target per chat, so a second Reply replaces the first. Nothing
-  // is sent until the user presses Send.
   const replyToComposer = useCallback((item: ConversationItem) => {
     const target = replyTargetFor(item);
     if (!target) return;
     setReplyTo(target);
     composerRef.current?.focus();
   }, []);
-  // Text selected in the transcript takes the same one slot as Reply.
   const citeToComposer = useCallback((target: ReplyTarget) => {
     setReplyTo(target);
     composerRef.current?.focus();
   }, []);
-  // Stable for the transcript's memoized rows: a reply card in a user bubble
-  // jumps back to the message it answers through this.
   const revealEntryRef = useRef<(entryId: string) => void>(() => {});
   revealEntryRef.current = revealEntryInConversation;
   const revealConversationEntry = useCallback((entryId: string) => revealEntryRef.current(entryId), []);
   function revealEntryInConversation(entryId: string) {
-    // The conversation sits beside the dock, so reveal scrolls and highlights
-    // rather than navigates — the same jump recall search uses. An expanded
-    // pane steps aside first: scrollIntoView on a hidden column is a no-op.
     if (dockRef.current.expanded) dispatchDock({ type: "toggle-expanded" });
     setHighlightEntryId(entryId);
     requestAnimationFrame(() => {
       document.getElementById(`forest-entry-${entryId}`)?.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
     });
-    // The highlight is a pointer, not a state: it fades once it has done its
-    // job, instead of marking the entry until the next navigation.
     window.setTimeout(() => {
       setHighlightEntryId(current => current === entryId ? null : current);
     }, 3000);
   }
-  // A shell block's Run: the dock shows the terminal and its active shell
-  // takes the command. Stable per workspace so code blocks don't re-render.
   const runWorkspaceId = hasRepo ? workspace?.id : undefined;
   const runInTerminal = useCallback((command: string) => {
     if (!runWorkspaceId) return Promise.reject(new Error("This chat has no terminal."));
     dispatchDock({ type: "open-pane", pane: "terminal" });
     return requestTerminalRun(runWorkspaceId, command);
   }, [runWorkspaceId, dispatchDock]);
-  // A turn's changes card hands off to the Changes pane, where the header's
-  // Review goes too. Stable so a settled turn's card does not redraw.
   const reviewTurnChanges = useCallback(() => dispatchDock({ type: "open-pane", pane: "changes" }), [dispatchDock]);
   function openFileInDock(path: string, line?: number) {
     revealNonce.current += 1;
     setCodeReveal({ path, line, nonce: revealNonce.current });
     dispatchDock({ type: "open-pane", pane: "code" });
   }
-  // An agent is watched in the Agents pane, with its chat open. The dock goes
-  // there on its own when the orchestrator starts one, and from the
-  // transcript's pointer row; closing the dock is how the person says no.
   const [agentFocus, setAgentFocus] = useState<AgentFocus>();
   const agentFocusNonce = useRef(0);
   useEffect(() => {
@@ -1385,24 +1088,16 @@ function AppContent() {
     setAgentFocus({ sessionId, nonce: agentFocusNonce.current });
     dispatchDock({ type: "open-pane", pane: "tasks" });
   }
-  // A fan-out card's opener: the pane on its lineage, not on whichever
-  // agent's chat it last showed.
   const showAgentsInDock = useCallback(() => {
     agentFocusNonce.current += 1;
     setAgentFocus({ sessionId: null, nonce: agentFocusNonce.current });
     dispatchDock({ type: "open-pane", pane: "tasks" });
   }, [dispatchDock]);
 
-  // ── GitHub surface glue ────────────────────────────────────────────────────
-  // Deep links into the GitHub dock pane (CI toasts, GitHub links clicked
-  // anywhere in the app), the CI-finished notification stack, and
-  // jump-to-diff from a review comment.
   const githubIntentNonce = useRef(0);
   const [githubIntent, setGithubIntent] = useState<{ view: GithubLinkView; nonce: number }>();
   const [githubToasts, setGithubToasts] = useState<CiToast[]>([]);
   const [reviewToasts, setReviewToasts] = useState<ReviewToast[]>([]);
-  // A background import ended: say so wherever the person is in Bridge, and
-  // with a system notification when Bridge is in the background.
   const [importToast, setImportToast] = useState<ImportJob | null>(null);
   useEffect(() => {
     let disposed = false;
@@ -1415,12 +1110,9 @@ function AppContent() {
     }).then(unlisten => { if (disposed) unlisten(); else stop = unlisten; });
     return () => { disposed = true; stop?.(); };
   }, []);
-  // Trails: the list feeds the sidebar badge and a chat's trail chip; the
-  // Trails view shows one trail when `trailId` is set.
   const [trailSummaries, setTrailSummaries] = useState<TrailSummary[]>([]);
   const [trailId, setTrailId] = useState<string | null>(null);
   const [trailToasts, setTrailToasts] = useState<TrailToast[]>([]);
-  // A chat (its menu) or a note (its page's menu) on its way onto a trail.
   const [addToTrail, setAddToTrail] = useState<{ member: TrailMemberRef; title: string; workspaceId: string | null } | null>(null);
   const [githubJumpHint, setGithubJumpHint] = useState<string>();
 
@@ -1436,7 +1128,6 @@ function AppContent() {
     openGithubPane({ kind: "pull", number, tab: "conversation" });
   }
 
-  // A shelf click names the PR to open the Work pane on.
   const [workFocus, setWorkFocus] = useState<WorkFocus>();
   const workFocusNonce = useRef(0);
   useEffect(() => setWorkFocus(undefined), [session?.id]);
@@ -1447,11 +1138,6 @@ function AppContent() {
   }, [dispatchDock]);
   const draftPullRequestFix = useCallback((pr: SessionPullRequest) => followUpToComposer(fixPrompt(pr)), [followUpToComposer]);
 
-  // Which repository a workspace is on is read when the link is clicked and
-  // again when the reader confirms the inline destination. The pane resolves
-  // the repository itself, server-side and at call time, from the workspace's
-  // remote — so an identity remembered across either pause could route the
-  // same number into a different repository and expose its write actions.
   const githubWorkspaceIdRef = useRef(githubWorkspaceId);
   githubWorkspaceIdRef.current = githubWorkspaceId;
   const resolveGithubRepository = useCallback(async (id: string): Promise<GithubRepository | null> => {
@@ -1459,31 +1145,17 @@ function AppContent() {
       const status = await bridgeApi.githubStatus(id);
       return status.availability.status === "available" ? status.repository ?? null : null;
     } catch {
-      // No `gh`, signed out, no remote: nothing to route into.
       return null;
     }
   }, []);
 
-  // A GitHub link the pane can render belongs in the pane, not in the OS
-  // browser. Anything else — another repository, a view the pane does not
-  // have, a chat with no worktree — is declined here and leaves the app
-  // exactly as it did before.
-  // A GitHub link the pane could render is a question, not a decision: the
-  // reader is asked where to open it. Only a link with somewhere to go inline
-  // is worth asking about — another repository, a view the pane does not have,
-  // a chat with no worktree — those have one destination, so they take it
-  // silently and leave, exactly as they did before any of this.
   const [githubLinkChoice, setGithubLinkChoice] = useState<{ url: string; link: GithubLink; workspaceId: string }>();
   const routeGithubLink = useCallback(async (url: string): Promise<boolean> => {
     const link = parseGithubLink(url);
     if (!link || !githubWorkspaceId) return false;
     const repository = await resolveGithubRepository(githubWorkspaceId);
-    // Resolving can take a `gh` round-trip, and the reader may have moved on
-    // in the meantime; a pane intent aimed at the workspace they left would
-    // open the wrong repository's PR under the same number.
     if (githubWorkspaceIdRef.current !== githubWorkspaceId) return false;
     if (!githubLinkMatchesRepository(link, repository)) return false;
-    // Taken: the question is now on screen, so nothing may open behind it.
     setGithubLinkChoice({ url, link, workspaceId: githubWorkspaceId });
     return true;
   }, [githubWorkspaceId, resolveGithubRepository]);
@@ -1500,8 +1172,6 @@ function AppContent() {
       githubWorkspaceIdRef.current !== choice.workspaceId
       || !githubLinkMatchesRepository(choice.link, repository)
     ) {
-      // The link no longer has an inline destination. Preserve the click by
-      // taking the same system-browser fallback as a route declined up front.
       await openInSystemBrowser(choice.url);
       return;
     }
@@ -1509,8 +1179,6 @@ function AppContent() {
   }, [githubLinkChoice, openGithubPane, resolveGithubRepository]);
 
   const routeInternalLink = useCallback((url: string): boolean | Promise<boolean> => {
-    // A shared Bridge page opens in Notes: the page itself when this Mac
-    // has it, otherwise the reader.
     if (parseArtifactLink(url)) {
       setView("notes");
       setArtifactOpenRequest(current => ({ url: url.trim(), nonce: (current?.nonce ?? 0) + 1 }));
@@ -1534,8 +1202,6 @@ function AppContent() {
     return () => setInternalLinkRouter(undefined);
   }, [routeInternalLink]);
 
-  // A `bridge://a/` link clicked inside a browser tab: the shell keeps the
-  // tab where it was and hands the link here, to open in Notes.
   useEffect(() => {
     let alive = true;
     let unlisten: (() => void) | undefined;
@@ -1544,10 +1210,6 @@ function AppContent() {
     return () => { alive = false; unlisten?.(); };
   }, [routeInternalLink]);
 
-  // Which web links are shared Bridge pages depends on this build's pages
-  // host, which the account status names. Notes reads them only for someone
-  // signed in, so signed out they stay web links: a public link still opens
-  // in the browser instead of failing in Notes.
   useEffect(() => {
     let live = true;
     const read = () => {
@@ -1561,8 +1223,6 @@ function AppContent() {
     return () => { live = false; void unlisten.then(stop => stop()); };
   }, []);
 
-  /** Open a PR of any workspace in the GitHub pane: land in one of that
-   *  workspace's chats first so the pane reads the right repo. */
   function openWorkspacePullRequest(workspaceId: string, number: number, missing: string) {
     if (workspace?.id !== workspaceId) {
       const target = visibleSessions.find(candidate => candidate.workspaceId === workspaceId && !candidate.parentSessionId);
@@ -1590,9 +1250,6 @@ function AppContent() {
     setView("reviews");
   }
 
-  // A review job drafted, posted or failed: say so wherever the person is in
-  // Bridge, and with a system notification when Bridge is in the background.
-  // Only a change of status counts (see `reviewNotice`).
   useEffect(() => {
     let active = true;
     let off: (() => void) | undefined;
@@ -1602,9 +1259,6 @@ function AppContent() {
       const notice = reviewNotice(seen.get(job.id), job);
       seen.set(job.id, job.status);
       if (!notice) return;
-      // A notice only comes on a change of status, so the same one again (a
-      // second failed post) is new news: it replaces the old card and
-      // restarts its timer.
       setReviewToasts(current => [...current.filter(item => item.key !== notice.key).slice(-3), { ...notice, job, firedAt: Date.now() }]);
       void notifyAttention(notice.headline, notice.detail);
     }).then(unlisten => { if (active) off = unlisten; else unlisten(); });
@@ -1617,14 +1271,11 @@ function AppContent() {
     void bridgeApi.onGithubCiFinished(payload => {
       if (!active) return;
       const key = ciToastKey(payload);
-      // The poller dedups per terminal check set; this guard only keeps a
-      // re-delivered payload from stacking the same card twice.
       setGithubToasts(current => current.some(item => item.key === key) ? current : [...current.slice(-3), { key, payload }]);
     }).then(unlisten => { if (active) off = unlisten; else unlisten(); });
     return () => { active = false; off?.(); };
   }, []);
 
-  // ── Trails glue ─────────────────────────────────────────────────────────────
   const refreshTrails = useCallback(() => {
     bridgeApi.listTrails(true).then(result => setTrailSummaries(result.trails)).catch(() => undefined);
   }, []);
@@ -1651,11 +1302,6 @@ function AppContent() {
     setView("trails");
   }
 
-  // ── Connector surface glue ─────────────────────────────────────────────────
-  // Inbound connector notifications and the deep link from a toast into the
-  // Inbox dock pane. The stack is reduced by `connectorSurface.reduceToasts`,
-  // which upgrades a toast in place when its card lands rather than stacking a
-  // second card for the same message.
   function openConnectorItem(itemKey: string) {
     setConnectorToasts(current => current.filter(toast => toast.itemKey !== itemKey));
     setConnectorFocus(itemKey);
@@ -1679,11 +1325,6 @@ function AppContent() {
     track(bridgeApi.onConnectorItemResolved(payload => {
       if (active) setConnectorToasts(current => reduceToasts(current, { type: "resolved", payload }));
     }));
-    // The authoritative unread count, read here rather than only inside the
-    // pane. The pane mounts lazily — it does not exist until the dock has shown
-    // it once — and arrival events are transient and never replayed, so a launch
-    // with unresolved items from a previous session showed neither a badge nor a
-    // toast until the user happened to open Inbox.
     const hydrate = () => {
       void bridgeApi.connectorInbox().then(inbox => {
         if (active) setConnectorUnread(inbox.unreadCount);
@@ -1694,7 +1335,6 @@ function AppContent() {
     return () => { active = false; for (const stop of stops) stop(); };
   }, []);
 
-  // ── App update notification ────────────────────────────────────────────────
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo>();
   useEffect(() => {
     let active = true;
@@ -1709,18 +1349,12 @@ function AppContent() {
     return () => { active = false; window.clearInterval(timer); };
   }, []);
 
-  // The fallback hint is a pointer, not a state — it fades on its own.
   useEffect(() => {
     if (!githubJumpHint) return;
     const timer = window.setTimeout(() => setGithubJumpHint(undefined), 8000);
     return () => window.clearTimeout(timer);
   }, [githubJumpHint]);
 
-  /** Jump-to-diff from a review comment: open the editor at the commented
-   * file/line. When the PR head branch is not what this workspace has checked
-   * out, the file still opens (read it, don't edit it) with a hint saying so. */
-  /** Pulls has no chat of its own: open the newest chat in the comment's
-   * workspace and jump there, or start one when the workspace has none. */
   function jumpFromPulls(workspaceId: string, path: string, line: number | undefined, headBranch: string) {
     const chat = topSessions
       .filter(candidate => candidate.workspaceId === workspaceId)
@@ -1730,8 +1364,6 @@ function AppContent() {
       openSession(chat.id);
       return;
     }
-    // No chat yet: open a draft there. The jump waits for the first message
-    // to create the chat, then opens the file in it.
     void startChatInWorkspace(workspaceId);
     setGithubJumpHint(`Send a first message and ${path} opens in this chat.`);
   }
@@ -1740,24 +1372,16 @@ function AppContent() {
     openFileInDock(path, line);
     setGithubJumpHint(jumpFallbackHint(workspace?.branch ?? null, headBranch) ?? undefined);
   }
-  // A focused worker is watchable, its approvals are resolvable, and it can be
-  // steered — the composer says "steer", not "message", because the worker still
-  // answers to the objective its orchestrator gave it.
   const isWorkerView = isWorkerSession(session);
   const workerRuntime = useMemo(
     () => forest?.workerRuntimes.find(runtime => runtime.sessionId === session?.id),
     [forest?.workerRuntimes, session?.id],
   );
-  // The three durable facts the backend gate reads, mirrored so the composer is
-  // not offered for a steer that is going to be refused.
   const workerSteerable = isWorkerView
     && workerRuntime?.resultStatus !== "reported"
     && workerRuntime?.lifecycleState !== "checkpointing"
     && liveStatuses.includes(session?.status ?? "stopped");
   const sessionConnected = !!session && !session.endedAt && liveStatuses.includes(session.status);
-  // Another chat's stream changes `agentEvents` many times a second; keep this
-  // chat's slice when none of those events are its own, so its transcript
-  // does not re-reduce for them.
   const sessionEvents = useShallowStableArray(useMemo(() => agentEvents.filter(event => event.sessionId === session?.id), [agentEvents, session?.id]));
   const asideSession = useMemo(() => {
     if (!asideLifecycle || asideLifecycle.sourceSessionId !== session?.id) return undefined;
@@ -1771,17 +1395,11 @@ function AppContent() {
   const storagePending = useMemo(() => pending.filter(item => item.sessionId === storageChatId), [pending, storageChatId]);
   const notesSession = useMemo(() => notesChatId ? state.sessions.find(candidate => candidate.id === notesChatId) : undefined, [notesChatId, state.sessions]);
   const pendingForSession = useMemo(() => pending.filter(p => p.sessionId === session?.id), [pending, session?.id]);
-  // Props for the open chat's transcript. Composer text lives in this
-  // component, so every keystroke renders it; one new function or array among
-  // these props was enough to re-render and re-reduce the whole transcript.
   const conversationOpenSession = useStableCallback(openSession);
   const conversationOpenAgent = useStableCallback(showAgentInDock);
   const conversationOpenFile = useStableCallback(openFileInDock);
   const conversationRetryCompaction = useStableCallback(() => session ? retryCompaction(session.id) : Promise.resolve());
   const conversationAskAside = useStableCallback((quoted: string) => {
-    // Selecting transcript prose and asking aside: the same side-chat
-    // contract as /btw, with the excerpt quoted as the side chat's first
-    // message.
     if (session) void openSideChat(quoted, session.id).catch(() => undefined);
   });
   const conversationForkSession = useStableCallback((snapshotSessionId: string, entryId: string) => {
@@ -1789,20 +1407,14 @@ function AppContent() {
     setForkDraft({ sessionId: snapshotSessionId, entryId });
   });
   const conversationRewindEntry = useStableCallback((snapshotSessionId: string, entryId: string) => {
-    // Naming the entry id here told the reader nothing: it is a uuid.
-    // Describe the effect instead.
     if (window.confirm("Rewind to this message? Everything after it becomes inactive. Your history is kept and no files are changed.")) {
       void rewindSessionEntry(snapshotSessionId, entryId);
     }
   });
-  // The forest is re-read on a timer; key on the ids so an unchanged set of
-  // leaves stays the same array.
   const leafKey = forest ? forest.leaves.map(entry => entry.id).join("\n") : undefined;
   const leafEntryIds = useMemo(() => leafKey === undefined ? undefined : leafKey ? leafKey.split("\n") : [], [leafKey]);
   const openMemoryView = useCallback(() => setView("memory"), []);
   const memoryUsedChip = useMemo(() => <MemoryUsedChip audit={packetAudit} onOpenMemory={openMemoryView} />, [packetAudit, openMemoryView]);
-  // Chats with a send on its way: the sidebar's Running group counts them as
-  // a turn in flight, as `turnActive` below does for the open chat.
   const sendingChatIds = useMemo(() => new Set(pending.map(item => item.sessionId)), [pending]);
   const conversationStarted = useMemo(() => {
     if (!session) return false;
@@ -1811,13 +1423,7 @@ function AppContent() {
     const durable = forest?.entries?.length ? projectSessionConversationCached(forest.entries, forest.head?.activeEntryId ?? null) : [];
     return durable.some(item => item.type === "message" && item.role === "user");
   }, [forest, pendingForSession.length, session]);
-  // Three signals, oldest to newest: the provider acknowledged a turn, Bridge
-  // delivered one and marked the session working, or the send is still on its
-  // way. The middle one is what covers a provider that takes its time between
-  // receiving a message and starting on it.
   const turnActive = !!session?.activeTurnId || session?.status === "working" || pendingForSession.length > 0;
-  // Agents still running under each chat. The sidebar reads the whole map; the
-  // composer reads this chat's slice to stay stoppable after the turn ends.
   const liveAgents = useMemo(() => liveAgentSessions(visibleSessions), [visibleSessions]);
   const subagents = useMemo(() => importedSubagents(visibleSessions), [visibleSessions]);
   const chatAgents = useMemo(() => (session ? liveAgents.get(session.id) ?? [] : []), [liveAgents, session]);
@@ -1825,14 +1431,8 @@ function AppContent() {
   const [worktreeOn, setWorktreeOn] = useState(false);
   const [welcomeWorkspaceId, setWelcomeWorkspaceId] = useState<string | null>(null);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
-  // The pending unstarted new chat, if any. Non-null ⇒ the empty-state surface is a
-  // draft: the choices are held here and the session is created on first submit.
   const [newChatDraft, setNewChatDraft] = useState<NewChatDraft | null>(null);
-  /** The speed picked on the new-chat screen, applied to the chat it creates. */
   const [draftSpeed, setDraftSpeed] = useState<string | null>(null);
-  // The harness/model the last new chat was confirmed on. Read once at mount and
-  // updated through `rememberDraftChoice`, so a new chat paints the real model
-  // before provider catalogs finish discovering instead of a fallback guess.
   const [lastDraftChoice, setLastDraftChoice] = useState<LastDraftModel | null>(() => readLastDraftModel());
   const lastDraftChoiceRef = useRef(lastDraftChoice);
   lastDraftChoiceRef.current = lastDraftChoice;
@@ -1841,8 +1441,6 @@ function AppContent() {
     const next: LastDraftModel = {
       harness,
       model,
-      // Keep the remembered label while the model is unchanged: a catalog that
-      // has not loaded yet must not erase the name the pill is showing.
       label: label ?? (previous?.harness === harness && previous?.model === model ? previous.label ?? null : null),
     };
     if (previous && previous.harness === next.harness && previous.model === next.model && previous.label === next.label) return;
@@ -1857,10 +1455,6 @@ function AppContent() {
     ? newChatDraft.workspaceId
     : resolveNewChatWorkspaceId({ activeWorkspaceId: welcomeWorkspaceId, lastWorkspaceId: readLastWorkspaceId(), workspaces: state.workspaces });
   const draftSettings = useResolvedChatDraft(resolvedWelcomeWorkspaceId, newChatDraft?.overrides ?? {}, adaptersReady && !session && view === "workspace");
-  // Boot the Claude harness, or an ACP agent the person chose to warm, while
-  // the first message is typed. The draft's own overrides decide eligibility
-  // before the host answers, so a switch to another harness, Auto mode, a
-  // worktree or an agent cancels at once.
   const warmStart = useWarmStart();
   const prewarmOverrides = newChatDraft?.overrides ?? {};
   const prewarmTarget = prewarmOverrides.target ?? draftSettings.settings?.target;
@@ -1879,27 +1473,17 @@ function AppContent() {
     };
   const draftOpen = adaptersReady && !selectedSessionId && view === "workspace" && paradigm === "single";
   const chatPrewarm = useChatPrewarm(draftOpen, prewarmRequest);
-  // The first new chat on an ACP agent asks once whether to warm it. Closing
-  // the dialog saves nothing and keeps it closed until the app restarts.
   const [warmStartDismissed, setWarmStartDismissed] = useState<ReadonlySet<string>>(() => new Set());
   const askWarmStart = draftOpen && asksBeforeWarmStart(prewarmHarness) && warmStart.choices !== undefined
     && warmStart.choices[prewarmHarness] === undefined && !warmStartDismissed.has(prewarmHarness) ? prewarmHarness : undefined;
   const askWarmStartName = askWarmStart ? adapters.find(adapter => adapter.id === askWarmStart)?.label ?? registryAgentName(askWarmStart) ?? askWarmStart : "";
-  // Every settled resolution is what the next new chat should start on, and it
-  // carries the catalog label the pill can show before discovery lands.
   const resolvedDraftHarness = draftSettings.settings?.model.harness as Harness | undefined;
   const resolvedDraftModel = draftSettings.settings?.model.model ?? null;
   useEffect(() => {
     if (!resolvedDraftHarness) return;
-    // A draft carrying an explicit pick is a one-off override, not a default:
-    // remembering it would make the next chat promise a model the host will not
-    // create. Only the host's own answer predicts the next answer.
     if (newChatDraft?.overrides?.model) return;
     rememberDraftChoice(resolvedDraftHarness, resolvedDraftModel, catalogLabelFor(resolvedDraftHarness, resolvedDraftModel));
   }, [resolvedDraftHarness, resolvedDraftModel, catalogLabelFor, rememberDraftChoice, newChatDraft?.overrides?.model]);
-  // What the Welcome pill paints before the host answers: the last confirmed
-  // choice, with the label it was confirmed under. When there is nothing
-  // confirmed yet the pill says it is loading instead of naming a guess.
   const draftFallback = resolveDraftHarnessModel();
   const welcomeHarness = resolvedDraftHarness ?? draftFallback.harness;
   const welcomeModel = resolvedDraftHarness ? resolvedDraftModel : draftFallback.model;
@@ -1908,7 +1492,6 @@ function AppContent() {
     : null;
   const [chatConfiguration, setChatConfiguration] = useState<{sessionId:string; value:ChatSessionSettings}>();
   const currentChatConfiguration = chatConfiguration?.sessionId === session?.id ? chatConfiguration?.value : undefined;
-  // Re-read when the chat, its model or effort, or its first event changes.
   const configuredSessionId = session && !session.parentSessionId ? session.id : undefined;
   const sessionModel = session?.model;
   const sessionEffort = session?.effort;
@@ -1929,11 +1512,8 @@ function AppContent() {
   function setDraftAutoMode(autoMode: boolean) {
     setNewChatDraft(current => ({ ...(current ?? { workspaceId: resolvedWelcomeWorkspaceId }), autoMode, ...(autoMode ? { incognito: false } : {}) }));
   }
-  // A fresh incognito draft: a direct chat outside any project, with nothing
-  // carried in and no harness warmed for it.
   function openIncognitoChat() {
     if (newChatPendingRef.current) return;
-    // Pressed again on its own draft, the button goes back to an ordinary chat.
     if (!session && newChatDraft?.incognito) { leaveIncognito(); return; }
     if (!adaptersReady) { setError("No model adapter is available. Install or sign in to Codex, Claude, or OpenCode, then retry model setup."); return; }
     setView("workspace"); setParadigm("single");
@@ -1941,7 +1521,6 @@ function AppContent() {
     setNewChatDraft({ workspaceId: null, incognito: true, overrides: { target: { kind: "direct" } } });
     setSelectedSessionId(undefined);
   }
-  // Back to an ordinary new chat on the person's usual project and defaults.
   function leaveIncognito() {
     draftSettings.reload();
     setNewChatDraft(null);
@@ -1973,8 +1552,6 @@ function AppContent() {
     setState(current => upsertSession(current, result.session));
     setAutoRevisionTarget(current => (current?.sessionId === currentSessionId ? null : current));
   }, [currentSessionId]);
-  /** Point an open draft at another folder. An isolated worktree chosen for a
-   *  repository cannot follow it to a plain folder, where the core refuses it. */
   function retargetNewChatDraft(workspaceId: string, workspaces: readonly Workspace[] = state.workspaces) {
     const repository = !!workspaces.find(item => item.id === workspaceId)?.projectId;
     setNewChatDraft(current => {
@@ -1986,25 +1563,15 @@ function AppContent() {
     });
   }
 
-  // The first-run guide. Every step is read from recorded state: a project,
-  // the first chat in it, and Bridge's own measure of that chat's changes.
   const firstRunArmed = firstRunMark === "armed";
   const firstRunChatSession = useMemo(() => firstRunArmed ? firstRunChat(state.workspaces, visibleSessions) : null, [firstRunArmed, state.workspaces, visibleSessions]);
   const firstRunChatOpen = !!session && session.id === firstRunChatSession?.id;
   const firstRunOnNewChat = firstRunArmed && !session && view === "workspace" && paradigm === "single";
-  // The open chat is already measured for its header badge; the new-chat
-  // screen measures the guide's chat itself, and only while that can still
-  // tick the last step: once changes are measured it stops, keeping the result.
   const firstRunProbe = useChatChanges(firstRunChatSession?.id, firstRunOnNewChat && !!firstRunChatSession, 5000, firstRunChangesMeasured);
   const firstRunReady = firstRunChangesReady(firstRunChatOpen ? chatChanges.result : firstRunProbe.result, firstRunChatSession);
   const firstRun: FirstRunProgress | null = useMemo(() => firstRunArmed
     ? firstRunProgress({ workspaces: state.workspaces, sessions: visibleSessions, selectedWorkspaceId: resolvedWelcomeWorkspaceId, changesReady: firstRunReady })
     : null, [firstRunArmed, state.workspaces, visibleSessions, resolvedWelcomeWorkspaceId, firstRunReady]);
-  // While the guide is open and there is no first chat yet, every new draft on
-  // a repository starts with an isolated worktree selected, unless the person
-  // switched it off on a draft in this window. A draft that already carries a
-  // choice keeps it. Later chats keep the stored default, and the core still
-  // decides.
   const firstRunIsolationOff = useRef(false);
   const firstRunDraftRepository = !!state.workspaces.find(item => item.id === resolvedWelcomeWorkspaceId)?.projectId;
   const firstRunDraftChoice = newChatDraft?.overrides?.createWorktree;
@@ -2019,10 +1586,6 @@ function AppContent() {
   }, []);
   const finishFirstRunAtReview = useCallback(() => closeFirstRun("done"), [closeFirstRun]);
 
-  // A review-comment jump from Pulls: the file lives in a worktree, so the
-  // jump waits until a chat in that workspace is the one on screen, through a
-  // draft's first message if it has to. Declared after the workspace-change
-  // reset of the code reveal, so it runs after it.
   const [pendingPullsJump, setPendingPullsJump] = useState<PullsJump>();
   const jumpToReviewCommentRef = useLatest(jumpToReviewComment);
   useEffect(() => {
@@ -2048,12 +1611,7 @@ function AppContent() {
   useEffect(() => {
     setWorkspaceBranchCurrent(workspace?.branch ?? null);
   }, [workspace?.id, workspace?.branch]);
-  // Read from config rather than held in component state: the badge has to agree
-  // with what the host stored, including after another window changed it.
   const [permissionPolicy, setPermissionPolicy] = useState<PermissionPolicy>();
-  // Which settings section to open on. The badge is the one entry point that has
-  // an opinion: sending someone hunting through Agents for the switch they just
-  // clicked "click to change" on is the wrong end of the promise.
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   useEffect(() => {
     let active = true;
@@ -2112,15 +1670,12 @@ function AppContent() {
       const revision = composerDraftRef.current.revision;
       const owner = session?.id;
       requestAnimationFrame(() => {
-        // A navigation or edit between commit and paint owns the selection now.
         if (composerOwnerRef.current === owner && composerDraftRef.current.revision === revision && composerRef.current?.value === text) {
           composerRef.current.setSelectionRange(caret, caret);
         }
       });
     },
   });
-  // Folded from the durable event feed, so a reconnect reports the same waiting
-  // follow-ups the composer showed before it.
   const queuedFollowUpCount = useMemo(
     () => (session ? queuedFollowUps(session.id, state.events).length : 0),
     [session, state.events],
@@ -2130,8 +1685,6 @@ function AppContent() {
   const slashMatches = composerSlashMatches(slashCommandsForHarness(slashCommands, session?.harness), slashToken);
   const slashOpen = slashQuery != null && slashMatches.length > 0 && !slashDismissed;
   const slashListRef = useRef<HTMLDivElement>(null);
-  // @file mention: match a token being typed at the end of the composer, at the
-  // start or after whitespace (so email-style name@host fragments are ignored).
   const mentionQuery = fileMentionQuery(composer);
   const workspaceFileOptions = useMemo(() => workspaceFiles.map(path => {
     const lowerPath = path.toLowerCase();
@@ -2153,11 +1706,7 @@ function AppContent() {
   }, [mentionQuery, workspaceFileOptions]);
   const mentionOpen = !slashToken && mentionQuery != null && fileMatches.length > 0 && !mentionDismissed;
   const mentionListRef = useRef<HTMLDivElement>(null);
-  // Files this chat already wrote, marked M or A in the menu. Read only while it is open.
   const mentionChanges = useChatChangedFiles({ enabled: mentionOpen, sessionId: session?.id, entries: forest?.entries, activeLeafId: forest?.head?.activeEntryId, events: sessionEvents, roots: [session?.cwd, workspace?.path] });
-  // #agent shortcut: leading-only, and only while the target token is being
-  // typed. The host resolves the selected token again from persisted config;
-  // these rows are discovery, never execution authority.
   const agentShortcutQueryValue = agentMentionQuery(composer);
   const agentShortcutMatches = useMemo(() => {
     if (agentShortcutQueryValue == null || !session?.workspaceId) return [];
@@ -2165,8 +1714,6 @@ function AppContent() {
   }, [agentShortcutQueryValue, configuredAgents, session?.workspaceId]);
   const agentShortcutOpen = agentShortcutQueryValue != null && agentShortcutMatches.length > 0 && !agentShortcutDismissed;
   const agentShortcutListRef = useRef<HTMLDivElement>(null);
-  // $harness shortcut: a bare `$token` at the start of the composer with
-  // nothing typed after it yet offers the available harnesses to complete to.
   const harnessShortcutQueryValue = harnessShortcutQuery(composer);
   const harnessShortcutMatches = useMemo(() => {
     if (harnessShortcutQueryValue == null) return [];
@@ -2183,19 +1730,14 @@ function AppContent() {
   const harnessShortcutOpen = harnessShortcutQueryValue != null && harnessShortcutMatches.length > 0 && !harnessShortcutDismissed;
   const harnessShortcutListRef = useRef<HTMLDivElement>(null);
 
-  // The inline typeahead's own settings — loaded once; Settings' save path
-  // keeps this fresh via `onSuggestionSettingsChange`.
   useEffect(() => { void bridgeApi.getSuggestionSettings().then(setSuggestionSettings).catch(value => setError(`Could not load composer settings. ${friendlyError(value, "")}`.trim())); }, []);
 
-  // A new configured model/provider earns its own one-time fallback notice.
   useEffect(() => { fallbackNoticeShownRef.current = false; }, [suggestionSettings?.settings.provider, suggestionSettings?.settings.model]);
 
   const completion = useComposerSuggestion(composer, suggestionSettings, session?.id,
     slashToken !== undefined || mentionQuery != null || agentShortcutQueryValue != null || harnessShortcutQueryValue != null);
   const draftSuggestion = completion.result;
 
-  // The fallback chip: shown once per episode, not re-shown on every debounce
-  // firing while the configured model stays in its cooldown window.
   useEffect(() => {
     if (!draftSuggestion?.usedFallback || fallbackNoticeShownRef.current) return;
     fallbackNoticeShownRef.current = true;
@@ -2251,7 +1793,6 @@ function AppContent() {
     active?.scrollIntoView({ block: "nearest" });
   }, [harnessShortcutOpen, harnessShortcutIndex]);
 
-  // Load the connected workspace's file list for @mention autocomplete.
   useEffect(() => {
     if (!session?.id || !hasRepo) { setWorkspaceFiles([]); return; }
     setWorkspaceFiles([]);
@@ -2275,8 +1816,6 @@ function AppContent() {
     active?.scrollIntoView({ block: "nearest" });
   }, [mentionOpen, mentionIndex]);
 
-  // The selected chat's history past its snapshot window, paged in as the
-  // reader scrolls up. The first page of a long chat is not a window yet.
   const earlierHistory = useEarlierHistory(session?.id, forest?.entries, forest?.head?.activeEntryId, !!forest && !isPartialForest(forest));
   const pendingStopIds = useMemo(() => new Set(pending.map(item => item.sessionId)), [pending]);
   const sessionStops = useSessionStops(state.sessions, pendingStopIds,
@@ -2293,15 +1832,8 @@ function AppContent() {
     forestKeyRef.current = "";
     setPendingAdoptions([]);
     if (!sessionId) { setForest(undefined); return; }
-    // Seed from this session's own cache rather than clearing to empty: a
-    // durable card (including a pending approval) must never vanish and pop
-    // back just because the poll for the freshly-selected session hasn't
-    // resolved yet. A long chat may be cached as only its newest page; that
-    // paints now and the full window follows.
     const cached = forestCacheRef.current.peek(sessionId);
     setForest(cached?.value);
-    // A whole snapshot cached under a known digest needs no refetch while the
-    // digest still matches: reopening an unchanged chat costs one digest read.
     forestKeyRef.current = cached && !cached.partial ? cached.digest ?? "" : "";
     let active = true;
     let pollsSinceFullFetch = 0;
@@ -2315,10 +1847,6 @@ function AppContent() {
       liveReplay.seed(sessionId, newestSequence(value));
     };
     const refresh = async () => {
-      // Read the digest before the snapshot. If state changes between the two,
-      // the snapshot is newer than its key and the next poll safely refetches.
-      // Reading the key afterwards can acknowledge state the snapshot never
-      // saw, leaving the UI stale until the periodic forced fetch.
       const digest = await bridgeApi.sessionForestDigest(sessionId).catch(() => undefined);
       const force = pollsSinceFullFetch >= 9 || digest === undefined;
       if (!active) return;
@@ -2326,17 +1854,12 @@ function AppContent() {
       opening = false;
       if (!force && digest === forestKeyRef.current) {
         pollsSinceFullFetch += 1;
-        // Adoptions are not cached: a reopen served from the cache still
-        // needs them once.
         if (firstPoll) {
           const adoptions = await bridgeApi.pendingWorkerAdoptions(sessionId).catch(() => []);
           if (active) setPendingAdoptions(adoptions);
         }
         return;
       }
-      // Nothing on screen yet: paint the newest page first. For a long chat it
-      // arrives in a fraction of the full window's time, and the full window
-      // is fetched right behind it rather than on the next poll.
       if (firstPoll && !cached) {
         const page = await bridgeApi.sessionForest(sessionId, { limit: FIRST_PAGE_ENTRIES }).catch(() => undefined);
         if (!active) return;
@@ -2368,7 +1891,6 @@ function AppContent() {
     return () => { active = false; stop(); };
   }, [liveReplay, session?.id]);
 
-  // Keep git stats fresh for the selected chat's connected workspace.
   useEffect(() => {
     const workspaceId = workspace?.id;
     if (!workspaceId || !hasRepo || backendMode() === "mock") return;
@@ -2380,16 +1902,11 @@ function AppContent() {
     return () => { active = false; stop(); };
   }, [workspace?.id, hasRepo]);
 
-  /** Pull the workspace's Git stats now, rather than waiting out the poll —
-   *  a save should move the Changes badge immediately. */
   const refreshWorkspaceStats = useCallback(async (workspaceId: string) => {
     const next = await bridgeApi.refreshWorkspaceStats(workspaceId).catch(() => undefined);
     if (next) setState(current => withWorkspace(current, next));
   }, []);
 
-  // A plain folder can become a repository at any time, from a chat, a
-  // terminal or another app. The open chat's poll above notices; these are the
-  // two screens that offer a branch or a worktree with no chat open.
   const worktreeChoiceWorkspaceId = modal === "orchestrator" ? pendingWorkspaceId
     : !session && view === "workspace" && paradigm === "single" ? resolvedWelcomeWorkspaceId
     : undefined;
@@ -2398,23 +1915,14 @@ function AppContent() {
     refreshWorkspaceStats,
   );
 
-  // Poll real subscription usage for every provider, independent of the chat on screen.
   useEffect(() => {
     if (backendMode() === "mock") return;
     return startSerialPoll(() => Promise.all([
       bridgeApi.refreshAccountUsage().catch(() => undefined),
-      // Preserve the main window's usage updates on every platform, including
-      // when the native menu or its provider is disabled. Hidden windows leave
-      // collection cadence to the menu's own saved preferences.
       document.visibilityState === "hidden" ? Promise.resolve() : bridgeApi.refreshUsageOverview().catch(() => undefined),
     ]).then(() => undefined), 30_000);
   }, [adaptersReady]);
 
-  // Drop an optimistic message once its real user turn arrives from the
-  // backend. Judged per row in the row's own session and re-run on the global
-  // stream: an aside's pending rows used to be checked against the *selected*
-  // session's slice, so they never reconciled and the aside's startup row
-  // counted forever under an already-answered reply.
   useEffect(() => {
     setPending(current => {
       if (!current.length) return current;
@@ -2423,13 +1931,6 @@ function AppContent() {
     });
   }, [agentEvents, forest, session?.id]);
 
-  // Load available slash commands + skills from signed-in providers. Guarded
-  // against staleness: switching sessions while a slower scan is still in
-  // flight must not let its response land after a newer session's, which
-  // would leave the menu showing the wrong session's commands. Also refetches
-  // on a harness switch within the same session — the server scopes the
-  // catalog to session.harness, so a stale response would otherwise filter
-  // down to nothing but Bridge builtins until the user navigates away and back.
   useEffect(() => {
     let active = true;
     void bridgeApi.listSlashCommands(session?.id)
@@ -2438,10 +1939,6 @@ function AppContent() {
     return () => { active = false; };
   }, [adaptersReady, session?.id, session?.harness]);
 
-  // An aside can open on a different harness than the chat it floats over
-  // (`$claude …` from a Codex session, say), so it needs its own server-scoped
-  // catalog rather than reusing the parent's — the parent's is scoped to the
-  // parent's harness and would filter down to nothing for the aside.
   const asideSessionId = asideSession?.id;
   const asideHarness = asideSession?.harness;
   useEffect(() => {
@@ -2453,9 +1950,6 @@ function AppContent() {
     return () => { active = false; };
   }, [adaptersReady, asideSessionId, asideHarness]);
 
-  // Always land on the Agent tab: focusing a session (especially a blocked
-  // worker from Agent Fleet) must reveal its conversation and approval card,
-  // not whatever tab — Changes/Terminal — happened to be open before.
   function openSession(id: string) {
     void bridgeApi.markAttentionSeen(id).catch(() => undefined);
     setView("workspace");
@@ -2470,9 +1964,6 @@ function AppContent() {
   const openSessionRef = useRef(openSession);
   openSessionRef.current = openSession;
 
-  // Rewind a conversation head to an earlier entry. The confirmation lives
-  // at the call site (window.confirm in the hover affordance); this runs the
-  // rewind and refreshes the aggregate state.
   async function rewindSessionEntry(sessionId: string, entryId: string) {
     try {
       await bridgeApi.activateSessionEntry(sessionId, entryId);
@@ -2483,8 +1974,6 @@ function AppContent() {
     }
   }
 
-  // Fork the active chat at a message. The backend guarantees the parent is
-  // untouched; the UI switches to the fork as soon as it exists.
   async function runFork(title: string | null, worktree: "shared" | "new") {
     if (!forkDraft) return;
     setForkBusy(true);
@@ -2501,12 +1990,9 @@ function AppContent() {
     }
   }
 
-  // The backend stops the hidden family before reclaiming its owned checkout.
-  // Keep the archive result visible even if the subsequent refresh fails.
   const archiveChat = useCallback(async (chat: Session) => {
     if (archivingChatIds.current.has(chat.id)) return;
     const name = chat.title?.trim() || chat.label || "this chat";
-    // Ending an incognito chat erases it: there is nothing to archive or restore.
     const prompt = chat.incognito
       ? `End ${name}? Bridge erases this incognito chat and keeps nothing of it. This cannot be undone.`
       : `Archive ${name}? Any running session will stop automatically. Its history is kept, and its worktree is reclaimed if nothing is unsaved there.`;
@@ -2515,7 +2001,6 @@ function AppContent() {
     setArchiveNotice(undefined);
     try {
       const result = await bridgeApi.archiveChat(chat.id);
-      // A root archive hides workers and asides as well as the root row.
       setState(current => {
         const hidden = new Set([chat.id]);
         let changed = true;
@@ -2531,7 +2016,6 @@ function AppContent() {
         return { ...current, sessions: current.sessions.filter(session => !hidden.has(session.id)) };
       });
       setSelectedSessionId(current => (current === chat.id ? undefined : current));
-      // Why the checkout stayed is the reclaim's own refusal; shown only when it reads as a sentence.
       const keptBecause = friendlyError(result.worktreeDetail, "");
       setArchiveNotice({
         message: chat.incognito
@@ -2549,8 +2033,6 @@ function AppContent() {
     }
   }, [reload]);
 
-  // A whole project: every chat in it goes through the chat archive, then the
-  // project leaves the rail. Nothing is deleted and its folder is not touched.
   const archivingProjectIds = useRef(new Set<string>());
   const archiveWorkspaces = useCallback(async (title: string, targets: readonly Workspace[]) => {
     if (!targets.length || targets.some(item => archivingProjectIds.current.has(item.id))) return;
@@ -2569,8 +2051,6 @@ function AppContent() {
         total.archivedChats += result.archivedChats;
         total.bytesFreed += result.bytesFreed;
         total.worktreesKept += result.worktreesKept;
-        // Worked out here, not inside the state updater: React may run that
-        // after the selection updater below has already read it.
         const gone = projectFamily(state.sessions, workspaceId);
         setState(current => ({
           ...current,
@@ -2583,9 +2063,7 @@ function AppContent() {
       setArchiveNotice({ title: "Project archived", ...archiveProjectNotice(title, total, targets.length) });
       await reload();
     } catch (value) {
-      // Core's words say "this project": with several, name the one it means.
       setError(targets.length > 1 ? `${at.title} was not archived. ${errorMessage(value)}` : errorMessage(value));
-      // What was archived before a failure is archived: show what is left.
       await reload();
     } finally {
       for (const id of ids) archivingProjectIds.current.delete(id);
@@ -2596,8 +2074,6 @@ function AppContent() {
     const workspace = state.workspaces.find(item => item.id === workspaceId);
     if (workspace) await archiveWorkspaces(workspace.title, [workspace]);
   }, [archiveWorkspaces, state.workspaces]);
-  // A repository: every checkout, the main one last, so a refusal part way
-  // leaves the project standing rather than its worktrees on their own.
   const archiveRepository = useCallback(async (projectId: string) => {
     const project = state.projects.find(item => item.id === projectId);
     if (!project) return;
@@ -2612,8 +2088,6 @@ function AppContent() {
     void refetchWorkBoard();
   }, [refetchWorkBoard]);
 
-  // Local state on a suggested task. Nothing here reaches a connector — see
-  // bridge_core::work_actions — so a failure is Bridge's own and shows on the row.
   const runWorkTaskAction = useCallback(async (task: WorkTask, action: TaskAction): Promise<WorkActionOutcome> => {
     try {
       if (action === "start") {
@@ -2623,8 +2097,6 @@ function AppContent() {
           (preferred?.id as Harness) ?? "codex",
           preferred?.defaultModel ?? null,
         );
-        // Open the session with the draft in the composer. Nothing is sent: the user edits
-        // and presses Send, which is the whole point of preparing rather than starting.
         setState(await bridgeApi.state());
         seedDraftRef.current(prepared.sessionId, prepared.draft);
         openSessionRef.current(prepared.sessionId);
@@ -2666,10 +2138,6 @@ function AppContent() {
     }
   }, []);
 
-  // A row routes by what the task is: a workspace-bound task opens Code on the
-  // most recent session in that workspace; everything else belongs to Work,
-  // which the reader is already on. The route comes from the task's own fields
-  // (taskRoute) — never from a model-authored URL.
   const openWorkTask = useCallback((task: WorkTask): void => {
     const route = taskRoute(task);
     if (route.kind !== "code") return;
@@ -2682,9 +2150,6 @@ function AppContent() {
     setParadigm("single");
   }, [visibleSessions]);
 
-  // Ask for a fresh briefing, then follow the board while the run lands. The
-  // receipt is not the result — the run settles on its own thread — so all this
-  // does is surface a refusal and re-read.
   const runWorkBriefing = useCallback(async (trigger: "manual" | "focus"): Promise<void> => {
     try {
       const receipt = await bridgeApi.runWorkBriefing(trigger);
@@ -2700,8 +2165,6 @@ function AppContent() {
     void refetchWorkBoard();
   }, [refetchWorkBoard, followWorkBriefing]);
 
-  // The opt-in focus trigger. Gated on the stored settings the board carries, so
-  // a user who never opted in gets no background model run from switching apps.
   useEffect(() => {
     const onFocus = () => {
       if (!workBoard?.settings.refreshOnFocus) return;
@@ -2711,10 +2174,6 @@ function AppContent() {
     return () => window.removeEventListener("focus", onFocus);
   }, [runWorkBriefing, workBoard?.settings.refreshOnFocus]);
 
-  // Two of the four actions are navigation and two are calls. A board button must
-  // never answer an approval on the user's behalf — it takes them to where the
-  // decision is made — while a fast-forward and a re-measure are Bridge's own work
-  // and report their own failure.
   const runWorkAction = useCallback(async (action: WorkFactAction): Promise<WorkActionOutcome> => {
     try {
       switch (action.kind) {
@@ -2728,8 +2187,6 @@ function AppContent() {
           await refetchWorkBoard();
           return { ok: true };
         case "refreshBaseObservation":
-          // A user-triggered reading is written through to the cache the board reads,
-          // so re-measuring is the same call the warning offers.
           await bridgeApi.workspaceBaseDivergence(action.sessionId, false);
           setWorkBriefingError(undefined);
           await refetchWorkBoard();
@@ -2739,10 +2196,6 @@ function AppContent() {
       return { ok: false, reason: friendlyError(error, "Couldn't run that action.") };
     }
   }, [refetchWorkBoard]);
-  // Preserve the current direct chat's harness/model so switching to OpenCode also
-  // changes the next-chat default; otherwise the last confirmed choice, then the
-  // configured standard profile. Snapshotted at draft-open time, while the session
-  // being left is still selected, so the carry-over survives deselecting it.
   function resolveDraftHarnessModel(harnessOverride?: import("./types").AdapterDescriptor): { harness: Harness; model: string | null } {
     return resolveNewChatModel({
       adapters,
@@ -2753,10 +2206,6 @@ function AppContent() {
     });
   }
 
-  // The single create-on-submit path (#350). Turns a draft into a real session —
-  // workspace orchestrator or non-workspace direct chat — carries the handoff brief,
-  // then hands the first message to the pending-message effect on selection. Guarded
-  // by `newChatPendingRef` so a fast second submit cannot produce two sessions.
   async function submitNewChatDraft(
     draft: NewChatDraft,
     message?: string,
@@ -2771,14 +2220,9 @@ function AppContent() {
     try {
       if (!adaptersReady) { setError("No model adapter is available. Install or sign in to Codex, Claude, or OpenCode, then retry model setup."); return; }
       const text = message?.trim() ?? "";
-      // A chat comes into existence only when it has something in it (#350): an empty
-      // submit is a no-op, never a zero-entry placeholder row. The draft stays open.
       if (!text && initialAttachments.length === 0) return undefined;
       setBusy(true); setError(undefined);
       const latency = beginNewChat();
-      // The draft's warm harness, if any. The create uses the id only while
-      // the host still holds it; the host adopts the process only when the
-      // created chat launches exactly as it was warmed.
       const reservedId = fromDraftSurface && !draft.incognito ? chatPrewarm.consume() : undefined;
       try {
         const overrides = draft.overrides ?? {};
@@ -2790,35 +2234,20 @@ function AppContent() {
         if ((agent || mention) && (initialAttachments.length > 0 || !text)) {
           throw new Error("Agents need a text objective and workspace file references. Remove image attachments before sending to an agent.");
         }
-        // The tool choice commits in the create, so a choice for another
-        // harness or account fails here and nothing starts.
         const result = await bridgeApi.createConfiguredChatSession({workspaceId:draft.workspaceId,overrides,expectedRevision:settings.revision,title:null,...(draft.toolSelection ? {toolSelection:draft.toolSelection} : {}),...(draft.autoMode ? {autoMode:true} : {}),...(draft.incognito ? {incognito:true} : {}),...(reservedId ? {reservedId} : {})});
         markFlight(latency, "create_configured_chat");
         const created = result.session;
-        // The state this render closed over is older than the awaits above,
-        // so the chat is added to whatever the app holds when this commits.
         let next: BridgeState | undefined;
-        // A faster speed picked before the first message. The chat has no
-        // process yet, so this only records the choice its first turn starts on.
         if (!agent && draftSpeed && created.model && speedTiersOf(adapters, created.harness, created.model).some(tier => tier.id === draftSpeed)) {
           next = await bridgeApi.updateChatModel(created.id, created.harness, created.model, undefined, undefined, draftSpeed).catch(() => undefined);
         }
         bindNewChat(latency, created.id);
         setChatConfiguration({sessionId:created.id,value:result.configuration});
         const firstMessage = agent && !mention ? `#${agent.agentId} ${text}` : text;
-        // Carry before selecting: the welcome-message effect fires on session-id
-        // change, and the brief must be in the forest before the first cold start
-        // compiles its prompt.
         if (created && draft.carryFromSessionId && draft.carryFromSessionId !== created.id) {
           try { await bridgeApi.carrySessionHandoff(created.id, draft.carryFromSessionId); }
-          catch { /* context carry is best-effort; the chat starts regardless */ }
+          catch { }
         }
-        // A trail brief lands in the forest before the first cold start, like
-        // the handoff above. If it fails, the chat still joins the trail and
-        // starts, and the person is told it started without the brief.
-        // The person chose what this chat starts with, so it never starts
-        // without it: a failed carry archives the still-empty chat, sends
-        // nothing, and hands the error back to the Continue dialog.
         if (created && draft.trailCarry) {
           try { await bridgeApi.carryTrailBrief(draft.trailCarry.trailId, created.id, draft.trailCarry.items); }
           catch (carryError) {
@@ -2827,8 +2256,6 @@ function AppContent() {
           }
         }
         if (draft.workspaceId) writeLastWorkspaceId(draft.workspaceId);
-        // Tag the message with the created session so it can only land there, even if
-        // another session became active while the create awaited.
         if (created) pendingWelcomeMessageRef.current = { sessionId: created.id, text:firstMessage, attachments: initialAttachments };
         const fresh = next;
         setState(current => fresh ?? addSession(current, created));
@@ -2852,10 +2279,6 @@ function AppContent() {
     }
   }
 
-  // Open an unstarted draft — no session row is created (#350). This is the
-  // non-workspace path: the `$harness` shortcut and the no-workspace fallback.
-  // A pinned harness ($harness) always carries an `initialMessage`, so it creates on
-  // send immediately, exactly like a submit; otherwise the draft surface just opens.
   async function openNewChat(initialMessage?: string, harnessOverride?: import("./types").AdapterDescriptor, alreadyLocked = false, carryFromSessionId?: string): Promise<string | undefined> {
     if (!adaptersReady) { setError("No model adapter is available. Install or sign in to Codex, Claude, or OpenCode, then retry model setup."); return; }
     const { harness, model } = resolveDraftHarnessModel(harnessOverride);
@@ -2870,25 +2293,16 @@ function AppContent() {
     return undefined;
   }
 
-  // Start a task (or any page) from Notes: a direct chat with no project, or a
-  // chat in the chosen project, on the chosen harness, with the brief as its
-  // first message. Notes stays open; the row then offers Open chat.
   async function startChatFromNote({ message, workspaceId, harness }: NoteChatRequest): Promise<string | undefined> {
     const scope = workspaceId ?? null;
     return submitNewChatDraft({ workspaceId: scope, overrides: await launchOverrides(scope, harness) }, message);
   }
-  // What a chat started from Notes or a trail asks for: the composer's own
-  // defaults for that scope, model and effort included, when it is on the
-  // composer's harness, else that harness's saved defaults. A direct chat has
-  // no repository to branch, whatever the saved defaults say about worktrees.
   async function launchOverrides(workspaceId: string | null, harness: string): Promise<ChatDefaults> {
     const base: ChatDefaults = workspaceId ? {} : { target: { kind: "direct" }, createWorktree: false };
     const defaults = await bridgeApi.resolveChatSettings({ workspaceId, overrides: base }).catch(() => null);
     return { ...base, ...harnessLaunchOverrides(harness, defaults, adapters, harnessConfigs) };
   }
   async function startChatOnTrail({ trail, text, harness, items }: TrailStartRequest): Promise<void> {
-    // The selection was made against an earlier preview. Re-read it first, so
-    // an item that left the trail stops the start before a chat exists.
     const current = await bridgeApi.previewTrailBrief(trail.id);
     if (items.some(id => !current.items.some(item => item.id === id))) {
       throw new TrailStartError("Something you picked is no longer on this trail.");
@@ -2900,21 +2314,13 @@ function AppContent() {
     setView("workspace");
     setParadigm("single");
   }
-  // The harness every Notes picker preselects: the saved application chat
-  // default (Settings, Chat defaults), the same one the core's note passes
-  // fall back to. With none saved, each picker starts on its first choice.
   const notesDefaultHarness = adapters.some(adapter => adapter.available && adapter.id === notesChatDefault) ? notesChatDefault : null;
 
-  // The model a Storage or Notes side chat starts on: the composer's default
-  // for a direct chat, effort included. If the host cannot resolve one, the
-  // last confirmed new-chat choice.
   async function sideChatModel(): Promise<{ harness: Harness; model: string | null; effort: string | null }> {
     const settings = await bridgeApi.resolveChatSettings({ workspaceId: null, overrides: { target: { kind: "direct" }, createWorktree: false } }).catch(() => null);
     if (settings) return { harness: settings.model.harness as Harness, model: settings.model.model ?? null, effort: settings.effort ?? null };
     return { ...resolveDraftHarnessModel(), effort: null };
   }
-  // The Storage page's standing chat: reuse it while it lives, else start a
-  // direct chat (no project, a private scratch dir) and remember it.
   async function askStorage(prompt: string): Promise<void> {
     if (storageSession) { await deliverPrompt(storageSession, prompt); return; }
     if (newChatPendingRef.current) return;
@@ -2946,7 +2352,6 @@ function AppContent() {
   const storageCopilot: StorageCopilotHost = {
     working: storageWorking,
     ask: prompt => void askStorage(prompt).catch(e => setError(errorMessage(e))),
-    // A visit starts on a blank rail, unless a reply is still coming in.
     onVisit: () => { if (!storageWorking) setStorageChatId(null); },
     render: (brief, selectedCount) => <StorageCopilot
       selectedCount={selectedCount}
@@ -3000,10 +2405,6 @@ function AppContent() {
     />,
   };
 
-  // The Notes page's standing chat, the same way: reuse it while it lives,
-  // else start a direct `notes` purpose chat and remember it.
-  // Resolves to whether the prompt reached the chat, so the panel knows the
-  // page it carried has been seen.
   async function askNotes(prompt: string): Promise<boolean> {
     if (notesSession) { await deliverPrompt(notesSession, prompt); return true; }
     if (newChatPendingRef.current) return false;
@@ -3027,7 +2428,6 @@ function AppContent() {
       setNotesChatStarting(false);
     }
   }
-  // Ask a chat from the Notes panel: deliver to it, folding the page on.
   const notesPanelChat = (chatSession: Session, send: (text: string, deliver: (message: string) => Promise<unknown>) => Promise<void>) => <AsideChat
         docked
         tag={chatSession.id === notesSession?.id ? "notes" : "chat"}
@@ -3063,9 +2463,6 @@ function AppContent() {
       />;
   const notesCopilot: NotesCopilotHost = {
     render: (page, onClose) => {
-      // An agent wrote this page from a chat that is still here: ask that chat
-      // by default, so the person carries on with the agent that has the
-      // context. The switch goes back to the standing Notes chat.
       const { origin, target } = notesPanelChats(page?.note, state.sessions, notesSession?.id, askOriginChat);
       return <NotesCopilot
         key={target?.id ?? "notes"}
@@ -3085,13 +2482,6 @@ function AppContent() {
     },
   };
 
-  // A `$harness` prefix (e.g. `$codex are we right?`) bypasses whatever
-  // session is open and starts a fresh direct chat pinned to that harness,
-  // handing it the rest of the text as its first message — plus a projected
-  // handoff brief of this conversation, so the question has its context.
-  // The discriminated result keeps a command-shaped typo distinct from normal
-  // chat text. Callers must consume unknown or unavailable harnesses without
-  // clearing the draft or falling through to a provider.
   async function openHarnessShortcut(text: string, alreadyLocked = false): Promise<HarnessShortcutOpenResult> {
     const shortcut = parseHarnessShortcut(text);
     if (!shortcut) return { kind: "notShortcut" };
@@ -3111,10 +2501,6 @@ function AppContent() {
         message: unavailableHarnessText(adapter),
       };
     }
-    // Inside a conversation the shortcut is a delegation the user makes, not a
-    // navigation: the new agent opens as an aside floating over this chat, and
-    // this chat stays put. Only the Welcome surface, with nothing to stay in,
-    // still becomes the new chat.
     if (session) {
       await openAside(adapter, shortcut.rest, session.id);
       return { kind: "opened" };
@@ -3123,31 +2509,14 @@ function AppContent() {
     return { kind: "opened" };
   }
 
-  // Create the aside session, hand it the projected brief of the conversation
-  // it was asked from, send it the question, and float it over the chat. The
-  // aside is a real standalone chat: it lives in the sidebar afterwards, and
-  // closing the panel never ends it.
   async function openAside(adapter: import("./types").AdapterDescriptor, text: string, carryFromSessionId: string, sentAttachments?: ComposerAttachment[]): Promise<void> {
-    // The same double-submit lock every create path takes: a second Enter
-    // while the create awaits must not make a second aside.
     if (newChatPendingRef.current) return;
-    // The model the side chat begins on: carry the model of the chat it was
-    // asked from when the harness matches, else that harness's Standard model —
-    // never the bare adapter default (Codex's is a Fast model; OpenCode's is
-    // null until a provider loads, which is what used to make codex/opencode
-    // asides start on the wrong model or fail to cold start). See
-    // `resolveAsideModel`. A null result is still valid: every adapter can run
-    // on its own provider default, exactly like a normal new chat — the old
-    // "no model available" refusal here broke asides whenever an adapter's
-    // health payload carried no catalog (the $codex aside never opened).
     const source = state.sessions.find(item => item.id === carryFromSessionId);
     const model = resolveAsideModel(adapter, source ? { harness: source.harness, model: source.model ?? null } : null);
     newChatPendingRef.current = true;
     setError(undefined);
     setAsideLifecycle({ sourceSessionId: carryFromSessionId, phase: "creating" });
     try {
-      // Let the shared naming pipeline choose a concise title after the turn.
-      // Passing the prompt here would mark it as a user-chosen, permanent name.
       const result = await bridgeApi.createAsideChat(carryFromSessionId, adapter.id as Harness, model, null);
       setAsideLifecycle({
         sourceSessionId: result.sourceSessionId,
@@ -3184,15 +2553,6 @@ function AppContent() {
     }
     finally { newChatPendingRef.current = false; }
   }
-  // Open a side chat beside this conversation (`/btw`, `/side`, or a quoted
-  // transcript selection). The side chat is delegated to the chat it was asked
-  // from — its harness, so a Codex chat gets a Codex side chat and can use the
-  // provider's native thread fork — and reads that chat's context, but it
-  // never appends to it: the aside session is a separate forest, and the only
-  // thing written to the parent is nothing. Returns whether the side chat
-  // actually opened: refusals (no question, harness unavailable, create lock
-  // held) report why and leave the caller's composer exactly as it was, so a
-  // rejected ask never costs the user their draft or attachments.
   async function openSideChat(query: string, sourceSessionId: string, attachments: ComposerAttachment[] = []): Promise<boolean> {
     if (newChatPendingRef.current) return false;
     const source = state.sessions.find(item => item.id === sourceSessionId);
@@ -3213,15 +2573,6 @@ function AppContent() {
     await openAside(adapter, query, sourceSessionId, attachments);
     return true;
   }
-  // Entry point for the Welcome screen's own composer, which has no session
-  // to skip past — a `$harness` prefix there is the only branch either way.
-  // Returns whether the welcome composer should clear its draft. Only a
-  // resolved project needs this: it updates workspace state but creates no
-  // session, so <Welcome> stays mounted and would otherwise keep showing the
-  // URL that was just resolved. Every other path either creates a session
-  // (which unmounts <Welcome> and discards the draft anyway) or fails
-  // (leaving the draft in place so the user can fix and resubmit it) —
-  // both already behaved correctly before this flag existed.
   async function startChatOrShortcut(text?: string, initialAttachments: ComposerAttachment[] = []): Promise<boolean> {
     if (newChatPendingRef.current) return false;
     newChatPendingRef.current = true;
@@ -3233,9 +2584,6 @@ function AppContent() {
           return false;
         }
       }
-      // A bare repo URL or "owner/repo" typed into the welcome composer is a
-      // project to open, not a chat message — resolve and land in it directly
-      // instead of making the user go through a separate "add a project" flow.
       const cloneTarget = text && initialAttachments.length === 0 ? repoCloneTarget(text) : undefined;
       if (cloneTarget) {
         setBusy(true); setError(undefined);
@@ -3245,8 +2593,6 @@ function AppContent() {
         } catch (e) { setError(errorMessage(e)); return false; }
         finally { setBusy(false); }
       }
-      // Submit the open draft's choices; on the fresh welcome surface (no draft yet)
-      // resolve them from the welcome workspace, just as this path used to.
       const draft: NewChatDraft = newChatDraft ?? {
         workspaceId: resolveNewChatWorkspaceId({
           activeWorkspaceId: welcomeWorkspaceId,
@@ -3281,10 +2627,6 @@ function AppContent() {
     }
   }
 
-  // Same unstarted-draft flow as `startChatInCurrentRepo`, but for a
-  // caller that already knows exactly which project it means — a sidebar
-  // project group's own "+" — so there is no workspace to resolve or
-  // picker to show.
   async function startChatInWorkspace(workspaceId: string) {
     if (newChatPendingRef.current) return;
     newChatPendingRef.current = true;
@@ -3296,7 +2638,6 @@ function AppContent() {
     }
   }
 
-  // Open an unstarted workspace draft (#350) — no row until the first submit.
   function openWorkspaceDraft(workspaceId: string) {
     draftSettings.reload();
     setView("workspace"); setParadigm("single");
@@ -3310,7 +2651,7 @@ function AppContent() {
     const previousId = session && forest !== undefined && !conversationStarted ? session.id : undefined;
     const createdId = await newWorkspaceSession(createWorktree, workspaceId);
     if (previousId && createdId && previousId !== createdId) {
-      try { setState(await bridgeApi.stopSession(previousId)); } catch { /* the empty chat we replaced */ }
+      try { setState(await bridgeApi.stopSession(previousId)); } catch { }
     }
   }
 
@@ -3351,7 +2692,6 @@ function AppContent() {
         setWorkspaceBranches(result.branches);
         setWorkspaceBranchCurrent(result.current ?? null);
       } catch {
-        // Checkout already committed; a stale menu is not a failed switch.
       }
     } catch (error) {
       if (branchRequestGeneration.current !== generation) return;
@@ -3364,13 +2704,10 @@ function AppContent() {
 
   useEffect(() => {
     const pending = pendingWelcomeMessageRef.current;
-    // Deliver only to the session the message was created for — never to whatever
-    // session happened to become active in the meantime (#350).
     if (!pending || session?.id !== pending.sessionId) return;
     pendingWelcomeMessageRef.current = null;
     void sendPromptRef.current(pending.text, pending.attachments);
   }, [session?.id]);
-  // Workspace "+": ask whether this orchestrator should get an isolated worktree.
   function requestWorkspaceSession(workspaceId: string) {
     if (!adaptersReady) { setError("No model adapter is available. Install or sign in to Codex, Claude, or OpenCode before starting an orchestrator."); return; }
     setPendingWorkspaceId(workspaceId);
@@ -3395,13 +2732,7 @@ function AppContent() {
   async function changeChatModel(harness: Harness, model: string | null, account: string | null) {
     if (!session) return;
     setBusy(true); setError(undefined);
-    // The switch can take seconds (the outgoing provider may be asked for a
-    // handoff summary); the narration row wears this instead of claiming the
-    // old model is reading a message that does not exist.
-    // A null model means the adapter's default; "Switching to Automatic"
-    // names nothing, so the harness carries the label instead.
     setModelSwitch({ sessionId: session.id, harness, label: model ? modelDisplayName(adapters, harness, model) : harnessLabel(harness) });
-    // Explicit either way: the harness id is the user's own login.
     try { setState(await bridgeApi.updateChatModel(session.id, harness, model, undefined, account ?? harness)); }
     catch (e) { setError(errorMessage(e)); }
     finally { setBusy(false); setModelSwitch(null); }
@@ -3413,8 +2744,6 @@ function AppContent() {
     catch (e) { setError(errorMessage(e)); }
     finally { setBusy(false); }
   }
-  /** Fast mode, Fast or Ultrafast, or back to standard. Like effort it is a
-   *  launch option: the next turn starts on it. */
   async function changeChatSpeed(speed: string) {
     if (!session) return;
     setBusy(true); setError(undefined);
@@ -3436,8 +2765,6 @@ function AppContent() {
         setParadigm("single");
         return;
       }
-      // The folder of an archived project: adding it again brings that
-      // project back rather than making a second one on the same folder.
       const archived = workspaceForFolder((await bridgeApi.listArchivedProjects()).projects, value);
       if (archived) {
         const restored = await bridgeApi.unarchiveProject(archived.id);
@@ -3465,7 +2792,6 @@ function AppContent() {
     } catch (e) { setError(errorMessage(e)); }
     finally { setBusy(false); }
   }
-  /** `demoPath` is what mock mode's picker answers with; the real picker ignores it. */
   async function createWorkspaceFromFolder(demoPath = MOCK_DEMO_FOLDER) {
     const value = selectedFolder(await pickPath({ directory: true, title: "Choose a project folder" }, demoPath));
     if (value) await connectNewWorkspaceFolder(value);
@@ -3494,14 +2820,6 @@ function AppContent() {
     catch (e) { setError(errorMessage(e)); }
     finally { setBusy(false); }
   }
-  // Send a message. The agent starts lazily on the first message, like a normal
-  // chat app — there is no explicit "start" step. Slash commands belonging to
-  // another provider auto-switch the direct-chat harness first. A `$harness`
-  // prefix skips this session entirely — see `openHarnessShortcut`.
-  // The composer's paste policy: clipboard images become removable preview
-  // attachments (and the paste is intercepted before text insertion); every
-  // other paste — text, file-less markup — falls through untouched. Images
-  // too large for a provider are resized on the way in, never refused.
   const handleComposerPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const items = event.clipboardData?.items;
     if (!items) return;
@@ -3520,11 +2838,6 @@ function AppContent() {
     composerRef.current?.focus();
   };
 
-  /// The newest user turn with `text` this chat already has, from what the app
-  /// holds for it: the live stream always, and the forest when it is the open
-  /// chat's. The pending bubble for a new send waits for a turn newer than
-  /// this, so repeating an earlier message ("yes", "continue") still shows it.
-  /** The chat's durable transcript, when it is the one loaded: rows that carry entry ids. */
   function durableConversation(sessionId: string): ConversationItem[] {
     return forest?.sessionId === sessionId && forest.entries?.length
       ? projectSessionConversationCached(forest.entries, forest.head?.activeEntryId ?? null) : [];
@@ -3533,12 +2846,7 @@ function AppContent() {
     const live = reduceConversation(agentEvents.filter(event => event.sessionId === sessionId));
     return userTurnWatermark(text, live, durableConversation(sessionId));
   }
-  /// The delivery core both composers share: prepare, cold-start if needed,
-  /// submit, with optimistic pending bookkeeping. Slash-command handling stays
-  /// in `sendPrompt` - an aside is pinned to its harness on purpose.
   async function deliverPrompt(target: Session, submittedText: string, sentAttachments?: ComposerAttachment[]): Promise<void> {
-    // An imported chat never changes. The message goes to a new chat that
-    // continues it, natively when the tool still has the session.
     if (target.kind === "imported") {
       const continued = await bridgeApi.continueImportedChat(target.id);
       const next = await bridgeApi.state();
@@ -3551,10 +2859,6 @@ function AppContent() {
     const key = crypto.randomUUID();
     const latency = beginSend(target.id);
     const flight = sessionStops.beginSend(target.id, () => setPending(current => current.filter(item => item.key !== key)));
-    // The bubble lands before the first round-trip, not after it: the user
-    // should see their words the instant they press Send, and the daemon may
-    // take a while to prepare the turn. If preparation rewrites the text, the
-    // same row is updated in place.
     setPending(current => [...current, { key, sessionId: target.id, text: submittedText, after: sendWatermark(target.id, submittedText), attachments: (sentAttachments ?? []).map(item => item.dataUri) }]);
     try {
       if (flight.ready) await flight.ready;
@@ -3573,9 +2877,6 @@ function AppContent() {
         markFlight(latency, "start_chat");
         if (flight.cancelled) { flight.stopIfCancelled(); return; }
       }
-      // One call whatever the session is doing. The backend decides between
-      // starting a turn, steering the live one, and durably queueing, and says
-      // which — so the message can be shown in the state it is actually in.
       flight.submitted();
       markSubmitted(latency);
       if (isAutoPlanGate && autoRevisionTarget?.sessionId === target.id) {
@@ -3607,7 +2908,6 @@ function AppContent() {
       if (flight.cancelled) return;
       throw e;
     } finally {
-      // A send that never reached submit has no first output to time.
       if (!latency.submitted) abandonFlight(latency);
       flight.finish();
     }
@@ -3622,9 +2922,6 @@ function AppContent() {
     if (voice.isActive()) { await voice.stop(); return; }
     const submittedText = (forcedText ?? composer).trim();
     const sentAttachments = forcedAttachments ?? attachments;
-    // The chat whose composer this came from. Every await below can end with
-    // another chat on screen, so whatever the send does to a draft afterwards
-    // (empty it, or hand words back) is done to this chat's.
     const origin = draftOwnerRef.current;
     const selectedBrowserContexts = forcedText === undefined && session
       ? browserSelections.filter(context => context.sessionId === session.id) : [];
@@ -3638,9 +2935,6 @@ function AppContent() {
       await beginVoiceDictation();
       return;
     }
-    // `/find` searches every chat from the sidebar. It is never a turn: the
-    // words go to the search field, which runs the deep stage, and nothing
-    // is written to the open chat.
     const find = parseFindCommand(submittedText);
     if (find !== null) {
       setSidebarCollapsed(false);
@@ -3649,37 +2943,20 @@ function AppContent() {
       setComposer("");
       return;
     }
-    // `/btw` and `/side` are Bridge's side-chat commands, not turns for the
-    // open chat: the question opens beside this conversation with its context,
-    // and the chat underneath is untouched. Images on the composer ride along
-    // as the side chat's first-message attachments — the same delivery the
-    // aside's own composer uses — instead of being stranded on a chat the user
-    // has stopped looking at. With no chat open there is nothing to consult
-    // beside, so the text falls through like any other message.
     const sideChat = parseSideChatCommand(submittedText);
     if (sideChat && session) {
       try {
-        // Only a genuinely opened side chat spends the composer. A refused
-        // ask (no question, unavailable harness, create in flight) keeps both
-        // the draft and its attachments so the user can complete and retry.
         if (await openSideChat(sideChat.query, session.id, sentAttachments)) consumeDraft(origin, { text: submittedText, attachments: sentAttachments });
       } catch {
-        // The aside lifecycle owns the inline recovery state. Keep the source
-        // draft and its attachments so Enter is also a valid retry path.
       }
       return;
     }
-    // A harness shortcut is a chat launcher, not a turn — `$codex fix the lint`
-    // opens a chat whose first message is that text. An image has nowhere to
-    // go in that handoff, so with attachments in hand the words route into the
-    // session like any other message.
     if (submittedText && sentAttachments.length === 0) {
       try {
         const shortcut = await openHarnessShortcut(submittedText);
         if (shortcut.kind !== "notShortcut") {
           if (shortcut.kind === "opened") {
             setHarnessShortcutFailure(undefined);
-            // The new chat is on screen by now; the words were typed here.
             consumeDraft(origin, { text: submittedText, attachments: [] });
           } else {
             setHarnessShortcutFailure(harnessShortcutError(shortcut));
@@ -3687,15 +2964,10 @@ function AppContent() {
           return;
         }
       } catch {
-        // The aside lifecycle owns the inline recovery state. Keep the source
-        // draft untouched so Enter is also a valid retry path.
         return;
       }
     }
     if (!session) return;
-    // `!` runs the rest of the line in the chat's folder, the way Claude
-    // Code's CLI does. Never a turn: nothing is steered, queued or stopped,
-    // and no bubble is drawn; the run's own card arrives on the event stream.
     const shell = forcedText === undefined ? shellCommand(submittedText) : null;
     if (shell !== null) {
       if (!shell) return;
@@ -3734,20 +3006,13 @@ function AppContent() {
         setError(errorMessage(e));
         return;
       }
-      // Dispatched. A refresh that fails now is an error to show, not a reason
-      // to hand the words back for a second dispatch.
       await reload().catch(value => setError(errorMessage(value)));
       return;
     }
-    // A reply rides in front of the user's words. Only a composer send takes
-    // the chat's reply target, and never a command: `/compact` answers no one.
-    // A resend (Retry, the sign-in retry) already carries its reply in its text.
     const fromComposer = forcedText === undefined && forcedAttachments === undefined;
     const sentReply = fromComposer && !submittedText.startsWith("/") ? replyTo : undefined;
     const resentReply = fromComposer ? null : parseReplyPrompt(submittedText);
     const promptBody = sentReply ? formatReplyPrompt(withReplyEntry(sentReply, sentReply.entryId ? [] : durableConversation(session.id)), submittedText) : submittedText;
-    // What a send that does not land hands back: the user's own words and the
-    // reply target, never the raw quote.
     const failedDraft = (sent: string): ComposerDraft => {
       const parsed = sentReply || resentReply ? parseReplyPrompt(sent) : null;
       return parsed
@@ -3756,8 +3021,6 @@ function AppContent() {
     };
     const key = crypto.randomUUID();
     let target = session;
-    // An imported chat never changes: the message goes to a new chat that
-    // continues it, natively when the tool still has the session.
     if (session.kind === "imported") {
       try {
         const continued = await bridgeApi.continueImportedChat(session.id);
@@ -3772,8 +3035,6 @@ function AppContent() {
         return;
       }
     }
-    // Stop before submission means the words never left. Their bubble goes
-    // and they are back in the composer, as if Send had not been pressed.
     const flight = sessionStops.beginSend(target.id, () => {
       setPending(current => current.filter(item => item.key !== key));
       restoreFailedSend(origin ?? session.id, failedDraft(promptBody));
@@ -3784,18 +3045,11 @@ function AppContent() {
       setAttachments([]);
       if (sentReply) setReplyTo(current => withoutSentReply(current, sentReply));
     } else {
-      // A retry resends a payload its failure already put back in the
-      // composer. Take that copy out, and leave anything typed since.
       setComposer(current => withoutSentText(current, resentReply?.text ?? submittedText));
       setAttachments(current => withoutSentAttachments(current, sentAttachments));
       if (resentReply) setReplyTo(current => withoutSentReply(current, resentReply.target));
     }
     setSlashIndex(0);
-    // The optimistic row lands synchronously, before the first round-trip: the
-    // user sees their bubble (and the image) the instant they press Send. The
-    // durable row the backend persists carries the same attachment data, so a
-    // reload replays it identically. If preparation rewrites the text, the
-    // same row is updated in place rather than re-added.
     setPending(current => [...current, { key, sessionId: target.id, text: promptBody, after: sendWatermark(target.id, promptBody), attachments: sentAttachments.map(item => item.dataUri) }]);
     let localOnly = false;
     const validateSelectedPage = async () => {
@@ -3833,9 +3087,6 @@ function AppContent() {
         setState(current => upsertSession(current, started.session));
         if (flight.cancelled) { flight.stopIfCancelled(); return; }
       }
-      // One call whatever the session is doing. The backend decides between
-      // starting a turn, steering the live one, and durably queueing, and says
-      // which — so the message can be shown in the state it is actually in.
       if (selectedBrowserContexts.length) await validateSelectedPage();
       if (flight.cancelled) return;
       const stillSelected = selectedBrowserContexts.filter(context => browserSelectionsRef.current.some(current => current.id === context.id));
@@ -3856,15 +3107,12 @@ function AppContent() {
     }
     catch (e) {
       if (flight.cancelled) {
-        // Stopped mid-submission and refused: not delivered, so not lost.
         if (!flight.withdrawn) {
           setPending(current => current.filter(item => item.key !== key));
           restoreFailedSend(origin ?? target.id, failedDraft(retryText));
         }
         return;
       }
-      // Back where it was typed, never over what was typed since, and never
-      // dropped because another chat is on screen now.
       restoreFailedSend(origin ?? target.id, failedDraft(retryText));
       setPending(current => current.filter(item => item.key !== key));
       const message = errorMessage(e);
@@ -3879,21 +3127,14 @@ function AppContent() {
     } finally {
       flight.finish();
     }
-    // A local command has run once it is submitted. Its refresh failing is an
-    // error to show, not a reason to hand the command back for a second run.
     if (localOnly) await reload().catch(value => setError(errorMessage(value)));
   }
-  // The transcript is projected only when a failed turn is waiting on it.
   const retryPayload = useMemo(() => signInRetryPayload(
     loginRetry,
     session?.id,
     loginRetry && !loginRetry.payload && forest?.entries?.length ? projectSessionConversationCached(forest.entries, forest.head?.activeEntryId ?? null) : [],
   ), [forest, loginRetry, session?.id]);
   const retryAfterSignIn = retryPayload ? () => { void sendPrompt(retryPayload.text, retryPayload.attachments); } : undefined;
-  // A failed turn's two ways back, offered on its error card. Retry is an
-  // ordinary send of the same words and images; Edit hands them back to the
-  // composer, ahead of anything typed since, and sends nothing. Both stay
-  // stable so the one row that carries them is not redrawn on every render.
   const sendPromptRef = useRef(sendPrompt);
   sendPromptRef.current = sendPrompt;
   const retryFailedTurn = useCallback((prompt: ConversationItem) => {
@@ -3902,15 +3143,12 @@ function AppContent() {
   }, []);
   const editFailedTurn = useCallback((prompt: ConversationItem) => {
     const failed = userPromptPayload(prompt);
-    // A failed reply comes back as its words and its target, not the raw quote.
     const reply = parseReplyPrompt(failed.text);
     setComposer(current => restoreFailedTurnText(current, reply ? reply.text : failed.text));
     setAttachments(current => restoreFailedTurnAttachments(current, failed.attachments));
     if (reply) setReplyTo(current => mergeFailedReply(current, reply.target));
     composerRef.current?.focus();
   }, [setComposer]);
-  // Rethrow without also raising the global corner alert: the approval/question
-  // card renders the failure itself.
   const resolveApproval = useCallback(async (eventId: number, decision: ApprovalDecision, optionId?: string) => {
     if (!session?.id) return;
     const result = await bridgeApi.resolveApproval(session.id, eventId, decision, optionId);
@@ -3923,8 +3161,6 @@ function AppContent() {
     await reload();
     return result;
   }, [reload, session?.id]);
-  // The "Recalled N memories" note is audit-backed: what this session's prompt actually
-  // received, re-read on every memory change.
   useEffect(() => {
     setPacketAudit(null);
     const id = session?.id;
@@ -3942,17 +3178,10 @@ function AppContent() {
     return () => { active = false; off?.(); };
   }, [session?.id]);
 
-  // Proposals waiting for review, for the sidebar badge. Re-read on every
-  // memory-changed hint; a failed read leaves the last count rather than a toast.
   const [launcherOpen, setLauncherOpen] = useState(false);
-  // Core owns the apps: which are on, the pins and the badges.
   const coreApps = useApps();
-  // Pinned chats and the order the person arranged chats in, as core keeps them.
   const chatLayout = useChatLayout();
-  // Project groups and where each project, folder and checkout sits. A
-  // refused change already puts core's layout back on screen; the error says why.
   const projectLayout = useProjectLayout();
-  // A move sends the order on screen, so none is offered until it is core's.
   const projectLayoutReady = useProjectLayoutReady();
   const projectLayoutWorld = useMemo(() => projectWorld(state.projects, state.workspaces), [state.projects, state.workspaces]);
   const reportLayout = useCallback((pending: Promise<ProjectLayoutResult>) => {
@@ -3983,44 +3212,25 @@ function AppContent() {
     title: chatName(chat),
     detail: state.workspaces.find(item => item.id === chat.workspaceId)?.title,
   })), [topSessions, state.workspaces]);
-  // What ⌘1-9 opens, in the order the jump-to-chat handler indexes.
   const launcherNumberedChats = useMemo(() => topSessions.slice(0, 9).map(chat => ({
     id: chat.id,
     title: chatName(chat),
     detail: state.workspaces.find(item => item.id === chat.workspaceId)?.title,
   })), [topSessions, state.workspaces]);
 
-  // "Remember this" on an assistant message opens Memory with the reply as a
-  // draft to cut down to the one thing worth keeping. It never saves the reply:
-  // a one-click verbatim save is how status updates ended up in every chat's
-  // memory, ahead of the rules that were meant to be there.
   const rememberMessage = useCallback((text: string) => {
     setMemoryDraft(text);
     setView("memory");
   }, []);
 
-  /// Send guidance into a running worker.
-  ///
-  /// The same `submitInput` every other session uses: the backend decides
-  /// between steering the live turn and queueing for the next boundary, and it
-  /// is what tells the orchestrator a human redirected its worker. Deliberately
-  /// not `startChat` first — a worker with no process is refused, because
-  /// launching one is the worker pool's decision.
   const steerWorker = useCallback(async (childSessionId: string, text: string) => {
     await bridgeApi.submitInput(childSessionId, text);
   }, []);
-  // Re-run a failed worker's objective because the user asked. The reason it
-  // failed is on the card next to this action, which is the point: Bridge no
-  // longer spends this turn on a cause it cannot show has changed.
-  // Stopping a worker goes through the same seam the user's "End session"
-  // does, so a worker ends one way regardless of which surface asked.
   const stopWorker = useCallback(async (childSessionId: string) => {
     setState(await bridgeApi.stopSession(childSessionId));
   }, []);
   const stoppableAgentIds = useMemo(() => chatAgents.filter(id =>
     state.sessions.find(item => item.id === id)?.kind !== "harness_subagent"), [chatAgents, state.sessions]);
-  // Stop cancels this chat's turn and its Bridge workers. Provider-owned
-  // children use the Stop on their own row.
   const stopChat = useCallback(() => {
     if (turnActive) requestStop();
     for (const id of stoppableAgentIds) void stopWorker(id).catch(value => setError(errorMessage(value)));
@@ -4060,14 +3270,11 @@ function AppContent() {
       bridgeApi.sessionForest(session.id),
       bridgeApi.pendingWorkerAdoptions(session.id).catch(() => []),
     ]);
-    // Out-of-band fetch: reset the digest so the next poll reconciles.
     forestKeyRef.current = "";
     forestCacheRef.current.set(session.id, next);
     setForest(next);
     setPendingAdoptions(adoptions);
   }, [session]);
-  // The "refresh" half of a stale-base warning. A strict fast-forward, so it
-  // refuses rather than rewrites when the workspace has its own commits.
   const refreshWorkspaceBase = useCallback(async () => {
     if (!session) throw new Error("Open a session before refreshing its workspace");
     await bridgeApi.refreshWorkspaceBase(session.id);
@@ -4090,27 +3297,16 @@ function AppContent() {
     setSlashIndex(0);
     setSlashDismissed(true);
   }
-  // The `+` control: the system file dialog, so any file on the machine can be
-  // attached to any chat — including one with no folder connected. The chosen
-  // paths become `@path` mentions, which the backend reads as bounded,
-  // secret-sanitized, untrusted context at submit time. The draft is never
-  // touched, only added to.
-  // Replace the @token being typed at the end of the composer with the picked
-  // path, preserving any leading whitespace the mention started after.
   function applyFileMention(path: string) {
     setComposer(current => insertFileMention(current, path));
     setMentionIndex(0);
     setMentionDismissed(true);
   }
-  // Complete the `$token` being typed to `$id `, ready for the message that
-  // follows — picking one doesn't send anything by itself.
   function applyHarnessShortcut(adapter: import("./types").AdapterDescriptor) {
     setComposer(`$${adapter.id} `);
     setHarnessShortcutIndex(0);
     setHarnessShortcutDismissed(true);
   }
-  // Selecting a worker only completes the directive. Sending remains an
-  // explicit second action, so the user can write and review the objective.
   function applyAgentShortcut(candidate: AgentShortcutCandidate) {
     setComposer(`#${candidate.token} `);
     setAgentShortcutIndex(0);
@@ -4143,18 +3339,10 @@ function AppContent() {
       if (e.key === "Escape") { e.preventDefault(); setSlashDismissed(true); return; }
       if ((e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) || (e.key === "Tab" && !e.shiftKey)) { e.preventDefault(); void applySlash(slashMatches[Math.min(slashIndex, slashMatches.length - 1)]); return; }
     }
-    // Esc in an empty composer lets go of the reply, as the banner's ✕ does.
-    // The reply is the nearest layer, so the window's Escape (an expanded
-    // dock, fullscreen) waits for the next press.
     if (e.key === "Escape" && replyTo && !composer.trim()) { e.preventDefault(); e.stopPropagation(); setReplyTo(undefined); return; }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void sendPrompt(); }
   }
 
-  // Every chord in the app resolves through `src/keymap.ts`: this dispatcher,
-  // the shell's menu items, and the shortcuts sheet all read the one table, so
-  // a binding cannot mean different things in three places. Held in a ref
-  // rather than a callback because the commands close over half the component
-  // and the window listener must never run yesterday's copy of them.
   const commandRef = useRef<(id: CommandId, index?: number) => void>(() => {});
   commandRef.current = (id, index) => {
     switch (id) {
@@ -4165,7 +3353,6 @@ function AppContent() {
         void createWorkspaceFromFolder();
         return;
       case "interrupt-turn":
-        // Reachable mid-sentence, so it has to be inert when nothing is running.
         if (turnActive) requestStop();
         return;
       case "open-launcher":
@@ -4173,7 +3360,6 @@ function AppContent() {
         return;
       case "open-recall":
         if (!session) return;
-        // Recall reads the conversation, so an expanded pane steps aside first.
         if (dockRef.current.expanded) dispatchDock({ type: "toggle-expanded" });
         setView("workspace");
         setRecallOpen(open => !open);
@@ -4188,7 +3374,6 @@ function AppContent() {
         if (!topSessions.length) return;
         const step = id === "next-chat" ? 1 : -1;
         const current = topSessions.findIndex(chat => chat.id === session?.id);
-        // Nothing open yet: step onto the end the direction came from.
         const target = current < 0
           ? topSessions[step > 0 ? 0 : topSessions.length - 1]
           : topSessions[(current + step + topSessions.length) % topSessions.length];
@@ -4212,8 +3397,6 @@ function AppContent() {
         setView("settings");
         return;
       case "toggle-sidebar":
-        // An app's full-screen view has no chat sidebar; ⌘B folds the app's
-        // own side panel where it has one. Mission Control borrows the sidebar.
         if (view === "notes") setNotesListToggle(value => value + 1);
         else if (view === "agent-fleet") setFleetHistoryToggle(value => value + 1);
         else if (appForView(view, paradigm) === "mission-control") toggleMissionSidebar();
@@ -4254,12 +3437,7 @@ function AppContent() {
       const inTerminal = event.target instanceof HTMLElement
         && event.target.closest("[data-terminal-workspace]");
       const match = matchShortcut(event, isTypingTarget(event.target));
-      // A browser tab zooms itself; leave its keys alone.
       if (match?.shortcut.id.startsWith("zoom-") && !ownsZoom()) return;
-      // The terminal pane suppresses commands so its own keys are not stolen,
-      // but zoom presents the window rather than acting on its contents, and the
-      // polyfill this replaces answered it from the terminal too. Reading wide
-      // output is a fair reason to want the window larger.
       if (match && (!inTerminal || isWindowLevel(match.shortcut.id))) {
         event.preventDefault();
         commandRef.current(match.shortcut.id, match.index);
@@ -4267,10 +3445,6 @@ function AppContent() {
       }
       if (inTerminal) return;
       if (event.key === "Escape") {
-        // Topmost layer first. The meter is no longer one of these layers: it
-        // is a separate menu-bar window with its own dismissal.
-        // An expanded dock is the nearer layer: the first Escape restores it,
-        // the next one leaves fullscreen.
         if (dockRef.current.open && dockRef.current.expanded) dispatchDock({ type: "toggle-expanded" });
         else setFullscreen(false);
       }
@@ -4279,7 +3453,6 @@ function AppContent() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [dispatchDock]);
 
-  // Command-line launches (desktop actions, notifications, the Omarchy bar).
   const launchRef = useRef<(launch: LaunchRequest) => void>(() => {});
   launchRef.current = launch => {
     if (launch.kind === "open") openSession(launch.sessionId);
@@ -4301,8 +3474,6 @@ function AppContent() {
     return () => { cancelled = true; unlisten?.(); };
   }, []);
 
-  // A menu pick carries the same command id a chord does, so both land on the
-  // same handler. Outside the desktop shell there is no menu and no listener.
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let cancelled = false;
@@ -4346,27 +3517,16 @@ function AppContent() {
     <CodexUpdateDialog open={codexUpdate.prompt} phase={codexUpdate.phase}
       onOpenChange={codexUpdate.setPrompt} onConfirm={() => void codexUpdate.confirm()} />
   </>;
-  // The loading and startup-error screens have no column to put it in, so it floats at the top,
-  // out of the layout. The outer wrapper takes no clicks; the inner box takes them and is opaque,
-  // so nothing behind it shows through. The setup screen's root is z-50 as well and its header row
-  // sits where a floating banner would land, so that screen passes the banner to the wizard as a
-  // notice and it flows above the header instead.
   const startupBanner = <div className="pointer-events-none fixed inset-x-0 top-0 z-50"><div className="pointer-events-auto mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl rounded-panel bg-background"><DaemonConnectionBanner /></div></div>;
   const openApp = (key: AppKey) => {
     const personal = personalIdOf(key);
     if (personal !== null) { setPersonalAppId(personal); setView("personal-app"); return; }
     const id = key as Exclude<AppKey, `personal:${string}`>;
-    // Trails opens on its list, the way its old row did.
     if (id === "trails") { openTrail(null); return; }
     const { view: target } = appById(id);
     if (target === "agent-fleet" || target === "mission-control") setParadigm("single");
     setView(target);
   };
-  // A personal app's card, row or pane asks for a chat to build or revise an
-  // app in: a new top-level chat with the request in its composer, unsent.
-  // The chat that was open keeps its own unsent text (drafts swap per chat).
-  // The new chat's composer keeps its own text until the chat exists, so the
-  // request is handed to it and taken once.
   const [appChatRequest, setAppChatRequest] = useState<string | null>(null);
   const takeAppChatRequest = useCallback(() => setAppChatRequest(null), []);
   const startAppChat = (request: string, connection?: AppConnection) => {
@@ -4375,8 +3535,6 @@ function AppContent() {
       if (adaptersReady) setAppChatRequest(request);
       return;
     }
-    // A saved app is revised where its server lives: its project, agent and
-    // account. Whatever is not here is named, so the agent asks first.
     const restored = restoreConnection(connection, state.workspaces, adapters);
     const launch = restored.harness ? harnessLaunchOverrides(restored.harness, null, adapters, harnessConfigs) : {};
     const model = launch.model ? { ...launch.model, ...(connection.account ? { account: connection.account } : {}) } : undefined;
@@ -4494,15 +3652,9 @@ function AppContent() {
     notice={<DaemonConnectionBanner className="mb-4" />}
     onUpdateCodex={codexUpdate.start}
   />{error && <TransientAlert title="Setup failed" message={friendlyError(error, "Setup didn't finish. Try again.")} variant="error" action={isCodexVersionError(error) ? { label: "Update Codex", onClick: codexUpdate.start } : undefined} onDismiss={() => setError(undefined)} className="z-[60]" />}{codexUpdateOverlays}</div>;
-  // Only the New chat screen still uses the title bar: a chat has its session
-  // toolbar, every app draws its own, and Settings has its rail.
   const chromeTitle = session ? chatName(session) : "New Chat";
-  // A session view mounts SessionToolbar as its one chrome row.
   const isSessionChrome = view === "workspace" && paradigm !== "grid" && !!session;
-  // Settings takes the sidebar's place with its own rail and title strip.
   const settingsView = SETTINGS_VIEWS.has(view);
-  // Every app opens full screen the same way: the chat sidebar steps aside
-  // and the app's toolbar carries Home and the history chevrons instead.
   const appView = !settingsView && isAppView(view, paradigm);
   const missionView = appForView(view, paradigm) === "mission-control";
   const changeChatOptions = async (access: AccessMode, input?: ActiveTurnInput) => {
@@ -4516,9 +3668,6 @@ function AppContent() {
     finally {setBusy(false);}
   };
   const effectiveSettings = session ? currentChatConfiguration?.settings : draftSettings.settings;
-  // The access mode lives in the model picker's footer. Only a chat drawn
-  // without the picker (an imported chat) keeps it in the composer row, where
-  // a narrow composer shows only its shield.
   const accessModeProps = {disabled:busy,policy:effectiveSettings ? {...(permissionPolicy ?? {workerPromptProposalRoles:[],updatedAt:""}),autoApproveProviderPermissions:effectiveSettings.access === "full"} : undefined,onChange:(mode: AccessMode) => void changeChatOptions(mode)};
   const accessModeControl = <AccessControl {...accessModeProps} />;
   const composerHasModelPicker = !session || session.kind === "direct" || session.kind === "orchestrator";
@@ -4537,9 +3686,6 @@ function AppContent() {
       setWelcomeWorkspaceId(workspaceId ?? null);setSelectedSessionId(undefined);setView("workspace");
     } : undefined} />
   </>;
-  // Account quota lives in the sidebar rail, reading the same provider
-  // overviews the menu-bar meter does. The composer shows the model's own
-  // context window instead: the two are different things.
   const usageDot = <ChatUsageDot rail adapters={health?.adapters} onOpenUsage={() => setView("usage")} onSignIn={provider => setLoginTarget({ provider })} />;
   const contextRing = session ? <ContextRing
     percent={session.contextPercent}
@@ -4547,21 +3693,12 @@ function AppContent() {
     active={contextLensFor === session.id}
     onOpen={() => setContextLensFor(session.id)}
   /> : null;
-  // With the rail hidden there is no sidebar header to hold them, so the panel
-  // toggle and the history chevrons move onto whichever chrome row is mounted.
-  // They are the only pointer route back to the sidebar; the keymap keeps ⌘B.
   const sidebarNav = sidebarCollapsed ? (
     <>
       <WindowPanelButton collapsed onToggleCollapsed={() => setSidebarCollapsed(value => !value)} />
       <WindowHistoryChevrons canBack={canBack} canForward={canForward} onBack={goBack} onForward={goForward} />
     </>
   ) : undefined;
-  // An app screen that draws its own toolbar takes over the title bar's
-  // duties through this context.
-  // An app's own toolbar takes over the title bar's leading cluster, so it
-  // carries the same Home and history controls while the sidebar steps aside.
-  // Mission Control adds the panel button. Its open sidebar has that button and
-  // the chevrons in its own header, except at drawer width, where it is away.
   const missionSidebarShown = missionView && missionSidebarOpen;
   const appHistory = <WindowHistoryChevrons canBack={canBack} canForward={canForward} onBack={goBack} onForward={goForward} />;
   const appChrome: AppChrome = appView
@@ -4575,10 +3712,7 @@ function AppContent() {
       sidebarHidden: !missionSidebarShown, navOpen, noticeHost,
     }
     : { leading: sidebarNav, sidebarHidden: sidebarCollapsed, navOpen, onOpenNav: () => setNavOpen(true), noticeHost };
-  // Every app opens the way its old sidebar row did. Terminals and Mission
-  // Control also leave the grid paradigm, as their rows always had.
   const activeApp: AppKey | null = view === "personal-app" && personalAppId ? personalKey(personalAppId) : appForView(view, paradigm);
-  /** Show one terminal in Agent Fleet, reopening it there when it was closed. */
   const openTerminal = (workspaceId: string, terminalId: string) => {
     setParadigm("single");
     setFleetFocus(current => ({ workspaceId, terminalId, nonce: (current?.nonce ?? 0) + 1 }));
@@ -4589,18 +3723,11 @@ function AppContent() {
     return chat ? chatName(chat) : undefined;
   };
   const searchAllChats = (query: string) => {
-    // The launcher's ordinary search starts with the index, like typing in
-    // the field; only `/find` asks for the deep stage up front.
-    // The search lives in the chat sidebar, which an app's view hides.
     if (appView) goHome();
     setSidebarCollapsed(false);
     setNavOpen(true);
     setSidebarSearch(current => ({ query, nonce: (current?.nonce ?? 0) + 1 }));
   };
-  // A chosen search hit. App state holds no archived chat, so an archived one
-  // opens read-only in Archived chats by its ID, never through `openSession`,
-  // which would land on New Chat. A live hit that has since gone reports
-  // false and the search stays open.
   const openSearchHit = (hit: ChatSearchHit, back: ChatSearchSnapshot): boolean => {
     if (hit.archived) {
       setSearchReturn({
@@ -4615,8 +3742,6 @@ function AppContent() {
     openSession(hit.sessionId);
     return true;
   };
-  // Back from an archived result: the place the search was open in, and the
-  // search itself with the same answer, row and scroll.
   const returnToSearch = () => {
     if (!searchReturn) return;
     const { place, snapshot } = searchReturn;
@@ -4713,8 +3838,6 @@ function AppContent() {
       onArchiveChat={archiveChat}
       onMarkChatRead={markChatRead}
       onMarkChatUnread={markChatUnread}
-      // Only while a chat is open: the Welcome screen owns its own draft, so
-      // a mention there would land in a composer nobody can see.
       onMentionChat={session ? mentionChat : undefined}
       onForkChat={chat => void forkChatFromSidebar(chat)}
       onSaveChatAsWorkflow={chat => void saveChatAsWorkflow(chat)}
@@ -4735,16 +3858,10 @@ function AppContent() {
   const windowBanners = <>
     {!adaptersReady && !settingsView && <Alert variant="warning" glass={floatingNotices} size="sm"><AlertTitle>No model adapters available</AlertTitle><AlertDescription>Bridge remains accessible, but chats and orchestrators are disabled until Codex, Claude, or OpenCode is installed and signed in.</AlertDescription></Alert>}
     {!settingsView && <HealthWarnings warnings={health.warnings ?? []} glass={floatingNotices} />}
-    {/* Last: its always-mounted status region must not add a gap above the rest. */}
     <DaemonConnectionBanner glass={floatingNotices} />
   </>;
 
-  // Chrome is not text: a double click on empty canvas or a label selects
-  // nothing. Content opts back in with `select-text`, and editing surfaces stay
-  // selectable through the base layer in index.css.
   return <AppNavigationContext.Provider value={appNavigation}><WindowLook look={windowLook({ view, paradigm })}><div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row select-none overflow-hidden text-foreground">
-    {/* Hidden rather than unmounted, so its search and scroll survive a visit
-        to Settings. */}
     <div className={settingsView || (appView && !missionSidebarShown && !(missionView && navOpen)) ? "hidden" : "contents"}>{sidebar}</div>
     <div data-look={pinsClassicLook({ view, paradigm, hasSession: !!session, settingsView, personalAppId }) ? "classic" : undefined} className="u-vibrancy-canvas relative z-10 flex min-h-0 min-w-0 flex-1 flex-col bg-background">
     {!isSessionChrome && !settingsView && !appView && <AppTitleBar
@@ -4756,9 +3873,6 @@ function AppContent() {
       leading={sidebarNav}
       sidebarHidden={sidebarCollapsed}
     />}
-    {/* Over a chat, notices float on glass instead of pushing it down: in the
-        title row's empty middle, or under the session's toolbar. An app screen
-        and Settings give them a row of their own (NoticeTray). */}
     {!settingsView && !appView && <div className={cn("pointer-events-none absolute inset-x-0 top-1.5 z-30 mx-auto flex w-full max-w-[min(36rem,calc(100%-18rem))] flex-col gap-1.5 *:pointer-events-auto", isSessionChrome && "top-13 max-w-[min(36rem,calc(100%-2rem))]")}>{windowBanners}</div>}
     <AppChromeContext.Provider value={appChrome}><main className="@container/main relative z-10 min-w-0 flex-1 overflow-hidden flex flex-col animate-page-mount">
       {view === "work" ? <Suspense fallback={<WorkScreenLoading />}><WorkView
@@ -4868,8 +3982,6 @@ function AppContent() {
           dockOpen={dock.open}
           overviewOpen={overviewShown}
           onToggleDock={() => {
-            // The toggle swaps the Overview card for the dock and back; only a
-            // card the reader hid comes back first.
             if (!dock.open && !dockSheet && !overviewPreferred) setOverviewPreferred(true);
             else dispatchDock({ type: "toggle" });
           }}
@@ -4878,16 +3990,12 @@ function AppContent() {
           onOpenPane={pane => dispatchDock({ type: "open-pane", pane })}
           browserOpen={dock.open && dock.pane === "browser"}
           onToggleBrowser={() => dispatchDock(
-            // The menu item is a checkbox, so it has to close what it opened:
-            // a second activation collapses the dock instead of re-opening the
-            // pane that is already showing.
             dock.open && dock.pane === "browser" ? { type: "toggle" } : { type: "open-pane", pane: "browser" },
           )}
           fullscreen={fullscreen}
           onToggleFullscreen={toggleLayoutFullscreen}
           onOpenRouterSettings={!isDirectChat && workspace ? () => openModal("router") : undefined}
           onToggleRecall={() => {
-            // Recall reads the conversation, so an expanded pane steps aside first.
             if (dockRef.current.expanded) dispatchDock({ type: "toggle-expanded" });
             setRecallOpen(open => !open);
           }}
@@ -4899,8 +4007,6 @@ function AppContent() {
             aria-label={review.scope === "chat"
               ? `Review this chat's changes in ${review.files} ${review.files === 1 ? "file" : "files"}`
               : `Review uncommitted changes in ${review.files} ${review.files === 1 ? "file" : "files"}`}
-            // Say which number this is where the number is: the chat's own
-            // turns, or (when the chat cannot be measured yet) the folder.
             tooltip={review.scope === "chat"
               ? "Files this chat's turns changed. The Changes pane also shows everything uncommitted in the folder."
               : `Uncommitted in ${workspace.branch ? `${workspace.branch}` : "this folder"} vs HEAD: every change in the folder, not only this chat's`}
@@ -4915,8 +4021,6 @@ function AppContent() {
           busy={busy}
         />
         <section ref={dockSectionRef} className="flex-1 min-h-0 overflow-hidden flex relative">
-          {/* A user-made delegation floats over the chat it was asked from;
-              the chat underneath never moves. See `openAside`. */}
           {asideSession && asideSession.id !== session.id && <AsideChat
             session={asideSession}
             adapters={adapters}
@@ -4945,15 +4049,9 @@ function AppContent() {
               setState(await bridgeApi.updateChatModel(asideSession.id, asideSession.harness, asideSession.model ?? null, effort));
             }}
             onChangeModel={async (harness, model, account) => {
-              // Same path the main chat's control uses, bound to the aside
-              // session so the switch never touches the chat underneath —
-              // and narrated the same way, inside the aside's conversation.
-              // Rethrows so the panel can wear the failure itself.
               setAsideLifecycle(current => current && { ...current, phase: "switching", error: undefined });
               setModelSwitch({ sessionId: asideSession.id, harness, label: model ? modelDisplayName(adapters, harness, model) : harnessLabel(harness) });
               try {
-                // Explicit either way, as in the main composer: the harness id
-                // is the user's own login.
                 setState(await bridgeApi.updateChatModel(asideSession.id, harness, model, undefined, account ?? harness));
                 setAsideLifecycle(current => current && { ...current, phase: "ready", error: undefined });
               } catch (e) {
@@ -4984,10 +4082,6 @@ function AppContent() {
                   sessionId={session.id}
                   onClose={() => { setRecallOpen(false); setHighlightEntryId(null); }}
                   onJump={entryId => new Promise<boolean>(resolve => {
-                    // The highlight draws the whole transcript, so the row
-                    // may only exist a frame later. One that still is not
-                    // there sits outside this view (an unloaded page or
-                    // another branch), and Find says so instead of moving.
                     setHighlightEntryId(entryId);
                     const reveal = (retry: boolean) => requestAnimationFrame(() => {
                       const row = document.getElementById(`forest-entry-${entryId}`);
@@ -5008,7 +4102,6 @@ function AppContent() {
                   events={sessionEvents}
                   forestEntries={earlierHistory.entries}
                   activeProcessEntries={forest?.activeProcessEntries}
-                  // A first page is not a window onto the chat: the full one is on its way.
                   entryWindow={isPartialForest(forest) ? undefined : forest?.entryWindow}
                   olderPending={isPartialForest(forest)}
                   earlier={earlierHistory}
@@ -5062,15 +4155,9 @@ function AppContent() {
                   leading={memoryUsedChip}
                   onBackgroundWork={backgroundWork.publish}
                 />
-                {/* Soft bottom fade into the composer without a CSS mask-image
-                    on the scroller ancestor, which triggers WKWebView backing-
-                    store flashes when streaming lines grow the scroll height. */}
                 <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-background to-transparent" />
               </div>
               <div className="relative z-10 flex-none safe-bottom">
-                {/* A follow-up the provider cannot take mid-turn is held, not
-                    dropped. Saying so is the difference between a considered
-                    queue and an agent that ignored you. */}
                 {queuedFollowUpCount > 0 && <div className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
                   <div className="u-glass-soft inline-flex items-center gap-2 h-[30px] px-3.5 rounded-full text-muted-foreground text-xs" role="status">
                     <Clock3 size={12} aria-hidden="true" />
@@ -5109,12 +4196,8 @@ function AppContent() {
                     </Button>
                   </div>
                 </div>}
-                {/* A worker gets a steering composer, not the chat composer: what
-                    you type amends the objective its orchestrator gave it, and
-                    the orchestrator is told so it does not fight the change. */}
                 {session.kind === "harness_subagent" ? <div className="mx-auto flex max-w-conversation items-center gap-3 px-4 py-3 text-meta text-muted-foreground sm:px-6">
                   <span className="flex-1">Started by {harnessLabel(session.harness)} in its parent chat. Runs with that chat’s permissions. Not a Bridge worker.</span>
-                  {/* A child waiting on an approval has no turn of its own to interrupt. */}
                   {(turnActive || session.status === "waiting") && <Button variant="outline" size="xs" onClick={() => void stopWorker(session.id).catch(value => setError(errorMessage(value)))}>Stop subagent</Button>}
                 </div> : isWorkerView ? <div className="mx-auto max-w-conversation px-4 sm:px-6">
                   <div className="u-glass-soft flex items-center gap-2.5 rounded-card px-4 py-2.5 text-meta text-muted-foreground"><Bot size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" /><span>This is a background worker. It takes its objective from its orchestrator. Steer it here to amend that objective.</span></div>
@@ -5326,16 +4409,8 @@ function AppContent() {
                 )}
                 onRevealEntry={revealEntryInConversation}
               />;
-              // Before the workspace guard: an inbox is about an account, not a
-              // tree, and the dock advertises it as always available. Left
-              // below this line it rendered nothing in exactly the direct-chat
-              // case the always-available descriptor exists to support.
               if (pane === "inbox") return <ConnectorPane key="inbox" visible focusItemKey={connectorFocus} onUnreadChange={setConnectorUnread} onClose={() => dispatchDock({ type: "toggle" })} />;
               if (!workspace) return null;
-              /* Keyed on the workspace: these panes hold open buffers, shells,
-                 and relative paths, and none of that survives a change of tree.
-                 Without the key a save would aim the old path at the new
-                 workspace. */
               if (pane === "github") return <GitHubPane key={workspace.id} workspaceId={workspace.id} workspaceBranch={workspace.branch ?? null} sessionId={session?.id} intent={githubIntent} onJumpToFile={jumpToReviewComment} />;
               if (pane === "changes") return <ChangesPanel key={`${workspace.id}:${session.id}`} workspace={workspace} sessionId={session.id} chatSignal={chatChanges.signal} visible={dock.open && dock.pane === "changes"} gitActions={chatGitActions} checkout={checkout} turnActive={turnActive} remoteReady={remoteReady} onRemoteChange={recordRemote} onQuote={quoteToComposer} onOpenFile={openFileInDock} onSaved={() => { refreshRemote(); void refreshWorkspaceStats(workspace.id); void chatPrs.reload(true); }} />;
               if (pane === "code") return <Suspense fallback={<PanelLoading label="Loading editor"/>}><CodePanel key={workspace.id} workspaceId={workspace.id} visible={dock.open && dock.pane === "code"} reveal={codeReveal} driftSignal={`${workspace.dirtyFiles}:${workspace.additions}:${workspace.deletions}`} onSaved={() => void refreshWorkspaceStats(workspace.id)}/></Suspense>;
@@ -5387,8 +4462,6 @@ function AppContent() {
         agents={configuredAgents}
         selectedAgent={configuredAgents.find(agent => draftSettings.settings?.target.kind === "agent" && agent.id === draftSettings.settings.target.agentId) ?? null}
         onSelectAgent={agent => {
-          // A specialist runs as a worker on the user's own login, so an
-          // account picked earlier in this draft goes with the switch.
           const model = newChatDraft?.overrides?.model;
           if (agent?.id) setNewChatDraft(current => current && { ...current, incognito: false });
           patchDraft({target:agent?.id ? {kind:"agent",agentId:agent.id} : {kind:"orchestrator"}, ...(agent?.id && model?.account ? {model:{harness:model.harness,model:model.model}} : {})});
@@ -5397,7 +4470,6 @@ function AppContent() {
         defaultsLoading={draftSettings.loading}
         onToggleWorktree={() => {
           const createWorktree = !(draftSettings.settings?.createWorktree ?? false);
-          // The guide's isolated default follows the person's own last choice.
           if (firstRunArmed) firstRunIsolationOff.current = !createWorktree;
           patchDraft({createWorktree});
         }}
@@ -5448,9 +4520,6 @@ function AppContent() {
       onCancel={() => setGithubLinkChoice(undefined)}
     />}
 
-    {/* One stack. Over a chat: top-right and below the chrome row, because
-        bottom-right used to put connector and CI toasts over the composer's
-        send button. On an app screen and in Settings: a row of the page. */}
     {floatingNotices && <NoticeSlot host={noticeHost} floating />}
     <NoticeTray host={noticeHost}>
     {!floatingNotices && <div className="flex flex-col gap-1.5 px-5 has-data-[slot=alert]:border-b has-data-[slot=alert]:border-foreground/8 has-data-[slot=alert]:py-2">{windowBanners}</div>}
@@ -5462,15 +4531,11 @@ function AppContent() {
       }}
       onDismiss={key => setAttentionToasts(current => current.filter(toast => toast.key !== key))}
       onAction={toast => {
-        // The only remedy so far: deliver input stranded behind a stopped agent.
-        // Any answer means the queue is handled; a failure rejects, and the
-        // card stays so the person can try again.
         void bridgeApi.deliverQueuedInput(toast.sessionId)
           .then(() => setAttentionToasts(current => current.filter(item => item.key !== toast.key)))
           .catch(error => setError(errorMessage(error)));
       }}
     />
-    {/* Above the CI stack: a person waiting on a reply outranks a check run. */}
     {INBOX_PANE_ENABLED && <ConnectorToasts
       toasts={connectorToasts}
       suppressed={dock.open && dock.pane === "inbox"}
@@ -5491,7 +4556,6 @@ function AppContent() {
       onOpen={() => { setImportToast(null); setSettingsSection("import"); setView("settings"); }}
       onDismiss={() => setImportToast(null)}
     />}
-    {/* Behind the error alert on purpose: a failure to act outranks CI news. */}
     <GithubToasts
       toasts={githubToasts}
       reviewToasts={reviewToasts}
@@ -5504,7 +4568,6 @@ function AppContent() {
       }}
       onDismissHint={() => setGithubJumpHint(undefined)}
     />
-    {/* Last: an update can wait behind anything happening now. */}
     {availableUpdate && (
       <UpdateToast
         key={`${availableUpdate.channel}:${availableUpdate.version}`}
@@ -5566,7 +4629,6 @@ function AppContent() {
       onClose={() => { if (!forkBusy) { setForkDraft(null); setForkError(null); } }}
     />
     <ShortcutsSheet open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
-    {/* The launcher is an app surface wherever it opens, over a chat too. */}
     <LookProvider look="app"><AppLauncher
       open={launcherOpen}
       onClose={() => setLauncherOpen(false)}
@@ -5637,7 +4699,6 @@ function PanelLoading({ label }: { label: string }) {
   return <SkeletonPanel label={label} className="absolute inset-0" />;
 }
 
-/** The window before state arrives: the sidebar and the composer, as placeholders. */
 function AppShellSkeleton() {
   return <SkeletonRegion label="Loading Bridge" className="flex h-[100dvh]">
     <div className="flex w-64 shrink-0 flex-col gap-3 border-r border-border p-4">
@@ -5665,14 +4726,12 @@ function localAccountName(...paths: Array<string | null | undefined>): string {
 const NEW_CHAT_VOICE_OWNER = "new-chat";
 
 function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, voiceProvider = "local", voiceProviderLabel: welcomeVoiceProviderLabel, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
-  /** The first-run guide, while it is open; the screen supplies the rest. */
   firstRun?: Omit<ComponentProps<typeof FirstRunGuide>, "showAddProject" | "canUseExample" | "onAddProject" | "onUseExample">;
   onOpenAgents: () => void;
   agents: AgentDefinition[];
   selectedAgent: AgentDefinition | null;
   onSelectAgent: (agent:AgentDefinition | null) => void;
   defaultsNotice?: string;
-  /** Project defaults still loading: submit waits, and the status line shows a placeholder. */
   defaultsLoading?: boolean;
   onVoiceSetup: () => void;
   slashCommands: import("./types").SlashCommand[];
@@ -5680,14 +4739,9 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
   adapters: import("./types").AdapterDescriptor[];
   harness: Harness;
   model: string | null;
-  /** A remembered label for `model`, shown until the catalog has the entry. */
   knownLabel?: string | null;
-  /** Text for this composer that came from elsewhere in the window (the
-   *  Store's "Build an MCP app"). It joins what is typed, unsent, and is
-   *  taken once. */
   seed?: string | null;
   onSeedTaken?: () => void;
-  /** The host is still resolving this draft's defaults. */
   loading?: boolean;
   effort?: string;
   onSelectEffort: (effort: string) => void;
@@ -5705,19 +4759,13 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
   onHealthChange: () => void;
   workspaces: Workspace[];
   workspace: Workspace | null;
-  /** Owning project name for the hero — resolved from `workspace.projectId`,
-   *  which can differ from the workspace's own title. */
   projectName?: string;
   worktree: boolean;
-  /** Only offered with a workspace; a chat without one is always direct. */
   sessionKind: WorkspaceSessionKind;
   onSelectSessionKind: (kind: WorkspaceSessionKind) => void;
-  /** Whether the new chat starts in Auto mode (`Normal | Auto` top toggle). */
   autoMode: boolean;
   onSelectAutoMode: (autoMode: boolean) => void;
-  /** Whether the new chat starts incognito: erased when it ends. */
   incognito: boolean;
-  /** Turns the incognito draft back into an ordinary new chat. */
   onLeaveIncognito: () => void;
   voiceProvider?: "local" | "cloud";
   voiceProviderLabel?: string;
@@ -5729,21 +4777,15 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
   onRequestBranches: () => void;
   onSelectBranch: (branch: string) => void;
   onToggleWorktree: (draft?: string) => void;
-  /** The composer's access-mode control, owned by App so both composers agree. */
   accessControl?: ReactNode;
-  /** The access mode alone, for the model picker's footer. */
   modelAccessControl?: ReactNode;
 }) {
-  // Names the owning project in the hero when one is selected, dotted-underlined.
-  // Falls back to the workspace title only when it has no distinct project.
   const heroProject = projectName ?? workspace?.title;
   const greeting = welcomeHeadline(heroProject);
   const heroLines = useMemo(() => projectGreetingLines(heroProject), [heroProject]);
   const sessionModeHintId = useId();
   const autoModeHintId = useId();
   const [draft, setDraftValue] = useState("");
-  // Same revisioned draft as the chat composer: dictation must see edits that
-  // land between its start and its transcript.
   const draftRef = useRef({ text: "", revision: 0 });
   const setDraft = useCallback((change: string | ((current: string) => string)) => {
     const current = draftRef.current;
@@ -5758,11 +4800,8 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
     onSeedTaken?.();
     requestAnimationFrame(() => inputRef.current?.focus());
   }, [seed, onSeedTaken, setDraft]);
-  // With no folder yet, the screen's one "Add project" is the guide's first step.
   const guideAddProject = workspaces.length === 0;
   const guidePlainFolder = firstRun?.plainFolder ?? null;
-  // When a guide button that started a folder pick is gone, its work is done
-  // and focus would fall to the page: it goes to the composer instead.
   const guideAction = useRef<"add" | "another" | null>(null);
   const focusComposer = () => requestAnimationFrame(() => inputRef.current?.focus());
   useEffect(() => {
@@ -5817,7 +4856,6 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
   const submit = () => {
     if (voice.isActive()) { void voice.stop(); return; }
     const typed = draft.trim();
-    // A chosen agent rides the same `#agent objective` directive the in-chat shortcut parses.
     const text = typed;
     if (defaultsNotice || defaultsLoading) return;
     if (typed === "/voice" && attachments.length === 0) { beginVoice(); return; }
@@ -5844,7 +4882,6 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
   const failure = composerError ?? harnessShortcutFailure;
   const modeToggle = !!workspace && !agent;
   return <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-6 sm:px-10 sm:py-8 animate-page-enter">
-    {/* An incognito chat is a plain direct chat, so Auto mode is not offered. */}
     <div className="flex min-h-8 shrink-0 justify-center">
       {!incognito && <AutoModeToggle
         value={autoMode ? "auto" : "normal"}
@@ -5866,7 +4903,6 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
     </h1>}
     {firstRun && !incognito && <FirstRunGuide
       {...firstRun}
-      // With no folder yet, the screen's one "Add project" is the guide's first step.
       showAddProject={guideAddProject}
       canUseExample={!draft.trim() && attachments.length === 0}
       onAddProject={() => { guideAction.current = "add"; onNewWorkspace(); }}
@@ -5925,20 +4961,9 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
       onVoiceSetup={onVoiceSetup}
       onVoicePrewarm={voice.prewarm}
       placeholder={canStartChat ? (incognito ? "Ask anything. Bridge keeps nothing of this chat once it ends" : autoMode ? "Describe a task — Auto inspects the repo, drafts a plan for approval, then runs unattended" : "Ask Bridge anything, or type / for commands") : "Paste a repo, or install an agent…"}
-      // Opening a project (typing a bare repo URL, or the folder `+` below)
-      // needs no adapter — only starting an actual chat turn does, and
-      // submitNewChatDraft already guards that with its own adaptersReady
-      // check. Gating the whole composer on canStartChat would block adding
-      // a project before any adapter is installed.
       disabled={busy}
-      // The unstarted draft is a real chat-in-waiting: let the model be chosen
-      // before the first message, the same picker the session composer uses.
       modelControl={<ChatModelControl adapters={adapters} accounts={agent ? undefined : accounts} account={account} harness={harness} model={model} knownLabel={knownLabel} loading={loading} disabled={busy || !canStartChat} onChange={onSelectModel} effort={effort} allowedEfforts={agent ? WORKER_EFFORTS : undefined} onEffortChange={onSelectEffort} speed={speed} onSpeedChange={agent ? undefined : onSelectSpeed} compact roleLabel="Chat" onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); }} accessControl={modelAccessControl} />}
       accessControl={accessControl}
-      // ComposerFrame insets the footer to align with the inner column;
-      // the mode toggle stays flush with the composer's right edge.
-      // An incognito chat runs outside any project, so there is no project,
-      // branch, worktree or agent to pick.
       footer={workspaces.length > 0 && !incognito ? <div className="flex min-w-0 items-center gap-2">
         <div className="min-w-0 flex-1"><ComposerContextStrip
         workspaces={workspaces}
@@ -5961,8 +4986,6 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
         {modeToggle && <SessionModeToggle value={sessionKind} onChange={onSelectSessionKind} disabled={busy || !canStartChat} describedBy={sessionModeHintId} />}
       </div> : undefined}
     />
-    {/* One reserved line for status, so a notice that comes and goes on
-        first load does not shift the centered hero. */}
     <div className="mt-1.5 min-h-5 px-2.5 text-left">
       {defaultsNotice ? <p role="status" className="text-caption text-muted-foreground">{defaultsNotice}</p> : defaultsLoading && <SkeletonRegion label="Loading project defaults" className="py-1"><Skeleton className="h-2.5 w-32" /></SkeletonRegion>}
       {failure && <p role="alert" className="text-caption text-destructive">{failure}</p>}

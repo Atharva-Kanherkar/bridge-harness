@@ -1,15 +1,3 @@
-//! OpenCode 2.x serves a different API from the one Bridge was built against:
-//! every route moved under `/api`, the server's basic-auth user is fixed to
-//! `opencode`, and `/api/event` publishes fine-grained session events
-//! (`session.text.delta`, `session.tool.called`, `session.execution.*`) in
-//! place of 1.x's part snapshots. This module keeps the rest of Bridge on one
-//! shape: it translates each 2.x frame into the 1.x frames the normalizer,
-//! frame filter and usage ledger already understand, and builds the 2.x
-//! request bodies and catalog.
-//!
-//! The authoritative 2.x wire shapes live upstream in
-//! `packages/schema/src/session-event.ts`, `permission.ts` and `form.ts`.
-
 use crate::opencode_adapter::{OpenCodeAuthMethod, OpenCodeCatalog, OpenCodeModel, OpenCodeProvider};
 use serde_json::{json, Value};
 use std::{
@@ -17,9 +5,6 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-/// A request the server is waiting on, remembered so a reply can name the
-/// session it belongs to. 2.x scopes permission and form replies by session,
-/// and a subagent's request belongs to its child session, not the root.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PendingRequest {
     Permission { session_id: String },
@@ -36,9 +21,6 @@ struct ToolCall {
     started: Value,
 }
 
-/// Turns one 2.x `/api/event` frame into zero or more 1.x frames. Stateful
-/// because 2.x tool events carry only what changed, while a 1.x tool part is a
-/// full snapshot (name and input included) every time.
 pub(crate) struct Translator {
     tools: HashMap<String, ToolCall>,
     pending: PendingRequests,
@@ -63,7 +45,6 @@ impl Translator {
         let message = data.get("assistantMessageID").cloned().unwrap_or(Value::Null);
         match kind {
             "server.connected" => vec![v1("server.connected", json!({}))],
-            // Not published by 2.1, but shaped exactly like 1.x if it returns.
             "session.status" | "session.idle" => vec![v1(kind, data.clone())],
             "session.created" => vec![v1(
                 "session.created",
@@ -78,7 +59,6 @@ impl Translator {
                 }),
             )],
             "session.execution.started" => vec![status(&session, json!({"type": "busy"}))],
-            // An interrupt is the user's own stop, not a failure.
             "session.execution.succeeded" | "session.execution.interrupted" => {
                 vec![status(&session, json!({"type": "idle"}))]
             }
@@ -105,8 +85,6 @@ impl Translator {
                 })),
             ],
             "session.step.ended" | "session.step.failed" => {
-                // A failed step still billed whatever it consumed; its error
-                // reaches the turn through `session.execution.failed`.
                 let Some(tokens) = data.get("tokens") else {
                     return vec![];
                 };
@@ -259,9 +237,6 @@ impl Translator {
                         "id": id,
                         "sessionID": owner,
                         "questions": questions,
-                        // Who raised the form: the `question` tool, or OpenCode
-                        // itself (its web search consent is `websearch.provider`).
-                        // Set by OpenCode's server, never by the model.
                         "formKind": form.pointer("/metadata/kind"),
                         "tool": {
                             "callID": form.pointer("/metadata/tool/id"),
@@ -284,18 +259,11 @@ impl Translator {
                     json!({"sessionID": data.get("sessionID"), "requestID": id}),
                 )]
             }
-            // Inbox bookkeeping, usage running totals, instruction hashes,
-            // shells, renames and every non-session event say nothing a
-            // transcript needs.
             _ => vec![],
         }
     }
 }
 
-/// 2.x counts `input` without either cache bucket and `reasoning` outside
-/// `output` (its total is the sum of all five). Bridge reads OpenCode usage
-/// as 1.x reported it, cache-inclusive input and reasoning within output, so
-/// the figures are restated in those terms.
 pub(crate) fn inclusive_tokens(tokens: &Value) -> Value {
     let count = |pointer: &str| tokens.pointer(pointer).and_then(Value::as_i64).unwrap_or(0);
     let (read, write) = (count("/cache/read"), count("/cache/write"));
@@ -323,7 +291,6 @@ fn part(session: &Value, part: Value) -> Value {
     v1("message.part.updated", json!({"sessionID": session, "part": part}))
 }
 
-/// 1.x errors are `{name, data: {message}}`; 2.x's are `{type, message}`.
 fn error_v1(error: Option<&Value>) -> Value {
     let error = error.cloned().unwrap_or_else(|| json!({}));
     json!({
@@ -332,9 +299,6 @@ fn error_v1(error: Option<&Value>) -> Value {
     })
 }
 
-/// 1.x tied a model to an assistant message with `message.updated`; the
-/// normalizer needs that role before it admits prose deltas, and the model
-/// before it can attribute a step's tokens.
 fn message_updated(session: &Value, message: &Value, model: Option<&Value>) -> Value {
     v1(
         "message.updated",
@@ -359,8 +323,6 @@ fn prose_type(kind: &str) -> &'static str {
     }
 }
 
-/// 2.x numbers prose blocks per message and kind instead of naming them, so
-/// the part id is derived; resync derives the same id from message content.
 fn prose_part_id(kind: &str, data: &Value) -> String {
     prose_id(
         str_of(data.get("assistantMessageID").unwrap_or(&Value::Null)),
@@ -378,7 +340,6 @@ fn prose_part(kind: &str, data: &Value, start: &Value, end: Option<&Value>) -> V
     if let Some(end) = end {
         time["end"] = end.clone();
     }
-    // `completed` finishes the part even when a frame carries no timestamp.
     json!({
         "id": prose_part_id(kind, data),
         "messageID": data.get("assistantMessageID"),
@@ -402,7 +363,6 @@ fn tool_part(session: &Value, message: &Value, id: &str, name: &str, state: Valu
     }))
 }
 
-/// The text a 2.x tool result carries, as 1.x's single `output` string.
 fn content_text(content: Option<&Value>) -> Option<String> {
     let text = content?
         .as_array()?
@@ -436,8 +396,6 @@ fn settled_tool_state(succeeded: bool, input: &Value, data: &Value, start: &Valu
     state
 }
 
-/// One 2.x form field as a 1.x `question` entry, which is what Bridge's
-/// question card renders.
 fn field_question(field: &Value, form_title: &str) -> Value {
     let title = field.get("title").and_then(Value::as_str);
     let question = field
@@ -477,9 +435,6 @@ fn field_question(field: &Value, form_title: &str) -> Value {
     })
 }
 
-/// Bridge answers a question card with one list of chosen labels per
-/// question, in order. A 2.x form wants `{fieldKey: value}` typed by field,
-/// with option values rather than their labels.
 pub(crate) fn form_answer(fields: &[Value], answers: &Value) -> Result<Value, String> {
     let mut answer = serde_json::Map::new();
     for (index, field) in fields.iter().enumerate() {
@@ -534,9 +489,6 @@ fn option_value(field: &Value, label: &str) -> String {
         .to_owned()
 }
 
-/// Snapshots that rebuild a reconnect gap from `/api/session/{id}/message`,
-/// with the same part ids the live stream used so the normalizer replaces
-/// rather than duplicates.
 pub(crate) fn message_snapshots(session_id: &str, messages: &[Value]) -> Vec<Value> {
     let session = json!(session_id);
     let mut frames = Vec::new();
@@ -594,8 +546,6 @@ pub(crate) fn message_snapshots(session_id: &str, messages: &[Value]) -> Vec<Val
     frames
 }
 
-/// 2.x permission rules: `{action, resource, effect}` and `shell` where 1.x
-/// said `{permission, pattern, action}` and `bash`.
 pub(crate) fn permission_rules(rules: &Value) -> Value {
     Value::Array(
         rules
@@ -618,8 +568,6 @@ pub(crate) fn permission_rules(rules: &Value) -> Value {
     )
 }
 
-/// The 2.x catalog: integrations hold credentials and auth methods, providers
-/// are what those integrations made available, and models name their provider.
 pub(crate) fn parse_catalog(
     integrations: &Value,
     providers: &Value,
@@ -746,8 +694,6 @@ fn environment_variables(integration: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Only the methods Bridge can drive: a pasted key (1.x called it `api`) and
-/// a browser sign-in. Environment and command methods are configured outside.
 fn auth_methods(integration: &Value) -> Vec<OpenCodeAuthMethod> {
     integration
         .get("methods")
@@ -812,8 +758,6 @@ fn normalize_model(provider_id: &str, model: &Value) -> Option<OpenCodeModel> {
     })
 }
 
-/// The integration that owns a provider's credentials: providers name it,
-/// and an integration that has not produced a provider yet is its own id.
 pub(crate) fn integration_for(providers: &Value, provider_id: &str) -> String {
     providers
         .as_array()
@@ -825,7 +769,6 @@ pub(crate) fn integration_for(providers: &Value, provider_id: &str) -> String {
         .to_owned()
 }
 
-/// Stored credentials (not environment variables) an integration holds.
 pub(crate) fn stored_credentials(integrations: &Value, integration_id: &str) -> Vec<String> {
     integrations
         .as_array()
@@ -976,9 +919,6 @@ mod tests {
         assert!(pending.lock().unwrap().is_empty(), "a settled form is forgotten");
     }
 
-    /// OpenCode's web search consent is a form its server raises, not the
-    /// model. Its kind and option values travel with the card so Full access
-    /// can recognise it and answer `allow`.
     #[test]
     fn web_search_consent_keeps_its_kind_and_option_values() {
         let form = json!({"type":"form.created","data":{"form":{

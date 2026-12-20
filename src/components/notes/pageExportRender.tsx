@@ -1,8 +1,3 @@
-// Drawing an exported page offscreen for its HTML file (A10): the shared-page
-// reader's pieces, with the page's images as `data:` URIs, HTML blocks as
-// placeholders `staticHtml` turns into sandboxed frames, and app blocks as a
-// line saying where they run.
-
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { pagesOrigin } from "../../artifactLinks";
@@ -13,7 +8,6 @@ import type { NotePageExport } from "../../types";
 import { Markdown } from "../Markdown";
 import { readingParts, SharedDrawing } from "./SharedPages";
 
-/** How long a drawing may take to draw before the export gives up. */
 const SETTLE_MS = 8000;
 export const SLOW_DRAWING = "A drawing on this page took too long to draw. Try exporting again.";
 
@@ -53,7 +47,6 @@ export function ExportBody({ pieces, images }: { pieces: BundlePiece[]; images: 
   </>;
 }
 
-/** Each HTML block's own HTML by block id, nested toggles included. */
 function blockSources(pieces: BundlePiece[], into = new Map<string, string>()): Map<string, string> {
   for (const piece of pieces) {
     if (piece.kind === "html") into.set(piece.blockId, piece.html);
@@ -62,11 +55,6 @@ function blockSources(pieces: BundlePiece[], into = new Map<string, string>()): 
   return into;
 }
 
-/**
- * Refuse a page whose images, counted at every place they show, would pass the
- * HTML file's cap: each occurrence becomes its own `data:` URI, so core's
- * once-per-image count is not enough. Checked before anything is drawn.
- */
 export function checkExportSize(markdown: string, pieces: BundlePiece[], images: ReadonlyMap<string, string>): void {
   let bytes = new TextEncoder().encode(markdown).length;
   const walk = (list: BundlePiece[]) => {
@@ -86,7 +74,6 @@ async function settled(root: HTMLElement): Promise<void> {
   }
 }
 
-/** The exported page drawn offscreen, as static self-contained HTML. */
 export async function renderExportHtml(page: NotePageExport): Promise<string> {
   const pieces = readingParts(page.markdown, true);
   const images = exportImages(page);
@@ -103,10 +90,8 @@ export async function renderExportHtml(page: NotePageExport): Promise<string> {
         <ExportBody pieces={pieces} images={images} />
       </article>);
     });
-    // Effects (a drawing's SVG export) start after the first commit.
     await new Promise(resolve => setTimeout(resolve, 0));
     await settled(host);
-    // A drawing still loading would print as a grey box: say so, and let the person try again.
     if (host.querySelector('[aria-busy="true"]')) throw new Error(SLOW_DRAWING);
     const article = host.querySelector("article");
     if (!article) throw new Error("Bridge could not draw this page to export it.");

@@ -1,20 +1,3 @@
-//! Running a claimed workflow run.
-//!
-//! A run is an ordinary chat session of kind `workflow`, started through the
-//! normal chat path so its transcript, usage and approval cards are the ones
-//! every chat has. What makes it a workflow run is three things this module
-//! owns:
-//!
-//! * **The policy.** A run with no built-in tools starts with a briefing-mode
-//!   policy over its granted servers ([`policy_for_session`]); a worktree run
-//!   starts in its own worktree under the Isolated write mode.
-//! * **The write decisions.** Every call the sidecar asks about reaches
-//!   [`permission_decision`] before a card shows: a repeat is declined, a dry
-//!   run is declined with a preview, an always-allowed tool is accepted, and
-//!   anything else waits for the person. Every decision is an effect row.
-//! * **The outcome.** A run succeeds only when its last message carries the
-//!   result block its brief asks for; ending cleanly is not enough.
-
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration as StdDuration, Instant};
@@ -32,31 +15,17 @@ use crate::workflow_trigger::{self, ClaimedRun, Outcome};
 use crate::workflows;
 use crate::BridgeError;
 
-/// The session kind every run uses. Hidden from chat lists, openable by id.
 pub const WORKFLOW_SESSION_KIND: &str = "workflow";
-/// How often the run loop looks at its session.
 const POLL: StdDuration = StdDuration::from_millis(500);
-/// How often the run loop extends its lease.
 const HEARTBEAT: StdDuration = StdDuration::from_secs(30);
-/// Why a run failed before its agent could do anything: a granted connector
-/// needs sign-in or is gone.
 pub const CONNECTOR_UNAVAILABLE: &str = "connector_unavailable";
-/// Why a team's or organization's workflow did not start: Bridge Cloud could
-/// not confirm, just before it, that the person still belongs to that owner.
 pub const MEMBERSHIP_UNCONFIRMED: &str = "membership_unconfirmed";
-/// The sidecar's result subtype when an awaited connector never connected.
 const CONNECTOR_UNAVAILABLE_FRAME: &str = "error_connector_unavailable";
-/// The fence a run's last message must carry.
 const RESULT_FENCE: &str = "workflow-result";
-/// How long a run waits for a person to answer one write. Waiting does not
-/// spend the run's own time limit; this is the separate ceiling on it.
 const APPROVAL_WAIT: StdDuration = StdDuration::from_secs(24 * 60 * 60);
-/// An event run's write waits less: a reply to yesterday's message is stale.
 const EVENT_APPROVAL_WAIT: StdDuration = StdDuration::from_secs(2 * 60 * 60);
-/// The largest preview stored for one dry-run write.
 const MAX_PREVIEW_BYTES: usize = 4096;
 
-/// How long a run started this way waits for an answer to one write.
 fn approval_wait(kind: wire::WorkflowTriggerKind) -> StdDuration {
     use wire::WorkflowTriggerKind as Kind;
     match kind {
@@ -65,9 +34,6 @@ fn approval_wait(kind: wire::WorkflowTriggerKind) -> StdDuration {
     }
 }
 
-// --- brief, trigger turn, result ---------------------------------------------------
-
-/// The run's job brief, compiled into the session's system prompt.
 pub fn run_brief(definition: &wire::WorkflowDefinition) -> String {
     let step = &definition.steps[0];
     let expected = definition.expected_result.trim();
@@ -94,7 +60,6 @@ pub fn run_brief(definition: &wire::WorkflowDefinition) -> String {
     brief
 }
 
-/// The first user turn: what started this run, and the events it carries.
 pub fn trigger_turn(run: &wire::WorkflowRun, events: &[wire::WorkflowEventSample]) -> String {
     let reason = match run.trigger_kind {
         wire::WorkflowTriggerKind::Manual => "Someone pressed Run now.".to_owned(),
@@ -123,7 +88,6 @@ pub fn trigger_turn(run: &wire::WorkflowRun, events: &[wire::WorkflowEventSample
     }
 }
 
-/// What a run's last message reported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResultReport {
     Done(String),
@@ -137,7 +101,6 @@ struct ResultBlock {
     summary: String,
 }
 
-/// The last ```workflow-result block in `text`, if it is the exact shape.
 pub fn parse_result_block(text: &str) -> Option<ResultReport> {
     let opening = format!("```{RESULT_FENCE}");
     let start = text.rfind(&opening)? + opening.len();
@@ -152,18 +115,12 @@ pub fn parse_result_block(text: &str) -> Option<ResultReport> {
     }
 }
 
-// --- quota ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuotaVerdict {
-    /// `unknown` when the provider reported no current window.
     Proceed { unknown: bool },
     Wait,
 }
 
-/// C11: wait while any current window of the provider is at or above
-/// `100 - reserve` percent used. Stale or unavailable windows are not read as
-/// room or as pressure; with none current, the run proceeds labelled unknown.
 pub fn quota_verdict(windows: &[wire::UsageQuotaWindow], reserve: i64) -> QuotaVerdict {
     let ceiling = (100 - reserve) as f64;
     let current: Vec<f64> = windows
@@ -181,13 +138,10 @@ pub fn quota_verdict(windows: &[wire::UsageQuotaWindow], reserve: i64) -> QuotaV
     }
 }
 
-/// The verdict for a run whose steps use several agents: it waits while any
-/// of their plans is above the reserve, and is unknown when any is unknown.
 pub(crate) fn quota_for_providers(overviews: Option<&wire::ProviderUsageOverviews>, harnesses: &[String], reserve: i64) -> QuotaVerdict {
     combined_verdict(harnesses.iter().map(|harness| quota_for_provider(overviews, harness, reserve)))
 }
 
-/// Wait if any waits; otherwise proceed, unknown if any is unknown.
 fn combined_verdict(verdicts: impl IntoIterator<Item = QuotaVerdict>) -> QuotaVerdict {
     let mut unknown = false;
     for verdict in verdicts {
@@ -199,7 +153,6 @@ fn combined_verdict(verdicts: impl IntoIterator<Item = QuotaVerdict>) -> QuotaVe
     QuotaVerdict::Proceed { unknown }
 }
 
-/// Each agent a definition's steps use, once.
 pub(crate) fn step_harnesses(definition: &wire::WorkflowDefinition) -> Vec<String> {
     let mut harnesses: Vec<String> = Vec::new();
     for step in &definition.steps {
@@ -219,10 +172,6 @@ pub(crate) fn quota_for_provider(overviews: Option<&wire::ProviderUsageOverviews
     quota_verdict(&windows, reserve)
 }
 
-// --- the run's session ---------------------------------------------------------------
-
-/// The run bound to a session, with the definition that session runs under:
-/// the single-step view of its step (`workflow_steps::step_view`).
 pub fn run_for_session(
     db: &Connection,
     session_id: &str,
@@ -235,7 +184,6 @@ pub fn run_for_session(
         }
         return Ok(Some((run, crate::workflow_steps::step_view(&definition, index, budget))));
     }
-    // A run from before steps were recorded: its own session, one step.
     let run_id: Option<String> = db
         .query_row(
             "SELECT id FROM workflow_runs WHERE session_id=?1 ORDER BY created_at DESC LIMIT 1",
@@ -265,11 +213,6 @@ fn revision_definition(db: &Connection, revision_id: &str) -> Result<wire::Workf
     serde_json::from_str(&json).map_err(|error| BridgeError::Invalid(format!("stored revision {revision_id} is unreadable: {error}")))
 }
 
-/// Connector authority for one step's view of a run (a single-step
-/// definition is its own view). Claude worktree steps also carry a policy:
-/// Isolated file access must not inherit MCP authority from user settings. A
-/// Codex worktree step carries none: Codex cannot hold one, so it launches
-/// with every connector turned off instead (`ToolLaunch::connectors_off`).
 pub fn policy_for_definition(definition: &wire::WorkflowDefinition) -> Result<Option<BriefingRuntimePolicy>, BridgeError> {
     let harness = definition.steps.first().map(|step| step.harness.as_str()).unwrap_or("");
     if definition.files == wire::WorkflowFiles::Worktree {
@@ -300,7 +243,6 @@ pub fn policy_for_definition(definition: &wire::WorkflowDefinition) -> Result<Op
         .map_err(|refusal| BridgeError::Invalid(refusal.reason()))
 }
 
-/// For `live_turn`'s start path: the policy a workflow session starts under.
 pub fn policy_for_session(db: &Connection, session_id: &str) -> Result<Option<BriefingRuntimePolicy>, BridgeError> {
     match run_for_session(db, session_id)? {
         Some((_, definition)) => policy_for_definition(&definition),
@@ -308,8 +250,6 @@ pub fn policy_for_session(db: &Connection, session_id: &str) -> Result<Option<Br
     }
 }
 
-/// For `live_turn`'s start path: a worktree run edits under Isolated; a run
-/// with no built-in tools has no write mode at all.
 pub fn write_mode_for_session(db: &Connection, session_id: &str) -> Result<Option<crate::delegation::WriteMode>, BridgeError> {
     Ok(match run_for_session(db, session_id)? {
         Some((_, definition)) if definition.files == wire::WorkflowFiles::Worktree => {
@@ -319,9 +259,6 @@ pub fn write_mode_for_session(db: &Connection, session_id: &str) -> Result<Optio
     })
 }
 
-// --- write decisions -------------------------------------------------------------------
-
-/// What Bridge decided about one asked call, before any card shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PermissionDecision {
     Accept(String),
@@ -380,8 +317,6 @@ fn record_effect(
     Ok(())
 }
 
-/// Decide an asked call on a workflow session, or `None` to show the card.
-/// `None` too for any session that is not a workflow run.
 pub fn permission_decision(
     db: &Connection,
     session_id: &str,
@@ -396,8 +331,6 @@ pub fn permission_decision(
     let Some((identity, input)) = request_tool(event) else {
         return Ok(Some(PermissionDecision::Decline("the request names no tool".into())));
     };
-    // Cancelled, reclaimed or settled: whatever is still talking, it no longer
-    // writes for this run.
     if !run.status.is_active() {
         return Ok(Some(PermissionDecision::Decline(format!("this run has ended, so `{identity}` was not sent"))));
     }
@@ -408,16 +341,11 @@ pub fn permission_decision(
     if prior.as_deref().is_some_and(|decision| matches!(decision, "approved" | "always_allowed" | "executed")) {
         return Ok(Some(PermissionDecision::Decline(format!("`{identity}` already ran with these arguments in this run"))));
     }
-    // The person whose run this is: the one on this Mac. Their grants, and
-    // nobody else's, can skip a card; the definition's own `always_allow` is
-    // never read here.
     let person = workflows::current_person(db)?;
     if run.dry_run {
         record_effect(db, &run.id, &identity, &input, "previewed", "workflow", &person)?;
         return Ok(Some(PermissionDecision::Decline(format!("dry run: `{identity}` was recorded as a preview, not sent"))));
     }
-    // A grant only counts while its person approves the current revision: one
-    // a pull added waits for them to approve again here, even mid-run.
     if step_may_write(&definition, &identity)
         && workflows::has_grant(db, &run.workflow_id, &person, &identity)?
         && workflows::approves_current(db, &run.workflow_id, &person)?
@@ -428,15 +356,10 @@ pub fn permission_decision(
     Ok(None)
 }
 
-/// Does this step's view grant writes on the server `identity` names? A grant
-/// only skips a card for a tool the step may ask to write with at all.
 fn step_may_write(definition: &wire::WorkflowDefinition, identity: &str) -> bool {
     workflows::allows_writes(definition, identity)
 }
 
-/// Refuse a person's approval on a run that has ended (cancelled, reclaimed
-/// or settled). Checked before the card is claimed, so a refused answer
-/// leaves the card as it was. Declining is always allowed.
 pub fn refuse_approval_after_the_run_ended(db: &Connection, session_id: &str, decision: &str) -> Result<(), BridgeError> {
     if !matches!(decision, "accept" | "acceptForSession") {
         return Ok(());
@@ -449,8 +372,6 @@ pub fn refuse_approval_after_the_run_ended(db: &Connection, session_id: &str, de
     }
 }
 
-/// Record a person's answer to a workflow session's card as an effect, with
-/// the answering person: the one on this Mac, where the card is.
 pub fn record_human_decision(
     db: &Connection,
     session_id: &str,
@@ -467,8 +388,6 @@ pub fn record_human_decision(
     record_effect(db, &run.id, identity, &input, recorded, actor, &person)
 }
 
-/// Who decided each effect of a run, oldest first: `(tool, decision,
-/// decided_by, decided_by_person)`.
 pub fn effect_people(db: &Connection, run_id: &str) -> Result<Vec<(String, String, Option<String>, Option<String>)>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT tool_identity, decision, decided_by, decided_by_person FROM workflow_run_effects
@@ -480,7 +399,6 @@ pub fn effect_people(db: &Connection, run_id: &str) -> Result<Vec<(String, Strin
     Ok(rows)
 }
 
-/// Every effect of a run, oldest first.
 pub fn effects(db: &Connection, run_id: &str) -> Result<Vec<(String, String, Option<String>)>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT tool_identity, decision, preview FROM workflow_run_effects WHERE run_id=?1 ORDER BY created_at, rowid",
@@ -491,29 +409,18 @@ pub fn effects(db: &Connection, run_id: &str) -> Result<Vec<(String, String, Opt
     Ok(rows)
 }
 
-// --- execution ---------------------------------------------------------------------------
-
-/// How the run's single turn ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TurnEnd {
     Completed { failed: bool },
     LeaseLost,
     Budget(&'static str),
-    /// Nobody answered a write within [`APPROVAL_WAIT`].
     ApprovalExpired,
     ProviderEnded,
-    /// A granted connector never connected; the sidecar sent no turn.
-    /// `unreachable` names each server the session found not connected.
     ConnectorUnavailable { summary: String, unreachable: Vec<String> },
 }
 
-/// The states the Agent SDK reports for an MCP server, plus the sidecar's own
-/// `not loaded`: what can follow a name in a connector-unavailable sentence.
 const CONNECTOR_STATUSES: [&str; 6] = ["connected", "needs-auth", "failed", "pending", "disabled", "not loaded"];
 
-/// Every server a connector-unavailable end found not `connected`: from the
-/// frame's `connectors` list, or, from a sidecar that predates it, read back
-/// out of its sentence.
 fn unreachable_connectors(data: &serde_json::Value) -> Vec<String> {
     let reported: Vec<(String, String)> = match data.get("connectors").and_then(serde_json::Value::as_array) {
         Some(connectors) => connectors
@@ -531,13 +438,6 @@ fn unreachable_connectors(data: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
-/// `(name, status)` pairs out of the sidecar's sentence, `Not connected: <name>
-/// (<status>), <name> (<status>). Reconnect it in Claude, then try again.`
-///
-/// Names may hold spaces, commas and parentheses, so it reads from the end:
-/// an item ends in ` (<known status>)`, and the one before it ends where a
-/// `, ` follows another such status. Nothing is returned for text that is not
-/// this sentence.
 fn parse_not_connected(text: &str) -> Vec<(String, String)> {
     let Some(body) = text.strip_prefix("Not connected: ") else {
         return Vec::new();
@@ -566,7 +466,6 @@ fn parse_not_connected(text: &str) -> Vec<(String, String)> {
     found
 }
 
-/// `text` without its trailing ` (<known status>)`, and that status.
 fn split_status(text: &str) -> Option<(&str, &'static str)> {
     let inner = text.strip_suffix(')')?;
     CONNECTOR_STATUSES
@@ -574,14 +473,6 @@ fn split_status(text: &str) -> Option<(&str, &'static str)> {
         .find_map(|status| inner.strip_suffix(status)?.strip_suffix(" (").map(|before| (before, *status)))
 }
 
-/// What a step's end proves about its connectors, written back to the cache
-/// the editor, drafts and the pre-run check read (`claude mcp list` can call a
-/// claude.ai connector connected while every session finds it `needs-auth`).
-///
-/// A connector-unavailable end marks each server it names. A turn that
-/// completed without error on a Claude connector step got past the sidecar's
-/// wait, which sends no turn until every granted account connector is
-/// `connected`: those servers' marks clear. Any other end proves nothing.
 fn record_connector_findings(
     cache: &mut crate::marketplace::ConnectorCache,
     end: &TurnEnd,
@@ -606,12 +497,8 @@ fn record_connector_findings(
     }
 }
 
-/// Run a claimed run to a terminal status. Never panics into the caller's
-/// thread: an error settles the run as `failed` with the reason.
 pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedRun) {
     execute_run(core, claimed);
-    // A slot may have freed (this run ended or waited in line): start the
-    // next in line now rather than at the next tick.
     workflow_trigger::fill_slots(core);
 }
 
@@ -646,9 +533,6 @@ fn execute_run(core: &Arc<BridgeCore>, claimed: ClaimedRun) {
     }
 }
 
-/// A granted connector Claude already says needs sign-in, or no longer has,
-/// fails the run before anything is spent. Unknown proceeds: the sidecar's own
-/// wait is the second check. True when the run was settled here.
 fn failed_for_connectors(
     core: &Arc<BridgeCore>,
     run: &wire::WorkflowRun,
@@ -672,11 +556,6 @@ fn failed_for_connectors(
     Ok(true)
 }
 
-/// A team's or organization's workflow runs only for a member: just before
-/// it starts, Bridge Cloud confirms the signed-in person still belongs to its
-/// owner, with the store unlocked (this is the run's own thread). Anything
-/// short of that fails the run, once, with [`MEMBERSHIP_UNCONFIRMED`]. A
-/// personal workflow never asks. True when the run was settled here.
 pub(crate) fn failed_for_membership(
     core: &Arc<BridgeCore>,
     run: &wire::WorkflowRun,
@@ -685,9 +564,6 @@ pub(crate) fn failed_for_membership(
 ) -> Result<bool, BridgeError> {
     let owner = workflows::cloud_owner(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &run.workflow_id)?;
     let Some(owner_id) = owner else { return Ok(false) };
-    // A removed member's copy goes with the refreshed owner list, and this
-    // run with it: settle and publish the run first, so whoever watches it
-    // reads why it failed.
     let mut settled: Option<Result<(), BridgeError>> = None;
     let refusal = crate::cloud_sync::orgs::membership_refusal_then(core, &owner_id, &mut |summary| {
         settled = Some(settle_membership(core, run, lease_owner, quota_unknown, summary));
@@ -700,8 +576,6 @@ pub(crate) fn failed_for_membership(
     Ok(true)
 }
 
-/// Settle a run the membership check refused, and tell clients with the
-/// whole run, which may be deleted right after.
 fn settle_membership(
     core: &Arc<BridgeCore>,
     run: &wire::WorkflowRun,
@@ -722,8 +596,6 @@ fn settle_membership(
     Ok(())
 }
 
-/// How a turn's end settles its run, or None when the lease was lost and
-/// someone else settles it.
 fn turn_outcome(
     core: &Arc<BridgeCore>,
     end: TurnEnd,
@@ -773,8 +645,6 @@ fn run(core: &Arc<BridgeCore>, claimed: ClaimedRun) -> Result<(), BridgeError> {
     run_with_actions(core, claimed, &CoreActions)
 }
 
-/// A claimed run, end to end, with `actions` running its action steps.
-/// Tests script the actions; everything else is the runner's own.
 #[cfg(test)]
 pub(crate) fn run_claimed_with(core: &Arc<BridgeCore>, claimed: ClaimedRun, actions: &dyn StepActions) -> Result<(), BridgeError> {
     run_with_actions(core, claimed, actions)
@@ -786,13 +656,10 @@ fn run_with_actions(core: &Arc<BridgeCore>, claimed: ClaimedRun, actions: &dyn S
     if definition.steps.is_empty() {
         return Err(BridgeError::Invalid("the revision has no step".into()));
     }
-    // Fail closed for definitions saved before every workflow required MCP
-    // isolation: every step's view must hold before the first one starts.
     for index in 0..definition.steps.len() {
         policy_for_definition(&crate::workflow_steps::step_view(&definition, index, definition.budget))?;
     }
 
-    // C11: your plan comes first, for every agent the run will use.
     let verdict = match quota {
         Some(verdict) => verdict,
         None => {
@@ -819,8 +686,6 @@ fn run_with_actions(core: &Arc<BridgeCore>, claimed: ClaimedRun, actions: &dyn S
         return Ok(());
     }
 
-    // A slot, or a place in line (P3): the count and the move to `running`
-    // share one store lock, so concurrent runners never pass the cap.
     let slot = workflow_trigger::reserve_slot(
         &core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
         &run.id,
@@ -830,14 +695,12 @@ fn run_with_actions(core: &Arc<BridgeCore>, claimed: ClaimedRun, actions: &dyn S
     match slot {
         workflow_trigger::Slot::Reserved => {
             workflow_trigger::publish_runs(core, std::slice::from_ref(&run.id));
-            // A run that waited behind this one may fit beside it.
             workflow_trigger::fill_slots(core);
         }
         workflow_trigger::Slot::Queued | workflow_trigger::Slot::Lost => return Ok(()),
     }
 
     let mut events = workflow_trigger::run_events(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &run.id)?;
-    // `gh` runs with the store unlocked.
     crate::workflow_events::enrich_github(&mut events, &crate::workflow_events::SystemGh);
     let mut steps = Steps { definition: &definition, worktree: None, earlier: Vec::new(), spent: crate::workflow_steps::Spent::default(), actions };
     for index in 0..definition.steps.len() {
@@ -849,26 +712,17 @@ fn run_with_actions(core: &Arc<BridgeCore>, claimed: ClaimedRun, actions: &dyn S
     Ok(())
 }
 
-/// What the steps of one run share as they go.
 struct Steps<'a> {
     definition: &'a wire::WorkflowDefinition,
-    /// The run's worktree, once a step made it.
     worktree: Option<PathBuf>,
     earlier: Vec<crate::workflow_steps::Handoff>,
     spent: crate::workflow_steps::Spent,
-    /// Runs a step that has an action instead of an agent turn.
     actions: &'a dyn StepActions,
 }
 
-/// What an action step does (W1). The core writes the org insight; tests
-/// script it.
-/// The effect an org insight step records: what a dry run previews.
 const ORG_INSIGHT_EFFECT: &str = "bridge_org_insight";
 
 pub(crate) trait StepActions {
-    /// Run `action` for `step`, recording its hidden turns' usage on
-    /// `session_id`, the step's own session. `held` is false once the run
-    /// was stopped: the action then sends and posts nothing more.
     fn run(&self, core: &Arc<BridgeCore>, step: &wire::WorkflowStep, action: &wire::WorkflowStepAction, session_id: &str, held: &dyn Fn() -> bool) -> wire::UsageRunOrgInsightResult;
 }
 
@@ -881,8 +735,6 @@ impl StepActions for CoreActions {
     }
 }
 
-/// An action step's status and record: the report's headline when the
-/// insight was written, the reason when it was not.
 fn action_outcome(result: wire::UsageRunOrgInsightResult) -> (wire::WorkflowRunStatus, Outcome) {
     match (result.status, result.insight) {
         (wire::OrgInsightRunStatus::Ready, Some(insight)) => {
@@ -897,13 +749,10 @@ fn action_outcome(result: wire::UsageRunOrgInsightResult) -> (wire::WorkflowRunS
 }
 
 enum StepFlow {
-    /// The step finished its part; start the next.
     Next,
-    /// The run is settled, or no longer this runner's.
     Done,
 }
 
-/// "Step 2 of 3: " before a failed step's summary, in a multi-step run.
 fn step_summary(index: usize, count: usize, summary: Option<String>) -> Option<String> {
     if count <= 1 {
         return summary;
@@ -912,8 +761,6 @@ fn step_summary(index: usize, count: usize, summary: Option<String>) -> Option<S
     Some(format!("Step {} of {count}: {text}", index + 1))
 }
 
-/// Run step `index` to its end. The run settles here when the step does not
-/// finish its part, or when it is the last.
 fn run_step(
     core: &Arc<BridgeCore>,
     run: &wire::WorkflowRun,
@@ -936,7 +783,6 @@ fn run_step(
         })?;
         return Ok(StepFlow::Done);
     };
-    // Stopped between steps: start nothing more.
     if !workflow_trigger::holds(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &run.id, lease_owner)? {
         return Ok(StepFlow::Done);
     }
@@ -959,8 +805,6 @@ fn run_step(
                 crate::workflow_steps::step_brief(definition, index, &view),
             ],
         )?;
-        // Move the run to this step first: if it was cancelled or lost its
-        // lease while the step was set up, no step row is left running.
         if !workflow_trigger::transition(&db, &run.id, lease_owner, wire::WorkflowRunStatus::Running, Some(&session_id), Utc::now())? {
             return Ok(StepFlow::Done);
         }
@@ -968,9 +812,6 @@ fn run_step(
     }
     workflow_trigger::publish_runs(core, std::slice::from_ref(&run.id));
 
-    // Stop pressed (or the workflow deleted) while the step was being set up:
-    // its session has no provider yet, so nothing else can stop it. Do not
-    // start one.
     if !workflow_trigger::holds(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &run.id, lease_owner)? {
         return Ok(StepFlow::Done);
     }
@@ -1001,7 +842,6 @@ fn run_step(
             let end = wait_for_step(core, run, lease_owner, &session_id, baseline, &budget, approval_wait(run.trigger_kind), &mut worked)?;
             crate::marketplace::with_connector_cache(|cache| record_connector_findings(cache, &end, &view, Instant::now()));
             let Some((status, outcome)) = turn_outcome(core, end, &session_id, baseline)? else {
-                // Cancelled or reclaimed: someone else settled the run.
                 stop(core, &session_id);
                 return Ok(StepFlow::Done);
             };
@@ -1027,7 +867,6 @@ fn run_step(
     Ok(StepFlow::Next)
 }
 
-/// The step's own record, and what it spent of the run's budget.
 fn record_step(
     core: &Arc<BridgeCore>,
     spent: &mut crate::workflow_steps::Spent,
@@ -1054,8 +893,6 @@ fn record_step(
     Ok(())
 }
 
-/// A step that runs a Bridge action instead of an agent turn. `None` when the
-/// run was stopped meanwhile and someone else settled it.
 #[allow(clippy::too_many_arguments)]
 fn action_step(
     core: &Arc<BridgeCore>,
@@ -1067,9 +904,6 @@ fn action_step(
     session_id: &str,
     worked: &mut StdDuration,
 ) -> Result<Option<(wire::WorkflowRunStatus, Outcome)>, BridgeError> {
-    // A dry run sends nothing. The insight would be stored in Bridge Cloud
-    // and delivered to the organization's digest channels, so it is recorded
-    // as a preview and no turn runs.
     if run.dry_run {
         stop_process(core, session_id);
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1084,25 +918,17 @@ fn action_step(
         };
         return Ok(Some((wire::WorkflowRunStatus::Succeeded, Outcome { summary: Some(summary.into()), ..Outcome::default() })));
     }
-    // No agent turn: the step's harness writes the insight in hidden,
-    // tool-less turns whose usage lands on this step's session.
     let started = Instant::now();
-    // Checked before the context, each turn and the post, so a run stopped
-    // meanwhile neither stores the insight nor sends the digest.
     let held = || workflow_trigger::holds(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &run.id, lease_owner).unwrap_or(false);
     let result = steps.actions.run(core, step, action, session_id, &held);
     *worked = started.elapsed();
     stop_process(core, session_id);
-    // Stopped while the insight was written: someone else settled the run.
     if !workflow_trigger::holds(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &run.id, lease_owner)? {
         return Ok(None);
     }
     Ok(Some(action_outcome(result)))
 }
 
-/// Where a step works: the run's worktree for a worktree step (made by the
-/// first such step, reused by the rest), otherwise the workflow home, or a
-/// scratch folder for a project workflow.
 fn step_cwd(
     core: &Arc<BridgeCore>,
     run: &wire::WorkflowRun,
@@ -1122,8 +948,6 @@ fn step_cwd(
     Ok(cwd)
 }
 
-/// Where the run works: the workflow home, a scratch folder for a
-/// project-bound run with no files, or a fresh worktree of the project.
 fn prepare_cwd(
     core: &Arc<BridgeCore>,
     run: &wire::WorkflowRun,
@@ -1181,7 +1005,6 @@ fn max_sequence(db: &Connection, session_id: &str) -> Result<i64, BridgeError> {
     )?)
 }
 
-/// [`wait_for_step`] without the working time, for tests.
 #[cfg(test)]
 fn wait_for_turn_within(
     core: &Arc<BridgeCore>,
@@ -1208,12 +1031,6 @@ fn wait_for_turn(
     wait_for_turn_within(core, run, lease_owner, session_id, baseline, budget, APPROVAL_WAIT)
 }
 
-/// Wait for a step's turn to end.
-///
-/// The time limit is the agent's working time. While the run waits for a
-/// person the clock is paused, so a write asked at 9:00 and answered at 9:40
-/// does not fail a ten-minute run; `approval_wait` bounds that wait instead.
-/// `worked` follows the working time so far, for the run's budget.
 #[allow(clippy::too_many_arguments)]
 fn wait_for_step(
     core: &Arc<BridgeCore>,
@@ -1247,9 +1064,6 @@ fn wait_for_step(
         }
         let (completed, status, exhausted) = {
             let db = core.db.lock().unwrap();
-            // Cancelled, deleted or reclaimed: Stop means now. The provider
-            // may have started after the canceller looked for it, so only
-            // this loop can stop it.
             if !workflow_trigger::holds(&db, &run.id, lease_owner)? {
                 return Ok(TurnEnd::LeaseLost);
             }
@@ -1273,8 +1087,6 @@ fn wait_for_step(
                 .optional()?;
             (completed, status, budget_reached(&db, session_id, baseline, budget)?)
         };
-        // Usage often arrives in the same provider frame as completion.
-        // Check ceilings first so a final result cannot outrun its budget.
         if exhausted {
             stop(core, session_id);
             return Ok(TurnEnd::Budget("budget_exhausted"));
@@ -1301,7 +1113,6 @@ fn wait_for_step(
             workflow_trigger::publish_runs(core, std::slice::from_ref(&run.id));
             waiting = now_waiting;
             match waiting_since.take() {
-                // Answered: give back the time spent waiting.
                 Some(since) => {
                     deadline += since.elapsed();
                     waited += since.elapsed();
@@ -1310,7 +1121,6 @@ fn wait_for_step(
             }
         }
         if !core.adapters.lock().unwrap().contains_key(session_id) && !now_waiting {
-            // One more look: the turn may have completed between the reads.
             let completed: bool = core.db.lock().unwrap().query_row(
                 "SELECT EXISTS(SELECT 1 FROM session_entries WHERE session_id=?1 AND sequence>?2 AND kind='turn.completed')",
                 params![session_id, baseline],
@@ -1378,10 +1188,6 @@ pub(crate) struct RunUsage {
     pub known_cost_microusd: i64,
 }
 
-// Workflow sessions have no workspace, so their ledger scope is the session
-// itself. Both predicates use idx_usage_ledger_scope instead of scanning all
-// chats on every budget poll. Unknown rows keep the outcome cost unknown;
-// known partial spend is still a lower bound for enforcing the budget.
 const USAGE_SQL: &str = "SELECT SUM(COALESCE(input_tokens,0)+COALESCE(output_tokens,0)),
     COALESCE(SUM(output_tokens),0),
     CASE WHEN COUNT(*)=COUNT(cost_microusd) THEN SUM(cost_microusd) END,
@@ -1396,9 +1202,6 @@ pub(crate) fn usage_used(db: &Connection, session_id: &str) -> Result<RunUsage, 
     )?)
 }
 
-/// A run's usage: the sum over its steps' sessions, and `session_id` (the
-/// run's own session, for runs from before steps were recorded). Unknown
-/// cost anywhere keeps the total unknown, as for one session.
 pub(crate) fn run_usage(db: &Connection, run_id: &str, session_id: Option<&str>) -> Result<RunUsage, BridgeError> {
     let mut sessions = crate::workflow_steps::sessions(db, run_id)?;
     if let Some(session_id) = session_id {
@@ -1434,8 +1237,6 @@ pub(crate) fn run_usage(db: &Connection, run_id: &str, session_id: Option<&str>)
     Ok(total)
 }
 
-/// The assistant messages and tool calls of a session after `baseline`, as
-/// the budget counts them.
 fn step_counts(db: &Connection, session_id: &str, baseline: i64) -> Result<(i64, i64), BridgeError> {
     Ok(db.query_row(
         "SELECT COUNT(DISTINCT CASE
@@ -1454,9 +1255,6 @@ fn step_counts(db: &Connection, session_id: &str, baseline: i64) -> Result<(i64,
 
 const PROGRESS_SOURCE: &str = "provider.claude.progress";
 
-/// Record a workflow's live usage without summing repeated cumulative message
-/// snapshots. Final results replace the provisional rows for the turn, so
-/// ordinary chats keep their existing result-only accounting.
 pub(crate) fn record_claude_usage(
     db: &Connection,
     session_id: &str,
@@ -1482,21 +1280,17 @@ pub(crate) fn record_claude_usage(
             params![session_id, turn_id, PROGRESS_SOURCE, format!("{message_id}:workflow-progress")], |row| row.get(0),
         )?;
         if data.pointer("/usage/output_tokens").and_then(serde_json::Value::as_i64).is_some_and(|output| output < previous_output) {
-            return Ok(false); // A delayed assistant snapshot cannot rewind usage.
+            return Ok(false);
         }
         transaction.execute(
             "DELETE FROM usage_ledger WHERE workspace_id=?1 AND session_id=?1 AND turn_id IS ?2 AND source=?3 AND provider_record_id=?4",
             params![session_id, turn_id, PROGRESS_SOURCE, format!("{message_id}:workflow-progress")],
         )?;
     } else {
-        // The SDK can report zeroed figures on a crash/startup error. Preserve
-        // observed usage instead of replacing it with that empty result.
         if records.iter().all(|record| [record.tokens.output_tokens, record.tokens.uncached_input_tokens, record.tokens.cache_read_tokens, record.tokens.cache_write_tokens].iter().all(|count| count.unwrap_or(0) == 0))
             && usage_used(&transaction, session_id)?.tokens.is_some_and(|tokens| tokens > 0) {
             return Ok(false);
         }
-        // Replaying the same final frame is idempotent too. Do not remove live
-        // usage for error results with no figures (handled above).
         transaction.execute(
             "DELETE FROM usage_ledger WHERE workspace_id=?1 AND session_id=?1 AND turn_id IS ?2 AND source IN (?3,'provider.claude')",
             params![session_id, turn_id, PROGRESS_SOURCE],
@@ -1515,16 +1309,12 @@ fn budget_reached(db: &Connection, session_id: &str, baseline: i64, budget: &wir
         || budget.cost_ceiling_microusd.is_some_and(|limit| usage.known_cost_microusd >= limit))
 }
 
-/// Stop a run's session if its provider is still up. Stopping ends the
-/// sidecar, which answers any ask still waiting with a decline.
 pub(crate) fn stop(core: &Arc<BridgeCore>, session_id: &str) {
     if core.adapters.lock().unwrap().contains_key(session_id) {
         let _ = crate::live_turn::stop_session(core, session_id.to_owned());
     }
 }
 
-/// Stop a run's adapter process when only `&BridgeCore` is available (such as
-/// after a synced workflow delete).
 pub(crate) fn stop_process(core: &BridgeCore, session_id: &str) {
     core.deactivate_reader_launch(session_id);
     core.browser_bridge.revoke_session(session_id);
@@ -1595,7 +1385,6 @@ mod tests {
         assert_eq!(parse_result_block(done), Some(ResultReport::Done("3 mentions".into())));
         let not_done = "```workflow-result\n{\"status\":\"not_done\",\"summary\":\"Slack was down\"}\n```";
         assert_eq!(parse_result_block(not_done), Some(ResultReport::NotDone("Slack was down".into())));
-        // The last block wins, so a quoted example earlier cannot decide the outcome.
         let two = format!("{not_done}\nThen it worked.\n{done}");
         assert_eq!(parse_result_block(&two), Some(ResultReport::Done("3 mentions".into())));
         for bad in [
@@ -1634,7 +1423,6 @@ mod tests {
         assert_eq!(quota_verdict(&windows(vec![(95.0, Current)]), 0), QuotaVerdict::Proceed { unknown: false });
     }
 
-    /// A workflow run bound to a fresh `workflow` session, as the runner leaves it.
     fn bound_run(core: &Arc<BridgeCore>, data_dir: &std::path::Path, definition: &wire::WorkflowDefinition, dry_run: bool) -> ClaimedRun {
         let db = core.db.lock().unwrap();
         let workflow = test_support::save_approved(&db, data_dir, definition);
@@ -1697,8 +1485,6 @@ mod tests {
         .unwrap();
     }
 
-    /// Contract test 1: B's "always allow" never skips A's card on the same
-    /// workflow, and neither does the definition's own `always_allow`.
     #[test]
     fn another_persons_grant_never_skips_my_card() {
         let (dir, core) = test_support::core();
@@ -1711,7 +1497,6 @@ mod tests {
         sign_in(&db, "person-a");
         assert_eq!(permission_decision(&db, "run-session", &ask(send, "hi")).unwrap(), None, "A answers A's card");
 
-        // A definition that still lists the tool (an older store) decides nothing.
         let mut legacy = definition.clone();
         legacy.always_allow = vec![send.into()];
         db.execute(
@@ -1722,19 +1507,15 @@ mod tests {
         assert_eq!(permission_decision(&db, "run-session", &ask(send, "hi")).unwrap(), None, "definition always_allow is ignored");
         assert!(effects(&db, &run.run.id).unwrap().is_empty());
 
-        // B, on this Mac and approving it, is accepted by B's own grant.
         sign_in(&db, "person-b");
         workflows::approve_as(&db, &run.run.workflow_id, &run.run.revision_id, "person-b").unwrap();
         assert!(matches!(permission_decision(&db, "run-session", &ask(send, "hi")).unwrap(), Some(PermissionDecision::Accept(_))));
 
-        // A grant for a tool the step may not write with skips nothing.
         let read_only = "mcp__claude_ai_Linear__save_issue";
         workflows::grant(&db, &run.run.workflow_id, "person-b", read_only).unwrap();
         assert_eq!(permission_decision(&db, "run-session", &ask(read_only, "x")).unwrap(), None);
     }
 
-    /// Contract test 13: a grant a pull added skips no card, even in a run
-    /// already going, until its person approves the workflow again here.
     #[test]
     fn a_grant_without_the_persons_approval_skips_no_card() {
         let (dir, core) = test_support::core();
@@ -1743,7 +1524,6 @@ mod tests {
         let run = bound_run(&core, dir.path(), &definition, false);
         let mut db = core.db.lock().unwrap();
         let send = "mcp__claude_ai_Slack__slack_send_message";
-        // A personal pull of the same definition that adds the grant.
         let mut pulled = definition.clone();
         pulled.always_allow = vec![send.into()];
         let tx = db.transaction().unwrap();
@@ -1754,7 +1534,6 @@ mod tests {
         assert_eq!(permission_decision(&db, "run-session", &ask(send, "hi")).unwrap(), None, "the person answers the card");
         assert!(effects(&db, &run.run.id).unwrap().is_empty());
 
-        // Approving here is the person acting; the grant counts from then on.
         workflows::approve_as(&db, &run.run.workflow_id, &run.run.revision_id, &person).unwrap();
         assert!(matches!(permission_decision(&db, "run-session", &ask(send, "hi")).unwrap(), Some(PermissionDecision::Accept(_))));
     }
@@ -1763,8 +1542,6 @@ mod tests {
         wire::AccountUser { id: person.into(), email: format!("{person}@example.com"), name: person.into(), avatar_url: None, organization_id: None }
     }
 
-    /// Signing out keeps the last person's approvals and grants in force on
-    /// this Mac; another person signing in has neither.
     #[test]
     fn signing_out_keeps_the_last_persons_approvals_and_grants() {
         let (dir, core) = test_support::core();
@@ -1772,7 +1549,6 @@ mod tests {
             let db = core.db.lock().unwrap();
             crate::bridge_account::store_user(&db, &account("person-a")).unwrap();
         }
-        // Approved and always-allowed by person A, signed in.
         let run = bound_run(&core, dir.path(), &writable(), false);
         let db = core.db.lock().unwrap();
         let send = "mcp__claude_ai_Slack__slack_send_message";
@@ -1795,15 +1571,12 @@ mod tests {
         assert_eq!(workflows::current_person(&db).unwrap(), "person-b", "the last person is now B");
     }
 
-    /// Contract test 6: every effect names the person whose grant accepted it
-    /// or who answered its card; a signed-out Mac names `local`.
     #[test]
     fn every_effect_names_the_person_who_decided_it() {
         let (dir, core) = test_support::core();
         let run = bound_run(&core, dir.path(), &writable(), false);
         let db = core.db.lock().unwrap();
         let send = "mcp__claude_ai_Slack__slack_send_message";
-        // Signed out: the grant `save_approved` gave is `local`'s.
         assert!(matches!(permission_decision(&db, "run-session", &ask(send, "one")).unwrap(), Some(PermissionDecision::Accept(_))));
         sign_in(&db, "person-a");
         workflows::approve_as(&db, &run.run.workflow_id, &run.run.revision_id, "person-a").unwrap();
@@ -1832,10 +1605,8 @@ mod tests {
         permission_decision(&db, "run-session", &ask("mcp__claude_ai_Slack__slack_send_message", "hi")).unwrap();
         let again = permission_decision(&db, "run-session", &ask("mcp__claude_ai_Slack__slack_send_message", "hi")).unwrap();
         assert!(matches!(again, Some(PermissionDecision::Decline(reason)) if reason.contains("already ran")));
-        // Different arguments are a different effect.
         let other = permission_decision(&db, "run-session", &ask("mcp__claude_ai_Slack__slack_send_message", "bye")).unwrap();
         assert!(matches!(other, Some(PermissionDecision::Accept(_))));
-        // A person's approval counts as a ran write too.
         let request = serde_json::json!({ "tool_name": "mcp__claude_ai_Slack__slack_delete_message", "tool_input": { "text": "x" } });
         record_human_decision(&db, "run-session", &request, "accept", "user").unwrap();
         let repeat = permission_decision(&db, "run-session", &ask("mcp__claude_ai_Slack__slack_delete_message", "x")).unwrap();
@@ -2058,7 +1829,6 @@ mod tests {
         for how in ["cancel", "delete"] {
             let (dir, core) = test_support::core();
             let run = bound_run(&core, dir.path(), &test_support::definition(), false);
-            // The provider came up after the canceller looked for it.
             budget_runtime(&core);
             {
                 let db = core.db.lock().unwrap();
@@ -2079,7 +1849,6 @@ mod tests {
     fn deleting_a_workflow_stops_its_running_session_first() {
         let (dir, core) = test_support::core();
         let mut definition = test_support::definition();
-        // No connector grants, so nothing asks Claude's configuration.
         definition.grants.clear();
         let run = bound_run(&core, dir.path(), &definition, false);
         let stopped = budget_runtime(&core);
@@ -2116,7 +1885,6 @@ mod tests {
         budget_runtime(&core);
         {
             let db = core.db.lock().unwrap();
-            // The list wins over the sentence, and a connected one is not blamed.
             let payload = serde_json::json!({ "status": "error_connector_unavailable", "data": {
                 "result": "Not connected: claude.ai Slack (needs-auth). Reconnect it in Claude, then try again.",
                 "connectors": [{ "name": "claude.ai Gmail", "status": "needs-auth" }, { "name": "claude.ai Drive", "status": "connected" }],
@@ -2163,24 +1931,19 @@ mod tests {
         };
         record_connector_findings(&mut cache, &end, &view, start);
 
-        // The editor's "Can use" list and a draft read `connector_health`.
         assert_eq!(cache.answer(start).unwrap().connector_health["claude.ai Gmail"], Some(false));
-        // The next run's pre-check fails it before launch.
         assert_eq!(
             workflows::unavailable_summary(&definition, cache.answer(start).as_ref()).as_deref(),
             Some("Gmail needs you to sign in again in Claude. Reconnect it, then run again."),
         );
-        // A fresh `mcp list` that still says Connected changes nothing.
         let probed = start + crate::marketplace::CONNECTOR_FRESH;
         cache.store(gmail_connected_per_mcp_list(), probed);
         assert!(workflows::unavailable_summary(&definition, cache.answer(probed).as_ref()).is_some());
 
-        // Ends that prove nothing leave the mark.
         for end in [TurnEnd::Completed { failed: true }, TurnEnd::ProviderEnded, TurnEnd::LeaseLost, TurnEnd::ApprovalExpired, TurnEnd::Budget("budget_exhausted")] {
             record_connector_findings(&mut cache, &end, &view, probed);
             assert!(workflows::unavailable_summary(&definition, cache.answer(probed).as_ref()).is_some(), "{end:?}");
         }
-        // A worktree step, or a Codex step, never waited for its connectors.
         let mut worktree = view.clone();
         worktree.files = wire::WorkflowFiles::Worktree;
         let mut codex = view.clone();
@@ -2189,8 +1952,6 @@ mod tests {
             record_connector_findings(&mut cache, &TurnEnd::Completed { failed: false }, &other, probed);
             assert!(workflows::unavailable_summary(&definition, cache.answer(probed).as_ref()).is_some());
         }
-        // A Claude connector step that finished got past the sidecar's wait:
-        // Gmail connected in a live session, so the mark clears.
         record_connector_findings(&mut cache, &TurnEnd::Completed { failed: false }, &view, probed);
         assert_eq!(workflows::unavailable_summary(&definition, cache.answer(probed).as_ref()), None);
     }
@@ -2237,13 +1998,10 @@ mod tests {
         for items in cases {
             assert_eq!(parse_not_connected(&sentence(items)), owned(items), "{items:?}");
         }
-        // A connected one in the list is not marked.
         let data = serde_json::json!({ "result": sentence(&[("claude.ai Gmail", "needs-auth"), ("claude.ai Drive", "connected"), ("claude.ai Docs", "failed")]) });
         assert_eq!(unreachable_connectors(&data), ["claude.ai Gmail", "claude.ai Docs"]);
-        // Without the closing sentence, with only a full stop, or with none.
         assert_eq!(parse_not_connected("Not connected: claude.ai Gmail (needs-auth)."), owned(&[("claude.ai Gmail", "needs-auth")]));
         assert_eq!(parse_not_connected("Not connected: claude.ai Gmail (needs-auth)"), owned(&[("claude.ai Gmail", "needs-auth")]));
-        // Not this sentence, or an item with no name or no known status.
         for text in [
             "",
             "Not connected: ",
@@ -2256,10 +2014,7 @@ mod tests {
         ] {
             assert_eq!(parse_not_connected(text), Vec::<(String, String)>::new(), "{text:?}");
         }
-        // The later, well-formed items survive an earlier one with no name.
         assert_eq!(parse_not_connected("Not connected:  (failed), claude.ai Gmail (needs-auth)."), owned(&[("claude.ai Gmail", "needs-auth")]));
-        // Structured data: entries without a name or status, or with an empty
-        // name, are skipped.
         let data = serde_json::json!({ "result": "ignored", "connectors": [
             { "name": "claude.ai Gmail", "status": "needs-auth" }, { "name": "claude.ai Drive" }, { "status": "failed" },
             { "name": "", "status": "failed" }, { "name": 3, "status": "failed" }, { "name": "claude.ai Docs", "status": "connected" },
@@ -2271,8 +2026,6 @@ mod tests {
 
     #[test]
     fn the_not_connected_sentence_round_trips_for_many_generated_names() {
-        // A small deterministic generator: names drawn from letters, spaces,
-        // commas, dots and parentheses, statuses from every known one.
         let mut seed: u64 = 0x5eed_1234_abcd_ef01;
         let mut next = move |bound: usize| {
             seed ^= seed << 13;
@@ -2280,7 +2033,6 @@ mod tests {
             seed ^= seed << 17;
             (seed % bound as u64) as usize
         };
-        // Fragments, so names often hold what the sentence itself is built of.
         let fragments = [
             "a", "Gmail", "é", " ", ".", ",", ", ", "(", ")", " (", "beta", "-", "(failed)", " (needs-auth)", "(pending), ",
             "not loaded", ". Reconnect it in Claude", "connected)",
@@ -2302,15 +2054,12 @@ mod tests {
                 "Not connected: {}. Reconnect it in Claude, then try again.",
                 items.iter().map(|(name, status)| format!("{name} ({status})")).collect::<Vec<_>>().join(", ")
             );
-            // Unambiguous unless a name itself holds what separates two
-            // items, `(<status>), `.
             let ambiguous = items
                 .iter()
                 .any(|(name, _)| CONNECTOR_STATUSES.iter().any(|status| name.contains(&format!("({status}), "))));
             let parsed = parse_not_connected(&text);
             if ambiguous {
                 tricky += 1;
-                // Still never invents a name absent from the text.
                 assert!(parsed.iter().all(|(name, _)| !name.is_empty() && text.contains(name.as_str())), "{text:?} -> {parsed:?}");
             } else {
                 plain += 1;
@@ -2369,7 +2118,6 @@ mod tests {
                     let db = core.db.lock().unwrap();
                     assert_eq!(usage_used(&db, "run-session").unwrap(), RunUsage::default());
                     for cost in &costs { ledger(&db, "run-session", 100, 20, *cost); }
-                    // Another workspace cannot spend this workflow session's budget.
                     db.execute("INSERT INTO usage_ledger(workspace_id,session_id,input_tokens,output_tokens,cost_microusd,source,created_at) VALUES('other','run-session',1,999,999,'reported','now')", []).unwrap();
                 }
                 match path {
@@ -2480,7 +2228,6 @@ mod tests {
         assert_eq!(count(), 2, "distinct message usage adds together");
         assert_eq!(usage_used(&db, "run-session").unwrap().tokens, Some(115));
         assert_eq!(usage_used(&db, "run-session").unwrap().cost_microusd, None, "partly unpriced live usage stays unknown");
-        // An error without usage must not erase observed partial usage.
         assert!(!record_claude_usage(&db, "run-session", Some("t1"), &serde_json::json!({}), false).unwrap());
         assert!(!record_claude_usage(&db, "run-session", Some("t1"), &serde_json::json!({"usage":{"input_tokens":0,"output_tokens":0},"totalCostUsd":0}), false).unwrap());
         assert_eq!(count(), 2);
@@ -2508,11 +2255,9 @@ mod tests {
         let run = bound_run(&core, dir.path(), &writable(), false);
         let db = core.db.lock().unwrap();
         workflow_trigger::cancel(&db, &run.run.id, Utc::now()).unwrap();
-        // Even an always-allowed tool is declined once the run is cancelled.
         let decision = permission_decision(&db, "run-session", &ask("mcp__claude_ai_Slack__slack_send_message", "hi")).unwrap();
         assert!(matches!(decision, Some(PermissionDecision::Decline(reason)) if reason.contains("has ended")));
         assert!(effects(&db, &run.run.id).unwrap().is_empty());
-        // A person cannot approve a card left over from it; declining is fine.
         let refused = refuse_approval_after_the_run_ended(&db, "run-session", "accept").unwrap_err();
         assert!(refused.to_string().contains("has ended"), "{refused}");
         refuse_approval_after_the_run_ended(&db, "run-session", "decline").unwrap();
@@ -2532,7 +2277,6 @@ mod tests {
         }
         let answering = core.clone();
         let answer = std::thread::spawn(move || {
-            // Longer than the whole time limit: the person takes their time.
             std::thread::sleep(StdDuration::from_millis(2500));
             let db = answering.db.lock().unwrap();
             agent_event(&db, 2, "turn.completed", Some("completed"), None);
@@ -2597,9 +2341,6 @@ mod tests {
         assert_eq!(policy_for_definition(&definition).unwrap(), None, "Codex launches with every connector off instead");
     }
 
-    // --- several steps ------------------------------------------------------------------
-
-    /// Two Claude steps, no project: step 1 reads Slack, step 2 writes Gmail.
     fn two_steps() -> wire::WorkflowDefinition {
         let mut definition = test_support::definition();
         let mut second = definition.steps[0].clone();
@@ -2640,8 +2381,6 @@ mod tests {
         let (bound, view) = run_for_session(&db, "step-2").unwrap().unwrap();
         assert_eq!(bound.id, run.run.id);
         assert_eq!(view.steps[0].instructions, "Email the summary.");
-        // Gmail's send is always allowed in the step that has Gmail, and
-        // nowhere else.
         let send = ask("mcp__claude_ai_Gmail__send_email", "done");
         assert!(matches!(permission_decision(&db, "step-2", &send).unwrap(), Some(PermissionDecision::Accept(_))));
         assert_eq!(permission_decision(&db, "step-1", &ask("mcp__claude_ai_Gmail__send_email", "other")).unwrap(), None, "step 1 is never always-allowed Gmail");
@@ -2743,8 +2482,6 @@ mod tests {
         let (dir, core) = test_support::core();
         let definition = two_steps();
         let run = bound_run(&core, dir.path(), &definition, false);
-        // The lease ran out while the step was being set up: the runner still
-        // holds the run, but it can no longer move it to this step.
         core.db.lock().unwrap().execute(
             "UPDATE workflow_runs SET lease_expires_at=?2 WHERE id=?1",
             params![run.run.id, workflow_trigger::stamp(Utc::now() - chrono::Duration::minutes(1))],
@@ -2753,7 +2490,6 @@ mod tests {
         assert!(matches!(run_step(&core, &run.run, &run.lease_owner, &[], &mut steps, 0, false).unwrap(), StepFlow::Done));
         let db = core.db.lock().unwrap();
         assert!(crate::workflow_steps::list(&db, &run.run.id).unwrap().is_empty(), "no step row for a step the run never moved to");
-        // Reclaiming the run leaves nothing marked running behind.
         workflow_trigger::reclaim_expired(&db, Utc::now()).unwrap();
         let settled = workflow_trigger::require_run(&db, &run.run.id).unwrap();
         assert_eq!(settled.status, wire::WorkflowRunStatus::Failed);
@@ -2778,11 +2514,9 @@ mod tests {
         assert_eq!(step_harnesses(&test_support::three_steps()), ["claude", "codex"]);
     }
 
-
     struct ScriptedActions {
         result: wire::UsageRunOrgInsightResult,
         calls: std::cell::RefCell<Vec<(wire::WorkflowStepAction, String, String)>>,
-        /// Stop the run while the action runs, and what `held` said after.
         stop: Option<String>,
         held_after_stop: std::cell::Cell<Option<bool>>,
     }
@@ -2801,7 +2535,6 @@ mod tests {
                 core.db.lock().unwrap().execute("UPDATE workflow_runs SET status='cancelled' WHERE id=?1", [run_id]).unwrap();
                 self.held_after_stop.set(Some(held()));
             }
-            // What a hidden Claude turn's `result` frame records.
             crate::usage_insights::record_result_usage(
                 core,
                 session_id,

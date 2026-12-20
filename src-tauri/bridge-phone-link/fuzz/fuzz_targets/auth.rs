@@ -1,5 +1,3 @@
-//! The sign-in message and the Mac's reply on arbitrary text: never a panic,
-//! and an accepted message survives its own serialization unchanged.
 #![no_main]
 
 use bridge_phone_link::{AuthReply, AuthRequest};

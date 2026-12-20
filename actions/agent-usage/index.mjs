@@ -1,19 +1,12 @@
-// Bridge agent usage: reads an agent's execution file at the end of a CI job
-// and sends one `bridge.agent_run` OpenTelemetry log record with the run's
-// model, tokens and cost to Bridge Cloud. It never prints the file, the key or
-// the server's answer, and a failure only warns: telemetry never fails the job.
-
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
 const LOGS_PATH = "/v1/otlp/v1/logs";
 const TIMEOUT_MS = 15_000;
-/** Answers that say "later": sent again after their Retry-After, at most this often. */
 const RETRIES = 2;
 const RETRY_STATUSES = new Set([429, 502, 503, 504]);
 const MAX_WAIT_S = 15;
 
-/** The SDK messages in an execution file: one JSON array, or one message a line. */
 export function messagesOf(text) {
   const trimmed = text.trim();
   if (trimmed === "") return [];
@@ -33,11 +26,6 @@ export function messagesOf(text) {
 
 const whole = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : undefined);
 
-/**
- * What a `codex exec --json` run used: the sum of its `turn.completed`
- * entries. Codex's input count includes the cached part and reports no model
- * or cost, so the model is left out and Bridge prices nothing it cannot.
- */
 function codexSummaryOf(messages) {
   const turns = messages.filter((message) => message?.type === "turn.completed");
   if (turns.length === 0) return null;
@@ -62,10 +50,6 @@ function codexSummaryOf(messages) {
   };
 }
 
-/**
- * What the run cost and used. Claude: the final `result` entry, and the
- * model from `system`/`init`. Codex: its `turn.completed` entries.
- */
 export function summaryOf(messages, harness = "claude") {
   if (harness === "codex") return codexSummaryOf(messages);
   const result = messages.findLast((message) => message?.type === "result");
@@ -85,7 +69,6 @@ export function summaryOf(messages, harness = "claude") {
   };
 }
 
-/** The logs URL for a Bridge Cloud address, or null when it is not https (or a local http test server). */
 export function logsUrl(endpoint) {
   let url;
   try {
@@ -106,7 +89,6 @@ function value(item) {
   return { doubleValue: item };
 }
 
-/** One OTLP JSON logs request carrying the run. */
 export function requestFor(summary, harness, github, nowMs) {
   const fields = {
     "event.name": "bridge.agent_run",
@@ -132,7 +114,6 @@ export function requestFor(summary, harness, github, nowMs) {
 
 const input = (env, name) => (env[`INPUT_${name.replace(/ /g, "_").toUpperCase()}`] ?? "").trim();
 
-/** Run the action. Answers the line it printed; the process always exits 0. */
 export async function run({
   env = process.env,
   fetchImpl = fetch,
@@ -159,7 +140,6 @@ export async function run({
     return warn("Not sent: the execution file could not be read.");
   }
   if (!summary) return warn(`Not sent: the execution file has no ${harness === "codex" ? "turn.completed" : "result"} entry.`);
-  // One body for every try: the record's time is in it, so Bridge stores a resend once.
   const body = JSON.stringify(requestFor(summary, harness, env, now()));
   for (let attempt = 0; ; attempt += 1) {
     let response;
@@ -170,7 +150,6 @@ export async function run({
         body,
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
-      // The answer is read and dropped: it is never printed.
       await response.arrayBuffer().catch(() => undefined);
     } catch {
       return warn("Not sent: Bridge could not be reached.");

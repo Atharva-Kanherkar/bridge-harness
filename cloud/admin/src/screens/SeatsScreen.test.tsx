@@ -66,7 +66,6 @@ const DETECTED: DetectedSeat[] = [
 const SUMMARY = { open: 3, monthly_microusd: 440_000_000, stale: 1, unconfirmed: 1 };
 const PEOPLE = [person("p_hana", "Hana"), person("p_lee", "Lee"), person("p_bea", "Bea"), person("p_cy", "Cy")];
 
-/** A ledger the test can change between reads, as the Worker's would after a write. */
 function cloud(ledger = { open: OPEN, ended: ENDED, detected: DETECTED, summary: SUMMARY }) {
   const fake = new FakeCloud()
     .on(`GET ${SEATS}`, (sent: Sent) => {
@@ -90,7 +89,6 @@ async function pickFile(text: string) {
   const file = new File([text], "seats.csv", { type: "text/csv" });
   Object.defineProperty(input, "files", { value: [file], configurable: true });
   await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
-  // FileReader answers on its own task, then the preview request resolves.
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
   });
@@ -280,7 +278,6 @@ describe("seats", () => {
     expect(document.body.textContent).toContain("seats.csv");
     expect(rowOf("Import preview", "3").textContent).toContain("email: not a member of this organization");
     expect(document.body.textContent).toContain("2 of 3 rows cannot be imported.");
-    // An unreadable price is left blank, not shown as the $0.00 the Worker carries.
     expect(rowOf("Import preview", "4").textContent).toContain("monthly_usd: dollars with at most two decimals");
     expect(rowOf("Import preview", "4").textContent).not.toContain("$0.00");
     expect(inDialog("Import").disabled).toBe(true);
@@ -313,7 +310,6 @@ describe("seats", () => {
     await click(byText("Import CSV"));
     await click(inDialog("Download template"));
     expect(blobs).toHaveLength(1);
-    // jsdom's Blob has no text(); FileReader reads it.
     const text = await new Promise<string>((resolve) => {
       const reader = new FileReader();
       reader.addEventListener("load", () => resolve(String(reader.result)));

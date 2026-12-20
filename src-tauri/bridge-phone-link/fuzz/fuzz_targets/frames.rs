@@ -1,7 +1,3 @@
-//! Sealed frames under attack. Real frames from a real session are dropped,
-//! duplicated, swapped or bit-flipped as the input says, or replaced by raw
-//! bytes. The receiver never panics, never accepts anything but the next
-//! untouched frame, and after its first refusal accepts nothing at all.
 #![no_main]
 
 mod common;
@@ -26,12 +22,10 @@ fuzz_target!(|data: &[u8]| {
     for op in &mut ops {
         let [kind, a, b] = [op.first().copied().unwrap_or(0), op.get(1).copied().unwrap_or(0), op.get(2).copied().unwrap_or(0)];
         let (frame, pristine_index) = match kind % 4 {
-            // Deliver frame `a` untouched.
             0 => {
                 let index = usize::from(a) % sealed.len();
                 (sealed[index].clone(), Some(index))
             }
-            // Deliver frame `a` with one bit flipped at `b`.
             1 => {
                 let index = usize::from(a) % sealed.len();
                 let mut frame = sealed[index].clone();
@@ -39,13 +33,11 @@ fuzz_target!(|data: &[u8]| {
                 frame[at] ^= 1 << (b % 8);
                 (frame, None)
             }
-            // Deliver frame `a` truncated by `b` bytes.
             2 => {
                 let index = usize::from(a) % sealed.len();
                 let frame = &sealed[index];
                 (frame[..frame.len().saturating_sub(usize::from(b) % frame.len() + 1)].to_vec(), None)
             }
-            // Raw bytes.
             _ => (vec![a; usize::from(b)], None),
         };
         let accepted = mac.open(&frame).is_ok();

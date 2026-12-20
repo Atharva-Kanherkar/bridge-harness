@@ -10,13 +10,9 @@ use crate::factory::sandbox::{Lockfile, REDACTED};
 struct World {
     calls: Vec<Vec<String>>,
     stdin: Vec<(Vec<String>, Vec<u8>)>,
-    /// tag -> (id, label)
     images: HashMap<String, (String, String)>,
-    /// First args (joined by space prefix) that fail, with their stderr.
     failing: Vec<(String, String)>,
-    /// What `exec` prints, keyed by the command's first word.
     exec_stdout: HashMap<String, String>,
-    /// `cp <container>:<path> -` answers.
     copies: HashMap<String, Vec<u8>>,
     ps: Vec<String>,
     networks: Vec<String>,
@@ -256,7 +252,6 @@ fn a_task_container_is_isolated_unmounted_and_reaches_out_only_through_the_proxy
     );
     assert!(!run.iter().any(|arg| arg.contains("ghs_")), "the token never reaches the container");
 
-    // The checkout goes through the gateway as the sandbox, not with the token.
     let remote = find(&calls, "exec", "remote");
     let url = remote.last().unwrap();
     assert!(url.starts_with(&format!("http://{}:", handle.id)), "{url}");
@@ -323,7 +318,6 @@ fn snapshots_hit_by_key_and_rebuild_when_a_lockfile_changes() {
     let install = find(&calls, "exec", "ci");
     assert!(install.ends_with(&["npm".to_string(), "ci".into()]));
 
-    // The lockfiles arrive owned by the sandbox user, by tar, not a mount.
     let world = s.cli.world.lock().unwrap();
     let (cp, tar) = world.stdin.iter().find(|(args, _)| args[0] == "cp").unwrap();
     assert_eq!(cp[..3], ["cp".to_string(), "-a".into(), "-".into()]);
@@ -343,7 +337,6 @@ fn snapshots_hit_by_key_and_rebuild_when_a_lockfile_changes() {
     assert!(entries.iter().any(|(path, _, _)| path.trim_end_matches('/') == "workspace/web"));
     drop(world);
 
-    // The build's pieces are gone and its grant unregistered.
     assert!(s.proxy.live().is_empty());
     let builds = s.cli.world.lock().unwrap().commits;
 
@@ -428,7 +421,6 @@ fn teardown_removes_everything_revokes_once_and_is_idempotent() {
     );
     assert_eq!(s.minter.revoked.load(Ordering::SeqCst), 1);
     assert!(!s.proxy.is_registered(&handle.id));
-    // Already gone: the engine says so and teardown still succeeds.
     s.cli.fail_on("rm", "Error response from daemon: No such container");
     s.cli.fail_on("network rm", "Error response from daemon: network not found");
     s.provider.teardown(&handle).unwrap();
@@ -468,8 +460,6 @@ fn orphans_from_a_crash_are_reaped_and_live_sandboxes_kept() {
         .map(|call| call.last().unwrap().clone())
         .collect();
     assert_eq!(removed, ["bridge-fx-fxdead-egress", "bridge-fx-fxdead", "bridge-fx-fxdead-net"]);
-    // Only this Bridge's pieces are listed: another Bridge's live sandboxes
-    // carry a different instance label.
     let instance_filter = format!("label={LABEL_INSTANCE}=default");
     let listings: Vec<_> = s.cli.calls()[before..].iter().filter(|call| call.contains(&"--filter".to_string())).cloned().collect();
     assert_eq!(listings.len(), 2, "{listings:?}");
@@ -547,7 +537,6 @@ fn artifacts_are_copied_by_tar_checked_for_links_and_scrubbed() {
     assert_eq!(artifacts[0].sha256, crate::factory::canonical::sha256_hex(&artifacts[0].bytes));
     assert_eq!(s.provider.collect_artifacts(&handle, &["linked".into()]).unwrap_err().code(), "invalid_artifact_path");
 
-    // A path that resolves somewhere else went through a link.
     s.cli.world.lock().unwrap().exec_stdout.insert("readlink".into(), "/etc/passwd\n".into());
     assert_eq!(s.provider.collect_artifacts(&handle, &["out/dist".into()]).unwrap_err().code(), "invalid_artifact_path");
     assert_eq!(s.provider.collect_artifacts(&handle, &["../x".into()]).unwrap_err().code(), "invalid_artifact_path");
@@ -556,7 +545,6 @@ fn artifacts_are_copied_by_tar_checked_for_links_and_scrubbed() {
 #[test]
 fn artifact_tars_are_bounded_and_refuse_escapes() {
     let mut total = 0;
-    // The tar crate refuses to write `..`, so the escaping header is made by hand.
     let mut header = tar::Header::new_old();
     header.as_old_mut().name[..7].copy_from_slice(b"../evil");
     header.set_entry_type(tar::EntryType::Regular);

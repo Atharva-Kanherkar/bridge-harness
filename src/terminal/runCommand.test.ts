@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { commandFromFence, isShellFence, terminalRunInput } from "./runCommand";
 
-// Contract: testing/feat-run-in-terminal.md §Unit Tests.
-
 describe("isShellFence", () => {
   it("accepts the shell languages in any case", () => {
     for (const lang of ["bash", "sh", "zsh", "shell", "console", "shell-session", "shellsession", "terminal", "BASH", " Zsh "]) {

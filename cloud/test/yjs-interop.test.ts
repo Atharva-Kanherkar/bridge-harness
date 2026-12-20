@@ -2,8 +2,6 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { fromBase64, toBase64 } from "../src/bytes";
 
-// The same constants sit in src-tauri/bridge-core/src/cloud_sync/tests/notes.rs,
-// which checks them with yrs: the Mac and the Worker read each other's updates.
 const FROM_YJS = "AQKSIQAEAQRib2R5DmhlbGxvIGZyb20geWpzKAEFcHJvcHMFdGl0bGUBdwtNYWRlIGluIHlqcwA=";
 const FROM_YRS = "AQGTIQAEAQRib2R5DmhlbGxvIGZyb20geXJzAA==";
 

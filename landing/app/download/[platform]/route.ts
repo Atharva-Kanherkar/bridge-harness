@@ -12,7 +12,6 @@ export async function GET(
   return new Response(null, {
     status: 302,
     headers: {
-      // No Linux file is published, so Linux goes to the page that says so.
       Location: platform === "linux" ? downloadPath : await latestDownloadUrl(platform),
       "Cache-Control": "no-store",
     },

@@ -7,7 +7,6 @@ import { bridgeApi } from "./api";
 import { acceptApplicationChatDefaults, resetActiveTurnInputForTests } from "./activeTurnSettings";
 import { CONTINUATION_TEXT, DRAFT_FOLLOW_UP, INTERRUPTED_EXPLANATION } from "./components/InterruptedMarker";
 
-// xterm paints to canvas, which jsdom lacks; the pane only needs to mount here.
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     options: Record<string, unknown> = {};
@@ -32,10 +31,6 @@ class MockResizeObserver {
   unobserve() {}
   disconnect() {}
 }
-
-// The mock's cut-off chat, end to end: the sidebar row says so, the transcript
-// explains it, and Draft a follow-up fills the composer without sending or
-// losing a draft.
 
 let container: HTMLDivElement;
 let root: Root;

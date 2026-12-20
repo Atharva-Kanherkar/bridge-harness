@@ -1,8 +1,3 @@
-// Org insights (#1437) through the Worker: who may fetch a context and post or
-// read a report (C4, C8), what a digest never holds (C2), the check on every
-// post (C6), the digest channels and deliveries (C9, C10), and what an erase or
-// a person's deletion leaves (C11).
-
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
@@ -14,7 +9,6 @@ import { join, type Person } from "./org-fixture";
 
 const { world } = insightWorld();
 
-/** A digest's line counting people by status. */
 const statuses = (digest: string) => digest.split("\n").find((line) => line.startsWith("People by status:"));
 
 describe("who may fetch a context (C4, C5)", () => {
@@ -70,13 +64,11 @@ describe("what a digest holds (C1, C2)", () => {
     expect(digest).toContain("Scope: the organization, Acme.");
     expect(digest).toContain("- Billed spend (API keys): $3.50 (previous period $0.00, new this period)");
     expect(digest).toContain("- A: 2 members;");
-    // Ada spent the most, so Ada is Person 1.
     expect(digest).toMatch(/- Person 1 \(active\): 1 sessions; 1,000 tokens; billed \$2\.50;/);
   });
 
   it("labels only the people it prints, so a label past the list resolves to no one", async () => {
     const { org } = await world();
-    // Fifteen more managed people who never reported: twenty in all, fifteen listed.
     for (let n = 0; n < 15; n += 1) {
       const id = `user_quiet_${String(n).padStart(2, "0")}`;
       await env.DB.prepare("INSERT INTO persons (id, managed_org_id, created_at) VALUES (?1, ?2, ?3)").bind(id, org.id, new Date().toISOString()).run();
@@ -158,7 +150,6 @@ describe("posting a report (C6)", () => {
     const shape = await post(org, org.owner, got.body.context_id, { ...report(), extra: true });
     expect([shape.status, shape.body.reason]).toEqual([422, "The report must have exactly headline, summary, highlights, risks and recommendations."]);
     expect((await list(org, org.owner)).body.insights).toEqual([]);
-    // The context is still good after refusals.
     expect((await post(org, org.owner, got.body.context_id)).status).toBe(201);
   });
 

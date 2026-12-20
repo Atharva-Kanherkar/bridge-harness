@@ -1,10 +1,3 @@
-//! What a device sends back is not trusted: an app on it can write its own
-//! accessibility labels, and the video stream can break anywhere. None of the
-//! readers may panic, and each answer must hold its promise:
-//!
-//! - a frame is exactly the bytes its header announced, never more than arrived;
-//! - a picture size is never zero;
-//! - an accessibility tree that is accepted is never deeper than the limit.
 #![no_main]
 
 use bridge_core::devices::android::ui_tree::{parse, Node};

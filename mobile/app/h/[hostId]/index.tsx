@@ -1,6 +1,3 @@
-// One Mac: how the connection is, where it reached it, and what to do when
-// it cannot. Chats and the terminal arrive here next.
-
 import { useQueryClient } from '@tanstack/react-query'
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
 import { RefreshCw, ScanLine, Trash2 } from 'lucide-react-native'
@@ -45,7 +42,6 @@ export default function HostScreen() {
   const status = describeConnection(state, now)
   const forget = (): void =>
     confirmForget(host.macName, () => {
-      // Back to the home screen already under this one, never a second home on top.
       forgetHost(hostRegistry, queryClient, host.hostId).then(
         () => router.dismissTo('/'),
         () => forgetFailed(host.macName)

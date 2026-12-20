@@ -20,7 +20,6 @@ describe("useBannerOwner", () => {
   beforeEach(() => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     vi.useFakeTimers();
-    // A browser tab that has not been asked yet: it could post after asking.
     vi.stubGlobal("Notification", { permission: "default" });
     seen = [];
     container = document.createElement("div");
@@ -90,4 +89,3 @@ describe("useBannerOwner", () => {
     expect(report).toHaveBeenLastCalledWith("me", { focused: false, canPostBanners: false });
   });
 });
-

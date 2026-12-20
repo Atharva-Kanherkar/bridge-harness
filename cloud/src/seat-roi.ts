@@ -1,11 +1,3 @@
-// Seat ROI (Team Dashboard 17): one verdict per open seat, from TD11's decision rules, with the monthly impact
-// of acting on it and what the seat's use would have cost at list API prices. Pure, so the verdict table can be
-// checked without a store.
-//
-// A verdict needs a full window of data. When Bridge never saw the harness used on the seat, when nobody's data
-// for the harness arrived lately, or when the seat has fewer than 30 days of data, the verdict is `thin_data`
-// and the rules' answer is still shown as a best guess, never as a recommendation.
-
 import { harnessName, rulesOf, STALLED_DAYS, WINDOW_DAYS, type DecisionSettings, type RuleSeat, type SeatFacts } from "./decision-rules";
 import { addDays } from "./seat-cost";
 
@@ -13,21 +5,16 @@ export const ROI_VERDICTS = ["thin_data", "barely_used", "needs_more", "at_limit
 export type RoiVerdict = (typeof ROI_VERDICTS)[number];
 export type RoiGuess = Exclude<RoiVerdict, "thin_data">;
 
-/** The days of data a verdict needs: the rules' window. */
 export const ROI_MIN_DAYS = WINDOW_DAYS;
 
 export interface RoiInput {
   seat: RuleSeat;
   facts: SeatFacts;
-  /** The first day Bridge saw the person use the harness, or null for never. */
   first_seen_day: string | null;
   settings: DecisionSettings;
   today: string;
-  /** The latest monthly price of a plan on this seat's harness, or null when it is not known. */
   price_of: (plan: string) => number | null;
-  /** The person's `subscription` turn cost on the harness in the window, or null when none was priced. */
   api_equivalent_microusd: number | null;
-  /** What the seat cost over the window. */
   seat_cost_microusd: number;
 }
 
@@ -42,10 +29,8 @@ export interface RoiAnswer {
 
 const days = (n: number) => `${n} ${n === 1 ? "day" : "days"}`;
 
-/** Whole days from `from` to `to`, both counted. */
 const daysThrough = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1;
 
-/** Why a seat's data is too thin for a verdict, in words, or null when it is enough. */
 export function thinDataReason(input: Pick<RoiInput, "seat" | "facts" | "first_seen_day" | "today">): string | null {
   const { seat, facts, first_seen_day: firstSeen, today } = input;
   const name = harnessName(seat.harness);
@@ -59,7 +44,6 @@ export function thinDataReason(input: Pick<RoiInput, "seat" | "facts" | "first_s
   return null;
 }
 
-/** The verdict, impact and value multiple of one open seat. */
 export function seatRoi(input: RoiInput): RoiAnswer {
   const { seat, facts, settings } = input;
   const proposal = rulesOf(seat, facts, settings);
@@ -87,7 +71,6 @@ export function seatRoi(input: RoiInput): RoiAnswer {
   };
 }
 
-/** What acting on the guess changes the monthly bill by: positive costs more, negative saves. */
 function impactOf(guess: RoiGuess, suggested: string | null, monthly: number, priceOf: (plan: string) => number | null): number | null {
   if (guess === "barely_used") return -monthly;
   if ((guess === "needs_more" || guess === "could_downgrade") && suggested !== null) {
@@ -97,7 +80,6 @@ function impactOf(guess: RoiGuess, suggested: string | null, monthly: number, pr
   return null;
 }
 
-/** The API-equivalent over the seat's cost in the window, to one decimal; null when either side is missing. */
 export function valueMultiple(apiEquivalent: number | null, seatCost: number, monthly: number): number | null {
   if (apiEquivalent === null || monthly <= 0 || seatCost <= 0) return null;
   return Math.round((apiEquivalent / seatCost) * 10) / 10;

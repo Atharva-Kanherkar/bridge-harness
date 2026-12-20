@@ -199,7 +199,6 @@ fn preview_clamps_width_defaults_to_dark_and_loads_the_injected_page() {
     assert_eq!(reply["content"][1], json!({"type": "image", "data": "AAAA", "mimeType": "image/png"}));
 }
 
-/// Runs against a real Chrome-family browser when one is installed.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_real_browser_previews_the_page_with_its_height_console_and_png() {
@@ -223,9 +222,6 @@ fn a_real_browser_previews_the_page_with_its_height_console_and_png() {
     assert!(png.starts_with(b"\x89PNG"));
 }
 
-/// Found by the `html_render_page` fuzz target: a doctype ends at its first
-/// `>`, as the HTML tokenizer ends it, even when that `>` closes something
-/// that looks like a tag. Nothing else of the page goes before the head.
 #[test]
 fn a_doctype_that_swallows_a_tag_still_ends_at_its_first_angle_bracket() {
     let html = "<!DOCTYPE ha{heiyle=\"minht:37s`</script><p>after</p>";

@@ -141,8 +141,6 @@ pub struct LearningState {
     pub latest_run: Option<LearningRun>,
     pub active_policy_version: i64,
     pub canary_policy_version: Option<i64>,
-    /// Predecessor of the live (canary, else active) policy in this workspace.
-    /// None when there is no live policy or the live policy has no predecessor.
     #[serde(default)]
     pub rollback_target_version: Option<i64>,
 }
@@ -195,9 +193,6 @@ fn workspaces_with_outcomes(db: &Connection) -> Result<Vec<String>, BridgeError>
         .map_err(BridgeError::from)
 }
 
-/// The scope's own evidence high-water mark. A global rowid here would mint a
-/// fresh idempotency key for every workspace whenever any one of them recorded
-/// an outcome, spawning a noop run per idle workspace on every sweep.
 fn evidence_boundary(db: &Connection, workspace_id: &str) -> Result<i64, BridgeError> {
     Ok(db.query_row(
         "SELECT COALESCE(MAX(o.rowid),0) FROM router_outcomes o
@@ -313,16 +308,6 @@ impl ModelEvaluationSummary {
     }
 }
 
-/// Every outcome in this snapshot whose own result said nothing gets a
-/// `model_based` evaluation row, and the ones a judge can actually reach get a
-/// queued run behind it.
-///
-/// Three outcomes, and the row's status is the difference between them. A
-/// decision already carrying a completed independent verifier keeps that
-/// evidence and is not re-judged. A decision with an eligible cross-family
-/// evaluator is `queued`, and the executor settles it later. A decision with no
-/// eligible evaluator is `not_requested` — an absent judge is an absent
-/// opinion, never a low score.
 fn record_model_evaluations(
     db: &Connection,
     learning_run_id: &str,
@@ -381,12 +366,6 @@ fn record_model_evaluations(
         let evaluator =
             routing_evaluation::cross_family(&evaluator_profiles, actual_provider.as_deref());
         let evaluation_id = format!("model:{learning_run_id}:{decision_id}");
-        // An earlier learning run's evaluation may still be open for this
-        // decision — a failed run does not consume evidence, so a retry
-        // re-reads the window. That queued run is still the decision's
-        // answer-in-progress: minting a second `model_based` row here would
-        // leave one stranded at 'queued' forever, because settlement mirrors
-        // only the run's own evaluation id.
         if completed_eval.is_none()
             && evaluator.is_some()
             && routing_evaluation::has_open_run(db, &decision_id)?
@@ -479,11 +458,6 @@ fn record_model_evaluations(
                 }
             }
             (routing_evaluation::STATUS_COMPLETED, _) => {
-                // The reused verifier row is completed evidence right now, so
-                // the outcome's confidence must follow it the same way a fresh
-                // verdict's would — the replay and the online histories read
-                // the same number or the replay promotes on evidence the
-                // online path rejects.
                 learning_router::refresh_outcome_confidence(db, &decision_id)?;
                 summary.reused_existing += 1;
             }
@@ -493,11 +467,6 @@ fn record_model_evaluations(
     Ok(summary)
 }
 
-/// Fold settled evaluation spend back into the learning run that queued it.
-///
-/// The report is written while its evaluations are still queued, so the honest
-/// numbers only exist later. Recomputing from the run rows rather than
-/// incrementing keeps this idempotent however many times an executor calls it.
 pub fn refresh_evaluated_usage(
     db: &Connection,
     learning_run_id: &str,
@@ -521,10 +490,6 @@ pub fn refresh_evaluated_usage(
         .map(|mut report| {
             report.evaluated_spend_microusd = usage.spend_microusd;
             report.evaluated_tokens = usage.tokens;
-            // "executed" is a claim that a judgement was reached. A run whose
-            // evaluations all failed or were skipped settled without one, and
-            // saying it executed is the exact untruth this module exists to
-            // retire.
             if report.evaluation_execution == "queued" && usage.open == 0 {
                 if usage.completed > 0 {
                     report.evaluation_execution = "executed".into();
@@ -789,7 +754,6 @@ pub fn run_learning(
     process_run(db, &id, boundary, base_version).or_else(|error| fail_run(db, &id, &error))
 }
 
-/// Sequential per-workspace learning. The global one-active-lease index forbids concurrent runs.
 pub fn run_learning_all_workspaces(
     db: &Connection,
     trigger_kind: LearningTriggerKind,
@@ -1380,12 +1344,6 @@ pub fn update_schedule(
             "learning mode must be manual, ask, or automatic".into(),
         ));
     }
-    // While the job is already enabled the runner owns next_run_at, and the
-    // scheduler advances it on its own connection — a read-then-write here
-    // would race it. The transition check lives inside the UPDATE, where
-    // `enabled` still names the stored row, so a client next_run_at applies
-    // only on the disabled-to-enabled edge and the runner's value survives a
-    // stale dialog snapshot atomically.
     let requested_next_run_at = match (&schedule.next_run_at, schedule.enabled) {
         (Some(next), true) => {
             DateTime::parse_from_rfc3339(next)

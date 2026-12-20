@@ -1,16 +1,3 @@
-//! The `workflow` collection: portable workflow definitions and triggers, so a
-//! second Mac starts with the same repeatable jobs.
-//!
-//! Only the current revision's definition travels, with the person's own
-//! "always allow" grants as its `always_allow` (personal sync: every copy
-//! belongs to the same person; a pulled list replaces this person's grants
-//! here). Runs, effects, run steps, events, ingress items, approvals, and
-//! local enablement stay on the Mac that owns them. Any definition tied to a local project or containing an absolute
-//! path, local project/workspace id, credential reference/secret, or connector
-//! account id is refused before queueing with a visible reason rather than
-//! stripped and sent. Pulled workflows arrive disabled with their triggers off
-//! until the person enables and approves them on this device.
-
 use super::collection::{Applied, Collection, LocalChange, LocalChanges, LocalRefusal, PulledRecord};
 use super::store;
 use crate::events::CoreEvent;
@@ -38,11 +25,8 @@ const REFUSED: &str = "A workflow from another device could not be used by this 
 
 #[derive(Default)]
 pub(crate) struct Workflows {
-    /// Workflows created or updated on the page being applied.
     touched: Mutex<BTreeSet<String>>,
-    /// Workflows removed by tombstones on the page being applied.
     deleted: Mutex<BTreeSet<String>>,
-    /// Active run sessions to stop after a tombstone commits.
     stop_sessions: Mutex<Vec<String>>,
 }
 
@@ -64,8 +48,6 @@ impl Workflows {
     }
 }
 
-/// Local project/workspace identifiers and paths present on this Mac, loaded
-/// once per gather pass so definitions naming them are refused before queueing.
 #[derive(Default)]
 struct LocalDeviceRefs {
     ids: Vec<String>,
@@ -92,8 +74,6 @@ fn load_local_device_refs(db: &Connection) -> Result<LocalDeviceRefs, BridgeErro
     }
     Ok(refs)
 }
-
-// --- portability / refusal checks -------------------------------------------
 
 static URL_SCHEME_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r#"(?i)\b(?:https?|mailto|slack|linear|notion|github)://[^\s"'`)\]}]+"#).ok()
@@ -161,8 +141,6 @@ fn contains_token(haystack: &str, needle: &str) -> bool {
     false
 }
 
-/// Whether `text` names an absolute local path (home, root, drive, UNC, or
-/// `file:` URI). Shared with the memory collection.
 pub(super) fn has_absolute_path(text: &str) -> bool {
     if re_is_match(&FILE_URI_RE, text) {
         return true;
@@ -220,8 +198,6 @@ fn server_has_account_id(server: &str) -> bool {
         || re_is_match(&CONNECTOR_ACCOUNT_REF_RE, server)
 }
 
-/// Every free-text field in a workflow definition inspected for local paths,
-/// project/workspace ids, credentials, and connector account ids.
 fn definition_text_fields(definition: &wire::WorkflowDefinition) -> Vec<&str> {
     let mut fields = vec![definition.name.as_str(), definition.expected_result.as_str()];
     for step in &definition.steps {
@@ -256,9 +232,6 @@ fn definition_text_fields(definition: &wire::WorkflowDefinition) -> Vec<&str> {
     fields
 }
 
-/// Why `definition` cannot sync as a portable workflow, or `None` if clean.
-/// Never strips and sends: any non-portable field refuses the whole workflow
-/// with a plain-word reason naming it.
 pub(crate) fn portability_refusal(definition: &wire::WorkflowDefinition) -> Option<String> {
     portability_refusal_with(definition, None)
 }
@@ -297,8 +270,6 @@ fn portability_refusal_with(definition: &wire::WorkflowDefinition, local: Option
     None
 }
 
-// --- wire format -------------------------------------------------------------
-
 fn step_payload(step: &wire::WorkflowStep) -> Value {
     let mut payload = json!({
         "harness": step.harness.as_str(),
@@ -308,8 +279,6 @@ fn step_payload(step: &wire::WorkflowStep) -> Value {
         "servers": step.servers,
         "files": step.files.map(|_| "none"),
     });
-    // Only an action step carries the key, so every other workflow's payload
-    // is byte-for-byte what older builds wrote.
     if let Some(action) = &step.action {
         payload["action"] = action_payload(action);
     }
@@ -385,8 +354,6 @@ fn workflow_payload(definition: &wire::WorkflowDefinition) -> Value {
     })
 }
 
-/// Pulled workflow payload. Unknown extra fields from newer Bridge versions
-/// are ignored so a newer Mac's workflow still applies here.
 #[derive(Deserialize)]
 struct WireWorkflow {
     name: String,
@@ -420,8 +387,6 @@ struct WireStep {
     servers: Option<Vec<String>>,
     #[serde(default)]
     files: Option<wire::WorkflowFiles>,
-    /// An action kind this build does not know fails the whole record, which
-    /// is then refused (skipped) rather than run as something else.
     #[serde(default)]
     action: Option<WireAction>,
 }
@@ -443,8 +408,6 @@ enum WireScope {
     },
 }
 
-/// An action as Bridge Cloud and the validator read its ids: organization
-/// and team ids are path segments, a person id is a WorkOS user id.
 fn parse_action(raw: WireAction) -> Option<wire::WorkflowStepAction> {
     use crate::cloud_sync::insights::segment;
     match raw {
@@ -548,8 +511,6 @@ fn parse_steps(raw_steps: Vec<WireStep>) -> Option<Vec<wire::WorkflowStep>> {
             Some(action) => Some(parse_action(action)?),
             None => None,
         };
-        // An action step has no instructions, which is what makes an older
-        // build (that ignores `action`) refuse it instead of running it.
         let instructions_trimmed = raw.instructions.trim();
         if action.is_some() {
             if !raw.instructions.is_empty() || raw.servers.as_ref().is_some_and(|servers| !servers.is_empty()) {
@@ -636,8 +597,6 @@ fn validate_grants_and_steps(
     true
 }
 
-/// Parse and validate a pulled workflow payload. Returns `None` if the payload
-/// is malformed, out of bounds, or fails any portability check.
 pub(crate) fn parse_workflow(scope_key: &str, payload: &Value) -> Option<wire::WorkflowDefinition> {
     if scope_key != ACCOUNT {
         return None;
@@ -678,9 +637,6 @@ pub(crate) fn parse_workflow(scope_key: &str, payload: &Value) -> Option<wire::W
         .into_iter()
         .map(|grant| wire::WorkflowGrant { server: grant.server, read: grant.read, write: grant.write })
         .collect();
-    // An `always_allow` entry for a tool the definition does not let write
-    // (or one named twice) is dropped, not a reason to refuse the record: a
-    // stale record from an older build must not wedge sync.
     let always_allow = workflows::writable_under(&grants, &raw.always_allow);
     if !validate_grants_and_steps(&grants, &always_allow, &steps) {
         return None;
@@ -738,15 +694,8 @@ impl Collection for Workflows {
         let mut refused = Vec::new();
         for id in ids {
             match workflows::get(db, &id)? {
-                // A team's or organization's workflow belongs to its owner:
-                // never gathered as the person's own.
                 Some(workflow) if workflow.owner.is_some() => {}
                 Some(workflow) => {
-                    // Personal sync carries the person's own grants as
-                    // `always_allow`: every copy belongs to the same person.
-                    // The stored definition's own list is never sent, nor a
-                    // grant for a tool the definition no longer lets write,
-                    // which another Mac would have to drop.
                     let definition = wire::WorkflowDefinition {
                         always_allow: workflows::writable_grants(
                             &workflow.definition,
@@ -807,9 +756,6 @@ impl Collection for Workflows {
     }
 }
 
-/// What a pass over local workflows changed, for the work that must wait for
-/// the transaction to commit: stopping live runs, the private folders, and
-/// telling clients.
 #[derive(Debug, Default)]
 pub(crate) struct SharedChanges {
     pub touched: BTreeSet<String>,
@@ -818,8 +764,6 @@ pub(crate) struct SharedChanges {
 }
 
 impl SharedChanges {
-    /// Run after commit, with the database lock released: stopping a run
-    /// needs it.
     pub(crate) fn finish(self, core: &BridgeCore) {
         for session_id in self.stop_sessions {
             crate::workflow_run::stop_process(core, &session_id);
@@ -846,18 +790,6 @@ impl SharedChanges {
     }
 }
 
-// --- team and organization workflows -------------------------------------------
-
-/// Make the local shared workflows match the `workflow` records mirrored from
-/// team and organization owners (`sync_shared_records`), inside `tx`.
-///
-/// Each mirrored record is a local workflow with the record's id and
-/// `cloud_owner_id` set: it arrives off and approved by nobody, with no
-/// grants, and an update adds a revision (a widening one lapses each person's
-/// approval). A local shared workflow whose record is gone (a tombstone, or
-/// its owner forgotten) is deleted with its runs, and its live runs are
-/// returned to stop. Personal workflows are never touched, and a record whose
-/// id is taken here by another owner is left alone.
 pub(crate) fn reconcile_shared(tx: &Transaction<'_>) -> Result<SharedChanges, BridgeError> {
     let mirrored: Vec<(String, String, String, String)> = {
         let mut statement = tx.prepare(
@@ -874,7 +806,6 @@ pub(crate) fn reconcile_shared(tx: &Transaction<'_>) -> Result<SharedChanges, Br
     for (owner_id, record_id, scope_key, payload) in mirrored {
         wanted.insert((owner_id.clone(), record_id.clone()));
         let Ok(payload) = serde_json::from_str::<Value>(&payload) else { continue };
-        // A record this build cannot use keeps whatever copy is here.
         let Some(definition) = parse_workflow(&scope_key, &payload) else { continue };
         let definition = wire::WorkflowDefinition { always_allow: Vec::new(), ..definition };
         match workflows::apply_shared_workflow(tx, &record_id, &owner_id, &definition, &at)? {
@@ -897,9 +828,6 @@ pub(crate) fn reconcile_shared(tx: &Transaction<'_>) -> Result<SharedChanges, Br
     Ok(changes)
 }
 
-/// The personal record a workflow syncs as (with the person's own grants, as
-/// personal sync sends it), or why it cannot leave this Mac. Sharing copies
-/// this record into the team; Bridge Cloud drops its grants on the way.
 pub(crate) fn shareable(db: &Connection, workflow: &wire::Workflow) -> Result<Result<Value, String>, BridgeError> {
     let definition = wire::WorkflowDefinition {
         always_allow: workflows::writable_grants(&workflow.definition, &workflow.my_always_allow.clone().unwrap_or_default()),
@@ -912,8 +840,6 @@ pub(crate) fn shareable(db: &Connection, workflow: &wire::Workflow) -> Result<Re
     })
 }
 
-/// A shared workflow's payload after an edit by a writer: the new definition
-/// with no grants, keeping the record's `shared_from` provenance.
 pub(crate) fn shared_edit_payload(
     db: &Connection,
     definition: &wire::WorkflowDefinition,
@@ -934,9 +860,6 @@ pub(crate) fn shared_edit_payload(
     Ok(Ok(payload))
 }
 
-/// Whether two team payloads hold the same definition, read the way a pull
-/// reads them, grants and provenance aside. One this build cannot read is
-/// never the same.
 pub(crate) fn same_shared_definition(scope_key: &str, next: &Value, mirrored: &Value) -> bool {
     let read = |payload: &Value| {
         parse_workflow(scope_key, payload).map(|definition| workflow_payload(&wire::WorkflowDefinition { always_allow: Vec::new(), ..definition }))

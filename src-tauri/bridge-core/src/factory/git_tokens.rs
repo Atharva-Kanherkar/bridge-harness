@@ -1,12 +1,3 @@
-//! The branch a task may push, and the GitHub token that lets it.
-//!
-//! A task gets one repository and one branch under `factory/`. GitHub App
-//! installation tokens can be limited to a repository but not to a branch, so
-//! the token stays in Bridge: the git gateway adds it to calls it forwarded
-//! after checking every ref a push updates (see `git_gateway`). The sandbox
-//! never holds it, which is also why a crash cannot leak one: an unrevoked
-//! token is in no file and expires on its own within the hour.
-
 use std::time::Duration as StdDuration;
 
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -19,9 +10,7 @@ use zeroize::Zeroizing;
 
 use super::blueprint::is_valid_repo;
 
-/// Every task branch lives under this prefix, so no grant can name `main`.
 pub const TASK_BRANCH_PREFIX: &str = "factory/";
-/// Branch prefix used by unattended Auto mode sandbox runs.
 pub const AUTO_BRANCH_PREFIX: &str = "bridge/auto-";
 const MAX_BRANCH_CHARS: usize = 200;
 pub const GITHUB_API: &str = "https://api.github.com";
@@ -47,7 +36,6 @@ impl GitScopeError {
     }
 }
 
-/// A branch a task may push: under `factory/` or `bridge/auto-` and a valid git ref name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TaskBranch(String);
 
@@ -85,13 +73,11 @@ impl TaskBranch {
         &self.0
     }
 
-    /// `refs/heads/<branch>`, the only ref a push may update.
     pub fn full_ref(&self) -> String {
         format!("refs/heads/{}", self.0)
     }
 }
 
-/// One GitHub repository, `owner/name`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RepoSlug {
     owner: String,
@@ -116,7 +102,6 @@ impl RepoSlug {
         &self.name
     }
 
-    /// GitHub treats repository names case-insensitively.
     pub fn same_as(&self, owner: &str, name: &str) -> bool {
         self.owner.eq_ignore_ascii_case(owner) && self.name.eq_ignore_ascii_case(name)
     }
@@ -128,8 +113,6 @@ impl std::fmt::Display for RepoSlug {
     }
 }
 
-/// An installation token for one repository. The value never prints and is
-/// wiped on drop.
 pub struct EphemeralToken {
     value: Zeroizing<String>,
     pub repo: RepoSlug,
@@ -141,12 +124,10 @@ impl EphemeralToken {
         Self { value: Zeroizing::new(value), repo, expires_at }
     }
 
-    /// The raw value, for the one header that carries it and for scrubbing.
     pub fn expose(&self) -> &str {
         &self.value
     }
 
-    /// `Basic base64(x-access-token:<token>)`, the form git over HTTPS takes.
     pub fn basic_auth(&self) -> Zeroizing<String> {
         Zeroizing::new(format!("Basic {}", STANDARD.encode(format!("x-access-token:{}", self.value.as_str()))))
     }
@@ -188,14 +169,11 @@ impl TokenError {
     }
 }
 
-/// Mints and revokes ephemeral tokens. The real one is [`GithubAppMinter`];
-/// tests use a fake.
 pub trait TokenMinter: Send + Sync {
     fn mint(&self, repo: &RepoSlug) -> Result<EphemeralToken, TokenError>;
     fn revoke(&self, token: &EphemeralToken) -> Result<(), TokenError>;
 }
 
-/// Where the app's identity comes from.
 pub struct GithubAppConfig {
     pub app_id: String,
     pub installation_id: u64,
@@ -204,8 +182,6 @@ pub struct GithubAppConfig {
 }
 
 impl GithubAppConfig {
-    /// From `BRIDGE_FACTORY_GITHUB_APP_ID`, `..._INSTALLATION_ID` and
-    /// `..._APP_KEY_FILE`. `None` when none is set; an error when some are.
     pub fn from_env(read: impl Fn(&str) -> Option<String>) -> Option<Result<Self, TokenError>> {
         let read = |key: &str| read(key).map(|value| value.trim().to_string()).filter(|value| !value.is_empty());
         let (app_id, installation, key_file) = (read(APP_ID_ENV), read(INSTALLATION_ID_ENV), read(APP_KEY_FILE_ENV));
@@ -230,8 +206,6 @@ impl GithubAppConfig {
     }
 }
 
-/// Load an RSA private key from PEM: PKCS#1 (`RSA PRIVATE KEY`, what GitHub
-/// hands out) or PKCS#8 (`PRIVATE KEY`).
 pub fn load_rsa_key(pem: &str) -> Result<RsaKeyPair, TokenError> {
     let block = |label: &str| {
         let begin = format!("-----BEGIN {label}-----");
@@ -252,7 +226,6 @@ pub fn load_rsa_key(pem: &str) -> Result<RsaKeyPair, TokenError> {
     Err(bad("is not a PEM RSA private key"))
 }
 
-/// Mints installation tokens as a GitHub App.
 pub struct GithubAppMinter {
     app_id: String,
     installation_id: u64,
@@ -280,8 +253,6 @@ impl GithubAppMinter {
         })
     }
 
-    /// The app's RS256 JWT: issued 60 s in the past (clock drift), valid
-    /// for 9 minutes (GitHub's limit is 10).
     pub fn app_jwt(&self, now: DateTime<Utc>) -> Result<String, TokenError> {
         let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT"}"#);
         let claims = json!({
@@ -355,7 +326,6 @@ impl TokenMinter for GithubAppMinter {
             .request(reqwest::Method::DELETE, "/installation/token", &authorization)
             .send()
             .map_err(|error| TokenError::Transport(error.without_url().to_string()))?;
-        // 401 means it already expired or was revoked: the goal is met.
         if response.status().is_success() || response.status().as_u16() == 401 {
             Ok(())
         } else {

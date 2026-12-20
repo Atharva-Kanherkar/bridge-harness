@@ -12,7 +12,6 @@
         },
         "knownCount": {
           "default": 0,
-          "description": "Candidates the run found already remembered, so it wrote nothing for them. Absent from a pre-1.62 daemon, which reads as 0.",
           "format": "int64",
           "type": "integer"
         },
@@ -47,7 +46,6 @@
   },
   "properties": {
     "harness": {
-      "description": "Deprecated read-only mirror of the resolved memory model (`memory/get_memory_model`). Absent when none resolves.",
       "type": [
         "string",
         "null"
@@ -61,8 +59,7 @@
         {
           "type": "null"
         }
-      ],
-      "description": "The newest run in this scope, spend observed — never a simulated zero."
+      ]
     },
     "mode": {
       "type": "string"

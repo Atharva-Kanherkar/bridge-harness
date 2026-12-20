@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "CheckRun": {
-      "description": "One executed check reported back into a completion attempt. Mirrors `bridge_core::completion::CheckRun`.",
       "properties": {
         "artifactRefs": {
           "items": {
@@ -33,7 +32,6 @@
           "$ref": "#/definitions/EvalKind"
         },
         "outputDigest": {
-          "description": "Digest of the check's output; the output itself never crosses the wire.",
           "type": [
             "string",
             "null"
@@ -63,7 +61,6 @@
       "type": "object"
     },
     "CheckStatus": {
-      "description": "Where a check stands. Mirrors `bridge_core::completion::CheckStatus`.",
       "enum": [
         "pending",
         "running",
@@ -76,7 +73,6 @@
       "type": "string"
     },
     "CompletionVerdict": {
-      "description": "Mirrors `bridge_core::completion::CompletionVerdict`.",
       "enum": [
         "verifying",
         "changes_requested",
@@ -88,7 +84,6 @@
       "type": "string"
     },
     "EvalKind": {
-      "description": "How a check earns its verdict. Mirrors `bridge_core::completion::EvalKind`.",
       "enum": [
         "deterministic",
         "scrutiny",
@@ -102,7 +97,6 @@
       "type": "integer"
     },
     "RepositoryStamp": {
-      "description": "Mirrors `bridge_core::completion::RepositoryStamp`.",
       "properties": {
         "dirtyDigest": {
           "type": "string"
@@ -118,7 +112,6 @@
       "type": "object"
     }
   },
-  "description": "Mirrors `bridge_core::completion::CompletionSummary` — the acceptance contract's live verdict, also the result of the completion mutations.",
   "properties": {
     "attemptId": {
       "type": "string"

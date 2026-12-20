@@ -1,8 +1,3 @@
-//! Developer-mode visual capture, local bug inbox storage, and GitHub sub-issue filing.
-//!
-//! Shell-only commands routed directly in `lib.rs` (outside the daemon protocol
-//! boundary, alongside `nightly_updater` and `preview_isolation`).
-
 use base64::Engine as _;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};

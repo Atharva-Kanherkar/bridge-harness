@@ -26,7 +26,6 @@
       "type": "object"
     }
   },
-  "description": "The newest retrieval audit for a session. An empty selection means the session started without a packet.",
   "properties": {
     "createdAt": {
       "type": [

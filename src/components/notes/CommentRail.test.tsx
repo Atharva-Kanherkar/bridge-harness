@@ -114,7 +114,6 @@ describe("threads", () => {
     await click("Comment");
     expect(host.textContent).toContain("Can you check the dates?");
     expect(host.querySelector('[data-slot="badge"]')?.textContent).toBe("Queued");
-    // The mock agent answers a moment later; the rail rereads on the change.
     const listed = await new Promise<PageComments>(resolve => { void bridgeApi.onNotesCommentsChanged(() => { void bridgeApi.listPageComments("pg_1").then(resolve); }); });
     await render(listed);
     expect(host.querySelector('[data-slot="badge"]')?.textContent).toBe("Replied");

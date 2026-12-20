@@ -1,12 +1,7 @@
-// The WebSocket, behind one seam. The global WebSocket is the same shape in
-// React Native, a browser and Node, so one adapter serves the app, the web
-// preview and the socket tests; the supervisor tests pass a fake.
-
 export type WireEvents = {
   open: () => void
   text: (data: string) => void
   binary: (data: Uint8Array) => void
-  /** Once, whether the socket failed to open or closed later. */
   close: (reason: string) => void
 }
 
@@ -53,7 +48,6 @@ export const dialWebSocket: Dial = (url, events) => {
       finish('unexpected_message')
     }
   })
-  // An error is always followed by a close; the close carries the outcome.
   socket.addEventListener('close', (event: CloseEvent) => finish(event.code === 1000 ? 'closed' : `closed_${event.code}`))
   return {
     sendText: (data) => {

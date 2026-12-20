@@ -1,8 +1,3 @@
-// Formatting and the copilot briefing for the Storage page.
-//
-// Disk figures use decimal units, the way Finder and System Settings report
-// them, so "18 GB free" here reads the same number macOS shows.
-
 import type { DiskEntry, DiskListing, DiskOverview, DiskSuggestion } from "./types";
 
 export function diskBytes(value: number | null | undefined): string {
@@ -18,8 +13,6 @@ export function diskBytes(value: number | null | undefined): string {
   return `${size >= 100 ? size.toFixed(0) : size.toFixed(1)} ${units[unit]}`;
 }
 
-/** Suggestions can nest (`~/Library/Caches` holds Homebrew's cache), so a
- *  total counts only the outermost of each chain. */
 export function cleanupTotal(suggestions: readonly DiskSuggestion[], safety?: "safe" | "review"): number {
   const chosen = suggestions.filter(item => !safety || item.safety === safety);
   return chosen
@@ -34,9 +27,6 @@ export function displayPath(path: string, home: string | undefined): string {
 
 export const SNAPSHOT_FENCE = "storage-snapshot";
 
-/** What the Storage page measured, as the agent reads it. Sent at the end of a
- *  message only when it changed since the last one, so the chat never carries
- *  the same numbers twice. The agent's brief is its system prompt, not this. */
 export function storageSnapshot({ overview, listing, home: homeListing, selected, trashed = [] }: {
   overview: DiskOverview | null;
   listing: DiskListing | null;
@@ -75,13 +65,11 @@ export function storageSnapshot({ overview, listing, home: homeListing, selected
   return lines.join("\n");
 }
 
-/** A message with the page's snapshot folded onto its end. */
 export function withSnapshot(question: string, snapshot: string): string {
   const text = question.trim();
   return snapshot ? `${text}\n\n\`\`\`${SNAPSHOT_FENCE}\n${snapshot}\n\`\`\`` : text;
 }
 
-/** Undo `withSnapshot` for display: the person sees what they typed and a chip. */
 export function splitSnapshot(text: string): { text: string; snapshot: string | null } {
   const marker = `\`\`\`${SNAPSHOT_FENCE}\n`;
   const at = text.lastIndexOf(marker);
@@ -98,8 +86,6 @@ const MAX_PLAN_ROWS = 20;
 const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
 const bytes = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 
-/** Parse the agent's ```storage-plan block. Anything malformed is dropped row
- *  by row; a plan with nothing left (or a block still streaming in) is null. */
 export function parseStoragePlan(body: string, home: string | undefined): StoragePlan | null {
   let raw: unknown;
   try { raw = JSON.parse(body); } catch { return null; }

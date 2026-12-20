@@ -1,12 +1,3 @@
-//! How a Codex turn failed, read from Codex's own typed codes.
-//!
-//! Codex puts a `codexErrorInfo` on the `TurnError` of an `error`
-//! notification (`params.error`) and of a failed `turn/completed`
-//! (`params.turn.error`). The adapter owns that reading:
-//! `provider_failure::classify` delegates its `"codex"` arm to [`read`], so
-//! the `data.failure` stamped on the wire and the outcome the lifecycle's
-//! resolve stage reports come from the same place.
-
 use crate::{
     harness_lifecycle::{self, TerminalSignal, TurnOutcome},
     provider_failure::{self, failure},
@@ -18,8 +9,6 @@ use bridge_protocol::messages::{
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-/// The `TurnError` on an `error` notification (`params.error`) or a failed
-/// `turn/completed` (`params.turn.error`).
 pub(crate) fn read(text: &str, data: &Value) -> Option<ProviderFailure> {
     let error = data
         .get("error")
@@ -85,8 +74,6 @@ pub(crate) fn read(text: &str, data: &Value) -> Option<ProviderFailure> {
                 _ => typed(Category::Connection, None),
             }
         }
-        // `other`, `badRequest`, `sandboxError` and codes newer than this
-        // build: the code does not decide, so the wording does.
         _ => {
             let mut failure = provider_failure::classify_text(text);
             failure.code = Some(code.clone());
@@ -99,15 +86,6 @@ pub(crate) fn read(text: &str, data: &Value) -> Option<ProviderFailure> {
     Some(result)
 }
 
-/// The limit a Codex failure states by its code alone.
-///
-/// `usageLimitExceeded` is the account out of quota; `serverOverloaded` is
-/// Codex busy for everyone. The default reading, which runs first, already
-/// reads both from the typed class, and reads every other code (a
-/// throttling `rateLimitExceeded`, a `sessionBudgetExceeded`) by its class
-/// and then the wording; this only speaks when that reading found nothing.
-/// Codex's `TurnError` carries no reset field, so the reset is always the one
-/// its message states.
 fn typed_limit(failure: &ProviderFailure) -> Option<LimitKind> {
     if failure.source != Source::Typed {
         return None;
@@ -119,7 +97,6 @@ fn typed_limit(failure: &ProviderFailure) -> Option<LimitKind> {
     }
 }
 
-/// The resolve stage for Codex.
 pub(crate) fn resolve_outcome_at(signal: &TerminalSignal<'_>, now: DateTime<Utc>) -> TurnOutcome {
     harness_lifecycle::resolve_with_typed_limit_at(signal, now, typed_limit)
 }

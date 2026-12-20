@@ -1,5 +1,3 @@
-// A minimal stdio MCP server with one tool, `echo`. Every call is appended to
-// the log file named by argv[2], so a test can prove what reached the server.
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 

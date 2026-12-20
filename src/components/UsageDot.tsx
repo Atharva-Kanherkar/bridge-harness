@@ -1,9 +1,3 @@
-// The chat's usage dot: a ring beside the composer coloured by the tightest
-// live quota window across every provider, opening a card that reads exactly
-// like the native menu-bar meter. Both surfaces consume the same versioned
-// `ProviderUsageOverviews` snapshot, so a number here is the number up there.
-// Quota semantics (real zero, stale, unavailable) come from the backend; this
-// file draws them and never infers a value.
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { createPortal } from "react-dom";
@@ -24,8 +18,6 @@ import { Button } from "@/components/ui/button";
 
 export const PROVIDER_ORDER: UsageProvider[] = ["codex", "claude", "cursor", "opencode", "antigravity"];
 
-/** An observation older than this is history, not a live limit — the same
- *  ten-minute horizon the menu bar and `overviewUsage` apply. */
 const FRESH_SECONDS = 600;
 
 export type UsageTier = "unknown" | "ok" | "warning" | "critical";
@@ -44,8 +36,6 @@ const TIER_RING_CLASS: Record<UsageTier, string> = {
   critical: "text-destructive",
 };
 
-/** What the ring's colour means, in words, so the accessible name never
- *  depends on hue alone. */
 const TIER_LABEL: Record<UsageTier, string> = {
   unknown: "unknown",
   ok: "healthy",
@@ -55,25 +45,18 @@ const TIER_LABEL: Record<UsageTier, string> = {
 
 const clamp = (value: number) => Math.min(100, Math.max(0, value));
 
-/** A provider's snapshot is live when it read successfully within the fresh
- *  horizon; an error or an old observation makes every window historical. */
 export function snapshotFresh(snapshot: UsageOverviewSnapshot, nowSeconds: number): boolean {
   if (snapshot.error) return false;
   if (snapshot.observedAt == null) return false;
   return nowSeconds >= snapshot.observedAt && nowSeconds - snapshot.observedAt < FRESH_SECONDS;
 }
 
-/** The current percentage of a window, or null when it is stale, unavailable,
- *  or has already reset. A reset proves expiry, never a fresh zero. */
 export function liveUsedPercent(window: UsageQuotaWindow, nowSeconds: number): number | null {
   if (window.usedPercent.status !== "current" || window.usedPercent.value == null) return null;
   if (window.resetsAt != null && window.resetsAt <= nowSeconds) return null;
   return clamp(window.usedPercent.value);
 }
 
-/** The single number the ring colours itself by: the highest live usage of
- *  any window on any provider. Providers without a live reading stay out of
- *  the computation rather than counting as 0% used. */
 export function worstLiveUsage(overviews: ProviderUsageOverviews | null, nowSeconds: number): { provider: UsageProvider; accountLabel: string | null; window: UsageQuotaWindow; used: number } | null {
   let worst: { provider: UsageProvider; accountLabel: string | null; window: UsageQuotaWindow; used: number } | null = null;
   for (const snapshot of overviews?.providers ?? []) {
@@ -87,9 +70,6 @@ export function worstLiveUsage(overviews: ProviderUsageOverviews | null, nowSeco
   return worst;
 }
 
-/** Providers in card order, each followed by its extra accounts in the
- *  order Settings lists them. The user's own login always leads its group,
- *  and a repeated row (same provider and account) is shown once. */
 export function orderedSnapshots(overviews: ProviderUsageOverviews | null): UsageOverviewSnapshot[] {
   const seen = new Set<string>();
   const rows = (overviews?.providers ?? []).filter(snapshot => {
@@ -104,19 +84,15 @@ export function orderedSnapshots(overviews: ProviderUsageOverviews | null): Usag
   });
 }
 
-/** One row's identity: the provider, plus the account for an extra login. */
 export function snapshotKey(snapshot: Pick<UsageOverviewSnapshot, "provider" | "accountId">): string {
   return snapshot.accountId ? `${snapshot.provider}:account:${snapshot.accountId}` : snapshot.provider;
 }
 
-/** The name a row goes by: the agent, then the account's own name. */
 export function snapshotTitle(snapshot: Pick<UsageOverviewSnapshot, "provider" | "accountId" | "accountLabel">): string {
   const agent = harnessLabel(snapshot.provider as UsageProvider);
   return snapshot.accountId ? `${agent} · ${snapshot.accountLabel || snapshot.accountId}` : agent;
 }
 
-/** The compact trigger: one ring sized to sit beside the composer's send
- *  button. Track always; arc only when there is a live reading to draw. */
 export function UsageRing({ percent, tier }: { percent: number | null; tier: UsageTier }) {
   const radius = 8;
   const circumference = 2 * Math.PI * radius;
@@ -134,9 +110,6 @@ function percentLabel(value: number): string {
   return `${Math.round(value)}%`;
 }
 
-/** The menu bar's bar, in Tailwind: a rounded track, the provider's fill, and
- *  fixed guide marks at 50 and 75 percent punched through the fill so they
- *  read at any value. Null fill means unavailable, never an observed zero. */
 export function QuotaBar({ provider, fill }: { provider: UsageProvider; fill: number | null }) {
   return <div className="relative mt-1 h-1.5 w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
     {fill != null && fill > 0 && <span className={cn("absolute inset-y-0 left-0 rounded-full motion-safe:animate-meter-fill origin-left", harnessChartDot(provider))} style={{ width: `${clamp(fill)}%` }} />}
@@ -176,9 +149,6 @@ function WindowRow({ provider, window, fresh, nowSeconds }: { provider: UsagePro
   </div>;
 }
 
-/** An agent that cannot start needs repair before sign-in. Other signed-out
- *  agents, including Cursor and OpenCode awaiting connected models, keep
- *  Sign in. The descriptor's kind decides, never the sentence's English. */
 function adapterState(adapter?: AdapterDescriptor): "unavailable" | "signed_out" | "normal" {
   if (!adapter) return "normal";
   if (cannotStart(adapter)) return "unavailable";
@@ -187,13 +157,10 @@ function adapterState(adapter?: AdapterDescriptor): "unavailable" | "signed_out"
   return "normal";
 }
 
-/** It cannot start whatever the person signs in to. A reason is required:
- *  with none, there is nothing to repair and Sign in stays. */
 function cannotStart(adapter: AdapterDescriptor): boolean {
   return !!adapter.unavailableReason && agentUnavailableKind(adapter) === "cannot_start";
 }
 
-/** Why the agent cannot run, in its adapter's words when it gave some. */
 function unavailableText(provider: UsageProvider, adapter?: AdapterDescriptor): string {
   const label = harnessLabel(provider);
   return adapter?.unavailableReason
@@ -201,8 +168,6 @@ function unavailableText(provider: UsageProvider, adapter?: AdapterDescriptor): 
     : `${label} is unavailable. Check it in Settings → Coding agents.`;
 }
 
-/** A provider's read failure, with Refresh beside it so the fix the message
- *  asks for never means leaving the card. */
 function ProviderError({ message, refreshing, onRefresh }: { message: string; refreshing: boolean; onRefresh?: () => void }) {
   return <div className="mt-1 flex items-start gap-2">
     <p className="min-w-0 flex-1 text-caption leading-relaxed text-muted-foreground">{message}</p>
@@ -215,8 +180,6 @@ function ProviderError({ message, refreshing, onRefresh }: { message: string; re
 function ProviderSection({ snapshot, adapter, nowSeconds, refreshing, onSignIn, onRefresh }: { snapshot: UsageOverviewSnapshot; adapter?: AdapterDescriptor; nowSeconds: number; refreshing: boolean; onSignIn?: (provider: UsageProvider) => void; onRefresh?: () => void }) {
   const provider = snapshot.provider as UsageProvider;
   const fresh = snapshotFresh(snapshot, nowSeconds);
-  // The adapter speaks for the user's own login only; an extra account's
-  // health is its own read, reported through `error`.
   const isAccount = !!snapshot.accountId;
   const state = isAccount ? "normal" : adapterState(adapter);
   const error = (state === "unavailable" && adapter && cannotStart(adapter) ? agentAvailabilitySentence(adapter.unavailableReason ?? "") : undefined) ?? snapshot.error;
@@ -246,24 +209,15 @@ export interface UsageDotProps {
   onRefresh?: () => void;
   onOpenUsage?: () => void;
   onSignIn?: (provider: UsageProvider) => void;
-  /** Rides the composer: the card portals onto `[data-composer-frame]` and
-   *  hangs above it. Otherwise it drops below the trigger. */
   compact?: boolean;
-  /** The last load or refresh failure, shown in the card until a snapshot
-   *  arrives. Without it a failed first read would spin forever. */
   error?: string | null;
-  /** Test seam; production reads the ticking meter clock. */
   nowMs?: number;
-  /** Sits in the sidebar's bottom rail: the card portals onto the document
-   *  and opens upward from the trigger, clear of the sidebar's clipping. */
   rail?: boolean;
 }
 
 export const UsageDot = memo(function UsageDot({ overviews, adapters, refreshing = false, onRefresh, onOpenUsage, onSignIn, compact = false, error = null, nowMs, rail = false }: UsageDotProps) {
   const [open, setOpen] = useState(false);
   const clock = useMeterClock();
-  // The timer ages idle readings. A newly pushed snapshot can arrive between
-  // ticks, so judge it against the current wall clock rather than the old tick.
   // oxlint-disable-next-line react/purity -- a tick alone would call a just-pushed snapshot future-dated
   const now = (nowMs ?? Math.max(clock, Date.now())) / 1000;
   const [frame, setFrame] = useState<HTMLElement | null>(null);
@@ -271,18 +225,12 @@ export const UsageDot = memo(function UsageDot({ overviews, adapters, refreshing
   const rootRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
-  // Compact rides the composer, so its card belongs to the pill's own box:
-  // portalling onto `[data-composer-frame]` anchors it to the composer's edge
-  // rather than to a button that scrolls with the controls row.
-  // The frame is found in the DOM, so only after this component has mounted.
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- the portal target is looked up in the mounted DOM
     if (!compact) { setFrame(null); return; }
     setFrame(rootRef.current?.closest<HTMLElement>("[data-composer-frame]") ?? null);
   }, [compact]);
 
-  // A tall composer leaves less room than a viewport fraction allows; keep the
-  // card below the toolbar and above its anchor.
   useEffect(() => {
     if (!compact || !open) return;
     const anchor = frame ?? rootRef.current;
@@ -304,8 +252,6 @@ export const UsageDot = memo(function UsageDot({ overviews, adapters, refreshing
     return () => { observer?.disconnect(); window.removeEventListener("resize", measure); };
   }, [compact, frame, open]);
 
-  // The rail card is fixed to the viewport: anchored at the trigger's left
-  // edge, opening upward, never taller than the room above the trigger.
   const [railAnchor, setRailAnchor] = useState<{ left: number; bottom: number; maxHeight: number }>();
   useEffect(() => {
     if (!rail || !open) return;
@@ -348,8 +294,6 @@ export const UsageDot = memo(function UsageDot({ overviews, adapters, refreshing
       style={rail && railAnchor ? { left: railAnchor.left, bottom: railAnchor.bottom } : undefined}
       className={cn(
         rail ? "fixed z-50" : "absolute z-50",
-        // The same 360pt card as the menu-bar meter, hung from the composer's
-        // right edge and just clear of it: its own shape, never a seam.
         rail ? "w-[min(100vw-1.5rem,22.5rem)]" : compact ? "bottom-full right-0 mb-1.5 w-[min(100vw-1.5rem,22.5rem)]" : "right-0 top-full pt-2 w-[min(100vw-1.5rem,22.5rem)]",
         "transition-[opacity,transform] duration-200 ease-out motion-reduce:transition-none",
         open ? "visible translate-y-0 pointer-events-auto opacity-100" : "invisible translate-y-1 pointer-events-none opacity-0",
@@ -392,16 +336,10 @@ export const UsageDot = memo(function UsageDot({ overviews, adapters, refreshing
   </div>;
 });
 
-/** Subscribes to the shared provider overviews the menu bar renders, so the
- *  chat dot and the status item never disagree. One subscription per mounted
- *  dot; only one composer is mounted at a time. */
 export function useProviderUsageOverviews(): { overviews: ProviderUsageOverviews | null; refreshing: boolean; refresh: () => void; error: string | null } {
   const [overviews, setOverviews] = useState<ProviderUsageOverviews | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Every source — initial read, pushed event, interactive refresh — passes
-  // through one watermark, so a late event generated before a refresh can
-  // never roll the dot back to older quota data.
   const latest = useRef(-Infinity);
   const active = useRef(true);
   const accept = useCallback((value: ProviderUsageOverviews | null) => {
@@ -427,8 +365,6 @@ export function useProviderUsageOverviews(): { overviews: ProviderUsageOverviews
   return { overviews, refreshing, refresh, error };
 }
 
-/** The dot as the composer mounts it: live data, refresh wired, worker and
- *  chat composers alike. */
 export function ChatUsageDot({ adapters, onOpenUsage, onSignIn, compact = true, rail = false }: { adapters?: AdapterDescriptor[]; onOpenUsage?: () => void; onSignIn?: (provider: UsageProvider) => void; compact?: boolean; rail?: boolean }) {
   const { overviews, refreshing, refresh, error } = useProviderUsageOverviews();
   return <UsageDot overviews={overviews} adapters={adapters} refreshing={refreshing} onRefresh={refresh} onOpenUsage={onOpenUsage} onSignIn={onSignIn} compact={compact && !rail} rail={rail} error={error} />;

@@ -1,7 +1,3 @@
-//! Calls to the Cloud API (`cloud/` in this repo). Every call carries the
-//! WorkOS access token and this install's device id. No response body, header
-//! or token ever reaches an error string or a log.
-
 use super::config::Config;
 use crate::cloud_sync::store::Device;
 use base64::Engine;
@@ -17,25 +13,14 @@ pub(crate) const PULL_PAGE: usize = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CallError {
-    /// 401: the token, its session or this device id is not accepted.
     Unauthorized,
-    /// 401 `device_revoked`: this person's device, or the session it held,
-    /// was revoked (from another device, or by their company).
     DeviceRevoked,
-    /// 404 on an owner: not a member any more, or the owner is gone.
     NotFound,
-    /// No answer: offline, a refused connection, a connection that would not open in time.
     Unreachable,
-    /// Connected, but no answer in time: the cloud is busy, not out of reach.
     TimedOut,
-    /// 5xx or 429: the cloud's problem; try again later.
     Server(u16),
-    /// Any other 4xx: this build sent something the cloud does not take.
     Rejected(u16),
-    /// An answer that is not the contract.
     Malformed,
-    /// Not from the cloud: someone else signed in while the call was out, so
-    /// it was not retried with their token.
     PersonChanged,
 }
 
@@ -51,7 +36,6 @@ pub(crate) struct Me {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct MePerson {
     pub id: String,
-    /// The Bridge organization that manages this person, if one does.
     #[serde(default)]
     pub managed_org_id: Option<String>,
 }
@@ -70,15 +54,12 @@ pub(crate) struct Owner {
     pub role: String,
     #[serde(default)]
     pub workos_organization_id: Option<String>,
-    /// On an `org` owner: the organization's policy.
     #[serde(default)]
     pub policy: Option<super::policy::OrgPolicy>,
-    /// On an `org` owner: what it records of this person's agent work.
     #[serde(default, deserialize_with = "lenient_telemetry")]
     pub telemetry: Option<super::policy::OwnerTelemetry>,
 }
 
-/// A `telemetry` this build cannot read is absent, which reads as Off.
 fn lenient_telemetry<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<super::policy::OwnerTelemetry>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).ok())
@@ -91,7 +72,6 @@ pub(crate) struct MeDevice {
     pub revoked_at: Option<String>,
 }
 
-/// One of the person's devices as `GET /v1/devices` lists it.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct CloudDevice {
     pub id: String,
@@ -152,7 +132,6 @@ pub(crate) struct WireRecord {
     pub rev: u64,
     pub seq: u64,
     pub deleted: bool,
-    /// Set by an organization: nothing below it may override it.
     #[serde(default)]
     pub locked: bool,
     #[serde(default)]
@@ -164,20 +143,14 @@ struct PushAnswer {
     results: Vec<PushResult>,
 }
 
-/// A refusal on a route outside sync's own (or an asset upload): the status,
-/// the API's stable error code, optional `Retry-After`, and for `quota_exceeded`,
-/// its structured quota numbers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Refusal {
     pub status: u16,
     pub code: String,
-    /// The answer's `Retry-After`, in whole seconds, when it gave one.
     pub retry_after: Option<Duration>,
-    /// What a `quota_exceeded` refusal said ran out.
     pub quota: Option<QuotaNumbers>,
 }
 
-/// The numbers of a `quota_exceeded` refusal (A12).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct QuotaNumbers {
     pub resource: String,
@@ -190,8 +163,6 @@ impl Refusal {
         Self { status, code: code.into(), retry_after: None, quota: None }
     }
 
-    /// A refusal from its status, `Retry-After` and JSON body. Only a stable
-    /// error code and, for a quota, its resource and numbers are kept.
     pub fn from_body(status: u16, retry_after: Option<Duration>, body: Option<serde_json::Value>) -> Self {
         let stable = |text: &str, max: usize| !text.is_empty() && text.len() <= max && text.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_');
         let code = body
@@ -204,14 +175,11 @@ impl Refusal {
             let resource = body.get("resource")?.as_str().filter(|resource| stable(resource, 32))?.to_owned();
             Some(QuotaNumbers { resource, limit: body.get("limit")?.as_u64()?, used: body.get("used")?.as_u64()? })
         });
-        // A proxy may drop or rewrite `Retry-After`; the body's `retry_after_s` says the same.
         let retry_after = retry_after.or_else(|| body.as_ref()?.get("retry_after_s")?.as_u64().map(Duration::from_secs));
         Self { status, code, retry_after, quota }
     }
 }
 
-/// Why a request got no answer. A request that connected and then ran out of
-/// time is `TimedOut`, so a busy cloud is not worded as an offline Mac.
 fn no_answer(error: reqwest::Error) -> CallError {
     if error.is_timeout() && !error.is_connect() {
         CallError::TimedOut
@@ -220,7 +188,6 @@ fn no_answer(error: reqwest::Error) -> CallError {
     }
 }
 
-/// `Retry-After` given in seconds; an HTTP date is not read.
 fn retry_after(response: &reqwest::blocking::Response) -> Option<Duration> {
     let value = response.headers().get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
     value.trim().parse::<u64>().ok().map(Duration::from_secs)
@@ -236,7 +203,6 @@ impl Client {
         Self::with_timeouts(config, CONNECT_TIMEOUT, HTTP_TIMEOUT)
     }
 
-    /// A client whose requests give up sooner, for a check someone waits on.
     pub fn with_timeouts(config: &Config, connect: Duration, total: Duration) -> Result<Self, CallError> {
         let http = reqwest::blocking::Client::builder()
             .connect_timeout(connect)
@@ -263,10 +229,6 @@ impl Client {
         }
     }
 
-    /// A JSON call to `path` (which starts with `/v1/`). 401 is
-    /// `Unauthorized`, so the session refreshes the token once as for any
-    /// other call; any other refusal comes back as a [`Refusal`] for the
-    /// caller to word.
     pub fn json_call(
         &self,
         method: reqwest::Method,
@@ -278,7 +240,6 @@ impl Client {
         self.json_call_with(method, path, token, device_id, &[], body)
     }
 
-    /// [`Self::json_call`] with extra headers.
     pub fn json_call_with(
         &self,
         method: reqwest::Method,
@@ -307,9 +268,6 @@ impl Client {
         }
     }
 
-    /// A JSON call that keeps the body of a refusal too: its status and
-    /// whatever JSON came back. A 401 still ends the call so a session
-    /// refreshes its token, as [`Self::json_call`] does.
     pub fn json_answer(
         &self,
         method: reqwest::Method,
@@ -335,8 +293,6 @@ impl Client {
         response.json().map_err(|_| CallError::Malformed)
     }
 
-    /// Who the token belongs to, their owners and their devices. Display
-    /// hints ride along so the cloud can show a name; they decide nothing.
     pub fn me(&self, token: &str, device_id: &str, person: &AccountUser) -> Result<Me, CallError> {
         let mut request = self.http.get(format!("{}/v1/me", self.base));
         if let Some(hints) = profile_hints(person) {
@@ -345,29 +301,21 @@ impl Client {
         Self::parse(self.send(request, token, device_id)?)
     }
 
-    /// Register this install as a device. It registers only itself: the id in
-    /// the body is the one in the header.
     pub fn register_device(&self, token: &str, device: &Device) -> Result<(), CallError> {
         let body = serde_json::json!({ "id": device.id, "name": device.name, "platform": platform() });
         self.send(self.http.post(format!("{}/v1/devices", self.base)).json(&body), token, &device.id).map(drop)
     }
 
-    /// The person's devices, revoked ones included.
     pub fn list_devices(&self, token: &str, device_id: &str) -> Result<Vec<CloudDevice>, CallError> {
         let answer: DevicesAnswer = Self::parse(self.send(self.http.get(format!("{}/v1/devices", self.base)), token, device_id)?)?;
         Ok(answer.devices)
     }
 
-    /// Revoke one of the person's devices. `NotFound` when it is not theirs;
-    /// an already revoked one answers as a success.
     pub fn revoke_device(&self, token: &str, device_id: &str, revoke: &str) -> Result<(), CallError> {
         let url = format!("{}/v1/devices/{}", self.base, path_segment(revoke)?);
         self.send(self.http.delete(url), token, device_id).map(drop)
     }
 
-    /// Delete everything the cloud holds under one owner, and the owner. The
-    /// cloud takes it only for the person's own owner, from a registered
-    /// device.
     pub fn delete_owner(&self, token: &str, device_id: &str, owner_id: &str) -> Result<(), CallError> {
         let url = format!("{}/v1/owners/{}", self.base, path_segment(owner_id)?);
         let answer: DeletedAnswer = Self::parse(self.send(self.http.delete(url), token, device_id)?)?;
@@ -394,8 +342,6 @@ impl Client {
         Self::parse(self.send(self.http.get(url), token, device_id)?)
     }
 
-    /// Leave an organization or team owner. Returns `Ok(Err(Refusal))` for
-    /// 4xx refusals like `last_org_owner` or `not_leavable`.
     pub fn leave_owner(&self, token: &str, device_id: &str, owner_id: &str) -> Result<Result<(), Refusal>, CallError> {
         let path = format!("/v1/owners/{}/leave", path_segment(owner_id)?);
         match self.json_call(reqwest::Method::POST, &path, token, device_id, None)? {
@@ -404,8 +350,6 @@ impl Client {
         }
     }
 
-    /// Share one personal record to a team owner. Returns the new shared record
-    /// metadata or a structured `Refusal` (e.g. `approval_required`).
     pub fn share_record(
         &self,
         token: &str,
@@ -433,13 +377,9 @@ impl Client {
     }
 }
 
-// ---------------------------------------------------------------- notes pages (A1) and artifacts (A2)
-
-/// One Yjs update as `/v1/pages/:id/updates:push` takes it.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub(crate) struct WireUpdate {
     pub update_id: String,
-    /// Standard base64 of the Yjs v1 update.
     pub bytes: String,
     pub hlc: String,
     pub actor: String,
@@ -451,7 +391,6 @@ pub(crate) struct PagePushAnswer {
     pub results: Vec<PushedUpdate>,
 }
 
-/// Where one pushed update landed: a new seq, or the one it already had.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct PushedUpdate {
     pub seq: u64,
@@ -493,7 +432,6 @@ pub(crate) struct PagePullAnswer {
 pub(crate) struct PageHead {
     pub page_id: String,
     pub head_seq: u64,
-    /// Requests for the agent still open on the page (A8).
     #[serde(default)]
     pub pending_dispatches: u64,
 }
@@ -506,7 +444,6 @@ pub(crate) struct ChangesAnswer {
     pub latest_feed_seq: u64,
 }
 
-/// What `:presign` answered: already there, or where to put the bytes.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct PresignAnswer {
     pub status: String,
@@ -516,7 +453,6 @@ pub(crate) struct PresignAnswer {
     pub headers: BTreeMap<String, String>,
 }
 
-/// A downloaded image.
 #[derive(Debug, Clone)]
 pub(crate) struct AssetDownload {
     pub mime: String,
@@ -572,7 +508,6 @@ impl Client {
         }
     }
 
-    /// An image by its full SHA-256 or the 16-hex prefix a page names it by.
     pub fn asset_get(&self, token: &str, device_id: &str, page_id: &str, hash: &str) -> Result<AssetDownload, CallError> {
         let url = format!("{}/v1/pages/{}/assets/{}", self.base, path_segment(page_id)?, path_segment(hash)?);
         let response = self.send(self.http.get(url), token, device_id)?;
@@ -587,9 +522,6 @@ impl Client {
         Ok(AssetDownload { mime, bytes })
     }
 
-    /// An anonymous GET on the pages host (`origin`, which the caller takes
-    /// from its configuration): a public link's bundle or image. No token or
-    /// device id goes with it. A redirect is a refusal, not followed.
     pub fn pages_get(&self, origin: &str, path: &str) -> Result<AssetDownload, CallError> {
         let response = self.http.get(format!("{origin}{path}")).send().map_err(no_answer)?;
         match response.status().as_u16() {
@@ -609,9 +541,7 @@ impl Client {
         Ok(AssetDownload { mime, bytes })
     }
 
-    /// PUT to a presigned R2 URL. No token: the signature is the credential.
     /// Only `https://*.r2.cloudflarestorage.com` is accepted, so a bad answer
-    /// cannot send this Mac's bytes elsewhere.
     pub fn upload_presigned(&self, url: &str, headers: &BTreeMap<String, String>, bytes: Vec<u8>) -> Result<(), CallError> {
         let parsed = reqwest::Url::parse(url).map_err(|_| CallError::Malformed)?;
         let host = parsed.host_str().unwrap_or_default();
@@ -627,14 +557,12 @@ impl Client {
         }
         let response = request.send().map_err(no_answer)?;
         match response.status().as_u16() {
-            // 412: an earlier try already put these exact bytes.
             200..=299 | 412 => Ok(()),
             status @ (429 | 500..=599) => Err(CallError::Server(status)),
             status => Err(CallError::Rejected(status)),
         }
     }
 
-    /// A raw body to `path`, with extra headers; refusals carry their code.
     pub fn bytes_call(
         &self,
         method: reqwest::Method,
@@ -666,7 +594,6 @@ impl Client {
         }
     }
 
-    /// A raw GET whose body is returned as bytes (a version bundle).
     pub fn get_bytes(&self, path: &str, token: &str, device_id: &str) -> Result<Vec<u8>, CallError> {
         let response = self.send(self.http.get(format!("{}{path}", self.base)), token, device_id)?;
         response.bytes().map(|bytes| bytes.to_vec()).map_err(|_| CallError::Unreachable)
@@ -679,8 +606,6 @@ pub(crate) struct SharedRecordAnswer {
     pub id: String,
 }
 
-/// A 401, told apart only by the API's fixed error code. The body is read
-/// for that code and dropped.
 fn unauthorized(response: reqwest::blocking::Response) -> CallError {
     let code = response.json::<serde_json::Value>().ok().and_then(|body| body.get("error")?.as_str().map(str::to_owned));
     if code.as_deref() == Some("device_revoked") {
@@ -690,7 +615,6 @@ fn unauthorized(response: reqwest::blocking::Response) -> CallError {
     }
 }
 
-/// An owner or device id goes into a path only if it is plainly an id.
 fn path_segment(id: &str) -> Result<&str, CallError> {
     let plain = !id.is_empty() && id.len() <= 128 && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
     if plain {
@@ -709,20 +633,13 @@ pub(crate) fn platform() -> &'static str {
     }
 }
 
-/// The cloud refuses an `X-Bridge-Profile` header longer than this.
 const MAX_PROFILE_HEADER: usize = 4096;
 
-/// What the cloud accepts in a field: printable, and at most `max` UTF-16
-/// units, since it measures with JavaScript's `.length` (an emoji is two).
 fn printable(value: &str, max: usize) -> bool {
     let units = value.encode_utf16().count();
     units > 0 && units <= max && !value.chars().any(char::is_control)
 }
 
-/// `X-Bridge-Profile`: base64url JSON of the fields the cloud would accept.
-/// A field it would refuse is left out, and if the whole header would be too
-/// long the avatar goes first, then the name, then the email: display hints
-/// must never make `/me` fail.
 pub(crate) fn profile_hints(person: &AccountUser) -> Option<String> {
     let mut fields: Vec<(&str, &str)> = Vec::new();
     if printable(&person.email, 320) && person.email.contains('@') {

@@ -1,6 +1,3 @@
-//! Plans for the database sources and plans saved a chunk at a time: what
-//! `usage_history::scan_history` does with the lock released between steps.
-
 use super::*;
 use super::super::antigravity::fixtures as agy;
 use super::super::scan::{parsed_under_lock, Prewritten};
@@ -26,8 +23,6 @@ fn remove_with_sidecars(path: &Path) {
     }
 }
 
-/// Plan on the twin's reader after the source row is brought up to date,
-/// as `scan_history` does.
 fn plan_for(t: &Twin, request: &AnalyticsScanRequest, listing: Option<&[scan::ListedFile]>) -> scan::SourcePlan {
     prepare_source(&t.planned.db, &request.source).unwrap();
     plan_listed(&t.reader, request, listing).expect("the source plans")
@@ -40,7 +35,6 @@ fn a_planned_opencode_scan_never_reads_the_history_under_the_lock() {
     let request = request_for(&t.planned.env, "opencode", 100);
     let source_id = source_id_for(&request.source);
     let plan = plan_for(&t, &request, None);
-    // Whatever runs under the lock cannot read a file that is gone.
     remove_with_sidecars(&path);
 
     let result = scan_planned(&t.planned.db, &request, &t.planned.env, None, Some(plan)).unwrap();
@@ -80,7 +74,6 @@ fn a_moved_opencode_cursor_falls_back_to_parsing_under_the_lock() {
     let request = request_for(&t.planned.env, "opencode", 100);
     let source_id = source_id_for(&request.source);
     let stale = plan_for(&t, &request, None);
-    // Another pass saves the same messages and moves the cursor first.
     let first = scan_listed(&t.planned.db, &request, &t.planned.env, None).unwrap();
     assert_eq!(first.records_imported, 3);
     opencode_home(&t.planned, 3..4);
@@ -93,9 +86,6 @@ fn a_moved_opencode_cursor_falls_back_to_parsing_under_the_lock() {
     assert_eq!(count(&t.planned.db, "SELECT COUNT(*) FROM agent_usage_observations"), 4);
 }
 
-/// A Claude transcript the twin's stores both read: 25 records, after a
-/// pass that saved 5 and a rewrite that makes the next pass read those 5
-/// again (so the unique key ignores them).
 fn claude_with_history(t: &Twin) -> PathBuf {
     let a = t.locked.env.claude_projects_dir().join("-Users-x-proj/a.jsonl");
     write_lines(&a, &claude_lines("a", 25, 0));
@@ -145,7 +135,6 @@ fn a_crash_between_chunks_loses_and_duplicates_nothing() {
     for _ in 0..2 {
         assert!(write_plan_chunk(&t.planned.db, &request, &mut plan, 10, &mut prewritten).unwrap());
     }
-    // The process dies here: the plan and its last chunk are lost.
     drop((plan, prewritten));
     assert_eq!(count(&t.planned.db, "SELECT COUNT(*) FROM agent_usage_observations"), 20);
     assert_eq!(

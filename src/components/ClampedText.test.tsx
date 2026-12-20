@@ -4,8 +4,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ClampedText } from "./ClampedText";
 
-// jsdom has no layout. `lines` is how many lines the text takes at the current
-// width; the stubs answer what a browser would for a folded and an open box.
 const LINE = 25;
 let lines = 1;
 let resized: (() => void)[] = [];

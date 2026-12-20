@@ -5,7 +5,6 @@
   "properties": {
     "force": {
       "default": false,
-      "description": "Remove it even if the sweep would refuse: uncommitted changes, or a checkout git cannot vouch for. Never overrides a checkout Bridge did not create, one outside its namespace, or one a live session owns.",
       "type": "boolean"
     },
     "worktreeId": {

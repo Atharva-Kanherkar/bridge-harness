@@ -1,17 +1,3 @@
-// The settings rail: back to the app, search, the everyday pages, then three
-// groups that open in place, then Updates.
-//
-// Settings takes the window's sidebar slot rather than sitting beside it, the
-// way System Settings and most desktop apps do it: two stacked navigation
-// columns made every page narrow and asked the eye to pick which sidebar was
-// in charge. The rail's title strip reserves room for the traffic lights and
-// drags the window; Back sits at its far end.
-//
-// Agents & models, Data and Advanced are closed until wanted, so the whole rail
-// fits a short window. The group holding the page on screen opens by itself,
-// and each group remembers being opened. Below md the rail collapses to a
-// section picker that lists the same pages under the same group labels.
-
 import { useEffect, useState } from "react";
 import {
   Archive, ArrowDown, ArrowLeft, ArrowUp, Bell, Box, ChevronRight, CircleUser, Code, CornerDownLeft, Cpu, Database, Download, Globe, HardDrive, KeyRound, Keyboard, MessagesSquare, Mic,
@@ -57,7 +43,6 @@ const PAGE_ICONS: Record<PageId, LucideIcon> = {
   updates: RefreshCw,
 };
 
-/** The groups that open in place. Basics is always in view. */
 const FOLDS: Record<Exclude<RailGroupId, "basics">, { icon: LucideIcon; key: string }> = {
   agents: { icon: Cpu, key: "bridge.settings.railAgentsOpen" },
   data: { icon: Database, key: "bridge.settings.railDataOpen" },
@@ -72,12 +57,11 @@ function readOpen(group: RailGroupId): boolean {
 
 function writeOpen(group: RailGroupId, open: boolean) {
   if (group === "basics") return;
-  try { localStorage.setItem(FOLDS[group].key, open ? "true" : "false"); } catch { /* the fold still works for this visit */ }
+  try { localStorage.setItem(FOLDS[group].key, open ? "true" : "false"); } catch { }
 }
 
 const groupOf = (page: PageId) => RAIL_GROUPS.find(group => group.pages.includes(page))?.id;
 
-/** The narrow-window picker: every page, under the rail's group labels. */
 const PICKER_OPTIONS = ALL_PAGES.map(id => ({
   value: id,
   label: PAGES[id].label,
@@ -91,7 +75,6 @@ export function SettingsRail({ section, query, rows, onQueryChange, onSelect, on
   onQueryChange: (next: string) => void;
   onSelect: (next: PageId) => void;
   onSearchSelect: (row: SearchableRow) => void;
-  /** Leave Settings for wherever the user was before it. */
   onExit?: () => void;
   availableUpdate?: UpdateInfo;
 }) {
@@ -99,15 +82,11 @@ export function SettingsRail({ section, query, rows, onQueryChange, onSelect, on
     const here = groupOf(section);
     return Object.fromEntries(RAIL_GROUPS.map(group => [group.id, group.id === here || readOpen(group.id)])) as Record<RailGroupId, boolean>;
   });
-  // A page reached from search or a link brings its group into view. Closing it
-  // again afterwards is the person's choice, and sticks.
   useResetOnChange([section], () => {
     const here = groupOf(section);
     if (here) setOpen(current => current[here] ? current : { ...current, [here]: true });
   });
   const results = query.trim() ? rankSettingsRows(query, rows) : null;
-  // Arrows in the field choose a hit and Enter reveals it; a new query
-  // starts on its best match. Tab and click still work on every row.
   const ordered = results ? [...results.named, ...results.mentioned] : [];
   const [selected, setSelected] = useState(0);
   useResetOnChange([query], () => setSelected(0));
@@ -127,8 +106,6 @@ export function SettingsRail({ section, query, rows, onQueryChange, onSelect, on
   };
 
   return <nav aria-label="Settings" className="u-vibrancy-sidebar flex w-full shrink-0 flex-col border-b border-foreground/10 bg-sidebar md:h-full md:w-[230px] md:border-r md:border-b-0">
-    {/* The inset plus the button's margin lands on the search field's edge when
-        the traffic lights are away, and just past them when they are not. */}
     <div data-tauri-drag-region="deep" className="flex h-14 shrink-0 items-center u-traffic-inset pl-22 pr-2">
       {onExit && <Button variant="ghost" className="ml-2" onClick={onExit}><ArrowLeft aria-hidden="true" />Back to app</Button>}
     </div>
@@ -169,7 +146,6 @@ export function SettingsRail({ section, query, rows, onQueryChange, onSelect, on
             const GroupIcon = FOLDS[group.id].icon;
             const shown = open[group.id];
             return <div key={group.id} role="group" aria-label={group.label} className="mb-1">
-              {/* Closed over the page on screen, the group stands in for it. */}
               <RowButton size="rail" tone="rail" shape="app" active={!shown && group.pages.includes(section)} aria-expanded={shown}
                 onClick={() => { setOpen(current => ({ ...current, [group.id]: !shown })); writeOpen(group.id, !shown); }}>
                 <GroupIcon aria-hidden="true" />

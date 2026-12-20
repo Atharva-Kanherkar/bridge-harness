@@ -1,7 +1,3 @@
-// Who reads what of an organization's agent telemetry (#1428): one access
-// function, applied in every read route's store query. The table below is the
-// issue's acceptance test: every role, every route.
-
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mayReadContent, telemetryAccess } from "../src/telemetry-access";
@@ -37,7 +33,6 @@ async function patchPolicy(org: Org, body: Record<string, unknown>) {
   expect(response.status).toBe(200);
 }
 
-/** One session with a prompt and a turn, for `who`, today. */
 async function work(who: Person, session: string) {
   const at = new Date(Date.now() - 60_000).toISOString();
   const event = (kind: string, extra: Record<string, unknown> = {}) => ({
@@ -67,23 +62,13 @@ async function work(who: Person, session: string) {
 
 interface World {
   org: Org;
-  /** Team admin of Parent, which holds Sub. */
   parentAdmin: Person;
-  /** In Sub. */
   subMember: Person;
-  /** In team B. */
   bMember: Person;
-  /** An org member the organization does not manage. */
   guest: Person;
-  /** Another organization's owner. */
   outsider: Person;
 }
 
-/**
- * Owner, org admin, team admin of A, member (in A), team admin of Parent, a
- * member of Sub (inside Parent), a member of B, a guest, and an outsider. All
- * but the guest are managed, and each managed person sent one session.
- */
 async function world(): Promise<World> {
   const org = await organization();
   const parentAdmin = await person("parentadmin");
@@ -114,7 +99,6 @@ async function read(org: Org, who: Person, path: string): Promise<Read> {
 
 const rows = (answer: Read, list: string) => (answer.body[list] as Record<string, unknown>[] | undefined) ?? [];
 
-/** What `who` gets from each route: ids where a route lists, statuses where it may refuse. */
 async function view(w: World, who: Person, other: Person) {
   const { org } = w;
   const access = await read(org, who, "access");

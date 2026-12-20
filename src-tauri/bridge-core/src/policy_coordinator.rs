@@ -9,8 +9,6 @@ pub struct WorkerRouteContext {
     pub path: String,
     pub branch: String,
     pub outcome: policy::PolicyOutcome,
-    /// Set when the decision raised or re-used a pending approval card. The
-    /// launch is still live; the caller must not report it as a failure.
     pub pending_approval_id: Option<String>,
 }
 
@@ -34,9 +32,6 @@ impl PolicyCoordinator {
                 params![parent_session_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )?;
-        // Capacity is part of the routing decision, not an afterthought: an
-        // over-budget repository queues the delegation on
-        // `ChildWorktreeUnavailable` instead of cutting another checkout.
         let child_worktrees_available = child_worktrees_available
             && crate::worktree_registry::has_capacity(
                 db,
@@ -49,8 +44,6 @@ impl PolicyCoordinator {
             policy::OwnedPathProvenance::default()
         } else {
             let mut provenance = owned_path_provenance(db, parent_session_id, turn_id, Path::new(&path))?;
-            // Full access means every approval is granted for the user, and a
-            // write-scope card is an approval. An unreadable policy asks.
             provenance.full_access = crate::chat_defaults::effective_access(db, parent_session_id)
                 .map(|access| access == bridge_protocol::messages::ChatAccess::Full)
                 .unwrap_or(false);
@@ -77,8 +70,6 @@ impl PolicyCoordinator {
         let outcome = policy::PolicyEngine::new(crate::worker_settings::policy(db, &workspace_id)?).decide(&input);
         let pending_approval_id =
             policy::record_decision(db, parent_session_id, turn_id, &input, &outcome)?;
-        // Logged where provider auto-approvals are, and only when the launch
-        // goes ahead: a queued route is decided again when it drains.
         if input.owned_path_provenance.full_access
             && request.write_mode != crate::delegation::WriteMode::ReadOnly
             && matches!(outcome.decision, policy::RouteDecision::SpawnWorker(_) | policy::RouteDecision::ResumeWorker { .. })
@@ -188,8 +179,6 @@ fn owned_path_provenance(
             })
     }) {
         let approved = entry.payload.get("approvedOwnedPaths").and_then(serde_json::Value::as_array);
-        // Only a card that listed no paths grants an unscoped writer. Paths
-        // that fail grounding below leave the list empty too, and grant nothing.
         if approved.is_some_and(Vec::is_empty) {
             unscoped_write_approved = true;
             source_entry_ids.push(entry.id.clone());
@@ -321,8 +310,6 @@ fn approved_path_token(token: &str, workspace: &Path) -> Option<String> {
     }
     let workspace = workspace.canonicalize().ok()?;
     let resolved = workspace.join(base);
-    // A scope can create an entire new directory tree. Ground it in the nearest
-    // existing ancestor, but never climb past a dangling symlink or I/O error.
     let mut grounding_path = resolved.as_path();
     loop {
         match std::fs::symlink_metadata(grounding_path) {
@@ -347,10 +334,6 @@ fn subtree_has_escaping_symlink(root: &Path, workspace: &Path) -> bool {
 }
 
 fn subtree_has_escaping_symlink_with_limit(root: &Path, workspace: &Path, limit: usize) -> bool {
-    // Build trees like target/ and node_modules/ hold far more entries than
-    // any budget, so walking them fails every scope closed even without a
-    // single symlink. Skip git-ignored directories and .git; a skipped entry
-    // is still symlink-checked before the descent would happen.
     let ignored = git_ignored_directories(root);
     let mut pending = vec![root.to_path_buf()];
     let mut visited = 0usize;
@@ -394,9 +377,6 @@ fn subtree_has_escaping_symlink_with_limit(root: &Path, workspace: &Path, limit:
     false
 }
 
-/// Directories under `root` that git ignores, relative to `root`. Empty when
-/// `root` is not inside a repository, in which case the walk visits everything
-/// as before.
 fn git_ignored_directories(root: &Path) -> HashSet<PathBuf> {
     let output = crate::git::git_command(root)
         .args([
@@ -469,10 +449,6 @@ mod tests {
         }
     }
 
-    /// `child_worktrees_available` used to ask only whether the namespace root
-    /// had a parent directory, so `ChildWorktreeUnavailable` could never fire
-    /// and no amount of accumulated worktrees ever slowed a delegation down.
-    /// A repository at its cap now queues the work instead of cutting another.
     #[test]
     fn a_repository_at_its_worktree_cap_queues_instead_of_spawning() {
         let workspace = tempfile::tempdir().unwrap();
@@ -729,13 +705,11 @@ mod tests {
         for index in 0..8 {
             std::fs::write(root.join("target/debug").join(index.to_string()), "").unwrap();
         }
-        // without the skip, target/ alone blows this budget and fails closed
         assert!(!subtree_has_escaping_symlink_with_limit(
             &root,
             workspace.path(),
             4
         ));
-        // an escaping symlink outside the ignored tree is still caught
         let outside = tempfile::tempdir().unwrap();
         symlink(outside.path(), root.join("external")).unwrap();
         assert!(subtree_has_escaping_symlink_with_limit(
@@ -858,11 +832,6 @@ mod tests {
         );
     }
 
-    /// A writer that names no paths is how a harness without a read-only
-    /// sandbox (OpenCode) gets launched, by the orchestrator and by the PR
-    /// reviewer alike. Accepting that card used to authorize nothing, so the
-    /// relaunch failed with "already resolved" and the orchestrator retried
-    /// into a fresh card, every turn.
     #[test]
     fn accepting_a_writer_that_named_no_paths_launches_it() {
         use crate::live_turn::{reserve_worker_launch_outcome, resolve_policy_delegation_approval, WorkerReservationOutcome};
@@ -875,8 +844,6 @@ mod tests {
         let resolved = resolve_policy_delegation_approval(&db, "parent", approval.sequence, "accept", &approval.payload).unwrap();
         let outcome = reserve_worker_launch_outcome(&db, "parent", &resolved.turn_id, &resolved.request, "model", true, None).unwrap();
         assert!(matches!(outcome, WorkerReservationOutcome::Reserved(_)));
-        // The grant is for the unscoped request that was shown, not a blank
-        // cheque: a named scope in the same turn is still its own decision.
         let route = PolicyCoordinator::decide_worker_route(&db, "parent", "turn-a", &request(&["src/**"]), true).unwrap();
         assert_eq!(route.outcome.reason, policy::RouteReason::OwnedPathProvenanceRequired);
     }
@@ -915,13 +882,9 @@ mod tests {
         }
         let branch = SessionForest::new(&db).active_branch("parent").unwrap();
         assert!(branch.iter().all(|entry| entry.kind != "approval.requested"));
-        // Each grant is on the auto-approval log, so it reads as Full access
-        // acting rather than as a gate that silently vanished.
         assert_eq!(audited(&db), 2);
-        // Full access authorizes a scope; it does not make an invalid one valid.
         let route = PolicyCoordinator::decide_worker_route(&db, "parent", "turn-c", &request(&["../outside/**"]), true).unwrap();
         assert_eq!(route.outcome.reason, policy::RouteReason::InvalidOwnedPath);
-        // A scope the user declared needed no grant, so it logs nothing.
         SessionForest::new(&db).append("parent", EntryKind::UserMessage, json!({"text":"Write scope: src/**"})).unwrap();
         let route = PolicyCoordinator::decide_worker_route(&db, "parent", "turn-d", &request(&["src/**"]), true).unwrap();
         assert!(matches!(route.outcome.decision, policy::RouteDecision::SpawnWorker(_)));
@@ -976,10 +939,6 @@ mod tests {
         assert_eq!(entry.payload["requestedOwnedPaths"], json!(["src/**"]));
     }
 
-    /// A Bridge worker sits at depth 1, and the generic chat start no longer
-    /// resets it to 0. The live coordinator, under a saved workspace policy
-    /// with raised limits, rejects its read-only research request at the depth
-    /// gate. The same request from the top-level parent spawns a worker.
     #[test]
     fn a_depth_one_session_cannot_delegate_reading() {
         let workspace = tempfile::tempdir().unwrap();

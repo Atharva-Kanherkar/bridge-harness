@@ -47,7 +47,6 @@
           ]
         },
         "requiredApprovers": {
-          "description": "When not empty, only these people may answer.",
           "items": {
             "type": "string"
           },

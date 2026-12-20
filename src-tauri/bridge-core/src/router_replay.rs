@@ -1,5 +1,3 @@
-//! Read-only replay and measurement for learning-router decisions.
-
 use crate::learning_router::{
     CandidateEvaluation, CandidateExclusion, RouterDecision, RouterMode, RouterPreferences,
 };

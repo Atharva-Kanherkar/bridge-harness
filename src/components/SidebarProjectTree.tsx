@@ -27,33 +27,21 @@ import { useResetOnChange } from "../useResetOnChange";
 import { NO_PROJECT_GROUP_KEY, visibleTreeKeys } from "./sidebarChats";
 import { NO_TREE_SELECTION, resolveTreeActiveTarget, resolveTreeRowHighlight, type RowHighlight, type TreeSelection } from "./sidebarSelection";
 
-// The rail's Project grouping: groups, then projects and plain folders, then
-// each project's checkouts, then chats. The shape comes from `projectTree.ts`;
-// this file draws it as an ARIA tree and turns drags, keys and menu picks
-// into the calls core answers. It never decides an order on its own: a move
-// sends the container's order as it is on screen, with the one item moved.
-
-/** The drag type of a group, project, folder or checkout row. */
 export const PROJECT_TREE_DRAG = "application/x-bridge-project-item";
 
-/** What the host can do with the tree. An absent action is not offered. */
 export type ProjectTreeActions = {
   arrange?: (params: ArrangeProjectsParams) => void;
   setCollapsed?: (item: ProjectItem, collapsed: boolean) => void;
-  /** Resolves to the new group's id, or null when core refused. */
   createGroup?: (params: CreateProjectGroupParams) => Promise<string | null>;
   renameGroup?: (id: string, name: string) => void;
   deleteGroup?: (id: string) => void;
   newChatIn?: (workspaceId: string) => void;
-  /** "Archive project": the workspace and its chats, as before. */
   archiveWorkspace?: (workspaceId: string) => void;
-  /** "Archive project" on a repository: every checkout and its chats. */
   archiveRepository?: (projectId: string) => void;
 };
 
-/** A dialog the tree opens: a group name to ask for, or a group to move into. */
 export type TreeDialog =
-  | { kind: "create"; parentId: string | null; parentName?: string; /** Move this into the new group. */ moving?: ProjectItem }
+  | { kind: "create"; parentId: string | null; parentName?: string; moving?: ProjectItem }
   | { kind: "rename"; id: string; name: string }
   | { kind: "move"; node: StructureNode };
 
@@ -73,7 +61,6 @@ type MenuEntry = { label: string; ariaLabel?: string; icon: LucideIcon; onSelect
 
 const ROW_MENU_WIDTH = 224;
 
-/** A row's own actions, beside its "+". The row shows them on hover and focus. */
 function TreeRowMenu({ subject, name, entries }: { subject: string; name: string; entries: MenuEntry[] }) {
   const menu = useMenuPanel<HTMLButtonElement>({ width: ROW_MENU_WIDTH, height: 24 + entries.length * 32 });
   if (!entries.length) return null;
@@ -132,11 +119,9 @@ function TreeRow({
   parentKey?: string;
   level: number;
   label: string;
-  /** A checkout's branch, for the hover: the row has room for its title only. */
   branch?: string | null;
   icon: LucideIcon;
   count: number;
-  /** Null for a row with nothing under it: it cannot fold. */
   folded: boolean | null;
   highlight: RowHighlight;
   drop?: Where | null;
@@ -216,9 +201,6 @@ function TreeRow({
           <span className={cn("min-w-0 truncate text-meta", selected ? "text-selection-foreground" : ancestor ? "text-foreground" : "text-muted-foreground")}>{label}</span>
         </RowButton>
       </Tip>
-      {/* No width until the row is hovered or has keyboard focus, or its
-          menu is open, so the name has the row at rest. Squeezed rather than
-          hidden: a hidden button drops the focus Tab is moving onto it. */}
       {(count > 0 || action) && (
         <span
           data-tree-row-extras=""
@@ -232,9 +214,6 @@ function TreeRow({
   );
 }
 
-/** Where a drag over a row would land: a group row's middle takes the item
- *  in; its edges, and any other row's halves, put it beside the row. jsdom
- *  lays nothing out, so a zero-height row reads 0 as the middle. */
 function whereOver(event: React.DragEvent<HTMLElement>, intoAllowed: boolean): Where {
   const rect = event.currentTarget.getBoundingClientRect();
   const y = event.clientY - rect.top;
@@ -246,22 +225,15 @@ function whereOver(event: React.DragEvent<HTMLElement>, intoAllowed: boolean): W
 
 export type SidebarProjectTreeProps = {
   tree: StructureNode[];
-  /** The chats each workspace lists, filtered, sorted and without the pinned ones. */
   chatsByWorkspace: ReadonlyMap<string, readonly Session[]>;
-  /** Chats with no workspace: "No project", always last. */
   loose: readonly Session[];
-  /** Chats whose workspace the app does not know, by that workspace's id. */
   unknown: readonly { workspaceId: string; chats: readonly Session[] }[];
-  /** A search or a filter is on: folds are ignored and only matches lead anywhere. */
   filtering: boolean;
-  /** The search, lower-cased and trimmed. */
   needle: string;
   selection?: TreeSelection;
-  /** Rows can be dragged and moved with Option+Arrow (nothing is filtered). */
   movable: boolean;
   actions: ProjectTreeActions;
   openDialog: (dialog: TreeDialog) => void;
-  /** Draws a workspace's chats, `level` being their `aria-level`. */
   renderChats: (sectionKey: string, chats: readonly Session[], level: number, parentKey: string) => ReactNode;
 };
 
@@ -278,9 +250,6 @@ export function SidebarProjectTree({
   openDialog,
   renderChats,
 }: SidebarProjectTreeProps) {
-  // Folds kept here: the rows core does not keep (No project), every row
-  // when the host cannot fold, and every row while a search is on, which
-  // starts with everything open and forgets its folds when it ends.
   const [localFolds, setLocalFolds] = useState<Set<string>>(() => new Set());
   const [searchFolds, setSearchFolds] = useState<Set<string>>(() => new Set());
   useResetOnChange([filtering], () => setSearchFolds(new Set()));
@@ -306,9 +275,6 @@ export function SidebarProjectTree({
     else toggleIn(setLocalFolds, key);
   };
 
-  // The deepest visible row representing the open chat or workspace draft:
-  // a workspace draft selects its own row (or a folded ancestor), while an
-  // existing chat selects its ChatRow (or a folded ancestor if hidden).
   const activeTarget = useMemo(
     () => resolveTreeActiveTarget(selection, tree, chatsByWorkspace),
     [selection, tree, chatsByWorkspace],
@@ -328,8 +294,6 @@ export function SidebarProjectTree({
     return out;
   }, [tree, chatsByWorkspace]);
 
-  // Dragging a structure row. The row starts dragging after the browser has
-  // its drag image: changing the list inside dragstart can cancel the drag.
   const [dragged, setDragged] = useState<Draggable | null>(null);
   const [drop, setDrop] = useState<{ key: string; where: Where } | null>(null);
   const dragTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -340,15 +304,12 @@ export function SidebarProjectTree({
     setDrop(null);
   };
 
-  /** The arrange a drop of the dragged row at `where` of `target` sends, or
-   *  null when core would refuse it or nothing would move. */
   const planDrop = (target: Draggable, where: Where): ArrangeProjectsParams | null => {
     if (!dragged || dragged.key === target.key) return null;
     if (dragged.kind === "checkout") {
       if (target.kind !== "checkout" || where === "into" || !sameContainer(target.container, dragged.container)) return null;
     } else {
       if (target.kind === "checkout") return null;
-      // A group never goes inside itself.
       if (dragged.kind === "group" && ancestorsOf(tree, target.key).some(node => node.key === dragged.key)) return null;
       if (where === "into") {
         if (target.kind !== "group") return null;
@@ -366,9 +327,6 @@ export function SidebarProjectTree({
     return { container: target.container, children };
   };
 
-  // Option+Up and Option+Down keep focus on the row they moved: moving its
-  // element can blur it. Spent on the first render either way, and never taken
-  // from a field the person has gone to since.
   const treeRef = useRef<HTMLDivElement>(null);
   const refocus = useRef<string | null>(null);
   useEffect(() => {
@@ -419,7 +377,6 @@ export function SidebarProjectTree({
         endDrag();
         if (!plan) return;
         actions.arrange?.(plan);
-        // Dropped into a folded group: it opens, so what moved stays in view.
         if (where === "into" && isFolded(node.key, node.collapsed)) toggle(node.key, node.item, node.collapsed);
       } : undefined,
       onMove: (delta: -1 | 1) => moveBy(node, delta),
@@ -458,7 +415,6 @@ export function SidebarProjectTree({
     return { subject: node.kind === "folder" ? "Project" : "Workspace", entries: [...moveTo, ...archive] };
   };
 
-  /** Where a new chat from this row starts: a workspace, or a project's main checkout. */
   const chatTarget = (node: Draggable): string | undefined => {
     if (node.kind === "folder" || node.kind === "checkout") return node.workspace.id;
     if (node.kind === "project") return (node.checkouts.find(checkout => checkout.main) ?? node.checkouts[0])?.workspace.id;
@@ -507,8 +463,6 @@ export function SidebarProjectTree({
             </>
           )}
         />
-        {/* One step is the chevron plus its gap, so a child row's chevron and
-            a chat's title both start under the parent's icon. */}
         {!folded && foldable && (
           <div role="group" className="flex flex-col gap-0.5 pl-4.75">
             {kids.map(child => renderNode(child, node.key))}
@@ -519,7 +473,6 @@ export function SidebarProjectTree({
     );
   };
 
-  /** A row core does not keep: chats with no workspace, or whose workspace is gone. */
   const renderLoose = (key: string, label: string, icon: LucideIcon, chats: readonly Session[], active: boolean) => {
     if (!chats.length) return null;
     const folded = isFolded(key);
@@ -628,7 +581,6 @@ function MoveToGroupForm({ node, tree, onCancel, onPick, onNewGroup }: {
   onPick: (container: ProjectContainer) => void;
   onNewGroup?: () => void;
 }) {
-  // A group cannot go inside itself, so it and the groups inside it are not offered.
   const excluded = node.kind === "group" ? groupAndDescendants(node) : new Set<string>();
   const options: { container: ProjectContainer; label: string; depth: number }[] = [
     { container: { kind: "root" }, label: "Top level", depth: 0 },
@@ -671,7 +623,6 @@ function MoveToGroupForm({ node, tree, onCancel, onPick, onNewGroup }: {
   );
 }
 
-/** The tree's dialogs: naming a group, and choosing where to move something. */
 export function ProjectTreeDialogs({ dialog, tree, actions, onClose, onOpen }: {
   dialog: TreeDialog | null;
   tree: readonly StructureNode[];
@@ -679,7 +630,6 @@ export function ProjectTreeDialogs({ dialog, tree, actions, onClose, onOpen }: {
   onClose: () => void;
   onOpen: (dialog: TreeDialog) => void;
 }) {
-  // A count, so the same dialog opened twice starts fresh.
   const [opened, setOpened] = useState(0);
   useResetOnChange([dialog], () => setOpened(current => current + 1));
   const create = async (next: Extract<TreeDialog, { kind: "create" }>, name: string) => {
@@ -687,7 +637,6 @@ export function ProjectTreeDialogs({ dialog, tree, actions, onClose, onOpen }: {
     const parent = next.parentId ? findNode(tree, itemKey({ kind: "group", id: next.parentId })) : undefined;
     const groupId = await actions.createGroup?.(next.parentId ? { name, parentId: next.parentId } : { name });
     if (!groupId) return;
-    // A new subgroup shows: its folded parent opens.
     if (parent?.collapsed && actions.setCollapsed) actions.setCollapsed(parent.item, false);
     if (next.moving) actions.arrange?.({ container: { kind: "group", id: groupId }, children: [next.moving] });
   };
@@ -723,8 +672,6 @@ export function ProjectTreeDialogs({ dialog, tree, actions, onClose, onOpen }: {
               onCancel={onClose}
               onPick={container => {
                 onClose();
-                // At the top level the rest keeps the order on screen: placing
-                // only this item would put every unplaced project above it.
                 const rest = container.kind === "root" ? containerItems(tree, container) : [];
                 actions.arrange?.({ container, children: [moving.node.item, ...rest] });
               }}

@@ -1,45 +1,24 @@
-//! Apps: the features Bridge shows through the launcher, the dock, the sidebar
-//! pins and chat cards, each described by a manifest that core owns.
-//!
-//! A manifest says only what any app may declare: where it shows up, the
-//! agent tools it brings, the events it records and what memory may keep from
-//! them. Privileges a built-in has (its badge source, whether it can be
-//! turned off, its prompt text) are wired in core, never read from a
-//! manifest, so a community manifest cannot claim them.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// The most apps a person can pin to the sidebar.
 pub const MAX_APP_PINS: usize = 3;
 
-/// Where an app came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum AppSource {
-    /// Ships with Bridge.
     Builtin,
-    /// Installed by the person.
     Community,
-    /// A source a newer daemon knows and this client does not.
     #[serde(other)]
     Other,
 }
 
-/// A place in Bridge an app can show up besides the launcher.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum AppSlot {
-    /// A full screen of its own.
     Screen,
-    /// A pane in a chat's dock.
     Dock,
-    /// A card inside the conversation.
     Card,
-    /// A command in the launcher.
     Launcher,
-    /// A slot a newer daemon knows and this client does not. Core refuses it
-    /// in a manifest.
     #[serde(other)]
     Other,
 }
@@ -52,21 +31,16 @@ pub struct AppView {
     pub title: Option<String>,
 }
 
-/// One agent tool an app brings, as named on the `bridge` MCP server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AppTool {
     pub name: String,
-    /// The tool changes something outside the chat, so it runs only when the
-    /// person allows it. A manifest can make a tool ask; it can never make a
-    /// tool skip an approval that policy requires.
     pub asks_first: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AppManifest {
-    /// Kebab-case, at most 40 characters, unique among apps.
     pub id: String,
     pub name: String,
     pub description: String,
@@ -74,31 +48,23 @@ pub struct AppManifest {
     pub source: AppSource,
     pub views: Vec<AppView>,
     pub tools: Vec<AppTool>,
-    /// Event types the app records, each prefixed with its namespace.
     pub events: Vec<String>,
-    /// Plain-language lines that limit what memory may keep from the app's
-    /// events. Empty means memory never reads them.
     pub memory: Vec<String>,
 }
 
-/// Something waiting on the person in an app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AppBadge {
     pub count: u32,
 }
 
-/// An app as every client sees it: its manifest and its state on this Mac.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSummary {
     pub manifest: AppManifest,
     pub enabled: bool,
-    /// False for the apps Bridge needs to manage the others (the Store).
     pub can_disable: bool,
-    /// The sidebar position, from 0, or null when the app is not pinned.
     pub pinned: Option<u32>,
-    /// Null when the app has no badge, is off, or its count could not be read.
     pub badge: Option<AppBadge>,
 }
 
@@ -106,35 +72,26 @@ pub struct AppSummary {
 #[serde(rename_all = "camelCase")]
 pub struct ListAppsResult {
     pub apps: Vec<AppSummary>,
-    /// The person's locked personal apps ("My apps"), newest lock first.
     #[serde(default)]
     pub personal: Vec<PersonalAppEntry>,
-    /// Locked personal apps whose latest stored version cannot be read. They
-    /// are listed so the person can see and delete them; they never hide the
-    /// apps that can be read. Left out when there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unreadable_personal: Vec<UnreadablePersonalApp>,
 }
 
-/// A locked personal app Bridge cannot read: its id and latest version only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UnreadablePersonalApp {
     pub id: String,
     pub version: u32,
-    /// Its sidebar pin, when it still holds one: it counts toward the limit
-    /// and can be unpinned by id. Absent from an older daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<u32>,
 }
 
-/// A locked personal app as the Store, the launcher and the sidebar see it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PersonalAppEntry {
     pub app: PersonalAppSummary,
     pub enabled: bool,
-    /// The sidebar position, from 0, or null when the app is not pinned.
     pub pinned: Option<u32>,
 }
 
@@ -152,79 +109,47 @@ pub struct SetAppEnabledParams {
     pub enabled: bool,
 }
 
-// ── Personal apps ──────────────────────────────────────────────────────────
-//
-// An app the person's own harness built for one MCP server: a view, the tools
-// it reads with and the tools it writes with. Bridge never holds the server's
-// credential; the harness that owns the connection makes every call. The
-// person locks each version, and the lock binds to the exact content they
-// previewed (its draft id and content hash).
-
-/// Which MCP server a personal app calls, through which agent sign-in, from
-/// which project folder. Ids and a path only: never a credential.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PersonalAppConnection {
-    /// The harness whose MCP connection the app uses.
     pub harness: String,
-    /// The account on that harness; absent for the person's own login.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
-    /// The project folder the server is configured in; absent for a
-    /// user-wide server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    /// The MCP server as that harness configures it.
     pub server: String,
 }
 
-/// One locked version of a personal app, without its view.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PersonalAppSummary {
-    /// Kebab-case, at most 40 characters, never a built-in app's id.
     pub id: String,
-    /// 1 for the first lock, one more for each lock that changed the content.
     pub version: u32,
     pub name: String,
-    /// What the app is for, in the person's words. Agents read it to decide
-    /// when to open the app.
     pub intent: String,
-    /// The harness whose MCP connection the app uses.
     pub harness: String,
-    /// The account on that harness; absent for the person's own login.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
-    /// The project folder the server is configured in; absent for a
-    /// user-wide server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    /// The MCP server as that harness configures it (`claude.ai Slack`).
     pub server: String,
-    /// Tools the view may call without asking. Each is a read by Bridge's
-    /// read vocabulary.
     pub reads: Vec<String>,
-    /// Tools the view may call only after the person approves the exact call.
     pub writes: Vec<String>,
-    /// `sha256:` over the app's canonical content.
     pub content_hash: String,
     pub view_bytes: u32,
     pub locked_at: String,
 }
 
-/// One locked version of a personal app, with its view.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PersonalApp {
     pub app: PersonalAppSummary,
-    /// The HTML the app renders in Bridge's sandboxed frame.
     pub view_html: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListPersonalAppsResult {
-    /// The latest version of each app, most recently locked first.
     pub apps: Vec<PersonalAppSummary>,
 }
 
@@ -238,16 +163,9 @@ pub struct GetPersonalAppParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LockPersonalAppParams {
     pub draft_id: String,
-    /// The hash the person saw in the preview. A draft whose content no longer
-    /// hashes to it is refused.
     pub content_hash: String,
-    /// Lock even though this version can do more than the last one. Without
-    /// it, a widening version is reported and nothing is stored.
     #[serde(default)]
     pub allow_wider: bool,
-    /// The `review` of the `widens` answer the person accepted. `allowWider`
-    /// stores the version only when it still names the current baseline and
-    /// this draft; otherwise the fresh diff comes back and nothing is stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<String>,
 }
@@ -255,30 +173,19 @@ pub struct LockPersonalAppParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum LockPersonalAppResult {
-    /// A new version was stored.
     #[serde(rename_all = "camelCase")]
     Locked { app: PersonalAppSummary },
-    /// The latest version already has this content; nothing was stored.
     #[serde(rename_all = "camelCase")]
     Unchanged { app: PersonalAppSummary },
-    /// This version can do more than the locked one. Nothing was stored; lock
-    /// again with `allowWider` to accept it.
     #[serde(rename_all = "camelCase")]
     Widens {
-        /// Tools that were not reads before and are now.
         added_reads: Vec<String>,
-        /// Tools the app could not call before and now may, with approval.
         added_writes: Vec<String>,
-        /// The app now uses another harness, account, project folder or server.
         target_changed: bool,
-        /// The locked version's connection. Absent from an older daemon.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<PersonalAppConnection>,
-        /// This version's connection. Absent from an older daemon.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<PersonalAppConnection>,
-        /// Names exactly this comparison: the locked baseline and the draft.
-        /// Send it back with `allowWider`. Absent from an older daemon.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         review: Option<String>,
     },
@@ -290,7 +197,6 @@ pub struct DeletePersonalAppParams {
     pub id: String,
 }
 
-/// A preview is bound to its originating chat and the exact reviewed content.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetPersonalAppDraftParams {
@@ -309,7 +215,6 @@ pub struct PreviewPersonalAppToolParams {
     pub arguments: serde_json::Value,
 }
 
-/// Trusted stored content for a draft card. Locked cards still preview writes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PersonalAppDraft {
@@ -317,17 +222,13 @@ pub struct PersonalAppDraft {
     pub app_id: String,
     pub content_hash: String,
     pub locked: bool,
-    /// The preview belongs to a locked app that is turned off: its design can
-    /// be read, and every tool call from it is refused until it is on again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub app_off: bool,
     pub name: String,
     pub intent: String,
     pub harness: String,
-    /// The account on that harness; absent for the person's own login.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
-    /// The project folder the server is configured in; absent for user-wide.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     pub server: String,
@@ -338,9 +239,6 @@ pub struct PersonalAppDraft {
     pub sample_args: Option<serde_json::Value>,
 }
 
-/// A locked app opened in a chat or by the person, bound to its owner and
-/// the exact version. `session_id` names a chat owner; leaving it out names
-/// the person's own app surface. It must equal the open's stored owner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetPersonalAppOpenParams {
@@ -350,7 +248,6 @@ pub struct GetPersonalAppOpenParams {
     pub content_hash: String,
 }
 
-/// Trusted stored content for an opened app's card.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PersonalAppOpen {
@@ -361,10 +258,8 @@ pub struct PersonalAppOpen {
     pub name: String,
     pub intent: String,
     pub harness: String,
-    /// The account on that harness; absent for the person's own login.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
-    /// The project folder the server is configured in; absent for user-wide.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     pub server: String,
@@ -375,12 +270,9 @@ pub struct PersonalAppOpen {
     pub prefill: Option<serde_json::Value>,
 }
 
-/// One tool call from an opened app's view. A write needs a second call that
-/// carries the approval token the first one returned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CallPersonalAppToolParams {
-    /// The chat owner, or none for the person's own app surface.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub open_id: String,
@@ -391,18 +283,12 @@ pub struct CallPersonalAppToolParams {
     pub approval_token: Option<String>,
 }
 
-/// The person opens a locked app from the Store or the launcher. Only the
-/// Bridge UI calls this; no agent tool reaches it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpenPersonalAppSurfaceParams {
     pub app_id: String,
 }
 
-/// The person's own app in one block of one of their pages (A9). Like a
-/// Surface open, but one per block, and it never replaces the Store's. With
-/// `snapshot`, each read the view makes is kept for publishing; without it,
-/// any kept reads for the block are deleted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpenPageAppBlockParams {
@@ -412,7 +298,6 @@ pub struct OpenPageAppBlockParams {
     pub snapshot: bool,
 }
 
-/// A Surface open: load and call it with no `session_id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PersonalAppSurfaceOpen {
@@ -437,13 +322,8 @@ pub struct ClosePersonalAppSurfaceResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PersonalAppCallResult {
-    /// The tool ran; its MCP result.
     #[serde(rename_all = "camelCase")]
     Result { result: serde_json::Value },
-    /// A write that waits for the person. `arguments_json` is the exact
-    /// canonical JSON that approving `token` sends, byte for byte. `account`
-    /// and `cwd` name the connection it goes through, absent for the
-    /// person's own login and a user-wide server.
     #[serde(rename_all = "camelCase")]
     ApprovalRequired {
         token: String,

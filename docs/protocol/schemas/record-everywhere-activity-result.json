@@ -8,7 +8,6 @@
       "type": "integer"
     },
     "skipped": {
-      "description": "Events from apps that are off or skipped, or that were malformed.",
       "format": "uint32",
       "minimum": 0.0,
       "type": "integer"

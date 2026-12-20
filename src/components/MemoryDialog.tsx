@@ -50,14 +50,12 @@ type Kind = typeof KINDS[number];
 const KIND_LABEL: Record<Kind, string> = { preference: "Preference", fact: "Fact", decision: "Decision", constraint: "Constraint" };
 const KIND_PLURAL: Record<Kind, string> = { preference: "Preferences", fact: "Facts", decision: "Decisions", constraint: "Constraints" };
 
-/** Where the memory model came from: the tail of the sentence naming the model in use. */
 const MEMORY_MODEL_SOURCE: Record<MemoryModelSource, string> = {
   user: "your pick",
   chat_default: "your new-chat model",
   standard: "Bridge's standard choice",
 };
 
-/** A model's label from the adapter list, else its id, else the harness default. */
 function memoryModelLabel(adapters: AdapterDescriptor[], harness: string, model?: string | null): string {
   const adapter = adapters.find(item => item.id === harness);
   const harnessName = adapter?.label ?? harnessLabel(harness);
@@ -65,47 +63,28 @@ function memoryModelLabel(adapters: AdapterDescriptor[], harness: string, model?
   return adapter?.models.find(item => item.id === model)?.label ?? model;
 }
 
-/** What each extraction mode does once a chat goes quiet, said once beside its choice. */
 const MODES = [
   { id: "remember", label: "Manual only", description: "No extraction runs; existing active memory stays active, and new memory is saved only when you ask." },
   { id: "propose", label: "Review first", description: "Each validated extraction that fits the memory budget waits below for your decision." },
   { id: "auto_apply", label: "Automatic", description: "Promotes only 90%+ candidates that cite and match a stable user message from the same chat, with no likely conflict or forgotten match; other validated candidates that fit the budget stay here for review." },
 ] as const;
-/** Mirrors the contract cap in bridge-protocol's memory messages. */
 export const MAX_MEMORY_BODY_CHARS = 4000;
-/** Mirrors `MAX_MEMORY_REVIEW_BATCH`: the most ids one review call may decide. */
 const MEMORY_REVIEW_BATCH = 200;
 
-/**
- * How long a body is *to the ledger*: trimmed, counted in code points. A
- * JavaScript `.length` counts UTF-16 units, so an emoji would score two and a
- * trailing newline would score at all — and the surface would refuse bodies
- * the server accepts. Mirrors `require_body` in memory_ledger.
- */
 export function bodyLength(text: string): number {
   return [...text.trim()].length;
 }
 
 type MemoryTab = "pins" | "queue" | "taste" | "sessions" | "activity" | "insights";
 type MemoryStatus = "active" | "proposed" | "expired";
-/** What one memory list holds: the pages read so far, where the next starts, and the true total. */
 type MemoryList = { records: MemoryRecord[]; total: number; cursor?: string };
 
-/** Where a record sits in core's order: newest change first, then id. */
 type ListPosition = Pick<MemoryRecord, "updatedAt" | "id">;
 
-/** Whether `record` sorts at or after `position`, in core's descending order. */
 function atOrPast(record: ListPosition, position: ListPosition): boolean {
   return record.updatedAt < position.updatedAt || (record.updatedAt === position.updatedAt && record.id <= position.id);
 }
 
-/**
- * Read a list's pages until at least `want` records are loaded and, when
- * `through` is given, the read has reached that record's position, or the
- * list ends. A reload after a change passes the record that was last on
- * screen: records that arrived at the top would otherwise push loaded ones
- * onto an unread page, out of view and out of the selection.
- */
 async function readMemoryPages(status: MemoryStatus, want: number, through?: ListPosition): Promise<MemoryList> {
   const records: MemoryRecord[] = [];
   let cursor: string | undefined;
@@ -123,14 +102,6 @@ async function readMemoryPages(status: MemoryStatus, want: number, through?: Lis
   return { records, total, cursor };
 }
 
-/**
- * Account memory on this machine (`account:local`) — the one and only memory
- * surface. Deliberately not this chat's history and not the helper picker —
- * the header says so, because the one-dialog-three-products confusion is the
- * bug this surface exists to fix. The Activity tab carries the read-only
- * recall analytics (injections, how much of the ledger is used, packet budget, recent runs) that used to
- * live on a separate full-screen surface; one product, one UI.
- */
 export function MemoryDialog({
   open,
   initialBody,
@@ -139,19 +110,15 @@ export function MemoryDialog({
   onError,
 }: {
   open: boolean;
-  /** A draft from "Remember this" on a reply, to cut down; never auto-saved. */
   initialBody?: string | null;
   adapters?: AdapterDescriptor[];
   onClose: () => void;
   onError: (message: string) => void;
 }) {
   const [tab, setTab] = useState<MemoryTab>("pins");
-  // The composer is open: from Add memory, an edit, or a reply to cut down.
   const [adding, setAdding] = useState(false);
-  // The memory whose whole record is showing under its row.
   const [openRecord, setOpenRecord] = useState<string | null>(null);
   const [showRetired, setShowRetired] = useState(false);
-  // Learned taste rules waiting for the person, for the tab's count.
   const [tasteWaiting, setTasteWaiting] = useState(0);
   useEffect(() => {
     let active = true;
@@ -160,12 +127,9 @@ export function MemoryDialog({
   }, []);
   const [activeList, setActiveList] = useState<MemoryList>();
   const [proposedList, setProposedList] = useState<MemoryList>();
-  // Retired and expired memories a person can restore.
   const [retiredList, setRetiredList] = useState<MemoryList>();
   const [retention, setRetention] = useState<MemoryRetentionSettings>();
-  // Saved memories that may not be worth keeping.
   const [suggestions, setSuggestions] = useState<MemoryCleanupSuggestion[]>([]);
-  // Proposals ticked for one bulk decision. Pruned whenever the queue reloads.
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [loadingMore, setLoadingMore] = useState<MemoryStatus | null>(null);
   const [settings, setSettings] = useState<MemoryExtractionSettings>();
@@ -175,36 +139,22 @@ export function MemoryDialog({
   const [injection, setInjection] = useState<boolean>();
   const [stats, setStats] = useState<MemoryRecallStats>();
   const [log, setLog] = useState<MemoryActivityEntry[]>();
-  // Nightly cleanup: `propose` (on) or `off`, and whether a Dream now is in flight.
   const [dreamMode, setDreamMode] = useState<string>();
   const [dreamPending, setDreamPending] = useState(false);
   const [filter, setFilter] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [body, setBody] = useState(open && initialBody ? initialBody : "");
   const [kind, setKind] = useState<string>("preference");
-  // Edit is supersession: the row's body moves here, and saving writes a
-  // superseding record — never save-then-forget, never an in-place update.
   const [editingId, setEditingId] = useState<string | null>(null);
-  // A harness picked with no model yet. The pickers otherwise always show the
-  // stored pin, so a pin changed or cleared elsewhere shows up on the next read.
   const [modelDraft, setModelDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // Which read is the newest. The initial load and every memory-changed hint
-  // read, so a slow earlier call must not land over a fresher one. Same shape
-  // as RouterSettingsDialog's learningReadGeneration.
   const readGeneration = useRef(0);
-  // Bumped by every memory-model write that succeeds. A read that began before
-  // one must not put back the model that write replaced.
   const modelRevision = useRef(0);
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
-  // How many records each list shows, and the last one on screen, read by the
-  // change-driven reload.
   const loadedCount = useRef<Record<MemoryStatus, number>>({ active: 0, proposed: 0, expired: 0 });
   const lastLoaded = useRef<Partial<Record<MemoryStatus, ListPosition>>>({});
-  // A page that failed to load is not retried by the automatic read below.
   const failedCursor = useRef<string | undefined>(undefined);
   const records = activeList?.records;
-  /** The body of the memory a waiting update would replace, when it is loaded. */
   const replacedBody = (id: string) => activeList?.records.find(record => record.id === id)?.body;
   const proposed = proposedList?.records;
 
@@ -213,7 +163,6 @@ export function MemoryDialog({
     lastLoaded.current = { active: activeList?.records.at(-1), proposed: proposedList?.records.at(-1), expired: retiredList?.records.at(-1) };
   }, [activeList, proposedList, retiredList]);
 
-  /** Append the next page of one list. A reload that lands meanwhile wins. */
   const showMore = async (status: MemoryStatus) => {
     const list = status === "active" ? activeList : status === "proposed" ? proposedList : retiredList;
     const cursor = list?.cursor;
@@ -240,14 +189,9 @@ export function MemoryDialog({
   const searching = query.trim() !== "" || filter !== null;
   const activeCursor = activeList?.cursor;
   useEffect(() => {
-    // Search and the kind filter run over loaded records, so a narrowed view
-    // reads the rest of the list first rather than miss what is unloaded.
     if (open && searching && activeCursor && activeCursor !== failedCursor.current && loadingMore === null) void showMoreLatest.current("active");
   }, [open, searching, activeCursor, loadingMore, showMoreLatest]);
 
-  // A closed dialog keeps no state. The fields reset before the closed frame
-  // paints; the read counters move in the same commit, so an in-flight read
-  // never lands on it.
   useResetOnChange([open], () => {
     if (open) return;
     setTab("pins");
@@ -294,7 +238,6 @@ export function MemoryDialog({
     const load = () => {
       const generation = ++readGeneration.current;
       const revision = modelRevision.current;
-      // Only a hint to tidy up: a failed read shows no notice, not an error.
       bridgeApi.memoryCleanupSuggestions()
         .then(read => { if (active && generation === readGeneration.current) setSuggestions(read.suggestions); })
         .catch(() => {});
@@ -327,8 +270,6 @@ export function MemoryDialog({
         setLog(activity);
         if (revision === modelRevision.current) setMemoryModel(model);
       }).catch(error => {
-        // The generation gate covers the failure path too: a slow read that
-        // errors after a newer one rendered must not toast over it.
         if (active && generation === readGeneration.current) onError(friendlyError(error, "Couldn't load your memories."));
       });
     };
@@ -372,7 +313,6 @@ export function MemoryDialog({
     catch (error) { onError(friendlyError(error, fallback)); }
     finally { setBusy(false); }
   };
-  /** One decision for every ticked proposal, in batches core accepts. */
   const review = (approving: boolean) => act(async () => {
     const ids = [...selected];
     const refused: string[] = [];
@@ -407,7 +347,6 @@ export function MemoryDialog({
     setBody(record.body);
     setKind(record.kind);
   };
-  // The composer mounts where it is needed and takes focus as it arrives.
   const takeEditor = (node: HTMLTextAreaElement | null) => {
     if (node && editorRef.current !== node) node.focus();
     editorRef.current = node;
@@ -421,19 +360,15 @@ export function MemoryDialog({
   const setMode = (mode: string) => act(async () => {
     setSettings(await bridgeApi.updateExtractionSettings(mode));
   }, "Couldn't change how memories are captured.");
-  /** Store a pin, or clear it with neither half, and show the stored answer. */
   const saveMemoryModel = (harness?: string, model?: string) => act(async () => {
     try {
       const next = harness && model ? await bridgeApi.setMemoryModel(harness, model) : await bridgeApi.setMemoryModel();
       modelRevision.current += 1;
       setMemoryModel(next);
     } finally {
-      // Saved or refused, the pickers go back to what is stored.
       setModelDraft(null);
     }
   }, "Couldn't change the memory model.");
-  // A pin names both halves, so picking a harness only drafts it until a model
-  // is chosen; "Use my new-chat model" clears the pin at once.
   const pickMemoryHarness = (harness: string) => {
     if (harness) {
       setModelDraft(harness);
@@ -469,7 +404,6 @@ export function MemoryDialog({
           event.preventDefault();
           void save();
         } else if (event.key === "Escape" && !event.nativeEvent.isComposing) {
-          // Leave the composer, not the screen.
           event.stopPropagation();
           cancelEdit();
         }
@@ -879,13 +813,10 @@ const EXCLUSION_LABEL: Record<string, string> = {
   candidate_window_truncated: "Beyond the candidate window",
 };
 
-/** The first line of a memory, for a row whose full text is open under it. */
 const firstLine = (body: string) => { const line = body.trim().split("\n")[0]; return line.length > 80 ? `${line.slice(0, 80)}…` : line; };
 
 const PROVENANCE: Record<string, string> = { model_proposal: "Extracted from a chat", agent_proposal: "Proposed by an agent" };
 
-/** A memory's whole record, under its row: the text as saved, where it came
- *  from, how sure the extraction was, and what can be done with it. */
 function MemoryDetail({ record, recalled, replaced, actions }: { record: MemoryRecord; recalled: string; replaced?: string; actions: ReactNode }) {
   const facts: [string, string][] = [
     ["Source", PROVENANCE[record.provenance] ?? "Added by you"],
@@ -905,9 +836,7 @@ function MemoryDetail({ record, recalled, replaced, actions }: { record: MemoryR
   </div>;
 }
 
-/** The next page of a memory list, sized to what is left. */
 function ShowMore({ remaining, loading, disabled, onClick }: { remaining: number; loading: boolean; disabled: boolean; onClick: () => void }) {
-  // While the page loads the label stays and shimmers: one loading state.
   return <Button
     variant="ghost"
     className="mt-2"
@@ -928,7 +857,6 @@ const RETIRE_OPTIONS = [
   { value: "never", label: "Never retire" },
 ];
 
-/** One line for a settled run: what it did, or why it did not. */
 function runDetail(entry: MemoryActivityEntry): string {
   if (entry.source === "retention") {
     const plural = entry.applied === 1 ? "" : "s";
@@ -945,12 +873,10 @@ function runDetail(entry: MemoryActivityEntry): string {
   return `${entry.applied} applied, ${entry.refused} refused${entry.detail ? ` · ${entry.detail}` : ""}`;
 }
 
-/** Day buckets run 0 = 13 days ago … 13 = today. */
 function dayAge(day: number): string {
   return day >= 13 ? "today" : `${13 - day}d ago`;
 }
 
-/** A compact choice from a short list. The caller's wrapper sets the width. */
 function Choice({ label, value, options, onChange, disabled }: {
   label: string;
   value: string;
@@ -969,8 +895,6 @@ function Choice({ label, value, options, onChange, disabled }: {
   </Select>;
 }
 
-/** A tiny achromatic bar sparkline. `values` are non-negative counts; the
- *  tallest bar is full height. Pure presentation, no axis. */
 function Sparkbars({ values, className }: { values: number[]; className?: string }) {
   const max = values.length ? Math.max(1, ...values) : 1;
   return (

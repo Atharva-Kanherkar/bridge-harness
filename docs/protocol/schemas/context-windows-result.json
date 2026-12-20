@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "ContextBridgeContribution": {
-      "description": "What Bridge itself put in the window: its compiled prompt sections.",
       "properties": {
         "method": {
           "type": [
@@ -29,7 +28,6 @@
       "type": "object"
     },
     "ContextCompactionOwner": {
-      "description": "Who shrinks this window when it fills: the harness (Claude, Codex and OpenCode compact their own live context) or Bridge (agent-protocol harnesses with no compaction of their own).",
       "enum": [
         "harness",
         "bridge"
@@ -37,33 +35,14 @@
       "type": "string"
     },
     "ContextReadingState": {
-      "description": "How a window reading's numbers were obtained.",
-      "oneOf": [
-        {
-          "description": "The provider stated used and window tokens.",
-          "enum": [
-            "reported"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The harness counted its own window.",
-          "enum": [
-            "measured"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "At least one figure is Bridge's own (a catalog window size).",
-          "enum": [
-            "estimated"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "reported",
+        "measured",
+        "estimated"
+      ],
+      "type": "string"
     },
     "ContextSegmentKind": {
-      "description": "The classification Claude Code gives each `/context` row: `used` content occupies the window, `free` is headroom, `buffer` is the compaction reserve, `deferred` tool schemas sit outside the window until loaded.",
       "enum": [
         "used",
         "free",
@@ -73,7 +52,6 @@
       "type": "string"
     },
     "ContextWindow": {
-      "description": "One live window in the chat's agent tree.",
       "properties": {
         "current": {
           "anyOf": [
@@ -83,8 +61,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "The newest reading of the window as it is now; `null` when there is none, with `unavailableReason` saying why. Never a zero."
+          ]
         },
         "depth": {
           "format": "int64",
@@ -133,7 +110,6 @@
       "type": "object"
     },
     "ContextWindowConsumer": {
-      "description": "One of the largest things in the window: a tool's results or an MCP server's tool schemas.",
       "properties": {
         "detail": {
           "type": [
@@ -156,7 +132,6 @@
       "type": "object"
     },
     "ContextWindowForecast": {
-      "description": "Turns left before the window reaches its compaction point at the recent growth rate. Always an estimate.",
       "properties": {
         "growthPerTurn": {
           "format": "int64",
@@ -182,7 +157,6 @@
     "ContextWindowReading": {
       "properties": {
         "autoCompactTokens": {
-          "description": "Where the harness auto-compacts, when it says.",
           "format": "int64",
           "type": [
             "integer",
@@ -216,7 +190,6 @@
           "type": "integer"
         },
         "segments": {
-          "description": "Largest first; empty when the harness does not split its window.",
           "items": {
             "$ref": "#/definitions/ContextWindowSegment"
           },
@@ -257,7 +230,6 @@
       "type": "object"
     },
     "ContextWindowRole": {
-      "description": "Where a window sits in the agent tree of the requested chat.",
       "enum": [
         "chat",
         "orchestrator",
@@ -286,7 +258,6 @@
       "type": "object"
     },
     "EarlierContextWindow": {
-      "description": "The last reading of a window this chat has since replaced (a model switch or a fresh provider thread).",
       "properties": {
         "harness": {
           "type": "string"
@@ -327,7 +298,6 @@
       "type": "object"
     }
   },
-  "description": "`sessions/get_context_windows`'s result: every live window in the chat's agent tree, the chat's replaced windows, and Bridge's own share.",
   "properties": {
     "bridge": {
       "anyOf": [

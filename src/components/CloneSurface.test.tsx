@@ -6,8 +6,6 @@ import type { BrowserCloneSnapshot } from "../types";
 import { bridgeApi } from "../api";
 import { CLONE_POLL_HIDDEN_MS, CLONE_POLL_VISIBLE_MS, CloneSurface, type CloneSupervision } from "./CloneSurface";
 
-// Contract: testing/feat-dock-clone.md §1.
-
 vi.mock("../api", () => ({
   bridgeApi: {
     browserCloneState: vi.fn(),
@@ -300,7 +298,6 @@ describe("CloneSurface as a dock tenant", () => {
     expect(bridgeApi.takeoverBrowserClone).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain("You’re in control");
     expect(button("Take over")).toBeUndefined();
-    // The person is at the wheel, so nothing is waiting on them any more.
     expect(seen.at(-1)).toEqual({ status: "taken_over", attention: false });
 
     await press("Hand back");
@@ -308,7 +305,6 @@ describe("CloneSurface as a dock tenant", () => {
     expect(seen.at(-1)).toEqual({ status: "acting", attention: false });
     expect(button("Take over")).toBeDefined();
 
-    // Destroy asks first: one click is a question, not the act.
     await press("Destroy");
     expect(bridgeApi.destroyBrowserClone).not.toHaveBeenCalled();
     await press("Cancel");
@@ -353,7 +349,6 @@ describe("CloneSurface as a dock tenant", () => {
     expect(container.textContent).toContain("Acting");
   });
 
-  // Contract: testing/feat-unify-browser-pane.md §3.
   describe("the agent's pointer", () => {
     const pointer = (ageMs: number) => ({ x: 0.25, y: 0.5, action: "click", at: Date.now() - ageMs });
     const cursor = () => container.querySelector<HTMLElement>("[data-agent-pointer]");

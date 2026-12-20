@@ -1,11 +1,3 @@
-//! Bounded, source-labelled context breakdown for one session (issue #245).
-//!
-//! Merges three sources into one capped, stably ordered result: the
-//! conversation projection (`SessionForest::active_branch` followed by
-//! [`ContextProjector`]), Bridge prompt accounting from Context Lens 5/8, and
-//! live adapter context observations from Context Lens 6/8. Sources that
-//! cannot report stay explicitly `unavailable`; nothing is fabricated.
-
 use bridge_protocol::messages::{
     ContextBreakdownConversation, ContextBreakdownDelta, ContextBreakdownDigestResult,
     ContextBreakdownOrigin, ContextBreakdownResult, ContextBreakdownSegment,
@@ -21,10 +13,6 @@ use crate::context_inventory::{
 use crate::model::SessionEntry;
 use crate::{session_forest, store, BridgeError};
 
-/// The projection window the breakdown reports against. Restoration now sizes
-/// itself per session through `restoration::session_context_window_tokens`;
-/// the breakdown keeps one fixed basis so its percentages stay comparable
-/// across models, and echoes the value so clients see that basis.
 pub const CONTEXT_BREAKDOWN_WINDOW_TOKENS: i64 = 128_000;
 
 const CONVERSATION_METHOD: &str = "bridge-context-projector";
@@ -162,22 +150,12 @@ fn compilation_segments(
     segments
 }
 
-/// Collapse one adapter runtime's inventories into at most one observation
-/// per segment class, preferring what was presented on the latest turn over
-/// the startup catalog.
 fn flatten_inventories(inventories: &[AdapterContextInventory]) -> Vec<ContextBreakdownSegment> {
     let mut best: Vec<(bool, &AdapterContextInventory)> = Vec::new();
     for inventory in inventories {
         let presented = inventory.scope == ContextInventoryScope::TurnPresented;
         match best.iter_mut().find(|(_, existing)| existing.adapter_id == inventory.adapter_id) {
             Some((already_presented, existing)) => {
-                // `record_runtime_inventory` appends one turn-presented
-                // inventory per turn and never rewrites, so the list runs
-                // oldest to newest. A newer presented inventory therefore
-                // supersedes the turn we would otherwise report — keeping the
-                // first one would pin the breakdown to turn 1 for the life of
-                // the session. A catalog re-report still loses to any turn
-                // already observed.
                 if presented || !*already_presented {
                     *already_presented = presented;
                     *existing = inventory;
@@ -209,8 +187,6 @@ fn flatten_inventories(inventories: &[AdapterContextInventory]) -> Vec<ContextBr
     segments
 }
 
-/// Newest valid compaction snapshot on the branch: newest `compaction` entry
-/// whose checkpoint parses and whose retained entry still exists.
 pub fn previous_compaction_checkpoint(
     branch: &[SessionEntry],
 ) -> Option<(SessionEntry, Checkpoint)> {
@@ -250,34 +226,21 @@ fn totals(segments: &[ContextBreakdownSegment]) -> ContextBreakdownTotals {
     totals
 }
 
-/// A fingerprint of one session's live adapter observations. Content-derived
-/// rather than a counter, so the digest moves when the observations that
-/// reach the breakdown actually differ — and stays put when a runtime
-/// re-reports the same catalog. In-process state, so it is not persisted
-/// across restarts (documented limitation).
 fn inventory_fingerprint(inventories: &[AdapterContextInventory]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     inventories.len().hash(&mut hasher);
-    // The observations carry no `Hash`, but they are `Serialize`, and this is
-    // exactly the state the breakdown reads.
     if let Ok(encoded) = serde_json::to_string(inventories) {
         encoded.hash(&mut hasher);
     }
     hasher.finish()
 }
 
-/// The opaque change token behind the breakdown. Store-derived inputs come
-/// from indexed lookups; live adapter observations contribute a fingerprint of
-/// *this session's* inventories, so a turn on one session never invalidates
-/// another session's digest.
 pub fn context_breakdown_digest(
     db: &Connection,
     session_id: &str,
     inventories: &[AdapterContextInventory],
 ) -> Result<String, BridgeError> {
-    // Same existence check the full breakdown performs, so both surfaces
-    // agree on unknown sessions.
     let _kind: String = db.query_row(
         "SELECT kind FROM sessions WHERE id=?1",
         params![session_id],
@@ -298,9 +261,6 @@ pub fn context_breakdown_digest(
     ))
 }
 
-/// Compute the full breakdown. `inventories` are the live adapter
-/// observations for this session, gathered by the caller while holding the
-/// adapter lock; pass empty when no runtime is running.
 pub fn context_breakdown(
     db: &Connection,
     session_id: &str,
@@ -344,8 +304,6 @@ pub fn context_breakdown(
     segments.extend(compilation_segments(compilation.as_ref()));
     segments.extend(flatten_inventories(inventories));
 
-    // Stable order: by origin rank, then segment class. Truncation after
-    // sorting keeps the cap deterministic.
     segments.sort_by(|left, right| {
         origin_rank(left.origin)
             .cmp(&origin_rank(right.origin))
@@ -377,8 +335,6 @@ pub fn context_breakdown(
     })
 }
 
-/// The cheap half of breakdown polling. Takes the same live observations as
-/// [`context_breakdown`] so both surfaces agree on the token.
 pub fn context_breakdown_digest_result(
     db: &Connection,
     session_id: &str,
@@ -406,8 +362,6 @@ mod tests {
             .unwrap()
     }
 
-    /// One adapter runtime's inventory, shaped the way the adapters record it:
-    /// a startup catalog or a turn-presented snapshot covering every class.
     fn inventory_with(
         adapter_id: &str,
         scope: ContextInventoryScope,
@@ -501,7 +455,6 @@ mod tests {
             breakdown.totals.unavailable_sources >= 7,
             "totals count unavailable sources"
         );
-        // The conversation projection itself is always computable.
         let conversation = breakdown
             .segments
             .iter()
@@ -531,8 +484,6 @@ mod tests {
         core.create_chat(&crate::model::Harness::Codex, None, None).unwrap();
         let session_id = only_session_id(&core);
         let db = core.db.lock().unwrap();
-        // Two adapters so the sort has real ties to break, plus a superseded
-        // turn so the flatten step contributes to the ordering.
         let inventories = [
             inventory_with("codex", ContextInventoryScope::Catalog, 1),
             inventory_with("claude", ContextInventoryScope::TurnPresented, 2),
@@ -546,7 +497,6 @@ mod tests {
             serde_json::to_string(&second).unwrap(),
             "the whole payload is byte-identical on unchanged state"
         );
-        // Origins stay grouped in rank order regardless of insertion order.
         let ranks: Vec<u8> = first.segments.iter().map(|s| origin_rank(s.origin)).collect();
         assert!(ranks.windows(2).all(|pair| pair[0] <= pair[1]));
     }
@@ -557,8 +507,6 @@ mod tests {
         core.create_chat(&crate::model::Harness::Codex, None, None).unwrap();
         let session_id = only_session_id(&core);
         let db = core.db.lock().unwrap();
-        // Fourteen runtimes x five classes floods well past the cap, on top of
-        // the conversation and compilation segments.
         let inventories: Vec<AdapterContextInventory> = (0..14)
             .map(|index| {
                 inventory_with(
@@ -575,9 +523,6 @@ mod tests {
             MAX_CONTEXT_BREAKDOWN_SEGMENTS as usize,
             "candidates past the cap are truncated"
         );
-        // Truncation runs after the sort, so the lowest origin ranks keep
-        // their place: Bridge's own accounting never loses to a flood of
-        // adapter observations.
         assert!(breakdown
             .segments
             .iter()
@@ -591,7 +536,6 @@ mod tests {
             2,
             "both compilation splits survive the cap"
         );
-        // Totals describe what was actually returned, not the pre-cap set.
         assert_eq!(
             breakdown.totals.tokens,
             Some(
@@ -603,17 +547,12 @@ mod tests {
                     .sum()
             )
         );
-        // And truncation is deterministic, not a function of which call ran.
         let again = context_breakdown(&db, &session_id, &inventories).unwrap();
         assert_eq!(breakdown.segments, again.segments);
     }
 
     #[test]
     fn context_breakdown_uses_the_latest_turn_over_earlier_observations() {
-        // `record_runtime_inventory` appends one turn-presented inventory per
-        // turn and never rewrites, so a live session accumulates
-        // [catalog, turn 1, turn 2, ...] under a single adapter id. The
-        // breakdown has to describe the turn that just ran.
         let catalog = inventory_with("codex", ContextInventoryScope::Catalog, 1);
         let first_turn = inventory_with("codex", ContextInventoryScope::TurnPresented, 10);
         let latest_turn = inventory_with("codex", ContextInventoryScope::TurnPresented, 20);
@@ -627,18 +566,14 @@ mod tests {
             Some(20),
             "the newest turn-presented inventory wins, not the first one seen"
         );
-        // Before any turn has run, the startup catalog is all there is.
         assert_eq!(
             tool_schema_tokens(&flatten_inventories(&[catalog.clone()])),
             Some(1)
         );
-        // A catalog re-report never displaces a turn already observed.
         assert_eq!(
             tool_schema_tokens(&flatten_inventories(&[first_turn, latest_turn, catalog])),
             Some(20)
         );
-        // One adapter collapses to one observation per class, not one per
-        // recorded inventory.
         assert_eq!(
             flatten_inventories(&[
                 inventory_with("codex", ContextInventoryScope::Catalog, 1),
@@ -680,8 +615,6 @@ mod tests {
             None,
         )
         .unwrap();
-        // The projector requires the retained entry to follow the compaction
-        // boundary on the branch.
         let retained = store::append_session_entry(
             &db,
             &session_id,
@@ -734,7 +667,6 @@ mod tests {
         let baseline = context_breakdown_digest(&db, &session_id, &[]).unwrap();
         assert_eq!(baseline, context_breakdown_digest(&db, &session_id, &[]).unwrap());
 
-        // Active-branch change moves the digest.
         store::append_session_entry(
             &db,
             &session_id,
@@ -749,7 +681,6 @@ mod tests {
         let after_branch = context_breakdown_digest(&db, &session_id, &[]).unwrap();
         assert_ne!(after_branch, baseline, "active-branch changes move the digest");
 
-        // Prompt compilation recording moves the digest.
         let record = crate::model::PromptCompilationRecord {
             id: 0,
             session_id: session_id.clone(),
@@ -777,7 +708,6 @@ mod tests {
         let after_compilation = context_breakdown_digest(&db, &session_id, &[]).unwrap();
         assert_ne!(after_compilation, after_branch, "compilations move the digest");
 
-        // Prompt-section revisions move the digest.
         db.execute(
             "INSERT INTO prompt_section_revisions(target,section_id,operation,state,content,created_at) VALUES('orchestrator','bridge_role','override','overridden','route only','now')",
             [],
@@ -786,19 +716,14 @@ mod tests {
         let after_revision = context_breakdown_digest(&db, &session_id, &[]).unwrap();
         assert_ne!(after_revision, after_compilation, "config revisions move the digest");
 
-        // Live adapter observations move the digest, and they do it from this
-        // session's own inventories rather than a process-wide counter.
         let before_observation = context_breakdown_digest(&db, &session_id, &[]).unwrap();
         let observed = [inventory_with("claude", ContextInventoryScope::TurnPresented, 2)];
         let after_observation = context_breakdown_digest(&db, &session_id, &observed).unwrap();
         assert_ne!(after_observation, before_observation, "observations move the digest");
-        // Re-reading the same observations is a no-op, so a poll on unchanged
-        // state still short-circuits.
         assert_eq!(
             after_observation,
             context_breakdown_digest(&db, &session_id, &observed).unwrap()
         );
-        // A later turn's observations move it again.
         assert_ne!(
             after_observation,
             context_breakdown_digest(
@@ -809,13 +734,11 @@ mod tests {
             .unwrap(),
             "a new turn's observations are not the previous turn's"
         );
-        // Both surfaces report the same token for the same inputs.
         assert_eq!(
             context_breakdown(&db, &session_id, &observed).unwrap().digest,
             after_observation
         );
 
-        // And the recorded compilation surfaces as labelled segments.
         let breakdown = context_breakdown(&db, &session_id, &[]).unwrap();
         let stable = breakdown
             .segments

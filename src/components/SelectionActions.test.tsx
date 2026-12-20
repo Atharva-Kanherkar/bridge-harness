@@ -52,7 +52,6 @@ const show = (props: Props = { onCite, onAskAside }) => act(async () => root.ren
   <AgentConversation session={session} forestEntries={forestEntries} activeLeafId="e-second" events={[]} onResolve={() => undefined} {...props} />,
 ));
 const row = (id: string) => host.querySelector<HTMLElement>(`[data-entry-id="${id}"]`)!;
-/** The text node that holds `text`. */
 function textNode(text: string): Text {
   const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
   while (walker.nextNode()) if (walker.currentNode.textContent?.includes(text)) return walker.currentNode as Text;
@@ -125,7 +124,6 @@ describe("what a selection offers", () => {
     await select(textNode("Use the event"), 0, row("e-more"), 0);
     await act(async () => button("Cite text").click());
     expect(onCite.mock.calls[0][0].entryId).toBe("e-first");
-    // And the other way: a drag that starts at the very end of the one before.
     const before = textNode("store should we ship");
     const last = textNode("Use the event");
     await select(before, before.data.length, last, last.data.length);
@@ -212,7 +210,6 @@ describe("leaving it", () => {
     expect(press(document.body, "Escape").defaultPrevented).toBe(true);
     expect(bar()).toBeNull();
     expect(onWindow).not.toHaveBeenCalled();
-    // With no bar the key is the window's again.
     expect(press(document.body, "Escape").defaultPrevented).toBe(false);
     expect(onWindow).toHaveBeenCalledOnce();
     window.removeEventListener("keydown", onWindow);
@@ -240,7 +237,6 @@ describe("from the keyboard", () => {
     await selectWords("event ledger");
     press(document.body, "Tab");
     expect(document.activeElement).toBe(button("Cite text"));
-    // The browser drops its selection when a button takes focus.
     window.getSelection()!.removeAllRanges();
     await act(async () => { document.dispatchEvent(new Event("selectionchange")); });
     await settle();

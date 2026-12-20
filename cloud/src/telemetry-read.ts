@@ -29,15 +29,6 @@ import { accessView, inScope, mayReadContent, teamSubtree, telemetryAccess, type
 import { checkSelect, QUERY_BUDGET, QUERY_LIMITS, QueryRefused, VIEWS, type DirectoryPerson, type ViewScope } from "./telemetry-query";
 import { ORG_ID, OWNER_ID, queryInt, readJson, strictObject, strictQuery } from "./validate";
 
-/**
- * `GET /v1/organizations/:org_id/telemetry/...`: what an organization's
- * telemetry store adds up to (#1426). Aggregates only, every list a page.
- *
- * Who may read what is `telemetryAccess` (#1428), applied in each store
- * query. Anyone with no access gets the same 404 an unknown organization gets,
- * before any store is opened.
- */
-
 export const READ_LIMITS = { defaultDays: 30, maxDays: 366, defaultLimit: 50, maxLimit: 200 } as const;
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -48,7 +39,6 @@ const DAY_MS = 86_400_000;
 const dayMs = (day: string) => Date.parse(`${day}T00:00:00.000Z`);
 const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
-/** A real day from 1970 on. Earlier days hold no telemetry, and counting a default range back from year 0000 leaves ISO's 4-digit years. */
 function parseDay(raw: string, name: string): string {
   if (!DAY.test(raw) || raw < "1970-01-01" || !Number.isFinite(dayMs(raw)) || dayOf(dayMs(raw)) !== raw) {
     throw badRequest(`query.${name}: a day as YYYY-MM-DD, 1970-01-01 or later`);
@@ -56,7 +46,6 @@ function parseDay(raw: string, name: string): string {
   return raw;
 }
 
-/** `from` and `to`, inclusive UTC days. By default the 30 days ending today. */
 export function parseRange(query: Map<string, string>, now: number, maxDays: number = READ_LIMITS.maxDays): DayRange {
   const toRaw = query.get("to");
   const fromRaw = query.get("from");
@@ -83,7 +72,6 @@ function toBase64Url(text: string): string {
 }
 
 function fromBase64Url(text: string): string | null {
-  // `atob` also takes '+', '/', '=' and spaces; a cursor this API wrote has none of them.
   if (!/^[A-Za-z0-9_-]*$/.test(text)) return null;
   try {
     const binary = atob(text.replace(/-/g, "+").replace(/_/g, "/"));
@@ -93,12 +81,10 @@ function fromBase64Url(text: string): string | null {
   }
 }
 
-/** An opaque cursor: which list it belongs to and the key of the last row shown. */
 export function encodeCursor(list: string, key: unknown): string {
   return toBase64Url(JSON.stringify({ list, key }));
 }
 
-/** The key inside a cursor from this list, or a 400 for any other text. */
 export function decodeCursor<Key>(raw: string | undefined, list: string, valid: (key: unknown) => key is Key): Key | null {
   if (raw === undefined) return null;
   const text = raw.length <= 2048 ? fromBase64Url(raw) : null;
@@ -119,7 +105,6 @@ const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 const isText = (key: unknown): key is string => typeof key === "string" && key.length <= 512;
 const isPersonKey = (key: unknown): key is string => typeof key === "string" && PERSON_ID.test(key);
-/** A session cursor's key: the sort, the last row's value for it, its person id and session id. */
 const isSessionKey = (key: unknown): key is SessionKey =>
   Array.isArray(key) &&
   key.length === 4 &&
@@ -133,11 +118,9 @@ const isSessionKey = (key: unknown): key is SessionKey =>
 
 const EVENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** A timeline or search cursor's key: the last row's time and event id. */
 const isTimelineKey = (key: unknown): key is TimelineKey =>
   Array.isArray(key) && key.length === 2 && typeof key[0] === "string" && ISO_TIME.test(key[0]) && typeof key[1] === "string" && EVENT_ID.test(key[1]);
 
-/** A path id percent-decoded, as a client's `encodeURIComponent` wrote it; null when it does not decode. */
 function pathId(ctx: Context): string | null {
   try {
     return decodeURIComponent(ctx.params[1] ?? "");
@@ -161,24 +144,19 @@ async function orgStore(ctx: Context) {
   return { access, orgId, store: ctx.env.ORG_TELEMETRY.get(ctx.env.ORG_TELEMETRY.idFromName(orgId)) };
 }
 
-/** The level each kind's text needs (#1424): prompts at Prompts, replies and tool output at Transcripts. */
 const TEXT_LEVEL: Partial<Record<EventKind, TelemetryLevel>> = { prompt: 3, reply: 4, "tool.io": 4 };
 
-/** The kinds whose text `level` shows; none below Prompts. */
 export const textKindsAt = (level: TelemetryLevel): EventKind[] =>
   Object.entries(TEXT_LEVEL).flatMap(([kind, needs]) => (needs <= level ? [kind as EventKind] : []));
 
-/** Whether the caller may read `personId`'s text at all at the organization's current level. */
 const readsText = (access: TelemetryAccess, personId: string) => access.level >= 3 && mayReadContent(access, personId);
 
-/** A session row, without whether it holds text when that is not the caller's to know. */
 function sessionFor(access: TelemetryAccess, session: SessionView) {
   if (readsText(access, session.person_id)) return session;
   const { has_text: _hidden, ...rest } = session;
   return rest;
 }
 
-/** The kinds a timeline shows at `level`; text kinds only to a caller who may read them. */
 function timelineKinds(level: TelemetryLevel, content: boolean): EventKind[] {
   const kinds: EventKind[] = ["session.started", "session.ended", "turn.usage"];
   if (level >= 2) kinds.push("tool.completed", "approval.decided", "pr.linked", "turn.failed", "rule.delivered");
@@ -188,7 +166,6 @@ function timelineKinds(level: TelemetryLevel, content: boolean): EventKind[] {
   return kinds;
 }
 
-/** A timeline row as the caller may see it: Activity details only from level 2, `has_text` only on text kinds. */
 function eventFor(level: TelemetryLevel, event: TimelineEvent) {
   const { tool, approval, pr, failure, rules, has_text: hasText, ...rest } = event;
   return {
@@ -198,7 +175,6 @@ function eventFor(level: TelemetryLevel, event: TimelineEvent) {
   };
 }
 
-/** An audit row for a read of agent text (#1424 rule 7), written before anything is returned. */
 async function auditRead(
   ctx: Context,
   orgId: string,
@@ -216,14 +192,12 @@ async function auditRead(
 
 const NO_STORE = { "cache-control": "no-store" };
 
-/** `GET .../telemetry/access`: what the caller may read here, for the console's nav. */
 export async function telemetryAccessHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const { access } = await orgStore(ctx);
   return json(200, accessView(access));
 }
 
-/** Names and emails for a page of people, read from the directory in chunks D1 accepts. */
 export async function peopleNames(db: D1Database, ids: string[]) {
   const names = new Map<string, { name: string | null; email: string | null }>();
   for (let start = 0; start < ids.length; start += 50) {
@@ -237,10 +211,6 @@ export async function peopleNames(db: D1Database, ids: string[]) {
   return names;
 }
 
-/**
- * `peopleNames` with the organization's service rows named too: a key's
- * identity, as the People list shows it, where a person would show a name.
- */
 export async function namedRows(db: D1Database, orgId: string, ids: string[]) {
   const names = await peopleNames(db, ids);
   for (const [id, name] of await serviceNames(db, orgId, ids)) names.set(id, { name, email: null });
@@ -278,7 +248,6 @@ export async function isOrgMember(db: D1Database, orgId: string, personId: strin
 const HARNESS = /^[A-Za-z0-9._-]{1,64}$/;
 const ZONE = /^[A-Za-z0-9_+\-/]{1,64}$/;
 
-/** An IANA zone name the runtime knows, else a 400. */
 function parseZone(raw: string | undefined): string {
   if (raw === undefined) return "UTC";
   let known = ZONE.test(raw);
@@ -295,7 +264,6 @@ function parseZone(raw: string | undefined): string {
 
 const within = (list: string[] | null, allowed: string[]) => (list === null ? allowed : list.filter((id) => allowed.includes(id)));
 
-/** The organization's live teams (not soft-deleted). */
 async function liveTeamIds(db: D1Database, orgId: string): Promise<string[]> {
   const { results } = await db
     .prepare("SELECT id FROM owners WHERE org_id = ?1 AND kind = 'team' AND deleted_at IS NULL ORDER BY id")
@@ -304,7 +272,6 @@ async function liveTeamIds(db: D1Database, orgId: string): Promise<string[]> {
   return results.map((row) => row.id);
 }
 
-/** The organization's active managed members among `people`, and whether each has a device that still syncs. */
 export async function managedPeople(db: D1Database, orgId: string, people: string[] | null) {
   const allowed = people === null ? null : JSON.stringify(people);
   const { results } = await db
@@ -322,11 +289,6 @@ export async function managedPeople(db: D1Database, orgId: string, people: strin
   return results;
 }
 
-/**
- * `GET .../telemetry/overview`: the Overview screen's numbers (#1429). Org
- * admins and team admins see names, within their scope; a member with team or
- * org totals sees the figures with nobody named.
- */
 export async function telemetryOverviewHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["from", "to", "team", "harness", "tz"]);
   const range = parseRange(query, ctx.now);
@@ -376,7 +338,6 @@ export async function telemetryOverviewHandler(ctx: Context): Promise<Response> 
       signed_in: managed.filter((row) => row.signed_in === 1).length,
       reporting: managed.filter((row) => recent.has(row.id)).length,
       never_reported: managed.filter((row) => !ever.has(row.id)).length,
-      // What ingest keys could not attribute to anyone: the organization's figure, for whoever manages the keys.
       unmatched_events: access.scope === "org" ? await unmatchedEvents(db, orgId) : null,
       people: managed.map((row) => ({
         person_id: row.id,
@@ -390,7 +351,6 @@ export async function telemetryOverviewHandler(ctx: Context): Promise<Response> 
   return json(200, { ...range, tz, level: access.level, ...shown, coverage, names: named });
 }
 
-/** Names for everyone and every team a board mentions. */
 async function namesFor(db: D1Database, orgId: string, board: Board, more: string[]) {
   const personIds = new Set(more);
   const teamIds = new Set<string>();
@@ -405,7 +365,6 @@ async function namesFor(db: D1Database, orgId: string, board: Board, more: strin
   return { people: Object.fromEntries(people), teams: Object.fromEntries(teams) };
 }
 
-/** What decides a person's status on the People list (#1430), read over the 14 days up to `to`. */
 export const PERSON_STATUSES = ["active", "quiet", "not_reporting", "never_reported"] as const;
 export type PersonStatus = (typeof PERSON_STATUSES)[number];
 
@@ -419,7 +378,6 @@ const PERSON_SORTS = ["active_days", "name", "status", "sessions", "top_model"] 
 const HARNESS_SORTS = ["tokens", "billed", "api_equivalent", "peak_7d", "five_hour_hits"] as const;
 type HarnessSort = (typeof HARNESS_SORTS)[number];
 
-/** `active_days`, `name`, ..., or `<figure>:<harness>`; an empty harness is work that named none. */
 function parseSort(raw: string | undefined): string {
   if (raw === undefined) return "active_days";
   if ((PERSON_SORTS as readonly string[]).includes(raw)) return raw;
@@ -459,7 +417,6 @@ const STATUS_RANK: Record<PersonStatus, number> = { active: 3, quiet: 2, not_rep
 
 const personSortLabel = (row: ListedPerson) => (row.name || row.email || row.person_id).toLowerCase();
 
-/** A row's value for a sort; null sorts last whichever the direction. */
 function sortValue(row: ListedPerson, sort: string): number | string | null {
   switch (sort) {
     case "active_days":
@@ -499,7 +456,6 @@ function sortPeople(rows: ListedPerson[], sort: string, dir: "asc" | "desc"): Li
   });
 }
 
-/** Names, emails, whether a device still syncs, and direct teams, for `ids`: two queries whatever the count. */
 async function directoryOf(db: D1Database, orgId: string, ids: string[]) {
   const list = JSON.stringify(ids);
   const [persons, teams] = await Promise.all([
@@ -528,11 +484,6 @@ async function directoryOf(db: D1Database, orgId: string, ids: string[]) {
   return out;
 }
 
-/**
- * `GET .../telemetry/people`: the People list (#1430). Everyone in scope
- * with usage in the range, and every managed person in scope, so someone who
- * never reported is listed. Sorted and paged here; the store adds up.
- */
 export async function telemetryPeopleHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["from", "to", "limit", "cursor", "team", "sort", "dir"]);
   const range = parseRange(query, ctx.now);
@@ -573,7 +524,6 @@ export async function telemetryPeopleHandler(ctx: Context): Promise<Response> {
       teams,
       signed_in: entry?.signed_in ?? false,
       managed: managedIds.has(row.person_id),
-      // An ingest key's identity (Team Dashboard 18): never a managed person.
       service: isServiceId(row.person_id),
       status: statusOf(row),
     };
@@ -630,7 +580,6 @@ export async function telemetryPersonHandler(ctx: Context): Promise<Response> {
 
 const REPO = /^[A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100}$/;
 
-/** The person's name, email and teams on each row; a team admin sees only teams in their scope. */
 async function withPeople<Row extends { person_id: string }>(db: D1Database, orgId: string, access: TelemetryAccess, rows: Row[]) {
   const directory = await directoryOf(db, orgId, [...new Set(rows.map((row) => row.person_id))]);
   const allowed = typeof access.scope === "object" ? new Set(access.scope.teams) : null;
@@ -646,11 +595,6 @@ async function withPeople<Row extends { person_id: string }>(db: D1Database, org
   });
 }
 
-/**
- * `GET .../telemetry/sessions`: the sessions explorer (#1432). Filters on
- * person, team, harness, repository and text; sorted newest, by cost or by
- * duration, largest first, with a cursor bound to the sort.
- */
 export async function telemetrySessionsHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["from", "to", "limit", "cursor", "person_id", "called_model", "team", "harness", "repo", "text", "sort"]);
   const range = parseRange(query, ctx.now);
@@ -682,7 +626,6 @@ export async function telemetrySessionsHandler(ctx: Context): Promise<Response> 
     if (!subtree || (typeof access.scope === "object" && !access.scope.teams.includes(teamId))) throw notFound();
     people = within(people, subtree.people);
   }
-  // Text only of people whose text the caller may read, and none below Prompts.
   const readable = access.level < 3 ? [] : access.content ? access.people : [access.selfId];
   const page = answered(
     await store.sessions(
@@ -702,7 +645,6 @@ export async function telemetrySessionsHandler(ctx: Context): Promise<Response> 
   });
 }
 
-/** The session at the path, in the caller's scope; a 404 otherwise. */
 async function sessionAt(ctx: Context, personId: string | null) {
   const sessionId = pathId(ctx);
   const opened = await orgStore(ctx);
@@ -727,14 +669,6 @@ export async function telemetrySessionHandler(ctx: Context): Promise<Response> {
 
 export const TIMELINE_LIMITS = { defaultLimit: 500, maxLimit: 1000 } as const;
 
-/**
- * `GET .../telemetry/sessions/:session_id/events`: one session's timeline
- * (#1432), in time order and paged. What it holds follows the organization's
- * level now: turns and usage at Usage; tools, approvals and pull requests
- * from Activity; prompts from Prompts and replies and tool output at
- * Transcripts, only for a caller who may read that person's content. Never
- * text: `sessions/:session_id/text` returns it, audited.
- */
 export async function telemetrySessionEventsHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["person_id", "cursor", "limit"]);
   const personId = personQuery(query);
@@ -754,12 +688,6 @@ export async function telemetrySessionEventsHandler(ctx: Context): Promise<Respo
   });
 }
 
-/**
- * `GET .../telemetry/sessions/:session_id/text?event_id=`: one event's text
- * (#1432). A 404 unless the caller may read that person's content and the
- * organization's level allows that kind now. Each answer is one
- * `telemetry.content_viewed` row, written before the text leaves.
- */
 export async function telemetrySessionTextHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["event_id", "person_id"]);
   const eventId = query.get("event_id");
@@ -783,16 +711,10 @@ const WORD = /[\p{L}\p{N}]/u;
 const CONTROL = /\p{Cc}/gu;
 export const SEARCH_LIMITS = { maxQuery: 200, maxTerms: 16 } as const;
 
-/**
- * The caller's words as an FTS5 query: each one quoted, so FTS5 syntax
- * (`"`, `*`, `NEAR`, `OR`, `col:`) is only ever a word to find. Every word
- * must appear.
- */
 export function ftsQuery(raw: string | undefined): string {
   if (raw === undefined || raw.length === 0 || raw.length > SEARCH_LIMITS.maxQuery) {
     throw badRequest(`query.q: 1 to ${SEARCH_LIMITS.maxQuery} characters`);
   }
-  // SQLite reads a query only up to a NUL, which would leave a quote open: control characters only separate words.
   const terms = raw
     .replace(CONTROL, " ")
     .split(/\s+/)
@@ -802,7 +724,6 @@ export function ftsQuery(raw: string | undefined): string {
   return terms.map((term) => `"${term.replaceAll('"', '""')}"`).join(" ");
 }
 
-/** A snippet as text and matched pieces, so nothing in it is ever read as markup. */
 export function snippetParts(snippet: string): { text: string; match: boolean }[] {
   const parts: { text: string; match: boolean }[] = [];
   const push = (text: string, match: boolean) => {
@@ -824,12 +745,6 @@ export function snippetParts(snippet: string): { text: string; match: boolean }[
   return parts;
 }
 
-/**
- * `GET .../telemetry/search?q=`: prompts that match, newest first (#1432).
- * Only at Prompts and above, and only of people whose content the caller may
- * read. Each query, every page included, is one
- * `telemetry.content_searched` row with the words and how many matched.
- */
 export async function telemetrySearchHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["q", "from", "to", "limit", "cursor"]);
   const range = parseRange(query, ctx.now);
@@ -892,13 +807,6 @@ export async function telemetryRepositoriesHandler(ctx: Context): Promise<Respon
   });
 }
 
-// ------------------------------------------------- outcomes (Team Dashboard 17)
-
-/**
- * What the agent work turned into: the pull requests the caller's people first linked in the range, merged,
- * closed and open, with time to merge, cost per merged PR (billed and API-equivalent apart) and review findings.
- * Pull requests are linked at Activity, so below it the answer says so instead of showing zeros.
- */
 export async function outcomesHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["from", "to"]);
   const range = parseRange(query, ctx.now);
@@ -913,16 +821,12 @@ export async function outcomesHandler(ctx: Context): Promise<Response> {
     level: access.level,
     ...range,
     totals: counts.totals,
-    // A team deleted since its people linked the PR keeps its row, unnamed.
     by_team: teams.map(({ key, ...figures }) => ({ team_id: key, name: names.get(key) ?? null, ...figures })),
     by_repo: counts.by_repo.map(({ key, ...figures }) => ({ repo: key, ...figures })),
     by_harness: counts.by_harness.map(({ key, ...figures }) => ({ harness: key, ...figures })),
   });
 }
 
-// ------------------------------------------------- team rollups (#1433)
-
-/** `recorded` (the default) or `current`. */
 function parseAttribution(raw: string | undefined): Attribution {
   if (raw === undefined) return "recorded";
   if ((ATTRIBUTIONS as readonly string[]).includes(raw)) return raw as Attribution;
@@ -931,11 +835,9 @@ function parseAttribution(raw: string | undefined): Attribution {
 
 const isOffset = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
-/** A team list cursor: its attribution and how many rows came before. */
 const isTeamCursor = (key: unknown): key is [Attribution, number] =>
   Array.isArray(key) && key.length === 2 && (ATTRIBUTIONS as readonly unknown[]).includes(key[0]) && isOffset(key[1]);
 
-/** A members cursor: the team, its attribution and how many rows came before. */
 const isMembersCursor = (key: unknown): key is [string, Attribution, number] =>
   Array.isArray(key) &&
   key.length === 3 &&
@@ -944,10 +846,6 @@ const isMembersCursor = (key: unknown): key is [string, Attribution, number] =>
   (ATTRIBUTIONS as readonly unknown[]).includes(key[1]) &&
   isOffset(key[2]);
 
-/**
- * The organization's telemetry for a caller who runs it: org owners and
- * admins, and team admins. Anyone else gets the same 404 as no access.
- */
 export async function runnerStore(ctx: Context) {
   const opened = await orgStore(ctx);
   if (opened.access.scope !== "org" && typeof opened.access.scope !== "object") throw notFound();
@@ -957,11 +855,9 @@ export async function runnerStore(ctx: Context) {
 export interface LiveTeam {
   id: string;
   name: string;
-  /** The team it sits in, when that is a live team. */
   parent_id: string | null;
 }
 
-/** The organization's live teams, each with its parent team. */
 export async function liveTeams(db: D1Database, orgId: string): Promise<LiveTeam[]> {
   const { results } = await db
     .prepare(
@@ -975,7 +871,6 @@ export async function liveTeams(db: D1Database, orgId: string): Promise<LiveTeam
   return results;
 }
 
-/** Each live team's direct members who are still members of the organization. */
 export async function directMembers(db: D1Database, orgId: string): Promise<Map<string, string[]>> {
   const { results } = await db
     .prepare(
@@ -993,7 +888,6 @@ export async function directMembers(db: D1Database, orgId: string): Promise<Map<
   return out;
 }
 
-/** Today's people in a team and every team inside it, each once. */
 export function subtreePeople(teamId: string, teams: LiveTeam[], members: Map<string, string[]>): string[] {
   const people = new Set<string>();
   const seen = new Set<string>();
@@ -1009,7 +903,6 @@ export function subtreePeople(teamId: string, teams: LiveTeam[], members: Map<st
 
 const teamOrder = (a: LiveTeam, b: LiveTeam) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id.localeCompare(b.id);
 
-/** Teams in tree order: each top-level team by name, followed by the teams inside it. A team whose parent is not shown is top-level. */
 export function treeOrder<Team extends LiveTeam>(teams: Team[]): Team[] {
   const shown = new Set(teams.map((team) => team.id));
   const out: Team[] = [];
@@ -1026,10 +919,8 @@ export function treeOrder<Team extends LiveTeam>(teams: Team[]): Team[] {
 
 const dayOfNow = (ctx: Context) => dayOf(ctx.now);
 
-/** How a named row sorts: its name, else email, else id, without case. */
 const nameKey = (row: { name: string | null; email: string | null; person_id: string }) => (row.name || row.email || row.person_id).toLowerCase();
 
-/** What a teams read needs from the directory and the store, for `teams` in that order. */
 async function teamRows(
   ctx: Context,
   opened: Awaited<ReturnType<typeof runnerStore>>,
@@ -1047,7 +938,6 @@ async function teamRows(
   const asked = organization ? [...managed] : asks.flatMap((ask) => ask.people.filter((id) => managed.has(id)));
   const result = answered(await store.teamUsage(orgId, range, { attribution, teams: asks, organization, reporting: asked }));
   const reporting = new Set(result.reporting);
-  // Seats are an org admin's ledger (#1431); a team admin never sees them.
   const seats = access.scope === "org" ? answered(await store.seatCost(orgId, range, dayOfNow(ctx))) : null;
   const seatOf = new Map<string, number>();
   for (const row of seats?.by_person ?? []) seatOf.set(row.person_id, (seatOf.get(row.person_id) ?? 0) + row.microusd);
@@ -1075,11 +965,6 @@ async function teamRows(
   return { rows, organization: org };
 }
 
-/**
- * `GET .../telemetry/team-usage`: the teams table (#1433). Every live team in
- * the caller's scope in tree order, a page at a time, under the attribution
- * asked for. Org admins also get the organization once.
- */
 export async function telemetryTeamUsageHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["from", "to", "attribution", "limit", "cursor"]);
   const range = parseRange(query, ctx.now);
@@ -1107,12 +992,6 @@ export async function telemetryTeamUsageHandler(ctx: Context): Promise<Response>
   });
 }
 
-/**
- * `GET .../telemetry/team-usage/:team_id`: one team's page (#1433). Its row,
- * its child teams' rows, its trend and top repositories, and a page of the
- * people it counts and today's members. People the caller may not name are
- * counted in `unlisted`, never listed.
- */
 export async function telemetryTeamUsageDetailHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["from", "to", "attribution", "limit", "cursor"]);
   const range = parseRange(query, ctx.now);
@@ -1170,8 +1049,6 @@ export async function telemetryTeamUsageDetailHandler(ctx: Context): Promise<Res
   });
 }
 
-// ------------------------------------------------- repository rollups (#1433)
-
 export const REPOSITORY_SORTS = ["tokens", "sessions", "people", "billed", "api_equivalent", "name"] as const;
 type RepositorySort = (typeof REPOSITORY_SORTS)[number];
 
@@ -1183,7 +1060,6 @@ const isRepositoryPeopleCursor = (key: unknown): key is [string, number] =>
 
 const DOT_SEGMENT = /^\.{1,2}$/;
 
-/** `owner/name` as ingest stores it, lowercase; null for anything else, a path above all. */
 function repositoryName(owner: string | null, name: string | null): string | null {
   if (owner === null || name === null || DOT_SEGMENT.test(owner) || DOT_SEGMENT.test(name)) return null;
   const repo = `${owner}/${name}`.toLowerCase();
@@ -1199,7 +1075,6 @@ function repositoryValue(row: RepositoryRow, sort: RepositorySort): number | nul
   return null;
 }
 
-/** Largest first with null last, or by name; ties by name. */
 function sortRepositories(rows: RepositoryRow[], sort: RepositorySort): RepositoryRow[] {
   return rows.toSorted((a, b) => {
     if (sort !== "name") {
@@ -1215,7 +1090,6 @@ function sortRepositories(rows: RepositoryRow[], sort: RepositorySort): Reposito
   });
 }
 
-/** A path id percent-decoded; null when it is missing or does not decode. */
 function decodedSegment(raw: string | undefined): string | null {
   try {
     return raw === undefined ? null : decodeURIComponent(raw);
@@ -1224,14 +1098,8 @@ function decodedSegment(raw: string | undefined): string | null {
   }
 }
 
-/** Path ids two and three, percent-decoded. */
 const pathPair = (ctx: Context): [string | null, string | null] => [decodedSegment(ctx.params[1]), decodedSegment(ctx.params[2])];
 
-/**
- * `GET .../telemetry/repository-usage`: the repositories table (#1433). One
- * row per repository the caller's people worked in during the range, sorted
- * and paged here. Tool and pull request figures only from Activity.
- */
 export async function telemetryRepositoryUsageHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["from", "to", "sort", "limit", "cursor"]);
   const range = parseRange(query, ctx.now);
@@ -1255,11 +1123,6 @@ export async function telemetryRepositoryUsageHandler(ctx: Context): Promise<Res
   });
 }
 
-/**
- * `GET .../telemetry/repository-usage/:owner/:name`: one repository's page
- * (#1433). Its row, harnesses and trend over the caller's people, and a page
- * of those people. Nothing in the range is a row of zeros, not a 404.
- */
 export async function telemetryRepositoryDetailHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["from", "to", "limit", "cursor"]);
   const range = parseRange(query, ctx.now);
@@ -1303,11 +1166,8 @@ export async function telemetryRepositoryDetailHandler(ctx: Context): Promise<Re
   });
 }
 
-// --------------------------------------------------------------- SQL (#1438)
-
 const MAX_QUERY_BODY_BYTES = 16 * 1024;
 
-/** The caller's people with their names and today's teams, for `v_people`. Teams outside the caller's view are left out. */
 async function directoryFor(db: D1Database, orgId: string, access: TelemetryAccess): Promise<DirectoryPerson[]> {
   const allowed = access.people === null ? null : JSON.stringify(access.people);
   const { results } = await db
@@ -1341,12 +1201,6 @@ async function directoryFor(db: D1Database, orgId: string, access: TelemetryAcce
 
 const TIMED_OUT = Symbol("timed out");
 
-/**
- * `POST .../telemetry/query` `{ query }`: one read-only SELECT over the
- * caller's views (#1438). The views hold what #1428 lets the caller read and
- * no text. A query that runs past its budget answers 422 `query_timeout` and
- * no rows; one the checks refuse or SQLite cannot run answers 400 with why.
- */
 export async function telemetryQueryHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const body = strictObject(await readJson(ctx.request, MAX_QUERY_BODY_BYTES), ["query"], "body");

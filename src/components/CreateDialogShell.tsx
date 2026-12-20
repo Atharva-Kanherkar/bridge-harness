@@ -6,35 +6,16 @@ import { cn } from "@/lib/utils";
 import { MOTION_DURATION, useMotionTransition } from "../motion";
 import { Button } from "@/components/ui/button";
 
-/**
- * The chrome the two create dialogs share: scrim, floating panel, and a header
- * carrying an icon, a title, a one-line subtitle, and a close button.
- *
- * The shell traps Tab and restores focus when dismissed. Each caller chooses
- * its initial field or action; busy dialogs keep Escape and scrim dismissal
- * disabled until their operation finishes.
- *
- * The shell also owns the open/closed *boundary*. It used to be each dialog's
- * job — `if (!open) return null` — which meant every dialog animated in and then
- * vanished on the same render it closed, because React had already unmounted the
- * tree before any exit could play. Holding the boundary in one place gives every
- * dialog built on the shell an exit for free.
- */
 export type CreateDialogShellProps = {
-  /** Whether the dialog is showing. The shell keeps the tree mounted while it
-   *  animates out, so callers must pass this instead of returning `null`. */
   open: boolean;
-  /** Id of the heading, wired to the dialog's `aria-labelledby`. */
   titleId: string;
   icon: ReactNode;
   title: string;
   subtitle: string;
-  /** Extra classes for the subtitle, e.g. `truncate` for a workspace name. */
   subtitleClassName?: string;
   closeLabel: string;
   closeDisabled?: boolean;
   onClose: () => void;
-  /** When true, a click on the scrim or an Escape inside it closes the dialog. */
   dismissOnScrim?: boolean;
   children: ReactNode;
 };
@@ -70,13 +51,7 @@ function DialogSurface({
     return () => { if (returnFocus.current?.isConnected) returnFocus.current.focus(); };
   }, []);
   const transition = useMotionTransition(MOTION_DURATION.overlay);
-  // Once the exit starts the dialog is already logically gone: drop it from the
-  // accessibility tree and from hit-testing, so a stray click or focus event in
-  // the ~260ms the fade takes cannot act on a dialog the user just closed.
   const [isPresent, safeToRemove] = usePresence();
-  // Consuming `usePresence` makes this component responsible for signalling its
-  // own completion; AnimatePresence still holds the tree until the exit
-  // animations below have finished before honoring it.
   useEffect(() => {
     if (!isPresent) safeToRemove();
   }, [isPresent, safeToRemove]);
@@ -106,8 +81,6 @@ function DialogSurface({
       exit={{ opacity: 0 }}
       transition={transition}
     >
-      {/* The panel travels a little further than the scrim fades, so the
-          dialog reads as leaving rather than merely dimming. */}
       <motion.div
         className="u-glass-popover flex max-h-[84dvh] w-full max-w-lg flex-col overflow-hidden rounded-float"
         initial={{ opacity: 0, y: 10, scale: 0.985 }}

@@ -1,14 +1,3 @@
-//! JSON-RPC 2.0 envelope: requests, responses, notifications, request IDs,
-//! and cancellation.
-//!
-//! The types here enforce the JSON-RPC 2.0 spec at the type level:
-//! `jsonrpc` only ever holds the literal `"2.0"`, `params` is structured
-//! (object or array) whenever present, numeric ids are constrained to
-//! JavaScript-safe integers so they echo verbatim across every client, a
-//! response is *either* a success or a failure (never both, never neither —
-//! and a `null` result is a valid success), and response ids admit `null`
-//! for the parse-error case where the request id could not be recovered.
-
 use schemars::gen::SchemaGenerator;
 use schemars::schema::Schema;
 use schemars::JsonSchema;
@@ -20,17 +9,10 @@ use crate::error::ErrorCode;
 
 pub const JSONRPC_VERSION: &str = "2.0";
 
-/// Cancellation is a notification, LSP-style: best-effort, and the cancelled
-/// request still receives a response (its result, or `ErrorCode::Cancelled`).
 pub const CANCEL_METHOD: &str = "$/cancel";
 
-/// The largest integer JavaScript can represent exactly
-/// (`Number.MAX_SAFE_INTEGER`). Numeric request ids beyond this range would
-/// silently change value in a browser client, so the wire rejects them.
 pub const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
-/// The literal `"2.0"`. Deserialization rejects anything else, so a decoded
-/// envelope is always a JSON-RPC 2.0 envelope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct JsonRpcVersion;
 
@@ -66,9 +48,6 @@ impl JsonSchema for JsonRpcVersion {
     }
 }
 
-/// A request identifier. Clients choose; servers echo it back verbatim.
-/// Numeric ids are limited to JavaScript-safe integers (|id| ≤ 2^53 − 1) so
-/// "verbatim" holds for every client.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(untagged)]
 pub enum RequestId {
@@ -130,9 +109,6 @@ impl JsonSchema for RequestId {
     }
 }
 
-/// The id on a response: the request's id, or `null` when the request id
-/// could not be recovered (parse errors, invalid requests) as JSON-RPC
-/// requires.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum ResponseId {
@@ -146,8 +122,6 @@ impl From<RequestId> for ResponseId {
     }
 }
 
-/// Structured parameters: JSON-RPC allows only an object or an array when
-/// `params` is present.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct Params(Value);
@@ -169,7 +143,6 @@ impl Params {
     }
 }
 
-/// The rejected value, so callers can report what they were handed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InvalidParams(pub Value);
 
@@ -208,16 +181,10 @@ impl JsonSchema for Params {
     }
 }
 
-/// The `params` property schema: a plain reference to [`Params`]. Without
-/// this override, `Option<Params>` would publish `Params | null`, but the
-/// wire rejects a literal `null` — the key must be omitted instead.
 fn params_field_schema(generator: &mut SchemaGenerator) -> Schema {
     generator.subschema_for::<Params>()
 }
 
-/// Strict `params` field decoding: a present key must hold an object or an
-/// array — a literal `null` is rejected rather than treated as omitted, so
-/// the Rust behavior matches the published schema exactly.
 fn deserialize_params<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Params>, D::Error> {
@@ -235,7 +202,6 @@ fn deserialize_params<'de, D: Deserializer<'de>>(
 pub struct RpcRequest {
     pub jsonrpc: JsonRpcVersion,
     pub id: RequestId,
-    /// A method from the registry, `protocol/handshake`, or `$/cancel`.
     pub method: String,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_params")]
     #[schemars(schema_with = "params_field_schema")]
@@ -252,10 +218,6 @@ pub struct RpcNotification {
     pub params: Option<Params>,
 }
 
-/// A response is exactly one of success or failure. `deny_unknown_fields` on
-/// the variants makes a payload carrying both `result` and `error` (or
-/// neither) undecodable, and a `null` result is a decodable success because
-/// variant selection keys on the *presence* of `result`, not its value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum RpcResponse {
@@ -268,8 +230,6 @@ pub enum RpcResponse {
 pub struct RpcSuccess {
     pub jsonrpc: JsonRpcVersion,
     pub id: ResponseId,
-    /// Present even when `null` — commands returning nothing succeed with
-    /// `"result": null`.
     pub result: Value,
 }
 
@@ -284,18 +244,15 @@ pub struct RpcFailure {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RpcError {
-    /// A stable code from the [`crate::error::ErrorCode`] registry.
     pub code: i64,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
 }
 
-/// Parameters of the `$/cancel` notification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CancelParams {
-    /// The id of the in-flight request to cancel.
     pub id: RequestId,
 }
 
@@ -325,7 +282,6 @@ impl RpcResponse {
         RpcResponse::Failure(RpcFailure { jsonrpc: JsonRpcVersion, id: id.into(), error })
     }
 
-    /// The response to a payload whose request id could not be recovered.
     pub fn parse_error(message: impl Into<String>) -> Self {
         Self::error(ResponseId::Null, RpcError::new(ErrorCode::ParseError, message))
     }
@@ -392,8 +348,6 @@ mod tests {
             serde_json::from_value::<RequestId>(json!(-MAX_SAFE_INTEGER)).unwrap(),
             RequestId::Number(-MAX_SAFE_INTEGER)
         );
-        // 2^53 parses as 2^53 - 1 wherever JavaScript touches it; a client
-        // echoing it back would correlate the response with the wrong request.
         for unsafe_id in [json!(MAX_SAFE_INTEGER + 1), json!(-(MAX_SAFE_INTEGER + 1))] {
             let error = serde_json::from_value::<RequestId>(unsafe_id).unwrap_err();
             assert!(error.to_string().contains("safe integer"), "{error}");

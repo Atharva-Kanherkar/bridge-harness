@@ -9,10 +9,6 @@ import { BridgeSidebar, type BridgeSidebarProps, type SidebarSelection } from ".
 import { CHAT_VIEW_KEY } from "./sidebarChats";
 import { PROJECT_TREE_DRAG } from "./SidebarProjectTree";
 
-// The Project grouping as a tree: what it draws, and what it asks the host to
-// keep when someone folds, drags, presses a key or picks from a row's menu.
-// Core's rules are tested in `project_layout.rs` and `projectLayoutRules.ts`.
-
 const HOUR = 3_600_000;
 const chat = (id: string, title: string, workspaceId: string | null, hoursAgo = 1): Session => ({
   id, workspaceId, harness: "codex", label: id, title, model: null, status: "idle",
@@ -33,7 +29,6 @@ const workspaces = [
   workspace("api-main", "API checkout", "api", "/code/api", "main"),
   workspace("notes", "notes", null, "/code/notes", null),
 ];
-// Work › Apps › web-app; Personal › notes; api never arranged.
 const LAYOUT: ProjectLayout = {
   groups: [
     { id: "work", name: "Work", parentId: null, position: 0, collapsed: false, color: null },
@@ -103,8 +98,6 @@ const nameField = () => document.querySelector<HTMLInputElement>('[role="dialog"
 
 const transfer = () => ({ setData: vi.fn(), effectAllowed: "none", dropEffect: "none", types: [PROJECT_TREE_DRAG] });
 let dataTransfer = transfer();
-/** jsdom lays nothing out, so every row is zero high: `clientY` -1 lands
- *  before a row, 1 after it, and 0 in a group row's middle. */
 function fire(type: string, target: Element, clientY = 0) {
   const event = new Event(type, { bubbles: true, cancelable: true });
   Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
@@ -175,7 +168,6 @@ describe("the project tree", () => {
     expect(item("workspace:web-feature").textContent).toBe("Login form");
     expect(item("workspace:web-feature").dataset.tip).toBe("Hide Login form\nfeat/login");
     expect(item("workspace:web-feature").getAttribute("aria-description")).toBe("Branch feat/login");
-    // The count and the row's buttons sit apart, drawn on hover and focus only.
     const extras = rowOf("workspace:web-feature").querySelector("[data-tree-row-extras]")!;
     expect(extras.textContent).toBe("1");
     expect(extras.querySelector('button[aria-label="New chat in Login form"]')).not.toBeNull();
@@ -201,7 +193,6 @@ describe("the project tree", () => {
     expect(item("workspace:spike").hasAttribute("aria-expanded")).toBe(false);
     click(container.querySelector('button[aria-label="New chat in Spike"]')!);
     expect(onNewChatInProject).toHaveBeenCalledWith("spike");
-    // A project's New chat starts in its main checkout.
     click(container.querySelector('button[aria-label="New chat in web-app"]')!);
     expect(onNewChatInProject).toHaveBeenLastCalledWith("web-main");
   });
@@ -214,12 +205,10 @@ describe("the project tree", () => {
     mount({ onSetProjectCollapsed, projectLayout: { ...LAYOUT, groups: LAYOUT.groups.map(group => group.id === "work" ? { ...group, collapsed: true } : group) } });
     expect(item("group:work").getAttribute("aria-expanded")).toBe("false");
     expect(item("group:apps")).toBeNull();
-    // A folded row holding the open chat is filled so the chat can be found.
     mount({ onSetProjectCollapsed, selection: { kind: "session", sessionId: "c-login" }, projectLayout: { ...LAYOUT, groups: LAYOUT.groups.map(group => group.id === "work" ? { ...group, collapsed: true } : group) } });
     expect(rowOf("group:work").className).toContain("bg-accent font-medium");
     expect(rowOf("group:work").dataset.active).toBe("ancestor");
     expect(item("group:work").getAttribute("aria-current")).toBeNull();
-    // Unfolded, the chat row is the one highlight: no pill behind its folders.
     mount({ selection: { kind: "session", sessionId: "c-login" } });
     expect(rowOf("group:work").className).not.toContain("bg-accent font-medium");
     expect(rowOf("project:web-app").className).not.toContain("bg-accent font-medium");
@@ -354,7 +343,6 @@ describe("keys", () => {
     expect(document.activeElement).toBe(item("__no_project__"));
     press(document.activeElement!, "Home");
     expect(document.activeElement).toBe(item("group:work"));
-    // Enter opens a chat: its row is a native button.
     expect(item("chat:c-login").tagName).toBe("BUTTON");
   });
 
@@ -377,7 +365,6 @@ describe("keys", () => {
 });
 
 describe("focus after a keyboard move", () => {
-  // The host answers a move with the layout it makes, as the store does.
   const moved: ProjectLayout = { ...LAYOUT, groups: LAYOUT.groups.map(group => (group.parentId ? group : { ...group, position: group.id === "work" ? 1 : 0 })) };
 
   it("stays on the moved row, then lets the person type elsewhere", () => {
@@ -493,7 +480,6 @@ describe("searching the tree", () => {
     expect(item("group:work").getAttribute("aria-expanded")).toBe("true");
     expect(item("group:personal")).toBeNull();
     expect(item("project:api")).toBeNull();
-    // Nothing moves while a search is on.
     expect(item("group:work").getAttribute("draggable")).toBeNull();
   });
 
@@ -515,7 +501,6 @@ describe("workspace draft and single-highlight selection", () => {
     expect(rowOf("workspace:spike").dataset.active).toBe("selected");
     expect(item("workspace:spike").getAttribute("aria-current")).toBe("page");
     expect(item("workspace:spike").textContent).toBe("Spike");
-    // Unfolded ancestors stay resting: only the targeted worktree is highlighted.
     expect(rowOf("project:web-app").dataset.active).toBeUndefined();
     expect(rowOf("group:apps").dataset.active).toBeUndefined();
     expect(rowOf("group:work").dataset.active).toBeUndefined();
@@ -556,7 +541,6 @@ describe("workspace draft and single-highlight selection", () => {
     expect(item("project:web-app").getAttribute("aria-current")).toBeNull();
     expect(item("workspace:web-main")).toBeNull();
 
-    // Expanding moves the single highlight down onto the main checkout row.
     mount({
       onSetProjectCollapsed,
       projectLayout: LAYOUT,
@@ -607,14 +591,12 @@ describe("workspace draft and single-highlight selection", () => {
     expect(item("chat:c-login").getAttribute("aria-current")).toBe("page");
     expect(rowOf("workspace:spike").dataset.active).toBeUndefined();
 
-    // Clicking '+' on an empty worktree transfers focus from the old chat to the worktree row.
     click(container.querySelector('button[aria-label="New chat in Spike"]')!);
     expect(item("chat:c-login").getAttribute("aria-current")).toBeNull();
     expect(item("workspace:spike").getAttribute("aria-current")).toBe("page");
     expect(rowOf("workspace:spike").className).toContain("bg-selection");
     expect(container.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
 
-    // Submitting the first message hands focus from the worktree row to the new chat row.
     act(() => { submitDraft(); });
     expect(item("workspace:spike").getAttribute("aria-current")).toBeNull();
     expect(rowOf("workspace:spike").dataset.active).toBeUndefined();

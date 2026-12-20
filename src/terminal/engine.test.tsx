@@ -2,8 +2,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TerminalRecord } from "./types";
 
-// Contract: testing/fix-terminal-sweep.md §4. xterm paints to a canvas jsdom
-// lacks; the fake records what the engine asks of it.
 const { FakeTerminal, terminals, fit, unlisten } = vi.hoisted(() => {
   type Handler = (data: string) => void;
   const terminals: FakeTerminal[] = [];
@@ -108,7 +106,6 @@ describe("TerminalEngine", () => {
     await new Promise(resolve => setTimeout(resolve, 0));
     engine.layout();
     expect(term.opened).toHaveLength(0);
-    // Only the snapshot's own size; never FitAddon's 2x1 for a hidden box.
     expect(term.resizes).toEqual([[80, 24]]);
     expect(api.resizeTerminal).not.toHaveBeenCalled();
   });
@@ -126,8 +123,6 @@ describe("TerminalEngine", () => {
     fit.proposed = undefined;
     const { term } = mounted();
     await vi.waitFor(() => expect(term.opened).toHaveLength(1));
-    // The snapshot sizes it once; the same-size resize after that is how
-    // xterm re-measures an invalid cell.
     await vi.waitFor(() => expect(term.resizes.filter(([cols, rows]) => cols === 80 && rows === 24)).toHaveLength(2));
     expect(api.resizeTerminal).not.toHaveBeenCalled();
   });
@@ -146,7 +141,6 @@ describe("TerminalEngine", () => {
     const { engine, term } = mounted();
     await vi.waitFor(() => expect(api.resizeTerminal).toHaveBeenCalledWith("w", "t", 30, 100));
     const frames = api.onTerminalFrame.mock.calls[0][0];
-    // The dock, at another size, resized the shared PTY.
     frames({ workspaceId: "w", terminalId: "t", generation: "g", sequence: 1, data: "", rows: 20, cols: 70 });
     await vi.waitFor(() => expect(term.cols).toBe(70));
     engine.layout();
@@ -213,8 +207,6 @@ describe("TerminalSurface remounts", () => {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
-    // A leaf, then the same leaf as the first child of a new split node: the
-    // element type above it changes, so React remounts the surface.
     await act(async () => { root.render(<section>{surface}</section>); });
     await vi.waitFor(() => expect(api.terminalSnapshot).toHaveBeenCalledTimes(1));
     const xterm = terminals.at(-1);

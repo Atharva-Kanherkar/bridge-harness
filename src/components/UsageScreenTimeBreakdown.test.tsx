@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// The Time tab's breakdown cards, rules 13 to 17 of
-// testing/feat-screen-time-breakdown.md.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

@@ -1,50 +1,3 @@
-//! One live Agent Client Protocol session: launch, handshake, turn, cancel,
-//! reload, shutdown.
-//!
-//! **Bridge speaks ACP through the protocol's own crate, not a hand-rolled
-//! JSON-RPC layer.** Writing the framing by hand would mean re-deriving a
-//! versioned schema, a request/response router, batch handling, and
-//! cancellation semantics that are already published, tested, and versioned
-//! upstream. What is *not* upstream is what any of it means to Bridge, and that
-//! is all this module is: capability gating, the normalized event stream, the
-//! permission round trip, and a child whose whole process group Bridge owns.
-//!
-//! **No async runtime, because `bridge-core` does not have one.** The crate is
-//! `Send` throughout and pulls in `futures` rather than tokio, so one
-//! connection future driven with [`futures::executor::block_on`] on a dedicated
-//! thread is the entire executor — the same thread-per-adapter shape
-//! `codex_adapter` and `opencode_adapter` already use. The thread is created
-//! with an explicit stack size: an unoptimized build needs roughly half a
-//! mebibyte of stack for the dispatch chain of a single inbound message, which
-//! is more than the fixed stack a platform worker thread would give it, so a
-//! debug build would crash on the agent's first message.
-//!
-//! **The child belongs to Bridge even though the crate can supervise one.** The
-//! crate's own `AcpAgent` transport terminates its process group when the
-//! connection future drops, which is the right default and the wrong fit here:
-//! Bridge needs a shutdown it can call, that closes the input stream first,
-//! that allows a grace period, that is idempotent, and whose process id a
-//! caller can see. So the spawn comes from the crate — it already makes the
-//! child a group leader so a wrapper launcher cannot orphan the real agent —
-//! and the teardown comes from [`crate::adapters::terminate_process_group`],
-//! the same primitive every other adapter here is reaped by.
-//!
-//! **Bridge reads the agent's stdout, the crate parses it.** Two lines of
-//! defence the crate cannot provide from inside: incoming lines are bounded
-//! before they are allocated, and a line that is not shaped like a JSON message
-//! is dropped into a bounded noise tail rather than handed to the parser. The
-//! second one matters more than it looks — the transport answers a malformed
-//! line with a parse error, so an agent whose launcher prints a shell banner
-//! would otherwise get one error response per banner line, forever.
-//!
-//! **An advertised capability is recorded, never assumed.** `session/load` and
-//! `session/resume` are gated on what the agent said at initialization, and
-//! asking for one it did not advertise fails here rather than on the wire. The
-//! session sub-capabilities are presence-signalled empty objects, so support is
-//! decided by presence and a capability object that fails to parse degrades to
-//! absent instead of failing the handshake — which is the crate's own
-//! `DefaultOnError` behaviour, relied on rather than re-implemented.
-
 use crate::{
     acp_events::{
         approval_settled_event, permission_request_event, runtime_failed_event,
@@ -89,84 +42,38 @@ use std::{
 };
 use uuid::Uuid;
 
-/// Zed measured roughly half a mebibyte of stack per inbound message in an
-/// unoptimized build, which overflows the fixed stacks the platform gives its
-/// own worker threads. Bridge drives the connection on a thread it sizes
-/// itself, so the number is stated here rather than inherited.
 const CONNECTION_STACK_BYTES: usize = 8 * 1024 * 1024;
 
-/// How long an agent may take to answer `initialize` before Bridge gives up on
-/// it. Generous, because a first launch may be paying for a package manager
-/// fetching the agent, and bounded, because an executable that accepts the
-/// connection and then says nothing must not hang a session start.
 pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// After a failed handshake, wait this long for the child to exit before
-/// reporting. A crash on startup reports as an exit status with its stderr
-/// rather than as an opaque transport error, which is the difference between a
-/// legible failure and a confusing one.
 const EXIT_OBSERVATION_GRACE: Duration = Duration::from_millis(250);
 
-/// A single incoming line larger than this is refused rather than buffered. The
-/// crate's transport reads a whole line before parsing it, so without a bound
-/// here an agent that never emits a newline would grow the desktop process
-/// without limit.
 const MAX_INCOMING_LINE_BYTES: usize = 8 * 1024 * 1024;
 
-/// Bounded rolling tails. stderr gets the larger budget because it is the only
-/// thing a crashed agent leaves behind; the noise tail only has to show enough
-/// non-protocol output to recognize what the executable actually was.
 const STDERR_TAIL_BYTES: usize = 64 * 1024;
 const NOISE_TAIL_BYTES: usize = 4 * 1024;
 
-/// Events buffered for a caller that has not drained yet. Overflow evicts
-/// streaming deltas first — their terminal event carries the full content — and
-/// counts every eviction, because a silently shortened stream is worse than a
-/// reported one.
 const EVENT_QUEUE_CAPACITY: usize = 4_096;
 
-/// The event kinds that may be evicted under pressure.
 const TRANSIENT_EVENT_KINDS: [&str; 3] = ["message.delta", "reasoning.delta", "tool.progress"];
 
-/// The most assistant text one assembled message may carry. Bounded like every
-/// other sink here, and for a sharper reason: the assembled event is not
-/// evictable, is written whole into a forest payload, and is fanned out to every
-/// subscriber, so an agent that dumps a large file as message chunks would
-/// otherwise hold all of it in the accumulator while the queue evicts the very
-/// deltas it was built from.
 const TURN_MESSAGE_BYTES: usize = 1024 * 1024;
 
-/// What an assembled message ends with when the agent said more than the cap.
 const TURN_MESSAGE_TRUNCATED: &str = "\n[truncated]";
 
-/// How long a caller waits for the connection thread to finish its own teardown
-/// before reaping the process group out from under it. Bounded rather than an
-/// open-ended join, so a wedged transport cannot hold a shutdown open.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The same wait on the failed-handshake path, where there is nothing left to
-/// drain and the child is already being killed.
 const REAP_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// What a caller asks for when starting an ACP agent. Data only: nothing here
-/// is a shell command, and the executable is resolved by the caller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcpLaunch {
     pub executable: PathBuf,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
-    /// The working directory of the *session*, sent in `session/new`. ACP has
-    /// no way to set the child's own working directory, which is why this is
-    /// not a spawn parameter.
     pub cwd: PathBuf,
-    /// Reported to the agent at initialization so its logs name the client.
     pub client_name: String,
-    /// Durable ownership category written before the child can outlive Bridge.
     pub ledger_kind: &'static str,
     pub handshake_timeout: Duration,
-    /// MCP servers the agent attaches for this session, sent in
-    /// `session/new`: Bridge's own tools for an interactive chat. Their
-    /// environment travels over the protocol pipe, never in an argv.
     pub mcp_servers: Vec<McpServer>,
 }
 
@@ -176,9 +83,6 @@ impl AcpLaunch {
         Self {
             executable: executable.into(),
             args: Vec::new(),
-            // Shared per-repository build caches, so an ACP harness building in
-            // a worktree does not fill it. Set before any explicit `env` call,
-            // which therefore still wins.
             env: crate::build_cache::env_for(&cwd)
                 .into_iter()
                 .map(|(key, value)| (key.to_owned(), value.to_string_lossy().into_owned()))
@@ -221,11 +125,6 @@ impl AcpLaunch {
         self
     }
 
-    /// The same launch inside Bridge's read-only `sandbox`: the agent starts
-    /// under the sandbox's wrapper ([`crate::worker_sandbox::acp_parts`]),
-    /// keeps its own home so its sign-in still reads, and gets the sandbox's
-    /// output directory for temporary files. The shared build caches go: they
-    /// live in Bridge's data directory, which the sandbox cannot write.
     pub fn read_only(mut self, sandbox: &crate::worker_sandbox::ReadOnlySandbox) -> Result<Self, crate::BridgeError> {
         let (executable, args) = crate::worker_sandbox::acp_parts(&self.executable, &self.args, sandbox)?;
         self.executable = executable;
@@ -240,12 +139,6 @@ impl AcpLaunch {
     }
 }
 
-/// One authentication method an agent offered at initialization.
-///
-/// Recorded so a caller can tell "not signed in" from "cannot sign in here"
-/// without a second round trip, and so a client can offer the flow the agent
-/// actually declared: the agent's own `authenticate`, a key in its environment,
-/// or a login command run in a terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcpAuthMethod {
     pub id: String,
@@ -254,28 +147,19 @@ pub struct AcpAuthMethod {
     pub kind: AcpAuthKind,
 }
 
-/// How a method is carried out, as the agent declared it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AcpAuthKind {
-    /// The agent runs the flow itself when asked through `authenticate`,
-    /// typically by opening a browser. Some agents also name a terminal
-    /// command for the same method in `_meta["terminal-auth"]`; that command
-    /// is carried so a client can run it instead.
     Agent { terminal: Option<AcpTerminalCommand> },
-    /// The agent reads a credential from these environment variables.
     EnvVar {
         variables: Vec<String>,
         link: Option<String>,
     },
-    /// The agent's own executable, started with these arguments in a terminal,
-    /// runs an interactive login.
     Terminal {
         args: Vec<String>,
         env: BTreeMap<String, String>,
     },
 }
 
-/// A login command an agent asked a client to run in a terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcpTerminalCommand {
     pub command: String,
@@ -285,8 +169,6 @@ pub struct AcpTerminalCommand {
 }
 
 impl AcpTerminalCommand {
-    /// The legacy `_meta["terminal-auth"]` shape several agents publish:
-    /// `{ "command": "...", "args": [...], "env": {...}, "label": "..." }`.
     fn from_meta(meta: Option<&serde_json::Map<String, serde_json::Value>>) -> Option<Self> {
         let value = meta?.get("terminal-auth")?;
         let command = value.get("command")?.as_str()?.trim();
@@ -344,18 +226,10 @@ impl AcpAuthMethod {
     }
 }
 
-/// What the agent said it can do.
-///
-/// Every field is evidence from the handshake. Bridge never widens it, and the
-/// two reload paths are gated on it before a request is built.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AcpCapabilities {
     pub protocol_version: u16,
-    /// `session/load`, still carried by the top-level flag rather than the
-    /// session sub-capabilities, exactly as the protocol spells it.
     pub load_session: bool,
-    /// The presence-signalled session sub-capabilities. An absent object and a
-    /// malformed one both mean "not advertised".
     pub resume_session: bool,
     pub list_sessions: bool,
     pub delete_sessions: bool,
@@ -401,72 +275,34 @@ impl AcpCapabilities {
     }
 }
 
-/// The mode and configuration state a session was opened with.
-///
-/// Held as the protocol crate's own types rather than a Bridge shape. Models,
-/// modes and thought levels are advertised through one generic selector
-/// mechanism whose meaning is entirely the agent's: the identifier namespaces
-/// differ per agent, several selectors can share a category, and a client that
-/// normalizes them into its own vocabulary loses the one thing it must send
-/// back unchanged. So this module records what arrived and leaves reading it to
-/// the harness that knows the agent.
-///
-/// Both fields degrade to empty rather than failing the handshake — the crate
-/// deserializes them with `DefaultOnError`, so an agent whose selector shape
-/// this build cannot parse still opens a session.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AcpSessionState {
     pub modes: Option<SessionModeState>,
     pub config_options: Vec<SessionConfigOption>,
 }
 
-/// Why an ACP session could not do what was asked. One code per condition, so a
-/// caller can act on them without matching on prose — the same shape
-/// [`crate::agent_integration::IntegrationError`] already uses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AcpError {
-    /// The executable could not be started at all.
     Launch { reason: String },
-    /// The agent accepted the connection and then failed to complete the
-    /// handshake in time. Carries whatever non-protocol output it did produce.
     HandshakeTimeout { millis: u64, output: Option<String> },
-    /// The handshake reached the agent and came back wrong, or the child died
-    /// during it.
     HandshakeFailed {
         reason: String,
         output: Option<String>,
     },
-    /// The agent answered with a protocol version Bridge did not ask for.
     ProtocolVersion { requested: u16, offered: u16 },
-    /// The agent is installed and talking, and refused to open a session until
-    /// someone signs in. Separated from [`Self::HandshakeFailed`] because the
-    /// remedy is entirely different and the protocol reserves a code for it:
-    /// reported as a crash, a signed-out agent sends a user to look for a bug
-    /// that is not there.
     AuthenticationRequired { reason: String },
-    /// A method whose capability the agent never advertised. Refused here
-    /// rather than sent and rejected: an advertisement is the whole contract,
-    /// and speculatively calling past it is how a client learns to guess.
     Unsupported {
         capability: &'static str,
         method: &'static str,
     },
-    /// The agent refused to reload a provider session it does not know.
     UnknownProviderSession {
         provider_session_id: String,
         reason: String,
     },
-    /// An approval Bridge is not holding a responder for. Answering twice, or
-    /// answering one a cancel already settled.
     UnknownApproval { request_id: u64 },
-    /// An option id the agent did not offer. Bridge echoes back one of the ids
-    /// it was given and never invents one.
     UnknownApprovalOption { request_id: u64, option_id: String },
-    /// The connection is gone. Carries the bounded failure context.
     Closed { reason: String },
-    /// The agent answered a request with a JSON-RPC error.
     Agent { code: i32, message: String },
-    /// The transport failed. Carries a bounded reason, never a transcript.
     Transport { reason: String },
 }
 
@@ -549,17 +385,12 @@ impl std::fmt::Display for AcpError {
 
 impl std::error::Error for AcpError {}
 
-/// What a reload contributed, after reconciling against the session forest.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AcpReplay {
-    /// Events the forest does not already hold, in replay order.
     pub events: Vec<NormalizedEvent>,
-    /// Events the forest already had, counted rather than returned.
     pub suppressed: usize,
 }
 
-/// Which reload the caller asked for. Two methods, two capabilities, and no
-/// substituting one for the other: a reload replays history, a resume does not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReloadMode {
     Load,
@@ -582,12 +413,6 @@ impl ReloadMode {
     }
 }
 
-/// Work the connection thread must do, because it needs the connection's own
-/// task to await a response on.
-///
-/// Cancelling and answering a permission are deliberately *not* here: both must
-/// land while a prompt is in flight, and a command queue behind a blocked
-/// prompt would deliver them after the turn they were meant to interrupt.
 enum AcpCommand {
     Prompt {
         content: Vec<ContentBlock>,
@@ -606,7 +431,6 @@ enum AcpCommand {
     Shutdown,
 }
 
-/// A permission the agent is blocked on, and the option ids it offered.
 struct ParkedApproval {
     responder: Responder<RequestPermissionResponse>,
     options: Vec<String>,
@@ -639,8 +463,6 @@ impl EventQueue {
     }
 }
 
-/// A rolling byte tail with a truncation marker, for output that is evidence
-/// rather than content.
 #[derive(Default)]
 struct BoundedTail {
     bytes: VecDeque<u8>,
@@ -676,32 +498,17 @@ impl BoundedTail {
     }
 }
 
-/// Everything the connection thread and the caller both touch.
 #[derive(Default)]
 struct Shared {
     events: Mutex<EventQueue>,
-    /// `Some` while a reload is in flight, so replayed updates are collected
-    /// for reconciliation instead of being published as live output.
     replay: Mutex<Option<Vec<NormalizedEvent>>>,
     approvals: Mutex<BTreeMap<u64, ParkedApproval>>,
     next_approval_id: AtomicU64,
     stderr: Mutex<BoundedTail>,
-    /// Output the agent wrote to stdout that is not shaped like a protocol
-    /// message. Kept because it is usually the reason the handshake failed.
     noise: Mutex<BoundedTail>,
     exit: Mutex<Option<String>>,
-    /// Set the moment a caller asks for shutdown, so the connection ending is
-    /// reported as a stop rather than as the agent falling over.
     stopping: Mutex<Option<ShutdownReason>>,
-    /// Assistant text accumulated from the live deltas of the turn in flight.
-    ///
-    /// ACP streams a reply only as `agent_message_chunk` updates and then ends
-    /// the prompt request; there is no terminal message on the wire. The forest
-    /// stores deltas as transient, so without an assembled `message.completed`
-    /// at turn end the reply would stream once and never persist.
     turn_message: Mutex<TurnMessage>,
-    /// The thought being streamed, if one is. ACP never says a thought is
-    /// finished, so the run is closed here — see [`AcpThoughtRun`].
     turn_thought: Mutex<AcpThoughtRun>,
     closed: AtomicBool,
 }
@@ -709,24 +516,12 @@ struct Shared {
 #[derive(Default)]
 struct TurnMessage {
     text: String,
-    /// The agent's wire `messageId`, used to detect ACP message boundaries and
-    /// preserved verbatim on `session/load` replay so [`AcpReplayLedger`]
-    /// fingerprints stay deterministic across reloads.
     provider_id: Option<String>,
-    /// Bridge's unique identity for one live assembled message, shared by its
-    /// streamed `message.delta` frames and closing `message.completed`.
-    /// Always minted per live message so providers that share a `messageId`
-    /// between thoughts and prose, or restart per-process counters (`step-1`,
-    /// `step-5`) after a crash/restart, never collide in the transcript or the
-    /// delegation ledger.
     live_id: Option<String>,
     truncated: bool,
 }
 
 impl TurnMessage {
-    /// Append one delta, stopping at the cap rather than growing past it. The
-    /// cut lands on a character boundary, because the text is persisted and
-    /// replayed to a model rather than only shown.
     fn push(&mut self, text: &str) {
         let room = TURN_MESSAGE_BYTES.saturating_sub(self.text.len());
         if text.len() <= room {
@@ -741,20 +536,10 @@ impl TurnMessage {
         self.truncated = true;
     }
 
-    /// Whether a delta belongs to the message being assembled. ACP states that a
-    /// change of `messageId` starts a new message, so a chunk carrying a
-    /// different one ends this one instead of being concatenated onto it.
-    ///
-    /// Agent-provided ids are the only ones that participate: a live identity
-    /// stamped onto chunks must not look like a `messageId` change, or the next
-    /// chunk would close the message it belongs to.
     fn continues(&self, provider_id: Option<&str>) -> bool {
         self.text.is_empty() || self.provider_id.as_deref() == provider_id
     }
 
-    /// Identity the live stream and the assembled completion share. Always
-    /// minted per live message so deltas and their assembled completion share
-    /// one globally unique id without inheriting per-process wire counters.
     fn live_identity(&mut self) -> String {
         if let Some(id) = &self.live_id {
             return id.clone();
@@ -764,8 +549,6 @@ impl TurnMessage {
         id
     }
 
-    /// The assembled live event, or `None` when nothing streamed. Taking it
-    /// resets the accumulator for whatever comes next.
     fn take_live(&mut self, status: &str) -> Option<NormalizedEvent> {
         let taken = std::mem::take(self);
         let item_id = Some(
@@ -776,8 +559,6 @@ impl TurnMessage {
         Self::finish(taken.text, taken.truncated, item_id, status)
     }
 
-    /// The assembled replay event, keeping the agent's wire `messageId`
-    /// verbatim so `session/load` reconciliation fingerprints stay stable.
     fn take_replay(&mut self, status: &str) -> Option<NormalizedEvent> {
         let taken = std::mem::take(self);
         Self::finish(taken.text, taken.truncated, taken.provider_id, status)
@@ -807,9 +588,6 @@ impl TurnMessage {
 }
 
 impl Shared {
-    /// Route one event: into the replay buffer while a reload is in flight,
-    /// into the live queue otherwise. The buffer is armed before the reload
-    /// request is published, so no replayed update can miss it.
     fn publish_event(&self, mut event: NormalizedEvent) {
         let mut replay = self.replay.lock().expect("acp replay buffer poisoned");
         if let Some(buffer) = replay.as_mut() {
@@ -818,9 +596,6 @@ impl Shared {
         }
         drop(replay);
         let ended_message = self.accumulate(&mut event);
-        // Prose first, then the thought: a delta of either kind closes an open
-        // thought run, so a thought still open when this event arrives started
-        // after whatever prose is being assembled.
         let ended_thought = self
             .turn_thought
             .lock()
@@ -836,16 +611,6 @@ impl Shared {
         events.push(event);
     }
 
-    /// Fold an assistant delta into the message being assembled, returning the
-    /// message this event ended, if any.
-    ///
-    /// Two things end a message. A chunk carrying a different `messageId` is a
-    /// new message by ACP's own rule, so the previous one is emitted rather than
-    /// concatenated onto — otherwise two replies persist as one, running
-    /// together at the seam with the second id lost. And a tool call is the
-    /// agent breaking off to act, so the prose before it is emitted before the
-    /// call rather than after the whole turn, which is the order every surface
-    /// renders.
     fn accumulate(&self, event: &mut NormalizedEvent) -> Option<NormalizedEvent> {
         let delta = event.kind == "message.delta" && event.role.as_deref() == Some("assistant");
         if !delta && event.kind != "tool.started" {
@@ -869,13 +634,6 @@ impl Shared {
         ended
     }
 
-    /// Arm the accumulator for a turn about to start.
-    ///
-    /// Deltas can arrive with no prompt outstanding — this module accepts the
-    /// updates an agent flushes after a cancel — so the accumulator is cleared
-    /// at the start of a turn rather than only drained at the end of one.
-    /// Without the barrier the tail of a cancelled turn opens the next turn's
-    /// persisted message and latches its id.
     fn begin_turn(&self) {
         *self.turn_message.lock().expect("acp turn message poisoned") = TurnMessage::default();
         self.turn_thought
@@ -884,14 +642,6 @@ impl Shared {
             .reset();
     }
 
-    /// The assembled assistant message of the turn that just ended, if any text
-    /// streamed. Taking it resets the accumulator.
-    ///
-    /// The status is the turn's own ending rather than a fixed "completed": a
-    /// reply the user interrupted, one the agent refused, and one that ran out
-    /// of tokens are each persisted for what they are, because context
-    /// projection replays this text to the model as history and delegation
-    /// parsing runs over it.
     fn take_turn_message(&self, status: &str) -> Option<NormalizedEvent> {
         self.turn_message
             .lock()
@@ -899,10 +649,6 @@ impl Shared {
             .take_live(status)
     }
 
-    /// The thought the turn ended mid-way through, if one was open. ACP has no
-    /// terminal reasoning frame, so a turn that ends while the agent is still
-    /// thinking would otherwise leave a card shimmering with nothing to settle
-    /// it and nothing durable behind it.
     fn take_turn_thought(&self) -> Option<NormalizedEvent> {
         self.turn_thought
             .lock()
@@ -927,11 +673,6 @@ impl Shared {
     }
 }
 
-/// A running ACP agent.
-///
-/// Cheap to hold and safe to share: everything the caller can ask for either
-/// reads shared state or posts to the connection thread, and the child is
-/// reaped exactly once however the handle goes away.
 pub struct AcpSession {
     process_id: Option<u32>,
     provider_session_id: String,
@@ -958,14 +699,6 @@ impl std::fmt::Debug for AcpSession {
 }
 
 impl AcpSession {
-    /// Launch an agent and negotiate only ACP `initialize`.
-    ///
-    /// This is deliberately separate from [`Self::connect`]: provider
-    /// discovery needs executable identity and advertised capabilities, while
-    /// `session/new` is an interactive side effect that may authenticate and
-    /// start every provider-configured MCP server. The temporary process is
-    /// still covered by the watchdog and durable ledger, then reaped before
-    /// this method returns.
     pub fn probe(launch: AcpLaunch) -> Result<AcpCapabilities, AcpError> {
         Self::spawn_probe(launch, None)
     }
@@ -1008,13 +741,6 @@ impl AcpSession {
         )
     }
 
-    /// Launch an agent, negotiate `initialize`, and ask it to run one of the
-    /// authentication methods it advertised.
-    ///
-    /// The agent carries out the flow itself (typically by opening a browser),
-    /// so `timeout` bounds the whole sign-in rather than the handshake. A method
-    /// id the agent did not advertise is refused before it is sent. The process
-    /// is reaped before this returns, exactly as for [`Self::probe`].
     pub fn authenticate(
         launch: AcpLaunch,
         method_id: &str,
@@ -1023,11 +749,6 @@ impl AcpSession {
         Self::spawn_probe(launch, Some((method_id.to_owned(), timeout)))
     }
 
-    /// Launch an agent, negotiate protocol version 1, and open a session.
-    ///
-    /// Blocks until the agent has answered `initialize` and `session/new`, or
-    /// until the handshake timeout expires. Either way the child is accounted
-    /// for: a failed handshake reaps the process group before returning.
     pub fn connect(launch: AcpLaunch) -> Result<Self, AcpError> {
         let ledger_label = launch.executable.to_string_lossy().into_owned();
         let (executable, args) = supervised_acp_parts(&launch.executable, &launch.args);
@@ -1062,9 +783,6 @@ impl AcpSession {
         )
     }
 
-    /// The transport-generic body of [`Self::probe`]. Keeping this beside
-    /// [`Self::start`] makes the side-effect boundary testable without a real
-    /// provider executable.
     fn probe_start<T>(
         launch: AcpLaunch,
         transport: T,
@@ -1108,8 +826,6 @@ impl AcpSession {
                 output: None,
             })
         });
-        // The probe owns no live session. Once its one response has been
-        // observed, reap its complete group even if the provider ignores EOF.
         if let Some(process_id) = process_id {
             terminate_process_group(process_id);
         }
@@ -1119,13 +835,6 @@ impl AcpSession {
         result
     }
 
-    /// The body of [`Self::connect`], over any transport the protocol crate can
-    /// connect through.
-    ///
-    /// Split out because everything above the pipes — the handshake, the
-    /// capability capture, the command loop, the teardown order — is the same
-    /// whether the agent is a child process or the far end of an in-process
-    /// channel, and only one of those can be driven deterministically.
     fn start<T>(
         launch: AcpLaunch,
         transport: T,
@@ -1192,12 +901,6 @@ impl AcpSession {
                 if let Some(process_id) = process_id {
                     terminate_process_group(process_id);
                 }
-                // Join only a thread that said it finished. The wait is
-                // bounded precisely because the transport may be wedged, and
-                // joining one that never answered would block a failed
-                // handshake forever on exactly the condition the timeout
-                // exists to survive — the same reason `shutdown` leaves a
-                // wedged connection thread detached.
                 if finished_rx.recv_timeout(REAP_TIMEOUT).is_ok() {
                     drop(thread.join());
                 }
@@ -1206,8 +909,6 @@ impl AcpSession {
         }
     }
 
-    /// The child's process id, or `None` for a session driven over an
-    /// in-process transport rather than a spawned agent.
     pub const fn process_id(&self) -> Option<u32> {
         self.process_id
     }
@@ -1220,25 +921,14 @@ impl AcpSession {
         &self.capabilities
     }
 
-    /// What the agent said the session itself starts out offering.
-    ///
-    /// Separate from [`Self::capabilities`] because it comes from a different
-    /// answer: capabilities are what the *agent* can do, session state is what
-    /// *this session* was opened with. Recorded verbatim rather than
-    /// interpreted — an agent's model and mode identifiers are its own
-    /// namespace, and a caller that reconstructs one instead of echoing it
-    /// back is inventing a value the agent never offered.
     pub const fn session_state(&self) -> &AcpSessionState {
         &self.session_state
     }
 
-    /// Whether the connection has ended. Exposed so a caller can decide to
-    /// relaunch; this module has no reconnection policy of its own.
     pub fn is_closed(&self) -> bool {
         self.shared.closed.load(Ordering::Acquire)
     }
 
-    /// Everything the agent has emitted since the last drain.
     pub fn drain(&self) -> Vec<NormalizedEvent> {
         self.shared
             .events
@@ -1247,8 +937,6 @@ impl AcpSession {
             .drain()
     }
 
-    /// Events evicted under queue pressure, so a caller that fell behind can
-    /// say so rather than showing a stream with holes in it.
     pub fn evicted_events(&self) -> u64 {
         self.shared
             .events
@@ -1257,12 +945,6 @@ impl AcpSession {
             .evicted
     }
 
-    /// What the queue holds and what it has dropped, in the shape the adapter
-    /// registry's health surface already reads from every other harness.
-    ///
-    /// The byte fields stay zero because this queue bounds by item count
-    /// rather than bytes — reporting a fabricated size would be worse than
-    /// reporting none, and the number that matters here is the eviction count.
     pub fn queue_metrics(&self) -> crate::frame_queue::QueueMetricsSnapshot {
         let queue = self.shared.events.lock().expect("acp event queue poisoned");
         crate::frame_queue::QueueMetricsSnapshot {
@@ -1274,17 +956,10 @@ impl AcpSession {
         }
     }
 
-    /// Why the runtime is in trouble: the exit status when it has one, its
-    /// bounded stderr tail, and any non-protocol output it wrote to stdout.
     pub fn failure_context(&self) -> Option<String> {
         self.shared.failure_context()
     }
 
-    /// Send one user turn and wait for the agent to finish it.
-    ///
-    /// Returns the stop reason. A cancelled turn returns
-    /// [`AcpTurnOutcome::Cancelled`] rather than an error: it is the answer the
-    /// protocol requires to a cancel Bridge itself sent.
     pub fn prompt(&self, text: &str) -> Result<AcpTurnOutcome, AcpError> {
         self.prompt_with_images(text, &[])
     }
@@ -1304,12 +979,6 @@ impl AcpSession {
         reply_rx.recv().map_err(|_| self.closed_error())?
     }
 
-    /// Ask the agent to abandon the turn in flight.
-    ///
-    /// Sends the protocol's cancel notification and answers every outstanding
-    /// permission with a cancelled outcome — an agent blocked on one would
-    /// never see the cancel otherwise. The process is left alone: cancelling a
-    /// turn is not ending a session.
     pub fn cancel(&self) -> Result<(), AcpError> {
         let outcome = self
             .connection
@@ -1323,11 +992,6 @@ impl AcpSession {
         outcome
     }
 
-    /// Answer a permission with one of the option ids the agent offered.
-    ///
-    /// The id is echoed back verbatim. An id the agent did not offer is refused
-    /// here rather than sent, because a client that can invent an option id can
-    /// invent a decision.
     pub fn answer_approval(&self, request_id: u64, option_id: &str) -> Result<(), AcpError> {
         let parked = {
             let mut approvals = self
@@ -1364,16 +1028,6 @@ impl AcpSession {
         Ok(())
     }
 
-    /// Set one of the session configuration options the agent advertised.
-    ///
-    /// The option id and the value are the agent's own: a selector's values
-    /// live in a namespace this crate has no model of, so both are passed
-    /// through untouched. A caller that has not read the option off
-    /// [`Self::session_state`] has nothing legitimate to send here.
-    ///
-    /// Returns the full option set the agent answered with. One selector can
-    /// reshape another (a model that offers fewer thinking levels), and this
-    /// reply is the only place the protocol says so.
     pub fn set_config_option(
         &self,
         option_id: &str,
@@ -1390,14 +1044,6 @@ impl AcpSession {
         reply_rx.recv().map_err(|_| self.closed_error())?
     }
 
-    /// Reload a prior provider session, replaying its history.
-    ///
-    /// Only called when the agent advertised `loadSession`. The replay arrives
-    /// as notifications *before* this call returns, so the events it produces
-    /// are collected by routing that was installed before the request went out.
-    /// They are then reconciled against what the session forest already holds:
-    /// history has one owner, and a reload is a re-read of it rather than a
-    /// second source of truth.
     pub fn load(
         &self,
         provider_session_id: &str,
@@ -1406,9 +1052,6 @@ impl AcpSession {
         self.reload(ReloadMode::Load, provider_session_id, ledger)
     }
 
-    /// Reconnect to a prior provider session without replaying its history.
-    ///
-    /// A separate capability from [`Self::load`] and never a substitute for it.
     pub fn resume(
         &self,
         provider_session_id: &str,
@@ -1417,11 +1060,6 @@ impl AcpSession {
         self.reload(ReloadMode::Resume, provider_session_id, ledger)
     }
 
-    /// Close the input stream, allow a grace period, and terminate the whole
-    /// process group.
-    ///
-    /// Idempotent, and the only path that reaps the child — [`Drop`] calls it
-    /// too, so a handle that goes out of scope cannot leave an agent running.
     pub fn shutdown(&self, reason: ShutdownReason) {
         if self.shutdown.swap(true, Ordering::AcqRel) {
             return;
@@ -1447,10 +1085,6 @@ impl AcpSession {
                 drop(thread.join());
             }
         } else {
-            // The connection thread did not finish its own teardown in time.
-            // Reap the group directly so no agent survives, and leave the
-            // thread detached rather than joining it: a wedged transport must
-            // not be able to hold a shutdown open forever.
             if let Some(process_id) = self.process_id {
                 terminate_process_group(process_id);
             }
@@ -1531,12 +1165,6 @@ impl Drop for AcpSession {
     }
 }
 
-/// The child a launched session owns beyond its protocol connection: a process
-/// group that has to be reaped exactly once, and the stderr that explains why
-/// it died.
-///
-/// Absent for a session driven over an in-process transport, where signalling a
-/// process id would mean signalling one that is not ours.
 struct SupervisedChild {
     process_id: u32,
     child: Box<async_process::Child>,
@@ -1545,19 +1173,10 @@ struct SupervisedChild {
 }
 
 impl SupervisedChild {
-    /// Hand the stderr stream to the connection future, which is the only place
-    /// that can drain it concurrently with the protocol.
     fn take_stderr(&mut self) -> Pin<Box<dyn AsyncRead + Send>> {
         std::mem::replace(&mut self.stderr, Box::pin(futures::io::empty()))
     }
 
-    /// Terminate the process group and record the exit status.
-    ///
-    /// Reached only after the connection future has returned, which is what
-    /// drops the outgoing sink and closes the agent's stdin. The signal
-    /// sequence that follows is Bridge's usual one: SIGTERM, a grace period,
-    /// then SIGKILL to the whole group so a wrapper launcher's real agent goes
-    /// with it.
     fn reap(&mut self, shared: Option<&Arc<Shared>>) {
         terminate_process_group(self.process_id);
         if let (Some(shared), Ok(Some(status))) = (shared, self.child.try_status()) {
@@ -1571,14 +1190,10 @@ impl SupervisedChild {
 
 impl Drop for SupervisedChild {
     fn drop(&mut self) {
-        // A thread-creation failure or panic happens before the regular reap
-        // path. `async_process::Child` alone does not kill on drop, so make
-        // this last-resort ownership explicit as well.
         terminate_process_group(self.process_id);
     }
 }
 
-/// What the connection thread hands back once the agent is usable.
 struct AcpReady {
     capabilities: AcpCapabilities,
     session_state: AcpSessionState,
@@ -1652,16 +1267,9 @@ async fn drive_connection<T>(
         .lock()
         .expect("acp event queue poisoned")
         .push(terminal);
-    // The terminal event is queued before `closed` flips: a consumer whose
-    // exit condition is "closed and the queue drained empty" must never be
-    // able to observe closed-and-empty while the terminal event is still on
-    // its way.
     shared.closed.store(true, Ordering::Release);
 }
 
-/// Drive the deliberately small discovery protocol: only `initialize`, then
-/// close. In particular, this must never grow into a convenience wrapper for
-/// `session/new`; that request has provider-visible startup side effects.
 async fn drive_probe<T>(
     launch: AcpLaunch,
     transport: T,
@@ -1713,8 +1321,6 @@ async fn drive_probe<T>(
     }
 }
 
-/// The connection ended because a caller asked it to. Distinguished from a
-/// runtime failure so a deliberate stop does not read as a crash.
 fn stopped_event(reason: ShutdownReason) -> NormalizedEvent {
     let mut event = NormalizedEvent::new("session.status");
     event.status = Some(reason.as_str().into());
@@ -1722,7 +1328,6 @@ fn stopped_event(reason: ShutdownReason) -> NormalizedEvent {
     event
 }
 
-/// Handshake, open a session, then serve commands until the caller stops.
 async fn serve(
     launch: &AcpLaunch,
     shared: &Arc<Shared>,
@@ -1744,11 +1349,6 @@ async fn serve(
         connection: cx.clone(),
     })));
 
-    // The loop ends on either of the two things that can end a session: the
-    // caller asking, or the agent's incoming stream reaching EOF. Racing the
-    // second one is what stops a dead child from leaving this future parked on
-    // a command that will never come -- the crate closes the connection's
-    // incoming side but deliberately does not cancel this future for us.
     loop {
         let command = {
             let next = commands.next();
@@ -1862,10 +1462,6 @@ async fn open_session(
         }
     }
     .map_err(|error| {
-        // The protocol reserves one code for "sign in first", and the
-        // message beside it is the agent's own prose. Keyed on the code so
-        // a caller can act on the condition rather than pattern-match
-        // sentences.
         if i32::from(error.code) == i32::from(ErrorCode::AuthRequired) {
             AcpError::AuthenticationRequired {
                 reason: error.message,
@@ -1887,8 +1483,6 @@ async fn open_session(
     })
 }
 
-/// Negotiate protocol capabilities without authenticating or opening a
-/// provider session. Used only by the discovery probe above.
 async fn initialize_only(
     launch: &AcpLaunch,
     shared: &Arc<Shared>,
@@ -1922,8 +1516,6 @@ async fn initialize_only(
     Ok(capabilities)
 }
 
-/// Ask the agent to run one advertised authentication method, bounded by
-/// `timeout` because the agent may be waiting on a person in a browser.
 async fn authenticate_with(
     shared: &Arc<Shared>,
     cx: &ConnectionTo<Agent>,
@@ -2012,7 +1604,6 @@ async fn run_turn(
     }
 }
 
-/// The status an assembled reply carries for a turn that ended this way.
 const fn turn_message_status(outcome: AcpTurnOutcome) -> &'static str {
     match outcome {
         AcpTurnOutcome::EndTurn => "completed",
@@ -2020,20 +1611,10 @@ const fn turn_message_status(outcome: AcpTurnOutcome) -> &'static str {
     }
 }
 
-/// What a reply is when the turn under it failed rather than ended.
 const INTERRUPTED_STATUS: &str = "interrupted";
 
-/// Publish whatever the agent streamed before the turn failed.
-///
-/// The deltas already reached the caller and the store keeps none of them, so
-/// dropping the assembly on this path is the difference between a reply the user
-/// watched arrive and a reload that shows nothing — the same gap the assembly
-/// exists to close, on the side that is easier to forget.
 fn publish_turn_message(shared: &Arc<Shared>, status: &str) {
     let message = shared.take_turn_message(status);
-    // The thought the interruption cut short travels with it, for the same
-    // reason: an assembly dropped on this path is the one the reader watched
-    // arrive and then could not find again.
     let thought = shared.take_turn_thought();
     if message.is_none() && thought.is_none() {
         return;
@@ -2054,9 +1635,6 @@ async fn run_reload(
     mode: ReloadMode,
     provider_session_id: &str,
 ) -> Result<Vec<NormalizedEvent>, AcpError> {
-    // Routing before publication: the replay sink is armed before the request
-    // leaves, so history that arrives while the call is still outstanding lands
-    // in it rather than in the live stream or in nothing at all.
     *shared.replay.lock().expect("acp replay buffer poisoned") = Some(Vec::new());
     let session_id = SessionId::from(provider_session_id.to_owned());
     let outcome = match mode {
@@ -2091,16 +1669,6 @@ async fn run_reload(
     }
 }
 
-/// Fold replayed assistant deltas into the assembled messages a caller can
-/// persist.
-///
-/// A live turn assembles as it publishes, but a replay lands in a buffer and
-/// never passes through that path, so the same fold runs over it here. Without
-/// it a reload yields deltas alone — which the forest drops as transient while
-/// the replay ledger records their fingerprints as held, so the history is lost
-/// on the first read and suppressed on every one after it. The deltas
-/// themselves are not carried through: there is no stream left to render, and
-/// the assembled message is what a live turn would have stored.
 fn assemble_replay(replayed: Vec<NormalizedEvent>) -> Vec<NormalizedEvent> {
     let mut assembled = Vec::with_capacity(replayed.len());
     let mut message = TurnMessage::default();
@@ -2124,11 +1692,6 @@ fn assemble_replay(replayed: Vec<NormalizedEvent>) -> Vec<NormalizedEvent> {
     assembled
 }
 
-/// Give a child that failed the handshake a moment to exit on its own.
-///
-/// The stderr drain runs concurrently with this future, so the pause is what
-/// turns a crash on startup into an exit status with its last words attached
-/// rather than an opaque transport error.
 async fn observe_exit() {
     async_io::Timer::after(EXIT_OBSERVATION_GRACE).await;
 }
@@ -2139,9 +1702,6 @@ fn handle_notification(
     cx: ConnectionTo<Agent>,
 ) -> Handled<(UntypedMessage, ConnectionTo<Agent>)> {
     if notification.method != "session/update" {
-        // JSON-RPC's own reserved namespace is infrastructure, not agent
-        // output; everything else is reported so a vendor notification Bridge
-        // has no handler for is visible rather than invisible.
         if !notification.method.starts_with("$/") {
             shared.publish_event(unknown_frame_event(serde_json::json!({
                 "method": notification.method,
@@ -2177,10 +1737,6 @@ fn park_approval(
         .lock()
         .expect("acp approvals poisoned")
         .insert(request_id, ParkedApproval { responder, options });
-    // Straight to the live queue, never the replay buffer: a parked responder
-    // is live state the agent is blocked on, and an approval diverted into a
-    // reload's replay would be returned as history — or deduplicated away —
-    // while the agent waits forever for an answer no surface ever showed.
     shared
         .events
         .lock()
@@ -2188,8 +1744,6 @@ fn park_approval(
         .push(permission_request_event(request_id, request));
 }
 
-/// Write one JSON-RPC message per line. Newline-delimited JSON, not
-/// `Content-Length` framing.
 fn outgoing_lines<W>(
     writer: W,
 ) -> impl futures::Sink<String, Error = std::io::Error> + Send + 'static
@@ -2205,17 +1759,6 @@ where
     })
 }
 
-/// Read the agent's stdout as bounded lines, dropping anything that is not
-/// shaped like a JSON message.
-///
-/// Two problems the parser cannot solve from inside. A line is refused once it
-/// exceeds [`MAX_INCOMING_LINE_BYTES`], so an agent that never writes a newline
-/// cannot grow the process without limit. And a line that does not open with
-/// `{` or `[` never reaches the parser at all: the transport answers a
-/// malformed line with a parse error, so a launcher that prints a shell banner
-/// would otherwise draw one error response per banner line. The dropped output
-/// is kept in a bounded tail, because it is usually the explanation for
-/// whatever went wrong next.
 fn incoming_lines<R>(
     reader: R,
     shared: Arc<Shared>,
@@ -2263,8 +1806,6 @@ where
     })
 }
 
-/// Whether one complete stdout line is a protocol message, recording it in the
-/// noise tail when it is not.
 fn admit_line(shared: &Arc<Shared>, line: Vec<u8>, overlong: bool) -> Option<String> {
     if overlong {
         shared.noise.lock().expect("acp noise tail poisoned").push(
@@ -2290,20 +1831,12 @@ fn admit_line(shared: &Arc<Shared>, line: Vec<u8>, overlong: bool) -> Option<Str
     Some(text)
 }
 
-/// Drain stderr continuously into a bounded rolling tail, so a chatty agent
-/// cannot deadlock on a full pipe and a crashed one still leaves evidence.
 async fn drain_stderr<R>(reader: R, shared: Arc<Shared>)
 where
     R: AsyncRead + Send + Unpin + 'static,
 {
     let mut lines = BufReader::new(reader).lines();
     while let Some(line) = lines.next().await {
-        // A line that is not valid UTF-8 is an Err item, and the stream stays
-        // readable after it. Stopping the drain on one would refill the pipe
-        // and block the agent in write(2) — the exact deadlock this loop
-        // exists to prevent — so the bad line is recorded as such and the
-        // drain keeps going. A real I/O error still ends it: that pipe is
-        // gone, and spinning on it would busy-loop the connection thread.
         let line = match line {
             Ok(line) => line,
             Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
@@ -2376,15 +1909,8 @@ mod tests {
     use agent_client_protocol::{Channel, TransportFrame};
     use serde_json::{json, Value};
 
-    /// The provider session id every scripted agent hands back.
     const SESSION: &str = "provider-session-1";
 
-    /// The one thing these tests wait on.
-    ///
-    /// Nothing here asserts how long anything took. The connection runs on its
-    /// own thread by design, so an assertion made from the test thread has to
-    /// wait for delivery; the bound is generous and a miss fails loudly with
-    /// what was actually seen rather than passing quietly.
     const OBSERVATION_TIMEOUT: Duration = Duration::from_secs(20);
 
     fn wait_until(mut predicate: impl FnMut() -> bool) -> bool {
@@ -2400,8 +1926,6 @@ mod tests {
         }
     }
 
-    /// The agent end of an in-process channel, spelled as raw JSON-RPC so a
-    /// test can assert on the bytes Bridge actually put on the wire.
     #[derive(Clone)]
     struct AgentWire {
         tx: futures_mpsc::UnboundedSender<TransportFrame>,
@@ -2490,10 +2014,6 @@ mod tests {
 
     impl Drop for ScriptedAgent {
         fn drop(&mut self) {
-            // Hang up but do not join: the agent loop only ends once the client
-            // half of the channel is dropped, which happens when the session
-            // that owns it goes away. Joining here would deadlock on exactly
-            // the teardown these tests are trying to reach.
             self.wire.hang_up();
             drop(self.thread.take());
         }
@@ -2589,7 +2109,6 @@ mod tests {
         )
     }
 
-    /// Answer the two handshake methods, and say whether this message was one.
     fn answer_handshake(message: &Value, wire: &AgentWire, capabilities: &Value) -> bool {
         match message.get("method").and_then(Value::as_str) {
             Some("initialize") => {
@@ -2611,8 +2130,6 @@ mod tests {
         }
     }
 
-    /// Drain until `count` events of `kind` have arrived, keeping everything
-    /// drained along the way so a later assertion can still see it.
     fn drain_until(session: &AcpSession, kind: &str, count: usize) -> Vec<NormalizedEvent> {
         let mut collected: Vec<NormalizedEvent> = Vec::new();
         let found = wait_until(|| {
@@ -2839,7 +2356,6 @@ mod tests {
 
     #[test]
     fn a_prompt_response_with_usage_records_the_turn_before_it_completes() {
-        // agy 1.5.2's second turn of a live probe, verbatim.
         let (session, _agent) = connect_scripted(|message, wire| {
             if answer_handshake(message, wire, &json!({})) {
                 return;
@@ -2873,7 +2389,6 @@ mod tests {
                 return;
             }
             if message.get("method").and_then(Value::as_str) == Some("session/prompt") {
-                // A malformed usage is dropped, never a failed turn.
                 wire.result(message, json!({"stopReason": "end_turn", "usage": {"totalTokens": "lots"}}));
             }
         });
@@ -2935,13 +2450,8 @@ mod tests {
             kinds,
             [
                 "reasoning.delta",
-                // ACP never says a thought is finished, so the thought run is
-                // closed where it actually ended: at the first update that is
-                // not a thought chunk.
                 "reasoning.completed",
                 "message.delta",
-                // The prose lands before the call it broke off for, not after
-                // the whole turn.
                 "message.completed",
                 "tool.started",
                 "tool.completed",
@@ -2952,9 +2462,6 @@ mod tests {
                 "turn.completed",
             ]
         );
-        // By kind rather than by index: an assembled frame arriving one slot
-        // earlier or later is the subject of the sequence assertion above, not
-        // of these.
         let only = |kind: &str| {
             let mut found = events.iter().filter(|event| event.kind == kind);
             let one = found.next().unwrap_or_else(|| panic!("no {kind}"));
@@ -3284,8 +2791,6 @@ mod tests {
         );
         assert!(text.ends_with(TURN_MESSAGE_TRUNCATED));
 
-        // A cut never lands inside a character, because this text is persisted
-        // and replayed to a model rather than only shown.
         let mut multibyte = TurnMessage::default();
         multibyte.push(&"e".repeat(TURN_MESSAGE_BYTES - 1));
         multibyte.push("\u{00e9}tape");
@@ -3402,7 +2907,6 @@ mod tests {
         drop(session);
     }
 
-    /// A prompt that raises one permission and finishes once Bridge answers it.
     fn permission_script(options: Value) -> impl FnMut(&Value, &AgentWire) + Send + 'static {
         let mut prompt_request: Option<Value> = None;
         move |message, wire| {
@@ -3681,9 +3185,6 @@ mod tests {
         let replay = session
             .load("older-session", &mut ledger)
             .expect("the reload succeeds");
-        // Replayed deltas are assembled the way a live turn assembles them, or
-        // the forest would drop every one of them as transient while the ledger
-        // recorded them as held.
         assert_eq!(
             replay.events.len(),
             3,
@@ -3921,10 +3422,6 @@ mod tests {
 
     #[test]
     fn a_queue_holding_only_durable_events_still_makes_room_and_counts_the_loss() {
-        // The eviction preference is transient-first, not transient-only: a
-        // queue with nothing streaming in it has to drop the oldest durable
-        // event rather than refuse the newest one, and the count is what turns
-        // a shortened stream into a reported one instead of a silent hole.
         let mut queue = EventQueue::default();
         for index in 0..EVENT_QUEUE_CAPACITY {
             let mut event = NormalizedEvent::new("tool.started");
@@ -3987,7 +3484,6 @@ mod tests {
         assert_eq!(capabilities.auth_methods.len(), 3);
         assert_eq!(std::fs::read_to_string(log.path()).unwrap().trim(), "oauth");
 
-        // A method the agent never advertised is refused before it is sent.
         let launch = fake_agent_launch("serve")
             .env("BRIDGE_ACP_FAKE_AUTH_METHODS", FAKE_AUTH_METHODS)
             .env("BRIDGE_ACP_FAKE_AUTH_LOG", log.path().to_string_lossy().into_owned());
@@ -4028,8 +3524,6 @@ mod tests {
         );
     }
 
-    /// A number unique to this test binary and call, used as a sleep duration
-    /// so the group mate it spawns can be found by its command line alone.
     fn unique_marker() -> u64 {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         600_000 + u64::from(std::process::id() % 997) * 1_000 + NEXT.fetch_add(1, Ordering::Relaxed)
@@ -4042,8 +3536,6 @@ mod tests {
             .is_ok_and(|output| output.status.success() && !output.stdout.is_empty())
     }
 
-    /// Whether a pid names a live process. A zombie is not alive: it has been
-    /// killed and is only waiting to be collected.
     fn process_is_alive(process_id: u32) -> bool {
         std::process::Command::new("ps")
             .args(["-p", &process_id.to_string(), "-o", "stat="])

@@ -5,7 +5,6 @@
   "properties": {
     "refresh": {
       "default": false,
-      "description": "Re-probe the harnesses instead of answering from the cached snapshot.",
       "type": "boolean"
     }
   },

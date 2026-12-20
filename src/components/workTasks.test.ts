@@ -48,8 +48,6 @@ describe("visibility", () => {
   });
 
   it("puts pinned tasks first and otherwise keeps the model's ranking", () => {
-    // The one place the client reorders, and it reorders by a decision the user made rather
-    // than second-guessing the ranking.
     const ordered = orderTasks([
       task({ fingerprint: "a", rank: 1 }),
       task({ fingerprint: "b", rank: 2 }),
@@ -74,8 +72,6 @@ describe("visibility", () => {
 
 describe("actions offered", () => {
   it("never offers a button the backend would refuse", () => {
-    // The Rust state machine refuses re-snoozing, re-completing, and restoring what was
-    // never put away. A row that showed those buttons would be promising something.
     expect(ACTIONS_BY_STATE.done).toEqual([]);
     expect(ACTIONS_BY_STATE.dismissed).toEqual(["restore"]);
     expect(ACTIONS_BY_STATE.snoozed).not.toContain("snooze");
@@ -86,8 +82,6 @@ describe("actions offered", () => {
   it("offers start on every state a task can still be worked from", () => {
     expect(ACTIONS_BY_STATE.active).toContain("start");
     expect(ACTIONS_BY_STATE.stale).toContain("start");
-    // Not from something put away: starting work on a dismissed task means restoring it
-    // first, which is a decision the user should make explicitly.
     expect(ACTIONS_BY_STATE.dismissed).not.toContain("start");
     expect(ACTIONS_BY_STATE.snoozed).not.toContain("start");
   });
@@ -101,8 +95,6 @@ describe("actions offered", () => {
 
 describe("what a row says", () => {
   it("bands confidence instead of printing a false precision", () => {
-    // A model's 82% is not a measurement, and printing it to the percent invites a
-    // precision it does not have.
     expect(confidenceLabel(8_200)).toBe("high confidence");
     expect(confidenceLabel(7_500)).toBe("high confidence");
     expect(confidenceLabel(5_000)).toBe("medium confidence");
@@ -118,7 +110,6 @@ describe("what a row says", () => {
     expect(sourceLabel(task())).toBe("Slack · slack-work");
     expect(sourceLabel(task({ sourceKind: "gmail.thread", connectorInstanceId: "gmail-personal" })))
       .toBe("Gmail · gmail-personal");
-    // Two accounts must read differently, or a task from the wrong one looks the same.
     expect(sourceLabel(task({ connectorInstanceId: "slack-personal" })))
       .not.toBe(sourceLabel(task({ connectorInstanceId: "slack-work" })));
   });
@@ -142,7 +133,6 @@ describe("evidence affordance", () => {
   });
 
   it("draws no affordance for anything that would be refused on open", () => {
-    // Drawing a button the Rust check would refuse is worse than drawing none.
     for (const target of [
       null,
       { kind: "externalLink", url: "http://app.slack.com/x", host: "app.slack.com" },

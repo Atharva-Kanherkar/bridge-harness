@@ -47,32 +47,25 @@ describe("useStickToBottom", () => {
     const el = container();
     setScrollGeometry(el, { clientHeight: 192, scrollHeight: 400 });
 
-    // Content update while pinned jumps to bottom (400 - 192 = 208).
     act(() => root.render(<Harness enabled content="line 1\nline 2" />));
     expect(el.scrollTop).toBe(208);
     expect(el.hasAttribute("data-scrolled-from-top")).toBe(true);
 
-    // Asynchronous scroll event from our own programmatic scroll must not unpin
-    // even if scrollHeight has already grown further.
     setScrollGeometry(el, { clientHeight: 192, scrollHeight: 500 });
     act(() => { el.dispatchEvent(new Event("scroll")); });
     act(() => root.render(<Harness enabled content="line 1\nline 2\nline 3" />));
     expect(el.scrollTop).toBe(308);
 
-    // User scrolls upward -> unpins.
     el.scrollTop = 120;
     act(() => { el.dispatchEvent(new Event("scroll")); });
 
-    // New content arrives -> stays at user's scroll position (120).
     setScrollGeometry(el, { clientHeight: 192, scrollHeight: 620 });
     act(() => root.render(<Harness enabled content="line 1\nline 2\nline 3\nline 4" />));
     expect(el.scrollTop).toBe(120);
 
-    // User scrolls back within the 16px threshold of bottom (620 - 192 = 428; 418 is 10px away).
     el.scrollTop = 418;
     act(() => { el.dispatchEvent(new Event("scroll")); });
 
-    // Next update resumes following the tail (700 - 192 = 508).
     setScrollGeometry(el, { clientHeight: 192, scrollHeight: 700 });
     act(() => root.render(<Harness enabled content="line 1\nline 2\nline 3\nline 4\nline 5" />));
     expect(el.scrollTop).toBe(508);
@@ -123,7 +116,6 @@ describe("useStickToBottom", () => {
       act(() => { observerCallback?.([], {} as ResizeObserver); });
       expect(el.scrollTop).toBe(158);
 
-      // User scrolls up -> unpins.
       el.scrollTop = 40;
       act(() => { el.dispatchEvent(new Event("scroll")); });
 

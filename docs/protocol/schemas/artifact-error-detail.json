@@ -3,46 +3,21 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "ArtifactQuotaResource": {
-      "description": "The quota an [`ArtifactErrorDetail::QuotaExceeded`] names, as in `owner_quotas`, and per page for interactive blocks' state (A9).",
-      "oneOf": [
-        {
-          "enum": [
-            "artifacts",
-            "total_bytes",
-            "versions_per_artifact",
-            "asset_bytes",
-            "pending_uploads"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Keys a page's blocks hold, at most 5,000.",
-          "enum": [
-            "storage_keys"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Bytes of keys and values a page's blocks hold, at most 20 MiB.",
-          "enum": [
-            "storage_bytes"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "One person's `personal` bytes on a page, at most 512 KiB.",
-          "enum": [
-            "personal_bytes"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "artifacts",
+        "total_bytes",
+        "versions_per_artifact",
+        "asset_bytes",
+        "pending_uploads",
+        "storage_keys",
+        "storage_bytes",
+        "personal_bytes"
+      ],
+      "type": "string"
     }
   },
-  "description": "Why an `artifacts/*` call was refused, carried in the JSON-RPC error's `data`. Each kind has its own error code (3100 to 3104).",
   "oneOf": [
     {
-      "description": "This build, or this Bridge Cloud, cannot do it yet.",
       "properties": {
         "kind": {
           "enum": [
@@ -57,7 +32,6 @@
       "type": "object"
     },
     {
-      "description": "The write was based on an older revision.",
       "properties": {
         "currentRev": {
           "format": "uint64",
@@ -78,7 +52,6 @@
       "type": "object"
     },
     {
-      "description": "A per-owner quota refused it.",
       "properties": {
         "kind": {
           "enum": [
@@ -109,7 +82,6 @@
       "type": "object"
     },
     {
-      "description": "The organization's policy refused it.",
       "properties": {
         "kind": {
           "enum": [
@@ -128,7 +100,6 @@
       "type": "object"
     },
     {
-      "description": "An organization admin took the artifact down.",
       "properties": {
         "kind": {
           "enum": [
@@ -147,7 +118,6 @@
       "type": "object"
     },
     {
-      "description": "An interactive block's `ifRev` no longer matched (A9). Comes with code `artifact_stale`; the block gets the value that is there now.",
       "properties": {
         "currentRev": {
           "format": "uint64",

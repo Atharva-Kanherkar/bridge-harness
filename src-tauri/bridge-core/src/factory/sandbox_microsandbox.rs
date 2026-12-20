@@ -1,26 +1,3 @@
-//! Local microVMs through microsandbox (`msb`).
-//!
-//! Each task gets its own microVM (libkrun on Apple Silicon's
-//! Hypervisor.framework, or Linux KVM) with root and open internet inside.
-//! The edge refuses private networks, the host and cloud metadata, and msb
-//! terminates every packet in a user-space stack on the host, so there is no
-//! route around it.
-//!
-//! Bridge drives the `msb` CLI instead of linking the `microsandbox` crate:
-//! that crate's sqlx and Bridge's rusqlite need different `libsqlite3-sys`
-//! versions, and Cargo links only one. Every call runs with a cleared
-//! environment, a Bridge-owned `MSB_HOME`, and an empty Bridge-owned
-//! `DOCKER_CONFIG`. Without that, image pulls run the person's Docker
-//! credential helper, which never returns without Docker Desktop and would
-//! hand the pull their registry logins. `MSB_HOME` must stay short: msb puts
-//! Unix sockets under it, and macOS caps a socket path at 104 bytes.
-//!
-//! The repository goes in and the task branch comes out as git bundles, as
-//! for E2B. No GitHub token enters the VM. An injected secret reaches `msb
-//! create` only through its environment (`--secret ENV@host`): the VM sees a
-//! placeholder, and msb's host-side proxy swaps in the value on requests to
-//! the allowed hosts and refuses the placeholder anywhere else.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -38,59 +15,38 @@ use super::sandbox::{
     FALLBACK_COMMITTER, MAX_ARTIFACT_CALL_BYTES, MAX_ARTIFACT_FILE_BYTES, MAX_BUNDLE_BYTES,
 };
 
-/// A path to `msb`, or a name on PATH. Default: `msb` on PATH.
 pub const MSB_BIN_ENV: &str = "BRIDGE_FACTORY_MSB_BIN";
-/// The OCI image tasks boot from.
 pub const MSB_IMAGE_ENV: &str = "BRIDGE_FACTORY_MSB_IMAGE";
-/// Where msb keeps its state. Default: `~/.bridge/msb/<first 6 of instance>`.
 pub const MSB_HOME_ENV: &str = "BRIDGE_FACTORY_MSB_HOME";
-/// git, node and python3: enough for the agent harnesses to install.
 pub const DEFAULT_MSB_IMAGE: &str = "node:22-bookworm";
-/// The task's repository inside the VM.
 pub const MSB_WORKSPACE: &str = "/workspace";
-/// Where bundles land inside the VM.
 const MSB_BUNDLES: &str = "/var/lib/bridge-factory";
 const INSTALL_HINT: &str = "Install microsandbox (`brew install superradcompany/tap/microsandbox`) or set BRIDGE_FACTORY_MSB_BIN.";
 const QUICK_TIMEOUT: Duration = Duration::from_secs(60);
 const SETUP_TIMEOUT: Duration = Duration::from_secs(600);
-/// Creating a VM may pull its image first.
 const CREATE_TIMEOUT: Duration = Duration::from_secs(900);
-/// Extra time Bridge waits past a command's own timeout for msb to report it.
 const EXEC_GRACE: Duration = Duration::from_secs(30);
-/// Headroom added to `max_wall_clock_secs` when computing `msb create --max-duration`
-/// so the host wall-clock deadline fires before the VM is hard-killed and post-run
-/// evidence/branch export can finish cleanly.
 pub const MSB_DURATION_MARGIN_SECS: u64 = 300;
-/// A label on every Factory VM, so they can be found after a crash.
 pub const MSB_LABEL: &str = "bridge-factory";
 
-/// One `msb` invocation.
 pub struct MsbCall<'a> {
     pub args: Vec<String>,
-    /// Extra environment for this call only: the values of injected secrets,
-    /// which must never be in `args`.
     pub env: Vec<(&'a str, &'a str)>,
     pub timeout: Duration,
     pub max_output: usize,
 }
 
-/// The `msb` CLI. Tests substitute a fake VM.
 pub trait MsbCli: Send + Sync {
     fn run(&self, call: MsbCall<'_>) -> std::io::Result<ProcessOutput>;
 
-    /// The `MSB_HOME` msb runs with, when Bridge chose it.
     fn msb_home(&self) -> Option<PathBuf> {
         None
     }
 }
 
-/// What msb adds under `MSB_HOME` for a VM's control socket:
-/// `/run/sandboxes/<24 hex>/control.sock`.
 const SOCKET_SUFFIX_BYTES: usize = 52;
-/// The longest Unix socket path, less its terminating NUL.
 const MAX_SOCKET_PATH_BYTES: usize = if cfg!(target_os = "macos") { 103 } else { 107 };
 
-/// Whether msb's sockets fit under `home`.
 fn socket_room(home: &Path) -> Result<(), String> {
     let len = home.as_os_str().len() + SOCKET_SUFFIX_BYTES;
     if len <= MAX_SOCKET_PATH_BYTES {
@@ -103,16 +59,12 @@ fn socket_room(home: &Path) -> Result<(), String> {
     }
 }
 
-/// The real `msb`, run with a cleared environment.
 pub struct ProcessMsb {
     program: PathBuf,
-    /// Holds `home` (msb's `MSB_HOME`) and `docker` (an empty Docker config).
     state: PathBuf,
 }
 
 impl ProcessMsb {
-    /// `BRIDGE_FACTORY_MSB_BIN` (a path or a name on PATH), else `msb` on
-    /// PATH. `state` must be a short path (see the module docs).
     pub fn detect(read_env: impl Fn(&str) -> Option<String>, state: PathBuf) -> Result<Self, String> {
         let program = match read_env(MSB_BIN_ENV).map(|value| value.trim().to_string()).filter(|value| !value.is_empty()) {
             Some(chosen) => which::which(&chosen).map_err(|_| format!("{MSB_BIN_ENV}={chosen} is not an executable"))?,
@@ -121,7 +73,6 @@ impl ProcessMsb {
         Ok(Self { program, state })
     }
 
-    /// One letter, to leave msb's socket paths room.
     fn home_dir(&self) -> PathBuf {
         self.state.join("m")
     }
@@ -135,8 +86,6 @@ impl MsbCli for ProcessMsb {
     fn run(&self, call: MsbCall<'_>) -> std::io::Result<ProcessOutput> {
         let home = self.home_dir();
         let docker = self.docker_config();
-        // msb's database, sockets and VM disks live here: this user only. A
-        // state directory the person chose keeps its own mode.
         if !self.state.exists() {
             private_dir(&self.state, false)?;
         }
@@ -144,8 +93,6 @@ impl MsbCli for ProcessMsb {
         private_dir(&docker, true)?;
         let config = docker.join("config.json");
         if !config.exists() {
-            // Written aside and linked into place, so a concurrent msb never
-            // reads a half-written file and an existing one is never touched.
             let mut staged = tempfile::NamedTempFile::new_in(&docker)?;
             std::io::Write::write_all(&mut staged, b"{}\n")?;
             match staged.persist_noclobber(&config) {
@@ -155,7 +102,6 @@ impl MsbCli for ProcessMsb {
             }
         }
         let mut command = Command::new(&self.program);
-        // The call's variables first, so Bridge's own always win.
         command
             .args(&call.args)
             .env_clear()
@@ -173,8 +119,6 @@ impl MsbCli for ProcessMsb {
     }
 }
 
-/// The default `MSB_HOME` parent for the Bridge whose instance label is
-/// `instance`: short enough for msb's sockets.
 pub fn default_state_dir(read_env: impl Fn(&str) -> Option<String>, instance: &str) -> Option<PathBuf> {
     if let Some(chosen) = read_env(MSB_HOME_ENV).map(|value| value.trim().to_string()).filter(|value| !value.is_empty()) {
         return Some(PathBuf::from(chosen));
@@ -184,7 +128,6 @@ pub fn default_state_dir(read_env: impl Fn(&str) -> Option<String>, instance: &s
     Some(Path::new(&home).join(".bridge").join("msb").join(short))
 }
 
-/// Whether this machine can run microsandbox VMs at all.
 pub fn host_support() -> Result<(), String> {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Ok(())
@@ -205,10 +148,7 @@ pub fn host_support() -> Result<(), String> {
 pub struct MicrosandboxConfig {
     pub image: String,
     pub cpus: u32,
-    /// msb's size syntax, such as `4G`.
     pub memory: String,
-    /// msb's duration syntax, such as `6h`: the VM is killed after this even
-    /// if Bridge is gone.
     pub max_duration: String,
 }
 
@@ -219,28 +159,8 @@ impl MicrosandboxConfig {
     }
 }
 
-/// Metadata endpoints outside msb's `meta` group, which is only
-/// 169.254.169.254: Alibaba Cloud, Oracle Cloud and AWS over IPv6, as
-/// `egress::classify` names them.
 const EXTRA_METADATA: [&str; 3] = ["100.100.100.200/32", "192.0.0.192/32", "[fd00:ec2::254/128]"];
 
-/// The `msb create` flags for an egress policy.
-///
-/// Explicit rules run before the `--net` profile and the first match wins,
-/// so every policy starts with the same refusals, ahead of any `allow@`:
-/// gateway DNS is allowed first (msb's `host` group also matches DNS queries
-/// to the gateway, so `deny@host` before it would end all DNS), then cloud
-/// metadata and the host are denied. An opened private network that covers
-/// the gateway or the host's LAN address therefore still cannot reach them.
-///
-/// - Guardrail: msb's `public` profile (public addresses only) plus the
-///   policy's private networks.
-/// - Allowlist: nothing but gateway DNS, the policy's host rules and its
-///   private networks. With `--net-strict` (msb's default) a host rule needs
-///   TLS interception on its port, so every distinct port is passed with
-///   `--tls-intercept-port` (an explicit list replaces msb's default 443).
-///   Private networks alone need no interception.
-/// - An allowlist with no rules and no private networks: no network.
 pub fn msb_network_args(egress: &EgressPolicy) -> Vec<String> {
     let private = egress.private_networks().iter().map(|net| format!("allow@{}", msb_cidr(net)));
     let mut rules: Vec<String> = vec!["allow@dns".into(), "deny@meta".into()];
@@ -255,7 +175,6 @@ pub fn msb_network_args(egress: &EgressPolicy) -> Vec<String> {
         EgressMode::Allowlist if egress.rules().is_empty() && egress.private_networks().is_empty() => return vec!["--no-net".into()],
         EgressMode::Allowlist => {
             for host in egress.rules() {
-                // `HostRule` displays as `name:port` or `*.name:port`.
                 let text = host.to_string();
                 let name = text.rsplit_once(':').map_or(text.as_str(), |(name, _)| name);
                 rules.push(format!("allow@{name}:tcp:{}", host.port()));
@@ -280,8 +199,6 @@ pub fn msb_network_args(egress: &EgressPolicy) -> Vec<String> {
     args
 }
 
-/// A network as an msb rule target: msb splits a rule on `:`, so an IPv6
-/// network goes in brackets.
 fn msb_cidr(net: &ipnet::IpNet) -> String {
     match net {
         ipnet::IpNet::V6(_) => format!("[{net}]"),
@@ -295,24 +212,16 @@ struct LiveVm {
     repo: PathBuf,
     base: String,
     branch: TaskBranch,
-    /// A host directory for bundles and artifacts on their way in or out.
     staging: PathBuf,
 }
 
-/// Finds `msb`, or says why it cannot.
 pub type DetectMsb = Box<dyn Fn() -> Result<Arc<dyn MsbCli>, String> + Send + Sync>;
 
-/// Factory sandbox provider backed by microsandbox microVMs.
 pub struct MicrosandboxProvider {
     cli: Mutex<Result<Arc<dyn MsbCli>, String>>,
-    /// Looks for `msb` again while it is missing, so installing it needs no
-    /// restart.
     detect: Option<DetectMsb>,
     host: Result<(), String>,
     config: MicrosandboxConfig,
-    /// Each VM behind its own `Arc`: the lock is held only to look one up,
-    /// never across an `msb` call, so one task's long command blocks no
-    /// other task, `prepare`, `teardown` or `live_ids`.
     live: Mutex<BTreeMap<String, Arc<LiveVm>>>,
 }
 
@@ -321,13 +230,10 @@ impl MicrosandboxProvider {
         Self { cli: Mutex::new(cli), detect: None, host, config, live: Mutex::default() }
     }
 
-    /// A provider that runs `detect` now, and again on each preflight or
-    /// prepare until it finds `msb`.
     pub fn detecting(detect: DetectMsb, host: Result<(), String>, config: MicrosandboxConfig) -> Self {
         Self { cli: Mutex::new(detect()), detect: Some(detect), host, config, live: Mutex::default() }
     }
 
-    /// The real provider for the Bridge whose instance label is `instance`.
     pub fn from_env(read_env: impl Fn(&str) -> Option<String> + Copy + Send + Sync + 'static, instance: &str) -> Self {
         let state = default_state_dir(read_env, instance);
         let detect: DetectMsb = Box::new(move || {
@@ -337,7 +243,6 @@ impl MicrosandboxProvider {
         Self::detecting(detect, host_support(), MicrosandboxConfig::from_env(read_env))
     }
 
-    /// The `msb` found so far, looking again if it was missing.
     fn current_cli(&self) -> Result<Arc<dyn MsbCli>, String> {
         let mut cli = self.cli.lock().unwrap_or_else(PoisonError::into_inner);
         if let (Err(_), Some(detect)) = (&*cli, &self.detect) {
@@ -361,7 +266,6 @@ impl MicrosandboxProvider {
             .map_err(|error| SandboxError::Runtime(format!("msb could not run: {error}")))
     }
 
-    /// Runs `argv` in the VM, in `workdir` (absolute, inside the VM).
     fn exec_in(&self, name: &str, argv: &[String], env: &BTreeMap<String, String>, workdir: &str, timeout: Duration) -> Result<ProcessOutput, SandboxError> {
         let mut args = vec!["exec".to_string(), "--no-tty".into(), "--no-stdin".into(), "--timeout".into(), format!("{}s", timeout.as_secs().max(1)), "-w".into(), workdir.into()];
         for (key, value) in env {
@@ -373,9 +277,6 @@ impl MicrosandboxProvider {
         args.extend(argv.iter().cloned());
         let started = Instant::now();
         let mut out = self.msb(args, timeout.saturating_add(EXEC_GRACE))?;
-        // msb reports its own timeout as exit 1 with this line. A command
-        // that floods stderr can push that line past the output cap, so a
-        // truncated exit 1 that took the whole timeout counts too.
         let reported = String::from_utf8_lossy(&out.stderr).contains("exec timed out after");
         let ran_out = out.truncated && started.elapsed() >= Duration::from_secs(timeout.as_secs().max(1));
         if out.status == Some(1) && (reported || ran_out) {
@@ -385,10 +286,7 @@ impl MicrosandboxProvider {
         Ok(out)
     }
 
-    /// Bundles the task branch past its base in the VM, copies the bundle to
-    /// `local` and fetches it into the source repository.
     fn bundle_out(&self, vm: &LiveVm, refname: &str, remote: &str, local: &Path, head: String) -> Result<ExportedBranch, SandboxError> {
-        // The agent may have removed the directory.
         self.setup(vm, &["mkdir", "-p", MSB_BUNDLES], "/")?;
         let not_base = format!("^{}", vm.base);
         self.setup(vm, &["git", "bundle", "create", "--quiet", remote, refname, &not_base], MSB_WORKSPACE)?;
@@ -399,7 +297,6 @@ impl MicrosandboxProvider {
         fetch_bundled_branch(&vm.repo, local, &vm.branch, &vm.base, head)
     }
 
-    /// A setup step: fails on a non-zero exit, with the output scrubbed.
     fn setup(&self, vm: &LiveVm, argv: &[&str], workdir: &str) -> Result<ProcessOutput, SandboxError> {
         let argv: Vec<String> = argv.iter().map(|arg| (*arg).to_string()).collect();
         let out = self.exec_in(&vm.name, &argv, &BTreeMap::new(), workdir, SETUP_TIMEOUT)?;
@@ -419,16 +316,8 @@ impl MicrosandboxProvider {
         }
     }
 
-    /// A regular file's size in the VM, or an error naming `shown`. The path
-    /// must resolve to itself, so neither it nor any parent is a link that
-    /// could point outside the workspace. A path that does not exist is the
-    /// caller's mistake (`invalid_artifact_path`); a check that could not
-    /// run (a stopped VM, a timeout) is a runtime error.
     fn file_size(&self, vm: &LiveVm, path: &str, shown: &str) -> Result<u64, SandboxError> {
         let not_a_file = || SandboxError::invalid("invalid_artifact_path", format!("`{shown}` is not a file in the sandbox."));
-        // msb's own failures (a stopped VM, a lost agent) start with
-        // `error:`; anything else is the tool saying the path is not there
-        // (GNU `readlink -f` says nothing at all).
         let failed = |what: &str, out: &ProcessOutput| {
             let detail = scrubbed_stderr(out, &vm.redactor);
             if out.timed_out || detail.starts_with("error:") {
@@ -486,8 +375,6 @@ impl MicrosandboxProvider {
     }
 }
 
-/// A copied artifact's bytes: a regular file, read no further than the
-/// per-file cap.
 fn read_copied(local: &Path, rel: &str) -> Result<Vec<u8>, SandboxError> {
     use std::io::Read as _;
     let too_large = || SandboxError::invalid("artifact_too_large", format!("`{rel}` is larger than 50 MiB."));
@@ -507,7 +394,6 @@ fn read_copied(local: &Path, rel: &str) -> Result<Vec<u8>, SandboxError> {
     Ok(bytes)
 }
 
-/// Removes whatever a copy left at `local`, file or directory.
 fn remove_staged(local: &Path) {
     match std::fs::symlink_metadata(local) {
         Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(local).ok(),
@@ -516,15 +402,11 @@ fn remove_staged(local: &Path) {
     };
 }
 
-/// A failed call's stderr, scrubbed in full and only then shortened: cutting
-/// first could split a secret so the redactor no longer matches it.
 fn scrubbed_stderr(out: &ProcessOutput, redactor: &Redactor) -> String {
     let (text, _) = redactor.text(String::from_utf8_lossy(&out.stderr).trim());
     text.chars().take(600).collect()
 }
 
-/// A directory only this user can read: it holds the repository bundle, and
-/// on Linux the temp directory is shared.
 fn create_private_dir(path: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -532,7 +414,6 @@ fn create_private_dir(path: &Path) -> std::io::Result<()> {
     builder.create(path)
 }
 
-/// Writes a 0600 file in staging for `msb --secret-conf` (references env vars only, never values).
 fn write_private_file(path: &Path, contents: &str) -> std::io::Result<()> {
     use std::io::Write as _;
     let mut options = std::fs::OpenOptions::new();
@@ -542,7 +423,6 @@ fn write_private_file(path: &Path, contents: &str) -> std::io::Result<()> {
     options.open(path)?.write_all(contents.as_bytes())
 }
 
-/// Builds `msb --secret-conf` JSON with `$msb_env` references and optional custom placeholders.
 pub fn secret_conf(secrets: &ScopedSecretGrant) -> serde_json::Value {
     let entries = secrets.injected.iter().map(|secret| {
         let mut entry = serde_json::json!({ "value": { "$msb_env": secret.env }, "allow": secret.hosts });
@@ -554,8 +434,6 @@ pub fn secret_conf(secrets: &ScopedSecretGrant) -> serde_json::Value {
     serde_json::Value::Object(entries.collect())
 }
 
-/// The manifest digest msb recorded for `image`, if it reports a
-/// well-formed one.
 fn image_digest(cli: &dyn MsbCli, image: &str) -> Option<String> {
     let args = ["image", "inspect", "--format", "json", "--", image].iter().map(|arg| (*arg).to_string()).collect();
     let out = cli.run(MsbCall { args, env: Vec::new(), timeout: QUICK_TIMEOUT, max_output: 1024 * 1024 }).ok()?;
@@ -568,8 +446,6 @@ fn image_digest(cli: &dyn MsbCli, image: &str) -> Option<String> {
     (hex.len() == 64 && hex.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))).then(|| digest.to_string())
 }
 
-/// Creates `path` and any missing parents `0700`. With `tighten`, an
-/// existing `path` is made `0700` too.
 fn private_dir(path: &Path, tighten: bool) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
@@ -584,8 +460,6 @@ fn private_dir(path: &Path, tighten: bool) -> std::io::Result<()> {
     Ok(())
 }
 
-/// `msb --version` prints `msb 0.8.4`. Only its first line counts, and the
-/// version must be dotted and start with a digit.
 fn parse_version(stdout: &str) -> Option<String> {
     let token = stdout.lines().next()?.split_whitespace().last()?.trim_start_matches('v');
     let dotted = token.contains('.') && token.starts_with(|c: char| c.is_ascii_digit());
@@ -697,9 +571,6 @@ impl SandboxProvider for MicrosandboxProvider {
         };
         let cpus = task.resources.as_ref().map_or(self.config.cpus, |res| res.cpus);
         let memory = task.resources.as_ref().map_or_else(|| self.config.memory.clone(), |res| format!("{}M", res.memory_mib));
-        // Reserve headroom beyond the host wall-clock budget for VM seeding and
-        // post-run inventory, branch export, and evidence collection so the VM
-        // is never hard-killed before the host deadline fires.
         let max_duration = task.resources.as_ref().map_or_else(
             || self.config.max_duration.clone(),
             |res| format!("{}s", res.max_wall_clock_secs.saturating_add(MSB_DURATION_MARGIN_SECS)),
@@ -739,7 +610,6 @@ impl SandboxProvider for MicrosandboxProvider {
                 args.push(format!("{}@{}", secret.env, secret.hosts.join(",")));
             }
         }
-        // After `--`, an image name can never be read as a flag.
         args.push("--".into());
         args.push(self.config.image.clone());
         let env: Vec<(&str, &str)> = secrets.injected.iter().map(|secret| (secret.env.as_str(), secret.value.as_str())).collect();
@@ -759,7 +629,6 @@ impl SandboxProvider for MicrosandboxProvider {
             Ok(out) => Err(SandboxError::Runtime(format!("msb create failed: {}", scrubbed_stderr(&out, &vm.redactor)))),
             Err(error) => Err(error),
         };
-        // Seed the VM; any failure removes it.
         let seeded = created.and_then(|()| self.seed(&vm, &bundle));
         std::fs::remove_file(&bundle).ok();
         if let Err(error) = seeded {
@@ -768,8 +637,6 @@ impl SandboxProvider for MicrosandboxProvider {
             return Err(error);
         }
 
-        // A tag names different root filesystems on different machines and
-        // days: the attestation carries the content digest when msb has it.
         let digest = Some(match image_digest(cli.as_ref(), &self.config.image) {
             Some(digest) => format!("microsandbox:{}@{digest}", self.config.image),
             None => format!("microsandbox:{}", self.config.image),
@@ -808,8 +675,6 @@ impl SandboxProvider for MicrosandboxProvider {
                 let copied = self.copy(vm, format!("{}:{remote}", vm.name), local.to_string_lossy().to_string()).and_then(|()| read_copied(&local, rel));
                 remove_staged(&local);
                 let bytes = copied?;
-                // The file may have grown between `stat` and the copy: the
-                // cap counts what actually arrived.
                 total = total.saturating_add(bytes.len() as u64);
                 if total > MAX_ARTIFACT_CALL_BYTES {
                     return Err(SandboxError::invalid("artifact_too_large", "The artifacts are larger than 200 MiB together."));
@@ -855,24 +720,18 @@ impl SandboxProvider for MicrosandboxProvider {
         })
     }
 
-    /// Bundles the task branch inside the VM, copies it out, and fetches only
-    /// that ref into the source repository. A branch with no new commits has
-    /// nothing to bundle and is reported as such, with no ref written.
     fn export_branch(&self, handle: &SandboxHandle) -> Result<ExportedBranch, SandboxError> {
         self.with_live(handle, |vm| {
             let branch = vm.branch.as_str();
             let refname = format!("refs/heads/{branch}");
             let argv = ["git", "rev-parse", "--verify", "--quiet", refname.as_str()].map(String::from);
             let out = self.exec_in(&vm.name, &argv, &BTreeMap::new(), MSB_WORKSPACE, SETUP_TIMEOUT)?;
-            // msb's own failure is not the agent's doing; git exiting
-            // non-zero here means the ref is gone.
             if out.timed_out || String::from_utf8_lossy(&out.stderr).trim_start().starts_with("error:") {
                 return Err(SandboxError::Runtime(format!("reading {branch} in the VM failed: {}", if out.timed_out { "timed out".to_string() } else { scrubbed_stderr(&out, &vm.redactor) })));
             }
             if !out.success() {
                 return Err(SandboxError::invalid("branch_missing", format!("The VM has no {branch} branch.")));
             }
-            // The agent is root in the VM and can make git print anything.
             let head = String::from_utf8_lossy(&out.stdout).trim().to_string();
             if !is_object_id(&head) {
                 return Err(SandboxError::invalid("bad_branch_head", format!("The VM did not report a commit id for {branch}.")));

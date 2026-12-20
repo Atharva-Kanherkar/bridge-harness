@@ -31,9 +31,7 @@ describe("chatPrStatus", () => {
     expect(conflicted.tone).toBe("danger");
     expect(conflicted.headline).toBe("Merge conflicts · 1 check failing");
     expect(chatPrStatus(pr({ mergeability: "unknown", checks: rollup({ total: 1, passed: 1 }) })).phase).toBe("passing");
-    // Snapshots from before the field existed carry no mergeability at all.
     expect(chatPrStatus(pr({ checks: rollup({ total: 1, passed: 1 }) })).phase).toBe("passing");
-    // Once merged or closed, a stale conflict flag is irrelevant.
     expect(chatPrStatus(pr({ state: "merged", mergeability: "conflicting" })).phase).toBe("merged");
     expect(chatPrStatus(pr({ state: "closed", mergeability: "conflicting" })).phase).toBe("closed");
   });

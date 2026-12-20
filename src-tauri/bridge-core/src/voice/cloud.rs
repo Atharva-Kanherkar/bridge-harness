@@ -1,8 +1,3 @@
-//! Cloud speech-to-text providers using the user's own API keys.
-//!
-//! - Real-time WebSocket streaming: Deepgram (`nova-3`, `nova-2`) and Soniox (`stt-rt-v4`, `stt-rt-preview`)
-//! - Fast REST multipart upload: Groq, OpenAI, ElevenLabs, Mistral
-
 use super::{
     capability, catalog, config::VoiceConfigStore, decode_audio, start_result, CHANNELS,
     MAX_SESSION_BYTES, SAMPLE_RATE,
@@ -197,8 +192,6 @@ impl CloudVoiceService {
     }
 
     pub fn cancel(&self, id: &str) {
-        // Release the active slot immediately so a stalled TCP connect or slow
-        // REST upload cannot block new local or cloud dictation takes.
         let mut active = lock_unpoisoned(&self.active);
         if active.as_ref().is_some_and(|take| take.id == id) {
             if let Some(take) = active.take() {
@@ -424,7 +417,6 @@ impl CloudWorker {
         latest_interim: &mut String,
         reply: mpsc::Sender<Result<(), String>>,
     ) {
-        // Acknowledge stop promptly so slow flushes never trip the RPC timeout.
         drop(reply.send(Ok(())));
         drop(ws.send(Message::Text(r#"{"type":"CloseStream"}"#.into())));
         set_ws_read_timeout(ws, Some(Duration::from_millis(120)));
@@ -448,8 +440,6 @@ impl CloudWorker {
                 Err(tungstenite::Error::Io(ref io))
                     if matches!(io.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
                 {
-                    // Keep waiting until Deepgram sends Metadata, closes the socket,
-                    // or the finalize deadline passes so trailing words are not dropped.
                 }
                 Err(_) => break,
                 _ => {}
@@ -605,7 +595,6 @@ impl CloudWorker {
         reply: mpsc::Sender<Result<(), String>>,
     ) {
         drop(reply.send(Ok(())));
-        // Soniox signals end-of-audio with an empty text or binary frame.
         drop(ws.send(Message::Text(String::new().into())));
         set_ws_read_timeout(ws, Some(Duration::from_millis(120)));
         let finalize_deadline = Instant::now() + WS_FINALIZE_TIMEOUT;
@@ -682,8 +671,6 @@ impl CloudWorker {
                     drop(reply.send(Ok(())));
                 }
                 Ok(CloudCommand::Finish { reply }) => {
-                    // Acknowledge stop immediately so upload + transcription runs
-                    // asynchronously and delivers Final/Error over the event bus.
                     drop(reply.send(Ok(())));
                     if pcm_bytes.is_empty() {
                         self.emit(wire::VoiceTranscriptKind::Final, Some(String::new()), None);
@@ -768,12 +755,12 @@ pub fn encode_wav_pcm16(pcm_bytes: &[u8], sample_rate: u32, channels: u16) -> Ve
     out.extend_from_slice(b"WAVE");
     out.extend_from_slice(b"fmt ");
     out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes());
     out.extend_from_slice(&channels.to_le_bytes());
     out.extend_from_slice(&sample_rate.to_le_bytes());
     out.extend_from_slice(&byte_rate.to_le_bytes());
     out.extend_from_slice(&block_align.to_le_bytes());
-    out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    out.extend_from_slice(&16u16.to_le_bytes());
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_len.to_le_bytes());
     out.extend_from_slice(pcm_bytes);
@@ -1163,7 +1150,6 @@ mod tests {
         std::thread::spawn(move || {
             if let Ok((stream, _)) = listener.accept() {
                 if let Ok(mut ws) = tungstenite::accept(stream) {
-                    // Wait for one audio frame, send an initial final result.
                     while let Ok(msg) = ws.read() {
                         match msg {
                             Message::Binary(_) => {
@@ -1172,7 +1158,6 @@ mod tests {
                                 )));
                             }
                             Message::Text(txt) if txt.contains("CloseStream") => {
-                                // Exceed the 120 ms read timeout before flushing trailing words.
                                 std::thread::sleep(Duration::from_millis(300));
                                 drop(ws.send(Message::Text(
                                     r#"{"is_final":true,"channel":{"alternatives":[{"transcript":"trailing words"}]}}"#.into(),
@@ -1283,7 +1268,6 @@ mod tests {
             samples_per_channel: 160,
         })?;
 
-        // stop() must acknowledge immediately without blocking for the 350 ms server delay.
         let stop_started = Instant::now();
         service.stop(&start.voice_session_id)?;
         assert!(stop_started.elapsed() < Duration::from_millis(150));
@@ -1293,7 +1277,6 @@ mod tests {
         assert_eq!(final_ev.kind, wire::VoiceTranscriptKind::Final);
         assert_eq!(final_ev.text.as_deref(), Some("delayed rest transcript"));
 
-        // Verify cancel releases the active slot immediately even while a slow HTTP request is running.
         let listener2 = TcpListener::bind("127.0.0.1:0")?;
         let addr2 = listener2.local_addr()?;
         let _server2 = std::thread::spawn(move || {

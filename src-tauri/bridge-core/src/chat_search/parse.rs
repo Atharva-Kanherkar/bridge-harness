@@ -1,29 +1,13 @@
-//! T0: turn a vague memory into terms and filters, with no model.
-//!
-//! "the one where we fixed the plugins stall, a few days ago, in codex"
-//! becomes the terms `plugins stall fixed`, a harness filter `codex`, and a
-//! window of one to seven days back. Everything is resolved against a
-//! passed-in `now`, so every phrase is testable.
-//!
-//! Which terms survive is decided by the index, not by a word list: after
-//! stopwords go, the rest are ranked by how many entries contain them and
-//! only the rarest few are kept. A rare word is what tells chats apart; a
-//! common one only widens every posting list the query has to walk.
-
 use chrono::{DateTime, Datelike, Duration, TimeZone, Utc, Weekday};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::BridgeError;
 
-/// The most terms a query keeps after ranking. More only adds cost.
 pub const MAX_TERMS: usize = 6;
-/// Unknown words at least this long retry as a prefix.
 const PREFIX_FALLBACK_CHARS: usize = 4;
 
 const HARNESS_WORDS: [&str; 5] = ["codex", "claude", "opencode", "cursor", "grok"];
 
-/// Words that say nothing about which chat is meant. Deliberately short on
-/// content words: "fixed" or "stall" are exactly what a user remembers.
 const STOPWORDS: &[&str] = &[
     "a", "about", "after", "again", "ago", "all", "also", "am", "an", "and", "any", "are", "around",
     "as", "at", "be", "been", "before", "being", "but", "by", "can", "chat", "chats", "could",
@@ -42,13 +26,10 @@ const MONTHS: [&str; 12] = [
     "october", "november", "december",
 ];
 
-/// One search term, already free of FTS syntax.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Term {
-    /// Space-separated tokens; more than one only for a quoted phrase.
     pub text: String,
     pub phrase: bool,
-    /// Match as a prefix: the last token of a query still being typed.
     pub prefix: bool,
 }
 
@@ -61,8 +42,6 @@ impl Term {
         }
     }
 
-    /// The FTS5 expression for this term. Every token is quoted, so nothing a
-    /// user typed can become an operator.
     pub fn to_match(&self) -> String {
         let quoted = format!("\"{}\"", self.text.replace('"', ""));
         if self.prefix {
@@ -75,12 +54,10 @@ impl Term {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ParsedQuery {
-    /// Candidate terms in the order typed, before ranking.
     pub terms: Vec<Term>,
     pub since: Option<DateTime<Utc>>,
     pub until: Option<DateTime<Utc>>,
     pub harness: Option<String>,
-    /// Whether the query ended mid-word, so its last token may be a prefix.
     pub open_ended: bool,
 }
 
@@ -90,8 +67,6 @@ impl ParsedQuery {
     }
 }
 
-/// Split the way the FTS tokenizer does (`unicode61`): anything that is not
-/// alphanumeric separates tokens.
 fn tokens(text: &str) -> Vec<String> {
     text.split(|character: char| !character.is_alphanumeric())
         .filter(|token| !token.is_empty())
@@ -108,7 +83,6 @@ pub fn parse(raw: &str, now: DateTime<Utc>) -> ParsedQuery {
         ..ParsedQuery::default()
     };
 
-    // Quoted phrases first, so their words are never read as time or filler.
     let mut rest = String::new();
     let mut phrases = Vec::new();
     let mut inside = false;
@@ -134,7 +108,6 @@ pub fn parse(raw: &str, now: DateTime<Utc>) -> ParsedQuery {
             rest.push(character);
         }
     }
-    // An unclosed quote is ordinary text.
     rest.push(' ');
     rest.push_str(&current);
     if inside {
@@ -169,8 +142,6 @@ pub fn parse(raw: &str, now: DateTime<Utc>) -> ParsedQuery {
             continue;
         }
         let mut term = Term::word(word);
-        // Only a still-open final token is a prefix candidate; ranking later
-        // decides whether it needs to be one.
         term.prefix = parsed.open_ended && Some(index) == last_index;
         parsed.terms.push(term);
     }
@@ -216,9 +187,6 @@ fn next_month(year: i32, month: u32) -> (i32, u32) {
 
 type Window = (Option<DateTime<Utc>>, Option<DateTime<Utc>>);
 
-/// Find the first time phrase and mark its words consumed. One phrase per
-/// query: two windows would have to be intersected or unioned, and neither is
-/// what "last week, or yesterday" means often enough to guess.
 fn time_window(words: &[String], consumed: &mut [bool], now: DateTime<Utc>) -> Option<Window> {
     let today = start_of_day(now);
     let word = |index: usize| words.get(index).map(String::as_str);
@@ -270,7 +238,6 @@ fn time_window(words: &[String], consumed: &mut [bool], now: DateTime<Utc>) -> O
                 }
             }
             "ago" => {
-                // "<n> <unit> ago", "a few days ago", "a couple of weeks ago".
                 let Some(unit) = index.checked_sub(1).and_then(word) else {
                     continue;
                 };
@@ -322,7 +289,6 @@ fn time_window(words: &[String], consumed: &mut [bool], now: DateTime<Utc>) -> O
                     }
                     continue;
                 };
-                // "may" is also a verb: only a preposition makes it a month.
                 let introduced = index > 0 && matches!(word(index - 1), Some("in") | Some("during") | Some("since"));
                 if month_word == "may" && !introduced {
                     continue;
@@ -351,7 +317,6 @@ fn weekday(word: &str) -> Option<Weekday> {
     }
 }
 
-/// The most recent past occurrence of `day`, as a whole day.
 fn weekday_window(day: Weekday, now: DateTime<Utc>) -> Window {
     let today = start_of_day(now);
     let back = (7 + now.weekday().num_days_from_monday() as i64 - day.num_days_from_monday() as i64) % 7;
@@ -360,8 +325,6 @@ fn weekday_window(day: Weekday, now: DateTime<Utc>) -> Window {
     (Some(start), Some(start + Duration::days(1)))
 }
 
-/// How many indexed rows (entries plus digests) contain `term`, from the
-/// FTS vocabularies. A prefix term counts every vocabulary word it covers.
 fn document_frequency(db: &Connection, term: &Term) -> Result<i64, BridgeError> {
     let mut total = 0;
     for vocab in ["session_entry_vocab", "chat_digest_vocab"] {
@@ -387,19 +350,10 @@ fn document_frequency(db: &Connection, term: &Term) -> Result<i64, BridgeError> 
     Ok(total)
 }
 
-/// Keep the rarest terms the index actually contains.
-///
-/// A term no entry contains can only empty an AND and add nothing to an OR,
-/// so it is dropped; the model stage is where a word the user remembers but
-/// never typed into a chat gets a synonym. Phrases are kept as typed: they
-/// are the user saying exactly which words matter.
 pub fn rank_terms(db: &Connection, parsed: &ParsedQuery) -> Result<Vec<Term>, BridgeError> {
     Ok(rank_terms_counted(db, parsed)?.0)
 }
 
-/// [`rank_terms`], plus how many typed words the index has never seen. An
-/// unknown word means the index is answering part of the question, which the
-/// confidence gate must know.
 pub fn rank_terms_counted(db: &Connection, parsed: &ParsedQuery) -> Result<(Vec<Term>, usize), BridgeError> {
     let mut unknown = 0;
     let mut ranked: Vec<(i64, Term)> = Vec::new();
@@ -414,15 +368,9 @@ pub fn rank_terms_counted(db: &Connection, parsed: &ParsedQuery) -> Result<(Vec<
         };
         let exact_count = document_frequency(db, &exact)?;
         if exact_count > 0 {
-            // A finished word stays exact even at the end of the query.
             ranked.push((exact_count, exact));
             continue;
         }
-        // A fragment still being typed, or a word the index only holds in
-        // another form ("subagent" for "subagents", "restart" for
-        // "restarts"): match it as a prefix. The unicode61 tokenizer does no
-        // stemming, and a prefix is the cheap half of it. Short words stay
-        // exact, since "ab*" matches too much to mean anything.
         let chars = term.text.chars().count();
         if (term.prefix && chars >= 2) || chars >= PREFIX_FALLBACK_CHARS {
             let prefixed = Term {
@@ -450,7 +398,6 @@ mod tests {
         DateTime::parse_from_rfc3339(text).unwrap().with_timezone(&Utc)
     }
 
-    // A Wednesday.
     const NOW: &str = "2026-09-30T15:00:00Z";
 
     fn window(query: &str) -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>) {
@@ -526,9 +473,7 @@ mod tests {
             (Some(at("2026-03-01T00:00:00Z")), Some(at("2026-04-01T00:00:00Z")))
         );
         assert_eq!(words("the auth refactor in march"), vec!["auth", "refactor"]);
-        // December has not come yet this year, so it is last year's.
         assert_eq!(window("december").0, Some(at("2025-12-01T00:00:00Z")));
-        // "may" is a verb unless a preposition makes it a month.
         assert_eq!(window("it may stall"), (None, None));
         assert_eq!(window("in may").0, Some(at("2026-05-01T00:00:00Z")));
     }
@@ -544,7 +489,6 @@ mod tests {
             window("on monday"),
             (Some(at("2026-09-28T00:00:00Z")), Some(at("2026-09-29T00:00:00Z")))
         );
-        // Today is Wednesday: "last wednesday" is a week back, not today.
         assert_eq!(window("last wednesday").0, Some(at("2026-09-23T00:00:00Z")));
     }
 

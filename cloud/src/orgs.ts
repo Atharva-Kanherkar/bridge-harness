@@ -120,11 +120,6 @@ async function requireOwnerAccess(ctx: Context): Promise<OwnerAccess> {
   return access;
 }
 
-/**
- * The organization, for its org owner or org admin. Anyone else, a team admin
- * or a member included, gets 404, as for the audit log: these lists are the
- * admin console's, not theirs to know about.
- */
 export async function requireOrgAdminView(ctx: Context): Promise<OrgAccess> {
   const access = await requireOrgAccess(ctx);
   if (!ORG_ADMIN_ROLES.includes(access.role)) throw notFound();
@@ -137,7 +132,6 @@ function requireOrgAdmin(role: Role | null): void {
   }
 }
 
-/** A team may record less than its organization, never more. */
 function refuseRaisedTeamLevel(policy: OrgPolicy, level: TelemetryLevel | null): void {
   if (level !== null && level > publicPolicy(policy).telemetry_level) {
     throw new HttpError(
@@ -157,17 +151,11 @@ const directoryMembership = () =>
     "This membership comes from your company's directory or sign-in. Change it there.",
   );
 
-/**
- * A membership the company's directory or SSO owns: one made by the
- * directory, or a managed person's place in the organization that manages
- * them. Hand edits to it are refused; WorkOS changes it.
- */
 async function refuseDirectoryMembership(db: D1Database, ownerId: string, personId: string): Promise<void> {
   if ((await getMembershipSource(db, ownerId, personId)) === "directory") throw directoryMembership();
   if (await managedHere(db, ownerId, personId)) throw directoryMembership();
 }
 
-/** Best-effort WorkOS org membership removal when a person leaves or is removed from an org. */
 async function removeWorkosOrgMembershipIfConfigured(
   env: Env,
   orgId: string | null,
@@ -182,27 +170,11 @@ async function removeWorkosOrgMembershipIfConfigured(
       await deleteWorkosOrgMembership(env, membership.id);
     }
   } catch {
-    // D1 membership already ended and decides all data access immediately.
   }
 }
 
-/** Invitations to one address `/v1/me` checks with WorkOS per call; any more wait for a later call. */
 export const ME_INVITES_PER_CALL = 10;
 
-/**
- * Called during `GET /v1/me`: apply any invitation sent to the caller's
- * address that WorkOS says the caller accepted, granting their org (and
- * optional team) membership in D1.
- *
- * Only invitations to the caller's own address are looked at, so callers
- * nobody invited ask WorkOS nothing however many invitations other
- * organizations have pending (#1539). The address is the one WorkOS verified,
- * kept in `persons.verified_email` after the first read, never the
- * `x-bridge-profile` hint. It only narrows the search: an invitation is
- * applied only when WorkOS says this user accepted it and holds an active
- * membership in that organization. One WorkOS revoked is dropped; an expired
- * one stays listed so an admin can send it again.
- */
 export async function reconcileInvitesOnMe(ctx: Context): Promise<void> {
   if (!workosConfigured(ctx.env)) return;
   const db = ctx.env.DB;
@@ -229,15 +201,10 @@ export async function reconcileInvitesOnMe(ctx: Context): Promise<void> {
       )) return;
       await acceptPendingInvite(db, org, invite, personId, now);
     } catch {
-      // WorkOS did not answer: the next `/v1/me` asks again.
     }
   }));
 }
 
-/**
- * The caller's address as WorkOS holds it, lower case, kept when WorkOS
- * verified it. Null when WorkOS does not answer or has no address.
- */
 async function verifiedAddress(ctx: Context): Promise<string | null> {
   let user;
   try {
@@ -251,7 +218,6 @@ async function verifiedAddress(ctx: Context): Promise<string | null> {
   return email;
 }
 
-/** POST /v1/organizations */
 export async function createOrgHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const input = parseCreateOrgInput(await readJson(ctx.request));
@@ -273,7 +239,6 @@ export async function createOrgHandler(ctx: Context): Promise<Response> {
   return json(201, created);
 }
 
-/** GET /v1/organizations/:org_id/teams */
 export async function listTeamsHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const access = await requireOrgAccess(ctx);
@@ -281,23 +246,12 @@ export async function listTeamsHandler(ctx: Context): Promise<Response> {
   return json(200, { teams });
 }
 
-/** GET /v1/organizations/:org_id/policy: any member. */
 export async function getPolicyHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const access = await requireOrgAccess(ctx);
   return json(200, { policy: publicPolicy(access.org.policy) });
 }
 
-/**
- * PATCH /v1/organizations/:org_id/policy: org owner or org admin. Turning
- * `telemetry_self_delete` on or off, or shortening `telemetry_retention_days`,
- * is the org owner's alone (403 `role_required`). Writes only the public
- * keys, and only when one changes. A change to the sync keys
- * writes one `policy.update` row and a change to the telemetry keys one
- * `policy.telemetry_changed` row, each holding only its own keys' before and
- * after. The write is conditional on the stored policy being the one read, so
- * each row's `before` is always what was replaced; a concurrent write retries.
- */
 export async function updatePolicyHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const access = await requireOrgAccess(ctx);
@@ -313,7 +267,6 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
     const before = publicPolicy(parsePolicy(stored.policy));
     const after = { ...before, ...patch };
     if (samePolicy(before, after)) return json(200, { policy: before });
-    // Who may delete telemetry, and how soon it goes, are the org owner's to widen (#1436).
     const ownerOnly =
       after.telemetry_self_delete !== before.telemetry_self_delete || after.telemetry_retention_days < before.telemetry_retention_days;
     if (ownerOnly && access.role !== "org_owner") throw new HttpError(403, "role_required");
@@ -322,7 +275,6 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
     if (JSON.stringify(syncBefore) !== JSON.stringify(syncAfter)) {
       audits.push({ action: "policy.update", before: syncBefore, after: syncAfter });
     }
-    // Any artifact key bumps `policy_epoch`, so open viewer tickets recheck.
     const artifactsChanged = JSON.stringify(artifactPart(before)) !== JSON.stringify(artifactPart(after));
     const [telemetryBefore, telemetryAfter] = [telemetryPart(before), telemetryPart(after)];
     if (JSON.stringify(telemetryBefore) !== JSON.stringify(telemetryAfter)) {
@@ -371,8 +323,6 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
           artifactsChanged ? 1 : 0,
           JSON.stringify(after.telemetry_self_delete),
         ),
-      // Each row is written only if the statement before it wrote: the
-      // update, then the first row.
       ...audits.map(({ action, before: was, after: now }) =>
         auditStatement(
           db,
@@ -384,9 +334,6 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
       ),
     ]);
     if (updated?.meta.changes === 1) {
-      // Cached public pages of a switched-off organization go at once, not
-      // when their 30 s run out.
-      // Private viewers' tickets recheck on any narrowing, not only on a switch-off.
       const narrowed =
         (before.artifacts === "on" && after.artifacts === "off") ||
         before.artifact_audiences.some((audience) => !after.artifact_audiences.includes(audience)) ||
@@ -398,12 +345,6 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
   throw new HttpError(409, "policy_changed", "The policy changed while saving. Try again.");
 }
 
-/**
- * POST /v1/owners/:owner_id/records/:collection/:record_id/lock (and
- * /unlock). Only an organization's own records lock, only by its org owner
- * or org admin. A locked record refuses every push, theirs included, until
- * it is unlocked.
- */
 export async function lockRecordHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const target = await requireOwnerAccess(ctx);
@@ -432,16 +373,8 @@ export async function lockRecordHandler(ctx: Context): Promise<Response> {
   return json(200, { record: result.record });
 }
 
-/** Owners whose stores `remove_records` asks at once. */
 const REMOVE_CONCURRENCY = 8;
 
-/**
- * POST /v1/organizations/:org_id/policy/remove_records: org owner or org
- * admin. Setting a policy deletes nothing; this tombstones the live records
- * the current policy forbids in every owner it governs (the org owner, its
- * teams, and its managed people's own owners), then writes one
- * `policy.remove_records` row with the counts.
- */
 export async function removeForbiddenRecordsHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const access = await requireOrgAccess(ctx);
@@ -477,7 +410,6 @@ export async function removeForbiddenRecordsHandler(ctx: Context): Promise<Respo
   return json(200, { removed });
 }
 
-/** POST /v1/organizations/:org_id/teams */
 export async function createTeamHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const access = await requireOrgAccess(ctx);
@@ -513,7 +445,6 @@ export async function createTeamHandler(ctx: Context): Promise<Response> {
   }
 }
 
-/** PATCH /v1/organizations/:org_id/teams/:team_owner_id */
 export async function updateTeamHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const orgAccess = await requireOrgAccess(ctx);
@@ -526,13 +457,10 @@ export async function updateTeamHandler(ctx: Context): Promise<Response> {
   }
   if (!teamAccess.canWrite) throw new HttpError(403, "role_required");
   const input = parseUpdateTeamInput(await readJson(ctx.request));
-  // The ceiling is the organization's to set, never a team admin's.
   if (input.telemetry_level !== undefined) {
     requireOrgAdmin(orgAccess.role);
     refuseRaisedTeamLevel(orgAccess.org.policy, input.telemetry_level);
   }
-  // A directory team's name and sharing come from the identity provider; how
-  // much it records is still the organization's call.
   const directoryOwned = input.name !== undefined || input.share_requires_approval !== undefined;
   if (directoryOwned && (await isDirectoryTeam(ctx.env.DB, teamOwnerId))) throw directoryTeam();
 
@@ -555,7 +483,6 @@ export async function updateTeamHandler(ctx: Context): Promise<Response> {
   return json(200, { team: updated });
 }
 
-/** DELETE /v1/organizations/:org_id/teams/:team_owner_id?cascade=true|false */
 export async function deleteTeamHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["cascade"]);
   const cascade = parseCascadeQuery(query.get("cascade"));
@@ -582,7 +509,6 @@ export async function deleteTeamHandler(ctx: Context): Promise<Response> {
 
   const now = iso(ctx.now);
   const allTeamIds = [teamOwnerId, ...childTeams];
-  // Read before the delete empties them: these people's viewer tickets recheck.
   const members = await ctx.env.DB
     .prepare(`SELECT DISTINCT person_id FROM memberships WHERE owner_id IN (SELECT value FROM json_each(?1))`)
     .bind(JSON.stringify(allTeamIds))
@@ -608,7 +534,6 @@ export async function deleteTeamHandler(ctx: Context): Promise<Response> {
   return json(200, { deleted: true, deleted_owner_ids: allTeamIds });
 }
 
-/** GET /v1/owners/:owner_id/members */
 export async function listMembersHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const access = await requireOwnerAccess(ctx);
@@ -616,7 +541,6 @@ export async function listMembersHandler(ctx: Context): Promise<Response> {
   return json(200, { members });
 }
 
-/** POST /v1/organizations/:org_id/invitations */
 export async function inviteMemberHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const access = await requireOrgAccess(ctx);
@@ -679,7 +603,6 @@ async function handleMembershipConflict(ctx: Context, access: OwnerAccess, perso
   throw new HttpError(409, "membership_changed", "The membership changed. Reload and try again.");
 }
 
-/** PATCH /v1/owners/:owner_id/members/:person_id */
 export async function changeRoleHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const access = await requireOwnerAccess(ctx);
@@ -703,7 +626,6 @@ export async function changeRoleHandler(ctx: Context): Promise<Response> {
   }
 
   if (access.owner.kind === "org") {
-    // Only an org_owner may grant or revoke org_owner.
     if ((currentRole === "org_owner" || nextRole === "org_owner") && access.orgRole !== "org_owner") {
       throw new HttpError(403, "role_required");
     }
@@ -727,7 +649,6 @@ export async function changeRoleHandler(ctx: Context): Promise<Response> {
   return json(200, { member: { owner_id: access.owner.id, person_id: targetPersonId, role: nextRole } });
 }
 
-/** DELETE /v1/owners/:owner_id/members/:person_id */
 export async function removeMemberHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const access = await requireOwnerAccess(ctx);
@@ -763,7 +684,6 @@ export async function removeMemberHandler(ctx: Context): Promise<Response> {
   return json(200, { removed: true, owner_id: access.owner.id, person_id: targetPersonId });
 }
 
-/** POST /v1/owners/:owner_id/leave */
 export async function leaveOwnerHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const access = await requireOwnerAccess(ctx);
@@ -797,11 +717,6 @@ export async function leaveOwnerHandler(ctx: Context): Promise<Response> {
   return json(200, { left: true, owner_id: access.owner.id });
 }
 
-/**
- * POST /v1/owners/:team_owner_id/records:share
- * Copies one live record from the caller's personal owner into the team owner
- * under a new id with `updated_by_person` and `shared_from` in its payload.
- */
 export async function shareRecordHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const target = await requireOwnerAccess(ctx);
@@ -820,9 +735,6 @@ export async function shareRecordHandler(ctx: Context): Promise<Response> {
   }
 
   const input = parseShareRecordInput(await readJson(ctx.request));
-  // A team's workflow is edited and removed only by its writers, so only a
-  // writer may share one there: nobody is left holding a copy they cannot
-  // change or take back.
   if (input.collection === "workflow" && !target.canWrite) {
     throw new HttpError(403, "role_required", "Only people who can edit this team's workflows can share with it.");
   }
@@ -873,9 +785,6 @@ export async function shareRecordHandler(ctx: Context): Promise<Response> {
   }
 
   const sharedId = `shr_${crypto.randomUUID().replace(/-/g, "")}`;
-  // A personal workflow carries its person's "Always allow" grants; a team
-  // copy must carry none, so they are stripped here. The owner store refuses
-  // any that get past this (T3).
   const sourcePayload = parsedPayload as Record<string, unknown>;
   const copiedPayload = {
     ...(sourceRecord.collection === "workflow" ? withoutWorkflowGrants(sourcePayload) : sourcePayload),
@@ -929,12 +838,6 @@ export async function shareRecordHandler(ctx: Context): Promise<Response> {
   });
 }
 
-/**
- * POST /v1/organizations/:org_id/admin_portal
- * A WorkOS Admin Portal link where the company's IT team sets up SSO, the
- * directory or domain verification. The link is answered once, never stored,
- * and its audit row holds only the intent.
- */
 export async function adminPortalHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const access = await requireOrgAccess(ctx);
@@ -952,7 +855,6 @@ export async function adminPortalHandler(ctx: Context): Promise<Response> {
   return json(200, { link, expires_in_seconds: 300 });
 }
 
-/** GET /v1/organizations/:org_id/people */
 export async function listPeopleHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const access = await requireOrgAdminView(ctx);
@@ -960,12 +862,6 @@ export async function listPeopleHandler(ctx: Context): Promise<Response> {
   return json(200, { people });
 }
 
-/**
- * GET /v1/organizations/:org_id/sign_in: domains from the directory, and the
- * SSO connections and directories WorkOS has for the organization. When
- * WorkOS is not set up both are null; when one call fails, that one is null.
- * The domains always answer.
- */
 export async function signInStatusHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const access = await requireOrgAdminView(ctx);
@@ -974,7 +870,6 @@ export async function signInStatusHandler(ctx: Context): Promise<Response> {
   let connections = null;
   let directories = null;
   if (workosOrg && workosConfigured(ctx.env)) {
-    // Asked for apart, so one failing call leaves the other list standing.
     const [found, synced] = await Promise.allSettled([
       listWorkosConnections(ctx.env, workosOrg),
       listWorkosDirectories(ctx.env, workosOrg),
@@ -985,7 +880,6 @@ export async function signInStatusHandler(ctx: Context): Promise<Response> {
   return json(200, { domains, connections, directories });
 }
 
-/** PATCH /v1/organizations/:org_id: rename, in WorkOS first, whose invitation emails carry the name. */
 export async function renameOrgHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const access = await requireOrgAccess(ctx);
@@ -1003,11 +897,6 @@ export async function renameOrgHandler(ctx: Context): Promise<Response> {
 const notInOrg = () =>
   new HttpError(400, "not_in_organization", "Only people in the organization can join its teams.");
 
-/**
- * POST /v1/organizations/:org_id/teams/:team_owner_id/members: someone
- * already in the organization joins one of its teams. Whoever can write the
- * team may add to it, as they may change roles in it and remove from it.
- */
 export async function addTeamMemberHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const orgAccess = await requireOrgAccess(ctx);
@@ -1031,14 +920,12 @@ export async function addTeamMemberHandler(ctx: Context): Promise<Response> {
     iso(ctx.now),
   );
   if (!added) {
-    // They left the organization, or joined the team, since the checks.
     if (await getMemberRole(ctx.env.DB, teamOwnerId, input.person_id)) throw new HttpError(409, "already_member");
     throw notInOrg();
   }
   return json(201, { member: { owner_id: teamOwnerId, person_id: input.person_id, role: input.role } });
 }
 
-/** GET /v1/organizations/:org_id/invitations: the pending ones, newest first. */
 export async function listInvitationsHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const access = await requireOrgAdminView(ctx);
@@ -1063,7 +950,6 @@ export async function listInvitationsHandler(ctx: Context): Promise<Response> {
   return json(200, { invitations });
 }
 
-/** The pending invitation in the path, for an org owner or org admin. */
 async function requirePendingInvite(ctx: Context): Promise<{ access: OrgAccess; invite: PendingInvite; workosOrgId: string }> {
   const access = await requireOrgAccess(ctx);
   requireOrgAdmin(access.role);
@@ -1077,7 +963,6 @@ async function requirePendingInvite(ctx: Context): Promise<{ access: OrgAccess; 
   return { access, invite, workosOrgId };
 }
 
-/** What WorkOS says of an invitation it just refused to act on; null when it cannot say. */
 async function refusedInviteState(ctx: Context, invitationId: string, workosOrgId: string): Promise<string | null> {
   try {
     return await workosInvitationState(ctx.env, invitationId, workosOrgId);
@@ -1089,7 +974,6 @@ async function refusedInviteState(ctx: Context, invitationId: string, workosOrgI
 const inviteAccepted = () =>
   new HttpError(409, "invitation_accepted", "They already accepted. They join the next time they open Bridge.");
 
-/** DELETE /v1/organizations/:org_id/invitations/:invitation_id */
 export async function revokeInvitationHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const { access, invite, workosOrgId } = await requirePendingInvite(ctx);
@@ -1097,7 +981,6 @@ export async function revokeInvitationHandler(ctx: Context): Promise<Response> {
     await revokeWorkosInvitation(ctx.env, invite.invitation_id);
   } catch (failure) {
     const state = await refusedInviteState(ctx, invite.invitation_id, workosOrgId);
-    // Accepted: it stays pending, so their next sign-in still lets them in.
     if (state === "accepted") throw inviteAccepted();
     if (state !== "revoked" && state !== "expired") throw failure;
   }
@@ -1110,11 +993,6 @@ export async function revokeInvitationHandler(ctx: Context): Promise<Response> {
   return json(200, { revoked: true, invitation_id: invite.invitation_id });
 }
 
-/**
- * POST /v1/organizations/:org_id/invitations/:invitation_id/resend. WorkOS
- * only resends a pending invitation, so an expired one is replaced by a new
- * one with the same role and team.
- */
 export async function resendInvitationHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const { access, invite, workosOrgId } = await requirePendingInvite(ctx);
@@ -1134,7 +1012,6 @@ export async function resendInvitationHandler(ctx: Context): Promise<Response> {
       organizationId: workosOrgId,
       inviterUserId: ctx.caller.personId,
     });
-    // Same email and team: this replaces the expired entry.
     await recordPendingInvite(
       ctx.env.DB,
       { orgId: access.org.id, invite: { ...invite, invitation_id: fresh.id, invited_by: ctx.caller.personId, created_at: now } },

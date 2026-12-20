@@ -1,8 +1,3 @@
-//! The figures of the live eval, the pass bar and the report.
-//!
-//! Everything here is pure: the driver reads the database and the files, and
-//! this module turns the raw rows into sums, a verdict and report text.
-
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -15,23 +10,14 @@ use crate::usage_pricing::{cost_microusd, ModelRate};
 
 use super::workload::TurnScore;
 
-/// The column label of the Codex figure that the eval adds for each sent
-/// compaction request. The harness does not report the tokens of that request,
-/// and it can send a request again, so the figure is not a bound.
 pub(super) const ESTIMATE_LABEL: &str = "compaction estimate (not observed)";
-/// The failure of a harness that does not show the cost of a compaction.
 pub(super) const UNOBSERVED: &str = "compaction_usage_unobserved";
-/// The verdict of a harness that passes each other part of the bar, but that
-/// does not report the usage of its compaction requests.
 pub(super) const INCONCLUSIVE: &str = "INCONCLUSIVE";
-/// The statement about noise that each report carries.
 pub(super) const NOISE: &str = "Each arm runs one time, so each figure is one sample and is noise-prone. \
 A small change in the path of the model changes the number of requests, and so the sums. \
 On Codex, the harness can send its skills list again (about 10,000 tokens) on any request. \
 That resend adds noise to the Codex sums.";
-/// The lowest score of arm `off` that the bar accepts.
 const OFF_FLOOR: u32 = 6;
-/// Arm `on` can score this number of points below arm `off`.
 const SCORE_SLACK: u32 = 1;
 const COMPACTED: &str = "compacted";
 
@@ -51,15 +37,11 @@ impl Arm {
     }
 }
 
-/// How the wait after a turn ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum WaitEnd {
-    /// The due mark had a final decision, and the chat was idle.
     Decided,
-    /// The mark was still there at `WARM_LIMIT`.
     WarmLimit,
-    /// An attempt was still open at `SETTLE_LIMIT`.
     SettleLimit,
 }
 
@@ -73,7 +55,6 @@ impl WaitEnd {
     }
 }
 
-/// The token sums of one chat.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Sums {
@@ -84,13 +65,11 @@ pub(super) struct Sums {
 }
 
 impl Sums {
-    /// Uncached input, cache write and cache read: the figure of the bar.
     pub fn input(&self) -> i64 {
         self.uncached_input + self.cache_write + self.cache_read
     }
 }
 
-/// One `usage_ledger` row of the chat. A null column reads as 0.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct LedgerRow {
@@ -107,7 +86,6 @@ impl LedgerRow {
     }
 }
 
-/// One `early_compaction_attempts` row of the chat.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct AttemptRow {
@@ -129,14 +107,11 @@ impl AttemptRow {
         self.outcome.as_deref() == Some(COMPACTED)
     }
 
-    /// The host sent a compaction request: the attempt has a dispatch time, or
-    /// a boundary settled it.
     fn sent(&self) -> bool {
         self.dispatched_at.is_some() || self.compacted()
     }
 }
 
-/// The raw result of one arm.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ArmRun {
@@ -144,19 +119,14 @@ pub(super) struct ArmRun {
     pub turns_total: usize,
     pub turns_finished: usize,
     pub max_points: u32,
-    /// Why the arm stopped before the last turn.
     pub failure: Option<String>,
-    /// The data directory of the core. It keeps the chat files.
     pub data_dir: Option<String>,
     pub scores: Vec<TurnScore>,
-    /// The time of each scripted send.
     pub submissions: Vec<DateTime<Utc>>,
-    /// The latest window reading after the wait of each turn.
     pub readings: Vec<Option<i64>>,
     pub waits: Vec<WaitEnd>,
     pub rows: Vec<LedgerRow>,
     pub attempts: Vec<AttemptRow>,
-    /// The price of the model, or `None` when `usage_pricing` has no rate.
     pub rate: Option<ModelRate>,
 }
 
@@ -192,7 +162,6 @@ fn is_codex(harness: &str) -> bool {
     harness == "codex"
 }
 
-/// The sums of the ledger rows, as they are.
 pub(super) fn sum_rows(rows: &[LedgerRow]) -> Sums {
     rows.iter().fold(Sums::default(), |sums, row| Sums {
         uncached_input: sums.uncached_input + row.uncached_input,
@@ -202,16 +171,10 @@ pub(super) fn sum_rows(rows: &[LedgerRow]) -> Sums {
     })
 }
 
-/// The Codex estimate for the compaction requests of one arm. It is not a
-/// bound: a request that the harness sends again is not in it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Estimate {
-    /// `trigger_used_tokens` of each sent attempt, one time each, with any
-    /// outcome.
     pub tokens: i64,
-    /// The sent attempts in `tokens`.
     pub requests: usize,
-    /// The sent attempts with no trigger reading.
     pub unobserved: usize,
 }
 
@@ -226,11 +189,6 @@ pub(super) fn codex_estimate(attempts: &[AttemptRow]) -> Estimate {
     })
 }
 
-/// The Claude compaction requests with no ledger row of tokens above zero
-/// between the dispatch and the next scripted send. Each dispatched attempt
-/// counts, with any outcome, because each one sent a request. A compacted
-/// attempt counts also with no dispatch time. The wait after a turn lets the
-/// compaction turn end before the next send.
 pub(super) fn claude_unobserved(attempts: &[AttemptRow], submissions: &[DateTime<Utc>], rows: &[LedgerRow]) -> usize {
     attempts
         .iter()
@@ -248,7 +206,6 @@ pub(super) fn claude_unobserved(attempts: &[AttemptRow], submissions: &[DateTime
         .count()
 }
 
-/// A labelled side figure. It is not part of the bar.
 pub(super) fn price_text(rate: Option<&ModelRate>, sums: &Sums, estimate: i64) -> String {
     let Some(rate) = rate else {
         return "no rate".into();
@@ -264,20 +221,15 @@ pub(super) fn price_text(rate: Option<&ModelRate>, sums: &Sums, estimate: i64) -
     format!("${}.{:04}", micro / 1_000_000, (micro % 1_000_000) / 100)
 }
 
-/// The figures of one arm, as the bar and the report use them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ArmFigures {
     pub sums: Sums,
-    /// The Codex estimate. `None` on Claude, which reports the real share.
     pub estimate: Option<i64>,
-    /// The sent compaction requests in the estimate. 0 on Claude.
     pub estimated: usize,
-    /// `sums.input()`, plus the estimate on Codex.
     pub input_total: i64,
     pub score: u32,
     pub compacted: usize,
-    /// The compaction requests with no observed cost and no estimate.
     pub unobserved: usize,
     pub price: String,
 }
@@ -306,11 +258,8 @@ pub(super) fn figures(harness: &str, run: &ArmRun) -> ArmFigures {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Verdict {
-    /// False when one arm did not run, so the bar cannot compare.
     pub judged: bool,
     pub failures: Vec<String>,
-    /// Why the bar cannot compare the input totals, when the harness does not
-    /// report the usage of a compaction request.
     pub inconclusive: Option<String>,
 }
 
@@ -329,8 +278,6 @@ impl Verdict {
     }
 }
 
-/// The pass bar of one harness. An arm that did not finish is a failure
-/// also when the other arm did not run.
 pub(super) fn verdict(harness: &str, runs: &[ArmRun]) -> Verdict {
     let mut failures: Vec<String> = runs
         .iter()
@@ -379,8 +326,6 @@ fn comparison_failures(on: &ArmFigures, off: &ArmFigures) -> Vec<String> {
     if off.score < OFF_FLOOR {
         failures.push(format!("arm off scored {}, below {OFF_FLOOR}", off.score));
     }
-    // The estimate is not a bound, so only the observed input of arm on can
-    // fail the comparison. On Claude, the observed input is the input total.
     let observed = on.sums.input();
     if observed >= off.input_total {
         failures.push(format!(
@@ -391,9 +336,6 @@ fn comparison_failures(on: &ArmFigures, off: &ArmFigures) -> Vec<String> {
     failures
 }
 
-/// The reason that the comparison of the input totals is inconclusive. Arm on
-/// sent compaction requests that the harness does not report, and its observed
-/// input is below arm off.
 fn inconclusive_comparison(on: &ArmFigures, off: &ArmFigures) -> Option<String> {
     (on.estimated > 0 && on.sums.input() < off.input_total).then(|| {
         format!(
@@ -404,7 +346,6 @@ is inconclusive. With the {ESTIMATE_LABEL}, the input total of arm on is {}. The
     })
 }
 
-/// The runs and the verdict of one harness.
 pub(super) struct HarnessReport {
     pub harness: String,
     pub model: String,
@@ -424,7 +365,6 @@ fn reading(id: Option<i64>, tokens: Option<i64>) -> String {
     }
 }
 
-/// The report as Markdown.
 pub(super) fn markdown(started: DateTime<Utc>, reports: &[HarnessReport]) -> String {
     let mut text = format!(
         "# Early compaction eval\n\nStarted at {}. THRESHOLD_TOKENS {THRESHOLD_TOKENS}, IDLE_DELAY {} s, WARM_LIMIT {} s, SETTLE_LIMIT {} s.\n\n",
@@ -565,8 +505,6 @@ fn windows_table(report: &HarnessReport) -> String {
     text
 }
 
-/// The report as JSON: the raw figures of each arm, the rubric points, the
-/// attempt rows and the verdict.
 pub(super) fn json_report(started: DateTime<Utc>, reports: &[HarnessReport]) -> Value {
     let harnesses: Vec<Value> = reports
         .iter()
@@ -603,7 +541,6 @@ pub(super) fn json_report(started: DateTime<Utc>, reports: &[HarnessReport]) -> 
     })
 }
 
-/// Write the Markdown file and the JSON file into `dir`. Returns their paths.
 pub(super) fn write_report(dir: &Path, started: DateTime<Utc>, reports: &[HarnessReport]) -> Result<(PathBuf, PathBuf), String> {
     std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let stem = format!("early-compaction-{}", started.format("%Y%m%dT%H%M%SZ"));
@@ -648,7 +585,6 @@ mod tests {
         TurnScore { turn, check_passed, kept, check_output: String::new() }
     }
 
-    /// An arm that finished each turn and scored `points` (0 to 8).
     fn arm(arm: Arm, points: u32, rows: Vec<LedgerRow>, attempts: Vec<AttemptRow>) -> ArmRun {
         let mut run = ArmRun::new(arm, 14, 8);
         run.turns_finished = 14;
@@ -661,8 +597,6 @@ mod tests {
         run
     }
 
-    /// A Claude pair that passes: one compaction at 820 s, with its own
-    /// ledger row, and fewer input tokens in arm on.
     fn claude_pair() -> Vec<ArmRun> {
         let on = arm(
             Arm::On,
@@ -686,7 +620,6 @@ mod tests {
     fn the_codex_estimate_adds_each_sent_trigger_one_time() {
         let mut ended = compacted(500, Some(90_000), None);
         ended.outcome = Some("ended_without_boundary".into());
-        // An attempt that the host never dispatched sent no request.
         let mut skipped = compacted(700, Some(80_000), None);
         skipped.outcome = Some("unsupported".into());
         skipped.dispatched_at = None;
@@ -701,11 +634,8 @@ mod tests {
         let attempts = [compacted(820, Some(112_000), Some(111_500))];
         let sends: Vec<DateTime<Utc>> = [0, 900].iter().filter_map(|seconds| at(*seconds)).collect();
         assert_eq!(claude_unobserved(&attempts, &sends, &[row(830, 0, 40_000, 100_000, 4_000)]), 0);
-        // A row before the dispatch, a row after the next send and an empty
-        // row do not show the cost of the compaction.
         let elsewhere = [row(810, 1, 1, 1, 1), row(905, 1, 1, 1, 1), row(830, 0, 0, 0, 0)];
         assert_eq!(claude_unobserved(&attempts, &sends, &elsewhere), 1);
-        // With no later send, the window has no end.
         assert_eq!(claude_unobserved(&attempts, &sends[..1], &[row(5_000, 0, 1, 0, 0)]), 0);
     }
 
@@ -713,8 +643,6 @@ mod tests {
     fn each_dispatched_claude_attempt_needs_a_ledger_row_whatever_its_outcome() {
         let mut runs = claude_pair();
         if let [on, _] = runs.as_mut_slice() {
-            // The compaction at 820 s has its row at 840 s. This request ends
-            // with no boundary and has no row before the send at 1100 s.
             let mut ended = compacted(1_020, Some(60_000), None);
             ended.outcome = Some("ended_without_boundary".into());
             on.attempts.push(ended);
@@ -723,7 +651,6 @@ mod tests {
         assert_eq!((figures_on.compacted, figures_on.unobserved), (1, 1));
         let failures = verdict("claude", &runs).failures.join("\n");
         assert!(failures.contains(&format!("{UNOBSERVED}: 1 ")), "{failures}");
-        // An attempt that the host never dispatched sent no request.
         let mut undispatched = claude_pair();
         if let [on, _] = undispatched.as_mut_slice() {
             let mut skipped = compacted(1_020, Some(60_000), None);
@@ -774,11 +701,9 @@ mod tests {
         let figures_on = figures("codex", &on);
         assert_eq!((figures_on.estimate, figures_on.estimated), (Some(150_000), 1));
         assert_eq!(figures_on.input_total, 550_000);
-        // Below arm off, an estimate gives no PASS.
         let saved = verdict("codex", &[on.clone(), off.clone()]);
         assert!(saved.failures.is_empty() && !saved.passed(), "{saved:?}");
         assert_eq!(saved.label(), INCONCLUSIVE);
-        // The observed input alone can fail the comparison.
         let mut heavy = on.clone();
         heavy.rows = vec![row(810, 100_000, 0, 500_000, 900)];
         let failed = verdict("codex", &[heavy, off.clone()]);
@@ -792,9 +717,6 @@ mod tests {
 
     #[test]
     fn a_codex_comparison_with_unobserved_compaction_requests_does_not_pass() {
-        // 500,000 observed input in arm on, one dispatched request with no
-        // boundary (trigger 120,000), one compaction (trigger 110,000), and
-        // 700,000 input in arm off.
         let mut ended = compacted(500, Some(120_000), None);
         ended.outcome = Some("ended_without_boundary".into());
         let on = arm(Arm::On, 8, vec![row(810, 100_000, 0, 400_000, 900)], vec![ended, compacted(820, Some(110_000), None)]);
@@ -802,7 +724,6 @@ mod tests {
         let verdict = verdict("codex", &[on.clone(), off]);
         assert!(!verdict.passed(), "{verdict:?}");
         assert_eq!(verdict.label(), "INCONCLUSIVE", "{verdict:?}");
-        // The estimate has the trigger of each sent request, with any outcome.
         let figures_on = figures("codex", &on);
         assert_eq!((figures_on.estimate, figures_on.estimated, figures_on.input_total), (Some(230_000), 2, 730_000));
         let why = verdict.inconclusive.unwrap_or_default();
@@ -824,7 +745,6 @@ mod tests {
         let sums = Sums { uncached_input: 1_000_000, cache_write: 0, cache_read: 2_000_000, output: 100_000 };
         assert_eq!(price_text(None, &sums, 0), "no rate");
         let rate = ModelRate { input: 100_000, output: 500_000, cache_read: 10_000, cache_write: 125_000 };
-        // 0.10 + 0.02 + 0.05 dollars.
         assert_eq!(price_text(Some(&rate), &sums, 0), "$0.1700");
         assert_eq!(price_text(Some(&rate), &sums, 1_000_000), "$0.2700");
     }

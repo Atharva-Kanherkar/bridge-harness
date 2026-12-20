@@ -4,7 +4,6 @@ const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Frid
 
 const pad = (value: number) => String(value).padStart(2, "0");
 
-/** The events a workflow can start on, as a person would say them. */
 export type EventApp = "Slack" | "GitHub" | "Gmail" | "Linear" | "Notion";
 export const EVENT_APPS: EventApp[] = ["Slack", "GitHub", "Gmail", "Linear", "Notion"];
 
@@ -22,7 +21,6 @@ export const EVENT_OPTIONS: Array<{ value: WorkflowEventKind; app: EventApp; lab
 
 export const isGithubEvent = (event: WorkflowEventKind) => event.startsWith("github_");
 
-/** The filters an event takes, as its fields' labels and placeholders. `required` marks one that must be set. */
 export type EventFilter = { label: string; placeholder: string; required?: boolean };
 export function eventFilters(event: WorkflowEventKind): { repo?: EventFilter; channel?: EventFilter; from?: EventFilter } {
   if (isGithubEvent(event)) return { repo: { label: "Repository", placeholder: "owner/name", required: needsRepo(event) } };
@@ -36,11 +34,8 @@ export function eventFilters(event: WorkflowEventKind): { repo?: EventFilter; ch
 
 export const needsRepo = (event: WorkflowEventKind) => event === "github_pull_request_opened" || event === "github_issue_opened";
 
-/** Plain words for an event trigger: "When I'm mentioned in Slack in #eng". */
 export function eventSummary(trigger: Extract<WorkflowTrigger, { kind: "event" }>): string {
   const option = EVENT_OPTIONS.find(candidate => candidate.value === trigger.event);
-  // The dropdown's labels start with a capital; mid-sentence they do not,
-  // except "I" ("When I'm mentioned").
   const label = option?.label ?? trigger.event;
   const phrase = /^I\b|^I'/.test(label) ? label : label.charAt(0).toLowerCase() + label.slice(1);
   let text = `When ${phrase}`;
@@ -58,14 +53,12 @@ export function eventSummary(trigger: Extract<WorkflowTrigger, { kind: "event" }
   return text;
 }
 
-/** Plain words for a trigger. Unknown cron shapes are shown as written. */
 export function triggerSummary(trigger: WorkflowTrigger): string {
   if (trigger.kind === "manual") return "On demand";
   if (trigger.kind === "event") return eventSummary(trigger);
   return cronSummary(trigger.cron);
 }
 
-/** Plain words for a 5-field cron expression. */
 export function cronSummary(cron: string): string {
   const [minute, hour, dom, month, dow] = cron.trim().split(/\s+/);
   const time = /^\d+$/.test(minute) && /^\d+$/.test(hour) ? `${pad(Number(hour))}:${pad(Number(minute))}` : null;
@@ -81,7 +74,6 @@ export function cronSummary(cron: string): string {
   return `Cron ${cron}`;
 }
 
-/** "in 14h", "2h ago", or null. */
 export function relativeTime(iso: string | null | undefined, now: number): string | null {
   if (!iso) return null;
   const at = Date.parse(iso);
@@ -116,7 +108,6 @@ export function runTone(status: WorkflowRunStatus): Tone {
 
 export const ACTIVE_RUN_STATUSES: WorkflowRunStatus[] = ["queued", "waiting_quota", "running", "waiting_approval"];
 
-/** Schedule presets the editor offers; each compiles to 5-field cron. */
 export type SchedulePreset = "manual" | "event" | "daily" | "weekdays" | "weekly" | "hourly" | "custom";
 
 export function presetCron(preset: SchedulePreset, time: string, weekday: number, custom: string): string | null {
@@ -134,7 +125,6 @@ export function presetCron(preset: SchedulePreset, time: string, weekday: number
   }
 }
 
-/** The editor's starting point for an existing trigger. */
 export function presetFor(trigger: WorkflowTrigger): { preset: SchedulePreset; time: string; weekday: number; custom: string } {
   if (trigger.kind === "manual") return { preset: "manual", time: "09:00", weekday: 1, custom: "" };
   if (trigger.kind === "event") return { ...presetForCron(trigger.batch?.cron ?? "0 9 * * *"), preset: "event" };
@@ -167,7 +157,6 @@ export function localTimezone(): string {
   }
 }
 
-/** "$0.012", "under $0.01", "$1.20". Bridge's figures are estimates at API prices. */
 export function formatCost(microusd: number | null | undefined): string | null {
   if (microusd == null) return null;
   const dollars = microusd / 1_000_000;
@@ -176,7 +165,6 @@ export function formatCost(microusd: number | null | undefined): string | null {
   return dollars < 1 ? `$${dollars.toFixed(dollars < 0.1 ? 3 : 2)}` : `$${dollars.toFixed(2)}`;
 }
 
-/** "≈ $0.04 a run · ≈ $0.88 a month", or null without data. */
 export function costLine(average: number | null | undefined, monthly: number | null | undefined): string | null {
   const run = formatCost(average);
   if (!run) return null;
@@ -184,7 +172,6 @@ export function costLine(average: number | null | undefined, monthly: number | n
   return month ? `≈ ${run} a run · ≈ ${month} a month` : `≈ ${run} a run`;
 }
 
-/** "1st", "2nd", "3rd", "4th". */
 export function ordinal(position: number): string {
   const tens = position % 100;
   if (tens >= 11 && tens <= 13) return `${position}th`;
@@ -193,13 +180,9 @@ export function ordinal(position: number): string {
 
 const HARNESS_NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", opencode: "OpenCode", cursor: "Cursor", grok: "Grok", pi: "Pi" };
 
-/** An agent's name for a person: `codex` reads as Codex. */
 export function harnessName(id: string): string {
   return HARNESS_NAMES[id] ?? (id ? id[0].toUpperCase() + id.slice(1) : "");
 }
-
-// The library's short words. They read as cells in a table, so each says
-// one thing: what starts a workflow, when it last ran, when it runs next.
 
 const SHORT_EVENT: Record<WorkflowEventKind, string> = {
   slack_mention: "Slack mention",
@@ -213,7 +196,6 @@ const SHORT_EVENT: Record<WorkflowEventKind, string> = {
   notion_page_created: "Page added",
 };
 
-/** A trigger as a table cell: "New email", "Fridays at 16:00", "Daily at 18:00". */
 export function shortTrigger(trigger: WorkflowTrigger): string {
   if (trigger.kind === "manual") return "On demand";
   if (trigger.kind === "event") return SHORT_EVENT[trigger.event] ?? eventSummary(trigger);
@@ -223,7 +205,6 @@ export function shortTrigger(trigger: WorkflowTrigger): string {
 const SHORT_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** Whole calendar days from `now` to `at` in local time: 0 today, 1 tomorrow, -1 yesterday. */
 function dayOffset(at: Date, now: Date): number {
   const start = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
   return Math.round((start(at) - start(now)) / 86_400_000);
@@ -237,7 +218,6 @@ function parse(iso: string | null | undefined): Date | null {
   return Number.isNaN(at) ? null : new Date(at);
 }
 
-/** When a run happened, as a person says it: "3 min ago", "7 hr ago", "Yesterday", "4 days ago". */
 export function runAgo(iso: string | null | undefined, now: number): string | null {
   const at = parse(iso);
   if (!at) return null;
@@ -250,7 +230,6 @@ export function runAgo(iso: string | null | undefined, now: number): string | nu
   return `${days} days ago`;
 }
 
-/** A run's start in a list of runs: "Today, 09:00", "Yesterday, 09:00", "Wed, 09:00", "Jan 2, 09:00". */
 export function runStamp(iso: string | null | undefined, now: number): string {
   const at = parse(iso);
   if (!at) return "";
@@ -259,7 +238,6 @@ export function runStamp(iso: string | null | undefined, now: number): string {
   return `${day}, ${clock(at)}`;
 }
 
-/** The Next run cell. `paused` marks the one that draws a pause glyph. */
 export function nextRunLabel(row: { approved: boolean; enabled: boolean; trigger: WorkflowTrigger; nextRunAt?: string | null }, now: number): { label: string; paused?: boolean } {
   if (!row.approved) return { label: "Needs approval" };
   if (!row.enabled) return { label: "Paused", paused: true };
@@ -275,7 +253,6 @@ export function nextRunLabel(row: { approved: boolean; enabled: boolean; trigger
   return { label: `${MONTHS[at.getMonth()]} ${at.getDate()}, ${clock(at)}` };
 }
 
-/** The details heading's "Next run Monday at 09:00", or null without a time. */
 export function nextRunSentence(iso: string | null | undefined, now: number): string | null {
   const at = parse(iso);
   if (!at) return null;
@@ -284,7 +261,6 @@ export function nextRunSentence(iso: string | null | undefined, now: number): st
   return `Next run ${day} at ${clock(at)}`;
 }
 
-/** A run's status as a sentence-case label: "Waiting for you", "Succeeded". */
 export function runStatusLabel(status: WorkflowRunStatus): string {
   const label = RUN_STATUS_LABEL[status];
   return label.charAt(0).toUpperCase() + label.slice(1);

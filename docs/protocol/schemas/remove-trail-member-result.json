@@ -35,31 +35,14 @@
       "type": "object"
     },
     "TrailState": {
-      "oneOf": [
-        {
-          "enum": [
-            "inProgress"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Something waits on the person: a failing check, an unsent draft, a chat asking for input.",
-          "enum": [
-            "needsYou"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Every pull request on the trail merged or closed, at least one merged.",
-          "enum": [
-            "shipped"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "needsYou",
+        "inProgress",
+        "shipped"
+      ],
+      "type": "string"
     },
     "TrailSummary": {
-      "description": "One trail as a list row shows it.",
       "properties": {
         "archivedAt": {
           "type": [
@@ -95,14 +78,12 @@
           "type": "integer"
         },
         "needsYouReason": {
-          "description": "Why the trail needs the person, when it does.",
           "type": [
             "string",
             "null"
           ]
         },
         "sessionIds": {
-          "description": "Chats on the trail, for a chat's \"Trail\" chip.",
           "items": {
             "type": "string"
           },

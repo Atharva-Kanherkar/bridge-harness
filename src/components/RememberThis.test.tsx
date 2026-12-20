@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// Remember-this rules (testing/feat-memory-ui.md): assistant prose only, the
-// callback receives the full untruncated text, and no affordance exists while
-// streaming or when the surface has no handler.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

@@ -1,20 +1,3 @@
-//! Usage insights: one headless harness turn that reads what Bridge already
-//! knows about the user's coding — token usage by harness and day, when they
-//! prompt, what they prompt about, and the state of their pull requests — and
-//! writes the narrative for the Insights tab.
-//!
-//! The division of labour is strict. Every number the tab charts is computed
-//! here from Bridge's own ledgers and handed to the model as context; the model
-//! contributes prose only (headline, summary, highlights, themes,
-//! recommendations), returned as one fenced JSON object and validated before
-//! it is stored. A model that hallucinates a figure cannot put it on a chart.
-//!
-//! The run is a hidden `briefing`-kind session on the user's harness, started
-//! under a scoped briefing policy with no servers in scope — so it has no
-//! tools at all, and prompt text never leaves the machine except to the
-//! provider the user already sends prompts to. Prompts are truncated and
-//! sampled; the report stores none of them.
-
 use std::io::BufRead;
 use std::path::Path;
 use std::sync::mpsc;
@@ -35,18 +18,12 @@ use crate::model::AdapterDescriptor;
 use crate::work_briefing_config::{resolve_briefing, BriefingSelection, BriefingUnavailable, BRIEFING_SESSION_KIND};
 use crate::{work, BridgeCore, BridgeError};
 
-/// Longest a run may take before it is abandoned as failed.
 const MAX_WALL_SECONDS: i64 = 180;
-/// Prompts shown to the model, newest first. Enough for themes, few enough to
-/// keep the turn small.
 const PROMPT_SAMPLE: usize = 60;
-/// Characters of each prompt the model sees.
 const PROMPT_CHARS: usize = 280;
-/// Workspaces asked about on GitHub. Each is one `gh` call.
 const GITHUB_WORKSPACES: usize = 5;
 const FENCE: &str = "```";
 
-/// A prompt row from the session forest, reduced to what the analysis needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptSample {
     pub harness: String,
@@ -54,7 +31,6 @@ pub struct PromptSample {
     pub created_at: String,
 }
 
-/// Everything Bridge computes before the model is asked.
 #[derive(Debug, Clone)]
 pub struct InsightInput {
     pub window_days: i64,
@@ -67,7 +43,6 @@ pub struct InsightInput {
     pub prompts: Vec<PromptSample>,
 }
 
-/// The prose the model owns. Deserialized from its fenced JSON, then bounded.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelProse {
@@ -103,7 +78,6 @@ pub fn clamp_window(days: i64) -> i64 {
     days.clamp(1, 90)
 }
 
-/// The `usage_insights` table: one row, the latest report.
 pub fn install_store(db: &Connection) -> Result<(), BridgeError> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS usage_insights (
@@ -118,7 +92,6 @@ pub fn install_store(db: &Connection) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// The stored report, when one exists.
 pub fn latest(db: &Connection) -> Result<Option<wire::UsageInsightsResult>, BridgeError> {
     let row = db
         .query_row(
@@ -169,15 +142,9 @@ fn store(db: &Connection, result: &wire::UsageInsightsResult) -> Result<(), Brid
     Ok(())
 }
 
-/// The entry point behind `usage/insights`. Without `refresh` this only reads:
-/// the stored report, or `empty`. With it, the harness is run.
 pub fn insights(core: &Arc<BridgeCore>, params: &wire::InsightsParams) -> Result<wire::UsageInsightsResult, BridgeError> {
     let window_days = clamp_window(params.window_days);
     if !params.refresh {
-        // Opening the tab must never start a harness turn: that sends sampled
-        // prompts to a provider and can cost money. Without a stored report
-        // the answer is `empty`, and the explicit Analyse action asks again
-        // with `refresh`.
         return Ok(latest(&core.db.lock().unwrap())?.unwrap_or(empty(window_days)));
     }
     let input = gather(core, window_days)?;
@@ -191,7 +158,6 @@ pub fn insights(core: &Arc<BridgeCore>, params: &wire::InsightsParams) -> Result
     Ok(result)
 }
 
-/// Compute every figure the report carries. Pure reads; no model involved.
 pub fn gather(core: &Arc<BridgeCore>, window_days: i64) -> Result<InsightInput, BridgeError> {
     let today = Local::now().date_naive();
     let since = today - chrono::Duration::days(window_days - 1);
@@ -226,8 +192,6 @@ pub fn gather(core: &Arc<BridgeCore>, window_days: i64) -> Result<InsightInput, 
     Ok(build_input(window_days, since_day, until_day, &summary.buckets, prompts, github))
 }
 
-/// Fold buckets and prompt rows into the report's chart data. Separate from
-/// `gather` so the arithmetic is testable without a database.
 pub fn build_input(
     window_days: i64,
     since_day: String,
@@ -238,8 +202,6 @@ pub fn build_input(
 ) -> InsightInput {
     use std::collections::BTreeMap;
     let mut by_harness: BTreeMap<String, wire::UsageInsightHarness> = BTreeMap::new();
-    // Every date in the window starts at zero, so a quiet stretch is drawn as a
-    // quiet stretch and read by the model as one, not interpolated away.
     let mut by_day: BTreeMap<String, wire::UsageInsightDay> = BTreeMap::new();
     if let (Ok(first), Ok(last)) = (
         chrono::NaiveDate::parse_from_str(&since_day, "%Y-%m-%d"),
@@ -316,7 +278,6 @@ pub fn build_input(
 
 fn iana_zone() -> Option<String> {
     std::env::var("TZ").ok().filter(|zone| !zone.is_empty()).or_else(|| {
-        // macOS keeps the zone as a symlink; its target names the IANA id.
         std::fs::read_link("/etc/localtime").ok().and_then(|target| {
             let text = target.to_string_lossy();
             text.split("zoneinfo/").nth(1).map(str::to_owned)
@@ -324,8 +285,6 @@ fn iana_zone() -> Option<String> {
     })
 }
 
-/// Visible user prompts since `since_rfc3339`, newest first, hidden sessions
-/// excluded so a briefing's own task text never counts as the user's.
 fn prompt_rows(db: &Connection, since_rfc3339: &str) -> Result<Vec<PromptSample>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT s.harness, e.payload, e.created_at
@@ -400,7 +359,6 @@ fn github_overview(core: &Arc<BridgeCore>) -> Option<wire::UsageInsightGithub> {
     (overview.repositories > 0).then_some(overview)
 }
 
-/// The instructions the hidden session starts with.
 fn instructions() -> String {
     "You are writing the Insights panel of Bridge, a desktop app that runs coding agents. \
 You will be given a digest of one person's coding-agent usage: tokens by harness and day, \
@@ -412,7 +370,6 @@ Respond with exactly one fenced ```json block and nothing else."
         .to_owned()
 }
 
-/// The single turn: the digest plus the shape of the answer.
 pub fn task_prompt(input: &InsightInput) -> String {
     let mut digest = String::new();
     digest.push_str(&format!(
@@ -470,12 +427,6 @@ Return one fenced ```json object with exactly these keys:\n\
     )
 }
 
-/// Which harness and model write the prose: the configured briefing profile,
-/// else Claude at its default model when nothing is configured and Claude is
-/// installed. Fail-closed like the briefing itself: a profile that exists but
-/// does not resolve (uncertified version, malformed model, unsupported
-/// harness) is refused, never quietly swapped for a provider the user did not
-/// choose.
 pub(crate) fn selection(core: &Arc<BridgeCore>) -> Result<(String, String, Option<String>), wire::UsageInsightsResult> {
     let descriptors = core.adapter_registry.descriptors();
     let versions = |harness: &str| {
@@ -492,8 +443,6 @@ pub(crate) fn selection(core: &Arc<BridgeCore>) -> Result<(String, String, Optio
     choose(resolved, claude)
 }
 
-/// The selection rule, separated from the core so it can be tested without an
-/// adapter registry.
 fn choose(
     resolved: Result<BriefingSelection, BriefingUnavailable>,
     claude: Option<&AdapterDescriptor>,
@@ -545,9 +494,6 @@ fn failed(window_days: i64, harness: &str, model: &str, detail: String) -> wire:
     }
 }
 
-/// Run the hidden turn and assemble the report. `Err` carries the typed
-/// failure so the caller returns it as a result rather than an RPC error: an
-/// analysis that could not run is a state of the tab, not a broken call.
 fn run(core: &Arc<BridgeCore>, input: &InsightInput) -> Result<wire::UsageInsightsResult, wire::UsageInsightsResult> {
     let (harness, model, effort) = selection(core).map_err(|mut result| {
         result.window_days = input.window_days;
@@ -567,14 +513,6 @@ fn run(core: &Arc<BridgeCore>, input: &InsightInput) -> Result<wire::UsageInsigh
     })
 }
 
-/// One tool-less, one-turn hidden session on the chosen harness: returns the
-/// model's answer text, or why there is none. Shared by every analysis that
-/// hands the model a digest and wants prose back, so the policy (no servers in
-/// scope, bounded wall time, a settled session row) lives in one place.
-/// `usage`, a session and turn id, is where a Claude turn's final usage is
-/// recorded, for a caller that accounts for its spend (a workflow step).
-/// `until`, when given, ends the turn earlier than its own wall time: a
-/// caller that runs several turns under one bound passes its deadline.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_headless_turn(
     core: &Arc<BridgeCore>,
@@ -595,7 +533,6 @@ pub(crate) fn run_headless_turn(
         max_output_tokens: None,
         cost_ceiling_microusd: None,
     };
-    // No servers in scope: the compiled policy admits no tool at all.
     let policy = BriefingRuntimePolicy::compile_scoped(Vec::new(), limits).map_err(|error| error.reason())?;
 
     let session_id = Uuid::new_v4().to_string();
@@ -699,9 +636,6 @@ pub(crate) fn run_headless_turn(
     Ok(text)
 }
 
-/// A Claude `result` frame's usage, recorded against `session` as that
-/// turn's final figures. Best effort: a turn whose usage cannot be read still
-/// answers.
 pub(crate) fn record_result_usage(core: &Arc<BridgeCore>, session: &str, turn: &str, line: &str) {
     let Ok(frame) = serde_json::from_str::<Value>(line) else { return };
     if frame.get("type").and_then(Value::as_str) != Some("result") {
@@ -713,7 +647,6 @@ pub(crate) fn record_result_usage(core: &Arc<BridgeCore>, session: &str, turn: &
     }
 }
 
-/// Fold one sidecar line into the answer. Returns true when the turn is done.
 fn observe(line: &str, text: &mut String) -> bool {
     let Ok(message) = serde_json::from_str::<Value>(line) else {
         return false;
@@ -759,7 +692,6 @@ fn settle(core: &Arc<BridgeCore>, session_id: &str, status: &str) {
     );
 }
 
-/// The model's JSON, out of its fence (or bare), bounded to what the tab shows.
 pub fn parse_prose(answer: &str) -> Result<ModelProse, String> {
     let body = fenced_json(answer).unwrap_or_else(|| answer.trim().to_owned());
     let start = body.find('{').ok_or_else(|| "the answer held no JSON object".to_owned())?;
@@ -827,7 +759,6 @@ fn assemble(input: &InsightInput, prose: ModelProse) -> wire::UsageInsightsRepor
             .into_iter()
             .map(|theme| wire::UsageInsightTheme {
                 label: bounded(&theme.label, 32),
-                // Normalise so the bars always add up, whatever the model summed to.
                 share: if total_share > 0.0 { theme.share.clamp(0.0, 1.0) / total_share } else { 0.0 },
                 example: theme.example.map(|text| bounded(&text, 120)).filter(|text| !text.is_empty()),
             })
@@ -883,7 +814,6 @@ mod tests {
         let at = Utc::now().to_rfc3339();
         let prompts = vec![prompt("claude", "fix the meter", &at), prompt("claude", "add a chart", &at), prompt("cursor", "hello", &at)];
         let input = build_input(30, "2026-08-11".into(), "2026-09-09".into(), &buckets, prompts, None);
-        // Reasoning tokens are inside output and are not double counted.
         let claude = input.harnesses.iter().find(|entry| entry.harness == "claude").unwrap();
         assert_eq!(claude.processed_tokens, 4_000);
         assert_eq!(claude.cost_microusd, 1_500);
@@ -891,9 +821,7 @@ mod tests {
         let codex = input.harnesses.iter().find(|entry| entry.harness == "codex").unwrap();
         assert_eq!(codex.processed_tokens, 3_000);
         assert_eq!(codex.sessions, 2);
-        // A harness that only prompted still appears, at zero tokens.
         assert!(input.harnesses.iter().any(|entry| entry.harness == "cursor" && entry.processed_tokens == 0 && entry.prompts == 1));
-        // Heaviest first.
         assert_eq!(input.harnesses[0].harness, "claude");
         assert_eq!(input.hours.len(), 24);
         assert_eq!(input.hours.iter().map(|hour| hour.prompts).sum::<i64>(), 3);
@@ -920,7 +848,6 @@ mod tests {
         let input = build_input(7, "a".into(), "b".into(), &[], vec![], None);
         let report = assemble(&input, prose);
         assert_eq!(report.highlights[0].tone, wire::UsageInsightTone::Good);
-        // Shares are normalised to sum to one.
         let total: f64 = report.themes.iter().map(|theme| theme.share).sum();
         assert!((total - 1.0).abs() < 1e-9);
         assert_eq!(report.prompts_analysed, 0);
@@ -964,7 +891,6 @@ mod tests {
         store(&db, &result).unwrap();
         let read = latest(&db).unwrap().unwrap();
         assert_eq!(read, result);
-        // A second store replaces, never appends.
         store(&db, &result).unwrap();
         let count: i64 = db.query_row("SELECT count(*) FROM usage_insights", [], |row| row.get(0)).unwrap();
         assert_eq!(count, 1);

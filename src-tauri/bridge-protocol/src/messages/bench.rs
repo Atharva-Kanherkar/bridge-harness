@@ -1,15 +1,6 @@
-//! The bench domain: a personal benchmark built from the person's own chats.
-//!
-//! A task is a chat that already ended well: a start commit, the request, and
-//! the change that was accepted. A run replays tasks against one model in
-//! isolated copies of the repository and grades each result. Every verdict
-//! names the evidence behind it ([`BenchTier`]). Passing tests are evidence,
-//! not proof, and no field here claims more.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// The most tasks one run takes.
 pub const MAX_BENCH_TASKS: usize = 50;
 
 macro_rules! wire_enum {
@@ -34,14 +25,9 @@ macro_rules! wire_enum {
 }
 
 wire_enum!(
-    /// What the verdict rests on, weakest first.
     BenchTier {
-        /// The repository's own checks for the changed files.
         Checks => "checks",
-        /// Test files from the accepted change, run on the replay.
         HiddenTests => "hidden_tests",
-        /// A model of another family compared the replay with the accepted
-        /// change.
         ReferenceReview => "reference_review",
     }
 );
@@ -50,8 +36,6 @@ wire_enum!(
     BenchVerdict {
         Resolved => "resolved",
         Unresolved => "unresolved",
-        /// The agent, the sandbox or the grader failed. Says nothing about the
-        /// model, and is left out of the success rate.
         InfraError => "infra_error",
     }
 );
@@ -60,33 +44,23 @@ wire_enum!(
     BenchTierStatus {
         Passed => "passed",
         Failed => "failed",
-        /// The tier could not say anything; `summary` says why.
         Unavailable => "unavailable",
     }
 );
 
 wire_enum!(
-    /// Why a chat is not a task.
     BenchExclusion {
-        /// The commit the work started from is unknown or gone.
         NoStartState => "no_start_state",
-        /// Nothing shows the change was accepted.
         NoOutcome => "no_outcome",
-        /// The change was reverted within seven days.
         Reverted => "reverted",
-        /// The pull request was closed without merging.
         Abandoned => "abandoned",
         NonGit => "non_git",
-        /// The request points at an issue, a link or an attachment the replay
-        /// would not have.
         NeedsOutsideContext => "needs_outside_context",
-        /// The chat produced more than one merged change.
         SeveralChanges => "several_changes",
     }
 );
 
 wire_enum!(
-    /// What shows the original change was accepted.
     BenchOutcomeSource {
         PullRequest => "pull_request",
         ChatSnapshots => "chat_snapshots",
@@ -111,9 +85,7 @@ wire_enum!(
         Running => "running",
         Completed => "completed",
         Cancelled => "cancelled",
-        /// The budget ran out before every task was done.
         BudgetReached => "budget_reached",
-        /// Bridge stopped while the run was in flight.
         Interrupted => "interrupted",
         Failed => "failed",
     }
@@ -128,7 +100,6 @@ impl BenchRunStatus {
 wire_enum!(
     BenchPhase {
         Queued => "queued",
-        /// The isolated copy of the repository is being made.
         Preparing => "preparing",
         Replaying => "replaying",
         Grading => "grading",
@@ -137,7 +108,6 @@ wire_enum!(
     }
 );
 
-/// A harness and the model it runs.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BenchModel {
@@ -145,7 +115,6 @@ pub struct BenchModel {
     pub model: String,
 }
 
-/// A chat that can be replayed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BenchTask {
@@ -155,17 +124,12 @@ pub struct BenchTask {
     pub title: String,
     pub family: BenchFamily,
     pub source: BenchOutcomeSource,
-    /// The merged pull request the reference change comes from.
     pub pull_request: Option<u64>,
-    /// The commit the replay starts from.
     pub start_commit: String,
-    /// The harness and model the chat ran on.
     pub original: Option<BenchModel>,
-    /// Messages the person sent in the original chat.
     pub original_turns: u32,
     pub original_tokens: Option<u64>,
     pub changed_files: u32,
-    /// When the accepted change landed (RFC 3339).
     pub accepted_at: Option<String>,
 }
 
@@ -180,10 +144,8 @@ pub struct BenchExcludedChat {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BenchCandidatesParams {
-    /// Chats of this workspace's project. Every project when absent.
     #[serde(default)]
     pub workspace_id: Option<String>,
-    /// Only these chats.
     #[serde(default)]
     pub session_ids: Option<Vec<String>>,
 }
@@ -191,7 +153,6 @@ pub struct BenchCandidatesParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BenchCandidates {
-    /// Newest first.
     pub tasks: Vec<BenchTask>,
     pub excluded: Vec<BenchExcludedChat>,
 }
@@ -204,21 +165,13 @@ pub struct BenchEstimateParams {
     pub model: String,
 }
 
-/// What a run is likely to use, from what the original chats used.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BenchEstimate {
     pub tokens: u64,
-    /// At the model's list price, without the simulated person and the judge.
-    /// Absent when Bridge has no price and the harness reports its own cost
-    /// while it runs.
     pub cost_microusd: Option<u64>,
     pub wall_ms: u64,
-    /// Tasks whose chat recorded no usage, filled in with the median of the
-    /// others.
     pub guessed_tasks: u32,
-    /// Who reviews the results. Absent when no model of another family is
-    /// signed in, so only tests can grade.
     pub judge: Option<BenchModel>,
 }
 
@@ -230,13 +183,9 @@ pub struct StartBenchParams {
     pub model: String,
     #[serde(default)]
     pub effort: Option<String>,
-    /// The run stops when its spend reaches this, in US cents.
     pub budget_cents: u32,
-    /// Every tier when absent.
     #[serde(default)]
     pub tiers: Option<Vec<BenchTier>>,
-    /// Who reviews the results. Must be of another model family. Bridge picks
-    /// one when absent.
     #[serde(default)]
     pub judge: Option<BenchModel>,
 }
@@ -263,7 +212,6 @@ pub struct BenchResultParams {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListBenchRunsParams {
-    /// Runs with a task from this workspace's project. Every run when absent.
     #[serde(default)]
     pub workspace_id: Option<String>,
 }
@@ -284,11 +232,7 @@ pub struct BenchRun {
     pub error: Option<String>,
     pub started_at: String,
     pub completed_at: Option<String>,
-    /// The same for two runs over the same tasks, start commits and grader.
-    /// Their test results compare even when their judges differ.
     pub task_set_key: String,
-    /// The same only when the judge and the tiers match too. Whole runs
-    /// compare only when this is equal.
     pub comparison_key: String,
     pub report: BenchReport,
 }
@@ -302,11 +246,9 @@ pub struct BenchRunResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BenchRunList {
-    /// Newest first.
     pub runs: Vec<BenchRun>,
 }
 
-/// What one tier said about one replay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BenchTierResult {
@@ -320,23 +262,15 @@ pub struct BenchTierResult {
 pub struct BenchResult {
     pub task: BenchTask,
     pub phase: BenchPhase,
-    /// Absent until the task is graded.
     pub verdict: Option<BenchVerdict>,
-    /// The strongest tier that ran.
     pub tier: Option<BenchTier>,
     pub tiers: Vec<BenchTierResult>,
-    /// Follow-ups the simulated person had to send.
     pub corrective_turns: u32,
-    /// Web, GitHub and remote lookups the model made. The sandbox hides the
-    /// answer on this machine; it cannot hide a public repository.
     pub outside_lookups: u32,
-    /// What the model itself used, cached input included.
     pub tokens_in: u64,
     pub tokens_out: u64,
-    /// The model, its simulated person and its judge.
     pub cost_microusd: u64,
     pub wall_ms: u64,
-    /// Content stamp of the replay that was graded.
     pub repository_head: Option<String>,
     pub dirty_digest: Option<String>,
     pub error: Option<String>,
@@ -351,7 +285,6 @@ pub struct BenchRunDetail {
 
 wire_enum!(
     BenchSpeaker {
-        /// The original request, or a simulated follow-up.
         Person => "person",
         Agent => "agent",
         Tool => "tool",
@@ -365,7 +298,6 @@ pub struct BenchTranscriptEntry {
     pub text: String,
 }
 
-/// One command a tier ran, or the judge's reply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BenchEvidence {
@@ -375,7 +307,6 @@ pub struct BenchEvidence {
     pub output: String,
 }
 
-/// Everything behind one verdict.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BenchResultDetail {
@@ -387,7 +318,6 @@ pub struct BenchResultDetail {
     pub evidence: Vec<BenchEvidence>,
 }
 
-/// A run in numbers. `success_bps` leaves infra errors out, and says so.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BenchReport {
@@ -395,11 +325,8 @@ pub struct BenchReport {
     pub resolved: u32,
     pub unresolved: u32,
     pub infra_errors: u32,
-    /// Tasks not graded yet, or never started.
     pub pending: u32,
-    /// Resolved over resolved plus unresolved, in hundredths of a percent.
     pub success_bps: Option<u32>,
-    /// Resolved results by the strongest tier behind them.
     pub resolved_by_tier: Vec<BenchTierCount>,
     pub corrective_turns: u32,
     pub tokens_in: u64,
@@ -416,12 +343,10 @@ pub struct BenchTierCount {
     pub results: u32,
 }
 
-/// `bench/progress`'s payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BenchProgress {
     pub run_id: String,
-    /// Absent when the run itself changed.
     pub task_id: Option<String>,
     pub phase: BenchPhase,
     pub verdict: Option<BenchVerdict>,
@@ -433,7 +358,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// `as_str` writes the database, serde writes the wire. One spelling.
     #[test]
     fn stored_and_wire_spellings_agree() {
         fn agree<T: Serialize + Copy + PartialEq + std::fmt::Debug>(all: &[T], spell: fn(T) -> &'static str, parse: fn(&str) -> Option<T>) {

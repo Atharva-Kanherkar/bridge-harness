@@ -107,7 +107,6 @@ describe("the live connection", () => {
     socket.frame(1, 7, 8);
     socket.frame(2, 5);
     socket.frame(0, 1);
-    // The screen turned: a new header, and a key frame for it.
     socket.frame(1, 70);
     socket.frame(2, 50);
     expect(FakeDecoder.last.chunks.map(chunk => [chunk.type, [...chunk.data]])).toEqual([["key", [7, 8, 5]], ["delta", [1]], ["key", [70, 50]]]);

@@ -1,16 +1,3 @@
-//! Archive a project with every chat in it, and bring it back.
-//!
-//! Soft, unlike `workspaces/archive_workspace`, which deletes every session in
-//! a workspace and removes its folder as a worktree. Here each chat goes
-//! through the chat archive ([`crate::api::archive_chat`]): it is stopped, its
-//! history is kept, and its own worktree is reclaimed only when that is proven
-//! safe. Then the project itself is marked archived, which takes it out of app
-//! state. The project's folder is never touched.
-//!
-//! A chat archived this way carries the project's id in
-//! `sessions.archived_with_workspace`, so restoring the project brings back
-//! exactly those chats and not ones the person had archived on their own.
-
 use crate::events::CoreEvent;
 use crate::runtime::BridgeCore;
 use crate::{store, BridgeError};
@@ -19,8 +6,6 @@ use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::Arc;
 
-/// The project's chats the sidebar lists: top level, not archived, not a
-/// background run. Workers and side chats go with their root.
 fn visible_chats(db: &Connection, workspace_id: &str) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare(&format!(
         "SELECT id FROM sessions
@@ -35,9 +20,6 @@ fn visible_chats(db: &Connection, workspace_id: &str) -> Result<Vec<String>, Bri
     Ok(ids)
 }
 
-/// Refuse to start anything in an archived project. Callers hold the
-/// workspace's operation lock, which [`archive_project`] marks under, so a
-/// chat cannot slip in after the mark.
 pub(crate) fn refuse_if_archived(db: &Connection, workspace_id: &str) -> Result<(), BridgeError> {
     let archived: Option<Option<String>> = db
         .query_row(
@@ -54,8 +36,6 @@ pub(crate) fn refuse_if_archived(db: &Connection, workspace_id: &str) -> Result<
     Ok(())
 }
 
-/// A folder already held by an archived project cannot be connected again as
-/// a new one; say which project and where it is, rather than a UNIQUE error.
 pub(crate) fn refuse_folder_of_archived(
     db: &Connection,
     workspace_id: &str,
@@ -76,8 +56,6 @@ pub(crate) fn refuse_folder_of_archived(
     }
 }
 
-/// Bring a chat's project back into view when the chat itself is restored.
-/// Its sibling chats stay archived.
 pub(crate) fn restore_project_of_chat_tx(db: &Connection, session_id: &str) -> Result<(), BridgeError> {
     let workspace: Option<String> = db
         .query_row(
@@ -100,8 +78,6 @@ pub(crate) fn restore_project_of_chat_tx(db: &Connection, session_id: &str) -> R
     Ok(())
 }
 
-/// An import that files a new, unarchived chat under an archived project
-/// brings the project back, or the chat would land where nothing lists it.
 pub(crate) fn restore_for_import(db: &Connection, workspace_id: &str) -> Result<(), BridgeError> {
     let restored = db.execute(
         "UPDATE workspaces SET archived_at=NULL WHERE id=?1 AND archived_at IS NOT NULL",
@@ -135,8 +111,6 @@ pub fn archive_project(
     if archived_at.is_some() {
         return Ok(wire::ArchiveProjectResult::default());
     }
-    // A shell left running would outlive the project it belongs to with
-    // nothing on screen to reach it; `archive_workspace` refuses the same way.
     if !crate::api::list_terminals(core, workspace_id).is_empty()
         || core
             .runtimes
@@ -150,7 +124,6 @@ pub fn archive_project(
     }
     let mut result = wire::ArchiveProjectResult::default();
     let outcome = archive_chats_then_mark(core, workspace_id, &mut result);
-    // Chats archived before a failure are archived: say so once either way.
     if result.archived_chats > 0 || outcome.is_ok() {
         core.events.publish(CoreEvent::StateChanged);
     }
@@ -162,10 +135,6 @@ fn archive_chats_then_mark(
     workspace_id: &str,
     result: &mut wire::ArchiveProjectResult,
 ) -> Result<(), BridgeError> {
-    // The chat archive stops processes and runs Git, so it cannot run under the
-    // workspace lock. A chat started during the pass is caught by the check
-    // under the lock and archived by the next pass; one that keeps arriving
-    // means the person is racing the archive, and it stops there.
     for _ in 0..2 {
         let chats = {
             let db = core.try_db()?;
@@ -232,7 +201,6 @@ pub fn unarchive_project(
               WHERE archived_with_workspace=?1 AND archived_at IS NOT NULL",
             [workspace_id],
         )?;
-        // A marker on a chat that is no longer archived means nothing now.
         tx.execute(
             "UPDATE sessions SET archived_with_workspace=NULL WHERE archived_with_workspace=?1",
             [workspace_id],

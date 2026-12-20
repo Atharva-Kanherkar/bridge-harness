@@ -59,12 +59,10 @@ describe("TrailPeek", () => {
     expect(card()).toBeNull();
     await openWith(trigger);
     expect(card()).not.toBeNull();
-    // The summary paints before the read answers; the events wait in a labelled skeleton.
     expect(card()!.textContent).toContain("Archive a chat from the sidebar");
     expect(card()!.textContent).toContain("Needs you");
     expect(card()!.textContent).toContain("vitest is failing on #1012");
     expect(card()!.querySelector("[role=status][aria-label='Loading trail']")).not.toBeNull();
-    // A local read: the card never waits on GitHub.
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ id: "trail-archive" });
     expect(calls[0].refresh).toBeFalsy();

@@ -5,12 +5,6 @@ import { MotionGlobalConfig } from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CreateDialogShell } from "./CreateDialogShell";
 
-// The shell owns the open/closed boundary so every dialog built on it gets an
-// exit animation. What matters here is the *lifecycle*: the tree has to survive
-// the render that closes it and disappear once the exit lands. Frames themselves
-// are Framer's business, and `skipAnimations` collapses them so the assertions
-// are about structure rather than timing.
-
 let host: HTMLDivElement;
 let root: Root;
 
@@ -18,7 +12,6 @@ function dialog(): HTMLElement | null {
   return host.querySelector<HTMLElement>('[role="dialog"]');
 }
 
-/** Let Framer's frame loop run so a finished exit actually unmounts. */
 async function settle() {
   await act(async () => {
     await new Promise(resolve => setTimeout(resolve, 40));
@@ -79,10 +72,7 @@ describe("CreateDialogShell", () => {
     render();
     expect(dialog()).not.toBeNull();
     render({ open: false });
-    // The whole point of the change: closing no longer unmounts same-render.
     expect(dialog()).not.toBeNull();
-    // But while it fades it is already logically gone: no clicks land on it,
-    // and screen readers stop seeing it.
     expect(dialog()?.className).toContain("pointer-events-none");
     expect(dialog()?.getAttribute("aria-hidden")).toBe("true");
     await settle();

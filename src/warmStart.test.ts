@@ -2,7 +2,6 @@
 import { describe, expect, it } from "vitest";
 import { asksBeforeWarmStart, mayWarmStart } from "./warmStart";
 
-// testing/perf-acp-opt-in-prewarm.md E2, as the app applies it to a draft.
 describe("which drafts may start early", () => {
   it("warms Claude with no choice and never a built-in that has no warm start", () => {
     expect(mayWarmStart("claude", undefined)).toBe(true);

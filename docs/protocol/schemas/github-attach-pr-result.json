@@ -123,13 +123,11 @@
       "type": "string"
     },
     "SessionPullRequest": {
-      "description": "One chat-attached pull request with live state. `stale` marks a last-known snapshot kept through a transient `gh` failure; `checkDetails` feeds the card's collapsible check list, including failure log links.",
       "properties": {
         "attachedAt": {
           "type": "string"
         },
         "attribution": {
-          "description": "`toolCompletion` (verified `gh pr create`), `manual` (Attach PR) or `bridgeOpened` (Bridge opened it at a person's request).",
           "type": "string"
         },
         "checkDetails": {
@@ -168,8 +166,7 @@
               "$ref": "#/definitions/Mergeability"
             }
           ],
-          "default": "unknown",
-          "description": "`conflicting` when the PR cannot merge cleanly. GitHub computes it lazily, so `unknown` is normal right after a push and never a conflict."
+          "default": "unknown"
         },
         "number": {
           "format": "uint64",

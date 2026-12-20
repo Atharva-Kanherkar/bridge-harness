@@ -4,14 +4,12 @@
   "additionalProperties": false,
   "properties": {
     "destination": {
-      "description": "Exact destination directory. When absent, Bridge uses its managed projects root.",
       "type": [
         "string",
         "null"
       ]
     },
     "url": {
-      "description": "GitHub HTTPS or SSH clone URL.",
       "type": "string"
     }
   },

@@ -1,6 +1,3 @@
-// OTLP decoding (Team Dashboard 18): protobuf and JSON into one record shape,
-// gzip, the caps, and what a malformed body gets.
-
 import { describe, expect, it } from "vitest";
 import { HttpError } from "../src/http";
 import {
@@ -19,7 +16,6 @@ import { gzip, logsJson, logsProtobuf, metricsProtobuf, type Json } from "./otlp
 
 const json = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 const attribute = (key: string, value: unknown) => ({ key, value });
-/** A request with one record whose one attribute `key` has this AnyValue. */
 const oneAttribute = (key: string, value: unknown) => ({ resourceLogs: [{ scopeLogs: [{ logRecords: [{ attributes: [attribute(key, value)] }] }] }] });
 const withInt = (intValue: unknown) => oneAttribute("n", { intValue });
 const spelled = (bytesValue: string) => oneAttribute("b", { bytesValue });
@@ -44,7 +40,6 @@ async function failureOf(run: () => Promise<unknown>): Promise<string> {
   return "read";
 }
 
-/** A record as plain data, so two decodes can be compared. */
 function plain(record: LogRecord) {
   const value = (item: OtlpValue): unknown =>
     item instanceof Map ? Object.fromEntries([...item].map(([key, inner]) => [key, value(inner)])) : Array.isArray(item) ? item.map(value) : item;
@@ -92,7 +87,6 @@ describe("protobuf", () => {
   });
 
   it("skips unknown fields by wire type", () => {
-    // Field 15, each wire type OTLP may use, before the real request.
     const unknown = [0x78, 0x01, 0x79, 0, 0, 0, 0, 0, 0, 0, 0, 0x7a, 0x01, 0x00, 0x7d, 0, 0, 0, 0];
     const records = decodeLogs(new Uint8Array([...unknown, ...one]), "protobuf");
     expect(records).toHaveLength(1);
@@ -108,7 +102,6 @@ describe("protobuf", () => {
   });
 
   it("answers 400 for a known field sent with the wrong wire type", () => {
-    // resource_logs (1) as a varint.
     expect(failure(() => decodeLogs(new Uint8Array([0x08, 0x01]), "protobuf"))).toBe("400 bad_request");
   });
 
@@ -201,7 +194,6 @@ describe("JSON", () => {
     }
     const timed = { resourceLogs: [{ scopeLogs: [{ logRecords: [{ timeUnixNano: 1e308 }] }] }] };
     expect(failure(() => decodeLogs(json(timed), "json"))).toBe("400 bad_request");
-    // The widest that fit still decode: an unsigned 64-bit value wraps to the signed one protobuf would give.
     expect(decodeLogs(json(withInt("18446744073709551615")), "json")[0]?.attributes.get("n")).toBe(-1n);
     expect(decodeLogs(json(withInt(-(2 ** 63))), "json")[0]?.attributes.get("n")).toBe(-(2n ** 63n));
   });
@@ -214,7 +206,6 @@ describe("JSON", () => {
     expect(fromJson?.attributes.get("trace")).toEqual(raw);
     expect(fromProtobuf?.attributes.get("trace")).toEqual(raw);
     expect(await eventIdFor("ik_test", fromJson as LogRecord)).toBe(await eventIdFor("ik_test", fromProtobuf as LogRecord));
-    // URL-safe and unpadded spellings are the same bytes; text that is not base64 is refused.
     expect(decodeLogs(json(spelled("APv_EIA")), "json")[0]?.attributes.get("b")).toEqual(raw);
     for (const bad of ["not base64!", "A"]) expect(failure(() => decodeLogs(json(spelled(bad)), "json")), bad).toBe("400 bad_request");
   });
@@ -228,7 +219,6 @@ describe("JSON", () => {
     expect(decodeLogs(json(logs), "json")).toEqual([{ resource: new Map(), timeUnixNano: 1_766_052_000_000_000_000n, eventName: null, body: undefined, attributes: new Map() }]);
     const metrics = { resourceMetrics: [{ resource: null, scopeMetrics: [{ metrics: [{ name: "m", gauge: null, sum: { dataPoints: [{}, {}] }, histogram: null }] }] }] };
     expect(decodeMetrics(json(metrics), "json")).toEqual({ dataPoints: 2 });
-    // A field of the wrong type is still refused.
     const named = { resourceLogs: [{ scopeLogs: [{ logRecords: [{ eventName: 7 }] }] }] };
     expect(failure(() => decodeLogs(json(named), "json"))).toBe("400 bad_request");
   });
@@ -284,7 +274,6 @@ describe("the answer", () => {
     });
     expect(await exportResponse("metrics", "json", 2, "m").json()).toEqual({ partialSuccess: { rejectedDataPoints: 2, errorMessage: "m" } });
     const bytes = new Uint8Array(await exportResponse("logs", "protobuf", 300, "ab").arrayBuffer());
-    // partial_success { rejected_log_records: 300, error_message: "ab" }
     expect([...bytes]).toEqual([0x0a, 0x07, 0x08, 0xac, 0x02, 0x12, 0x02, 0x61, 0x62]);
   });
 });

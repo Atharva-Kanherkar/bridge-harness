@@ -81,7 +81,6 @@ describe("ingest keys", () => {
     await type(field("ingest-label"), "Web CI 2");
     await type(field("ingest-identity"), "ci:acme/web");
     await type(field("ingest-repo"), "Acme/Web");
-    // No answer is picked for them: Create waits until they say how their people pay for Claude Code.
     expect(inDialog("Create key").disabled).toBe(true);
     expect(document.querySelectorAll('[data-slot="radio"][data-checked]')).toHaveLength(0);
     await click(document.querySelector('[data-slot="radio"][aria-label="API key"]') as HTMLElement);
@@ -137,7 +136,6 @@ describe("ingest keys", () => {
     await type(field("ingest-label"), "Box");
     await click(document.querySelector('[data-slot="radio"][aria-label="API key"]') as HTMLElement);
     await click(inDialog("Create key"));
-    // While the level is unknown: prompts left out, and said why.
     expect(document.body.textContent).toContain("could not read the organization's policy");
     expect(document.body.textContent).not.toContain("the organization does not keep them");
     expect(snippet("Claude Code environment")).toContain("OTEL_LOG_USER_PROMPTS=0");

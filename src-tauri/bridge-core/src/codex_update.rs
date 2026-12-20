@@ -1,4 +1,3 @@
-//! Run the official installer without terminal prompts or an unbounded wait.
 use crate::{adapters, binary, BridgeError};
 use std::{
     io::{Read, Seek, SeekFrom},
@@ -16,11 +15,8 @@ const INSTALL_COMMAND: &str =
 fn installer_command() -> Command {
     let mut command = Command::new("/bin/bash");
     binary::hydrate_command_path(&mut command);
-    // stdin=null is insufficient: the installer can open /dev/tty directly
-    // to offer uninstalling another copy or launching Codex after installation.
     command.env("CODEX_NON_INTERACTIVE", "1");
     command.env_remove("BASH_ENV");
-    // A failed download must not look successful because sh got empty input.
     command.args([
         "--noprofile",
         "--norc",
@@ -52,8 +48,6 @@ pub fn install() -> Result<(), BridgeError> {
     })
 }
 
-// A file avoids pipe backpressure and EOF waits on inherited descriptors. Keep
-// only a bounded tail in error messages, including diagnostics printed to stdout.
 fn run_installer(
     command: &mut Command,
     mut expired: impl FnMut() -> bool,
@@ -110,12 +104,8 @@ fn output_tail(log: &mut std::fs::File) -> std::io::Result<String> {
 }
 
 fn stop_and_reap(mut child: Child) {
-    // Kill the entire pipeline (including a curl/lock helper started by the
-    // installer). Give its cleanup trap a chance to release the install lock
-    // before the bounded TERM/KILL escalation.
     let _ = adapters::terminate_process_group(child.id());
     let _ = child.kill();
-    // An uninterruptible filesystem must not extend the caller's deadline.
     thread::spawn(move || {
         let _ = child.wait();
     });
@@ -175,7 +165,6 @@ mod tests {
             ])
             .arg(&ready);
         let watchdog = Instant::now();
-        // Expire only after the child exists; machine load cannot race setup.
         let error = run_installer(&mut command, || {
             fs::read_to_string(&ready).is_ok_and(|pid| pid.parse::<u32>().is_ok())
                 || watchdog.elapsed() > Duration::from_secs(5)

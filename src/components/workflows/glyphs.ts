@@ -16,11 +16,6 @@ const EVENT_GLYPH: Record<WorkflowEventKind, LucideIcon> = {
   notion_page_created: FilePlus2,
 };
 
-/**
- * A workflow's line glyph in the library, from what starts it: the event's
- * app, the schedule's shape (a morning job rises with the sun, a weekly one is
- * a calendar with a clock), or a cleanup's archive box.
- */
 export function workflowGlyph(workflow: { name: string; trigger: WorkflowTrigger }): LucideIcon {
   const { trigger } = workflow;
   if (/\b(archive|clean ?up|clean|prune|tidy)\b/i.test(workflow.name)) return Archive;
@@ -36,7 +31,6 @@ export function workflowGlyph(workflow: { name: string; trigger: WorkflowTrigger
   return Repeat;
 }
 
-/** A run status's icon and tint, as the library and the details draw it. */
 export const RUN_STATUS_GLYPH: Record<WorkflowRunStatus, { icon: LucideIcon; tint: string }> = {
   queued: { icon: Clock3, tint: "text-foreground/60" },
   waiting_quota: { icon: Clock3, tint: "text-warning" },

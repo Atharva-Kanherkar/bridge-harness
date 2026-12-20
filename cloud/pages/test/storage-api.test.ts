@@ -1,10 +1,3 @@
-/**
- * A9 on the web: `/api/a/:id/storage` for a signed-in reader at the role the
- * gate gives them, and the viewer's CSP for the sandbox host. The storage
- * rules themselves are tested against a real `PageRoom` in
- * `cloud/test/page-storage.test.ts`; here the room is a fake that records
- * what this Worker asked of it.
- */
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { PagesEnv } from "../src/env";

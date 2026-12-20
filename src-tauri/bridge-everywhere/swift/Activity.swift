@@ -1,8 +1,5 @@
 import AppKit
 
-/// Which app and window the person works in, for work sessions. Reported
-/// when the app or the window title changes, deduplicated and batched. Text
-/// rides along only when the capture level keeps text from that app.
 final class ActivityTracker {
     static let pollSeconds: TimeInterval = 3
     static let flushSeconds: TimeInterval = 30
@@ -59,12 +56,10 @@ final class ActivityTracker {
         }
     }
 
-    /// One observation. `text` is read only when it may be kept.
     func note(bundle: String, appName: String, title: String, config: EverywhereConfig, at date: Date = Date(), text: () -> String?) {
         let access = config.access(bundleId: bundle, windowTitle: title, role: "", subrole: nil)
         if let last, last == (bundle, title) { return }
         last = (bundle, title)
-        // Off, skipped and private: not even the title is noted.
         guard access.readable else { return }
         let kept = config.remembersText(access) ? text().flatMap { $0.isEmpty ? nil : EverywhereText.head($0, Self.textLimit) } : nil
         queue.append(ActivityEvent(observedAt: EverywhereMain.timestamp(date), bundleId: bundle, appName: appName, windowTitle: title, text: kept))

@@ -117,8 +117,6 @@ describe("SimpleBrowser tabs and navigation", () => {
     expect(harness.mounts.get(second.props.tabId)).toBe(2);
   });
   it("supports roving tab focus, close, reopen and focus-address keyboard controls", async () => {
-    // Hold frames until a user has moved focus. Even an already-dequeued stale
-    // callback must not steal focus back from the tab chosen with the keyboard.
     const frames: FrameRequestCallback[] = [];
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frames.push(callback); return frames.length; });
     vi.stubGlobal("cancelAnimationFrame", vi.fn());

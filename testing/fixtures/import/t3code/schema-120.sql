@@ -555,14 +555,10 @@ CREATE TABLE workflow_runs (
       started_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       ended_at TEXT,
-      -- What a run was started with, for the cleanup of a cancelled run whose body is gone.
       input_json TEXT,
-      -- The run that invoked this one and the wait it sits in, so it hears how this one ended.
       parent_run_id TEXT,
       parent_wait TEXT,
-      -- A run its agent gave up on waits for a person: resuming starts the agent's whole job again.
       held INTEGER NOT NULL DEFAULT 0,
-      -- When an ended run's engine journal was deleted; the run's own rows stay.
       engine_pruned_at TEXT
     , tags_json TEXT NOT NULL DEFAULT '[]', subject_kind TEXT, subject_key TEXT, subject_url TEXT, subject_json TEXT);
 CREATE TABLE workflow_steps (
@@ -575,13 +571,9 @@ CREATE TABLE workflow_steps (
       thread_id TEXT,
       started_at TEXT NOT NULL,
       ended_at TEXT,
-      -- The linked environment an agent step's thread is in; null for this one.
       environment_id TEXT,
-      -- What a step produced, for a person reading the run. The engine keeps its own copy to replay.
       result_json TEXT,
-      -- An agent that returns data also says something at the end; a person reads that first.
       said TEXT,
-      -- The agent step's own turn, so cancelling its run stops that turn and not the whole thread.
       turn_id TEXT,
       PRIMARY KEY (run_id, name)
     );
@@ -596,9 +588,7 @@ CREATE TABLE workflow_waits (
       deadline TEXT,
       opened_at TEXT NOT NULL,
       signalled_at TEXT,
-      -- What the engine itself looks at to end this wait, such as a pull request's checks.
       watch_json TEXT,
-      -- What a wait was woken with, kept until the run is past it, so a wake lost to a crash is redone.
       woke_json TEXT,
       PRIMARY KEY (run_id, name)
     );
@@ -1004,7 +994,6 @@ CREATE TRIGGER orchestration_v2_message_search_insert
     ELSE json_extract(new.payload_json, '$.text')
   END COLLATE BINARY <> '[User attached one or more files without additional text. Respond using the conversation context and the attached files.]'
 
-
       BEGIN
         INSERT INTO orchestration_v2_message_search (rowid, text)
         SELECT new.rowid, replace(replace(COALESCE(new.search_text, json_extract(new.payload_json, '$.text')), '’', ''''), '‘', '''')
@@ -1051,7 +1040,6 @@ CREATE TRIGGER orchestration_v2_message_search_update
                   　﻿')
     ELSE json_extract(new.payload_json, '$.text')
   END COLLATE BINARY <> '[User attached one or more files without additional text. Respond using the conversation context and the attached files.]'
-
 
           AND json_extract(new.payload_json, '$.text') IS NOT NULL;
       END;

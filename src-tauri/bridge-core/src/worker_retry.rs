@@ -1,25 +1,3 @@
-//! When a failed worker is worth paying for again — and when it is not.
-//!
-//! Bridge used to retry any typed `failed` result once, automatically, with the
-//! instruction "Retry the same assigned task once." It never asked whether the
-//! cause could have changed. A failing test retried into the same failing test;
-//! a malformed envelope retried into another malformed envelope. Each one was a
-//! full model turn the user did not ask for and could not see.
-//!
-//! So a retry now has to be earned. There are three things a failure can be, and
-//! only one of them is worth another attempt:
-//!
-//! - **protocol invalid** — Bridge could not read the result. Nothing about the
-//!   task changed, so nothing about the outcome would.
-//! - **permanent** — the task itself did not work, and the worker proved it (a
-//!   test it ran failed). The same attempt produces the same failure.
-//! - **transient** — something outside the task went wrong: a timeout, a reset
-//!   connection, a rate limit. That condition can change on its own.
-//!
-//! And even a transient failure is bounded, by objective rather than by session:
-//! retrying the same objective through a fresh worker is the same spend, and
-//! counting per session let an identical task be paid for twice under a new id.
-
 use chrono::Utc;
 use rusqlite::{params, Connection};
 use sha2::{Digest, Sha256};
@@ -29,21 +7,12 @@ use crate::{
     BridgeError,
 };
 
-/// How many automatic attempts one objective is allowed, across every worker
-/// that ever runs it.
 pub const MAX_AUTOMATIC_ATTEMPTS_PER_OBJECTIVE: i64 = 1;
 
-/// The kinds of turn Bridge spends on its own recovery. Counted separately from
-/// the user's turns, and from each other.
 pub const RECOVERY_CORRECTION: &str = "recovery.correction";
 pub const RECOVERY_REPAIR: &str = "recovery.repair";
 pub const RECOVERY_TASK_RETRY: &str = "recovery.task_retry";
 
-/// Words that mean "this went wrong somewhere other than the work".
-///
-/// Deliberately narrow. A signal that is not on this list is treated as
-/// permanent, so the failure mode of being wrong here is declining a retry that
-/// might have helped — not spending turns on one that cannot.
 const TRANSIENT_SIGNALS: &[&str] = &[
     "timeout",
     "timed out",
@@ -73,12 +42,6 @@ const TRANSIENT_SIGNALS: &[&str] = &[
     "fetch failed",
 ];
 
-/// The subset of [`TRANSIENT_SIGNALS`] that specifically means "this
-/// provider account is out of usage", as opposed to a generic network hiccup
-/// that has nothing to do with which harness answered. Retrying the very same
-/// harness immediately would just hit the same wall, so a quota signal is
-/// routed differently by its caller: see
-/// `learning_router::mark_harness_quota_exhausted`.
 const QUOTA_SIGNALS: &[&str] = &[
     "rate limit",
     "rate-limited",
@@ -89,17 +52,10 @@ const QUOTA_SIGNALS: &[&str] = &[
     "usage limit",
 ];
 
-/// Whether a transient signal `classify` already identified means the
-/// provider account ran out of quota, rather than a passing network fault.
 pub fn is_quota_signal(signal: &str) -> bool {
     QUOTA_SIGNALS.contains(&signal)
 }
 
-/// The first quota phrase in an already-lowercased haystack, if any.
-///
-/// Shared with `provider_limit`, which reads the adapter's error frame rather
-/// than the worker's result. Two detectors with two vocabularies would mean a
-/// phrase that cools the harness down on one path and is ignored on the other.
 pub fn quota_signal_in(haystack: &str) -> Option<&'static str> {
     QUOTA_SIGNALS
         .iter()
@@ -107,26 +63,12 @@ pub fn quota_signal_in(haystack: &str) -> Option<&'static str> {
         .copied()
 }
 
-/// What Bridge believes about a failure, from evidence rather than from the
-/// worker's opinion of itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FailureClass {
-    /// Bridge could not read the result. A transport fact, not a task outcome.
     ProtocolInvalid,
-    /// The worker went silent and Bridge killed it. Named rather than inferred
-    /// from prose: the synthetic summary says "stall timeout", which contains
-    /// the word "timeout", which made a hung worker classify `Transient` and
-    /// offer a retry — for the one failure whose whole evidence is that the
-    /// worker stopped producing evidence.
     Stalled,
-    /// The provider reported its account usage, rate, or quota limit. Distinct
-    /// from a generic transient fault (retrying the same harness immediately
-    /// repeats the wall) and from a permanent task failure (the work itself is
-    /// fine; the provider account is spent).
     ProviderLimit { signal: String },
-    /// Something outside the task failed and may not fail again.
     Transient { signal: String },
-    /// The task did not work. Another identical attempt will not change that.
     Permanent { reason: String },
 }
 
@@ -141,8 +83,6 @@ impl FailureClass {
         }
     }
 
-    /// The cause in words, for the orchestrator and for the user. This is the
-    /// thing the old generic retry instruction hid.
     pub fn cause(&self) -> String {
         match self {
             Self::ProtocolInvalid => {
@@ -158,11 +98,6 @@ impl FailureClass {
     }
 }
 
-/// Classify a failed worker result.
-///
-/// Order matters: a failed test outranks a transient-looking word in the prose,
-/// because a worker that ran a test and watched it fail has produced evidence
-/// about the task, and evidence outranks phrasing.
 pub fn classify(result: &WorkerResult) -> FailureClass {
     if result.status == WorkerResultStatus::ProtocolInvalid {
         return FailureClass::ProtocolInvalid;
@@ -183,13 +118,6 @@ pub fn classify(result: &WorkerResult) -> FailureClass {
         .collect::<Vec<_>>()
         .join("\n")
         .to_ascii_lowercase();
-    // Quota wording is checked first and wins over a generic transient phrase
-    // appearing earlier in the same message (e.g. "usage limit exceeded; try
-    // again later" contains both "try again later" and "usage limit" —
-    // scanning TRANSIENT_SIGNALS in declaration order would return the
-    // generic one first, and `is_quota_signal` on that would be false,
-    // letting the caller retry the same exhausted harness instead of
-    // cooling it down).
     if let Some(signal) = QUOTA_SIGNALS
         .iter()
         .find(|signal| haystack.contains(**signal))
@@ -213,10 +141,7 @@ pub fn classify(result: &WorkerResult) -> FailureClass {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RetryDecision {
-    /// Worth another attempt, and here is the condition expected to have moved.
     Retry { signal: String },
-    /// Not worth another attempt, and here is why — which is what reaches the
-    /// orchestrator and the user instead of a silent turn.
     Decline { reason: String },
 }
 
@@ -226,12 +151,6 @@ impl RetryDecision {
     }
 }
 
-/// Decide whether Bridge pays for another automatic attempt.
-///
-/// Pure, so the policy is readable in one place and testable without a live
-/// worker. Every argument is evidence: what came back, whether this worker has
-/// already been retried, whether its process is still warm, and what this
-/// objective has already spent.
 pub fn decide(
     result: &WorkerResult,
     retry_count: i64,
@@ -249,9 +168,6 @@ pub fn decide(
     decide_with_class(classify(result), retry_count, has_hot_process, attempts_spent)
 }
 
-/// [`decide`] once the failure has already been classified, for callers that
-/// know something `classify` cannot read off the result — a stall, which is
-/// Bridge's own observation rather than the worker's account of itself.
 pub fn decide_with_class(
     class: FailureClass,
     retry_count: i64,
@@ -290,8 +206,6 @@ pub fn decide_with_class(
         };
     }
     if !has_hot_process {
-        // Without a live process a "retry" is a fresh worker: a new spawn, new
-        // context, new spend. That is a decision for the parent or the user.
         return RetryDecision::Decline {
             reason: "the worker's process is gone, so a retry would be a new worker".to_owned(),
         };
@@ -306,11 +220,6 @@ pub fn decide_with_class(
     RetryDecision::Retry { signal }
 }
 
-/// A stable name for "this piece of work", independent of which worker ran it.
-///
-/// Hashed rather than stored verbatim so an objective's text does not end up as
-/// a primary key, and truncated because a collision here costs one declined
-/// retry, not correctness.
 pub fn objective_key(parent_session_id: &str, role: &str, objective: &str) -> String {
     let digest = Sha256::digest(
         format!(
@@ -332,9 +241,6 @@ pub fn attempts_spent(db: &Connection, objective_key: &str) -> Result<i64, Bridg
         .unwrap_or(0))
 }
 
-/// Spend one attempt against an objective, recording the condition that was
-/// expected to have changed. The signal is stored so a later reader can check
-/// the claim rather than take it on trust.
 pub fn consume_attempt(
     db: &Connection,
     objective_key: &str,
@@ -353,14 +259,6 @@ pub fn consume_attempt(
     attempts_spent(db, objective_key)
 }
 
-/// Record one turn Bridge spent recovering from its own coordination failure.
-///
-/// Two writes on purpose. `recovery_turns` is the ledger these counts are
-/// queried from; the event row is what makes them visible, because a turn the
-/// user paid for and cannot see is exactly the problem this whole path is
-/// about. The event kind is the recovery kind, so the feed separates a
-/// correction from a repair from a task retry without anyone having to parse a
-/// message.
 pub fn record_recovery_turn(
     db: &Connection,
     session_id: &str,
@@ -375,7 +273,6 @@ pub fn record_recovery_turn(
     Ok(())
 }
 
-/// How many recovery turns of each kind a session has cost, most-spent first.
 pub fn recovery_turn_counts(
     db: &Connection,
     session_id: &str,
@@ -465,10 +362,6 @@ mod tests {
 
     #[test]
     fn a_quota_phrase_wins_even_when_a_generic_phrase_appears_earlier() {
-        // "try again later" (generic) precedes "usage limit" (quota-specific)
-        // both in this message and in TRANSIENT_SIGNALS' declaration order;
-        // classify must still surface the quota-specific signal as a provider
-        // limit so the caller routes around it instead of retrying in place.
         let result = failure("Request failed: usage limit exceeded, please try again later");
         let FailureClass::ProviderLimit { signal } = classify(&result) else {
             panic!("a quota message must classify as a provider limit");
@@ -493,7 +386,6 @@ mod tests {
             },
             "the retry has to name the condition expected to have moved"
         );
-        // Once. The second time, the same objective is out of budget.
         assert_eq!(
             decide(&result, 0, true, 1),
             RetryDecision::Decline {
@@ -505,8 +397,6 @@ mod tests {
 
     #[test]
     fn a_failed_check_is_permanent_however_the_prose_reads() {
-        // The trap: a worker whose test failed *and* who mentions a timeout in
-        // passing. Evidence outranks phrasing, so this does not buy a retry.
         let mut result = failure("The suite timed out on one case and another assertion failed");
         result.tests = vec![WorkerTestResult {
             command: "cargo test auth".into(),
@@ -572,8 +462,6 @@ mod tests {
     fn the_budget_is_per_objective_not_per_worker() {
         let db = db();
         let key = objective_key("parent", "implementation", "Add refresh-token rotation");
-        // Same work, described with different whitespace and case, is the same
-        // work — otherwise re-asking would buy a fresh budget every time.
         assert_eq!(
             key,
             objective_key("parent", "implementation", "  add REFRESH-token rotation  ")
@@ -584,7 +472,6 @@ mod tests {
         assert_eq!(attempts_spent(&db, &key).unwrap(), 0);
         assert_eq!(consume_attempt(&db, &key, "parent", "timeout").unwrap(), 1);
         assert_eq!(attempts_spent(&db, &key).unwrap(), 1);
-        // A fresh worker on the same objective inherits the spend.
         let result = failure("connection reset by peer");
         assert!(!decide(&result, 0, true, attempts_spent(&db, &key).unwrap()).is_retry());
         assert_eq!(
@@ -620,8 +507,6 @@ mod tests {
             vec![(RECOVERY_TASK_RETRY.to_owned(), 1)]
         );
 
-        // And they reach the feed the user can actually read, one row per turn,
-        // kept apart by kind. A turn nobody can see is the problem, not the fix.
         let visible: Vec<(String, String)> = {
             let mut statement = db
                 .prepare("SELECT kind,entity_id FROM events WHERE source='recovery' ORDER BY id")

@@ -8,7 +8,6 @@ use bridge_protocol::messages::{ReviewFindingDecision as Decision, ReviewSeverit
 const SCOPE: &str = "project:octo/repo";
 const NIT_RULE: &str = "Skip asking to add a doc comment to `helper`";
 
-/// The model, scripted: it answers `answer` and counts the prompts it saw.
 struct Scripted {
     answer: String,
     prompts: Vec<String>,
@@ -65,8 +64,6 @@ fn the_fixture_has_one_group_the_nit_dropped_on_five_prs() {
     assert_eq!(found[0].polarity, Polarity::Avoid);
     assert_eq!(found[0].signals.len(), 5);
     assert!(found[0].signals.iter().all(|signal| signal.title.as_deref() == Some(fixture::NIT)));
-    // The critical finding was dropped three times too, but drops never teach
-    // the reviewer to stop raising a critical or security finding.
     assert!(groups(&db, "project:octo/other").unwrap().is_empty(), "one kept nit is not a pattern");
 }
 
@@ -93,7 +90,6 @@ fn a_drafted_rule_lands_as_a_taste_proposal_with_its_evidence() {
     assert!(crate::memory_ledger::list(&conn, SCOPE, Some("proposed")).unwrap().records.is_empty(), "not a memory");
     drop(conn);
 
-    // Its evidence is claimed: nothing is offered again, and no turn is spent.
     let mut again = Scripted::says(serde_json::json!([]));
     let report = learn(&db, &mut again);
     assert_eq!(report.offered, 0);
@@ -168,7 +164,6 @@ fn findings_kept_again_and_again_teach_how_code_should_be_written() {
     ]));
     let report = run(|| db.lock().unwrap(), &mut model, SCOPE, fixture::day(14.0)).unwrap();
     assert_eq!(report.proposed.len(), 2, "{report:?}");
-    // The three keeps join the fixture's two edits of the same `?` advice.
     assert!(model.prompts[0].contains("Group 2 (kept, edited or fixed 5 times on #101, #102, #201, #202, #203)"), "{}", model.prompts[0]);
     let kinds: Vec<String> = taste_records(&db.lock().unwrap(), "proposed").into_iter().map(|record| record.kind).collect();
     assert!(kinds.contains(&KIND_CODE_PREFER.to_string()) && kinds.contains(&KIND_REVIEW_AVOID.to_string()));
@@ -231,7 +226,6 @@ fn a_repository_is_due_once_a_night_while_dreaming_is_on() {
     assert_eq!(due_scope(&conn, &(night + chrono::Duration::days(1))).unwrap(), None, "off with dreaming");
 }
 
-/// One hidden bounded turn on a real harness, as the nightly run spends it.
 struct Live {
     registry: std::sync::Arc<crate::adapters::AdapterRegistry>,
     scratch: std::path::PathBuf,
@@ -248,16 +242,6 @@ impl ConsolidationModel for Live {
     }
 }
 
-/// The learner on the fixture with a real memory model. Run by hand:
-///
-/// ```text
-/// BRIDGE_TASTE_LIVE_HARNESS=claude \
-///   cargo test -p bridge-core --lib taste::learn::tests::live_learn_on_the_fixture -- --ignored --nocapture
-/// ```
-///
-/// `BRIDGE_TASTE_LIVE_MODEL` picks a model. Expect one `review_avoid` rule
-/// for the dropped nit and one `code_prefer` or `review_prefer` rule for the
-/// `?` advice, both grounded; never a rule to stop raising the SQL injection.
 #[test]
 #[ignore = "live: runs a real harness; set BRIDGE_TASTE_LIVE_HARNESS"]
 fn live_learn_on_the_fixture() {
@@ -304,7 +288,6 @@ fn the_taste_view_lists_rules_across_repositories_with_the_decisions_behind_them
     assert_eq!(seen, (101..=105).map(|number| ("dropped".to_string(), Some(number))).collect::<Vec<_>>());
     assert_eq!(evidence.signals[0].title.as_deref(), Some(fixture::NIT));
 
-    // Approved through the memory review, it is an active rule.
     crate::memory_ledger::review_batch(&conn, SCOPE, &[id.clone()], &[]).unwrap();
     assert_eq!(crate::memory_ledger::list_taste(&conn, None).unwrap()[0].id, id);
     conn.execute("DELETE FROM taste_signals WHERE pr_number=101", []).unwrap();

@@ -1,24 +1,19 @@
-//! The slash-command domain: discovering and expanding `/command` input.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListSlashCommandsParams {
-    /// Optional because Bridge can still list global capabilities before a chat exists.
     pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResolveSlashCommandParams {
-    /// The composer text to resolve; a non-slash string resolves to nothing.
     pub text: String,
     pub session_id: String,
 }
 
-/// Mirrors `bridge_core::slash::SlashCommand` — one entry of the `/` menu.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SlashCommand {
@@ -28,25 +23,19 @@ pub struct SlashCommand {
     pub kind: String,
 }
 
-/// `slash/list_slash_commands`' result: a bare array on the wire.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct SlashCommandsResult(pub Vec<SlashCommand>);
 
-/// Mirrors `bridge_core::api::SlashCommandResolve`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SlashCommandResolve {
     pub name: String,
     pub harness: String,
     pub kind: String,
-    /// When true, the frontend should switch the direct chat to `harness`
-    /// before sending.
     pub switch_harness: bool,
 }
 
-/// `slash/resolve_slash_command`'s result: the resolution, or `null` when the
-/// text is not a known slash command.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct SlashCommandResolveResult(pub Option<SlashCommandResolve>);

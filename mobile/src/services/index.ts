@@ -1,6 +1,3 @@
-// The app's long-lived pieces, made once: the log, the Keychain store, the
-// registry of Macs with their supervisors, and the query cache.
-
 import * as Application from 'expo-application'
 import * as Device from 'expo-device'
 import { ConnectionLog } from '../diagnostics/connection-log'
@@ -16,10 +13,8 @@ import { HostRegistry } from '../transport/hosts/host-registry'
 export const appVersion = Application.nativeApplicationVersion ?? '0.1.0'
 export const appBuild = Application.nativeBuildVersion ?? '0'
 
-/** How this app introduces itself in `protocol/handshake`. */
 export const client = { name: 'bridge-phone', version: appVersion }
 
-/** The name a Mac shows for this phone: its model, never the owner's name. */
 export const deviceName = deviceNameFor(Device.modelName)
 
 export const connectionLog = new ConnectionLog()

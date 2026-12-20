@@ -1,29 +1,7 @@
-//! A Codex launch with every connector turned off.
-//!
-//! Codex has no per-tool authority (see `briefing_policy`), so a workflow
-//! step on Codex cannot be held to a few granted connector tools. It can be
-//! held to none. The step launches with:
-//!
-//! * every MCP server in the config Codex reports for the step's folder
-//!   switched off, so a project's own `.codex/config.toml` servers count too;
-//! * Codex apps off;
-//! * plugins, remote plugins and skill-installed MCP servers off
-//!   ([`CODEX_CONNECTOR_FEATURES`]). Remote plugins are account-level, are
-//!   named in no config entry, and connect seconds after the thread starts,
-//!   so only their feature switch reaches them.
-//!
-//! Two checks fail the launch closed before the step can work:
-//!
-//! * the launched process's own config must show every server off and each
-//!   of those features off ([`isolation_holds`]);
-//! * once the thread starts, no MCP server may report a tool
-//!   ([`reachable_tools`]).
-
 use serde_json::Value;
 
 use crate::tool_selection::{codex_key_is_safe, CODEX_CONNECTOR_FEATURES};
 
-/// The MCP servers a Codex config holds.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Inventory {
     pub servers: Vec<String>,
@@ -33,8 +11,6 @@ fn table<'a>(config: &'a serde_json::Map<String, Value>, name: &str) -> Vec<(&'a
     config.get(name).and_then(Value::as_object).map(|entries| entries.iter().collect()).unwrap_or_default()
 }
 
-/// Every MCP server in a `config/read` result. A key Bridge cannot write
-/// safely refuses the launch: it could not be turned off.
 pub fn inventory(result: &Value) -> Result<Inventory, String> {
     let config = result.get("config").and_then(Value::as_object).ok_or("Codex did not report its config")?;
     let mut inventory = Inventory::default();
@@ -48,9 +24,6 @@ pub fn inventory(result: &Value) -> Result<Inventory, String> {
     Ok(inventory)
 }
 
-/// Does the launched process's own config show everything off? Any server
-/// it holds must say `enabled = false`, whether or not the first read listed
-/// it, and apps and each connector feature must be off.
 pub fn isolation_holds(result: &Value) -> Result<(), String> {
     let config = result.get("config").and_then(Value::as_object).ok_or("Codex did not report its config")?;
     for (key, entry) in table(config, "mcp_servers") {
@@ -67,8 +40,6 @@ pub fn isolation_holds(result: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// The servers of an `mcpServerStatus/list` result that still offer a tool.
-/// A reply Bridge cannot read, or one with more pages, counts as unsafe.
 pub fn reachable_tools(result: &Value) -> Result<Vec<String>, String> {
     let servers = result.get("data").and_then(Value::as_array).ok_or("Codex did not list its MCP servers")?;
     if result.get("nextCursor").is_some_and(|cursor| !cursor.is_null()) {
@@ -162,7 +133,6 @@ mod tests {
             *changed.pointer_mut(pointer).unwrap() = value;
             assert!(isolation_holds(&config(changed)).unwrap_err().contains(needle), "{pointer}");
         }
-        // A server the first read never saw, and a feature left unset (on by default).
         let mut extra = all_off();
         extra["mcp_servers"]["late"] = json!({ "command": "x" });
         assert!(isolation_holds(&config(extra)).unwrap_err().contains("`late`"));

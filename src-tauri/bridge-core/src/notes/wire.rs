@@ -1,6 +1,3 @@
-//! Database records on the wire: core defs keyed by id become wire structs
-//! that carry their id, and wire inputs become the service's ops.
-
 use bridge_protocol::messages as wire;
 
 use super::database::DatabaseDoc;
@@ -39,7 +36,6 @@ pub fn view(id: &str, def: &ViewDef) -> wire::NoteDatabaseView {
     }
 }
 
-/// A database with its properties and views in display order.
 pub fn database(doc: &DatabaseDoc) -> wire::NoteDatabase {
     let mut views: Vec<(&String, &ViewDef)> = doc.views.iter().collect();
     views.sort_by_key(|(id, view)| (view.order, id.as_str()));
@@ -80,8 +76,6 @@ pub fn schema_op(change: &wire::NoteSchemaChange) -> Result<SchemaOp, BridgeErro
     })
 }
 
-/// A view input as the def it saves, with the id it replaces (if any). A new
-/// view without an order goes last.
 pub fn view_input(input: &wire::NoteViewInput, existing: Option<&DatabaseDoc>) -> Result<(Option<String>, ViewDef), BridgeError> {
     let kind = ViewType::parse(&input.kind).ok_or_else(|| invalid(format!("a view is table, board, calendar or list, not {}", input.kind)))?;
     let order = input.order.unwrap_or_else(|| {

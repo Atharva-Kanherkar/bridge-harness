@@ -1,13 +1,5 @@
-// A database as a month: six weeks from the Monday on or before the 1st, rows
-// placed by the view's date property (a range on every day it covers, a
-// datetime on its UTC day, as the planner reads it). Each month queries just
-// its days; undated rows wait in a "No date" tray. Dropping on a day writes
-// the new date, keeping a datetime's time and offset and a range's length.
-
 import { useEffect, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-// clsx rather than cn: tailwind-merge does not know the text-ui and
-// text-caption sizes, and drops them beside a text color.
 import { clsx } from "clsx";
 import type { DatabaseRow } from "../../../types";
 import type { ViewBodyProps } from "./viewBody";
@@ -24,7 +16,6 @@ const dayNumber = (day: string) => Date.parse(`${day}T00:00:00Z`) / DAY_MS;
 const fromNumber = (value: number) => new Date(value * DAY_MS).toISOString().slice(0, 10);
 export const addDays = (day: string, days: number) => fromNumber(dayNumber(day) + days);
 
-/** The 42 days a month shows: from the Monday on or before its 1st. */
 export function monthDays(month: string): string[] {
   const first = `${month}-01`;
   const weekday = (new Date(`${first}T00:00:00Z`).getUTCDay() + 6) % 7;
@@ -32,16 +23,13 @@ export function monthDays(month: string): string[] {
   return Array.from({ length: 42 }, (_, index) => addDays(start, index));
 }
 
-/** The day a stored date sits on: a day as written, a datetime's UTC day. */
 export const placedDay = (raw: string) => raw.length === 10 ? raw : new Date(raw).toISOString().slice(0, 10);
 
-/** A stored date moved `days` days, keeping a datetime's time and offset. */
 export function shiftDate(raw: string, days: number): string {
   if (raw.length === 10) return addDays(raw, days);
   return `${addDays(raw.slice(0, 10), days)}${raw.slice(10)}`;
 }
 
-/** The value a date takes when its first day is dropped on `day`. */
 export function droppedValue(value: unknown, day: string): { start: string; end?: string } {
   const date = value && typeof value === "object" ? value as { start?: string; end?: string } : null;
   if (!date?.start) return { start: day };
@@ -69,17 +57,11 @@ export function DatabaseCalendar({ database, view, query, run, version, onCommit
     let alive = true;
     const first = days[0];
     const last = days[days.length - 1];
-    // A date property's value, or the page's own timestamp for Created and Updated.
     const dateOf = (row: DatabaseRow) => dateColumn.type === "created" ? { start: row.note.createdAt } : dateColumn.type === "updated" ? { start: row.note.updatedAt } : row.values[dateColumn.id] as { start?: string; end?: string } | undefined;
     const startOf = (row: DatabaseRow) => { const value = dateOf(row); return value?.start ? placedDay(value.start) : null; };
     const endOf = (row: DatabaseRow) => { const value = dateOf(row); return value?.end ? placedDay(value.end) : startOf(row); };
     const overlaps = (row: DatabaseRow) => { const start = startOf(row); const end = endOf(row); return !!start && !!end && start <= last && end >= first; };
-    // Composed within the planner's limits when they allow, else the view's
-    // own rows with the window applied here.
-    // Every page, either way: a month or a tray never stops at one page.
     const read = (conditions: { property: string; op: string; value?: unknown }[], matches: (row: DatabaseRow) => boolean) => readWith(run, query.filter, query.sorts, conditions, matches);
-    // The core indexes a date's start only, so a range that began before the
-    // grid is found by its start alone and kept here if it reaches the grid.
     void read([{ property: dateColumn.id, op: "onOrBefore", value: last }], overlaps)
       .then(rows => { if (alive) setPlaced(rows.filter(row => dateColumn.type !== "date" || overlaps(row))); }, () => undefined);
     if (writable) void read([{ property: dateColumn.id, op: "isEmpty" }], row => !startOf(row))
@@ -104,7 +86,6 @@ export function DatabaseCalendar({ database, view, query, run, version, onCommit
     setDragging(null);
     if (!row || !writable) return;
     const value = droppedValue(row.values[dateColumn.id], day);
-    // Shown on its new day at once; a refusal puts it back.
     const moved = { ...row, values: { ...row.values, [dateColumn.id]: value } };
     const before = { placed, undated };
     setPlaced(current => [...current.filter(item => item.note.id !== row.note.id), moved]);

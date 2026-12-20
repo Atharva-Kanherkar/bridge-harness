@@ -1,4 +1,3 @@
-//! OpenCode Go's account usage API; no browser cookies or inference calls.
 use super::*;
 use rusqlite::OptionalExtension;
 use std::{
@@ -10,9 +9,6 @@ use zeroize::Zeroizing;
 
 const MAX_AUTH_BYTES: usize = 1_048_576;
 
-/// An extra account's tokens: only what OpenCode stored in that account's own
-/// data folder. Inherited keys and the browser session belong to the user's
-/// own login, so they are never read here.
 pub(super) fn account_credentials(data_home: &Path) -> Result<Vec<Zeroizing<String>>, String> {
     let data = data_home.join("opencode");
     if let Some(stored) = stored_credentials(&data.join("opencode.db"), chrono::Utc::now().timestamp_millis())? {
@@ -21,8 +17,6 @@ pub(super) fn account_credentials(data_home: &Path) -> Result<Vec<Zeroizing<Stri
     Ok(key_from_sources(None, Some(data.join("auth.json")), None)?.into_iter().collect())
 }
 
-/// Bearer tokens to try in order. The environment override and OpenCode 2.x's
-/// own store are each authoritative; 1.x's `auth.json` is read only without them.
 pub(super) fn credentials() -> Result<Vec<Zeroizing<String>>, String> {
     let content = match std::env::var("OPENCODE_AUTH_CONTENT") {
         Ok(value) if !value.is_empty() => Some(Zeroizing::new(value)),
@@ -59,9 +53,6 @@ pub(super) fn credentials() -> Result<Vec<Zeroizing<String>>, String> {
     )
 }
 
-/// OpenCode 2.x keeps credentials in its database's `credential` table. A Go
-/// API key comes first; the signed-in OpenCode account follows, so an expired
-/// key still reads usage when OpenCode itself is signed in. `None` means 1.x.
 fn stored_credentials(path: &Path, now_ms: i64) -> Result<Option<Vec<Zeroizing<String>>>, String> {
     if !path.exists() {
         return Ok(None);
@@ -118,7 +109,6 @@ fn stored_credentials(path: &Path, now_ms: i64) -> Result<Option<Vec<Zeroizing<S
         {
             key = trimmed(stored.key.map(Zeroizing::new));
         } else if integration == "opencode" && account.is_none() && stored.kind == "oauth" {
-            // The token goes only to opencode.ai, so a self-hosted console's sign-in is skipped.
             let server = stored.metadata.and_then(|metadata| metadata.server);
             if server.is_some_and(|server| {
                 reqwest::Url::parse(&server)
@@ -199,7 +189,6 @@ fn key_from_contents(
     if !contents.trim_start().starts_with('{') {
         return Err("OpenCode authentication is invalid. Sign in with OpenCode again.".into());
     }
-    // Deserialize only the Go entry; unrelated provider secrets are never retained.
     #[derive(Deserialize)]
     struct Auth {
         #[serde(rename = "opencode-go")]
@@ -247,7 +236,6 @@ pub(super) fn read(credentials: &[Zeroizing<String>]) -> Result<AccountUsage, St
     parse(&value, chrono::Utc::now().timestamp())
 }
 
-/// Tries each credential in turn and moves on only when one is refused.
 fn first_accepted(
     credentials: &[Zeroizing<String>],
     mut fetch: impl FnMut(&str) -> Result<Value, http::RequestError>,

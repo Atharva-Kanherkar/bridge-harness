@@ -1,11 +1,3 @@
-//! The live part of the eval. It runs real Claude or Codex chats through the
-//! seams that the app uses: `chat_defaults::create`, `live_turn::submit_input`
-//! and the maintenance loop of `start_queued_input_maintenance`.
-//!
-//! Each arm has its own core, data directory and maintenance loop. The two
-//! arms of one harness run at the same time, so that they see the same
-//! provider conditions. The harnesses run one after the other.
-
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -28,30 +20,18 @@ use crate::usage_pricing::Pricing;
 use super::report::{Arm, ArmRun, AttemptRow, LedgerRow, WaitEnd};
 use super::workload::{score_turn, Phase, Rubric, Turn, TurnScore, Workload, CHECKER};
 
-/// The default model of each harness.
 pub(super) const DEFAULTS: [(&str, &str); 2] = [("claude", "claude-haiku-5-5"), ("codex", "gpt-6.2-sol")];
-/// The gate of the live eval, and the prefix of its other values.
 pub(super) const ENV_PREFIX: &str = "BRIDGE_EARLY_COMPACTION_EVAL";
-/// A scripted turn that runs longer than this fails the arm.
 const TURN_LIMIT: Duration = Duration::from_secs(600);
-/// The check command of a recall turn that runs longer than this fails.
 const CHECK_LIMIT: Duration = Duration::from_secs(60);
-/// Adapter discovery runs in the background. The other live evals give it
-/// this much time.
 const DISCOVERY: Duration = Duration::from_secs(8);
-/// The chat create tries again for this long while discovery runs.
 const CREATE_LIMIT: Duration = Duration::from_secs(40);
 const POLL: Duration = Duration::from_secs(1);
-/// The check output that the report keeps, in characters.
 const OUTPUT_TAIL: usize = 300;
-/// The name of the arm failure when the chat changed a helper file.
 const FIXTURE_CHANGED: &str = "fixture_changed";
-/// A chat in one of these statuses has no turn and no compaction.
 const IDLE_STATUSES: [&str; 2] = ["ready", "idle"];
-/// A chat in one of these statuses cannot take the next turn.
 const ENDED_STATUSES: [&str; 4] = ["stopped", "failed", "completed", "cancelled"];
 
-/// `BRIDGE_EARLY_COMPACTION_EVAL_{name}`, or `None` when it is blank.
 pub(super) fn env(name: &str) -> Option<String> {
     std::env::var(format!("{ENV_PREFIX}_{name}"))
         .ok()
@@ -68,7 +48,6 @@ fn db(core: &BridgeCore) -> crate::runtime::DbGuard<'_> {
     core.db.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// One harness and model, with the arms to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Target {
     pub harness: String,
@@ -76,8 +55,6 @@ pub(super) struct Target {
     pub arms: Vec<Arm>,
 }
 
-/// The targets of a run, from the values of `_HARNESS`, `_MODEL` and
-/// `_ONLY`. `_ONLY` names one harness or one arm. `_MODEL` needs one harness.
 pub(super) fn plan(harness: Option<&str>, model: Option<&str>, only: Option<&str>) -> Result<Vec<Target>, String> {
     let known = |name: &str| DEFAULTS.iter().any(|(id, _)| *id == name);
     if let Some(name) = harness.filter(|name| !known(name)) {
@@ -108,27 +85,15 @@ pub(super) fn plan(harness: Option<&str>, model: Option<&str>, only: Option<&str
     Ok(targets)
 }
 
-/// What the wait after a turn sees at one poll.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Watch {
-    /// The time since the turn end.
     pub since_end: Duration,
-    /// The chat has a due mark.
     pub mark: bool,
-    /// The chat has an open attempt now.
     pub open: bool,
-    /// The time since the wait first saw an open attempt.
     pub since_open: Option<Duration>,
-    /// The chat is idle: status `ready` or `idle`, and no active turn.
     pub idle: bool,
 }
 
-/// The wait rule after each turn, the same in both arms. The first sweep
-/// that can decide comes after `IDLE_DELAY` and one sweep interval, so the
-/// wait never ends before that time plus one more interval. Then it ends
-/// when the due mark has a final decision and the chat is idle. A mark that
-/// stays ends the wait at `WARM_LIMIT`. An attempt that opens gets up to
-/// `SETTLE_LIMIT`, so that the next send does not stop the compaction.
 pub(super) fn wait_step(watch: &Watch) -> Option<WaitEnd> {
     let margin = QUEUED_INPUT_SWEEP_INTERVAL * 2;
     if watch.since_end < IDLE_DELAY + margin {
@@ -143,7 +108,6 @@ pub(super) fn wait_step(watch: &Watch) -> Option<WaitEnd> {
     (watch.since_end >= WARM_LIMIT + margin).then_some(WaitEnd::WarmLimit)
 }
 
-/// The arms of one target, at the same time.
 pub(super) fn run_target(workload: &Workload, rubric: &Rubric, target: &Target) -> Vec<ArmRun> {
     std::thread::scope(|scope| {
         let handles: Vec<_> = target
@@ -173,7 +137,6 @@ fn run_arm(workload: &Workload, rubric: &Rubric, target: &Target, arm: Arm) -> A
 }
 
 fn drive(workload: &Workload, rubric: &Rubric, target: &Target, run: &mut ArmRun) -> Result<(), String> {
-    // The directory stays after the run, so that a person can read the chat files.
     let data = tempfile::Builder::new()
         .prefix("bridge-early-compaction-")
         .tempdir()
@@ -186,8 +149,6 @@ fn drive(workload: &Workload, rubric: &Rubric, target: &Target, run: &mut ArmRun
     workload.write_fixture(&cwd)?;
     commit_fixture(&cwd)?;
     let played = play(&core, &session_id, &cwd, workload, rubric, run, &target.harness);
-    // The figures come after the last turn and before the stop. A stop
-    // through `stop_session` runs a checkpoint turn with its own ledger rows.
     let collected = collect(&db(&core), &session_id, &target.model, run);
     release(&core, &session_id);
     played.and(collected)
@@ -245,8 +206,6 @@ fn session_cwd(db: &Connection, session_id: &str) -> Result<PathBuf, String> {
     Ok(cwd)
 }
 
-/// A Git repository with one commit, so that each harness sees a normal
-/// project.
 fn commit_fixture(cwd: &Path) -> Result<(), String> {
     let steps: [&[&str]; 3] = [
         &["init", "--quiet"],
@@ -289,8 +248,6 @@ fn play(
         run.submissions.push(Utc::now());
         let sent = live_turn::submit_input(core, session_id.to_owned(), turn.text.clone())
             .map_err(|error| format!("turn {number}: {error}"))?;
-        // A send into a busy chat gives a turn end that is not the end of this
-        // turn, so the eval cannot read the turn.
         if sent.disposition != InputDisposition::StartedNewTurn {
             return Err(format!("turn {number}: the send was {}, not a new turn", sent.disposition.as_str()));
         }
@@ -319,7 +276,6 @@ fn max_sequence(db: &Connection, session_id: &str) -> Result<i64, String> {
     .map_err(text)
 }
 
-/// The kind and the status of the first turn end after `baseline`.
 fn turn_end(db: &Connection, session_id: &str, baseline: i64) -> Result<Option<(String, Option<String>)>, String> {
     db.query_row(
         "SELECT kind,json_extract(payload,'$.status') FROM session_entries
@@ -332,7 +288,6 @@ fn turn_end(db: &Connection, session_id: &str, baseline: i64) -> Result<Option<(
     .map_err(text)
 }
 
-/// The status of the chat, and whether it has no active turn.
 fn session_state(db: &Connection, session_id: &str) -> Result<(String, bool), String> {
     db.query_row(
         "SELECT status,active_turn_id IS NULL FROM sessions WHERE id=?1",
@@ -370,8 +325,6 @@ fn wait_turn(core: &BridgeCore, session_id: &str, baseline: i64) -> Result<(), S
     }
 }
 
-/// The wait after one turn. A `Decided` poll must hold two times in a row:
-/// the sweep drops the mark a moment before it opens the attempt.
 fn wait_rule(core: &BridgeCore, session_id: &str, ended: Instant) -> Result<WaitEnd, String> {
     let mut seen_open: Option<Instant> = None;
     let mut calm = false;
@@ -398,7 +351,6 @@ fn wait_rule(core: &BridgeCore, session_id: &str, ended: Instant) -> Result<Wait
     }
 }
 
-/// The sweep writes the attempt row before the tracker holds the attempt.
 fn open_row(db: &Connection, session_id: &str) -> Result<bool, String> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM early_compaction_attempts WHERE session_id=?1 AND outcome IS NULL)",
@@ -418,8 +370,6 @@ fn latest_reading(db: &Connection, session_id: &str) -> Result<Option<i64>, Stri
     .map_err(text)
 }
 
-/// An error when the chat changed a helper file that the checker and the
-/// modules import. A score on changed helpers is not true.
 fn helpers_kept(cwd: &Path, rubric: &Rubric) -> Result<(), String> {
     let changed = rubric.changed_helpers(cwd);
     if changed.is_empty() {
@@ -428,7 +378,6 @@ fn helpers_kept(cwd: &Path, rubric: &Rubric) -> Result<(), String> {
     Err(format!("{FIXTURE_CHANGED}: the chat changed {}", changed.join(", ")))
 }
 
-/// R1 and R2 of one recall turn, from the files as the turn left them.
 fn score(cwd: &Path, rubric: &Rubric, number: usize, turn: &Turn) -> TurnScore {
     let command = turn.check.as_deref().unwrap_or_default();
     let (passed, output) = run_own_check(cwd, rubric, command).unwrap_or_else(|error| (false, error));
@@ -436,9 +385,6 @@ fn score(cwd: &Path, rubric: &Rubric, number: usize, turn: &Turn) -> TurnScore {
     score_turn(number, passed, rubric.keeps(file.as_deref()), output)
 }
 
-/// Run `command` in `cwd` with the checker of the workload, not with the copy
-/// in `cwd`. The checker goes to a new temporary folder that the chat does not
-/// know. The checker reads the modules from `cwd`.
 fn run_own_check(cwd: &Path, rubric: &Rubric, command: &[String]) -> Result<(bool, String), String> {
     let folder = tempfile::Builder::new()
         .prefix("bridge-early-compaction-check-")
@@ -452,8 +398,6 @@ fn run_own_check(cwd: &Path, rubric: &Rubric, command: &[String]) -> Result<(boo
     run_check(cwd, &command)
 }
 
-/// Run `command` in `cwd`. True when it exits with 0. The output goes to a
-/// file, so a large output cannot block the child.
 fn run_check(cwd: &Path, command: &[String]) -> Result<(bool, String), String> {
     let (program, args) = command.split_first().ok_or("the turn has no check command")?;
     let mut log = tempfile::tempfile().map_err(text)?;
@@ -502,7 +446,6 @@ fn collect(db: &Connection, session_id: &str, model: &str, run: &mut ArmRun) -> 
     Ok(())
 }
 
-/// Each provider row of the chat, the compaction turn included.
 fn ledger_rows(db: &Connection, session_id: &str) -> Result<Vec<LedgerRow>, String> {
     let mut statement = db
         .prepare(
@@ -553,8 +496,6 @@ fn attempt_rows(db: &Connection, session_id: &str) -> Result<Vec<AttemptRow>, St
     rows.collect::<Result<Vec<_>, _>>().map_err(text)
 }
 
-/// Stop the harness process with no Bridge checkpoint, as the idle release
-/// does.
 fn release(core: &BridgeCore, session_id: &str) {
     let runtime = core.adapters.lock().unwrap_or_else(PoisonError::into_inner).remove(session_id);
     if let Some(mut runtime) = runtime {
@@ -630,22 +571,17 @@ mod tests {
         let floor = (IDLE_DELAY + QUEUED_INPUT_SWEEP_INTERVAL * 2).as_secs();
         let warm = (WARM_LIMIT + QUEUED_INPUT_SWEEP_INTERVAL * 2).as_secs();
         let settle = (SETTLE_LIMIT + QUEUED_INPUT_SWEEP_INTERVAL * 2).as_secs();
-        // Before the first sweep that can decide, the wait goes on.
         assert_eq!(wait_step(&watch(floor - 1, false, false, None, true)), None);
         assert_eq!(wait_step(&watch(floor, false, false, None, true)), Some(WaitEnd::Decided));
-        // A kept mark or a busy chat waits until the warm limit.
         assert_eq!(wait_step(&watch(floor, true, false, None, true)), None);
         assert_eq!(wait_step(&watch(floor, false, false, None, false)), None);
         assert_eq!(wait_step(&watch(warm, true, false, None, true)), Some(WaitEnd::WarmLimit));
-        // An open attempt waits past the warm limit, until it settles.
         assert_eq!(wait_step(&watch(warm, false, true, Some(80), false)), None);
         assert_eq!(wait_step(&watch(warm + 60, false, false, Some(140), false)), None);
         assert_eq!(wait_step(&watch(warm + 60, false, false, Some(140), true)), Some(WaitEnd::Decided));
         assert_eq!(wait_step(&watch(settle + 30, false, true, Some(settle), false)), Some(WaitEnd::SettleLimit));
     }
 
-    /// `reference` with each `return` line changed to `return roundHalfEven(0);`.
-    /// The header, the imports and the error branch stay, so R2 still holds.
     fn returns_zero(reference: &str) -> String {
         let lines: Vec<&str> = reference
             .lines()
@@ -667,7 +603,6 @@ mod tests {
             let number = index + 1;
             let file = turn.file.as_deref().ok_or("a recall turn with no file")?;
             let reference = turn.reference.as_deref().ok_or("a recall turn with no reference")?;
-            // The right module passes, so the checker of the score works.
             std::fs::write(root.path().join(file), reference).map_err(text)?;
             let right = score(root.path(), &rubric, number, turn);
             if right.points() != 2 {

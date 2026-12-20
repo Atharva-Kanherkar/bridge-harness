@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "ScreenTimeAgentHistory": {
-      "description": "`counting` while entries written before Screen Time existed are still being read; agent figures grow until it reads `complete`.",
       "enum": [
         "complete",
         "counting"
@@ -11,7 +10,6 @@
       "type": "string"
     },
     "ScreenTimeDay": {
-      "description": "One local day. Your time is minutes the window was focused and in use; agent time is minutes counted chats spent working, added across chats.",
       "properties": {
         "agentSeconds": {
           "format": "int64",
@@ -77,7 +75,6 @@
       "type": "object"
     },
     "ScreenTimeProject": {
-      "description": "One project's share of the range. Your time counts only minutes recorded with a chat of this project open; agent time follows the agent-time rules. `chats` is top-level chats that worked in the range.",
       "properties": {
         "agentSeconds": {
           "format": "int64",
@@ -95,7 +92,6 @@
           "type": "string"
         },
         "projectId": {
-          "description": "Null for chats with no project.",
           "type": [
             "string",
             "null"
@@ -122,11 +118,9 @@
           "type": "integer"
         },
         "openedDay": {
-          "description": "Local day it was opened.",
           "type": "string"
         },
         "repo": {
-          "description": "`owner/name`.",
           "type": "string"
         },
         "state": {
@@ -150,7 +144,6 @@
       "type": "object"
     },
     "ScreenTimePullRequestState": {
-      "description": "The last state Bridge read for the pull request.",
       "enum": [
         "open",
         "merged",
@@ -178,14 +171,12 @@
           "type": "integer"
         },
         "recent": {
-          "description": "The newest pull requests opened in the range, at most 6.",
           "items": {
             "$ref": "#/definitions/ScreenTimePullRequest"
           },
           "type": "array"
         },
         "repos": {
-          "description": "One entry per repository, most opened first.",
           "items": {
             "$ref": "#/definitions/ScreenTimeRepo"
           },
@@ -213,7 +204,6 @@
           "type": "integer"
         },
         "repo": {
-          "description": "`owner/name`.",
           "type": "string"
         }
       },
@@ -225,14 +215,12 @@
       "type": "object"
     },
     "ScreenTimeTotals": {
-      "description": "Everything ever recorded, regardless of the range asked for.",
       "properties": {
         "agentSeconds": {
           "format": "int64",
           "type": "integer"
         },
         "agentSinceDay": {
-          "description": "Local day of the first recorded minute of agent time.",
           "type": [
             "string",
             "null"
@@ -243,7 +231,6 @@
           "type": "integer"
         },
         "humanSinceDay": {
-          "description": "Local day of the first recorded minute of your time.",
           "type": [
             "string",
             "null"
@@ -265,40 +252,31 @@
       "$ref": "#/definitions/ScreenTimeTotals"
     },
     "days": {
-      "description": "One entry per day in the range, oldest first, zeros included.",
       "items": {
         "$ref": "#/definitions/ScreenTimeDay"
       },
       "type": "array"
     },
     "harnesses": {
-      "description": "Agent time per harness in the range, largest first.",
       "items": {
         "$ref": "#/definitions/ScreenTimeHarness"
       },
       "type": "array"
     },
     "hours": {
-      "description": "Hours 0 to 23 in the range's zone, every hour present.",
       "items": {
         "$ref": "#/definitions/ScreenTimeHour"
       },
       "type": "array"
     },
     "projects": {
-      "description": "Projects with any time or pull request in the range, busiest first.",
       "items": {
         "$ref": "#/definitions/ScreenTimeProject"
       },
       "type": "array"
     },
     "pullRequests": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/ScreenTimePullRequests"
-        }
-      ],
-      "description": "Pull requests agents opened from Bridge chats in the range."
+      "$ref": "#/definitions/ScreenTimePullRequests"
     },
     "sinceDay": {
       "type": "string"

@@ -15,8 +15,6 @@ describe("long completed histories with a bounded live tail", () => {
       payload: { itemId: `m${i}`, text: `message ${i}`, role: i % 2 ? "assistant" : "user", status: "completed" },
       providerEventId: null, contextVisibility: "eligible", tokenEstimate: null, createdAt: "now",
     }));
-    // Count the sizes of maps traversed, independently of CPU/JIT timings.
-    // Re-copying the fold for each completed assistant makes this quadratic.
     let traversed = 0;
     const values = Map.prototype.values;
     const spy = vi.spyOn(Map.prototype, "values").mockImplementation(function(this: Map<unknown, unknown>) {

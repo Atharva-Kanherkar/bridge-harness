@@ -81,7 +81,6 @@ describe("seat requests on My usage", () => {
       .on(`POST ${BASE}/requests`, (sent) => (pending ? refusal(409, "decision_pending") : (pending = true) && { decision: request("dec_new", { kind: "new_seat", harness: "codex", seat_id: null, seat: null, plan: "chatgpt_pro", ...(sent.body as object) }) }));
     const host = await show(fake);
     await click(byText("Request a change"));
-    // They have a Claude seat, so the form starts on the first harness they do not have.
     expect(document.querySelector('[role="dialog"] [aria-label="Harness"]')?.textContent).toBe("Codex");
     await click(inDialog("Send request"));
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Say why, so an admin can decide.");

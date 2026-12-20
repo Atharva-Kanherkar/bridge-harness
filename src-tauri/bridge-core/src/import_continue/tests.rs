@@ -9,9 +9,6 @@ use std::fs;
 
 const SESSION: &str = "9b6f0a52-1c2d-4e3f-8a9b-0c1d2e3f4a5b";
 
-/// A Claude home with one real-shaped session whose folder exists, imported
-/// into a fresh store. Returns the store, the home, the folder and the
-/// imported chat's id.
 struct Fixture {
     _root: tempfile::TempDir,
     _scratch: tempfile::TempDir,
@@ -236,10 +233,6 @@ fn a_history_continuation_starts_fresh_from_the_copied_history() {
     assert_eq!(f.entries(&id), f.entries(&f.imported));
 }
 
-/// The copied history reaches the model: a history continuation's first
-/// start injects it as restoration context, and so does a native one that
-/// has to fall back. Found by the real Claude Code run, where the new chat
-/// answered "this is the first message in our conversation".
 #[test]
 fn the_continuation_gives_the_imported_conversation_to_the_model() {
     let f = fixture();
@@ -261,7 +254,6 @@ fn a_continuation_keeps_its_session_and_mode_across_a_restart() {
     let f = fixture();
     let plan = f.plan(&f.own_login());
     let id = continue_in(&f.core.db.lock().unwrap(), &f.imported, &plan).unwrap();
-    // What a restart reads: the store written to disk and opened again.
     let disk = tempfile::tempdir().unwrap();
     let path = disk.path().join("bridge.db");
     f.core.db.lock().unwrap().execute("VACUUM INTO ?1", params![path.to_string_lossy()]).unwrap();
@@ -293,9 +285,6 @@ fn claude_code_files_a_session_under_its_folder_name() {
     assert_eq!(project_folder("/Users/you/work/my_app.v2"), "-Users-you-work-my-app-v2");
 }
 
-/// A Codex chat imported through the Codex importer continues its Codex
-/// thread natively while the rollout is in the Codex home Bridge signs in
-/// with, and from its history once Codex no longer has it.
 #[test]
 fn an_imported_codex_chat_continues_its_codex_thread() {
     use crate::codex_import::CodexImporter;
@@ -358,8 +347,6 @@ fn an_imported_codex_chat_continues_its_codex_thread() {
 
 }
 
-/// An imported OpenCode chat in a fresh store, with its folder and data
-/// folder. Returns the core, the imported chat's id and the fixture store.
 fn opencode_imported(root: &Path) -> (tempfile::TempDir, Arc<BridgeCore>, String, crate::opencode_import::fixture::Fixture) {
     use crate::opencode_import::fixture::{replied, said, Fixture};
     use crate::opencode_import::OpenCodeImporter;
@@ -518,4 +505,3 @@ fn a_codex_account_chat_continues_signed_in_with_that_account() {
 
     assert_eq!(plan, Plan { mode: NATIVE, reason: None, native: Some(("thread-w".into(), Some("work".into()))) });
 }
-

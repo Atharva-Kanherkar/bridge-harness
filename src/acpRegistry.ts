@@ -1,18 +1,8 @@
-// Agents from the ACP Registry, on the client side: what a row says about an
-// entry, and the logos and names the rest of the app borrows for harness ids it
-// has no built-in mark or label for.
-//
-// The daemon fetches every logo from the registry's CDN, checks it is a bounded
-// SVG, and sends it as a `data:` URL. The client never fetches a logo itself
-// and only ever puts one in an image source, so an icon cannot run script or
-// reach the network from the page.
-
 import { useSyncExternalStore } from "react";
 import type { AcpRegistryEntry, AcpRegistrySnapshot, AcpSignInMethod } from "./protocol/generated/protocol";
 
 const ICON_PREFIX = "data:image/svg+xml;base64,";
 
-/** Only daemon-provided SVG data URLs are ever rendered. */
 export function registryIconAllowed(icon: string | null | undefined): icon is string {
   return typeof icon === "string" && icon.startsWith(ICON_PREFIX) && icon.length <= 256 * 1024;
 }
@@ -21,10 +11,6 @@ type Known = { icon?: string; name: string };
 let known = new Map<string, Known>();
 const listeners = new Set<() => void>();
 
-/**
- * Remember the logo and name of every installed registry agent, so a chat, a
- * sidebar row or the model picker can draw a harness Bridge did not ship with.
- */
 export function rememberRegistryAgents(snapshot: Pick<AcpRegistrySnapshot, "agents">): void {
   const next = new Map(known);
   for (const entry of snapshot.agents) {
@@ -48,19 +34,16 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** The registry logo for a harness id, re-rendering when one arrives. */
 export function useRegistryIcon(id: string | null | undefined): string | undefined {
   const read = () => (id ? known.get(id)?.icon : undefined);
   return useSyncExternalStore(subscribe, read, read);
 }
 
-/** Forget everything; for tests. */
 export function resetRegistryAgents(): void {
   known = new Map();
   for (const listener of listeners) listener();
 }
 
-/** Harness ids Bridge ships an adapter for; every other id is a registry agent. */
 export const BUILT_IN_HARNESSES: ReadonlySet<string> = new Set(["bridge", "claude", "codex", "cursor", "grok", "opencode", "pi", "shell"]);
 
 export type RegistryRowState =
@@ -71,7 +54,6 @@ export type RegistryRowState =
   | "available"
   | "unsupported";
 
-/** What one row should offer, decided in one place. */
 export function registryRowState(entry: AcpRegistryEntry): RegistryRowState {
   if (entry.builtIn) return "built_in";
   if (entry.operation?.running) return "working";
@@ -80,7 +62,6 @@ export function registryRowState(entry: AcpRegistryEntry): RegistryRowState {
   return entry.installMethod ? "available" : "unsupported";
 }
 
-/** Announced to assistive technology while an operation runs. */
 export function operationLabel(kind: string): string {
   if (kind === "update") return "Updating";
   if (kind === "sign_in") return "Waiting for sign-in to";
@@ -88,8 +69,6 @@ export function operationLabel(kind: string): string {
   return "Installing";
 }
 
-/** The label a row shows busy while an operation runs: the control that
- *  started it, or, for an update Bridge started on its own, what it is doing. */
 export function busyLabel(entry: AcpRegistryEntry, kind: string): string {
   if (kind === "update") return entry.installed?.version === entry.version ? "Reinstalling" : `Updating to ${entry.version}`;
   if (kind === "sign_in") return "Sign in";
@@ -97,17 +76,11 @@ export function busyLabel(entry: AcpRegistryEntry, kind: string): string {
   return "Add";
 }
 
-/** A registry link is shown only when it is plain HTTP(S). */
 export function safeSourceUrl(url: string | null | undefined): string | null {
   const trimmed = url?.trim();
   return trimmed && /^https?:\/\/[^\s]+$/i.test(trimmed) ? trimmed : null;
 }
 
-/**
- * The one sentence a Sign in row says, built from what the agent offers: its
- * own flow, a terminal, a key in the environment, or any mix of them. `null`
- * when it offers nothing to sign in with.
- */
 export function signInSummary(name: string, methods: AcpSignInMethod[]): string | null {
   const interactive = methods.some(method => method.kind === "agent" || method.terminal);
   const variables = [...new Set(methods.flatMap(method => method.kind === "env_var" ? (method.variables ?? []).filter(Boolean) : []))];
@@ -129,10 +102,6 @@ export function distributionLabel(distribution: string): string {
   return DISTRIBUTION_LABELS[distribution] ?? distribution;
 }
 
-/**
- * Search over the fields a person would type: name, id, description and
- * authors. Installed agents sort first, then the rest by name.
- */
 export function filterRegistryEntries(entries: AcpRegistryEntry[], query: string): AcpRegistryEntry[] {
   const needle = query.trim().toLowerCase();
   const matched = needle
@@ -143,7 +112,6 @@ export function filterRegistryEntries(entries: AcpRegistryEntry[], query: string
   return [...matched].sort((left, right) => rank(left) - rank(right) || left.name.localeCompare(right.name));
 }
 
-/** How long a cached catalog is trusted before the screen refreshes it. */
 export const REGISTRY_REFRESH_AFTER_MS = 6 * 60 * 60 * 1000;
 
 export function registryNeedsRefresh(snapshot: AcpRegistrySnapshot, now = Date.now()): boolean {
@@ -151,8 +119,6 @@ export function registryNeedsRefresh(snapshot: AcpRegistrySnapshot, now = Date.n
   const fetched = Date.parse(snapshot.fetchedAt);
   return Number.isNaN(fetched) || now - fetched > REGISTRY_REFRESH_AFTER_MS;
 }
-
-// ── mock data for `bun run dev` and component tests ─────────────────────────
 
 const svg = (body: string) => `${ICON_PREFIX}${btoa(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">${body}</svg>`)}`;
 

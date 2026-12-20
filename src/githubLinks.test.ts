@@ -21,7 +21,6 @@ describe("parseGithubLink", () => {
   });
 
   it("still lands on the pull request for sub-paths that have no view of their own", () => {
-    // One commit's own page: the Commits tab is the nearest thing the pane has.
     expect(view("/bridge/harness/pull/12/commits/9f8e7d6")).toEqual({ kind: "pull", number: 12, tab: "commits" });
     expect(view("/bridge/harness/pull/12/agent-sessions")).toEqual({ kind: "pull", number: 12, tab: "conversation" });
   });

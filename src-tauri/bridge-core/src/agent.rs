@@ -2,13 +2,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::Instant;
 
-/// The `requestMethod` marker for an OpenCode `question.asked` request.
 pub const OPENCODE_QUESTION_REQUEST_METHOD: &str = "opencode.question";
-/// Claude Code's `AskUserQuestion` tool. The SDK routes it through
-/// `canUseTool` like any permission prompt, but it is a question: allowing it
-/// without answers hands Claude an empty reply, which it reads as the person
-/// ignoring it. Bridge answers it on the same control channel with the
-/// chosen answers as the tool's `updatedInput`.
 pub const CLAUDE_QUESTION_REQUEST_METHOD: &str = "claude.askUserQuestion";
 pub const CLAUDE_QUESTION_TOOL: &str = "AskUserQuestion";
 
@@ -40,26 +34,12 @@ pub struct NormalizedEvent {
 #[derive(Debug, Default)]
 pub struct OpenCodeStreamState {
     message_roles: HashMap<String, String>,
-    /// Deltas name a field, not a part type: reasoning also streams as `text`.
     parts: HashMap<String, OpenCodePartState>,
-    /// Busy/retry are status notifications and can repeat within one turn.
     turn_active: Option<bool>,
-    /// `(modelID, providerID)` per assistant message, so a `step-finish` part
-    /// can name the model that produced its tokens.
     message_models: HashMap<String, (Option<String>, Option<String>)>,
-    /// The session this state was opened for, learned from its first frame.
-    /// Frames from any other owned session are subagent work.
     root_session: Option<String>,
-    /// Child sessions OpenCode's `task` tool created under the root (or under
-    /// another child), keyed by session id. Their frames are tagged, and their
-    /// lifecycle never drives the root turn.
     children: HashMap<String, OpenCodeChildSession>,
     child_streams: HashMap<String, Box<OpenCodeStreamState>>,
-    /// Assistant prose that has only ever arrived as deltas, keyed by text part
-    /// in first-seen order. OpenCode does not reliably finish a text part with a
-    /// snapshot, so a reply that existed only as deltas used to live in the
-    /// reader's live window and nowhere else: evicted, it vanished, and a reload
-    /// never had it. The turn's end flushes these as durable messages.
     pending_text: Vec<(String, String)>,
 }
 
@@ -69,9 +49,6 @@ struct OpenCodeChildSession {
     title: Option<String>,
 }
 
-/// Server-level frames that prove the OpenCode process is alive and say
-/// nothing about any session. The reader uses them as liveness ticks; they
-/// never become transcript rows and never count as turn progress.
 pub fn is_opencode_liveness_frame(message: &Value) -> bool {
     matches!(
         message.get("type").and_then(Value::as_str),
@@ -79,12 +56,6 @@ pub fn is_opencode_liveness_frame(message: &Value) -> bool {
     )
 }
 
-/// The session a frame speaks for: the flat runtime field is authoritative;
-/// the SDK's nested shapes are fallbacks. `info.id` names a session only on
-/// `session.created` / `session.updated` — on `message.updated` it is a
-/// message id. The reader filter, registry router and normalizer all use this
-/// one interpretation so a frame cannot be admitted under one key and
-/// normalized under another.
 pub(crate) fn opencode_frame_session<'a>(event_type: &str, properties: &'a Value) -> Option<&'a str> {
     properties
         .get("sessionID")
@@ -111,9 +82,6 @@ fn opencode_part_finished(part: &Value) -> bool {
         || part.get("completed").and_then(Value::as_bool) == Some(true)
 }
 
-/// Remember prose a delta carried, so an unfinished text part still lands in
-/// history when its turn ends. Root prose only: a subagent's text is tagged on
-/// its own frames and must never flush as the root chat's reply.
 fn accumulate_pending_text(state: &mut OpenCodeStreamState, session_id: Option<&str>, part_id: &str, text: &str) {
     if text.is_empty() {
         return;
@@ -128,13 +96,10 @@ fn accumulate_pending_text(state: &mut OpenCodeStreamState, session_id: Option<&
     }
 }
 
-/// Drop a part's delta run: the finished snapshot carries the whole text, and
-/// persisting both is exactly the duplicate this accumulator exists to avoid.
 fn forget_pending_text(state: &mut OpenCodeStreamState, part_id: &str) {
     state.pending_text.retain(|(id, _)| id != part_id);
 }
 
-/// One durable message per text part that never finished, in arrival order.
 fn flush_pending_text(state: &mut OpenCodeStreamState) -> Vec<NormalizedEvent> {
     state
         .pending_text
@@ -181,7 +146,6 @@ pub fn normalize_opencode_message_with_state(
         .cloned()
         .unwrap_or_else(|| json!({}));
     let frame_session = opencode_frame_session(event_type, &properties).map(str::to_owned);
-    // A session announced with an owned parent is subagent work from here on.
     if matches!(event_type, "session.created" | "session.updated") {
         let parent = properties.pointer("/info/parentID").and_then(Value::as_str);
         let child = properties.pointer("/info/id").and_then(Value::as_str);
@@ -224,14 +188,10 @@ pub fn normalize_opencode_message_with_state(
         return normalize_opencode_root_frame(event_type, &properties, state);
     };
     match event_type {
-        // A child's turn is not the root's turn, and its plan, compaction and
-        // session records belong to it alone.
         "session.status" | "session.idle" => {
             let status=properties.pointer("/status/type").and_then(Value::as_str).unwrap_or("idle");
             let idle=event_type=="session.idle" || status=="idle";
             let child=state.child_streams.entry(child_session.clone()).or_default();
-            // A newly created session can announce idle before its first
-            // turn. Only an idle after observed work completes that child.
             if idle && child.turn_active != Some(true) { return vec![]; }
             let starting=!idle && child.turn_active!=Some(true);
             child.turn_active=Some(!idle);
@@ -244,8 +204,6 @@ pub fn normalize_opencode_message_with_state(
             events
         }
         "session.created" | "session.updated" | "todo.updated" | "session.compacted" | "session.diff" => vec![],
-        // A dead subagent is news, but the root turn is still running: the
-        // parent's `task` part will settle it.
         "session.error" => {
             let mut event = with_data("error", &properties, properties.clone());
             event.status = Some("warning".into());
@@ -348,11 +306,6 @@ fn normalize_opencode_root_frame(
                     state.message_models.insert(message_id.into(), (model, provider));
                 }
             }
-            // The message's own `tokens` are the last step's figures and its
-            // `cost` the running sum over steps, so a row here would double
-            // count the `step-finish` parts that carry each request exactly
-            // once. Usage is read from those parts; this frame only names the
-            // model they belong to.
             vec![]
         }
         "message.part.delta" => {
@@ -374,7 +327,6 @@ fn normalize_opencode_root_frame(
                 Some(part) => part.kind == "reasoning",
                 None => field.contains("reasoning"),
             };
-            // Tool input/output fields are not assistant prose.
             if part.is_some_and(|part| !matches!(part.kind.as_str(), "reasoning" | "text"))
                 || (field != "text" && !field.contains("reasoning"))
             {
@@ -407,8 +359,6 @@ fn normalize_opencode_root_frame(
                 .get("delta")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            // Prose is held until the turn ends in case no snapshot ever closes
-            // the part; reasoning has its own completion frames.
             if !is_reasoning_field {
                 if let (Some(part_id), Some(text)) = (event.item_id.as_deref(), event.text.as_deref()) {
                     accumulate_pending_text(state, properties.get("sessionID").and_then(Value::as_str), part_id, text);
@@ -424,8 +374,6 @@ fn normalize_opencode_root_frame(
                     part.get("type").and_then(Value::as_str),
                 ) {
                     let held = state.parts.get(id);
-                    // Snapshots can be repeated, but an older start must not
-                    // reopen a thought whose completion already arrived.
                     if held.is_some_and(|held| held.completed) && !opencode_part_finished(part) {
                         return vec![];
                     }
@@ -438,8 +386,6 @@ fn normalize_opencode_root_frame(
             normalize_opencode_part(&properties, state)
         }
         "session.diff" => vec![with_data("diff.updated", &properties, properties.clone())],
-        // OpenCode summarized its own session. The event carries only the
-        // session id, so the record names the harness and nothing else.
         "session.compacted" => vec![native_compaction("opencode", json!({}))],
         "todo.updated" => {
             let mut event = with_data("plan.updated", &properties, properties.clone());
@@ -476,9 +422,6 @@ fn normalize_opencode_root_frame(
             event.data["actions"] = permission_actions(true);
             vec![event]
         }
-        // OpenCode's `question` tool is a distinct channel from `permission`:
-        // it is answered with a text/option payload over
-        // `POST /question/{requestID}/reply`, never with a permission decision.
         "question.asked" => {
             let questions = properties
                 .get("questions")
@@ -513,13 +456,6 @@ fn normalize_opencode_root_frame(
             event.data["questions"] = questions;
             vec![event]
         }
-        // Whoever settled the question — Bridge's own reply, a decline, or a
-        // completely different client on the same OpenCode session — this is
-        // OpenCode's own record that the request is gone. `live_turn.rs`
-        // resolves the matching `approval.requested` by `requestId` so a row
-        // this process never itself answered still stops blocking the
-        // session (#282: an unresolved row survives to target a stale id
-        // forever otherwise).
         "question.replied" | "question.rejected" => {
             let mut event = with_data("question.settled", &properties, properties.clone());
             event.status = Some(
@@ -535,8 +471,6 @@ fn normalize_opencode_root_frame(
         }
         "session.error" => {
             state.turn_active = Some(false);
-            // Prose the reader already watched stream is history even when the
-            // turn died before its part finished.
             let mut events = flush_pending_text(state);
             let mut event = with_data("error", &properties, properties.clone());
             event.status = Some("failed".into());
@@ -592,8 +526,6 @@ fn normalize_opencode_part(
             let kind = if finished {
                 "reasoning.completed"
             } else {
-                // A part update is cumulative. The shared reducer replaces
-                // started snapshots and appends only actual delta events.
                 "reasoning.started"
             };
             let mut event = with_data(kind, &part, part.clone());
@@ -617,7 +549,6 @@ fn normalize_opencode_part(
                 "started"
             };
             let tool = part.get("tool").and_then(Value::as_str).unwrap_or("tool");
-            // 1.x calls its shell tool `bash`; 2.x calls it `shell`.
             let kind = if matches!(tool, "bash" | "shell") {
                 format!("command.{suffix}")
             } else if is_opencode_file_tool(tool) {
@@ -661,9 +592,6 @@ fn normalize_opencode_part(
             vec![with_data("diff.updated", &part, data)]
         }
         "step-start" => {
-            // A tool loop has several model steps within ONE submitted turn.
-            // Retain this fallback for streams that omit the initial busy,
-            // but never replace Bridge's turn id with a model-step part id.
             if state.turn_active == Some(true) {
                 return vec![];
             }
@@ -703,10 +631,6 @@ fn normalize_opencode_part(
 }
 
 impl NormalizedEvent {
-    /// An event of this kind with every optional field empty.
-    ///
-    /// Public so an integration outside this module can build one — the
-    /// built-in normalizers live here, but #166's integrations do not.
     pub fn new(kind: &str) -> Self {
         Self {
             kind: kind.into(),
@@ -740,25 +664,10 @@ pub struct CodexStreamState {
     child_streams: HashMap<String, Box<CodexStreamState>>,
     pub active_reasoning_id: Option<String>,
     pub reasoning_counter: usize,
-    /// The turn whose compaction boundary has already been recorded.
-    ///
-    /// Codex describes one boundary two ways: a `contextCompaction` thread
-    /// item, and the `thread/compacted` notification its own schema marks
-    /// deprecated in favour of that item. A build that sends both would put
-    /// two boundaries in history for one compaction, so the first arrival for
-    /// a turn wins and the echo is dropped. The accepted cost is that a turn
-    /// which compacts twice is recorded once; that is a smaller error than
-    /// telling a reader the context shrank twice when it shrank once.
     pub compacted_turn: Option<String>,
-    /// The model Codex switched to mid-turn (`model/rerouted`). Stamped on
-    /// every usage frame until the turn ends, so the ledger attributes those
-    /// requests to the model that served them rather than the one asked for.
     pub serving_model: Option<String>,
 }
 
-/// Codex answers a refused `turn/start` with a bare JSON-RPC error response, no
-/// `method`, and then emits nothing for that turn. Dropping it left the chat on
-/// "thinking" forever, so surface it as the turn's failure.
 fn codex_turn_start_rejection(message: &Value) -> Option<NormalizedEvent> {
     let id = message.get("id").and_then(Value::as_i64)?;
     if id < crate::codex_adapter::TURN_START_REQUEST_ID_BASE {
@@ -767,8 +676,6 @@ fn codex_turn_start_rejection(message: &Value) -> Option<NormalizedEvent> {
     let reason = message.pointer("/error/message").and_then(Value::as_str)?;
     let mut event = with_data("error", message, message.clone());
     if id >= crate::codex_adapter::TURN_STEER_REQUEST_ID_BASE {
-        // A failed expected-turn precondition rejects this input, not the
-        // original turn. Keep it running and give the person a visible retry.
         event.status = Some("rejected".into());
         event.title = Some("Guidance was not accepted".into());
         event.text = Some(format!("Codex did not accept this guidance: {reason}. Send it again to retry."));
@@ -780,10 +687,6 @@ fn codex_turn_start_rejection(message: &Value) -> Option<NormalizedEvent> {
     Some(event)
 }
 
-/// Codex answers `thread/backgroundTerminals/terminate` on the event stream.
-/// The request id names the task. Success adds nothing: the command's own
-/// completion ends the row. A refusal, or a process Codex no longer has, is
-/// that task's stop failure.
 fn codex_background_terminate_reply(message: &Value) -> Option<Vec<NormalizedEvent>> {
     if message.get("method").is_some() {
         return None;
@@ -794,7 +697,6 @@ fn codex_background_terminate_reply(message: &Value) -> Option<Vec<NormalizedEve
         .strip_prefix(crate::codex_adapter::BACKGROUND_TERMINATE_REQUEST_PREFIX)?;
     if let Some(error) = message.get("error") {
         let reason = error.get("message").and_then(Value::as_str).unwrap_or("Codex refused");
-        // An older Codex has no such method, and says so in JSON-RPC's words.
         let reason = if error.get("code").and_then(Value::as_i64) == Some(-32601) {
             crate::codex_adapter::BACKGROUND_TERMINATE_UNSUPPORTED
         } else {
@@ -820,9 +722,6 @@ pub fn normalize_codex_message_with_state(
     state: &mut CodexStreamState,
 ) -> Vec<NormalizedEvent> {
     let mut events = normalize_codex_frame(message, state);
-    // A `subAgentActivity` item names the thread it touched. When a child
-    // messages its parent, that thread is the root itself, and tagging it would
-    // make the chat a child of itself that never finishes.
     if let Some(root) = state.root_thread_id.as_deref() {
         events.retain(|event| {
             event.data.pointer("/subagent/sessionId").and_then(Value::as_str) != Some(root)
@@ -982,8 +881,6 @@ fn normalize_codex_message_inner(message: &Value, state: &mut CodexStreamState) 
             }
         }
         "item/commandExecution/outputDelta" => {
-            // `delta` is already carried in `text`; retaining the complete
-            // params duplicates the largest field in every transient frame.
             let mut event = with_data("command.output_delta", &params, json!({}));
             event.text = params
                 .get("delta")
@@ -1001,9 +898,6 @@ fn normalize_codex_message_inner(message: &Value, state: &mut CodexStreamState) 
             vec![event]
         }
         "item/mcpToolCall/progress" => {
-            // App-server progress is a latest-state snapshot, not an output
-            // delta. Keep only its display text and semantic item id; the
-            // started/completed lifecycle items carry the durable tool shape.
             let mut event = with_data("tool.progress", &params, json!({}));
             event.text = params
                 .get("message")
@@ -1022,22 +916,12 @@ fn normalize_codex_message_inner(message: &Value, state: &mut CodexStreamState) 
         }
         "thread/tokenUsage/updated" => {
             let mut data = params.clone();
-            // Always shadow the raw frame with an explicit `usage` key, even an
-            // empty one. `UsageReport::from_normalized` falls back to the whole
-            // event when `usage` is absent, and its recursive search would then
-            // reach `tokenUsage.total` — the cumulative counter this normalizer
-            // exists to keep out of the ledger. An empty object resolves to no
-            // figures at all, so no row is written.
             data["usage"] = codex_request_usage(&params).unwrap_or_else(|| json!({}));
             if let Some(serving_model) = &state.serving_model {
                 data["servingModel"] = Value::String(serving_model.clone());
             }
             vec![with_data("usage.updated", &params, data)]
         }
-        // Codex compacted its own context. Its schema marks this notification
-        // deprecated in favour of the `contextCompaction` thread item, so
-        // whichever of the pair arrives first for a turn is the record and the
-        // other is dropped. Neither carries token figures.
         "thread/compacted" => {
             if compaction_already_recorded(state, &params) {
                 return vec![];
@@ -1141,18 +1025,6 @@ fn normalize_codex_message_inner(message: &Value, state: &mut CodexStreamState) 
     }
 }
 
-/// The per-request slice of a Codex `thread/tokenUsage/updated` frame.
-///
-/// Codex reports two breakdowns: `total` is the thread's running counter and
-/// `last` is the request that just completed. A ledger row is a per-request
-/// delta, so only `last` belongs in the normalized `usage` object — and it has
-/// to be named here, because `serde_json` runs with `preserve_order` and a
-/// recursive alias search over the raw frame reaches `total` first.
-///
-/// The raw `tokenUsage` object stays on the event beside this, so the running
-/// total and `modelContextWindow` remain readable. That is also why the caller
-/// must still write an explicit `usage` key when this returns `None`: the raw
-/// object it preserves is precisely what a recursive alias search would find.
 fn codex_request_usage(params: &Value) -> Option<Value> {
     let last = params.pointer("/tokenUsage/last")?.as_object()?;
     let mut usage = serde_json::Map::new();
@@ -1171,12 +1043,6 @@ fn codex_request_usage(params: &Value) -> Option<Value> {
     (!usage.is_empty()).then(|| Value::Object(usage))
 }
 
-/// Documented app-server notifications that are transport/control-plane
-/// bookkeeping rather than conversation. Letting these fall through to
-/// `provider.unknown` made every progress tick durable, moved the forest
-/// digest, and forced full-history reconciliation even though the UI hid the
-/// row. This list is intentionally exact: a genuinely new method still falls
-/// through as an inspectable unknown event.
 fn is_codex_internal_notification(method: &str) -> bool {
     matches!(
         method,
@@ -1282,10 +1148,6 @@ fn normalize_item(
         .and_then(Value::as_str)
         .unwrap_or("unknown");
     if item_type == "contextCompaction" {
-        // The boundary is a completed fact, and recording both halves would put
-        // two rows in history for one compaction. The opening half is still
-        // worth saying while it is true, as a live-only event the store keeps
-        // no row for (see `NATIVE_COMPACTING_KIND`).
         if method == "item/started" {
             let mut event = native_compacting("codex");
             event.item_id = item.get("id").and_then(Value::as_str).map(str::to_owned);
@@ -1347,8 +1209,6 @@ fn normalize_item(
                 .join("");
             (!text.is_empty()).then_some(text)
         });
-    // Native execution reports the process identity and emits completion only
-    // when that process exits, including executions yielded back to the model.
     if item_type == "commandExecution" && !item["processId"].is_null() {
         event.data["backgroundTask"] = Value::Bool(true);
         event.data["background"] = Value::Bool(method == "item/started");
@@ -1375,43 +1235,20 @@ pub struct ClaudeStreamState {
     child_streams: HashMap<String, Box<ClaudeStreamState>>,
     tasks: HashMap<String, Value>,
     ignored_tasks: std::collections::HashSet<String>,
-    /// Tool ids a continuation of a known agent arrived under, mapped to the
-    /// child id its first `Agent` call created.
     task_aliases: HashMap<String, String>,
-    /// Tool calls a subagent made, by tool id, mapped to that subagent. A
-    /// background shell it starts reports under its own tool id.
     child_tool_owner: HashMap<String, String>,
-    /// Background (non-agent) tasks a subagent started, by task id.
     child_task_owner: HashMap<String, String>,
     pub active_message_id: Option<String>,
-    /// The current workflow message's cumulative streaming usage. Ordinary
-    /// chats continue recording only their result frame.
     workflow_message_usage: Value,
     pub active_reasoning_id: Option<String>,
     thinking_blocks: std::collections::BTreeMap<String, ClaudeThinkingBlock>,
     activity: claude_activity::ActivityState,
-    /// Open tool calls by `tool_use` id, so the eventual `tool_result` completes
-    /// under the same normalized kind and carries a host-measured duration.
     tool_calls: HashMap<String, ClaudeToolCall>,
-    /// Survives the per-result reset below: it is the one thing a turn needs
-    /// from the turns before it.
     usage_cumulative: ClaudeUsageCumulative,
-    /// The newest main-thread request's own usage. A `result` sums every
-    /// request of the turn, so it cannot say how full the window was; the
-    /// last request can. A subagent's frames run on a child state and never
-    /// reach this one.
     last_request: Option<ClaudeRequestUsage>,
-    /// The API failure Claude Code synthesized an assistant message for, kept
-    /// for the result that ends the turn: its `error` code and a refusal's
-    /// `stop_details` are on that message and nowhere else. See
-    /// `normalize_claude_assistant`.
     pending_api_error: Option<Value>,
 }
 
-/// One API request's usage as the stream reports it. The same message is
-/// seen several times (`message_start`, each `assistant` snapshot,
-/// `message_delta`), and the counters only grow within it, so each keeps its
-/// largest figure.
 #[derive(Debug, Default, Clone)]
 struct ClaudeRequestUsage {
     message_id: Option<String>,
@@ -1423,8 +1260,6 @@ struct ClaudeRequestUsage {
 }
 
 impl ClaudeRequestUsage {
-    /// The window this request filled: everything it read, cache included,
-    /// and what it wrote. The same meaning as Codex's `last.total_tokens`.
     fn context_used_tokens(&self) -> i64 {
         self.input
             .saturating_add(self.cache_read)
@@ -1433,9 +1268,6 @@ impl ClaudeRequestUsage {
     }
 }
 
-/// Fold one frame's usage into the request in flight. A frame naming another
-/// message starts a new request; one naming none (`message_delta`) updates
-/// the current one.
 fn observe_claude_request(
     state: &mut ClaudeStreamState,
     message_id: Option<&str>,
@@ -1474,15 +1306,6 @@ fn observe_claude_request(
     raise(&mut last.output, "output_tokens");
 }
 
-/// The running totals the previous `result` frame carried. The SDK documents
-/// `total_cost_usd` and `modelUsage` as cumulative across the turns of one
-/// query — "read the latest result rather than summing" — while the ledger
-/// wants one turn's worth per row, so each result is reported as its
-/// difference from the frame before it. The SDK also sends `init` at each
-/// turn and in a `/compact`, so `init` does not clear these totals. A figure
-/// that goes backwards means the session totals started again from zero (a
-/// `/clear`, a new session), and the frame is taken as it is. `usage` is
-/// per-turn already and passes through.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct ClaudeUsageCumulative {
     total_cost_usd: Option<f64>,
@@ -1495,14 +1318,6 @@ impl ClaudeUsageCumulative {
     }
 }
 
-/// The session totals of a stored Claude `usage.updated` entry, for a native
-/// resume of `provider_session_id`. `usage_event` is the stored payload, with
-/// `data` and `providerMeta`.
-///
-/// A new entry holds the raw totals in `data.cumulative`. An entry of the old
-/// code has no `cumulative`, but its `modelUsage` and `totalCostUsd` are the
-/// session totals, because that code cleared its totals at each `init`. An
-/// entry of another adapter, or of another provider session, gives nothing.
 pub(crate) fn claude_usage_seed(usage_event: &Value, provider_session_id: &str) -> Option<ClaudeUsageCumulative> {
     if usage_event.pointer("/providerMeta/adapter").and_then(Value::as_str) != Some("claude") {
         return None;
@@ -1530,8 +1345,6 @@ pub(crate) fn claude_usage_seed(usage_event: &Value, provider_session_id: &str) 
 }
 
 impl ClaudeStreamState {
-    /// Take `seed` as the session totals when this state has none yet. A
-    /// state that saw a result in this process keeps its own totals.
     pub(crate) fn seed_usage_totals(&mut self, seed: ClaudeUsageCumulative) {
         if self.usage_cumulative.is_empty() {
             self.usage_cumulative = seed;
@@ -1578,8 +1391,6 @@ fn claude_turn_model_usage(message: &Value, cumulative: &mut ClaudeUsageCumulati
             .model_usage
             .get(model)
             .and_then(Value::as_object);
-        // One counter going backwards means this model's run started over;
-        // its fields reset together rather than one at a time.
         let reset = previous.is_none_or(|previous| {
             CLAUDE_MODEL_USAGE_COUNTERS
                 .iter()
@@ -1622,7 +1433,6 @@ struct ClaudeThinkingBlock {
 }
 
 fn claude_thinking_id(message_id: &str, index: u64) -> String {
-    // Preserve the identity used by existing histories for the first block.
     if index == 0 {
         format!("reasoning-{message_id}")
     } else {
@@ -1630,11 +1440,6 @@ fn claude_thinking_id(message_id: &str, index: u64) -> String {
     }
 }
 
-/// The streamed block a snapshot's thinking part is.
-///
-/// The SDK snapshots one content block per assistant message, so the part sits
-/// at array index 0 while the stream filed it under its real content index.
-/// Keying the snapshot by array position alone persisted the thought twice.
 fn streamed_claude_thinking_id(
     state: &ClaudeStreamState,
     message_id: &str,
@@ -1679,16 +1484,9 @@ struct ClaudeToolCall {
     is_subagent: bool,
     family: ClaudeToolFamily,
     started_at: Instant,
-    /// The Bash command, kept so the completion event can name it — the
-    /// `tool_result` half of the pair carries only output, and features that
-    /// react to a finished command (PR creation detection, for one) need the
-    /// command itself at completion time.
     command: Option<String>,
 }
 
-/// The normalized item family a Claude tool name belongs to. Mirrors the
-/// Codex item-type split and the OpenCode tool-name split so all three
-/// providers render through the same conversation cards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ClaudeToolFamily {
     Command,
@@ -1714,23 +1512,9 @@ fn claude_tool_family(name: &str) -> ClaudeToolFamily {
     }
 }
 
-/// One started event for a Claude `tool_use` block, from either the streaming
-/// `content_block_start` (input may still be empty) or the assistant snapshot
-/// (full input). Both go out under the same item id, so the snapshot refines
-/// the streamed card instead of duplicating it.
-/// Where a Claude tool call is in its life when Bridge learns about it.
-///
-/// Claude Code streams a `tool_use` block's *start* as soon as the model
-/// begins writing the call, then streams the arguments token by token; the
-/// tool itself only runs once the whole assistant message has landed. A
-/// long command or PR body can take minutes to write, and during that time
-/// nothing is executing — Claude Code's own UI shows the model composing,
-/// not a running tool.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ClaudeToolPhase {
-    /// `content_block_start`: the model is still writing the arguments.
     Preparing,
-    /// The assistant snapshot: arguments complete, execution begins now.
     Running,
 }
 
@@ -1756,9 +1540,6 @@ fn claude_tool_started(
         .to_owned();
     let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
     let family = claude_tool_family(name);
-    // The clock the card's duration reads starts when the tool actually runs.
-    // The streamed start only registers the call; the snapshot (re)starts the
-    // clock so minutes of argument streaming never show up as run time.
     let now = Instant::now();
     state
         .tool_calls
@@ -1789,8 +1570,6 @@ fn claude_tool_started(
     match family {
         ClaudeToolFamily::Command => {
             if let Some(command) = input.get("command").and_then(Value::as_str) {
-                // The command string is what the conversation card shows,
-                // matching the Codex commandExecution title.
                 event.data["command"] = Value::String(command.to_owned());
                 event.title = Some(command.to_owned());
                 if let Some(call) = state.tool_calls.get_mut(&tool_id) {
@@ -1808,10 +1587,6 @@ fn claude_tool_started(
     event
 }
 
-/// A unified diff synthesized from a Claude file tool input. Claude never
-/// ships a patch, so hunk positions are approximate (both sides anchor at
-/// line 1); the `-`/`+` content is exact, which is what the inline patch and
-/// diffstat render.
 fn synthesize_claude_patch(name: &str, input: &Value) -> Option<String> {
     let path = input
         .get("file_path")
@@ -1853,7 +1628,6 @@ fn synthesize_claude_patch(name: &str, input: &Value) -> Option<String> {
     if hunks.is_empty() {
         return None;
     }
-    // A Write replaces or creates the whole file, so it reads as an addition.
     let old_file = if name == "Write" {
         "/dev/null".to_owned()
     } else {
@@ -1865,8 +1639,6 @@ fn synthesize_claude_patch(name: &str, input: &Value) -> Option<String> {
     ))
 }
 
-/// One `@@` hunk turning `old` into `new`. The tool input carries no line
-/// numbers, so an empty side ranges `-0,0`/`+0,0` and a present side `1,N`.
 fn claude_diff_hunk(old: &str, new: &str) -> Option<String> {
     if old.is_empty() && new.is_empty() {
         return None;
@@ -1898,16 +1670,12 @@ fn claude_diff_hunk(old: &str, new: &str) -> Option<String> {
     Some(hunk)
 }
 
-/// The subject a provider asks approval for; one vocabulary so the same
-/// action carries identical wording in every session, whichever provider
-/// raised it.
 enum ApprovalSubject<'a> {
     Command,
     FileChange,
     Tool(&'a str),
 }
 
-/// The shared approval-card title used by both the Claude and Codex paths.
 fn approval_title(subject: ApprovalSubject) -> String {
     match subject {
         ApprovalSubject::Command => "Run this command?".into(),
@@ -1956,8 +1724,6 @@ pub fn normalize_claude_message_with_state(
         return events;
     }
     let subtype = message.get("subtype").and_then(Value::as_str).unwrap_or("");
-    // A process Stop the SDK refused is the process's failure, reported on its
-    // own row: never a subagent's, and never a new task.
     if message.get("type").and_then(Value::as_str) == Some("system") && subtype == "background_task_stop_failed" {
         let Some(task) = message.get("task_id").and_then(Value::as_str).filter(|task| !task.is_empty()) else { return vec![]; };
         let reason = message.get("error").and_then(Value::as_str).unwrap_or("Claude did not stop it");
@@ -1981,19 +1747,15 @@ pub fn normalize_claude_message_with_state(
             state.ignored_tasks.insert(task.to_owned());
             if let Some(tool)=message.get("tool_use_id").and_then(Value::as_str) {
                 state.ignored_tasks.insert(tool.to_owned());
-                // A background shell a subagent started is that subagent's work.
                 if let Some(owner) = state.child_tool_owner.get(tool).cloned() {
                     state.child_task_owner.insert(task.to_owned(), owner);
                 }
             }
-            // Not a subagent: background processes and watchers are activity.
             return normalize_claude_background_task(message, task, state);
         }
         if state.ignored_tasks.contains(task) { return normalize_claude_background_task(message, task, state); }
         let known = state.tasks.get(task).cloned();
         let old = known.clone().unwrap_or_else(|| json!({}));
-        // One agent keeps the child its first call created: a continuation
-        // reuses the task id under a new tool id.
         let id = old.get("tool_use_id").or_else(|| message.get("tool_use_id")).and_then(Value::as_str).unwrap_or(task).to_owned();
         if id.is_empty() { return vec![]; }
         if let Some(tool) = message.get("tool_use_id").and_then(Value::as_str).filter(|tool| *tool != id) {
@@ -2012,9 +1774,6 @@ pub fn normalize_claude_message_with_state(
         event.status = Some(message.get("status").or_else(|| message.pointer("/patch/status")).and_then(Value::as_str)
             .unwrap_or(if subtype == "task_notification" {"completed"} else {"working"}).to_owned());
         event.text = message.get("summary").and_then(Value::as_str).map(str::to_owned);
-        // A report about a task this process never started (an orphan after a
-        // restart, a shell whose start was never seen) may only update a child
-        // that already exists; it must never create one.
         if known.is_none() && subtype != "task_started" {
             event.data["subagent"]["lookupOnly"] = json!(true);
         }
@@ -2028,13 +1787,6 @@ pub fn normalize_claude_message_with_state(
     normalize_claude_message_inner(message, state)
 }
 
-/// Claude reports a slow tool call with `tool_progress` frames that name the
-/// call itself as their parent: the call `toolu_1` sends `toolu_1-heartbeat-0`
-/// with `parent_tool_use_id: "toolu_1"`. A parent is otherwise an `Agent`
-/// call, so each such frame once made a "Claude subagent" child that no frame
-/// ever closed, and the process exit closed it as interrupted. The frame is
-/// progress of the call it names. `None` means that the frame is not such a
-/// heartbeat, so the parent is an agent.
 fn normalize_claude_tool_heartbeat(message: &Value, parent: &str, state: &mut ClaudeStreamState) -> Option<Vec<NormalizedEvent>> {
     if message.get("type").and_then(Value::as_str) != Some("tool_progress") {
         return None;
@@ -2054,7 +1806,6 @@ fn normalize_claude_tool_heartbeat(message: &Value, parent: &str, state: &mut Cl
     if !named_after_parent && owner.is_none() && !state.tool_calls.contains_key(parent) {
         return None;
     }
-    // The progress goes to the call that is open, under its own id.
     let mut frame = message.clone();
     frame["tool_use_id"] = json!(parent);
     if let Some(fields) = frame.as_object_mut() {
@@ -2063,7 +1814,6 @@ fn normalize_claude_tool_heartbeat(message: &Value, parent: &str, state: &mut Cl
     let Some(owner) = owner else {
         return Some(normalize_claude_message_inner(&frame, state));
     };
-    // A subagent made the call, so the progress is that subagent's.
     let (agent, title) = claude_subagent_label(state, &owner);
     let child = state.child_streams.entry(owner.clone()).or_default();
     let mut events = normalize_claude_message_inner(&frame, child);
@@ -2073,8 +1823,6 @@ fn normalize_claude_tool_heartbeat(message: &Value, parent: &str, state: &mut Cl
     Some(events)
 }
 
-/// The agent type and the title of the subagent that the tool call `owner`
-/// started, from its `task_started` frame.
 fn claude_subagent_label(state: &ClaudeStreamState, owner: &str) -> (String, String) {
     state.tasks.values()
         .find(|known| known.get("tool_use_id").and_then(Value::as_str) == Some(owner))
@@ -2085,8 +1833,6 @@ fn claude_subagent_label(state: &ClaudeStreamState, owner: &str) -> (String, Str
         .unwrap_or_else(|| ("claude".into(), "Claude subagent".into()))
 }
 
-/// A background shell or watcher. When a subagent started it, its frames go
-/// to that subagent's stream and carry its tag; otherwise they are the chat's.
 fn normalize_claude_background_task(message: &Value, task: &str, state: &mut ClaudeStreamState) -> Vec<NormalizedEvent> {
     let Some(owner) = state.child_task_owner.get(task).cloned() else {
         return normalize_claude_message_inner(message, state);
@@ -2108,8 +1854,6 @@ fn normalize_claude_message_inner(message: &Value, state: &mut ClaudeStreamState
         return events;
     }
     match kind {
-        // The SDK sends `init` at the start of each turn of one query and in a
-        // `/compact`, so it keeps the session totals (see `ClaudeUsageCumulative`).
         "system" => normalize_claude_system(message, state),
         "tool_progress" => {
             let mut event = with_data("tool.progress", message, message.clone());
@@ -2133,7 +1877,6 @@ fn normalize_claude_message_inner(message: &Value, state: &mut ClaudeStreamState
             let tasks = std::mem::take(&mut state.tasks);
             let ignored_tasks = std::mem::take(&mut state.ignored_tasks);
             let activity = std::mem::take(&mut state.activity);
-            // Background agents outlive the turn; so does who owns what.
             let task_aliases = std::mem::take(&mut state.task_aliases);
             let child_tool_owner = std::mem::take(&mut state.child_tool_owner);
             let child_task_owner = std::mem::take(&mut state.child_task_owner);
@@ -2155,9 +1898,6 @@ fn normalize_claude_system(message: &Value, state: &mut ClaudeStreamState) -> Ve
         .and_then(Value::as_str)
         .unwrap_or("system");
     match subtype {
-        // The structured side of a refusal no fallback model answered. The
-        // synthesized assistant message and the result carry the rest; this
-        // adds the category and explanation when the message lacks them.
         "model_refusal_no_fallback" => {
             let pending = state.pending_api_error.get_or_insert_with(|| json!({}));
             pending["stopReason"] = json!("refusal");
@@ -2185,16 +1925,11 @@ fn normalize_claude_system(message: &Value, state: &mut ClaudeStreamState) -> Ve
             pending["stopDetails"] = details;
             vec![]
         }
-        // Claude Code retried a refused turn on a fallback model. The reader
-        // must see that the answer below came from another model, and why, and
-        // any kept refusal from the first attempt is now superseded.
         "model_refusal_fallback" => {
             state.pending_api_error = None;
             vec![claude_refusal_reroute(message)]
         }
         "init" | "session_ready" => {
-            // A turn that died before its result must not hand its API error
-            // to the next one.
             state.pending_api_error = None;
             let mut event = with_data("session.started", message, message.clone());
             event.status = Some("ready".into());
@@ -2207,9 +1942,6 @@ fn normalize_claude_system(message: &Value, state: &mut ClaudeStreamState) -> Ve
                 .unwrap_or("unknown");
             let mut event = with_data("session.status", message, message.clone());
             event.status = Some(status.into());
-            // Claude Code says when it starts compacting, for its own
-            // threshold and for a forwarded `/compact` alike. The boundary
-            // that ends it arrives as `compact_boundary` below.
             if status == "compacting" {
                 return vec![event, native_compacting("claude")];
             }
@@ -2230,10 +1962,6 @@ fn normalize_claude_system(message: &Value, state: &mut ClaudeStreamState) -> Ve
             event.title = Some("Claude capability discovery was incomplete".into());
             vec![event]
         }
-        // Claude Code compacted its own context. This is the boundary Bridge
-        // records rather than one it creates, and the only Claude frame that
-        // reports the window actually shrinking: `pre_tokens` and
-        // `post_tokens` are the provider's own figures.
         "compact_boundary" => {
             let metadata = message
                 .get("compact_metadata")
@@ -2249,7 +1977,6 @@ fn normalize_claude_system(message: &Value, state: &mut ClaudeStreamState) -> Ve
                 }),
             )]
         }
-        // Hooks/notifications are noise in the conversation surface.
         _ => vec![],
     }
 }
@@ -2257,7 +1984,6 @@ fn normalize_claude_system(message: &Value, state: &mut ClaudeStreamState) -> Ve
 fn normalize_claude_stream(message: &Value, state: &mut ClaudeStreamState) -> Vec<NormalizedEvent> {
     let event = message.get("event").cloned().unwrap_or_else(|| json!({}));
     let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
-    // Streams missing message_start still need one identity across block boundaries.
     let message_id = state
         .active_message_id
         .clone()
@@ -2386,7 +2112,6 @@ fn normalize_claude_stream(message: &Value, state: &mut ClaudeStreamState) -> Ve
                 .collect()
         }
         "message_stop" => {
-            // A truncated stream may omit block_stop; retain its text durably.
             let prefix = format!("reasoning-{message_id}");
             state
                 .thinking_blocks
@@ -2403,8 +2128,6 @@ fn normalize_claude_stream(message: &Value, state: &mut ClaudeStreamState) -> Ve
     normalized
 }
 
-/// A `model_refusal_fallback` frame as the reroute row Codex's
-/// `model/rerouted` already draws.
 fn claude_refusal_reroute(message: &Value) -> NormalizedEvent {
     let text_of = |key: &str| {
         message
@@ -2440,7 +2163,6 @@ fn claude_refusal_reroute(message: &Value) -> NormalizedEvent {
     event
 }
 
-/// The text blocks of an assistant message, joined.
 fn claude_message_text(payload: &Value) -> String {
     payload
         .get("content")
@@ -2456,8 +2178,6 @@ fn claude_message_text(payload: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// Merge `stop_details` fields without letting null or blank values wipe out
-/// populated details already recorded from `model_refusal_no_fallback`.
 fn merge_claude_stop_details(existing: Option<&Value>, incoming: &Value) -> Value {
     let mut merged = existing
         .filter(|details| details.is_object())
@@ -2479,15 +2199,10 @@ fn merge_claude_stop_details(existing: Option<&Value>, incoming: &Value) -> Valu
     merged
 }
 
-/// Capture a main-thread synthetic API error frame onto stream state so its
-/// code and refusal details travel on the result's error event instead of
-/// appearing as an assistant reply. Returns `true` when the frame was held back.
 fn capture_claude_api_error(message: &Value, state: &mut ClaudeStreamState) -> bool {
     let is_main_thread = message.get("parent_tool_use_id").is_none_or(Value::is_null);
     let Some(code) = message.get("error").and_then(Value::as_str) else {
         if is_main_thread {
-            // A real assistant frame on the main thread means the turn recovered
-            // past any earlier retried API error.
             state.pending_api_error = None;
         }
         return false;
@@ -2498,9 +2213,6 @@ fn capture_claude_api_error(message: &Value, state: &mut ClaudeStreamState) -> b
     let payload = message.get("message").cloned().unwrap_or_else(|| json!({}));
     let text = claude_message_text(&payload);
     let stop_reason = payload.get("stop_reason").and_then(Value::as_str);
-    // Keep prior details only when they came from an earlier
-    // `model_refusal_no_fallback` notice for this refusal; a previous
-    // synthetic error must never bleed its fields into a newer one.
     let reuse_refusal_notice = state.pending_api_error.as_ref().is_some_and(|existing| {
         existing.get("error").is_none()
             && existing.get("stopReason").and_then(Value::as_str) == Some("refusal")
@@ -2544,7 +2256,6 @@ fn normalize_claude_assistant(
                 .map(str::to_owned)
         })
         .unwrap_or_else(|| "assistant".into());
-    // A delayed snapshot must not redirect an already-started next message.
     if state.active_message_id.is_none() {
         state.active_message_id = Some(message_id.clone());
     }
@@ -2605,9 +2316,6 @@ fn normalize_claude_assistant(
             _ => {}
         }
     }
-    // Tool-only and thinking-only messages spend the same model-turn budget
-    // as prose. Keep their shared identity so streamed/snapshot blocks count
-    // once, even when one assistant message contains several tool calls.
     for event in &mut events {
         event.data["assistantMessageId"] = json!(message_id);
     }
@@ -2615,8 +2323,6 @@ fn normalize_claude_assistant(
     events
 }
 
-/// Workflow-only, cumulative per-message counters. The ledger replaces these
-/// snapshots by message identity and replaces the whole turn on a final result.
 fn claude_workflow_usage(frame: &Value, message: &Value) -> Option<NormalizedEvent> {
     if frame.get("_bridgeWorkflow").and_then(Value::as_bool) != Some(true) {
         return None;
@@ -2664,13 +2370,9 @@ fn normalize_claude_user(message: &Value, state: &mut ClaudeStreamState) -> Vec<
                 let mut event = with_data(&family.kind("completed"), message, part.clone());
                 event.item_id = Some(tool_id);
                 if let Some(call) = call {
-                    // Host-side wall time between tool_use and tool_result.
                     event.data["durationMs"] =
                         json!(u64::try_from(call.started_at.elapsed().as_millis()).unwrap_or(0));
                     if let Some(command) = call.command {
-                        // `tool_result` carries only output; reattach the
-                        // command so completion-time consumers (PR creation
-                        // detection) see the same pair the started card did.
                         event.data["command"] = Value::String(command);
                     }
                 }
@@ -2699,14 +2401,12 @@ fn normalize_claude_user(message: &Value, state: &mut ClaudeStreamState) -> Vec<
                     ),
                     _ => None,
                 });
-                // Keep tool cards compact in the GUI.
                 if let Some(text) = &event.text {
                     event.data["aggregatedOutput"] = Value::String(text.clone());
                 }
                 events.push(event);
                 events.extend(task_events);
             }
-            // User text echoes are already persisted by Bridge on send_turn.
             "text" => {}
             _ => {}
         }
@@ -2719,8 +2419,6 @@ fn claude_result_data(message: &Value, subtype: &str) -> Value {
         "turn": {"status": subtype},
         "result": message.get("result").cloned().unwrap_or(Value::Null),
     });
-    // The workflow runner uses these connector states to mark which
-    // connectors need sign-in.
     if let Some(connectors) = message.get("connectors").filter(|connectors| connectors.is_array()) {
         data["connectors"] = connectors.clone();
     }
@@ -2745,10 +2443,6 @@ fn normalize_claude_result(
     });
     let mut events = vec![turn];
     if let Some(usage) = message.get("usage") {
-        // `modelUsage` splits a multi-model turn per model; the ledger writes
-        // one row per key and never the aggregate beside them. Cost and the
-        // per-model counters arrive cumulative and leave here as this turn's
-        // share (see `ClaudeUsageCumulative`).
         let total_cost_usd = claude_turn_cost(message, &mut state.usage_cumulative);
         let model_usage = claude_turn_model_usage(message, &mut state.usage_cumulative);
         events.push(with_data(
@@ -2761,15 +2455,12 @@ fn normalize_claude_result(
                 "durationMs": message.get("duration_ms"),
                 "durationApiMs": message.get("duration_api_ms"),
                 "numTurns": message.get("num_turns"),
-                // How full the window was on the turn's last request.
                 "lastRequest": last_request
                     .filter(|request| request.context_used_tokens() > 0)
                     .map(|request| json!({
                         "model": request.model,
                         "contextUsedTokens": request.context_used_tokens(),
                     })),
-                // The raw session totals of the SDK, beside the share of the
-                // turn above. A stored entry keeps the exact totals.
                 "cumulative": {
                     "sessionId": message.get("session_id"),
                     "totalCostUsd": message.get("total_cost_usd"),
@@ -2824,8 +2515,6 @@ fn normalize_claude_result(
         }
         events.push(error);
     }
-    // An API failure whose result did not say so is still the turn's failure:
-    // its message was held back above, so this is the only place it can show.
     if let Some(api_error) = api_error {
         let code = api_error.get("error").and_then(Value::as_str).unwrap_or("unknown").to_owned();
         let mut error = with_data("error", message, json!({"apiError": api_error.clone()}));
@@ -2885,9 +2574,6 @@ fn normalize_claude_control_request(message: &Value) -> Option<NormalizedEvent> 
         .cloned()
         .unwrap_or(Value::Null);
     event.data["interactionKind"] = Value::String("permission".into());
-    // "Allow for session" is only honest when the provider offered something it
-    // can persist. The sidecar reports `allowSession: false` for a call with no
-    // scoped suggestion, and the button would otherwise be a one-shot in disguise.
     let allow_session = request
         .get("allowSession")
         .and_then(Value::as_bool)
@@ -2896,14 +2582,6 @@ fn normalize_claude_control_request(message: &Value) -> Option<NormalizedEvent> 
     Some(event)
 }
 
-/// `AskUserQuestion` as a question card, never a permission: a permission is
-/// what the auto-approve policy answers, and an allow with no answers is
-/// exactly the "you didn't answer" Claude then reports.
-///
-/// Each question keeps Claude's own shape (`question`, `header`, `options`
-/// with `label`/`description`/`preview`, `multiSelect`) plus a positional `id`
-/// the card answers by and `allowOther`, because Claude Code always offers a
-/// typed "Other" beside the listed options.
 fn normalize_claude_question(message: &Value, request: &Value) -> NormalizedEvent {
     let questions = request
         .pointer("/tool_input/questions")
@@ -2957,11 +2635,6 @@ fn is_opencode_file_tool(tool: &str) -> bool {
     matches!(tool, "edit" | "write" | "patch" | "apply_patch" | "multiedit")
 }
 
-/// Stamp Claude-shaped `path`/`patch`/`additions`/`deletions` (or `paths[]`
-/// for a multi-file edit) onto a Codex `fileChange` or OpenCode file-tool
-/// payload. The frontend used to guess at those keys in the raw provider
-/// JSON; two of three providers did not put them where it looked, so the
-/// row fell back to the word "files".
 fn stamp_file_change_fields(data: &mut Value) {
     let extracted = extract_file_change(data);
     let Some(object) = data.as_object_mut() else {
@@ -3330,36 +3003,10 @@ fn with_data(kind: &str, params: &Value, data: Value) -> NormalizedEvent {
     event
 }
 
-/// The kind every harness's own compaction boundary normalizes to.
-///
-/// Bridge does not compact a live provider context: the harness that talks to
-/// the model owns its window and shrinks it. This event is Bridge's durable
-/// record that the shrink happened, and it is the only thing the "Context
-/// compacted" card is ever drawn from. A Bridge checkpoint is a separate fact
-/// with its own entry, because on a hot session it frees no provider tokens.
-/// See `docs/compaction-and-resume.md`.
 pub const NATIVE_COMPACTION_KIND: &str = "context.compacted";
 
-/// The kind a harness's own compaction normalizes to while it is still running.
-///
-/// The boundary above is a completed fact and is stored. This is the opposite:
-/// a statement about right now, which is worth nothing once the boundary lands
-/// or the turn ends, so the store writes no row for it and a replay never sees
-/// it. It exists so the transcript can say the model is compacting, because a
-/// compaction can take long enough that a silent chat reads as hung.
 pub const NATIVE_COMPACTING_KIND: &str = "context.compacting";
 
-/// One native compaction boundary, in the shape the transcript reads.
-///
-/// `facts` carries whatever the provider actually reported. Null members are
-/// dropped rather than stored, so a harness that reports no token figures
-/// produces an entry that says only which harness compacted, and the card
-/// cannot claim a number the provider never sent.
-/// Whether this turn's Codex compaction boundary is already in history.
-///
-/// Claims the turn on the first call, so the caller records the boundary once
-/// however many ways Codex reports it. A frame with no turn id claims the
-/// literal `"unknown"` turn, which still collapses a same-frame pair.
 fn compaction_already_recorded(state: &mut CodexStreamState, params: &Value) -> bool {
     let turn = params
         .get("turnId")
@@ -3373,10 +3020,6 @@ fn compaction_already_recorded(state: &mut CodexStreamState, params: &Value) -> 
     false
 }
 
-/// A harness's own compaction, announced as it starts.
-///
-/// Carries only which harness is compacting: the figures arrive with the
-/// boundary, and the live row has nothing else to say.
 pub fn native_compacting(harness: &str) -> NormalizedEvent {
     let mut event = NormalizedEvent::new(NATIVE_COMPACTING_KIND);
     event.data = json!({"harness": harness});
@@ -3477,14 +3120,12 @@ mod tests {
         assert_eq!(completed[0].status.as_deref(), Some("completed"));
         assert_eq!(state.active_reasoning_id, None);
 
-        // Turn 1 fallback reasoning ID
         let t1_delta = normalize_codex_message_with_state(
             &json!({"method":"item/reasoning/textDelta","params":{"delta":"Turn 1 reasoning"}}),
             &mut state,
         );
         assert_eq!(t1_delta[0].item_id.as_deref(), Some("reasoning-1"));
 
-        // Turn 1 completes, turn 2 starts
         let _ = normalize_codex_message_with_state(
             &json!({"method":"turn/completed","params":{"turn":{"status":"completed"}}}),
             &mut state,
@@ -3494,7 +3135,6 @@ mod tests {
             &mut state,
         );
 
-        // Turn 2 fallback reasoning ID must be different from turn 1
         let t2_delta = normalize_codex_message_with_state(
             &json!({"method":"item/reasoning/textDelta","params":{"delta":"Turn 2 reasoning"}}),
             &mut state,
@@ -3536,8 +3176,6 @@ mod tests {
         assert_eq!(compacting.len(), 1);
         assert_eq!(compacting[0].status.as_deref(), Some("inProgress"));
         assert_eq!(compacting[0].data["harness"], "claude");
-        // The status frame itself is still reported, and does not open a turn:
-        // only `requesting` does.
         assert!(events.iter().any(|event| event.kind == "session.status"));
         assert!(!events.iter().any(|event| event.kind == "turn.started"));
     }
@@ -3581,9 +3219,6 @@ mod tests {
 
     #[test]
     fn a_compaction_records_only_the_figures_the_provider_sent() {
-        // A boundary that summarized everything reports no `post_tokens`. The
-        // entry must omit the key rather than store a zero the card would then
-        // render as "shrank to nothing".
         let events = normalize_claude_message(&json!({
             "type":"system",
             "subtype":"compact_boundary",
@@ -3629,7 +3264,6 @@ mod tests {
             "Codex reports no token figures with a boundary"
         );
 
-        // The deprecated notification describes the same boundary.
         let echo = normalize_codex_message_with_state(
             &json!({"method":"thread/compacted","params":{"threadId":"t1","turnId":"turn-1"}}),
             &mut state,
@@ -3639,8 +3273,6 @@ mod tests {
 
     #[test]
     fn codex_thread_compacted_is_no_longer_swallowed() {
-        // The path an older Codex takes: the deprecated notification is the
-        // only report it sends, and it used to be dropped entirely.
         let mut state = CodexStreamState::default();
         let events = normalize_codex_message_with_state(
             &json!({"method":"thread/compacted","params":{"threadId":"t1","turnId":"turn-1"}}),
@@ -3650,7 +3282,6 @@ mod tests {
         assert_eq!(events[0].kind, NATIVE_COMPACTION_KIND);
         assert_eq!(events[0].data["harness"], "codex");
 
-        // A later turn compacting is its own boundary.
         let _ = normalize_codex_message_with_state(
             &json!({"method":"turn/started","params":{"threadId":"t1","turnId":"turn-2"}}),
             &mut state,
@@ -3675,8 +3306,6 @@ mod tests {
         let mut state = OpenCodeStreamState::default();
         let mut events = Vec::new();
         for frame in opencode_fixture_lines() {
-            // The adapter's filter drops the foreign lines before the
-            // normalizer ever sees them.
             let session = frame.pointer("/properties/sessionID").and_then(Value::as_str);
             if session == Some("ses_foreign") {
                 continue;
@@ -3696,11 +3325,9 @@ mod tests {
         let child_text = events.iter().find(|e| e.kind == "message.completed" && e.data["subagent"]["sessionId"] == "ses_child").unwrap();
         assert_eq!(child_text.data["subagent"]["title"], "Look up the facts");
         assert_eq!(child_text.text.as_deref(), Some("The answer is 42."));
-        // A grandchild is tagged with its own id, and the root's own rows carry no tag.
         assert!(events.iter().any(|e| e.kind == "message.completed" && e.data["subagent"]["sessionId"] == "ses_grandchild"));
         let root_text = events.iter().find(|e| e.kind == "message.completed" && e.text.as_deref() == Some("It is 42.")).unwrap();
         assert!(root_text.data.get("subagent").is_none());
-        // The parent's task tool card is the root's, in both states.
         assert_eq!(events.iter().filter(|e| e.kind.starts_with("tool.") && e.data.get("subagent").is_none() && e.title.as_deref() == Some("Look up the facts")).count(), 2);
     }
 
@@ -3718,7 +3345,6 @@ mod tests {
         assert_eq!(events[0].status.as_deref(), Some("warning"));
         assert_eq!(events[0].text.as_deref(), Some("subagent crashed"));
         assert_eq!(events[0].data["subagent"]["agent"], "explore");
-        // The root turn is still open: only its own idle closes it.
         let idle = normalize_opencode_message_with_state(&json!({"type":"session.status","properties":{"sessionID":"root","status":{"type":"idle"}}}), &mut state);
         assert_eq!(idle[0].kind, "turn.completed");
         assert_eq!(idle[0].status.as_deref(), Some("completed"));
@@ -3753,7 +3379,6 @@ mod tests {
         let completed = normalize_opencode_message_with_state(&idle, &mut state);
         assert_eq!(completed.len(), 1);
         assert_eq!(completed[0].kind, "turn.completed");
-        // The deprecated fallback is still accepted, and never doubles the boundary.
         assert!(normalize_opencode_message_with_state(&json!({"type":"session.idle","properties":{"sessionID":"ses_1"}}), &mut state).is_empty());
         let mut fallback_only = OpenCodeStreamState::default();
         normalize_opencode_message_with_state(&busy, &mut fallback_only);
@@ -3942,7 +3567,6 @@ mod tests {
         );
         assert_eq!(snapshot.len(), 1);
         assert_eq!(snapshot[0].kind, "message.completed");
-        // Duplicate stop and a stray delta cannot reopen the completed thought.
         for event in [
             json!({"type":"content_block_stop","index":0}),
             json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"late"}}),
@@ -4071,7 +3695,6 @@ mod tests {
                 "delta":{"type":"thinking_delta","thinking":"Confirmed."}})),
             &mut state,
         );
-        // The SDK snapshots the block alone, so it sits at array index 0.
         let snapshot = normalize_claude_message_with_state(
             &json!({"type":"assistant","message":{"id":"m","content":[
                 {"type":"thinking","thinking":"Confirmed."}
@@ -4099,7 +3722,6 @@ mod tests {
             &json!({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"partial"}}}),
             &mut state,
         );
-        // Stops for text/tool blocks must not settle another block.
         assert!(normalize_claude_message_with_state(
             &json!({"type":"stream_event","event":{"type":"content_block_stop","index":1}}),
             &mut state
@@ -4183,7 +3805,6 @@ mod tests {
     #[test]
     fn claude_stream_start_and_snapshot_keep_one_tool_item() {
         let mut state = ClaudeStreamState::default();
-        // Streaming start arrives before the input has been assembled.
         let streamed = normalize_claude_message_with_state(
             &json!({
                 "type":"stream_event",
@@ -4193,7 +3814,6 @@ mod tests {
         );
         assert_eq!(streamed[0].kind, "command.started");
         assert_eq!(streamed[0].title.as_deref(), Some("Bash"));
-        // The snapshot repeats the block with full input under the same id.
         let snapshot = normalize_claude_message_with_state(
             &json!({
                 "type":"assistant",
@@ -4216,7 +3836,6 @@ mod tests {
             }),
             &mut state,
         );
-        // The model is still writing the arguments: nothing runs yet.
         assert_eq!(streamed[0].data["phase"], "preparing");
         assert_eq!(streamed[0].status.as_deref(), Some("inProgress"));
         std::thread::sleep(std::time::Duration::from_millis(40));
@@ -4235,8 +3854,6 @@ mod tests {
             }),
             &mut state,
         );
-        // The card's duration is run time, not the time the model spent
-        // composing the call.
         let duration = completed[0].data["durationMs"].as_u64().unwrap();
         assert!(duration < 40, "duration {duration}ms includes argument streaming");
     }
@@ -4518,10 +4135,6 @@ mod tests {
 
     #[test]
     fn codex_token_usage_reports_the_last_request_not_the_running_total() {
-        // Shape and field names come from the app-server's own generated
-        // schema (`codex app-server generate-json-schema`). `total` and `last`
-        // carry deliberately different numbers: a regression to the cumulative
-        // counter fails here rather than silently inflating the ledger.
         let events = normalize_codex_message(&json!({
             "method":"thread/tokenUsage/updated",
             "params":{
@@ -4544,8 +4157,6 @@ mod tests {
         assert_eq!(usage["reasoning_tokens"], 4);
         assert_eq!(usage["total_tokens"], 90);
 
-        // The running total and the context window stay reachable beside the
-        // normalized per-request slice.
         assert_eq!(events[0].data["tokenUsage"]["total"]["inputTokens"], 800);
         assert_eq!(events[0].data["tokenUsage"]["modelContextWindow"], 272_000);
         assert_eq!(events[0].data["turnId"], "turn-1");
@@ -4571,7 +4182,6 @@ mod tests {
             &claude_result(0.50, json!({"claude-opus-5":{"inputTokens":10,"outputTokens":20,"cacheReadInputTokens":1000,"cacheCreationInputTokens":50,"costUSD":0.50,"contextWindow":200000}})),
             &mut state,
         );
-        // The first result of a process is its own delta.
         assert_eq!(usage_data(&first)["totalCostUsd"], json!(0.50));
         assert_eq!(usage_data(&first)["modelUsage"]["claude-opus-5"]["cacheReadInputTokens"], json!(1000));
 
@@ -4587,9 +4197,7 @@ mod tests {
         assert_eq!(model["cacheReadInputTokens"], json!(600));
         assert_eq!(model["cacheCreationInputTokens"], json!(0));
         assert!((model["costUSD"].as_f64().unwrap() - 0.30).abs() < 1e-9);
-        // Non-counters pass through untouched.
         assert_eq!(model["contextWindow"], json!(200000));
-        // The per-turn `usage` block is not differenced.
         assert_eq!(data["usage"]["cache_read_input_tokens"], json!(100));
     }
 
@@ -4597,20 +4205,15 @@ mod tests {
     fn claude_totals_that_go_backwards_start_a_fresh_run() {
         let mut state = ClaudeStreamState::default();
         normalize_claude_message_with_state(&claude_result(2.0, json!({"m":{"inputTokens":100,"costUSD":2.0}})), &mut state);
-        // A `/clear` or a restarted process reports a smaller running total:
-        // that frame is a whole turn, not a negative one.
         let reset = normalize_claude_message_with_state(&claude_result(0.25, json!({"m":{"inputTokens":7,"costUSD":0.25}})), &mut state);
         assert_eq!(usage_data(&reset)["totalCostUsd"], json!(0.25));
         assert_eq!(usage_data(&reset)["modelUsage"]["m"]["inputTokens"], json!(7));
-        // A new model appears with its own full figures.
         let added = normalize_claude_message_with_state(
             &claude_result(0.40, json!({"m":{"inputTokens":9,"costUSD":0.30},"haiku":{"inputTokens":50,"costUSD":0.10}})),
             &mut state,
         );
         assert_eq!(usage_data(&added)["modelUsage"]["m"]["inputTokens"], json!(2));
         assert_eq!(usage_data(&added)["modelUsage"]["haiku"]["inputTokens"], json!(50));
-        // An `init` keeps the totals. These smaller totals start a new run by
-        // the rule above.
         normalize_claude_message_with_state(&json!({"type":"system","subtype":"init","session_id":"s","tools":[]}), &mut state);
         let fresh = normalize_claude_message_with_state(&claude_result(0.05, json!({"m":{"inputTokens":3,"costUSD":0.05}})), &mut state);
         assert_eq!(usage_data(&fresh)["totalCostUsd"], json!(0.05));
@@ -4620,8 +4223,6 @@ mod tests {
     const HAIKU: &str = "claude-haiku-5-5";
     const HAIKU_COUNTERS: [&str; 4] = ["inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"];
 
-    /// A result frame of the haiku chat below. `model` holds the
-    /// `modelUsage` counters in the order of `HAIKU_COUNTERS`.
     fn haiku_result(usage: [i64; 4], model: [i64; 4], cost: f64) -> Value {
         json!({
             "type":"result","subtype":"success","session_id":"s",
@@ -4631,8 +4232,6 @@ mod tests {
         })
     }
 
-    /// The three results of one process of a real chat: turn 1, a `/compact`
-    /// and turn 2. The SDK sent `init` before each of them.
     fn haiku_session() -> [Value; 3] {
         [
             haiku_result([4, 56239, 42275, 861], [2255, 878, 56239, 42275], 0.00968189),
@@ -4641,7 +4240,6 @@ mod tests {
         ]
     }
 
-    /// The share of one turn of each result above, and its cost.
     const HAIKU_SHARES: [([i64; 4], f64); 3] = [
         ([2255, 878, 56239, 42275], 0.00968189),
         ([14426, 923, 42807, 471], 0.002391045),
@@ -4652,7 +4250,6 @@ mod tests {
         json!({"type":"system","subtype":"init","session_id":"s","tools":[]})
     }
 
-    /// Check that `data` holds `share` as its haiku share and its cost.
     fn assert_haiku_share(data: &Value, (share, cost): ([i64; 4], f64)) {
         let model = &data["modelUsage"][HAIKU];
         for (key, expected) in HAIKU_COUNTERS.iter().zip(share) {
@@ -4668,7 +4265,6 @@ mod tests {
         let mut tokens = [0_i64; 4];
         let mut cost = 0.0;
         for (frame, share) in haiku_session().iter().zip(HAIKU_SHARES) {
-            // The SDK sends `init` at the start of each turn of one query.
             normalize_claude_message_with_state(&claude_init_frame(), &mut state);
             let events = normalize_claude_message_with_state(frame, &mut state);
             let data = usage_data(&events);
@@ -4678,7 +4274,6 @@ mod tests {
             }
             cost += data["totalCostUsd"].as_f64().unwrap();
         }
-        // The shares sum to the last session totals.
         assert_eq!(tokens, [16683, 1882, 116300, 69114]);
         assert!((cost - 0.017559775).abs() < 1e-12, "{cost}");
     }
@@ -4692,7 +4287,6 @@ mod tests {
         normalize_claude_message_with_state(&claude_init_frame(), &mut state);
         let events = normalize_claude_message_with_state(&compact, &mut state);
         let data = usage_data(&events);
-        // The summary request of the compaction is in the session totals only.
         assert_haiku_share(data, HAIKU_SHARES[1]);
         assert_eq!(data["usage"], compact["usage"]);
         assert_eq!(data["usage"]["input_tokens"], json!(0));
@@ -4715,26 +4309,21 @@ mod tests {
             data["cumulative"],
             json!({"sessionId":"s","totalCostUsd":0.012072935,"modelUsage":compact["modelUsage"]})
         );
-        // The fields that existed keep their values: the share and the turn usage.
         let mut keys: Vec<&str> = data.as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort_unstable();
         assert_eq!(keys, ["cumulative", "durationApiMs", "durationMs", "lastRequest", "modelUsage", "numTurns", "totalCostUsd", "usage"]);
         assert_haiku_share(data, HAIKU_SHARES[1]);
         assert_eq!(data["usage"], compact["usage"]);
 
-        // A result with no session id and no totals keeps nulls there.
         let bare = normalize_claude_message(&json!({"type":"result","subtype":"success","usage":{"input_tokens":1}}));
         assert_eq!(usage_data(&bare)["cumulative"], json!({"sessionId":null,"totalCostUsd":null,"modelUsage":null}));
         assert!(usage_data(&bare)["totalCostUsd"].is_null());
     }
 
-    /// The stored payload of a `usage.updated` entry, as the store writes it.
     fn stored_usage(adapter: &str, data: &Value) -> Value {
         json!({"protocolVersion":1,"data":data,"providerMeta":{"adapter":adapter,"method":null}})
     }
 
-    /// The data of an entry of the old code. It cleared its totals at each
-    /// `init`, so its share was the session totals, with no `cumulative`.
     fn old_usage_data(frame: &Value) -> Value {
         let mut data = usage_data(&normalize_claude_message(frame)).clone();
         data.as_object_mut().unwrap().remove("cumulative");
@@ -4760,11 +4349,9 @@ mod tests {
     #[test]
     fn a_seeded_state_reports_one_turn_after_a_resume() {
         let [turn, compact, _] = haiku_session();
-        // The process before the resume stored the event of turn 1.
         let stored = stored_usage("claude", usage_data(&normalize_claude_message(&turn)));
         let mut state = ClaudeStreamState::default();
         state.seed_usage_totals(claude_usage_seed(&stored, "s").expect("a seed"));
-        // The new process restores the session totals and sends `init` first.
         normalize_claude_message_with_state(&claude_init_frame(), &mut state);
         let events = normalize_claude_message_with_state(&compact, &mut state);
         assert_haiku_share(usage_data(&events), HAIKU_SHARES[1]);
@@ -4775,14 +4362,10 @@ mod tests {
         let [turn, ..] = haiku_session();
         let data = usage_data(&normalize_claude_message(&turn)).clone();
         assert!(claude_usage_seed(&stored_usage("claude", &data), "s").is_some());
-        // The event names the session `s`, so the resume of another session gets no seed.
         assert!(claude_usage_seed(&stored_usage("claude", &data), "other").is_none());
-        // An event of another adapter gives no seed.
         assert!(claude_usage_seed(&stored_usage("codex", &data), "s").is_none());
         assert!(claude_usage_seed(&json!({"data":data}), "s").is_none());
-        // An old event names no session. The rule for totals that go down guards it.
         assert!(claude_usage_seed(&stored_usage("claude", &old_usage_data(&turn)), "other").is_some());
-        // An event with no totals gives no seed.
         let bare = usage_data(&normalize_claude_message(&json!({"type":"result","subtype":"success","session_id":"s","usage":{"input_tokens":1}}))).clone();
         assert!(claude_usage_seed(&stored_usage("claude", &bare), "s").is_none());
     }
@@ -4793,7 +4376,6 @@ mod tests {
         let stored = stored_usage("claude", usage_data(&normalize_claude_message(&last)));
         let mut state = ClaudeStreamState::default();
         state.seed_usage_totals(claude_usage_seed(&stored, "s").expect("a seed"));
-        // The SDK did not restore the totals, so they go down: the frame is a whole turn.
         normalize_claude_message_with_state(&claude_init_frame(), &mut state);
         let events = normalize_claude_message_with_state(&turn, &mut state);
         assert_haiku_share(usage_data(&events), HAIKU_SHARES[0]);
@@ -4807,9 +4389,6 @@ mod tests {
         }));
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, "usage.updated");
-        // Explicitly empty rather than absent: an absent `usage` sends
-        // `UsageReport::from_normalized` recursing into the raw frame, where it
-        // would find the cumulative `tokenUsage.total` this case must reject.
         assert_eq!(events[0].data["usage"], json!({}));
     }
 
@@ -4833,16 +4412,12 @@ mod tests {
             .map(|event| event.data)
             .collect();
         assert_eq!(usage.len(), 1, "one result, one usage event");
-        // msg_2's message_delta raised output from 1 to 40; the subagent's
-        // 900k-token request ran on a child state and is absent.
         assert_eq!(usage[0]["lastRequest"]["model"], fixture["expected"]["model"]);
         assert_eq!(
             usage[0]["lastRequest"]["contextUsedTokens"],
             fixture["expected"]["contextUsedTokens"]
         );
 
-        // The next turn starts clean: a result with no request of its own
-        // reports no window.
         let next = normalize_claude_message_with_state(
             &json!({"type":"result","subtype":"success","usage":{"input_tokens":1}}),
             &mut state,
@@ -4855,12 +4430,10 @@ mod tests {
     fn claude_request_usage_keeps_each_counters_largest_figure() {
         let mut state = ClaudeStreamState::default();
         observe_claude_request(&mut state, Some("m1"), Some("opus"), Some(&json!({"input_tokens": 10, "output_tokens": 50})));
-        // A late snapshot of the same message with smaller output.
         observe_claude_request(&mut state, Some("m1"), None, Some(&json!({"input_tokens": 10, "output_tokens": 1})));
         observe_claude_request(&mut state, None, None, Some(&json!({"output_tokens": 30})));
         let last = state.last_request.clone().unwrap();
         assert_eq!((last.input, last.output, last.model.as_deref()), (10, 50, Some("opus")));
-        // A new message replaces it.
         observe_claude_request(&mut state, Some("m2"), Some("opus"), Some(&json!({"cache_read_input_tokens": 7})));
         assert_eq!(state.last_request.unwrap().context_used_tokens(), 7);
     }
@@ -4892,8 +4465,6 @@ mod tests {
     #[test]
     fn opencode_message_updated_names_the_model_and_writes_no_usage_of_its_own() {
         let mut state = OpenCodeStreamState::default();
-        // The message frame's `tokens` are the last step's and its `cost` the
-        // running sum, so it must not become a row beside the step parts.
         let message = normalize_opencode_message_with_state(
             &json!({
                 "type":"message.updated",
@@ -4971,7 +4542,6 @@ mod tests {
         assert!(normalize_opencode_message_with_state(&idle, &mut state).is_empty());
         assert_eq!(normalize_opencode_message_with_state(&busy, &mut state)[0].kind, "turn.started");
         assert_eq!(normalize_opencode_message_with_state(&json!({"type":"session.error","properties":{"sessionID":"ses_1","error":{"message":"aborted"}}}), &mut state)[0].kind, "error");
-        // An idle following an error must not finalize the failed turn twice.
         assert!(normalize_opencode_message_with_state(&idle, &mut state).is_empty());
         assert_eq!(normalize_opencode_message_with_state(&busy, &mut state)[0].kind, "turn.started");
     }
@@ -4990,7 +4560,6 @@ mod tests {
         let end = normalize_opencode_message_with_state(&snapshot("First second", json!(2)), &mut state);
         assert_eq!(end[0].kind, "reasoning.completed");
         assert!(normalize_opencode_message_with_state(&snapshot("First", Value::Null), &mut state).is_empty());
-        // A repeated terminal is an idempotent full replacement, never a delta.
         assert_eq!(normalize_opencode_message_with_state(&snapshot("First second", json!(2)), &mut state)[0], end[0]);
     }
 
@@ -5012,8 +4581,6 @@ mod tests {
         assert!(normalize_opencode_message_with_state(&delta("unknown", "r", "text"), &mut state).is_empty());
     }
 
-    /// OpenCode's processor uses field="text" for BOTH reasoning and prose.
-    /// The part-start snapshot is the discriminator, not the delta field.
     #[test]
     fn opencode_text_field_preserves_reasoning_part_identity() {
         let mut state = OpenCodeStreamState::default();
@@ -5038,7 +4605,6 @@ mod tests {
             "sessionID":"ses_1", "messageID":"msg_1", "partID":"prt_text", "field":"text", "delta":"Here is the answer."
         }}), &mut state);
         assert_eq!(answer[0].kind, "message.delta");
-        // A delayed delta cannot reopen a completed thought.
         assert!(normalize_opencode_message_with_state(&json!({"type":"message.part.delta", "properties":{
             "sessionID":"ses_1", "messageID":"msg_1", "partID":"prt_r", "field":"text", "delta":"late"
         }}), &mut state).is_empty());
@@ -5102,7 +4668,6 @@ mod tests {
         assert_eq!(delta[0].role.as_deref(), Some("assistant"));
         assert_eq!(delta[0].text.as_deref(), Some("Reasoning thought..."));
 
-        // Non-reasoning delta with unknown role is NOT assumed to be assistant and does not cache
         let text_delta_unknown = normalize_opencode_message_with_state(
             &json!({
                 "type":"message.part.delta",
@@ -5116,7 +4681,6 @@ mod tests {
     #[test]
     fn normalizes_opencode_reasoning_streaming_midstream_snapshot() {
         let mut state = OpenCodeStreamState::default();
-        // Mid-stream reasoning part with only time.start and no end/status
         let part_streaming = normalize_opencode_message_with_state(
             &json!({
                 "type":"message.part.updated",
@@ -5231,9 +4795,6 @@ mod tests {
         assert_eq!(idle[0].kind, "turn.completed");
     }
 
-    /// OpenCode's `question` tool is a different channel from `permission`:
-    /// it must never be treated as an approval an auto-approve policy can
-    /// grant, or a bare accept/decline could answer a question with no text.
     #[test]
     fn normalizes_opencode_question_asked_without_leaking_it_as_an_approval() {
         let mut state = OpenCodeStreamState::default();
@@ -5280,11 +4841,6 @@ mod tests {
         );
     }
 
-    /// A question can be settled by something other than this Bridge process
-    /// answering it — a decline, or a different client on the same OpenCode
-    /// session. Whatever settled it, `question.replied`/`question.rejected`
-    /// must carry the provider's `requestID` so `live_turn.rs` can find and
-    /// resolve the matching pending row instead of leaving it stuck open.
     #[test]
     fn normalizes_question_replied_and_rejected_with_the_settling_requestid() {
         let mut state = OpenCodeStreamState::default();
@@ -5442,19 +4998,15 @@ mod harness_subagent_tests {
             let events = normalize_claude_message_with_state(&frame,&mut state);
             assert!(events.iter().all(|event| !event.kind.starts_with("subagent.") && event.data.get("subagent").is_none()));
         }
-        // A background process is activity, through every bookend.
         let bash = normalize_claude_message_with_state(&json!({"type":"system","subtype":"task_started","task_id":"tests","task_type":"local_bash","description":"Rust tests"}), &mut state);
         assert_eq!(bash[0].item_id.as_deref(), Some("background-task:tests"));
         let done = normalize_claude_message_with_state(&json!({"type":"system","subtype":"task_notification","task_id":"tests","status":"completed"}), &mut state);
         assert_eq!((done[0].kind.as_str(), done[0].status.as_deref()), ("tool.completed", Some("completed")));
-        // The level snapshot does not turn a subagent into a process.
         let level = normalize_claude_message_with_state(&json!({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"task","task_type":"local_agent","description":"Research"}]}), &mut state);
         assert!(level.iter().all(|event| event.item_id.as_deref() != Some("background-task:task")));
     }
     #[test]
     fn claude_continuation_keeps_the_child_of_its_first_call() {
-        // Live shape: SendMessage resumes agent `a98` under a new tool id; the
-        // agent's frames keep the original id and its completion the new one.
         let mut state = ClaudeStreamState::default();
         normalize_claude_message_with_state(&json!({"type":"system","subtype":"task_started","task_id":"a98","tool_use_id":"agent-call","task_type":"local_agent","description":"Map the registry"}), &mut state);
         normalize_claude_message_with_state(&json!({"type":"result","subtype":"success"}), &mut state);
@@ -5470,8 +5022,6 @@ mod harness_subagent_tests {
     }
     #[test]
     fn claude_reports_about_unknown_tasks_are_lookup_only() {
-        // A restarted process reports what the previous one left behind:
-        // shells and agents it never started. None of these may become a row.
         let mut state = ClaudeStreamState::default();
         for frame in [
             json!({"type":"system","subtype":"task_notification","task_id":"b1pwyirf3","tool_use_id":"toolu_shell","status":"stopped","summary":"Background shell command didn't finish before the previous session ended"}),
@@ -5497,14 +5047,11 @@ mod harness_subagent_tests {
         let done = normalize_claude_message_with_state(&json!({"type":"system","subtype":"task_notification","task_id":"bcav","tool_use_id":"bash-call","status":"completed","summary":"Background command completed (exit code 0)"}), &mut state);
         assert!(done.iter().all(|e| e.data["subagent"]["sessionId"] == "agent-call"));
         assert_eq!(done[0].kind, "tool.completed");
-        // The chat's own shell stays the chat's.
         let own = normalize_claude_message_with_state(&json!({"type":"system","subtype":"task_started","task_id":"own","tool_use_id":"root-bash","task_type":"local_bash","description":"Dev server"}), &mut state);
         assert!(own.iter().all(|e| e.data.get("subagent").is_none()));
     }
     #[test]
     fn a_heartbeat_of_the_chats_own_tool_call_is_not_a_subagent() {
-        // Live: 39 one-entry "Claude subagent" rows, each closed as interrupted
-        // by the process exit. Each came from a tool call that ran for 30 s.
         let mut state = ClaudeStreamState::default();
         let call = json!({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_slow","name":"mcp__bridge__notes_create","input":{"title":"Plan"}}]}});
         assert!(normalize_claude_message_with_state(&call, &mut state).iter().all(|e| e.data.get("subagent").is_none()));
@@ -5516,10 +5063,8 @@ mod harness_subagent_tests {
             assert_eq!(event.kind, "tool.progress");
             assert_eq!(event.item_id.as_deref(), Some("toolu_slow"), "the progress belongs to the open call");
         }
-        // The same holds when the call is no longer open: the id of the frame names its parent.
         let late = normalize_claude_message_with_state(&heartbeat, &mut ClaudeStreamState::default());
         assert!(!late.is_empty() && late.iter().all(|e| e.data.get("subagent").is_none()));
-        // A Bash call that runs long sends the same frame.
         let mut state = ClaudeStreamState::default();
         normalize_claude_message_with_state(&json!({"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"toolu_bash","name":"Bash","input":{"command":"cargo test"}}]}}), &mut state);
         let events = normalize_claude_message_with_state(&json!({"type":"tool_progress","tool_use_id":"toolu_bash-heartbeat-1","tool_name":"Bash","parent_tool_use_id":"toolu_bash","elapsed_time_seconds":60}), &mut state);
@@ -5529,10 +5074,8 @@ mod harness_subagent_tests {
     fn a_heartbeat_of_an_agent_call_or_of_a_subagents_tool_stays_with_the_subagent() {
         let mut state = ClaudeStreamState::default();
         normalize_claude_message_with_state(&json!({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"agent-call","name":"Agent","input":{"description":"Research","prompt":"Look"}}]}}), &mut state);
-        // Progress under an Agent call is the work of its subagent.
         let events = normalize_claude_message_with_state(&json!({"type":"tool_progress","tool_use_id":"agent-call-heartbeat-0","tool_name":"Agent","parent_tool_use_id":"agent-call","elapsed_time_seconds":30}), &mut state);
         assert!(!events.is_empty() && events.iter().all(|e| e.data["subagent"]["sessionId"] == "agent-call"));
-        // The subagent makes a slow call. Its heartbeat names that call, and it goes to the subagent, not to a new child.
         normalize_claude_message_with_state(&json!({"type":"assistant","parent_tool_use_id":"agent-call","message":{"id":"m2","content":[{"type":"tool_use","id":"child-tool","name":"mcp__bridge__notes_read","input":{}}]}}), &mut state);
         let events = normalize_claude_message_with_state(&json!({"type":"tool_progress","tool_use_id":"child-tool-heartbeat-0","tool_name":"mcp__bridge__notes_read","parent_tool_use_id":"child-tool","elapsed_time_seconds":30}), &mut state);
         assert!(!events.is_empty());
@@ -5567,10 +5110,8 @@ mod harness_subagent_tests {
     fn codex_activity_toward_the_root_thread_is_not_a_subagent() {
         let mut state = CodexStreamState { root_thread_id: Some("root".into()), ..Default::default() };
         let item = |thread: &str| json!({"method":"item/started","params":{"threadId":thread,"item":{"type":"subAgentActivity","kind":"interacted","agentThreadId":"root","agentPath":"/root"}}});
-        // A child messaging its parent, reported on the child's thread and on the root's.
         assert!(normalize_codex_message_with_state(&item("child"), &mut state).is_empty());
         assert!(normalize_codex_message_with_state(&item("root"), &mut state).is_empty());
-        // Activity about a real child still routes.
         let child = normalize_codex_message_with_state(&json!({"method":"item/started","params":{"threadId":"root","item":{"type":"subAgentActivity","kind":"started","agentThreadId":"child","agentPath":"/root/research"}}}), &mut state);
         assert_eq!(child[0].data["subagent"]["sessionId"], "child");
     }
@@ -5617,7 +5158,6 @@ mod harness_subagent_tests {
         let missing=normalize_codex_message(&json!({"id":"bridge-stop-background:exec","result":{"terminated":false}}));
         assert_eq!(missing[0].text.as_deref(),Some("Codex no longer has this process"));
         assert!(normalize_codex_message(&json!({"id":"bridge-stop-background:exec","result":{"terminated":true}})).is_empty(),"the command's own exit ends the row");
-        // Other replies are untouched.
         assert!(normalize_codex_message(&json!({"id":"other","result":{"terminated":false}})).is_empty());
     }
 
@@ -5631,9 +5171,6 @@ mod harness_subagent_tests {
 
 }
 
-/// How a provider failure reaches the error event: Claude's synthesized API
-/// error message and refusal frames, Codex's reroute reason. Frames are the
-/// recorded shapes (request ids replaced).
 #[cfg(test)]
 mod provider_failure_stream_tests {
     use super::*;
@@ -5672,10 +5209,8 @@ mod provider_failure_stream_tests {
         let mut state = ClaudeStreamState::default();
         assert!(normalize_claude_message_with_state(&refusal_message(), &mut state).is_empty());
         assert!(state.pending_api_error.is_some());
-        // The next turn's `init` drops it if no result ever came.
         normalize_claude_message_with_state(&json!({"type": "system", "subtype": "init", "session_id": "s"}), &mut state);
         assert!(state.pending_api_error.is_none());
-        // A subagent's failure has no result of its own; it keeps its row.
         let mut child = refusal_message();
         child["parent_tool_use_id"] = json!("toolu_1");
         let events = normalize_claude_message_with_state(&child, &mut ClaudeStreamState::default());

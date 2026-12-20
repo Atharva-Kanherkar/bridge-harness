@@ -64,7 +64,6 @@ fn connector(server: &str, label: &str, harness: &str) -> ConnectorDescriptor {
     }
 }
 
-/// The reply that the app-control path gives for a raw Codex result.
 fn via(kind: &str, raw: Value) -> Value {
     let reply = crate::apps::codex::translate(&json!({"id": format!("bridge-app:{kind}:t"), "result": raw})).unwrap();
     assert_eq!(reply["ok"], true, "{reply}");
@@ -91,7 +90,6 @@ fn a_chat_without_a_row_launches_with_no_tool_launch() {
     let launch = launch_for(&db, "c", &CHAT).unwrap().unwrap();
     assert_eq!((launch.revision, launch.servers_off), (1, vec!["github".to_owned()]));
 
-    // Only an interactive top-level chat outside a workflow reads the row.
     assert_eq!(launch_for(&db, "c", &LaunchTarget { interactive: false, ..CHAT }).unwrap(), None);
     assert_eq!(launch_for(&db, "c", &LaunchTarget { workflow: true, ..CHAT }).unwrap(), None);
     db.execute("INSERT INTO sessions(id,harness,label,status,metric_source,parent_session_id) VALUES('child','claude','Worker','working','reported','c')", []).unwrap();
@@ -102,8 +100,6 @@ fn a_chat_without_a_row_launches_with_no_tool_launch() {
     write_checked(&db, "worker", 0, &saved).unwrap();
     assert_eq!(launch_for(&db, "worker", &CHAT).unwrap(), None);
 
-    // A launch that is not a top-level chat never reads the row, so a corrupt
-    // row cannot fail it.
     let corrupt = json!({"revision": 1, "harness": "claude", "account": null, "serversOff": ["bridge"]});
     chat_defaults::write(&db, KIND, "worker", &corrupt).unwrap();
     chat_defaults::write(&db, KIND, "child", &corrupt).unwrap();
@@ -175,14 +171,11 @@ fn a_new_claude_skill_shows_as_left_out() {
     assert_eq!(item(&items, Skill, "review").state, On);
     let deploy = item(&items, Skill, "deploy");
     assert_eq!((deploy.state, deploy.seen), (Off, true));
-    // The launch keeps only the listed skills, so the new skill does not load.
     assert_eq!(ToolLaunch::from_row(&saved).claude_skills, Some(vec!["review".to_owned()]));
 }
 
 #[test]
 fn a_plugin_skill_with_the_short_name_of_a_listed_skill_follows_that_skill() {
-    // The SDK keeps a skill whose name is a kept name or ends with ":" and a
-    // kept name, so "review" in the list also keeps "superpowers:review".
     let skills = ["review", "superpowers:review", "a:superpowers:review", "deploy", "ops:deploy-two", "/pdf", "p:/pdf"];
     let source = ClaudeSource { skills: skills.map(str::to_owned).to_vec(), ..ClaudeSource::default() };
     for saved in [None, Some(row(json!({"harness": "claude", "claudeSkills": {"only": ["review"]}})))] {
@@ -198,8 +191,6 @@ fn a_plugin_skill_with_the_short_name_of_a_listed_skill_follows_that_skill() {
         assert_eq!(item(&items, Skill, "review").state, On);
         assert_eq!(item(&items, Skill, "deploy").state, if saved.is_some() { Off } else { On });
         assert_eq!(item(&items, Skill, "ops:deploy-two").state, if saved.is_some() { Off } else { On });
-        // A bare name that the SDK refuses is never in the list, so it keeps
-        // no other skill.
         assert_eq!(item(&items, Skill, "/pdf").state, Fixed);
         assert_eq!(item(&items, Skill, "p:/pdf").state, if saved.is_some() { Off } else { On });
     }
@@ -219,8 +210,6 @@ fn an_omission_of_bridge_is_refused() {
     assert!(refusal.contains("Bridge server"), "{refusal}");
     assert_eq!(read(&db, "c").unwrap(), None);
 
-    // A row that holds the Bridge server by other means does not read, and a
-    // launch never leaves the server out.
     chat_defaults::write(&db, KIND, "c", &json!({"revision": 1, "harness": "claude", "account": null, "serversOff": ["bridge"]})).unwrap();
     assert!(message(launch_for(&db, "c", &CHAT)).contains("Choose its tools again"));
     let forged = ToolSelectionRow { servers_off: vec!["bridge".into(), "bridge-org".into(), "github".into()], ..row(json!({"harness": "claude"})) };
@@ -296,8 +285,6 @@ fn a_codex_key_outside_the_safe_set_is_refused() {
     assert!(refused(json!({"harness": "codex", "serversOff": ["codex_apps"]})).contains("Apps switch"));
     assert!(!refused(json!({"harness": "codex", "codexSkillsOff": ["a\"b"]})).is_empty());
     assert!(!refused(json!({"harness": "codex", "codexSkillsOff": ["a\\b"]})).is_empty());
-    // OpenCode expands `{env:NAME}` and `{file:path}` in its config text, so
-    // such a name can become the key of another server.
     for name in ["{env:OPENCODE_SERVER_USERNAME}", "{file:/etc/name}", "a{b", "a}b"] {
         let refusal = refused(json!({"harness": "opencode", "serversOff": [name]}));
         assert!(refusal.contains("substitution"), "{name:?}: {refusal}");
@@ -307,7 +294,6 @@ fn a_codex_key_outside_the_safe_set_is_refused() {
     let marked = item(&items, Server, "{env:NAME}");
     assert_eq!((marked.state, marked.fixed_reason.as_deref()), (Fixed, Some(OPENCODE_MARKER_REASON)));
     assert_eq!(item(&items, Server, "github").state, On);
-    // The safe set is a Codex rule. A Claude server keeps its display name.
     check(&choice(json!({"harness": "claude", "serversOff": ["claude.ai Gmail"]}))).unwrap();
 }
 
@@ -343,7 +329,6 @@ fn a_stale_revision_is_refused() {
     let saved = write_checked(&db, "c", 1, &second).unwrap();
     assert_eq!((saved.revision, saved.codex_apps_off), (2, true));
 
-    // A row that does not read counts as revision 0, so a save can replace it.
     chat_defaults::write(&db, KIND, "c", &json!({"broken": true})).unwrap();
     assert!(read(&db, "c").is_err());
     assert_eq!(write_checked(&db, "c", 0, &first).unwrap().revision, 1);
@@ -369,7 +354,6 @@ fn a_choice_for_another_harness_or_account_is_kept_and_not_applied() {
     let applied = status(&stored, "claude", Some(" work "));
     assert!(applied.applies && applied.not_applied_reason.is_none());
 
-    // The harness id and a blank account mean the own login of the user.
     let own = row(json!({"harness": "codex", "account": "codex"}));
     assert_eq!(own.account, None);
     assert!(status(&own, "codex", None).applies && status(&own, "codex", Some(" ")).applies);
@@ -449,7 +433,6 @@ fn claude_units_are_each_server_and_each_skill() {
     assert!(items.iter().all(|i| i.seen));
     assert!(items.iter().filter(|i| i.kind != Plugin && i.id != "bridge").all(|i| i.state == On));
 
-    // A row of another harness changes nothing.
     let codex = row(json!({"harness": "codex", "serversOff": ["github"]}));
     assert_eq!(claude_units(&source, Some(&codex)), items);
 }
@@ -497,8 +480,6 @@ fn codex_units_are_each_configured_server_codex_apps_and_skills_without_a_table(
         ids,
         [(Server, "bridge"), (Server, "github"), (Server, "empty"), (Apps, "codex_apps"), (App, "drive"), (App, "gmail"), (Skill, "review")]
     );
-    // The size of the status reply is not what the model receives, so a
-    // server and `codex_apps` show no figure.
     let github = item(&items, Server, "github");
     assert_eq!((github.state, github.tokens.as_ref()), (On, None));
     assert_eq!(item(&items, Server, "empty").tokens, None);
@@ -515,10 +496,8 @@ fn codex_units_are_each_configured_server_codex_apps_and_skills_without_a_table(
     assert_eq!(item(&items, Apps, "codex_apps").state, Off);
     assert_eq!(item(&items, Skill, "review").state, Off);
 
-    // A skills table in the config fixes each skill.
     let table = CodexSource { config: Some(via("config", json!({"config": {"skills": {"config": []}}}))), ..source.clone() };
     assert_eq!(item(&codex_units(&table, Some(&saved)), Skill, "review").state, Fixed);
-    // The own `-c` skills value of Bridge is not a table of the user.
     let layers = json!([
         {"name": {"type": "sessionFlags"}, "version": "v", "config": {"skills": {"config": [{"name": "review", "enabled": false}]}}},
         {"name": {"type": "user", "file": "/h/.codex/config.toml"}, "version": "v", "config": {"model": "gpt"}}
@@ -528,7 +507,6 @@ fn codex_units_are_each_configured_server_codex_apps_and_skills_without_a_table(
         ..source.clone()
     };
     assert_eq!(item(&codex_units(&ours, Some(&saved)), Skill, "review").state, Off);
-    // A launch that dropped the skills part fixes each skill. A key of the user keeps its own reason.
     let dropped = codex_units(&CodexSource { skills_dropped: true, ..ours.clone() }, Some(&saved));
     assert_eq!(item(&dropped, Skill, "review").fixed_reason.as_deref(), Some(CODEX_SKILLS_DROPPED_REASON));
     let dropped_with_key = codex_units(&CodexSource { skills_dropped: true, ..table.clone() }, Some(&saved));
@@ -593,7 +571,6 @@ fn an_item_without_a_verified_lever_is_fixed_with_a_reason() {
 
 #[test]
 fn the_bridge_server_is_fixed_on_for_each_harness() {
-    // The checks refuse a Bridge entry, so these rows hold one by other means.
     let forged = |harness: &str| ToolSelectionRow { servers_off: vec!["bridge".into()], ..row(json!({"harness": harness})) };
     let items = [
         claude_units(&ClaudeSource { servers: vec!["bridge".into()], ..ClaudeSource::default() }, Some(&forged("claude"))),
@@ -608,7 +585,6 @@ fn the_bridge_server_is_fixed_on_for_each_harness() {
     }
 }
 
-/// A fixed generator (xorshift64 from one seed): the same choices on each run.
 struct Choices(u64);
 
 impl Choices {
@@ -625,8 +601,6 @@ impl Choices {
         sorted(picked.iter())
     }
 
-    /// A launch that skipped the checks: it can hold the Bridge server,
-    /// unsafe keys, quotes and items of another harness.
     fn launch(&mut self, harness: &str) -> ToolLaunch {
         const SERVERS: [&str; 12] = [
             "github", "sentry", "linear", "bridge", "Bridge", "codex_apps", "my.server", "a\"b", "x.enabled=true", "approval_policy",
@@ -645,11 +619,6 @@ impl Choices {
     }
 }
 
-/// Claude: the selection holds only a deny list of left-out servers and a
-/// skill list. The sidecar adds the deny names to its own list as a union,
-/// and a skill list gives `Skill(<name>)` rules in place of `Skill`, so the
-/// allow set shrinks and the deny set grows. No other key can carry a mode,
-/// a hook, a sandbox, a write scope or an approval.
 fn assert_claude_narrows(tools: &ToolLaunch) {
     let Some(selection) = claude_sidecar_selection(tools) else {
         assert_ne!(tools.harness, "claude");
@@ -662,12 +631,10 @@ fn assert_claude_narrows(tools: &ToolLaunch) {
     assert_eq!(denied.iter().collect::<Vec<_>>(), expected, "{selection}");
     match selection.get("skills") {
         None => assert_eq!(tools.claude_skills, None),
-        // Always a list, never the "all" value or a pattern of the baseline.
         Some(skills) => assert_eq!(Some(serde_json::from_value::<Vec<String>>(skills.clone()).unwrap()), tools.claude_skills, "{selection}"),
     }
 }
 
-/// Codex: each value has one of the three forms and only turns a thing off.
 fn assert_codex_narrows(tools: &ToolLaunch) {
     let values = codex_overrides(tools);
     if tools.harness != "codex" {
@@ -695,10 +662,6 @@ fn assert_codex_narrows(tools: &ToolLaunch) {
     assert_eq!(skills, expected);
 }
 
-/// OpenCode: the content equals the input plus `enabled: false` leaves, and
-/// the permission object and the Bridge entry equal the baseline. A name
-/// with a substitution marker gets no leaf, because OpenCode can expand it
-/// to the key of another server.
 fn assert_opencode_narrows(tools: &ToolLaunch, baseline: &Value) {
     let OpenCodeMerge::Applied(content) = merge_opencode(Some(&baseline.to_string()), &tools.servers_off) else {
         panic!("a JSON object always merges");
@@ -747,13 +710,9 @@ fn no_selection_widens_a_permission_on_any_harness() {
         assert_codex_narrows(&tools);
         assert_opencode_narrows(&tools, &baseline);
     }
-    // The generator gives many distinct choices and each shape: with and
-    // without the Bridge server, apps on and off, and each skill choice.
     assert!(seen.len() > 500, "{}", seen.len());
     assert_eq!(shapes.len(), 12, "{shapes:?}");
 }
-
-// --- save for a chat that exists --------------------------------------------------
 
 fn core() -> (tempfile::TempDir, BridgeCore) {
     let dir = tempfile::tempdir().unwrap();
@@ -777,7 +736,6 @@ fn busy(core: &BridgeCore, id: &str) -> SaveOutcome {
     save(core, id, 0, &github()).unwrap()
 }
 
-/// The first save of the chat goes through and stores revision 1.
 fn assert_saved(core: &BridgeCore, id: &str) {
     let outcome = save(core, id, 0, &github()).unwrap();
     let SaveOutcome::Saved(row) = outcome else { panic!("expected a save, got {outcome:?}") };
@@ -792,7 +750,6 @@ struct Calls {
     stop: AtomicUsize,
 }
 
-/// A warm runtime that counts each call that could disturb the process.
 #[derive(Default)]
 struct Warm {
     turn: Arc<Mutex<Option<String>>>,
@@ -840,11 +797,9 @@ fn a_save_is_refused_while_the_chat_is_working_or_checkpointing() {
         assert_eq!(busy(&core, "c"), SaveOutcome::Busy(reason), "{status}");
     }
 
-    // A ready row with an active turn still runs that turn.
     set(&core, "UPDATE sessions SET status='ready',active_turn_id='turn-1' WHERE id='c'");
     assert_eq!(busy(&core, "c"), SaveOutcome::Busy(TURN_BUSY));
 
-    // A warm runtime can run a turn that the row does not show yet.
     set(&core, "UPDATE sessions SET active_turn_id=NULL WHERE id='c'");
     let warm = Warm::default();
     *warm.turn.lock().unwrap() = Some("turn-2".to_owned());
@@ -852,13 +807,11 @@ fn a_save_is_refused_while_the_chat_is_working_or_checkpointing() {
     core.adapters.lock().unwrap().insert("c".to_owned(), Box::new(warm));
     assert_eq!(busy(&core, "c"), SaveOutcome::Busy(TURN_BUSY));
 
-    // Another change to the chat holds its lifecycle claim.
     *turn.lock().unwrap() = None;
     let claim = core.claim_session_lifecycle("c", "session start").unwrap();
     assert_eq!(busy(&core, "c"), SaveOutcome::Busy(LIFECYCLE_BUSY));
     drop(claim);
 
-    // No refusal stored a row or kept the claim, so the idle chat saves.
     assert_eq!(stored(&core, "c"), None);
     assert!(core.input_activity.try_write().is_ok());
     assert_saved(&core, "c");
@@ -878,7 +831,6 @@ fn a_save_that_waits_for_the_database_does_not_hold_the_lifecycle_claim() {
             claimed |= core.lifecycle_claims.lock().unwrap().contains_key("c");
             std::thread::sleep(Duration::from_millis(5));
         }
-        // A cancel of the turn takes the claim while the save waits.
         assert!(!claimed, "the save holds the lifecycle claim while it waits for the database");
         drop(core.claim_session_lifecycle("c", "cancel turn").unwrap());
         drop(db);
@@ -895,18 +847,15 @@ fn a_save_is_refused_with_queued_input_a_waiting_subagent_or_a_pending_worker_re
     assert_eq!(busy(&core, "c"), SaveOutcome::Busy(QUEUED_BUSY));
     set(&core, "DELETE FROM queued_session_input");
 
-    // A native subagent waits for an answer, however long ago it started.
     set(&core, "INSERT INTO sessions(id,harness,label,status,metric_source,kind,parent_session_id,started_at) VALUES('sub','claude','Subagent','waiting','reported','harness_subagent','c','2020-01-01T00:00:00+00:00')");
     assert_eq!(busy(&core, "c"), SaveOutcome::Busy(SUBAGENT_BUSY));
     set(&core, "UPDATE sessions SET status='completed' WHERE id='sub'");
 
-    // A worker finished, but its result did not reach the chat.
     set(&core, "INSERT INTO sessions(id,harness,label,status,metric_source,kind,parent_session_id) VALUES('worker','claude','Worker','completed','reported','direct','c')");
     set(&core, "INSERT INTO worker_runtime(session_id,parent_session_id,lifecycle_state,task_family,compatibility_key,result_status,updated_at) VALUES('worker','c','completed','research','key','pending','now')");
     assert_eq!(busy(&core, "c"), SaveOutcome::Busy(WORKER_BUSY));
     set(&core, "UPDATE worker_runtime SET result_status='reported' WHERE session_id='worker'");
 
-    // The same result can wait in the outbox.
     let payload = json!({"report": {"parent_session_id": "c"}}).to_string();
     core.db
         .lock()
@@ -944,7 +893,6 @@ fn a_save_is_refused_for_a_worker_or_a_child_session() {
             )
             .unwrap();
         }
-        // A worker row has no parent column, but its runtime row names it.
         chat(&db, "worker", "claude", None);
         db.execute("INSERT INTO worker_runtime(session_id,parent_session_id,lifecycle_state,task_family,compatibility_key,result_status,updated_at) VALUES('worker','c','ready','research','key','reported','now')", []).unwrap();
     }
@@ -965,19 +913,15 @@ fn a_save_is_accepted_after_a_failed_launch() {
         let db = core.db.lock().unwrap();
         chat(&db, "c", "claude", None);
         write_checked(&db, "c", 0, &github()).unwrap();
-        // The launch with that choice failed. These are the columns that a
-        // recoverable adapter failure writes.
         db.execute(
             "UPDATE sessions SET status='failed',active_turn_id=NULL,ended_at='2026-11-19T00:00:00+00:00',provider_session_id='provider-1' WHERE id='c'",
             [],
         )
         .unwrap();
-        // The idle release keeps its list, so it does not take a failed chat.
         assert!(!crate::runtime_budget::idle_for_change(&db, "c", &["ready", "idle", "stopped"]));
         assert!(crate::runtime_budget::idle_for_change(&db, "c", SAVE_STATUSES));
     }
 
-    // The person turns the server on again, and the save goes through.
     let outcome = save(&core, "c", 1, &choice(json!({"harness": "claude"}))).unwrap();
     let SaveOutcome::Saved(row) = outcome else { panic!("expected a save, got {outcome:?}") };
     assert_eq!((row.revision, row.servers_off.clone()), (2, Vec::<String>::new()));
@@ -992,7 +936,6 @@ fn a_save_is_accepted_after_a_failed_launch() {
         .unwrap();
     assert_eq!(session, ("failed".to_owned(), Some("provider-1".to_owned())));
 
-    // A save on the old revision still fails.
     assert!(message(save(&core, "c", 1, &github())).contains("changed in another window"));
 }
 
@@ -1020,7 +963,6 @@ fn a_save_does_not_stop_the_process() {
     let outcome = save(&core, "c", 1, &choice(json!({"harness": "claude", "serversOff": ["github", "linear"]}))).unwrap();
     assert!(matches!(&outcome, SaveOutcome::Saved(row) if row.revision == 2), "{outcome:?}");
 
-    // No call reached the process, and the runtime stays warm.
     let counts = (calls.send.load(SeqCst), calls.interrupt.load(SeqCst), calls.stop.load(SeqCst));
     assert_eq!(counts, (0, 0, 0));
     {
@@ -1038,7 +980,6 @@ fn a_save_does_not_stop_the_process() {
         .unwrap();
     assert_eq!(session, ("idle".to_owned(), Some(4242), Some("provider-1".to_owned())));
 
-    // The save wrote no event and no entry, and it left the guard free.
     assert_eq!((count("events"), count("session_entries")), before);
     assert!(core.input_activity.try_write().is_ok());
     assert!(core.claim_session_lifecycle("c", "session start").is_ok());
@@ -1053,7 +994,6 @@ fn an_opencode_choice_that_the_inherited_config_cannot_hold_claims_nothing() {
     let applied = launch_for(&db, "oc-config", &target(Some(r#"{"theme":"system"}"#))).unwrap().unwrap();
     assert_eq!(applied.servers_off, ["github"]);
 
-    // The adapter keeps the config of today, so the launch claims no off server.
     let kept = launch_for(&db, "oc-config", &target(Some("{not json"))).unwrap().unwrap();
     assert!(kept.servers_off.is_empty(), "{kept:?}");
     assert_eq!(kept.effective_hash, all_on_hash("opencode"));
@@ -1062,8 +1002,6 @@ fn an_opencode_choice_that_the_inherited_config_cannot_hold_claims_nothing() {
     assert!(!first.changed() && !first.keeps_the_thread_on_failure());
     assert_eq!(first.event("ses_1"), None, "no event after a first launch");
 
-    // After a launch that applied the choice, the next one that cannot apply
-    // it keeps the fallback of a failed resume, and its event names no server.
     let event = LaunchRecord::read(&db, "oc-config", "opencode", Some(&applied), true).unwrap().event("ses_1").unwrap();
     SessionForest::new(&db).append("oc-config", EntryKind::ToolSelectionChanged, event).unwrap();
     let after = LaunchRecord::read(&db, "oc-config", "opencode", Some(&kept), true).unwrap();
@@ -1081,7 +1019,6 @@ fn an_all_on_choice_has_the_hash_of_no_choice() {
         let launch = ToolLaunch::from_row(&row);
         assert_eq!(launch.effective_hash, all_on_hash(harness), "{harness}");
         assert_eq!(launch.stored_hash, launch.effective_hash, "{harness}");
-        // A launch with the all-on row and a launch with no choice compare equal.
         assert!(!LaunchRecord::read(&db, &id, harness, Some(&launch), true).unwrap().changed(), "{harness}");
         assert!(!LaunchRecord::read(&db, &id, harness, None, true).unwrap().changed(), "{harness}");
     }

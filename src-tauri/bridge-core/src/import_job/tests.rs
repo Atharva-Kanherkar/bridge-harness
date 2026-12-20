@@ -15,8 +15,6 @@ fn session(session: &str, cwd: &str, text: &str) -> String {
     .join("\n")
 }
 
-/// A Claude home with two chats in two projects, a background run, a memory
-/// and an agent.
 fn claude_home(root: &Path) -> Vec<PathBuf> {
     let claude = root.join(".claude");
     write(&claude.join("projects/-work-app/s1.jsonl"), &session("s1", "/work/app", "fix the login"));
@@ -42,7 +40,6 @@ fn new_job() -> wire::ImportJob {
     }
 }
 
-/// Run a job to the end on this thread.
 fn run_job(core: &Arc<BridgeCore>, roots: &[PathBuf]) -> wire::ImportJob {
     let job = new_job();
     save(core, &job, None).unwrap();
@@ -51,7 +48,6 @@ fn run_job(core: &Arc<BridgeCore>, roots: &[PathBuf]) -> wire::ImportJob {
     status(core).unwrap().unwrap()
 }
 
-/// Whether a `StateChanged` was published since `events` subscribed.
 fn changed(events: &mut crate::events::EventReceiver) -> bool {
     let mut seen = false;
     while let Ok(event) = events.try_next() {
@@ -169,7 +165,6 @@ fn a_job_bridge_quit_in_the_middle_of_resumes_from_its_cursor() {
     let roots = claude_home(root.path());
     let scratch = tempfile::tempdir().unwrap();
     let core = core(scratch.path());
-    // Bridge quit after the first batch: the agent was read, the rest was not.
     let work = claude_import::job_work(&roots).unwrap();
     let cursor = claude_import::job_key(&work.artifacts[0]);
     let mut job = new_job();
@@ -219,7 +214,7 @@ fn an_unreadable_chat_is_reported_and_the_rest_import() {
     write(&locked, &session("locked", "/work/app", "secret"));
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
     if fs::read(&locked).is_ok() {
-        return; // Running as root: nothing is unreadable.
+        return;
     }
     let scratch = tempfile::tempdir().unwrap();
     let core = core(scratch.path());
@@ -233,8 +228,6 @@ fn an_unreadable_chat_is_reported_and_the_rest_import() {
     assert_eq!(imported_sessions(&core), 2, "the readable chats still came over");
 }
 
-/// A chat Claude Code deletes or rewrites while the import runs costs that
-/// chat only: the rest of its batch still comes over.
 #[test]
 fn a_file_that_vanishes_mid_import_costs_only_that_file() {
     let root = tempfile::tempdir().unwrap();
@@ -255,8 +248,6 @@ fn a_file_that_vanishes_mid_import_costs_only_that_file() {
     assert!(job.not_carried.iter().any(|item| item.text.starts_with("A chat could not be read")), "{:?}", job.not_carried);
 }
 
-/// Claude Code in Bridge reads its own memory files, so the import leaves
-/// them where they are: nothing lands in Bridge memory.
 #[test]
 fn claude_code_memories_stay_with_claude_code() {
     let root = tempfile::tempdir().unwrap();
@@ -275,10 +266,6 @@ fn claude_code_memories_stay_with_claude_code() {
     assert!(job.not_carried.is_empty() && job.failed == 0, "{job:?}");
 }
 
-/// An item Bridge refuses costs only itself: each family commits in its own
-/// transaction, so the chats in the same batch still come over, and the
-/// summary says why the item did not. (A memory over 4,000 characters is a
-/// refusal that is easy to build; the job itself no longer reads memories.)
 #[test]
 fn one_refused_item_costs_only_itself() {
     let root = tempfile::tempdir().unwrap();
@@ -329,8 +316,6 @@ fn skipped_records_read_as_what_was_lost() {
     assert_eq!(leading_count("an image over 5 MB"), (1, "an image over 5 MB"));
 }
 
-/// The whole job against this Mac's real Claude Code store, into a scratch
-/// database. Prints aggregate numbers only.
 #[test]
 #[ignore = "reads the real ~/.claude; run by hand to measure"]
 fn measure_the_job_on_this_machine() {
@@ -355,8 +340,6 @@ fn measure_the_job_on_this_machine() {
     }
 }
 
-/// One real transcript (`MEASURE_FILE`), hard-linked into a scratch Claude
-/// home and imported alone. Prints aggregate numbers only.
 #[test]
 #[ignore = "reads a real transcript; run by hand to measure"]
 fn measure_one_transcript() {
@@ -403,13 +386,9 @@ mod placement {
         fs::create_dir_all(app.join("src")).unwrap();
         let claude = home.join(".claude");
         let slug = crate::import_placement::claude_slug(&data.join("chats/0a1b"));
-        // A Slack inbox run Bridge made: never read.
         write(&claude.join(format!("projects/{slug}/slack.jsonl")), &session("slack", &data.join("chats/0a1b").to_string_lossy(), "Check my Slack inbox"));
-        // The same, under a project folder Claude Code named differently: caught by its folder.
         write(&claude.join("projects/-renamed/slack2.jsonl"), &session("slack2", &data.join("chats/0c").to_string_lossy(), "Slack unread inbox"));
-        // A /usage probe.
         write(&claude.join("projects/-Users-me--claude-rimo-usage/usage.jsonl"), &probe("usage", "/Users/me/.claude/rimo-usage"));
-        // Real chats: one in the repo, one in a folder that no longer exists.
         write(&claude.join("projects/-app/real.jsonl"), &session("real", &app.join("src").to_string_lossy(), "fix the login form"));
         write(&claude.join("projects/-gone/old.jsonl"), &session("old", "/work/long-gone", "an old chat"));
         let roots = claude_import::config_roots(&home, None, &[]);
@@ -483,9 +462,6 @@ mod placement {
 
         let owners = Arc::strong_count(&core);
         start_import_maintenance(core.clone());
-        // Any maintenance worker owns a core clone. Wait for it to finish
-        // before checking history, so the old tidy thread cannot race the
-        // assertions and make this regression test pass accidentally.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while Arc::strong_count(&core) > owners {
             assert!(std::time::Instant::now() < deadline, "startup maintenance did not settle");
@@ -540,8 +516,6 @@ mod placement {
 
         assert_eq!(purge_imported_runs_once(&core).unwrap(), Some(2));
 
-        // The real chat stays where it was: filing it under a project is
-        // part of an import the person starts, not of this cleanup.
         assert_eq!(imported_ids(&core), vec![("old-real".into(), None)]);
         let projects: i64 = core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM workspaces", [], |row| row.get(0)).unwrap();
         assert_eq!(projects, 0);
@@ -644,9 +618,6 @@ mod codex {
         item(json!({ "type": "AgentMessage", "id": id, "content": [{ "type": "text", "text": text }] }))
     }
 
-    /// A Codex home: a chat with a command, its subagent in its own file, an
-    /// archived chat, a background run in the temp folder, and a copy of
-    /// another tool's chat nobody typed into here.
     pub(super) fn codex_home(root: &Path) -> Vec<PathBuf> {
         let home = root.join(".codex");
         let rollout = |rel: &str, lines: Vec<String>| write(&home.join(rel), &lines.join("\n"));
@@ -785,9 +756,6 @@ mod opencode {
     use super::*;
     use crate::opencode_import::fixture::{replied, said, Fixture};
 
-    /// An OpenCode store: a chat with a command and its subagent, an archived
-    /// chat, a background run in the temp folder, and enough filler sessions
-    /// that the subagent lands in a later batch than its parent.
     pub(super) fn opencode_store(data_home: &Path) -> (Fixture, Vec<PathBuf>) {
         let fixture = Fixture::new(data_home);
         fixture.session("ses_parent", None, "/work/app", Some("Fix the login"), 1_000);
@@ -909,7 +877,6 @@ mod opencode {
     }
 }
 
-/// Accounts added in Settings, each with its own folder.
 mod accounts {
     use super::*;
     use crate::opencode_import::fixture::{replied, said, Fixture};
@@ -921,7 +888,6 @@ mod accounts {
         crate::agent_config::save_harness(&db, config).unwrap();
     }
 
-    /// The homes a job on a machine whose home folder is `home` reads.
     fn roots(core: &BridgeCore, home: &Path, source: Source) -> Vec<PathBuf> {
         let host = HostHomes { home: home.to_path_buf(), claude_config_dir: None, codex_home: None, xdg_data_home: None };
         let homes = crate::import_continue::sign_in_homes_with(&core.db.lock().unwrap(), &host).unwrap();
@@ -1050,8 +1016,6 @@ mod accounts {
     }
 }
 
-/// OpenCode's job against this Mac's real store, into a scratch database.
-/// Prints aggregate numbers only.
 #[test]
 #[ignore = "reads the real OpenCode store; run by hand to measure"]
 fn measure_the_opencode_job_on_this_machine() {
@@ -1088,9 +1052,6 @@ mod conductor {
     use crate::conductor_import::fixture::{Fixture, Row};
     use crate::import_worktrees::tests::{git, repo, worktree};
 
-    /// A home where Conductor holds, for one repo: an active workspace with a
-    /// chat imported from Claude Code, one archived in Conductor, one on a
-    /// detached HEAD, one whose folder is gone, and a stray folder.
     fn home(root: &Path) -> (PathBuf, PathBuf) {
         let home = root.canonicalize().unwrap();
         let main = repo(&home.join("code"), "app");
@@ -1200,9 +1161,7 @@ mod t3code {
     use crate::import_worktrees::tests::{repo, worktree};
     use crate::t3code_import::fixture::{Fixture, ThreadRow};
 
-    /// A Claude Code session whose transcript is still there.
     const KEPT: &str = "11111111-1111-4111-8111-111111111111";
-    /// One Claude Code deleted (it keeps 30 days by default).
     const GONE: &str = "22222222-2222-4222-8222-222222222222";
     const CODEX: &str = "01a1f9f8-cbdc-7a20-a62a-3e214132a143";
 
@@ -1214,14 +1173,10 @@ mod t3code {
         main: PathBuf,
     }
 
-    /// A home where T3 Code ran, for one repo: a Claude thread in a worktree
-    /// whose transcript is still there, an archived and pinned Claude
-    /// thread whose transcript is gone, a Codex thread, and a deleted one.
     fn home(root: &Path) -> Home {
         home_at(root, crate::t3code_import::store::MIGRATIONS.newest_checked)
     }
 
-    /// The same home on T3 Code's schema at `version` (a real fixture).
     fn home_at(root: &Path, version: i64) -> Home {
         let home = root.canonicalize().unwrap();
         let main = repo(&home.join("code"), "shop");
@@ -1230,7 +1185,6 @@ mod t3code {
         let codex_home = home.join(".codex");
         write(
             &codex_home.join(format!("sessions/2026/11/20/rollout-2026-11-20T17-19-54-{CODEX}.jsonl")),
-            // Not the test's temp folder: Codex's import leaves chats run there out as background runs.
             &[meta(CODEX, "/work/shop", None), said("u1", "round prices"), replied("a1", "Rounded.")].join("\n"),
         );
         let fixture = Fixture::in_base(&home.join(".t3"), version);
@@ -1271,7 +1225,6 @@ mod t3code {
         status(core).unwrap().unwrap()
     }
 
-    /// Every imported chat: title, harness, archived, workspace path, native key, entries.
     fn chats(core: &BridgeCore) -> Vec<(String, String, bool, Option<String>, Option<String>, i64)> {
         let db = core.db.lock().unwrap();
         let mut statement = db
@@ -1305,7 +1258,6 @@ mod t3code {
             chats(&core),
             vec![
                 ("Add a discount helper".into(), "claude".into(), false, Some(tree.clone()), Some(format!("claude:{KEPT}")), 2),
-                // It ran in the project's folder: filed under that project.
                 ("Casual conversation".into(), "claude".into(), true, Some(home.main.to_string_lossy().into_owned()), Some(format!("claude:{GONE}")), 2),
                 ("Round prices".into(), "codex".into(), false, None, Some(format!("codex:{CODEX}")), 2),
             ]
@@ -1324,7 +1276,6 @@ mod t3code {
         let root = tempfile::tempdir().unwrap();
         let home = home(root.path());
 
-        // Claude Code first: T3 Code's import finds the chat and gives it T3 Code's title.
         let scratch = tempfile::tempdir().unwrap();
         let core = core(scratch.path());
         let claude = run_job(&core, &home.claude);
@@ -1334,7 +1285,6 @@ mod t3code {
         let titles: Vec<String> = chats(&core).into_iter().map(|chat| chat.0).collect();
         assert_eq!(titles, vec!["Add a discount helper", "Casual conversation", "Round prices"]);
 
-        // T3 Code first: a Claude Code import after it brings nothing twice.
         let scratch = tempfile::tempdir().unwrap();
         let core = super::core(scratch.path());
         let job = run_t3(&core, &home);
@@ -1368,7 +1318,6 @@ mod t3code {
         write(&claude.join("projects/-work-shop/wanted.txt"), "{}");
         write(&claude.join("projects/-private-var-folders-xy-T-probe/wanted2.jsonl"), "{}");
         write(&claude.join("projects/-work-api/wanted2.jsonl"), "{}");
-        // A file where a project folder would be, and a folder named like a transcript.
         write(&claude.join("projects/wanted.jsonl"), "{}");
         fs::create_dir_all(claude.join("projects/-work-x/wanted.jsonl")).unwrap();
         let roots = vec![claude.clone()];
@@ -1409,14 +1358,9 @@ mod t3code {
         let transcript = |slug: &str, id: &str, cwd: &str| write(&claude.join(format!("projects/{slug}/{id}.jsonl")), &session(id, cwd, "hi"));
         transcript("-work-shop", "in-shop", "/work/shop");
         transcript("-work-shop-src", "in-src", "/work/shop/src");
-        // Named like a folder under the place but run elsewhere: peeked, left out.
         transcript("-work-shop-v2", "sibling", "/work/shop-v2");
-        // Outside every place: never opened, whatever it says.
         transcript("-work-api", "elsewhere", "/work/shop");
-        // Not a transcript, though it reads like one.
         write(&claude.join("projects/-work-shop/notes.txt"), &session("notes", "/work/shop", "hi"));
-        // Claude Code shortens a long folder's name: read anyway. One no
-        // longer than 180 characters is read only when named after a place.
         transcript(&format!("-{}", "x".repeat(190)), "long", "/work/shop/deep");
         transcript(&format!("-{}", "y".repeat(179)), "short", "/work/shop/deep");
         let wanted = |cwd: &str| Path::new(cwd).starts_with("/work/shop");
@@ -1511,17 +1455,12 @@ mod t3code {
         assert!(texts.contains(&("pull request links on threads", 1)), "{texts:?}");
     }
 
-    /// The threads as they come over: title, harness, archived, native key.
     fn summary(core: &BridgeCore) -> Vec<(String, String, bool, Option<String>)> {
         chats(core).into_iter().map(|(title, harness, archived, _, native, _)| (title, harness, archived, native)).collect()
     }
 
     #[test]
     fn every_t3_version_bridge_reads_imports_the_same_threads_and_a_newer_one_too() {
-        // T3 Code 119 stopped every import while Bridge knew 102.
-        // The versions people run: an old v1 file (43), the last v1 head
-        // (54), the v2 cutover (55), the old head (102), the newest checked,
-        // and releases Bridge has not seen.
         let newest = crate::t3code_import::store::MIGRATIONS.newest_checked;
         let mut expected = None;
         for (version, future) in [(43, None), (54, None), (55, None), (102, None), (newest, None), (newest, Some(newest + 1)), (newest, Some(newest + 40))] {
@@ -1541,7 +1480,6 @@ mod t3code {
             assert!(job.errors.is_empty(), "{version} {future:?}: {:?}", job.errors);
             let got = summary(&core);
             assert_eq!(got.len(), 3, "{version}: {got:?}");
-            // Archiving arrived in 17; from 55 the copy is the v2 one. Same chats either way.
             match &expected {
                 None => expected = Some(got),
                 Some(first) => assert_eq!(&got, first, "{version} {future:?}"),
@@ -1576,9 +1514,7 @@ mod orca {
     use crate::orca_import::fixture::{message, worktree_id, ChatRow, Fixture, Handle};
 
     const REPO: &str = "6e1ad727-cfd9-4417-b1dc-bdcb536e895f";
-    /// The Claude Code session a terminal worker ran, captured by Orca.
     const WORKER: &str = "33333333-3333-4333-8333-333333333333";
-    /// A Claude Code chat Orca launched with its own account folder.
     const ACCOUNT: &str = "66666666-6666-4666-8666-666666666666";
 
     struct Home {
@@ -1592,21 +1528,12 @@ mod orca {
         _opencode: crate::opencode_import::fixture::Fixture,
     }
 
-    /// A home where Orca ran, for one repository with two worktrees:
-    /// - an OpenCode chat whose session is in OpenCode's store, renamed in Orca;
-    /// - a coordinator OpenCode chat whose session is gone (Orca's copy), that
-    ///   led a run with a Claude Code terminal worker whose transcript is there;
-    /// - a Claude Code chat that never started, one with Pi, and one on
-    ///   another machine;
-    /// - a Claude Code chat launched with its own account folder, whose
-    ///   transcript is only there.
     fn home(root: &Path) -> Home {
         let home = root.canonicalize().unwrap();
         let main = repo(&home.join("code"), "shop");
         let login = worktree(&main, &home.join("orca/workspaces/shop/feat-login"), "feat-login");
         let contrib = worktree(&main, &home.join("orca/workspaces/shop/contrib"), "contrib");
         let store = crate::opencode_import::fixture::Fixture::new(&home.join(".local/share"));
-        // Not the test's temp folder: OpenCode's import leaves chats run there out as background runs.
         store.session("ses_a", None, "/work/shop", Some("Repo overview from README.md"), 1_000);
         store.row("ses_a", 1, "user", &crate::opencode_import::fixture::said("what is this repo?"));
         store.row("ses_a", 2, "assistant", &crate::opencode_import::fixture::replied("A shop."));
@@ -1684,7 +1611,6 @@ mod orca {
         status(core).unwrap().unwrap()
     }
 
-    /// Every imported chat: title, harness, workspace path, native key, parent's title.
     fn chats(core: &BridgeCore) -> Vec<(String, String, Option<String>, Option<String>, Option<String>)> {
         let db = core.db.lock().unwrap();
         let mut statement = db
@@ -1712,21 +1638,16 @@ mod orca {
         let job = run_orca(&core, &home);
 
         assert_eq!(job.status, "done", "{job:?}");
-        // Three read natively and two of Orca's copies: five, not six.
         assert_eq!((job.total, job.imported, job.failed, job.workspaces), (5, 5, 0, 2), "{job:?}");
         let path = |path: &Path| Some(path.to_string_lossy().into_owned());
         let lead = "Orca LICENSE Orchestration".to_owned();
         assert_eq!(
             chats(&core),
             vec![
-                // Read from the account folder Orca launched it with, given Orca's title.
                 ("Fix the flaky test".into(), "claude".into(), path(&home.contrib), Some(format!("claude:{ACCOUNT}")), None),
-                // Orca's copy, in the main checkout: filed under its project.
                 (lead.clone(), "opencode".into(), path(&home.main), Some("opencode:ses_gone".into()), None),
                 ("Say hi".into(), "claude".into(), path(&home.contrib), None, None),
-                // Read by OpenCode's own reader, with Orca's title.
                 ("What is shop?".into(), "opencode".into(), None, Some("opencode:ses_a".into()), None),
-                // The terminal worker's own transcript, under the chat that led it, in its worktree.
                 ("write CONTRIBUTING.md".into(), "claude".into(), path(&home.contrib), Some(format!("claude:{WORKER}")), Some(lead)),
             ]
         );
@@ -1877,9 +1798,7 @@ mod orca {
         assert_eq!(Source::Orca.key(&artifact), "/d/agent-session-domain.db#c");
     }
 
-    /// A Claude Code session run in a terminal in an imported repository.
     const TERMINAL: &str = "77777777-7777-4777-8777-777777777777";
-    /// One run in a folder Orca never had.
     const OUTSIDE: &str = "88888888-8888-4888-8888-888888888888";
 
     struct SidebarHome {
@@ -1889,12 +1808,6 @@ mod orca {
         claude: Vec<PathBuf>,
     }
 
-    /// `sidebar.json`'s Orca on real repositories: groups Work > Web,
-    /// Work > Services, Personal and Bots; web-app with three worktrees, api,
-    /// blog, cli and docs; a gone repository and one over SSH; a plain folder
-    /// and a bot folder under `~/.orca/bots`; a worktree of a repository Orca
-    /// no longer lists, still with a chat. Claude Code ran in a terminal in
-    /// api, and somewhere Orca never was.
     fn sidebar_home() -> SidebarHome {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().canonicalize().unwrap();
@@ -1945,8 +1858,6 @@ mod orca {
         status(core).unwrap().unwrap()
     }
 
-    /// Bridge's project layout as indented lines: groups (folded, colour),
-    /// projects with their checkouts' titles, folders.
     fn layout_tree(core: &BridgeCore) -> Vec<String> {
         fn walk(db: &Connection, group: Option<&str>, depth: usize, out: &mut Vec<String>) {
             let pad = "  ".repeat(depth);
@@ -1996,7 +1907,6 @@ mod orca {
         out
     }
 
-    /// Every imported chat: title, archived, workspace path.
     fn filed(core: &BridgeCore) -> Vec<(String, bool, Option<String>)> {
         let db = core.db.lock().unwrap();
         let mut statement = db
@@ -2023,7 +1933,6 @@ mod orca {
         let job = run_sidebar(&core, &home);
 
         assert_eq!(job.status, "done", "{job:?}");
-        // Three of Orca's copies and the terminal session; not the one run elsewhere.
         assert_eq!((job.total, job.imported, job.failed), (4, 4, 0), "{job:?}");
         let projects: i64 = core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0)).unwrap();
         assert_eq!(detected, orca_import::Counts { chats: 4, projects: 5, workspaces: 5 });
@@ -2038,7 +1947,6 @@ mod orca {
             "  Web",
             "    folder Notes",
             "    project web-app",
-            // The main checkout first, then Orca's order: newest first.
             "      web-app",
             "      search",
             "      billing",
@@ -2058,10 +1966,8 @@ mod orca {
             filed(&core),
             vec![
                 ("Daily digest".into(), false, path(home.home.join(".orca/bots/helper"))),
-                // Its repository is no longer in Orca: archived, and no project made for it.
                 ("Fix the build".into(), true, None),
                 ("Search box".into(), false, path(home.home.join("orca/workspaces/web-app/search"))),
-                // A terminal session in a subfolder of api: under its main checkout.
                 ("add a health check endpoint".into(), false, path(code.join("api"))),
             ]
         );
@@ -2085,7 +1991,6 @@ mod orca {
         }
         assert!(home.home.join("Code/web-app/README.md").is_file() && !home.home.join("Code/old-site").exists(), "nothing on disk is made or moved");
 
-        // Again: nothing new, nothing moved, no one told.
         let mut events = core.events.subscribe();
         let again = run_sidebar(&core, &home);
         assert_eq!((again.imported, again.already_in_bridge, again.workspaces, again.failed), (0, 4, 0, 0), "{again:?}");
@@ -2098,8 +2003,6 @@ mod orca {
         }
         assert!(!layout_events && !state_events, "a run that changed nothing tells no one it did");
 
-        // A group and a project deleted in Bridge stay deleted; what the group
-        // held takes its place.
         {
             let db = core.db.lock().unwrap();
             let services: String = db.query_row("SELECT id FROM project_groups WHERE name='Services'", [], |row| row.get(0)).unwrap();
@@ -2115,13 +2018,11 @@ mod orca {
         assert!(texts.contains(&("groups, projects and folders you deleted in Bridge", 2)), "{texts:?}");
     }
 
-    /// A Claude Code session run in a terminal in `folder`.
     fn terminal_in(home: &SidebarHome, session: &str, folder: &Path) {
         let project = home.home.join(".claude/projects").join(crate::import_placement::claude_slug(folder));
         write(&project.join(format!("{session}.jsonl")), &crate::orca_import::fixture::terminal_session(session, folder));
     }
 
-    /// Orca made one more worktree of `repo` since.
     fn new_worktree(home: &SidebarHome, repo: (&str, &Path), name: &str) -> PathBuf {
         let path = worktree(repo.1, &home.home.join("orca/workspaces").join(repo.1.file_name().unwrap()).join(name), name);
         let fixture = Fixture { base: home.orca.clone(), chats: Connection::open_in_memory().unwrap(), runs: Connection::open_in_memory().unwrap() };
@@ -2147,7 +2048,6 @@ mod orca {
         let core = core(scratch.path());
         let (api, cli, notes) = (home.home.join("Code/api"), home.home.join("Code/cli"), home.home.join("Notes"));
         let opening = |path: &Path, title: &str| crate::import_worktrees::Opening { path: path.to_path_buf(), title: title.into() };
-        // Already in Bridge: api and Notes in a group of their own, cli loose.
         crate::import_worktrees::open_folders(&core.db, &[opening(&api, "api"), opening(&notes, "My notes"), opening(&cli, "cli")]).unwrap();
         {
             let db = core.db.lock().unwrap();
@@ -2163,7 +2063,6 @@ mod orca {
             "Personal",
             "  project blog",
             "    blog",
-            // Only at the top level, not in a group: Orca's place.
             "project cli",
             "  cli",
             "Work",
@@ -2173,7 +2072,6 @@ mod orca {
             "      search",
             "      billing",
             "      Login page",
-            // No Services: all it had is in Mine, under the person's names.
             "Bots",
             "  folder Helper bot",
             "project docs",
@@ -2191,7 +2089,6 @@ mod orca {
             let kept = job.not_carried.iter().find(|item| item.text.contains("a group of your own")).map(|item| item.count);
             assert_eq!(kept, Some(2), "{run}: {:?}", job.not_carried);
         }
-        // Its chats still come to it.
         assert!(filed(&core).iter().any(|(title, _, path)| title == "add a health check endpoint" && path.as_deref() == Some(&*api.to_string_lossy())), "{:?}", filed(&core));
     }
 
@@ -2216,7 +2113,6 @@ mod orca {
         let texts: Vec<&str> = job.not_carried.iter().map(|item| item.text.as_str()).collect();
         assert!(!texts.iter().any(|text| text.contains("you deleted in Bridge") || text.contains("archived in Bridge")), "{texts:?}");
 
-        // With its last checkout archived the repository is put away.
         for name in ["deploy", "search", "billing", "login"] {
             archive_checkout(&core, &home.home.join("orca/workspaces/web-app").join(name));
         }
@@ -2234,7 +2130,6 @@ mod orca {
         let core = core(scratch.path());
         let database = home.orca.join("profiles/local-default").join(orca_import::store::PROFILE_DB);
         let aside = home.home.join("aside.db");
-        // The fixture's own connection is closed: the whole database is one file.
         fs::rename(&database, &aside).unwrap();
 
         let job = run_sidebar(&core, &home);
@@ -2250,7 +2145,6 @@ mod orca {
         assert!(texts.iter().any(|text| text.contains("open Orca once")), "{texts:?}");
         assert!(!texts.iter().any(|text| text.contains("no longer in Orca")), "{texts:?}");
 
-        // Orca updated it, and the person imported again as they were told to.
         fs::rename(&aside, &database).unwrap();
         let again = run_sidebar(&core, &home);
 
@@ -2271,12 +2165,8 @@ mod superset {
     use crate::import_worktrees::tests::{repo, worktree};
     use crate::superset_import::fixture::{agent, user, ChatRow, Fixture, WorkspaceRow, CANARY};
 
-    /// A Claude Code session a terminal ran, whose transcript is there.
     const KEPT: &str = "33333333-3333-4333-8333-333333333333";
-    /// One whose transcript Claude Code deleted.
     const GONE: &str = "44444444-4444-4444-8444-444444444444";
-    /// A Claude Code terminal session whose transcript is in another Claude
-    /// Code folder, which only its `transcript_path` names.
     const ELSEWHERE: &str = "77777777-7777-4777-8777-777777777777";
 
     struct Home {
@@ -2288,22 +2178,12 @@ mod superset {
         _opencode: crate::opencode_import::fixture::Fixture,
     }
 
-    /// A home where Superset ran, for one repository:
-    /// - a worktree workspace with an OpenCode chat whose session OpenCode
-    ///   still has, a Claude Code chat whose session is gone (Superset's
-    ///   copy), and a Claude Code terminal session whose transcript is there;
-    /// - an archived workspace with a chat;
-    /// - a terminal session whose transcript is gone, one that never
-    ///   reported its session, and one with an agent Bridge does not run;
-    /// - a chat with Pi, and a chat and a terminal in a deleted project;
-    /// - an agent configuration with an API key.
     fn home(root: &Path) -> Home {
         let home = root.canonicalize().unwrap();
         let main = repo(&home.join("code"), "shop");
         let paradev = home.join(".paradev");
         let login = worktree(&main, &paradev.join("worktrees/shop/feat-login"), "feat-login");
         let store = crate::opencode_import::fixture::Fixture::new(&home.join(".local/share"));
-        // Not the test's temp folder: OpenCode's import leaves chats run there out as background runs.
         store.session("ses_a", None, "/work/shop", Some("Repo overview from README.md"), 1_000);
         store.row("ses_a", 1, "user", &crate::opencode_import::fixture::said("what is this repo?"));
         store.row("ses_a", 2, "assistant", &crate::opencode_import::fixture::replied("A shop."));
@@ -2358,7 +2238,6 @@ mod superset {
         status(core).unwrap().unwrap()
     }
 
-    /// Every imported chat: title, harness, archived, workspace path, native key.
     fn chats(core: &BridgeCore) -> Vec<(String, String, bool, Option<String>, Option<String>)> {
         let db = core.db.lock().unwrap();
         let mut statement = db
@@ -2391,7 +2270,6 @@ mod superset {
         let job = run_superset(&core, &home);
 
         assert_eq!(job.status, "done", "{job:?}");
-        // Three read natively, two of Superset's copies and the configuration.
         assert_eq!((job.total, job.imported, job.failed, job.workspaces), (6, 6, 0, 1), "{job:?}");
         let tree = Some(home.login.to_string_lossy().into_owned());
         assert_eq!(
@@ -2400,7 +2278,6 @@ mod superset {
                 ("An old spike".into(), "claude".into(), true, None, None),
                 ("Repo overview from README.md".into(), "opencode".into(), false, None, Some("opencode:ses_a".into())),
                 ("Say hi".into(), "claude".into(), false, tree.clone(), Some(format!("claude:{GONE}"))),
-                // Read from the folder its transcript path names.
                 ("tidy the imports".into(), "claude".into(), false, tree.clone(), Some(format!("claude:{ELSEWHERE}"))),
                 ("write CONTRIBUTING.md".into(), "claude".into(), false, tree, Some(format!("claude:{KEPT}"))),
             ]
@@ -2559,9 +2436,6 @@ mod superset {
     }
 }
 
-/// The T3 Code job against this Mac's real T3 Code store (`$T3CODE_HOME`,
-/// else `~/.t3`) and its real Claude Code, Codex and OpenCode folders, into a
-/// scratch database. Prints aggregate numbers only.
 #[test]
 #[ignore = "reads the real ~/.t3; run by hand to measure"]
 fn measure_the_t3code_job_on_this_machine() {
@@ -2596,10 +2470,6 @@ fn measure_the_t3code_job_on_this_machine() {
     }
 }
 
-/// For the import fidelity eval (`T3_EVAL_OUT=<file>`): the T3 Code job
-/// against this Mac's T3 Code store (`$T3CODE_HOME`, else `~/.t3`) into a
-/// scratch database, then every imported chat's title, project, source and
-/// user and assistant texts, as JSON.
 #[test]
 #[ignore = "reads the real T3 Code store; run by hand for the eval"]
 fn dump_the_t3code_import_for_the_eval() {
@@ -2660,8 +2530,6 @@ fn dump_the_t3code_import_for_the_eval() {
     println!("EVAL wrote {} chats to {out}", chats.len());
 }
 
-/// The Codex job against this Mac's real Codex home, into a scratch
-/// database. Prints aggregate numbers only.
 #[test]
 #[ignore = "reads the real ~/.codex; run by hand to measure"]
 fn measure_the_codex_job_on_this_machine() {
@@ -2688,8 +2556,6 @@ fn measure_the_codex_job_on_this_machine() {
     println!("MEASURE tool_rows={tools} child_chats={children}");
 }
 
-/// What the removed Review step cost: Claude Code discovery over this Mac's
-/// real store, as Review ran it. Prints aggregate numbers only.
 #[test]
 #[ignore = "reads the real ~/.claude; run by hand to measure"]
 fn measure_claude_discovery_on_this_machine() {
@@ -2707,8 +2573,6 @@ fn measure_claude_discovery_on_this_machine() {
     println!("MEASURE discover_secs={:.1} artifacts={} json_mb={:.1}", started.elapsed().as_secs_f64(), discovery.artifacts.len(), bytes as f64 / 1e6);
 }
 
-/// Each tool's section shows its own last import: a Codex import after a
-/// Claude Code one does not hide the Claude Code result.
 #[test]
 fn the_latest_import_of_each_tool_is_kept() {
     let scratch = tempfile::tempdir().unwrap();
@@ -2729,8 +2593,6 @@ fn the_latest_import_of_each_tool_is_kept() {
     assert_eq!(ids, vec![(claude_import::PROVIDER, second.job_id.as_str()), (crate::codex_import::PROVIDER, codex.job_id.as_str())]);
 }
 
-/// Conductor at scale: 50 repos with 40 real worktrees each and a database
-/// from the real schema, adopted through the job. Prints time only.
 #[test]
 #[ignore = "builds 2,000 real worktrees; run by hand to measure"]
 fn measure_conductor_at_scale() {
@@ -2769,9 +2631,6 @@ fn measure_conductor_at_scale() {
     assert_eq!((job.imported, job.left_out), (1800, 200));
 }
 
-/// The Orca job against an Orca data folder (`$ORCA_USER_DATA_PATH`, else
-/// this Mac's) and the agents' folders under `$HOME`, into a scratch
-/// database. Writes each Orca chat's Bridge chat for the fidelity eval.
 #[test]
 #[ignore = "reads a real Orca data folder; run by hand for scripts/e2e/import-orca-fidelity.mjs"]
 fn dump_the_orca_import_for_the_eval() {
@@ -2829,10 +2688,6 @@ fn dump_the_orca_import_for_the_eval() {
     println!("EVAL wrote {} chats to {out}", chats.len());
 }
 
-/// The Superset job against a Superset app home (`$SUPERSET_HOME_DIR`, else
-/// this Mac's) and the agents' folders under `$HOME`, into a scratch
-/// database. Writes each chat's and terminal session's Bridge chat for the
-/// fidelity eval.
 #[test]
 #[ignore = "reads a real Superset app home; run by hand for scripts/e2e/import-superset-fidelity.mjs"]
 fn dump_the_superset_import_for_the_eval() {

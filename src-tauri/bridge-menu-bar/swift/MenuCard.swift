@@ -1,6 +1,5 @@
 import SwiftUI
 
-// Bridge's app type scale, in the system font the rest of the menu uses.
 enum MenuType {
     static let headline = Font.system(size: 24, weight: .semibold)
     static let name = Font.system(size: 13, weight: .semibold)
@@ -10,8 +9,6 @@ enum MenuType {
     static let gutter: CGFloat = 16
 }
 
-// The card's data comes only from Bridge snapshots; no auth or collection
-// lives here. One order everywhere: what it cost, then each provider's limits.
 struct MenuCard: View {
     @ObservedObject var state: MenuState
     var body: some View {
@@ -44,8 +41,6 @@ struct MenuCard: View {
         .frame(width: 350, alignment: .leading)
     }
 
-    // Unread chats sit beside the name and open Bridge, where they are listed.
-    // Same height with or without them, so a snapshot never moves an open menu.
     private func header(_ presentation: Presentation) -> some View {
         HStack(spacing: 8) {
             Image(nsImage: MenuController.menuBridgeIcon()).renderingMode(.template).accessibilityHidden(true)
@@ -79,8 +74,6 @@ struct MenuCard: View {
         }
     }
 
-    // One provider: its cost and daily bars, its limits, then anything billed
-    // to the account and the extra accounts signed in beside it.
     @ViewBuilder private func provider(_ usage: UsageOverview, presentation: Presentation) -> some View {
         let settings = presentation.settings
         let metric = Binding(
@@ -162,9 +155,6 @@ struct MenuCard: View {
     }
 }
 
-/// Each extra account under its provider: its name, the signed-in address,
-/// and its own quota bars. Accounts have limits only; history stays with the
-/// user's own login.
 @ViewBuilder func accountSections(_ accounts: [UsageOverview], presentation: Presentation, compact: Bool) -> some View {
     ForEach(accounts, id: \.title) { account in
         Divider()
@@ -180,7 +170,6 @@ extension UsageOverview {
     var planLabel: String? { plan.map { $0.replacingOccurrences(of: "_", with: " ").capitalized } }
 }
 
-/// A provider's mark, its name and one quiet fact beside it.
 struct ProviderTitle: View {
     let provider: String
     let title: String
@@ -233,8 +222,6 @@ struct ProviderQuotaSection: View {
         }
     }
 
-    // The overview says when limits were read only once that is old news; a
-    // provider's own page always says it, and where the numbers came from.
     private func footnote(now: Date) -> String? {
         guard let observed = usage.observedAt else { return nil }
         let updated = "Updated \(relativeTime(observed, now: now))"
@@ -243,7 +230,6 @@ struct ProviderQuotaSection: View {
     }
 }
 
-/// One limit on one line: what it is, when it resets, how much is gone.
 struct QuotaRow: View {
     let window: QuotaWindow
     let usage: UsageOverview

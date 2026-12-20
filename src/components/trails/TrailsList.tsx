@@ -115,8 +115,6 @@ export function TrailsList({ trails, loading, error, workspaces, defaultWorkspac
   const titleOf = (id?: string | null) => workspaces.find(workspace => workspace.id === id)?.title;
   const sections = trails ? groupTrails(trails) : [];
   const archived = trails?.filter(trail => trail.archivedAt) ?? [];
-  // One count across the sections, so the rows cascade top to bottom: each
-  // section starts where the one above it ended.
   const sectionOrder: number[] = [];
   let order = 0;
   for (const section of sections) {

@@ -167,14 +167,12 @@ describe("DevCaptureInbox", () => {
     expect(document.body.textContent).toContain("Earlier triage chat");
     expect(findButtonByText(/Resume running chat/i)).toBeTruthy();
 
-    // Clicking a specific linked chat opens that exact chat and closes the panel.
     act(() => {
       findButtonByText("Earlier triage chat").click();
     });
     expect(onOpenSession).toHaveBeenCalledWith("s-prev");
     expect(onOpenChange).toHaveBeenCalledWith(false);
 
-    // Linking & opening the unlinked running chat associates it with this bug and opens it.
     await act(async () => {
       findButtonByText(/Link & open/i).click();
     });

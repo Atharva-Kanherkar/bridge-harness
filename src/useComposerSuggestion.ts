@@ -12,7 +12,6 @@ export function useComposerSuggestion(text: string, settings: SuggestionSettings
   const generation = useRef(0);
   const [queue] = useState(createSuggestionQueue);
   const enabled = !!settings?.settings.enabled && !!scope && !blocked;
-  // Depend on stable identity, never the refreshed Session object.
   useEffect(() => scheduleSuggestion({
     text, enabled, request: bridgeApi.suggestCompletion, onResult: setResult,
     generation, queue,

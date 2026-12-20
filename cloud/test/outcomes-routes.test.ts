@@ -1,6 +1,3 @@
-// Outcomes (Team Dashboard 17) through the Worker: who reads them, what a team admin is scoped to, the Activity
-// gate, and the figures on a seeded organization (10 linked pull requests, 7 merged).
-
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -30,7 +27,6 @@ afterEach(() => {
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
 const dayAgo = (days: number) => new Date(Date.now() - days * DAY_MS).toISOString().slice(0, 10);
-/** Noon UTC `days` ago, plus `hours`. */
 const at = (days: number, hours = 0) => new Date(Date.parse(`${dayAgo(days)}T12:00:00.000Z`) + hours * HOUR_MS).toISOString();
 const as = (who: Person) => ({ token: who.token, device: who.device });
 const storeOf = (orgId: string) => env.ORG_TELEMETRY.get(env.ORG_TELEMETRY.idFromName(orgId));
@@ -89,7 +85,6 @@ interface Link {
   findings?: number;
 }
 
-/** A session that started at `startedAt`, with one api_key turn and one subscription turn priced as given. */
 async function session(org: Org, personId: string, sessionId: string, startedAt: string, billed: number | null, apiEquivalent: number | null) {
   await runInDurableObject(storeOf(org.id), (_store: OrgTelemetry, state) => {
     const sql = state.storage.sql;
@@ -138,7 +133,6 @@ async function linked(org: Org, links: Link[]) {
   });
 }
 
-/** Ten pull requests Tess linked in team A, the first seven merged a day after their session started. */
 async function tenLinked(org: Org, tess: Person) {
   const links: Link[] = [];
   for (let n = 1; n <= 10; n += 1) {
@@ -156,7 +150,6 @@ describe("outcomes", () => {
     const answer = await read(org, org.owner);
     expect(answer.status, JSON.stringify(answer.body)).toBe(200);
     expect(answer.body.state).toBe("ready");
-    // Sessions 1..7 hold 28,000 billed and 280,000 API-equivalent; each over 7 merged.
     expect(answer.body.totals).toEqual({
       prs: 10,
       merged: 7,
@@ -230,9 +223,7 @@ describe("outcomes", () => {
       { person: tess.sub, team: org.teamA, session: "s_late", number: 3, at: at(5, 1) },
     ]);
     const { body } = await read(org, org.owner);
-    // PR 1 merged 48 hours after s_early started, though s_late is the one that saw the merge.
     expect(body.totals.median_hours_to_merge).toBe(48);
-    // PR 1's latest count is 3, PR 2's is 1; PR 3 was never reviewed.
     expect(body.totals).toMatchObject({ reviewed: 2, findings_per_reviewed: 2 });
   });
 

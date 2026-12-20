@@ -43,7 +43,6 @@ describe("the arithmetic of a tool choice", () => {
     expect(leavesOut(claude)).toBe(true);
     expect(allOn(claude)).toEqual({ harness: "claude", account: "home", serversOff: [], codexAppsOff: false, claudeSkills: null, codexSkillsOff: [] });
     expect(leavesOut(allOn(claude))).toBe(false);
-    // A list that names each skill still leaves out a skill that comes later.
     expect(leavesOut(baseChoice({ harness: "claude", claudeSkills: { only: [] } }, "claude", null))).toBe(true);
     expect(leavesOut(baseChoice({ harness: "codex", codexAppsOff: true }, "codex", null))).toBe(true);
     expect(leavesOut(baseChoice({ harness: "codex", codexSkillsOff: ["pdf"] }, "codex", null))).toBe(true);
@@ -52,7 +51,6 @@ describe("the arithmetic of a tool choice", () => {
 
   it("does not compare a harness with a name on either side", () => {
     const branches = (source: string) => /harness\s*[!=]==\s*["']|["']\s*[!=]==\s*[\w.?]*harness\b/.test(source);
-    // The check finds a comparison in both operand orders.
     expect(branches('if (base.harness === "claude") return base;')).toBe(true);
     expect(branches('if ("claude" === base.harness) return base;')).toBe(true);
     expect(branches("if (choice.harness !== 'codex') return base;")).toBe(true);

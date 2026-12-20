@@ -1,5 +1,3 @@
-// React's view of the registry, a connection and the log.
-
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { LogEntry } from '../diagnostics/connection-log'
@@ -36,7 +34,6 @@ export function useConnectionLog(): readonly LogEntry[] {
   )
 }
 
-/** The Mac's health, while it is connected. */
 export function useHostHealth(host: HostEntry | undefined, online: boolean) {
   return useQuery({
     queryKey: hostKeys.health(host?.hostId ?? 'none'),
@@ -50,7 +47,6 @@ export function useHostHealth(host: HostEntry | undefined, online: boolean) {
   })
 }
 
-/** The time, ticking every `intervalMs` while `active`. */
 export function useNow(active: boolean, intervalMs = 1000): number {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {

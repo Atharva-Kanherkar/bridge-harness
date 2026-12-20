@@ -16,19 +16,14 @@ describe("HarnessMark", () => {
     for (const [index, harness] of harnesses.entries()) {
       expect(drawn[index]).toContain(`data-harness="${harness}"`);
     }
-    // Distinct figures, so no two harnesses read as the same agent.
     expect(new Set(drawn.map(html => html.replace(/data-harness="[^"]*"/, "")))).toHaveLength(harnesses.length);
   });
 
-  // The marks are the vendors' own paths now, not shapes Bridge generated from
-  // an arm count. The old generator produced short two-point `M…L…` subpaths;
-  // the real marks are long curves.
   it("draws the vendors' own marks rather than generated stand-ins", () => {
     expect(markup("codex")).toContain("M22.2819 9.8211");
     expect(markup("claude")).toContain("m4.7144 15.9555");
     expect(markup("opencode")).toContain("M2.4 0h19.2v24H2.4z");
     expect(markup("cursor")).toContain("12.00 3.40 19.45 7.70 4.55 7.70");
-    // Pi's published one-colour mark, scaled from its 560 grid.
     expect(markup("pi")).toContain("M7 22H2V7H7V12H12V17H7V22Z");
     expect(markup("pi")).toContain("text-foreground");
     expect(markup("pi")).not.toContain("text-harness-");
@@ -49,8 +44,6 @@ describe("HarnessMark", () => {
     expect(opencode).toContain("<rect");
   });
 
-  // Cursor's five facets come from tokens so Paper can invert the ladder
-  // without a second component.
   it("draws Cursor from its own facet tokens, with no Bridge hue", () => {
     const cursor = markup("cursor");
     expect(cursor.match(/<polygon/g)).toHaveLength(6);
@@ -58,9 +51,6 @@ describe("HarnessMark", () => {
     expect(cursor).not.toContain("text-harness-");
   });
 
-  // `bridge` means "Bridge picks the runtime", which is not an unknown agent.
-  // Falling through to the gapped ring made every Bridge preset row look like it
-  // was loading.
   it("gives Bridge its own achromatic glyph rather than the unknown spinner", () => {
     const bridge = markup("bridge");
     expect(bridge).toContain('data-harness="bridge"');
@@ -71,8 +61,6 @@ describe("HarnessMark", () => {
     expect(bridge).toContain('fill-rule="evenodd"');
   });
 
-  // The harness id space is open, so an agent Bridge has no mark for must still
-  // get something honest rather than another harness's figure.
   it("falls back to the arc spinner and the muted tint for an unknown harness", () => {
     const unknown = markup("some-acp-agent");
     expect(unknown).toContain("text-muted-foreground");
@@ -87,8 +75,6 @@ describe("HarnessMark", () => {
     expect(markup("claude", false)).not.toContain("harness-mark-live");
   });
 
-  // A vendor mark that spins reads as a logo being spun. Opacity is the only
-  // channel `.harness-mark-live` is allowed to move.
   it("never rotates: the live class animates opacity alone", () => {
     const css = readFileSync(new URL("../index.css", import.meta.url), "utf8");
     const rule = /\.harness-mark-live\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
@@ -97,8 +83,6 @@ describe("HarnessMark", () => {
     expect(css).not.toContain("@keyframes harness-turn");
   });
 
-  // The label beside the mark always names the harness, so the mark itself is
-  // decoration as far as assistive technology is concerned.
   it("is hidden from assistive technology", () => {
     for (const harness of ["claude", "codex", "opencode", "cursor", "unknown"]) {
       expect(markup(harness)).toContain('aria-hidden="true"');
@@ -159,7 +143,6 @@ describe("registry logo colours", () => {
   it("treats a one-ink glyph as tintable and a two-tone logo as its own colours", () => {
     expect(countLogoColours(pixels([0, 0, 0, 255, 300], [0, 0, 0, 0, 700]))).toBe(1);
     expect(countLogoColours(pixels([20, 120, 255, 255, 600], [255, 255, 255, 255, 300], [0, 0, 0, 0, 100]))).toBe(2);
-    // Anti-aliased edges are a sliver of the logo and do not count as a colour.
     expect(countLogoColours(pixels([0, 0, 0, 255, 500], [128, 128, 128, 255, 10]))).toBe(1);
     expect(countLogoColours(pixels([0, 0, 0, 0, 100]))).toBe(0);
   });

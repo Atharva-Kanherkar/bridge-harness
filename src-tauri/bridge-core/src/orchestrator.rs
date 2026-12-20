@@ -1,20 +1,9 @@
-//! Stable starter-orchestrator policy.
-//!
-//! Routing language is deliberately provider-neutral: role, capability-tier,
-//! and effort are the vocabulary this file's own text can use, and the tier
-//! route is always the fallback. Adapter inventory owns the mapping from a
-//! tier to a concrete runtime model. An optional `harness`/`model` pin lets
-//! the orchestrator or the user name a concrete alternative instead — resolved
-//! against the installed catalog in `learning_router::route` — without this
-//! file ever hardcoding a provider or model id itself.
-
 use crate::model::CapabilityTier;
 
 pub const HARNESS: &str = "codex";
 pub const TIER: CapabilityTier = CapabilityTier::Fast;
 pub const SESSION_LABEL: &str = "Orchestrator";
 
-/// Injected as developer instructions, not rendered as a user chat message.
 pub fn briefing() -> String {
     let mut briefing = r#"You are Bridge's starter orchestrator.
 

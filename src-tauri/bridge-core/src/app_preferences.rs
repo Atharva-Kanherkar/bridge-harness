@@ -1,8 +1,3 @@
-//! The app preferences record: theme, skin and transcript display. The app draws these itself, but the core keeps the record of them
-//! so a chat (through `settings_change`), a second window or the web client can
-//! change them. Each window caches the values in localStorage only to paint its
-//! first frame, and follows `config/app_preferences_changed` after that.
-
 use bridge_protocol::messages::{AppPreferenceValues, AppPreferences};
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -15,19 +10,13 @@ pub fn read(db: &Connection) -> Result<AppPreferences, BridgeError> {
     let payload: Option<String> = db
         .query_row("SELECT payload FROM configuration_entries WHERE kind=?1 AND id=?2", params![KIND, ID], |row| row.get(0))
         .optional()?;
-    // A record this build cannot read is treated as unset rather than failing
-    // the app: every value has a built-in default.
     Ok(payload.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default())
 }
 
-/// Whether the person chose to start `harness` while a new chat's first
-/// message is typed. False when they said no or were never asked.
 pub fn warm_start_on(values: &AppPreferenceValues, harness: &str) -> bool {
     values.warm_start.as_ref().and_then(|choices| choices.get(harness)).copied() == Some(true)
 }
 
-/// Merge the keys `values` sets into the record. A save that changes nothing
-/// keeps the revision, so a window echoing what it was just sent is a no-op.
 pub fn save(db: &Connection, values: &AppPreferenceValues) -> Result<(AppPreferences, bool), BridgeError> {
     let transaction = db.unchecked_transaction()?;
     let current = read(&transaction)?;
@@ -36,8 +25,6 @@ pub fn save(db: &Connection, values: &AppPreferenceValues) -> Result<(AppPrefere
         ($($field:ident),*) => { $(if values.$field.is_some() { next.$field = values.$field; })* };
     }
     merge!(theme, skin, show_thinking, auto_expand_edits, tool_calls_in_chat, allow_opencode_app_courier, allow_device_tools);
-    // One agent's choice at a time: a window that saves one never undoes
-    // another window's choice for a different agent.
     if let Some(choices) = &values.warm_start {
         next.warm_start.get_or_insert_with(Default::default).extend(choices.iter().map(|(id, on)| (id.clone(), *on)));
     }
@@ -57,9 +44,6 @@ pub fn save(db: &Connection, values: &AppPreferenceValues) -> Result<(AppPrefere
     Ok((record, true))
 }
 
-/// Replace the values with `values` as a whole, for a value synced from
-/// another Mac (which may unset a key, as `save` cannot). Bumps the revision
-/// only on a change. `true` when something changed.
 pub(crate) fn replace_values(db: &Connection, values: AppPreferenceValues) -> Result<bool, BridgeError> {
     let current = read(db)?;
     if values == current.values {
@@ -105,7 +89,6 @@ mod tests {
 
     #[test]
     fn every_preference_a_save_carries_is_kept() {
-        // A field left out of `merge!` is accepted, answered and lost.
         let db = crate::store::open(std::path::Path::new(":memory:")).unwrap();
         let all = AppPreferenceValues {
             theme: Some(ThemePreference::Light),

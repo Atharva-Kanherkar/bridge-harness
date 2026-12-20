@@ -1,5 +1,3 @@
-// The viewer: one shared page, or the reason it does not open.
-
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Download, FileCode2, FileText, LockKeyhole, Printer } from "lucide-react";
 import { ExportTooLarge } from "@/artifactExport";
@@ -32,13 +30,6 @@ function Notice({ title, detail, children }: { title: string; detail: string; ch
   );
 }
 
-/**
- * The page's shape while its bundle is on the way: the title the page already
- * knows, then prose bars and a block, in the article's own spacing so nothing
- * jumps when the page lands. It takes over from the same shape in
- * `index.html`, which shows before this script runs, so it appears at once
- * rather than fading in a second time.
- */
 function PageSkeleton({ title }: { title: string }) {
   return (
     <article role="status" aria-busy="true" aria-label="Opening the page" className="flex flex-col gap-4 text-message">
@@ -51,7 +42,6 @@ function PageSkeleton({ title }: { title: string }) {
   );
 }
 
-/** The reader's Export menu: files made in this browser, sent nowhere. */
 export function ExportMenu({ bundle, article }: { bundle: Bundle; article: () => HTMLElement | null }) {
   const menu = useMenuPanel<HTMLButtonElement>({ width: 200, height: 12 + 3 * 36 });
   const [state, setState] = useState<"idle" | "working" | "too_large" | "failed">("idle");
@@ -78,7 +68,6 @@ export function ExportMenu({ bundle, article }: { bundle: Bundle; article: () =>
         <Download aria-hidden="true" />
         Export
       </Button>
-      {/* The panel portals into <body>, outside the print:hidden row: it hides itself. */}
       <MenuPanel controller={menu} label="Export" className="print:hidden">
         <MenuItem label="Markdown" leading={<FileText size={14} aria-hidden="true" />} onClick={pick(() => exportAsMarkdown(bundle))} />
         <MenuItem label="HTML" leading={<FileCode2 size={14} aria-hidden="true" />} onClick={pick(() => void html())} />
@@ -88,16 +77,13 @@ export function ExportMenu({ bundle, article }: { bundle: Bundle; article: () =>
   );
 }
 
-/** A version's bundle, or null when it does not load. */
 async function fetchBundle(url: string): Promise<Bundle | null> {
   const response = await fetch(url, { credentials: "same-origin" });
   const value: unknown = response.ok ? await response.json() : null;
   return isBundle(value) ? value : null;
 }
 
-/** How often an open page asks whether it may still be read: inside the edge cache's 30 seconds. */
 export const REVALIDATE_MS = 25_000;
-/** Pointer answers that mean the reader lost the page. */
 const REVOKED = new Set([401, 403, 404, 410]);
 
 type Asked = "idle" | "sending" | "sent" | "recent" | "failed";
@@ -131,10 +117,6 @@ function RequestAccess({ artifactId }: { artifactId: string }) {
   );
 }
 
-/**
- * What the reader shows. A boot and its bundle change together, so comments
- * and blocks never pair one version's text with another's hash.
- */
 type View = { boot: Reading; bundle: Bundle } | "loading" | "failed";
 
 function Reader({ boot: opened }: { boot: Reading }) {
@@ -147,11 +129,6 @@ function Reader({ boot: opened }: { boot: Reading }) {
   const routes = routesFor(boot, window.location.pathname);
   const bundle: Bundle | "failed" | null = shownView?.bundle ?? (view === "failed" ? "failed" : null);
   const blocks = useMemo(() => (shownView ? blocksFor(shownView.boot, window.location.pathname, sharedSnapshotOf(shownView.bundle)) : null), [shownView]);
-  // One machine loads every version, the first included. `shown` is the
-  // version on screen, `wanted` the one loading, `ticket` the newest load: a
-  // load commits only while its ticket is the newest, so a late answer, a
-  // superseded version or a version a restore made obsolete never lands.
-  // `asked` does the same for pointer checks, so only the newest one counts.
   const machine = useRef({ shown: null as string | null, wanted: null as string | null, ticket: 0, asked: 0 });
   const pinned = !followsLatest(opened);
   const load = useRef((target: Reading, hide: boolean) => {
@@ -169,7 +146,6 @@ function Reader({ boot: opened }: { boot: Reading }) {
         m.shown = versionOf(target);
         setView({ boot: target, bundle: value });
       } else if (m.shown === null) {
-        // Nothing on screen: say so. The next check tries again.
         setView("failed");
       }
     };
@@ -189,9 +165,6 @@ function Reader({ boot: opened }: { boot: Reading }) {
       m.asked += 1;
     };
   }, [opened]);
-  // A cached page can outlive a republish or a revoked link: purges reach new
-  // requests only. The uncached pointer is asked every REVALIDATE_MS while the
-  // tab is visible, when it comes back, and once when an image misses.
   const ask = useRef<() => void>(() => {});
   useEffect(() => {
     const pointerRoute = routesFor(opened, window.location.pathname).pointer;
@@ -206,14 +179,12 @@ function Reader({ boot: opened }: { boot: Reading }) {
         const pointer: unknown = await response.json();
         if (id !== m.asked) return;
         if (pinned) {
-          // History stays where it is, while the reader may still read it.
           if (historyRevoked(opened, pointer)) stop.current();
           return;
         }
         const target = pointerVersion(pointer);
         if (target === null) return;
         if (target === m.shown) {
-          // Already on screen (a restore, or nothing moved): drop any load for another version.
           if (m.wanted !== null) {
             m.ticket += 1;
             m.wanted = null;
@@ -221,11 +192,9 @@ function Reader({ boot: opened }: { boot: Reading }) {
           return;
         }
         if (target === m.wanted) return;
-        // A private reader without history may no longer read the version on screen: hide it while the new one loads.
         const lost = opened.mode === "private" && (pointer as { allow_history?: unknown }).allow_history === false;
         load.current(atVersion(opened, target), lost && m.shown !== null);
       };
-      // Offline, or the server failed: the page stays.
       void check().catch(() => {});
     };
   }, [opened, pinned]);
@@ -281,7 +250,6 @@ function Reader({ boot: opened }: { boot: Reading }) {
       {bundle === null ? (
         <PageSkeleton title={boot.title} />
       ) : boot.mode === "private" && followsLatest(boot) ? (
-        // Comments are on the latest version only: an older one's text may not have the quotes.
         <PageComments artifactId={boot.artifactId} version={boot.version}>
           <Page bundle={bundle} asset={routes.asset} blocks={blocks} />
         </PageComments>
@@ -314,7 +282,6 @@ export function App({ boot }: { boot: Boot | null }) {
     );
   }
   if (boot.mode === "invite") {
-    // Accepting is a POST from this page, so a link preview that only opens the link uses nothing up.
     return (
       <Notice title="You're invited to a Bridge page" detail="Open it to accept the invitation with the account you signed in with.">
         <form method="post" action={window.location.pathname}>

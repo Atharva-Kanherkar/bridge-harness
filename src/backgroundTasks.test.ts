@@ -76,7 +76,6 @@ describe("background task helpers", () => {
     expect(ended("failed")).toBe("failed");
     expect(ended("completed", { exitCode: 1 })).toBe("failed");
     expect(ended("stopped")).toBe("stopped");
-    // A stop the person asked for exits non-zero; it is still their stop.
     expect(ended("stopped", { exitCode: 143, stopped: true })).toBe("stopped");
     expect(ended("unknown")).toBeUndefined();
     expect(ended("backgrounded")).toBeUndefined();

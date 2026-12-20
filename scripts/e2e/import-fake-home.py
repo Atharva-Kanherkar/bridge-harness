@@ -16,8 +16,6 @@ tool.
 import base64, json, os, shutil, sqlite3, subprocess, sys, uuid
 
 home = os.path.abspath(sys.argv[1])
-# The data folder the Bridge under test uses: a Slack inbox run Bridge made
-# there is in Claude Code's history, and must not come back as a chat.
 bridge_data = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else None
 repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 shutil.rmtree(home, ignore_errors=True)
@@ -56,8 +54,6 @@ for n, ask in enumerate(["Fix the broken sidebar links", "Write the getting star
         {"type": "user", "uuid": f"x{n}", "sessionId": s, "timestamp": f"2026-11-0{n}T08:00:00Z", "cwd": "/work/docs-site", "message": {"role": "user", "content": ask}},
         {"type": "assistant", "uuid": f"y{n}", "sessionId": s, "timestamp": f"2026-11-0{n}T08:01:00Z", "cwd": "/work/docs-site", "message": {"role": "assistant", "content": [{"type": "text", "text": "Done."}]}},
     ])
-# Enough chats that the import runs for a couple of dozen batches, so its
-# progress is on screen long enough to watch. IMPORT_FAKE_CHATS sets how many.
 for n in range(int(os.environ.get("IMPORT_FAKE_CHATS", "600"))):
     s, project = str(uuid.UUID(int=1000 + n)), ["api-gateway", "mobile-app", "data-pipeline"][n % 3]
     turns = []
@@ -65,15 +61,12 @@ for n in range(int(os.environ.get("IMPORT_FAKE_CHATS", "600"))):
         turns.append({"type": "user", "uuid": f"g{n}-u{t}", "sessionId": s, "timestamp": f"2026-10-{(n % 28) + 1:02d}T09:{t:02d}:00Z", "cwd": f"/work/{project}", "message": {"role": "user", "content": f"Task {n}.{t}: tidy the {project} handlers"}})
         turns.append({"type": "assistant", "uuid": f"g{n}-a{t}", "sessionId": s, "timestamp": f"2026-10-{(n % 28) + 1:02d}T09:{t:02d}:30Z", "cwd": f"/work/{project}", "message": {"role": "assistant", "content": [{"type": "text", "text": "Done, the handlers are tidier. " * 20}]}})
     write(f".claude/projects/-work-{project}/{s}.jsonl", turns)
-# A second Claude account's folder, as added in Settings (the fake user adds
-# it as `~/.claude-work`): one chat that ~/.claude does not have.
 work = "5c3a2b1d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 write(f".claude-work/projects/-work-billing-service/{work}.jsonl", [
     {"type": "user", "uuid": "w1", "sessionId": work, "timestamp": "2026-11-19T12:00:00Z", "cwd": "/work/billing-service", "message": {"role": "user", "content": "Rotate the Stripe keys before Friday's release."}},
     {"type": "assistant", "uuid": "w2", "sessionId": work, "timestamp": "2026-11-19T12:00:30Z", "cwd": "/work/billing-service", "message": {"role": "assistant", "content": [{"type": "text", "text": "Rotated both keys and updated the deploy secrets."}]}},
     {"type": "custom-title", "customTitle": "Rotate the Stripe keys", "sessionId": work},
 ])
-# A run Claude Code made in the OS temp folder: a background run, left out.
 probe = "9d2e4c1a-0b3f-4a5e-8c7d-6e5f4a3b2c1d"
 write(f".claude/projects/-private-var-folders-h7-T-probe/{probe}.jsonl", [
     {"type": "user", "uuid": "p1", "sessionId": probe, "timestamp": "2026-11-15T07:00:00Z", "cwd": "/private/var/folders/h7/T/probe", "message": {"role": "user", "content": "ping"}},
@@ -83,8 +76,6 @@ open(os.path.join(home, ".claude/projects/-work-billing-service/memory/MEMORY.md
 open(os.path.join(home, ".claude/CLAUDE.md"), "w").write("Prefer small commits. Run tests before saying done.\n")
 for folder in [".codex/sessions/2026/11/17"]:
     os.makedirs(os.path.join(home, folder), exist_ok=True)
-# One Codex chat, shaped like a real rollout: what Codex showed is in
-# item_completed events.
 def codex_line(kind, payload): return json.dumps({"timestamp": "2026-11-17T10:00:00Z", "ordinal": 0, "type": kind, "payload": payload})
 def codex_item(item): return codex_line("event_msg", {"type": "item_completed", "item": item})
 with open(os.path.join(home, ".codex/sessions/2026/11/17/rollout-2026-11-17T10-00-00-codex-thread-1.jsonl"), "w") as out:
@@ -97,9 +88,6 @@ with open(os.path.join(home, ".codex/sessions/2026/11/17/rollout-2026-11-17T10-0
     ]) + "\n")
 with open(os.path.join(home, ".codex/session_index.jsonl"), "w") as out:
     out.write(json.dumps({"id": "codex-thread-1", "thread_name": "Speed up the refund job", "updated_at": "2026-11-17T10:05:00Z"}) + "\n")
-# An OpenCode store, with the columns of OpenCode 2.1's own schema: a chat
-# with a command and an edit, its subagent, and a background run in the temp
-# folder. Its credential table holds a canary nothing may ever show.
 store = os.path.join(home, ".local/share/opencode/opencode.db")
 os.makedirs(os.path.dirname(store), exist_ok=True)
 db = sqlite3.connect(store)
@@ -133,12 +121,6 @@ oc_session("ses_probe", None, "/private/var/folders/h7/T/probe", "probe", 1_795_
 oc_row("ses_probe", 1, "user", {"time": {}, "text": "ping"})
 db.commit()
 db.close()
-# Conductor, as it lays things out (0.97.0): a repository with three
-# workspaces as real git worktrees under ~/conductor/workspaces/storefront/,
-# and its database built from the real schema (rebuilt from its own
-# rollbacks): "Fix the cart total" is active, "Old spike" is archived in
-# Conductor, and lima sits on a detached HEAD. A Claude Code chat ran in the
-# active one. Its env_vars table holds a canary nothing may ever show.
 def git(cwd, *args):
     env = dict(os.environ, GIT_AUTHOR_NAME="Fake", GIT_AUTHOR_EMAIL="fake@example.com", GIT_COMMITTER_NAME="Fake", GIT_COMMITTER_EMAIL="fake@example.com", HOME=home)
     subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True)
@@ -181,11 +163,6 @@ write(f".claude/projects/{slug}/{conductor_chat}.jsonl", [
     {"type": "assistant", "uuid": "c2", "sessionId": conductor_chat, "timestamp": "2026-11-19T15:00:40Z", "cwd": tokyo, "message": {"role": "assistant", "content": [{"type": "text", "text": "The total now multiplies each price by its quantity."}]}},
     {"type": "custom-title", "customTitle": "Cart total ignores quantities", "sessionId": conductor_chat},
 ])
-# T3 Code, as its current build lays things out (migration 102): a project
-# with a thread in a real git worktree under ~/.t3/worktrees/<repo>/, whose
-# Claude Code session is still on disk (T3 Code titles it in the transcript);
-# a thread whose session Claude Code already deleted, so only T3 Code's own
-# copy is left; and a deleted thread. Its auth table holds a canary.
 pricing = os.path.join(home, "code/pricing")
 os.makedirs(pricing)
 git(pricing, "init", "-q", "-b", "main")
@@ -237,15 +214,6 @@ t3_thread("deleted-1", "Thrown away", "55555555-5555-4555-8555-555555555555", No
 t3_message("deleted-1", "x1", "user", "This thread was deleted in T3 Code.", "2026-11-20T18:00:00Z")
 db.commit()
 db.close()
-# Orca, as its 1.4.271 build lays things out (schemas dumped from what that
-# build wrote): the storefront repository with a worktree Orca made under
-# ~/orca/workspaces/, and a multi-agent run. Its lead chat ran on OpenCode's
-# "Speed up the checkout page" session, which the OpenCode import brings; its
-# worker ran as an Orca chat in the worktree, on a session OpenCode no longer
-# has, so it comes from Orca's own copy. A Pi chat (Bridge does not run Pi), a
-# deleted chat, and an OpenCode terminal worker Orca kept no session for are
-# not carried. Its settings, a worker's environment and its runtime token
-# hold canaries nothing may ever show.
 orca_tree = os.path.join(home, "orca/workspaces/storefront/refund-copy")
 git(store_repo, "worktree", "add", "-q", "-b", "refund-copy", orca_tree)
 with open(os.path.join(orca_tree, "cart.js"), "a") as out:
@@ -301,14 +269,6 @@ db.execute("INSERT INTO worker_terminal_resources(id, origin_dispatch_id, owner_
            (json.dumps({"agent": "opencode", "launchConfig": {"agentEnv": {"OPENAI_API_KEY": "CANARY-orca-secret"}}}),))
 db.commit()
 db.close()
-# Superset (Paradev), as its 2.0.11 host lays things out (schemas rebuilt
-# with its own migrations, rows shaped as that host wrote them): the
-# storefront project with a worktree workspace under ~/.paradev/worktrees/,
-# an archived one, a chat on OpenCode's "Speed up the checkout page" session
-# (which the OpenCode import brings), a chat whose Claude Code session is
-# gone (Superset's own copy), a terminal session with Amp (Bridge does not
-# run Amp), and an agent configuration with an API key. Its sign-in files,
-# host token and the key hold canaries nothing may ever show.
 superset_home = os.path.join(home, ".paradev")
 superset_org = "7f3c2b1a-4d5e-4f60-8a9b-0c1d2e3f4a5b"
 superset_dir = os.path.join(superset_home, "host", superset_org)
@@ -354,9 +314,6 @@ for seq, event in enumerate(events, 1):
     db.execute("INSERT INTO chat_journal(session_id, epoch, seq, ts, event_json) VALUES('c-copy', 'e1', ?, 1795427148315, ?)", (seq, json.dumps(event)))
 db.commit()
 db.close()
-# A real chat in a subfolder of the storefront repository: it lands under the
-# repository's project. A /usage probe: not a chat. A Slack inbox run Bridge
-# itself made in its data folder: not a chat either.
 sub = os.path.join(os.path.realpath(store_repo), "src")
 os.makedirs(sub, exist_ok=True)
 badge = "2b7c9d1e-5f6a-4b8c-9d0e-1f2a3b4c5d6e"

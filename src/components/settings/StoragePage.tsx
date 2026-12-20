@@ -1,18 +1,3 @@
-// Storage: everything on this Mac, largest first, and the place a person can
-// delete what they no longer want.
-//
-// The backend never waits on a folder walk. A listing comes back at once with
-// the sizes it already knows, so the page asks again while anything is still
-// being measured and the rows fill in. Deleting moves to the Trash unless the
-// person asks for more; the backend refuses the few places that would break
-// macOS or Bridge, and says why per row.
-//
-// The copilot rail is a standing Bridge chat docked beside the listing, with
-// its own system prompt (`storage_agent.rs`). Messages carry what this page
-// measured whenever it changed, and the agent proposes changes as
-// ```storage-plan cards the person approves here (`StoragePlanCard`). The
-// person can drag the rail wider; its width is kept per Mac.
-
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { ChevronDown, ChevronRight, CircleAlert, CircleCheck, File, Folder, FolderOpen, Lock, MessageCircle, RefreshCw, Trash2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -46,16 +31,12 @@ const ROOTS = [
   { label: "Whole disk", path: "/" },
 ] as const;
 
-/** The assistant rail's width in px. The default is the old fixed 24rem; the
- *  listing always keeps LISTING_MIN beside it (the grid template enforces the
- *  same bound in CSS, so a narrower window never squeezes the listing). */
 const RAIL_DEFAULT = 384;
 const RAIL_MIN = 320;
 const RAIL_MAX = 720;
 const RAIL_STEP = 16;
 const RAIL_KEY = "bridge.storage.railWidth";
 const LISTING_MIN = 400;
-/** The gap column the drag handle sits in (2rem). */
 const RAIL_GUTTER = 32;
 
 const clampRail = (width: number, room = Infinity) =>
@@ -66,8 +47,6 @@ function storedRailWidth() {
   return Number.isFinite(value) ? clampRail(value) : RAIL_DEFAULT;
 }
 
-/** The drag edge between the listing and the assistant rail. It fills the gap
- *  between them; its line rides along with the sticky rail. */
 function RailDivider({ width, railId, gridRef, railRef, onResize }: {
   width: number;
   railId: string;
@@ -84,11 +63,9 @@ function RailDivider({ width, railId, gridRef, railRef, onResize }: {
     event.preventDefault();
     const handle = event.currentTarget;
     const originX = event.clientX;
-    // Start from what is drawn: a narrow window may show less than was stored.
     const origin = railRef.current?.getBoundingClientRect().width || width;
     handle.setPointerCapture?.(event.pointerId);
     setDragging(true);
-    // The rail sits on the right, so dragging left widens it.
     const move = (pointer: PointerEvent) => resize(() => origin + originX - pointer.clientX);
     const end = () => {
       setDragging(false);
@@ -137,17 +114,13 @@ function RailDivider({ width, railId, gridRef, railRef, onResize }: {
 
 type Confirming = { entries: DiskEntry[]; permanent: boolean } | "empty-trash" | null;
 
-/** What the last delete or Empty Trash did, shown at the bottom of the page
- *  where it cannot scroll out of sight. */
 interface Outcome {
   summary: string;
   failures: { name: string; reason: string }[];
-  /** Something went to the Trash, so its space is still taken until emptied. */
   offerEmptyTrash: boolean;
 }
 
 function outcomeOf(result: DiskDeleteResult, entries: readonly DiskEntry[]): Outcome {
-  // Name a failure the way the person picked it ("Docker disk image", not "vms").
   const named = new Map(entries.map(entry => [entry.path, entry.name]));
   const count = result.deleted.length;
   const what = `${count} item${count === 1 ? "" : "s"}${result.bytesFreed ? ` (${diskBytes(result.bytesFreed)})` : ""}`;
@@ -161,7 +134,6 @@ function outcomeOf(result: DiskDeleteResult, entries: readonly DiskEntry[]): Out
   };
 }
 
-/** Descriptions mark commands with backticks; show them as code. */
 function Prose({ text }: { text: string }) {
   return <>{text.split("`").map((part, index) => index % 2 === 1
     ? <code key={index} className="rounded bg-muted px-1 font-mono text-micro text-foreground">{part}</code>
@@ -178,8 +150,6 @@ function SectionHeading({ title, detail, action }: { title: string; detail?: Rea
 
 function Size({ entry }: { entry: Pick<DiskEntry, "sizeBytes" | "measuring"> & { partial?: boolean } }) {
   if (entry.sizeBytes === null || entry.sizeBytes === undefined) {
-    // Still being measured: a quiet bar the size of a number, not a word
-    // repeated on every row. `em` keeps it in step with the text it replaces.
     return entry.measuring
       ? <span role="status" aria-label="Measuring" className={PLACEHOLDER} />
       : <span className="text-muted-foreground">—</span>;
@@ -198,9 +168,6 @@ function suggestionEntry(item: DiskSuggestion): DiskEntry {
 
 const SUGGESTIONS_SHOWN = 6;
 
-/** Known cleanup candidates as one list, largest first: what it is, whether
- *  it comes back on its own, and what it costs. A folder Bridge only empties
- *  one item at a time (Downloads, app caches) opens instead of trashing. */
 function Suggestions({ overview, onOpen, onDelete, onAsk, busy }: {
   overview: DiskOverview;
   onOpen: (path: string) => void;
@@ -286,8 +253,6 @@ function Explorer({ listing, overview, root, selected, busy, sectionRef, onRoot,
     row?.scrollIntoView?.({ block: "nearest" });
     row?.focus();
   };
-  // At the top of the disk, what the walk cannot see (the sealed system
-  // volume's share, snapshots, purgeable space) is still part of "used".
   const unseen = listing?.path === "/" && !listing.measuring && overview?.volume
     ? Math.max(overview.volume.usedBytes - listing.sizeBytes, 0)
     : 0;
@@ -384,9 +349,6 @@ function Explorer({ listing, overview, root, selected, busy, sectionRef, onRoot,
   </section>;
 }
 
-/** The one confirmation for every delete and for Empty Trash. A modal, so it
- *  appears where the person is looking whatever they clicked, and it stays
- *  open with a working state until the result is in. */
 function ConfirmDialog({ confirming, busy, home, onCancel, onPermanent, onRemove, onEmptyTrash }: {
   confirming: Confirming;
   busy: boolean;
@@ -396,7 +358,6 @@ function ConfirmDialog({ confirming, busy, home, onCancel, onPermanent, onRemove
   onRemove: (entries: DiskEntry[], permanent: boolean) => void;
   onEmptyTrash: () => void;
 }) {
-  // Keep the last content on screen while the dialog animates closed.
   const [last, setLast] = useState(confirming);
   if (confirming && confirming !== last) setLast(confirming);
   const shown = confirming ?? last;
@@ -475,7 +436,6 @@ function OutcomeToast({ outcome, busy, onEmptyTrash, onDismiss }: { outcome: Out
   </div>;
 }
 
-/** A visit remeasures, but not on every hop between settings pages. */
 const VISIT_REFRESH_MS = 60_000;
 let lastVisitRefresh = 0;
 
@@ -483,7 +443,6 @@ export function StoragePage({ onError, title = PAGES.data.label, extra, copilot 
   onError?: (message: string) => void;
   title?: string;
   extra?: ReactNode;
-  /** The docked storage chat. Without it there is no copilot. */
   copilot?: StorageCopilotHost;
 }) {
   const [overview, setOverview] = useState<DiskOverview | null>(null);
@@ -516,8 +475,6 @@ export function StoragePage({ onError, title = PAGES.data.label, extra, copilot 
   const load = useCallback(async (target: string | null, reason: "read" | "refresh" | "changed" = "read") => {
     const refresh = reason === "refresh";
     try {
-      // Reuse the active listing when it is also part of the capacity ring.
-      // Poll the other roots only while pending. A deletion invalidates both.
       const current = api.scanDirectory(target, refresh);
       const summary = (base: string | null, cached: DiskListing | null) => {
         if (target === base || target === cached?.path) return current;
@@ -540,7 +497,6 @@ export function StoragePage({ onError, title = PAGES.data.label, extra, copilot 
 
   // eslint-disable-next-line react-hooks/exhaustive-deps -- once per visit
   useEffect(() => { copilot?.onVisit?.(); }, []);
-  // Only the first load of a visit may ask for a fresh scan.
   const firstLoad = useRef(true);
   useEffect(() => {
     const refresh = firstLoad.current && Date.now() - lastVisitRefresh > VISIT_REFRESH_MS;
@@ -550,8 +506,6 @@ export function StoragePage({ onError, title = PAGES.data.label, extra, copilot 
     void load(path, refresh ? "refresh" : "read");
   }, [path]); // eslint-disable-line react-hooks/exhaustive-deps -- reload on navigation only
 
-  // The storage agent runs its own cleanup commands; when its turn ends,
-  // what it removed has to show.
   const agentWorking = copilot?.working ?? false;
   const wasWorking = useRef(agentWorking);
   useEffect(() => {
@@ -570,7 +524,6 @@ export function StoragePage({ onError, title = PAGES.data.label, extra, copilot 
     setPath(next);
     setConfirming(null);
   };
-  /** Open a folder from elsewhere on the page and bring the list into view. */
   const reveal = (next: string) => {
     open(next);
     const section = explorerRef.current;
@@ -586,8 +539,6 @@ export function StoragePage({ onError, title = PAGES.data.label, extra, copilot 
   const selection = useMemo(() => [...selected.values()], [selected]);
   const selectedBytes = selection.reduce((total, entry) => total + (entry.sizeBytes ?? 0), 0);
 
-  // The dialog stays open, working, until the answer is in; then the result
-  // shows at the bottom of the page.
   const remove = async (entries: DiskEntry[], permanent: boolean) => {
     setBusy(true); setError(undefined); setOutcome(null);
     try {
@@ -615,14 +566,9 @@ export function StoragePage({ onError, title = PAGES.data.label, extra, copilot 
     } catch (caught) { setConfirming(null); fail(caught, "Couldn't empty the Trash."); } finally { setBusy(false); }
   };
 
-  // Each message carries what the page measured, but only when that changed
-  // since the last one: the agent always has current numbers and the chat
-  // never repeats them. The agent's brief is its system prompt, not this.
   const lastSnapshot = useRef("");
   const [trashedByAgent, setTrashedByAgent] = useState<{ path: string; sizeBytes: number | null }[]>([]);
   const unreported = useRef<{ path: string; sizeBytes: number | null }[]>([]);
-  // Briefing happens when a question is sent, never while drawing the rail,
-  // so the rail gets a stable function that reads the newest listing.
   const brief = useStableCallback((question: string) => {
     const snapshot = storageSnapshot({ overview, listing, home, selected: selection, trashed: unreported.current });
     if (snapshot === lastSnapshot.current) return question.trim();
@@ -634,7 +580,6 @@ export function StoragePage({ onError, title = PAGES.data.label, extra, copilot 
   const askAbout = (name: string, path: string, size: number | null | undefined) =>
     ask(`What is ${name} (${displayPath(path, overview?.home)}, ${diskBytes(size)})? Can I get that space back, and how?`);
 
-  // What a ```storage-plan card may do on this page.
   const trashedPaths = useMemo(() => new Set(trashedByAgent.map(item => item.path)), [trashedByAgent]);
   const agentHost: StorageAgentHost = {
     home: overview?.home,
@@ -670,9 +615,6 @@ export function StoragePage({ onError, title = PAGES.data.label, extra, copilot 
   return <div data-settings-column className={cn("@container/settings", SETTINGS_COLUMN_WIDE)}>
     <div
       ref={gridRef}
-      // The rail column takes the dragged width, but never less than RAIL_MIN
-      // (20rem) and never so much that the listing drops under LISTING_MIN
-      // plus the gutter (25rem + 2rem).
       className={cn("grid gap-8", copilot && "lg:grid-cols-[minmax(0,1fr)_2rem_clamp(20rem,var(--storage-rail),calc(100%_-_27rem))] lg:gap-x-0")}
       style={copilot ? { "--storage-rail": `${railWidth}px` } as CSSProperties : undefined}
     >
@@ -706,7 +648,6 @@ export function StoragePage({ onError, title = PAGES.data.label, extra, copilot 
         {overview && <Suggestions overview={overview} onOpen={reveal} onDelete={entry => setConfirming({ entries: [entry], permanent: false })} onAsk={copilot ? item => askAbout(item.label, item.path, item.sizeBytes) : undefined} busy={busy} />}
         <WorktreeStorage onError={onError} />
         {extra}
-        {/* Results and the selection stay in reach at the bottom of the list column. */}
         {(outcome || selection.length > 0) && <div className="pointer-events-none sticky bottom-4 z-10 -mt-2 flex flex-col items-center gap-2">
           {outcome && <OutcomeToast outcome={outcome} busy={busy} onEmptyTrash={() => setConfirming("empty-trash")} onDismiss={() => setOutcome(null)} />}
           {selection.length > 0 && <div role="region" aria-label="Selection" className="pointer-events-auto flex w-fit items-center gap-2 u-glass-liquid rounded-glass-panel py-1.5 pl-4 pr-1.5 text-ui">

@@ -11,15 +11,8 @@ import type { ScreenProps } from "../Console";
 import { claudeCodeSnippet, codexSnippet, keepsPrompts } from "../ingestSnippets";
 import { ConfirmDialog, Heading, Notice } from "../ui";
 
-/**
- * Ingest keys (Team Dashboard 18): what CI and machines without Bridge send
- * Claude Code and Codex usage with. Org owners and admins create and revoke
- * them; a key's token shows once, with the setup it goes into.
- */
-
 const day = (at: string | null) => (at ? at.slice(0, 10) : "Never");
 
-/** Claude Code does not report plan or API key, so the admin says, and the cost lands in the column that matches. */
 const CLAUDE_BILLING: { value: ClaudeBilling; name: string; means: string }[] = [
   { value: "subscription", name: "Claude plan", means: "Pro, Max, Team or Enterprise. Their cost shows as API-equivalent value." },
   { value: "api_key", name: "API key", means: "The Claude Console, Bedrock or Vertex. Their cost shows as billed spend." },
@@ -135,7 +128,6 @@ function Copyable({ name, text, multiline = false }: { name: string; text: strin
           variant="outline"
           aria-label={`Copy ${name}`}
           onClick={() => {
-            // Denied clipboard access is said on the button; the text stays there to select.
             void navigator.clipboard?.writeText(text).then(
               () => setCopied("yes"),
               () => setCopied("failed"),
@@ -158,11 +150,6 @@ function Copyable({ name, text, multiline = false }: { name: string; text: strin
   );
 }
 
-/**
- * The new key's token and the setup it goes into, shown this once. Without
- * the policy's level, the setup leaves prompts out and says so, rather than
- * claim the organization does not keep them.
- */
 function TokenDialog({ token, base, level, onClose }: { token: string; base: string; level: number | null; onClose: () => void }) {
   const sent = level ?? 0;
   return (
@@ -211,7 +198,6 @@ export function IngestKeysScreen({ api, org }: ScreenProps) {
     }
   }, [api, org.id]);
 
-  // The console mounts this screen afresh for each organization (Console's key={org.id}), so nothing here outlives a switch.
   const readLevel = useCallback(() => {
     api.policy(org.id).then(
       (policy) => setLevel(policy.telemetry_level),
@@ -329,7 +315,6 @@ export function IngestKeysScreen({ api, org }: ScreenProps) {
             setCreating(false);
             setToken(made);
             void load();
-            // The setup depends on the level: one the first read missed is read again.
             if (level === null) readLevel();
           }}
         />

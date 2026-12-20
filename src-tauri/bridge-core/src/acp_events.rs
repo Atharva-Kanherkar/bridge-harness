@@ -1,28 +1,3 @@
-//! One ACP agent's stream, in Bridge's normalized event vocabulary.
-//!
-//! **Why this is not in `agent.rs`.** The built-in normalizers there translate
-//! `serde_json::Value` frames, because Codex, OpenCode, and the Claude sidecar
-//! each speak a private JSON shape that no crate models. ACP is different: the
-//! protocol crate already owns typed, versioned, exhaustively documented enums,
-//! and re-deriving them from `Value` would throw away the one thing adopting
-//! the crate bought. So the translation lives beside the client that produces
-//! it, and works on the crate's types.
-//!
-//! **The protocol's enums are open, so every match here is written as if a
-//! newer agent were already talking.** [`SessionUpdate`] is `#[non_exhaustive]`,
-//! and [`ToolKind`] and [`ToolCallStatus`] carry `#[serde(other)]` fallbacks. A
-//! wire value this build has no name for becomes `provider.unknown` carrying
-//! the frame, never a drop and never a panic — a dropped frame is
-//! indistinguishable from a frame that never arrived, which is the same rule
-//! [`crate::agent_integration::IntegrationSession::drain`] already keeps.
-//!
-//! **Replay is reconciled, not re-appended.** `session/load` replays a whole
-//! conversation as ordinary notifications, so a client that simply forwarded
-//! them would duplicate history the session forest already owns. The forest has
-//! no content identity of its own, so [`AcpReplayLedger`] supplies one: a
-//! fingerprint over the parts of an event that make it *that* event, computed
-//! the same way on both sides of a reload.
-
 use crate::agent::NormalizedEvent;
 use agent_client_protocol::schema::v1::{
     ContentBlock, ContentChunk, PermissionOptionKind, RequestPermissionRequest, SessionUpdate,
@@ -33,23 +8,12 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
-/// The exact wire method carried by an ACP permission interaction.
 pub const ACP_PERMISSION_REQUEST_METHOD: &str = "session/request_permission";
 
-/// How much of one thought run is kept. A thought is persisted and replayed
-/// into a model's context like any other entry, so it is capped for the same
-/// reason the assembled reply is.
 const THOUGHT_BYTES: usize = 1024 * 1024;
 
-/// What a capped thought ends with, so a truncated one says so.
 const THOUGHT_TRUNCATED: &str = "\n[truncated]";
 
-/// How a prompt turn ended.
-///
-/// Kept distinct rather than collapsed into one "finished", because the five
-/// endings mean different things to a caller: a refusal must not be retried, a
-/// token limit invites a continuation, and a cancellation is the *expected*
-/// answer to `session/cancel` rather than a failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AcpTurnOutcome {
     EndTurn,
@@ -57,14 +21,10 @@ pub enum AcpTurnOutcome {
     MaxTurnRequests,
     Refusal,
     Cancelled,
-    /// A stop reason added after this build. Reported rather than guessed at:
-    /// mapping an unknown ending onto `EndTurn` would tell a caller the turn
-    /// finished normally when nothing here knows that.
     Unrecognized,
 }
 
 impl AcpTurnOutcome {
-    /// `StopReason` is `#[non_exhaustive]`, so the fallback is named.
     pub fn from_stop_reason(reason: StopReason) -> Self {
         match reason {
             StopReason::EndTurn => Self::EndTurn,
@@ -87,18 +47,11 @@ impl AcpTurnOutcome {
         }
     }
 
-    /// Whether this ending is a completion rather than a fault. A cancelled
-    /// turn is a normal response to a cancel the caller asked for; only an
-    /// ending nothing here recognizes is treated as suspect.
     pub const fn is_normal_completion(self) -> bool {
         !matches!(self, Self::Unrecognized)
     }
 }
 
-/// One streamed session update, normalized.
-///
-/// Total: a variant, tool kind, or tool status this build has no name for
-/// becomes `provider.unknown` carrying the serialized update.
 pub fn session_update_event(update: &SessionUpdate) -> NormalizedEvent {
     let frame = serde_json::to_value(update).unwrap_or(Value::Null);
     match update {
@@ -139,11 +92,6 @@ pub fn session_update_event(update: &SessionUpdate) -> NormalizedEvent {
         }
         SessionUpdate::UsageUpdate(usage) => {
             let mut event = with_data("usage.updated", frame);
-            // ACP's usage is a context gauge, not an input/output split, so the
-            // payload carries the aliases the usage ledger actually reads:
-            // context_percent from the gauge, and the cumulative cost only when
-            // it is denominated in the currency the ledger assumes. The raw
-            // fields travel beside them for anything that wants the gauge.
             let context_percent = (usage.size > 0)
                 .then(|| (usage.used.saturating_mul(100) / usage.size) as i64);
             let total_cost_usd = usage
@@ -167,62 +115,15 @@ pub fn session_update_event(update: &SessionUpdate) -> NormalizedEvent {
     }
 }
 
-/// One run of `agent_thought_chunk` updates, held so that it can be closed.
-///
-/// **ACP has no "thought completed" frame.** A thought arrives as chunks and
-/// simply stops when the agent moves on to something else. Every other
-/// normalizer Bridge has emits a terminal reasoning event — Codex on
-/// `item/completed`, OpenCode when the part carries `time.end`, the Claude
-/// sidecar directly — and the transcript is built on that: a thought card
-/// shimmers until its completion settles it, and the session forest refuses to
-/// persist a kind ending in `.delta`. So an ACP thought used to shimmer until
-/// the whole turn ended, and a reloaded Cursor conversation had no thoughts in
-/// it at all, however many the live window had shown.
-///
-/// The run is closed here instead, at the boundary where the agent moves on:
-/// the first non-thought update after it, or the end of the turn. What is
-/// published is a `reasoning.completed` carrying the accumulated text under the
-/// same item id the run's deltas carried, which is what makes the streamed card
-/// and its persisted twin one item rather than two.
 #[derive(Debug, Default)]
 pub struct AcpThoughtRun {
     text: String,
-    /// The agent's wire `messageId` for this run, when it sent one. Kept apart
-    /// from [`Self::item_id`] so ACP's `messageId` boundaries and same-turn
-    /// resumption still follow the wire while Bridge's transcript identity is
-    /// unique across thoughts, prose, turns, and restarted agent processes.
     provider_id: Option<String>,
-    /// The Bridge item id every delta and completion in this run carries.
-    /// Always minted per thought run so a provider that shares one `messageId`
-    /// between a thought and its prose reply, or restarts its `step-N` counter
-    /// after a process restart, can never collide in the transcript.
     item_id: Option<String>,
     truncated: bool,
-    /// The run this accumulator last closed, kept for the length of the turn:
-    /// `(provider_id, item_id, accumulated_text)`. An agent is free to break off
-    /// mid-thought, call a tool, and carry on under the same `messageId`; ACP
-    /// says that is one message, so the second completion carries the whole
-    /// thought under the same minted `item_id` rather than replacing the first
-    /// one's text with its tail.
     resumable: Option<(String, String, String)>,
 }
 
-/// Whether an event of this kind means the agent moved on from what it was
-/// thinking, so an open thought run should close.
-///
-/// ACP interleaves non-conversational notifications into the middle of a
-/// turn wherever the agent's runtime happens to flush them: a `usage_update`,
-/// an `available_commands_update`, a mode or config change, a session
-/// lifecycle frame. None of those are the agent moving on — they are
-/// bookkeeping that arrives beside whatever it is actually doing. Treating
-/// every one of them as "moved on" closed a thought run early: a `usage_update`
-/// landing between two chunks of one thought split it in two, so an
-/// agent-named run had to be stitched back together into one card with two
-/// completions, and an unnamed run became two cards, the first a fragment.
-/// Only a conversational move — prose, a tool call, a plan update, an
-/// approval or permission exchange, an error, or the turn itself ending —
-/// actually ends what the agent was thinking, so only those kinds close the
-/// run here. Anything else passes through untouched and the run stays open.
 fn is_conversational(kind: &str) -> bool {
     const PREFIXES: &[&str] = &[
         "message.",
@@ -241,23 +142,11 @@ fn is_conversational(kind: &str) -> bool {
 }
 
 impl AcpThoughtRun {
-    /// Fold one normalized event into the run, returning the completion this
-    /// event ended, if any.
-    ///
-    /// Takes the event by `&mut` for one reason: a chunk the agent did not name
-    /// leaves with the run's minted id stamped on it, so the deltas and the
-    /// completion agree on which thought they are.
     pub fn absorb(&mut self, event: &mut NormalizedEvent) -> Option<NormalizedEvent> {
         if event.kind != "reasoning.delta" {
             if !is_conversational(&event.kind) {
-                // Usage, commands, mode, config, session lifecycle, and
-                // unrecognized frames are not the agent moving on — leave the
-                // run open and let the frame pass through untouched.
                 return None;
             }
-            // A conversational move is the agent moving on. A run that is
-            // already closed stays closed: `close` is a no-op with nothing
-            // open.
             return self.close();
         }
         let incoming = event.item_id.clone();
@@ -274,7 +163,6 @@ impl AcpThoughtRun {
         ended
     }
 
-    /// The completion for whatever is open, and nothing when nothing is.
     pub fn close(&mut self) -> Option<NormalizedEvent> {
         let item_id = self.item_id.take()?;
         let provider_id = self.provider_id.take();
@@ -283,9 +171,6 @@ impl AcpThoughtRun {
         if text.trim().is_empty() {
             return None;
         }
-        // Only an agent-named run is worth keeping: an unnamed chunk has no
-        // wire id to match a later chunk against, so holding its text would
-        // only strand it.
         self.resumable = provider_id.map(|id| (id, item_id.clone(), text.clone()));
         let mut event = NormalizedEvent::new("reasoning.completed");
         event.item_id = Some(item_id);
@@ -299,18 +184,10 @@ impl AcpThoughtRun {
         Some(event)
     }
 
-    /// Arm the accumulator for a turn about to start. Deltas can arrive with no
-    /// prompt outstanding — this module accepts what an agent flushes after a
-    /// cancel — so a turn boundary clears the run rather than only draining it.
     pub fn reset(&mut self) {
         *self = Self::default();
     }
 
-    /// Whether a chunk belongs to the run in flight. ACP states that a change of
-    /// `messageId` starts a new message, so a chunk carrying a different one
-    /// ends this run instead of being concatenated onto it. An unnamed chunk
-    /// continues whatever is open, because the only id it could carry is the one
-    /// minted here.
     fn continues(&self, provider_id: Option<&str>) -> bool {
         match provider_id {
             None => true,
@@ -336,9 +213,6 @@ impl AcpThoughtRun {
         self.item_id = Some(format!("acp-thought-{}", Uuid::new_v4()));
     }
 
-    /// Append one chunk, stopping at the cap rather than growing past it. The
-    /// cut lands on a character boundary, because the text is persisted and
-    /// replayed to a model rather than only shown.
     fn push(&mut self, text: &str) {
         let room = THOUGHT_BYTES.saturating_sub(self.text.len());
         if text.len() <= room {
@@ -354,12 +228,6 @@ impl AcpThoughtRun {
     }
 }
 
-/// A permission request, normalized into Bridge's approval event.
-///
-/// `request_id` is Bridge's own handle on the parked responder, not anything
-/// from the wire — ACP request ids belong to the protocol crate. The offered
-/// options travel with the event because the answer must echo one of their ids
-/// back verbatim, and a caller that never saw them could only guess.
 pub fn permission_request_event(
     request_id: u64,
     request: &RequestPermissionRequest,
@@ -415,17 +283,12 @@ pub fn permission_request_event(
     event
 }
 
-/// The kind of tool an ACP permission request is for (`read`, `search`,
-/// `edit`, `execute`, ...), as the agent labels its own tool. `None` for a
-/// request that did not come from an ACP agent, or one without a kind.
 pub fn permission_tool_kind(event: &NormalizedEvent) -> Option<&str> {
     let acp = event.kind == "permission.requested"
         && event.data.get("requestMethod").and_then(Value::as_str) == Some(ACP_PERMISSION_REQUEST_METHOD);
     acp.then(|| event.data.pointer("/toolCall/kind").and_then(Value::as_str)).flatten()
 }
 
-/// A permission Bridge answered, so a caller can retire the pending row it
-/// raised — including the ones a cancel answered on its behalf.
 pub fn approval_settled_event(request_id: u64, outcome: &str) -> NormalizedEvent {
     let mut event = NormalizedEvent::new("approval.settled");
     event.status = Some(outcome.into());
@@ -433,7 +296,6 @@ pub fn approval_settled_event(request_id: u64, outcome: &str) -> NormalizedEvent
     event
 }
 
-/// The end of a prompt turn.
 pub fn turn_completed_event(outcome: AcpTurnOutcome) -> NormalizedEvent {
     let mut event = NormalizedEvent::new("turn.completed");
     event.status = Some(outcome.as_str().into());
@@ -441,25 +303,10 @@ pub fn turn_completed_event(outcome: AcpTurnOutcome) -> NormalizedEvent {
     event
 }
 
-/// The token counts a turn's `session/prompt` response carried, exactly as
-/// the agent sent them (ACP's still-unstable end-of-turn usage, camelCase).
-/// The `usage_update` gauge says how full the context is; this says what
-/// the turn spent, which is what the usage ledger counts. Kept apart from the
-/// gauge's `usage` key so nothing that reads the gauge mistakes one for the
-/// other.
 pub fn turn_usage_event(usage: &agent_client_protocol::schema::v1::Usage) -> NormalizedEvent {
     with_data("usage.updated", json!({ "turn_usage": usage }))
 }
 
-/// The runtime stopped being able to serve the session. Carries the bounded
-/// failure context, never a transcript, matching what the built-in adapters
-/// already report.
-///
-/// Kind `error` with status `failed`, because that is the one shape the
-/// session supervisor's failure arm recognizes — the spelling every built-in
-/// adapter normalizes provider death to. A private kind here would be
-/// persisted as an ordinary transcript entry while the session stayed
-/// `working` forever.
 pub fn runtime_failed_event(code: &str, reason: &str) -> NormalizedEvent {
     let mut event = NormalizedEvent::new("error");
     event.status = Some("failed".into());
@@ -468,21 +315,12 @@ pub fn runtime_failed_event(code: &str, reason: &str) -> NormalizedEvent {
     event
 }
 
-/// A frame nothing recognized, reported rather than dropped. Mirrors the
-/// payload shape `agent_integration.rs` already uses for the same condition.
 pub fn unknown_frame_event(frame: Value) -> NormalizedEvent {
     let mut event = NormalizedEvent::new("provider.unknown");
     event.data = json!({"frame": frame});
     event
 }
 
-/// A stable identity for one replayed event.
-///
-/// Covers exactly the fields that make an event *that* event: its kind, the
-/// item it belongs to, who said it, its status, and its text. Deliberately not
-/// the `data` blob — an agent is free to enrich a replayed payload with
-/// timestamps or ids it did not have live, and a fingerprint that moved when it
-/// did would re-append the whole conversation on every reload.
 pub fn replay_fingerprint(event: &NormalizedEvent) -> String {
     let mut digest = Sha256::new();
     for part in [
@@ -499,26 +337,15 @@ pub fn replay_fingerprint(event: &NormalizedEvent) -> String {
     format!("{:x}", digest.finalize())
 }
 
-/// What the session forest already holds, so a reload adds only what it does
-/// not.
-///
-/// The ledger is handed the fingerprints of the entries the forest has and
-/// answers one question per replayed event: is this new? A reload of a
-/// conversation the forest already holds admits nothing, which is the whole
-/// point — history has one owner, and `session/load` is a re-read of it rather
-/// than a second source of truth.
 #[derive(Debug, Clone, Default)]
 pub struct AcpReplayLedger {
     held: BTreeSet<String>,
     admitted: Vec<String>,
     suppressed: usize,
-    /// How many times each content fingerprint has occurred in the replay
-    /// currently being reconciled. Cleared by [`Self::begin_replay`].
     occurrences: BTreeMap<String, usize>,
 }
 
 impl AcpReplayLedger {
-    /// A ledger seeded with what the forest already holds.
     pub fn from_held(held: impl IntoIterator<Item = String>) -> Self {
         Self {
             held: held.into_iter().collect(),
@@ -528,21 +355,10 @@ impl AcpReplayLedger {
         }
     }
 
-    /// Start reconciling one replay. Occurrence counting is per replay: the
-    /// second "yes" in a conversation is the second occurrence of that content
-    /// in *this* replay, matched against the second occurrence the forest
-    /// already holds.
     pub fn begin_replay(&mut self) {
         self.occurrences.clear();
     }
 
-    /// Whether this replayed event is new.
-    ///
-    /// Identity is content plus occurrence: two genuinely distinct events with
-    /// identical content — a user who typed "yes" twice, repeated content-only
-    /// tool progress — are the first and second occurrence of one fingerprint,
-    /// so a reload of history the forest holds still admits nothing while a
-    /// conversation that really said the same thing twice keeps both.
     pub fn admit(&mut self, event: &NormalizedEvent) -> bool {
         let base = replay_fingerprint(event);
         let occurrence = self.occurrences.entry(base.clone()).or_insert(0);
@@ -560,18 +376,14 @@ impl AcpReplayLedger {
         true
     }
 
-    /// How many replayed events the forest already had.
     pub const fn suppressed(&self) -> usize {
         self.suppressed
     }
 
-    /// Every fingerprint the ledger now holds, so a caller can persist it
-    /// beside the forest and seed the next reload with it.
     pub fn held(&self) -> impl Iterator<Item = &str> {
         self.held.iter().map(String::as_str)
     }
 
-    /// The fingerprints admitted by this ledger, in replay order.
     pub fn admitted(&self) -> impl Iterator<Item = &str> {
         self.admitted.iter().map(String::as_str)
     }
@@ -626,9 +438,6 @@ fn tool_call_progressed(update: &ToolCallUpdate, frame: Value) -> NormalizedEven
     event
 }
 
-/// The tool categories Bridge has a name for. `None` marks a category added to
-/// the protocol after this build — `ToolKind::Other` is *not* that case, it is
-/// the protocol's own documented catch-all and maps to a real label.
 fn tool_kind_label(kind: ToolKind) -> Option<&'static str> {
     match kind {
         ToolKind::Read => Some("read"),
@@ -645,8 +454,6 @@ fn tool_kind_label(kind: ToolKind) -> Option<&'static str> {
     }
 }
 
-/// Tool statuses, spelled the way the built-in adapters already spell them so
-/// one consumer reads all of them.
 fn tool_status_label(status: ToolCallStatus) -> Option<&'static str> {
     match status {
         ToolCallStatus::Pending => Some("pending"),
@@ -711,9 +518,6 @@ mod tests {
         assert_eq!(event.text.as_deref(), Some("pondering"));
     }
 
-    /// The stream as [`crate::acp_session`]'s `publish_event` drives it: every
-    /// normalized event goes through the run, and whatever the run closes is
-    /// published just before it.
     fn drive(run: &mut AcpThoughtRun, updates: &[SessionUpdate]) -> Vec<NormalizedEvent> {
         let mut published = Vec::new();
         for update in updates {
@@ -768,8 +572,6 @@ mod tests {
         let completed = &published[2];
         assert_eq!(completed.text.as_deref(), Some("Start with the suite."));
         assert_eq!(completed.status.as_deref(), Some("completed"));
-        // The id the deltas carried, so the streamed card and the persisted one
-        // are the same item rather than two.
         assert_eq!(completed.item_id, published[0].item_id);
         assert_eq!(completed.item_id, published[1].item_id);
     }
@@ -840,11 +642,6 @@ mod tests {
 
     #[test]
     fn a_thought_resumed_under_the_same_message_id_finishes_as_one_thought() {
-        // ACP: chunks sharing a `messageId` are one message. An agent that
-        // breaks off to call a tool and carries on is still on that message, so
-        // the second completion has to carry the whole thought under the same
-        // minted Bridge id — otherwise the durable card's text is replaced by
-        // its own tail.
         let mut run = AcpThoughtRun::default();
         let published = drive(
             &mut run,
@@ -902,9 +699,6 @@ mod tests {
 
     #[test]
     fn a_reused_message_id_in_a_later_turn_gets_a_fresh_thought_id() {
-        // Providers such as antigravity-acp restart per-process counters
-        // (`step-1`, `step-5`) after a crash or restart. Resetting between
-        // turns guarantees the new turn's thought gets a distinct Bridge id.
         let mut run = AcpThoughtRun::default();
         let first = drive(&mut run, &[named_thought("Turn 1", "step-5"), tool("call-1")]);
         run.reset();
@@ -933,11 +727,6 @@ mod tests {
 
     #[test]
     fn a_usage_update_between_chunks_does_not_split_the_thought() {
-        // A `usage_update` is bookkeeping the agent's runtime flushes wherever
-        // it happens to land in the stream, not the agent moving on from what
-        // it was thinking. Closing the run on it used to split one thought
-        // into two cards; the fix leaves the run open and lets the frame pass
-        // through.
         let mut run = AcpThoughtRun::default();
         let published = drive(
             &mut run,
@@ -1123,7 +912,6 @@ mod tests {
         assert_eq!(permission_tool_kind(&asked(ToolCallUpdateFields::new().kind(ToolKind::Search))), Some("search"));
         assert_eq!(permission_tool_kind(&asked(ToolCallUpdateFields::new().kind(ToolKind::Execute))), Some("execute"));
         assert_eq!(permission_tool_kind(&asked(ToolCallUpdateFields::new().title("no kind"))), None);
-        // A request from any other harness has no ACP kind, whatever its data.
         let mut other = NormalizedEvent::new("permission.requested");
         other.data = json!({"requestMethod": "item/commandExecution/requestApproval", "toolCall": {"kind": "read"}});
         assert_eq!(permission_tool_kind(&other), None);
@@ -1249,9 +1037,6 @@ mod tests {
 
     #[test]
     fn identical_content_twice_in_one_conversation_is_two_events_and_reloads_as_two() {
-        // A user who says "echo" twice said it twice: dropping the second copy
-        // silently rewrites history. But a *reload* of that same conversation
-        // must still admit nothing — occurrence counting keeps both promises.
         let event = session_update_event(&SessionUpdate::AgentMessageChunk(chunk("echo")));
         let mut ledger = AcpReplayLedger::default();
         ledger.begin_replay();

@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "oneOf": [
     {
-      "description": "Nothing ran. `effect` is the literal sentence to show the user.",
       "properties": {
         "effect": {
           "type": "string"

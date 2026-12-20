@@ -1,6 +1,3 @@
-//! Bounded account RPCs using the same Codex runtime and credential
-//! selection as Bridge sessions. No turn or thread is started, and no token is
-//! copied into Bridge or returned to presentation clients.
 use super::{resolve_runtime, SpawnedChildGuard};
 use crate::{adapters, binary, BridgeError};
 use bridge_protocol::messages::{RedeemProviderUsageResetResult, UsageResetCredit, UsageResetCredits};
@@ -21,8 +18,6 @@ pub struct AccountQuota {
     pub plan: Option<String>,
     pub observed_at: i64,
     pub limits: Value,
-    /// Independent named pools returned by Codex app-server. Default keeps
-    /// snapshots written before app-server exposed these pools readable.
     #[serde(default)]
     pub rate_limits_by_limit_id: BTreeMap<String, Value>,
     #[serde(default)]
@@ -33,7 +28,6 @@ pub fn read(interactive: bool) -> Result<AccountQuota, BridgeError> {
     read_as(interactive, None)
 }
 
-/// [`read`] against an extra account's `CODEX_HOME`.
 pub fn read_as(
     interactive: bool,
     account: Option<&crate::provider_accounts::AccountLaunch>,
@@ -101,8 +95,6 @@ fn exchange(
         .take()
         .ok_or_else(|| BridgeError::Adapter("Codex account output unavailable".into()))?;
     let (send, receive) = mpsc::sync_channel(32);
-    // Limits the complete transcript of this short-lived probe, including a
-    // malformed or unterminated line. The guard kills/reaps on every exit path.
     let reader = std::thread::spawn(move || {
         for line in BufReader::new(stdout.take(1_048_576)).lines() {
             let Ok(line) = line else {
@@ -190,8 +182,6 @@ fn normalize(
                 "Sign in to Codex in Harnesses settings to read account usage.".into(),
             )
         })?;
-    // Prefer the named Codex pool; never collapse several independent pools
-    // into the largest percentage or invent a token budget from a percentage.
     let pools = limits
         .get("rateLimitsByLimitId")
         .or_else(|| limits.get("rate_limits_by_limit_id"))

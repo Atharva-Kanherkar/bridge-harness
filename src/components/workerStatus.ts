@@ -4,18 +4,12 @@ export type WorkerTone = "working" | "waiting" | "attention" | "warm" | "done" |
 
 export type WorkerStatus = { tone: WorkerTone; label: string; detail?: string };
 
-// Trust a typed result only after it is reported. Reused warm workers retain
-// their prior result while pending, so lifecycle state remains authoritative.
 export function workerStatus(session: Session, runtime?: WorkerRuntimeRecord): WorkerStatus {
   if (!runtime && session.parentSessionId && session.kind !== "harness_subagent") return { tone: "attention", label: "STATUS UNAVAILABLE", detail: "Worker runtime has not been loaded." };
   const reported = runtime?.resultStatus === "reported";
   const lastResult = reported ? (runtime?.lastResult as { status?: string; summary?: string } | null | undefined) : undefined;
   const resultStatus = typeof lastResult?.status === "string" ? lastResult.status : undefined;
   const summary = typeof lastResult?.summary === "string" ? lastResult.summary : undefined;
-  // Bridge's own verdict, sent as a classification. This used to be
-  // `/stopped responding/i` against the summary — a regex over a Rust
-  // `format!` string, so rewording one line in `live_turn.rs` silently
-  // downgraded every stall to a generic failure.
   const failureClass = runtime?.failureClass ?? undefined;
   if (reported && resultStatus) {
     if (resultStatus === "failed") {
@@ -24,9 +18,6 @@ export function workerStatus(session: Session, runtime?: WorkerRuntimeRecord): W
       if (failureClass === "protocol_invalid") return { tone: "attention", label: "UNREADABLE RESULT", detail: summary };
       return { tone: "failed", label: "FAILED", detail: summary };
     }
-    // A cancellation is a decision someone made, not a fault. Rendering it in
-    // the same destructive red as a crash made every deliberate stop look
-    // like something had gone wrong.
     if (resultStatus === "cancelled") return { tone: "idle", label: "CANCELLED", detail: summary };
     if (resultStatus === "protocol_invalid") return { tone: "attention", label: "UNREADABLE RESULT", detail: summary };
     if (resultStatus === "blocked") return { tone: "attention", label: "BLOCKED", detail: summary };

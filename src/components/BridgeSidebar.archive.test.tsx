@@ -1,14 +1,4 @@
 // @vitest-environment jsdom
-//
-// The archive affordance, and the wiring that makes it reachable.
-//
-// The second test here exists because of a real miss: the row rendered its
-// button correctly and `App` held a working handler, but the prop between them
-// was never passed, so the feature was unreachable in the desktop app while
-// every component test stayed green. A component test cannot see that gap, so
-// this file also asserts the wiring at the source level — the same trick
-// `src-tauri/src/lib.rs` uses to pin `generate_handler!` against the method
-// registry.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act } from "react";
@@ -56,8 +46,6 @@ let root: Root;
 
 beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  // This jsdom instance has no storage of its own, and the rail reads persisted
-  // width/collapse/view during render — same shim the interaction suite uses.
   const store = new Map<string, string>();
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
@@ -84,8 +72,6 @@ function mount(overrides: Partial<BridgeSidebarProps> = {}) {
   });
 }
 
-// Row actions live behind the row's three-dot menu: open it for the first
-// chat, then look for the archive item in the portalled panel.
 const menuTrigger = () =>
   [...container.querySelectorAll<HTMLButtonElement>("button")]
     .find(button => button.getAttribute("aria-label")?.startsWith("Chat actions for "));
@@ -137,11 +123,7 @@ it("places the row's actions trigger before the harness mark", () => {
   expect(trigger!.compareDocumentPosition(mark!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 });
 
-// The reachability guard. A component test proves the row works; only this
-// proves a desktop user can get to it.
 it("is wired from App, so the affordance is reachable in the real app", () => {
-  // `import.meta.url` is not a file URL under this transform, so resolve from
-  // the project root instead.
   const app = readFileSync(resolve(process.cwd(), "src/App.tsx"), "utf8");
   expect(app).toMatch(/onArchiveChat=\{/);
   const sidebar = app.slice(app.indexOf("<BridgeSidebar"));

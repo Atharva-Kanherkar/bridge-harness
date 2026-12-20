@@ -1,16 +1,3 @@
-//! Database queries: a filter tree, sorts and a grouping compiled to one SQL
-//! statement over `pages` and the `page_values` index.
-//!
-//! Filtering never happens in Rust. Each condition becomes an `IN` (or
-//! `NOT IN`) against a `page_values` subquery that the
-//! `(space_id, database_id, prop_id, *_v)` indexes answer, or a predicate on a
-//! `pages` column for a system property. Every value is a bound parameter.
-//! SQL returns the matching ids in sort order with their sort keys; the cursor
-//! and the grouping walk that ordered list, so they see exactly what SQL kept.
-//!
-//! `src/notesMock.ts` (`mockQueryDatabase`) mirrors these rules, and the shared
-//! cases in `testing/fixtures/notes-query-cases.json` hold the two together.
-
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
@@ -37,32 +24,21 @@ pub const KINDS: [&str; 5] = ["note", "idea", "task", "question", "database"];
 pub const STATES: [&str; 5] = ["inbox", "open", "doing", "done", "archived"];
 pub const WITHIN: [&str; 6] = ["pastWeek", "nextWeek", "thisWeek", "thisMonth", "pastMonth", "nextMonth"];
 
-/// What a caller asks of one database. Absent fields fall back to the saved
-/// view when `view_id` names one.
 #[derive(Debug, Clone, Default)]
 pub struct QuerySpec {
     pub view_id: Option<String>,
     pub filter: Option<Value>,
-    /// Conditions a caller adds around the filter (a tool's `kind` or `state`,
-    /// archived pages left out). Each compiles on its own, so they cost the
-    /// filter neither a level nor a condition.
     pub constraints: Vec<Value>,
     pub sorts: Option<Vec<SortDef>>,
     pub group_by: Option<GroupByDef>,
     pub group_limit: Option<usize>,
     pub query: Option<String>,
-    /// The caller's local day, `YYYY-MM-DD`; the UTC day when absent.
     pub today: Option<String>,
     pub limit: Option<usize>,
     pub cursor: Option<String>,
-    /// Rows as pages, without their cells. A cell is the only reason a query
-    /// opens a page's document, and replaying documents costs more than the
-    /// rest of the query put together; the Notes list's tabs show rows as
-    /// pages, ask for no cells, and get the query back in milliseconds.
     pub notes_only: bool,
 }
 
-/// One matching row: the page and its cells by property id.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub note: Note,
@@ -85,11 +61,6 @@ pub struct QueryResult {
     pub next_cursor: Option<String>,
 }
 
-// ---------------------------------------------------------------------------
-// Properties
-// ---------------------------------------------------------------------------
-
-/// What a property id names: a schema property or a page column.
 #[derive(Debug, Clone)]
 enum Prop<'a> {
     Value(&'a str, &'a PropertyDef),
@@ -143,7 +114,6 @@ impl System {
     }
 }
 
-/// The comparison family a property belongs to, which fixes its ops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Family {
     Text,
@@ -218,11 +188,6 @@ fn resolve<'a>(database: &'a DatabaseDoc, id: &str) -> Result<Prop<'a>, BridgeEr
     Err(invalid(format!("no property {id}; this database has {}", names.join(", "))))
 }
 
-// ---------------------------------------------------------------------------
-// SQL building
-// ---------------------------------------------------------------------------
-
-/// A statement under construction with its positional parameters.
 #[derive(Default)]
 struct Statement {
     args: Vec<Sql>,
@@ -239,7 +204,6 @@ impl Statement {
     }
 }
 
-/// The context every condition compiles in.
 struct Scope<'a> {
     space: &'a str,
     database: &'a DatabaseDoc,
@@ -247,7 +211,6 @@ struct Scope<'a> {
 }
 
 impl Scope<'_> {
-    /// `pages.id IN (SELECT page_id FROM page_values …)` for one property.
     fn values_in(&self, sql: &mut Statement, prop: &str, predicate: &str) -> String {
         let space = sql.bind(self.space.to_owned());
         let database = sql.bind(self.database.id.clone());
@@ -275,7 +238,6 @@ fn text_list(op: &str, value: Option<&Value>, name: &str) -> Result<Vec<String>,
         .collect()
 }
 
-/// A filter value as the UTC day it stands for.
 fn day_of(op: &str, value: Option<&Value>, name: &str) -> Result<NaiveDate, BridgeError> {
     let raw = value.and_then(Value::as_str).ok_or_else(|| invalid(format!("{op} on {name} takes a date")))?;
     database::instant(raw)
@@ -287,16 +249,10 @@ fn day(date: NaiveDate) -> String {
     date.format("%Y-%m-%d").to_string()
 }
 
-/// The inclusive days a `within` value covers.
-/// `date` moved by `days`, or `None` past the dates chrono can hold. Every day
-/// shift goes through here: an overflow is a refused query, never a panic
-/// under the notes database lock.
 pub fn shift(date: NaiveDate, days: i64) -> Option<NaiveDate> {
     date.checked_add_signed(Duration::days(days))
 }
 
-/// The inclusive days a `within` value covers; `None` for an unknown value or
-/// a range past the representable dates.
 pub fn within_range(value: &str, today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
     Some(match value {
         "pastWeek" => (shift(today, -7)?, today),
@@ -316,15 +272,12 @@ pub fn within_range(value: &str, today: NaiveDate) -> Option<(NaiveDate, NaiveDa
     })
 }
 
-/// A day as the API spells one: `YYYY-MM-DD` with a four-digit year.
 pub fn parse_day(raw: &str) -> Option<NaiveDate> {
     let raw = raw.trim();
     let shaped = raw.len() == 10 && raw.bytes().enumerate().all(|(index, byte)| if index == 4 || index == 7 { byte == b'-' } else { byte.is_ascii_digit() });
     shaped.then(|| NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok()).flatten()
 }
 
-/// A day comparison on a column of `YYYY-MM-DD` or RFC 3339 strings. Every
-/// form is a range on the raw column, so an index can answer it.
 fn day_predicate(sql: &mut Statement, column: &str, op: &str, value: Option<&Value>, name: &str, today: NaiveDate) -> Result<String, BridgeError> {
     let next = |date: NaiveDate| shift(date, 1).map(day).ok_or_else(|| invalid(format!("{op} on {name} takes a day before the end of time")));
     Ok(match op {
@@ -348,7 +301,6 @@ fn day_predicate(sql: &mut Statement, column: &str, op: &str, value: Option<&Val
     })
 }
 
-/// The option ids a choice value names, refused when one is not an option.
 fn options_of(prop: &Prop<'_>, op: &str, value: Option<&Value>) -> Result<Vec<String>, BridgeError> {
     let name = prop.name();
     let ids = match op {
@@ -387,7 +339,6 @@ fn compile_condition(scope: &Scope<'_>, sql: &mut Statement, condition: &serde_j
         return Err(invalid(format!("{} takes {}, not {op}", prop.name(), ops.join(", "))));
     }
     let name = prop.name();
-    // Negations are NOT of their positive op, so an empty cell matches them.
     let (positive, negate) = match op {
         "notContains" => ("contains", true),
         "notEquals" => ("equals", true),
@@ -503,8 +454,6 @@ fn compile_condition(scope: &Scope<'_>, sql: &mut Statement, condition: &serde_j
             System::Tags => match positive {
                 "isNotEmpty" => "pages.tags <> '[]'".to_owned(),
                 _ => {
-                    // Tags are stored trimmed, without `#`, folded; a value is
-                    // read the same way, as the notes list reads one.
                     let tags = super::service::normalize_tags(&match positive {
                         "containsAny" => text_list(op, value, &name)?,
                         _ => vec![text_value(op, value, &name)?],
@@ -533,7 +482,6 @@ fn compile_condition(scope: &Scope<'_>, sql: &mut Statement, condition: &serde_j
     Ok(if negate { not(expression) } else { format!("COALESCE(({expression}), 0)") })
 }
 
-/// Compile a filter tree, counting conditions and depth on the way.
 fn compile_filter(scope: &Scope<'_>, sql: &mut Statement, filter: &Value, depth: usize, count: &mut usize) -> Result<String, BridgeError> {
     let object = filter.as_object().ok_or_else(|| invalid("a filter is {and: [...]}, {or: [...]} or {property, op, value}"))?;
     for (key, joiner) in [("and", " AND "), ("or", " OR ")] {
@@ -559,11 +507,6 @@ fn compile_filter(scope: &Scope<'_>, sql: &mut Statement, filter: &Value, depth:
     compile_condition(scope, sql, object)
 }
 
-// ---------------------------------------------------------------------------
-// Sorts and groups
-// ---------------------------------------------------------------------------
-
-/// A scalar `page_values` lookup for one row, through the primary key.
 fn cell(scope: &Scope<'_>, sql: &mut Statement, prop: &str, column: &str) -> String {
     let space = sql.bind(scope.space.to_owned());
     let prop = sql.bind(prop.to_owned());
@@ -579,7 +522,6 @@ fn fixed_order(sql: &mut Statement, column: &str, values: &[String]) -> String {
     }
 }
 
-/// The SQL expression a sort orders by. NULL is an empty value.
 fn sort_key(scope: &Scope<'_>, sql: &mut Statement, id: &str) -> Result<String, BridgeError> {
     let prop = resolve(scope.database, id)?;
     Ok(match prop {
@@ -608,17 +550,11 @@ fn sort_key(scope: &Scope<'_>, sql: &mut Statement, id: &str) -> Result<String, 
     })
 }
 
-/// How a grouping reads a row's key or keys.
 #[derive(Debug, Clone)]
 enum Grouping {
-    /// One key; every key in display order up front, and whether a row with
-    /// none of them has a "No value" group.
     Fixed(Vec<(String, String)>, bool),
-    /// One key per item, with the options listed up front.
     Items(Vec<(String, String)>),
-    /// Keys as they occur, ascending.
     Occurring,
-    /// A date, bucketed.
     Dates(String),
 }
 
@@ -668,7 +604,6 @@ fn title_case(word: &str) -> String {
     chars.next().map(|first| first.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
 }
 
-/// A date's bucket key: its day, the Monday of its ISO week, or `YYYY-MM`.
 pub fn bucket_of(raw: &str, bucket: &str) -> Option<String> {
     let date = NaiveDate::parse_from_str(raw.get(..10)?, "%Y-%m-%d").ok()?;
     Some(match bucket {
@@ -678,11 +613,6 @@ pub fn bucket_of(raw: &str, bucket: &str) -> Option<String> {
     })
 }
 
-// ---------------------------------------------------------------------------
-// Ordering and the cursor
-// ---------------------------------------------------------------------------
-
-/// One matching row as SQL ordered it.
 #[derive(Debug, Clone)]
 struct Ordered {
     id: String,
@@ -695,7 +625,6 @@ fn compare_key(left: &Sql, right: &Sql, descending: bool) -> Ordering {
     let rank = |value: &Sql| matches!(value, Sql::Null);
     match (rank(left), rank(right)) {
         (true, true) => return Ordering::Equal,
-        // Empty sorts last in both directions.
         (true, false) => return Ordering::Greater,
         (false, true) => return Ordering::Less,
         _ => {}
@@ -711,7 +640,6 @@ fn compare_key(left: &Sql, right: &Sql, descending: bool) -> Ordering {
     if descending { ordering.reverse() } else { ordering }
 }
 
-/// The total order SQL sorted by: the sort keys, then `updated desc, id desc`.
 fn compare(left: (&[Sql], &str, &str), right: (&[Sql], &str, &str), directions: &[bool]) -> Ordering {
     for ((a, b), descending) in left.0.iter().zip(right.0.iter()).zip(directions) {
         let ordering = compare_key(a, b, *descending);
@@ -759,12 +687,6 @@ fn decode_cursor(cursor: &str, sorts: usize) -> Result<(Vec<Sql>, String, String
     Ok((keys, updated, id))
 }
 
-// ---------------------------------------------------------------------------
-// The query
-// ---------------------------------------------------------------------------
-
-/// Validate a view's filter, sorts and grouping against a database without
-/// running it. `save_view` calls this so a saved view always compiles.
 pub fn check_view(space: &str, database: &DatabaseDoc, filter: Option<&Value>, sorts: &[SortDef], group_by: Option<&GroupByDef>) -> Result<(), BridgeError> {
     let today = chrono::Utc::now().date_naive();
     let scope = Scope { space, database, today };
@@ -792,7 +714,6 @@ fn check_sorts(sorts: &[SortDef]) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// The compiled statement and the shape of what it returns.
 struct Plan {
     sql: String,
     args: Vec<Sql>,
@@ -857,8 +778,6 @@ fn plan(space: &str, database: &DatabaseDoc, spec: &QuerySpec) -> Result<Plan, B
                 let fts = sql.bind(fts);
                 conditions.push(format!("pages.id IN (SELECT page_id FROM pages_fts WHERE pages_fts MATCH {fts})"));
             }
-            // No word to search for (only symbols): a literal match, as the
-            // notes list falls back to, never no filter at all.
             None => {
                 let pattern = sql.bind(format!("%{}%", query.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
                 conditions.push(format!("(COALESCE(pages.title, '') LIKE {pattern} ESCAPE '\\' OR pages.body LIKE {pattern} ESCAPE '\\')"));
@@ -891,7 +810,6 @@ fn plan(space: &str, database: &DatabaseDoc, spec: &QuerySpec) -> Result<Plan, B
     })
 }
 
-/// `EXPLAIN QUERY PLAN` for a spec, for the index tests.
 #[cfg(test)]
 fn explain(db: &Connection, space: &str, database: &DatabaseDoc, spec: &QuerySpec) -> Result<Vec<String>, BridgeError> {
     let plan = plan(space, database, spec)?;
@@ -900,7 +818,6 @@ fn explain(db: &Connection, space: &str, database: &DatabaseDoc, spec: &QuerySpe
     Ok(details)
 }
 
-/// Run a query against one database.
 pub fn run(db: &Connection, space: &str, database: &DatabaseDoc, spec: &QuerySpec) -> Result<QueryResult, BridgeError> {
     let plan = plan(space, database, spec)?;
     let sorts = plan.directions.len();
@@ -955,7 +872,6 @@ pub fn run(db: &Connection, space: &str, database: &DatabaseDoc, spec: &QuerySpe
     })
 }
 
-/// Group the ordered rows: `(key, label, count, first ids)`, in display order.
 fn bucket_rows(ordered: &[Ordered], grouping: &Grouping, group_limit: usize) -> Vec<(String, String, usize, Vec<String>)> {
     let mut buckets: Vec<(String, String, usize, Vec<String>)> = Vec::new();
     let add = |buckets: &mut Vec<(String, String, usize, Vec<String>)>, key: &str, id: &str| {
@@ -988,8 +904,6 @@ fn bucket_rows(ordered: &[Ordered], grouping: &Grouping, group_limit: usize) -> 
                     add(&mut buckets, key, &row.id);
                 }
             }
-            // "No value" stays for option groupings even when empty, so a board
-            // always has the column. A checkbox is never empty.
             if matches!(grouping, Grouping::Fixed(_, false)) {
                 buckets.retain(|bucket| !bucket.0.is_empty());
             }
@@ -1017,11 +931,6 @@ fn bucket_rows(ordered: &[Ordered], grouping: &Grouping, group_limit: usize) -> 
     buckets
 }
 
-/// Notes and their cells for the given ids, keyed by id. Only the cells of
-/// properties the database still has: a deleted property's cell stays in the
-/// row's doc but is not a value of the row, as on a page read. Each id's doc
-/// is decoded once, however many groups it appears in. `notes_only` leaves
-/// every row's cells empty and opens no document at all.
 fn load_rows(db: &Connection, database: Option<&DatabaseDoc>, ids: &[&str], notes_only: bool) -> Result<BTreeMap<String, Row>, BridgeError> {
     let mut unique: Vec<&str> = ids.to_vec();
     unique.sort_unstable();

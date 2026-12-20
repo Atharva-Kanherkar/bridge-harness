@@ -1,22 +1,11 @@
 import Foundation
 
-/// The Live Activity Bridge Cloud starts and updates. Its type name is part
-/// of the push contract: the cloud's push-to-start payload names it in
-/// `attributes-type`, so renaming it breaks remote start.
 public struct BridgeActivityAttributes: Codable, Hashable, Sendable {
-    /// What the activity shows. The cloud sends the Mac's status as
-    /// `content-state` in exactly these snake_case keys
-    /// (`cloud/src/companion.ts`, `bridge-core/src/companion/status.rs`).
     public struct ContentState: Codable, Hashable, Sendable {
-        /// Unix seconds, from the Mac.
         public var updatedAt: Int
-        /// Chats working now.
         public var running: Int
-        /// Chats waiting on you.
         public var waiting: Int
-        /// The fullest window of each provider, the Mac's favorites first.
         public var limits: [Limit]
-        /// The newest thing still waiting on you.
         public var headline: Headline?
 
         enum CodingKeys: String, CodingKey {
@@ -32,16 +21,13 @@ public struct BridgeActivityAttributes: Codable, Hashable, Sendable {
             self.headline = headline
         }
 
-        /// What to show before the Mac has said anything.
         public static let empty = ContentState(updatedAt: 0, running: 0, waiting: 0, limits: [], headline: nil)
 
-        /// The limit closest to running out: the one the compact island shows.
         public var tightest: Limit? {
             limits.max { $0.used < $1.used }
         }
     }
 
-    /// Fixed at start. The cloud sends `{"title": "Bridge"}`.
     public var title: String
 
     public init(title: String = "Bridge") {
@@ -50,15 +36,10 @@ public struct BridgeActivityAttributes: Codable, Hashable, Sendable {
 }
 
 public struct Limit: Codable, Hashable, Sendable, Identifiable {
-    /// `claude`, `codex`, `cursor`, `opencode`, `antigravity`.
     public var provider: String
-    /// `Claude`, `Codex`, …
     public var label: String
-    /// The window's name, such as `5-hour` or `Weekly`.
     public var window: String
-    /// Whole percent used, 0 to 100.
     public var used: Int
-    /// Unix seconds, when known.
     public var resetsAt: Int?
 
     public var id: String { provider }
@@ -90,7 +71,6 @@ public struct Limit: Codable, Hashable, Sendable, Identifiable {
         case comfortable, tight, critical
     }
 
-    /// `resets in 2h 14m`, or nil without a known reset in the future.
     public func resetText(now: Date) -> String? {
         guard let resetsAt else { return nil }
         let seconds = resetsAt - Int(now.timeIntervalSince1970)
@@ -100,10 +80,8 @@ public struct Limit: Codable, Hashable, Sendable, Identifiable {
 }
 
 public struct Headline: Codable, Hashable, Sendable {
-    /// `needs_you`, `posted`, `failed`, `finished`, `escalation`.
     public var kind: String
     public var title: String
-    /// Unix seconds.
     public var at: Int
 
     public init(kind: String, title: String, at: Int) {
@@ -112,7 +90,6 @@ public struct Headline: Codable, Hashable, Sendable {
         self.at = at
     }
 
-    /// A word for the kind, for a glance.
     public var label: String {
         switch kind {
         case "needs_you": "Needs you"
@@ -128,7 +105,6 @@ public struct Headline: Codable, Hashable, Sendable {
 }
 
 public enum Duration {
-    /// `45s`, `12m`, `2h 14m`, `3d 4h`.
     public static func short(_ seconds: Int) -> String {
         let seconds = max(seconds, 0)
         if seconds < 60 { return "\(seconds)s" }

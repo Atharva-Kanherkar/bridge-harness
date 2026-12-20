@@ -1,12 +1,6 @@
-// A live device on a canvas: H.264 in over a loopback WebSocket, input out.
-//
-// The decoder handling is ported from Orca's use-emulator-video-stream.ts
-// (MIT, see THIRD_PARTY_NOTICES.md).
-
 import type { DeviceInput } from "./deviceKeys";
 import type { Size } from "./deviceFrame";
 
-// Annex B needs no avcC. High profile, level 4.0.
 const CODEC = "avc1.640028";
 const FIRST_FRAME_MS = 10_000;
 const CONFIG = 1;
@@ -19,9 +13,7 @@ export function canPlayDeviceVideo(): boolean {
 }
 
 type Callbacks = {
-  /** A frame was drawn at a size not seen before. */
   onSize: (size: Size) => void;
-  /** Called once, and not after `close`. */
   onEnd: (message: string) => void;
 };
 
@@ -56,7 +48,6 @@ export class DeviceConnection {
     this.socket.onclose = () => this.end("The device disconnected.");
   }
 
-  /** False when there is no connection to take it. */
   send(input: DeviceInput): boolean {
     if (this.ended || this.socket.readyState !== WebSocket.OPEN) return false;
     this.socket.send(JSON.stringify(input));
@@ -82,8 +73,6 @@ export class DeviceConnection {
     const flags = bytes[0] ?? 0;
     const body = bytes.subarray(1);
     if (this.ended) return;
-    // decode() and configure() can throw at once, which the decoder's own
-    // error callback never sees.
     try {
       if (flags & CONFIG) {
         if (this.decoder.state === "unconfigured") this.decoder.configure({ codec: CODEC, optimizeForLatency: true });
@@ -93,7 +82,6 @@ export class DeviceConnection {
       if (this.decoder.state !== "configured") return;
       const key = (flags & KEY) !== 0;
       let data = body;
-      // The decoder needs SPS and PPS in the same chunk as the key frame.
       if (key && this.config) {
         data = new Uint8Array(this.config.length + body.length);
         data.set(this.config);
@@ -107,7 +95,6 @@ export class DeviceConnection {
   }
 }
 
-/** The picture on the canvas now, as a PNG. */
 export function screenPicture(canvas: HTMLCanvasElement): Promise<File> {
   return new Promise((resolve, reject) => {
     canvas.toBlob(blob => blob ? resolve(new File([blob], "device-screen.png", { type: "image/png" })) : reject(new Error("Couldn't take a picture of the screen.")), "image/png");

@@ -9,7 +9,6 @@ const listen = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen, emit: vi.fn() }));
 
-/** A stand-in for the WebSocket pool: records calls, lets the test publish. */
 function fakeDaemon(answer: (method: string, params: unknown) => unknown) {
   const listeners = new Map<string, Set<(payload: unknown) => void>>();
   const statusListeners = new Set<(status: { state: string }) => void>();
@@ -152,4 +151,3 @@ describe("notes database methods over a web daemon", () => {
     expect(daemon.client.call).toHaveBeenCalledWith("notes/query_database", { databaseId: "db", limit: 10 });
   });
 });
-

@@ -1,12 +1,6 @@
 import { Browser, History, Memory, Parallel, SwitchHarness, Usage, Verify } from "./features/panels";
 import SectionHeader from "./SectionHeader";
 
-/*
- * Seven features, each one the mechanism running beside copy that sticks while it scrolls
- * past. The text column is `position: sticky` inside its own row, so the next feature pushes
- * the last one out the way a page naturally would; each panel loops a
- * short scene of the app at work while it is on screen.
- */
 const features = [
   {
     id: "parallel",
@@ -67,8 +61,6 @@ export default function FeatureScroll() {
 
       </div>
 
-      {/* Both columns share the page container, and the panel is capped at roughly the width
-          of a real app pane, so the app's type scale reads at its true size on wide screens. */}
       <div className="mx-auto mt-14 flex max-w-6xl flex-col gap-14 px-6 lg:mt-20 lg:gap-0">
         {features.map(feature => (
           <article

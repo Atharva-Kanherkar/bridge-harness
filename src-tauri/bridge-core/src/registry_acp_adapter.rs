@@ -1,23 +1,3 @@
-//! A harness for one agent installed from the ACP Registry.
-//!
-//! **One adapter type, every registry agent.** Everything that differs between
-//! Gemini CLI, Amp, Kiro, goose or Antigravity's ACP server is data in the
-//! install receipt: the executable, its arguments, its environment, its name.
-//! Everything after the handshake is [`crate::acp_harness`], the runtime Grok
-//! Build already uses. So adding an agent from the registry adds an instance of
-//! this type, never code.
-//!
-//! **Availability is proved, not assumed.** Discovery runs `initialize` only,
-//! off-thread, and records what the agent said: its name, its version, and the
-//! authentication methods it offers. Whether it is signed in is learned only
-//! by opening a session, which happens on an explicit setup check or a real
-//! chat, never in the background.
-//!
-//! **Credentials stay with the agent.** Signing in runs the agent's own
-//! `authenticate` method or its own login command; Bridge never reads, copies
-//! or stores what the agent keeps. A key the agent reads from the environment
-//! is inherited from Bridge's environment and redacted from every diagnostic.
-
 use crate::{
     acp_harness::{self, HarnessIdentity},
     acp_registry_install::AgentReceipt,
@@ -40,29 +20,23 @@ use std::{
     time::Duration,
 };
 
-/// Discovery handshake budget. Generous because an npm-installed agent pays
-/// Node's start-up before it can answer.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How long a sign-in may wait on the person finishing it in a browser.
 pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 const RESUME_UNAVAILABLE: &str =
     "Registry agents are restored from a checkpoint rather than reconnected natively";
 
-/// What one probe established about an installed agent.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RegistryProfile {
     pub agent_name: Option<String>,
     pub agent_version: Option<String>,
     pub auth_methods: Vec<AcpAuthMethod>,
-    /// True only after a real `session/new` succeeded.
     pub session_opened: bool,
     pub models: Vec<ModelOption>,
     pub default_model: Option<String>,
 }
 
-/// Why an installed agent cannot run right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegistryUnavailable {
     Missing { path: PathBuf },
@@ -104,8 +78,6 @@ impl RegistryUnavailable {
         }
     }
 
-    /// Signing in or waiting can repair a sign-in or a probe still running;
-    /// nothing a person does in the agent fixes the rest.
     pub const fn kind(&self) -> UnavailableKind {
         match self {
             Self::NeedsSignIn { .. } | Self::Starting => UnavailableKind::NotReady,
@@ -123,7 +95,6 @@ impl RegistryUnavailable {
 
 type Outcome = Result<RegistryProfile, RegistryUnavailable>;
 
-/// A login command for the provider-login terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoginCommand {
     pub program: PathBuf,
@@ -131,20 +102,11 @@ pub struct LoginCommand {
     pub env: BTreeMap<String, String>,
 }
 
-/// What the adapter knows about its install, shared with the threads that
-/// probe it in the background.
 struct State {
     probe: RwLock<Option<Outcome>>,
-    /// The sign-in methods from the last `initialize` that answered. Kept
-    /// apart from the probe outcome because a session check can fail for a
-    /// reason that is not sign-in (an agent with no model provider yet), and
-    /// the methods the agent offered are exactly what the person needs then.
     methods: RwLock<Vec<AcpAuthMethod>>,
     probing: Mutex<()>,
-    /// A session check is running (see [`run_setup`]).
     checking: AtomicBool,
-    /// Where the models the last session proved are kept, so a restart can
-    /// show them before any session opens.
     remembered: Option<PathBuf>,
     notify: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -183,10 +145,6 @@ impl State {
         }
     }
 
-    /// Record an `initialize`-only discovery without losing what only a session
-    /// can prove: a session that opened stays proven while the agent still
-    /// answers, and an agent that refused a session for want of sign-in stays
-    /// signed out. Discovery cannot tell either way, so it must not erase them.
     fn record_discovery(&self, fresh: Outcome) {
         if let Ok(profile) = &fresh {
             self.set_methods(profile.auth_methods.clone());
@@ -203,9 +161,6 @@ impl State {
                 let methods = if fresh.auth_methods.is_empty() { methods } else { fresh.auth_methods };
                 Err(RegistryUnavailable::NeedsSignIn { methods })
             }
-            // Nothing proved this run yet: show what the last session did, so
-            // the picker is not empty after a restart. It stays unproven
-            // (`session_opened` false) until a session opens again.
             (Ok(mut fresh), None) => {
                 if let Some(remembered) = self.recall() {
                     fresh.models = remembered.models;
@@ -219,7 +174,6 @@ impl State {
         self.announce();
     }
 
-    /// The agent answers but nothing has told Bridge which models it offers.
     fn needs_session_check(&self) -> bool {
         matches!(self.outcome(), Some(Ok(profile)) if !profile.session_opened && profile.models.is_empty())
     }
@@ -231,7 +185,6 @@ impl State {
             default_model: profile.default_model.clone(),
         };
         if let Ok(bytes) = serde_json::to_vec(&remembered) {
-            // A cache: losing it costs one session check, never correctness.
             drop(std::fs::write(path, bytes));
         }
     }
@@ -244,8 +197,6 @@ impl State {
     }
 }
 
-/// The models a session proved, kept beside the install they came from: a new
-/// version gets a new directory, so an update never shows the old list.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RememberedModels {
@@ -253,11 +204,8 @@ struct RememberedModels {
     default_model: Option<String>,
 }
 
-/// File name of [`RememberedModels`] inside an install directory.
 const REMEMBERED_MODELS_FILE: &str = ".bridge-models.json";
 
-/// Marks a session check as running for as long as it lives, announcing both
-/// edges so the settings row and the model picker can show the wait.
 struct Checking<'a>(&'a State);
 
 impl<'a> Checking<'a> {
@@ -280,8 +228,6 @@ pub struct RegistryAcpAdapter {
 }
 
 impl RegistryAcpAdapter {
-    /// Spawn the agent and open a session on it, inside `sandbox` when one
-    /// is given (a reviewer). The refusals belong to the callers.
     fn launch(
         &self,
         request: StartRequest<'_>,
@@ -329,11 +275,6 @@ impl RegistryAcpAdapter {
         Ok(started)
     }
 
-    /// What a chat launch on `request` runs, component by component: the
-    /// install (`program`, `version`), `cwd`, `model`, `effort`, `account`,
-    /// Bridge's MCP servers (`mcpServers`), the opening `instructions` the
-    /// first prompt carries, and the request's remaining levers. Equal for two
-    /// requests exactly when [`Self::launch`] would start the same session.
     fn launch_fingerprint(&self, request: &StartRequest<'_>) -> LaunchFingerprint {
         let receipt = &self.receipt;
         let absent = || "absent".to_owned();
@@ -362,8 +303,6 @@ impl RegistryAcpAdapter {
         fingerprint
     }
 
-    /// An adapter for one install. Discovery starts off-thread and announces
-    /// itself through `notify` when it lands.
     pub fn new(receipt: AgentReceipt, notify: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
         let adapter = Self::idle(receipt, notify);
         adapter.refresh_in_background();
@@ -389,13 +328,10 @@ impl RegistryAcpAdapter {
         &self.receipt
     }
 
-    /// The authentication methods the agent advertised at its last probe.
     pub fn auth_methods(&self) -> Vec<AcpAuthMethod> {
         self.state.methods()
     }
 
-    /// Why the install cannot run, when the reason is the install itself
-    /// rather than a missing sign-in or a probe still in flight.
     pub fn problem(&self) -> Option<String> {
         match self.state.outcome() {
             Some(Err(reason @ (RegistryUnavailable::Missing { .. }
@@ -405,12 +341,10 @@ impl RegistryAcpAdapter {
         }
     }
 
-    /// Whether a real session has proved the agent is signed in.
     pub fn signed_in(&self) -> bool {
         matches!(self.state.outcome(), Some(Ok(profile)) if profile.session_opened)
     }
 
-    /// Whether a session check is running right now.
     pub fn checking(&self) -> bool {
         self.state.checking.load(Ordering::Acquire)
     }
@@ -424,17 +358,12 @@ impl RegistryAcpAdapter {
                 let _in_flight = state.probing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 state.record_discovery(discover(&receipt));
             }
-            // `initialize` never lists models. With nothing remembered and no
-            // session proved this run, the picker would offer only the agent's
-            // default, so open one session (no prompt) to learn them.
             if state.needs_session_check() {
                 drop(run_setup(&receipt, &state));
             }
         }));
     }
 
-    /// Open a session off-thread to learn whether the agent is now signed in:
-    /// after a terminal sign-in ends, `initialize` alone cannot say.
     pub fn verify_in_background(&self) {
         let receipt = self.receipt.clone();
         let state = self.state.clone();
@@ -444,8 +373,6 @@ impl RegistryAcpAdapter {
         }));
     }
 
-    /// Primary variable and all deduplicated variable names advertised across
-    /// `EnvVar` auth methods, if this agent offers environment-variable auth.
     pub fn env_var_auth(&self) -> Option<(String, Vec<String>)> {
         env_var_auth_for(&self.auth_methods())
     }
@@ -470,8 +397,6 @@ impl RegistryAcpAdapter {
         )
     }
 
-    /// The advertised method with this id, learning the methods once when no
-    /// probe has reported them yet.
     fn method(&self, method_id: &str) -> Result<AcpAuthMethod, BridgeError> {
         let mut methods = self.auth_methods();
         if methods.is_empty() {
@@ -491,9 +416,6 @@ impl RegistryAcpAdapter {
             })
     }
 
-    /// Ask the agent to run one of its own sign-in methods, then confirm by
-    /// opening a session. Blocks until the person finishes or
-    /// [`SIGN_IN_TIMEOUT`]; the handshake before it has the ordinary budget.
     pub fn authenticate(&self, method_id: &str) -> Result<(), BridgeError> {
         let method = self.method(method_id)?;
         match &method.kind {
@@ -518,10 +440,6 @@ impl RegistryAcpAdapter {
         crate::adapters::HarnessAdapter::prepare_setup(self)
     }
 
-    /// The command that signs this agent in from a terminal: the agent's own
-    /// executable for a `terminal` method, or the command it named in
-    /// `_meta["terminal-auth"]`. `method_id` picks one; without it the first
-    /// such method is used.
     pub fn terminal_login(&self, method_id: Option<&str>) -> Result<LoginCommand, BridgeError> {
         let methods = self.auth_methods();
         let candidates = methods
@@ -537,8 +455,6 @@ impl RegistryAcpAdapter {
             };
             let mut env = self.receipt.env.clone();
             env.extend(extra);
-            // Bridge's PATH last: a method's environment cannot take away the
-            // runtime the agent was installed with.
             env.insert("PATH".into(), launch_path(&self.receipt));
             return Ok(LoginCommand { program, args, env });
         }
@@ -579,9 +495,6 @@ fn env_var_auth_for(methods: &[AcpAuthMethod]) -> Option<(String, Vec<String>)> 
     Some((primary, overrides))
 }
 
-/// The `PATH` an agent runs with: the package manager's runtime directory
-/// first, so an npm agent finds the `node` it was installed with, then the
-/// PATH every Bridge child gets.
 fn launch_path(receipt: &AgentReceipt) -> String {
     let mut directories: Vec<PathBuf> = receipt.path_prepend.clone();
     if let Some(parent) = receipt.executable.parent() {
@@ -597,8 +510,6 @@ fn launch_path(receipt: &AgentReceipt) -> String {
         .unwrap_or_default()
 }
 
-/// A login command the agent named, found on the agent's own `PATH` the way
-/// the platform would (including `PATHEXT` on Windows). A path is used as is.
 fn resolve_on(command: &str, receipt: &AgentReceipt) -> PathBuf {
     let path = Path::new(command);
     if path.is_absolute() || path.components().count() > 1 {
@@ -619,8 +530,6 @@ fn launch_for(receipt: &AgentReceipt, cwd: &Path, timeout: Duration) -> AcpLaunc
     launch.env("PATH", launch_path(receipt))
 }
 
-/// Bridge's own MCP servers for a launch: none for a launch that gets no
-/// Bridge tools.
 fn bridge_servers(request: &StartRequest<'_>) -> Vec<agent_client_protocol::schema::v1::McpServer> {
     crate::mcp_apps::attaches_to(request.interactive, request.write_mode, request.read_only_sandbox, request.briefing)
         .then(|| crate::mcp_apps::ServerLaunch::for_session(request.session_id))
@@ -629,8 +538,6 @@ fn bridge_servers(request: &StartRequest<'_>) -> Vec<agent_client_protocol::sche
         .unwrap_or_default()
 }
 
-/// Values of every environment credential the agent said it reads, so a
-/// diagnostic that echoes one is redacted.
 fn environment_secrets(methods: &[AcpAuthMethod]) -> Vec<String> {
     methods
         .iter()
@@ -656,9 +563,6 @@ fn profile_from(capabilities: &AcpCapabilities) -> RegistryProfile {
     }
 }
 
-/// What a session opened for a chat proves. Thinking levels other than the
-/// current model's are carried from `known` (the last probe): a chat's session
-/// is not spent switching models to learn them.
 fn after_session(mut profile: RegistryProfile, session: &AcpSession, known: &[ModelOption]) -> RegistryProfile {
     let options = &session.session_state().config_options;
     profile.session_opened = true;
@@ -668,9 +572,6 @@ fn after_session(mut profile: RegistryProfile, session: &AcpSession, known: &[Mo
     profile
 }
 
-/// What a session check proves: every model, each with its own thinking
-/// levels. Only for a session about to be closed (see
-/// [`acp_harness::probe_model_options`]).
 fn after_probe(mut profile: RegistryProfile, session: &AcpSession) -> RegistryProfile {
     profile.session_opened = true;
     profile.models = acp_harness::probe_model_options(session);
@@ -683,9 +584,6 @@ fn classify(error: &AcpError, methods: Vec<AcpAuthMethod>, redact: &dyn Fn(&str)
         AcpError::HandshakeTimeout { output, .. } => {
             RegistryUnavailable::NotProtocol { output: output.as_deref().map(redact) }
         }
-        // The agent answered and refused: its own words are the diagnosis
-        // (a provider it has not been configured for, a missing setting), so
-        // they are carried rather than replaced with a generic protocol error.
         AcpError::HandshakeFailed { reason, output } => {
             let detail = output
                 .as_deref()
@@ -703,8 +601,6 @@ fn classify(error: &AcpError, methods: Vec<AcpAuthMethod>, redact: &dyn Fn(&str)
     }
 }
 
-/// `initialize` only: proves the install speaks ACP and learns its sign-in
-/// methods without opening a session.
 fn discover(receipt: &AgentReceipt) -> Outcome {
     if !receipt.executable.is_file() {
         return Err(RegistryUnavailable::Missing { path: receipt.executable.clone() });
@@ -716,22 +612,11 @@ fn discover(receipt: &AgentReceipt) -> Outcome {
     }
 }
 
-/// Open and close a real session to learn whether the agent is signed in and
-/// which models it offers, then record the answer. Sends no prompt.
-///
-/// One process: `session/new` follows the same handshake that reports the
-/// capabilities. Only when the session is refused and no probe has ever
-/// reported the agent's sign-in methods is a second, `initialize`-only process
-/// started to learn them, because a refusal does not carry them.
 fn run_setup(receipt: &AgentReceipt, state: &State) -> Result<(), RegistryUnavailable> {
     let _in_flight = state.probing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let checking = Checking::start(state);
     let (outcome, methods) = setup_once(receipt, state.methods());
-    // Cleared before the result is recorded, so the announcement that carries
-    // the result also carries the end of the wait.
     drop(checking);
-    // Keep what the agent offers even when the refusal was not about sign-in:
-    // it is what the person needs next.
     if !methods.is_empty() {
         state.set_methods(methods);
     }
@@ -740,7 +625,6 @@ fn run_setup(receipt: &AgentReceipt, state: &State) -> Result<(), RegistryUnavai
     result
 }
 
-/// One session check, and the sign-in methods it learned.
 fn setup_once(receipt: &AgentReceipt, known: Vec<AcpAuthMethod>) -> (Outcome, Vec<AcpAuthMethod>) {
     if !receipt.executable.is_file() {
         return (Err(RegistryUnavailable::Missing { path: receipt.executable.clone() }), Vec::new());
@@ -838,10 +722,6 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
         self.launch(request, None)
     }
 
-    /// A hidden PR reviewer: the one read-only start a registry agent
-    /// accepts, because the agent runs inside the offline sandbox the reviewer
-    /// hands it ([`crate::acp_harness::reviewer_sandbox`]) and gets no Bridge
-    /// tools.
     fn start_reviewer(&self, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
         let sandbox = crate::acp_harness::reviewer_sandbox(&self.receipt.name, &request)?;
         self.launch(request, Some(sandbox))
@@ -851,9 +731,6 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
         Err(BridgeError::Invalid(RESUME_UNAVAILABLE.into()))
     }
 
-    /// A warm chat launch: the agent spawned and its session opened, model
-    /// and thinking level applied, before the chat exists. Nothing is
-    /// prompted. `chat_prewarm` asks for one only when the person chose it.
     fn prewarm_chat(&self, request: StartRequest<'_>, _tools: Option<&crate::tool_selection::ToolLaunch>) -> Result<Option<WarmStart>, BridgeError> {
         let fingerprint = self.launch_fingerprint(&request);
         let started = self.start(request)?;
@@ -864,10 +741,6 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
         Ok(Some(self.launch_fingerprint(&request)))
     }
 
-
-    /// Like Grok and Cursor, a registry agent is handed over at a checkpoint:
-    /// the shared ACP client has no reconnect-and-rebind path, and
-    /// `session/load` is history replay rather than resumption.
     fn supports_native_resume(&self) -> bool {
         false
     }
@@ -901,9 +774,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// A receipt whose executable is a wrapper around the fake ACP agent, so
-    /// the adapter launches exactly what an install would: one file, its own
-    /// arguments and environment.
     pub(crate) fn fake_receipt(directory: &Path, env: &[(&str, &str)]) -> AgentReceipt {
         let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures/acp-fake-agent.sh");
         let executable = directory.join("fake-agent");
@@ -934,7 +804,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// A selector in the wire shape an agent sends.
     fn select(id: &str, category: &str, current: &str, values: &[&str]) -> Value {
         serde_json::json!({
             "id": id,
@@ -946,8 +815,6 @@ pub(crate) mod tests {
         })
     }
 
-    /// Options shaped like Antigravity's: thinking levels depend on the model,
-    /// and Carbon stops at high.
     fn per_model_thinking(directory: &Path) -> PathBuf {
         let config = directory.join("config");
         std::fs::create_dir_all(&config).unwrap();
@@ -1055,7 +922,6 @@ pub(crate) mod tests {
         started.runtime.stop(ShutdownReason::Completed);
     }
 
-    /// Read the prompt requests the fake agent logged, waiting for `count` of them.
     fn logged_prompts(log: &Path, count: usize) -> Vec<String> {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         loop {
@@ -1074,10 +940,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// E3 and E5 (`testing/perf-acp-opt-in-prewarm.md`): a warm start opens
-    /// the session, keeps the agent's startup frames, and has exactly the
-    /// fingerprint a cold start of the same request has; each lever that
-    /// changes is named.
     #[test]
     fn a_warm_start_matches_its_cold_fingerprint_and_names_each_difference() {
         let directory = tempfile::tempdir().unwrap();
@@ -1151,7 +1013,6 @@ pub(crate) mod tests {
             prompts[0],
             format!("{}\n\nBridge session rules\n\nfirst ask", acp_harness::PROGRESS_NARRATION),
         );
-        // Said once: the agent keeps its own history, so a later turn is only the ask.
         assert_eq!(prompts[1], "second ask");
     }
 
@@ -1186,8 +1047,6 @@ pub(crate) mod tests {
         let error = adapter.prepare_setup().unwrap_err().to_string();
         assert!(error.contains("No provider configured"), "{error}");
         assert!(!error.contains("did not answer the agent protocol"), "{error}");
-        // The agent's sign-in methods survive a session check that failed for
-        // another reason: they are what the person needs next.
         assert_eq!(adapter.auth_methods()[0].id, "goose-provider");
     }
 
@@ -1325,8 +1184,6 @@ pub(crate) mod tests {
         );
         assert!(adapter.prepare_setup().is_err());
         assert!(matches!(adapter.descriptor().auth_state, AuthState::SignedOut));
-        // A cancelled terminal sign-in re-probes with `initialize`, which
-        // answers either way; it must not turn "signed out" into "unknown".
         adapter.state.record_discovery(discover(adapter.receipt()));
         assert!(matches!(adapter.descriptor().auth_state, AuthState::SignedOut));
         assert!(!adapter.signed_in());
@@ -1430,8 +1287,6 @@ pub(crate) mod tests {
         adapter.start(chosen).unwrap().runtime.stop(ShutdownReason::Completed);
         assert_eq!(set_log(&config), ["model=carbon", "thinking_level=medium"]);
 
-        // Carbon has no xhigh: the agent keeps its own level rather than the
-        // start failing over a stale choice.
         std::fs::remove_file(config.join("set.log")).unwrap();
         let mut stale = request(&cwd, None);
         stale.model = Some("carbon");

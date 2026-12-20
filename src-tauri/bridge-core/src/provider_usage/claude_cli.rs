@@ -28,8 +28,6 @@ static RESET_MONTH_GAP: LazyLock<regex::Regex> =
 static RESET_HOUR: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"(?i)(^|\s)(\d{1,2})(\s*(?:am|pm))?$").expect("valid reset hour regex")
 });
-// Compiled once: the usage probe runs these over every screen of `/usage`
-// output, and compiling a regex costs far more than running it.
 static ANSI: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))").expect("valid ANSI regex")
 });
@@ -204,8 +202,6 @@ fn capture_with_registry(
         .master
         .take_writer()
         .map_err(|error| format!("Could not send /usage to Claude Code: {error}"))?;
-    // Acquire every fallible PTY handle before spawning. After this point the
-    // single cleanup path below owns termination and reaping.
     let mut child = pair
         .slave
         .spawn_command(command)
@@ -383,9 +379,6 @@ fn parse(text: &str) -> Result<AccountUsage, ParseError> {
 }
 
 fn parse_at(text: &str, now: i64) -> Result<AccountUsage, ParseError> {
-    // A TUI capture retains erased content. Once Claude clears the screen,
-    // older percentages are no longer visible and must not be combined with a
-    // partially rendered new panel.
     let frame = text
         .rfind("\x1b[2J")
         .map(|index| &text[index + "\x1b[2J".len()..])
@@ -455,8 +448,6 @@ fn scoped_weekly_windows(text: &str, now: i64) -> Vec<bridge_protocol::messages:
             .get(1)
             .map(|value| value.as_str().trim())
             .unwrap_or("");
-        // Reject hostile or ambiguous labels rather than truncating two long
-        // names into the same persisted-looking id.
         if raw_model.chars().count() > 160 || raw_model.chars().any(char::is_control) {
             continue;
         }
@@ -466,13 +457,8 @@ fn scoped_weekly_windows(text: &str, now: i64) -> Vec<bridge_protocol::messages:
             continue;
         }
         let id = format!("weekly-scoped-{}", slug(model));
-        // The newest occurrence owns this model even when it is incomplete: a
-        // redraw replacing `12% used` with `loading` removes the stale value.
         let existing_index = windows.iter().position(|candidate| candidate.id == id);
 
-        // Claude redraws /usage incrementally. Keep each scoped percentage inside
-        // its own label section so an all-model or sibling-model value can never
-        // be borrowed while the next row is still arriving.
         let section: Vec<&str> = lines[index..]
             .iter()
             .take(14)
@@ -632,8 +618,6 @@ fn parse_reset(line: &str, now: i64, window_minutes: i64) -> Option<i64> {
             .parse::<chrono_tz::Tz>()
             .ok()?
     };
-    // CodexBar's reset parser accepts the CLI's comma, "at", and clock
-    // spacing variants. Normalize punctuation before applying date formats.
     raw = RESET_AT.replace_all(&raw, " ").replace(',', " ");
     raw = RESET_MONTH_GAP.replace_all(&raw, "${1} ${2}").into_owned();
     raw = raw.split_whitespace().collect::<Vec<_>>().join(" ");

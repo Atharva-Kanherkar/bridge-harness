@@ -33,7 +33,7 @@
     "release:dmg": "sh scripts/release-dmg.sh",
     "release:dmg:adhoc": "sh scripts/release-dmg-adhoc.sh",
     "notarize:dmg": "sh scripts/notarize-dmg.sh",
-    "lint": "node scripts/lint-ratchet.mjs",
+    "lint": "node scripts/lint-ratchet.mjs && node scripts/check-comments.mjs",
     "lint:update": "node scripts/lint-ratchet.mjs --update",
     "check": "tsc -b --pretty false && cargo check --manifest-path src-tauri/Cargo.toml --workspace --locked",
     "check:builtin-adapters": "sh scripts/check-builtin-adapters.sh",

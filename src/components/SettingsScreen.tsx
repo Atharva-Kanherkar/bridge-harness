@@ -54,13 +54,9 @@ export type ArchiveReadRequest = {
 
 export { adapterSupportsAgentRole } from "./settings/agentPresets";
 
-/** Pages drawn from the shared config or model setup. Only these wait on that
- *  load; every other page fetches its own data and shows its own skeleton. */
 const CONFIG_PAGES: ReadonlySet<PageId> = new Set(["chatDefaults", "permissions", "agents", "codingAgents", "models"]);
 
-export function SettingsScreen({ adapters, autoApprovals = [], initialSection = "general", onModelSetupChange, onSuggestionSettingsChange, onVoiceChanged, onOpenWorkBoard, onExit, onHealthChange = () => undefined, availableUpdate, onUpdate = () => undefined, onError, storageCopilot, onOpenTerminal, archiveRead }: { adapters: AdapterDescriptor[]; autoApprovals?: BridgeEvent[]; initialSection?: Section; onOpenWorkBoard?: () => void; /** Leave Settings; the rail's Back row. */ onExit?: () => void; onModelSetupChange: (setup: ModelSetupState) => void; onSuggestionSettingsChange: (snapshot: SuggestionSettingsSnapshot) => void; onHealthChange?: () => void; onVoiceChanged?: () => void; availableUpdate?: UpdateInfo; onUpdate?: (update: UpdateInfo | undefined) => void; onError: (message: string) => void; /** The storage page's docked chat. */ storageCopilot?: StorageCopilotHost; /** Archived chats opens a closed terminal in Agent Fleet. */ onOpenTerminal?: (workspaceId: string, terminalId: string) => void; /** An archived chat chosen from chat search: Archived chats opens on it, with a way back to the search. `onDismiss` drops it once the person leaves the page another way. */ archiveRead?: ArchiveReadRequest }) {
-  // Always a real page: a retired id from an old deep link lands on the page
-  // that replaced it.
+export function SettingsScreen({ adapters, autoApprovals = [], initialSection = "general", onModelSetupChange, onSuggestionSettingsChange, onVoiceChanged, onOpenWorkBoard, onExit, onHealthChange = () => undefined, availableUpdate, onUpdate = () => undefined, onError, storageCopilot, onOpenTerminal, archiveRead }: { adapters: AdapterDescriptor[]; autoApprovals?: BridgeEvent[]; initialSection?: Section; onOpenWorkBoard?: () => void; onExit?: () => void; onModelSetupChange: (setup: ModelSetupState) => void; onSuggestionSettingsChange: (snapshot: SuggestionSettingsSnapshot) => void; onHealthChange?: () => void; onVoiceChanged?: () => void; availableUpdate?: UpdateInfo; onUpdate?: (update: UpdateInfo | undefined) => void; onError: (message: string) => void; storageCopilot?: StorageCopilotHost; onOpenTerminal?: (workspaceId: string, terminalId: string) => void; archiveRead?: ArchiveReadRequest }) {
   const [section, setSection] = useState<PageId>(() => canonicalSection(initialSection));
   useEffect(() => {
     let active = true;
@@ -74,26 +70,16 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
   const [config, setConfig] = useState<ConfigState>();
   const [modelSetup, setModelSetup] = useState<ModelSetupState>();
   const [profiles, setProfiles] = useState<ModelProfileDraft[]>([]);
-  // Unsaved *text* only. Switches and selects never enter this map: they write
-  // the stored record directly, so a dirty system prompt cannot ride along with
-  // a toggle. Held here rather than in the page so a draft survives navigating
-  // away and back, as Prompt Studio's drafts do.
   const [harnessDrafts, setHarnessDrafts] = useState<Record<string, HarnessDraft>>({});
   const [harnessDetailId, setHarnessDetailId] = useState<string | null>(null);
   const { modelOptions, openCodeCatalog, setOpenCodeCatalog, openCodeDiscoveryError, setOpenCodeDiscoveryError } = useModelOptions(adapters, config);
-  // The settings are read on open, so the screen is busy from its first frame.
   const [busy, setBusy] = useState(true);
   const [saved, setSaved] = useState(false);
-  // Reset all deletes the early compaction switch too. That switch loads its
-  // own value, so each reset gives it a new key and it reads the value again.
   const [resets, setResets] = useState(0);
-  // One copy of the runtime list, read by both the Harnesses list and a single
-  // harness's detail page, so an install never has to be reported twice.
   const managed = useManagedAgents(undefined, onHealthChange);
   const presets = usePresetEditor({ config, onConfig: setConfig, onSaved: () => flashSaved(), setBusy, onError });
   const [confirmingReset, setConfirmingReset] = useState(false);
   useResetOnChange([initialSection], () => { setSection(canonicalSection(initialSection)); presets.close(); setHarnessDetailId(null); });
-  // The row a search hit asked for, revealed once its page has drawn it.
   const [reveal, setReveal] = useState<string | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const highlightTimers = useRef<number[]>([]);
@@ -110,8 +96,6 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
       observer?.disconnect();
       if (giveUp !== undefined) window.clearTimeout(giveUp);
     };
-    // Pages load their data after they mount, so the row may not exist on the
-    // first frame. Observe DOM mutations until it appears, or give up quietly.
     const attempt = () => {
       if (done) return;
       const row = root.querySelector<HTMLElement>(`[data-settings-row="${reveal}"]`);
@@ -149,9 +133,6 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
     return () => { active = false; };
   }, [onError]);
 
-  /// Render from what was stored, not from what was clicked. The switch is a
-  /// security control, so the UI must never show it on because a request was
-  /// sent — only because the host confirmed it.
   async function savePolicy(policy: PermissionPolicy) {
     setBusy(true);
     try { setConfig(await bridgeApi.savePermissionPolicy(policy)); flashSaved(); }
@@ -162,9 +143,6 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
   const flashSaved = () => { setSaved(true); window.setTimeout(() => setSaved(false), 1600); };
   const acceptConfig = (next: ConfigState) => setConfig(next);
 
-  /** Everything the rail search can reach: every page, every fixed row, and
-   *  whatever the user's own configuration named. A harness or an agent opens
-   *  its own detail page. */
   const searchRows: SearchableRow[] = useMemo(() => [
     ...PAGE_ROWS,
     ...SETTINGS_ROWS,
@@ -239,8 +217,6 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
     if (row.id) setReveal(row.id);
   };
   const waitingForConfig = CONFIG_PAGES.has(section) && (section === "models" ? !modelSetup : !config);
-  // Reset is one menu away on every page and never in the way: it deletes the
-  // person's agents, so it also asks first and names what goes.
   const menu: MoreAction[] = [{ label: "Reset agents, models and instructions", icon: RotateCcw, destructive: true, disabled: busy, onSelect: () => setConfirmingReset(true) }];
   return <SettingsMenuContext.Provider value={menu}><SettingsNavContext.Provider value={navigate}><div className="flex h-full min-h-0 flex-col md:flex-row">
     <SettingsRail
@@ -249,21 +225,15 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
       rows={searchRows}
       availableUpdate={availableUpdate}
       onQueryChange={setQuery}
-      // A rail item is named for a page, not for whatever detail was last open
-      // on it, so it lands on the list. Drafts survive; only the routing resets.
       onSelect={navigate}
       onSearchSelect={openSearchHit}
       onExit={onExit}
     />
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-    {/* Continue the draggable title strip across the page column. */}
     <div data-tauri-drag-region="deep" aria-hidden="true" className="hidden h-11 shrink-0 md:block" />
-    {/* The page starts right under the title strip, so a notice brings its own space below. */}
     <div className="shrink-0 md:has-data-[slot=alert]:mb-5 md:has-data-[slot=notice]:mb-5"><NoticeSlot /></div>
     <div ref={contentRef} className="@container/settings-pane relative min-h-0 min-w-0 flex-1 overflow-y-auto">
 
-      {/* The same loading look as every page that fetches its own data: the
-          real title, then skeleton rows where the groups will be. */}
       {waitingForConfig && busy ? <SettingsPage title={PAGES[section].label} description={PAGES[section].description}>
         <SkeletonRows label="Loading settings" rows={4} trailing />
       </SettingsPage> : null}

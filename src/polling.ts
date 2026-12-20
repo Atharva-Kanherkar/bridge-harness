@@ -1,14 +1,5 @@
 type TimerHandle = ReturnType<typeof setTimeout>;
 
-/** Merge refresh notifications while a read is pending, then fetch once more
- * for changes that arrived during that read. No overlapping snapshots or lost
- * final update, even when a worker emits a burst of state changes.
- *
- * `maxPauseMs` rests between reads: after a read, the next one waits as long
- * as that read took, up to `maxPauseMs`, so reading never fills more than
- * half the time. With many chats running, a notification lands while every
- * read is in flight, and without a rest slow reads ran end to end for as long
- * as the chats did. A quick read is followed almost at once. */
 export function createCoalescedRefresh(
   task: () => Promise<void>,
   { maxPauseMs = 0 }: { maxPauseMs?: number } = {},
@@ -22,8 +13,6 @@ export function createCoalescedRefresh(
       running = Promise.resolve().then(async () => {
         try {
           while (requested) {
-            // The rest comes before `requested` is cleared, so everything asked
-            // for meanwhile is answered by the one read that follows it.
             const wait = rest ? rest.until - Date.now() : 0;
             if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
             requested = false;
@@ -31,8 +20,6 @@ export function createCoalescedRefresh(
             try {
               await task();
             } catch (error) {
-              // A newer notification still needs its read, even if this one
-              // failed. Without one, report the failure instead of retrying.
               if (!requested) throw error;
             } finally {
               const ended = Date.now();
@@ -48,10 +35,6 @@ export function createCoalescedRefresh(
   };
 }
 
-/**
- * Runs a poll immediately, then schedules the next run only after the current
- * one settles. Slow native work can therefore never build an invoke backlog.
- */
 export function startSerialPoll(
   task: () => Promise<unknown>,
   intervalMs: number,
@@ -65,8 +48,6 @@ export function startSerialPoll(
     try {
       await task();
     } catch {
-      // Polls are best-effort snapshots. A transient native/provider failure
-      // must not stop future refreshes or surface as an unhandled rejection.
     } finally {
       if (!stopped) timer = schedule(() => void run(), intervalMs);
     }

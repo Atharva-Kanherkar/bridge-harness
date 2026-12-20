@@ -1,7 +1,3 @@
-// The Cloud API in cloud/ is a separate package and Worker. The desktop app
-// talks to it over HTTP only, so nothing in src/ or src-tauri/ may import,
-// include or path-reference a file under cloud/, and the root build must not
-// pick it up.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -13,9 +9,7 @@ const cloudDir = join(root, 'cloud') + sep;
 
 const SKIP_DIRS = new Set(['node_modules', 'target', 'gen', 'resources', 'icons', '.worktrees']);
 const SOURCE = /\.(ts|tsx|js|jsx|mjs|cjs|rs)$/;
-// import x from '…', import('…'), require('…'), export … from '…'
 const JS_SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)['"]([^'"]+)['"]/gm;
-// include_str!("…"), include_bytes!("…"), include!("…"), #[path = "…"]
 const RUST_PATH = /(?:include(?:_str|_bytes)?!\s*\(\s*|#\[path\s*=\s*)"([^"]+)"/g;
 
 function* sourceFiles(dir) {
@@ -28,7 +22,6 @@ function* sourceFiles(dir) {
   }
 }
 
-/** Specifiers in `text` that resolve into cloud/ from `file`. */
 export function cloudReferences(file, text) {
   const found = [];
   const patterns = file.endsWith('.rs') ? [RUST_PATH] : [JS_SPECIFIER];

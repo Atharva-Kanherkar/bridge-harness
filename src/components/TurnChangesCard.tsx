@@ -11,22 +11,13 @@ import { shortcutFor } from "../keymap";
 import { changeTree, fileName, patchBody, type ChangeMark, type TurnChanges, type TurnEnd, type TurnFileChange } from "../turnChanges";
 import { PatchView } from "./DiffView";
 
-/// A turn that touched many files would otherwise stand a hundred rows in the
-/// middle of the transcript. Past this the card shows the first files and a
-/// way to the rest.
 const SHOWN_FILES = 10;
 
 const MARK_TONE: Record<ChangeMark, string> = { A: "text-success", M: "text-info", D: "text-destructive" };
 const MARK_WORD: Record<ChangeMark, string> = { A: "added", M: "modified", D: "deleted" };
 
-/**
- * The turn whose Review action the first-run guide points at, by its changes,
- * and what pressing it also does. Null everywhere else, which leaves every
- * card as it was.
- */
 export const MarkedReview = createContext<{ changes: TurnChanges; onReview: () => void } | null>(null);
 
-/** `+12 −3`, green then red, in the mono figures every diffstat in Bridge uses. */
 function DiffCounts({ additions, deletions }: { additions: number; deletions: number }) {
   return <span className="inline-flex shrink-0 gap-1.5 font-mono text-caption tabular-nums">
     <span className="text-success">+{additions}</span>
@@ -34,7 +25,6 @@ function DiffCounts({ additions, deletions }: { additions: number; deletions: nu
   </span>;
 }
 
-/** The chord the Changes pane opens on, from the dock's own pane order. */
 function changesChord(): string | null {
   const digit = dockPaneChord("changes");
   if (!digit) return null;
@@ -42,12 +32,6 @@ function changesChord(): string | null {
   return formatShortcut({ meta, alt, shift }, digit);
 }
 
-/**
- * What a settled turn changed, as the turn's last word: a header with the
- * totals, then the files as a folder tree with their mark and counts. A file
- * row opens the diffs this turn applied to it; Review hands off to the
- * Changes pane, where the working tree as a whole is reviewed.
- */
 export function TurnChangesCard({ changes, onReview, className }: { changes: TurnChanges; onReview?: () => void; className?: string }) {
   const [openFiles, setOpenFiles] = useState<ReadonlySet<string>>(() => new Set());
   const [closedFolders, setClosedFolders] = useState<ReadonlySet<string>>(() => new Set());
@@ -61,8 +45,6 @@ export function TurnChangesCard({ changes, onReview, className }: { changes: Tur
   const marked = mark?.changes === changes;
   const hidden = showAll ? 0 : Math.max(0, count - SHOWN_FILES);
 
-  // The first files in tree order, so a cut never leaves a folder half drawn
-  // above a file from a folder further down.
   const shown: typeof tree = [];
   let budget = showAll ? Infinity : SHOWN_FILES;
   for (const group of tree) {
@@ -95,8 +77,6 @@ export function TurnChangesCard({ changes, onReview, className }: { changes: Tur
   };
 
   return <section data-turn-changes aria-label={`${count} ${count === 1 ? "file" : "files"} changed in this turn`} className={clsx("min-w-0 overflow-hidden rounded-panel border border-border bg-card", className)}>
-    {/* Wraps: in a narrow conversation the count and the two actions do not
-        fit one row, and without it Review was pushed out of the card. */}
     <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-3.5 py-2">
       <FileDiff size={14} className="shrink-0 text-muted-foreground" aria-hidden="true"/>
       <span className="shrink-0 text-ui font-medium text-foreground">{count} {count === 1 ? "file" : "files"} changed</span>
@@ -178,16 +158,10 @@ function FileRow({ file, nested, open, onToggle }: { file: TurnFileChange; neste
   </div>;
 }
 
-/** The caption that closes a settled turn: when, how long, which model. */
 export function TurnLine({ line, className }: { line: string; className?: string }) {
   return <span data-turn-line className={clsx("text-caption tabular-nums text-faint", className)}>{line}</span>;
 }
 
-/**
- * A turn's end drawn on its own, under a row that is not a reply: a tool run
- * or a card. A reply draws the same two pieces inside itself, beside its
- * actions.
- */
 export function TurnEndBlock({ end, onReview }: { end: TurnEnd; onReview?: () => void }) {
   return <div data-turn-end className="mt-3 grid min-w-0 gap-1.5">
     {end.changes && <TurnChangesCard changes={end.changes} onReview={onReview}/>}

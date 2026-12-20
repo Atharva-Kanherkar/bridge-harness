@@ -3,16 +3,6 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { asWireKind } from "./transcript/wire";
 import type { AgentEvent } from "./types";
 
-/**
- * The seam where the shell's batching stops.
- *
- * `src-tauri/src/agent_batch.rs` coalesces a flush window's worth of agent
- * frames into one IPC message, because a hundred-step turn is four hundred of
- * them and one message each woke the webview four hundred times while it was
- * trying to draw. Everything above `src/api.ts` still sees one frame at a
- * time; this is the assertion that it does.
- */
-
 const listeners = vi.hoisted(() => new Map<string, (event: { payload: unknown }) => void>());
 
 vi.mock("@tauri-apps/api/event", () => ({

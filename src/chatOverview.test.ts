@@ -143,10 +143,7 @@ describe("turn history", () => {
     const turns = turnHistory(chatConversationItems(undefined, null, twoTurns()), false);
     expect(turns.map(turn => turn.title)).toEqual(["Add a retry budget to the policy engine. Run the tests.", "Read the policy engine"]);
     const [budget, readTurn] = turns;
-    // Two edits of one file count once with their counts summed; a failed
-    // edit changed nothing.
     expect(budget.changes).toEqual({ files: 2, additions: 18, deletions: 3 });
-    // From the first tool call's start (22s) to the last one's end (30s + 4s).
     expect(budget.durationMs).toBe(12_000);
     expect(budget.harness).toBe("codex");
     expect(budget.live).toBe(false);
@@ -182,8 +179,6 @@ describe("turn history", () => {
 });
 
 describe("turn changes", () => {
-  // The per-file rules (splitting, summing, marks) live in turnChanges.ts and
-  // its tests; the overview only summarizes that fold.
   const summarize = (items: ReturnType<typeof chatConversationItems>) => summarizeTurnChanges([...turnChangesByTurn(items).values()][0]);
 
   it("counts files without inventing line counts nobody reported", () => {

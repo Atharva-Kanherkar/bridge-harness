@@ -1,23 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
 
-/**
- * One owner's change feed for synced pages: a SQLite-backed Durable Object per
- * owner (a person, a team or an organization), addressed by
- * `idFromName(ownerId)`. Design in `docs/artifacts.md` (D2).
- *
- * A `PageRoom` bumps its page's head here, coalesced, after a write. A Mac
- * polls one feed per owner and wakes a room only when that page's head
- * actually moved, so 500 idle pages cost zero room requests. It is separate
- * from `OwnerStore` on purpose: that object's schema is pinned and stays
- * untouched.
- */
-
-/**
- * Exported so a test can pin it. Additive only. `meta` holds `feed_seq`, the
- * last sequence handed out; every head change takes the next one, so a
- * reader resumes from the highest `feed_seq` it has seen.
- */
 export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -39,20 +22,14 @@ export type PageHead = {
   head_seq: number;
   head_hlc: string;
   head_at: string;
-  /** Agent requests on the page still open (A8); the agent's person's Bridge reads them when this is above 0. */
   pending_dispatches: number;
   feed_seq: number;
 };
 
 export interface Changes {
   changes: PageHead[];
-  /** The highest `feed_seq` returned, or `after` when there was nothing new. */
   feed_seq: number;
   has_more: boolean;
-  /**
-   * The feed's newest sequence. Below a reader's `after` only if the feed was
-   * reset, and then the reader starts again from 0.
-   */
   latest_feed_seq: number;
 }
 
@@ -69,11 +46,6 @@ export class OwnerCatalog extends DurableObject<Env> {
     return row ? Number(row.value) : 0;
   }
 
-  /**
-   * Record that `pageId` reached `headSeq`. A head that did not move forward
-   * changes nothing, so a retried or reordered bump never rewinds the feed.
-   * Answers whether the feed moved.
-   */
   bump(pageId: string, headSeq: number, headHlc: string, headAt: string): boolean {
     return this.ctx.storage.transactionSync(() => {
       const current = this.ctx.storage.sql
@@ -101,12 +73,6 @@ export class OwnerCatalog extends DurableObject<Env> {
     });
   }
 
-  /**
-   * Record how many agent requests are open on `pageId` (A8). A change
-   * moves the feed and leaves the head where it is, so a reader sees the
-   * page again without pulling updates it already has. Answers whether the
-   * feed moved.
-   */
   setPending(pageId: string, pending: number): boolean {
     return this.ctx.storage.transactionSync(() => {
       const current = this.ctx.storage.sql
@@ -131,7 +97,6 @@ export class OwnerCatalog extends DurableObject<Env> {
     });
   }
 
-  /** Page heads that moved after `after`, oldest change first. */
   changes(after: number, limit: number): Changes {
     const capped = Math.max(1, Math.min(limit, MAX_CHANGES_LIMIT));
     const rows = this.ctx.storage.sql

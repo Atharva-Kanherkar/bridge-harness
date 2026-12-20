@@ -14,17 +14,11 @@ import { RowButton } from "@/components/ui/row";
 import { useResetOnChange } from "../../useResetOnChange";
 import { ClosedTerminals } from "./ClosedTerminals";
 
-/** A chat the reader can open by ID alone. A search hit carries no archive
- *  date, so the reader never needs one and never invents one. */
 export type ArchivedReadTarget = Pick<ArchivedChat, "id" | "title">;
 
 export function ArchivedChatsPage({ onOpenTerminal, initialRead, backLabel, onBack }: {
   onOpenTerminal?: (workspaceId: string, terminalId: string) => void;
-  /** Open straight on this chat's transcript, read by ID: it may sit past the
-   *  first page of the list, so the list is never searched for it. */
   initialRead?: ArchivedReadTarget;
-  /** Where the reader's back action goes while it shows `initialRead`, in
-   *  place of the archive list: the search the chat was chosen from. */
   backLabel?: string;
   onBack?: () => void;
 } = {}) {

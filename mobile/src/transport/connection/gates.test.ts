@@ -19,7 +19,6 @@ describe('reconnect schedule', () => {
       expect(reconnectDelay(attempt, () => 0.999999)).toBeLessThanOrEqual(step)
       expect(reconnectDelay(attempt, () => 0.5)).toBe(step * 0.75)
     }
-    // A broken random source cannot make it immediate or unbounded.
     expect(reconnectDelay(1, () => -5)).toBe(250)
     expect(reconnectDelay(1, () => 7)).toBe(500)
   })
@@ -42,7 +41,6 @@ describe('endpoint order', () => {
   })
 })
 
-/** The Mac's refusal of this app's handshake, from a Mac at `major.minor`. */
 function refused(major: number, minor: number) {
   return gateHandshakeError(2000, {
     clientProtocolVersion: PHONE_RPC_VERSION,
@@ -77,14 +75,11 @@ describe('version gate', () => {
 
   it('reads which side is behind from a refused handshake', () => {
     const { major, minor } = PHONE_RPC_VERSION
-    // An older Mac: before the phone link, or an older major.
     expect(refused(major, minor - 1)).toEqual({ ok: false, update: 'mac' })
     expect(refused(major - 1, minor + 10)).toEqual({ ok: false, update: 'mac' })
-    // A newer Mac that still refuses: a new major, or a raised minimum.
     expect(refused(major + 1, 0)).toEqual({ ok: false, update: 'phone' })
     expect(refused(major, minor + 7)).toEqual({ ok: false, update: 'phone' })
     expect(refused(major, minor)).toEqual({ ok: false, update: 'phone' })
-    // Nothing to read: the Mac.
     expect(gateHandshakeError(2000, { serverProtocolVersion: 'new' })).toEqual({ ok: false, update: 'mac' })
     expect(gateHandshakeError(2000, null)).toEqual({ ok: false, update: 'mac' })
   })

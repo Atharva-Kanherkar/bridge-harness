@@ -1,12 +1,3 @@
-// Presets: the agent definitions, as a list and one detail page each. Settings
-// and the Agents app both draw them from here; each brings its own page frame.
-//
-// Saving follows the screen's one rule, with one carve-out that the rule
-// implies rather than contradicts: a preset that has never been saved has no
-// stored record to write one field into, so on a new preset every control
-// dirties the draft and the bar reads "Create agent". On an existing preset,
-// switches and selects write the stored record with exactly one field replaced.
-
 import { useMemo } from "react";
 import { Code2, FilePenLine, ListChecks, ListTree, Network, Plus, Search, type LucideIcon } from "lucide-react";
 import type { AdapterDescriptor, AgentDefinition, AgentRole, ReasoningEffort } from "../../types";
@@ -29,7 +20,6 @@ const ROLES: { id: AgentRole; label: string; icon: LucideIcon }[] = [
 ];
 const EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh"];
 
-/** One preset in a list: what it does, who runs it, and its state. */
 export function PresetRow({ agent, onOpen }: { agent: AgentDefinition; onOpen: () => void }) {
   const role = ROLES.find(item => item.id === agent.role);
   return <ListRow
@@ -45,12 +35,10 @@ export function PresetRow({ agent, onOpen }: { agent: AgentDefinition; onOpen: (
   />;
 }
 
-/** What a preset's page says under its name. */
 export function presetDescription(draft: AgentDefinition): string {
   return draft.id && draft.isBuiltIn ? "Built-in Bridge role. Reset restores its original instructions and choices." : "Your agent. You can delete it at any time.";
 }
 
-/** Make default, and Delete or Reset, for a preset that has been saved. */
 export function PresetActions({ draft, busy, editor }: { draft: AgentDefinition; busy: boolean; editor: PresetEditor }) {
   if (!draft.id) return null;
   return <>
@@ -126,11 +114,6 @@ export function PresetForm({ draft, stored, adapters, modelOptions, busy, editor
     [modelOptions, draft.harness],
   );
 
-  /**
-   * A switch or select on an existing preset persists at once, writing the
-   * stored record with one field replaced so an unsaved name never rides along.
-   * On a preset with no id there is nothing to write into, so it only drafts.
-   */
   const set = (patch: Partial<AgentDefinition>, key: string) => {
     onDraft({ ...draft, ...patch });
     if (isNew || !stored) return;
@@ -169,8 +152,6 @@ export function PresetForm({ draft, stored, adapters, modelOptions, busy, editor
           options={ROLES.map(role => ({ value: role.id, label: role.label }))}
           onChange={value => {
             const role = value as AgentRole;
-            // A runtime that cannot take the new role falls back to Bridge,
-            // rather than being left naming a role it will refuse.
             const current = adapters.find(adapter => adapter.id === draft.harness);
             const keeps = draft.harness === "bridge" || (current && supportsRole(current, role));
             set({ role, harness: keeps ? draft.harness : "bridge", model: keeps ? draft.model : null }, "role");

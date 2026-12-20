@@ -1,5 +1,3 @@
-// Contract: testing/feat-memory-unified-redesign.md — the pure logic behind
-// the Memory surface's recall analytics.
 import { describe, expect, it } from "vitest";
 import {
   deriveRecallStats,

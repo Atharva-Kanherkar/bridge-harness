@@ -1,8 +1,3 @@
-// A page's tasks, drawn as a to-do list: what Turn into tasks found, each
-// quoting the words it came from, each a click away from a Bridge chat.
-// Starting asks where the chat goes; "No project" is always a choice. While
-// Turn into tasks runs, the tasks it is writing show as drafts.
-
 import { noteDisplayTitle, quoteText } from "../../notesDraft";
 import { latestTaskChat, noteTaskStatus } from "../../notesTask";
 import type { AdapterDescriptor, Note, Session, Workspace } from "../../types";
@@ -14,7 +9,6 @@ import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 
 export function NoteTasks({ tasks, drafts = [], adapters, workspaces, sessions, defaultHarness, pageWorkspaceId, startingId, onStart, onOpenChat, onSetState, onOpen }: {
   tasks: Note[];
-  /** Tasks a running Turn into tasks is writing, not stored yet. */
   drafts?: { title: string; excerpt: string }[];
   adapters: AdapterDescriptor[];
   workspaces: Workspace[];
@@ -30,7 +24,6 @@ export function NoteTasks({ tasks, drafts = [], adapters, workspaces, sessions, 
   if (tasks.length === 0 && drafts.length === 0) return null;
   const open = tasks.filter(task => task.state !== "done" && task.state !== "archived").length;
   const chats = new Map(sessions.map(session => [session.id, session]));
-  // A draft the page already has (a rerun) is not shown twice.
   const fresh = drafts.filter(draft => !tasks.some(task => task.sourceExcerpt === draft.excerpt || noteDisplayTitle(task) === draft.title));
   return <section aria-label="Tasks" className="mt-12">
     <div className="flex items-baseline gap-2 border-b border-foreground/8 pb-2">

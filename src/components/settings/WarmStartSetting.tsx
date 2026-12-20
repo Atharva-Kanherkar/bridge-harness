@@ -3,7 +3,6 @@ import { friendlyError } from "../../errors";
 import { useWarmStart, warmStartCost } from "../../warmStart";
 import { SettingsRow, Switch } from "./kit";
 
-/** An installed ACP agent's warm-start choice, the same one the new-chat dialog asks. */
 export function WarmStartSetting({ agent, name }: { agent: string; name: string }) {
   const { choices, choose } = useWarmStart();
   const [busy, setBusy] = useState(false);

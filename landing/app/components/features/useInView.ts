@@ -2,15 +2,6 @@
 
 import { useEffect, useRef, useState } from "react";
 
-/*
- * Drives the live panels. Each panel is a timeline of `length` ticks that loops while it is
- * on screen, so the visual reads as the app running rather than a picture of it.
- *
- * The server and the first client render both draw the last tick, so the markup is the
- * finished scene without JavaScript and hydration matches. Scrolling a panel into view
- * restarts it from the top; scrolling away pauses it. `prefers-reduced-motion` never starts
- * the clock, so those readers keep the finished frame.
- */
 export function usePlayback<T extends HTMLElement>(length: number, tick = 80) {
   const ref = useRef<T>(null);
   const [t, setT] = useState(length - 1);
@@ -39,12 +30,10 @@ export function usePlayback<T extends HTMLElement>(length: number, tick = 80) {
   return { ref, t } as const;
 }
 
-/** The part of `text` typed by tick `t`, starting at tick `start`. */
 export function typed(text: string, t: number, start: number, perTick = 2) {
   return text.slice(0, Math.max(0, (t - start) * perTick));
 }
 
-/** Eases a number from `from` to `to` between ticks `start` and `end`. */
 export function tween(t: number, start: number, end: number, from: number, to: number) {
   const p = Math.min(1, Math.max(0, (t - start) / (end - start)));
   return from + (to - from) * (1 - (1 - p) ** 3);

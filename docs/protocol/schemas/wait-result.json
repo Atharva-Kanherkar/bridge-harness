@@ -3,10 +3,8 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "AttentionItem": {
-      "description": "One ledger row. `title` and `body` are written by core so every client says the same thing; a client that knows the chat may render its own.",
       "properties": {
         "approvalEventId": {
-          "description": "For `needsYou`: the session-forest sequence of the request, which is what `approvals/resolve_approval` takes as its event id.",
           "format": "int64",
           "type": [
             "integer",
@@ -29,7 +27,6 @@
           "$ref": "#/definitions/AttentionKind"
         },
         "resolvedAt": {
-          "description": "Set when the request was answered, by the person or by policy.",
           "type": [
             "string",
             "null"
@@ -42,7 +39,6 @@
           ]
         },
         "sequence": {
-          "description": "The ledger cursor. Strictly increasing, never reused.",
           "format": "int64",
           "type": "integer"
         },
@@ -70,108 +66,33 @@
       "type": "object"
     },
     "AttentionKind": {
-      "oneOf": [
-        {
-          "description": "A top-level chat finished a turn.",
-          "enum": [
-            "finished"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A top-level chat's turn ended in an error.",
-          "enum": [
-            "failed"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A visible chat, workers included, is waiting on the person.",
-          "enum": [
-            "needsYou"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Input queued for a chat whose adapter is gone has waited past the bound. `sessions/deliver_queued_input` delivers it.",
-          "enum": [
-            "escalation"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "An agent asked for the person (`attention/post`, the `notify_user` tool). Title and body are the agent's own words.",
-          "enum": [
-            "posted"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A kind added after this client was built. The ledger gains kinds slice by slice; decoding them as `other` keeps an older client's read working instead of failing it, and a client shows nothing for them.",
-          "enum": [
-            "other"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "finished",
+        "failed",
+        "needsYou",
+        "escalation",
+        "posted",
+        "other"
+      ],
+      "type": "string"
     },
     "AttentionSeverity": {
-      "oneOf": [
-        {
-          "enum": [
-            "informational",
-            "actionable"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A severity added after this client was built.",
-          "enum": [
-            "other"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "informational",
+        "actionable",
+        "other"
+      ],
+      "type": "string"
     },
     "WaitState": {
-      "description": "A state `sessions/wait` can wait for.",
-      "oneOf": [
-        {
-          "description": "A turn ended normally.",
-          "enum": [
-            "finished"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A turn ended with an error.",
-          "enum": [
-            "failed"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The chat waits on the person: an approval, a permission or a question.",
-          "enum": [
-            "needsYou"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "No turn is in flight and nothing waits on the person.",
-          "enum": [
-            "idle"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A state added after this build; refused in `until`.",
-          "enum": [
-            "other"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "finished",
+        "failed",
+        "needsYou",
+        "idle",
+        "other"
+      ],
+      "type": "string"
     }
   },
   "properties": {
@@ -183,19 +104,13 @@
         {
           "type": "null"
         }
-      ],
-      "description": "The ledger row that matched, when one did."
+      ]
     },
     "matched": {
       "type": "boolean"
     },
     "state": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/WaitState"
-        }
-      ],
-      "description": "The matched state, or the chat's current one when nothing matched."
+      "$ref": "#/definitions/WaitState"
     }
   },
   "required": [

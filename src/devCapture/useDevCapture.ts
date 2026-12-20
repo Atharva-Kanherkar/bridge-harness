@@ -85,7 +85,6 @@ async function loadCaptureAttachments(record: DevCaptureRecord): Promise<Compose
         dataUri,
       });
     } catch {
-      // Fall back to thumbnail if full PNG is missing on disk.
     }
   }
   if (record.hasCrop) {
@@ -97,7 +96,6 @@ async function loadCaptureAttachments(record: DevCaptureRecord): Promise<Compose
         dataUri,
       });
     } catch {
-      // Crop is optional.
     }
   }
   if (attachments.length === 0 && record.thumbnailDataUri) {
@@ -141,7 +139,6 @@ export function useDevCapture({
     setPinnedWorkspaceId(next);
   }, []);
 
-  // Keep latest callbacks in refs so the global hotkeys never rebind unnecessarily.
   const latestRef = useRef({
     snapshotAppState,
     targetWorkspace,
@@ -296,7 +293,6 @@ export function useDevCapture({
     try {
       await cancelDevCaptureRecording();
     } catch {
-      // Best-effort cancel.
     } finally {
       setRecording(null);
       recordingBusyRef.current = false;
@@ -312,7 +308,6 @@ export function useDevCapture({
     try {
       await discardPendingDevRecording(pending.stopped.recordingToken);
     } catch {
-      // Best-effort cleanup of temp video file.
     }
   }, []);
 

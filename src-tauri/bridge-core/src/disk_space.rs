@@ -1,20 +1,3 @@
-//! Disk space across the whole Mac, not only Bridge's own worktrees.
-//!
-//! A daemon connection answers one request at a time, and walking a home
-//! folder can take minutes, so no request here waits on a walk. Listings read
-//! one directory, fill in whatever sizes are already known, and queue the rest
-//! for a small pool of background walkers. The client asks again and the
-//! numbers arrive as they land. Each walk also keeps the totals of the folders
-//! a few levels below the one it measured, so drilling in is usually instant.
-//!
-//! Deleting moves to the Trash by default. Bridge refuses a short list of
-//! places where a deletion breaks the machine or Bridge itself; everything
-//! else in the home folder and `/Applications` is the person's to decide.
-//! Folders their owner made read-only (Go's module cache is full of them) are
-//! made writable first, because macOS will neither move nor empty them
-//! otherwise, and what macOS's privacy protection keeps from Bridge is handed
-//! to Finder, which may move it to the Trash.
-
 use bridge_protocol::messages as wire;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::unix::fs::MetadataExt;
@@ -24,13 +7,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 const WORKERS: usize = 3;
 const FRESH_FOR: Duration = Duration::from_secs(15 * 60);
-/// How many levels below a measured folder keep their own totals.
 const RECORD_DEPTH: usize = 3;
-/// A listing returns at most this many children, largest first.
 const LISTING_LIMIT: usize = 400;
 
-/// Never walked: other volumes, and the APFS paths that reach the data volume
-/// a second time (the root already reaches it through firmlinks).
 const SKIPPED: &[&str] = &["/System/Volumes", "/Volumes", "/dev", "/net", "/home", "/Network", "/.vol"];
 
 #[derive(Debug, Clone, Copy)]
@@ -39,8 +18,6 @@ struct Measured {
     items: u64,
     partial: bool,
     at: Instant,
-    /// Asked to be measured again. The number still shows until the new one
-    /// lands, so a refresh never blanks the page.
     stale: bool,
 }
 
@@ -58,8 +35,6 @@ struct State {
     started: bool,
 }
 
-/// The background measurer. One per process: every client sees the same
-/// cache, and a second window does not start a second walk of the same disk.
 pub struct Scanner {
     state: Mutex<State>,
     wake: Condvar,
@@ -75,8 +50,6 @@ impl Scanner {
         GLOBAL.get_or_init(Scanner::new).clone()
     }
 
-    /// The last measurement of `path`, and whether a new one is pending.
-    /// A missing or stale measurement is queued; `urgent` puts it first.
     fn lookup(self: &Arc<Self>, path: &Path, urgent: bool) -> (Option<Measured>, bool) {
         let mut state = self.state.lock().unwrap_or_else(|poison| poison.into_inner());
         let known = state.sizes.get(path).copied();
@@ -90,7 +63,6 @@ impl Scanner {
                 state.queue.push_back(path.to_path_buf());
             }
         } else if urgent {
-            // Already queued behind something the person stopped looking at.
             if let Some(index) = state.queue.iter().position(|queued| queued == path) {
                 let queued = state.queue.remove(index).expect("index is in range");
                 state.queue.push_front(queued);
@@ -102,7 +74,6 @@ impl Scanner {
                 let scanner = Arc::clone(self);
                 let _ = std::thread::Builder::new()
                     .name(format!("bridge-disk-scan-{index}"))
-                    // Recursion follows folder depth; node_modules can nest deep.
                     .stack_size(16 * 1024 * 1024)
                     .spawn(move || scanner.work());
             }
@@ -118,7 +89,6 @@ impl Scanner {
                 let mut state = self.state.lock().unwrap_or_else(|poison| poison.into_inner());
                 loop {
                     match state.queue.pop_front() {
-                        // A walk of a folder above it measured it meanwhile.
                         Some(path) if state.sizes.get(&path).is_some_and(|measured| measured.fresh()) => {
                             state.pending.remove(&path);
                         }
@@ -140,8 +110,6 @@ impl Scanner {
         }
     }
 
-    /// Allocated bytes under `path`, without following symlinks, counting a
-    /// hard-linked file once.
     fn walk(
         &self,
         path: &Path,
@@ -160,7 +128,6 @@ impl Scanner {
         if is_skipped(path) {
             return (0, 0, false);
         }
-        // A fresh measurement of a subfolder stands in for walking it again.
         if depth > 0 {
             let state = self.state.lock().unwrap_or_else(|poison| poison.into_inner());
             if let Some(measured) = state.sizes.get(path).filter(|measured| measured.fresh()) {
@@ -185,8 +152,6 @@ impl Scanner {
         (bytes, items, partial)
     }
 
-    /// Measure everything at or under `path` again, keeping the last numbers
-    /// on show until the new ones land.
     fn expire(&self, path: &Path) {
         let mut state = self.state.lock().unwrap_or_else(|poison| poison.into_inner());
         for (known, measured) in state.sizes.iter_mut() {
@@ -196,8 +161,6 @@ impl Scanner {
         }
     }
 
-    /// `path` is gone: drop its measurements and take its size off every
-    /// folder above it, which is cheaper and truer than re-walking them.
     fn removed(&self, path: &Path, bytes: u64) {
         let mut state = self.state.lock().unwrap_or_else(|poison| poison.into_inner());
         state.sizes.retain(|known, _| !known.starts_with(path));
@@ -218,7 +181,6 @@ fn is_skipped(path: &Path) -> bool {
     SKIPPED.iter().any(|skipped| path == Path::new(skipped))
 }
 
-/// The places Bridge will not delete, and why.
 #[derive(Debug, Clone)]
 pub struct Guard {
     pub home: PathBuf,
@@ -226,7 +188,6 @@ pub struct Guard {
     pub worktrees: PathBuf,
 }
 
-/// Folders macOS and apps expect to exist. Their contents are fair game.
 const STANDARD_FOLDERS: &[&str] = &["Applications", "Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures", "Public"];
 const LIBRARY_ROOTS: &[&str] = &[
     "Application Support",
@@ -240,8 +201,6 @@ const LIBRARY_ROOTS: &[&str] = &[
 ];
 
 impl Guard {
-    /// The same guard with its own paths resolved, for comparing against a
-    /// resolved target (`/var` is `/private/var` once links are followed).
     fn resolved(&self) -> Guard {
         let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         Guard { home: real(&self.home), data_dir: real(&self.data_dir), worktrees: real(&self.worktrees) }
@@ -307,7 +266,6 @@ fn timestamp(time: std::io::Result<SystemTime>) -> Option<String> {
     time.ok().map(|time| chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339())
 }
 
-/// One folder's children, largest first, with the sizes known so far.
 pub fn list(scanner: &Arc<Scanner>, guard: &Guard, path: &Path, refresh: bool) -> wire::DiskListing {
     if refresh {
         scanner.expire(path);
@@ -433,16 +391,12 @@ pub fn overview(scanner: &Arc<Scanner>, guard: &Guard) -> wire::DiskOverview {
 pub(crate) fn volume(path: &Path) -> Option<wire::DiskVolume> {
     use std::os::unix::ffi::OsStrExt;
     let path_c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
-    // SAFETY: statvfs fills the zeroed struct and reads only the C string.
     let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statvfs(path_c.as_ptr(), &mut stats) } != 0 {
         return None;
     }
     let block = stats.f_frsize as u64;
     let total_bytes = stats.f_blocks as u64 * block;
-    // statvfs leaves out what APFS can purge on demand (snapshots, caches,
-    // iCloud copies). Finder and System Settings count it as available, so a
-    // page that did not would show a fuller disk than the Mac says it is.
     let unpurged = stats.f_bavail as u64 * block;
     let free_bytes = available_for_important_use(path).filter(|bytes| *bytes <= total_bytes).map_or(unpurged, |bytes| bytes.max(unpurged));
     Some(wire::DiskVolume {
@@ -453,8 +407,6 @@ pub(crate) fn volume(path: &Path) -> Option<wire::DiskVolume> {
     })
 }
 
-/// What macOS says a person could still store on the volume holding `path`:
-/// free space plus what it would purge to make room.
 #[cfg(target_os = "macos")]
 fn available_for_important_use(path: &Path) -> Option<u64> {
     use core_foundation::base::{CFType, CFTypeRef, TCFType};
@@ -468,15 +420,12 @@ fn available_for_important_use(path: &Path) -> Option<u64> {
     }
     let url = CFURL::from_path(path, true)?;
     let mut value: CFTypeRef = std::ptr::null();
-    // SAFETY: the URL is live for the call, the key is a CoreFoundation
-    // constant, and a non-null result is owned by us (the Copy rule).
     let found = unsafe {
         CFURLCopyResourcePropertyForKey(url.as_concrete_TypeRef(), kCFURLVolumeAvailableCapacityForImportantUsageKey, &mut value, std::ptr::null_mut())
     };
     if found == 0 || value.is_null() {
         return None;
     }
-    // SAFETY: `value` came from a Copy function, so we own one reference.
     let value = unsafe { CFType::wrap_under_create_rule(value) };
     value.downcast::<CFNumber>()?.to_i64().and_then(|bytes| u64::try_from(bytes).ok())
 }
@@ -486,14 +435,6 @@ fn available_for_important_use(_path: &Path) -> Option<u64> {
     None
 }
 
-/// Delete or trash each path the guard allows. One refusal does not stop the
-/// rest; it comes back with its reason.
-///
-/// The text of a path can sit under the home folder while a symlinked folder
-/// inside it leads anywhere, and that folder can be swapped between a check
-/// and a delete. So the folder holding each target is opened once, the guard
-/// is asked about where that handle really is, and the delete or move then
-/// happens relative to the handle: nothing is resolved by path again.
 pub fn delete(scanner: &Arc<Scanner>, guard: &Guard, paths: &[String], permanent: bool) -> wire::DiskDeleteResult {
     let mut result = wire::DiskDeleteResult { deleted: Vec::new(), failed: Vec::new(), bytes_freed: 0, trashed: !permanent };
     let resolved_guard = guard.resolved();
@@ -519,15 +460,12 @@ pub fn delete(scanner: &Arc<Scanner>, guard: &Guard, paths: &[String], permanent
     result
 }
 
-/// The folder holding a target, opened once, and where it really is.
 struct Parent {
     dir: cap_std::fs::Dir,
     real: PathBuf,
     name: std::ffi::OsString,
 }
 
-/// Opens the parent of `path` beneath the home folder or `/Applications`.
-/// cap-std refuses any step, symlinked or not, that leaves that root.
 fn open_parent(guard: &Guard, path: &Path) -> Result<Parent, String> {
     let root = if path.starts_with(&guard.home) { guard.home.clone() } else { PathBuf::from("/Applications") };
     let relative = path.strip_prefix(&root).map_err(|_| "Outside the folders Bridge may delete from.".to_string())?;
@@ -542,13 +480,11 @@ fn open_parent(guard: &Guard, path: &Path) -> Result<Parent, String> {
     Ok(Parent { dir, real, name })
 }
 
-/// Where an open directory handle really is, whatever path reached it.
 #[cfg(target_os = "macos")]
 fn handle_path(dir: &cap_std::fs::Dir) -> Option<PathBuf> {
     use std::os::fd::AsRawFd;
     use std::os::unix::ffi::OsStrExt;
     let mut buffer = vec![0u8; libc::PATH_MAX as usize];
-    // SAFETY: F_GETPATH writes at most PATH_MAX bytes into the buffer.
     if unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_GETPATH, buffer.as_mut_ptr()) } == -1 {
         return None;
     }
@@ -567,8 +503,6 @@ fn handle_path(_dir: &cap_std::fs::Dir) -> Option<PathBuf> {
     None
 }
 
-/// Delete or trash `parent.name` relative to the handle. Returns the bytes
-/// freed, as far as they were measured.
 fn remove_at(scanner: &Arc<Scanner>, parent: &Parent, path: &Path, home: &Path, permanent: bool) -> Result<u64, String> {
     let meta = parent.dir.symlink_metadata(&parent.name).map_err(|_| "It no longer exists.".to_string())?;
     let bytes = if meta.is_dir() {
@@ -577,26 +511,18 @@ fn remove_at(scanner: &Arc<Scanner>, parent: &Parent, path: &Path, home: &Path, 
         std::fs::symlink_metadata(parent.real.join(&parent.name)).map(|meta| meta.blocks() * 512).unwrap_or(0)
     };
     if meta.is_dir() {
-        // macOS refuses to move a folder its owner cannot write to, and an
-        // emptied Trash or a permanent delete cannot clear one that holds
-        // such folders. They are the person's own, so lift the read-only bit
-        // first. Best effort: whatever stays read-only is reported below.
         let _ = lift_read_only_tree(&parent.dir, &parent.name);
     }
     let outcome = if !permanent {
         cap_std::fs::Dir::open_ambient_dir(home.join(".Trash"), cap_std::ambient_authority())
             .and_then(|trash| move_into(&parent.dir, &parent.name, &trash, TRASH_NAME_ATTEMPTS))
     } else if meta.is_dir() {
-        // cap-std removes a tree through handles without following links.
         parent.dir.remove_dir_all(&parent.name)
     } else {
         parent.dir.remove_file(&parent.name)
     };
     match outcome {
         Ok(()) => Ok(bytes),
-        // Privacy protection or a locked item. Finder can often move what
-        // Bridge may not touch; it is handed the resolved path, never a
-        // symlink, and only ever moves to the Trash.
         Err(error) if !permanent && denied(&error) && !meta.file_type().is_symlink() => {
             finder_trash(&parent.real.join(&parent.name)).map(|()| bytes).map_err(|finder| format!("{} Finder could not move it either: {finder}", describe(&error, permanent)))
         }
@@ -621,9 +547,6 @@ fn describe(error: &std::io::Error, permanent: bool) -> String {
     }
 }
 
-/// Make `name` and every folder under it writable, readable, and searchable
-/// by its owner, so it can be moved and later emptied. Never follows a
-/// symlink and never touches a folder someone else owns.
 fn lift_read_only_tree(parent: &cap_std::fs::Dir, name: &std::ffi::OsStr) -> std::io::Result<()> {
     let mut stack = vec![open_dir_nofollow(parent, name)?];
     while let Some(dir) = stack.pop() {
@@ -643,37 +566,29 @@ fn open_dir_nofollow(parent: &cap_std::fs::Dir, name: &std::ffi::OsStr) -> std::
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::ffi::OsStrExt;
     let name = std::ffi::CString::new(name.as_bytes())?;
-    // SAFETY: the name is NUL-terminated and the parent handle is open; a
-    // returned descriptor is owned by the File below.
     let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
     if fd < 0 {
         return Err(std::io::Error::last_os_error());
     }
-    // SAFETY: `fd` is a fresh descriptor nothing else owns.
     Ok(cap_std::fs::Dir::from_std_file(unsafe { std::fs::File::from_raw_fd(fd) }))
 }
 
 fn lift_read_only(dir: &cap_std::fs::Dir) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
-    // SAFETY: fstat fills the zeroed struct for an open descriptor.
     let mut stat: libc::stat = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstat(dir.as_raw_fd(), &mut stat) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
     let mode = u32::from(stat.st_mode) & 0o7777;
-    // SAFETY: geteuid has no preconditions.
     if mode & 0o700 == 0o700 || stat.st_uid != unsafe { libc::geteuid() } {
         return Ok(());
     }
-    // SAFETY: fchmod on an open descriptor we own.
     if unsafe { libc::fchmod(dir.as_raw_fd(), (mode | 0o700) as libc::mode_t) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())
 }
 
-/// Ask Finder to move one item to the Trash. The path travels as an
-/// argument, never inside the script.
 #[cfg(all(target_os = "macos", not(test)))]
 fn finder_trash(path: &Path) -> Result<(), String> {
     let mut command = std::process::Command::new("/usr/bin/osascript");
@@ -683,7 +598,6 @@ fn finder_trash(path: &Path) -> Result<(), String> {
     run_finder(command)
 }
 
-/// Tests never drive the person's Finder.
 #[cfg(any(not(target_os = "macos"), test))]
 fn finder_trash(_path: &Path) -> Result<(), String> {
     Err("Finder is not available here.".into())
@@ -691,9 +605,6 @@ fn finder_trash(_path: &Path) -> Result<(), String> {
 
 const TRASH_NAME_ATTEMPTS: usize = 1000;
 
-/// Move `name` into the Trash under a name nothing there uses. Each attempt
-/// is one atomic no-replace rename, so two moves of the same name at once can
-/// never overwrite each other; a taken name just tries the next one.
 fn move_into(from: &cap_std::fs::Dir, name: &std::ffi::OsStr, trash: &cap_std::fs::Dir, attempts: usize) -> std::io::Result<()> {
     let base = name.to_string_lossy().into_owned();
     let stamp = chrono::Local::now().format("%H.%M.%S").to_string();
@@ -717,10 +628,8 @@ fn rename_no_replace(from: &cap_std::fs::Dir, from_name: &std::ffi::OsStr, to: &
     let from_c = std::ffi::CString::new(from_name.as_bytes())?;
     let to_c = std::ffi::CString::new(to_name.as_bytes())?;
     #[cfg(target_os = "macos")]
-    // SAFETY: both names are NUL-terminated and both handles are open.
     let status = unsafe { libc::renameatx_np(from.as_raw_fd(), from_c.as_ptr(), to.as_raw_fd(), to_c.as_ptr(), libc::RENAME_EXCL) };
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    // SAFETY: both names are NUL-terminated and both handles are open.
     let status = unsafe { libc::renameat2(from.as_raw_fd(), from_c.as_ptr(), to.as_raw_fd(), to_c.as_ptr(), libc::RENAME_NOREPLACE) };
     #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
     let status: i32 = {
@@ -730,7 +639,6 @@ fn rename_no_replace(from: &cap_std::fs::Dir, from_name: &std::ffi::OsStr, to: &
     if status == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
-/// Ask Finder to empty the Trash: Bridge cannot read it itself.
 pub fn empty_trash() -> wire::EmptyTrashResult {
     if !cfg!(target_os = "macos") {
         return wire::EmptyTrashResult { emptied: false, detail: Some("Emptying the Trash is only supported on macOS.".into()) };
@@ -743,13 +651,10 @@ pub fn empty_trash() -> wire::EmptyTrashResult {
     }
 }
 
-/// Run an osascript that drives Finder and turn its failure into words.
 #[cfg_attr(test, allow(dead_code))]
 fn run_finder(mut command: std::process::Command) -> Result<(), String> {
     let child = command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn();
     let mut child = child.map_err(|error| error.to_string())?;
-    // The first run asks the person to let Bridge control Finder; give them
-    // time to answer, but do not hold the connection forever.
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
         match child.try_wait() {
@@ -810,7 +715,6 @@ mod tests {
         assert_eq!(listing.entries[0].name, "big");
         assert!(listing.entries[0].size_bytes.unwrap() >= 256 * 1024);
         assert_eq!(listing.entries[0].kind, "directory");
-        // The walk kept the subfolder's own total, so drilling in is instant.
         let inner = list(&scanner, &guard, &home.path().join("big"), false);
         assert!(!inner.measuring, "inner was measured by the parent walk");
     }
@@ -822,7 +726,6 @@ mod tests {
         for refused in ["/", "/Users", "/Users/someone", "/Users/someone/Library", "/Users/someone/Documents", "/Users/someone/.Trash", "/Users/someone/.ssh/id_ed25519", "/Users/someone/Library/Keychains/login.keychain-db", "/Users/someone/Library/Application Support", "/Users/someone/Library/Application Support/bridge/bridge.db", "/System/Library", "/usr/local/bin", "/Applications", "/Users/someone/../other"] {
             assert!(guard.protected_reason(Path::new(refused)).is_some(), "{refused} should be refused");
         }
-        // Folders macOS expects to exist go only one item at a time.
         for whole in ["/Users/someone/Downloads", "/Users/someone/Library/Caches", "/Users/someone/Library/Logs"] {
             assert!(guard.protected_reason(Path::new(whole)).is_some(), "{whole} should be refused as a whole");
         }
@@ -853,7 +756,6 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("precious"), b"keep").unwrap();
         std::os::unix::fs::symlink(outside.path(), home.path().join("link")).unwrap();
-        // And one that leads into Bridge's own data.
         let guard = guard(home.path());
         std::fs::create_dir_all(&guard.data_dir).unwrap();
         std::fs::write(guard.data_dir.join("bridge.db"), b"db").unwrap();
@@ -865,7 +767,6 @@ mod tests {
         assert_eq!(result.failed.len(), 2);
         assert!(outside.path().join("precious").exists());
         assert!(guard.data_dir.join("bridge.db").exists());
-        // The link itself is the person's to remove; that never follows it.
         let link = home.path().join("link").display().to_string();
         assert_eq!(delete(&scanner, &guard, &[link], true).deleted.len(), 1);
         assert!(outside.path().join("precious").exists());
@@ -924,7 +825,6 @@ mod tests {
         std::fs::create_dir_all(&trash).unwrap();
         std::fs::write(home.path().join("a.txt"), b"new").unwrap();
         std::fs::write(trash.join("a.txt"), b"old").unwrap();
-        // One attempt means only the plain name, which is taken.
         assert!(move_into(&open(home.path()), "a.txt".as_ref(), &open(&trash), 1).is_err());
         assert_eq!(std::fs::read(trash.join("a.txt")).unwrap(), b"old");
         assert!(home.path().join("a.txt").exists());
@@ -941,8 +841,6 @@ mod tests {
         let target = home.path().join("a/victim");
         let parent = open_parent(&guard, &target).unwrap();
         assert_eq!(guard.resolved().protected_reason(&parent.real.join(&parent.name)), None);
-        // The race: after the check, the folder is moved away and replaced
-        // with a symlink to somewhere protected.
         std::fs::rename(home.path().join("a"), home.path().join("a-moved")).unwrap();
         std::os::unix::fs::symlink(outside.path(), home.path().join("a")).unwrap();
         remove_at(&Scanner::new(), &parent, &target, home.path(), true).unwrap();
@@ -952,7 +850,6 @@ mod tests {
 
     use std::os::unix::fs::PermissionsExt;
 
-    /// A Go-style module cache: folders their owner made read-only.
     fn read_only_tree(root: &Path) {
         std::fs::create_dir_all(root.join("mod/pkg@v1/inner")).unwrap();
         std::fs::write(root.join("mod/pkg@v1/inner/go.mod"), vec![0u8; 4096]).unwrap();
@@ -990,8 +887,6 @@ mod tests {
         assert_eq!(result.deleted, vec![target], "{:?}", result.failed);
         let trashed = home.path().join(".Trash/mod");
         assert!(trashed.join("pkg@v1/inner/go.mod").exists());
-        // Emptying the Trash is a plain recursive delete; nothing in it may
-        // still be read-only.
         std::fs::remove_dir_all(&trashed).expect("the trashed tree can be emptied");
     }
 
@@ -1028,7 +923,6 @@ mod tests {
         let guard = guard(home.path());
         let before = settle(&scanner, &guard, home.path()).entries[0].size_bytes.unwrap();
         std::fs::write(home.path().join("big/b"), vec![1u8; 512 * 1024]).unwrap();
-        // Still fresh: an ordinary look does not walk again.
         assert_eq!(list(&scanner, &guard, home.path(), false).entries[0].size_bytes, Some(before));
         let refreshed = list(&scanner, &guard, home.path(), true);
         assert_eq!(refreshed.entries[0].size_bytes, Some(before), "a refresh must not blank the number");
@@ -1053,7 +947,6 @@ mod tests {
     fn free_space_is_never_less_than_what_statvfs_reports() {
         let volume = volume(Path::new("/")).unwrap();
         assert!(volume.free_bytes <= volume.total_bytes);
-        // macOS answers with what it could purge counted in.
         #[cfg(target_os = "macos")]
         assert!(available_for_important_use(Path::new("/")).is_some_and(|bytes| bytes > 0));
         assert_eq!(volume.used_bytes, volume.total_bytes - volume.free_bytes);

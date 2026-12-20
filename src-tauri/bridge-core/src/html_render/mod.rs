@@ -1,17 +1,3 @@
-//! HTML visual replies: `html_preview` and `html_render` on the `bridge` MCP
-//! server.
-//!
-//! An agent writes a finished, self-contained HTML page (a chart, a diagram, a
-//! table, an image collage, a mockup). `html_preview` loads it in a throwaway
-//! headless browser and returns a PNG with the page's measured height and its
-//! console output, so the agent can check its work. `html_render` validates
-//! the page and accepts it; the transcript then draws the call from its stored
-//! input in a sandboxed frame above the agent's reply.
-//!
-//! Both sides build the same page head: a CSP, the theme variables, a base
-//! sheet and a bootstrap script. The pieces live in `src/html-render/` so the
-//! Rust preview and the TypeScript frame cannot drift apart.
-
 pub mod preview;
 
 use std::sync::OnceLock;
@@ -22,29 +8,21 @@ use serde_json::{json, Map, Value};
 pub const RENDER_TOOL: &str = "html_render";
 pub const PREVIEW_TOOL: &str = "html_preview";
 
-/// The frame height an agent may ask for. The frame later fits the height the
-/// live page reports, up to [`MAX_FIT_HEIGHT`] (enforced by the frontend).
 pub const MIN_HEIGHT: i64 = 80;
 pub const MAX_HEIGHT: i64 = 2000;
 pub const MAX_FIT_HEIGHT: i64 = 20_000;
 pub const MAX_TITLE_CHARS: usize = 200;
 pub const MAX_HTML_BYTES: usize = 512_000;
-/// The reply column on a typical window, and the preview's default width.
 pub const COLUMN_WIDTH: u32 = 728;
 pub const MIN_PREVIEW_WIDTH: u32 = 240;
 pub const MAX_PREVIEW_WIDTH: u32 = 1600;
 
-/// Every refusal starts with this, so the transcript can tell a refused call
-/// from a drawn one on harnesses that report both as completed.
 pub const REFUSAL_PREFIX: &str = "The page was not shown.";
 
-/// Shared with the frontend, which builds the same head for the live frame.
 pub const PAGE_CSP: &str = include_str!("../../../../src/html-render/page-csp.txt");
 pub const PAGE_BASE_CSS: &str = include_str!("../../../../src/html-render/page-base-css.txt");
 pub const PAGE_BOOTSTRAP: &str = include_str!("../../../../src/html-render/page-bootstrap.txt");
 const THEME_MAP: &str = include_str!("../../../../src/html-render/theme-map.json");
-/// Bridge's own tokens: the preview takes its theme from the same values the
-/// app draws with, so a page checked in the preview looks the same in the chat.
 const APP_CSS: &str = include_str!("../../../../src/index.css");
 pub const THEME_STYLE_ID: &str = "bridge-render-theme";
 
@@ -63,10 +41,6 @@ impl Appearance {
     }
 }
 
-// ---------------------------------------------------------------- theme
-
-/// The `--name: value;` declarations of the first block that opens with
-/// `selector {` on a line of its own in `css`.
 fn token_block(css: &str, selector: &str) -> Vec<(String, String)> {
     let opener = format!("{selector} {{");
     let mut lines = css.lines().skip_while(|line| line.trim() != opener);
@@ -84,15 +58,12 @@ fn token_block(css: &str, selector: &str) -> Vec<(String, String)> {
 }
 
 fn theme_map() -> Vec<(String, String)> {
-    // A map that fails to parse leaves the page on the base sheet's fallbacks;
-    // the theme tests fail first.
     let map: Map<String, Value> = serde_json::from_str(THEME_MAP).unwrap_or_default();
     map.into_iter()
         .filter_map(|(name, source)| source.as_str().map(|source| (name, source.to_owned())))
         .collect()
 }
 
-/// A value that cannot leave the declaration it is written into.
 pub fn safe_value(value: &str) -> bool {
     !value.is_empty() && !value.contains([';', '{', '}', '<', '>', '\\'])
 }
@@ -107,7 +78,6 @@ fn resolve(source: &str, token: impl Fn(&str) -> Option<String>) -> Option<Strin
     token(source)
 }
 
-/// The page's theme variables for `appearance`, from Bridge's own tokens.
 pub fn theme_variables(appearance: Appearance) -> &'static [(String, String)] {
     static DARK: OnceLock<Vec<(String, String)>> = OnceLock::new();
     static LIGHT: OnceLock<Vec<(String, String)>> = OnceLock::new();
@@ -140,17 +110,11 @@ pub fn theme_rule(appearance: Appearance) -> String {
     format!(":root{{color-scheme:{};{declarations}}}", appearance.as_str())
 }
 
-// ---------------------------------------------------------------- page head
-
 fn leading_doctype() -> Option<&'static Regex> {
     static PATTERN: OnceLock<Option<Regex>> = OnceLock::new();
     PATTERN.get_or_init(|| Regex::new(r"(?i)^\s*<!doctype[^>]*>").ok()).as_ref()
 }
 
-/// The head every page gets, ahead of all model markup: charset, the CSP, the
-/// theme, the base sheet, the bootstrap. Being first is what makes the CSP
-/// govern everything the page loads; the parser files all of it under an
-/// implied `<head>` and merges the page's own `<html>` attributes.
 pub fn page_head(theme_rule: &str) -> String {
     format!(
         "<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{}\"><style id=\"{THEME_STYLE_ID}\">{theme_rule}</style><style>{}</style><script>{}</script>",
@@ -160,8 +124,6 @@ pub fn page_head(theme_rule: &str) -> String {
     )
 }
 
-/// The page as a browser loads it: a leading doctype, then the head, then the
-/// model's markup.
 pub fn page_document(html: &str, appearance: Appearance) -> String {
     let head = page_head(&theme_rule(appearance));
     match leading_doctype().and_then(|pattern| pattern.find(html)) {
@@ -170,14 +132,10 @@ pub fn page_document(html: &str, appearance: Appearance) -> String {
     }
 }
 
-// ---------------------------------------------------------------- page checks
-
 const fn is_word(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
-/// The length of a viewport-height length (`100vh`, `-1.5dvh`, `2e1svb`,
-/// `50vmax`) starting at `at`, if one does.
 fn viewport_length_at(bytes: &[u8], at: usize) -> Option<usize> {
     let mut i = at;
     if matches!(bytes.get(i), Some(b'+' | b'-')) {
@@ -219,14 +177,10 @@ fn viewport_length_at(bytes: &[u8], at: usize) -> Option<usize> {
     }
 }
 
-/// A length may not follow an identifier character: `.h-100vh` is a class
-/// name, and a run inside base64 data is not a length.
 fn starts_length(bytes: &[u8], at: usize) -> bool {
     at == 0 || !matches!(bytes[at - 1], b'.' | b'+' | b'/' | b'\\' | b'-') && !is_word(bytes[at - 1])
 }
 
-/// The first viewport-height length in `css`, skipping comments, strings,
-/// escapes and unquoted `url()` bodies.
 fn css_viewport_height(css: &str) -> Option<String> {
     let bytes = css.as_bytes();
     let mut i = 0;
@@ -269,8 +223,6 @@ fn css_viewport_height(css: &str) -> Option<String> {
     None
 }
 
-/// Where a start tag that begins at `start` ends. A quote opens a value only
-/// after `=`, so `media="(width > 400px)"` stays inside the tag.
 fn tag_end(bytes: &[u8], start: usize) -> usize {
     let mut i = start + 1;
     let mut after_equals = false;
@@ -293,11 +245,9 @@ fn tag_end(bytes: &[u8], start: usize) -> usize {
     bytes.len()
 }
 
-/// The values of every `style` attribute in one start tag.
 fn style_attributes(tag: &str) -> Vec<&str> {
     let bytes = tag.as_bytes();
     let mut values = Vec::new();
-    // Skip `<` and the tag name.
     let mut i = 1;
     while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' && bytes[i] != b'/' {
         i += 1;
@@ -351,8 +301,6 @@ fn tag_named(lower: &str, at: usize, name: &str) -> bool {
         && matches!(lower.as_bytes().get(at + 1 + name.len()), None | Some(b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | b'/' | b'>'))
 }
 
-/// Style blocks and style attributes a script spells out, scanned as CSS. A
-/// script's other strings are not CSS, and an inlined library must not fail.
 fn script_viewport_height(script: &str) -> Option<String> {
     static PATTERN: OnceLock<Option<Regex>> = OnceLock::new();
     let pattern = PATTERN
@@ -363,9 +311,6 @@ fn script_viewport_height(script: &str) -> Option<String> {
     })
 }
 
-/// The first viewport-height length in the page's stylesheets, style
-/// attributes, or the styles its scripts write. The frame grows to fit the
-/// page, so a size that follows the frame's height grows it without end.
 pub fn viewport_height_unit(html: &str) -> Option<String> {
     let lower = html.to_ascii_lowercase();
     let bytes = html.as_bytes();
@@ -400,8 +345,6 @@ pub fn viewport_height_unit(html: &str) -> Option<String> {
     None
 }
 
-/// Absolute local image paths the page names. A sandboxed frame cannot read
-/// files, so these would draw as broken images.
 pub fn local_image_paths(html: &str) -> Vec<String> {
     static PATTERN: OnceLock<Option<Regex>> = OnceLock::new();
     let Some(pattern) = PATTERN
@@ -425,9 +368,6 @@ pub fn local_image_paths(html: &str) -> Vec<String> {
     paths
 }
 
-/// Problems with a page that would draw wrongly, in words the model can act
-/// on. `local_images` also refuses local image paths; the preview only reports
-/// them, so the rest of the page can still be checked.
 pub fn page_problems(html: &str, local_images: bool) -> Vec<String> {
     let mut problems = Vec::new();
     if html.trim().is_empty() {
@@ -446,8 +386,6 @@ pub fn page_problems(html: &str, local_images: bool) -> Vec<String> {
     }
     problems
 }
-
-// ---------------------------------------------------------------- tools
 
 const LAYOUT_GUIDE: &str = "Layout: the frame is as wide as the reply column (728px on a typical window) and sits on the chat background. Leave html and body without a background color, an outer card or border, a banner title, or side padding; Bridge adds an 8px gutter you may override. Use fluid widths and wrap wide tables in a div with overflow-x:auto. A box that needs its own background gets 16px padding and var(--radius) corners. Give charts a fixed pixel height. Let content set the page height: vh units and height:100% on html or body are refused.";
 
@@ -519,8 +457,6 @@ pub fn clamp_height(height: i64) -> i64 {
     height.clamp(MIN_HEIGHT, MAX_HEIGHT)
 }
 
-/// One `html_render` call: refuse a page that would draw wrongly, otherwise
-/// accept it. The transcript draws the page from the call's own input.
 pub fn render(arguments: &Value) -> Value {
     let mut problems = Vec::new();
     let html = arguments.get("html").and_then(Value::as_str).unwrap_or("");
@@ -545,12 +481,10 @@ pub fn render(arguments: &Value) -> Value {
     )
 }
 
-/// One `html_preview` call.
 pub fn preview_call(arguments: &Value) -> Value {
     preview_with(arguments, preview::capture)
 }
 
-/// [`preview_call`] with the browser step given, so a test can replace it.
 pub fn preview_with(arguments: &Value, capture: impl FnOnce(&str, u32, Appearance) -> Result<preview::Capture, String>) -> Value {
     let html = arguments.get("html").and_then(Value::as_str).unwrap_or("");
     let problems = page_problems(html, false);

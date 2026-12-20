@@ -64,7 +64,6 @@ describe("createAppStateReader", () => {
     await read();
     answer = change("r1", "r2", { sessions: [session("b")] });
     await read();
-    // An overlapping read that started from r1 answers against r1.
     answer = change("r1", "r3", { sessions: [session("c")] });
     expect((await read()).sessions.map(item => item.id)).toEqual(["a", "c"]);
   });

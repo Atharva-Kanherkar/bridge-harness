@@ -1,6 +1,5 @@
 import type { Candidate, Facts, FindingSettings } from "./types";
 
-/** An MCP server most calls to fail, for more than one person: the server or its sign-in, not one Mac. */
 export function toolFailing(facts: Facts, settings: FindingSettings): Candidate[] {
   const servers = new Map<string, { calls: number; failures: number; people: Set<string> }>();
   for (const row of facts.tools) {

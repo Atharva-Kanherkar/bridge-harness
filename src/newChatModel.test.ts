@@ -76,7 +76,6 @@ describe("resolveDraftHarnessModel", () => {
   });
 
   it("TestResolveDraftHarnessModel_KeepsStoredModelWhileCatalogEmpty", () => {
-    // Discovery has not landed: the adapter exists but its catalog is empty.
     const discovering = adapter({ id: "opencode", models: [] });
     expect(resolveDraftHarnessModel({
       adapters: [claude, discovering],
@@ -86,7 +85,6 @@ describe("resolveDraftHarnessModel", () => {
   });
 
   it("TestResolveDraftHarnessModel_DropsRetiredStoredModel", () => {
-    // The catalog is in and no longer lists the remembered id.
     expect(resolveDraftHarnessModel({
       adapters: [claude, opencode],
       setup,
@@ -95,7 +93,6 @@ describe("resolveDraftHarnessModel", () => {
   });
 
   it("TestResolveDraftHarnessModel_FallsBackToProfileThenAdapter", () => {
-    // No stored choice and no profile: the first available adapter's default.
     const empty: ModelSetupState = { complete: false, activeVersion: null, profiles: [] };
     expect(resolveDraftHarnessModel({ adapters: [claude, opencode], setup: empty }))
       .toEqual({ harness: "claude", model: "sonnet" });

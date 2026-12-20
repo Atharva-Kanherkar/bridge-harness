@@ -12,29 +12,14 @@ import { strictQuery } from "../validate";
 import { decodeLogs, decodeMetrics, encodingOf, exportResponse, readOtlpBody, type Attributes, type LogRecord, type OtlpValue } from "./decode";
 import { mapRecord } from "./map";
 
-/**
- * `POST /v1/otlp/v1/logs` and `POST /v1/otlp/v1/metrics` (Team Dashboard
- * 18): OpenTelemetry from CI and machines without Bridge, with an ingest key
- * as the bearer token. Logs become event contract v1 and go through the same
- * level filter, repository scope and retention cutoff as device ingest.
- * Metrics are read and stored as nothing: they repeat what the logs carry.
- */
-
-/** Events handed to the store in one call, whoever they are about. */
 export const STORE_CHUNK = 500;
 
-/** One person's events for the store, and whether the key counts them as records it was sent. */
 interface StorePiece {
   subject: Subject;
   events: TelemetryEvent[];
   counted: boolean;
 }
 
-/**
- * The pieces, in order, cut and packed into calls of at most `STORE_CHUNK`
- * events: a request naming a thousand people makes a handful of calls to
- * the store, not two thousand.
- */
 export function storeCalls<T extends { events: TelemetryEvent[] }>(pieces: T[]): T[][] {
   const calls: T[][] = [];
   let call: T[] = [];
@@ -62,7 +47,6 @@ export interface Subject {
   repositories: string[] | null;
 }
 
-/** Why records were not stored, for `partialSuccess`. */
 type Reason = "unknown event" | "no time" | "time out of range" | "unmatched" | "expired" | "capture off";
 
 class Tally {
@@ -99,11 +83,6 @@ function canonicalAttributes(attributes: Attributes): unknown {
   return [...attributes].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)).map(([key, value]) => [key, canonical(value)]);
 }
 
-/**
- * Each resource's canonical form, written once: a resource is shared by
- * every record under it, and up to 2,000 records sorting and writing out the
- * same large resource again costs a request its CPU budget.
- */
 const RESOURCE_FORMS = new WeakMap<Attributes, string>();
 
 function resourceForm(resource: Attributes): string {
@@ -115,7 +94,6 @@ function resourceForm(resource: Attributes): string {
   return form;
 }
 
-/** A UUID from the key and the record, so an exporter's retry is stored once. */
 export function eventIdFor(keyId: string, record: LogRecord): Promise<string> {
   return uuidOf([
     keyId,
@@ -127,7 +105,6 @@ export function eventIdFor(keyId: string, record: LogRecord): Promise<string> {
   ]);
 }
 
-/** A version 8 UUID from the SHA-256 of `parts`. */
 async function uuidOf(parts: unknown[]): Promise<string> {
   const content = JSON.stringify(parts);
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(content)));
@@ -138,16 +115,8 @@ async function uuidOf(parts: unknown[]): Promise<string> {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-/** Addresses one lookup takes, so its JSON parameter stays small. */
 const EMAILS_AT_ONCE = 500;
 
-/**
- * The managed members of the key's organization the emails name, by email,
- * in a few D1 queries however many people a request names: a Worker may
- * make 1,000 at most. The address WorkOS verified wins over the profile
- * hint; anyone no longer a member is nobody's, and two members with the same
- * address are nobody's either.
- */
 export async function subjectsByEmail(db: D1Database, key: IngestKey, emails: Iterable<string>): Promise<Map<string, Subject>> {
   const unique = [...new Set(emails)];
   const holders = new Map<string, string[]>();
@@ -161,7 +130,6 @@ export async function subjectsByEmail(db: D1Database, key: IngestKey, emails: It
       .all<{ id: string; address: string }>();
     for (const row of results) holders.set(row.address, [...(holders.get(row.address) ?? []), row.id]);
   }
-  // Members first, then the one: a leaver whose row still names the organization takes no one's address.
   const sources = await telemetrySources(db, [...holders.values()].flat());
   const subjects = new Map<string, Subject>();
   for (const [address, ids] of holders) {
@@ -178,14 +146,6 @@ export async function subjectsByEmail(db: D1Database, key: IngestKey, emails: It
   return subjects;
 }
 
-/**
- * One `session.started` per session these events name, at the earliest of
- * them, as the Mac's importer sends for sessions outside Bridge: exporters
- * send no start, and without one a session never counts as a session. The id
- * comes from the subject and the session alone, not the key, so the first
- * request that names a session stores its start and every later one is a
- * duplicate, even one sent with a replacement key or a second key.
- */
 export async function sessionStarts(subject: Subject, events: TelemetryEvent[]): Promise<TelemetryEvent[]> {
   const first = new Map<string, TelemetryEvent>();
   for (const event of events) {
@@ -225,7 +185,6 @@ export async function otlpLogsHandler(ctx: PublicContext): Promise<Response> {
   const tally = new Tally();
   const cutoff = retentionCutoff(ctx.now, publicPolicy(key.policy).telemetry_retention_days);
 
-  // Who each event is about: the key's service row, or every email in the request looked up at once.
   const service = key.identity !== null ? await serviceSubject(key, key.identity) : null;
   const outcomes = records.map((record) => ({ record, outcome: mapRecord(record, { keyRepo: key.repo, claudeBilling: key.claudeBilling, now: ctx.now }) }));
   const byEmail =
@@ -260,7 +219,6 @@ export async function otlpLogsHandler(ctx: PublicContext): Promise<Response> {
     groups.set(subject.personId, group);
   }
 
-  // Long texts as on device ingest: at most 64 a request; past that, the event stays and its text goes.
   let longTexts = 0;
   for (const group of groups.values()) {
     for (const event of group.events) {
@@ -274,12 +232,10 @@ export async function otlpLogsHandler(ctx: PublicContext): Promise<Response> {
   const pieces: StorePiece[] = [];
   for (const { subject, events } of groups.values()) {
     pieces.push({ subject, events, counted: true });
-    // Starts go after the events and are not counted: the key counts the records it was sent.
     pieces.push({ subject, events: await sessionStarts(subject, events), counted: false });
   }
   let accepted = 0;
   const store = ctx.env.ORG_TELEMETRY.get(ctx.env.ORG_TELEMETRY.idFromName(key.orgId));
-  // The retry sends the unmatched records again and counts them then; what earlier calls stored is a duplicate then.
   const busy = async (retryAfterS: number) => {
     await recordKeyUse(db, key.id, new Date(ctx.now).toISOString(), accepted, 0);
     return telemetryBusy(retryAfterS);

@@ -58,7 +58,6 @@ it("publishes a page once, names a version, and says when nothing changed", asyn
   await click("Publish changes");
   expect(document.body.querySelector('[role="status"]')?.textContent).toBe("Nothing changed since the last version.");
   expect(versionLabels()).toHaveLength(1);
-  // The header pill shows the page is live.
   expect(document.body.querySelector('button[aria-haspopup="dialog"]')?.textContent).toBe("Published");
   expect(mockReadPage(id).markdown).toBe("Ship it.");
 });
@@ -72,7 +71,6 @@ it("offers one link: the public one while it is on, the signed-in one otherwise"
   const artifact = (await bridgeApi.pageArtifact(id))!;
   await click("Copy link");
   expect(writeText).toHaveBeenLastCalledWith(artifact.links.webUrl);
-  // The owner turns the public link on in Share; reopening shows only that link.
   const shared = mockShareArtifact({ artifactId: artifact.id, publicLink: "viewer" });
   await click("Published");
   await click("Published");
@@ -96,7 +94,6 @@ it("restores an older version into the page and the link, and deletes one only a
   expect(mockReadPage(id).markdown).toBe("Ship it.");
   expect(onChanged).toHaveBeenCalled();
   expect(document.body.textContent).toContain("Restored.");
-  // Friday is no longer current, so it can go, after a confirmation.
   await click("Delete Friday");
   expect(document.body.querySelector('[role="alertdialog"]')?.textContent).toContain("Delete this version for good?");
   await click("Delete");
@@ -195,11 +192,9 @@ it("draws the link card after any publish and after a restore, not only a new ve
   expect(put).not.toHaveBeenCalled();
   const artifact = (await bridgeApi.pageArtifact(id))!;
   mockShareArtifact({ artifactId: artifact.id, publicLink: "viewer" });
-  // Nothing new to publish, yet the link that is now on gets its card.
   await click("Publish changes");
   expect(document.body.querySelector('[role="status"]')?.textContent).toBe("Nothing changed since the last version.");
   expect(put).toHaveBeenCalledTimes(1);
-  // The restored version brings back its own summary, so its card is drawn.
   const restore = bridgeApi.restoreArtifactVersion.bind(bridgeApi);
   vi.spyOn(bridgeApi, "restoreArtifactVersion").mockImplementation(async (artifactId, hash) => ({ ...(await restore(artifactId, hash)), summary: "Ship it." }));
   const olderRow = [...document.body.querySelectorAll('section[aria-label="Versions"] li')].find(item => !item.textContent?.includes("Current"))!;

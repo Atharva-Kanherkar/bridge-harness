@@ -20,7 +20,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** Let the mount effect's two fetches settle. */
 async function render() {
   await act(async () => {
     root.render(<WorktreeStorage />);
@@ -46,7 +45,6 @@ it("offers Reclaim only for a checkout that can be proven expendable", async () 
 
   expect(reclaimable?.querySelector("button")).toBeTruthy();
   expect(retained?.querySelector("button")).toBeNull();
-  // The reason replaces the control rather than sitting in a tooltip.
   expect(retained?.textContent).toContain("has not been adopted or discarded yet");
 });
 
@@ -92,7 +90,6 @@ it("deletes a checkout only after the destructive confirmation, and drops the ro
 
 it("says plainly when a sweep could reclaim nothing", async () => {
   await render();
-  // The one reclaimable row goes first, so the second sweep has nothing left.
   await act(async () => {
     button("Check for cleanup")?.click();
   });
@@ -103,7 +100,6 @@ it("says plainly when a sweep could reclaim nothing", async () => {
   await act(async () => { button("Confirm cleanup")?.click(); });
   expect(host.textContent).toContain("Nothing could be reclaimed safely");
 });
-
 
 it("confirms deletion of an unreadable checkout and refreshes rows and totals", async () => {
   const entry: WorktreeInventoryEntry = {

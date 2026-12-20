@@ -1,7 +1,5 @@
 import AppKit
 
-/// A window in Bridge to try Everywhere in, with a message to answer. It
-/// works without Accessibility: Bridge reads its own text view directly.
 final class PracticeWindow: NSObject, NSWindowDelegate {
     static let title = "Everywhere practice"
     static let message = "Tom Becker (Acme) wrote:\nHi! Could you confirm the October invoice total, and when it is due?\nThanks, Tom"
@@ -83,7 +81,6 @@ final class PracticeWindow: NSObject, NSWindowDelegate {
     }
 }
 
-/// The practice window's text view, read and written directly.
 final class PracticeField: EverywhereField {
     weak var textView: NSTextView?
     let bundleId = EverywhereConfig.practiceBundle

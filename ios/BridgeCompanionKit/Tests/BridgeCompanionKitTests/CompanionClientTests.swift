@@ -2,7 +2,6 @@ import Foundation
 import Testing
 @testable import BridgeCompanionKit
 
-/// Answers a session's requests from a closure, and remembers them.
 final class StubProtocol: URLProtocol, @unchecked Sendable {
     struct Seen: @unchecked Sendable {
         let method: String
@@ -17,7 +16,6 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) private static var answers: [String: Answer] = [:]
     nonisolated(unsafe) private static var seen: [String: [Seen]] = [:]
 
-    /// A session whose requests go to `answer`. `nil` means the network is down.
     static func session(_ answer: @escaping Answer) -> (URLSession, () -> [Seen]) {
         let id = UUID().uuidString
         lock.withLock { answers[id] = answer }
@@ -129,7 +127,6 @@ func pairingRefusals(status: Int, failure: CompanionClient.Failure) async {
     let (session, _) = StubProtocol.session { _ in (401, #"{"error":"unauthorized"}"#) }
     let credential = try #require(CompanionCredential(cloud: URL(string: "https://c.example")!, value: credentialValue))
     await #expect(throws: CompanionClient.Failure.unpaired) { try await CompanionClient(session: session).status(credential) }
-    // Unpairing a phone that is already gone is done.
     try await CompanionClient(session: session).unpair(credential)
 }
 

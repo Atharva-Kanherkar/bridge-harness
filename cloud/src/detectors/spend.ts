@@ -2,7 +2,6 @@ import { dayOfMs } from "../budgets";
 import { addDays } from "../seat-cost";
 import type { Candidate, Facts, FindingSettings, SpendDay } from "./types";
 
-/** Days a person's usual day is read from, and how many of them must have used something. */
 export const SPEND_BASELINE_DAYS = 28;
 const MIN_ACTIVE_DAYS = 7;
 
@@ -13,11 +12,6 @@ function median(values: number[]): number {
   return sorted.length % 2 === 1 ? upper : ((sorted[middle - 1] as number) + upper) / 2;
 }
 
-/**
- * A person whose day cost far more than their own usual day, at list price.
- * Today first, then yesterday, so a jump late in the evening is still seen in
- * the morning. Someone with too few active days has no usual day yet.
- */
 export function spendJump(facts: Facts, settings: FindingSettings): Candidate[] {
   const byPerson = new Map<string, SpendDay[]>();
   for (const row of facts.spend) {

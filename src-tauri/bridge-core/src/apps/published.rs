@@ -1,18 +1,3 @@
-//! Personal apps in pages (A9, `docs/artifacts.md`).
-//!
-//! A page holds an app block as a reference, ```` ```app id=<block> ````
-//! with `{"app": "<appId>"}`. The author's Bridge runs their own latest
-//! locked version through a page-block open ([`super::open::open_page_block`]).
-//! Publishing puts the app into the version as a `PublishedAppBlock`: its
-//! view and what it may call, and never the author's `harness`, `account` or
-//! `cwd`, which name their machine and accounts.
-//!
-//! A snapshot is the author's choice, per block (`"snapshot": true`): each
-//! read the block's view makes through its page-block open is kept here,
-//! bound to the app version's content hash, so the published version can
-//! show readers the author's data as of then. Writes are never kept. Turning
-//! the choice off deletes what was kept.
-
 use bridge_protocol::messages::{PublishedAppBlock, PublishedAppCall, PublishedAppSnapshot};
 use chrono::Utc;
 use rusqlite::{params, Connection as Db, OptionalExtension, Transaction};
@@ -23,9 +8,7 @@ use super::personal::{self, Manifest};
 use crate::notes::publish::{canonical, AppFence};
 use crate::BridgeError;
 
-/// At most this many reads are kept per block; the oldest goes first.
 pub const MAX_SNAPSHOT_CALLS: usize = 32;
-/// At most this many bytes of canonical JSON are kept per block.
 pub const MAX_SNAPSHOT_BYTES: usize = 256 * 1024;
 
 pub fn install_store(tx: &Transaction<'_>) -> Result<(), BridgeError> {
@@ -50,9 +33,6 @@ pub fn install_store(tx: &Transaction<'_>) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// SHA-256 of canonical JSON of what decides what a block can do and show:
-/// `{server, reads (sorted), writes (sorted), viewHtml, sampleArgs}`.
-/// Approval is bound to it, so changing any of these asks again.
 pub fn block_content_hash(server: &str, reads: &[String], writes: &[String], view_html: &str, sample_args: Option<&Value>) -> String {
     let mut reads = reads.to_vec();
     reads.sort();
@@ -68,23 +48,14 @@ pub fn block_content_hash(server: &str, reads: &[String], writes: &[String], vie
     format!("{:x}", Sha256::digest(canonical(&value).as_bytes()))
 }
 
-/// The hash of a published block's own fields, to check one read from Cloud.
 pub fn hash_of(block: &PublishedAppBlock) -> String {
     block_content_hash(&block.server, &block.reads, &block.writes, &block.view_html, block.sample_args.as_ref())
 }
 
-/// What a server name may hold once it leaves the author's Mac: letters,
-/// digits, spaces and `._:-`. A reader's approval banner shows it, and with
-/// OpenCode it is put in front of a model.
 fn plain_server_name(server: &str) -> bool {
     server.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | ':' | '-'))
 }
 
-/// Check a block read from Cloud, which any editor of the artifact could have
-/// written by hand: the bounds every personal app's own manifest meets, a
-/// plain block id, app id and server name, a snapshot no bigger than the
-/// author's Bridge keeps and made of the block's own reads, and fields that
-/// still hash to its `blockContentHash`.
 pub fn validate_published(block: &PublishedAppBlock) -> Result<(), String> {
     if !crate::notes::publish::valid_block_id(&block.block_id) {
         return Err("an app block id must be 1 to 64 letters, digits, - or _".into());
@@ -122,9 +93,6 @@ pub fn validate_published(block: &PublishedAppBlock) -> Result<(), String> {
     Ok(())
 }
 
-/// The block a page's app fence publishes as, from the author's latest
-/// locked version, or `None` when they no longer have it or it no longer
-/// verifies.
 pub fn published_block(db: &Db, page_id: &str, fence: &AppFence) -> Result<Option<PublishedAppBlock>, BridgeError> {
     let Some(version) = personal::latest_locked(db, &fence.app_id)? else { return Ok(None) };
     if personal::validate(&version.manifest).is_err() || personal::content_hash(&version.manifest) != version.content_hash {
@@ -132,12 +100,9 @@ pub fn published_block(db: &Db, page_id: &str, fence: &AppFence) -> Result<Optio
     }
     let snapshot = if fence.snapshot { kept(db, page_id, &fence.block_id, &fence.app_id, &version.content_hash)? } else { None };
     let block = project(&fence.block_id, &fence.app_id, version.version, &version.manifest, snapshot);
-    // What readers would leave out is not published: the author sees the
-    // block as unavailable, the same as every reader would.
     Ok(validate_published(&block).is_ok().then_some(block))
 }
 
-/// A manifest as readers get it: everything but the author's connection.
 pub fn project(block_id: &str, app_id: &str, version: u32, manifest: &Manifest, snapshot: Option<PublishedAppSnapshot>) -> PublishedAppBlock {
     PublishedAppBlock {
         block_id: block_id.to_owned(),
@@ -155,7 +120,6 @@ pub fn project(block_id: &str, app_id: &str, version: u32, manifest: &Manifest, 
     }
 }
 
-/// The reads kept for a block, when they were kept for this app version.
 fn kept(db: &Db, page_id: &str, block_id: &str, app_id: &str, content_hash: &str) -> Result<Option<PublishedAppSnapshot>, BridgeError> {
     let row: Option<(String, String)> = db
         .query_row(
@@ -169,17 +133,11 @@ fn kept(db: &Db, page_id: &str, block_id: &str, app_id: &str, content_hash: &str
     Ok((!calls.is_empty()).then_some(PublishedAppSnapshot { at, calls }))
 }
 
-/// Delete what was kept for a block (its author turned the snapshot off).
 pub fn forget(db: &Db, page_id: &str, block_id: &str) -> Result<(), BridgeError> {
     db.execute("DELETE FROM page_app_snapshots WHERE page_id=?1 AND block_id=?2", params![page_id, block_id])?;
     Ok(())
 }
 
-/// Keep one read the view made through `open_id`, when that open is a page
-/// block's whose author chose a snapshot. The same tool and arguments keep
-/// only their newest result; past [`MAX_SNAPSHOT_CALLS`] or
-/// [`MAX_SNAPSHOT_BYTES`], the oldest calls go. A result that is an MCP
-/// error, or one bigger than [`MAX_SNAPSHOT_BYTES`] by itself, is not kept.
 pub fn record_read(db: &Db, open_id: &str, app_id: &str, content_hash: &str, tool: &str, arguments: &Value, result: &Value) -> Result<(), BridgeError> {
     if result.get("isError") == Some(&Value::Bool(true)) {
         return Ok(());
@@ -189,7 +147,6 @@ pub fn record_read(db: &Db, open_id: &str, app_id: &str, content_hash: &str, too
         .optional()?;
     let Some((page_id, block_id)) = page else { return Ok(()) };
     let call = PublishedAppCall { tool: tool.to_owned(), arguments: arguments.clone(), result: result.clone() };
-    // A read too big to keep on its own is skipped; what was kept stays.
     if serde_json::to_string(&[&call]).map_or(true, |text| text.len() > MAX_SNAPSHOT_BYTES) {
         return Ok(());
     }
@@ -201,7 +158,6 @@ pub fn record_read(db: &Db, open_id: &str, app_id: &str, content_hash: &str, too
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
-    // Another app or version starts afresh.
     let mut calls: Vec<PublishedAppCall> = match existing {
         Some((app, hash, calls)) if app == app_id && hash == content_hash => serde_json::from_str(&calls).unwrap_or_default(),
         _ => Vec::new(),

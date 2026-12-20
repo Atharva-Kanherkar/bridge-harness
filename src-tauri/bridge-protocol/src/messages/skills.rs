@@ -1,12 +1,6 @@
-//! The skills domain: Agent Skills installed into each harness's skill root.
-//! Changes are previewed first and executed against a confirmation id, so the
-//! operator approves exactly what runs.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Whose skill root a skill is installed into. Mirrors
-/// `bridge_core::skill_marketplace::SkillProvider`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SkillProvider {
@@ -15,8 +9,6 @@ pub enum SkillProvider {
     OpenCode,
 }
 
-/// What to do to a skill. Mirrors
-/// `bridge_core::skill_marketplace::SkillAction`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SkillAction {
@@ -28,7 +20,6 @@ pub enum SkillAction {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SkillSuggestionsParams {
-    /// Free text describing the capability the operator is looking for.
     pub query: String,
     pub provider: SkillProvider,
 }
@@ -38,15 +29,12 @@ pub struct SkillSuggestionsParams {
 pub struct PreviewSkillChangeParams {
     pub skill_id: String,
     pub action: SkillAction,
-    /// Every provider the change applies to.
     pub targets: Vec<SkillProvider>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExecuteSkillChangeParams {
-    /// The confirmation issued by `skills/preview_skill_change`; it expires,
-    /// so an execute is always tied to a preview the operator just saw.
     pub confirmation_id: String,
 }
 

@@ -1,20 +1,3 @@
-//! A person's Stop of a background process, against the real providers.
-//!
-//! Drives real Claude and Codex processes with the machine's own sign-in, so
-//! it is `#[ignore]` by default:
-//!
-//! ```sh
-//! LIVE_HARNESS=claude cargo test -p bridge-core --test background_stop_live -- --ignored --nocapture
-//! LIVE_HARNESS=codex  cargo test ...
-//! ```
-//!
-//! The agent leaves two processes running after its reply: a shell with a
-//! child web server and a sleep, and a lone sleep. Stopping the first must
-//! end the shell and its children and free the port, leave the second
-//! running, keep the runtime, and let the next message continue the same
-//! conversation. Stopping the second while a turn runs must not interrupt
-//! that turn. Contract: `testing/feat-stop-background-tasks.md`.
-
 use bridge_core::{api, model::Harness, BootConfig, BridgeCore};
 use bridge_protocol::messages::StopBackgroundTaskParams;
 use std::{
@@ -58,7 +41,6 @@ fn status(core: &Arc<BridgeCore>, session: &str) -> String {
     query(core, "SELECT status FROM sessions WHERE id=?1", &[&session]).unwrap_or_default()
 }
 
-/// The chat's last entries, for a failure that needs explaining.
 fn dump(core: &Arc<BridgeCore>, session: &str) {
     let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let status: String = db.query_row("SELECT status||' turn='||COALESCE(active_turn_id,'-') FROM sessions WHERE id=?1", [session], |row| row.get(0)).unwrap_or_default();
@@ -95,7 +77,6 @@ fn wait_until(what: &str, seconds: u64, mut done: impl FnMut() -> bool) -> LiveR
     Err(format!("timed out waiting for {what}").into())
 }
 
-/// The open background task whose command mentions `needle`: its item id.
 fn open_task(core: &Arc<BridgeCore>, session: &str, needle: &str) -> Option<String> {
     query(
         core,
@@ -207,7 +188,6 @@ fn run(harness: &str, data_dir: &std::path::Path, out_session: &mut String) -> L
     assert!(!pids("sleep 6107").is_empty());
     assert!(!pids(&server).is_empty());
 
-    // Stop the shell and everything it started.
     assert!(stop(&core, &session, &first)?);
     wait_until("the first task's row to close", 60, || open_task(&core, &session, "6107").is_none())?;
     let ended = latest_payload(&core, &session, &first);
@@ -217,16 +197,13 @@ fn run(harness: &str, data_dir: &std::path::Path, out_session: &mut String) -> L
     wait_until("the port to free", 20, || !listening(PORT))?;
     assert!(!pids("sleep 6108").is_empty(), "the other task keeps running");
     assert!(open_task(&core, &session, "6108").is_some(), "the other row stays");
-    // A second Stop finds nothing to stop.
     assert!(!stop(&core, &session, &first)?);
 
-    // The conversation goes on, in the same provider session.
     api::submit_input(&core, session.clone(), "Reply with exactly CONTINUED.".into())?;
     wait_until("the reply", 300, || last_assistant_text(&core, &session).contains("CONTINUED"))?;
     let still: Option<String> = query(&core, "SELECT provider_session_id FROM sessions WHERE id=?1", &[&session]);
     assert_eq!(still, provider_session);
 
-    // Stop the other one while a turn is in flight: the turn finishes.
     api::submit_input(
         &core,
         session.clone(),

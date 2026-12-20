@@ -7,12 +7,6 @@ import { ComposerHarnessLabel, ComposerPill } from "../components/ComposerPill";
 import { ContextRing } from "../components/ContextRing";
 import type { AdapterDescriptor } from "../types";
 
-// Development-only layout fixture for the composer's controls row (#1565):
-// the real composer, as a chat with the model picker and a chat without one
-// (an imported chat) draw it, side by side at one width. Open
-// `/?preview=composer-row&width=428` and change `width` to see the row give
-// way. scripts/check-composer-row.mjs drives this page and fails when two
-// controls in the row overlap.
 const ADAPTERS: AdapterDescriptor[] = [{
   id: "claude", label: "Claude Code", available: true, authState: "signed_in", version: "preview", capabilities: ["messages"], unavailableReason: null,
   models: [{ id: "opus", label: "Claude Opus", tier: "strong", defaultForTier: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] }], defaultModel: "opus",

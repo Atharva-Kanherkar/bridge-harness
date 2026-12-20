@@ -1,12 +1,3 @@
-//! Read-only analytics behind the Memory screen's Activity tab: how often
-//! memories reached a packet, which kinds carry their weight, what the gate
-//! held back, and the settled extraction and consolidation runs.
-//!
-//! Everything is folded from tables Bridge already writes: the retrieval
-//! audits (one row per built packet), the ledger, and the two run tables.
-//! It measures delivery, not benefit. A memory that reached a prompt may or
-//! may not have changed the answer, and nothing here claims it did.
-
 use std::collections::BTreeMap;
 
 use bridge_protocol::messages as wire;
@@ -20,15 +11,12 @@ use crate::BridgeError;
 const DAYS: usize = 14;
 const LOG_LIMIT: i64 = 30;
 
-/// 0 = 13 days ago … 13 = today, in the user's local calendar. `None` outside
-/// the window or for an unparseable timestamp.
 fn day_bucket(created_at: &str, today: chrono::NaiveDate) -> Option<usize> {
     let at = DateTime::parse_from_rfc3339(created_at).ok()?;
     let age = (today - at.with_timezone(&Local).date_naive()).num_days();
     (0..DAYS as i64).contains(&age).then(|| DAYS - 1 - age as usize)
 }
 
-/// One audit's selection: current rows hold objects, older rows bare ids.
 fn selected_ids(raw: &str) -> Vec<String> {
     let Ok(entries) = serde_json::from_str::<Vec<serde_json::Value>>(raw) else {
         return Vec::new();
@@ -68,7 +56,6 @@ pub fn recall_stats(db: &Connection, scope_key: &str) -> Result<wire::MemoryReca
         rows
     };
 
-    // Per record: the 14-day series and the newest day it was recalled.
     let mut per_record: BTreeMap<&str, ([i64; DAYS], i64)> =
         records.iter().map(|record| (record.id.as_str(), ([0; DAYS], -1))).collect();
     let mut injections = vec![0_i64; DAYS];
@@ -76,8 +63,6 @@ pub fn recall_stats(db: &Connection, scope_key: &str) -> Result<wire::MemoryReca
     let mut packets_with_memories = 0_i64;
     let mut exclusions: BTreeMap<String, i64> = BTreeMap::new();
 
-    // A day of slack on the cut so the local-calendar bucket decides, not the
-    // UTC boundary.
     let cutoff = (Utc::now() - Duration::days(DAYS as i64 + 1)).to_rfc3339();
     let audits = {
         let mut statement = db.prepare(
@@ -168,9 +153,6 @@ pub fn recall_stats(db: &Connection, scope_key: &str) -> Result<wire::MemoryReca
     })
 }
 
-/// Settled extraction and consolidation runs and retention sweeps, newest
-/// first. A sweep's `detail` is its kind: `proposals_expired` or
-/// `unused_retired`.
 pub fn activity_log(db: &Connection, scope_key: &str) -> Result<wire::MemoryActivityLog, BridgeError> {
     let scope_key = memory_ledger::parse_scope_key(scope_key)?;
     let mut statement = db.prepare(
@@ -194,8 +176,6 @@ pub fn activity_log(db: &Connection, scope_key: &str) -> Result<wire::MemoryActi
     let entries = statement
         .query_map(params![scope_key, LOG_LIMIT], |row| {
             let report: Option<String> = row.get(9)?;
-            // A dream's tally is folded from its report. A report that does
-            // not read leaves the entry with its counts and no tally.
             let dream = report
                 .and_then(|json| serde_json::from_str::<crate::memory_dream::DreamReport>(&json).ok())
                 .map(|report| report.tally().wire());

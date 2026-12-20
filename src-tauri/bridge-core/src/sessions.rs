@@ -1,17 +1,3 @@
-//! Sessions domain, management and control surfaces: creating chats and
-//! workspace sessions, switching models, reading/rewinding the session forest,
-//! interrupting turns, starting manual compaction, and refreshing account usage
-//! as [`BridgeCore`] methods.
-//!
-//! Host shells keep only transport concerns: blocking-pool placement for Git
-//! scans and worktree creation, and event emission after mutations. Methods
-//! that surround a host-run blocking step are split into a `plan_*` /
-//! `persist_*`(or `commit_*`) pair; everything in between is the host's
-//! scheduling choice, not domain logic.
-//!
-//! Starting adapters, sending turns, and delivering checkpoint prompts remain
-//! host-run live-turn orchestration until that slice moves behind the core seam.
-
 use crate::model::*;
 use crate::runtime::BridgeCore;
 use crate::{
@@ -24,11 +10,6 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-/// Whether a new aside may open as a native Codex thread fork of its source:
-/// same harness (the fork verb belongs to the thread's owner), a stored
-/// non-empty provider thread id to fork from, no turn in flight on the source
-/// (forking a live turn is a race), and an installed Codex that exposes
-/// `thread/fork`. Pure so every caller — and every test — gets the same answer.
 fn aside_fork_eligible(
     aside_harness: &str,
     source_harness: &str,
@@ -43,54 +24,29 @@ fn aside_fork_eligible(
         && codex_supports_fork
 }
 
-/// Below this many tokens on the active branch, a model switch asks for no
-/// handoff summary.
-///
-/// The summary exists to *compress* context the incoming model could not
-/// otherwise carry. Under the floor there is nothing to compress —
-/// `start_chat`'s mechanical projection replays the whole branch verbatim — so
-/// the round trip buys nothing and can only cost: a visible pause, and an agent
-/// asked to checkpoint a conversation that has barely started.
 pub const SWITCH_SUMMARY_MIN_TOKENS: i64 = 1_500;
 
-/// A pending request for the outgoing provider to summarise the conversation
-/// before a model switch tears it down. Delivery and settlement are host-side
-/// live-turn orchestration; this is the durable, validated part.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwitchSummaryRequest {
     pub session_id: String,
     pub prompt: String,
-    /// The sequence of this request's own `compaction.requested` entry.
-    /// Outcome reads only consider terminal entries with a greater sequence,
-    /// so a stale terminal from an earlier checkpoint can never answer for
-    /// this request.
     pub after_sequence: i64,
 }
 
-/// What became of a [`SwitchSummaryRequest`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwitchSummaryOutcome {
-    /// A valid typed summary landed in the forest (a `checkpoint` entry).
     Summarised,
-    /// The pipeline recorded a failure (`compaction.failed`) — parse errors,
-    /// repair exhaustion, or a cancelled request.
     Failed,
-    /// Still awaiting the provider (including its single repair retry).
     Pending,
 }
 
-/// What a switched chat will actually inherit from its previous turns, as
-/// reported by the `session.model_changed` transcript event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CarriedContext {
     pub summary: bool,
     pub decisions: usize,
     pub files_touched: usize,
-    /// Conversation entries that fit the incoming model's handoff budget.
     pub recent_entries: usize,
-    /// Conversation entries the stored history holds, carried or not.
     pub stored_entries: usize,
-    /// Pull request and issue links Bridge found in the branch and carried.
     pub links: usize,
 }
 
@@ -109,8 +65,6 @@ impl CarriedContext {
                 self.decisions, self.files_touched
             )
         } else {
-            // No model wrote a summary; say what Bridge carried from the
-            // stored history itself.
             let facts = [
                 (self.files_touched > 0).then(|| count(self.files_touched, "file", "files")),
                 (self.links > 0).then(|| count(self.links, "link", "links")),
@@ -129,9 +83,6 @@ impl CarriedContext {
     }
 }
 
-/// What the next provider would receive from stored history, sized for the
-/// model the session row now names. `None` means nothing can be carried: an
-/// empty branch projects to nothing.
 fn carried_context(db: &Connection, session_id: &str) -> Option<CarriedContext> {
     let window = restoration::session_context_window_tokens(db, session_id).ok()?;
     let handoff = restoration::restoration_handoff(db, session_id, window).ok()??;
@@ -139,8 +90,6 @@ fn carried_context(db: &Connection, session_id: &str) -> Option<CarriedContext> 
     Some(CarriedContext {
         summary: header.is_some(),
         decisions: header.map_or(0, |header| header.decisions.len()),
-        // Bridge's own list includes the newest checkpoint's; an older
-        // compaction's list can still be the longer one.
         files_touched: header
             .map_or(0, |header| header.files_touched.len())
             .max(handoff.facts.file_count()),
@@ -153,7 +102,6 @@ fn carried_context(db: &Connection, session_id: &str) -> Option<CarriedContext> 
 #[derive(Debug, Clone)]
 pub struct OrchestratorSelection {
     pub adapter_id: String,
-    /// None leaves model selection to the provider when its catalog is not yet available.
     pub model: Option<String>,
     pub tier: CapabilityTier,
     pub effort: Option<crate::delegation::Effort>,
@@ -166,13 +114,6 @@ pub struct OrchestratorWorktree {
     pub branch: String,
 }
 
-/// Everything resolved up front for a new workspace session, so the host can
-/// run worktree creation on its blocking pool between planning and
-/// persistence.
-/// Fields are private on purpose: a plan is an opaque, single-use token
-/// bound to the workspace it was planned for, consumed by
-/// [`BridgeCore::persist_workspace_session`]. Hosts read what they need for
-/// the blocking step through the accessors.
 #[derive(Debug)]
 pub struct WorkspaceSessionPlan {
     workspace_id: String,
@@ -194,16 +135,11 @@ impl WorkspaceSessionPlan {
         &self.workspace_title
     }
 
-    /// Repository to create the isolated worktree from; `Some` exactly when
-    /// isolation was requested (validated to have a connected repository).
     pub fn worktree_source(&self) -> Option<&str> {
         self.worktree_source.as_deref()
     }
 }
 
-/// A validated, not-yet-applied chat model switch: an opaque, single-use
-/// token bound to the session it was planned for and carrying the planned
-/// revision (the previous harness/model), which the commit re-verifies.
 #[derive(Debug)]
 pub struct ChatModelChange {
     session_id: String,
@@ -213,74 +149,43 @@ pub struct ChatModelChange {
     previous_model: Option<String>,
     selected: Option<ModelOption>,
     tier: CapabilityTier,
-    /// Whether the next turn can resume the stored provider thread under the
-    /// new model. Decided at plan time, when the session row and the adapter
-    /// registry are both in hand: the harness must be unchanged, the adapter
-    /// must support native resume, and a thread must actually be stored.
-    /// Harness equality alone is not enough — an adapter without native
-    /// resume, or a chat that never started, still needs the summary and the
-    /// projection path, or the switch would promise a continuation the next
-    /// start cannot deliver.
     native_continuation: bool,
     previous_account: Option<String>,
-    /// The account the chat signs in with after the switch; `None` is the
-    /// user's own login.
     account: Option<String>,
-    /// An unstarted aside: its stored thread id is its source's, held only so
-    /// the first launch can fork it. A switch that keeps the thread must keep
-    /// that instruction too, or the next launch resumes the source instead.
     pending_fork: bool,
-    /// The provider thread this switch leaves, remembered so a later switch
-    /// back to the same app and account resumes it. See `provider_threads`.
     leaving: Option<RememberedThread>,
-    /// A thread this chat ran earlier on the target app and account. The
-    /// switch goes back to it instead of starting fresh.
     returning_to: Option<RememberedThread>,
-    /// An account change on the same app whose thread moves with it: the
-    /// transcript is copied into the new account's home before the commit
-    /// ([`Self::carry_thread`]) and the next turn resumes the same thread.
     carry: Option<PlannedCarry>,
-    /// Why a planned carry did not happen, recorded by the commit.
     carry_failure: Option<String>,
 }
 
-/// A thread carry a switch planned, and whether its copy has run.
 #[derive(Debug, Clone)]
 struct PlannedCarry {
     carry: crate::thread_carry::Carry,
     copied: bool,
 }
 
-/// A provider thread under its continuation key.
 #[derive(Debug, Clone)]
 struct RememberedThread {
     continuation_key: String,
     provider_session_id: String,
 }
 
-/// What a switch does with the chat's account (`provider_accounts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountRequest<'a> {
-    /// The chat's account on the same harness, the user's own login on
-    /// another one.
     Keep,
-    /// This account. The harness id, or blank, is the user's own login.
     Choose(&'a str),
 }
 
 impl ChatModelChange {
-    /// The model the plan selected (visible for logging and tests).
     pub fn selected_model(&self) -> Option<&str> {
         self.selected.as_ref().map(|model| model.id.as_str())
     }
 
-    /// Whether this change resumes the stored provider thread under the new
-    /// model instead of handing over a summary and starting fresh.
     pub fn resumes_natively(&self) -> bool {
         self.native_continuation || self.returning_to.is_some() || self.carried()
     }
 
-    /// Whether this change plans to carry the thread to the new account.
     pub fn carries_thread(&self) -> bool {
         self.carry.is_some()
     }
@@ -289,11 +194,6 @@ impl ChatModelChange {
         self.carry.as_ref().is_some_and(|planned| planned.copied)
     }
 
-    /// Copy the thread's transcript into the new account's home, when this
-    /// change carries one. Blocking file IO: hosts call it after stopping the
-    /// chat's runtime (so nothing is appending to the transcript) and before
-    /// the commit, never under the database lock. A failed copy turns the
-    /// change into an ordinary handover, and the commit records why.
     pub fn carry_thread(&mut self) {
         let Some(planned) = self.carry.as_mut() else {
             return;
@@ -310,20 +210,16 @@ impl ChatModelChange {
         }
     }
 
-    /// Whether this change goes back to a thread the chat ran earlier on the
-    /// target app and account, rather than continuing the current one.
     pub fn returns_to_thread(&self) -> bool {
         self.returning_to.is_some()
     }
 }
 
 impl BridgeCore {
-    /// Scratch working directory for a chat that has no connected folder/repo.
     pub fn chat_scratch_dir(&self, session_id: &str) -> PathBuf {
         self.chats_dir().join(session_id)
     }
 
-    /// The folder every chat scratch directory lives in.
     pub fn chats_dir(&self) -> PathBuf {
         self.database_path
             .parent()
@@ -332,8 +228,6 @@ impl BridgeCore {
             .join("chats")
     }
 
-    /// Create a standalone direct chat (no workspace). Runs in a private
-    /// scratch dir.
     pub fn create_chat(
         &self,
         harness: &Harness,
@@ -344,8 +238,6 @@ impl BridgeCore {
         self.state_snapshot()
     }
 
-    /// A direct chat created for one job, which compiles that job's brief
-    /// into its system prompt (see `storage_agent`).
     pub fn create_purposed_chat(
         &self,
         harness: &Harness,
@@ -382,7 +274,6 @@ impl BridgeCore {
         self.state_snapshot()
     }
 
-    /// Create a direct chat and return the UUID used for that exact insert.
     pub fn create_chat_id(
         &self,
         harness: &Harness,
@@ -410,20 +301,6 @@ impl BridgeCore {
         Ok(id)
     }
 
-    /// Create a source-scoped aside and carry its handoff in the same
-    /// transaction. The exact inserted id is returned to prevent races.
-    ///
-    /// Context rides the best channel available. When the aside targets the
-    /// same Codex harness as its source, the source has a stored provider
-    /// thread, that thread is not mid-turn, and the installed Codex exposes
-    /// `thread/fork`, the aside is created already pointed at a NATIVE FORK of
-    /// the source thread: its first cold start forks the source into a new
-    /// thread, so the aside reads the parent conversation's full provider
-    /// history and every write lands on the fork — the parent conversation is
-    /// never appended to, provider-side or forest-side. Anything else falls
-    /// back to the projected handoff brief (stored checkpoint context), which
-    /// is also the fallback ladder's first stop when a fork fails at start
-    /// time.
     pub fn create_aside_chat_id(
         &self,
         source_session_id: &str,
@@ -434,9 +311,6 @@ impl BridgeCore {
         let adapter_id = store::harness_name(harness);
         let id = Uuid::new_v4().to_string();
         let label = chat_label(title);
-        // Discovered before the database lock: the first call may shell out to
-        // the Codex binary to read its schema, and holding the core lock under
-        // a subprocess would stall every other session operation.
         let codex_can_fork = adapter_id.as_ref() == "codex" && crate::codex_adapter::supports_native_fork();
         let mut db = self.db.lock().unwrap();
         crate::incognito::refuse_carry(&db, source_session_id)?;
@@ -453,12 +327,8 @@ impl BridgeCore {
             params![source_session_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
         ).optional()?.ok_or_else(|| BridgeError::Invalid("Aside source session does not exist".into()))?;
-        // An aside on the source's agent signs in as the same account, which is
-        // also the only home its forked thread can be read from.
         let account = (source_harness == adapter_id.as_ref()).then_some(source_account).flatten();
         let cwd = source_cwd.unwrap_or_else(|| self.chat_scratch_dir(&id).to_string_lossy().into_owned());
-        // A fork must target the same harness that owns the thread, on a
-        // source with a resumable thread id and no turn in flight.
         let native_fork = aside_fork_eligible(
             adapter_id.as_ref(),
             &source_harness,
@@ -499,9 +369,6 @@ impl BridgeCore {
             )?;
         }
         let carried = handoff::carry_brief_in_transaction(&transaction, &id, source_session_id)?;
-        // The brief is carried either way: it is the fork's checkpoint
-        // fallback if the native fork fails at start time, and the whole
-        // context channel when no fork applies.
         if !native_fork {
             transaction.execute(
                 "UPDATE sessions SET continuation_fidelity=?2 WHERE id=?1",
@@ -513,8 +380,6 @@ impl BridgeCore {
         Ok((id, carried, native_fork))
     }
 
-    /// Move a session's conversation head. Publishes the state-changed
-    /// refetch hint once the move is recorded.
     pub fn activate_session_entry(
         &self,
         session_id: &str,
@@ -529,11 +394,6 @@ impl BridgeCore {
         Ok(snapshot)
     }
 
-    /// Fork a session's conversation branch at an entry into a new,
-    /// independent session whose forest begins with the parent's history up
-    /// to the fork point. The parent is never modified: no parent row, entry,
-    /// or head is written. Publishes a state-changed refetch hint once the
-    /// fork is recorded.
     pub fn fork_session(
         &self,
         session_id: &str,
@@ -548,9 +408,6 @@ impl BridgeCore {
             crate::harness_subagents::require_process_session(&db, session_id)?;
             crate::incognito::refuse_carry(&db, session_id)?;
         }
-        // A "new" worktree is a git operation: prepare it before the database
-        // lock so a slow repository never stalls every other session op, and
-        // remove it if the durable fork fails so a retry starts clean.
         let worktree_path = if worktree_policy == "new" {
             let repo = self.session_repository_path(session_id)?.ok_or_else(|| {
                 BridgeError::Invalid(
@@ -599,8 +456,6 @@ impl BridgeCore {
         Ok((fork_id, snapshot, ContinuationFidelity::ProjectedAtBoundary.as_str().into()))
     }
 
-    /// Resolve a session id, entry id, or `brio_…` alias into a typed
-    /// descriptor for the composer chip. Never leaks existence.
     pub fn resolve_reference(
         &self,
         id: &str,
@@ -609,9 +464,6 @@ impl BridgeCore {
         resolve_reference_records(&db, id)
     }
 
-    /// The session's repository path, if any. Hosts resolve this under the
-    /// lock, then compute the repository state outside it — Git may be slow
-    /// on large repositories or during index contention.
     pub fn session_repository_path(
         &self,
         session_id: &str,
@@ -632,8 +484,6 @@ impl BridgeCore {
         )
     }
 
-    /// The snapshot with at most `entry_limit` of the active branch's newest
-    /// entries.
     pub fn session_forest_page_with_repository_state(
         &self,
         session_id: &str,
@@ -643,8 +493,6 @@ impl BridgeCore {
         self.with_read(|db| session_forest_page_with_repository_state(db, session_id, repository_state, entry_limit))
     }
 
-    /// The page of the chat just older than `before_entry_id`, on that
-    /// entry's own branch. `limit` defaults to 400 and is clamped to 1..=1500.
     pub fn earlier_session_entries(
         &self,
         session_id: &str,
@@ -661,8 +509,6 @@ impl BridgeCore {
         })
     }
 
-    /// Resolve the orchestrator selection and workspace facts for a new
-    /// session; validates isolation requirements when `isolated` is set.
     pub fn plan_workspace_session(
         &self,
         workspace_id: &str,
@@ -747,9 +593,6 @@ impl BridgeCore {
         })
     }
 
-    /// Persist the planned session (and its worktree evidence) in one
-    /// transaction. A persistence failure removes the just-created worktree
-    /// so a retry starts clean.
     pub fn persist_workspace_session(
         &self,
         plan: WorkspaceSessionPlan,
@@ -786,8 +629,6 @@ impl BridgeCore {
                 "New agent session",
             )?;
             if let Some(created) = &worktree {
-                // The inventory kind follows the stored chat mode, while both
-                // root chat checkouts use the same ownership lifecycle.
                 crate::worktree_registry::register(
                     &transaction,
                     &crate::worktree_registry::NewWorktree {
@@ -830,8 +671,6 @@ impl BridgeCore {
         persisted
     }
 
-    /// Validate a chat model switch, allowing provider defaults before discovery. Returns
-    /// `None` when the chat already runs the requested harness/model.
     pub fn plan_chat_model_change(
         &self,
         session_id: &str,
@@ -841,10 +680,6 @@ impl BridgeCore {
         self.plan_chat_selection_change(session_id, harness, model, AccountRequest::Keep)
     }
 
-    /// [`Self::plan_chat_model_change`] with an account choice. A change of
-    /// account alone is a change: it keeps the provider thread only when both
-    /// accounts share a continuation key (T3 Code's continuation group), and
-    /// otherwise hands over like a change of harness.
     pub fn plan_chat_selection_change(
         &self,
         session_id: &str,
@@ -930,7 +765,6 @@ impl BridgeCore {
                     ))
                 })?
         } else if descriptor.models.is_empty() {
-            // The first user-owned session may be what publishes the catalog.
             None
         } else {
             descriptor
@@ -981,8 +815,6 @@ impl BridgeCore {
         {
             return Ok(None);
         }
-        // Two accounts continue one provider thread only when they read it from
-        // the same home. One that was removed from Settings shares nothing.
         let host = crate::provider_accounts::HostHomes::from_env();
         let previous_record = if previous_harness == adapter_id {
             let db = self.db.lock().unwrap();
@@ -1002,19 +834,11 @@ impl BridgeCore {
                 key(previous.as_ref()).is_some_and(|prev| Some(prev) == key(account_record.as_ref()))
             })
         };
-        // Native continuation is an eligibility check, not a harness
-        // comparison: `start_chat` gates `RestorationPlan::Native` on the
-        // adapter's resume support and a stored thread id, so the switch must
-        // apply the same gate before skipping the summary and claiming the
-        // conversation continues. Anything else takes the handover path.
         let native_continuation = previous_harness == adapter_id
             && same_home
             && self.adapter_registry.supports_native_resume(adapter_id.as_ref())
             && provider_session_id.is_some();
         let pending_fork = head_mode.as_deref() == Some(RestorationMode::NativeFork.as_str());
-        // An account change on the same app, between homes: the thread moves
-        // with the chat when its transcript is a file the old home still has.
-        // A removed old account shares nothing, so it carries nothing.
         let carry = (previous_harness == adapter_id
             && !same_home
             && !pending_fork
@@ -1029,10 +853,6 @@ impl BridgeCore {
             crate::thread_carry::locate(&adapter_id, thread, &from, &to, cwd.as_deref())
         })
         .map(|carry| PlannedCarry { carry, copied: false });
-        // A switch that leaves the current thread remembers it, and one that
-        // reaches an app and account this chat already ran on goes back to
-        // that thread. An unstarted aside's stored id is its source's thread,
-        // so it neither leaves nor finds one.
         let (leaving, returning_to) = if native_continuation || pending_fork {
             (None, None)
         } else {
@@ -1079,15 +899,11 @@ impl BridgeCore {
         }))
     }
 
-    /// Remove and stop a session's live adapter runtime, if any. Blocking —
-    /// hosts place this on their blocking pool.
     pub fn stop_session_adapter(&self, session_id: &str, reason: adapters::ShutdownReason) {
         self.deactivate_reader_launch(session_id);
         let runtime = { self.adapters.lock().unwrap().remove(session_id) };
         if let Some(mut runtime) = runtime {
             runtime.stop(reason);
-            // The reader no longer counts as current, so its exit will not
-            // close the subagents and background tasks that died with it.
             let closed = match self.try_db() {
                 Ok(db) => crate::harness_subagents::close_with_process(&db, session_id),
                 Err(error) => {
@@ -1099,21 +915,12 @@ impl BridgeCore {
                 self.events.publish(crate::events::CoreEvent::Agent(event));
             }
         }
-        // A model switch's outgoing runtime lives outside the adapter map while
-        // it summarises; stopping the session must not leave it running.
         crate::switch_summary::stop_for_session(self, session_id, reason);
     }
 
-    /// Stop an adapter for a clean host exit and durably retire its process
-    /// claim. A reader whose runtime has been removed skips its usual exit
-    /// cleanup, so the host must finish it here; otherwise an idle, completed
-    /// turn is misreported as an orphan failure at the next launch.
     pub fn shutdown_session_adapter(&self, session_id: &str) -> Result<(), BridgeError> {
         let _lifecycle = self.claim_session_lifecycle(session_id, "app shutdown")?;
         self.deactivate_reader_launch(session_id);
-        // A model switch can leave only an outgoing summary, with no attached
-        // runtime or durable process claim. Cancel and stop it before any early
-        // return, while retaining its launch identity until the reader exits.
         let had_detached_summary = crate::switch_summary::is_detached(self, session_id);
         crate::switch_summary::stop_for_session(
             self,
@@ -1121,15 +928,9 @@ impl BridgeCore {
             adapters::ShutdownReason::AppShutdown,
         );
         let runtime = self.adapters.lock().unwrap().remove(session_id);
-        // Provider shutdown can block and its reader may need the adapter map.
-        // Hold neither the map nor the database while waiting for the process.
         if let Some(mut runtime) = runtime {
             runtime.stop(adapters::ShutdownReason::AppShutdown);
         } else {
-            // A reader removes its runtime before retiring the durable claim.
-            // Let that exit cleanup finish if its process is still alive; if
-            // the process has already exited, the host can settle the claim.
-            // Never discard ownership of a process still known to be running.
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
             loop {
                 let claim: Option<(u32, Option<String>)> = self.db.lock().unwrap().query_row(
@@ -1167,8 +968,6 @@ impl BridgeCore {
             _ => "stopped",
         };
         session_supervisor::SessionSupervisor::clear_adapter_process_in_transaction(&transaction, session_id)?;
-        // A chat this exit stops mid-turn was cut off as surely as by a crash,
-        // and the next open will not find it working to mark: mark it here.
         let cut_off = crate::session_interruption::turn_was_open(&previous_status);
         transaction.execute(
             "UPDATE sessions SET status=?2,active_turn_id=NULL,
@@ -1199,19 +998,12 @@ impl BridgeCore {
             session_id,
             adapters::ShutdownReason::AppShutdown.as_str(),
         )?;
-        // Worker lifecycle/result recovery remains separate: shutting down an
-        // unfinished worker must never manufacture a successful result.
         session_supervisor::SessionSupervisor::reconcile_workspace_statuses(&transaction)?;
         transaction.commit()?;
         self.events.publish(crate::events::CoreEvent::StateChanged);
         Ok(())
     }
 
-    /// Replay durable session events with a sequence greater than the
-    /// cursor. This is the recovery path of the notify-then-replay contract:
-    /// after a disconnect or a lagged live channel, a client calls this with
-    /// its last seen cursor and receives the missed durable history with no
-    /// gaps and no duplicates. Transient frames are never replayed.
     pub fn replay_session_events(
         &self,
         session_id: &str,
@@ -1245,16 +1037,10 @@ impl BridgeCore {
         })
     }
 
-    /// The change token for one session's forest: a handful of indexed
-    /// lookups on a read connection, so every open chat can poll it without
-    /// queueing behind the writer.
     pub fn session_forest_digest(&self, session_id: &str) -> Result<String, BridgeError> {
         self.with_read(|db| session_forest_digest(db, session_id))
     }
 
-    /// The bounded, source-labelled context breakdown for one session. Live
-    /// adapter observations are gathered under the adapter lock, then merged
-    /// with store-derived sources without holding the store lock.
     pub fn context_breakdown(
         &self,
         session_id: &str,
@@ -1264,7 +1050,6 @@ impl BridgeCore {
         crate::context_breakdown::context_breakdown(&db, session_id, &inventories)
     }
 
-    /// Live context windows for a chat and its agents.
     pub fn context_windows(
         &self,
         session_id: &str,
@@ -1273,10 +1058,6 @@ impl BridgeCore {
         crate::context_windows::context_windows(&db, session_id)
     }
 
-    /// The cheap half of breakdown polling; same inputs as
-    /// [`BridgeCore::context_breakdown`], including the live observations —
-    /// the digest reads this session's own inventories so a turn elsewhere
-    /// never invalidates it.
     pub fn context_breakdown_digest(
         &self,
         session_id: &str,
@@ -1290,8 +1071,6 @@ impl BridgeCore {
         )
     }
 
-    /// One session's live adapter observations, read under the adapter lock
-    /// and released before any store work.
     fn session_context_inventories(
         &self,
         session_id: &str,
@@ -1303,7 +1082,6 @@ impl BridgeCore {
             .unwrap_or_default()
     }
 
-    /// Interrupt the session's active turn on its live adapter runtime.
     pub fn interrupt_turn(&self, session_id: &str) -> Result<(), BridgeError> {
         let adapters = self.adapters.lock().unwrap();
         let runtime = adapters.get(session_id).ok_or_else(|| {
@@ -1312,9 +1090,6 @@ impl BridgeCore {
         runtime.interrupt()
     }
 
-    /// Validate and begin a manual compaction, returning the checkpoint
-    /// prompt. Delivering that prompt as an internal turn is still shell
-    /// machinery until the live-turn slice lands.
     pub fn begin_manual_compaction(&self, session_id: &str) -> Result<String, BridgeError> {
         let db = self.db.lock().unwrap();
         crate::harness_subagents::require_process_session(&db, session_id)?;
@@ -1358,8 +1133,6 @@ impl BridgeCore {
             compaction_controller::CompactionStart::AlreadyPending => Err(BridgeError::Invalid(
                 "Compaction is already pending".into(),
             )),
-            // Reporting this as "already pending" sent the user looking for a
-            // checkpoint that was never requested.
             compaction_controller::CompactionStart::ProviderLimited { harness, until } => {
                 Err(BridgeError::Invalid(format!(
                     "{harness} is out of quota until {until}. Compaction needs a provider turn, so it cannot run until then; your conversation history is intact."
@@ -1368,15 +1141,6 @@ impl BridgeCore {
         }
     }
 
-    /// Ask the outgoing provider to summarise the conversation before a model
-    /// switch tears it down. The request rides the existing validated
-    /// compaction pipeline: `compaction.requested` entry, one internal turn,
-    /// typed parse/validate with a single repair retry. Only a hot, idle chat
-    /// with meaningful history *and* enough of it to be worth compressing can be
-    /// asked; anything else — cold process, active turn, in-flight compaction,
-    /// empty conversation, or a branch under
-    /// [`SWITCH_SUMMARY_MIN_TOKENS`] — returns `None` and the switch falls back
-    /// to the mechanical projection, which loses nothing at that size.
     pub fn plan_switch_summary(
         &self,
         session_id: &str,
@@ -1402,17 +1166,9 @@ impl BridgeCore {
         if !meaningful {
             return Ok(None);
         }
-        // Never disturb an in-flight compaction; its outcome is already owned.
         if compaction_controller::CompactionController::pending(&db, session_id)?.is_some() {
             return Ok(None);
         }
-        // The floor reads the *conversation* estimate, not the full branch: a
-        // fresh chat's compiled prompt alone measures thousands of tokens, and
-        // a greeting was clearing the floor on the strength of context it did
-        // not write. The checkpoint request below still records the full
-        // estimate, because `tokensBefore` describes context pressure, not
-        // conversation size. A floor under the "meaningful work" gate above,
-        // not a replacement for it.
         if compaction_controller::conversation_token_estimate(&db, session_id)?
             < SWITCH_SUMMARY_MIN_TOKENS
         {
@@ -1420,9 +1176,6 @@ impl BridgeCore {
         }
         let tokens =
             compaction_controller::active_token_estimate(&db, session_id)?;
-        // Background: the request is answered by the outgoing runtime *after*
-        // the switch commits, on a reader that shares this session id with the
-        // incoming model, so the live reader must never treat it as its own.
         let Some(prompt) = compaction_controller::CompactionController::begin_background(
             &db,
             session_id,
@@ -1433,8 +1186,6 @@ impl BridgeCore {
         else {
             return Ok(None);
         };
-        // The request's own sequence scopes outcome reads to THIS request, so
-        // a terminal from an older checkpoint is never mistaken for its answer.
         let after_sequence: i64 = db.query_row(
             "SELECT COALESCE(MAX(sequence),0) FROM session_entries WHERE session_id=?1 AND kind='compaction.requested'",
             params![session_id],
@@ -1447,9 +1198,6 @@ impl BridgeCore {
         }))
     }
 
-    /// Cancel an outstanding summary request so normal replies are never
-    /// misparsed as checkpoint output. This is the timeout path's cleanup and
-    /// the delivery-failure path's cleanup.
     pub fn cancel_switch_summary(
         &self,
         session_id: &str,
@@ -1464,10 +1212,6 @@ impl BridgeCore {
         )
     }
 
-    /// Read what became of a summary request without blocking. Terminal
-    /// entries are scoped to sequences after this request's own
-    /// `compaction.requested` row, so the verdict always describes *this*
-    /// request — never a previous checkpoint's leftover.
     pub fn switch_summary_outcome(
         &self,
         request: &SwitchSummaryRequest,
@@ -1485,28 +1229,11 @@ impl BridgeCore {
             )
             .optional()?;
         match kind.as_deref() {
-            // A switch summary lands as a lone `checkpoint`. A `compaction` here
-            // is a boundary some other request committed after this one (or an
-            // entry written before switch summaries stopped moving the boundary);
-            // either way the request was answered.
             Some("compaction") | Some("checkpoint") => Ok(SwitchSummaryOutcome::Summarised),
             _ => Ok(SwitchSummaryOutcome::Failed),
         }
     }
 
-    /// Wait for a torn-down session's turn bookkeeping to settle, clearing it
-    /// if the dead reader never will. The switch's own summary turn writes
-    /// `active_turn_id` asynchronously when the provider acknowledges the
-    /// turn; once the adapter is stopped, `turn.completed` can never arrive,
-    /// and the reader's exit sweep races the commit. Left alone, that residue
-    /// trips the commit's `active_turn_id IS NULL` revision check and the
-    /// switch fails against its own machinery.
-    ///
-    /// Only a session with **no live runtime** is ever touched: with the
-    /// process alive a turn may still finish on its own, and the commit guard
-    /// keeps its full pessimism. With the process dead, any recorded turn is
-    /// unfinishable by construction, so clearing it restores the idle row the
-    /// plan verified.
     pub fn settle_adapterless_turn_state(
         &self,
         session_id: &str,
@@ -1537,7 +1264,6 @@ impl BridgeCore {
         Ok(())
     }
 
-    /// Publish one provider's subscription usage tick to the ambient meter.
     pub fn publish_account_usage(&self, provider: &str, rate_limits: serde_json::Value) {
         self.events.publish(crate::events::CoreEvent::AccountUsage {
             provider: provider.to_owned(),
@@ -1545,14 +1271,7 @@ impl BridgeCore {
         });
     }
 
-    /// Ask one live Codex session for account-wide rate limits; the reply
-    /// arrives asynchronously on its event stream.
-    ///
-    /// Returns whether a live session was asked. When none was, the caller
-    /// falls back to Codex's own on-disk record, because "no chat is open" is
-    /// not the same as "no limits exist".
     pub fn request_codex_usage(&self) -> Result<bool, BridgeError> {
-        // Every session row is walked; never under the writer's lock.
         let codex_sessions: Vec<String> = self.with_read(|db| -> Result<_, BridgeError> {
             let mut statement =
                 db.prepare("SELECT id FROM sessions WHERE harness='codex' AND ended_at IS NULL")?;
@@ -1565,12 +1284,6 @@ impl BridgeCore {
         let adapters = self.adapters.lock().unwrap();
         for session_id in codex_sessions {
             if let Some(runtime) = adapters.get(&session_id) {
-                // Reaching a registered runtime is not the same as it
-                // answering: a session whose request writer has closed rejects
-                // here. Reporting that as asked would suppress the disk
-                // fallback in exactly the case that needs it, so only a
-                // successful request counts, and anything else tries the next
-                // session before falling through.
                 if runtime.read_usage().is_ok() {
                     return Ok(true);
                 }
@@ -1579,9 +1292,6 @@ impl BridgeCore {
         Ok(false)
     }
 
-    /// Publish Codex's rate limits from its rollout history, off-thread. Used
-    /// when no live session can be asked: the numbers are account-wide, so the
-    /// last ones Codex wrote are still the current ones until they reset.
     fn spawn_codex_usage_from_disk(&self) {
         let events = self.events.clone();
         std::thread::spawn(move || {
@@ -1590,14 +1300,7 @@ impl BridgeCore {
         });
     }
 
-    /// Refresh subscription usage for every provider, independent of which
-    /// session is on screen. Claude is queried out-of-band via its headless
-    /// `/usage` command; Codex is asked on a live session and answers on its
-    /// event stream. Both results ride the `account-usage` channel.
     pub fn refresh_account_usage(&self) -> Result<(), BridgeError> {
-        // Claude: a global, read-only account query — no running session
-        // required. The probe shells out and can be slow; it runs on its own
-        // thread and publishes when it returns.
         if binary::resolve("claude").is_some() {
             let events = self.events.clone();
             std::thread::spawn(move || {
@@ -1613,27 +1316,17 @@ impl BridgeCore {
                 }
             });
         }
-        // Codex: rate limits are account-wide, so a single running session
-        // answers for the whole account. With no session running, read the
-        // same numbers from Codex's rollouts rather than showing nothing —
-        // waiting for the user to open a chat before admitting a limit exists
-        // is what made the meter look broken on a cold start.
         if !self.request_codex_usage()? {
             self.spawn_codex_usage_from_disk();
         }
         Ok(())
     }
 
-    /// Apply a planned model change: clear the tracked provider process,
-    /// persist the selection, reset restoration state, record both audit
-    /// events, and publish the durable agent event. Also returns it.
     pub fn commit_chat_model_change(
         &self,
         change: ChatModelChange,
     ) -> Result<AgentEvent, BridgeError> {
         let mut change = change;
-        // A carry whose copy never ran has no transcript in the new home to
-        // resume: it takes the handover like any other account change.
         if change.carry.as_ref().is_some_and(|planned| !planned.copied) {
             change.carry = None;
             change.carry_failure = Some("the transcript was not copied before the switch committed".into());
@@ -1646,7 +1339,6 @@ impl BridgeCore {
         if let Some(reason) = &change.carry_failure {
             store::event(&transaction, "restoration", "session.thread_carry_failed", session_id, reason)?;
         }
-        // A carried thread is not left: it continues under the new account.
         if let Some(leaving) = change.leaving.as_ref().filter(|_| !thread_carried) {
             crate::provider_threads::record_left(
                 &transaction,
@@ -1682,13 +1374,8 @@ impl BridgeCore {
             params![session_id, change.account],
         )?;
         let resumes_natively = change.resumes_natively();
-        // What the returned thread missed while the chat ran elsewhere: owed
-        // once, beside the next message, by its first native start.
         let mut returned_entries = None;
         if thread_carried {
-            // The same thread, now under the new account's home: the next turn
-            // resumes it. `set_head_state` coalesces the `None`, which keeps
-            // the id.
             restoration::set_head_state(
                 &transaction,
                 session_id,
@@ -1700,8 +1387,6 @@ impl BridgeCore {
             let left_at = crate::provider_threads::find(&transaction, session_id, &thread.continuation_key)?
                 .map_or(0, |found| found.left_at_sequence);
             crate::provider_threads::mark_returned(&transaction, session_id, &thread.continuation_key)?;
-            // The head names the returned thread outright: `set_head_state`
-            // would otherwise coalesce onto whatever id the head held.
             restoration::set_head_state(
                 &transaction,
                 session_id,
@@ -1711,11 +1396,6 @@ impl BridgeCore {
             )?;
             returned_entries = Some(crate::provider_threads::entries_since(&transaction, session_id, left_at)?);
         } else if resumes_natively {
-            // The stored thread is still this agent's own, so the next turn
-            // resumes it under the new model. `set_head_state` coalesces a
-            // `None` id, which is what keeps the identity here. An unstarted
-            // aside's id is its source's thread: it keeps the instruction to
-            // fork it, never to resume it.
             restoration::set_head_state(
                 &transaction,
                 session_id,
@@ -1724,9 +1404,6 @@ impl BridgeCore {
                 None,
             )?;
         } else {
-            // A different agent cannot resume this thread, and leaving the id
-            // on the head surfaced a dead thread in the forest snapshot long
-            // after `sessions.provider_session_id` was cleared.
             restoration::clear_head_state_for_new_provider(
                 &transaction,
                 session_id,
@@ -1734,11 +1411,6 @@ impl BridgeCore {
                 ResumeEligibility::Fresh,
             )?;
         }
-        // Say what the next provider will actually inherit. The projection is
-        // read before any switch bookkeeping appends, so it describes exactly
-        // what start_chat's cold path will inject. A natively resumed change
-        // inherits everything through the provider thread, so there is nothing
-        // to project and nothing to claim.
         let carried = (!resumes_natively)
             .then(|| carried_context(&transaction, session_id))
             .flatten();
@@ -1786,12 +1458,7 @@ impl BridgeCore {
                 .as_ref()
                 .map(CarriedContext::describe)
                 .unwrap_or_else(|| "no context carried (summary unavailable)".to_owned());
-            // `is_detached` asks for a *live* summary: a retired entry (its
-            // runtime already stopped, only its reader still draining) is no
-            // longer preparing anything and must not be claimed as such.
             if crate::switch_summary::is_detached(self, session_id) {
-                // A background summary from the outgoing model is on its way; the
-                // mechanical projection above is what the new model inherits now.
                 carry_note.push_str("; a handoff summary from the previous model is being prepared in the background");
             }
             format!(
@@ -1838,18 +1505,10 @@ impl BridgeCore {
                         "model": change.selected_model(),
                         "modelLabel": change.selected.as_ref().map(|model| model.label.as_str()).unwrap_or("Provider default"),
                         "tier": change.tier,
-                        // The milestone marker every model change carries, and
-                        // the separate claim about whether the provider session
-                        // survived it. They used to be the same field, so making
-                        // the claim truthful would have hidden the row.
                         "modelChanged": true,
                         "freshProviderSession": !resumes_natively,
-                        // Back on a thread this chat ran earlier on that app.
                         "returnedToThread": returned_entries.is_some(),
-                        // The same thread, moved to the new account's home.
                         "carriedThread": thread_carried,
-                        // Catalog window sizes, so the divider can say how
-                        // much room the incoming model has.
                         "previousWindowTokens": crate::model_catalog::context_window_tokens(
                             &change.previous_harness,
                             change.previous_model.as_deref(),
@@ -1884,17 +1543,6 @@ impl BridgeCore {
     }
 }
 
-/// Read Codex's rate limits from `sessions_dir` and publish them on the
-/// account-usage channel. Returns whether any live window was found.
-///
-/// A frame is published either way. When nothing current is on disk the
-/// payload is empty, which clears the provider rather than leaving whatever
-/// was last shown in place: a session that reported 95% and then ended would
-/// otherwise keep that 95% on screen forever once its window reset, which is
-/// the same stale reading the reset rule exists to prevent.
-///
-/// Split out from the spawning caller so the fallback is testable against a
-/// fixture directory rather than the real `CODEX_HOME`.
 pub(crate) fn publish_codex_usage_from_disk(
     events: &crate::events::EventBus,
     sessions_dir: &Path,
@@ -1917,34 +1565,17 @@ fn chat_label(title: Option<&str>) -> String {
         .to_string()
 }
 
-/// A checkout cut for a fork, carried from the Git half of the operation into
-/// the durable half so the inventory row and the session row commit together.
 pub(crate) struct ForkWorktree {
     pub path: PathBuf,
     pub branch: String,
     pub repo_root: PathBuf,
 }
 
-/// A short, greppable id fragment for fork branches and worktree paths.
 fn short_id() -> String {
     Uuid::new_v4().to_string().chars().take(8).collect()
 }
 
-/// An opaque change token composed from the monotonic columns behind every
-/// store-derived field of [`SessionForestSnapshot`]. Equal tokens mean the
-/// snapshot would be byte-identical except for repository divergence, which
-/// lives outside the store. Entries never need loading: the forest is
-/// append-only, so the max sequence plus the head row cover it.
-///
-/// Every part is scoped to what this chat's snapshot actually reads: its own
-/// entries, head, status, turn usage, completion and adoptions, plus its own
-/// workspace's leases, runtimes, queue and reason events. It used to fold in
-/// the newest event and usage row of the whole database, so any busy chat
-/// anywhere made the open chat download its entire snapshot again on the next
-/// poll.
 pub fn session_forest_digest(db: &Connection, session_id: &str) -> Result<String, BridgeError> {
-    // The same existence check the snapshot performs, so both surfaces agree
-    // on unknown sessions.
     let workspace_id: Option<String> = db.query_row(
         "SELECT workspace_id FROM sessions WHERE id=?1",
         params![session_id],
@@ -1961,13 +1592,10 @@ pub fn session_forest_digest(db: &Connection, session_id: &str) -> Result<String
         params![session_id],
         |row| row.get(0),
     )?;
-    // Direct chats carry no workspace, and their snapshot's workspace-scoped
-    // fields are empty, so there is nothing more to cover.
     let Some(workspace_id) = workspace_id.filter(|id| !id.is_empty()) else {
         return Ok(session);
     };
     let workspace: String = db.query_row(
-        // The usage part matches `store::latest_turn_usage` row for row.
         "SELECT COALESCE((SELECT MAX(id) FROM usage_ledger
                           WHERE workspace_id=?2
                             AND turn_id=COALESCE(
@@ -1999,8 +1627,6 @@ pub fn session_forest_snapshot(
     session_forest_snapshot_with_repository_state(db, session_id, current_state)
 }
 
-/// The entry count a `get_session_forest` caller asked for, clamped to the
-/// snapshot window. Omitted means the full window.
 pub fn snapshot_entry_limit(requested: Option<u32>) -> usize {
     requested.map_or(store::SNAPSHOT_ENTRY_WINDOW, |limit| {
         (limit as usize).clamp(1, store::SNAPSHOT_ENTRY_WINDOW)
@@ -2015,17 +1641,12 @@ pub fn session_forest_snapshot_with_repository_state(
     session_forest_page_with_repository_state(db, session_id, current_state, store::SNAPSHOT_ENTRY_WINDOW)
 }
 
-/// [`session_forest_snapshot_with_repository_state`] with at most
-/// `entry_limit` entries. Every other field is the same as the full snapshot.
 pub fn session_forest_page_with_repository_state(
     db: &Connection,
     session_id: &str,
     current_state: serde_json::Value,
     entry_limit: usize,
 ) -> Result<SessionForestSnapshot, BridgeError> {
-    // Imported and other workspace-less direct chats carry a NULL
-    // workspace_id; the workspace-scoped queries below simply return empty
-    // results for a key that matches no real workspace row.
     let workspace_id: Option<String> = db.query_row(
         "SELECT workspace_id FROM sessions WHERE id=?1",
         params![session_id],
@@ -2033,12 +1654,6 @@ pub fn session_forest_page_with_repository_state(
     )?;
     let workspace_id = workspace_id.unwrap_or_default();
     let config = crate::worker_settings::policy(db, &workspace_id)?;
-    // Non-entry fields ride in the same 64 MiB frame as the entries. Budget
-    // only the payloads and a heavy workspace (usage/queue rows) could push
-    // the assembled snapshot over the ceiling — Codex P1 on this fix. So load
-    // the non-entry side first, measure it, and tighten the entry budget to
-    // whatever the frame has left. Ordinary workspaces measure in kilobytes,
-    // leaving the default 24 MiB entry budget untouched.
     let head = store::session_head(db, session_id)?;
     let leaves = session_forest::SessionForest::new(db)
         .branch_leaves(session_id)
@@ -2065,14 +1680,9 @@ pub fn session_forest_page_with_repository_state(
     .map(|bytes| bytes.len())
     .unwrap_or(store::SNAPSHOT_PAYLOAD_BUDGET_BYTES);
     let entry_budget = store::snapshot_entry_budget(overhead_bytes);
-    // Bounded on purpose. The untrimmed read of a long chat reached 129 MB of
-    // payload, which is both slow to parse twice (here and in the renderer)
-    // and past the daemon's frame ceiling, so it failed the open outright.
     let window =
         store::session_entry_window_with_budget(db, session_id, entry_limit, entry_budget)?;
     let entries = window.entries;
-    // A current boundary owns its observation. A streaming row's cache
-    // value may describe a different moment; walk only its own parent chain.
     let selected_state = match head.as_ref().and_then(|head| head.active_entry_id.as_deref()) {
         Some(id) => repository_stamp_for_head(db, session_id, id)?,
         None => None,
@@ -2102,7 +1712,6 @@ pub fn session_forest_page_with_repository_state(
         usage,
         reasons,
         policy_limits: PolicyLimits {
-            // 0 is "no limit" on the wire; `usize::MAX` does not fit a JS number.
             max_workers_per_turn: wire_limit(config.max_workers_per_turn as u128),
             max_strong_workers_per_turn: wire_limit(config.max_strong_workers_per_turn as u128),
             max_capability_units_per_turn: wire_limit(config.max_capability_units_per_turn.max(0) as u128),
@@ -2192,10 +1801,6 @@ fn activate_session_entry_with_repository_state(
     Ok(snapshot)
 }
 
-/// Resolve a session id, a forest entry id, or a public alias into a typed,
-/// renderable descriptor. The single `Unknown` shape covers both ids that
-/// exist nowhere and ids a caller may not see, so resolution never leaks
-/// existence; malformed input is a typed error, not an `Unknown`.
 pub(crate) fn resolve_reference_records(
     db: &Connection,
     id: &str,
@@ -2205,8 +1810,6 @@ pub(crate) fn resolve_reference_records(
     if raw.is_empty() {
         return Err(BridgeError::Invalid("Reference id must not be empty".into()));
     }
-    // `@session:` mentions and `brio_` aliases both resolve through the alias
-    // parser; everything else is treated as a raw uuid-shaped id.
     let candidate = raw.strip_prefix("@session:").unwrap_or(raw);
     let candidate = candidate
         .strip_prefix("brio_")
@@ -2217,18 +1820,12 @@ pub(crate) fn resolve_reference_records(
             "Malformed reference {id:?}; expected a session id, entry id, or brio_ alias"
         )));
     }
-    // Public aliases are the first 8 hex chars of the uuid. A prefix that
-    // matches more than one session resolves to `Unknown` rather than picking
-    // silently — ambiguity must never guess.
     let alias_query = if candidate.len() == 8 && !candidate.contains('-') {
         format!("{}%", candidate)
     } else {
         String::new()
     };
     let session_id: Option<String> = if !alias_query.is_empty() {
-        // Take two: `query_row` would hand back whichever row the planner
-        // reached first and say nothing about the second, which is exactly the
-        // silent guess this must not make.
         let matches: Vec<String> = db
             .prepare("SELECT id FROM sessions WHERE id LIKE ?1 ORDER BY id LIMIT 2")?
             .query_map(params![alias_query], |row| row.get(0))?
@@ -2249,11 +1846,6 @@ pub(crate) fn resolve_reference_records(
     };
     if let Some(session_id) = session_id {
         let row: (String, String, Option<String>, Option<String>, i64, String, String, Option<String>, Option<String>) = db.query_row(
-            // LEFT JOIN: a chat that has not appended an entry yet has no
-            // `session_heads` row, and an inner join turned resolving it into
-            // a hard error instead of a descriptor.
-            // `depth` is nullable on older rows; a NULL must not turn a
-            // resolvable chat into a type error the caller reads as unknown.
             "SELECT label,harness,workspace_id,parent_session_id,COALESCE(depth,0),
                     COALESCE(session_heads.restoration_mode,'fresh'),continuation_fidelity,
                     session_heads.active_entry_id,session_heads.updated_at
@@ -2296,7 +1888,6 @@ pub(crate) fn resolve_reference_records(
             authorized: true,
         });
     }
-    // Entry ids are raw uuids (globally unique, unaliased).
     if candidate.contains('-') {
         let row: Option<(String, String, String, i64, String, String)> = db
             .query_row(
@@ -2347,13 +1938,6 @@ pub(crate) fn resolve_reference_records(
     Ok(ResolveReferenceResult::Unknown { authorized: false })
 }
 
-/// Copy a session branch in one transaction and return the new session id.
-/// Read the parent rows, entries and head. Make a new id for each copy.
-/// Remap the parent chain and the head to the copies. Keep payloads, kinds
-/// and timestamps. Number the copies from 1 in branch order.
-/// Clear `provider_event_id` because the fork has no provider events yet.
-/// A `fork.created` event names the parent and fork point.
-/// A `session.forked` event on the parent names the fork.
 pub(crate) fn fork_session_records(
     db: &Connection,
     session_id: &str,
@@ -2412,10 +1996,6 @@ pub(crate) fn fork_session_records(
     if model.is_some_and(|value| value.trim().is_empty()) {
         return Err(BridgeError::Invalid("Model override must not be empty".into()));
     }
-    // Continue in chat: a workflow run's conversation goes on as an ordinary
-    // chat. The run itself stays hidden and refuses user turns; its fork must
-    // do neither. An imported chat is the same: it is history that never
-    // starts, and a fork of it is an ordinary chat that can.
     let from_import = kind == "imported";
     let kind = if kind == crate::workflow_run::WORKFLOW_SESSION_KIND || from_import { "direct".to_owned() } else { kind };
     let fork_harness = harness.map(|value| store::harness_name(value).into_owned());
@@ -2425,14 +2005,7 @@ pub(crate) fn fork_session_records(
         (None, Some(value)) => Some(value.to_owned()),
         (None, None) => None,
     };
-    // A fork on the same agent keeps signing in as the same account; another
-    // agent starts on the user's own login.
     let child_account = (child_harness == parent_harness).then_some(parent_account).flatten();
-    // The prefix is the parent's branch up to and including the fork point.
-    // `branch_to_leaf` validates that the entry exists and belongs to the
-    // session and that it sits on a leaf branch (the rendered branch or any
-    // inactive leaf — forking an alternate path is honest, the fork merely
-    // labels itself checkpoint_restored).
     let prefix = session_forest::SessionForest::new(&transaction)
         .branch_to_leaf(session_id, entry_id)
         .map_err(|error| BridgeError::Invalid(error.to_string()))?;
@@ -2450,15 +2023,6 @@ pub(crate) fn fork_session_records(
         Some(worktree) => Some(worktree.path.to_string_lossy().into_owned()),
         None => cwd,
     };
-    // A fork is a conversation-tree relation, not an agent-tree one. Writing
-    // it into `parent_session_id`/`depth` would file the fork as a delegated
-    // worker: the delegation depth gate (`policy::max_depth`, default 1) would
-    // refuse every worker it tried to spawn, `runtime_budget::maintain` would
-    // never release its idle provider process, `list_archived_chats` would
-    // sweep it under its source, and the sidebar — which excludes anything
-    // with a `parent_session_id` so workers stay out of the chat list — would
-    // hide it entirely. So the fork stays top-level and records its origin in
-    // its own columns.
     transaction.execute(
         "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,model,kind,title,cwd,depth,parent_session_id,continuation_fidelity,fork_parent_session_id,fork_parent_entry_id,fork_worktree_policy,account)
          VALUES(?1,?2,?3,?4,'idle','estimated',?5,?6,?7,?8,?9,NULL,'projected_at_boundary',?10,?11,?12,?13)",
@@ -2482,14 +2046,7 @@ pub(crate) fn fork_session_records(
     let mut fork_point_copy: Option<String> = None;
     let mut checkpoint_copy: Option<String> = None;
     for (index, entry) in prefix.iter().enumerate() {
-        // Entry ids are unique across sessions. Make a new id for each copy
-        // and remap the parent chain and the head to the copies.
-        // Keep the payload, kind and timestamp. Number the copies from 1 in
-        // branch order. Clear `provider_event_id` for each copy.
         let entry_copy_id = Uuid::new_v4().to_string();
-        // Imported history is stored for display only (`visible`), so it
-        // never enters a model's context. The chat that continues it is a
-        // conversation with that history, and gives it to the model.
         let context_visibility = if from_import && entry.context_visibility == "visible" {
             "eligible"
         } else {
@@ -2520,8 +2077,6 @@ pub(crate) fn fork_session_records(
     let fork_point_copy = fork_point_copy.ok_or_else(|| {
         BridgeError::Invalid("Session has no entries to fork".into())
     })?;
-    // A copied row that drafted a message still names the draft's id; the
-    // fork gets its own copy of each such draft so its cards can load them.
     let copied_payloads: Vec<String> = prefix.iter().map(|entry| entry.payload.to_string()).collect();
     crate::outgoing::clone_for_fork(&transaction, session_id, &id, &copied_payloads, &chrono::Utc::now().to_rfc3339())?;
     transaction.execute(
@@ -2535,10 +2090,6 @@ pub(crate) fn fork_session_records(
         ],
     )?;
     if let Some(worktree) = worktree {
-        // Same class of leak the orchestrator path already closed: a checkout
-        // named only by `sessions.cwd` is invisible to capacity accounting and
-        // to every reclaim path, so nothing could ever find it again. Give it
-        // an owned inventory row in the transaction that creates its session.
         crate::worktree_registry::register(
             &transaction,
             &crate::worktree_registry::NewWorktree {
@@ -2571,10 +2122,6 @@ pub(crate) fn fork_session_records(
     Ok(id)
 }
 
-/// Crate-private on purpose: callers must go through the plan/commit pair so
-/// validation cannot be bypassed. The WHERE clause re-verifies the planned
-/// revision (previous harness/model) and that no turn started meanwhile, so a
-/// stale plan updates zero rows instead of clobbering a changed session.
 pub(crate) fn persist_chat_model_selection(
     db: &Connection,
     session_id: &str,
@@ -2585,21 +2132,6 @@ pub(crate) fn persist_chat_model_selection(
     resumes_natively: bool,
     returning_to: Option<&str>,
 ) -> Result<usize, BridgeError> {
-    // A new selection invalidates the old context gauge even when the provider
-    // thread resumes natively: the new model may have a different window. The
-    // ledger watermark preserves history and does not depend on wall-clock
-    // ordering or on a rerouted request having the same model as its session.
-    // A harness change is a different agent, so the backend binding goes the
-    // way of the provider session id: `read_binding` composes the binding's
-    // agent from the harness column, and a stale backend id left under the new
-    // harness reads as "codex was served by claude.agent-sdk" and refuses
-    // every later launch. A same-harness model change keeps the binding — the
-    // same agent resumes under the same backend, and the recorded version and
-    // installation stay true.
-    //
-    // `returning_to` is a thread this chat ran earlier on the target app and
-    // account: it takes the place of the cleared id, so the next start resumes
-    // it rather than projecting stored history into a new one.
     if previous_harness != adapter_id {
         return Ok(db.execute(
             "UPDATE sessions SET context_usage_after_id=COALESCE((SELECT MAX(id) FROM usage_ledger WHERE session_id=?1),0),context_percent=NULL,harness=?2,model=?3,requested_tier=?4,provider_session_id=?7,backend_id=NULL,backend_version=NULL,backend_installation_id=NULL,status='idle',active_turn_id=NULL,ended_at=NULL WHERE id=?1 AND parent_session_id IS NULL AND kind IN ('direct','orchestrator') AND harness=?5 AND model IS ?6 AND active_turn_id IS NULL",
@@ -2607,23 +2139,11 @@ pub(crate) fn persist_chat_model_selection(
         )?);
     }
     if resumes_natively {
-        // The provider session survives a model change the next turn can
-        // actually resume. The cache miss is unavoidable — provider caches are
-        // per model — but the conversation is not: the Claude Agent SDK sets
-        // `resume` and `model` independently, and Codex `thread/resume`
-        // carries `model`. Clearing the id here is what forced a Sonnet→Opus
-        // switch to restart from an 8 KB projection as if it had crossed
-        // harnesses.
         return Ok(db.execute(
             "UPDATE sessions SET context_usage_after_id=COALESCE((SELECT MAX(id) FROM usage_ledger WHERE session_id=?1),0),context_percent=NULL,harness=?2,model=?3,requested_tier=?4,status='idle',active_turn_id=NULL,ended_at=NULL WHERE id=?1 AND parent_session_id IS NULL AND kind IN ('direct','orchestrator') AND harness=?5 AND model IS ?6 AND active_turn_id IS NULL",
             params![session_id, adapter_id, model, tier.as_str(), previous_harness, previous_model],
         )?);
     }
-    // Same harness, but nothing the next turn can resume — an adapter without
-    // native resume, or a chat that never started a thread. The dead id is
-    // cleared exactly as a harness change clears it, so nothing later mistakes
-    // it for a resumable session; the backend binding stays, since the same
-    // agent still serves the session.
     Ok(db.execute(
         "UPDATE sessions SET context_usage_after_id=COALESCE((SELECT MAX(id) FROM usage_ledger WHERE session_id=?1),0),context_percent=NULL,harness=?2,model=?3,requested_tier=?4,provider_session_id=?7,status='idle',active_turn_id=NULL,ended_at=NULL WHERE id=?1 AND parent_session_id IS NULL AND kind IN ('direct','orchestrator') AND harness=?5 AND model IS ?6 AND active_turn_id IS NULL",
         params![session_id, adapter_id, model, tier.as_str(), previous_harness, previous_model, returning_to],
@@ -2721,12 +2241,6 @@ pub fn resolve_orchestrator_selection(
     let descriptors = registry.descriptors();
     let configured_agent = agent_config::default_orchestrator(db);
     if let Some(agent) = configured_agent.as_ref() {
-        // Any harness the registry actually runs may be the configured
-        // orchestrator, rather than a list that has to be edited every time an
-        // adapter is added — a named harness with no adapter behind it (the
-        // `bridge` pseudo-harness) has nothing to resolve a model against, and
-        // an adapter that is registered but unavailable falls through on
-        // `resolve_model` below exactly as it did before.
         if agent.enabled
             && descriptors
                 .iter()
@@ -2809,8 +2323,6 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
-    /// A registered, available harness with Standard and Fast models, so
-    /// selection logic can run without real provider binaries.
     struct StubAdapter {
         catalog_empty: bool,
         expected_model: Option<&'static str>,
@@ -2989,10 +2501,6 @@ mod tests {
         (scratch, core)
     }
 
-    /// The codex stub, plus a resume-capable harness, so a switch that can
-    /// natively resume has somewhere to run. `StubAdapter` deliberately
-    /// reports no resume support — production Cursor and Grok do the same —
-    /// which is what makes the fallback path testable beside the native one.
     struct ResumableStubAdapter;
     impl adapters::HarnessAdapter for ResumableStubAdapter {
         fn as_any(&self) -> &dyn std::any::Any {
@@ -3121,14 +2629,11 @@ mod tests {
         let id = only_session_id(&core);
         let core = std::sync::Arc::new(core);
 
-        // The welcome composer creates the configured orchestrator first, then
-        // applies the user's Cursor/Default choice before starting any provider.
         crate::api::update_chat_model(&core, &id, &Harness::Cursor, None, None).unwrap();
         let stored: (String, Option<String>, Option<String>) = core.db.lock().unwrap()
             .query_row("SELECT harness,model,effort FROM sessions WHERE id=?1", params![id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap();
         assert_eq!(stored, ("cursor".into(), None, None));
-        // Re-selecting Default is a no-op even before the catalog is discovered.
         crate::api::update_chat_model(&core, &id, &Harness::Cursor, None, None).unwrap();
         let error = crate::live_turn::start_chat(&core, id).unwrap_err();
         assert!(error.to_string().contains("stub adapter cannot start"), "{error}");
@@ -3155,8 +2660,6 @@ mod tests {
             }
             let core = std::sync::Arc::new(core);
             crate::api::update_chat_model(&core, &id, &Harness::Cursor, None, None).unwrap();
-            // The stub asserts that the adapter receives None, despite the
-            // saved setting, for both a direct chat and the welcome composer.
             let error = crate::live_turn::start_chat(&core, id).unwrap_err();
             assert!(
                 error.to_string().contains("stub adapter cannot start"),
@@ -3225,8 +2728,6 @@ mod tests {
         let (aside_id, carried, native_fork) = core.create_aside_chat_id(
             "source", &Harness::Codex, Some("stub-standard"), Some("Check"),
         ).unwrap();
-        // The stub codex adapter cannot fork (no app-server schema on the test
-        // path), so the aside falls back to the projected handoff brief.
         assert!(carried);
         assert!(!native_fork);
         let db = core.db.lock().unwrap();
@@ -3248,22 +2749,17 @@ mod tests {
         assert!(aside_fork_eligible(
             "codex", "codex", Some("parent-thread"), false, true,
         ));
-        // The fork verb belongs to the thread's owner: a Claude aside from a
-        // Codex chat reads the projected brief instead.
         assert!(!aside_fork_eligible(
             "claude", "codex", Some("parent-thread"), false, true,
         ));
         assert!(!aside_fork_eligible(
             "codex", "claude", Some("parent-thread"), false, true,
         ));
-        // No stored thread, nothing to fork.
         assert!(!aside_fork_eligible("codex", "codex", None, false, true));
         assert!(!aside_fork_eligible("codex", "codex", Some("  "), false, true));
-        // A turn in flight is a fork race: wait for the boundary.
         assert!(!aside_fork_eligible(
             "codex", "codex", Some("parent-thread"), true, true,
         ));
-        // An installed Codex without thread/fork cannot fork.
         assert!(!aside_fork_eligible(
             "codex", "codex", Some("parent-thread"), false, false,
         ));
@@ -3302,12 +2798,9 @@ mod tests {
             assert_eq!(head_mode, "native_fork");
             assert_eq!(fidelity, "native");
         } else {
-            // No fork support on this machine: the aside still carries the
-            // projected brief and nothing claims a native thread.
             assert_eq!(provider_id, None);
             assert_ne!(head_mode, "native_fork");
         }
-        // Either way the parent session was never written to.
         let source_entries: i64 = db.query_row(
             "SELECT COUNT(*) FROM session_entries WHERE session_id='forksource'",
             [], |row| row.get(0),
@@ -3322,7 +2815,6 @@ mod tests {
         let plan = core.plan_workspace_session("w", false).unwrap();
         core.persist_workspace_session(plan, None).unwrap();
         let session_id = only_session_id(&core);
-        // A worker and a sibling chat in this workspace, and a chat in another.
         core.db
             .lock()
             .unwrap()
@@ -3345,7 +2837,6 @@ mod tests {
         let plain = |sql: &str| core.db.lock().unwrap().execute_batch(sql).unwrap();
         let digest = || core.session_forest_digest(&session_id).unwrap();
 
-        // An appended forest entry.
         {
             let db = core.db.lock().unwrap();
             session_forest::SessionForest::new(&db)
@@ -3359,7 +2850,6 @@ mod tests {
         let after_entry = digest();
         assert_ne!(baseline, after_entry, "entry appends invalidate");
 
-        // A head move.
         exec(
             "INSERT INTO session_heads(session_id,restoration_mode,resume_eligibility,updated_at)
              VALUES(?1,'fresh','fresh','2026-08-20T10:00:00Z')
@@ -3368,8 +2858,6 @@ mod tests {
         let after_head = digest();
         assert_ne!(after_entry, after_head, "head updates invalidate");
 
-        // This chat's turn usage, and a worker's spawn charge on the same turn
-        // recorded under the worker's own session id.
         exec("INSERT INTO usage_ledger(workspace_id,session_id,turn_id,source,created_at) VALUES('w',?1,'turn-1','test','now')");
         let after_usage = digest();
         assert_ne!(after_head, after_usage, "this chat's usage invalidates");
@@ -3377,12 +2865,10 @@ mod tests {
         let after_spawn = digest();
         assert_ne!(after_usage, after_spawn, "a spawn charge on this chat's turn invalidates");
 
-        // A reason event on the workspace.
         plain("INSERT INTO events(source,kind,entity_id,body,created_at) VALUES('supervisor','test.reason','w','because','now')");
         let after_event = digest();
         assert_ne!(after_spawn, after_event, "workspace events invalidate");
 
-        // A lease and a queued request in this workspace.
         plain("INSERT INTO worker_leases(session_id,workspace_id,role,capability_tier,task_family,owned_paths,write_mode,lease_status,expires_at,created_at,updated_at)
               VALUES('worker-1','w','implementation','standard','code','[]','isolated','active','later','now','now')");
         let after_lease = digest();
@@ -3390,9 +2876,6 @@ mod tests {
 
         assert_eq!(after_lease, digest(), "quiescence is stable again");
 
-        // Activity that this chat's snapshot never reads: another workspace's
-        // usage, events and leases, another chat's usage on its own turn, and
-        // another chat's entries.
         {
             let db = core.db.lock().unwrap();
             db.execute_batch(
@@ -3470,8 +2953,6 @@ mod tests {
         let full = core
             .session_forest_snapshot_with_repository_state(&session_id, unavailable())
             .unwrap();
-        // The newest turn this chat recorded, including a worker's spawn
-        // charge on it, and nothing from older turns or other chats.
         let turns: Vec<(&str, &str)> = full
             .usage
             .iter()
@@ -3479,7 +2960,6 @@ mod tests {
             .collect();
         assert_eq!(turns, vec![("turn-1", "provider.codex"), ("turn-1", "policy.spawn.standard")]);
 
-        // An active turn wins over the newest recorded one.
         core.db
             .lock()
             .unwrap()
@@ -3539,10 +3019,6 @@ mod tests {
         assert!(core.session_forest_digest("no-such-session").is_err());
     }
 
-    /// The measurable half of the polling fix: per-poll cost of the digest
-    /// versus building and serializing the full snapshot for a 5k-entry
-    /// session. Run with:
-    /// `cargo test -p bridge-core forest_digest_poll_cost -- --ignored --nocapture`
     #[test]
     #[ignore = "benchmark: prints poll-cost numbers, no assertions beyond sanity"]
     fn forest_digest_poll_cost() {
@@ -3932,8 +3408,6 @@ mod tests {
         assert_eq!(row, ("direct".into(), "cursor".into(), None));
     }
 
-    /// Records every launch's instructions, then refuses to start, so a test
-    /// can read exactly what Bridge would have handed the provider.
     struct CapturingAdapter {
         instructions: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     }
@@ -3991,7 +3465,6 @@ mod tests {
         core.persist_workspace_session(plan, None).unwrap();
         let id = only_session_id(&core);
         let core = std::sync::Arc::new(core);
-        // Twice: the first turn and a later one both read the stored kind.
         for _ in 0..2 {
             let error = crate::live_turn::start_chat(&core, id.clone()).unwrap_err();
             assert!(
@@ -4017,8 +3490,6 @@ mod tests {
                 "{instructions}"
             );
         }
-        // The same launch path in orchestrator mode still carries both, so the
-        // absence above is the mode's doing, not the fixture's.
         for instructions in launched_instructions(WorkspaceSessionKind::Orchestrator) {
             assert!(
                 instructions.contains("starter orchestrator"),
@@ -4034,7 +3505,6 @@ mod tests {
     #[test]
     fn failed_persistence_removes_the_created_worktree() {
         let (scratch, core) = fixture();
-        // Real repository + worktree so the compensating removal is real.
         let repo = scratch.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         for args in [
@@ -4081,7 +3551,6 @@ mod tests {
         )
         .unwrap();
         assert!(worktree.path.exists());
-        // Force the insert to fail: a session with the planned id already exists.
         core.db
             .lock()
             .unwrap()
@@ -4098,10 +3567,6 @@ mod tests {
         );
     }
 
-    /// A harness change clears the backend binding with the provider session
-    /// id; a same-harness model change keeps it. The binding's agent is read
-    /// from the harness column, so a stale backend id under a new harness
-    /// bricks every later launch.
     #[test]
     fn switching_harness_clears_the_backend_binding_and_model_alone_keeps_it() {
         let (_scratch, core) = fixture();
@@ -4130,7 +3595,6 @@ mod tests {
         };
         set_backend("claude.agent-sdk");
 
-        // Same harness, different model: the binding survives.
         persist_chat_model_selection(
             &core.db.lock().unwrap(),
             &session_id,
@@ -4144,7 +3608,6 @@ mod tests {
         .unwrap();
         assert_eq!(read_backend().as_deref(), Some("claude.agent-sdk"));
 
-        // Different harness: binding and provider session id both go.
         persist_chat_model_selection(
             &core.db.lock().unwrap(),
             &session_id,
@@ -4174,8 +3637,6 @@ mod tests {
                 )
                 .unwrap();
         }
-        // No adapter runtime is registered for this chat, so there is nobody
-        // to ask: the plan must decline without touching the forest.
         assert!(core.plan_switch_summary(&session_id).unwrap().is_none());
         let db = core.db.lock().unwrap();
         let kinds: Vec<String> = db
@@ -4188,9 +3649,6 @@ mod tests {
         assert!(kinds.is_empty(), "no compaction traffic was appended");
     }
 
-    /// The floor is a magic number, so what needs pinning is that it lands
-    /// between the two cases it exists to separate: the "hi" that produced a
-    /// refusal in the transcript, and a session with real work in it.
     #[test]
     fn the_switch_summary_floor_separates_a_greeting_from_real_work() {
         let (_scratch, core) = fixture();
@@ -4210,11 +3668,6 @@ mod tests {
                 .unwrap();
         };
 
-        // The field failure this floor missed the first time: a greeting-only
-        // chat measured 13k tokens because the *branch* estimate counts the
-        // injected instructions. Reproduce that shape — one bulky machine
-        // entry dwarfing a two-line conversation — and require the floor to
-        // read only the conversation.
         append(
             session_forest::EntryKind::SessionStatus,
             serde_json::json!({"status": "ready", "detail": "Compiled orchestration prompt. ".repeat(700)}),
@@ -4257,8 +3710,6 @@ mod tests {
         };
         assert_eq!(compaction_requests(), 0, "the skipped summary must not touch the forest");
 
-        // Now the same session with actual work in it. Sizes are the point, so
-        // the payloads carry real bulk rather than a token_estimate override.
         for index in 0..8 {
             append(
                 session_forest::EntryKind::AssistantMessage,
@@ -4295,11 +3746,8 @@ mod tests {
                 )
                 .unwrap();
         }
-        // A cold session declines to plan a summary at all.
         assert!(core.plan_switch_summary(&session_id).unwrap().is_none());
 
-        // Simulate what a hot session's pipeline does: begin() appends the
-        // request; the reader resolves it with a terminal entry.
         let request = {
             let db = core.db.lock().unwrap();
             let prompt = compaction_controller::CompactionController::begin(
@@ -4342,8 +3790,6 @@ mod tests {
             super::SwitchSummaryOutcome::Summarised
         );
 
-        // A second request that times out must be cancelled, so later normal
-        // replies are never misread as checkpoint output.
         {
             let db = core.db.lock().unwrap();
             compaction_controller::CompactionController::begin(
@@ -4386,7 +3832,6 @@ mod tests {
                 )
                 .unwrap();
         }
-        // A terminal from a PREVIOUS checkpoint exists before this request.
         {
             let db = core.db.lock().unwrap();
             session_forest::SessionForest::new(&db)
@@ -4420,7 +3865,6 @@ mod tests {
                 after_sequence,
             }
         };
-        // The stale terminal must not answer for this request.
         assert_eq!(
             core.switch_summary_outcome(&request).unwrap(),
             super::SwitchSummaryOutcome::Pending
@@ -4431,7 +3875,6 @@ mod tests {
     fn commit_reports_what_the_next_provider_will_inherit() {
         let (_scratch, core) = fixture();
 
-        // An empty chat carries nothing, and says so plainly.
         let empty_id = core.create_chat_id(&Harness::Claude, None, None).unwrap();
         let change = core
             .plan_chat_model_change(&empty_id, &Harness::Codex, None)
@@ -4441,9 +3884,6 @@ mod tests {
         assert_eq!(event.data["carriedContext"], serde_json::Value::Null);
         assert!(event.text.as_deref().unwrap().contains("no context carried"));
 
-        // A chat whose branch holds a validated summary reports it. Seeded
-        // through the real reconstruction path so the boundary trio
-        // (checkpoint + compaction + branch.summary) matches production.
         let rich_id = core.create_chat_id(&Harness::Claude, None, None).unwrap();
         {
             let db = core.db.lock().unwrap();
@@ -4539,8 +3979,6 @@ mod tests {
         );
     }
 
-    /// The codex stub with native resume, so switches between Codex accounts
-    /// can show which of them keep the provider thread.
     struct ResumableCodexStub(StubAdapter);
     impl adapters::HarnessAdapter for ResumableCodexStub {
         fn as_any(&self) -> &dyn std::any::Any {
@@ -4563,8 +4001,6 @@ mod tests {
         }
     }
 
-    /// Codex with a shadow account (same shared home as the user's own login)
-    /// and a separate one, plus Claude with one extra account.
     fn account_fixture() -> (tempfile::TempDir, BridgeCore) {
         let scratch = tempfile::tempdir().unwrap();
         let mut core = BridgeCore::for_tests(scratch.path());
@@ -4675,15 +4111,12 @@ mod tests {
             .unwrap()
             .unwrap();
         core.commit_chat_model_change(change).unwrap();
-        // A model change alone keeps the account.
         let change = core.plan_chat_model_change(&session_id, &Harness::Codex, Some("stub-standard")).unwrap().unwrap();
         core.commit_chat_model_change(change).unwrap();
         assert_eq!(account_and_thread(&core, &session_id).0.as_deref(), Some("shadow"));
-        // Another harness cannot use a Codex account.
         let change = core.plan_chat_model_change(&session_id, &Harness::Claude, Some("stub-opus")).unwrap().unwrap();
         core.commit_chat_model_change(change).unwrap();
         assert_eq!(account_and_thread(&core, &session_id).0, None);
-        // Claude has its own.
         let change = core
             .plan_chat_selection_change(&session_id, &Harness::Claude, Some("stub-opus"), AccountRequest::Choose("personal"))
             .unwrap()
@@ -4692,8 +4125,6 @@ mod tests {
         assert_eq!(account_and_thread(&core, &session_id).0.as_deref(), Some("personal"));
     }
 
-    /// A stub that can carry its threads across accounts, optionally under
-    /// another harness id.
     struct Carrying<A> {
         inner: A,
         id: Option<&'static str>,
@@ -4726,9 +4157,6 @@ mod tests {
         }
     }
 
-    /// Claude, Codex and an OpenCode-shaped stub that all claim the carry
-    /// capability, each with two accounts whose homes are under the scratch
-    /// folder, so nothing reads or writes a real provider home.
     fn carry_fixture() -> (tempfile::TempDir, BridgeCore, std::path::PathBuf) {
         let scratch = tempfile::tempdir().unwrap();
         let homes = scratch.path().join("homes");
@@ -4760,7 +4188,6 @@ mod tests {
         (scratch, core, homes)
     }
 
-    /// A chat on `harness`'s `work` account, in `/w/app`, with `thread-1`.
     fn carry_chat(core: &BridgeCore, harness: Harness, model: &str) -> String {
         core.create_chat(&harness, Some(model), None).unwrap();
         let session_id = only_session_id(core);
@@ -4826,7 +4253,6 @@ mod tests {
         assert_eq!(remembered_threads(&core, &session_id), 0, "a carried thread is not left behind");
         assert!(last_event(&core, "session.thread_carry_failed").is_none());
 
-        // The thread grows under the new account; going back carries it home.
         std::fs::write(&personal, "{\"turn\":1}\n{\"turn\":2}\n").unwrap();
         let past = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
         std::fs::File::options().write(true).open(&work).unwrap().set_modified(past).unwrap();
@@ -4904,7 +4330,6 @@ mod tests {
     fn opencode_account_changes_never_carry() {
         let (_scratch, core, homes) = carry_fixture();
         let session_id = carry_chat(&core, Harness::OpenCode, "stub-fast");
-        // Even a file where a transcript would be is not a thread OpenCode reads.
         let fake = homes.join("opencode-work/projects/-w-app/thread-1.jsonl");
         std::fs::create_dir_all(fake.parent().unwrap()).unwrap();
         std::fs::write(&fake, "{}\n").unwrap();
@@ -4964,7 +4389,6 @@ mod tests {
         say(&core, &session_id, EntryKind::AssistantMessage, "the experiment is running");
         set_thread(&core, &session_id, "claude-thread");
 
-        // Away to Codex: a fresh thread there, the Claude one remembered.
         let (returns, _) = switch(&core, &session_id, Harness::Codex, "stub-fast", AccountRequest::Keep);
         assert!(!returns, "Codex never ran in this chat");
         assert_eq!(account_and_thread(&core, &session_id), (None, None));
@@ -4972,7 +4396,6 @@ mod tests {
         say(&core, &session_id, EntryKind::AssistantMessage, "codex answered");
         set_thread(&core, &session_id, "codex-thread");
 
-        // Back to Claude: the thread it left, not a projection into a new one.
         let change = core
             .plan_chat_selection_change(&session_id, &Harness::Claude, Some("stub-opus"), AccountRequest::Keep)
             .unwrap()
@@ -4992,14 +4415,11 @@ mod tests {
                 .query_row("SELECT restoration_mode,native_provider_session_id FROM session_heads WHERE session_id=?1", params![session_id], |row| Ok((row.get(0)?, row.get(1)?)))
                 .unwrap();
             assert_eq!((mode.as_str(), head_thread.as_deref()), ("native", Some("claude-thread")));
-            // Owed exactly what it missed, once, by its next native start.
             let delta = crate::provider_threads::owed_delta(&db, &session_id, "claude-thread", 200_000).unwrap().unwrap();
             assert!(delta.contains("asked codex") && delta.contains("codex answered"), "{delta}");
             assert!(!delta.contains("run the experiment"), "the thread already holds it: {delta}");
         }
 
-        // The Codex thread was remembered on the way out, so going there again
-        // resumes it too, owed only what Claude said in between.
         say(&core, &session_id, EntryKind::UserMessage, "back on claude");
         let (returns, event) = switch(&core, &session_id, Harness::Codex, "stub-fast", AccountRequest::Keep);
         assert!(returns);
@@ -5015,13 +4435,11 @@ mod tests {
         set_thread(&core, &session_id, "own-thread");
         switch(&core, &session_id, Harness::Codex, "stub-fast", AccountRequest::Keep);
 
-        // Claude again, but on an account that reads threads from another home.
         let (returns, _) = switch(&core, &session_id, Harness::Claude, "stub-opus", AccountRequest::Choose("personal"));
         assert!(!returns, "another home cannot read the own-login thread");
         assert_eq!(account_and_thread(&core, &session_id), (Some("personal".into()), None));
         set_thread(&core, &session_id, "personal-thread");
 
-        // Same app, back to the own login: its thread, and the personal one is kept.
         let (returns, _) = switch(&core, &session_id, Harness::Claude, "stub-opus", AccountRequest::Choose("claude"));
         assert!(returns);
         assert_eq!(account_and_thread(&core, &session_id), (None, Some("own-thread".into())));
@@ -5048,7 +4466,6 @@ mod tests {
 
     #[test]
     fn an_app_without_native_resume_is_never_returned_to() {
-        // `resume_fixture`: Claude resumes natively, its Codex stub does not.
         let (_scratch, core) = resume_fixture();
         let session_id = core.create_chat_id(&Harness::Claude, Some("stub-opus"), None).unwrap();
         set_thread(&core, &session_id, "claude-thread");
@@ -5058,7 +4475,6 @@ mod tests {
         let change = core.plan_chat_model_change(&session_id, &Harness::Claude, Some("stub-opus")).unwrap().unwrap();
         assert!(change.returns_to_thread(), "Claude resumes natively");
         core.commit_chat_model_change(change).unwrap();
-        // Codex left a thread too, but its adapter cannot resume it.
         let back = core.plan_chat_model_change(&session_id, &Harness::Codex, None).unwrap().unwrap();
         assert!(!back.returns_to_thread() && !back.resumes_natively());
         core.commit_chat_model_change(back).unwrap();
@@ -5084,9 +4500,6 @@ mod tests {
         assert_eq!(account_and_thread(&core, &other).0, None);
     }
 
-    /// What `create_aside_chat_id` writes for a Codex aside that will fork its
-    /// source on first launch, built directly because that path asks the
-    /// installed Codex whether it can fork at all.
     fn pending_aside(core: &BridgeCore, session_id: &str) {
         let db = core.db.lock().unwrap();
         db.execute("UPDATE sessions SET provider_session_id='source-thread' WHERE id=?1", params![session_id]).unwrap();
@@ -5101,7 +4514,6 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        // The same ladder `start_chat` climbs, for a Codex that can fork.
         let plan = restoration::select_plan(false, provider.as_deref(), true, true, false, mode == RestorationMode::NativeFork.as_str());
         (mode, provider, plan)
     }
@@ -5113,8 +4525,6 @@ mod tests {
         let session_id = only_session_id(&core);
         pending_aside(&core, &session_id);
 
-        // Account only, inside the shared home: the thread is reachable, so the
-        // switch keeps it, and keeps forking it rather than resuming it.
         let change = core
             .plan_chat_selection_change(&session_id, &Harness::Codex, Some("stub-fast"), AccountRequest::Choose("shadow"))
             .unwrap()
@@ -5126,13 +4536,10 @@ mod tests {
             ("native_fork".into(), Some("source-thread".into()), restoration::RestorationPlan::NativeFork),
         );
 
-        // A model change alone keeps it too.
         let change = core.plan_chat_model_change(&session_id, &Harness::Codex, Some("stub-standard")).unwrap().unwrap();
         core.commit_chat_model_change(change).unwrap();
         assert_eq!(head_and_next_plan(&core, &session_id).2, restoration::RestorationPlan::NativeFork);
 
-        // A separate home cannot read the source thread: the id goes, and
-        // nothing can resume the source.
         let change = core
             .plan_chat_selection_change(&session_id, &Harness::Codex, Some("stub-standard"), AccountRequest::Choose("separate"))
             .unwrap()
@@ -5177,8 +4584,6 @@ mod tests {
                 Some("thread-1"),
             )
             .unwrap();
-            // Something worth summarising, so a skipped summary is a decision
-            // rather than an empty-conversation no-op.
             session_forest::SessionForest::new(&db)
                 .append(
                     &session_id,
@@ -5203,7 +4608,6 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .unwrap();
-        // The whole point: the thread survives so the next turn resumes it.
         assert_eq!(provider.as_deref(), Some("thread-1"));
         assert_eq!(backend.as_deref(), Some("claude.agent-sdk"));
         assert_eq!(model.as_deref(), Some("stub-opus"));
@@ -5219,13 +4623,11 @@ mod tests {
         assert_eq!(eligibility, "native");
         assert_eq!(native.as_deref(), Some("thread-1"));
 
-        // And a plan built on that state resumes rather than projecting.
         assert_eq!(
             restoration::select_plan(false, provider.as_deref(), true, false, true, false),
             restoration::RestorationPlan::Native
         );
 
-        // The milestone still renders, and it no longer claims a fresh session.
         assert_eq!(event.data["modelChanged"], true);
         assert_eq!(event.data["freshProviderSession"], false);
         assert!(event.data["carriedContext"].is_null());
@@ -5236,10 +4638,6 @@ mod tests {
 
     #[test]
     fn a_same_harness_change_without_resume_support_takes_the_handover_path() {
-        // The codex stub reports no native resume — production Cursor and
-        // Grok do the same — so a model change there must summarise and start
-        // fresh, exactly as a harness change does, rather than promise a
-        // continuation the next start cannot deliver.
         let (_scratch, core) = fixture();
         core.create_chat(&Harness::Codex, Some("stub-fast"), None).unwrap();
         let session_id = only_session_id(&core);
@@ -5282,8 +4680,6 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        // Nobody can resume this thread, so it is cleared; the backend
-        // binding stays, since the same agent still serves the session.
         assert_eq!(provider, None);
         assert_eq!(backend.as_deref(), Some("codex.app-server"));
 
@@ -5297,7 +4693,6 @@ mod tests {
         assert_eq!(mode, "fresh");
         assert_eq!(native, None);
 
-        // And the transcript says fresh, with the projection to show for it.
         assert_eq!(event.data["modelChanged"], true);
         assert_eq!(event.data["freshProviderSession"], true);
         assert!(event.data["carriedContext"].is_object());
@@ -5307,8 +4702,6 @@ mod tests {
 
     #[test]
     fn a_same_harness_change_with_no_stored_thread_takes_the_handover_path() {
-        // A chat that never started has no thread to resume, even on a
-        // resume-capable harness: the switch still hands over the projection.
         let (_scratch, core) = resume_fixture();
         core.create_chat(&Harness::Claude, Some("stub-sonnet"), None).unwrap();
         let session_id = only_session_id(&core);
@@ -5372,7 +4765,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(mode, "fresh");
-        // G10: this used to keep pointing at a thread nothing would ever resume.
         assert_eq!(native, None);
         assert_eq!(event.data["modelChanged"], true);
         assert_eq!(event.data["freshProviderSession"], true);
@@ -5389,8 +4781,6 @@ mod tests {
             params![session_id],
         )
         .unwrap();
-        // The guard reads the model the plan saw; a different one means the row
-        // changed underneath and the switch must not clobber it.
         assert_eq!(
             persist_chat_model_selection(
                 &db,
@@ -5430,8 +4820,6 @@ mod tests {
                 "pressure", session_forest::EntryKind::UserMessage,
                 serde_json::json!({"text":"Keep working on the outstanding task"}),
             ).unwrap();
-            // The serving model can differ from the session's requested model.
-            // Identical timestamps deliberately rule out a wall-clock boundary.
             db.execute(
                 "INSERT INTO usage_ledger(workspace_id,session_id,context_percent,model,source,created_at)
                  VALUES('w','pressure',90,'rerouted-old','provider.codex','2026-01-01T12:00:00Z')",
@@ -5493,12 +4881,10 @@ mod tests {
             .query_row("SELECT id FROM sessions", [], |row| row.get(0))
             .unwrap();
 
-        // Unknown adapter (claude has no stub registered).
         let error = core
             .plan_chat_model_change(&session_id, &Harness::Claude, None)
             .unwrap_err();
         assert!(error.to_string().contains("No model adapter"), "{error}");
-        // Unknown model on a registered adapter.
         let error = core
             .plan_chat_model_change(&session_id, &Harness::Codex, Some("no-such-model"))
             .unwrap_err();
@@ -5506,7 +4892,6 @@ mod tests {
             error.to_string().contains("does not offer model"),
             "{error}"
         );
-        // Busy chats cannot switch.
         core.db
             .lock()
             .unwrap()
@@ -5531,7 +4916,6 @@ mod tests {
             )
             .unwrap();
 
-        // Plan + commit: direct chats default to the Fast tier.
         let change = core
             .plan_chat_model_change(&session_id, &Harness::Codex, None)
             .unwrap()
@@ -5542,7 +4926,6 @@ mod tests {
         assert_eq!(event.kind, "session.model_changed");
         assert!(event.data["previousWindowTokens"].as_i64().is_some_and(|tokens| tokens > 0));
         assert_eq!(event.data["windowTokens"], crate::model_catalog::context_window_tokens("codex", Some("stub-fast")));
-        // The durable agent event rides the bus with its replay cursor.
         match events.try_recv().unwrap() {
             crate::events::CoreEvent::Agent(published) => {
                 assert_eq!(published.id, event.id);
@@ -5562,7 +4945,6 @@ mod tests {
         assert_eq!(model.as_deref(), Some("stub-fast"));
         drop(db);
 
-        // Re-planning the same harness/model is a no-op.
         assert!(core
             .plan_chat_model_change(&session_id, &Harness::Codex, Some("stub-fast"))
             .unwrap()
@@ -5654,7 +5036,6 @@ mod tests {
             )
         );
 
-        // A stale revision (the session changed since planning) updates nothing.
         let stale = persist_chat_model_selection(
             &db,
             "orchestrator",
@@ -5680,7 +5061,6 @@ mod tests {
             error.to_string().contains("model switch"),
             "the conflict names the operation in flight: {error}"
         );
-        // Other sessions are unaffected; releasing the claim reopens the session.
         core.claim_session_lifecycle("other", "session start")
             .unwrap();
         drop(claim);
@@ -5800,7 +5180,6 @@ mod tests {
             ).unwrap();
             assert_eq!(saved_status, "stopped", "{status}");
             assert_eq!(reason.as_deref(), cut_off.then_some("interrupted"), "{status}");
-            // The history still says how the chat ended.
             let entries = store::session_entries(&db, &session_id).unwrap();
             assert_eq!(entries.last().unwrap().payload["reason"], "app_shutdown", "{status}");
         }
@@ -5820,8 +5199,6 @@ mod tests {
             .plan_chat_model_change(&session_id, &Harness::Codex, None)
             .unwrap()
             .unwrap();
-        // Simulate an interleaved switch landing first: the stored model no
-        // longer matches the plan's revision.
         core.db
             .lock()
             .unwrap()
@@ -5892,10 +5269,6 @@ mod tests {
 
     #[test]
     fn switch_commits_after_its_own_summary_turn_left_turn_state_behind() {
-        // Regression for the "changed while the switch was in flight" failure:
-        // the switch's own summary turn wrote `active_turn_id`, teardown killed
-        // the adapter before `turn.completed`, and the commit refused. Settling
-        // the adapterless residue must let the commit land.
         let (_scratch, core) = fixture();
         core.create_chat(&Harness::Claude, None, None).unwrap();
         let session_id = only_session_id(&core);
@@ -5903,8 +5276,6 @@ mod tests {
             .plan_chat_model_change(&session_id, &Harness::Codex, None)
             .unwrap()
             .unwrap();
-        // What the reader thread does when the summary turn starts — and no
-        // adapter survives to ever complete it.
         core.db
             .lock()
             .unwrap()
@@ -5933,8 +5304,6 @@ mod tests {
 
     #[test]
     fn settle_waits_for_a_natural_clear_before_touching_the_row() {
-        // The reader's own cleanup (turn.completed or the exit sweep) may land
-        // during the budget; settle must observe it rather than rewrite it.
         let (_scratch, core) = fixture();
         let core = std::sync::Arc::new(core);
         core.create_chat(&Harness::Claude, None, None).unwrap();
@@ -5980,8 +5349,6 @@ mod tests {
 
     #[test]
     fn settle_leaves_a_live_runtime_alone() {
-        // With the process alive a turn may still finish on its own; the
-        // commit guard keeps its pessimism and settle must not interfere.
         let (_scratch, core) = fixture();
         core.create_chat(&Harness::Claude, None, None).unwrap();
         let session_id = only_session_id(&core);
@@ -6017,10 +5384,6 @@ mod tests {
 
     #[test]
     fn a_natively_resumable_switch_appends_no_handover_summary_through_the_api() {
-        // The plan/commit halves are covered above; this drives the real
-        // `update_chat_model` path, where skipping the summary is what keeps a
-        // 20-second budget and a `compaction.failed` row out of every
-        // same-harness switch.
         let (_scratch, core) = resume_fixture();
         seed_workspace(&core, false);
         let core = std::sync::Arc::new(core);
@@ -6041,8 +5404,6 @@ mod tests {
                 ).unwrap();
             }
         }
-        // Control: every gate `plan_switch_summary` checks is satisfied, so a
-        // zero below is a decision and not an empty-conversation no-op.
         assert!(core.plan_switch_summary("switch-chat").unwrap().is_some());
         core.cancel_switch_summary("switch-chat", "control", 1).unwrap();
         let before: i64 = core.db.lock().unwrap().query_row(
@@ -6068,10 +5429,6 @@ mod tests {
 
     #[test]
     fn a_cross_harness_switch_commits_before_the_summary_turn_starts() {
-        // The whole point of #529: a cross-harness switch must return without
-        // waiting on the outgoing model's checkpoint. It commits on the
-        // mechanical projection and detaches the old runtime to summarise in
-        // the background.
         let (_scratch, core) = resume_fixture();
         seed_workspace(&core, false);
         let core = std::sync::Arc::new(core);
@@ -6095,9 +5452,6 @@ mod tests {
 
         crate::api::update_chat_model(&core, "x", &Harness::Codex, Some("stub-standard"), None).unwrap();
 
-        // The switch committed: the row is the incoming model, and the outgoing
-        // runtime is detached (out of the adapter slot, in the summary map),
-        // with a BACKGROUND pending request the incoming reader will ignore.
         let (harness, model): (String, String) = core.db.lock().unwrap().query_row(
             "SELECT harness,model FROM sessions WHERE id='x'", [], |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap();
@@ -6111,8 +5465,6 @@ mod tests {
         assert!(pending.background, "the request is a background one");
         assert_eq!(pending.reason, compaction_controller::CompactionReason::BeforeDowngrade);
 
-        // The switch's own audit event is recorded; any checkpoint.turn_started
-        // can only come after it, from the background thread post-commit.
         let events = store::state(&core.db.lock().unwrap()).unwrap().events;
         let model_changed = events.iter().find(|event| event.kind == "session.model_changed").expect("the switch committed its milestone");
         let model_changed_id = Some(model_changed.id);
@@ -6127,8 +5479,6 @@ mod tests {
             }
         }
 
-        // Settle the request so the background waiter exits promptly instead of
-        // polling for its full budget.
         core.cancel_switch_summary("x", "test teardown", 1).unwrap();
         crate::switch_summary::abort(&core, "x");
     }
@@ -6180,19 +5530,15 @@ mod tests {
         crate::api::update_chat_selection(&core, "speed-chat", &Harness::Codex, Some("stub-standard"), None, None, Some("priority")).unwrap();
         assert!(!core.adapters.lock().unwrap().contains_key("speed-chat"), "speed is a launch option");
         assert_eq!(speed(&core).as_deref(), Some("priority"));
-        // An effort-only change keeps the chosen speed.
         crate::api::update_chat_model(&core, "speed-chat", &Harness::Codex, Some("stub-standard"), Some("high")).unwrap();
         assert_eq!(speed(&core).as_deref(), Some("priority"));
         crate::api::update_chat_selection(&core, "speed-chat", &Harness::Codex, Some("stub-standard"), None, None, Some("standard")).unwrap();
         assert_eq!(speed(&core).as_deref(), Some("standard"));
         crate::api::update_chat_selection(&core, "speed-chat", &Harness::Codex, Some("stub-standard"), None, None, Some("priority")).unwrap();
-        // A model without faster tiers drops the inherited speed.
         crate::api::update_chat_model(&core, "speed-chat", &Harness::Codex, Some("stub-fast"), None).unwrap();
         assert_eq!(speed(&core), None);
     }
 
-    /// A runtime that is registered but can no longer answer — the shape of a
-    /// session whose request writer has closed under it.
     struct RejectingUsageRuntime;
     impl adapters::AdapterRuntime for RejectingUsageRuntime {
         fn process_id(&self) -> u32 {
@@ -6219,7 +5565,6 @@ mod tests {
         fn stop(&mut self, _: adapters::ShutdownReason) {}
     }
 
-    /// A live adapter runtime that records control calls.
     struct RecordingRuntime {
         interrupted: std::sync::Arc<std::sync::atomic::AtomicBool>,
         usage_requested: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -6287,7 +5632,6 @@ mod tests {
             .unwrap()
             .execute("UPDATE sessions SET status='idle' WHERE id='s'", [])
             .unwrap();
-        // No meaningful conversation yet: the controller suppresses it.
         let error = core.begin_manual_compaction("s").unwrap_err();
         assert!(
             error.to_string().contains("Compaction suppressed"),
@@ -6324,8 +5668,6 @@ mod tests {
             let db = core.db.lock().unwrap();
             db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source) VALUES('c1','w','codex','S','idle','reported')", []).unwrap();
         }
-        // No live runtime: nothing is asked, and saying so is what lets the
-        // caller fall back to Codex's on-disk limits instead of showing blank.
         assert!(!core.request_codex_usage().unwrap());
 
         let usage_requested = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -6340,7 +5682,6 @@ mod tests {
         assert!(usage_requested.load(std::sync::atomic::Ordering::SeqCst));
     }
 
-    /// Writes a rollout carrying one live and one expired window.
     fn seed_codex_rollout(sessions_dir: &Path, now: i64) {
         let day = sessions_dir.join("2026").join("09").join("09");
         std::fs::create_dir_all(&day).unwrap();
@@ -6380,17 +5721,13 @@ mod tests {
                 rate_limits,
             } => {
                 assert_eq!(provider, "codex");
-                // The live 5h window is reported as recorded...
                 assert_eq!(rate_limits["primary"]["used_percent"], serde_json::json!(44.0));
-                // ...and the window that already reset is reported fresh at
-                // zero, however alarming its last recorded percentage was.
                 assert_eq!(rate_limits["secondary"]["used_percent"], serde_json::json!(0.0));
                 assert_eq!(rate_limits["secondary"]["fresh"], serde_json::json!(true));
                 assert!(rate_limits["secondary"].get("resets_at").is_none());
             }
             other => panic!("unexpected event: {other:?}"),
         }
-        // Exactly one frame, not one per rollout examined.
         assert!(events.try_recv().is_err());
     }
 
@@ -6399,8 +5736,6 @@ mod tests {
         let (_scratch, core) = fixture();
         let mut events = core.events.subscribe();
         let temp = tempfile::tempdir().unwrap();
-        // Every window already reset. Nothing has been spent since, so both
-        // limits still exist and both are at zero.
         seed_codex_rollout(temp.path(), 0);
 
         assert!(super::publish_codex_usage_from_disk(
@@ -6434,8 +5769,6 @@ mod tests {
             temp.path(),
             chrono::Utc::now().timestamp()
         ));
-        // Silence would strand whatever a since-ended session last reported.
-        // An empty payload is how the panel is told to drop it.
         match events.try_recv().unwrap() {
             crate::events::CoreEvent::AccountUsage {
                 provider,
@@ -6461,8 +5794,6 @@ mod tests {
             .unwrap()
             .insert("c1".into(), Box::new(RejectingUsageRuntime));
 
-        // The runtime is registered but cannot answer. Claiming it was asked
-        // would suppress the fallback in the one case that most needs it.
         assert!(!core.request_codex_usage().unwrap());
     }
 
@@ -6516,7 +5847,6 @@ mod tests {
             event.sequence
         };
 
-        // The client is connected for the first two events...
         let mut live = core.events.subscribe();
         persist("one");
         let second = persist("two");
@@ -6527,15 +5857,11 @@ mod tests {
             }
         }
         assert_eq!(last_seen, second);
-        // ...then dies. Three more events land while it is gone.
         drop(live);
         let third = persist("three");
         persist("four");
         let fifth = persist("five");
 
-        // Reconnect: subscribe first, then replay from the last seen cursor.
-        // An event committed in that window appears in both streams; the
-        // client drops live cursors at or below the replay high-water mark.
         let mut reconnected = core.events.subscribe();
         let raced = persist("raced");
         let replayed = core
@@ -6579,7 +5905,6 @@ mod tests {
             delivered,
             vec![third, third + 1, fifth, raced, after_replay]
         );
-        // Replaying from the newest cursor is empty; from zero is everything durable.
         assert!(core
             .replay_session_events(&session_id, after_replay, None, None)
             .unwrap()
@@ -6590,7 +5915,6 @@ mod tests {
                 .len()
                 >= 5
         );
-        // Unknown sessions replay nothing rather than erroring.
         assert!(core
             .replay_session_events("no-such-session", 0, None, None)
             .unwrap()
@@ -6791,8 +6115,6 @@ mod fork_tests {
                 },
             )
             .unwrap();
-        // The fork is top-level: the agent-tree columns stay exactly as the
-        // source had them, and the lineage lives in the fork columns.
         assert_eq!(
             row,
             (
@@ -6805,13 +6127,9 @@ mod fork_tests {
                 "shared".into(),
             )
         );
-        // The untouched remaining branch of the parent is not part of the fork.
         assert!(!store::session_entries(&db, &id).unwrap().iter().any(|entry| entry.id == leaf));
     }
 
-    /// A transcript row that drafted a message names the draft by id. The
-    /// fork copies the row verbatim, so it must also get its own copy of the
-    /// draft, or its card finds nothing.
     #[test]
     fn fork_clones_the_drafted_messages_its_copied_entries_reference() {
         let db = store::open(Path::new(":memory:")).unwrap();
@@ -6834,22 +6152,16 @@ mod fork_tests {
         assert_eq!(copies[0].source_id.as_deref(), Some(kept.id.as_str()));
         assert_eq!(copies[0].body, kept.body);
 
-        // The copy is the fork's own: editing it leaves the original alone.
         crate::outgoing::update(&db, &copies[0].id, copies[0].revision, Some("changed in the fork"), false, None, "t3").unwrap();
         assert_eq!(crate::outgoing::get(&db, &kept.id).unwrap().unwrap().body, "in the fork");
     }
 
-    /// A fork is a conversation, not a delegated worker. Every one of these
-    /// gates reads an agent-tree column, and each was a real regression while
-    /// the fork wrote its lineage into `parent_session_id`/`depth`.
     #[test]
     fn fork_stays_out_of_the_agent_tree() {
         let db = store::open(Path::new(":memory:")).unwrap();
         let (_root, _checkpoint, fork_point, _leaf) = seed_forkable_chat(&db);
         let fork = fork_ok(&db, &fork_point, "shared", None);
 
-        // 1. The delegation depth gate: a fork must be able to spawn workers
-        //    exactly as freely as the chat it came from.
         let depth: i64 = db
             .query_row("SELECT depth FROM sessions WHERE id=?1", params![fork], |row| row.get(0))
             .unwrap();
@@ -6859,8 +6171,6 @@ mod fork_tests {
             "a fork must sit below the delegation depth limit like any top-level chat",
         );
 
-        // 2. `runtime_budget::maintain` only reclaims idle provider processes
-        //    for parentless direct/orchestrator chats.
         let releasable: bool = db
             .query_row(
                 "SELECT parent_session_id IS NULL AND kind IN ('direct','orchestrator')
@@ -6872,8 +6182,6 @@ mod fork_tests {
             .unwrap();
         assert!(releasable, "a fork's idle provider process must be reclaimable");
 
-        // 3. `list_archived_chats` walks `parent_session_id` as the family
-        //    tree, so a fork must not hide under the chat it forked from.
         db.execute("UPDATE sessions SET archived_at='now' WHERE id IN ('parent',?1)", params![fork])
             .unwrap();
         let roots: Vec<String> = db
@@ -6894,8 +6202,6 @@ mod fork_tests {
         assert!(roots.contains(&fork), "a fork must archive as its own conversation");
     }
 
-    /// The lineage the UI needs has to survive to the row the client reads —
-    /// otherwise the sidebar cannot tell a fork from any other chat.
     #[test]
     fn fork_lineage_reaches_the_client_session_row() {
         let db = store::open(Path::new(":memory:")).unwrap();
@@ -6952,8 +6258,6 @@ mod fork_tests {
         forest
             .append("parent", session_forest::EntryKind::UserMessage, json!({ "text": "alternate" }))
             .unwrap();
-        // Now two leaves exist: the appended message is the active one, and the
-        // seeded leaf is inactive. Fork from the inactive leaf.
         let inactive = store::session_entries(&db, "parent").unwrap()[2].clone();
         let id = fork_ok(&db, &inactive.id, "shared", None);
         let head = store::session_head(&db, &id).unwrap().unwrap();
@@ -7107,8 +6411,6 @@ mod fork_tests {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .unwrap();
-        // The checkout must be in the inventory, or it counts against no
-        // capacity budget and no reclaim path can ever find it again.
         let registered: (String, Option<String>) = core
             .db
             .lock()
@@ -7120,8 +6422,6 @@ mod fork_tests {
             )
             .expect("the fork's worktree must be registered");
         drop(core);
-        // The registry stores the canonical path; on macOS that resolves the
-        // /var -> /private/var symlink, so compare canonicalized forms.
         let canonical = |path: &str| std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
         assert_eq!(
             canonical(&registered.0),
@@ -7191,10 +6491,6 @@ mod resolve_tests {
     use super::*;
     use serde_json::json;
 
-    /// Resolve, then serialize exactly as the daemon does. Asserting on the
-    /// serialized value rather than the Rust enum is the point: the defect
-    /// this suite exists to catch was a field-casing mismatch that only ever
-    /// appeared on the wire.
     fn wire(db: &Connection, id: &str) -> serde_json::Value {
         serde_json::to_value(resolve_reference_records(db, id).unwrap()).unwrap()
     }
@@ -7264,9 +6560,6 @@ mod resolve_tests {
         }
     }
 
-    /// The payload has to survive the conversion the daemon performs. This is
-    /// the round trip that a direct-JSON assertion and a hand-written frontend
-    /// mock both skip, and it is where the snake_case/camelCase split hid.
     #[test]
     fn resolve_reference_round_trips_through_the_wire_type() {
         let db = store::open(Path::new(":memory:")).unwrap();
@@ -7288,7 +6581,6 @@ mod resolve_tests {
                     .unwrap_or_else(|error| panic!("{id} does not survive the wire: {error} ({encoded})"));
             assert_eq!(decoded, resolved, "{id}");
         }
-        // Every multi-word key is camelCase, like the rest of the wire.
         let value = wire(&db, "66666666-6666-4666-8666-666666666666");
         for key in ["sessionId", "workspaceId", "parentSessionId", "restorationMode", "continuationFidelity", "activeEntryId", "latestCheckpointEntryId", "updatedAt"] {
             assert!(value.get(key).is_some(), "missing {key} in {value}");
@@ -7299,8 +6591,6 @@ mod resolve_tests {
         );
     }
 
-    /// The alias is 8 hex characters, so two sessions can share one. Picking
-    /// either would point the chip at a conversation the reader did not name.
     #[test]
     fn resolve_reference_refuses_an_ambiguous_alias_instead_of_guessing() {
         let db = store::open(Path::new(":memory:")).unwrap();
@@ -7320,13 +6610,10 @@ mod resolve_tests {
             .unwrap();
         }
         assert_eq!(wire(&db, "brio_abcd1234"), json!({ "kind": "unknown", "authorized": false }));
-        // An unambiguous alias still resolves, and to the right one.
         let only = wire(&db, "abcd1234-2222-4222-8222-222222222222");
         assert_eq!(only["label"], "Osaka");
     }
 
-    /// A chat that has not appended an entry yet has no `session_heads` row.
-    /// It is still a chat, and naming it must not be an error.
     #[test]
     fn resolve_reference_describes_a_chat_that_has_no_head_row_yet() {
         let db = store::open(Path::new(":memory:")).unwrap();
@@ -7360,7 +6647,6 @@ mod resolve_tests {
     }
 }
 
-/// A policy limit as the forest snapshot reports it: the cap, or `0` for no limit.
 fn wire_limit(limit: u128) -> i64 {
     i64::try_from(limit).ok().filter(|limit| *limit <= (1_i64 << 53)).unwrap_or(0)
 }

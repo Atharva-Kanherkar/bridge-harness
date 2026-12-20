@@ -1,12 +1,3 @@
-// "In conversations": the sidebar's cross-chat search cards.
-//
-// The title filter above answers "which chat is called that"; these cards
-// answer "which chat talked about that". The cards are the options of the
-// search field's list: arrows in the field choose one and Enter opens it, and
-// each card is still one click target. Two chats can share a title, so each
-// card names its project and marks the words that matched. Search deeper sits
-// outside the list as its own button, because it may run a model.
-
 import { Archive, ArrowDown, ArrowUp, CornerDownLeft, ScanSearch, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -23,7 +14,6 @@ import { SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 
 export const CHAT_SEARCH_LIST_ID = "chat-search-results";
 const META_PART = "flex min-w-0 max-w-full items-center before:inline-block before:w-3 before:shrink-0 before:text-center before:content-['·'_/_'']";
-// The dots are drawn, not read; a listener hears commas instead.
 const SAID_APART = <span className="sr-only">, </span>;
 export const chatSearchOptionId = (index: number) => `chat-search-result-${index}`;
 
@@ -32,8 +22,6 @@ function hitTime(hit: ChatSearchHit, now: number): string | null {
   return chatListTime(Number.isFinite(at) ? at : null, now);
 }
 
-/** What the server said about this answer, in its own words: why the deep
- *  stage is off, or why its answer fell back to the index. */
 function serverDetail(result: SearchChatsResult | undefined): string | null {
   if (!result) return null;
   if (result.stage === "index_fallback") return result.detail ?? "Showing the index's matches.";
@@ -55,33 +43,24 @@ export function ChatSearchResults({
   onSearchDeeper,
   onRetry,
 }: {
-  /** The words the section is answering, trimmed. */
   query: string;
   result?: SearchChatsResult;
   loading: boolean;
   deepRunning: boolean;
   error?: string;
-  /** A chosen hit that could not be opened. */
   notice?: string | null;
-  /** The chat on screen. Drawn apart from the keyboard selection. */
   activeSessionId?: string;
-  /** The card the field's arrows have chosen; -1 for none. */
   selectedIndex: number;
-  /** The title filter below found chats, so an empty answer here is not an
-   *  empty search and needs no message of its own. */
   titleMatches: boolean;
   now: number;
-  /** The whole hit: an archived chat opens in its reader, not by ID alone. */
   onOpen: (hit: ChatSearchHit) => void;
   onSearchDeeper: () => void;
-  /** Ask the index again after it failed. */
   onRetry: () => void;
 }) {
   const hits = result?.hits ?? [];
   const terms = result?.terms.length ? result.terms : queryTerms(query);
   const settled = !loading && !deepRunning;
   const detail = settled ? serverDetail(result) : null;
-  // The sidebar's one empty state: both searches settled and found nothing.
   const empty = settled && !error && !!result && hits.length === 0 && !titleMatches;
   const deeper = !loading && canSearchDeeper(result);
   return (
@@ -114,10 +93,6 @@ export function ChatSearchResults({
                   {current && <span className="size-1.5 shrink-0 rounded-full bg-foreground" role="img" aria-label="Open now" />}
                   {time && <span className="shrink-0 text-caption tabular-nums text-faint">{time}</span>}
                 </span>
-                {/* Wraps rather than truncates: the project and the state are
-                    what tell two same-titled chats apart. Each part brings
-                    its own dot, and the dot of a part that starts a line
-                    falls in the clipped margin, so no line opens with one. */}
                 <span className="block overflow-hidden text-caption leading-4 text-muted-foreground">
                   <span className="-ml-3 flex flex-wrap items-center">
                     {hit.workspaceTitle && <span className={META_PART}><span className="truncate">{hit.workspaceTitle}</span></span>}
@@ -137,9 +112,6 @@ export function ChatSearchResults({
         <span className="flex items-center gap-1"><Kbd look="app"><ArrowUp /></Kbd><Kbd look="app"><ArrowDown /></Kbd><span className="pl-0.5">Select</span></span>
         <span className="flex items-center gap-1"><Kbd look="app"><CornerDownLeft /></Kbd><span className="pl-0.5">Open</span></span>
       </div>}
-      {/* One status for the wait, faded in after a beat so a fast answer
-          never flashes it. The region names it once; the line and bars
-          under it are what a sighted reader sees. */}
       {loading && hits.length === 0 && <SkeletonRegion label={`Searching for “${query}”…`} className="flex flex-col gap-1 px-2 py-1">
         <p aria-hidden="true" className="text-ui leading-5 text-foreground">Searching for “{query}”…</p>
         <SkeletonRows rows={3} framed={false} density="menu" />

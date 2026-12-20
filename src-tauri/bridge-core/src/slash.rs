@@ -1,10 +1,3 @@
-//! Slash-command catalog for Bridge chats.
-//!
-//! Combines provider builtins (Claude Code, Codex, and OpenCode) with user-installed
-//! commands/skills. Direct chats auto-route
-//! to the command's harness; skills/custom prompts are expanded into the
-//! turn text so they work outside each provider's TUI.
-
 use crate::capability_projection::{
     command_discovery_roots, skill_discovery_roots, CapabilityHarness,
 };
@@ -21,41 +14,19 @@ pub struct SlashCommand {
 
 #[derive(Clone, Debug)]
 pub enum SlashDispatch {
-    /// Send `text` to the provider as-is (already harness-matched).
     Forward { text: String },
-    /// Replace the turn with an expanded skill/prompt body.
     Expand { text: String },
-    /// Bridge-handled: refresh account usage for the session harness.
     Usage,
-    /// Composer-owned dictation entry point.
     Voice,
-    /// Bridge-routed: ask the harness to compact its own context, falling
-    /// back to a Bridge checkpoint only where the harness has no compaction
-    /// command. `focus` is forwarded where the harness accepts one and
-    /// reported as not applied where it does not.
     Compact { focus: Option<String> },
-    /// Bridge-handled: clear provider session / start fresh in this chat.
     Clear,
-    /// Bridge-handled: FTS5 recall in this session only.
     Recall { query: String },
-    /// Bridge-handled: find a chat across every chat, index only. The
-    /// composer intercepts it to open the sidebar search, so this arm only
-    /// answers clients that submit it directly.
     Find { query: String },
-    /// Bridge-handled: save an about-me pin to `account:local`.
     Pin { body: String },
-    /// Bridge-handled: save the text to the Notes Inbox as typed. No model turn.
     Note { body: String },
-    /// Bridge-handled: list active `account:local` pins.
     Pins,
-    /// Bridge-handled: tombstone an `account:local` pin.
     Unpin { selector: String },
-    /// Bridge-handled: open a side chat beside this conversation. The side
-    /// chat reads the parent's projected context in its own session and never
-    /// appends to the parent; the composer intercepts the command, so this arm
-    /// only answers clients that submit it directly.
     SideChat { command: String, query: String },
-    /// Known TUI-only command — tell the user it isn't available here.
     Unsupported { name: String, harness: String },
 }
 
@@ -202,9 +173,6 @@ pub fn list_commands_for_project(
     out
 }
 
-/// Provider-owned memory commands in the current catalog. Derived from the
-/// catalog itself — an unavailable adapter contributes nothing, and no harness
-/// name is compared here, only command names the catalog already carries.
 pub fn provider_memory_commands(
     available: &std::collections::HashSet<String>,
 ) -> Vec<SlashCommand> {
@@ -216,7 +184,6 @@ pub fn provider_memory_commands(
         .collect()
 }
 
-/// Parse a leading `/name …` turn and decide how Bridge should handle it.
 pub fn dispatch(
     text: &str,
     session_harness: &str,
@@ -296,13 +263,11 @@ pub fn dispatch_for_project(
         .filter(|command| command.name.eq_ignore_ascii_case(name))
         .collect();
     if matches.is_empty() {
-        // Unknown slash — still forward so the provider can try.
         return SlashDispatch::Forward {
             text: text.to_string(),
         };
     }
 
-    // Prefer the session harness when the same name exists in both.
     let chosen = matches
         .iter()
         .find(|command| command.harness == session_harness)
@@ -311,8 +276,6 @@ pub fn dispatch_for_project(
         .expect("matches non-empty");
 
     if chosen.harness != session_harness {
-        // Caller must switch harness before re-dispatching. We still return
-        // Forward with original text so the UI can switch + resend.
         return SlashDispatch::Forward {
             text: text.to_string(),
         };
@@ -351,9 +314,6 @@ pub fn dispatch_for_project(
     }
 }
 
-/// Explicit inline skills/prompts use the same installed catalog and loader
-/// as leading slash commands. Builtins remain leading-only, and quoted code,
-/// paths and URLs are never interpreted as invocations.
 fn expand_inline_commands(
     text: &str,
     session_harness: &str,
@@ -389,9 +349,6 @@ fn expand_inline_commands(
     Some(expanded)
 }
 
-/// Everything after `/<name>` and one delimiter, verbatim: `/note` saves the
-/// person's words exactly, indentation and trailing newlines included. Empty
-/// when nothing but whitespace follows.
 fn raw_argument(text: &str, name: &str) -> String {
     let start = text.trim_start();
     let after = start.get(1 + name.len()..).unwrap_or_default();
@@ -406,7 +363,6 @@ fn raw_argument(text: &str, name: &str) -> String {
     }
 }
 
-/// True when Bridge handles the slash locally and must never auto-switch harness.
 pub fn is_bridge_local(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
@@ -427,8 +383,6 @@ pub fn is_bridge_local(name: &str) -> bool {
     )
 }
 
-/// Builtins that are meaningful as a normal provider turn (skills-like or
-/// prompt-mode commands). Pure TUI chrome stays unsupported.
 fn is_forwardable_builtin(harness: &str, name: &str) -> bool {
     const CLAUDE: &[&str] = &[
         "init",
@@ -857,9 +811,6 @@ mod tests {
             dispatch("/voice", "codex", &available),
             SlashDispatch::Voice
         ));
-        // The focus is carried, not merely present: it is forwarded to a
-        // harness that accepts one and reported as ignored by one that does
-        // not, so losing the text here would silently lose the instruction.
         assert!(matches!(
             dispatch("/compact focus on errors", "claude", &available),
             SlashDispatch::Compact { focus: Some(focus) } if focus == "focus on errors"
@@ -920,8 +871,6 @@ mod tests {
             ));
             assert!(is_bridge_local("btw") && is_bridge_local("side"));
         }
-        // Bare command: still a side-chat request, with an empty question the
-        // caller turns into usage guidance.
         assert!(matches!(
             dispatch("/btw", "claude", &available),
             SlashDispatch::SideChat { query, .. } if query.is_empty()
@@ -1000,7 +949,6 @@ mod tests {
             SlashDispatch::Note { body } if body == "buy a domain for the side project"
         ));
         assert!(matches!(dispatch("/note", "codex", &available), SlashDispatch::Note { body } if body.is_empty()));
-        // Bridge-local: never forwarded to a provider and never switches harness.
         assert!(is_bridge_local("note"));
         assert!(list_commands(&available).iter().any(|command| command.name == "note" && command.harness == "bridge"));
         assert!(!crate::session_input::requires_idle_session(&SlashDispatch::Note { body: "x".into() }));

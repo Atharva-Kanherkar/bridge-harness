@@ -48,7 +48,6 @@ function ready(source: MessageEventSource | null, origin = "null") {
   });
 }
 
-/** The relay's side: the port the host handed over, and a way to call it. */
 function relayPort(post: ReturnType<typeof vi.spyOn>) {
   const [message, target, transfer] = post.mock.calls[0] as [Record<string, unknown>, string, MessagePort[]];
   const port = transfer[0]!;
@@ -207,7 +206,6 @@ describe("InteractiveBlock frame", () => {
 });
 
 describe("app blocks", () => {
-  /** A stand-in ext-apps bridge: records what reaches it and what it is told to do. */
   function fakeBridge() {
     const seen: unknown[] = [];
     const contexts: unknown[] = [];
@@ -250,7 +248,6 @@ describe("app blocks", () => {
     const callTool = vi.fn(async () => ({ content: [] }));
     const { iframe, post, store } = renderApp({ view: "<p>board</p>", input: {}, callTool });
     ready(iframe.contentWindow);
-    // The view's document goes only once its host listens.
     await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1));
     const relay = relayPort(post);
     expect(relay.message.html).toContain("<p>board</p>");
@@ -260,7 +257,6 @@ describe("app blocks", () => {
     expect(bridge.seen[0]).toMatchObject({ method: "tools/call" });
     expect(await relay.request(2, "storage.get", { scope: "shared", key: "items" })).toMatchObject({ result: { value: "3", rev: 1 } });
     expect(store.get).toHaveBeenCalledWith("shared", "items");
-    // The host's tool calls reach the block's caller.
     await bridge.instances[0]!.oncalltool!({ name: "list_issues", arguments: { team: "core" } });
     expect(callTool).toHaveBeenCalledWith("list_issues", { team: "core" });
   });

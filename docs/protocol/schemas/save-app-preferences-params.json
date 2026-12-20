@@ -5,17 +5,14 @@
   "definitions": {
     "AppPreferenceValues": {
       "additionalProperties": false,
-      "description": "Absent means never set: the app keeps its built-in default.",
       "properties": {
         "allowDeviceTools": {
-          "description": "Let chats see and control Android devices. Off unless the person turns it on, on this Mac only. Never changeable by a chat's `settings_change`: an agent must not give itself a phone.",
           "type": [
             "boolean",
             "null"
           ]
         },
         "allowOpencodeAppCourier": {
-          "description": "Let personal apps call servers connected only in OpenCode, through its gated courier. Off unless the person turns it on: OpenCode's code mode can make network requests Bridge cannot approve. Never changeable by a chat's `settings_change`.",
           "type": [
             "boolean",
             "null"
@@ -61,14 +58,12 @@
             {
               "type": "null"
             }
-          ],
-          "description": "Not changeable by a chat's `settings_change`: an agent must not be able to hide its own tool calls."
+          ]
         },
         "warmStart": {
           "additionalProperties": {
             "type": "boolean"
           },
-          "description": "The agents the person chose to start while a new chat's first message is typed, by harness id: true to start, false not to. An id that is missing has not been asked. Only for agents whose start leaves a trace (an ACP agent writes a conversation on `session/new`). A save merges its ids into the record. Stays on this Mac, and never changeable by a chat's `settings_change`.",
           "type": [
             "object",
             "null"
@@ -94,27 +89,15 @@
       "type": "string"
     },
     "ToolCallsInChat": {
-      "description": "How much of the agent's tool work a chat draws. Display only: what is stored and what the model reads never change.",
-      "oneOf": [
-        {
-          "enum": [
-            "showAll",
-            "hideSuccessful",
-            "hideAll"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The person's messages and each turn's final answer.",
-          "enum": [
-            "zen"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "showAll",
+        "hideSuccessful",
+        "hideAll",
+        "zen"
+      ],
+      "type": "string"
     }
   },
-  "description": "Merge: only the keys present change.",
   "properties": {
     "values": {
       "$ref": "#/definitions/AppPreferenceValues"

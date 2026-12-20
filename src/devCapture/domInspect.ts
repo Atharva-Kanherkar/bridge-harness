@@ -170,10 +170,6 @@ export function describeElement(element: Element): ElementContext {
   };
 }
 
-/**
- * Returns the deepest app DOM element at viewport coordinates `(x, y)`, skipping
- * any elements belonging to the Dev Capture overlay (`[data-dev-capture-ui]`).
- */
 export function elementUnderCapturePoint(clientX: number, clientY: number): Element | null {
   if (typeof document === "undefined" || typeof document.elementsFromPoint !== "function") return null;
   const elements = document.elementsFromPoint(clientX, clientY);

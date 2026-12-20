@@ -1,8 +1,3 @@
-//! Local interception for high-confidence credentials pasted into chat turns.
-//!
-//! This module deliberately produces only sanitized text and opaque metadata.
-//! It does not persist or resolve the matched credential values.
-
 use regex::Regex;
 use serde::Serialize;
 use std::{collections::HashMap, sync::LazyLock};
@@ -100,16 +95,10 @@ pub struct InterceptedTurn {
     pub captured: Vec<CapturedSecret>,
 }
 
-/// Replace credential-shaped values with opaque per-message references.
-///
-/// References are random rather than value-derived so metadata cannot be used
-/// to correlate or brute-force intercepted credentials.
 pub fn sanitize(text: &str) -> SanitizedTurn {
     intercept(text).sanitized
 }
 
-/// The kind of a credential typed on its own, such as a key saved in Settings:
-/// the detector that matches the whole value, if any.
 pub fn detect(value: &str) -> Option<&'static str> {
     let value = value.trim();
     let intercepted = intercept(value);
@@ -119,9 +108,6 @@ pub fn detect(value: &str) -> Option<&'static str> {
     }
 }
 
-/// Intercept a turn while retaining captured values solely for the in-process
-/// credential broker. Captures are deliberately neither serializable nor
-/// debug-printable and their buffers are zeroized on drop.
 pub fn intercept(text: &str) -> InterceptedTurn {
     let mut matches = Vec::new();
     for detector in DETECTORS.iter() {
@@ -145,7 +131,6 @@ pub fn intercept(text: &str) -> InterceptedTurn {
         };
     }
 
-    // Prefer the widest match when detectors overlap, then process left-to-right.
     matches.sort_by(|left, right| {
         left.start
             .cmp(&right.start)

@@ -1,7 +1,3 @@
-// The hourly "Needs attention" run (#1439) in the org store, against real
-// events and the local directory with a fake clock: what each rule reads from
-// SQL, and a finding's life from opened to resolved.
-
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
@@ -16,7 +12,6 @@ import { join, manage, type Org, type Person } from "./org-fixture";
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
-/** Noon UTC on a Wednesday to come: ahead of the real clock, so the store's own alarm never runs between steps. */
 const NOW = (() => {
   const day = new Date(Date.now() + DAY);
   const noon = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), 12);
@@ -47,7 +42,6 @@ const turn = (at: number | string, part: Partial<Event> = {}): Event => ({ kind:
 
 const cost = (at: string, dollars: number, part: Partial<Event> = {}) => turn(at, { cost: { estimated_microusd: dollars * USD }, ...part });
 
-/** A call to the Linear MCP server; its outcome unknown when not given. */
 const call = (at: number, success?: boolean): Event => ({
   kind: "tool.completed",
   at,
@@ -56,7 +50,6 @@ const call = (at: number, success?: boolean): Event => ({
   tool: { name: "search", kind: "mcp", mcp_server: "linear", ...(success === undefined ? {} : { success }) },
 });
 
-/** An organization at Activity with Ada and Bo, both managed and named. */
 async function team() {
   const org = await organization();
   const [ada, bo] = [await person("ada"), await person("bo")];
@@ -94,7 +87,6 @@ describe("what the rules read", () => {
   it("blocks on a sign-in until a turn writes something, whatever the failed turn's own usage says", async () => {
     const { org, ada } = await team();
     const at = NOW - 3 * HOUR;
-    // A failed turn still writes its usage, with nothing in it.
     await ingest(org, ada, failed(at - HOUR, "auth", "claude", "s_0"), failed(at, "auth"), turn(at + 20, { tokens: { uncached_input: 5, output: 0 } }), turn(at + 5000, { tokens: {} }), turn(at + HOUR, { harness: "codex" }));
     expect(await run(org, NOW)).toEqual({ opened: 1, alerts: 0 });
     expect(await all(org)).toEqual([
@@ -207,7 +199,6 @@ describe("what the rules read", () => {
       await join(org, who, org.ownerId);
       await manage(who, org.id);
     }
-    // Six days up to the Tuesday of last week; five full working days to this Wednesday.
     for (const who of [ada, bo, cy, dee]) {
       for (let back = 8; back < 14; back += 1) await ingest(org, who, turn(`${addDays(TODAY, -back)}T09:00:00.000Z`, { harness: "codex" }));
     }
@@ -218,7 +209,6 @@ describe("what the rules read", () => {
       expect.objectContaining({ detector: "harness_silent", scope_id: "codex", evidence: { people: 3, last_day: addDays(TODAY, -8), days: 5 } }),
       expect.objectContaining({ detector: "person_silent", person_id: ada.sub, severity: "low", evidence: { active_days: 6, last_day: addDays(TODAY, -8), days: 5 } }),
     ]);
-    // With one more gone, two people are left who used Codex: too few to say it stopped. Ada is back.
     await env.DB.prepare("UPDATE persons SET managed_org_id = NULL WHERE id = ?1").bind(dee.sub).run();
     await ingest(org, ada, turn(NOW + MINUTE));
     await run(org, NOW + HOUR);
@@ -237,7 +227,6 @@ describe("what the rules read", () => {
     await patchPolicy(org, { telemetry_level: 2 });
     await run(org, NOW);
     expect((await brief(org)).map(([rule]) => rule)).toEqual(["login_expired", "limit_days"]);
-    // Off again: what was found is over at the next run.
     await patchPolicy(org, { telemetry_level: 0 });
     await run(org, NOW + HOUR);
     expect((await brief(org)).map(([, , status]) => status)).toEqual(["resolved", "resolved"]);
@@ -268,7 +257,6 @@ describe("a finding's life", () => {
     await run(org, NOW);
     const states = async () => (await brief(org)).filter(([rule]) => rule !== "person_silent").map(([rule, , status, firing]) => [rule, status, firing]);
     expect(await states()).toEqual([["login_expired", "open", true], ["spend_jump", "open", true]]);
-    // Past three days the failure is out of reach, but nothing has worked: still broken.
     await run(org, NOW + 4 * DAY);
     expect(await states()).toEqual([["login_expired", "open", false], ["spend_jump", "open", false]]);
     await run(org, NOW + 7 * DAY + HOUR);
@@ -302,7 +290,6 @@ describe("a finding's life", () => {
     expect(await acknowledge(org, id, NOW)).toMatchObject({ changed: true, finding: { status: "acknowledged", acknowledged_by: org.admin.sub, acknowledged_at: iso(NOW) } });
     expect(await acknowledge(org, id, NOW + 1)).toMatchObject({ changed: false, finding: { acknowledged_at: iso(NOW) } });
     expect(await run(org, NOW + HOUR)).toEqual({ opened: 0, alerts: 0 });
-    // Works once, then fails again the same afternoon: still the one acknowledged.
     await ingest(org, ada, turn(NOW + 2 * HOUR), failed(NOW + 3 * HOUR, "auth"));
     await run(org, NOW + 2.5 * HOUR);
     await run(org, NOW + 4 * HOUR);
@@ -366,7 +353,6 @@ describe("alerts", () => {
   }
   const HOOK = "https://hooks.example.com/bridge/findings";
 
-  /** A webhook on the digest, and every request it got. */
   async function hooked(org: Org): Promise<Sent[]> {
     const made = await storeOf(org.id).updateInsightSettings(org.id, [{ kind: "webhook", url: HOOK }]);
     expect(made).toMatchObject({ settings: { channels: [{ kind: "webhook" }] } });
@@ -387,7 +373,6 @@ describe("alerts", () => {
     expect(sent).toEqual([]);
 
     await storeOf(org.id).updateFindingSettings(org.id, { alerts: ["login_expired"] }, NOW);
-    // Already open: turning alerts on sends nothing for it.
     expect(await run(org, NOW + HOUR)).toEqual({ opened: 0, alerts: 0 });
     await ingest(org, ada, failed(NOW + HOUR, "auth", "codex"));
     expect(await run(org, NOW + 2 * HOUR)).toEqual({ opened: 1, alerts: 1 });

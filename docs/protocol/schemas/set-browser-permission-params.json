@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "BrowserPermission": {
-      "description": "What the leased tab may be used for. The command rejects anything outside this set, so the contract names it.",
       "enum": [
         "read_only",
         "interact"

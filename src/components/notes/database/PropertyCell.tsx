@@ -1,15 +1,5 @@
-// One editor per property type, the same in the table, a row page's property
-// panel and (later) a board card. A cell shows its value through
-// `formatValue`; editing commits the stored shape, `null` to clear, and never
-// an unchanged value. Escape always cancels.
-//
-// In a table cell (`mode: "cell"`) the table owns clicks and keys and opens
-// the editor through `editing`; in a panel the cell is its own button.
-
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, Check, Plus } from "lucide-react";
-// clsx rather than cn: tailwind-merge does not know the text-ui and
-// text-caption sizes, and drops them beside a text color.
 import { clsx } from "clsx";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -22,11 +12,8 @@ import { Floating } from "./Floating";
 import { STATUS_GROUPS, formatValue, type Column } from "./formatValue";
 import { useResetOnChange } from "../../../useResetOnChange";
 
-/** What a cell needs from the database around it. */
 export interface CellHost {
-  /** Add an option to the property's stored list; resolves to the property as stored, or null if refused. */
   addOption: (property: NoteProperty, option: NoteOptionInput) => Promise<NoteProperty | null>;
-  /** Rows of a database matching `query`, for a relation. */
   searchRows: (databaseId: string, query: string) => Promise<{ id: string; title: string }[]>;
   rowTitle: (id: string) => string | null | undefined;
   workspaces: Workspace[];
@@ -41,9 +28,7 @@ export interface PropertyCellProps {
   value: unknown;
   host: CellHost;
   mode?: "cell" | "panel";
-  /** Controlled editing (the table); a panel cell keeps its own. */
   editing?: boolean;
-  /** Text typed to open the editor, which seeds it. */
   seed?: string;
   onEditingChange?: (editing: boolean, reason?: CloseReason) => void;
   onCommit: (value: unknown) => void;
@@ -70,8 +55,6 @@ export function PropertyCell({ column, value, host, mode = "panel", editing: con
   const cancel = () => setEditing(false, "escape");
   const type = column.type;
 
-  // A read-only column has no editor to open.
-  // `setEditing` is the table's, so closing a read-only editor waits for the commit.
   // oxlint-disable-next-line react/set-state-in-effect -- the editing state belongs to the parent table
   useEffect(() => { if (editing && READ_ONLY.has(type)) setEditing(false, "escape"); }); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -97,7 +80,6 @@ export function PropertyCell({ column, value, host, mode = "panel", editing: con
   const openable = type === "url" && typeof value === "string" && OPENABLE.test(value.trim());
   return <div ref={anchor} className={clsx("relative min-w-0", mode === "cell" ? "h-full" : "flex items-center gap-1")}>
     {mode === "panel" ? panelButton(text || type === "checkbox" ? display : "Empty") : display}
-    {/* Beside the panel's own button, never inside it. */}
     {mode === "panel" && openable && <OpenLink url={value} />}
     {editing && !INLINE.has(type) && type !== "checkbox" && !READ_ONLY.has(type) && <Floating anchor={anchor} label={`${column.name} editor`} onClose={cancel}>
       {type === "select" || type === "status" || type === "multiSelect"
@@ -118,7 +100,6 @@ export function PropertyCell({ column, value, host, mode = "panel", editing: con
   </div>;
 }
 
-/** The value as a cell or panel reads it. */
 function Display({ column, value, text, host, mode }: { column: PropertyCellProps["column"]; value: unknown; text: string; host: CellHost; mode: "cell" | "panel" }) {
   const box = mode === "cell" ? "flex h-full min-w-0 items-center px-2 text-ui" : "flex min-w-0 flex-wrap items-center gap-1 py-1 [overflow-wrap:anywhere]";
   switch (column.type) {
@@ -145,7 +126,6 @@ function Display({ column, value, text, host, mode }: { column: PropertyCellProp
   }
 }
 
-/** Opens a cell's link the way Bridge opens any outside link. */
 function OpenLink({ url }: { url: string }) {
   return <Button
     variant="ghost"
@@ -253,7 +233,6 @@ function OptionPicker({ property, value, seed, host, onPick, onCancel }: { prope
     const name = query.trim();
     if (!name || exact || creating) return;
     setCreating(true);
-    // Added to the list as stored, never this picker's copy of it.
     const stored = await host.addOption(property, { name, ...(property.type === "status" ? { group: "todo" } : {}) });
     setCreating(false);
     const made = stored?.options?.find(option => fold(option.name) === fold(name));
@@ -281,7 +260,6 @@ function OptionPicker({ property, value, seed, host, onPick, onCancel }: { prope
   </div>;
 }
 
-/** `YYYY-MM-DDTHH:mm` for a `datetime-local` input, in the device's zone. */
 function localInput(raw: string): string {
   if (!raw.includes("T")) return `${raw}T09:00`;
   const date = new Date(raw);
@@ -290,7 +268,6 @@ function localInput(raw: string): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-/** A `datetime-local` value as RFC 3339 with the device's offset. */
 export function withOffset(local: string): string | null {
   const date = new Date(local);
   if (!local || Number.isNaN(date.getTime())) return null;
@@ -316,7 +293,6 @@ function DateEditor({ name, value, onCommit, onCancel }: { name: string; value: 
   const read = (raw: string) => raw ? (withTime ? withOffset(raw) : raw) : null;
   const startValue = read(start);
   const endValue = hasEnd ? read(end) : null;
-  // Both days or both instants, since the time toggle switches both inputs.
   const backwards = !!startValue && !!endValue && (withTime ? Date.parse(endValue) < Date.parse(startValue) : endValue < startValue);
   const ready = !!startValue && !backwards;
   const save = () => { if (ready) onCommit(endValue ? { start: startValue, end: endValue } : { start: startValue }); };
@@ -342,8 +318,6 @@ function RelationPicker({ property, value, host, onPick, onCancel }: { property:
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<{ id: string; title: string }[]>([]);
   const [chosen, setChosen] = useState<string[]>(Array.isArray(value) ? value.map(String) : []);
-  // Every title a search has shown, so a chosen page keeps its name after it
-  // drops out of the results.
   const [titles, setTitles] = useState<ReadonlyMap<string, string>>(() => new Map());
   const ticket = useRef(0);
   useEffect(() => {

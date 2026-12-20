@@ -1,5 +1,3 @@
-// Adapter for the existing in-app presentation. Quota authority and semantics
-// come from the versioned backend snapshot; this contains no provider logic.
 import type { UsageOverviewSnapshot } from "./protocol/generated/protocol";
 import type { UsageSnapshot } from "./usage";
 

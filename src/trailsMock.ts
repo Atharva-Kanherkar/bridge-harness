@@ -1,10 +1,3 @@
-/**
- * Trails in mock mode: a few demo trails over the demo chats, and the same
- * membership rules the core enforces (one trail per record, a removal is
- * remembered), so `bun run dev` and component tests exercise the real flows.
- * The core derives timelines from real records; here they are written out.
- */
-
 import type {
   AddTrailMemberResult, CarryTrailBriefResult, CreateTrailResult, ListTrailCandidatesResult, ListTrailsResult,
   PreviewTrailBriefResult, ReadTrailResult, RemoveTrailMemberResult, TrailBriefItem, TrailCandidate, TrailDetail,
@@ -38,11 +31,9 @@ function summary(id: string, title: string, fields: Partial<TrailSummary>): Trai
   };
 }
 
-/** The demo trails' project repository, for `#n` in mock mode. */
 const MOCK_REPOSITORY = "github.com/acme/bridge";
 const ISSUE_FORMS = "Paste the issue's link, or owner/repo#number";
 
-/** The core's `parse_reference`, for mock mode: a link, `owner/repo#n`, or `#n` with a project. */
 export function mockIssueUrl(raw: string, hasProject: boolean): string {
   const text = raw.trim();
   const url = /^(?:https?:\/\/)?([^/\s]+\.[^/\s]+)\/([^/\s]+)\/([^/\s#?]+)\/issues\/(\d+)\/?(?:[?#].*)?$/i.exec(text);
@@ -138,7 +129,6 @@ function store(): MockTrail[] {
   return trails;
 }
 
-/** Back to the seeded demo, for tests. */
 export function resetMockTrails(): void {
   trails = null;
   dismissed.clear();
@@ -206,7 +196,6 @@ export function mockUpdateTrail(trailId: string, title?: string | null, archived
 
 const key = (trailId: string, ref: TrailMemberRef) => `${trailId}|${ref.kind}|${ref.ref}`;
 
-/** Records mock mode can put on a trail by hand, besides notes (read from the notes mock). */
 const CANDIDATES: Record<Exclude<TrailMemberKind, "issue" | "note">, Omit<TrailCandidate, "onTrailId" | "onTrailTitle">[]> = {
   session: [
     { member: { kind: "session", ref: "session-1" }, title: "Orchestrator", harness: "codex", at: iso(10, 11, 34) },
@@ -240,7 +229,6 @@ function catalog(kind: TrailMemberKind, query: string): Omit<TrailCandidate, "on
   return CANDIDATES[kind].filter(item => item.title.toLowerCase().includes(lower));
 }
 
-/** The core's `list_trail_candidates`: newest first, never one on this trail, naming the trail one sits on. */
 export function mockListTrailCandidates(trailId: string, kind: TrailMemberKind, query?: string | null): ListTrailCandidatesResult {
   find(trailId);
   const candidates = catalog(kind, query?.trim() ?? "")
@@ -265,7 +253,6 @@ export function mockAddTrailMember(trailId: string, given: TrailMemberRef): AddT
     trail.detail.members.push(added);
     if (ref.kind === "issue") {
       const number = ref.ref.split("/").pop();
-      // The core orders the timeline by time; so does the mock.
       trail.detail.events.push(row(added, { kind: "issue", at: added.addedAt, title: `#${number} Issue read in mock mode`, detail: "open", url: ref.ref, tone: "plain" }));
       trail.detail.events.sort((left, right) => Date.parse(left.at) - Date.parse(right.at));
       if (trail.detail.summary.stage === 0) trail.detail.summary = { ...trail.detail.summary, stage: 1 };
@@ -292,7 +279,6 @@ export function mockRemoveTrailMember(trailId: string, ref: TrailMemberRef): Rem
   return { trail: trail.detail.summary };
 }
 
-/** A new chat on the default 128k window carries at most this many tokens. */
 export const MOCK_BRIEF_BUDGET = 14_400;
 
 export function mockPreviewTrailBrief(trailId: string): PreviewTrailBriefResult {
@@ -328,7 +314,6 @@ export function onMockTrailsChanged(handler: (payload: TrailsChangedPayload) => 
   return () => listeners.delete(handler);
 }
 
-/** Simulate the core's automatic sweep announcing an addition (demo toast). */
 export function mockAnnounceTrailAddition(): void {
   const trail = store()[0];
   emit({ trailId: trail.detail.summary.id, added: [{ trailId: trail.detail.summary.id, trailTitle: trail.detail.summary.title, member: { kind: "pullRequest", ref: "https://github.com/acme/bridge/pull/1012" }, label: "PR #1012 feat(sidebar): archive a chat from its row" }] });

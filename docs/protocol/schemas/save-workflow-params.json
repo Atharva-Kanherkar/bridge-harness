@@ -9,7 +9,6 @@
       "type": "string"
     },
     "OrgInsightScope": {
-      "description": "Whose usage an org insight reads (#1437): the organization, a team and every team inside it, or one person. A person scope without an id is the caller.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -70,7 +69,6 @@
     },
     "WorkBriefLimits": {
       "additionalProperties": false,
-      "description": "Hard bounds on a briefing run. Reaching one terminates the run; a preflight estimate over one refuses it.",
       "properties": {
         "costCeilingMicrousd": {
           "format": "int64",
@@ -108,7 +106,6 @@
     },
     "WorkflowBatch": {
       "additionalProperties": false,
-      "description": "Run collected events at each slot of a schedule.",
       "properties": {
         "cron": {
           "type": "string"
@@ -125,11 +122,9 @@
     },
     "WorkflowDefinition": {
       "additionalProperties": false,
-      "description": "Everything a person edits. Stored whole on every revision.",
       "properties": {
         "alwaysAllow": {
           "default": [],
-          "description": "Exact `mcp__<server>__<tool>` identities that never ask.",
           "items": {
             "type": "string"
           },
@@ -167,7 +162,6 @@
         },
         "projectId": {
           "default": null,
-          "description": "`None` runs the workflow in a private folder Bridge manages.",
           "type": [
             "string",
             "null"
@@ -193,102 +187,33 @@
       "type": "object"
     },
     "WorkflowEventKind": {
-      "description": "The events a workflow can start on.",
-      "oneOf": [
-        {
-          "description": "Someone @-mentioned the account owner in Slack.",
-          "enum": [
-            "slack_mention"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A Slack direct message to the account owner.",
-          "enum": [
-            "slack_direct_message"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A reply in a Slack thread the account owner is part of.",
-          "enum": [
-            "slack_thread_reply"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A pull request was opened in `repo`.",
-          "enum": [
-            "github_pull_request_opened"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "An issue was opened in `repo`.",
-          "enum": [
-            "github_issue_opened"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The person's review was requested on a pull request (in `repo`, if set).",
-          "enum": [
-            "github_review_requested"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A new email arrived in the Gmail inbox (`from` filters the sender).",
-          "enum": [
-            "gmail_message_received"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A Linear issue was assigned to the person (`channel` filters the team).",
-          "enum": [
-            "linear_issue_assigned"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A page was added to a Notion database (`channel` names the database and is required; `from` filters who created the page).",
-          "enum": [
-            "notion_page_created"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "slack_mention",
+        "slack_direct_message",
+        "slack_thread_reply",
+        "github_pull_request_opened",
+        "github_issue_opened",
+        "github_review_requested",
+        "gmail_message_received",
+        "linear_issue_assigned",
+        "notion_page_created"
+      ],
+      "type": "string"
     },
     "WorkflowFiles": {
-      "description": "Which built-in file, shell and web tools a run gets.",
-      "oneOf": [
-        {
-          "description": "None: built-in tool families are denied, as in a briefing run.",
-          "enum": [
-            "none"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A fresh task worktree of the workflow's project, under the Isolated write mode. Needs a project.",
-          "enum": [
-            "worktree"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "none",
+        "worktree"
+      ],
+      "type": "string"
     },
     "WorkflowGrant": {
       "additionalProperties": false,
-      "description": "One connector server a workflow may use.",
       "properties": {
         "read": {
-          "description": "Read-verb tools on this server run without asking.",
           "type": "boolean"
         },
         "server": {
-          "description": "The server's id in the harness's own configuration.",
           "type": "string"
         },
         "write": {
@@ -307,7 +232,6 @@
       "properties": {
         "onSuccess": {
           "default": false,
-          "description": "Failures and approval requests always notify; successes only when set.",
           "type": "boolean"
         }
       },
@@ -315,7 +239,6 @@
     },
     "WorkflowStep": {
       "additionalProperties": false,
-      "description": "One step of a workflow. Steps run in order, each in its own session.",
       "properties": {
         "action": {
           "anyOf": [
@@ -325,8 +248,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "What this step does instead of an agent turn. A step with an action has empty `instructions` and runs on its harness without tools."
+          ]
         },
         "effort": {
           "type": [
@@ -342,8 +264,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "Whether this step works in the run's worktree. Unset means the workflow's own `files`."
+          ]
         },
         "harness": {
           "$ref": "#/definitions/HarnessId"
@@ -355,7 +276,6 @@
           "type": "string"
         },
         "servers": {
-          "description": "The workflow's granted servers this step may use. Unset means every grant, as in a single-step workflow.",
           "items": {
             "type": "string"
           },
@@ -373,11 +293,9 @@
       "type": "object"
     },
     "WorkflowStepAction": {
-      "description": "A step Bridge runs itself rather than as an agent turn.",
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "Write an organization insight, as `usage/run_org_insight` does, for the step's harness and model.",
           "properties": {
             "kind": {
               "enum": [
@@ -402,11 +320,9 @@
       ]
     },
     "WorkflowTrigger": {
-      "description": "What starts a workflow.",
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "Only Run now.",
           "properties": {
             "kind": {
               "enum": [
@@ -422,7 +338,6 @@
         },
         {
           "additionalProperties": false,
-          "description": "A 5-field cron expression read in an IANA timezone.",
           "properties": {
             "cron": {
               "type": "string"
@@ -446,7 +361,6 @@
         },
         {
           "additionalProperties": false,
-          "description": "Something happened in an app. Slack events come from the connector Inbox's ledger; GitHub events from `gh`. Neither costs a model turn.",
           "properties": {
             "batch": {
               "anyOf": [
@@ -456,11 +370,9 @@
                 {
                   "type": "null"
                 }
-              ],
-              "description": "Collect events and run once at each slot of this schedule, instead of once per event."
+              ]
             },
             "channel": {
-              "description": "Slack only: the channel's label must contain this, any case.",
               "type": [
                 "string",
                 "null"
@@ -470,7 +382,6 @@
               "$ref": "#/definitions/WorkflowEventKind"
             },
             "from": {
-              "description": "Slack only: the author's name must contain this, any case.",
               "type": [
                 "string",
                 "null"
@@ -483,7 +394,6 @@
               "type": "string"
             },
             "repo": {
-              "description": "`owner/name`. Needed by the GitHub pull-request and issue events, optional for review requests.",
               "type": [
                 "string",
                 "null"
@@ -499,23 +409,11 @@
       ]
     },
     "WorkflowWriteAccess": {
-      "description": "Whether a granted server may be written to, and how.",
-      "oneOf": [
-        {
-          "description": "No write tool on this server is reachable.",
-          "enum": [
-            "never"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Every write asks a person first, unless its exact identity is in `alwaysAllow`.",
-          "enum": [
-            "ask"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "never",
+        "ask"
+      ],
+      "type": "string"
     }
   },
   "properties": {
@@ -524,7 +422,6 @@
     },
     "workflowId": {
       "default": null,
-      "description": "Absent creates a workflow; present adds a revision to it.",
       "type": [
         "string",
         "null"

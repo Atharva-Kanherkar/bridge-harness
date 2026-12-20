@@ -1,13 +1,3 @@
-//! Durable storage for artifacts a read-only worker was authorized to produce.
-//!
-//! A read-only worker runs inside a transient sandbox whose output directory is
-//! deleted once the worker finishes. That is right for the projected runtime
-//! configuration it also holds, but wrong for the report or JSON artifact the
-//! delegation contract asked the worker to create: the parent was told a path
-//! that no longer existed by the time it read the result. This module copies the
-//! declared artifacts into the session's durable store first and returns stable
-//! references the parent can open after delivery and after a reload.
-
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -15,19 +5,13 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-/// Per-file ceiling. A worker artifact is a report or small data file, not a
-/// build output; anything larger is left in the transient tree rather than
-/// filling the data directory.
 pub const MAX_ARTIFACT_BYTES: u64 = 8 * 1024 * 1024;
-/// Per-session ceiling on how many declared files are persisted.
 pub const MAX_ARTIFACTS: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistedArtifact {
-    /// The path inside the worker's assigned output directory.
     pub relative_path: String,
-    /// The durable absolute path the parent can open directly.
     pub path: String,
     pub bytes: u64,
     pub sha256: String,
@@ -37,7 +21,6 @@ fn store_root(data_dir: &Path) -> PathBuf {
     data_dir.join("worker-artifacts")
 }
 
-/// A session id is a uuid, but never trust one to shape a path.
 fn safe_session_directory(session_id: &str) -> String {
     let cleaned = session_id
         .chars()
@@ -50,9 +33,6 @@ fn safe_session_directory(session_id: &str) -> String {
     }
 }
 
-/// A declared output path, as a relative path that cannot traverse. `..`, a
-/// root, and a prefix are all refused: the sandbox contract already rejects
-/// them, and this is the second, independent check before a durable write.
 fn safe_relative(declared: &str) -> Option<PathBuf> {
     let path = Path::new(declared.trim());
     if declared.trim().is_empty() || path.is_absolute() {
@@ -79,13 +59,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// Copy every declared artifact that exists as a regular file under
-/// `output_dir` into `<data_dir>/worker-artifacts/<session>/`.
-///
-/// Symlinks are refused rather than followed: a link planted in the output tree
-/// must not pull an arbitrary host file into the durable store. A missing
-/// artifact is simply absent from the result, so the parent is never handed a
-/// reference that was never written.
 pub fn persist(
     output_dir: &Path,
     declared: &[String],
@@ -153,7 +126,6 @@ mod tests {
         let persisted = persist(sandbox.path(), &declared("proof.json"), "worker-1", data.path());
         assert_eq!(persisted.len(), 1);
         let artifact = &persisted[0];
-        // The transient tree can disappear; the returned reference still reads.
         std::fs::remove_dir_all(sandbox.path()).unwrap();
         assert_eq!(
             std::fs::read_to_string(&artifact.path).unwrap(),

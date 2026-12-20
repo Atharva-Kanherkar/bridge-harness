@@ -5,7 +5,6 @@
   "properties": {
     "refresh": {
       "default": false,
-      "description": "Re-read member pull requests from GitHub before deriving.",
       "type": "boolean"
     },
     "trailId": {

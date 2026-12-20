@@ -1,11 +1,3 @@
-//! Tauri-free runtime for Bridge.
-//!
-//! Everything the desktop shell does that is not IPC wiring lives here: the
-//! SQLite stores, harness adapters, PTY session runtimes, delegation policy,
-//! worktree coordination, and supervision. The [`BridgeCore`] runtime owns
-//! that state; hosts (the Tauri shell today, a headless daemon later) wrap it
-//! in their own transport.
-
 pub mod account_secrets;
 pub(crate) mod account_usage;
 pub mod api_keys;
@@ -52,20 +44,12 @@ pub mod briefing_conformance;
 pub mod briefing_policy;
 pub mod build_cache;
 pub mod browser_bridge;
-/// Throwaway browser clones on a RAM disk. macOS only: it needs `hdiutil` and
-/// `diskutil`, and the attached-tab bridge above stays the cross-platform path.
 #[cfg(target_os = "macos")]
 pub mod browser_clone;
-/// Two-layer containment for a browser clone: a request checker on the CDP
-/// Fetch domain and a local egress proxy. Shares an allow list with the clone.
 #[cfg(target_os = "macos")]
 pub mod browser_clone_guard;
-/// macOS-only, one-domain cookie import from the user's Chrome or Brave
-/// profile, decrypting via the system Keychain. Never reads the password store.
 #[cfg(target_os = "macos")]
 pub mod browser_clone_signin;
-/// The narrow, capability-bound command surface an agent uses to drive one
-/// guarded clone. No cookie, storage, or eval kind exists on it.
 #[cfg(target_os = "macos")]
 pub mod clone_browser_tool;
 #[cfg(all(test, target_os = "macos"))]
@@ -78,8 +62,6 @@ mod perf_bench;
 mod settings_tools_eval;
 #[cfg(test)]
 pub(crate) mod test_exec;
-/// Composes the clone process, guard, sign-in, and agent tool into the
-/// actual flow: approve, spawn, sign in, arm, drive, and destroy.
 #[cfg(target_os = "macos")]
 pub mod clone_orchestrator;
 pub mod builtin_compatibility;
@@ -164,7 +146,6 @@ pub mod agent_updates;
 pub mod managed_payload;
 pub mod managed_runtime;
 pub mod marketplace;
-/// HTML visual replies: `html_preview` and `html_render` on the `bridge` server.
 pub mod html_render;
 pub mod mcp_apps;
 pub mod notes;
@@ -221,7 +202,6 @@ pub mod prompt_studio;
 pub mod prompt_mutation_policy;
 pub mod prompt_mutations;
 pub mod prompts;
-/// Test-only: asserts core DTOs and their bridge-protocol mirrors agree.
 #[cfg(test)]
 mod protocol_mirror;
 pub mod restoration;
@@ -344,10 +324,6 @@ pub enum BridgeError {
     Git(String),
     #[error("Database: {0}")]
     Db(#[from] rusqlite::Error),
-    /// Opening or migrating `bridge.db` failed because the file is not a
-    /// database or is malformed. Same message and wire code as `Db`; hosts
-    /// match on it to offer recovery instead of a bare failure. See
-    /// `database_recovery`.
     #[error("Database: {0}")]
     DatabaseDamaged(rusqlite::Error),
     #[error("I/O: {0}")]
@@ -358,18 +334,12 @@ pub enum BridgeError {
     Pty(String),
     #[error("Credential policy: {0}")]
     CredentialPolicy(String),
-    /// A chat's worktree is gone and could not be restored from the branch it
-    /// was cut on. Nothing was created in its place.
     #[error("{0}")]
     WorktreeMissing(WorktreeMissing),
-    /// An agent's write on a shared page named no revision, or one the page
-    /// moved past where the write lands (artifacts A6). Nothing was written.
     #[error("{0}")]
     NoteRevision(Box<crate::notes::revision::RevisionConflict>),
 }
 
-/// The detail of [`BridgeError::WorktreeMissing`]: the path the chat runs in
-/// and the branch Bridge recorded for it, when it recorded one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeMissing {
     pub path: String,
@@ -402,8 +372,6 @@ impl Serialize for BridgeError {
 }
 
 impl From<&BridgeError> for bridge_protocol::ErrorCode {
-    /// Exhaustive on purpose — adding a `BridgeError` variant must fail to
-    /// compile here until the protocol contract assigns it a stable code.
     fn from(error: &BridgeError) -> Self {
         match error {
             BridgeError::Invalid(_) | BridgeError::SessionLifecycleBusy(_) => bridge_protocol::ErrorCode::Invalid,
@@ -422,11 +390,6 @@ impl From<&BridgeError> for bridge_protocol::ErrorCode {
         }
     }
 }
-
-// The `HarnessId` ↔ `model::Harness` conversions live beside `Harness` in
-// `model.rs`, because the wire id is now an open validated newtype rather than
-// an enum mirrored variant for variant. See `model::Harness` for why core
-// stays closed over the built-ins while the wire does not.
 
 #[cfg(test)]
 mod tests {

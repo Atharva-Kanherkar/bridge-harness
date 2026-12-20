@@ -1,13 +1,5 @@
-// Paired Macs in the Keychain.
-//
-// The Keychain cannot list its items, so an index entry holds the host ids.
-// Every write goes through one queue, so two saves in a row never race on
-// the index. An entry that no longer parses is skipped and reported, never
-// fatal: one bad item must not hide the other Macs.
-
 import { parseCredential, type HostCredential } from './credential'
 
-/** The secure store's surface, so tests can pass a fake. */
 export type SecureStorage = {
   getItem: (key: string) => Promise<string | null>
   setItem: (key: string, value: string) => Promise<void>
@@ -46,7 +38,6 @@ export class CredentialStore {
     return this.read(hostId)
   }
 
-  /** Add or replace a Mac. The entry is written before the index names it. */
   save(credential: HostCredential): Promise<void> {
     return this.enqueue(async () => {
       await this.storage.setItem(credentialKey(credential.hostId), JSON.stringify(credential))
@@ -57,12 +48,6 @@ export class CredentialStore {
     })
   }
 
-  /**
-   * Forget a Mac. The entry goes first: if that fails nothing has changed and
-   * the caller hears it, and a key never outlives the index that lists it.
-   * Once the entry is gone the Mac is forgotten; an index write that fails
-   * after that leaves only an id `list` skips, never a Mac that comes back.
-   */
   remove(hostId: string): Promise<void> {
     return this.enqueue(async () => {
       await this.storage.deleteItem(credentialKey(hostId))
@@ -72,12 +57,10 @@ export class CredentialStore {
           await this.writeIndex(ids.filter((id) => id !== hostId))
         }
       } catch {
-        // Tidied on a later remove; the entry it names is already gone.
       }
     })
   }
 
-  /** Remember the endpoint that worked, for the next dial. */
   setLastGoodEndpoint(hostId: string, endpoint: string): Promise<void> {
     return this.enqueue(async () => {
       const credential = await this.read(hostId)

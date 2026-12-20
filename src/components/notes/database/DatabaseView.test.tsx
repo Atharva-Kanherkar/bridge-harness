@@ -79,8 +79,6 @@ describe("DatabaseView", () => {
     expect(ratingCell(0).textContent).toBe("3");
     expect(onError).toHaveBeenCalledWith("Rating is a finite number.");
 
-    // An accepted write stays through the re-query.
-    // The cell is still selected, so one click opens its editor.
     act(() => { ratingCell(0).click(); });
     const again = document.querySelector("input[aria-label=Rating]") as HTMLInputElement;
     act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(again, "4"); again.dispatchEvent(new Event("input", { bubbles: true })); });
@@ -94,13 +92,11 @@ describe("DatabaseView", () => {
     mockCreatePage({ title: "First", parentId: id });
     await mount({ databaseId: id });
     expect(titles()).toEqual(["First"]);
-    // An agent adds a row: the table re-reads.
     mockCreatePage({ title: "Second", parentId: id });
     await settle();
     expect(titles()).toHaveLength(2);
     expect(titles()).toContain("Second");
 
-    // Two reads in flight: the first answers last and is dropped.
     const real = bridgeApi.queryDatabase.bind(bridgeApi);
     let releaseOld!: () => void;
     const stale: DatabaseQueryResult = { rows: [], total: 0 };
@@ -153,7 +149,6 @@ describe("DatabaseView", () => {
     const query = vi.spyOn(bridgeApi, "queryDatabase");
     const filter = { and: [{ property: rating.id, op: "gte", value: 2 }, { or: [{ property: genre.id, op: "is", value: tech.id }, { property: rating.id, op: "gte", value: 5 }] }] };
     const view = mockReadPage(made.note.id).database!.views[0];
-    // The override, built in the toolbar's own controls.
     const click = (element: Element) => act(() => (element as HTMLElement).click());
     const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(candidate => candidate.textContent?.trim() === name || candidate.getAttribute("aria-label") === name)!;
     const choose = (label: string, value: string) => chooseOption(document.querySelector<HTMLElement>(`[role="combobox"][aria-label="${label}"]`)!, value);
@@ -183,7 +178,6 @@ describe("DatabaseView", () => {
     expect(last).toMatchObject({ filter, sorts: [{ property: genre.id, direction: "asc" }, { property: rating.id, direction: "desc" }], groupBy: { property: genre.id } });
     expect(last.viewId).toBeUndefined();
     expect(titles()).toEqual(["A", "C", "B"]);
-    // Saved for everyone, it is the view itself.
     await act(async () => { button("Save for everyone").click(); });
     await settle();
     const saved = mockReadPage(made.note.id).database!.views.find(candidate => candidate.id === view.id)!;
@@ -211,7 +205,6 @@ describe("DatabaseView", () => {
     await mount({ databaseId: made.note.id });
     act(() => (document.querySelector("[role=columnheader][aria-label='Genre'] button") as HTMLElement).click());
     act(() => [...document.querySelectorAll<HTMLButtonElement>("[role=menuitem]")].find(item => item.textContent === "Edit options")!.click());
-    // Another writer adds Tech and uses it while the editor is open.
     const stored = mockUpdateSchema({ id: made.note.id, changes: [{ op: "setOptions", propertyId: genre.id, options: [{ id: genre.options![0].id, name: "Fiction" }, { name: "Tech" }] }] });
     const tech = stored.properties[0].options!.find(option => option.name === "Tech")!.id;
     mockUpdateNote({ id: other.id, values: { [genre.id]: tech } });
@@ -235,7 +228,6 @@ describe("DatabaseView", () => {
     act(() => { grid.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
     const box = () => document.querySelector("input[aria-label=Rating]") as HTMLInputElement | null;
     act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box()!, "9"); box()!.dispatchEvent(new Event("input", { bubbles: true })); });
-    // A refresh whose later pages are slow.
     const real = bridgeApi.queryDatabase.bind(bridgeApi);
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
@@ -257,8 +249,6 @@ describe("DatabaseView", () => {
     mockUpdateNote({ id: row.id, values: { [rating]: 4 } });
     await mount({ databaseId: id });
     expect(ratingCell(0).textContent).toBe("4");
-    // The retype writes the database, then each converted row: one burst
-    // whose last event names a row.
     mockUpdateSchema({ id, changes: [{ op: "retype", propertyId: rating, type: "text" }] });
     await settle();
     expect(mockReadPage(row.id).values).toEqual({ [rating]: "4" });
@@ -282,7 +272,6 @@ describe("DatabaseView", () => {
       act(() => [...document.querySelectorAll<HTMLButtonElement>("[role=menuitem]")].find(item => item.textContent === "Hide")!.click());
     };
     hide("Rating");
-    // Hidden at once, before the save answers; the next edit builds on it.
     expect(document.querySelector("[role=columnheader][aria-label='Rating']")).toBeNull();
     hide("Genre");
     expect(document.querySelector("[role=columnheader][aria-label='Genre']")).toBeNull();
@@ -324,11 +313,9 @@ describe("DatabaseView", () => {
     expect(button("Save for everyone")).toBeDefined();
     expect(button("Sort, 1")).toBeDefined();
     expect(mockReadPage(id).database!.views[0].sorts ?? []).toEqual([]);
-    // And the retry saves it.
     await act(async () => { button("Save for everyone")!.click(); });
     await settle();
     expect(mockReadPage(id).database!.views[0].sorts).toEqual([{ property: rating, direction: "asc" }]);
     expect(button("Save for everyone")).toBeUndefined();
   });
 });
-

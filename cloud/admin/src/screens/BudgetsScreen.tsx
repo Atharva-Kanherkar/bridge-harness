@@ -13,13 +13,6 @@ import { personHref, Section, teamHref } from "../rollups";
 import { AppLink, ConfirmDialog, Heading, Notice } from "../ui";
 import { formatCost } from "../usage";
 
-/**
- * Budgets (#1434): a monthly limit on billed spend (API keys plus seats) for
- * the organization, a team or a person, with alerts at thresholds. Org owners
- * and admins set any; a team admin sets them for people in their teams.
- * API-equivalent value never counts toward a budget.
- */
-
 const CELL = "px-3 py-2 align-top text-right tabular-nums whitespace-nowrap";
 const HEAD = "px-3 py-1.5 align-bottom font-normal whitespace-nowrap";
 const KIND_LABEL: Record<BudgetTarget, string> = { org: "Organization", team: "Team", person: "Person" };
@@ -28,7 +21,6 @@ const monthName = (month: string) => `${MONTHS[Number(month.slice(5, 7)) - 1] ??
 const daysIn = (month: string) => new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).getUTCDate();
 const MAX_DOLLARS = 10_000_000;
 
-/** "50" or "1,250.50" as microdollars, or null. */
 export function budgetDollars(text: string): number | null {
   const match = /^(\d{1,8})(?:\.(\d{1,2}))?$/.exec(text.trim().replace(/^\$\s*/, "").replaceAll(",", ""));
   if (!match) return null;
@@ -36,7 +28,6 @@ export function budgetDollars(text: string): number | null {
   return micro > 0 && micro <= MAX_DOLLARS * 1_000_000 ? micro : null;
 }
 
-/** "50, 80, 100" as sorted whole percentages, or null. */
 export function thresholdList(text: string): number[] | null {
   const parts = text.split(",").map((part) => part.trim().replace(/%$/, ""));
   if (parts.length < 1 || parts.length > 5 || parts.some((part) => !/^\d{1,3}$/.test(part))) return null;
@@ -50,7 +41,6 @@ const microText = (micro: number) => {
   return cents % 100 === 0 ? String(cents / 100) : (cents / 100).toFixed(2);
 };
 
-/** What a field path in a 400's detail is called on the form. */
 const FIELD_NAMES: [RegExp, string][] = [
   [/^body\.target/, "Who it is for"],
   [/^body\.month_microusd/, "Monthly budget"],
@@ -82,7 +72,6 @@ function UsedBar({ percent }: { percent: number }) {
   );
 }
 
-/** Cumulative billed spend this month, the forecast to month end, and the budget. */
 export function BudgetChart({ budget }: { budget: BudgetStatus }) {
   const dim = daysIn(budget.month);
   const width = 720;
@@ -139,7 +128,6 @@ function Field({ id, label, hint, children }: { id?: string; label: string; hint
 
 type Draft = { key: string; channel: BudgetChannelInput; text: string };
 
-/** Create a budget, or change one's amount, thresholds and alert channels. */
 function BudgetDialog({
   api,
   orgId,
@@ -307,7 +295,6 @@ function BudgetDialog({
               </ul>
               <div className="flex items-end gap-2">
                 <div className="min-w-0 flex-1">
-                  {/* The first person left is picked, so no placeholder shows: muted text fails contrast on a dark dialog. */}
                   <Field label="Email someone">
                     <SelectField
                       label="Email someone"
@@ -372,7 +359,6 @@ function BudgetDialog({
   );
 }
 
-/** Each new webhook's signing secret, shown this once. */
 export function SecretsDialog({ secrets, onClose }: { secrets: { label: string; secret: string }[]; onClose: () => void }) {
   const [copied, setCopied] = useState<string | null>(null);
   return (
@@ -585,7 +571,6 @@ export function BudgetsScreen({ api, org }: ScreenProps) {
                             <ul aria-label="Thresholds" className="flex flex-wrap gap-1">
                               {budget.thresholds.map((threshold) => {
                                 const fired = budget.fired.includes(threshold);
-                                // "Sent" only once a channel took it: with no channel, or a failing one, it was only reached.
                                 const word = budget.sent.includes(threshold) ? " sent" : fired ? " reached" : "";
                                 return (
                                   <li key={threshold}>

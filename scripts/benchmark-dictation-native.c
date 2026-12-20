@@ -1,5 +1,3 @@
-// Development-only sherpa-onnx C ABI spike; never opens a microphone or socket.
-// Build/run instructions and pinned artifacts: docs/plans/voice-engine-evaluation.md.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,8 +51,6 @@ static int run_take(const SherpaOnnxOnlineRecognizer *recognizer,
   const SherpaOnnxOnlineStream *stream = SherpaOnnxCreateOnlineStream(recognizer);
   if (!stream) return 0;
   double first_partial_input_ms = -1, max_chunk_ms = 0;
-  // Feed 100 ms blocks without sleeping: this measures decoding throughput,
-  // NOT microphone-to-screen latency. Retain the final short block.
   for (int offset = 0; offset < count; offset += 1600) {
     int n = count - offset < 1600 ? count - offset : 1600;
     double chunk_begin = now_ms();
@@ -75,8 +71,6 @@ static int run_take(const SherpaOnnxOnlineRecognizer *recognizer,
   }
 
   double flush_begin = now_ms();
-  // Match Omnigent's explicit one-second tail; this padding is not user audio
-  // and must not be counted in the real-time-factor denominator.
   const float tail[16000] = {0};
   SherpaOnnxOnlineStreamAcceptWaveform(stream, 16000, tail, 16000);
   SherpaOnnxOnlineStreamInputFinished(stream);
@@ -98,7 +92,6 @@ static int run_take(const SherpaOnnxOnlineRecognizer *recognizer,
   else printf("%.3f", first_partial_input_ms);
   printf(",\"peak_process_rss_mib\":%.3f,\"text_bytes\":%zu",
          peak_rss_mib(), strlen(text));
-  // Opt in only for consented/public fixtures. No transcript in default output.
   if (print_text) { printf(",\"text\":"); json_string(text); }
   printf("}\n");
   fflush(stdout);
@@ -138,7 +131,6 @@ int main(int argc, char **argv) {
   config.model_config.num_threads = (int)threads;
   config.model_config.provider = "cpu";
   config.decoding_method = "greedy_search";
-  // Isolate take finalization. Endpoint segmentation is a separate app test.
   config.enable_endpoint = 0;
   double begin = now_ms();
   const SherpaOnnxOnlineRecognizer *recognizer =
@@ -173,7 +165,6 @@ int main(int argc, char **argv) {
       samples = wave->samples;
       count = wave->num_samples;
     }
-    // The first stream and subsequent streams share one loaded recognizer.
     for (int repeat = 0; repeat < 3; ++repeat) {
       if (!run_take(recognizer, samples, count, i - first, repeat, print_text)) {
         fprintf(stderr, "Inference failed\n"); status = 1; break;

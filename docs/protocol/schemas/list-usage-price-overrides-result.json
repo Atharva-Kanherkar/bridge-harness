@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "UsagePriceOverride": {
-      "description": "A user's rate for one model, micro-USD per million tokens. Mirrors `bridge_core::usage_pricing::PriceOverride`.",
       "properties": {
         "cacheReadMicrousdPerMtok": {
           "format": "int64",

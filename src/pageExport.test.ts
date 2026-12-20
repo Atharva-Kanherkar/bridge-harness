@@ -14,7 +14,6 @@ beforeEach(() => {
   saved.length = 0;
   invoke.mockReset();
   URL.createObjectURL = vi.fn((blob: Blob) => {
-    // jsdom's Blob has no text(); its FileReader reads it.
     const reader = new FileReader();
     reader.onload = () => saved.push({ name: "", text: String(reader.result) });
     reader.readAsText(blob);

@@ -1,13 +1,9 @@
-// Exercise the dev route with the same Tailwind output and providers as Bridge.
-// A new UI family must have a live example. An import alone doesn't count.
 import assert from "node:assert/strict";
 import { mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium } from "playwright";
 import { createServer } from "vite";
 
-// Most controls expose a matching data-slot. Use the accessible contract for
-// compositions, portals and families whose public slot has a different name.
 const selectors = {
   "app-tabs": '[role=tablist][aria-label="Design system"]',
   dialog: '[data-slot="dialog-popup"]',

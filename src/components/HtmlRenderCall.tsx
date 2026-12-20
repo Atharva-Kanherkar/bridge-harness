@@ -1,19 +1,3 @@
-/**
- * A call to Bridge's `html_render` tool, as the transcript shows it.
- *
- * Shown: the agent's page in a sandboxed frame on the chat background, fitted
- * to the height the page reports, with Expand on hover. Still being written:
- * a quiet placeholder. Refused: one quiet line the reader can open for the
- * reasons, never an empty frame. The model usually fixes a refusal on its
- * next call, which then shows as a page of its own.
- *
- * The frame is `sandbox="allow-scripts"` without `allow-same-origin`, so the
- * page has an opaque origin and cannot reach Bridge; its CSP (injected ahead
- * of its markup) allows https CDNs and nothing on plain http. It talks to the
- * host only through the messages `src/html-render/page.ts` reads, and only
- * messages from its own window count.
- */
-
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChartColumn, ChevronRight, Maximize2, Minimize2, Minus, Plus } from "lucide-react";
 import { Dialog, DialogPopup } from "@/components/ui/dialog";
@@ -34,7 +18,6 @@ export const ZOOM_MAX = 200;
 export const ZOOM_STEP = 25;
 
 const MAX_REMEMBERED = 200;
-/** The height each page last reported, so a remounted frame opens at it. */
 const rememberedHeights = new Map<string, number>();
 
 function remember(key: string, height: number) {
@@ -50,14 +33,11 @@ interface FrameProps {
   html: string;
   title: string;
   className?: string;
-  /** Reported by the page itself; the caller sizes the frame from it. */
   onContentHeight?: (height: number) => void;
-  /** An Escape the page did not use, from inside the frame. */
   onEscape?: () => void;
   focusOnLoad?: boolean;
 }
 
-/** The sandboxed page. Theme changes are posted to it, never reloaded. */
 export function HtmlRenderFrame({ html, title, className, onContentHeight, onEscape, focusOnLoad = false }: FrameProps) {
   const frame = useRef<HTMLIFrameElement>(null);
   const dark = useDarkTheme();
@@ -76,7 +56,6 @@ export function HtmlRenderFrame({ html, title, className, onContentHeight, onEsc
     node?.contentWindow?.postMessage(themeMessage(renderTheme(appearance, node)), "*");
   }, [appearance]);
 
-  // At commit, not after paint: a fast page posts its height before effects run.
   useLayoutEffect(() => {
     const node = frame.current;
     if (!node) return;
@@ -92,9 +71,6 @@ export function HtmlRenderFrame({ html, title, className, onContentHeight, onEsc
         latest.current.onEscape?.();
         return;
       }
-      // A page can post at any time; links and images need the reader to be
-      // in this frame. Focus, not user activation: WebKit does not carry a
-      // click in a cross-origin frame up to the host's activation.
       if (node.ownerDocument.activeElement !== node) return;
       const url = readLinkRequest(event.data);
       if (url !== undefined) {
@@ -118,8 +94,6 @@ export function HtmlRenderFrame({ html, title, className, onContentHeight, onEsc
         srcDoc={srcDoc}
         data-html-render=""
         onLoad={() => {
-          // Covers a theme change that landed while the page was loading, and
-          // a scoped look whose tokens differ from the document's.
           postTheme();
           if (focusOnLoad) frame.current?.contentWindow?.focus();
         }}
@@ -138,7 +112,6 @@ export function HtmlRenderFrame({ html, title, className, onContentHeight, onEsc
   );
 }
 
-/** One step on the zoom ladder, clamped so the controls never dead-end. */
 export function nextZoom(current: number, direction: "in" | "out"): number {
   const delta = direction === "in" ? ZOOM_STEP : -ZOOM_STEP;
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, current + delta));
@@ -169,8 +142,6 @@ function FullScreen({ html, title, agentHeight, onClose }: { html: string; title
           </div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-background p-4">
-          {/* Zoom divides the page's layout width, so the page reflows to the
-              dialog at every level and only the dialog scrolls. */}
           <div data-html-render-zoom={zoom} style={{ zoom: zoom / 100, height: frameHeight(agentHeight, contentHeight) }}>
             <HtmlRenderFrame html={html} title={title} className="h-full" onContentHeight={setContentHeight} onEscape={onClose} focusOnLoad />
           </div>

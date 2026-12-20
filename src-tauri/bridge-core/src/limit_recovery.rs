@@ -1,35 +1,3 @@
-//! Carrying a chat past a provider usage limit, on the person's say-so.
-//!
-//! A limit stops a chat mid-task and, until now, it stayed stopped until
-//! someone noticed: they switched model by hand or came back after the reset.
-//! The setting here (`config/save_limit_recovery_settings`) lets them choose
-//! one of two things instead:
-//!
-//! - **Resume**: wait for the reset the provider stated, then send the chat a
-//!   continue turn on the same harness, model and effort.
-//! - **Backup**: switch the chat to a backup model now and continue there. A
-//!   backup that also runs out falls back to resuming at its own reset.
-//!
-//! The pieces are split so each can be tested on its own:
-//!
-//! - [`plan`] and [`guard`] are pure. They decide what to schedule and whether
-//!   a due row may still act, from plain facts and an injected clock.
-//! - [`observe`] and its variants write the row for one limit frame.
-//!   `live_turn` calls [`observe_with_registry`], which in `Failover` mode
-//!   also asks each ranked candidate harness, through [`check_candidate`],
-//!   whether it could take the chat: its `HostCapabilities` and the
-//!   registry's side-effect-free `prepare`. Nothing is started there.
-//! - [`tick`] runs due rows through an [`Actions`] implementation. The live
-//!   one ([`LiveActions`]) switches the model with `api::update_chat_model`
-//!   and sends the turn through the same input path a person's message takes.
-//!
-//! The loop compares wall-clock instants on every tick rather than sleeping
-//! until a deadline, so a Mac that slept through the reset acts on wake, and
-//! a row survives a restart because it lives in SQLite. While any row is
-//! pending, [`PowerAssertion`] holds `caffeinate -i` so the machine does not
-//! idle-sleep through the reset; a closed lid still sleeps, which is the
-//! person's call.
-
 use crate::{
     adapters::{AdapterRegistry, StartRequest},
     delegation::WriteMode,
@@ -50,46 +18,23 @@ use std::sync::PoisonError;
 const SETTINGS_KIND: &str = "limit_recovery_settings";
 const SETTINGS_ID: &str = "global";
 
-/// How long after the stated reset Bridge waits before resuming. Providers
-/// round their banners to the minute and their clocks are not ours; resuming
-/// at the exact instant lands a few seconds early about half the time and
-/// burns an attempt on a limit that is still in force.
 pub const RESET_GRACE: Duration = Duration::seconds(90);
 
-/// Limits in a row, while recovering, before Bridge stops trying. Counted
-/// only across rows Bridge itself acted on within [`STREAK_WINDOW`]: a limit
-/// next week after a successful resume starts a fresh count.
 pub const MAX_ATTEMPTS: u32 = 6;
 pub const STREAK_WINDOW: Duration = Duration::hours(12);
 
-/// With no stated reset, Bridge probes: 15 minutes, then doubling, capped.
-/// A probe that hits the limit again costs one failed turn and no tokens.
 pub const FIRST_PROBE: Duration = Duration::minutes(15);
 pub const MAX_PROBE: Duration = Duration::hours(2);
 
-/// A row Bridge could not act on because it was closed is still acted on at
-/// the next start when it is at most this late. Later than that, the person
-/// has very likely moved on, and a chat waking up a day later on its own is a
-/// surprise rather than a help.
 pub const CATCH_UP: Duration = Duration::hours(12);
 
-/// How long after a row came due a busy store is still retried. A lock that
-/// lasts longer than this is not transient, and the row fails with it.
 pub const TRANSIENT_RETRY_WINDOW: Duration = Duration::minutes(2);
 
-/// What the chat is told when Bridge continues it. Plain, so it reads right
-/// in the transcript, and explicit about not redoing work: the provider may
-/// or may not have recorded the interrupted turn, and either way the model
-/// should pick up from the last finished step.
 pub const CONTINUE_PROMPT: &str = "Your previous turn stopped because the provider's usage limit was reached. The limit has cleared, so continue the task from where it stopped. Do not redo work that is already finished.";
 
-/// The same, after Bridge switched the chat to the backup model.
 pub const CONTINUE_ON_BACKUP_PROMPT: &str = "Your previous turn stopped because the provider's usage limit was reached, so this chat was switched to a backup model. Continue the task from where it stopped. Do not redo work that is already finished.";
 
-/// The same, after Bridge automatically failed the chat over to an alternate harness.
 pub const CONTINUE_ON_FAILOVER_PROMPT: &str = "Your previous turn stopped because the active provider reached its usage or rate limit, so Bridge automatically failed this chat over to an alternate harness. Continue the active task from where it stopped using the carried conversation context and workspace files. Do not redo work that is already finished.";
-
-// ---------------------------------------------------------------- settings
 
 pub fn load_settings(db: &Connection) -> Result<LimitRecoverySettings, BridgeError> {
     let payload: Option<String> = db
@@ -99,15 +44,11 @@ pub fn load_settings(db: &Connection) -> Result<LimitRecoverySettings, BridgeErr
             |row| row.get(0),
         )
         .optional()?;
-    // A record this build cannot read is "off", never a guess: acting on a
-    // misread setting would send turns the person did not ask for.
     Ok(payload
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default())
 }
 
-/// Validate and store. `known_harness` answers whether a harness id is one
-/// this Bridge can run, so a backup can never name something unlaunchable.
 pub fn save_settings(
     db: &Connection,
     settings: &LimitRecoverySettings,
@@ -155,8 +96,6 @@ fn normalize_settings(
     Ok(LimitRecoverySettings { mode: settings.mode, backup })
 }
 
-// ---------------------------------------------------------------- store
-
 pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS limit_recoveries (
@@ -183,7 +122,6 @@ pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// What a chat runs on. Effort is the stored string (`low`..`xhigh`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selection {
     pub harness: String,
@@ -192,8 +130,6 @@ pub struct Selection {
 }
 
 impl Selection {
-    /// Whether two selections run the same model. Effort is not part of it:
-    /// a chat on the backup model at another effort is on the backup.
     fn same_model(&self, other: &Selection) -> bool {
         self.harness == other.harness && self.model == other.model
     }
@@ -234,7 +170,6 @@ fn effort_from_name(name: &str) -> Option<Effort> {
     })
 }
 
-/// One chat's recovery row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recovery {
     pub session_id: String,
@@ -299,8 +234,6 @@ fn state_from_name(name: &str) -> LimitRecoveryState {
 fn parse_time(text: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(text)
         .map(|time| time.with_timezone(&Utc))
-        // A row this build cannot read is due now rather than never, so it
-        // reaches the guard and is settled visibly instead of sitting forever.
         .unwrap_or(DateTime::<Utc>::MIN_UTC)
 }
 
@@ -368,9 +301,6 @@ fn upsert(db: &Connection, row: &Recovery) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Move a row from one state to another, only if it is still in `from`.
-/// Returns whether this caller won the transition: the tick, a cancel and a
-/// "resume now" can race, and exactly one of them may act.
 fn transition(
     db: &Connection,
     session_id: &str,
@@ -419,9 +349,6 @@ pub fn status(db: &Connection, session_id: &str) -> Result<wire::LimitRecoverySt
     Ok(wire::LimitRecoveryStatus { recovery: get(db, session_id)?.as_ref().map(view) })
 }
 
-// ---------------------------------------------------------------- fallback selection
-
-/// One model advertised by a candidate harness.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FallbackModelOption {
     pub id: String,
@@ -431,8 +358,6 @@ pub struct FallbackModelOption {
     pub compatible: bool,
 }
 
-/// Everything the fallback selector needs to decide whether a harness is
-/// eligible and which model on it should take over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FallbackCandidate {
     pub harness: String,
@@ -445,7 +370,6 @@ pub struct FallbackCandidate {
     pub models: Vec<FallbackModelOption>,
 }
 
-/// User and workspace routing constraints that automatic failover must honor.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RoutingConstraints {
     pub pinned_harness: Option<String>,
@@ -455,7 +379,6 @@ pub struct RoutingConstraints {
     pub preferred_harness: Option<String>,
 }
 
-/// Why one candidate harness was ineligible for failover.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IneligibleReason {
     SameAsExhausted,
@@ -466,12 +389,9 @@ pub enum IneligibleReason {
     AccessIncompatible,
     CooledDown(DateTime<Utc>),
     NoEligibleModel,
-    /// The harness's capabilities do not cover the chat, or its prepare
-    /// refused the launch the failover would make. Holds the reason.
     LaunchRefused(String),
 }
 
-/// Pure result of choosing an alternate harness after a provider limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FallbackSelection {
     Selected {
@@ -655,8 +575,6 @@ fn summarize_no_fallback(
             _ => None,
         })
         .collect();
-    // A refusal is the reason a person can act on, so every message below
-    // that can sit beside one names it.
     let refusals = if refused.is_empty() {
         String::new()
     } else {
@@ -742,11 +660,6 @@ fn candidate_ineligible_reason(
         .map(IneligibleReason::CooledDown)
 }
 
-/// Select the best eligible alternate harness for automatic failover.
-///
-/// Pure and deterministic: respects installed/enabled state, active quota
-/// cooldowns, session access compatibility, workspace routing pins/exclusions,
-/// and any optional preferred fallback target.
 pub fn select_fallback(
     current: &Selection,
     current_tier: Option<CapabilityTier>,
@@ -758,11 +671,6 @@ pub fn select_fallback(
     select_fallback_checked(current, current_tier, preferred_backup, candidates, constraints, now, &mut |_| Ok(()))
 }
 
-/// [`select_fallback`], then `check` on the ranked candidates in order: the
-/// first it admits is selected, and each it refuses is recorded as
-/// [`IneligibleReason::LaunchRefused`]. Candidates below the selected one are
-/// not asked. The check can only remove a candidate, never add or reorder
-/// one.
 pub fn select_fallback_checked(
     current: &Selection,
     current_tier: Option<CapabilityTier>,
@@ -791,9 +699,6 @@ pub fn select_fallback_checked(
 
 type RankedFallbacks = (Vec<(Selection, String)>, Vec<(String, IneligibleReason)>);
 
-/// The eligible fallbacks best first, each with the reason it would be
-/// chosen, and the candidates ruled out. `Err` is the pause for a routing pin
-/// on the exhausted harness itself.
 fn ranked_fallbacks(
     current: &Selection,
     current_tier: Option<CapabilityTier>,
@@ -872,8 +777,6 @@ fn ranked_fallbacks(
     Ok((ranked, excluded))
 }
 
-/// Verify that a manually configured backup target is currently eligible under
-/// live adapter availability, cooldowns, access policy, and routing constraints.
 pub fn check_explicit_target(
     current: &Selection,
     target: &Selection,
@@ -956,8 +859,6 @@ pub fn check_explicit_target(
     Ok(())
 }
 
-/// Build [`FallbackCandidate`] records from live adapter descriptors, user
-/// harness enablement, session access compatibility, and active cooldowns.
 pub fn candidates_from_descriptors(
     db: &Connection,
     descriptors: &[AdapterDescriptor],
@@ -1005,7 +906,6 @@ pub fn candidates_from_descriptors(
         .collect()
 }
 
-/// Read workspace routing preferences and default harness for `session_id`.
 pub fn routing_constraints_for_session(db: &Connection, session_id: &str) -> RoutingConstraints {
     let workspace_id: Option<String> = db
         .query_row(
@@ -1046,31 +946,19 @@ fn current_model_tier(descriptors: &[AdapterDescriptor], current: &Selection) ->
         .map(|model| model.tier)
 }
 
-// ---------------------------------------------------------------- planning
-
-/// What one limit frame should lead to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
-    /// Nothing to do, and why.
     Ignore(&'static str),
-    /// Schedule a recovery.
     Schedule {
         due_at: DateTime<Utc>,
         target: Selection,
         switches_model: bool,
         attempts: u32,
     },
-    /// No eligible fallback harness exists; pause cleanly with an explanation.
     Pause { reason: String },
-    /// The limit kept coming back; stop.
     GiveUp { attempts: u32 },
 }
 
-/// Decide what a limit means for a chat, from plain facts.
-///
-/// `prior` is the chat's existing row, if any. Its attempts carry over only
-/// when Bridge acted on it recently, so a person's own resend, a cancelled
-/// row or a week-old success never counts toward giving up.
 pub fn plan(
     settings: &LimitRecoverySettings,
     kind: LimitKind,
@@ -1092,9 +980,6 @@ pub fn plan(
     )
 }
 
-/// [`plan`] with live fallback candidates and routing constraints, used for
-/// [`LimitRecoveryMode::Failover`] and eligibility checks in
-/// [`LimitRecoveryMode::Backup`].
 #[allow(clippy::too_many_arguments)]
 pub fn plan_with_fallback(
     settings: &LimitRecoverySettings,
@@ -1121,8 +1006,6 @@ pub fn plan_with_fallback(
     )
 }
 
-/// [`plan_with_fallback`] whose failover candidates must also pass `check`
-/// (see [`select_fallback_checked`]). Resume and Backup plans never call it.
 #[allow(clippy::too_many_arguments)]
 pub fn plan_with_fallback_checked(
     settings: &LimitRecoverySettings,
@@ -1187,29 +1070,20 @@ pub fn plan_with_fallback_checked(
     Decision::Schedule { due_at, target: current.clone(), switches_model: false, attempts }
 }
 
-/// The wait before probing a limit that named no reset: 15 minutes for the
-/// first attempt, doubling, never past two hours.
 pub fn probe_delay(attempts: u32) -> Duration {
     let doublings = attempts.saturating_sub(1).min(16);
     let delay = FIRST_PROBE * 2i32.pow(doublings);
     delay.min(MAX_PROBE)
 }
 
-/// The chat as it stands when a due row comes up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatFacts {
     pub exists: bool,
     pub archived: bool,
-    /// A turn is in flight: a real turn id, an approval waiting, or a
-    /// checkpoint. Deliberately not `status='working'` alone, which also means
-    /// only "the provider process is up" (a Codex chat reopened after the
-    /// limit) and would cancel a recovery nobody pre-empted.
     pub turn_in_flight: bool,
     pub selection: Selection,
 }
 
-/// Whether a due row may still act. `Err` is the reason it may not, recorded
-/// as the row's outcome.
 pub fn guard(row: &Recovery, chat: &ChatFacts, now: DateTime<Utc>) -> Result<(), &'static str> {
     if !chat.exists {
         return Err("the chat was deleted");
@@ -1224,8 +1098,6 @@ pub fn guard(row: &Recovery, chat: &ChatFacts, now: DateTime<Utc>) -> Result<(),
         return Err("the chat is already running");
     }
     if row.switches_model {
-        // The person switched to something else themselves: theirs wins. On
-        // the backup already (a second window, a retry) is fine.
         if !chat.selection.same_model(&row.from) && !chat.selection.same_model(&row.target) {
             return Err("the chat's model was changed");
         }
@@ -1235,13 +1107,6 @@ pub fn guard(row: &Recovery, chat: &ChatFacts, now: DateTime<Utc>) -> Result<(),
     Ok(())
 }
 
-// ---------------------------------------------------------------- hook
-
-/// Record what a limit frame on a root chat should lead to. Called without
-/// live adapter descriptors when only `Resume` or pure `Backup` rules apply;
-/// live callers pass descriptors through [`observe_with_descriptors`] so
-/// `Failover` and backup eligibility checks see available harnesses and
-/// routing constraints.
 pub fn observe(
     db: &Connection,
     session_id: &str,
@@ -1263,8 +1128,6 @@ pub fn observe(
     )
 }
 
-/// [`observe`] using live adapter descriptors (fetched outside the DB lock)
-/// and this session's workspace routing constraints.
 pub fn observe_with_descriptors(
     db: &Connection,
     descriptors: &[AdapterDescriptor],
@@ -1277,8 +1140,6 @@ pub fn observe_with_descriptors(
     observe_with_descriptors_checked(db, descriptors, session_id, kind, signal, reset_at, now, &mut |_| Ok(()))
 }
 
-/// [`observe_with_descriptors`] whose failover candidates must also pass
-/// `check` (see [`select_fallback_checked`]).
 #[allow(clippy::too_many_arguments)]
 fn observe_with_descriptors_checked(
     db: &Connection,
@@ -1311,8 +1172,6 @@ fn observe_with_descriptors_checked(
 
 type DescriptorInputs = (Option<Selection>, Option<CapabilityTier>, Vec<FallbackCandidate>, RoutingConstraints);
 
-/// The chat's selection and model tier, the candidates the descriptors and
-/// settings allow, and the chat's routing constraints.
 fn descriptor_inputs(
     db: &Connection,
     descriptors: &[AdapterDescriptor],
@@ -1334,12 +1193,6 @@ fn descriptor_inputs(
     Ok((current, current_tier, candidates, constraints))
 }
 
-// ---------------------------------------------------------------- failover launch check
-
-/// The launch a failover makes on the harness it picks, as far as the chat
-/// decides it. Failover acts only on a root chat that is not a workflow run,
-/// so the start is interactive, with no briefing, no read-only sandbox and
-/// no extra account: a harness change leaves the account behind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailoverLaunch {
     pub session_id: String,
@@ -1349,7 +1202,6 @@ pub struct FailoverLaunch {
 }
 
 impl FailoverLaunch {
-    /// Read from the chat row. `None` for an unknown chat.
     pub fn read(db: &Connection, session_id: &str) -> Result<Option<Self>, BridgeError> {
         let Some((cwd, workspace_id, speed)) = db
             .query_row(
@@ -1387,7 +1239,6 @@ impl FailoverLaunch {
         }))
     }
 
-    /// The sandbox mode the start gate checks for this write mode.
     pub fn sandbox(&self) -> Option<SandboxMode> {
         self.write_mode.map(|mode| match mode {
             WriteMode::ReadOnly => SandboxMode::ReadOnly,
@@ -1403,7 +1254,6 @@ impl FailoverLaunch {
             model: target.model.as_deref(),
             effort: target.effort.as_deref(),
             speed: self.speed.as_deref(),
-            // Compiled at launch from the chat's checkpoint; no gate reads it.
             instructions: None,
             write_mode: self.write_mode,
             read_only_sandbox: None,
@@ -1415,12 +1265,6 @@ impl FailoverLaunch {
     }
 }
 
-/// Whether `target.harness` can take this chat: its [`HostCapabilities`]
-/// cover what the chat needs, and the registry's prepare passes for the chat
-/// start the failover would make. Starts nothing and touches no provider
-/// session, but reads descriptors, so call it without the store lock held.
-///
-/// [`HostCapabilities`]: crate::harness_lifecycle::HostCapabilities
 pub fn check_candidate(registry: &AdapterRegistry, launch: &FailoverLaunch, target: &Selection) -> Result<(), String> {
     let capabilities = registry
         .host_capabilities(&target.harness)
@@ -1442,11 +1286,6 @@ fn sandbox_name(mode: SandboxMode) -> &'static str {
     }
 }
 
-/// [`observe_with_descriptors`] for the live path: in `Failover` mode each
-/// ranked candidate is also checked through [`check_candidate`], in order
-/// until one passes. Descriptors and checks run with the store lock dropped;
-/// the decision is made and written under it. A candidate the checks did not
-/// see (the chat changed in between) is refused, so the gap can only narrow.
 pub fn observe_with_registry(
     db: &crate::runtime::DbLock,
     registry: &AdapterRegistry,
@@ -1479,8 +1318,6 @@ pub fn observe_with_registry(
     })
 }
 
-/// The chat's failover launch and its ranked candidates, when a usage limit
-/// in `Failover` mode will pick one. `None` when no candidate will be asked.
 fn failover_preview(
     db: &Connection,
     descriptors: &[AdapterDescriptor],
@@ -1583,7 +1420,6 @@ fn persist_observation_decision(
             ledger(db, "limit_recovery", "limit_recovery.paused", session_id, reason);
         }
         Decision::GiveUp { attempts } => {
-            // `plan` gives up only on a prior row's streak.
             let Some(mut row) = prior.cloned() else { return Ok(()) };
             row.state = LimitRecoveryState::GaveUp;
             row.outcome = Some(format!("the limit came back {attempts} times in a row"));
@@ -1597,8 +1433,6 @@ fn persist_observation_decision(
     Ok(())
 }
 
-/// [`observe`] over pre-built fallback candidates and routing constraints,
-/// testable with arbitrary harnesses without spawning adapters.
 #[allow(clippy::too_many_arguments)]
 pub fn observe_with_candidates(
     db: &Connection,
@@ -1625,8 +1459,6 @@ pub fn observe_with_candidates(
     )
 }
 
-/// [`observe_with_candidates`] whose failover candidates must also pass
-/// `check` (see [`select_fallback_checked`]).
 #[allow(clippy::too_many_arguments)]
 pub fn observe_with_candidates_checked(
     db: &Connection,
@@ -1651,7 +1483,6 @@ pub fn observe_with_candidates_checked(
             |row| {
                 Ok((
                     Selection { harness: row.get(0)?, model: row.get(1)?, effort: row.get(2)? },
-                    // Older rows leave depth NULL; only a worker sets it.
                     row.get::<_, Option<i64>>(3)?.unwrap_or(0),
                 ))
             },
@@ -1660,8 +1491,6 @@ pub fn observe_with_candidates_checked(
     else {
         return Ok(Decision::Ignore("unknown chat"));
     };
-    // Workers have their own failover in the pool, and a workflow run is
-    // read-only to anything but its runner.
     if depth != 0 {
         return Ok(Decision::Ignore("worker"));
     }
@@ -1669,8 +1498,6 @@ pub fn observe_with_candidates_checked(
         return Ok(Decision::Ignore("not a chat"));
     }
     let prior = get(db, session_id)?;
-    // The same limit reported twice (an error frame and its compaction echo)
-    // must not schedule twice or count two attempts.
     if prior.as_ref().is_some_and(|row| {
         matches!(row.state, LimitRecoveryState::Pending | LimitRecoveryState::Acting)
     }) {
@@ -1702,13 +1529,6 @@ pub fn observe_with_candidates_checked(
     Ok(decision)
 }
 
-/// A person sent the chat a message: any pending or paused recovery is theirs
-/// to replace. Only `pending` and `paused` rows are touched, so the tick's own
-/// send (which holds the row in `acting`) does not cancel itself.
-///
-/// A message after a recovery Bridge finished also ends its streak and clears
-/// the completed failover banner: the next limit is on the person's turn, not
-/// a repeat of Bridge's.
 pub fn cancel_for_user_input(db: &Connection, session_id: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
     db.execute(
         "UPDATE limit_recoveries SET attempts=0 WHERE session_id=?1 AND state='done'",
@@ -1735,8 +1555,6 @@ pub fn cancel(db: &Connection, session_id: &str, now: DateTime<Utc>) -> Result<b
     )
 }
 
-/// Make a pending row due now. The tick picks it up on its next pass; the
-/// caller may also run [`tick`] itself to act immediately.
 pub fn make_due_now(db: &Connection, session_id: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
     let changed = db.execute(
         "UPDATE limit_recoveries SET due_at=?2,updated_at=?2 WHERE session_id=?1 AND state='pending'",
@@ -1745,8 +1563,6 @@ pub fn make_due_now(db: &Connection, session_id: &str, now: DateTime<Utc>) -> Re
     Ok(changed == 1)
 }
 
-/// At start: a row left `acting` by a crash mid-act goes back to `pending`,
-/// so it is re-guarded and acted on rather than stranded.
 pub fn recover_interrupted(db: &Connection, now: DateTime<Utc>) -> Result<usize, BridgeError> {
     Ok(db.execute(
         "UPDATE limit_recoveries SET state='pending',updated_at=?1 WHERE state='acting'",
@@ -1754,15 +1570,11 @@ pub fn recover_interrupted(db: &Connection, now: DateTime<Utc>) -> Result<usize,
     )?)
 }
 
-/// The store lock, through a poisoned mutex too: a panic elsewhere must not
-/// stop recoveries for the rest of the process.
 #[track_caller]
 fn lock(db: &crate::runtime::DbLock) -> crate::runtime::DbGuard<'_> {
     db.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// One line in the reasons ledger. A failed ledger write is logged, never a
-/// reason to fail the recovery it describes.
 fn ledger(db: &Connection, source: &str, kind: &str, session_id: &str, body: &str) {
     if let Err(error) = crate::store::event(db, source, kind, session_id, body) {
         eprintln!("[limit-recovery] ledger write failed for {session_id}: {error}");
@@ -1774,21 +1586,16 @@ pub fn has_pending(db: &Connection) -> bool {
         .unwrap_or(false)
 }
 
-// ---------------------------------------------------------------- acting
-
-/// The two things acting on a row needs from the rest of Bridge.
 pub trait Actions {
     fn switch_model(&self, session_id: &str, target: &Selection) -> Result<(), BridgeError>;
     fn send_continue(&self, session_id: &str, text: &str) -> Result<(), BridgeError>;
 }
 
-/// What a pass over due rows did, for the loop and for tests.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct TickReport {
     pub acted: Vec<String>,
     pub cancelled: Vec<(String, &'static str)>,
     pub failed: Vec<(String, String)>,
-    /// Back to pending after temporary store or session contention.
     pub retrying: Vec<String>,
 }
 
@@ -1798,8 +1605,6 @@ impl TickReport {
     }
 }
 
-/// SQLite was busy or locked: another connection held the store, which says
-/// nothing about the chat itself.
 fn store_busy(error: &BridgeError) -> bool {
     matches!(
         error,
@@ -1871,9 +1676,6 @@ fn settle_tick_result(
             if (store_busy(&error) || matches!(error, BridgeError::SessionLifecycleBusy(_)))
                 && now - row.due_at < TRANSIENT_RETRY_WINDOW =>
         {
-            // Temporary contention says nothing about the chat: try again on the
-            // next pass. The guard runs first then, so a continue that did
-            // start finds the chat running and is never sent twice.
             let outcome = format!("Retrying after: {error}");
             transition(db, &row.session_id, &[LimitRecoveryState::Acting], LimitRecoveryState::Pending, Some(&outcome), now)?;
             ledger(db, "limit_recovery", "limit_recovery.retrying", &row.session_id, &outcome);
@@ -1889,9 +1691,6 @@ fn settle_tick_result(
     Ok(())
 }
 
-/// Act on every due row. Holds the database lock only to read and to move
-/// rows between states, never across an action: switching a model and
-/// starting a turn both take the lock themselves.
 pub fn tick(
     db: &crate::runtime::DbLock,
     actions: &dyn Actions,
@@ -1909,7 +1708,6 @@ pub fn tick(
     for row in due {
         let verdict = {
             let db = lock(db);
-            // Claim first: a cancel or a second tick racing this one loses.
             if !transition(&db, &row.session_id, &[LimitRecoveryState::Pending], LimitRecoveryState::Acting, None, now)? {
                 continue;
             }
@@ -1947,8 +1745,6 @@ pub fn tick(
     Ok(report)
 }
 
-/// The live [`Actions`]: the same model switch the composer's picker uses and
-/// the same input path a person's message takes.
 pub struct LiveActions<'a> {
     pub core: &'a std::sync::Arc<crate::runtime::BridgeCore>,
 }
@@ -1966,8 +1762,6 @@ impl Actions for LiveActions<'_> {
     }
 }
 
-/// How often the loop looks for due rows. Overridable for the end-to-end
-/// test, which cannot wait twenty seconds a step.
 fn tick_interval() -> std::time::Duration {
     std::env::var("BRIDGE_LIMIT_RECOVERY_TICK_MS")
         .ok()
@@ -1976,8 +1770,6 @@ fn tick_interval() -> std::time::Duration {
         .unwrap_or(std::time::Duration::from_secs(20))
 }
 
-/// One pass of the loop. False once the core is retired: the directory has
-/// (or is about to have) another owner, whose own loop acts on these rows.
 fn maintenance_pass(core: &std::sync::Arc<crate::runtime::BridgeCore>, power: &mut PowerAssertion) -> bool {
     if core.is_retired() {
         power.hold(false);
@@ -1992,8 +1784,6 @@ fn maintenance_pass(core: &std::sync::Arc<crate::runtime::BridgeCore>, power: &m
     true
 }
 
-/// Start the loop. Part of data-directory ownership: the daemon and the
-/// embedded host both call it, exactly once.
 pub fn start_limit_recovery_maintenance(core: std::sync::Arc<crate::runtime::BridgeCore>) {
     let spawned = std::thread::Builder::new().name("limit-recovery".into()).spawn(move || {
         if let Err(error) = recover_interrupted(&lock(&core.db), Utc::now()) {
@@ -2010,9 +1800,6 @@ pub fn start_limit_recovery_maintenance(core: std::sync::Arc<crate::runtime::Bri
     }
 }
 
-/// Keeps the Mac from idle-sleeping while a recovery waits. A `caffeinate -i`
-/// child tied to this process with `-w`, so it ends with Bridge even if Bridge
-/// is killed. The display may still sleep; the lid still sleeps the machine.
 #[derive(Default)]
 pub struct PowerAssertion {
     child: Option<std::process::Child>,
@@ -2021,7 +1808,6 @@ pub struct PowerAssertion {
 impl PowerAssertion {
     pub fn hold(&mut self, wanted: bool) {
         if let Some(child) = &mut self.child {
-            // A caffeinate that exited (killed by hand) is re-taken below.
             if matches!(child.try_wait(), Ok(Some(_))) {
                 self.child = None;
             }
@@ -2030,7 +1816,6 @@ impl PowerAssertion {
             (true, false) => self.child = spawn_caffeinate(),
             (false, true) => {
                 if let Some(mut child) = self.child.take() {
-                    // Already gone is the outcome we want either way.
                     if child.kill().is_ok() {
                         child.wait().ok();
                     }
@@ -2109,8 +1894,6 @@ mod tests {
         save_settings(db, settings, |_| true).unwrap();
     }
 
-    /// Records what the tick asked for, and can be told to fail: for good, or
-    /// with SQLite busy a set number of times first.
     #[derive(Default)]
     struct Recorder {
         calls: Mutex<Vec<String>>,
@@ -2120,7 +1903,6 @@ mod tests {
         held_session: std::sync::atomic::AtomicU32,
     }
 
-    /// What a write returns while another connection holds the store.
     fn busy() -> BridgeError {
         BridgeError::Db(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY), Some("database is locked".into())))
     }
@@ -2158,8 +1940,6 @@ mod tests {
             Ok(())
         }
     }
-
-    // ------------------------------------------------------------ plan
 
     #[test]
     fn off_and_capacity_never_schedule() {
@@ -2215,7 +1995,6 @@ mod tests {
                 attempts: 1,
             }
         );
-        // On the backup at any effort is on the backup.
         let on_backup = Selection { harness: "codex".into(), model: Some("gpt-5.5".into()), effort: Some("low".into()) };
         let reset = now() + Duration::hours(2);
         assert_eq!(
@@ -2273,8 +2052,6 @@ mod tests {
         assert_eq!(plan(&resume(), LimitKind::Usage, None, &current, Some(&prior), now()), Decision::GiveUp { attempts: MAX_ATTEMPTS });
     }
 
-    // ------------------------------------------------------------ guard
-
     fn facts(status: &str, selection: Selection) -> ChatFacts {
         ChatFacts { exists: true, archived: false, turn_in_flight: status == "running", selection }
     }
@@ -2303,8 +2080,6 @@ mod tests {
         assert_eq!(guard(&due, &facts("failed", sel("opencode", "kimi")), now()), Err("the chat's model was changed"));
     }
 
-    // ------------------------------------------------------------ settings
-
     #[test]
     fn settings_default_off_and_backup_mode_needs_a_backup() {
         let db = db();
@@ -2327,7 +2102,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(saved.backup.unwrap(), LimitRecoveryTarget { harness: "codex".into(), model: None, effort: None });
-        // Resume keeps a chosen backup for later.
         let kept = save_settings(&db, &LimitRecoverySettings { mode: LimitRecoveryMode::Resume, ..backup("codex", "gpt") }, |_| true).unwrap();
         assert_eq!(kept.backup.unwrap().model.as_deref(), Some("gpt"));
     }
@@ -2343,8 +2117,6 @@ mod tests {
         assert_eq!(load_settings(&db).unwrap().mode, LimitRecoveryMode::Off);
     }
 
-    // ------------------------------------------------------------ observe
-
     #[test]
     fn observe_writes_nothing_when_off_and_one_row_when_on() {
         let db = db();
@@ -2359,7 +2131,6 @@ mod tests {
         assert_eq!(row.target, Selection { harness: "claude".into(), model: Some("opus".into()), effort: Some("high".into()) });
         assert_eq!(row.from, row.target);
         assert!(has_pending(&db));
-        // A second frame for the same limit does not reschedule or count.
         assert_eq!(
             observe(&db, "chat", LimitKind::Usage, "usage limit", Some(reset + Duration::hours(5)), now()).unwrap(),
             Decision::Ignore("already scheduled")
@@ -2396,8 +2167,6 @@ mod tests {
         assert!(row.outcome.unwrap().contains("6 times"));
         assert!(!has_pending(&db));
     }
-
-    // ------------------------------------------------------------ tick
 
     #[test]
     fn a_retired_core_leaves_a_due_recovery_to_the_next_owner() {
@@ -2446,7 +2215,6 @@ mod tests {
         assert_eq!(*actions.calls.lock().unwrap(), vec!["send chat continue".to_owned()]);
         let row = get(&db.lock().unwrap(), "chat").unwrap().unwrap();
         assert_eq!(row.state, LimitRecoveryState::Done);
-        // Acting is once: a second pass does nothing.
         assert!(!tick(&db, &actions, reset + Duration::hours(5)).unwrap().changed());
         assert_eq!(actions.calls.lock().unwrap().len(), 1);
     }
@@ -2540,8 +2308,6 @@ mod tests {
 
     #[test]
     fn a_retry_after_the_turn_started_sends_nothing_more() {
-        // A busy error that came after the turn had started: the next pass
-        // finds the chat running and must not continue it a second time.
         let db = db();
         set(&db, &resume());
         let reset = now() + Duration::hours(1);
@@ -2624,9 +2390,6 @@ mod tests {
         assert!(!tick(&db, &actions, now() + Duration::hours(2)).unwrap().changed());
     }
 
-    /// `working` with no turn id is a provider that is merely up (Codex's
-    /// `start_chat`), not a person's turn: the recovery still acts. A real
-    /// turn id, an approval wait or a checkpoint cancels it.
     #[test]
     fn only_a_real_turn_in_flight_preempts_a_recovery() {
         for (status, turn, preempted) in [
@@ -2734,8 +2497,6 @@ mod tests {
         power.hold(false);
         assert!(!power.holding());
     }
-
-    // ------------------------------------------------------------ failover
 
     fn model_opt(id: &str, tier: CapabilityTier, default_for_tier: bool) -> FallbackModelOption {
         FallbackModelOption {
@@ -2857,7 +2618,6 @@ mod tests {
         assert!(explanation.contains("pinned to claude"), "{explanation}");
         assert!(excluded.contains(&("codex".into(), IneligibleReason::PinnedElsewhere("claude".into()))));
 
-        // When pinned to another harness, only that harness is eligible.
         let opencode = candidate("opencode", vec![model_opt("kimi", CapabilityTier::Strong, true)]);
         let pinned_opencode = RoutingConstraints {
             pinned_harness: Some("opencode".into()),
@@ -2908,7 +2668,6 @@ mod tests {
             "{selection:?}"
         );
 
-        // Exact cooldown boundary: `cooled_down_until == now` has already expired and is eligible again.
         let mut codex_expired = candidate("codex", vec![model_opt("gpt", CapabilityTier::Strong, true)]);
         codex_expired.cooled_down_until = Some(now());
         let expired_selection = select_fallback(
@@ -2954,7 +2713,6 @@ mod tests {
             }
         );
 
-        // Once the preferred backup is also in cooldown, fall back to codex.
         opencode.cooled_down_until = Some(now() + Duration::minutes(30));
         let second = select_fallback(
             &sel("claude", "opus"),
@@ -3002,7 +2760,6 @@ mod tests {
         assert_eq!(view.state, LimitRecoveryState::Paused);
         assert_eq!(view.from.as_ref().map(|f| f.harness.as_str()), Some("claude"));
 
-        // Sending a user message clears the paused row cleanly.
         assert!(cancel_for_user_input(&db, "chat", now()).unwrap());
         assert_eq!(get(&db, "chat").unwrap().unwrap().state, LimitRecoveryState::Cancelled);
     }
@@ -3060,7 +2817,6 @@ mod tests {
             *actions.calls.lock().unwrap(),
             vec!["switch chat codex:gpt".to_owned(), "send chat continue-on-failover".to_owned()]
         );
-        // Session is now on codex; claude is in cooldown.
         db.lock()
             .unwrap()
             .execute("UPDATE sessions SET harness='codex',model='gpt' WHERE id='chat'", [])
@@ -3115,28 +2871,23 @@ mod tests {
         let current = sel("claude", "opus");
         let target = sel("codex", "gpt-5");
 
-        // Eligible target passes.
         assert!(check_explicit_target(&current, &target, &[claude.clone(), codex.clone()], &RoutingConstraints::default(), now()).is_ok());
 
-        // Same-harness backup ignores cooldown on current harness.
         let mut claude_cooled = claude.clone();
         claude_cooled.cooled_down_until = Some(now() + Duration::hours(1));
         assert!(check_explicit_target(&current, &sel("claude", "sonnet"), &[claude_cooled.clone()], &RoutingConstraints::default(), now()).is_ok());
 
-        // Cross-harness cooldown boundary: expired (== now) is allowed, future (> now) is blocked.
         codex.cooled_down_until = Some(now());
         assert!(check_explicit_target(&current, &target, &[claude.clone(), codex.clone()], &RoutingConstraints::default(), now()).is_ok());
         codex.cooled_down_until = Some(now() + Duration::seconds(1));
         assert!(check_explicit_target(&current, &target, &[claude.clone(), codex.clone()], &RoutingConstraints::default(), now()).unwrap_err().contains("usage limit"));
         codex.cooled_down_until = None;
 
-        // Pinned harness mismatch & excluded harness.
         let pinned = RoutingConstraints { pinned_harness: Some("claude".into()), ..Default::default() };
         assert!(check_explicit_target(&current, &target, &[claude.clone(), codex.clone()], &pinned, now()).unwrap_err().contains("pinned to claude"));
         let excluded_h = RoutingConstraints { excluded_harnesses: vec!["codex".into()], ..Default::default() };
         assert!(check_explicit_target(&current, &target, &[claude.clone(), codex.clone()], &excluded_h, now()).unwrap_err().contains("excluded"));
 
-        // Missing, unavailable, disabled, access-incompatible, excluded model, unavailable model.
         assert!(check_explicit_target(&current, &target, &[claude.clone()], &RoutingConstraints::default(), now()).unwrap_err().contains("not installed"));
         let mut unavail = codex.clone(); unavail.available = false;
         assert!(check_explicit_target(&current, &target, &[unavail], &RoutingConstraints::default(), now()).unwrap_err().contains("unavailable"));
@@ -3154,40 +2905,33 @@ mod tests {
         let claude = candidate("claude", vec![model_opt("opus", CapabilityTier::Strong, true)]);
         let current = sel("claude", "opus");
 
-        // No alternate installed at all.
         let FallbackSelection::NoneAvailable { explanation, .. } = select_fallback(&current, None, None, &[claude.clone()], &RoutingConstraints::default(), now()) else { panic!() };
         assert!(explanation.contains("No alternate harness is installed"));
 
-        // All alternates excluded.
         let codex = candidate("codex", vec![model_opt("gpt", CapabilityTier::Strong, true)]);
         let ex = RoutingConstraints { excluded_harnesses: vec!["codex".into()], ..Default::default() };
         let FallbackSelection::NoneAvailable { explanation, .. } = select_fallback(&current, None, None, &[claude.clone(), codex.clone()], &ex, now()) else { panic!() };
         assert!(explanation.contains("excluded by your routing settings"));
 
-        // All alternates access-incompatible.
         let mut bad_access = codex.clone(); bad_access.access_compatible = false;
         let FallbackSelection::NoneAvailable { explanation, .. } = select_fallback(&current, None, None, &[claude.clone(), bad_access], &RoutingConstraints::default(), now()) else { panic!() };
         assert!(explanation.contains("access level"));
 
-        // All alternates disabled/unavailable.
         let mut disabled = codex.clone(); disabled.enabled = false;
         let FallbackSelection::NoneAvailable { explanation, .. } = select_fallback(&current, None, None, &[claude.clone(), disabled], &RoutingConstraints::default(), now()) else { panic!() };
         assert!(explanation.contains("installed and enabled"));
 
-        // Pinned to another harness that is unavailable.
         let mut pin_unavail = codex.clone(); pin_unavail.available = false;
         let pin = RoutingConstraints { pinned_harness: Some("codex".into()), ..Default::default() };
         let FallbackSelection::NoneAvailable { explanation, .. } = select_fallback(&current, None, None, &[claude.clone(), pin_unavail], &pin, now()) else { panic!() };
         assert!(explanation.contains("pinned to codex"));
 
-        // Workspace default harness wins over harness_rank order; tier floor beats lower tier.
         let opencode = candidate("opencode", vec![model_opt("kimi-std", CapabilityTier::Standard, true)]);
         let pref = RoutingConstraints { preferred_harness: Some("opencode".into()), ..Default::default() };
         let FallbackSelection::Selected { target, reason } = select_fallback(&current, Some(CapabilityTier::Standard), None, &[claude.clone(), codex.clone(), opencode.clone()], &pref, now()) else { panic!() };
         assert_eq!(target.harness, "opencode");
         assert!(reason.contains("workspace default"));
 
-        // Deterministic harness ordering across all known harnesses.
         assert!(harness_rank("codex") < harness_rank("claude"));
         assert!(harness_rank("claude") < harness_rank("opencode"));
         assert!(harness_rank("opencode") < harness_rank("pi"));
@@ -3195,7 +2939,6 @@ mod tests {
         assert!(harness_rank("cursor") < harness_rank("grok"));
         assert!(harness_rank("grok") < harness_rank("custom"));
 
-        // Higher tier beats lower tier when wanted tier is absent (Standard -> Strong over Fast).
         let mixed = candidate("codex", vec![
             model_opt("m-fast", CapabilityTier::Fast, true),
             model_opt("m-strong", CapabilityTier::Strong, true),
@@ -3203,7 +2946,6 @@ mod tests {
         let FallbackSelection::Selected { target, .. } = select_fallback(&current, Some(CapabilityTier::Standard), None, &[claude, mixed], &RoutingConstraints::default(), now()) else { panic!() };
         assert_eq!(target.model.as_deref(), Some("m-strong"));
 
-        // Model exclusion matches both bare model id and qualified harness:model id.
         assert!(model_excluded("codex", "gpt-5", &["gpt-5".into()]));
         assert!(model_excluded("codex", "gpt-5", &["codex:gpt-5".into()]));
         assert!(!model_excluded("codex", "gpt-5", &["claude:gpt-5".into()]));
@@ -3259,7 +3001,6 @@ mod tests {
         let decision = observe_with_descriptors(&db, &descriptors, "chat", LimitKind::Usage, "usage limit", None, now()).unwrap();
         assert!(matches!(decision, Decision::Pause { ref reason } if reason.contains("pinned to claude")), "{decision:?}");
 
-        // Unpinning allows automatic failover to codex.
         crate::learning_router::save_preferences(&db, "w1", &crate::learning_router::RouterPreferences::default()).unwrap();
         let decision = observe_with_descriptors(&db, &descriptors, "chat", LimitKind::Usage, "usage limit", None, now() + Duration::seconds(5)).unwrap();
         assert!(matches!(decision, Decision::Schedule { ref target, switches_model: true, .. } if target.harness == "codex" && target.model.as_deref() == Some("gpt")), "{decision:?}");
@@ -3313,18 +3054,11 @@ mod tests {
         assert_eq!(get(&guard, "chat-failover").unwrap().unwrap().outcome.as_deref(), Some("failed over from claude to codex and continued"));
     }
 
-    // ------------------------------------------------------------ candidates via prepare
-
     type Calls = std::sync::Arc<Mutex<Vec<String>>>;
 
-    /// A harness that records each lifecycle question and starts nothing.
-    /// Every call asserts the store lock is not held on this thread, the way
-    /// a real descriptor's `--version` run would.
     struct Candidate {
         id: &'static str,
         sandbox_modes: Vec<SandboxMode>,
-        /// Narrower sandbox modes than the descriptor lists, stated in
-        /// `host_capabilities`.
         capability_sandboxes: Option<Vec<SandboxMode>>,
         refuse: Option<&'static str>,
         calls: Calls,
@@ -3414,7 +3148,6 @@ mod tests {
         fn prepare(&self, launch: &crate::harness_lifecycle::PreparedLaunch<'_>) -> Result<(), BridgeError> {
             self.note("prepare");
             let request = launch.start_request();
-            // The failover start carries the chat's authority and nothing more.
             assert!(request.interactive);
             assert!(request.briefing.is_none() && request.read_only_sandbox.is_none() && request.account.is_none());
             match self.refuse {
@@ -3452,7 +3185,6 @@ mod tests {
         assert_eq!(FailoverLaunch::read(&db, "nobody").unwrap(), None);
         db.execute("INSERT INTO workspaces(id,title,status,created_at,path) VALUES('w1','W','idle','2026-11-15T00:00:00Z','/work/w1')", []).unwrap();
         db.execute("UPDATE sessions SET workspace_id='w1',speed='fast' WHERE id='chat'", []).unwrap();
-        // No cwd of its own: the workspace path. No settings snapshot: no write mode.
         assert_eq!(
             FailoverLaunch::read(&db, "chat").unwrap(),
             Some(FailoverLaunch {
@@ -3465,7 +3197,6 @@ mod tests {
         db.execute("UPDATE sessions SET cwd='/work/w1/sub' WHERE id='chat'", []).unwrap();
         assert_eq!(FailoverLaunch::read(&db, "chat").unwrap().unwrap().cwd, "/work/w1/sub");
 
-        // The same mapping the start gate uses.
         assert_eq!(launch(None).sandbox(), None);
         assert_eq!(launch(Some(WriteMode::ReadOnly)).sandbox(), Some(SandboxMode::ReadOnly));
         assert_eq!(launch(Some(WriteMode::Shared)).sandbox(), Some(SandboxMode::WorkspaceWrite));
@@ -3476,8 +3207,6 @@ mod tests {
     #[test]
     fn check_candidate_needs_the_chat_sandbox_in_host_capabilities() {
         let calls = Calls::default();
-        // The descriptor lists every mode, so the start gate alone would pass;
-        // the harness states it cannot enforce full access.
         let mut claude = Candidate::new("claude", &calls);
         claude.capability_sandboxes = Some(vec![SandboxMode::ReadOnly, SandboxMode::WorkspaceWrite]);
         let registry = registry_of(vec![claude]);
@@ -3504,7 +3233,6 @@ mod tests {
         let calls = Calls::default();
         let mut codex = Candidate::new("codex", &calls);
         codex.refuse = Some("codex cannot take this chat");
-        // The start gate in prepare refuses a sandbox the descriptor lacks.
         let mut claude = Candidate::new("claude", &calls);
         claude.sandbox_modes = vec![SandboxMode::ReadOnly];
         claude.capability_sandboxes = Some(SandboxMode::ALL.to_vec());
@@ -3556,10 +3284,8 @@ mod tests {
                 reason: "selected eligible alternate harness opencode".into(),
             }
         );
-        // The exhausted harness is never asked, and nothing below the pick is.
         assert_eq!(asked, vec!["codex", "opencode"]);
 
-        // A refused preferred backup gives way to the next in rank too.
         let preferred = sel("grok", "grok-4");
         let selection = select_fallback_checked(
             &current,
@@ -3603,7 +3329,6 @@ mod tests {
             "No alternate harness could take this chat (codex: codex said no; grok: grok said no). Switch models manually, adjust access settings, or wait for the limit to reset."
         );
 
-        // The plan pauses with that explanation rather than failing.
         let decision = plan_with_fallback_checked(
             &failover_settings(None),
             LimitKind::Usage,
@@ -3643,7 +3368,6 @@ mod tests {
         assert!(explanation.starts_with("No eligible alternate harness"), "{explanation}");
         assert!(explanation.contains("codex: credential policy"), "{explanation}");
 
-        // A refused pin names its refusal too.
         let pin = RoutingConstraints { pinned_harness: Some("codex".into()), ..RoutingConstraints::default() };
         let FallbackSelection::NoneAvailable { explanation, .. } = select_fallback_checked(
             &sel("claude", "opus"),
@@ -3677,7 +3401,6 @@ mod tests {
         assert!(!calls.lock().unwrap().contains(&"prepare claude".to_owned()), "the exhausted harness is not prepared");
         assert!(launches(&calls).is_empty());
 
-        // The same chat, once codex would take it, fails over to codex.
         let registry = registry_of(vec![Candidate::new("claude", &calls), Candidate::new("codex", &calls)]);
         let decision = observe_with_registry(&db, &registry, "chat", LimitKind::Usage, "usage limit", None, now() + Duration::seconds(5)).unwrap();
         assert!(
@@ -3711,14 +3434,10 @@ mod tests {
         assert!(asked.is_empty(), "resume asks no candidate: {asked:?}");
     }
 
-    // ------------------------------------------------------------ fuzz
-
     mod fuzz {
         use super::*;
         use proptest::prelude::*;
 
-        /// The case count, unless `PROPTEST_CASES` asks for another (mutation
-        /// runs lower it; a soak raises it).
         fn fuzz_cases(default: u32) -> u32 {
             std::env::var("PROPTEST_CASES").ok().and_then(|value| value.parse().ok()).unwrap_or(default)
         }
@@ -3808,10 +3527,6 @@ mod tests {
         proptest! {
             #![proptest_config(ProptestConfig { cases: fuzz_cases(2048), ..ProptestConfig::default() })]
 
-            /// For any settings, limit, chat and history: never schedules in
-            /// the past, never more than the probe cap or reset+grace ahead,
-            /// never past the attempt cap, switches only in backup/failover
-            /// mode, and otherwise keeps the chat on its own model.
             #[test]
             fn plan_invariants(
                 settings in any_settings(),
@@ -3850,11 +3565,6 @@ mod tests {
                 }
             }
 
-            /// For arbitrary candidate sets, cooldowns, access flags, pins,
-            /// and exclusions: `select_fallback` never selects the exhausted
-            /// harness, never violates any availability/enablement/access/
-            /// cooldown/pin/exclusion rule, and always yields an actionable
-            /// explanation when no candidate is eligible.
             #[test]
             fn select_fallback_invariants(
                 current_harness in prop::sample::select(vec!["claude", "codex", "opencode"]),
@@ -3915,7 +3625,6 @@ mod tests {
                     }
                     FallbackSelection::NoneAvailable { explanation, .. } => {
                         prop_assert!(!explanation.trim().is_empty());
-                        // Verify no candidate was actually eligible.
                         let pinned_to_current = constraints
                             .pinned_harness
                             .as_deref()
@@ -3944,14 +3653,8 @@ mod tests {
         }
 
         proptest! {
-            // Each case opens a fresh store and runs every migration, so this
-            // one is cheaper per case to keep at a lower count.
             #![proptest_config(ProptestConfig { cases: fuzz_cases(256), ..ProptestConfig::default() })]
 
-            /// Any interleaving of limits, user messages, cancels, resume-now,
-            /// a busy store and ticks against the real store: the chat is sent at most one
-            /// continue per scheduled row, never while a person's message
-            /// cancelled it, and never anything at all when the setting is off.
             #[test]
             fn store_and_tick_interleavings(
                 mode in prop::sample::select(vec![LimitRecoveryMode::Off, LimitRecoveryMode::Resume, LimitRecoveryMode::Backup]),
@@ -3975,13 +3678,11 @@ mod tests {
                         }
                         2 => { cancel_for_user_input(&db.lock().unwrap(), "chat", clock).unwrap(); }
                         3 => { make_due_now(&db.lock().unwrap(), "chat", clock).unwrap(); }
-                        // The store is busy for the next send, or the next switch.
                         6 => { actions.busy_sends.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
                         7 => { actions.busy_switches.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
                         _ => {
                             let report = tick(&db, &actions, clock).unwrap();
                             sends += report.acted.len();
-                            // A switch the chat now runs on, as the live action would leave it.
                             for call in actions.calls.lock().unwrap().iter().filter(|call| call.starts_with("switch")) {
                                 let _ = call;
                                 db.lock().unwrap().execute("UPDATE sessions SET harness='codex',model='gpt' WHERE id='chat'", []).unwrap();

@@ -1,20 +1,3 @@
-//! The token report: the main-window tokens of each tool class in each
-//! top-level chat.
-//!
-//! The report reads the database and never writes to it. It opens the file
-//! read-only, sets `query_only`, and runs all its queries in one read
-//! transaction. A write from another connection after the first read does
-//! not change the result. It never calls [`crate::store::open`], because that
-//! function migrates the file.
-//!
-//! Each history row gives the tokens that a model reads from it: the stored
-//! `token_estimate`, else [`entry_tokens::estimate`]. The rows of one item
-//! make a group for each kind, and a group counts one time with its largest
-//! estimate.
-//!
-//! The output has ids, harness names, kinds, numbers and timestamps. It never
-//! has a label, a title, chat text, tool input or tool output.
-
 use crate::entry_tokens::{self, ESTIMATED_KINDS};
 use crate::BridgeError;
 pub use chrono::NaiveDate;
@@ -28,7 +11,6 @@ use std::path::Path;
 
 mod read_only_shell;
 
-/// The class of the tokens of one group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TokenClass {
@@ -45,7 +27,6 @@ pub enum TokenClass {
 }
 
 impl TokenClass {
-    /// All classes, in the order of the output.
     pub const ALL: [TokenClass; 10] = [
         TokenClass::Read,
         TokenClass::Search,
@@ -75,13 +56,10 @@ impl TokenClass {
     }
 }
 
-/// The chats that the report compares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Cohort {
-    /// Top-level orchestrator chats of a workspace.
     Orchestrator,
-    /// Top-level direct chats.
     Direct,
 }
 
@@ -93,7 +71,6 @@ impl Cohort {
         }
     }
 
-    /// The cohort of a `sessions.kind` value or of a `--cohort` value.
     pub fn parse(value: &str) -> Option<Cohort> {
         match value {
             "orchestrator" => Some(Cohort::Orchestrator),
@@ -106,13 +83,8 @@ impl Cohort {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReportOptions {
     pub cohort: Cohort,
-    /// A chat is recent when its last own message is at or after this day,
-    /// at 00:00 UTC.
     pub since: NaiveDate,
-    /// The count of rows that the report keeps.
     pub top: usize,
-    /// One session only. The cohort comes from its kind, and the report
-    /// does not apply recency.
     pub session: Option<String>,
 }
 
@@ -122,7 +94,6 @@ pub struct Report {
     pub schema_version: i64,
     pub cohort: Cohort,
     pub since: String,
-    /// The count of sessions before the report keeps the first `top`.
     pub eligible: usize,
     pub fallbacks: Vec<&'static str>,
     pub unreadable_timestamps: usize,
@@ -150,16 +121,12 @@ pub struct SessionTokens {
     pub max_context_used: Option<i64>,
 }
 
-/// The header text when the database has no fork columns.
 pub const FALLBACK_NO_FORKS: &str =
     "no fork_parent_session_id or fork_parent_entry_id: no session is a fork";
-/// The header text when the database has no provider epoch column.
 pub const FALLBACK_NO_EPOCH: &str = "no context_usage_after_id: the value is 0";
-/// The header text when the ledger has no window column.
 pub const FALLBACK_NO_WINDOW: &str =
     "no usage_ledger.context_used_tokens: lastContextUsed and maxContextUsed are null";
 
-/// Without one of these columns the report cannot count, so it stops.
 const REQUIRED_COLUMNS: [(&str, &[&str]); 4] = [
     ("sessions", &["id", "workspace_id", "harness", "kind", "parent_session_id", "depth"]),
     ("worker_runtime", &["session_id"]),
@@ -194,8 +161,6 @@ const BRIDGE_KINDS: [&str; 8] = [
     "worker.result",
 ];
 
-/// The kinds of a tool row. The report reads the payload of these rows to
-/// find the tool.
 const TOOL_KINDS: [&str; 6] = [
     "tool.started",
     "command.started",
@@ -205,18 +170,12 @@ const TOOL_KINDS: [&str; 6] = [
     "file_change.completed",
 ];
 
-/// The kinds that show activity in a chat.
 const ACTIVITY_KINDS: [&str; 2] = ["user.message", "assistant.message"];
 
-/// Sessions for each window query, under the limit of SQLite variables.
 const WINDOW_CHUNK: usize = 500;
 
-/// Characters that make a command text a shell program. Quotes do not
-/// change this, so `rg 'a|b'` is `shell`.
 const SHELL_OPERATORS: [char; 10] = ['|', '&', ';', '<', '>', '(', ')', '$', '`', '\n'];
 
-/// The length of the parent chain of an entry in its session. The row count
-/// of the session stops a cycle.
 const CHAIN_SQL: &str = "WITH RECURSIVE chain(id, parent, n) AS (
          SELECT id, parent_entry_id, 1 FROM session_entries WHERE id = ?1 AND session_id = ?2
          UNION ALL
@@ -224,8 +183,6 @@ const CHAIN_SQL: &str = "WITH RECURSIVE chain(id, parent, n) AS (
          WHERE e.session_id = ?2 AND c.n < ?3)
      SELECT MAX(n) FROM chain";
 
-/// Opens the database for the report: read-only, with no mutex, and with
-/// `query_only` on. The file does not change.
 pub fn open_read_only(path: &Path) -> Result<Connection, BridgeError> {
     let connection = Connection::open_with_flags(
         path,
@@ -238,12 +195,10 @@ pub fn open_read_only(path: &Path) -> Result<Connection, BridgeError> {
     Ok(connection)
 }
 
-/// Counts the main-window tokens of each chat in the cohort.
 pub fn report(db: &Connection, options: &ReportOptions) -> Result<Report, BridgeError> {
     build(db, options, &mut || {})
 }
 
-/// Reads a `YYYY-MM-DD` date.
 pub fn parse_since(value: &str) -> Result<NaiveDate, BridgeError> {
     let shaped = value.len() == 10
         && value.bytes().enumerate().all(|(index, byte)| match index {
@@ -258,19 +213,14 @@ pub fn parse_since(value: &str) -> Result<NaiveDate, BridgeError> {
         })
 }
 
-/// The default start of the window: 30 days before `today`.
 pub fn default_since(today: NaiveDate) -> NaiveDate {
     today.checked_sub_days(Days::new(30)).unwrap_or(NaiveDate::MIN)
 }
 
-/// The current date in UTC.
 pub fn utc_today() -> NaiveDate {
     Utc::now().date_naive()
 }
 
-/// The class of a group of `kind`. `start` is a start row of the same item,
-/// and `completion` is the row of the group. A row that names no tool gives
-/// `other_tool`. The report never reads `title`.
 #[cfg(test)]
 fn classify_tool(kind: &str, start: Option<&Value>, completion: Option<&Value>) -> TokenClass {
     group_class(
@@ -281,8 +231,6 @@ fn classify_tool(kind: &str, start: Option<&Value>, completion: Option<&Value>) 
     .class
 }
 
-/// The class of a shell command, a string or an argv array. The rule is
-/// strict: a command that it does not know is `shell`.
 pub fn classify_shell(command: &Value) -> TokenClass {
     match command {
         Value::String(text) => classify_text(text, true),
@@ -301,8 +249,6 @@ pub fn classify_shell(command: &Value) -> TokenClass {
     }
 }
 
-/// The report as markdown: a header line, one line for each fallback, and
-/// one table.
 pub fn render_markdown(report: &Report) -> String {
     let mut out = format!(
         "Token report: schema {}, cohort {}, since {}, eligible {}, shown {}, unreadableTimestamps {}\n",
@@ -338,7 +284,6 @@ pub fn render_markdown(report: &Report) -> String {
     out
 }
 
-/// The report as pretty JSON.
 pub fn render_json(report: &Report) -> Result<String, BridgeError> {
     serde_json::to_string_pretty(report)
         .map_err(|error| BridgeError::Invalid(format!("cannot write the report as JSON: {error}")))
@@ -391,7 +336,6 @@ fn build(
     options: &ReportOptions,
     after_first_read: &mut dyn FnMut(),
 ) -> Result<Report, BridgeError> {
-    // BEGIN DEFERRED: the first read fixes the snapshot of the whole report.
     let transaction = db.unchecked_transaction()?;
     let schema = read_schema(&transaction)?;
     after_first_read();
@@ -479,7 +423,6 @@ impl Schema {
 }
 
 fn read_schema(db: &Connection) -> Result<Schema, BridgeError> {
-    // A newer schema stops the report before it reads a table.
     let version = crate::store::supported_schema_version(db)?;
     for (table, columns) in REQUIRED_COLUMNS {
         for column in columns {
@@ -540,7 +483,6 @@ fn candidates(
     cohort: Cohort,
     session: Option<&str>,
 ) -> Result<Vec<Candidate>, BridgeError> {
-    // Each fragment is a fixed literal. No value enters the text of the query.
     let forks = if schema.forks {
         "s.fork_parent_session_id, s.fork_parent_entry_id"
     } else {
@@ -573,8 +515,6 @@ fn candidates(
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// The count of entries that the fork copied from its source, and true when
-/// the report cannot find that count.
 fn fork_prefix(db: &Connection, candidate: &Candidate) -> Result<(i64, bool), BridgeError> {
     let (source, entry) = match (&candidate.fork_session, &candidate.fork_entry) {
         (None, None) => return Ok((0, false)),
@@ -600,8 +540,6 @@ enum Activity {
     Unreadable,
 }
 
-/// The time of the last own message, by sequence. The copied prefix of a
-/// fork is not activity.
 fn last_activity(db: &Connection, session: &str, prefix: i64) -> Result<Activity, BridgeError> {
     let value: Option<SqlValue> = db
         .query_row(
@@ -622,8 +560,6 @@ fn last_activity(db: &Connection, session: &str, prefix: i64) -> Result<Activity
     })
 }
 
-/// The identity of one provider item in one session. The variant is the
-/// source, so keys of two sources never merge.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum ItemKey {
     Call(String),
@@ -633,7 +569,6 @@ enum ItemKey {
 
 struct Group {
     tokens: Option<i64>,
-    /// True when a row of the group is not a preparing start.
     full: bool,
     named: Option<Classified>,
 }
@@ -758,9 +693,6 @@ fn session_tokens(
     }
 }
 
-/// The last and the largest window of the current provider epoch of each
-/// session, by ledger id. One query reads the sessions of a chunk, because no
-/// index of the ledger starts with the session.
 fn windows(
     db: &Connection,
     sessions: &[(&str, i64)],
@@ -826,8 +758,6 @@ impl From<TokenClass> for Classified {
     }
 }
 
-/// Use the kind first, then a start of the item, then the fields of the row.
-/// Use `other_tool` if none supplies a class.
 fn group_class(kind: &str, start: Option<Classified>, own: Option<Classified>) -> Classified {
     kind_class(kind)
         .map(Classified::from)
@@ -848,10 +778,6 @@ fn kind_class(kind: &str) -> Option<TokenClass> {
     }
 }
 
-/// The class that the fields of a tool row name, in this order: Codex
-/// `data.type`, OpenCode `data.tool`, Claude and import `data.name`, and
-/// `data.command` on a Bash completion. `title` is free text, so the report
-/// never reads it.
 fn named_class(payload: &Value, command_rule: bool) -> Option<Classified> {
     let data = payload.get("data")?;
     let codex = data.get("type").and_then(Value::as_str);
@@ -921,7 +847,6 @@ fn shell_class(command: &Value) -> Classified {
     }
 }
 
-/// `unwrap` is false for the script of a wrapper: the rule unwraps one time.
 fn classify_text(text: &str, unwrap: bool) -> TokenClass {
     if text.contains(&SHELL_OPERATORS[..]) {
         return TokenClass::Shell;
@@ -938,7 +863,6 @@ fn classify_text(text: &str, unwrap: bool) -> TokenClass {
     classify_words(&words)
 }
 
-/// The script of `sh`, `bash` or `zsh` with `-c`, `-lc` or `-cl`.
 fn wrapped_script<'a>(words: &[&'a str]) -> Option<&'a str> {
     let [shell, flag, script] = words else {
         return None;
@@ -979,7 +903,6 @@ fn program_name(word: &str) -> Option<&str> {
     }
 }
 
-/// A first word of the form `NAME=value` or `NAME+=value`.
 fn is_assignment(word: &str) -> bool {
     let Some((name, _)) = word.split_once('=') else {
         return false;
@@ -989,7 +912,6 @@ fn is_assignment(word: &str) -> bool {
         && chars.all(|next| next.is_ascii_alphanumeric() || next == '_')
 }
 
-/// `sed -n '<N>p'` or `sed -n '<N>,<M>p'`, plus one path or more.
 fn is_sed_print(args: &[&str]) -> bool {
     let [flag, script, paths @ ..] = args else {
         return false;
@@ -1028,13 +950,10 @@ fn git_grep_uses_pager(arg: &str) -> bool {
         return arg.split('=').next() == Some("--open-files-in-pager");
     }
     arg.strip_prefix('-').is_some_and(|short| {
-        // The first option that takes a value ends the group of flags.
         short.split(['e', 'f', 'm', 'A', 'B', 'C']).next().is_some_and(|flags| flags.contains('O'))
     })
 }
 
-/// `-x`, `-X`, `--exec`, `--exec-batch`, or a group of short flags with `x`
-/// or `X`.
 fn is_fd_exec(arg: &str) -> bool {
     if let Some(long) = arg.strip_prefix("--") {
         return long.starts_with("exec");

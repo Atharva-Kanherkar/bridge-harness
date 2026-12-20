@@ -1,8 +1,3 @@
-// Publish a page to Bridge Cloud and manage its versions (docs/artifacts.md
-// A2): a header pill that says whether the page is published, and a popover
-// with Publish, the link, and the versions (name, restore, delete). Share
-// opens the share dialog (A3).
-
 import { useCallback, useEffect, useRef, useState } from "react";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
@@ -15,7 +10,6 @@ import { audienceSentence, ShareDialog, shareLink } from "./ShareDialog";
 import { versionLabel as authorLabel } from "../../notesHistory";
 import { refreshLinkCard } from "../../linkCard";
 
-/** "Published just now", "Published 5m ago", "Published Oct 3". */
 export function publishedLabel(iso: string | null | undefined, now?: Date): string {
   if (!iso) return "Not published";
   const age = relativeTime(iso, now);
@@ -31,7 +25,6 @@ function versionLabel(version: ArtifactVersion): string {
 
 interface PublishPanelProps {
   pageId: string;
-  /** Store what was typed first, so the version holds it. False: not stored. */
   flush: () => Promise<boolean>;
   onChanged: () => void;
 }
@@ -49,7 +42,6 @@ function PublishPanelInner({ pageId, flush, onChanged }: PublishPanelProps) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [naming, setNaming] = useState<{ hash: string; name: string } | null>(null);
-  // Tells an agent's publish for me from one for a teammate (A6).
   const [me, setMe] = useState<string | null>(null);
   useEffect(() => {
     if (!open) return;
@@ -70,8 +62,6 @@ function PublishPanelInner({ pageId, flush, onChanged }: PublishPanelProps) {
     const found = await bridgeApi.pageArtifact(pageId);
     if (!aliveRef.current) return;
     setArtifact(found);
-    // Another publish (auto, an editor, an agent) may have changed the title
-    // or summary the link card shows; the card dedupes by both.
     if (found) void refreshLinkCard(found);
     if (withVersions && found) {
       const listed = await bridgeApi.listArtifactVersions(found.id);
@@ -114,7 +104,6 @@ function PublishPanelInner({ pageId, flush, onChanged }: PublishPanelProps) {
     if (!isCurrent()) return;
     setName("");
     setArtifact(result.artifact);
-    // Even "unchanged": a background publish may have moved the title first.
     void refreshLinkCard(result.artifact);
     setNotice(result.outcome === "unchanged" ? "Nothing changed since the last version." : result.outcome === "skipped_stale" ? "A newer version was already published." : "Published.");
     const listed = await bridgeApi.listArtifactVersions(result.artifact.id);

@@ -1,20 +1,3 @@
-//! The provider threads a chat leaves behind when it switches app or account,
-//! so switching back resumes that thread instead of starting a fresh one.
-//!
-//! A switch to another harness clears `sessions.provider_session_id`, and the
-//! next start projects stored history into a brand-new thread. That is the
-//! only option for an app the chat never ran on. But a chat that goes Claude,
-//! Codex, Claude still has its first Claude thread on disk, with every tool
-//! call and file read the projection leaves out. This table remembers it, per
-//! continuation key (the app plus the home its account reads threads from),
-//! with the last forest sequence the thread saw.
-//!
-//! Switching back plans a native continuation onto the remembered thread. The
-//! thread already holds everything up to `left_at_sequence`, so the first
-//! start after the return owes it only what was said since then: the delta
-//! rides once in the session-context frame beside the next message, never in
-//! the system prompt, so the resumed thread's prefix stays as it was.
-
 use crate::{
     model::SessionEntry, provider_accounts, restoration, session_forest::SessionForest,
     BridgeError,
@@ -22,7 +5,6 @@ use crate::{
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
-/// Schema 86.
 pub(crate) fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS session_provider_threads (
@@ -40,9 +22,6 @@ pub(crate) fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeE
     Ok(())
 }
 
-/// The key a thread is remembered and found under: the harness plus the home
-/// its account reads threads from. `None` when the account no longer exists,
-/// since a removed account shares nothing.
 pub fn continuation_key(db: &Connection, harness: &str, account: Option<&str>) -> Option<String> {
     let record = match account {
         Some(id) => Some(crate::agent_config::account(db, harness, id).ok()?),
@@ -55,16 +34,12 @@ pub fn continuation_key(db: &Connection, harness: &str, account: Option<&str>) -
     )
 }
 
-/// A remembered thread for one continuation key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeftThread {
     pub provider_session_id: String,
-    /// The newest forest sequence the thread had seen when the chat left it.
     pub left_at_sequence: i64,
 }
 
-/// Remember that the chat is leaving `provider_session_id`. Replaces whatever
-/// was remembered under the same key: the thread being left is the newest.
 pub fn record_left(
     db: &Connection,
     session_id: &str,
@@ -101,7 +76,6 @@ pub fn record_left(
     Ok(())
 }
 
-/// The thread remembered for this chat under `continuation_key`, if any.
 pub fn find(
     db: &Connection,
     session_id: &str,
@@ -121,8 +95,6 @@ pub fn find(
         .optional()?)
 }
 
-/// A switch is going back to the thread under `continuation_key`: owe its
-/// next native start everything said since it was left.
 pub fn mark_returned(
     db: &Connection,
     session_id: &str,
@@ -135,8 +107,6 @@ pub fn mark_returned(
     Ok(())
 }
 
-/// The forest sequence after which `provider_session_id` is owed the
-/// conversation, when a return to it has not been settled yet.
 pub fn owed_after(
     db: &Connection,
     session_id: &str,
@@ -151,7 +121,6 @@ pub fn owed_after(
         .optional()?)
 }
 
-/// How many conversation entries the active branch holds after `sequence`.
 pub fn entries_since(db: &Connection, session_id: &str, sequence: i64) -> Result<usize, BridgeError> {
     Ok(conversation_since(db, session_id, sequence)?
         .iter()
@@ -159,19 +128,13 @@ pub fn entries_since(db: &Connection, session_id: &str, sequence: i64) -> Result
         .count())
 }
 
-/// A conversation entry the delta lists as said: not a summary of it.
 fn is_said(entry: &SessionEntry) -> bool {
-    // A switch checkpoint landing in this window is the returning thread's own
-    // summary of itself, or the other model's summary of turns already listed.
     matches!(
         entry.kind.as_str(),
         "user.message" | "assistant.message" | "worker.result" | "handoff.brief"
     ) && restoration::entry_text(entry).is_some()
 }
 
-/// The active branch after `sequence`: what was said, and the tool calls the
-/// other app made in between (their started entries too, which name what a
-/// Claude tool result ran).
 fn conversation_since(
     db: &Connection,
     session_id: &str,
@@ -192,10 +155,6 @@ fn conversation_since(
         .collect())
 }
 
-/// What `provider_session_id` is owed on its first native start after a
-/// switch came back to it: the conversation since it was left, oldest first,
-/// within the restoration budget of a model with `context_window_tokens`.
-/// `None` when nothing is owed, or nothing was said in between.
 pub fn owed_delta(
     db: &Connection,
     session_id: &str,
@@ -231,8 +190,6 @@ pub fn owed_delta(
     Ok(Some(text))
 }
 
-/// The return to `provider_session_id` is done: its native start carried the
-/// delta (or had none to carry). It is owed nothing more.
 pub fn settle(db: &Connection, session_id: &str, provider_session_id: &str) -> Result<(), BridgeError> {
     db.execute(
         "UPDATE session_provider_threads SET resume_after_sequence=NULL,updated_at=?3 WHERE session_id=?1 AND provider_session_id=?2",
@@ -241,8 +198,6 @@ pub fn settle(db: &Connection, session_id: &str, provider_session_id: &str) -> R
     Ok(())
 }
 
-/// `provider_session_id` could not be resumed: forget it, so no later switch
-/// plans a return onto a thread that is gone.
 pub fn forget(db: &Connection, session_id: &str, provider_session_id: &str) -> Result<(), BridgeError> {
     db.execute(
         "DELETE FROM session_provider_threads WHERE session_id=?1 AND provider_session_id=?2",
@@ -374,7 +329,6 @@ mod tests {
     }
 }
 
-/// The launch half: `start_chat` on a thread a switch came back to.
 #[cfg(test)]
 mod launch_tests {
     use super::*;
@@ -391,12 +345,9 @@ mod launch_tests {
         sync::{mpsc, Arc, Mutex},
     };
 
-    /// A reader that blocks until its sender is dropped, so the launched
-    /// session stays up for the assertions.
     struct Held(mpsc::Receiver<Vec<u8>>);
     impl Read for Held {
         fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-            // Nothing is ever sent: this returns once the sender is dropped.
             while self.0.recv().is_ok() {}
             Ok(0)
         }
@@ -494,8 +445,6 @@ mod launch_tests {
         }
     }
 
-    /// A Claude chat that left `claude-thread` for another app, where one
-    /// exchange happened, and has just been switched back to it.
     fn returned_chat(resume_fails: bool) -> (Arc<BridgeCore>, String, Arc<Mutex<Calls>>) {
         let scratch = Box::leak(Box::new(tempfile::tempdir().unwrap()));
         let mut core = BridgeCore::for_tests(scratch.path());
@@ -567,7 +516,6 @@ mod launch_tests {
             let db = core.db.lock().unwrap();
             let forest = SessionForest::new(&db);
             forest.append(&session_id, EntryKind::UserMessage, json!({"text":"FIRST ASK: audit the payment retries"})).unwrap();
-            // Longer than any window's handoff budget, so the tail is cut.
             for turn in 0..150 {
                 let kind = if turn % 2 == 0 { EntryKind::AssistantMessage } else { EntryKind::UserMessage };
                 forest.append(&session_id, kind, json!({"text": format!("turn {turn}: {}", "retry detail ".repeat(80))})).unwrap();
@@ -623,7 +571,6 @@ mod launch_tests {
         let db = core.db.lock().unwrap();
         assert!(find(&db, &session_id, "claude:test").unwrap().is_none(), "a dead thread is forgotten");
         drop(db);
-        // The ledger records the prompt that carried the handoff.
         let (mode, sections) = ledger(&core, &session_id);
         assert_eq!(mode, "checkpoint_restored");
         assert!(sections.contains("restoration_context"), "{sections}");

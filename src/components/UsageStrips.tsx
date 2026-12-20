@@ -6,10 +6,6 @@ import { axisFraction, harnessesByMetric, harnessValue, modelValue, periodHarnes
 import { AxisLabels, formatMetric, HarnessName, LAYOUT_SECTION, PeriodReadout, periodNoun, useScrub, type UsageLayoutProps } from "./UsageLayoutParts";
 import { Segmented } from "@/components/ui/segmented";
 
-// Layout B: small multiples. One strip per harness on one shared clock, so
-// no series is ever drawn over another. A single rule scrubs every strip at
-// once, by pointer or arrow keys, and the readout names every harness.
-
 type StripScale = "shared" | "own";
 
 const STRIP: ChartGeometry = { width: 600, height: 56, plotTop: 6 };

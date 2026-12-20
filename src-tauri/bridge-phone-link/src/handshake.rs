@@ -1,11 +1,3 @@
-//! The handshake: `e2ee_hello` from the phone, `e2ee_ready` from the Mac,
-//! both plain JSON text frames, then a [`Session`] on each side.
-//!
-//! Nothing here is secret on the wire. What makes it safe is what each side
-//! checks before deriving keys: the phone refuses a Mac key other than the one
-//! it pinned from the QR, a nonce it did not send, or a context that differs
-//! from its hello; both refuse a low-order point.
-
 use crate::encoding::{b64, b64_exact, is_id};
 use crate::frame::{Direction, FrameError, Opener, PayloadKind, Sealer};
 use crate::keys::{derive, transcript, TranscriptFields};
@@ -26,8 +18,6 @@ pub enum Transport {
     Relay,
 }
 
-/// Where this connection runs. Both sides put it in the transcript, so a
-/// session started through the relay cannot be passed off as a direct one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct LinkContext {
@@ -62,9 +52,7 @@ pub struct Hello {
     #[serde(rename = "type")]
     pub kind: String,
     pub v: u8,
-    /// The phone's ephemeral X25519 public key for this connection.
     pub client_key: String,
-    /// 32 random bytes.
     pub client_nonce: String,
     pub context: LinkContext,
 }
@@ -75,11 +63,8 @@ pub struct Ready {
     #[serde(rename = "type")]
     pub kind: String,
     pub v: u8,
-    /// The Mac's static key: must equal the one in the QR.
     pub host_key: String,
-    /// The Mac's ephemeral key for this connection.
     pub host_ephemeral_key: String,
-    /// The phone's nonce, echoed.
     pub client_nonce: String,
     pub host_nonce: String,
     pub context: LinkContext,
@@ -103,8 +88,6 @@ pub enum HandshakeError {
     WeakKey,
 }
 
-/// The Mac's long-term X25519 key. P2 stores it; this type only keeps the
-/// secret zeroized and out of `Debug`.
 pub struct HostKey(StaticSecret);
 
 impl HostKey {
@@ -120,12 +103,10 @@ impl HostKey {
         PublicKey::from(&self.0).to_bytes()
     }
 
-    /// The public key as the offer and `e2ee_ready` carry it.
     pub fn public_key_text(&self) -> String {
         b64(&self.public_key())
     }
 
-    /// The secret, for storage.
     pub fn to_bytes(&self) -> Zeroizing<Bytes32> {
         Zeroizing::new(self.0.to_bytes())
     }
@@ -137,8 +118,6 @@ impl std::fmt::Debug for HostKey {
     }
 }
 
-/// One side's keyed session. Split it to seal on one thread and open on
-/// another.
 pub struct Session {
     transcript_hash: Bytes32,
     sealer: Sealer,
@@ -159,7 +138,6 @@ impl Session {
         }
     }
 
-    /// What the phone signs to sign in on this connection.
     pub fn transcript_hash(&self) -> &Bytes32 {
         &self.transcript_hash
     }
@@ -181,7 +159,6 @@ impl Session {
     }
 }
 
-/// The phone's side: built when dialing, finished by the Mac's `e2ee_ready`.
 pub struct ClientHandshake {
     secret: StaticSecret,
     nonce: Bytes32,
@@ -200,7 +177,6 @@ impl ClientHandshake {
         ClientHandshake::build(StaticSecret::random_from_rng(rng), nonce, pinned_host_key, context)
     }
 
-    /// Fixed inputs, for golden vectors.
     pub fn from_secret(
         ephemeral_secret: Bytes32,
         nonce: Bytes32,
@@ -236,7 +212,6 @@ impl ClientHandshake {
         to_json(&self.hello())
     }
 
-    /// Check the Mac's answer and derive the session.
     pub fn finish(self, ready_text: &str) -> Result<Session, HandshakeError> {
         let ready: Ready = parse(ready_text)?;
         if ready.kind != READY {
@@ -274,8 +249,6 @@ impl ClientHandshake {
     }
 }
 
-/// The Mac's side: answer a phone's `e2ee_hello`. Returns the `e2ee_ready`
-/// text to send and the keyed session.
 pub fn respond<R: RngCore + CryptoRng>(
     rng: &mut R,
     host: &HostKey,
@@ -286,7 +259,6 @@ pub fn respond<R: RngCore + CryptoRng>(
     respond_with(host, StaticSecret::random_from_rng(rng), nonce, hello_text)
 }
 
-/// [`respond`] with fixed ephemeral inputs, for golden vectors.
 pub(crate) fn respond_with(
     host: &HostKey,
     ephemeral: StaticSecret,
@@ -339,7 +311,6 @@ fn parse<T: for<'de> Deserialize<'de>>(text: &str) -> Result<T, HandshakeError> 
 }
 
 fn to_json<T: Serialize>(value: &T) -> String {
-    // Strings and small integers only: serialization cannot fail.
     serde_json::to_string(value).unwrap_or_default()
 }
 
@@ -347,7 +318,6 @@ fn key(text: &str, field: &'static str) -> Result<Bytes32, HandshakeError> {
     b64_exact::<32>(text).ok_or(HandshakeError::Malformed(field))
 }
 
-/// X25519, refusing a low-order peer key (an all-zero shared secret).
 fn dh(secret: &StaticSecret, peer: &Bytes32) -> Result<Zeroizing<Bytes32>, HandshakeError> {
     let shared = secret.diffie_hellman(&PublicKey::from(*peer));
     if !shared.was_contributory() {
@@ -404,13 +374,11 @@ mod tests {
         assert_eq!(tamper(|v| v["v"] = 1.into()), Some(HandshakeError::WrongVersion));
         assert_eq!(tamper(|v| v["type"] = "e2ee_hello".into()), Some(HandshakeError::Malformed("type")));
         assert_eq!(tamper(|v| v["extra"] = true.into()), Some(HandshakeError::Malformed("shape")));
-        // The all-zero point is low order.
         assert_eq!(tamper(|v| v["hostEphemeralKey"] = b64(&[0u8; 32]).into()), Some(HandshakeError::WeakKey));
     }
 
     #[test]
     fn a_relayed_hello_with_another_context_derives_other_keys() {
-        // Same keys and nonces, different transport: different transcript.
         let host = HostKey::from_bytes([1u8; 32]);
         let direct = ClientHandshake::from_secret([2u8; 32], [3u8; 32], host.public_key(), LinkContext::direct()).unwrap();
         let relay = ClientHandshake::from_secret([2u8; 32], [3u8; 32], host.public_key(), LinkContext::relay("AAAAAAAAAAAAAAAA")).unwrap();

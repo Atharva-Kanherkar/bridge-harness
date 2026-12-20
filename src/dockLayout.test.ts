@@ -14,8 +14,6 @@ import {
   type DockState,
 } from "./dockLayout";
 
-// Contract: testing/feat-dock-shell.md §1 and §2.
-
 function memoryStorage(initial: Record<string, string> = {}) {
   const map = new Map(Object.entries(initial));
   return {

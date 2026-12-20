@@ -1,5 +1,3 @@
-// Preview-only implementation. The shared core remains authoritative with a backend.
-// The texts, groups and sources copy the host, so a preview shows what a person sees.
 import type { BridgeState } from "./types";
 import type { ChatToolItem, ChatToolSelection, ChatToolSelectionStatus, ChatToolSource, ChatToolSourceKind, GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
 import { normalizeAccount } from "./providerAccounts";
@@ -32,7 +30,6 @@ const SAVE_STATUSES = ["ready", "idle", "stopped", "failed"];
 const CLAUDE_FIGURES = "claude.getContextUsage";
 const CODEX_SKILL_FIGURES = "codex.skills/list bytes_div4_v1";
 
-// The sample world of the preview: what each warm harness lists, with a token figure where the harness gives one.
 const CLAUDE_CATALOG: Record<string, string> = { "claude.ai Gmail": "Gmail", "claude.ai Google Calendar": "Google Calendar" };
 const CLAUDE_SERVERS: [string, number][] = [["bridge", 1210], ["claude.ai Gmail", 2140], ["claude.ai Google Calendar", 1630], ["chrome-devtools", 5320], ["plugin:vercel-plugin:vercel", 880]];
 const CLAUDE_SKILLS: [string, number][] = [["review", 410], ["simplify", 220], ["superpowers:brainstorming", 640], ["superpowers:writing-plans", 530]];
@@ -41,7 +38,6 @@ const CODEX_SERVERS = ["bridge", "github", "linear"];
 const CODEX_APPS = ["Gmail", "Notion"];
 const CODEX_SKILLS: [string, number][] = [["imagegen", 140], ["pdf", 180], ["playwright", 260]];
 const OPENCODE_SERVERS = ["bridge", "context7", "sentry"];
-// A Claude chat outside the mock state. A draft on the own login borrows its init when no mock Claude chat started.
 const SAMPLE_DONOR = "Plan the release checklist";
 
 const rows = new Map<string, Row>();
@@ -93,7 +89,6 @@ function claudeList(init: ClaudeInit | null, row: Choice | null): Listed {
   return { items, sources };
 }
 
-/** A Codex skill row as the host lists it. A name that a config value cannot hold stays fixed. */
 export function codexSkill(name: string, on: boolean): ChatToolItem {
   const item = unit("skill", name, "Skills");
   return unquotable(name) ? fixed(item, CODEX_SKILL_NAME_REASON) : switched(item, on);
@@ -103,7 +98,6 @@ function codexList(warm: boolean, row: Choice | null): Listed {
   const at = new Date().toISOString();
   const off = new Set(row?.serversOff ?? []);
   const servers = warm ? CODEX_SERVERS : [];
-  // A server and codex_apps have no figure: the size of the status reply is not what the model receives.
   const items = servers.map(name => serverState(unit("server", name, "MCP servers"), off));
   items.push(...savedServers(off, new Set(servers), () => "MCP servers"));
   items.push(switched(unit("apps", "codex_apps", "Apps", "Apps"), !row?.codexAppsOff));
@@ -111,7 +105,6 @@ function codexList(warm: boolean, row: Choice | null): Listed {
   const skillsOff = new Set(row?.codexSkillsOff ?? []);
   const skills = warm ? CODEX_SKILLS : [];
   items.push(...skills.map(([name, value]) => ({ ...codexSkill(name, !skillsOff.has(name)), tokens: figure(value, CODEX_SKILL_FIGURES, at) })));
-  // A cold chat has no config read, so the host cannot tell whether a skill switch works.
   items.push(...[...skillsOff].filter(name => !skills.some(([listed]) => listed === name)).map(name => {
     const item = unseen(codexSkill(name, false));
     return warm ? item : fixed(item, CODEX_SKILLS_UNKNOWN_REASON);
@@ -134,7 +127,6 @@ function opencodeList(warm: boolean, row: Choice | null): Listed {
 const hasInit = (session: Session) => Boolean(session.providerSessionId) && !session.endedAt;
 const topLevel = (session: Session) => !session.parentSessionId && session.kind !== "worker";
 
-/** The newest top-level Claude chat of the account that started, the same workspace first. */
 function donor(state: BridgeState, account: string | null, workspaceId: string | null, skip: string | null): ClaudeInit | null {
   const candidates = state.sessions
     .filter(session => session.harness === "claude" && topLevel(session) && session.id !== skip && hasInit(session) && normalizeAccount("claude", session.account) === account)
@@ -184,7 +176,6 @@ export function mockChatTools(state: BridgeState, params: GetChatToolsParams): G
   return structuredClone({ harness: session.harness, account, ...listed, choice: row?.choice ?? null, selection: status(session.harness, account, row) });
 }
 
-/** The host check of a choice, with the account in its stored form. */
 function check(choice: ChatToolSelection): Choice {
   const { harness } = choice;
   if (!["claude", "codex", "opencode"].includes(harness)) throw new Error(`A tool choice cannot target the harness "${harness}"`);
@@ -210,7 +201,6 @@ export function mockUpdateChatTools(state: BridgeState, params: UpdateChatToolsP
   return { revision: revision + 1, refusal: null };
 }
 
-/** The first choice of a new chat. A choice for another harness or account throws before the chat exists. */
 export function mockSaveFirstToolChoice(sessionId: string, model: { harness: string; account?: string | null }, selection: ChatToolSelection) {
   const choice = check(selection);
   const account = normalizeAccount(model.harness, model.account);

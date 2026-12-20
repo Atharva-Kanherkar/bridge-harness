@@ -72,7 +72,6 @@ describe("policy", () => {
     expect(byText<HTMLButtonElement>("Review changes").disabled).toBe(true);
     expect(byText<HTMLButtonElement>("Remove records the policy forbids").disabled).toBe(false);
     await click(document.querySelector<HTMLElement>('[aria-label="People the organization manages may sync their own data"]')!);
-    // Removal acts on the saved policy, so it waits until the edit is saved or discarded.
     expect(byText<HTMLButtonElement>("Remove records the policy forbids").disabled).toBe(true);
     expect(document.querySelector("#policy-unsaved")?.textContent).toBe("Save or discard your changes before removing records.");
     await click(byText("Review changes"));

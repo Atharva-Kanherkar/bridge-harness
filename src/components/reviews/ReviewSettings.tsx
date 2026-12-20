@@ -9,13 +9,9 @@ import { reviewHarnesses, type ReviewHarness } from "./reviewHarnesses";
 
 const EFFORTS = ["low", "medium", "high", "xhigh"] as const;
 
-/** The wire type leaves both fields optional (serde defaults); the form
- * always holds them. Every other field of the loaded record rides along
- * untouched, so a save never resets a setting this form does not show. */
 type FormSettings = ReviewerSettings & { harnesses: NonNullable<ReviewerSettings["harnesses"]>; systemPrompt: string };
 const normalize = (settings: ReviewerSettings): FormSettings => ({ ...settings, harnesses: settings.harnesses ?? {}, systemPrompt: settings.systemPrompt ?? "" });
 
-/** The job settings with every field the form edits filled in. */
 type JobForm = Required<Pick<ReviewJobSettings, "defaultHarnesses" | "fallbackHarnesses" | "maxConcurrentReviews" | "maxReviewWorktrees" | "postMode" | "secondOpinion" | "autoReview" | "skipDraftPrs" | "incremental" | "handoff" | "hideRepeatDrops" | "followTasteRules">> & ReviewJobSettings;
 const normalizeJobs = (settings: ReviewJobSettings): JobForm => ({
   ...settings,
@@ -45,15 +41,11 @@ const AUTO_REVIEW_TEXT: Record<JobForm["autoReview"], string> = {
   all: "Every open pull request is reviewed when it opens or gets new commits, two quiet minutes after the last push. Bridge watches the repositories you have opened in the GitHub pane or reviewed before.",
 };
 
-/** Every harness that can review now (any connected one, ACP agents too),
- *  plus a stored pick that cannot, marked so it does not vanish. */
 const harnessOptions = (choices: readonly ReviewHarness[], exclude: string[], none: string) => [
   { value: "", label: none },
   ...choices.filter(harness => !exclude.includes(harness.id)).map(harness => ({ value: harness.id, label: harness.available ? harness.label : `${harness.label} (unavailable)` })),
 ];
 
-/** How review jobs run: when they post, on which harnesses, and how many at
- * once. Every behaviour here is opt-in and says what it does. */
 function ReviewJobSettingsGroup({ adapters }: { adapters: AdapterDescriptor[] }) {
   const [stored, setStored] = useState<JobForm>();
   const [busy, setBusy] = useState(false);
@@ -128,15 +120,7 @@ function ReviewJobSettingsGroup({ adapters }: { adapters: AdapterDescriptor[] })
   </SettingsGroup>;
 }
 
-/** The Reviews app's Settings: each reviewer's model and effort, how review
- * jobs run, and the reviewer instructions. Global rather than per workspace:
- * they are preferences about the reviewer, not about a repository. An empty
- * model or effort falls through to the Reviewer model profile, then the
- * harness default. */
 export function ReviewSettings({ adapters }: { adapters: AdapterDescriptor[] }) {
-  // `stored` is what the host kept; `prompt` is the unsaved instructions text.
-  // A select writes the stored record with its harness entry replaced, so a
-  // half-written prompt never rides along with it.
   const [stored, setStored] = useState<FormSettings>();
   const [prompt, setPrompt] = useState<string>();
   const [defaultPrompt, setDefaultPrompt] = useState("");
@@ -176,8 +160,6 @@ export function ReviewSettings({ adapters }: { adapters: AdapterDescriptor[] }) 
         const adapter = adapters.find(item => item.id === harness.id);
         const entry = stored.harnesses[harness.id] ?? { model: null, effort: null };
         const models = adapter?.models ?? [];
-        // A stored model the catalog no longer lists stays selectable rather
-        // than silently vanishing from the control.
         const options = [{ value: "", label: "Harness default" }, ...models.map(model => ({ value: model.id, label: model.label }))];
         if (entry.model && !models.some(model => model.id === entry.model)) options.push({ value: entry.model, label: `${entry.model} (not in catalog)` });
         return <SettingsRow key={harness.id} label={harness.label} saved={isFlashed(harness.id)} description={harness.available ? undefined : "Unavailable right now"} control={<div className="flex flex-wrap items-center justify-end gap-2">

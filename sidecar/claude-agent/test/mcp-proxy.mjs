@@ -8,8 +8,6 @@ import { inProcessServers, isStdioServer, stdioProxy } from "../mcp-proxy.mjs";
 
 const echoServer = fileURLToPath(new URL("./fixtures/echo-mcp-server.mjs", import.meta.url));
 
-// The same shape as the SDK's in-process transport: `send` hands a message to
-// Claude Code, `onmessage` is how Claude Code's messages arrive.
 function fakeTransport() {
   const sent = [];
   const waiters = [];

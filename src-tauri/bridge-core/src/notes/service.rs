@@ -1,11 +1,3 @@
-//! The Notes service: the one write path for people, agents and model passes.
-//!
-//! Every change goes through [`NotesService::write`]: rebuild the page doc,
-//! make the change as one Yjs update, append it to `page_updates`, refresh the
-//! `pages` index row, all in one transaction; then mirror the page to its
-//! Markdown file and announce `notes/page_changed`. Nothing else writes
-//! `pages` or `page_updates`, so the index can always be rebuilt from the log.
-
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -21,32 +13,23 @@ use super::revision::{self, Gate};
 use super::{assets, database, jobs, links, notices, projector, store};
 use crate::BridgeError;
 
-/// Kinds a model pass may pick for a page it wrote.
 pub const KINDS: [&str; 4] = ["note", "idea", "task", "question"];
-/// Kinds a page may hold. `database` is person-only: a model pass never
-/// chooses it.
 pub const PAGE_KINDS: [&str; 5] = ["note", "idea", "task", "question", "database"];
 pub const STATES: [&str; 5] = ["inbox", "open", "doing", "done", "archived"];
 pub const PERSON: &str = "person";
 pub const FILE_IMPORT: &str = "file-import";
-/// The actor that owns the system database. Never a person or an agent.
 pub const SYSTEM: &str = "system";
 const PREVIEW_CHARS: usize = 280;
-/// The longest list that [`NotesService::list`] returns.
 pub const MAX_LIST_LIMIT: usize = 2000;
 
-/// Called after every committed change.
 pub type ChangeListener = Arc<dyn Fn(&NotePageChanged) + Send + Sync>;
-/// Hears a model pass's reply as it streams.
 pub type ProgressListener = Arc<dyn Fn(&NotePassProgress) + Send + Sync>;
-/// Answers whether a Bridge workspace (project) id exists.
 pub type ProjectCheck = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 pub fn agent_actor(harness: &str, session_id: &str) -> String {
     format!("agent:{harness}:{session_id}")
 }
 
-/// The chat behind an `agent:<harness>:<sessionId>` actor, if it is one.
 pub fn agent_session(actor: &str) -> Option<&str> {
     let (_, session) = actor.strip_prefix("agent:")?.split_once(':')?;
     (!session.is_empty()).then_some(session)
@@ -56,11 +39,8 @@ pub fn model_actor(pass: &str, model: &str) -> String {
     format!("model:{pass}:{model}")
 }
 
-/// History lists at most this many versions, the newest.
 const HISTORY_LIMIT: i64 = 200;
 
-/// Characters added and removed between two bodies. The diff has a deadline,
-/// so a huge rewrite reports a coarser (larger) count rather than stalling.
 fn changed_chars(before: &str, after: &str) -> (u32, u32) {
     if before == after {
         return (0, 0);
@@ -78,7 +58,6 @@ fn changed_chars(before: &str, after: &str) -> (u32, u32) {
     counts
 }
 
-/// The wall time an HLC stamp (`<millis>-<counter>-<device>`) was taken at.
 fn hlc_time(hlc: &str) -> String {
     let millis = hlc.split('-').next().and_then(|part| part.parse::<i64>().ok()).unwrap_or(0);
     Utc.timestamp_millis_opt(millis).single().unwrap_or_default().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
@@ -104,12 +83,9 @@ pub struct CreatePage {
     pub source_id: Option<String>,
     pub source_excerpt: Option<String>,
     pub state: Option<String>,
-    /// A database's scope: `children` (the default) or `space`.
     pub scope: Option<String>,
-    /// A database's first views; one "Table" view when empty.
     pub views: Vec<ViewDef>,
-    /// A database's first properties, checked and written with the page.
-    pub properties: Vec<NewProperty>,    /// A row's first cells by property id, checked and written with the page.
+    pub properties: Vec<NewProperty>,
     pub values: Vec<(String, Option<Value>)>,
 }
 
@@ -121,11 +97,7 @@ pub struct EditPage {
     pub edits: Vec<NoteTextEdit>,
     pub append: Option<NoteAppend>,
     pub allow_deleting_children: bool,
-    /// The revision the caller read (`notes_read`'s `rev`). An agent must
-    /// send it to change a shared page with `edits`; see [`revision`].
     pub if_rev: Option<String>,
-    /// For a whole-text save on a revision: the drawing (from 1) it changes,
-    /// whose fence must be unchanged since `if_rev`. `None` adds one.
     pub drawing: Option<usize>,
 }
 
@@ -141,10 +113,7 @@ pub struct UpdateNote {
     pub clear_workspace: bool,
     pub state: Option<String>,
     pub add_session_id: Option<String>,
-    /// Cells to set (`Some`) or clear (`None`) by property id, on a row.
     pub values: Vec<(String, Option<Value>)>,
-    /// The revision the caller read. An agent must send it to change a
-    /// shared page; a field it names that changed since is refused.
     pub if_rev: Option<String>,
 }
 
@@ -159,11 +128,9 @@ pub struct ListFilter {
     pub limit: Option<usize>,
 }
 
-/// What `create_database` makes.
 #[derive(Debug, Clone, Default)]
 pub struct CreateDatabase {
     pub title: Option<String>,
-    /// The database page's own words and tags, written with it.
     pub content: Option<String>,
     pub tags: Vec<String>,
     pub parent_id: Option<String>,
@@ -172,11 +139,8 @@ pub struct CreateDatabase {
     pub views: Vec<ViewDef>,
 }
 
-/// Most views one database holds.
 pub const MAX_VIEWS: usize = 50;
 
-/// One option of a `SetOptions` list. `color` and `group` left out keep what
-/// an existing option had.
 #[derive(Debug, Clone, Default)]
 pub struct OptionInput {
     pub id: Option<String>,
@@ -185,16 +149,13 @@ pub struct OptionInput {
     pub group: Option<String>,
 }
 
-/// One option, as a person adds it.
 #[derive(Debug, Clone, Default)]
 pub struct NewOption {
     pub name: String,
     pub color: Option<String>,
-    /// `status` only.
     pub group: Option<String>,
 }
 
-/// A property to add to a database.
 #[derive(Debug, Clone, Default)]
 pub struct NewProperty {
     pub name: String,
@@ -204,37 +165,26 @@ pub struct NewProperty {
     pub date_format: Option<String>,
 }
 
-/// One change to a database's schema.
 #[derive(Debug, Clone)]
 pub enum SchemaOp {
     Add(NewProperty),
     Rename { prop: String, name: String },
     Delete { prop: String },
-    /// Converts every row's value where it can; anything else is cleared.
     Retype { prop: String, to: String },
     AddOption { prop: String, name: String, color: Option<String>, group: Option<String> },
-    /// Replace a property's whole option list. An entry without an id is new,
-    /// an id left out is deleted (its values cleared), and order is list order.
-    /// `base`, when given, is the option ids (in order) the caller read: the
-    /// write is refused unless they are still exactly what is stored, so two
-    /// writers replacing the list never delete each other's options.
     SetOptions { prop: String, options: Vec<OptionInput>, base: Option<Vec<String>> },
-    /// The schema order: every property, once.
     Reorder { props: Vec<String> },
     RenameOption { prop: String, option: String, name: String },
     DeleteOption { prop: String, option: String },
 }
 
-/// What a schema write did.
 #[derive(Debug, Clone, Default)]
 pub struct SchemaUpdated {
-    /// Properties this call added, as (id, name), in the order they were added.
     pub added: Vec<(String, String)>,
     pub warnings: Vec<String>,
 }
 
 impl SchemaOp {
-    /// The property this op changes, for the batch rule.
     pub fn property(&self) -> Option<&String> {
         match self {
             Self::Add(_) | Self::Reorder { .. } => None,
@@ -242,25 +192,18 @@ impl SchemaOp {
         }
     }
 
-    /// An option edit changes one property's options, not its shape.
     pub fn is_option(&self) -> bool {
         matches!(self, Self::AddOption { .. } | Self::SetOptions { .. } | Self::RenameOption { .. } | Self::DeleteOption { .. })
     }
 }
 
-/// The work a validated schema batch leaves to write after the commit.
 #[derive(Default)]
 struct SchemaPlan {
     updated: SchemaUpdated,
-    /// (row, property, old def, new def, value as it stood before the batch)
     retypes: Vec<(String, String, PropertyDef, PropertyDef, Value)>,
-    /// (property, option) values to remove after a deleted option.
     dropped: Vec<(String, String)>,
-    /// (property, def) whose new name may already be in the rows' files.
     imported: Vec<(String, PropertyDef)>,
-    /// Old names to retire, with the property that owned them.
     retire: Vec<(String, String)>,
-    /// Whether the rows' files must be rewritten with the new schema.
     rewrite: bool,
 }
 
@@ -281,7 +224,6 @@ fn new_options(kind: PropertyType, options: &[NewOption]) -> Result<Vec<OptionDe
     Ok(def.options)
 }
 
-/// A new property, checked against the schema it joins and placed last.
 fn build_property(db: &Connection, schema: &std::collections::BTreeMap<String, PropertyDef>, new: &NewProperty) -> Result<PropertyDef, BridgeError> {
     let kind = PropertyType::parse(&new.kind).ok_or_else(|| invalid(format!("type must be one of {}", database::PROPERTY_TYPES.join(", "))))?;
     let name = database::check_name(schema, &new.name, None)?;
@@ -306,10 +248,6 @@ fn build_property(db: &Connection, schema: &std::collections::BTreeMap<String, P
     Ok(PropertyDef { name, kind, order, options, relation, date_format: new.date_format.clone() })
 }
 
-/// One cell a row may hold: a value its property takes, and for a relation,
-/// live rows of the database it points at. `row` is the page being written
-/// with the parent it has once the write lands, since the index does not
-/// know a move until it commits.
 fn check_cell<'a>(db: &Connection, space: &str, database: &'a database::DatabaseDoc, prop_id: &str, value: Option<&Value>, row: (&str, Option<&str>)) -> Result<&'a PropertyDef, BridgeError> {
     let def = database
         .schema
@@ -337,7 +275,6 @@ fn check_cell<'a>(db: &Connection, space: &str, database: &'a database::Database
     Ok(def)
 }
 
-/// The records a cells patch writes, each cell checked against `database`.
 fn cells_records(db: &Connection, space: &str, database: &database::DatabaseDoc, current: &std::collections::BTreeMap<String, Value>, patch: &[(String, Option<Value>)], row: (&str, Option<&str>)) -> Result<RecordsPatch, BridgeError> {
     let mut records = RecordsPatch::default();
     for (prop_id, value) in patch {
@@ -355,8 +292,6 @@ fn cells_records(db: &Connection, space: &str, database: &database::DatabaseDoc,
     Ok(records)
 }
 
-/// A view whose property and option references may be names, with each name
-/// of a property in `schema` (or of one of its options) swapped for its id.
 fn resolve_view_names(view: &ViewDef, schema: &std::collections::BTreeMap<String, PropertyDef>) -> ViewDef {
     let fold = |text: &str| text.trim().to_lowercase();
     let property = |reference: &str| -> String {
@@ -401,7 +336,6 @@ fn resolve_view_names(view: &ViewDef, schema: &std::collections::BTreeMap<String
     }
 }
 
-/// A view with every part the schema in `draft` cannot run taken out.
 fn prune_view(space: &str, draft: &database::DatabaseDoc, view: &ViewDef) -> ViewDef {
     let runs = |filter: &Value| super::query::check_view(space, draft, Some(filter), &[], None).is_ok();
     fn prune(filter: &Value, runs: &dyn Fn(&Value) -> bool) -> Option<Value> {
@@ -418,7 +352,6 @@ fn prune_view(space: &str, draft: &database::DatabaseDoc, view: &ViewDef) -> Vie
         if runs(filter) {
             return Some(filter.clone());
         }
-        // A list keeps the items that still run, if any do.
         let items = filter.get("value").and_then(Value::as_array)?;
         let one = |item: &Value| {
             let mut single = filter.clone();
@@ -441,7 +374,6 @@ fn prune_view(space: &str, draft: &database::DatabaseDoc, view: &ViewDef) -> Vie
     }
 }
 
-/// A view a database can save: it compiles, and its date property is a date.
 fn check_view_def(space: &str, database: &database::DatabaseDoc, view: &ViewDef) -> Result<(), BridgeError> {
     if view.name.trim().is_empty() {
         return Err(invalid("a view needs a name"));
@@ -480,29 +412,19 @@ pub struct NotesService {
     pub(super) clock: Mutex<Hlc>,
     pub(super) device: String,
     pub(super) space: String,
-    /// The Bridge account signed in on this install, stamped on every change
-    /// it makes. `None` signed out. See [`NotesService::set_person`].
     person: Mutex<Option<String>>,
     root: Mutex<PathBuf>,
     project_exists: ProjectCheck,
     pub(super) listener: Mutex<Option<ChangeListener>>,
     progress_listener: Mutex<Option<ProgressListener>>,
     uploads: assets::Uploads,
-    /// Held for a whole file import, so two importers (the poll and a list)
-    /// never merge the same outside edit twice.
     import_lock: Mutex<()>,
-    /// Held while mirroring, so projections follow commit order: each one
-    /// reads the newest committed row and the hash the previous one wrote.
     projection_lock: Mutex<()>,
-    /// Held for a whole rename, from the title change to the last rewritten
-    /// backlink, so overlapping renames cannot rewrite links to a stale title.
     rename_lock: Mutex<()>,
-    /// Serializes accepting task extraction replies, including overlapping jobs.
     pub(super) task_lock: Mutex<()>,
 }
 
 impl NotesService {
-    /// Open `notes.db` in `data_dir`, mirroring pages under `data_dir/notes`.
     pub fn open(data_dir: &Path, project_exists: ProjectCheck) -> Result<Self, BridgeError> {
         Self::open_at(&data_dir.join(store::FILE_NAME), data_dir.join("notes"), project_exists)
     }
@@ -530,8 +452,6 @@ impl NotesService {
             rename_lock: Mutex::new(()),
             task_lock: Mutex::new(()),
         };
-        // The index is derived from the log. If it lost pages the log still
-        // has, rebuild it before anything reads or mirrors from it.
         let missing: i64 = service.with_db(|db| {
             Ok(db.query_row("SELECT COUNT(DISTINCT page_id) FROM page_updates WHERE page_id NOT IN (SELECT id FROM pages)", [], |row| row.get(0))?)
         })?;
@@ -539,13 +459,9 @@ impl NotesService {
             eprintln!("[notes] the index is missing {missing} pages; rebuilding it from the log");
             service.rebuild_index()?;
         }
-        // Pages committed but never mirrored (a failed write, a crash between
-        // commit and projection) get their files now.
         if let Err(error) = projector::reconcile(&service) {
             eprintln!("[notes] could not mirror pending pages: {error}");
         }
-        // Every space gets one system database, the page whose views are the
-        // Notes list's tabs. Idempotent: a reopened store finds it already.
         if let Err(error) = service.ensure_system_database() {
             eprintln!("[notes] could not create the system database: {error}");
         }
@@ -561,8 +477,6 @@ impl NotesService {
         Ok(NotesSettings { auto_structure: auto.as_deref() == Some("true"), root: self.root().to_string_lossy().into_owned() })
     }
 
-    /// Change settings. A new root applies to pages mirrored from now on;
-    /// files already written stay where they are.
     pub fn save_settings(&self, auto_structure: Option<bool>, root: Option<String>) -> Result<NotesSettings, BridgeError> {
         if let Some(root) = root.as_deref().map(str::trim).filter(|root| !root.is_empty()) {
             let path = PathBuf::from(root);
@@ -579,13 +493,11 @@ impl NotesService {
         self.settings()
     }
 
-    /// Queue an opt-in model pass on a page.
     pub fn request_pass(&self, id: &str, kind: &str, harness: Option<&str>, model: Option<&str>) -> Result<String, BridgeError> {
         self.check_live(id)?;
         self.with_db(|db| jobs::enqueue(db, &self.space, id, kind, harness, model))
     }
 
-    /// Make one structured item its own note, quoting where it came from.
     pub fn split_item(&self, id: &str, item_index: usize, actor: &str) -> Result<Note, BridgeError> {
         let page = self.read(id)?;
         let view = page.structured.ok_or_else(|| invalid("this note has no structured view yet"))?;
@@ -603,9 +515,6 @@ impl NotesService {
         )
     }
 
-    /// The page's versions, newest first: who wrote each, when, and how many
-    /// characters it added and removed. Replays the log once, from the version
-    /// before the window, so a long history costs one pass.
     pub fn history(&self, id: &str) -> Result<NoteHistory, BridgeError> {
         self.check_live(id)?;
         self.with_db(|db| {
@@ -624,9 +533,6 @@ impl NotesService {
                 let (seq, hlc, actor, bytes, scope, person_id) = row?;
                 let scope = doc::Scope::parse(&scope);
                 page.apply_scoped(scope, &bytes)?;
-                // A project or chat link is this install's own, not a version
-                // of the page: one write that also changed the page stays one
-                // version.
                 if scope == doc::Scope::Local {
                     continue;
                 }
@@ -640,7 +546,6 @@ impl NotesService {
         })
     }
 
-    /// The page as it was at `seq`.
     pub fn read_version(&self, id: &str, seq: i64) -> Result<NoteVersionPage, BridgeError> {
         self.check_live(id)?;
         self.with_db(|db| {
@@ -653,10 +558,6 @@ impl NotesService {
         })
     }
 
-    /// Write the words of version `seq` back as a new change. Properties stay
-    /// as they are; the log keeps every version, so a restore can be undone by
-    /// restoring again. It may drop a child tag added later: that is the
-    /// person's explicit choice.
     pub fn restore_version(&self, id: &str, seq: i64, actor: &str) -> Result<NoteEditResult, BridgeError> {
         let words = self.read_version(id, seq)?.markdown;
         let (note, seq, changed) = self.write(id, actor, |live| live.set_body(&words))?;
@@ -667,9 +568,6 @@ impl NotesService {
         &self.space
     }
 
-    /// Say who is signed in to Bridge on this install (their account's user
-    /// id), or `None` when nobody is. Every change made from now on records
-    /// it, whoever the actor is: a person typing, an agent, a model pass.
     pub fn set_person(&self, person: Option<String>) {
         *self.person.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = person.filter(|id| !id.trim().is_empty());
     }
@@ -686,7 +584,6 @@ impl NotesService {
         *self.progress_listener.lock().unwrap() = Some(listener);
     }
 
-    /// Pass on a model pass's reply so far. Stores nothing.
     pub fn report_progress(&self, progress: &NotePassProgress) {
         if let Some(listener) = self.progress_listener.lock().unwrap().clone() {
             listener(progress);
@@ -697,13 +594,10 @@ impl NotesService {
         &self.uploads
     }
 
-    /// Run `read` against the database. For queries and the job queue; page
-    /// writes go through [`Self::write`].
     pub fn with_db<T>(&self, read: impl FnOnce(&Connection) -> Result<T, BridgeError>) -> Result<T, BridgeError> {
         read(&self.db.lock().unwrap())
     }
 
-    /// Save Your words exactly as typed. Calls no model.
     pub fn capture(&self, body: &str, actor: &str) -> Result<Note, BridgeError> {
         if body.trim().is_empty() {
             return Err(invalid("a note needs some text"));
@@ -742,8 +636,6 @@ impl NotesService {
         if kind == "database" && !database::SCOPES.contains(&scope.as_str()) {
             return Err(invalid(format!("scope must be one of {}", database::SCOPES.join(", "))));
         }
-        // The Notes list's seven views belong to the system database alone; a
-        // database a person makes starts with one table.
         let views: Vec<(String, ViewDef)> = match kind.as_str() {
             "database" if page.views.is_empty() => vec![(new_id(), database::table_view())],
             "database" => page.views.iter().map(|view| (new_id(), ViewDef { name: view.name.trim().to_owned(), ..view.clone() })).collect(),
@@ -758,8 +650,6 @@ impl NotesService {
         let (note, _, _) = self.write_with(&id, actor, |db, doc, _| {
             if let Some(parent) = &page.parent_id {
                 validate_parent(db, &space, &id, parent)?;
-                // A row holds values from its database's schema, so a database
-                // cannot also be one. `validate_parent` covers the move path.
                 if kind == "database" && database::read(db, parent)?.is_some() {
                     return Err(invalid("a database cannot be a row of another database"));
                 }
@@ -777,8 +667,6 @@ impl NotesService {
                 .set(key::CREATED_BY, actor)
                 .set(key::CREATED_AT, now());
             if !page.values.is_empty() {
-                // A row's first cells are checked against its database here and
-                // land with the page: a refused cell makes no row.
                 let parent = page.parent_id.as_deref().ok_or_else(|| invalid("only a row of a database has values"))?;
                 let database = database::read(db, parent)?.ok_or_else(|| invalid("only a row of a database has values"))?;
                 let records = cells_records(db, &space_name, &database, &Default::default(), &page.values, (&id, Some(parent)))?;
@@ -786,8 +674,6 @@ impl NotesService {
             } else if views.is_empty() {
                 doc.edit(Some(&body), &patch)
             } else {
-                // Properties and views are checked here, against the schema they
-                // make, so the page and its records land in one write or none.
                 let mut schema = std::collections::BTreeMap::new();
                 for property in &page.properties {
                     let def = build_property(db, &schema, property)?;
@@ -799,8 +685,6 @@ impl NotesService {
                     records = records.put_schema(prop, def);
                 }
                 for (view_id, view) in &views {
-                    // The caller cannot know the ids made in this write, so a
-                    // first view may name its properties and options.
                     let view = resolve_view_names(view, &schema);
                     check_view_def(&space_name, &draft, &view)?;
                     records = records.put_view(view_id, &view);
@@ -826,8 +710,6 @@ impl NotesService {
             let base_seq = edit.base_seq;
             let drawing = edit.drawing;
             self.write_with(&edit.id, actor, |db, live, current_seq| {
-                // `revision::gate` asks only agents on shared pages, so a
-                // person's editor saves still merge against their own base.
                 if let (Gate::Since(since), Some(number)) = (revision::gate(db, &edit.id, actor, if_rev.as_deref(), current_seq)?, drawing) {
                     revision::check_drawing(db, &edit.id, since, &live.body(), number)?;
                 }
@@ -837,9 +719,6 @@ impl NotesService {
                 if let Some(update) = &update {
                     live.apply(update)?;
                 }
-                // Judge the merged result: children added after `base` survive
-                // the merge, so a stale save that never saw them deletes nothing.
-                // An error here drops the uncommitted transaction.
                 check_children_kept(&before, &live.body(), allow)?;
                 Ok(update)
             })?
@@ -893,8 +772,6 @@ impl NotesService {
         self.check_not_system(&update.id)?;
         if let Some(kind) = &update.kind {
             check_kind(kind)?;
-            // A database's schema and views live in a doc that only a
-            // database page reads, so the kind changes in creation alone.
             if kind == "database" {
                 return Err(invalid("a page is created as a database; it cannot become one later"));
             }
@@ -917,12 +794,9 @@ impl NotesService {
         if update.clear_parent && update.parent_id.is_some() {
             return Err(invalid("parentId and clearParent are mutually exclusive"));
         }
-        // Cells go through `set_values`, the one path that checks them against
-        // the row's database; an update that only sets cells writes nothing else.
         let values = std::mem::take(&mut update.values);
         let props_change = update.parent_id.is_some() || update.clear_parent || update.title.is_some() || update.kind.is_some() || update.tags.is_some()
             || update.workspace_id.is_some() || update.clear_workspace || update.state.is_some() || update.add_session_id.is_some();
-        // The fields this change names, for a revision check.
         let mut fields: Vec<String> = Vec::new();
         for (named, field) in [(update.title.is_some(), "title"), (update.kind.is_some(), "kind"), (update.tags.is_some(), "tags"), (update.state.is_some(), "state"), (update.parent_id.is_some() || update.clear_parent, "parentId")] {
             if named {
@@ -936,8 +810,6 @@ impl NotesService {
         }
         let _rename = update.title.is_some().then(|| self.rename_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         let mut rename = None;
-        // Linking a chat alone is this install's bookkeeping, not a change
-        // to what others read, so it never asks for a revision.
         let checked = !fields.is_empty();
         let (note, _, _) = self.write_with(&update.id, actor, |db, live, current_seq| {
             let props = live.props();
@@ -947,8 +819,6 @@ impl NotesService {
                     revision::check_fields(db, &update.id, actor, since, live, &fields)?;
                 }
             }
-            // Validation and property changes share the database write lock, so
-            // concurrent moves cannot both validate into a cycle.
             if let Some(parent) = &update.parent_id {
                 validate_parent(db, &self.space, &update.id, parent)?;
             }
@@ -964,9 +834,6 @@ impl NotesService {
             if let Some(title) = update.title {
                 let title = title.trim().to_owned();
                 if let Some(old) = props.title.as_deref().filter(|old| !title.is_empty() && *old != title) {
-                    // Only links resolved to this page move with it; per source,
-                    // remember whether its `[[old]]` was one of them, since a
-                    // duplicate title can send that link to another page.
                     let mut stmt = db.prepare("SELECT l.from_page_id, MAX(l.kind='wiki' AND l.target_key=?3) FROM page_links l JOIN pages p ON p.id=l.from_page_id AND p.space_id=l.space_id WHERE l.space_id=?1 AND l.to_page_id=?2 AND p.deleted_at IS NULL GROUP BY l.from_page_id")?;
                     let incoming = stmt.query_map(params![self.space, update.id, links::link_key(old)], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
                     rename = Some((old.to_owned(), title.clone(), incoming));
@@ -991,18 +858,12 @@ impl NotesService {
                 let mut sessions = props.session_ids.clone();
                 if !sessions.contains(&session) {
                     sessions.push(session);
-                    // The chat may have taken time to start. Inspect the live
-                    // state under the write lock so linking cannot reopen a
-                    // task the person finished or archived in the meantime.
                     if update.state.is_none() && props.kind.as_deref() == Some("task") && matches!(props.state.as_deref(), Some("open" | "inbox")) {
                         patch = patch.set(key::STATE, "doing");
                     }
                 }
                 patch = patch.list(key::SESSIONS, &sessions);
             }
-            // Cells land in the same write as the properties, checked against
-            // the database the page belongs to once this write lands: a move and
-            // its cells are one change, and a refused cell writes nothing.
             if values.is_empty() {
                 return live.set_props(&patch);
             }
@@ -1015,7 +876,6 @@ impl NotesService {
             if props.kind.as_deref() == Some("database") {
                 return Err(invalid("a database has properties, not values"));
             }
-            // The page's own space, not the one its creator's install named.
             let space = doc::page_space(db, &update.id)?.unwrap_or_else(|| self.space.clone());
             let records = cells_records(db, &space, &database, &live.values(), &values, (&update.id, parent.as_deref()))?;
             notices::clear(db, &space, &update.id, &values.iter().map(|(prop, _)| prop.clone()).collect::<Vec<_>>())?;
@@ -1031,19 +891,15 @@ impl NotesService {
                     live.edit(Some(&rewritten), &PropsPatch::default())
                 })?;
             }
-            // A self-link can change the renamed page again during propagation.
             return Ok(self.read(&update.id)?.note);
         }
         Ok(note)
     }
 
-    /// A database's scope, schema and views, or an error when `id` is not a
-    /// database page.
     pub fn database(&self, id: &str) -> Result<database::DatabaseDoc, BridgeError> {
         self.with_db(|db| database::read(db, id))?.ok_or_else(|| invalid("this page is not a database"))
     }
 
-    /// Filter, sort, group and page one database's rows from the index.
     pub fn query_database(&self, id: &str, spec: &super::query::QuerySpec) -> Result<super::query::QueryResult, BridgeError> {
         self.with_db(|db| {
             let database = database::read(db, id)?.ok_or_else(|| invalid("this page is not a database"))?;
@@ -1051,8 +907,6 @@ impl NotesService {
         })
     }
 
-    /// The space's system database: the page whose saved views are the Notes
-    /// list's tabs.
     pub fn system_database(&self) -> Result<String, BridgeError> {
         let id: Option<Option<String>> = self.with_db(|db| {
             Ok(db
@@ -1062,7 +916,6 @@ impl NotesService {
         id.flatten().ok_or_else(|| invalid("this space has no system database"))
     }
 
-    /// One system database per space, created on open and never twice.
     fn ensure_system_database(&self) -> Result<(), BridgeError> {
         let spaces: Vec<(String, Option<String>)> = self.with_db(|db| {
             let mut statement = db.prepare("SELECT id, system_database_id FROM spaces")?;
@@ -1083,9 +936,6 @@ impl NotesService {
             if live {
                 continue;
             }
-            // A crash between creating the page and recording it leaves an
-            // unclaimed system database behind; adopt it instead of growing a
-            // second.
             let orphan: Option<String> = self.with_db(|db| {
                 Ok(db
                     .query_row(
@@ -1102,8 +952,6 @@ impl NotesService {
                 Some(orphan) => (orphan, false),
                 None => (self.create_system_database(&space)?, true),
             };
-            // Claim the space only if nobody else opened the same file first;
-            // a loser drops the database it made so a space keeps exactly one.
             let claimed = self.with_db(|db| {
                 Ok(db.execute(
                     "UPDATE spaces SET system_database_id=?2 WHERE id=?1 AND (system_database_id IS NULL OR system_database_id=?3)",
@@ -1134,16 +982,10 @@ impl NotesService {
         Ok(id)
     }
 
-    /// Set, or clear with `None`, one or more of a row's property values.
-    ///
-    /// The database is read inside the write's transaction, so a patch is
-    /// validated against the schema as it stands at commit time, and a refused
-    /// patch writes nothing.
     pub fn set_values(&self, id: &str, patch: &[(String, Option<Value>)], actor: &str) -> Result<Note, BridgeError> {
         self.set_values_on(id, patch, actor, None)
     }
 
-    /// [`Self::set_values`] on the revision the caller read.
     fn set_values_on(&self, id: &str, patch: &[(String, Option<Value>)], actor: &str, if_rev: Option<&str>) -> Result<Note, BridgeError> {
         self.check_live(id)?;
         if patch.is_empty() {
@@ -1163,33 +1005,19 @@ impl NotesService {
             }
             let parent = props.parent_id.clone().ok_or_else(|| invalid("only a row of a database has values"))?;
             let database = database::read(db, &parent)?.ok_or_else(|| invalid("only a row of a database has values"))?;
-            // The page's own space, not the one its creator's install named.
             let space = doc::page_space(db, id)?.unwrap_or_else(|| self.space.clone());
             let records = cells_records(db, &space, &database, &live.values(), patch, (id, Some(parent.as_str())))?;
-            // A cell set here settles whatever the file said about it.
             notices::clear(db, &space, id, &patch.iter().map(|(prop, _)| prop.clone()).collect::<Vec<_>>())?;
             live.edit_records(&records)
         })?;
         Ok(note)
     }
 
-    /// Change a database's schema. Retyping and deleting an option rewrite the
-    /// affected rows' values as attributed writes, so history can undo them.
-    ///
-    /// Validation runs inside the write's transaction against the schema as it
-    /// stands at commit time, so two callers cannot add the same name. The
-    /// schema and the row writes are separate page commits: if a later step
-    /// fails, the schema stays changed and the caller gets the error, and
-    /// re-running the same ops is safe (a retype that is already done warns).
     pub fn update_schema(&self, id: &str, ops: &[SchemaOp], actor: &str) -> Result<SchemaUpdated, BridgeError> {
         self.check_live(id)?;
         if ops.is_empty() {
             return Err(invalid("no schema changes"));
         }
-        // A batch may change a property once, unless every change to it is an
-        // option edit: those fold into one def in order. Two structural changes
-        // to one property, or an option edit beside one, could not be planned
-        // against one shape.
         let mut seen: std::collections::BTreeMap<&str, bool> = std::collections::BTreeMap::new();
         for op in ops {
             let Some(prop) = op.property() else { continue };
@@ -1223,8 +1051,6 @@ impl NotesService {
                         let prop = new_id();
                         schema.insert(prop.clone(), def.clone());
                         next.updated.added.push((prop.clone(), name.clone()));
-                        // A name a delete retired starts empty: the old lines
-                        // are foreign keys, not values to restore silently.
                         if !live.retired().keys().any(|old| old.to_lowercase() == name.to_lowercase()) {
                             next.imported.push((prop, def));
                         }
@@ -1251,9 +1077,6 @@ impl NotesService {
                             .ok_or_else(|| invalid(format!("type must be one of {}", database::PROPERTY_TYPES.join(", "))))?;
                         if kind == old.kind {
                             next.updated.warnings.push(format!("{} is already {}", old.name, kind.as_str()));
-                            // A retype that failed part way leaves values of the
-                            // old type behind. Re-running repairs them instead of
-                            // warning past values nothing can render.
                             let values = database::row_values(db, id, prop)?;
                             for (row, value) in values {
                                 if database::validate_value(&old, &value).is_err() {
@@ -1266,7 +1089,6 @@ impl NotesService {
                             return Err(invalid("a relation needs the database it points at; add one instead of retyping"));
                         }
                         let mut converted = PropertyDef { kind, ..old.clone() };
-                        // The fields that belong to one type do not carry over.
                         converted.relation = None;
                         converted.date_format = if kind == PropertyType::Date { old.date_format.clone() } else { None };
                         if kind == PropertyType::Status {
@@ -1278,8 +1100,6 @@ impl NotesService {
                                 option.group = None;
                             }
                         }
-                        // Every row's current value, so a text -> select retype
-                        // can create all its options before any row is written.
                         let values = database::row_values(db, id, prop)?;
                         for (_, value) in &values {
                             database::convert(&old, &mut converted, value);
@@ -1347,9 +1167,6 @@ impl NotesService {
                             let id = existing.map(|existing| existing.id).unwrap_or_else(new_id);
                             built.options.push(OptionDef { id, name, color, group });
                         }
-                        // Every option a row still names that the new list lacks: the
-                        // ones this call drops, and any an interrupted earlier
-                        // cleanup left behind, so a retry finishes it.
                         let mut stale: std::collections::BTreeSet<String> = def.options.iter().filter(|option| built.option(&option.id).is_none()).map(|option| option.id.clone()).collect();
                         for (_, value) in database::row_values(db, id, prop)? {
                             let named: Vec<String> = match value {
@@ -1391,9 +1208,6 @@ impl NotesService {
             for (old, prop) in &next.retire {
                 records = records.retire(old, prop);
             }
-            // Every saved view follows the new schema in this same write, so a
-            // view is always queryable: what names a removed property or option,
-            // or asks of a property what its new type cannot do, goes.
             let draft = database::DatabaseDoc { id: id.to_owned(), scope: live.scope().unwrap_or_else(|| "children".to_owned()), schema: schema.clone(), views: Default::default(), retired: Default::default() };
             for (view_id, view) in live.views() {
                 let pruned = prune_view(&self.space, &draft, &view);
@@ -1401,7 +1215,6 @@ impl NotesService {
                     records = records.put_view(&view_id, &pruned);
                 }
             }
-            // A name that is live again is no longer retired.
             let live_names: std::collections::BTreeSet<String> = schema.values().map(|def| def.name.to_lowercase()).collect();
             for name in live.retired().keys() {
                 if live_names.contains(&name.to_lowercase()) {
@@ -1409,8 +1222,6 @@ impl NotesService {
                 }
             }
             if records.is_empty() {
-                // A same-type retype repairs stranded values without a schema
-                // change, so the plan still has work to do.
                 plan = Some(next);
                 return Ok(None);
             }
@@ -1419,15 +1230,10 @@ impl NotesService {
         })?;
         let Some(plan) = plan else { return Ok(SchemaUpdated::default()) };
         if changed {
-            // Lines a row's file already had for a newly added or renamed
-            // property are the person's existing data; they come in before the
-            // next projection would drop them.
             for (prop, def) in &plan.imported {
                 self.import_file_values(id, prop, def, actor)?;
             }
         }
-        // Values follow the schema in separate attributed writes, one per row.
-        // These also run when only a repair is left to do.
         for (row, prop, old, next, value) in plan.retypes {
             self.convert_row(&row, &prop, &old, &next, &value, actor)?;
         }
@@ -1437,18 +1243,12 @@ impl NotesService {
         if changed {
             self.with_db(|db| database::reindex_database(db, id))?;
             if plan.rewrite {
-                // The rows' docs did not change, so their files are stale
-                // without being behind on a sequence. The maintenance pass
-                // rewrites them with the retired names in hand, off this
-                // request's path.
                 self.with_db(|db| Ok(db.execute("UPDATE pages SET projected_seq=NULL WHERE parent_id=?1 AND deleted_at IS NULL", params![id])?))?;
             }
         }
         Ok(plan.updated)
     }
 
-    /// Import lines a row's file already had for a property just added or
-    /// renamed, so an existing foreign key or old name becomes the cell.
     fn import_file_values(&self, database_id: &str, prop: &str, def: &PropertyDef, actor: &str) -> Result<(), BridgeError> {
         let (space, rows): (String, Vec<(String, Option<String>)>) = self.with_db(|db| {
             let space = db.query_row("SELECT space_id FROM pages WHERE id=?1", params![database_id], |row| row.get(0))?;
@@ -1473,12 +1273,8 @@ impl NotesService {
         Ok(())
     }
 
-    /// A property's value on every row, with the row id.
-    /// One row's converted value, written only when it changed since the scan.
     fn convert_row(&self, row: &str, prop: &str, old: &PropertyDef, next: &PropertyDef, value: &Value, actor: &str) -> Result<(), BridgeError> {
         let mut scratch = next.clone();
-        // A repair runs with `old == next`; the value's own shape is the type
-        // it came from, so `5` in a text column still becomes "5".
         let source = if old.kind == next.kind {
             database::infer_type(value).map(|kind| PropertyDef { kind, ..old.clone() }).unwrap_or_else(|| old.clone())
         } else {
@@ -1495,8 +1291,6 @@ impl NotesService {
             }
             let mut records = RecordsPatch::default().put_value(prop, converted.as_ref());
             if converted.is_none() {
-                // Keep the cleared value so a projection that has to wait for
-                // an outside edit still knows which line is stale.
                 records = records.clear_value(prop, value);
             }
             live.edit_records(&records)
@@ -1504,8 +1298,6 @@ impl NotesService {
         Ok(())
     }
 
-    /// Remove a deleted option from every row that used it, one attributed
-    /// write per row.
     fn drop_option(&self, database_id: &str, prop: &str, option: &str, actor: &str) -> Result<(), BridgeError> {
         for (row, value) in self.with_db(|db| database::row_values(db, database_id, prop))? {
             let next = match &value {
@@ -1530,7 +1322,6 @@ impl NotesService {
         Ok(())
     }
 
-    /// Save one view of a database, replacing it when `view_id` names one.
     pub fn put_view(&self, id: &str, view_id: Option<&str>, view: ViewDef, actor: &str) -> Result<String, BridgeError> {
         self.check_live(id)?;
         let database = self.database(id)?;
@@ -1538,8 +1329,6 @@ impl NotesService {
         let mut view = view;
         view.name = view.name.trim().to_owned();
         check_view_def(&self.space, &database, &view)?;
-        // The count is checked against the live doc inside the write, so two
-        // saves at once cannot pass the same check.
         self.write(id, actor, |live| {
             let views = live.views();
             if !views.contains_key(&view_id) && views.len() >= MAX_VIEWS {
@@ -1550,10 +1339,6 @@ impl NotesService {
         Ok(view_id)
     }
 
-    /// Make a database with its first properties and views, in the one write
-    /// that makes the page: a refused property or view makes nothing. With no
-    /// properties it gets a Status with To do, In progress and Done; with no
-    /// views, one table.
     pub fn create_database(&self, create: CreateDatabase, actor: &str) -> Result<Note, BridgeError> {
         if create.views.len() > MAX_VIEWS {
             return Err(invalid(format!("a database holds at most {MAX_VIEWS} views")));
@@ -1583,8 +1368,6 @@ impl NotesService {
     pub fn delete_view(&self, id: &str, view_id: &str, actor: &str) -> Result<(), BridgeError> {
         self.check_live(id)?;
         self.database(id)?;
-        // Checked inside the write: two deletes at once cannot both see two
-        // views and leave none.
         self.write(id, actor, |live| {
             let views = live.views();
             if !views.contains_key(view_id) {
@@ -1598,7 +1381,6 @@ impl NotesService {
         Ok(())
     }
 
-    /// Tombstone a page and its tasks.
     pub fn delete(&self, id: &str, actor: &str) -> Result<(), BridgeError> {
         self.check_live(id)?;
         self.check_not_system(id)?;
@@ -1608,8 +1390,6 @@ impl NotesService {
             Ok(ids)
         })?;
         let stamp = now();
-        // Each task is rechecked inside its own write: one moved elsewhere
-        // since the snapshot keeps its new home.
         let tombstone_task = |task: &str| {
             self.write(task, actor, |live| {
                 let props = live.props();
@@ -1622,8 +1402,6 @@ impl NotesService {
         }
         self.write(id, actor, |live| live.set_props(&PropsPatch::default().set(key::DELETED_AT, stamp.clone())))?;
         self.with_db(|db| notices::clear_page(db, id))?;
-        // A task moved in before the parent's tombstone still goes with it; the
-        // tombstone now refuses further moves.
         let late: Vec<String> = self.with_db(|db| {
             let mut statement = db.prepare("SELECT id FROM pages WHERE parent_id=?1 AND kind='task' AND deleted_at IS NULL")?;
             let ids = statement.query_map(params![id], |row| row.get(0))?.collect::<Result<_, _>>()?;
@@ -1649,8 +1427,6 @@ impl NotesService {
             ))?;
             let tasks = statement.query_map(params![id], note_from_row)?.collect::<Result<_, _>>()?;
             let backlinks = links::read_backlinks(db, &note.space_id, id)?;
-            // A database carries its records; a row its cells, only those its
-            // database still has a property for.
             let database = if note.kind == "database" { database::read(db, id)?.map(|doc| super::wire::database(&doc)) } else { None };
             let database_id = database::database_of(db, id)?;
             let values = match &database_id {
@@ -1662,14 +1438,11 @@ impl NotesService {
                 }
                 None => None,
             };
-            // Only a row can hold notices, so no other page pays for the read.
             let notices = if database_id.is_some() { notices::read(db, &note.space_id, id)? } else { Vec::new() };
             Ok(NotePage { seq: note.seq, note, markdown: body, structured, tasks, backlinks, database, database_id, values, notices })
         })
     }
 
-    /// The page's revision (`<seq>:<update id prefix>`) and whether others can
-    /// change it, which makes an agent's edits carry that revision.
     pub fn revision(&self, id: &str) -> Result<(String, bool), BridgeError> {
         self.with_db(|db| Ok((revision::current(db, id)?, revision::is_shared(db, id)?)))
     }
@@ -1679,7 +1452,6 @@ impl NotesService {
             let query = filter.query.as_deref().map(str::trim).filter(|q| !q.is_empty());
             let fts = query.and_then(links::fts_query);
             let mut args: Vec<rusqlite::types::Value> = vec![self.space.clone().into()];
-            // FTS5 weights include the two UNINDEXED identity columns.
             let mut sql = if let Some(fts) = &fts {
                 args.push(fts.clone().into());
                 format!("SELECT {NOTE_COLUMNS} FROM pages JOIN (SELECT page_id, bm25(pages_fts, 0.0, 0.0, 5.0, 1.0, 2.0) AS rank FROM pages_fts WHERE pages_fts MATCH ?2) search ON search.page_id=pages.id WHERE deleted_at IS NULL AND space_id=?1")
@@ -1693,8 +1465,6 @@ impl NotesService {
             if !filter.include_archived && filter.state.as_deref() != Some("archived") {
                 sql.push_str(" AND state<>'archived'");
             }
-            // The system database is a page like any other, but the Notes list
-            // shows its views instead of it.
             sql.push_str(" AND id NOT IN (SELECT system_database_id FROM spaces WHERE system_database_id IS NOT NULL)");
             if let Some(query) = query.filter(|_| fts.is_none()) {
                 let pattern = format!("%{}%", query.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
@@ -1719,7 +1489,6 @@ impl NotesService {
         })
     }
 
-    /// Drop the index and rebuild every page from `page_updates`.
     pub fn rebuild_index(&self) -> Result<usize, BridgeError> {
         let db = self.db.lock().unwrap();
         let transaction = db.unchecked_transaction()?;
@@ -1730,8 +1499,6 @@ impl NotesService {
         };
         transaction.execute("DELETE FROM pages_fts", [])?;
         transaction.execute("DELETE FROM page_links", [])?;
-        // Not in the log, so not rebuilt: the next import of a file that still
-        // does not read records them again.
         transaction.execute("DELETE FROM page_notices", [])?;
         transaction.execute("DELETE FROM pages", [])?;
         let files = projector::find_files(&self.root());
@@ -1742,8 +1509,6 @@ impl NotesService {
         };
         for page in &pages {
             let (live, seq) = doc::load_page(&transaction, page, None)?;
-            // Bridge's own bookkeeping rows are not anyone's last edit: the
-            // newest row by a person, an agent or another install is.
             let (actor, hlc): (String, String) = transaction.query_row(
                 "SELECT actor, hlc FROM page_updates WHERE page_id=?1 ORDER BY actor=?2, seq DESC LIMIT 1",
                 params![page, SYSTEM],
@@ -1754,7 +1519,6 @@ impl NotesService {
             if let Some((_, path, hash, projected)) = paths.iter().find(|(id, _, _, _)| id == page) {
                 transaction.execute("UPDATE pages SET path=?2, content_hash=?3, projected_seq=?4 WHERE id=?1", params![page, path, hash, projected])?;
             } else if let Some((path, hash)) = files.get(page) {
-                // The index was lost with its paths; the files still name their pages.
                 transaction.execute(
                     "UPDATE pages SET path=?2, content_hash=?3, projected_seq=?4 WHERE id=?1",
                     params![page, path.to_string_lossy(), hash, seq],
@@ -1769,8 +1533,6 @@ impl NotesService {
         for space in spaces {
             links::resolve_space(&transaction, &space)?;
         }
-        // The values index is rebuilt only once every page exists, so a row
-        // finds its database's schema whatever order the log replays in.
         transaction.execute("DELETE FROM database_props", [])?;
         transaction.execute("DELETE FROM page_values", [])?;
         let databases: Vec<String> = {
@@ -1804,8 +1566,6 @@ impl NotesService {
         }
     }
 
-    /// A shared page whose owner ended this person's access stays on this
-    /// Mac read only (artifacts A5b) until it is copied or removed.
     fn check_not_revoked(&self, id: &str) -> Result<(), BridgeError> {
         let revoked: bool = self.with_db(|db| {
             Ok(db.query_row(
@@ -1822,8 +1582,6 @@ impl NotesService {
         }
     }
 
-    /// The system database is the Notes list's own record: Bridge owns its
-    /// identity and lifetime, a person owns its views.
     fn check_not_system(&self, id: &str) -> Result<(), BridgeError> {
         let system: bool = self.with_db(|db| {
             Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM spaces WHERE system_database_id=?1)", params![id], |row| row.get(0))?)
@@ -1835,7 +1593,6 @@ impl NotesService {
         }
     }
 
-    /// The one write path. `change` makes at most one Yjs update on the live doc.
     pub(crate) fn write(
         &self,
         page_id: &str,
@@ -1856,14 +1613,10 @@ impl NotesService {
             let transaction = db.unchecked_transaction()?;
             let (live, current_seq) = doc::load_page(&transaction, page_id, None)?;
             let shared = change(&transaction, &live, current_seq)?;
-            // A change to the project or the chat links is logged as its own
-            // local row, so the shared rows stay free of this install's ids.
             let local = live.take_local();
             let (seq, changed) = if shared.is_none() && local.is_none() {
                 (current_seq, false)
             } else {
-                // A page keeps the space of its first row. A new page is in
-                // the space its creator named, this install's own by default.
                 let space = match doc::page_space(&transaction, page_id)? {
                     Some(space) => space,
                     None => live.props().space_id.unwrap_or_else(|| self.space.clone()),
@@ -1897,10 +1650,6 @@ impl NotesService {
         Ok((note, seq, true))
     }
 
-    /// Mirror the newest committed version of a page, if it is not mirrored
-    /// yet. Serialized, and it reads the row after taking the lock, so an
-    /// earlier snapshot can never overwrite a later one or mistake Bridge's
-    /// own previous write for an outside edit.
     pub(crate) fn project(&self, page_id: &str) -> Result<Option<Note>, BridgeError> {
         let _projection = self.projection_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let row = self.with_db(|db| {
@@ -1917,7 +1666,6 @@ impl NotesService {
                 .optional()?)
         })?;
         let Some((note, deleted, body, hash, projected)) = row else { return Ok(None) };
-        // The system database is a record, not a page: it has no file.
         if note.created_by == SYSTEM && note.kind == "database" {
             self.with_db(|db| Ok(db.execute("UPDATE pages SET projected_seq=?2, path=NULL, content_hash=NULL WHERE id=?1", params![note.id, note.seq])?))?;
             return Ok(Some(note));
@@ -1955,8 +1703,6 @@ impl NotesService {
         Ok(Some(Note { path: mirrored.path, ..note }))
     }
 
-    /// The frontmatter a page's file carries beyond the known keys: a database's
-    /// `{scope, schema, views}` JSON, or a row's values by property name.
     fn page_records(&self, note: &Note) -> Result<MirroredRecords, BridgeError> {
         self.with_db(|db| {
             if note.kind == "database" {
@@ -1970,8 +1716,6 @@ impl NotesService {
             }
             let Some(parent) = note.parent_id.as_deref() else { return Ok(MirroredRecords::default()) };
             let Some(database) = database::read(db, parent)? else { return Ok(MirroredRecords::default()) };
-            // Only a row has values to mirror. Any other page is written from
-            // its index row alone, so its document is not replayed here.
             let live = doc::load_page(db, &note.id, None)?.0;
             let values = live.values();
             let mut records = MirroredRecords::default();
@@ -1995,8 +1739,6 @@ impl NotesService {
         })
     }
 
-    /// Announce a change made beside the page rather than to it (a stored
-    /// structured view), at the page's current sequence.
     pub fn announce(&self, page_id: &str, actor: &str) -> Result<(), BridgeError> {
         let seq: i64 = self.with_db(|db| Ok(db.query_row("SELECT seq FROM pages WHERE id=?1", params![page_id], |row| row.get(0))?))?;
         let listener = self.listener.lock().unwrap().clone();
@@ -2006,17 +1748,14 @@ impl NotesService {
         Ok(())
     }
 
-    /// Held while a space is dropped, so no mirror writes a file back.
     pub(super) fn projection_guard(&self) -> std::sync::MutexGuard<'_, ()> {
         self.projection_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Exclusive right to import outside file edits; see `projector::import_changes`.
     pub(crate) fn import_guard(&self) -> std::sync::MutexGuard<'_, ()> {
         self.import_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The device this service stamps changes with.
     pub fn device(&self) -> &str {
         &self.device
     }
@@ -2025,20 +1764,12 @@ impl NotesService {
 pub(crate) const NOTE_COLUMNS: &str = "id, space_id, parent_id, source_id, title, kind, tags, workspace_id, state, session_ids, source_excerpt, \
      substr(body, 1, 280), path, seq, created_by, last_actor, created_at, updated_at, deleted_at";
 
-/// The frontmatter a page's file carries beyond the keys every page has.
 #[derive(Debug, Clone, Default)]
 struct MirroredRecords {
-    /// A database page's `{scope, schema, views}` JSON.
     database: Option<String>,
-    /// A row's values, by property name, in schema order.
     properties: Vec<(String, String)>,
-    /// Every property name the row's schema owns.
     owned: Vec<String>,
-    /// Old names a rename or a delete retired, with the value the document
-    /// writes under the property's current name (`None` when it is gone).
     retired: Vec<(String, Option<String>)>,
-    /// Cleared cells whose stale line has not left the file yet, with the
-    /// rendered value that line must match to be dropped.
     drop: Vec<(String, Option<String>)>,
 }
 
@@ -2069,11 +1800,6 @@ pub(crate) fn note_from_row(row: &Row<'_>) -> rusqlite::Result<Note> {
     })
 }
 
-/// `resolve` is false during a rebuild, which resolves each space once at the end.
-///
-/// `space` is the page's space as its log rows give it. The `spaceId` property
-/// is not consulted: a page written on another install names that install's
-/// space, which this one does not have.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn upsert_index(db: &Connection, page_id: &str, live: &PageDoc, seq: i64, actor: &str, updated_at: &str, space: &str, resolve: bool) -> Result<(), BridgeError> {
     let props = live.props();
@@ -2081,9 +1807,6 @@ pub(super) fn upsert_index(db: &Connection, page_id: &str, live: &PageDoc, seq: 
     let space = space.to_owned();
     let system = props.created_by.as_deref() == Some(SYSTEM) && props.kind.as_deref() == Some("database");
     let created_at = props.created_at.clone().unwrap_or_else(|| updated_at.to_owned());
-    // Who made the page and when, once the document says. A change can reach
-    // another install before the page's first one, and the row made then
-    // holds a stand-in until the first one lands.
     let (stated_by, stated_at) = (props.created_by.clone(), props.created_at.clone());
     db.execute(
         "INSERT INTO pages(id, space_id, parent_id, source_id, title, kind, tags, workspace_id, state, session_ids, source_excerpt,
@@ -2123,13 +1846,10 @@ pub(super) fn upsert_index(db: &Connection, page_id: &str, live: &PageDoc, seq: 
     links::sync_fts(db, page_id)?;
     if resolve {
         links::sync_page_links(db, page_id)?;
-        // A database's properties, or a row's values, follow every write.
         database::reindex_page(db, &space, page_id, live)?;
     } else {
         links::write_outbound(db, page_id)?;
     }
-    // The system database is a record, not a page: it resolves no link and
-    // answers no search.
     if system {
         db.execute("UPDATE pages SET link_key=NULL WHERE id=?1", params![page_id])?;
         db.execute("DELETE FROM pages_fts WHERE rowid=(SELECT fts_rowid FROM pages_fts_map WHERE page_id=?1)", params![page_id])?;
@@ -2139,16 +1859,11 @@ pub(super) fn upsert_index(db: &Connection, page_id: &str, live: &PageDoc, seq: 
     Ok(())
 }
 
-/// Bound both malformed existing trees and proposed cycles; reject moves
-/// whose ancestry cannot be verified rather than silently accepting them.
 fn validate_parent(db: &Connection, space: &str, id: &str, parent: &str) -> Result<(), BridgeError> {
-    // The space-wide record takes no children: a page under it would count as
-    // a row of the Notes list's own database.
     let is_system: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM spaces WHERE system_database_id=?1)", params![parent], |row| row.get(0))?;
     if is_system {
         return Err(invalid("the Notes database is managed by Bridge"));
     }
-    // A database is not a row: its own schema and its parent's would clash.
     let moved: Option<String> = db
         .query_row("SELECT kind FROM pages WHERE id=?1 AND deleted_at IS NULL", params![id], |row| row.get(0))
         .optional()?;
@@ -2193,7 +1908,6 @@ pub(super) fn now() -> String {
     Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-/// The wall time a clock stamp was taken at.
 pub(super) fn stamp_time(stamp: &str) -> String {
     let millis = stamp.split('-').next().and_then(|millis| millis.parse::<i64>().ok()).unwrap_or(0);
     Utc.timestamp_millis_opt(millis).single().unwrap_or_else(Utc::now).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
@@ -2215,7 +1929,6 @@ fn check_state(state: &str) -> Result<(), BridgeError> {
     }
 }
 
-/// Lowercase slugs, deduplicated, in order.
 pub(crate) fn normalize_tags(tags: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for tag in tags {
@@ -2227,7 +1940,6 @@ pub(crate) fn normalize_tags(tags: &[String]) -> Vec<String> {
     out
 }
 
-/// Apply targeted replacements in order; each must match exactly once.
 fn apply_edits(body: &str, edits: &[NoteTextEdit]) -> Result<String, BridgeError> {
     let mut text = body.to_owned();
     for (index, edit) in edits.iter().enumerate() {
@@ -2243,7 +1955,6 @@ fn apply_edits(body: &str, edits: &[NoteTextEdit]) -> Result<String, BridgeError
     Ok(text)
 }
 
-/// Child page and database tags the edit would drop, unless allowed.
 fn check_children_kept(before: &str, after: &str, allow: bool) -> Result<(), BridgeError> {
     if allow {
         return Ok(());
@@ -2295,7 +2006,6 @@ pub(crate) mod tests {
         assert_eq!(search(&notes, "short plan").len(), 1);
         let archived = notes.update(UpdateNote { id: note.id.clone(), state: Some("archived".into()), ..Default::default() }, PERSON).unwrap();
         assert_eq!(archived.state, "archived");
-        // One item per character took minutes here in a debug build.
         assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
         let logged: i64 = notes.with_db(|db| Ok(db.query_row("SELECT SUM(length(update_bytes)) FROM page_updates WHERE page_id=?1", params![note.id], |row| row.get(0))?)).unwrap();
         assert!((logged as usize) < body.len() * 6 / 5, "{logged} bytes logged for {}", body.len());
@@ -2307,7 +2017,6 @@ pub(crate) mod tests {
         let parent = page(&notes, "Parent", "words");
         let child = notes.create(CreatePage { title: Some("Child".into()), content: Some("more words".into()), parent_id: Some(parent.id.clone()), ..Default::default() }, PERSON).unwrap();
         for note in [&parent, &child] {
-            // A log that cannot be replayed, and a file that is behind.
             notes
                 .with_db(|db| {
                     db.execute("UPDATE page_updates SET update_bytes=x'ff' WHERE page_id=?1", params![note.id])?;
@@ -2364,7 +2073,6 @@ pub(crate) mod tests {
         assert_eq!(notes.read(&derived.id).unwrap().backlinks[0].page_id, derived_source.id);
         notes.delete(&source.id, PERSON).unwrap();
         assert_eq!(notes.read(&target.id).unwrap().backlinks.len(), 1);
-        // A title can be assigned after the page itself exists.
         let late = notes.capture("No title yet", PERSON).unwrap();
         let late_source = page(&notes, "Late source", "[[Assigned title]]");
         notes.update(UpdateNote { id: late.id.clone(), title: Some("Assigned title".into()), ..Default::default() }, PERSON).unwrap();
@@ -2490,7 +2198,6 @@ pub(crate) mod tests {
     fn search_rows_are_replaced_by_rowid_not_scanned() {
         let (_dir, notes) = service();
         let plan: String = notes.with_db(|db| Ok(db.query_row("EXPLAIN QUERY PLAN DELETE FROM pages_fts WHERE rowid=(SELECT fts_rowid FROM pages_fts_map WHERE page_id='x')", [], |r| r.get(3))?)).unwrap();
-        // `0:=` is a rowid lookup; a scan of the UNINDEXED id has no constraint.
         assert!(plan.ends_with("INDEX 0:="), "{plan}");
         let a = page(&notes, "Alpha", "first");
         notes.edit(EditPage { id: a.id.clone(), text: Some("second".into()), ..Default::default() }, PERSON).unwrap();
@@ -2679,12 +2386,10 @@ pub(crate) mod tests {
         let page = notes.capture("plan\n", PERSON).unwrap();
         let child = "<page url=\"bridge://p/1\">Child</page>";
         notes.edit(EditPage { append: Some(NoteAppend { content: child.into(), position: "end".into() }), ..edit(&page.id) }, "agent:claude:s1").unwrap();
-        // The person's editor still holds the original text at its original base.
         let unchanged = notes.edit(EditPage { base_seq: Some(page.seq), text: Some("plan\n".into()), ..edit(&page.id) }, PERSON).unwrap();
         assert_eq!(unchanged.warnings, vec!["nothing changed"]);
         notes.edit(EditPage { base_seq: Some(page.seq), text: Some("plan v2\n".into()), ..edit(&page.id) }, PERSON).unwrap();
         assert_eq!(notes.read(&page.id).unwrap().markdown, format!("plan v2\n{child}"));
-        // A save that really removes the child is still refused.
         let current = notes.read(&page.id).unwrap();
         let removal = notes.edit(EditPage { base_seq: Some(current.seq), text: Some("plan v2\n".into()), ..edit(&page.id) }, PERSON);
         assert!(removal.unwrap_err().to_string().contains("allowDeletingChildren"));
@@ -2794,7 +2499,7 @@ pub(crate) mod tests {
         let page = notes.capture("one", PERSON).unwrap();
         notes.edit(EditPage { append: Some(NoteAppend { content: "two".into(), position: "end".into() }), ..edit(&page.id) }, "agent:claude:s9").unwrap();
         notes.update(UpdateNote { id: page.id.clone(), title: Some("T".into()), ..Default::default() }, PERSON).unwrap();
-        notes.update(UpdateNote { id: page.id.clone(), title: Some("T".into()), ..Default::default() }, PERSON).unwrap(); // no change, no event
+        notes.update(UpdateNote { id: page.id.clone(), title: Some("T".into()), ..Default::default() }, PERSON).unwrap();
         let seen = seen.lock().unwrap();
         let summary: Vec<(String, i64)> = seen.iter().map(|change| (change.actor.clone(), change.seq)).collect();
         assert_eq!(summary, vec![(PERSON.into(), 1), ("agent:claude:s9".into(), 2), (PERSON.into(), 3)]);
@@ -2813,8 +2518,6 @@ pub(crate) mod tests {
         assert_eq!(ids(ListFilter { query: Some("launch PLAN".into()), ..Default::default() }), vec![launch.id.clone()]);
         assert_eq!(ids(ListFilter { query: Some("100%".into()), ..Default::default() }), vec![launch.id.clone()]);
         assert_eq!(ids(ListFilter { query: Some("sync_e".into()), ..Default::default() }), vec![idea.id.clone()]);
-        // Punctuation separates FTS tokens; it is never passed through as
-        // LIKE wildcards or FTS operators.
         assert_eq!(ids(ListFilter { query: Some("sync%e".into()), ..Default::default() }), vec![idea.id.clone()]);
         assert_eq!(ids(ListFilter { tags: vec!["#Launch".into()], ..Default::default() }), vec![launch.id.clone()]);
         assert_eq!(ids(ListFilter { kind: Some("task".into()), ..Default::default() }), vec![task.id.clone()]);
@@ -2923,7 +2626,6 @@ pub(crate) mod tests {
         assert_eq!(history[0].actor, PERSON);
         assert!(history.iter().any(|version| version.actor == agent), "the agent's version stays in history");
 
-        // Restoring the agent's version undoes the restore.
         let agents = history.iter().find(|version| version.actor == agent).unwrap().seq;
         notes.restore_version(&page.id, agents, PERSON).unwrap();
         assert_eq!(notes.read(&page.id).unwrap().markdown, "the agent's plan");
@@ -2933,8 +2635,6 @@ pub(crate) mod tests {
         assert!(notes.restore_version(&page.id, mine, PERSON).is_err());
     }
 
-    /// A database with an empty record, a number property and a status
-    /// property with one option.
     fn reading_list(notes: &NotesService) -> (String, String, String) {
         let id = notes.create(CreatePage { title: Some("Reading list".into()), kind: Some("database".into()), ..Default::default() }, PERSON).unwrap().id;
         let updated = notes
@@ -2970,7 +2670,6 @@ pub(crate) mod tests {
         assert_eq!(status.options.iter().map(|option| (option.name.as_str(), option.group.as_deref())).collect::<Vec<_>>(), vec![("To do", Some("todo")), ("In progress", Some("inProgress")), ("Done", Some("done"))]);
         assert_eq!(database.views.values().map(|view| (view.name.as_str(), view.kind)).collect::<Vec<_>>(), vec![("Table", ViewType::Table)]);
 
-        // Given properties and views replace the defaults.
         let board = ViewDef { name: "Board".into(), kind: ViewType::Board, order: 0, filter: None, sorts: vec![], group_by: Some(doc::GroupByDef { property: "state".into(), date_bucket: None }), date_property: None, properties: vec![] };
         let note = notes
             .create_database(CreateDatabase { title: Some("Books".into()), properties: vec![NewProperty { name: "Rating".into(), kind: "number".into(), ..Default::default() }], views: vec![board], ..Default::default() }, PERSON)
@@ -2979,7 +2678,6 @@ pub(crate) mod tests {
         assert_eq!(database.schema.values().map(|def| def.name.as_str()).collect::<Vec<_>>(), vec!["Rating"]);
         assert_eq!(database.views.values().map(|view| view.name.as_str()).collect::<Vec<_>>(), vec!["Board"]);
 
-        // A refused property leaves no half-made database behind.
         let before = notes.list(&ListFilter::default()).unwrap().len();
         assert!(notes.create_database(CreateDatabase { title: Some("Bad".into()), properties: vec![NewProperty { name: "title".into(), kind: "text".into(), ..Default::default() }], ..Default::default() }, PERSON).is_err());
         assert_eq!(notes.list(&ListFilter::default()).unwrap().len(), before);
@@ -2996,7 +2694,6 @@ pub(crate) mod tests {
         let done_row = notes.create(CreatePage { title: Some("SICP".into()), parent_id: Some(id.clone()), ..Default::default() }, PERSON).unwrap();
         notes.set_values(&done_row.id, &[(status.clone(), Some(serde_json::json!(done.id)))], PERSON).unwrap();
 
-        // Done first and renamed, Reading deleted, a new Paused option in between.
         notes
             .update_schema(
                 &id,
@@ -3019,7 +2716,6 @@ pub(crate) mod tests {
         assert!(!values_of(&notes, &row.id).contains_key(&status), "a deleted option's values are cleared");
         assert_eq!(values_of(&notes, &done_row.id)[&status], serde_json::json!(done.id));
 
-        // Two option edits on one property fold; a duplicate name or an unknown id is refused.
         assert!(notes.update_schema(&id, &[SchemaOp::SetOptions { prop: status.clone(), options: vec![OptionInput { name: "A".into(), ..Default::default() }, OptionInput { name: "a".into(), ..Default::default() }], base: None }], PERSON).is_err());
         assert!(notes.update_schema(&id, &[SchemaOp::SetOptions { prop: status.clone(), options: vec![OptionInput { id: Some("ghost".into()), name: "A".into(), ..Default::default() }], base: None }], PERSON).is_err());
         assert_eq!(notes.database(&id).unwrap().schema[&status].options.len(), 2, "a refused batch changes nothing");
@@ -3030,14 +2726,12 @@ pub(crate) mod tests {
         let (_dir, notes) = service();
         let (id, _rating, status) = reading_list(&notes);
         let read: Vec<String> = notes.database(&id).unwrap().schema[&status].options.iter().map(|option| option.id.clone()).collect();
-        // Someone adds an option after this caller read the list.
         notes.update_schema(&id, &[SchemaOp::AddOption { prop: status.clone(), name: "Paused".into(), color: None, group: None }], PERSON).unwrap();
         let stored = notes.database(&id).unwrap().schema[&status].options.clone();
         let mine: Vec<OptionInput> = stored.iter().filter(|option| read.contains(&option.id)).map(|option| OptionInput { id: Some(option.id.clone()), name: option.name.clone(), ..Default::default() }).chain([OptionInput { name: "Dropped".into(), ..Default::default() }]).collect();
         let refused = notes.update_schema(&id, &[SchemaOp::SetOptions { prop: status.clone(), options: mine.clone(), base: Some(read.clone()) }], PERSON).unwrap_err();
         assert!(refused.to_string().contains("changed since they were read"), "{refused}");
         assert_eq!(notes.database(&id).unwrap().schema[&status].options, stored, "nothing written");
-        // Against the ids as stored now, the same list goes through.
         let now: Vec<String> = stored.iter().map(|option| option.id.clone()).collect();
         let mut with_paused = mine;
         with_paused.insert(with_paused.len() - 1, OptionInput { id: Some(stored.last().unwrap().id.clone()), name: "Paused".into(), ..Default::default() });
@@ -3046,7 +2740,6 @@ pub(crate) mod tests {
         assert!(names.contains(&"Paused".to_owned()) && names.contains(&"Dropped".to_owned()), "{names:?}");
     }
 
-    /// A row of the reading list with a notice on each of its two properties.
     fn row_with_notices(notes: &NotesService) -> (String, String, String, String) {
         let (id, rating, status) = reading_list(notes);
         let row = notes.create(CreatePage { title: Some("DDIA".into()), parent_id: Some(id.clone()), ..Default::default() }, PERSON).unwrap();
@@ -3065,7 +2758,6 @@ pub(crate) mod tests {
         notes.set_values(&row, &[(rating.clone(), Some(serde_json::json!(3)))], PERSON).unwrap();
         let left: Vec<String> = notes.read(&row).unwrap().notices.into_iter().map(|notice| notice.property_id).collect();
         assert_eq!(left, vec![status.clone()]);
-        // Through update with values too.
         let reading = notes.database(&_db).unwrap().schema[&status].options[0].id.clone();
         notes.update(UpdateNote { id: row.clone(), values: vec![(status, Some(serde_json::json!(reading)))], ..Default::default() }, PERSON).unwrap();
         assert!(notes.read(&row).unwrap().notices.is_empty());
@@ -3109,11 +2801,8 @@ pub(crate) mod tests {
         let row = notes.create(CreatePage { title: Some("DDIA".into()), parent_id: Some(id.clone()), ..Default::default() }, PERSON).unwrap();
         let keep_done = || vec![OptionInput { id: Some(done.id.clone()), name: done.name.clone(), ..Default::default() }];
         notes.update_schema(&id, &[SchemaOp::SetOptions { prop: status.clone(), options: keep_done(), base: None }], PERSON).unwrap();
-        // The state an interrupted cleanup leaves: the schema no longer has
-        // Reading, but a row still names it.
         notes.write(&row.id, PERSON, |live| live.edit_records(&RecordsPatch::default().put_value(&status, Some(&serde_json::json!(reading.id))))).unwrap();
         assert_eq!(values_of(&notes, &row.id)[&status], serde_json::json!(reading.id));
-        // Retrying the same request finishes it, though the schema is unchanged.
         notes.update_schema(&id, &[SchemaOp::SetOptions { prop: status.clone(), options: keep_done(), base: None }], PERSON).unwrap();
         assert!(!values_of(&notes, &row.id).contains_key(&status), "the stale option is cleared on retry");
     }
@@ -3150,13 +2839,10 @@ pub(crate) mod tests {
         let query = |notes: &NotesService| notes.query_database(&id, &QuerySpec { view_id: Some(view_id.clone()), ..Default::default() });
         let saved = |notes: &NotesService| notes.database(&id).unwrap().views[&view_id].clone();
 
-        // Removing an option drops the condition that named it alone and keeps
-        // the survivor of a list.
         notes.update_schema(&id, &[SchemaOp::SetOptions { prop: genre.clone(), options: vec![OptionInput { id: Some(tech.clone()), name: "Tech".into(), ..Default::default() }], base: None }], PERSON).unwrap();
         assert!(query(&notes).is_ok(), "{:?}", query(&notes).err());
         assert_eq!(saved(&notes).filter, Some(serde_json::json!({"and": [{"property": genre, "op": "isAnyOf", "value": [tech]}, {"property": rating, "op": "gte", "value": 3}]})));
 
-        // Deleting a property drops its condition, sort and column.
         notes.update_schema(&id, &[SchemaOp::Delete { prop: rating.clone() }], PERSON).unwrap();
         assert!(query(&notes).is_ok(), "{:?}", query(&notes).err());
         let view = saved(&notes);
@@ -3164,7 +2850,6 @@ pub(crate) mod tests {
         assert_eq!(view.sorts.iter().map(|sort| sort.property.as_str()).collect::<Vec<_>>(), vec!["title"]);
         assert_eq!(view.properties.iter().map(|property| property.id.as_str()).collect::<Vec<_>>(), vec![genre.as_str()]);
 
-        // Retyping to text: a list op and a grouping the type cannot take go.
         notes.update_schema(&id, &[SchemaOp::Retype { prop: genre.clone(), to: "text".into() }], PERSON).unwrap();
         assert!(query(&notes).is_ok(), "{:?}", query(&notes).err());
         let view = saved(&notes);
@@ -3214,7 +2899,6 @@ pub(crate) mod tests {
         assert_eq!((page.database_id, page.values), (None, None));
         let row = notes.create(CreatePage { title: Some("DDIA".into()), parent_id: Some(id.clone()), ..Default::default() }, PERSON).unwrap();
         notes.set_values(&row.id, &[(rating.clone(), Some(serde_json::json!(5)))], PERSON).unwrap();
-        // A deleted property's cell stays in the doc but not on the page.
         notes.update_schema(&id, &[SchemaOp::Delete { prop: status.clone() }], PERSON).unwrap();
         let page = notes.read(&row.id).unwrap();
         assert_eq!(page.database_id.as_deref(), Some(id.as_str()));
@@ -3238,8 +2922,6 @@ pub(crate) mod tests {
         assert!(error.contains("Reading"), "{error}");
         let page = notes.read(&row.id).unwrap();
         assert_eq!((page.seq, page.note.title.as_deref(), page.note.state.as_str()), (seq, Some("DDIA"), "open"), "neither the properties nor the cells changed");
-        // Moving a page into a database and setting its cells is one request:
-        // the cells are checked against the database it moves into.
         let loose = notes.create(CreatePage { title: Some("SICP".into()), ..Default::default() }, PERSON).unwrap();
         notes.update(UpdateNote { id: loose.id.clone(), parent_id: Some(id.clone()), values: vec![(rating.clone(), Some(serde_json::json!(3)))], ..Default::default() }, PERSON).unwrap();
         assert_eq!(values_of(&notes, &loose.id)[&rating], serde_json::json!(3));
@@ -3250,12 +2932,10 @@ pub(crate) mod tests {
     fn a_move_and_its_cells_are_one_write() {
         let (_dir, notes) = service();
         let (list, _rating, _status) = reading_list(&notes);
-        // A database whose relation points at itself.
         let related = notes.update_schema(&list, &[SchemaOp::Add(NewProperty { name: "Related".into(), kind: "relation".into(), relation: Some(list.clone()), ..Default::default() })], PERSON).unwrap().added[0].0.clone();
         let other = notes.create(CreatePage { title: Some("Other list".into()), kind: Some("database".into()), ..Default::default() }, PERSON).unwrap().id;
         let back = notes.update_schema(&other, &[SchemaOp::Add(NewProperty { name: "Back".into(), kind: "relation".into(), relation: Some(list.clone()), ..Default::default() })], PERSON).unwrap().added[0].0.clone();
 
-        // Moving a page in and linking it to itself: it is a row once the move lands.
         let page = notes.create(CreatePage { title: Some("Self".into()), ..Default::default() }, PERSON).unwrap();
         let seq = notes.read(&page.id).unwrap().seq;
         notes.update(UpdateNote { id: page.id.clone(), parent_id: Some(list.clone()), values: vec![(related.clone(), Some(serde_json::json!([page.id])))], ..Default::default() }, PERSON).unwrap();
@@ -3264,8 +2944,6 @@ pub(crate) mod tests {
         assert_eq!(moved.note.parent_id.as_deref(), Some(list.as_str()));
         assert_eq!(values_of(&notes, &page.id)[&related], serde_json::json!([page.id]));
 
-        // Moving it out while pointing at itself in the old database: it is no
-        // longer a row there, so the cell is refused and the move does not land.
         let error = notes.update(UpdateNote { id: page.id.clone(), parent_id: Some(other.clone()), values: vec![(back, Some(serde_json::json!([page.id])))], ..Default::default() }, PERSON).unwrap_err().to_string();
         assert!(error.contains("not a row of that database"), "{error}");
         let after = notes.read(&page.id).unwrap();
@@ -3336,7 +3014,6 @@ pub(crate) mod tests {
         assert!(notes.create_database(CreateDatabase { title: Some("B".into()), properties: vec![NewProperty { name: "A".into(), kind: "text".into(), ..Default::default() }, NewProperty { name: "a".into(), kind: "text".into(), ..Default::default() }], ..Default::default() }, PERSON).is_err());
         let after = notes.with_db(|db| Ok(db.query_row("SELECT COUNT(*) FROM pages", [], |row| row.get::<_, i64>(0))?)).unwrap();
         assert_eq!(after, before, "no page, not even a tombstone");
-        // Fifty views fit: none is a seeded extra.
         let fifty: Vec<ViewDef> = (0..MAX_VIEWS).map(|index| ViewDef { name: format!("View {index}"), kind: ViewType::Table, order: index as i64, filter: None, sorts: vec![], group_by: None, date_property: None, properties: vec![] }).collect();
         let note = notes.create_database(CreateDatabase { title: Some("Many".into()), views: fifty, ..Default::default() }, PERSON).unwrap();
         assert_eq!(notes.database(&note.id).unwrap().views.len(), MAX_VIEWS);
@@ -3382,7 +3059,6 @@ pub(crate) mod tests {
         let row = notes.create(CreatePage { title: Some("DDIA".into()), parent_id: Some(id.clone()), ..Default::default() }, PERSON).unwrap();
         notes.update(UpdateNote { id: row.id.clone(), values: vec![(rating.clone(), Some(serde_json::json!(4)))], ..Default::default() }, PERSON).unwrap();
         assert_eq!(values_of(&notes, &row.id)[&rating], serde_json::json!(4));
-        // Properties and cells in one call, and a clear.
         let note = notes.update(UpdateNote { id: row.id.clone(), title: Some("Designing Data-Intensive Applications".into()), values: vec![(rating.clone(), None)], ..Default::default() }, PERSON).unwrap();
         assert_eq!(note.title.as_deref(), Some("Designing Data-Intensive Applications"));
         assert!(!values_of(&notes, &row.id).contains_key(&rating));
@@ -3474,8 +3150,6 @@ pub(crate) mod tests {
         let row = notes.create(CreatePage { title: Some("DDIA".into()), parent_id: Some(id.clone()), ..Default::default() }, PERSON).unwrap();
         notes.set_values(&row.id, &[(rating.clone(), Some(serde_json::json!(4)))], PERSON).unwrap();
         drop(notes);
-        // Every index table emptied, as a damaged or truncated notes.db leaves
-        // it; the log is intact.
         let db = rusqlite::Connection::open(dir.path().join(store::FILE_NAME)).unwrap();
         db.execute_batch("DELETE FROM pages; DELETE FROM page_values; DELETE FROM database_props; DELETE FROM pages_fts; DELETE FROM page_links;").unwrap();
         drop(db);
@@ -3579,7 +3253,6 @@ pub(crate) mod tests {
         let check: crate::notes::service::ProjectCheck = std::sync::Arc::new(|_: &str| true);
         let notes = NotesService::open(dir.path(), check.clone()).unwrap();
         let id = notes.system_database().unwrap();
-        // A crash between creating the page and recording it.
         notes.with_db(|db| Ok(db.execute("UPDATE spaces SET system_database_id=NULL", [])?)).unwrap();
         drop(notes);
         let reopened = NotesService::open(dir.path(), check).unwrap();
@@ -3593,7 +3266,6 @@ pub(crate) mod tests {
         let (_dir, notes) = service();
         let (id, rating, status) = reading_list(&notes);
         assert!(notes.update_schema(&id, &[SchemaOp::Retype { prop: rating.clone(), to: "relation".into() }], PERSON).is_err(), "a relation cannot be retyped into being");
-        // A status keeps groups; anything else drops them.
         notes.update_schema(&id, &[SchemaOp::Retype { prop: status.clone(), to: "select".into() }], PERSON).unwrap();
         let def = &notes.database(&id).unwrap().schema[&status];
         assert!(def.options.iter().all(|option| option.group.is_none()), "a select option has no status group");
@@ -3718,7 +3390,6 @@ pub(crate) mod tests {
         };
         notes.delete(&id, PERSON).unwrap();
         assert_eq!(props(&notes), 0);
-        // A deleted row leaves no values behind either.
         let other = crate::notes::database::tests::database(&notes, "Kept");
         let rating = crate::notes::database::tests::property(&notes, &other, "Rating", PropertyType::Number);
         let row = notes.create(CreatePage { title: Some("Row".into()), parent_id: Some(other.clone()), ..Default::default() }, PERSON).unwrap();
@@ -3764,13 +3435,11 @@ pub(crate) mod tests {
         let (_dir, notes) = service();
         let (id, rating, _status) = reading_list(&notes);
         let row = notes.create(CreatePage { title: Some("DDIA".into()), parent_id: Some(id.clone()), ..Default::default() }, PERSON).unwrap();
-        // A retype that failed part way leaves a text value behind in a number column.
         notes.write(&row.id, PERSON, |live| live.edit_records(&RecordsPatch::default().put_value(&rating, Some(&serde_json::json!("five"))))).unwrap();
         assert_eq!(values_of(&notes, &row.id)[&rating], serde_json::json!("five"));
         let updated = notes.update_schema(&id, &[SchemaOp::Retype { prop: rating.clone(), to: "number".into() }], PERSON).unwrap();
         assert!(updated.warnings.iter().any(|warning| warning.contains("already")), "{updated:?}");
         assert!(!values_of(&notes, &row.id).contains_key(&rating), "a value the type cannot hold is cleared, not left invisible");
-        // The other direction keeps what a conversion can carry.
         let added = notes.update_schema(&id, &[SchemaOp::Add(NewProperty { name: "Note".into(), kind: "text".into(), ..Default::default() })], PERSON).unwrap();
         let note = added.added[0].0.clone();
         notes.write(&row.id, PERSON, |live| live.edit_records(&RecordsPatch::default().put_value(&note, Some(&serde_json::json!(5))))).unwrap();
@@ -3801,7 +3470,6 @@ pub(crate) mod tests {
         let row = notes.create(CreatePage { title: Some("DDIA".into()), parent_id: Some(id.clone()), ..Default::default() }, PERSON).unwrap();
         notes.set_values(&row.id, &[(rating.clone(), Some(serde_json::json!(5)))], PERSON).unwrap();
         let path = PathBuf::from(notes.read(&row.id).unwrap().note.path.unwrap());
-        // The file is dirty when the person clears the cell.
         let file = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, file.replace("\n---\n", "\n---\n\ntyped in obsidian\n")).unwrap();
         notes.set_values(&row.id, &[(rating.clone(), None)], PERSON).unwrap();
@@ -3809,7 +3477,6 @@ pub(crate) mod tests {
         crate::notes::projector::reconcile(&notes).unwrap();
         assert!(!values_of(&notes, &row.id).contains_key(&rating));
         assert!(!std::fs::read_to_string(&path).unwrap().contains("Rating:"), "the projection drops the stale line");
-        // A later outside edit must not read the old line back in.
         let file = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, file.replace("typed in obsidian", "typed again in obsidian")).unwrap();
         crate::notes::projector::import_changes(&notes).unwrap();
@@ -3819,8 +3486,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_cleared_value_typed_back_into_the_file_imports() {
-        // Cleared in the file (an accidental delete) and in Bridge: either way,
-        // putting the same line back afterwards is an edit, not the stale copy.
         for in_bridge in [false, true] {
             let (_dir, notes) = service();
             let (id, rating, _status) = reading_list(&notes);

@@ -1,9 +1,3 @@
-//! The session-forest snapshot: `sessions/get_session_forest`'s result — the
-//! per-session conversation tree, worker fleet, usage ledger, and completion
-//! state. Mirrors the `bridge_core::model` and `bridge_core::completion`
-//! DTOs; the drift gate in bridge-core's `protocol_mirror` keeps the wire
-//! values in lockstep.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -12,9 +6,6 @@ use super::common::{JsSafeI64, JsSafeU64};
 use super::completion::CheckRun;
 use super::state::{BridgeEvent, ResumeEligibility, RestorationMode};
 
-/// Mirrors `bridge_core::model::SessionEntry` — one immutable node of the
-/// conversation tree. `payload` is the stored document; its inner schema is
-/// versioned by `semanticSchemaVersion`, not by this contract.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionEntry {
@@ -31,7 +22,6 @@ pub struct SessionEntry {
     pub created_at: String,
 }
 
-/// Mirrors `bridge_core::model::SessionHead`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionHead {
@@ -44,7 +34,6 @@ pub struct SessionHead {
     pub updated_at: String,
 }
 
-/// Mirrors `bridge_core::model::WorkerLease`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerLease {
@@ -61,7 +50,6 @@ pub struct WorkerLease {
     pub updated_at: String,
 }
 
-/// Mirrors `bridge_core::model::WorkerRuntimeRecord`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerRuntimeRecord {
@@ -77,21 +65,14 @@ pub struct WorkerRuntimeRecord {
     pub worktree_branch: Option<String>,
     pub last_result: Option<Value>,
     pub last_activity_at: Option<String>,
-    /// When the worker entered `waiting`, and why (e.g. `approval_requested`).
     pub waiting_since: Option<String>,
     pub waiting_reason: Option<String>,
-    /// One line of "what it is doing right now", derived from the worker's
-    /// own event stream.
     pub progress_summary: Option<String>,
-    /// Bridge's own verdict on a failure: `stalled`, `protocol_invalid`,
-    /// `transient` or `permanent`. Sent as a classification so surfaces do not
-    /// each re-derive one by pattern-matching the summary.
     #[serde(default)]
     pub failure_class: Option<String>,
     pub updated_at: String,
 }
 
-/// Mirrors `bridge_core::model::QueuedWorkerRequest`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct QueuedWorkerRequest {
@@ -113,7 +94,6 @@ pub struct QueuedWorkerRequest {
     pub updated_at: String,
 }
 
-/// Mirrors `bridge_core::model::UsageLedgerRow`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageLedgerRow {
@@ -153,7 +133,6 @@ pub struct UsageLedgerRow {
     pub created_at: String,
 }
 
-/// Mirrors `bridge_core::model::PolicyLimits`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PolicyLimits {
@@ -162,7 +141,6 @@ pub struct PolicyLimits {
     pub max_capability_units_per_turn: JsSafeI64,
 }
 
-/// Mirrors `bridge_core::model::RepositoryDivergence`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RepositoryDivergence {
@@ -171,7 +149,6 @@ pub struct RepositoryDivergence {
     pub current_state: Value,
 }
 
-/// Mirrors `bridge_core::completion::CompletionVerdict`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CompletionVerdict {
@@ -183,7 +160,6 @@ pub enum CompletionVerdict {
     Superseded,
 }
 
-/// Mirrors `bridge_core::completion::RepositoryStamp`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RepositoryStamp {
@@ -191,8 +167,6 @@ pub struct RepositoryStamp {
     pub dirty_digest: String,
 }
 
-/// Mirrors `bridge_core::completion::CompletionSummary` — the acceptance
-/// contract's live verdict, also the result of the completion mutations.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CompletionSummary {
@@ -211,13 +185,11 @@ pub struct CompletionSummary {
     pub can_waive_superseded: bool,
 }
 
-/// Mirrors `bridge_core::model::SessionForestSnapshot`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionForestSnapshot {
     pub session_id: String,
     pub entries: Vec<SessionEntry>,
-    /// Latest running process snapshots, independent of the history window.
     #[serde(default)]
     pub active_process_entries: Vec<SessionEntry>,
     pub head: Option<SessionHead>,
@@ -225,10 +197,6 @@ pub struct SessionForestSnapshot {
     pub worker_leases: Vec<WorkerLease>,
     pub worker_runtimes: Vec<WorkerRuntimeRecord>,
     pub worker_queue: Vec<QueuedWorkerRequest>,
-    /// The usage rows of this chat's latest turn (its active turn, else the
-    /// newest turn it recorded), including workers' spawn charges on that
-    /// turn. The workspace's full ledger is `usage/*`'s job, not the
-    /// snapshot's.
     pub usage: Vec<UsageLedgerRow>,
     pub reasons: Vec<BridgeEvent>,
     pub policy_limits: PolicyLimits,
@@ -237,7 +205,6 @@ pub struct SessionForestSnapshot {
     pub entry_window: SessionEntryWindowSummary,
 }
 
-/// Mirrors `bridge_core::model::SessionEntryWindowSummary`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionEntryWindowSummary {
@@ -439,8 +406,6 @@ mod tests {
         assert_eq!(wire["policyLimits"]["maxWorkersPerTurn"], json!(4));
         assert_eq!(wire["completion"]["verdict"], json!("changes_requested"));
         assert_eq!(wire["completion"]["passedRequired"], json!(1));
-        // The window is what stops the UI reading a truncated tail as a whole
-        // conversation.
         assert_eq!(wire["entryWindow"]["returned"], json!(2));
         assert_eq!(wire["entryWindow"]["total"], json!(7344));
         assert_eq!(wire["entryWindow"]["trimmedPayloads"], json!(1));

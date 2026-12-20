@@ -1,6 +1,5 @@
 import type { SourceControlArea, SourceControlEntry, SourceControlStatus } from "./types";
 
-/** The one-letter mark a file explorer puts beside a changed path. */
 export const STATUS_LETTER: Record<SourceControlStatus, string> = {
   modified: "M",
   added: "A",
@@ -11,8 +10,6 @@ export const STATUS_LETTER: Record<SourceControlStatus, string> = {
   conflicted: "!",
 };
 
-/** Theme text colour for each status. Green for new, amber for edited, red
- *  for gone or conflicted, blue for moved. */
 export const STATUS_TONE: Record<SourceControlStatus, string> = {
   modified: "text-warning",
   added: "text-success",
@@ -33,8 +30,6 @@ export const STATUS_LABEL: Record<SourceControlStatus, string> = {
   conflicted: "Conflict",
 };
 
-/** When one path carries several statuses (staged and edited again, or a
- *  folder over many files), the loudest wins. */
 const PRIORITY: Record<SourceControlStatus, number> = {
   conflicted: 6,
   deleted: 5,
@@ -51,9 +46,6 @@ export function dominantStatus(statuses: Iterable<SourceControlStatus>): SourceC
   return best;
 }
 
-/** Path to status for the files the tree draws. Only uncommitted entries
- *  colour the tree: a file committed on the branch is not "changed" while
- *  browsing, the same as every editor. */
 export function statusByPath(entries: readonly SourceControlEntry[]): Map<string, SourceControlStatus> {
   const map = new Map<string, SourceControlStatus>();
   for (const entry of entries) {
@@ -64,9 +56,6 @@ export function statusByPath(entries: readonly SourceControlEntry[]): Map<string
   return map;
 }
 
-/** Folder path to the loudest status of anything inside it. A deletion does
- *  not tint its folder: the file is gone, and the folder that is left is not
- *  itself changed. */
 export function statusByFolder(entries: readonly SourceControlEntry[]): Map<string, SourceControlStatus> {
   const collected = new Map<string, SourceControlStatus[]>();
   for (const entry of entries) {
@@ -84,9 +73,6 @@ export function statusByFolder(entries: readonly SourceControlEntry[]): Map<stri
   return map;
 }
 
-/** Ignored paths as Git lists them: files by name, wholly ignored folders
- *  once with a trailing slash. A path is ignored when it is listed or sits
- *  under a listed folder. */
 export function ignoredMatcher(ignored: readonly string[]): (path: string, isDir?: boolean) => boolean {
   const files = new Set<string>();
   const folders: string[] = [];
@@ -101,7 +87,6 @@ export function ignoredMatcher(ignored: readonly string[]): (path: string, isDir
   };
 }
 
-/** A section of the Changes list. */
 export interface ChangeSection {
   id: "conflicts" | "staged" | "changes" | "committed";
   label: string;
@@ -110,8 +95,6 @@ export interface ChangeSection {
 
 const byPath = (a: SourceControlEntry, b: SourceControlEntry) => a.path.localeCompare(b.path);
 
-/** Split uncommitted entries the way a source control list reads: conflicts
- *  first when there are any, then what is staged, then everything else. */
 export function uncommittedSections(entries: readonly SourceControlEntry[]): ChangeSection[] {
   const conflicts = entries.filter(entry => entry.status === "conflicted").sort(byPath);
   const staged = entries.filter(entry => entry.area === "staged").sort(byPath);
@@ -125,8 +108,6 @@ export function uncommittedSections(entries: readonly SourceControlEntry[]): Cha
   return sections.filter(section => section.entries.length > 0 || section.id === "changes");
 }
 
-/** Distinct paths and line totals over some rows. Lines are `null` when any
- *  row has no counts (binary, or not inspected), so no partial sum shows. */
 export function summarize(entries: readonly SourceControlEntry[]): { files: number; additions: number; deletions: number; known: boolean } {
   const paths = new Set<string>();
   let additions = 0;
@@ -140,7 +121,6 @@ export function summarize(entries: readonly SourceControlEntry[]): { files: numb
   return { files: paths.size, additions, deletions, known };
 }
 
-/** `refs/remotes/origin/main` and `origin/main` both read as `origin/main`. */
 export function refLabel(ref: string): string {
   return ref.trim().replace(/^refs\/remotes\//, "").replace(/^refs\/heads\//, "").replace(/^refs\/tags\//, "");
 }

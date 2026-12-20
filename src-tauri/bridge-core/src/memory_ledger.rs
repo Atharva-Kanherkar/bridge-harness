@@ -1,9 +1,3 @@
-//! Explicit named-scope pins. Not session recall, not the learning router.
-//!
-//! The only writable scope in this release is `account:local`, set on save
-//! (never taken from the client, never SQL NULL). Listing always filters
-//! `scope_key = ?`. `task_knowledge` is dropped without copying rows.
-
 use crate::secret_interception;
 use crate::BridgeError;
 use bridge_protocol::messages::{
@@ -21,20 +15,13 @@ const KIND_DECISION: &str = "decision";
 const KIND_CONSTRAINT: &str = "constraint";
 const PROVENANCE_USER_EXPLICIT: &str = "user_explicit";
 pub const PROVENANCE_MODEL_PROPOSAL: &str = "model_proposal";
-/// A proposal an agent made with `memory_propose`. Never activated without a
-/// person's approval.
 pub const PROVENANCE_AGENT_PROPOSAL: &str = "agent_proposal";
-/// How long a proposal waits for review before it is swept to `expired`.
-/// Long enough to survive a holiday, short enough that a review queue nobody
-/// opens drains instead of holding the scope at its budget forever.
 pub const PROPOSAL_TTL_DAYS: i64 = crate::memory_retention::DEFAULT_PROPOSAL_TTL_DAYS;
 const STATUS_ACTIVE: &str = "active";
 const STATUS_PROPOSED: &str = "proposed";
 pub(crate) const STATUS_REJECTED: &str = "rejected";
 const STATUS_SUPERSEDED: &str = "superseded";
 const STATUS_DELETED: &str = "deleted";
-/// Reached only by the sweep. Distinct from superseded, which names a
-/// successor, and from deleted, which is the user saying to forget.
 pub const STATUS_EXPIRED: &str = "expired";
 
 pub fn account_memory_scope() -> &'static str {
@@ -63,9 +50,6 @@ pub(crate) fn install_ledger(transaction: &Transaction<'_>) -> Result<(), Bridge
     Ok(())
 }
 
-/// Schema 32: the lifecycle extraction and packets cannot land without.
-/// Chain columns for supersession, and an FTS index over active bodies that
-/// every removal path (tombstone, reject, supersede) purges by trigger.
 pub(crate) fn install_lifecycle(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     crate::store::add_column_if_missing(transaction, "memory_records", "supersedes", "TEXT")?;
     crate::store::add_column_if_missing(transaction, "memory_records", "superseded_by", "TEXT")?;
@@ -105,11 +89,6 @@ pub(crate) fn install_lifecycle(transaction: &Transaction<'_>) -> Result<(), Bri
     Ok(())
 }
 
-/// Schema 33 (record half): trust fields arrive with their first honest
-/// producer, the extractor. Explicit saves keep both NULL.
-/// The memory index with Porter stemming, so a search for "restaurant"
-/// finds a memory about "restaurants" and "moved" finds "moving". Rebuilt from
-/// the active records; the triggers name the table, so they carry over.
 pub(crate) fn install_stemmed_search(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "DROP TABLE IF EXISTS memory_record_fts;
@@ -131,18 +110,6 @@ pub(crate) fn install_trust_fields(transaction: &Transaction<'_>) -> Result<(), 
     Ok(())
 }
 
-/// Schema 42 (record half): validity stops being a flag.
-///
-/// `valid_from` is the instant a record's claim began to hold and `valid_to`
-/// the instant it stopped; an active record's end is open. A record that never
-/// reached active carries an empty interval, `valid_to = valid_from`, so the
-/// as-of read is pure containment and needs no status list beside it.
-///
-/// The backfill opens every existing interval at creation, leaves every active
-/// record open, and closes the rest at the last instant the row was touched —
-/// which for a superseded or tombstoned record is when it stopped holding.
-/// `max` guards the one case that would produce a backwards interval, a row
-/// whose `updated_at` predates its `created_at`.
 pub(crate) fn install_validity_intervals(
     transaction: &Transaction<'_>,
 ) -> Result<(), BridgeError> {
@@ -169,15 +136,6 @@ pub(crate) fn install_validity_intervals(
     Ok(())
 }
 
-/// Schema 105: the taste layer's fields, on the same ledger as memory.
-///
-/// `layer` says what a record is: a `memory` (what a person or agent said) or
-/// a `taste` rule (learned from what a person kept, edited and dropped). Every
-/// existing row is a memory, and every memory surface reads only that layer,
-/// so nothing a person sees today changes. `path_globs`, `outcome_score` and
-/// `last_confirmed_at` are for taste rules; `visibility` has one value until
-/// records can be shared. `memory_evidence` links a record to the signals
-/// that justify it, and a successor inherits its sources' links.
 pub(crate) fn install_taste_fields(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     use crate::store::add_column_if_missing;
     add_column_if_missing(
@@ -210,7 +168,6 @@ pub(crate) fn install_taste_fields(transaction: &Transaction<'_>) -> Result<(), 
     Ok(())
 }
 
-/// `memory` or `taste`; anything else is refused.
 pub fn parse_layer(raw: Option<&str>) -> Result<&'static str, BridgeError> {
     match raw.map(str::trim).filter(|value| !value.is_empty()) {
         None | Some(MEMORY_LAYER) => Ok(MEMORY_LAYER),
@@ -221,14 +178,10 @@ pub fn parse_layer(raw: Option<&str>) -> Result<&'static str, BridgeError> {
     }
 }
 
-/// The scope of one repository, `project:<owner>/<repo>`, from a GitHub slug.
-/// Lowercased, since GitHub treats names case-insensitively.
 pub fn project_scope(owner: &str, repo: &str) -> Result<String, BridgeError> {
     parse_scope_key(&format!("project:{owner}/{repo}"))
 }
 
-/// A GitHub owner or repository name: letters, digits, `-`, `_` and `.`, and
-/// never `.` or `..` on its own.
 fn valid_slug_part(part: &str) -> bool {
     !part.is_empty()
         && part.len() <= 100
@@ -237,7 +190,6 @@ fn valid_slug_part(part: &str) -> bool {
         && part.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
 }
 
-/// Reject empty, whitespace, and anything that is not a named scope.
 pub fn parse_scope_key(raw: &str) -> Result<String, BridgeError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -352,9 +304,6 @@ const RECORD_COLUMNS: &str = "id, scope_key, kind, body, provenance, status, sou
      max((SELECT COUNT(*) FROM memory_evidence WHERE memory_evidence.record_id = memory_records.id), synced_evidence_count), \
      pinned, paused_reason, visibility, cloud_owner_id";
 
-/// Refuse local mutations on a record owned by a team or organization unless
-/// the signed-in person's role in `sync_owners` allows writing to that owner
-/// and the record is not locked.
 pub(crate) fn require_writable_record(db: &Connection, record_id: &str) -> Result<(), BridgeError> {
     let user = crate::bridge_account::stored_user(db)?;
     if let Some((visibility, cloud_owner_id)) = db
@@ -446,9 +395,6 @@ pub fn save(
             Some(session_id.to_string())
         }
     };
-    // Saving what is already pinned is not growth. A double click, or the same
-    // pin typed again in different case, answers with the record that exists,
-    // and a full scope does not refuse a pin it already holds.
     if let Some(existing) = active_with_same_text(db, &scope_key, &body)? {
         return Ok(existing);
     }
@@ -467,8 +413,6 @@ pub fn save(
         supersedes: None,
         valid_from: now.clone(),
         valid_to: None,
-        // An explicit save is the user saying this holds until they say
-        // otherwise. Nothing the ledger derives puts an end on it.
         expires_at: None,
         conflict_group: None,
         created_at: now.clone(),
@@ -514,7 +458,6 @@ pub fn list(
     list_page(db, scope_key, status, None, None)
 }
 
-/// One page of a scope's memories. [`list_layer_page`] for another layer.
 pub fn list_page(
     db: &Connection,
     scope_key: &str,
@@ -525,13 +468,9 @@ pub fn list_page(
     list_layer_page(db, scope_key, None, status, cursor, limit)
 }
 
-/// Where a page ended, so the next page starts strictly after it. Keyset
-/// rather than offset: approving, rejecting or editing a record between two
-/// reads cannot shift a later page and skip or repeat a record.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct PageCursor {
     status: String,
-    /// Absent in cursors issued before layers existed, which listed memories.
     #[serde(default = "memory_layer_name")]
     layer: String,
     updated_at: String,
@@ -581,9 +520,6 @@ fn decode_cursor(raw: &str, status: &str, layer: &str) -> Result<PageCursor, Bri
     Ok(cursor)
 }
 
-/// One page of a scope's `active`, `proposed` or `expired` records in one
-/// layer (`memory` when absent), newest change first, with the status's total
-/// and a cursor for the next page.
 pub fn list_layer_page(
     db: &Connection,
     scope_key: &str,
@@ -619,8 +555,6 @@ pub fn list_layer_page(
         .filter(|value| !value.is_empty())
         .map(|raw| decode_cursor(raw, status, layer))
         .transpose()?;
-    // One row past the page tells whether another page exists without a
-    // second count query.
     let fetch = i64::from(limit) + 1;
     let mut records = match &after {
         None => {
@@ -676,12 +610,6 @@ pub fn list_layer_page(
     })
 }
 
-/// Approve and reject many proposals in one transaction. Each id goes through
-/// the same transition as its single-record method, so a rule added there
-/// (such as a budget check on approval) applies here too. An id that is not a
-/// proposal in this scope is reported, not fatal: the rest of the batch
-/// applies. Malformed input (too many ids, an id in both lists) changes
-/// nothing.
 pub fn review_batch(
     db: &Connection,
     scope_key: &str,
@@ -742,9 +670,6 @@ pub fn review_batch(
             continue;
         }
         if approving {
-            // A full active budget is this record's refusal, not the batch's:
-            // the approvals before it stand and the rest are reported. A
-            // proposal that replaces an active memory does not grow the scope.
             if active_target_of(&transaction, id)?.is_none()
                 && crate::memory_consolidation::scope_full(&transaction, &scope_key)?
             {
@@ -775,8 +700,6 @@ pub fn forget(db: &Connection, record_id: &str) -> Result<MemoryRecord, BridgeEr
     }
     require_writable_record(db, record_id)?;
     let updated_at = Utc::now().to_rfc3339();
-    // A tombstone is the claim ceasing to hold, so it closes the interval at
-    // the same instant. History still answers what the user believed before.
     let changed = db.execute(
         "UPDATE memory_records SET status=?1, valid_to=?2, updated_at=?2 WHERE id=?3 AND status=?4",
         params![STATUS_DELETED, updated_at, record_id, STATUS_ACTIVE],
@@ -803,9 +726,6 @@ fn load(db: &Connection, record_id: &str) -> Result<Option<MemoryRecord>, Bridge
     .map_err(BridgeError::from)
 }
 
-/// The extractor's only write path. Whatever a model claimed, what lands is
-/// `proposed` / `model_proposal` — the gate in memory_extraction has already
-/// validated body, kind, confidence, and rationale before this runs.
 pub(crate) fn insert_proposal(
     db: &Connection,
     scope_key: &str,
@@ -827,8 +747,6 @@ pub(crate) fn insert_proposal(
     )
 }
 
-/// The agent tools' only write path: the same proposal, under the provenance
-/// that says an agent asked for it.
 pub(crate) fn insert_agent_proposal(
     db: &Connection,
     scope_key: &str,
@@ -864,8 +782,6 @@ fn insert_proposal_as(
     crate::memory_retention::enforce_proposal_cap(db, scope_key)?;
     let now = Utc::now().to_rfc3339();
     let id = Uuid::new_v4().to_string();
-    // A proposal has never held, so its interval is empty rather than open:
-    // an as-of read of any instant must not return something nobody approved.
     db.execute(
         "INSERT INTO memory_records(
             id, scope_key, kind, body, provenance, status, source_session_id,
@@ -886,14 +802,6 @@ fn insert_proposal_as(
     load(db, &id)?.ok_or_else(|| BridgeError::Invalid("The proposal was not written.".into()))
 }
 
-/// A model proposal that would replace `target` once approved: the reconcile
-/// answer "update that one". It waits for review like any proposal, with
-/// `supersedes` naming the record it replaces.
-///
-/// A target that is itself a waiting proposal is replaced at once rather than
-/// on approval, since it never held: the queue gets the corrected card instead
-/// of a second one, and the card inherits whatever that proposal would have
-/// replaced. An active target stays active until a person approves.
 pub(crate) fn insert_update_proposal(
     db: &Connection,
     scope_key: &str,
@@ -908,9 +816,6 @@ pub(crate) fn insert_update_proposal(
     if !replaces_proposal {
         crate::memory_retention::enforce_proposal_cap(db, scope_key)?;
     }
-    // Replacing a waiting proposal takes over what it would have replaced: an
-    // update of a pending update of A still supersedes A on approval, so A
-    // never stays active beside its successor.
     let supersedes = if replaces_proposal { target.supersedes.clone() } else { Some(target.id.clone()) };
     let now = Utc::now().to_rfc3339();
     let id = Uuid::new_v4().to_string();
@@ -946,8 +851,6 @@ pub(crate) fn insert_update_proposal(
     load(db, &id)?.ok_or_else(|| BridgeError::Invalid("The proposal was not written.".into()))
 }
 
-/// Run `work` atomically whether or not the caller already holds a
-/// transaction: a savepoint nests inside one and opens one otherwise.
 pub(crate) fn with_savepoint(db: &Connection, work: impl FnOnce() -> Result<(), BridgeError>) -> Result<(), BridgeError> {
     db.execute_batch("SAVEPOINT memory_ledger_step")?;
     match work() {
@@ -962,12 +865,6 @@ pub(crate) fn with_savepoint(db: &Connection, work: impl FnOnce() -> Result<(), 
     }
 }
 
-/// What a successor carries over besides its text: its sources' layer, path
-/// globs, trust and visibility, the union of their evidence, and the topic they
-/// sit in. An edit or a merge of a taste rule stays a rule with its history;
-/// for a memory only the topic carries over. The widest paths win (a source with none
-/// means every path), and so does the highest trust. Sources from different
-/// layers are refused: merging them would turn a memory into a rule.
 pub(crate) fn inherit_from(db: &Connection, successor: &str, sources: &[&str]) -> Result<(), BridgeError> {
     type Carried = (String, Option<String>, f64, Option<String>, String);
     let mut carried: Vec<Carried> = Vec::new();
@@ -1033,7 +930,6 @@ pub(crate) fn inherit_from(db: &Connection, successor: &str, sources: &[&str]) -
     Ok(())
 }
 
-/// Every taste rule in `status`, in every repository, newest change first.
 pub fn list_taste(db: &Connection, status: Option<&str>) -> Result<Vec<MemoryRecord>, BridgeError> {
     let status = match status.map(str::trim).filter(|value| !value.is_empty()) {
         None => STATUS_ACTIVE,
@@ -1057,8 +953,6 @@ pub fn list_taste(db: &Connection, status: Option<&str>) -> Result<Vec<MemoryRec
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// A rule the person writes: a `taste` record, active at once, theirs.
-/// Writing the same rule again in the same scope answers with the one there.
 pub fn save_taste_rule(
     db: &Connection,
     scope_key: &str,
@@ -1111,8 +1005,6 @@ pub fn save_taste_rule(
     load(db, &id)?.ok_or_else(|| BridgeError::Invalid("The rule was not written.".into()))
 }
 
-/// The decisions behind a record, oldest first, and how many links point at
-/// decisions the log has since swept.
 pub fn taste_evidence(db: &Connection, record_id: &str) -> Result<bridge_protocol::messages::TasteEvidence, BridgeError> {
     let mut statement = db.prepare(
         "SELECT s.id, s.at, s.source, s.verdict, s.title, s.path, s.severity, s.pr_number, s.harness, e.weight
@@ -1143,9 +1035,6 @@ pub fn taste_evidence(db: &Connection, record_id: &str) -> Result<bridge_protoco
     })
 }
 
-/// A rule the taste learner drafted, waiting for the person: a `taste` record
-/// in `scope`, proposed, with an empty validity interval like every proposal,
-/// and its evidence linked. Returns its id.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn insert_taste_proposal(
     db: &Connection,
@@ -1179,9 +1068,6 @@ pub(crate) fn insert_taste_proposal(
     Ok(id)
 }
 
-/// Link a record to a signal that justifies it. Linking the same signal again
-/// keeps the first link. Its producers arrive with the signal log (#1198) and
-/// the learner (#1201).
 pub(crate) fn add_evidence(
     db: &Connection,
     record_id: &str,
@@ -1196,10 +1082,6 @@ pub(crate) fn add_evidence(
     Ok(())
 }
 
-/// Retire an active memory: it stops holding at `at` and lands in Retired,
-/// where it can be restored ([`crate::memory_retention::restore`]). Unlike a
-/// tombstone the body stays, because a dream may be wrong and the person
-/// must be able to take it back. `false` when the record is no longer active.
 pub(crate) fn retire(db: &Connection, record_id: &str, at: &str) -> Result<bool, BridgeError> {
     let changed = db.execute(
         "UPDATE memory_records SET status=?1, valid_to=?2, updated_at=?2 WHERE id=?3 AND status=?4",
@@ -1208,11 +1090,6 @@ pub(crate) fn retire(db: &Connection, record_id: &str, at: &str) -> Result<bool,
     Ok(changed > 0)
 }
 
-/// Several waiting proposals that say the same thing become one waiting
-/// proposal, so the queue shrinks without anything being approved. The
-/// successor is as confident as the least confident source, keeps the first
-/// source's rationale and chat, and waits as long as the newest source had
-/// left; every source is closed as superseded by it.
 pub(crate) fn merge_proposals(
     db: &Connection,
     sources: &[MemoryRecord],
@@ -1267,9 +1144,6 @@ pub(crate) fn merge_proposals(
     Ok(id)
 }
 
-/// The active record a waiting proposal would replace on approval, if any.
-/// Such an approval swaps one active memory for another, so it never grows
-/// the scope and the budget does not apply to it.
 pub(crate) fn active_target_of(db: &Connection, record_id: &str) -> Result<Option<String>, BridgeError> {
     Ok(db
         .query_row(
@@ -1282,14 +1156,6 @@ pub(crate) fn active_target_of(db: &Connection, record_id: &str) -> Result<Optio
         .optional()?)
 }
 
-/// Case-insensitive body match against every non-deleted record in scope, so
-/// the extractor cannot re-propose what already exists in any state but gone.
-///
-/// A proposal the TTL swept unreviewed is the exception: it is `expired` with
-/// an empty interval, so it never held, nobody decided against it, and it can
-/// no longer be approved. Vetoing a repeat would leave the claim with no way
-/// back into review. A rejection still vetoes, and so does a record that held
-/// and then expired.
 pub(crate) fn body_already_known(
     db: &Connection,
     scope_key: &str,
@@ -1308,9 +1174,6 @@ pub(crate) fn body_already_known(
     Ok(found.is_some())
 }
 
-/// The active record in scope whose text is the same as `body` once case,
-/// whitespace and edge punctuation are folded. An explicit save's idempotency
-/// check: exact text only, because a person typing a similar pin means it.
 fn active_with_same_text(
     db: &Connection,
     scope_key: &str,
@@ -1332,10 +1195,6 @@ fn active_with_same_text(
     Ok(None)
 }
 
-/// The record a new proposal would repeat: an active, proposed or rejected
-/// record in scope that makes the same claim by
-/// [`crate::memory_similarity::near_duplicate`]. Rejected counts, so a claim
-/// the person turned down does not come back with a word changed.
 pub(crate) fn near_duplicate_of(
     db: &Connection,
     scope_key: &str,
@@ -1356,22 +1215,12 @@ pub(crate) fn near_duplicate_of(
     Ok(None)
 }
 
-/// `proposed -> active`. The only path to active a proposal has, and the
-/// instant the record's claim starts holding: approval opens the interval that
-/// the proposal was written with closed.
-///
-/// One statement, like every other transition here: a status flip and an
-/// interval open that could land separately would leave a crash window in
-/// which a record is active with an empty interval — held by the ledger but
-/// invisible to every as-of read, forever.
 pub fn approve(db: &Connection, record_id: &str) -> Result<MemoryRecord, BridgeError> {
     let record_id = record_id.trim();
     if record_id.is_empty() {
         return Err(BridgeError::Invalid("Memory approve needs a record id.".into()));
     }
     require_writable_record(db, record_id)?;
-    // Proposals live outside the active budget, so approval is what grows it,
-    // unless the proposal replaces an active memory: that swaps one for one.
     let replaces = active_target_of(db, record_id)?;
     if replaces.is_none() {
         if let Some(record) = load(db, record_id)? {
@@ -1392,7 +1241,6 @@ pub fn approve(db: &Connection, record_id: &str) -> Result<MemoryRecord, BridgeE
                 "Only a {STATUS_PROPOSED} memory record can be {STATUS_ACTIVE}; '{record_id}' is not one."
             )));
         }
-        // The replaced memory stops holding the instant its successor starts.
         if let Some(target) = &replaces {
             db.execute(
                 "UPDATE memory_records SET status=?1, superseded_by=?2, valid_to=?3, updated_at=?3
@@ -1406,7 +1254,6 @@ pub fn approve(db: &Connection, record_id: &str) -> Result<MemoryRecord, BridgeE
         .ok_or_else(|| BridgeError::Invalid("The approved record was not written.".into()))
 }
 
-/// `proposed -> rejected`. Terminal short of a fresh proposal.
 pub fn reject(db: &Connection, record_id: &str) -> Result<MemoryRecord, BridgeError> {
     transition(db, record_id, STATUS_PROPOSED, STATUS_REJECTED, "reject")
 }
@@ -1440,9 +1287,6 @@ fn transition(
     })
 }
 
-/// Edit. A new active record carries `supersedes`; the old row is stamped
-/// `superseded` with `superseded_by` — never an UPDATE of a body in place.
-/// Both rows stay readable history; only the new one lists and indexes.
 pub fn supersede(
     db: &Connection,
     record_id: &str,
@@ -1482,14 +1326,6 @@ pub fn supersede(
     })
 }
 
-/// One successor, any number of predecessors, one instant.
-///
-/// This is the whole temporal contract in one place: the successor's interval
-/// opens exactly where every predecessor's closes, so there is no gap in which
-/// nothing held and no overlap in which two things did. A merge is expressed
-/// as a supersession of every record it replaces, which is why the predecessor
-/// list is a slice — provenance and the chain survive it, and each source stays
-/// reachable through its own `superseded_by`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_supersession(
     transaction: &Transaction<'_>,
@@ -1539,14 +1375,6 @@ pub(crate) fn write_supersession(
     Ok(replacement_id)
 }
 
-/// The scope as it stood at one instant: exactly the records whose validity
-/// interval contains it.
-///
-/// The interval is half-open, `[valid_from, valid_to)`, so a record replaced at
-/// an instant is not returned for that instant and its successor is — the
-/// boundary belongs to whichever claim held afterwards. Read as of now this
-/// returns the active set, which is why nothing that reads the ledger today
-/// changes behaviour.
 pub fn list_as_of(
     db: &Connection,
     scope_key: &str,
@@ -1554,12 +1382,6 @@ pub fn list_as_of(
 ) -> Result<ListMemoryRecordsResult, BridgeError> {
     let scope_key = parse_scope_key(scope_key)?;
     let at = at.to_rfc3339();
-    // A tombstone is the one closure a user asked for by name. Its interval
-    // still closes at the forget instant so nothing overlaps, but the body a
-    // user said to forget does not come back through the history read — the
-    // FTS purge already removes it from search, and this read honours the
-    // same request. Superseded and expired records stay queryable: those
-    // closures are lifecycle, not a deletion.
     let mut statement = db.prepare(&format!(
         "SELECT {RECORD_COLUMNS}
          FROM memory_records
@@ -1574,8 +1396,6 @@ pub fn list_as_of(
             map_row,
         )?
         .collect::<Result<Vec<_>, _>>()?;
-    // History reads stay one page; the total still counts everything that
-    // held at the instant, so a surface can say what it is not showing.
     let total: i64 = db.query_row(
         "SELECT COUNT(*) FROM memory_records
          WHERE scope_key=?1 AND layer='memory' AND status<>?3
@@ -1591,16 +1411,6 @@ pub fn list_as_of(
     })
 }
 
-/// Move every active record whose expiry has arrived to `expired`, closing its
-/// interval at the expiry rather than at the moment the sweep ran.
-///
-/// The instant is an argument and never a clock read inside the query, so a
-/// record expiring exactly at the sweep instant is expired and one expiring
-/// after it is not — a boundary a test can pin. Passing an expiry is a
-/// lifecycle transition, not a deletion: the body, the provenance and the
-/// interval all survive, so the user can still see why it stopped applying.
-/// Leaving the index needs no second mechanism, because the FTS triggers
-/// already key on active status.
 pub fn sweep_expired(db: &Connection, now: DateTime<Utc>) -> Result<Vec<String>, BridgeError> {
     let now = now.to_rfc3339();
     let mut statement = db.prepare(
@@ -1623,14 +1433,6 @@ pub fn sweep_expired(db: &Connection, now: DateTime<Utc>) -> Result<Vec<String>,
     Ok(expiring)
 }
 
-/// Expire proposals that waited longer than the retention setting's wait
-/// (default [`PROPOSAL_TTL_DAYS`]) for review, and log the sweep.
-///
-/// A proposal never held, so its interval stays empty: `valid_to` is left at
-/// `valid_from`, and no as-of read of any instant returns it. Only the status
-/// moves, which takes it out of the review queue and out of the budget. Like
-/// [`sweep_expired`], the instant is an argument so the boundary is exact: a
-/// proposal created exactly `PROPOSAL_TTL_DAYS` before `now` is stale.
 pub fn sweep_stale_proposals(
     db: &Connection,
     now: DateTime<Utc>,
@@ -1638,8 +1440,6 @@ pub fn sweep_stale_proposals(
     crate::memory_retention::sweep_stale_proposals(db, now)
 }
 
-/// Expire proposals created at least `wait` before `now`. The retention
-/// setting decides `wait`; this is only the transition.
 pub(crate) fn sweep_proposals_older_than(
     db: &Connection,
     now: DateTime<Utc>,
@@ -1665,8 +1465,6 @@ pub(crate) fn sweep_proposals_older_than(
     Ok(stale)
 }
 
-/// Put an end on an active record without closing it now. The sweep is what
-/// applies it, so setting one is reversible by the user until it arrives.
 pub(crate) fn set_expiry(
     db: &Connection,
     record_id: &str,
@@ -1680,16 +1478,6 @@ pub(crate) fn set_expiry(
     Ok(changed > 0)
 }
 
-/// Put competing claims about one subject into a group and leave one of them
-/// answering for it.
-///
-/// At most one member of a group is active at a time, so activating a member
-/// closes whichever member was active exactly where the survivor's claim
-/// continues — the same boundary rule supersession follows, and the reason a
-/// packet can never carry two contradictory facts. The survivor is the most
-/// recently touched active member: it is the scope's latest word on the
-/// subject. A group whose members all expire or are rejected simply has no
-/// active member, which is a legible state and not an error.
 pub(crate) fn assign_conflict_group(
     db: &Connection,
     scope_key: &str,
@@ -1710,9 +1498,6 @@ pub(crate) fn assign_conflict_group(
             members.push(record);
         }
     }
-    // Chosen before anything is stamped: assigning the group touches every
-    // member's `updated_at`, so deciding afterwards would be deciding by
-    // whichever row the loop happened to write last.
     let survivor = members
         .iter()
         .max_by(|left, right| {
@@ -1752,8 +1537,6 @@ pub(crate) fn assign_conflict_group(
     Ok(survivor)
 }
 
-/// Everything extraction may reconcile a candidate against: the scope's active
-/// memories and the proposals waiting for review, newest first.
 pub(crate) fn reconcilable_records(
     db: &Connection,
     scope_key: &str,
@@ -1778,9 +1561,6 @@ pub(crate) fn load_record(
     load(db, record_id)
 }
 
-/// FTS over active pins in one scope. Same guarded query shape as session
-/// recall: phrase-quoted tokens, scope bound in SQL, bounded limit. The order
-/// is total, so `offset` pages through it with no gap and no repeat.
 pub fn search(
     db: &Connection,
     scope_key: &str,
@@ -1802,11 +1582,6 @@ pub fn search(
     };
     let offset = i64::try_from(offset).unwrap_or(i64::MAX);
     let wanted = offset.saturating_add(limit);
-    // Every word first. An agent asks in a sentence ("what car does the
-    // person drive"), and a record that holds the answer rarely holds every
-    // word of the question, so a short AND result is topped up with records
-    // that share any content word, best match first, after the AND hits. The
-    // AND hits keep their place, so paging stays stable.
     let mut records = search_matching(db, &scope_key, &match_query, wanted)?;
     if (records.len() as i64) < wanted {
         if let Some(any_word) = any_word_query(query) {
@@ -1822,8 +1597,6 @@ pub fn search(
         .collect())
 }
 
-/// Words a relaxed search leaves out: they match nearly every record, so they
-/// would rank noise as highly as the word that names the subject.
 const SEARCH_STOP_WORDS: &[&str] = &[
     "a", "about", "am", "an", "and", "any", "are", "as", "at", "be", "been", "but", "by", "can",
     "could", "did", "do", "does", "for", "from", "had", "has", "have", "how", "i", "if", "in",
@@ -1832,8 +1605,6 @@ const SEARCH_STOP_WORDS: &[&str] = &[
     "where", "which", "who", "why", "will", "with", "would", "you", "your",
 ];
 
-/// The OR of a query's content words, or `None` when fewer than two remain
-/// (one word is already what the AND searched).
 fn any_word_query(query: &str) -> Option<String> {
     let mut words: Vec<String> = Vec::new();
     for word in query.split(|character: char| !character.is_alphanumeric()).filter(|word| !word.is_empty()) {
@@ -1870,7 +1641,6 @@ fn search_matching(db: &Connection, scope_key: &str, match_query: &str, limit: i
     Ok(records)
 }
 
-/// Slash `/unpin` may pass a unique prefix of an active `account:local` id.
 pub fn forget_by_selector(db: &Connection, selector: &str) -> Result<MemoryRecord, BridgeError> {
     let selector = selector.trim();
     if selector.is_empty() {
@@ -1949,8 +1719,6 @@ pub fn format_forgotten(record: &MemoryRecord) -> String {
     )
 }
 
-/// A taste rule as Bridge Cloud carries it between a person's Macs: what the
-/// person decided about it, never its evidence, rationale, chat or score.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SyncedTasteRule {
     pub scope_key: String,
@@ -1970,8 +1738,6 @@ pub(crate) struct SyncedTasteRule {
     pub evidence_count: u32,
 }
 
-/// A row as sync reads it: its layer, and the rule. `None` when no row has
-/// the id.
 pub(crate) fn synced_taste_rule(db: &Connection, record_id: &str) -> Result<Option<(String, SyncedTasteRule)>, BridgeError> {
     db.query_row(
         "SELECT layer, scope_key, kind, body, status, path_globs, provenance, pinned, paused_reason,
@@ -2006,18 +1772,12 @@ pub(crate) fn synced_taste_rule(db: &Connection, record_id: &str) -> Result<Opti
     .map_err(BridgeError::from)
 }
 
-/// Every taste rule's id, for a first sync.
 pub(crate) fn taste_rule_ids(db: &Connection) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare("SELECT id FROM memory_records WHERE layer='taste' ORDER BY created_at, id")?;
     let ids = statement.query_map([], |row| row.get(0))?.collect::<Result<Vec<String>, _>>()?;
     Ok(ids)
 }
 
-/// Write a rule another Mac synced, under its own id: what the person
-/// decided about it. Its trust (last confirmation, evidence count) arrives
-/// separately, through [`merge_synced_taste_trust`], and is left as it is
-/// here. `false`, and nothing written, when a memory holds the id: sync never
-/// turns a memory into a rule.
 pub(crate) fn apply_synced_taste_rule(db: &Connection, record_id: &str, rule: &SyncedTasteRule, at: &str) -> Result<bool, BridgeError> {
     let layer: Option<String> =
         db.query_row("SELECT layer FROM memory_records WHERE id=?1", params![record_id], |row| row.get(0)).optional()?;
@@ -2057,10 +1817,6 @@ pub(crate) fn apply_synced_taste_rule(db: &Connection, record_id: &str, rule: &S
     Ok(true)
 }
 
-/// Merge what another Mac knows about a rule's trust: the later last
-/// confirmation and the larger evidence count win, so every Mac ends with
-/// the same and none moves back. The rule's scope, or `None` when this Mac
-/// has no such taste rule.
 pub(crate) fn merge_synced_taste_trust(
     db: &Connection,
     record_id: &str,
@@ -2088,9 +1844,6 @@ pub(crate) fn merge_synced_taste_trust(
     Ok(Some(scope_key))
 }
 
-/// Another Mac forgot a rule: forget it here too, as `forget` does, whatever
-/// state it was in. The row stays, so history still reads. `false` when
-/// there is no taste rule with the id.
 pub(crate) fn forget_synced_taste_rule(db: &Connection, record_id: &str, at: &str) -> Result<bool, BridgeError> {
     let changed = db.execute(
         "UPDATE memory_records SET status=?1, valid_to=COALESCE(valid_to, ?2), updated_at=?2
@@ -2100,8 +1853,6 @@ pub(crate) fn forget_synced_taste_rule(db: &Connection, record_id: &str, at: &st
     Ok(changed > 0)
 }
 
-/// Active taste rules in `scope_key` that say what `body` says (trimmed,
-/// ignoring case), other than `except`.
 pub(crate) fn same_active_taste_rules(db: &Connection, scope_key: &str, body: &str, except: &str) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT id FROM memory_records WHERE scope_key=?1 AND layer='taste' AND status='active'
@@ -2111,8 +1862,6 @@ pub(crate) fn same_active_taste_rules(db: &Connection, scope_key: &str, body: &s
     Ok(ids)
 }
 
-/// `duplicate` stops holding at `at`, superseded by `successor`, which takes
-/// its evidence links: the same rule written on two Macs becomes one.
 pub(crate) fn fold_into(db: &Connection, duplicate: &str, successor: &str, at: &str) -> Result<bool, BridgeError> {
     let changed = db.execute(
         "UPDATE memory_records SET status=?1, superseded_by=?2, valid_to=?3, updated_at=?3
@@ -2129,9 +1878,6 @@ pub(crate) fn fold_into(db: &Connection, duplicate: &str, successor: &str, at: &
     Ok(changed > 0)
 }
 
-/// An About me memory as Bridge Cloud carries it between a person's Macs: the
-/// claim, its lifecycle, and its lineage — never its source chat, extractor
-/// rationale, confidence, expiry timer, or usage stamp.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SyncedMemory {
     pub scope_key: String,
@@ -2147,19 +1893,15 @@ pub(crate) struct SyncedMemory {
     pub created_at: String,
 }
 
-/// What applying a pulled memory did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ApplyMemoryOutcome {
     Applied,
     Unchanged,
     WrongLayer,
-    /// A memory in another scope holds the id; it was left alone.
     OtherScope,
     OverBudget(String),
 }
 
-/// A row as memory sync reads it: its layer, and the memory fields. `None` when
-/// no row has the id.
 pub(crate) fn synced_memory(db: &Connection, record_id: &str) -> Result<Option<(String, SyncedMemory)>, BridgeError> {
     db.query_row(
         "SELECT layer, scope_key, kind, body, status, provenance, supersedes, superseded_by,
@@ -2189,7 +1931,6 @@ pub(crate) fn synced_memory(db: &Connection, record_id: &str) -> Result<Option<(
     .map_err(BridgeError::from)
 }
 
-/// Every account-scope memory's id, for a first sync.
 pub(crate) fn memory_ids(db: &Connection) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT id FROM memory_records
@@ -2200,7 +1941,6 @@ pub(crate) fn memory_ids(db: &Connection) -> Result<Vec<String>, BridgeError> {
     Ok(ids)
 }
 
-/// Active account memories whose normalized text matches `body`, other than `except`.
 pub(crate) fn same_active_memories(db: &Connection, body: &str, except: &str) -> Result<Vec<String>, BridgeError> {
     let wanted = crate::memory_similarity::normalize(body);
     let mut statement = db.prepare(
@@ -2220,10 +1960,6 @@ pub(crate) fn same_active_memories(db: &Connection, body: &str, except: &str) ->
         .collect())
 }
 
-/// Contiguous close timestamp for a losing active memory closed by a winning
-/// active memory: uses the winner's `valid_from` when strictly later (zero gap,
-/// zero overlap), `loser + 1ms` when equal (identical on every Mac), or `at` /
-/// `loser + 1ms` when an explicit `supersedes` link crosses skewed clocks.
 fn contiguous_close(winner_valid_from: &str, loser_valid_from: &str, at: &str) -> String {
     let winner = DateTime::parse_from_rfc3339(winner_valid_from).ok();
     let loser = DateTime::parse_from_rfc3339(loser_valid_from).ok();
@@ -2241,10 +1977,6 @@ fn contiguous_close(winner_valid_from: &str, loser_valid_from: &str, at: &str) -
     }
 }
 
-/// Deterministic total order between two competing active memories in the same
-/// `conflict_group`, computed solely from fields both Macs hold: an explicit
-/// `supersedes` link wins first, otherwise later `valid_from` instant wins,
-/// breaking ties by larger `id`.
 fn wins_conflict_group(
     candidate_id: &str,
     candidate_valid_from: &str,
@@ -2275,15 +2007,10 @@ fn wins_conflict_group(
 }
 
 enum PullResolution {
-    /// Pulled record stays as-is; close these local active `(id, valid_from)` rows.
     Keep(Vec<(String, String)>),
-    /// A stronger local active peer already holds this `conflict_group`; write
-    /// the pulled record as already superseded by that survivor.
     SupersededBy { id: String, valid_from: String },
 }
 
-/// Resolve active conflict-group peers, `supersedes` target, and unsynced
-/// duplicate twins for a pulled memory.
 fn resolve_pull_conflicts(
     db: &Connection,
     record_id: &str,
@@ -2404,9 +2131,6 @@ fn write_synced_memory_row(
         )?;
         return Ok(());
     }
-    // `synced_from_remote=1` is set only when inserting a row from another Mac;
-    // updating an existing row preserves its origin flag so a Mac's own
-    // memories stay eligible for local dreaming and retention.
     db.execute(
         "INSERT INTO memory_records(
             id, scope_key, kind, body, provenance, status, supersedes, superseded_by,
@@ -2440,10 +2164,6 @@ fn write_synced_memory_row(
     Ok(())
 }
 
-/// Write a memory synced from another Mac under its own id, enforcing layer
-/// isolation, the scope active budget (without evicting), deterministic
-/// conflict-group exclusivity, supersession closure, and folding of unsynced
-/// local duplicates.
 pub(crate) fn apply_synced_memory(
     db: &Connection,
     record_id: &str,
@@ -2455,7 +2175,6 @@ pub(crate) fn apply_synced_memory(
     if existing.as_ref().is_some_and(|(layer, _)| layer != MEMORY_LAYER) {
         return Ok(ApplyMemoryOutcome::WrongLayer);
     }
-    // Never move, overwrite, or count another scope's memory as this one.
     if existing.as_ref().is_some_and(|(_, row)| row.scope_key != memory.scope_key) {
         return Ok(ApplyMemoryOutcome::OtherScope);
     }
@@ -2493,7 +2212,6 @@ pub(crate) fn apply_synced_memory(
                 params![STATUS_SUPERSEDED, record_id, close_at, at, member_id, STATUS_ACTIVE],
             )?;
         }
-        // Two successors of one memory leave the same backlink on every Mac.
         if let Some(predecessor) = effective.supersedes.as_deref().filter(|id| *id != record_id) {
             relink_superseded_by(db, predecessor, at)?;
         }
@@ -2503,10 +2221,6 @@ pub(crate) fn apply_synced_memory(
     Ok(ApplyMemoryOutcome::Applied)
 }
 
-/// Leave `record_id`'s conflict group with one active member after a local
-/// write made it active (a restore), by the same rule a pull follows: the
-/// winner closes every other active member, or, when a member already here
-/// wins, `record_id` is closed as superseded by it.
 pub(crate) fn settle_conflict_group(db: &Connection, record_id: &str, at: &str) -> Result<(), BridgeError> {
     let Some((layer, memory)) = synced_memory(db, record_id)? else {
         return Ok(());
@@ -2549,10 +2263,6 @@ pub(crate) fn settle_conflict_group(db: &Connection, record_id: &str, at: &str) 
     Ok(())
 }
 
-/// Point a superseded account memory's `superseded_by` at the one successor
-/// every Mac picks, whichever arrived first: of the memories that name it in
-/// `supersedes`, the one that wins by the conflict-group order. Left alone
-/// when nothing names it or it is not superseded.
 fn relink_superseded_by(db: &Connection, predecessor: &str, at: &str) -> Result<(), BridgeError> {
     let mut statement = db.prepare(
         "SELECT id, valid_from, supersedes FROM memory_records
@@ -2592,9 +2302,6 @@ fn relink_superseded_by(db: &Connection, predecessor: &str, at: &str) -> Result<
     Ok(())
 }
 
-/// Another Mac forgot an account memory: forget it here through `forget` when
-/// active, or mark it deleted otherwise, leaving `taste` rows and other
-/// scopes' memories untouched.
 pub(crate) fn forget_synced_memory(db: &Connection, record_id: &str, at: &str) -> Result<bool, BridgeError> {
     let existing: Option<(String, String, String)> = db
         .query_row(

@@ -1,10 +1,5 @@
 import Foundation
 
-// The wire between the native layer and the host (Rust): a request is
-// `{"id", "method", "params"}` with a protocol method's params, and a reply is
-// `{"id", "ok", "result" | "error"}`. Shapes match bridge-protocol's
-// `messages::everywhere` types, which reject unknown fields.
-
 struct FieldSnapshot: Codable, Equatable {
     var bundleId: String
     var appName: String
@@ -47,8 +42,6 @@ struct AskParams: Encodable {
 struct AskResult: Decodable {
     var answer: String
     var sources: [EverywhereSource]
-    /// Every call a lookup without read-only limits made, which the person
-    /// allowed at their own risk. A host older than protocol 1.87 omits it.
     var unrestrictedCalls: [EverywhereToolCall]?
 }
 
@@ -82,7 +75,6 @@ struct PauseParams: Encodable {
     var paused: Bool
 }
 
-/// A reply with nothing in it (`null`).
 struct Nothing: Decodable {
     init() {}
     init(from decoder: Decoder) throws {}
@@ -99,7 +91,6 @@ enum HostError: Error, Equatable {
     }
 }
 
-/// Requests out, replies in. Used on the main thread only.
 final class HostLink {
     private let send: (Data) -> Void
     private var nextId = 1
@@ -139,7 +130,6 @@ final class HostLink {
         send(envelope)
     }
 
-    /// Fire and forget.
     func post<P: Encodable>(_ method: String, _ params: P) {
         call(method, params) { (_: Result<Nothing, HostError>) in }
     }
@@ -157,7 +147,6 @@ final class HostLink {
         }
     }
 
-    /// Every caller still waiting hears that the host went away.
     func failAll(_ reason: String) {
         let pending = waiting
         waiting.removeAll()
@@ -165,8 +154,6 @@ final class HostLink {
     }
 }
 
-/// Runs work on the main thread from any thread, also inside AppKit's
-/// tracking loops, like the menu bar's scheduler.
 enum EverywhereMain {
     static func schedule(_ operation: @escaping () -> Void) {
         if Thread.isMainThread {

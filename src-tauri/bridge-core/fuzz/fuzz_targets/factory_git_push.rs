@@ -1,10 +1,3 @@
-//! A sandbox's `git-receive-pack` request body and smart-HTTP route through
-//! the git gateway's parsers. Nothing panics; an accepted command list is
-//! bounded and well formed; and a list the ref check accepts names only the
-//! task's own branch and deletes nothing.
-//!
-//! Input: the first line is `METHOD target` for the route parser, the rest is
-//! the request body.
 #![no_main]
 
 use bridge_core::factory::git_gateway::{check_ref_updates, parse_ref_updates, parse_route, read_pkt, GitCall};
@@ -31,7 +24,6 @@ fuzz_target!(|data: &[u8]| {
     }
 
     let _ = read_pkt(body);
-    // An empty list (a bare flush) is a push that updates nothing.
     let Ok(Some(updates)) = parse_ref_updates(body) else { return };
     assert!(updates.len() <= 64, "bounded: {}", updates.len());
     for update in &updates {

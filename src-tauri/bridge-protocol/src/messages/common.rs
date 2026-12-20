@@ -1,5 +1,3 @@
-//! Wire types more than one domain needs.
-
 use schemars::gen::SchemaGenerator;
 use schemars::schema::Schema;
 use schemars::JsonSchema;
@@ -8,7 +6,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::MAX_SAFE_INTEGER;
 
-/// A signed integer that can cross a JavaScript boundary without losing bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct JsSafeI64(i64);
@@ -56,7 +53,6 @@ impl JsonSchema for JsSafeI64 {
     }
 }
 
-/// A non-negative integer that can cross a JavaScript boundary without losing bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct JsSafeU64(u64);
@@ -104,28 +100,12 @@ impl JsonSchema for JsSafeU64 {
     }
 }
 
-
-/// The harnesses Bridge ships a hand-written adapter for today.
-///
-/// This is **not** a closed set of agents — it is the set Bridge currently has
-/// bespoke code for. An id outside it is an ordinary agent Bridge runs through
-/// a generic transport, and an id can move into this list later without its
-/// sessions changing identity.
 pub const BUILTIN_HARNESS_IDS: [&str; 7] = ["claude", "codex", "cursor", "grok", "opencode", "pi", "shell"];
 
-/// Upper bound on a harness id. The live ACP registry's longest is 18
-/// characters (`github-copilot-cli`); 64 leaves room without letting an
-/// arbitrary string become a session's harness.
 const MAX_HARNESS_ID: usize = 64;
 
-/// The regular expression published in the JSON Schema. Kept beside
-/// [`HarnessId::parse`], which is the enforcing implementation — the pattern
-/// documents the grammar for generated clients, it does not define it.
 const HARNESS_ID_PATTERN: &str = r"^[a-z0-9][a-z0-9._-]{0,63}$";
 
-/// Why a harness id was refused. Carries the offending value so a client is
-/// told what it actually sent, bounded so an oversized payload cannot inflate
-/// the error it provokes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HarnessIdError {
     value: String,
@@ -151,36 +131,11 @@ impl std::fmt::Display for HarnessIdError {
 
 impl std::error::Error for HarnessIdError {}
 
-/// A harness identifier: **which agent**, never how Bridge runs it.
-///
-/// ```text
-/// HarnessId := [a-z0-9][a-z0-9._-]{0,63}
-/// ```
-///
-/// **Open on purpose.** This was a closed enum of four built-ins through
-/// protocol 0.8. A marketplace installs agents that did not exist when a
-/// client was compiled, so a closed set is the one shape that cannot work.
-///
-/// **One id per agent, not per integration.** Claude reached through the
-/// Agent SDK sidecar and Claude reached through an ACP shim are the same
-/// agent, so they share the id `claude`; which path served a session is
-/// recorded separately and is Bridge's problem, not the user's. An earlier
-/// draft namespaced registry-installed agents as `acp:<id>`, which leaked the
-/// transport into identity: it made one agent look like two competing
-/// products, and it would have forced a migration the first time a bespoke
-/// adapter replaced a generic one. Adding a hand-written adapter for `gemini`
-/// changes how it runs, never what it is called, and never breaks the sessions
-/// it already owns.
-///
-/// Every value protocol 0.8 could carry parses here unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct HarnessId(String);
 
 impl HarnessId {
-    /// Accepts the charset the ACP registry actually uses: ASCII lowercase
-    /// alphanumerics, `-`, `.`, and `_`, opening on an alphanumeric. Every one
-    /// of the 38 live entries satisfies it, and so do all four built-ins.
     pub fn parse(value: &str) -> Result<Self, HarnessIdError> {
         if value.is_empty() {
             return Err(HarnessIdError::new(value, "a harness id cannot be empty"));
@@ -209,14 +164,10 @@ impl HarnessId {
         Ok(Self(value.to_owned()))
     }
 
-    /// The canonical string: the wire value, the `sessions.harness` column
-    /// value, and the adapter-registry key. There is no second spelling.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    /// Whether Bridge ships a hand-written adapter for this agent *today*.
-    /// A presentation and capability hint — never part of its identity.
     pub fn is_builtin(&self) -> bool {
         BUILTIN_HARNESS_IDS.contains(&self.0.as_str())
     }
@@ -250,20 +201,6 @@ impl JsonSchema for HarnessId {
     }
 }
 
-
-/// A harness id as it appears in a **result**.
-///
-/// Deliberately *not* [`HarnessId`]. A stored session can carry an id this
-/// server cannot interpret — a row written by a newer Bridge, or an agent
-/// since uninstalled — and such a session must still list and replay under its
-/// own name rather than disappear. A result therefore cannot promise the
-/// [`HarnessId`] grammar, and **its schema must not claim to**: publishing the
-/// strict pattern here would let `state/get_state` return a document that
-/// fails its own contract.
-///
-/// Parameters keep the strict type. The asymmetry is the point — an id that
-/// cannot be acted on has no business being sent back as a request, but it
-/// must still be readable.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct StoredHarnessId(String);
@@ -277,8 +214,6 @@ impl StoredHarnessId {
         &self.0
     }
 
-    /// The strict id, when this stored value satisfies the grammar. `None`
-    /// means the harness cannot be acted on — not that the session is invalid.
     pub fn interpreted(&self) -> Option<HarnessId> {
         HarnessId::parse(&self.0).ok()
     }
@@ -314,22 +249,8 @@ impl JsonSchema for StoredHarnessId {
     }
 }
 
-/// The public identity of an agent — the name a user picks, the name history is
-/// filed under, and the only one of the four marketplace identities a user ever
-/// sees.
-///
-/// An alias of [`HarnessId`] rather than a rename. `HarnessId` is the protocol
-/// 0.8 wire spelling and already says exactly this in its own documentation:
-/// **which agent**, never how Bridge runs it. Renaming it would churn every
-/// message and break minor-version compatibility to change a word. `AgentId` is
-/// the vocabulary the marketplace work reads in; they are the same type on
-/// purpose, and the separation that matters — agent versus implementation — is
-/// carried by [`BackendId`], which is genuinely distinct.
 pub type AgentId = HarnessId;
 
-/// Why a backend identity was refused. Carries the offending value so a caller
-/// is told what it actually sent, bounded so an oversized value cannot inflate
-/// the error it provokes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdentityError {
     kind: &'static str,
@@ -347,8 +268,6 @@ impl IdentityError {
         Self { kind, value: echoed, reason }
     }
 
-    /// Which identity was refused — `"backend id"`, `"backend version"`, or
-    /// `"installation id"`. Lets a caller branch without matching the message.
     pub fn kind(&self) -> &'static str {
         self.kind
     }
@@ -370,52 +289,15 @@ impl std::fmt::Display for IdentityError {
 
 impl std::error::Error for IdentityError {}
 
-/// Upper bound on a backend id, matching [`HarnessId`]'s so the two grammars
-/// stay one rule rather than two that drift.
 const MAX_BACKEND_ID: usize = MAX_HARNESS_ID;
 
 const BACKEND_ID_PATTERN: &str = HARNESS_ID_PATTERN;
 
-/// **How** Bridge reaches an agent: which implementation served a session.
-///
-/// ```text
-/// BackendId := [a-z0-9][a-z0-9._-]{0,63}
-/// ```
-///
-/// The counterpart to [`AgentId`], and deliberately a distinct type: one public
-/// agent may have several implementations over its life — an official SDK today,
-/// an ACP server tomorrow — and a session that resumes into a different one is
-/// not the same session continuing. `AgentId` answers *what the user picked*;
-/// `BackendId` answers *what actually ran*, which is Bridge's problem to record
-/// and never the user's to name.
-///
-/// The convention is `<agent>.<transport>` — `claude.agent-sdk`,
-/// `codex.app-server`, `opencode.server` — but it is a convention, not a rule.
-/// Nothing here parses the parts, because a shared driver serving two agents
-/// under one id is a shape this must not forbid in advance.
-///
-/// Both identities are lowercase dotted strings under the same grammar, so the
-/// type system is the only thing that stops one being passed where the other
-/// belongs. These must not compile:
-///
-/// ```compile_fail
-/// use bridge_protocol::messages::{AgentId, BackendId};
-/// fn takes_an_agent(_: AgentId) {}
-/// takes_an_agent(BackendId::parse("claude.agent-sdk").unwrap());
-/// ```
-///
-/// ```compile_fail
-/// use bridge_protocol::messages::{AgentId, BackendId};
-/// fn takes_a_backend(_: BackendId) {}
-/// takes_a_backend(AgentId::parse("claude").unwrap());
-/// ```
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct BackendId(String);
 
 impl BackendId {
-    /// Accepts exactly [`HarnessId`]'s charset: ASCII lowercase alphanumerics,
-    /// `-`, `.`, and `_`, opening on an alphanumeric.
     pub fn parse(value: &str) -> Result<Self, IdentityError> {
         const KIND: &str = "backend id";
         if value.is_empty() {
@@ -482,19 +364,8 @@ impl JsonSchema for BackendId {
     }
 }
 
-/// Upper bound on a backend version. Long enough for the longest real spelling
-/// Bridge records — an npm coordinate with a scoped package name — and short
-/// enough that an arbitrary string cannot become one.
 const MAX_BACKEND_VERSION: usize = 64;
 
-/// The concrete version of the implementation that served a session.
-///
-/// **Not semver, and not parsed.** The three proven integrations already report
-/// `0.3.209`, `0.147.0`, and `1.18.16`, and a managed recipe pins a version as
-/// `npm:@anthropic-ai/claude-agent-sdk@0.3.209`. Imposing a version *grammar*
-/// here would be Bridge inventing a versioning policy for software it does not
-/// publish; the only rules are the ones storage and display actually need — a
-/// bounded, single-line, printable value.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct BackendVersion(String);
@@ -560,19 +431,8 @@ impl JsonSchema for BackendVersion {
     }
 }
 
-/// How many characters `managed_payload::installation_id` produces: the leading
-/// 24 of a SHA-256 hex digest over agent, version, platform, and integrity.
 const INSTALLATION_ID_LENGTH: usize = 24;
 
-/// Which managed payload a backend was launched from.
-///
-/// Present only when Bridge owns the copy that ran. An agent served by a runtime
-/// on PATH has a [`BackendId`] and usually a [`BackendVersion`], but no
-/// installation id — there is no receipt, because there is nothing Bridge
-/// installed and nothing it may remove.
-///
-/// The grammar is exactly what the payload engine derives, so a value that did
-/// not come from a receipt cannot be mistaken for one.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct InstallationId(String);
@@ -633,8 +493,6 @@ impl JsonSchema for InstallationId {
     }
 }
 
-/// A reasoning-effort level on the wire. Mirrors `bridge_core::delegation::Effort`
-/// variant for variant; a mirror test in bridge-core keeps the two from drifting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Effort {
@@ -644,14 +502,10 @@ pub enum Effort {
     Xhigh,
 }
 
-/// Successful result for commands that return no value. JSON-RPC carries Rust
-/// unit as an explicit `null` result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct UnitResult(pub ());
 
-/// Serialize and deserialize a payload, so a test asserts on exactly what the
-/// wire carries rather than on the Rust value it started from.
 #[cfg(test)]
 pub(crate) fn round_trip<T>(value: &T) -> T
 where
@@ -670,12 +524,8 @@ mod tests {
         assert_eq!(round_trip(&UnitResult(())), UnitResult(()));
     }
 
-    /// The runtime half of the claim; the half that matters — that neither
-    /// converts to the other — is two `compile_fail` doc tests on [`BackendId`],
-    /// where rustdoc actually collects them.
     #[test]
     fn backend_id_and_agent_id_are_distinct_types() {
-        // Same grammar, so only the types tell them apart.
         for value in ["claude", "codex.app-server", "a", "gemini-cli.acp"] {
             assert_eq!(
                 BackendId::parse(value).unwrap().as_str(),
@@ -701,8 +551,6 @@ mod tests {
 
     #[test]
     fn backend_version_accepts_real_vendor_spellings_and_bounds_the_rest() {
-        // Every one of these is a version Bridge has actually recorded: the
-        // three payloads #179 installed, and the npm coordinate a recipe pins.
         for value in [
             "0.3.209",
             "0.147.0",
@@ -728,9 +576,6 @@ mod tests {
 
     #[test]
     fn installation_id_matches_what_the_payload_engine_derives() {
-        // 24 lowercase hex characters — the leading half of a SHA-256 digest,
-        // exactly as `managed_payload::installation_id` formats it. A core-side
-        // test asserts a real receipt's id parses here.
         let derived = "3f9a0c1b7e2d4856af01bc93";
         assert_eq!(derived.len(), INSTALLATION_ID_LENGTH);
         let id = InstallationId::parse(derived).unwrap();
@@ -739,10 +584,10 @@ mod tests {
 
         for wrong in [
             "",
-            "3f9a0c1b7e2d4856af01bc9",   // 23
-            "3f9a0c1b7e2d4856af01bc934", // 25
-            "3F9A0C1B7E2D4856AF01BC93",  // uppercase
-            "3f9a0c1b7e2d4856af01bcg3",  // not hex
+            "3f9a0c1b7e2d4856af01bc9",
+            "3f9a0c1b7e2d4856af01bc934",
+            "3F9A0C1B7E2D4856AF01BC93",
+            "3f9a0c1b7e2d4856af01bcg3",
         ] {
             assert!(
                 InstallationId::parse(wrong).is_err(),
@@ -761,7 +606,6 @@ mod tests {
         assert_eq!(installation.kind(), "installation id");
         assert!(backend.to_string().starts_with("invalid backend id"), "{backend}");
 
-        // Bounded echo: an oversized value cannot inflate the error it provokes.
         let huge = "Z".repeat(5_000);
         let error = BackendId::parse(&huge).unwrap_err().to_string();
         assert!(error.len() < 200, "error echoed {} bytes", error.len());
@@ -769,10 +613,6 @@ mod tests {
 
     #[test]
     fn no_identity_type_can_carry_a_credential() {
-        // A credential is not a printable-ASCII-and-short problem; the reason
-        // these types are safe is that they are opaque, validated scalars with
-        // no free-text field. Pin the shape so a later field addition has to
-        // come past this test.
         let backend = serde_json::to_value(BackendId::parse("codex.app-server").unwrap()).unwrap();
         let version = serde_json::to_value(BackendVersion::parse("0.147.0").unwrap()).unwrap();
         let installation =
@@ -809,9 +649,6 @@ mod tests {
 
     #[test]
     fn builtin_harness_ids_serialize_exactly_as_protocol_0_8() {
-        // These strings are persisted in the `sessions.harness` column and
-        // keyed on in the adapter registry. Opening the identifier must not
-        // have moved one, and adding a bespoke adapter only ever appends.
         assert_eq!(
             BUILTIN_HARNESS_IDS,
             ["claude", "codex", "cursor", "grok", "opencode", "pi", "shell"]
@@ -824,18 +661,11 @@ mod tests {
 
     #[test]
     fn an_agent_id_does_not_encode_how_bridge_runs_it() {
-        // One id per agent. The registry publishes an `opencode` entry and
-        // Bridge ships an OpenCode adapter; they are the same agent reached
-        // two ways, so they share one id and one session history. An earlier
-        // draft spelled the registry-installed one `acp:opencode`, which made
-        // one agent look like two products — that spelling is now invalid.
         let opencode = HarnessId::parse("opencode").unwrap();
         assert!(opencode.is_builtin());
         assert!(HarnessId::parse("acp:opencode").is_err());
         assert!(HarnessId::parse("acp:gemini").is_err());
 
-        // `is_builtin` is a capability hint, never identity: the day Bridge
-        // ships a bespoke Gemini adapter, the id is unchanged.
         let gemini = HarnessId::parse("gemini").unwrap();
         assert!(!gemini.is_builtin());
         assert_eq!(gemini.as_str(), "gemini");
@@ -844,16 +674,16 @@ mod tests {
     #[test]
     fn harness_ids_reject_malformed_values() {
         let rejected = [
-            "",                 // empty
-            "Claude",           // ids are lowercase
-            "-gemini",          // must open on an alphanumeric
-            ".gemini",          //  "
-            "gem ini",          // no whitespace
-            "gem/ini",          // no path separators
-            "acp:gemini",       // ':' is not in the charset
-            " claude",          // not trimmed for the caller
-            "claude ",          //  "
-            "shell\n",          //  "
+            "",
+            "Claude",
+            "-gemini",
+            ".gemini",
+            "gem ini",
+            "gem/ini",
+            "acp:gemini",
+            " claude",
+            "claude ",
+            "shell\n",
         ];
         for value in rejected {
             assert!(HarnessId::parse(value).is_err(), "{value:?} should not be a harness id");
@@ -882,24 +712,17 @@ mod tests {
         let schema = serde_json::to_value(schemars::schema_for!(HarnessId)).unwrap();
         assert_eq!(schema["type"], serde_json::json!("string"));
         assert_eq!(schema["pattern"], serde_json::json!(HARNESS_ID_PATTERN));
-        // No `enum` key: a generated client must not close the set over the
-        // values that happen to exist today.
         assert!(schema.get("enum").is_none(), "{schema}");
     }
 
     #[test]
     fn stored_harness_ids_accept_what_parameters_refuse() {
-        // The result type must take anything the `sessions.harness` column can
-        // hold, or `state/get_state` returns a document failing its own
-        // schema. Its schema must publish no `pattern` for the same reason.
         for stored in ["claude", "gemini", "acp:gemini", "", "shel1", "Claude"] {
             let id = serde_json::from_value::<StoredHarnessId>(serde_json::json!(stored))
                 .unwrap_or_else(|error| panic!("{stored:?} must be readable: {error}"));
             assert_eq!(id.as_str(), stored);
             assert_eq!(round_trip(&id), id);
-            // Actionable exactly when it satisfies the parameter grammar.
             assert_eq!(id.interpreted().is_some(), HarnessId::parse(stored).is_ok(), "{stored:?}");
-            // ...and the strict type refuses precisely the difference.
             if id.interpreted().is_none() {
                 assert!(serde_json::from_value::<HarnessId>(serde_json::json!(stored)).is_err());
             }

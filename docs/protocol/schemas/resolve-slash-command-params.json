@@ -7,7 +7,6 @@
       "type": "string"
     },
     "text": {
-      "description": "The composer text to resolve; a non-slash string resolves to nothing.",
       "type": "string"
     }
   },

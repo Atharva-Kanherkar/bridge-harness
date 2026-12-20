@@ -2,13 +2,6 @@ import { useLayoutEffect, useRef, type ReactNode, type Ref } from "react";
 import { cn } from "@/lib/utils";
 import { useAppChrome } from "@/components/ui/app-toolbar";
 
-/**
- * An app screen: its toolbar stays put and the body scrolls under it. `lead`
- * says what the body opens with, because a tab strip sits closer to the
- * toolbar than a page title does, and a single card sits in a narrow column
- * with air above it. `fill` hands the space under the toolbar to
- * a screen that manages its own panes (Notes, Terminals).
- */
 export function AppPage({ toolbar, lead = "heading", fill = false, scrollRef, children, className }: {
   toolbar: ReactNode;
   lead?: "heading" | "tabs" | "card";
@@ -28,9 +21,6 @@ export function AppPage({ toolbar, lead = "heading", fill = false, scrollRef, ch
   </div>;
 }
 
-/** Takes the window's notices into this spot while it is mounted (NoticeTray):
- *  a row under an app's toolbar, or with `floating` the corner a chat gives
- *  them, below the chrome row and clear of the composer. */
 export function NoticeSlot({ host, floating = false }: { host?: HTMLElement; floating?: boolean }) {
   const chrome = useAppChrome();
   const target = host ?? chrome?.noticeHost;
@@ -39,14 +29,12 @@ export function NoticeSlot({ host, floating = false }: { host?: HTMLElement; flo
   return <div ref={slot} data-slot="notice-slot" className={floating ? "pointer-events-none fixed right-3 top-12 z-30 flex max-h-[calc(100dvh-4rem)] flex-col items-end gap-2 overflow-hidden sm:right-[18px]" : "contents"} />;
 }
 
-/** A section inside a page: its name, a count, and what acts on the section. */
 export function SectionHeading({ title, count, description, action, id, ruled = false, className }: {
   title: string;
   count?: number;
   description?: ReactNode;
   action?: ReactNode;
   id?: string;
-  /** A hairline under the heading, where no row draws one. */
   ruled?: boolean;
   className?: string;
 }) {
@@ -59,18 +47,15 @@ export function SectionHeading({ title, count, description, action, id, ruled = 
   </header>;
 }
 
-/** A count read after a word, in lighter ink. */
 export function Count({ children }: { children: ReactNode }) {
   return <span className="ml-1.5 text-meta font-normal text-foreground/60 tabular-nums">{children}</span>;
 }
 
 const META_TONE = { default: "text-foreground/68", success: "text-success", warning: "text-warning" };
 
-/** A line of secondary facts under a title: an icon, then text. */
 export function MetaLine({ children, tone = "default", spread = false, className }: {
   children: ReactNode;
   tone?: keyof typeof META_TONE;
-  /** Separate facts stand further apart than an icon and its text. */
   spread?: boolean;
   className?: string;
 }) {

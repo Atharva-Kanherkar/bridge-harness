@@ -10,26 +10,15 @@ import { COMMENT_LIMITS, type AddCommentResult, type CommentAnchor, type Dispatc
 import type { Context } from "./routes";
 import { readJson, strictObject, strictQuery } from "./validate";
 
-/**
- * Comments on a synced page and the agent requests they raise (A8). Design
- * in `docs/artifacts.md`. The rows live in the page's `PageRoom`
- * (`room-comments.ts`); this module checks who may do what and shapes the
- * answers. `bridge-cloud` serves it at `/v1/pages/:page_id/comments*` and
- * `bridge-pages` at `/api/a/:id/comments*`, each after its own sign-in check.
- */
-
 export type AgentCommentsPolicy = "off" | "owner_approve" | "page_only";
 
-/** The page facts every comment call needs, read once from the primary. */
 export interface CommentFacts {
-  /** Whose agent answers: the page owner when that is a person, else who registered the page. */
   agentPersonId: string;
   agentComments: AgentCommentsPolicy;
   agentPublishOff: boolean;
   pageTitle: string;
 }
 
-/** A signed-in person acting on one page at their role. */
 export interface CommentScope {
   db: D1Database;
   room: DurableObjectStub<PageRoom>;
@@ -61,21 +50,17 @@ export async function commentFacts(db: D1Database, page: CloudPage, artifactId: 
   };
 }
 
-/** Why this person may not ask the agent, or null when they may. */
 export function dispatchRefusal(personId: string, role: PageRole, facts: CommentFacts): string | null {
   if (!atLeast(role, "editor")) return "forbidden";
   if (personId === facts.agentPersonId) return facts.agentPublishOff ? "policy_refused" : null;
   return facts.agentComments === "off" ? "policy_refused" : null;
 }
 
-// ---------------------------------------------------------------- input
-
 const STICKY = /^[A-Za-z0-9+/]+={0,2}$/;
 const HEADING_SLUG = /^[a-z0-9][a-z0-9-]{0,199}$/;
 const VERSION_HASH = /^[0-9a-f]{64}$/;
 const ROW_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const AGENT_ACTOR = /^agent:[a-z0-9_-]{1,32}$/;
-/** `@[Name](person:<id>)`: the only mention syntax. */
 const MENTION = /@\[([^\]\n]{1,100})\]\(person:([A-Za-z0-9_.:-]{1,128})\)/g;
 const MAX_MENTIONS = 20;
 const ERROR_CODE = /^[a-z0-9_]{1,64}$/;
@@ -86,7 +71,6 @@ function text(value: unknown, max: number, where: string, min = 0): string {
   return value;
 }
 
-/** Plain text with Markdown, 1 to 4,000 characters; no control characters but tab and newlines. */
 export function parseCommentBody(value: unknown, where = "body.body"): string {
   const body = text(value, COMMENT_LIMITS.maxBodyChars, where, 1);
   if (body.trim().length === 0) throw badRequest(`${where}: empty`);
@@ -146,16 +130,11 @@ export function parseRowId(raw: string | undefined): string {
   return id;
 }
 
-/** The highest role a person holds on the page, or null: what a mention checks. */
 async function readerRole(db: D1Database, personId: string, page: CloudPage, artifactId: string | null): Promise<PageRole | null> {
   const owner = await ownerAccess(db, personId, page.owner_id);
   return highest(inheritedRole(owner), artifactId ? await grantRole(db, artifactId, personId) : null);
 }
 
-/**
- * Keep mentions of people who can read the page; anyone else's turns into
- * plain `@Name` text and is told nothing.
- */
 async function resolveMentions(scope: CommentScope, body: string): Promise<{ body: string; personIds: string[] }> {
   const candidates = [...new Set([...body.matchAll(MENTION)].map((match) => match[2] ?? ""))].slice(0, MAX_MENTIONS);
   const readers = new Set<string>();
@@ -167,19 +146,12 @@ async function resolveMentions(scope: CommentScope, body: string): Promise<{ bod
   return { body: rewritten, personIds: [...readers] };
 }
 
-// ---------------------------------------------------------------- answers
-
-/**
- * The room's answer, or its refusal as an HTTP error. RPC typing loses the
- * `ok` discriminant, so each call site names what a success carries.
- */
 function settled<T>(outcome: unknown): T {
   const value = outcome as { ok: boolean; status?: number; error?: string };
   if (!value.ok) throw new HttpError(value.status ?? 500, value.error ?? "failed");
   return outcome as T;
 }
 
-/** A refusal's extra fields, such as a rate limit's scope and wait. */
 function refusalOf(outcome: unknown): { error: string; extra: Record<string, unknown> } | null {
   const value = outcome as { ok: boolean; error?: string; extra?: Record<string, unknown> };
   return value.ok ? null : { error: value.error ?? "failed", extra: value.extra ?? {} };
@@ -199,7 +171,6 @@ async function names(db: D1Database, ids: Iterable<string>): Promise<Map<string,
   return out;
 }
 
-/** `Claude via Alice` for an agent's comment, the person's name otherwise. */
 export function commentLabel(actor: string, authorName: string): string {
   if (!AGENT_ACTOR.test(actor)) return authorName;
   const harness = actor.slice("agent:".length);
@@ -233,7 +204,6 @@ async function namer(scope: CommentScope, threads: ThreadView[], extra: string[]
   return (id: string) => found.get(id) ?? "Someone";
 }
 
-/** Everything a reader at this role sees, and what they may do. */
 export async function listComments(scope: CommentScope): Promise<Record<string, unknown>> {
   const listed = settled<{ threads: ThreadView[] }>(await scope.room.listComments(scope.page.owner_id));
   const nameOf = await namer(scope, listed.threads);
@@ -256,11 +226,6 @@ export async function listComments(scope: CommentScope): Promise<Record<string, 
 
 const ADD_KEYS = ["body", "thread_id", "parent_id", "anchor", "yjs_start", "yjs_end", "send_to_agent", "actor", "dispatch_id", "claim_token"] as const;
 
-/**
- * POST comments: a new thread, a reply, or the agent's reply under a claimed
- * request. Answers `{status, body}`; a request over a cap is `429` with the
- * comment saved.
- */
 export async function addComment(scope: CommentScope, raw: unknown, hash: (value: string) => Promise<string>): Promise<{ status: number; body: Record<string, unknown> }> {
   const obj = strictObject(raw, ADD_KEYS, "body");
   if (!atLeast(scope.role, "commenter")) throw new HttpError(403, "forbidden");
@@ -279,7 +244,6 @@ export async function addComment(scope: CommentScope, raw: unknown, hash: (value
   let actor = "person";
   if (obj.actor !== undefined && obj.actor !== "person") {
     if (typeof obj.actor !== "string" || !AGENT_ACTOR.test(obj.actor)) throw badRequest("body.actor: person or agent:<harness>");
-    // Only the agent's own person writes as their agent.
     if (scope.personId !== scope.facts.agentPersonId || !atLeast(scope.role, "editor")) throw new HttpError(403, "forbidden");
     actor = obj.actor;
   }
@@ -352,7 +316,6 @@ export async function resolveThread(scope: CommentScope, threadId: string, raw: 
   return { thread_id: outcome.thread_id, resolved: obj.resolved };
 }
 
-/** POST .../comments/:id/dispatch: ask the agent about an existing comment. */
 export async function requestDispatch(scope: CommentScope, commentId: string, raw: unknown): Promise<{ status: number; body: Record<string, unknown> }> {
   strictObject(raw, [], "body");
   const refusal = dispatchRefusal(scope.personId, scope.role, scope.facts);
@@ -365,9 +328,6 @@ export async function requestDispatch(scope: CommentScope, commentId: string, ra
   return { status: 201, body: { dispatch: dispatchOut(outcome.dispatch, scope, (person) => found.get(person) ?? "Someone") } };
 }
 
-// ---------------------------------------------------------------- bridge-cloud routes
-
-/** A claim token is stored and compared only as its SHA-256. */
 export const hashClaimToken = (token: string): Promise<string> => sha256Hex(new TextEncoder().encode(token));
 
 function randomToken(): string {
@@ -379,7 +339,6 @@ function randomToken(): string {
 
 const roomOf = (env: Pick<Env, "PAGE_ROOM">, pageId: string) => env.PAGE_ROOM.get(env.PAGE_ROOM.idFromName(pageId));
 
-/** The signed-in caller on `/v1/pages/:page_id/...`, at any role from viewer up. */
 async function cloudScope(ctx: Context): Promise<CommentScope> {
   const pageId = parsePageId(ctx.params[0]);
   const db = primary(ctx.env);
@@ -400,7 +359,6 @@ async function jsonBody(ctx: Context): Promise<unknown> {
   return readJson(ctx.request, 64 * 1024);
 }
 
-/** A body that may be left off: `{}` then. */
 async function optionalBody(ctx: Context): Promise<unknown> {
   if (!ctx.request.body || ctx.request.headers.get("content-length") === "0") return {};
   return jsonBody(ctx);
@@ -443,7 +401,6 @@ export async function dispatchCommentHandler(ctx: Context): Promise<Response> {
   return json(answer.status, answer.body);
 }
 
-/** PATCH .../comments/:id/anchor: an editor's Bridge attaches sticky indexes to a thread it matched. */
 export async function anchorCommentHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const scope = await cloudScope(ctx);
@@ -455,7 +412,6 @@ export async function anchorCommentHandler(ctx: Context): Promise<Response> {
   return json(200, { thread_id: outcome.thread_id });
 }
 
-/** The agent's person only: their Bridge runs the requests. */
 async function agentScope(ctx: Context): Promise<CommentScope> {
   const scope = await cloudScope(ctx);
   if (scope.personId !== scope.facts.agentPersonId || !atLeast(scope.role, "editor")) throw new HttpError(403, "not_agent_person");
@@ -468,7 +424,6 @@ export async function listDispatchesHandler(ctx: Context): Promise<Response> {
   const outcome = settled<{ dispatches: DispatchView[] }>(await scope.room.openDispatches(scope.page.owner_id));
   const requesters = [...new Set(outcome.dispatches.map((dispatch) => dispatch.requested_by))];
   const found = await names(scope.db, requesters);
-  // The agent's turn tells the model who asked and at what role.
   const roles = new Map(await Promise.all(requesters.map(async (person) => [person, await readerRole(scope.db, person, scope.page, scope.artifactId)] as const)));
   return json(200, {
     agent_comments: scope.facts.agentComments,

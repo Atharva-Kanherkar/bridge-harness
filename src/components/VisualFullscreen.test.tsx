@@ -51,8 +51,6 @@ describe("VisualFullscreen", () => {
         </VisualFullscreen>,
       );
     });
-    // Portal: outside the message container, so a transformed ancestor cannot
-    // become the containing block for its `position: fixed`.
     const overlay = document.body.querySelector('[role="dialog"][aria-label="diagram fullscreen"]') as HTMLElement;
     expect(overlay).toBeTruthy();
     expect(container.contains(overlay)).toBe(false);

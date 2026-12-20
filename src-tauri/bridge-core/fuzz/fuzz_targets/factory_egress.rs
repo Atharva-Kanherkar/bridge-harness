@@ -1,12 +1,3 @@
-//! A sandbox's CONNECT target and the addresses its name resolved to, against
-//! a policy built from arbitrary rules and org CIDRs. Nothing panics, and an
-//! address in an always-refused range is never allowed, whatever the policy:
-//! the cloud metadata service, loopback, link-local, unspecified and
-//! multicast, including when carried inside an IPv6 address.
-//!
-//! Input: newline-separated text, then a 0xFF byte, then address bytes. Text
-//! lines are `r:<host rule>`, `c:<cidr>`, `h:<host>` and `p:<port>`; address
-//! bytes are a tag (even: IPv4, odd: IPv6) followed by 4 or 16 bytes.
 #![no_main]
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -29,7 +20,6 @@ fn addresses(mut bytes: &[u8]) -> Vec<IpAddr> {
     out
 }
 
-/// An independent oracle for the ranges no policy may open.
 fn always_refused(ip: IpAddr) -> bool {
     match effective_address(ip) {
         IpAddr::V4(v4) => {
@@ -44,8 +34,6 @@ fn always_refused(ip: IpAddr) -> bool {
     }
 }
 
-/// From a rule's display form, `name:port` or `*.suffix:port`. A wildcard
-/// never matches its apex.
 fn rule_allows(rule: &str, name: &str, port: u16) -> bool {
     let Some((pattern, rule_port)) = rule.rsplit_once(':') else { return false };
     rule_port.parse::<u16>() == Ok(port)
@@ -110,6 +98,5 @@ fuzz_target!(|data: &[u8]| {
         }
         Err(_) => {}
     }
-    // With no rules and no CIDRs nothing is reachable.
     assert!(EgressPolicy::deny_all().check_destination(&host, port).is_err());
 });

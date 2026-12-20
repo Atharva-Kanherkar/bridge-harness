@@ -1,11 +1,3 @@
-// OTLP log records → event contract v1 (Team Dashboard 18), and list price.
-//
-// Codex: `fixtures/otlp/codex-exec-0.172.0.json` is a real `codex exec` run
-// (codex-cli 0.172.0) exported to a local sink, with the email, account id,
-// host, MCP server names and tool input and output replaced. Claude Code's
-// records are built from its monitoring docs; every attribute name read here
-// is in the Claude Code 2.1.352 binary.
-
 import { describe, expect, it } from "vitest";
 import { decodeLogs, type Attributes, type LogRecord, type OtlpValue } from "../src/otlp/decode";
 import { mapRecord, type Mapped, type Outcome } from "../src/otlp/map";
@@ -78,7 +70,6 @@ describe("the recorded Codex run", () => {
       billing_mode: "subscription",
       model: "gpt-6-luna",
       tokens,
-      // 13,337 × $0.10 + 8,320 × $0.01 + 41 × $0.50 per million = 1,437.4 micro-USD.
       cost: { estimated_microusd: 1437, price_source: "model_priced" },
     });
   });
@@ -87,7 +78,6 @@ describe("the recorded Codex run", () => {
     expect(events.find((event) => event.kind === "approval.decided")?.approval).toEqual({ decision: "auto", tool: "exec_command" });
     const tool = events.find((event) => event.kind === "tool.completed");
     expect(tool?.tool).toEqual({ name: "exec_command", kind: "builtin", success: true, duration_ms: 53 });
-    // The scrubbed input and output both say fixture-ok; only the prompt may.
     expect(JSON.stringify(events.filter((event) => event.kind !== "prompt"))).not.toContain("fixture-ok");
   });
 
@@ -153,7 +143,6 @@ describe("Claude Code", () => {
       billing_mode: "unknown",
       model: "claude-haiku-4-5",
       tokens: { uncached_input: 120, cache_read: 4000, cache_write: 300, output: 80 },
-      // Beside the reported cost, the list price, as the Mac sends it: 120×1 + 4,000×0.1 + 300×1.25 + 80×5.
       cost: { reported_microusd: 1234, estimated_microusd: 1295, price_source: "provider_reported" },
     });
     expect(eventOf(claude("claude_code.api_request", { model: "claude-haiku-4-5", cost_usd: 0.0025 })).cost).toEqual({
@@ -173,7 +162,6 @@ describe("Claude Code", () => {
     expect(unknown.cost).toBeUndefined();
     const empty = eventOf(claude("api_request", { model: "claude-made-up-9" }));
     expect([empty.kind, empty.tokens, empty.cost]).toEqual(["turn.usage", undefined, undefined]);
-    // A known model with every count missing or refused is unknown too, never $0.
     const refused = eventOf(claude("api_request", { model: "claude-haiku-4-5", input_tokens: -5n, output_tokens: "NaN" }));
     expect([refused.tokens, refused.cost]).toEqual([undefined, undefined]);
     expect(turnCost("claude-haiku-4-5", {}, undefined)).toBeUndefined();
@@ -231,7 +219,6 @@ describe("Claude Code", () => {
   });
 });
 
-/** The billing mode one record maps to under a key with `claudeBilling`. */
 function billingUnder(claudeBilling: "subscription" | "api_key" | "unknown", name: string, attributes: Json) {
   const [record] = records(logsJson({}, [{ name, at: AT, attributes: { "session.id": "s-1", ...attributes } }]));
   return eventOf(mapRecord(record as LogRecord, { ...context, claudeBilling })).billing_mode;
@@ -269,7 +256,6 @@ describe("the usage Action's run", () => {
       billing_mode: "unknown",
       repo: "acme/web",
       tokens: { uncached_input: 10, cache_read: 30, cache_write: 40, output: 20 },
-      // 10×4 + 30×0.2 + 40×5 + 20×20 at Opus 5.5's list rates.
       cost: { reported_microusd: 420_000, estimated_microusd: 646, price_source: "provider_reported" },
     });
   });
@@ -279,9 +265,7 @@ describe("list price", () => {
   it("matches the Mac's formula: each token count times its rate, rounded half up once", () => {
     const rate = { input: 4_000_000, output: 20_000_000, cacheRead: 200_000, cacheWrite: 5_000_000 };
     expect(lookupRate("claude-opus-5-5")).toEqual(rate);
-    // (3×4,000,000 + 7×200,000 + 1×5,000,000 + 2×20,000,000) / 1e6 = 58.4 → 58
     expect(listCost(rate, { uncached_input: 3, cache_read: 7, cache_write: 1, output: 2 })).toBe(58);
-    // 0.5 rounds up.
     expect(listCost({ input: 500_000, output: 0, cacheRead: 0, cacheWrite: 0 }, { uncached_input: 1 })).toBe(1);
   });
 
@@ -297,7 +281,6 @@ describe("list price", () => {
   });
 });
 
-/** A resource that counts how often something walks all of it. */
 class CountedResource extends Map<string, OtlpValue> {
   walks = 0;
   override [Symbol.iterator]() {
@@ -310,7 +293,6 @@ class CountedResource extends Map<string, OtlpValue> {
   }
 }
 
-/** `n` Claude Code turns under one shared resource. */
 const recordsUnder = (resource: Attributes, n: number): LogRecord[] =>
   Array.from({ length: n }, (_, index) => ({
     resource,

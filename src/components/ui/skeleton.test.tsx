@@ -51,7 +51,6 @@ describe("skeleton kit", () => {
     const view = render(<SkeletonRows label="Loading apps" rows={5} lead="tile" trailing />);
     const rows = [...view.querySelectorAll("[data-skeleton-row]")];
     expect(rows).toHaveLength(5);
-    // lead + title + meta + trailing
     expect(bars(rows[0])).toHaveLength(4);
     expect(bars(rows[0])[0].className).toContain("size-9");
     expect(bars(rows[0])[3].className).toContain("rounded-md");

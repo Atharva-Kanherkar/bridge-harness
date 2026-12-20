@@ -7,35 +7,18 @@ import { STORAGE_LIMITS, utf8Bytes, type StorageAddress, type StorageList, type 
 import type { Context } from "./routes";
 import { readJson, strictObject, strictQuery } from "./validate";
 
-/**
- * Block storage on a synced page (A9). Design in `docs/artifacts.md` (D5's
- * matrix, D10). Rows live in the page's `PageRoom` (`room-storage.ts`); this
- * module checks who may read or write and the shape of every call.
- * `bridge-cloud` serves it at `/v1/pages/:page_id/storage*` and
- * `bridge-pages` at `/api/a/:id/storage`, each after its own sign-in check.
- *
- * Any reader reads `shared` and their own `personal` rows. `shared` writes
- * need a commenter or above, or a viewer when the artifact opts in
- * (`allow_viewer_shared_storage`). A `personal` row is always the verified
- * caller's: nobody, the owner included, reads another person's.
- */
-
-/** A signed-in person acting on one page's block storage at their role. */
 export interface StorageCaller {
   room: DurableObjectStub<PageRoom>;
   page: CloudPage;
   personId: string;
   role: PageRole;
-  /** The artifact lets viewers write `shared` state. */
   viewerSharedWrites: boolean;
 }
 
 export const BLOCK_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
-/** A PUT body: a 256 KiB value may grow six times when JSON escapes it. */
 export const BODY_BYTES = STORAGE_LIMITS.valueBytes * 6 + 4096;
 
-/** A JSON answer with its status, for both Workers to send as they like. */
 export interface StorageAnswer {
   status: number;
   body: Record<string, unknown>;
@@ -56,7 +39,6 @@ function keyOf(value: unknown, field = "key"): string {
   return value;
 }
 
-/** `if_rev` as a query value or a JSON number: a whole number from 0, or absent. */
 function ifRevOf(value: unknown): number | null {
   if (value === undefined || value === null) return null;
   const number = typeof value === "string" && /^\d{1,15}$/.test(value) ? Number(value) : value;
@@ -73,14 +55,12 @@ function mayWrite(caller: StorageCaller, scope: StorageScope): boolean {
   return atLeast(caller.role, "commenter") || (caller.role === "viewer" && caller.viewerSharedWrites);
 }
 
-/** The room's answer, or its refusal with any extra fields as the body. */
 function answer<T extends object>(outcome: unknown, shape: (value: T) => Record<string, unknown>): StorageAnswer {
   const value = outcome as { ok: boolean; status?: number; error?: string; extra?: Record<string, unknown> };
   if (!value.ok) return { status: value.status ?? 500, body: { error: value.error ?? "failed", ...value.extra } };
   return { status: 200, body: shape(outcome as T) };
 }
 
-/** `GET ?block_id&scope&key` reads one key; without `key` it lists (`prefix`, `cursor`, `limit`). */
 export async function readStorage(caller: StorageCaller, url: URL): Promise<StorageAnswer> {
   const query = strictQuery(url, ["block_id", "scope", "key", "prefix", "cursor", "limit"]);
   const blockId = blockOf(query.get("block_id"));
@@ -101,7 +81,6 @@ export async function readStorage(caller: StorageCaller, url: URL): Promise<Stor
   return answer<StorageList>(listed, (value) => ({ items: value.items, cursor: value.cursor }));
 }
 
-/** `PUT {block_id, scope, key, value, if_rev?}`. */
 export async function writeStorage(caller: StorageCaller, body: unknown): Promise<StorageAnswer> {
   const obj = strictObject(body, ["block_id", "scope", "key", "value", "if_rev"], "body");
   const blockId = blockOf(obj.block_id);
@@ -114,7 +93,6 @@ export async function writeStorage(caller: StorageCaller, body: unknown): Promis
   return answer<{ rev: number }>(set, (value) => ({ rev: value.rev }));
 }
 
-/** `DELETE ?block_id&scope&key&if_rev`. */
 export async function deleteStorage(caller: StorageCaller, url: URL): Promise<StorageAnswer> {
   const query = strictQuery(url, ["block_id", "scope", "key", "if_rev"]);
   const blockId = blockOf(query.get("block_id"));
@@ -126,7 +104,6 @@ export async function deleteStorage(caller: StorageCaller, url: URL): Promise<St
   return answer<{ deleted: boolean }>(deleted, (value) => ({ deleted: value.deleted }));
 }
 
-/** Every `shared` row, for an editor or owner publishing the page. */
 export async function snapshotStorage(caller: StorageCaller): Promise<StorageAnswer> {
   if (!atLeast(caller.role, "editor")) throw new HttpError(403, "storage_write_refused");
   const taken = await caller.room.storageSnapshot(caller.page.owner_id);
@@ -135,18 +112,14 @@ export async function snapshotStorage(caller: StorageCaller): Promise<StorageAns
   );
 }
 
-// ---------------------------------------------------------------- bridge-cloud
-
 const roomOf = (env: Pick<Env, "PAGE_ROOM">, pageId: string) => env.PAGE_ROOM.get(env.PAGE_ROOM.idFromName(pageId));
 
-/** Whether an artifact lets viewers write `shared` block state. */
 export async function viewerSharedWrites(db: D1Database, artifactId: string | null): Promise<boolean> {
   if (!artifactId) return false;
   const row = await db.prepare("SELECT allow_viewer_shared_storage AS allow FROM artifacts WHERE id = ?").bind(artifactId).first<{ allow: number }>();
   return row?.allow === 1;
 }
 
-/** The signed-in caller on `/v1/pages/:page_id/storage*`, at any role from viewer up. */
 async function cloudCaller(ctx: Context): Promise<StorageCaller> {
   const pageId = parsePageId(ctx.params[0]);
   const db = primary(ctx.env);

@@ -7,9 +7,6 @@ import type { AgentEvent, Session, Workspace } from "../types";
 import { builtinEntry, appById } from "../apps/registry";
 import { BridgeSidebar, type BridgeSidebarProps } from "./BridgeSidebar";
 
-// The Running group above Projects: which chats it lists, what each row says,
-// one ticking clock, and a click that opens the chat.
-
 const NOW = Date.parse("2026-11-21T10:00:00Z");
 
 const session = (id: string, overrides: Partial<Session> = {}): Session => ({
@@ -80,7 +77,6 @@ function mount(overrides: Partial<BridgeSidebarProps> = {}) {
 const group = () => container.querySelector<HTMLElement>("[data-sidebar-running]");
 const rows = () => [...container.querySelectorAll<HTMLButtonElement>("[data-running-row]")];
 const row = (id: string) => container.querySelector<HTMLButtonElement>(`[data-running-row="${id}"]`)!;
-/** The row's frame: the highlight, the trail button and the harness mark sit on it, beside the button. */
 const rowFrame = (id: string) => container.querySelector<HTMLElement>(`[data-running-row-frame="${id}"]`)!;
 
 beforeEach(() => {
@@ -114,11 +110,9 @@ describe("sidebar Active group", () => {
     mount();
     expect(group()?.getAttribute("aria-label")).toBe("Active");
     expect(group()!.textContent).toContain("Active2");
-    // A dot per row, not a spinner.
     expect(group()!.querySelector(".animate-spin")).toBeNull();
     expect(rows().every(button => button.querySelector("[data-active-dot]"))).toBe(true);
     expect(rows().map(button => button.dataset.runningRow)).toEqual(["retry", "deck"]);
-    // Above the project tree, not inside it.
     const projects = [...container.querySelectorAll("span")].find(node => node.textContent === "Projects")!;
     expect(group()!.compareDocumentPosition(projects) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
@@ -140,7 +134,6 @@ describe("sidebar Active group", () => {
 
   it("names the chat in full on hover without taking the chat row's title", () => {
     mount();
-    // Hosts find a chat's own row by its title; the running row must not answer first.
     expect(row("retry").hasAttribute("title")).toBe(false);
     expect(row("retry").querySelector("[data-tip]")?.getAttribute("data-tip")).toBe("Add a retry budget · Codex");
     expect(container.querySelector('button[data-tip^="Add a retry budget"]')?.hasAttribute("data-running-row")).toBe(false);
@@ -150,7 +143,6 @@ describe("sidebar Active group", () => {
     mount({ chats: [providerUp, daemon], liveAgents: new Map(), sessions: [providerUp, daemon], liveEvents: [] });
     expect(group()).toBeNull();
     expect(container.textContent).not.toContain("Active");
-    // The chat is still in its folder, as it was.
     expect(container.textContent).toContain("Provider is up");
   });
 
@@ -232,7 +224,6 @@ describe("sidebar Active group", () => {
     expect(onOpenApp).toHaveBeenCalledWith("mission-control");
     const nav = container.querySelector('nav[aria-label="Main navigation"]')!;
     expect(nav.textContent).not.toContain("Mission Control");
-    // Idle, the pin comes back: the way in never disappears.
     mount({ onOpenApp, pinnedApps, chats: [daemon], liveAgents: new Map(), sessions: [daemon], liveEvents: [] });
     expect(group()).toBeNull();
     expect(container.querySelector('nav[aria-label="Main navigation"]')!.textContent).toContain("Mission Control");
@@ -252,7 +243,6 @@ describe("sidebar Active group trail button", () => {
     const inActive = buttons.filter(button => button.closest("[data-sidebar-running]"));
     expect(inActive).toHaveLength(1);
     expect(inActive[0].closest("[data-running-row-frame]")?.getAttribute("data-running-row-frame")).toBe("retry");
-    // Between the row's button and its harness mark.
     expect(inActive[0].nextElementSibling?.getAttribute("data-harness")).toBe("codex");
     act(() => { inActive[0].dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     expect(onOpenTrail).toHaveBeenCalledWith("trail-9");

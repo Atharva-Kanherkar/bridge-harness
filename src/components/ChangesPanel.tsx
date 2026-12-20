@@ -16,22 +16,10 @@ import { glyphFor } from "./fileGlyph";
 import { useResetOnChange } from "../useResetOnChange";
 import { STATUS_LABEL, STATUS_LETTER, STATUS_TONE, refLabel, summarize, uncommittedSections, type ChangeSection } from "../gitStatus";
 
-// The Changes pane: the checkout's Git state beside the conversation. One
-// list, the way a source control sidebar reads: what is staged, what is
-// changed but not staged, and what this branch already committed since it
-// left its base, under a header that says which branch this is and what it
-// is measured against.
-
-/** Stats drift arrives in bursts while an agent writes; one reload after the
- *  burst is worth ten during it. */
 export const STATS_REFRESH_DEBOUNCE_MS = 300;
 
-/** How often an on-screen Changes pane re-reads the checkout. The stats drift
- *  is the fast path; this catches what it cannot see, such as an agent
- *  rewriting an already-changed line, or a commit made in a terminal. */
 export const CHANGES_POLL_MS = 4000;
 
-/** Which changes the list shows. */
 export type ChangesScope = "all" | "uncommitted" | "chat";
 
 const UNAVAILABLE: Record<SessionChangesUnavailable, { title: string; body: string }> = {
@@ -41,7 +29,6 @@ const UNAVAILABLE: Record<SessionChangesUnavailable, { title: string; body: stri
   no_folder: { title: "No folder", body: "This chat has no folder to measure." },
 };
 
-/** "42 minutes ago", coarse on purpose: it says when the baseline was taken. */
 export function sinceLabel(iso: string | null | undefined, now = Date.now()): string {
   const then = iso ? Date.parse(iso) : Number.NaN;
   if (Number.isNaN(then)) return "";
@@ -61,7 +48,6 @@ const sameEntry = (a: SourceControlEntry, b: SourceControlEntry) =>
 const sameEntries = (a: readonly SourceControlEntry[], b: readonly SourceControlEntry[]) =>
   a.length === b.length && a.every((entry, index) => sameEntry(entry, b[index]));
 
-/** A poll that found the same state must not re-render every row. */
 export function sameSourceControl(a: WorkspaceSourceControlResult | undefined, b: WorkspaceSourceControlResult): boolean {
   if (!a) return false;
   if (a.repositoryState !== b.repositoryState || a.branch !== b.branch || a.head !== b.head || a.upstream !== b.upstream) return false;
@@ -74,7 +60,6 @@ export function sameSourceControl(a: WorkspaceSourceControlResult | undefined, b
     && left.behind === right.behind && left.entriesTruncated === right.entriesTruncated && sameEntries(left.entries, right.entries);
 }
 
-/** A chat's own file as a row: the chat result carries its patch already. */
 function chatEntry(file: WorkspaceFileChange): SourceControlEntry & { patch: string; patchTruncated: boolean } {
   const status = file.changeKind === "added" ? "added" : file.changeKind === "deleted" ? "deleted" : file.changeKind === "renamed" ? "renamed" : "modified";
   return {
@@ -94,13 +79,10 @@ function LineCounts({ additions, deletions, className }: { additions?: number | 
   </span>;
 }
 
-/** The diff under an opened row, read when the row opens and again on every
- *  poll while it stays open. The last good patch stays up during a reread. */
 function EntryDiff({ workspaceId, entry, tick, patch: given, patchTruncated: givenTruncated, onQuoteHunk }: {
   workspaceId: string;
   entry: SourceControlEntry;
   tick: number;
-  /** A patch the caller already has (a chat's own changes). */
   patch?: string;
   patchTruncated?: boolean;
   onQuoteHunk?: (range: HunkRange) => void;
@@ -196,7 +178,6 @@ function SectionHeader({ label, count, hint, collapsed, onToggle }: { label: str
   </RowButton>;
 }
 
-/** Which branch, against what, how far apart. */
 function BranchLine({ state }: { state: WorkspaceSourceControlResult }) {
   const compare = state.compare;
   const base = compare ? refLabel(compare.baseRef) : undefined;
@@ -222,15 +203,11 @@ function BranchLine({ state }: { state: WorkspaceSourceControlResult }) {
 
 export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false, onQuote, onOpenFile, onSaved, gitActions, turnActive = false, remoteReady, onRemoteChange, checkout }: {
   workspace: Workspace;
-  /** The chat on screen. With it the scope menu offers this chat's own changes. */
   sessionId?: string;
-  /** Changes when the chat's own stats drift, like the workspace stats do. */
   chatSignal?: string;
-  /** On screen: poll as well as following the stats drift. */
   visible?: boolean;
   onQuote?: (path: string, range?: HunkRange) => void;
   onOpenFile?: (path: string) => void;
-  /** Git state moved under a commit or push, so the workspace stats are stale. */
   onSaved?: () => void;
   gitActions?: boolean;
   turnActive?: boolean;
@@ -244,7 +221,6 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
   const [loadError, setLoadError] = useState<string>();
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  // Bumped by every read, so an opened row rereads its diff with the list.
   const [tick, setTick] = useState(0);
   const requestGeneration = useRef(0);
   const statsSeen = useRef<string>();
@@ -267,7 +243,6 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
     }
   }, [scope, sessionId, workspace.id]);
 
-  // Another chat or folder starts from nothing, before its first frame paints.
   useResetOnChange([sessionId, workspace.id], () => {
     setState(undefined); setChat(undefined); setLoadError(undefined); setExpanded(new Set()); setScope("all");
   });
@@ -278,8 +253,6 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
     return () => { requestGeneration.current += 1; };
   }, [reload]);
 
-  // The workspace's own stats are the change signal: the runtime pushes them
-  // while an agent writes, so a drift rereads in place after the burst.
   useEffect(() => {
     const stats = `${workspace.dirtyFiles}:${workspace.additions}:${workspace.deletions}:${workspace.branch}:${chatSignal ?? ""}`;
     if (statsSeen.current === undefined) {
@@ -292,8 +265,6 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
     return () => window.clearTimeout(timer);
   }, [workspace.dirtyFiles, workspace.additions, workspace.deletions, workspace.branch, chatSignal, reload]);
 
-  // While on screen, reread on a slow serial clock. A failed poll keeps the
-  // last good list.
   useEffect(() => {
     if (!visible) return;
     let timer: number | undefined;
@@ -331,7 +302,6 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
   const allSummary = useMemo(() => summarize([...(state?.entries ?? []), ...(state?.compare?.entries ?? [])]), [state]);
   const shown = scope === "all" ? allSummary : scope === "uncommitted" ? uncommittedSummary : summarize(sections.flatMap(section => section.entries));
 
-  // A list Git had more rows for than one answer carries counts from below.
   const cut = scope !== "chat" && Boolean(state?.entriesTruncated || (scope === "all" && state?.compare?.entriesTruncated));
   const ahead = state?.compare?.ahead ?? 0;
   const scopeOptions = [
@@ -341,8 +311,6 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
   ];
 
   const notGit = state?.repositoryState === "not_git";
-  // Keyed so one instance survives the layouts below: a failed poll never
-  // drops a prepared approval or a half-typed commit message.
   const actions = gitActions && sessionId && state && !notGit
     ? <GitActions key="git-actions" sessionId={sessionId} branch={checkout?.branch ?? state.branch} dirtyFiles={checkout?.dirtyFiles} turnActive={turnActive} remoteReady={remoteReady} onRemoteChange={onRemoteChange} onChanged={handleSaved} />
     : null;

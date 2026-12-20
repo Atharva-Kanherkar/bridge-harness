@@ -1,8 +1,3 @@
-// A public link's preview image (A10 part 3): a 1200x630 card drawn with
-// Canvas 2D from the title and summary the link card already shows, so it
-// reveals nothing new. Drawn, not screenshotted: WKWebView taints a canvas
-// that draws HTML, and a page's body text is unreadable at thumbnail size.
-
 import { bridgeApi } from "./api";
 import type { Artifact } from "./types";
 
@@ -12,11 +7,6 @@ const PAD = 88;
 const READING = '"Source Serif 4 Variable", Georgia, "Hiragino Mincho ProN", "Noto Serif CJK JP", serif';
 const SANS = '"Geist Variable", "Inter Variable", -apple-system, system-ui, sans-serif';
 
-/**
- * `text` as at most `lines` lines no wider than `width`, the last cut with an
- * ellipsis. A word wider than a line (a Japanese title, a URL) breaks by code
- * points, so no line overflows and no surrogate pair is split.
- */
 export function wrapLines(measure: (text: string) => number, text: string, width: number, lines: number): string[] {
   const words = text.replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
   const out: string[] = [];
@@ -56,14 +46,12 @@ function ellipsize(measure: (text: string) => number, lines: string[], width: nu
   return [...lines.slice(0, -1), `${chars.join("").trimEnd()}…`];
 }
 
-/** Draw the card; null where there is no canvas (tests, a locked-down webview). */
 export function drawLinkCard({ title, summary }: { title: string; summary: string }, doc: Document = document): HTMLCanvasElement | null {
   const canvas = doc.createElement("canvas");
   canvas.width = CARD_WIDTH;
   canvas.height = CARD_HEIGHT;
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
-  // Graphite & Paper: achromatic, light paper.
   ctx.fillStyle = "#f7f6f3";
   ctx.fillRect(0, 0, CARD_WIDTH, CARD_HEIGHT);
   ctx.fillStyle = "#e6e4df";
@@ -93,7 +81,6 @@ export function drawLinkCard({ title, summary }: { title: string; summary: strin
   return canvas;
 }
 
-/** The card as base64 PNG, or null when it cannot be drawn. */
 export function linkCardPng(card: { title: string; summary: string }, doc: Document = document): string | null {
   const canvas = drawLinkCard(card, doc);
   if (!canvas) return null;
@@ -101,19 +88,11 @@ export function linkCardPng(card: { title: string; summary: string }, doc: Docum
   return url.startsWith("data:image/png;base64,") ? url.slice("data:image/png;base64,".length) : null;
 }
 
-/** Per artifact: the card last sent or in flight, the newest request, and the upload chain. */
 const sent = new Map<string, string>();
 const newest = new Map<string, number>();
 const chains = new Map<string, Promise<void>>();
 let generation = 0;
 
-/**
- * Give a public link its card, once per title and summary. Best effort:
- * nothing waits on it and a failure never reaches the person, so the link
- * keeps the fallback card. Uploads for one artifact run one at a time, and
- * one superseded by a newer card before its turn is dropped, so an older
- * card never lands after a newer one.
- */
 export async function refreshLinkCard(artifact: Artifact, doc: Document = document): Promise<void> {
   if (!artifact.publicLinkRole || artifact.publicLinkSuspended || artifact.takedown || artifact.viewerRole !== "owner") return;
   const id = artifact.id;
@@ -133,7 +112,6 @@ export async function refreshLinkCard(artifact: Artifact, doc: Document = docume
       }
       await bridgeApi.putArtifactOgImage(id, png);
     } catch (cause) {
-      // Only clear our own entry: a newer card may have claimed it meanwhile.
       if (sent.get(id) === key) sent.delete(id);
       console.warn("[link-card] preview image upload failed", cause);
     }
@@ -144,7 +122,6 @@ export async function refreshLinkCard(artifact: Artifact, doc: Document = docume
   if (chains.get(id) === chain) chains.delete(id);
 }
 
-/** Tests only. */
 export function forgetSentCards(): void {
   sent.clear();
   newest.clear();

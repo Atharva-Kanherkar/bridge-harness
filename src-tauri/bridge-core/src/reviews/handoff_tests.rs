@@ -5,7 +5,6 @@ use bridge_protocol::messages::{ReviewPostMode, ReviewSeverity, ReviewSide, Revi
 
 use crate::reviews::steps::{CancelToken, DraftFinding, PassOutcome, PassRequest, PostedReview, Prepared, ReviewSteps, StepError};
 
-/// Records every message handed to a chat; refuses when told to.
 #[derive(Default)]
 struct Sender {
     sent: Mutex<Vec<(String, String)>>,
@@ -39,9 +38,6 @@ fn now() -> DateTime<Utc> {
     DateTime::parse_from_rfc3339("2026-11-25T10:00:00Z").unwrap().with_timezone(&Utc)
 }
 
-/// A project with its main checkout `w-main` (where reviews run) and a task
-/// worktree `w-task` on `feat/cache`, holding an older chat, a newer chat, a
-/// worker under the newer one, and an archived chat.
 fn fixture(mode: ReviewHandoff) -> (tempfile::TempDir, Arc<BridgeCore>, Arc<Sender>) {
     let scratch = tempfile::tempdir().unwrap();
     let core = Arc::new(BridgeCore::for_tests(scratch.path()));
@@ -90,7 +86,6 @@ fn finding(path: &str, severity: ReviewSeverity, title: &str) -> DraftFinding {
     }
 }
 
-/// A drafted review of PR 7 on `feat/cache` by Claude with `findings`.
 fn drafted(core: &Arc<BridgeCore>, number: u64, findings: &[DraftFinding]) -> String {
     let db = core.db.lock().unwrap();
     let (job, _) = store::insert(
@@ -138,7 +133,6 @@ fn drafted_sends_every_open_finding_to_the_branch_chat() {
     let (_scratch, core, sender) = fixture(ReviewHandoff::Drafted);
     let id = drafted(&core, 7, &[finding("src/a.rs", ReviewSeverity::Major, "Cache never expires"), finding("src/b.rs", ReviewSeverity::Nit, "Unused import")]);
     core.db.lock().unwrap().execute("UPDATE review_findings SET decision='dropped' WHERE title='Unused import'", []).unwrap();
-    // The newer chat started last; the worker and the archived chat started as late, and do not count.
     assert_eq!(hand_off(&core, &id, Moment::Posted, now()).unwrap(), Outcome::Skipped, "drafted mode ignores the post");
     let outcome = hand_off(&core, &id, Moment::Drafted, now()).unwrap();
     assert_eq!(outcome, Outcome::Sent { session_id: "newer".into(), chat: "Add the cache".into() });
@@ -204,7 +198,6 @@ fn a_fourth_handoff_in_a_day_is_held() {
     let fourth = drafted(&core, 7, &[finding("src/a.rs", ReviewSeverity::Major, "Cache never expires")]);
     assert!(matches!(hand_off(&core, &fourth, Moment::Drafted, now()).unwrap(), Outcome::Held(note) if note.contains("already went to its chat today")));
     assert_eq!(sender.sent.lock().unwrap().len(), MAX_HANDOFFS_PER_DAY as usize);
-    // Another PR is its own count, and a day later the PR's count is clear.
     let other = drafted(&core, 8, &[finding("src/a.rs", ReviewSeverity::Major, "Cache never expires")]);
     assert!(matches!(hand_off(&core, &other, Moment::Drafted, now()).unwrap(), Outcome::Sent { .. }));
     let later = drafted(&core, 7, &[finding("src/a.rs", ReviewSeverity::Major, "Cache never expires")]);

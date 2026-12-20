@@ -1,36 +1,23 @@
 import { toolCallDisplay, type ConversationItem } from "./conversation";
 
-/// Work an agent left running after its reply: a test run it backgrounded, a
-/// watcher it armed. The model itself is idle and can be talked to, so this is
-/// not the thinking row and the session is not `working`. The transcript
-/// derives the list (it owns the forest projection); the composer shelf and
-/// the Work pane read it through the small store at the bottom of this file.
-
 export type BackgroundTaskKind = "running" | "watching";
 
 export interface BackgroundTaskView {
   key: string;
-  /** The task's own item id, which a Stop names. `key` can be its launcher's call id. */
   itemId?: string;
   kind: BackgroundTaskKind;
-  /** What the agent said the task is for, before any shell. */
   label: string;
   command?: string;
   elapsedMs?: number;
-  /** One faint line of news: progress, the newest output line, or where output goes. */
   detail?: string;
   outputTail: string[];
-  /** Files the command redirects its output into, by name. */
   logFiles: string[];
-  /** The provider's refusal of the person's last Stop, and when it arrived. */
   stopFailure?: { reason: string; at: string };
 }
 
-/// A provider's tool name is not a description of the work.
 const GENERIC_TITLES = /^(bash|shell|monitor|task|command|terminal|local_bash|background update)$/i;
 const TAIL_LINES = 6;
 
-/** Files a shell command writes its output into, in the order it names them. */
 export function redirectTargets(command?: string): string[] {
   if (!command) return [];
   const files = new Set<string>();
@@ -51,7 +38,6 @@ export function formatElapsed(ms: number): string {
   return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
 }
 
-/** The key a task keeps from launch to finish: a launcher and its task share it. */
 export const backgroundTaskKey = (item: ConversationItem) => toolCallDisplay(item).sourceCallId ?? item.identity ?? item.key;
 
 export function describeBackgroundTask(item: ConversationItem, now: number): BackgroundTaskView {
@@ -77,32 +63,20 @@ export function describeBackgroundTask(item: ConversationItem, now: number): Bac
   };
 }
 
-/// How a task that left the list ended, when the runtime said so. A launch
-/// acknowledgement, a lost task or an unknown outcome announces nothing: no
-/// surface ever claims a result it was not given.
 export type BackgroundOutcome = "done" | "failed" | "stopped";
 
 export function backgroundOutcome(item: ConversationItem): BackgroundOutcome | undefined {
   const call = toolCallDisplay(item);
   if (call.status === "running") return undefined;
-  // A stop the person asked for exits non-zero; it is still their stop.
   if (item.status === "stopped") return "stopped";
   if (call.status === "failed" || (call.exitCode !== undefined && call.exitCode !== 0)) return "failed";
   return call.status === "completed" && !call.statusLabel ? "done" : undefined;
 }
 
-// ── the store ───────────────────────────────────────────────────────────────
-
-/// What a chat's transcript reports about its background work. A store holds
-/// one slot: the global one belongs to the open chat, and each Mission Control
-/// tile keeps its own. `scope` is the session id, and a reader asking for any
-/// other scope sees nothing.
 export type BackgroundWork = {
   scope: string;
   items: ConversationItem[];
-  /** Changes whenever a task starts, ends or prints: the store's only trigger. */
   signature: string;
-  /** How a task that just left `items` ended, by its key. */
   outcomeOf: (key: string) => BackgroundOutcome | undefined;
 };
 
@@ -112,9 +86,6 @@ export type BackgroundWorkStore = {
   subscribe: (listener: () => void) => () => void;
 };
 
-/// A same-signature publish (every transcript render) swaps in the newest
-/// `outcomeOf` without waking anyone: the transcript re-renders on every
-/// streamed token, and the composer must not.
 export function createBackgroundWorkStore(): BackgroundWorkStore {
   let current: BackgroundWork | null = null;
   const listeners = new Set<() => void>();

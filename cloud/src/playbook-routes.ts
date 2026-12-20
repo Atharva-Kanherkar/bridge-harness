@@ -28,15 +28,6 @@ import type { Context } from "./routes";
 import { teamSubtree, telemetryAccess } from "./telemetry-access";
 import { ORG_ID, OWNER_ID, readJson, strictObject, strictQuery } from "./validate";
 
-/**
- * Playbooks' routes (Team Dashboard 16). Anyone who can write a team or the
- * organization (its admins) writes a playbook for it by hand and publishes
- * it, with no signal needed; any member of a team proposes one for it, and
- * waits for an admin. Publishing a rule writes a `taste_rule` record on the
- * target owner, locked when Required, so it reaches every member's agents at
- * their next sync. Every write leaves an `audit_events` row, never the text.
- */
-
 const PLAYBOOK_ID = /^pbk_[0-9a-f]{32}$/;
 const SESSION_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const MAX_JSON_BYTES = 32 * 1024;
@@ -49,7 +40,6 @@ const MAX_GLOB = 200;
 const MAX_EVIDENCE = 20;
 const MAX_NAME = 128;
 
-/** The collection a rule playbook is published to, and its provenance there. */
 export const RULE_COLLECTION = "taste_rule";
 export const RULE_PROVENANCE = "team_playbook";
 const RULE_SCOPE = "account";
@@ -85,7 +75,6 @@ function refused(refusal: PlaybookRefusal, existing?: string): never {
   }
 }
 
-/** Any member of the organization in the path. */
 async function memberOf(ctx: Context): Promise<OrgAccess> {
   const orgId = ctx.params[0] ?? "";
   if (!ORG_ID.test(orgId)) throw notFound();
@@ -94,11 +83,6 @@ async function memberOf(ctx: Context): Promise<OrgAccess> {
   return access;
 }
 
-/**
- * What the caller may do with a playbook's target: a team or the
- * organization's own owner, inside this organization. Anything else, or an
- * owner they cannot see, is the same 404.
- */
 async function targetAccess(ctx: Context, orgId: string, ownerId: string): Promise<OwnerAccess> {
   if (!OWNER_ID.test(ownerId)) throw notFound();
   const access = await ownerAccess(ctx.env.DB, ctx.caller.personId, ownerId);
@@ -132,9 +116,6 @@ async function audit(ctx: Context, org: OrgAccess, action: PlaybookAction, playb
   ).run();
 }
 
-// ---------------------------------------------------------------- input
-
-/** Whether text holds a control character; a newline is allowed in `multiline` text. */
 function hasControl(value: string, multiline: boolean): boolean {
   for (const character of value) {
     const code = character.codePointAt(0) ?? 0;
@@ -216,7 +197,6 @@ function via(value: unknown): "web" | "chat" {
 
 const NEW_KEYS = ["kind", "target_owner_id", "title", "text", "rule_kind", "path_globs", "required", "reason", "primary_metric", "harness", "model", "evidence", "via"];
 
-/** A new playbook's fields, as an admin writes or a member proposes it. */
 function parseNew(body: Record<string, unknown>, source: "manual" | "member", authorId: string): PlaybookInput & { via: "web" | "chat" } {
   if (body.kind === "skill") throw badRequest("body.kind: skills are not available yet");
   if (typeof body.kind !== "string" || !(PLAYBOOK_KINDS as readonly string[]).includes(body.kind)) {
@@ -234,7 +214,6 @@ function parseNew(body: Record<string, unknown>, source: "manual" | "member", au
     kind,
     source,
     target_owner_id: body.target_owner_id,
-    // Set from the owner once its access is known.
     target_kind: "team",
     title: text(body.title, "title", MAX_TITLE, true) ?? "",
     text: text(body.text, "text", MAX_TEXT, true, true) ?? "",
@@ -279,11 +258,6 @@ function playbookPath(ctx: Context): string {
   return playbookId;
 }
 
-/**
- * Evidence must name sessions the writer may see: their own when they
- * propose as a member, and those in their telemetry scope when they write as
- * an admin. A session outside it reads the same as one that does not exist.
- */
 async function checkEvidence(ctx: Context, orgId: string, items: Evidence[], as: "member" | "admin"): Promise<void> {
   if (items.length === 0) return;
   let people: string[] | null = [ctx.caller.personId];
@@ -297,9 +271,6 @@ async function checkEvidence(ctx: Context, orgId: string, items: Evidence[], as:
   });
 }
 
-// ---------------------------------------------------------------- publishing
-
-/** The `taste_rule` payload a rule playbook publishes, as the Mac reads it. */
 export function rulePayload(row: Pick<PlaybookRow, "text" | "rule_kind" | "path_globs">, at: string): Record<string, unknown> {
   const globsList = JSON.parse(row.path_globs) as string[];
   return {
@@ -326,11 +297,6 @@ function writerFor(ctx: Context, access: OwnerAccess) {
   };
 }
 
-/**
- * Write a rule playbook's record on its target, then lock it when Required.
- * The record id is the playbook id, so a retry after a failure rewrites the
- * same record instead of making a second.
- */
 async function writeRule(ctx: Context, access: OwnerAccess, playbookId: string, row: Pick<PlaybookRow, "text" | "rule_kind" | "path_globs" | "required">): Promise<void> {
   const refusal = policyRefusal(access.policy, access.owner.kind, RULE_COLLECTION);
   if (refusal) throw new HttpError(403, refusal, "The organization's policy keeps rules out of this team.");
@@ -355,7 +321,6 @@ async function writeRule(ctx: Context, access: OwnerAccess, playbookId: string, 
   if (row.required !== 0) await store.setLocked(writer, RULE_COLLECTION, playbookId, true, nowIso(ctx));
 }
 
-/** Remove a rule playbook's record: unlock it, then tombstone it. */
 async function removeRule(ctx: Context, access: OwnerAccess, playbookId: string): Promise<void> {
   const store = ownerStoreFor(ctx, access.owner.id);
   const writer = writerFor(ctx, access);
@@ -373,18 +338,11 @@ async function removeRule(ctx: Context, access: OwnerAccess, playbookId: string)
   }
 }
 
-/**
- * Publish a candidate: write what it delivers, then mark it active. If the
- * store refuses after the record was written (it was decided meanwhile, or
- * the edits made it a duplicate), the record is removed again.
- */
 async function publish(ctx: Context, org: OrgAccess, access: OwnerAccess, playbook: Playbook, edits: PlaybookEdits, comment: string | null): Promise<Playbook> {
   const store = storeFor(ctx, org.org.id);
   const row = withEdits(rowOf(playbook), edits);
   const hash = await contentHash(playbook.kind, playbook.target_owner_id, row.text);
   const recordId = playbook.kind === "rule" ? playbook.playbook_id : null;
-  // Hold the candidate first: a second publish, or a dismiss, is refused
-  // before it can touch the record this one writes.
   const token = crypto.randomUUID();
   const held = await answered<"holdForPublish">(store.holdForPublish(org.org.id, playbook.playbook_id, hash, token, ctx.now));
   if ("refusal" in held) refused(held.refusal, held.playbook_id);
@@ -396,7 +354,6 @@ async function publish(ctx: Context, org: OrgAccess, access: OwnerAccess, playbo
     }
     const result = await answered<"publishPlaybook">(store.publishPlaybook(org.org.id, playbook.playbook_id, edits, hash, ctx.caller.personId, recordId, comment, ctx.now, token));
     if ("refusal" in result) {
-      // Only reachable once the hold lapsed: the record is this publish's own.
       if (wrote && recordId !== null) await removeRule(ctx, access, recordId);
       refused(result.refusal, result.playbook_id);
     }
@@ -417,9 +374,6 @@ function rowOf(playbook: Playbook): PlaybookRow {
   };
 }
 
-// ---------------------------------------------------------------- handlers
-
-/** The teams the caller is a team admin of, in this organization. */
 async function adminTeams(ctx: Context, orgId: string): Promise<string[]> {
   const rows = await ctx.env.DB.prepare(
     `SELECT o.id FROM memberships m JOIN owners o ON o.id = m.owner_id
@@ -430,7 +384,6 @@ async function adminTeams(ctx: Context, orgId: string): Promise<string[]> {
   return rows.results.map((row) => row.id);
 }
 
-/** The owners whose playbooks reach the caller: the organization, their teams, and those teams' parents. */
 async function reachingOwners(ctx: Context, org: OrgAccess): Promise<string[]> {
   const rows = await ctx.env.DB.prepare(
     `SELECT o.id, o.parent_owner_id FROM memberships m JOIN owners o ON o.id = m.owner_id
@@ -453,7 +406,6 @@ const STATUS_GROUPS: Record<string, PlaybookStatus[]> = {
   closed: ["dismissed", "withdrawn", "retired"],
 };
 
-/** Names and emails of authors and deciders, for the console. */
 async function namesOf(db: D1Database, playbooks: Playbook[]): Promise<Record<string, { name: string | null; email: string | null }>> {
   const wanted = [...new Set(playbooks.flatMap((playbook) => [playbook.author_person_id, playbook.decided_by]).filter((id): id is string => id !== null))];
   if (wanted.length === 0) return {};
@@ -464,7 +416,6 @@ async function namesOf(db: D1Database, playbooks: Playbook[]): Promise<Record<st
   return Object.fromEntries(rows.results.map((row) => [row.id, { name: row.name, email: row.email }]));
 }
 
-/** GET /v1/organizations/:org_id/playbooks?status=candidates|active|flagged|closed */
 export async function listPlaybooksHandler(ctx: Context): Promise<Response> {
   const org = await memberOf(ctx);
   const raw = strictQuery(ctx.url, ["status"]).get("status") ?? "candidates";
@@ -477,7 +428,6 @@ export async function listPlaybooksHandler(ctx: Context): Promise<Response> {
   return json(200, { status: raw, playbooks, people: await namesOf(ctx.env.DB, playbooks), scope: orgAdmin ? "organization" : "teams" });
 }
 
-/** GET /v1/organizations/:org_id/playbooks/mine: the caller's proposals and the active playbooks that reach them. */
 export async function myPlaybooksHandler(ctx: Context): Promise<Response> {
   const org = await memberOf(ctx);
   strictQuery(ctx.url, []);
@@ -486,7 +436,6 @@ export async function myPlaybooksHandler(ctx: Context): Promise<Response> {
   return json(200, { ...mine, max_open_proposals: 5 });
 }
 
-/** GET /v1/organizations/:org_id/playbooks/:playbook_id: the author, or anyone who may decide it. */
 export async function getPlaybookHandler(ctx: Context): Promise<Response> {
   const org = await memberOf(ctx);
   strictQuery(ctx.url, []);
@@ -499,11 +448,6 @@ export async function getPlaybookHandler(ctx: Context): Promise<Response> {
   return json(200, { playbook, people: await namesOf(ctx.env.DB, [playbook]) });
 }
 
-/**
- * POST /v1/organizations/:org_id/playbooks: an admin of the target writes
- * one by hand; `publish: true` publishes it at once. No evidence or metric
- * is needed.
- */
 export async function createPlaybookHandler(ctx: Context): Promise<Response> {
   const org = await memberOf(ctx);
   strictQuery(ctx.url, []);
@@ -526,15 +470,12 @@ export async function createPlaybookHandler(ctx: Context): Promise<Response> {
   return json(201, { playbook: published });
 }
 
-/** POST /v1/organizations/:org_id/playbooks/proposals: any member of the target proposes one for an admin to decide. */
 export async function proposePlaybookHandler(ctx: Context): Promise<Response> {
   const org = await memberOf(ctx);
   strictQuery(ctx.url, []);
   const body = strictObject(await readJson(ctx.request, MAX_JSON_BYTES), NEW_KEYS, "body");
   const input = parseNew(body, "member", ctx.caller.personId);
   const access = await targetAccess(ctx, org.org.id, input.target_owner_id);
-  // A member of the team, or of the organization for an org-wide one. An
-  // admin who reaches a team only as an admin may still propose to it.
   if (access.role === null && !access.canWrite) throw notFound();
   input.target_kind = access.owner.kind === "org" ? "org" : "team";
   await checkEvidence(ctx, org.org.id, input.evidence, "member");
@@ -546,7 +487,6 @@ export async function proposePlaybookHandler(ctx: Context): Promise<Response> {
   return json(201, { playbook: made });
 }
 
-/** The playbook in the path and what the caller may do with its target; an author's own always resolves. */
 async function decidable(ctx: Context): Promise<{ org: OrgAccess; playbook: Playbook; access: OwnerAccess }> {
   const org = await memberOf(ctx);
   strictQuery(ctx.url, []);
@@ -556,18 +496,12 @@ async function decidable(ctx: Context): Promise<{ org: OrgAccess; playbook: Play
   try {
     access = await targetAccess(ctx, org.org.id, playbook.target_owner_id);
   } catch (error) {
-    // Its author may no longer see the team; deciding it is still not theirs.
     if (error instanceof HttpError && error.status === 404 && playbook.author_person_id === ctx.caller.personId) throw new HttpError(403, "role_required");
     throw error;
   }
   return { org, playbook, access };
 }
 
-/**
- * POST /v1/organizations/:org_id/playbooks/:playbook_id:publish, with
- * optional edits and comment, and `replaces`: a live playbook on the same
- * target that this one takes over from. It is retired once this one is live.
- */
 export async function publishPlaybookHandler(ctx: Context): Promise<Response> {
   const { org, playbook, access } = await decidable(ctx);
   requireWrite(access);
@@ -598,7 +532,6 @@ export async function publishPlaybookHandler(ctx: Context): Promise<Response> {
   return json(200, { playbook: published });
 }
 
-/** The playbook in the path, for someone who may decide it; anyone else is told it does not exist. */
 async function reviewable(ctx: Context): Promise<{ org: OrgAccess; playbook: Playbook }> {
   const org = await memberOf(ctx);
   strictQuery(ctx.url, []);
@@ -609,7 +542,6 @@ async function reviewable(ctx: Context): Promise<{ org: OrgAccess; playbook: Pla
   return { org, playbook };
 }
 
-/** GET /v1/organizations/:org_id/playbooks/:playbook_id/results: the before and after card. */
 export async function playbookResultsHandler(ctx: Context): Promise<Response> {
   const { org, playbook } = await reviewable(ctx);
   const results = await answered<"playbookResults">(storeFor(ctx, org.org.id).playbookResults(org.org.id, playbook.playbook_id, ctx.now));
@@ -617,10 +549,8 @@ export async function playbookResultsHandler(ctx: Context): Promise<Response> {
   return json(200, { playbook_id: playbook.playbook_id, ...results });
 }
 
-/** GET /v1/organizations/:org_id/playbooks/:playbook_id/review: reach, context cost and conflicts. */
 export async function reviewPlaybookHandler(ctx: Context): Promise<Response> {
   const { org, playbook } = await reviewable(ctx);
-  // The desktop names each rule's owner in its line, so the byte sum needs the names.
   const owners = await ctx.env.DB.prepare("SELECT id, name FROM owners WHERE id IN (?1, ?2)")
     .bind(org.orgOwnerId, playbook.target_owner_id)
     .all<{ id: string; name: string }>();
@@ -630,7 +560,6 @@ export async function reviewPlaybookHandler(ctx: Context): Promise<Response> {
   return json(200, { playbook_id: playbook.playbook_id, ...review });
 }
 
-/** POST /v1/organizations/:org_id/playbooks/:playbook_id:keep: an admin keeps a flagged playbook live. */
 export async function keepPlaybookHandler(ctx: Context): Promise<Response> {
   const { org, playbook, access } = await decidable(ctx);
   requireWrite(access);
@@ -642,7 +571,6 @@ export async function keepPlaybookHandler(ctx: Context): Promise<Response> {
   return json(200, { playbook: result });
 }
 
-/** POST /v1/organizations/:org_id/playbooks/:playbook_id:dismiss, with an optional comment the author sees. */
 export async function dismissPlaybookHandler(ctx: Context): Promise<Response> {
   const { org, playbook, access } = await decidable(ctx);
   requireWrite(access);
@@ -655,7 +583,6 @@ export async function dismissPlaybookHandler(ctx: Context): Promise<Response> {
   return json(200, { playbook: result });
 }
 
-/** POST /v1/organizations/:org_id/playbooks/:playbook_id:withdraw: the author takes back their own candidate. */
 export async function withdrawPlaybookHandler(ctx: Context): Promise<Response> {
   const org = await memberOf(ctx);
   strictQuery(ctx.url, []);
@@ -670,7 +597,6 @@ export async function withdrawPlaybookHandler(ctx: Context): Promise<Response> {
   return json(200, { playbook: result });
 }
 
-/** POST /v1/organizations/:org_id/playbooks/:playbook_id:retire: a live playbook stops; its rule leaves every device. */
 export async function retirePlaybookHandler(ctx: Context): Promise<Response> {
   const { org, playbook, access } = await decidable(ctx);
   requireWrite(access);
@@ -685,24 +611,16 @@ export async function retirePlaybookHandler(ctx: Context): Promise<Response> {
   return json(200, { playbook: result });
 }
 
-// ---------------------------------------------------------------- agent drafts (#1440 P1, P2)
-
 const NO_STORE = { "cache-control": "no-store" };
 const FINDING_ID = /^fnd_[0-9a-f]{32}$/;
 const HARNESS_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 const MAX_DRAFT_BYTES = 16 * 1024;
-/** A tool a metric may name: an identifier, never a phrase a device made up. */
 const TOOL_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/;
 const metricTools = (tools: { tool: string }[]) => [...new Set(tools.map((row) => row.tool))].filter((tool) => tool !== "unnamed" && TOOL_NAME.test(tool));
 
 const telemetryOff = () => new HttpError(409, "playbook_telemetry_off", "Agent telemetry is off for this organization.");
 const contextGone = () => new HttpError(404, "playbook_context_not_found", "Fetch a new context and draft again.");
 
-/**
- * Whose activity a context for `owner` reads (#1595 review): the target's
- * people by today's directory, within what the caller may see of telemetry
- * now, sorted; null is everyone. And the organization's level now.
- */
 async function contextScope(ctx: Context, orgId: string, owner: { id: string; kind: string }): Promise<{ people: string[] | null; level: TelemetryLevel }> {
   const access = await telemetryAccess(ctx.env.DB, ctx.caller.personId, orgId);
   if (!access) throw notFound();
@@ -716,11 +634,6 @@ async function contextScope(ctx: Context, orgId: string, owner: { id: string; ki
   return { people: people === null ? null : people.toSorted(), level: access.level };
 }
 
-/**
- * GET /v1/organizations/:org_id/playbooks/context?target=&finding=: what a
- * model reads to draft a playbook for a target the caller may write for. Kept
- * 24 hours for one draft by the same person.
- */
 export async function playbookContextHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["target", "finding"]);
   const org = await memberOf(ctx);
@@ -781,11 +694,6 @@ export async function playbookContextHandler(ctx: Context): Promise<Response> {
   );
 }
 
-/**
- * POST /v1/organizations/:org_id/playbooks/drafts: a model's proposal from
- * a context the caller fetched, for a target they may still write for. It is
- * checked again here and kept as an agent's candidate for an admin to decide.
- */
 export async function draftPlaybookHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const org = await memberOf(ctx);
@@ -794,8 +702,6 @@ export async function draftPlaybookHandler(ctx: Context): Promise<Response> {
   if (typeof body.harness !== "string" || !HARNESS_NAME.test(body.harness)) throw badRequest("body.harness: a harness name");
   const model = text(body.model, "model", MAX_NAME, true) ?? "";
   const store = storeFor(ctx, org.org.id);
-  // The target is the context's; the caller must still write for it now,
-  // before anything about the proposal is answered.
   const targetId = await answered<"playbookContextTarget">(store.playbookContextTarget(org.org.id, body.context_id, ctx.caller.personId, ctx.now));
   if (targetId === null) throw contextGone();
   const access = await ownerAccess(ctx.env.DB, ctx.caller.personId, targetId);

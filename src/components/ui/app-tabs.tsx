@@ -4,23 +4,15 @@ import { cn } from "@/lib/utils";
 export type AppTab<T extends string> = {
   value: T;
   label: string;
-  /** A count read after the label, in lighter ink. */
   count?: number | string;
-  /** What the count means, for the tab's accessible name ("2 need you"). */
   countLabel?: string;
 };
 
-/**
- * An app screen's section switcher: words on a hairline, the current one in
- * medium weight over a 2px rule. The rule slides to the tab chosen next; with
- * reduced motion it jumps. Arrow keys, Home and End move between tabs.
- */
 export function AppTabs<T extends string>({ label, tabs, value, onChange, end, className }: {
   label: string;
   tabs: readonly AppTab<T>[];
   value: T;
   onChange: (value: T) => void;
-  /** Controls at the strip's right end, outside the tab list. */
   end?: ReactNode;
   className?: string;
 }) {
@@ -37,14 +29,12 @@ export function AppTabs<T extends string>({ label, tabs, value, onChange, end, c
       setRule(current => current && current.left === tab.offsetLeft && current.width === tab.offsetWidth ? current : { left: tab.offsetLeft, width: tab.offsetWidth });
     };
     measure();
-    // Webfonts and the window can change a tab's width after the first paint.
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
     observer?.observe(node);
     node.querySelectorAll('[role="tab"]').forEach(tab => observer?.observe(tab));
     return () => observer?.disconnect();
   }, [value, tabs]);
 
-  // The first placement never slides in from the left edge.
   useLayoutEffect(() => {
     if (!rule || placed) return;
     const frame = requestAnimationFrame(() => setPlaced(true));
@@ -81,8 +71,6 @@ export function AppTabs<T extends string>({ label, tabs, value, onChange, end, c
               onKeyDown={event => move(event, index)}
               className={cn(
                 "flex h-full cursor-default items-center whitespace-nowrap outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                // The current tab reserves the rule's 2px so its words sit
-                // where they will when the rule arrives under them.
                 selected ? "border-b-2 border-transparent font-medium text-foreground" : "text-foreground/68 hover:text-foreground",
               )}
             >

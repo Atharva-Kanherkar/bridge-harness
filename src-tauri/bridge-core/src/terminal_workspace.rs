@@ -1,5 +1,3 @@
-//! Persistent terminal workspaces. Rust owns PTYs; the same xterm headless
-//! engine used by Orca owns VT checkpoints and the ordered output journal.
 use crate::{diagnostics, events::CoreEvent, BridgeCore, BridgeError, RuntimeSession};
 use base64::Engine;
 use bridge_protocol::messages::{
@@ -17,12 +15,6 @@ use std::time::{Duration, Instant};
 
 mod agents;
 
-/// Hand a PTY writer to a thread of its own and return the queue that feeds
-/// it. Callers enqueue and return at once: a program that stops reading its
-/// input (a paused TUI, `cat` in canonical mode past MAX_CANON) blocks this
-/// thread only, never a caller holding the shared runtimes map. The channel
-/// keeps bytes in the order they were sent. The thread ends when the session
-/// is dropped (the sender goes away) or the PTY refuses a write.
 pub(crate) fn spawn_pty_writer(mut writer: Box<dyn Write + Send>) -> mpsc::Sender<Vec<u8>> {
     let (input, queue) = mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
@@ -35,8 +27,6 @@ pub(crate) fn spawn_pty_writer(mut writer: Box<dyn Write + Send>) -> mpsc::Sende
     input
 }
 
-/// Read from a PTY, retrying a read a signal interrupted. `EINTR` is not the
-/// end of the stream: treating it as one ended a live shell.
 pub(crate) fn read_pty(reader: &mut dyn Read, buffer: &mut [u8]) -> std::io::Result<usize> {
     loop {
         match reader.read(buffer) {
@@ -46,11 +36,6 @@ pub(crate) fn read_pty(reader: &mut dyn Read, buffer: &mut [u8]) -> std::io::Res
     }
 }
 
-/// Collect a PTY child's exit once its output has ended. The slave side
-/// closes a moment before the process becomes reapable, so poll briefly
-/// before deciding it is stuck; killing first threw away the exit code of
-/// every shell that ended normally. A child that really is stuck is killed
-/// and then waited on, so it never lingers as a zombie.
 pub(crate) fn settle_exit(child: &mut (dyn portable_pty::Child + Send + Sync)) -> Option<u32> {
     let deadline = Instant::now() + Duration::from_secs(1);
     loop {
@@ -66,10 +51,6 @@ pub(crate) fn settle_exit(child: &mut (dyn portable_pty::Child + Send + Sync)) -
     child.wait().ok().map(|status| status.exit_code())
 }
 
-/// Reap a workspace terminal whose output has ended, leaving it registered
-/// while it settles. `None` means a newer shell owns the key and this reader
-/// has nothing left to do; `Some(None)` means the terminal was closed (or the
-/// exit could not be read) and the record ends without a code.
 fn settle_registered(core: &BridgeCore, key: &str, epoch: u64) -> Option<Option<u32>> {
     let deadline = Instant::now() + Duration::from_secs(1);
     loop {
@@ -95,18 +76,11 @@ fn settle_registered(core: &BridgeCore, key: &str, epoch: u64) -> Option<Option<
     }
 }
 
-/// End a PTY child and reap it. `kill` sends SIGHUP, waits briefly, then
-/// SIGKILL; the wait collects the process so a closed terminal leaves no
-/// zombie behind in a long-lived daemon.
 pub(crate) fn end_child(child: &mut (dyn portable_pty::Child + Send + Sync)) {
     child.kill().ok();
     child.wait().ok();
 }
 
-/// The locale a PTY gets when Bridge itself has none. A Finder-launched app
-/// inherits no `LANG`, and a shell without a UTF-8 locale makes TUIs fall back
-/// to ASCII or measure wide characters wrongly. Terminal.app sets one for the
-/// same reason. An existing locale always wins.
 fn default_locale(lookup: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<&'static str> {
     let set = |name: &str| lookup(name).is_some_and(|value| !value.is_empty());
     if set("LC_ALL") || set("LC_CTYPE") || set("LANG") {
@@ -115,10 +89,6 @@ fn default_locale(lookup: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option
     Some(if cfg!(target_os = "macos") { "en_US.UTF-8" } else { "C.UTF-8" })
 }
 
-/// The environment every Bridge PTY shares: a terminal type xterm.js
-/// implements, a UTF-8 locale, and the hydrated PATH. Login shells rebuild
-/// PATH from their profile anyway; an agent CLI started directly does not, and
-/// with the GUI PATH its `#!/usr/bin/env node` line fails at once.
 pub(crate) fn pty_environment(command: &mut CommandBuilder) {
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
@@ -131,10 +101,6 @@ pub(crate) fn pty_environment(command: &mut CommandBuilder) {
     }
 }
 
-/// UTF-8 decoding across read boundaries. A PTY read can end inside a
-/// multi-byte character; decoding each read on its own turned the halves into
-/// replacement characters. The incomplete tail (at most three bytes) waits
-/// for the next read.
 #[derive(Default)]
 pub(crate) struct Utf8Stream {
     pending: Vec<u8>,
@@ -264,8 +230,6 @@ impl StateSidecar {
     }
 }
 
-/// Run `work` against the history sidecar, starting it on first use and
-/// dropping it when it died so the next call starts a fresh one.
 fn with_sidecar<T>(
     core: &BridgeCore,
     slot: &mut Option<StateSidecar>,
@@ -325,8 +289,6 @@ pub fn snapshot(
     snapshot_inner(core, workspace, terminal)
 }
 
-// The workspace operation also covers creation's checkpoint-before-spawn
-// interval, which must never be mistaken for a dead process during recovery.
 fn snapshot_inner(
     core: &Arc<BridgeCore>,
     workspace: &str,
@@ -432,8 +394,6 @@ pub fn create(
             return Ok(record.clone());
         }
     }
-    // What this terminal's own process is. A shell the person typed an agent
-    // into starts as a shell again, unless they ask for the agent by name.
     let launches = params.agent_id.clone().or_else(|| {
         previous.as_ref().filter(|r| r.agent_started_at.is_none()).and_then(|r| r.agent_id.clone())
     });
@@ -464,8 +424,6 @@ pub fn create(
     command.cwd(&cwd);
     pty_environment(&mut command);
     command.env("BRIDGE_WORKSPACE_ID", workspace_id);
-    // A shell keeps what its last agent left, so the session stays in the
-    // history; an agent keeps its title only when it resumes.
     let kept = previous.as_ref().filter(|_| launches.is_none() || launch.session_id.is_some());
     let record = TerminalRecord {
         workspace_id: workspace_id.clone(),
@@ -503,8 +461,6 @@ pub fn create(
             pixel_height: 0,
         })
         .map_err(|e| BridgeError::Pty(e.to_string()))?;
-    // Acquire every fallible PTY handle before publishing a running record or
-    // spawning a child. A failed reader/writer must not orphan a process.
     let mut reader = pair
         .master
         .try_clone_reader()
@@ -513,7 +469,6 @@ pub fn create(
         .master
         .take_writer()
         .map_err(|e| BridgeError::Pty(e.to_string()))?;
-    // A restart writes below the old output; only a brand-new id starts blank.
     let record: TerminalRecord = state_call(
         core,
         json!({"op":"create", "key":runtime_id, "record":record, "keep":previous.is_some()}),
@@ -572,7 +527,6 @@ pub fn create(
                 return;
             }
             sequence = response["sequence"].as_u64().unwrap_or(sequence);
-            // The watcher ends with the process; output it misses then says nothing.
             heard.send(response["title"].as_str().map(str::to_owned)).ok();
             let data = response["data"].as_str().unwrap_or("").to_owned();
             core.events.publish(CoreEvent::TerminalFrame(TerminalFrame {
@@ -591,10 +545,6 @@ pub fn create(
                 data,
             });
         }
-        // Reap and record the exit while the runtime is still registered.
-        // Unregistering first left a window in which a snapshot saw a
-        // running record with no live PTY and wrote it as exited with no
-        // exit code, the recovery path meant for a crashed host.
         let Some(exit_code) = settle_registered(&core, &runtime_id, epoch) else { return };
         let _: Result<TerminalRecord, _> = state_call(
             &core,
@@ -644,9 +594,6 @@ pub fn resized(
         ));
     }
     let runtime_key = key(workspace, terminal);
-    // The shared runtimes map is held for the ioctl alone. It used to be held
-    // across two sidecar round trips, stalling every terminal's input and
-    // every session stop behind a resize.
     let resize_pty = || -> Result<bool, BridgeError> {
         let runtimes = core.runtimes.lock().unwrap();
         let Some(runtime) = runtimes.get(&runtime_key) else {
@@ -669,8 +616,6 @@ pub fn resized(
     if !is_live(core, workspace, terminal) {
         return Ok(());
     }
-    // The history lock spans the PTY resize and its journal record, so output
-    // the program redraws after SIGWINCH is journalled after the resize.
     let mut slot = core.terminal_state.lock().unwrap();
     let resized = with_sidecar(core, &mut slot, |sidecar| {
         let snapshot = sidecar.call(json!({"op":"describe", "key":runtime_key}))?;
@@ -712,7 +657,6 @@ pub fn closed(core: &Arc<BridgeCore>, workspace: &str, terminal: &str) -> Result
     Ok(())
 }
 
-/// Workspaces whose terminals may be listed: they exist and are not archived.
 fn listed_workspaces(core: &BridgeCore, requested: Option<&[String]>) -> Result<Vec<String>, BridgeError> {
     let active: HashSet<String> = {
         let db = core.db.lock().unwrap();
@@ -730,16 +674,12 @@ fn listed_workspaces(core: &BridgeCore, requested: Option<&[String]>) -> Result<
     })
 }
 
-/// A running record with no live PTY is what a crashed host leaves: show it
-/// as ended without writing, the way the workspace inventory settles it.
 fn settle_view(core: &BridgeCore, record: &mut TerminalRecord) {
     if record.status == "running" && !is_live(core, &record.workspace_id, &record.terminal_id) {
         record.status = "exited".into();
     }
 }
 
-/// Every terminal of the listed workspaces, closed ones included, newest
-/// activity first.
 pub fn history(core: &Arc<BridgeCore>, workspace_ids: Option<&[String]>) -> Result<Vec<TerminalRecord>, BridgeError> {
     let scope = listed_workspaces(core, workspace_ids)?;
     let mut records: Vec<TerminalRecord> =
@@ -750,8 +690,6 @@ pub fn history(core: &Arc<BridgeCore>, workspace_ids: Option<&[String]>) -> Resu
     Ok(records)
 }
 
-/// Bring a closed terminal back into its workspace with its saved output. No
-/// process starts; the person restarts or resumes from the pane.
 pub fn reopen(core: &Arc<BridgeCore>, workspace_id: &str, terminal_id: &str) -> Result<TerminalRecord, BridgeError> {
     core.workspace_path(workspace_id)?;
     validate_id(terminal_id)?;
@@ -765,7 +703,6 @@ pub fn reopen(core: &Arc<BridgeCore>, workspace_id: &str, terminal_id: &str) -> 
     }
 }
 
-/// Forget a terminal: end its process when one runs, then delete its output.
 pub fn delete_history(core: &Arc<BridgeCore>, workspace_id: &str, terminal_id: &str) -> Result<(), BridgeError> {
     core.workspace_path(workspace_id)?;
     validate_id(terminal_id)?;
@@ -780,10 +717,8 @@ pub fn delete_history(core: &Arc<BridgeCore>, workspace_id: &str, terminal_id: &
     Ok(())
 }
 
-/// The most hits one search returns, whatever the caller asks for.
 const SEARCH_LIMIT: u32 = 20;
 
-/// Saved output containing `query`, one hit per terminal, newest first.
 pub fn search(
     core: &Arc<BridgeCore>,
     query: &str,
@@ -805,12 +740,6 @@ pub fn search(
     Ok(hits)
 }
 
-// --- the first command of a shell ---------------------------------------------
-
-/// Reads keystrokes into the line a shell would run on Enter, as far as that
-/// can be known from input alone. Cursor keys, Tab completion, history and
-/// other editing escapes make the line unknowable, so such a line is dropped
-/// rather than guessed; bracketed paste is plain text.
 #[derive(Default, Debug)]
 pub(crate) struct CommandCapture {
     line: String,
@@ -819,11 +748,9 @@ pub(crate) struct CommandCapture {
     escape: Option<String>,
 }
 
-/// The longest command kept for a title.
 const COMMAND_LIMIT: usize = 200;
 
 impl CommandCapture {
-    /// Feed typed bytes; returns the first complete, known command.
     pub(crate) fn feed(&mut self, bytes: &[u8]) -> Option<String> {
         for ch in String::from_utf8_lossy(bytes).chars() {
             if let Some(sequence) = self.escape.as_mut() {
@@ -857,7 +784,6 @@ impl CommandCapture {
                 '\u{7f}' | '\u{8}' => {
                     self.line.pop();
                 }
-                // Ctrl-C abandons the line, Ctrl-U clears it.
                 '\u{3}' | '\u{15}' => {
                     self.line.clear();
                     self.unknown = false;
@@ -871,16 +797,10 @@ impl CommandCapture {
     }
 }
 
-/// Shells still waiting for their first command, by runtime key. A panic while
-/// the map was held only loses a typed command, so a poisoned lock is
-/// recovered instead of failing the terminal. Held per core, like the runtimes,
-/// so two cores never share a key.
 fn captures(core: &BridgeCore) -> MutexGuard<'_, HashMap<String, CommandCapture>> {
     core.terminal_captures.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Watch input typed into a plain shell for its first command and keep it on
-/// the record. Never fails the write it observes.
 pub(crate) fn observe_input(core: &BridgeCore, workspace_id: &str, terminal_id: &str, bytes: &[u8]) {
     let runtime_id = key(workspace_id, terminal_id);
     let command = {
@@ -902,9 +822,6 @@ pub(crate) fn observe_input(core: &BridgeCore, workspace_id: &str, terminal_id: 
     }
 }
 
-// --- resuming agent CLIs ------------------------------------------------------
-
-/// Where agent CLIs keep their sessions. Injected so tests own the folders.
 pub(crate) struct SessionStores {
     pub claude_projects: Option<PathBuf>,
     pub codex_homes: Vec<PathBuf>,
@@ -919,16 +836,12 @@ impl SessionStores {
     }
 }
 
-/// Extra arguments for an agent CLI and the session id it will run.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct AgentLaunch {
     pub args: Vec<String>,
     pub session_id: Option<String>,
 }
 
-/// Claude takes a session id up front and resumes it once it has a
-/// transcript. Codex picks its own id, so a restart looks it up from the
-/// rollout the terminal's first run wrote. Other CLIs start fresh.
 pub(crate) fn agent_launch(agent: Option<&str>, previous: Option<&TerminalRecord>, stores: &SessionStores) -> AgentLaunch {
     let known = previous
         .and_then(|r| r.agent_session_id.clone())
@@ -953,8 +866,6 @@ pub(crate) fn agent_launch(agent: Option<&str>, previous: Option<&TerminalRecord
     }
 }
 
-/// Claude names a project folder after its cwd with every character that is
-/// not a letter or digit turned into `-`. Look there first, then anywhere.
 fn claude_transcript_exists(projects: &Path, cwd: Option<&str>, id: &str) -> bool {
     let file = format!("{id}.jsonl");
     if let Some(cwd) = cwd {
@@ -970,9 +881,6 @@ fn claude_transcript_exists(projects: &Path, cwd: Option<&str>, id: &str) -> boo
         .any(|entry| entry.path().join(&file).is_file())
 }
 
-/// The earliest Codex session started in `cwd` at or after `started` (less a
-/// little clock slack), read from rollout headers in the day folders around
-/// it. Files untouched since before the terminal started are skipped unread.
 fn rollout_session(homes: &[PathBuf], cwd: &str, started: &str) -> Option<String> {
     use chrono::{Datelike, Duration as Span, Utc};
     let floor = chrono::DateTime::parse_from_rfc3339(started).ok()?.with_timezone(&Utc) - Span::seconds(5);
@@ -1014,7 +922,6 @@ fn rollout_session(homes: &[PathBuf], cwd: &str, started: &str) -> Option<String
     best.map(|(_, id)| id)
 }
 
-/// The id, start and cwd in a rollout's `session_meta` first line.
 fn rollout_header(path: &Path) -> Option<(String, chrono::DateTime<chrono::Utc>, String)> {
     const HEADER_LIMIT: u64 = 4 * 1024 * 1024;
     let file = std::fs::File::open(path).ok()?;
@@ -1099,8 +1006,6 @@ mod tests {
         resized(&core, "w", "pane", 24, 90).unwrap();
         assert_eq!(snapshot(&core, "w", "pane").unwrap().record.cols, 90);
         save_layout(&core, "w", json!({"version":1,"tabs":[]})).unwrap();
-        // A renderer disconnect does not own the runtime. Restart only the
-        // history helper to exercise the disk checkpoint plus journal path.
         core.terminal_state.lock().unwrap().take();
         assert!(snapshot(&core, "w", "pane")
             .unwrap()
@@ -1134,7 +1039,6 @@ mod tests {
     fn terminal_workspace_persists_ended_state_after_a_host_restart() {
         let root = tempfile::tempdir().unwrap();
         let core = fixture(root.path());
-        // A crashed host can leave a running checkpoint without a live PTY.
         let _: Value = state_call(
             &core,
             json!({"op":"create", "key":"terminal:w:pane", "record":{
@@ -1155,8 +1059,6 @@ mod tests {
         assert!(core.runtimes.lock().unwrap().is_empty());
     }
 
-    /// A runtime under `terminal:w:<id>` whose input lands in `writer`, backed
-    /// by a real PTY child so the session is indistinguishable from a shell.
     fn fake_runtime(core: &Arc<BridgeCore>, id: &str, writer: Box<dyn Write + Send>) -> u32 {
         fake_runtime_running(core, id, writer, "sleep 30")
     }
@@ -1198,8 +1100,6 @@ mod tests {
         }
     }
 
-    /// A writer whose program never reads: every write blocks until the test
-    /// lets go.
     struct Stuck(mpsc::Receiver<()>);
     impl Write for Stuck {
         fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
@@ -1242,7 +1142,6 @@ mod tests {
         for char in typed.chars() {
             crate::api::write_terminal(&core, "w", "pane", &char.to_string()).unwrap();
         }
-        // An X10 mouse report for column 223: the coordinate byte is 0xFF.
         crate::api::write_terminal_binary(&core, "w", "pane", "\u{1b}[M \u{ff}!").unwrap();
         crate::api::write_terminal(&core, "w", "pane", "\u{ff}").unwrap();
         let mut expected = typed.into_bytes();
@@ -1260,12 +1159,9 @@ mod tests {
     fn close_reaps_the_child_instead_of_leaving_a_zombie() {
         let root = tempfile::tempdir().unwrap();
         let core = fixture(root.path());
-        // A program that ignores SIGHUP needs the SIGKILL that follows it, and
-        // nothing reaped that kill.
         let pid = fake_runtime_running(&core, "pane", Box::new(Capture::default()), "trap '' HUP; sleep 30");
         std::thread::sleep(Duration::from_millis(100));
         crate::api::close_terminal(&core, "w", "pane").unwrap();
-        // A zombie still answers signal 0; a reaped pid does not.
         let alive = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
         assert!(!alive, "closed terminal {pid} was left unreaped");
     }
@@ -1336,8 +1232,6 @@ mod tests {
         assert!(core.runtimes.lock().unwrap().is_empty());
     }
 
-    // feat/terminal-history: testing/feat-terminal-history.md C1-C9.
-
     fn captured(input: &[&str]) -> Vec<String> {
         let mut capture = CommandCapture::default();
         input.iter().filter_map(|chunk| capture.feed(chunk.as_bytes())).collect()
@@ -1378,7 +1272,6 @@ mod tests {
         assert_eq!(fresh.args, ["--session-id", id.as_str()]);
         let cwd = root.path().join("my.repo");
         let previous = record_with("claude", &cwd, "2026-12-10T00:00:00Z", Some(&id));
-        // No transcript yet: the conversation never started, so reuse the id.
         assert_eq!(agent_launch(Some("claude"), Some(&previous), &stores).args, ["--session-id", id.as_str()]);
         let folder: String = cwd.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
         std::fs::create_dir_all(root.path().join("projects").join(&folder)).unwrap();
@@ -1386,13 +1279,11 @@ mod tests {
         let resumed = agent_launch(Some("claude"), Some(&previous), &stores);
         assert_eq!(resumed.args, ["--resume", id.as_str()]);
         assert_eq!(resumed.session_id.as_deref(), Some(id.as_str()));
-        // A transcript filed under another folder still counts.
         let other = uuid::Uuid::new_v4().to_string();
         std::fs::create_dir_all(root.path().join("projects/elsewhere")).unwrap();
         std::fs::write(root.path().join(format!("projects/elsewhere/{other}.jsonl")), "{}\n").unwrap();
         let moved = record_with("claude", &cwd, "2026-12-10T00:00:00Z", Some(&other));
         assert_eq!(agent_launch(Some("claude"), Some(&moved), &stores).args[0], "--resume");
-        // A stored id that is not a uuid is never passed to the CLI.
         let bogus = record_with("claude", &cwd, "2026-12-10T00:00:00Z", Some("--dangerous"));
         assert_ne!(agent_launch(Some("claude"), Some(&bogus), &stores).session_id.as_deref(), Some("--dangerous"));
         assert_eq!(agent_launch(Some("opencode"), Some(&previous), &stores), AgentLaunch::default());
@@ -1427,7 +1318,6 @@ mod tests {
         let launch = agent_launch(Some("codex"), Some(&previous), &stores);
         assert_eq!(launch.args, ["resume", first.as_str()]);
         assert_eq!(launch.session_id.as_deref(), Some(first.as_str()));
-        // A known id wins over the lookup; no previous run means a fresh start.
         let known = record_with("codex", &cwd, &started.to_rfc3339(), Some(&later));
         assert_eq!(agent_launch(Some("codex"), Some(&known), &stores).args, ["resume", later.as_str()]);
         assert_eq!(agent_launch(Some("codex"), None, &stores), AgentLaunch::default());
@@ -1483,7 +1373,6 @@ mod tests {
         assert!(core.runtimes.lock().unwrap().is_empty(), "reopen starts no process");
         assert_eq!(workspace(&core, "w").unwrap().terminals.len(), 1);
         assert!(snapshot(&core, "w", "pane").unwrap().ansi.contains("BRIDGE_CLOSED_OUTPUT"));
-        // Deleting a live terminal ends its process and forgets its output.
         let pid = fake_runtime_running(&core, "pane", Box::new(Capture::default()), "trap '' HUP; sleep 30");
         std::thread::sleep(Duration::from_millis(100));
         delete_history(&core, "w", "pane").unwrap();

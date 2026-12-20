@@ -1,21 +1,10 @@
-//! Idle and system sleep assertion held while unattended Auto runs are active.
-//!
-//! On macOS, spawning `/usr/bin/caffeinate -i -m -s -w <pid>` keeps idle, disk,
-//! and AC-power system sleep off for the lifetime of active runs, and `-w <pid>`
-//! lets the OS release the assertion automatically if the daemon exits hard.
-//! Battery lid-close sleep is still enforced by macOS firmware unless the user
-//! runs in clamshell mode (AC + external display). On other platforms the guard
-//! tracks active sessions without spawning a subprocess.
-
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
-/// Running wake-assertion handle. Dropping it releases the OS assertion.
 pub trait WakeHandle: Send + Sync {
     fn release(&mut self);
 }
 
-/// Factory for OS wake assertions. Swapped for a recorder in unit tests.
 pub trait WakeSpawner: Send + Sync {
     fn acquire(&self) -> Result<Box<dyn WakeHandle>, String>;
 }
@@ -81,7 +70,6 @@ struct GuardState {
     handle: Option<Box<dyn WakeHandle>>,
 }
 
-/// Reference-counted wake-assertion registry keyed by session id.
 pub struct SleepGuard {
     spawner: Arc<dyn WakeSpawner>,
     state: Mutex<GuardState>,
@@ -104,9 +92,6 @@ impl Default for SleepGuard {
 }
 
 impl SleepGuard {
-    /// Production guard: uses `caffeinate` on macOS and a no-op elsewhere.
-    /// Under `cfg(test)`, defaults to a no-op so unit tests never spawn OS
-    /// sleep assertions against the test runner.
     pub fn new() -> Self {
         #[cfg(all(target_os = "macos", not(test)))]
         let spawner: Arc<dyn WakeSpawner> = Arc::new(MacOsCaffeinateSpawner);
@@ -115,12 +100,10 @@ impl SleepGuard {
         Self::with_spawner(spawner)
     }
 
-    /// Guard with no OS side effects.
     pub fn noop() -> Self {
         Self::with_spawner(Arc::new(NoopSpawner))
     }
 
-    /// Guard backed by an explicit [`WakeSpawner`] (for tests).
     pub fn with_spawner(spawner: Arc<dyn WakeSpawner>) -> Self {
         Self {
             spawner,
@@ -128,8 +111,6 @@ impl SleepGuard {
         }
     }
 
-    /// Hold the wake assertion on behalf of `session_id`. Idempotent per session.
-    /// A failed OS spawn is logged once and never prevents an Auto run from starting.
     pub fn acquire(&self, session_id: &str) {
         let mut guard = match self.state.lock() {
             Ok(guard) => guard,
@@ -146,8 +127,6 @@ impl SleepGuard {
         }
     }
 
-    /// Release `session_id`'s claim on the wake assertion. Stops the OS assertion
-    /// only once the last active session releases.
     pub fn release(&self, session_id: &str) {
         let mut released = None;
         {
@@ -167,7 +146,6 @@ impl SleepGuard {
         }
     }
 
-    /// Number of sessions currently holding a wake claim.
     pub fn active_count(&self) -> usize {
         let guard = match self.state.lock() {
             Ok(guard) => guard,
@@ -176,7 +154,6 @@ impl SleepGuard {
         guard.sessions.len()
     }
 
-    /// True if `session_id` currently holds a wake claim.
     pub fn is_holding(&self, session_id: &str) -> bool {
         let guard = match self.state.lock() {
             Ok(guard) => guard,
@@ -185,7 +162,6 @@ impl SleepGuard {
         guard.sessions.contains(session_id)
     }
 
-    /// True when the underlying OS assertion is currently active.
     pub fn is_awake_assertion_live(&self) -> bool {
         let guard = match self.state.lock() {
             Ok(guard) => guard,

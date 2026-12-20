@@ -1,11 +1,3 @@
-//! Host-side evidence collection for unattended Auto sandbox runs.
-//!
-//! Bridge collects, scrubs, hashes, and records agent-provided evidence under
-//! `<data_dir>/auto-artifacts/<run_id>/`. Bridge NEVER parses evidence contents
-//! to judge pass/fail, NEVER fails a run because of missing/failed evidence,
-//! NEVER emits `CompletionVerdict::Verified`, and NEVER mutates
-//! `completion_allows_ready`.
-
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -19,20 +11,13 @@ use crate::factory::sandbox::{
     is_contained_path, Redactor, SandboxError, SandboxHandle, SandboxProvider,
 };
 
-/// Workspace-relative path where the agent writes its evidence manifest.
 pub const AGENT_MANIFEST_PATH: &str = ".bridge/evidence/manifest.json";
-/// Host-written canonical manifest filename inside `<data_dir>/auto-artifacts/<run_id>/`.
 pub const HOST_MANIFEST_NAME: &str = "evidence-manifest.json";
-/// Host-written toolchain diff ledger filename inside the artifact bundle.
 pub const TOOLCHAIN_LEDGER_NAME: &str = "toolchain-ledger.json";
-/// Default streaming export ceiling (10 GiB) for oversized files (>50 MiB).
 pub const DEFAULT_EXPORT_MAX_BYTES: u64 = 10 * 1024 * 1024 * 1024;
-/// Subdirectory under `<data_dir>` holding Auto evidence bundles.
 pub const AUTO_ARTIFACTS_DIR: &str = "auto-artifacts";
-/// Fixed provenance label placed on every host evidence manifest.
 pub const REPORTED_BY_AGENT: &str = "agent";
 
-/// Status reported by the agent inside `.bridge/evidence/manifest.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentEvidenceStatus {
@@ -41,7 +26,6 @@ pub enum AgentEvidenceStatus {
     NotRun,
 }
 
-/// One item in the agent-authored `.bridge/evidence/manifest.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentEvidenceItem {
     #[serde(alias = "requestId")]
@@ -56,7 +40,6 @@ pub struct AgentEvidenceItem {
     pub command: Option<String>,
 }
 
-/// Agent-authored evidence manifest written inside the sandbox workspace.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentEvidenceManifest {
     #[serde(default)]
@@ -65,7 +48,6 @@ pub struct AgentEvidenceManifest {
     pub notes: Option<String>,
 }
 
-/// Status stored on the host-canonical `evidence-manifest.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HostEvidenceStatus {
@@ -86,21 +68,16 @@ impl HostEvidenceStatus {
     }
 }
 
-/// One host-collected, scrubbed, and SHA-256-hashed evidence file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CollectedEvidenceFile {
-    /// Original workspace-relative path (or host ledger filename).
     pub path: String,
-    /// Relative path inside `<data_dir>/auto-artifacts/<run_id>/`.
     pub stored_path: String,
-    /// Host-computed SHA-256 hex digest of the stored bytes.
     pub sha256: String,
     pub bytes: u64,
     pub redactions: usize,
 }
 
-/// One evidence item recorded in `evidence-manifest.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostEvidenceItem {
@@ -117,9 +94,6 @@ pub struct HostEvidenceItem {
     pub note: Option<String>,
 }
 
-/// Deliverable record captured in `evidence-manifest.json`. Non-git
-/// deliverables (`in_git == false`) carry their host-computed digest and path
-/// under `deliverables/`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostDeliverableRecord {
@@ -138,8 +112,6 @@ pub struct HostDeliverableRecord {
     pub note: Option<String>,
 }
 
-/// Canonical host manifest written to
-/// `<data_dir>/auto-artifacts/<run_id>/evidence-manifest.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostEvidenceManifest {
@@ -149,8 +121,6 @@ pub struct HostEvidenceManifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_digest: Option<String>,
     pub ledger_digest: String,
-    /// Always `"agent"` so callers distinguish agent-reported evidence from
-    /// Bridge-executed verification.
     pub reported_by: String,
     pub items: Vec<HostEvidenceItem>,
     pub deliverables: Vec<HostDeliverableRecord>,
@@ -158,7 +128,6 @@ pub struct HostEvidenceManifest {
     pub notes: Vec<String>,
 }
 
-/// Inputs to [`collect_evidence`].
 pub struct CollectEvidenceParams<'a> {
     pub data_dir: &'a Path,
     pub run_id: &'a str,
@@ -171,7 +140,6 @@ pub struct CollectEvidenceParams<'a> {
     pub export_max_bytes: u64,
 }
 
-/// Output of [`collect_evidence`].
 #[derive(Debug, Clone)]
 pub struct EvidenceCollectionResult {
     pub bundle_dir: PathBuf,
@@ -185,13 +153,6 @@ fn valid_run_id(run_id: &str) -> bool {
     is_contained_path(run_id) && !run_id.contains('/')
 }
 
-/// Collects `.bridge/evidence/manifest.json`, referenced evidence files, the
-/// host-built [`ToolchainLedger`], and any `in_git == false` deliverables into
-/// `<data_dir>/auto-artifacts/<run_id>/`.
-///
-/// Missing manifests, invalid JSON, missing files, path escapes, or failed
-/// agent-reported statuses never fail this function: they are recorded as
-/// `not_provided` (or kept as `failed`) with explanatory notes.
 pub fn collect_evidence(
     provider: &dyn SandboxProvider,
     handle: &SandboxHandle,
@@ -213,7 +174,6 @@ pub fn collect_evidence(
     std::fs::create_dir_all(&bundle_dir)
         .map_err(|error| SandboxError::Runtime(format!("create {}: {error}", bundle_dir.display())))?;
 
-    // Write the canonical host toolchain ledger first.
     let ledger_json_raw = canonical_json(&serde_json::to_value(params.ledger).unwrap_or_default());
     let (ledger_json, ledger_redactions) = params.redactor.text(&ledger_json_raw);
     let ledger_bytes = ledger_json.as_bytes();
@@ -239,7 +199,6 @@ pub fn collect_evidence(
         export_max_bytes,
     );
 
-    // Always append the toolchain ledger item recorded from VM inventory snapshots.
     let ledger_summary = format!(
         "{} toolchain package/binary change(s) recorded by VM inventory diff",
         params.ledger.entries.len()
@@ -254,7 +213,6 @@ pub fn collect_evidence(
         note: None,
     });
 
-    // Record deliverables; reuse any file already collected as evidence to avoid duplicate disk copies.
     let deliverables = collect_deliverables(
         provider,
         handle,
@@ -551,9 +509,6 @@ fn fetch_workspace_file(
     }
 }
 
-/// Maps a host evidence manifest to non-required [`CheckRun`] rows attributed
-/// to `agent:<harness_id>`. Never sets `required = true` and never produces a
-/// `CompletionVerdict::Verified`.
 pub fn manifest_to_check_runs(manifest: &HostEvidenceManifest, harness_id: &str) -> Vec<CheckRun> {
     let executor = format!("agent:{harness_id}");
     manifest

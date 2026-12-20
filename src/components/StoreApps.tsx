@@ -1,14 +1,3 @@
-// The Store's Apps tab: every app Bridge has, where it shows up, whether it
-// is on, and a pin.
-//
-// Core owns the list and the state (`apps/list_apps`). Turning an app off
-// removes its launcher entry, its pin, its badge, and its agent tools from
-// new chats. The Store is where an app is turned back on, so it never lists
-// itself.
-//
-// My apps come first: they are the person's own, and the place a new one is
-// built from. A group with nothing to show under a search is left out.
-
 import { useState, type ReactNode } from "react";
 import { AppWindow, ArrowUpRight, FileWarning, Hammer, Pencil, Power, PowerOff, RotateCcw, SearchX, Trash2 } from "lucide-react";
 import { Pin, PinOff, Pinned } from "./pinIcons";
@@ -35,7 +24,6 @@ type Row = {
   name: string;
   description: string;
   icon: (typeof BUILTIN_APPS)[number]["icon"];
-  /** The app opens a screen; card-only apps have none. */
   opens: AppId | null;
   slots: string[];
   summary: AppSummary | undefined;
@@ -47,7 +35,6 @@ function rows(apps: readonly AppSummary[] | null): Row[] {
     id: app.id,
     name: byId.get(app.id)?.manifest.name ?? app.name,
     description: byId.get(app.id)?.manifest.description ?? app.description,
-    // The Store is an app screen: it draws the line glyphs, not chat's icons.
     icon: app.icon,
     opens: app.id,
     slots: app.slots.map(slot => SLOT_LABELS[slot]),
@@ -65,11 +52,8 @@ function rows(apps: readonly AppSummary[] | null): Row[] {
   return [...screens, ...cards];
 }
 
-/** Two columns of rows once the window has room for them. Every row keeps its
- *  own rule, because the last row of a column is not the last of the list. */
 const APP_LIST = "grid gap-x-10 @min-[760px]/main:grid-cols-2";
 
-/** Reads with an app's name: pinned, off, or where it shows instead of a screen. */
 function RowState({ pinned, off, note }: { pinned?: boolean; off?: boolean; note?: string }) {
   return <>
     {pinned && <Pinned size={12} strokeWidth={1.6} className="shrink-0 text-foreground/60" aria-label="Pinned" />}
@@ -104,16 +88,12 @@ export function StoreApps({ query = "", onOpenApp }: { query?: string; onOpenApp
   };
 
   const shown = rows(apps).filter(row => matches(row.name, row.description));
-  // The launcher's matcher, so a search finds the same apps in both places.
   const mine = personal.filter(entry => personalMatches(entry.app, needle));
   const broken = unreadable.filter(entry => matches(entry.id));
-  // An unreadable app that still holds a pin counts: the limit counts it too.
   const pinned = pins.length + unreadable.filter(entry => entry.pinned !== null && entry.pinned !== undefined).length;
   const nothing = needle !== "" && shown.length + mine.length + broken.length === 0;
 
   return <>
-    {/* Stays at the top of the list as it scrolls, so what an action did is
-        always on screen, wherever its row is. */}
     <p role="status" data-store-notice className={status ? "sticky top-0 z-10 mb-3 rounded-control border border-foreground/10 bg-background px-3 py-2 text-ui text-foreground shadow-sm" : "sr-only"}>{status}</p>
     {list.kind === "failed" && <ListFailure status={list} />}
     {nothing && <PaneState icon={SearchX} title="No apps match your search" action={<BuildApp />}>Try another name, look in Plugins and Skills, or build the app you were looking for.</PaneState>}
@@ -145,15 +125,12 @@ export function StoreApps({ query = "", onOpenApp }: { query?: string; onOpenApp
   </>;
 }
 
-/** Start a chat that builds a new app. Offered wherever the window can start
- *  one; the request waits in the new chat's composer for the person to finish. */
 export function BuildApp() {
   const navigation = useAppNavigation();
   if (!navigation) return null;
   return <Button variant="outline" onClick={() => navigation.startAppChat(BUILD_APP_REQUEST)}><Hammer aria-hidden="true" />Build an MCP app</Button>;
 }
 
-/** One app: the row opens it, its menu manages it. */
 function AppRow({ icon, title, description, badge, off, onOpen, end }: {
   icon: Row["icon"];
   title: string;
@@ -168,8 +145,6 @@ function AppRow({ icon, title, description, badge, off, onOpen, end }: {
     lead={<Icon size={20} strokeWidth={1.6} aria-hidden="true" className={off ? "opacity-50" : "text-foreground/85"} />} />;
 }
 
-/** The list could not be read. A first failure has nothing to show; a later
- *  one keeps the last list. Either way the person can try again now. */
 function ListFailure({ status }: { status: Extract<AppsStatus, { kind: "failed" }> }) {
   const [retrying, setRetrying] = useState(false);
   const retry = async () => {
@@ -185,17 +160,11 @@ function ListFailure({ status }: { status: Extract<AppsStatus, { kind: "failed" 
   </Alert>;
 }
 
-/** The person's own locked apps. Each opens in its own pane, pins like any
- *  app, and can be turned off (its waiting writes are revoked) or deleted.
- *  One Bridge cannot read is listed as such, and can still be deleted. */
 function MyApps({ apps, unreadable, searching, loaded, failed, pinned: pinCount, onOpenApp, onStatus }: {
   apps: readonly PersonalAppEntry[];
   unreadable: readonly UnreadablePersonalApp[];
-  /** A search is narrowing the list: an empty result is not "no apps yet". */
   searching: boolean;
-  /** Every pin that holds a slot, an unreadable app's included. */
   pinned: number;
-  /** Core has answered at least once; until then nothing here is known. */
   loaded: boolean;
   failed: boolean;
   onOpenApp?: (key: AppKey) => void;
@@ -231,7 +200,6 @@ function MyApps({ apps, unreadable, searching, loaded, failed, pinned: pinCount,
       setConfirming(null);
     }
   };
-  // Unpinning names the app by id alone, so it works for one Bridge can't read.
   const unpin = async (id: string) => {
     try {
       await sendSetter(() => bridgeApi.setAppPinned(id, false));
@@ -244,7 +212,6 @@ function MyApps({ apps, unreadable, searching, loaded, failed, pinned: pinCount,
   return <section aria-labelledby="my-apps-heading">
     <ScreenHeading id="my-apps-heading" title="My apps" description="Apps you built for the MCP servers you use." className="mb-3"
       action={<MetaLine><Pinned aria-hidden="true" />{pinCount} of {MAX_PINS} pinned</MetaLine>} />
-    {/* A modal dialog, so the question is on screen wherever the row was. */}
     <Dialog open={confirming !== null} onOpenChange={open => { if (!open && !deleting) setConfirming(null); }}>
       {confirming && <DialogPopup showCloseButton={false} className="max-w-md" aria-label={`Delete ${confirming.name}?`}>
         <DialogHeader>

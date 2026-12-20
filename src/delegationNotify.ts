@@ -9,11 +9,9 @@ export const NOTIFY_LEVELS: { value: DelegationNotifyLevel; label: string; descr
   { value: "results-only", label: "Results only", description: "Only results, stops, launch failures and declined scopes. Your approval cards are unchanged." },
 ];
 
-/** `sessionId` set: that orchestrator's override over the global level. Unset: the global level. */
 export function useDelegationNotify(sessionId?: string): {
   view: DelegationNotifySettingsView | null;
   error: string | null;
-  /** `null` clears a session override; a global level cannot be cleared. */
   set: (level: DelegationNotifyLevel | null) => void;
 } {
   const [view, setView] = useState<DelegationNotifySettingsView | null>(null);

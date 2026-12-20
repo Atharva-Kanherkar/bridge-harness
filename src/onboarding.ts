@@ -1,7 +1,6 @@
 import type { AdapterDescriptor, ModelSetupState } from "./types";
 import type { ManagedAgentStatus } from "./protocol/generated/protocol";
 
-/** Installation and authentication are separate facts. Unknown never means ready. */
 export function onboardingAgentReady(agent: ManagedAgentStatus | undefined, adapter: AdapterDescriptor | undefined): boolean {
   return !!agent && agent.backing !== "none"
     && !["not_installed", "broken", "repairable", "unavailable"].includes(agent.state)
@@ -9,8 +8,6 @@ export function onboardingAgentReady(agent: ManagedAgentStatus | undefined, adap
 }
 
 export function canInstallManagedAgent(agent: ManagedAgentStatus): boolean {
-  // The native runtime reports a pin only when it has an installation recipe
-  // for this agent on this platform. Do not invent support for another CLI.
   return !!agent.pinnedVersion;
 }
 
@@ -49,8 +46,6 @@ export function writeAgentOnboardingComplete(storage?: Pick<Storage, "setItem">)
   try {
     (storage ?? browserStorage())?.setItem(AGENT_ONBOARDING_KEY, "complete");
   } catch {
-    // An unavailable webview store must not trap someone in onboarding for the
-    // rest of the current process; App also holds completion in React state.
   }
 }
 

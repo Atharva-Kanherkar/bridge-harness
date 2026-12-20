@@ -1,7 +1,3 @@
-// Bridge Everywhere's words and numbers, shared by Settings → Everywhere and
-// Memory → Sessions. Everything here is pure: the pages pass in what the host
-// returned and the clock.
-
 import type {
   EverywhereAccess,
   EverywhereAccessReason,
@@ -16,29 +12,19 @@ import type {
   EverywhereWorkSession,
 } from "./protocol/generated/protocol";
 
-/**
- * What the desktop shell reports about the native layer. Only the Mac app has
- * one; a browser tab and the daemon's web UI report `supported: false`.
- */
 export type EverywhereNativeStatus = {
   supported: boolean;
-  /** Accessibility is granted to Bridge. */
   accessibility: boolean;
-  /** The key watcher and overlay are running. */
   running: boolean;
-  /** The native layer's last try to help since Bridge started: why nothing appeared. */
   lastTry: EverywhereLastTry | null;
 };
 
 export type EverywhereLastTryOutcome = "suggested" | "nothing_to_suggest" | "no_field" | "no_caret" | "not_read" | "error";
 
-/** The last time the person paused in another app (or the practice field). Never any draft text. */
 export type EverywhereLastTry = {
   app: string;
   outcome: EverywhereLastTryOutcome;
-  /** An error's message. */
   detail: string | null;
-  /** Milliseconds since 1970. */
   atMs: number;
 };
 
@@ -53,13 +39,11 @@ export const LAST_TRY_LABEL: Record<EverywhereLastTryOutcome, string> = {
   error: "error",
 };
 
-/** "Mail · no text field here", "Slack · error: rate_limit". An outcome this page does not know reads as itself. */
 export function lastTryWords(last: EverywhereLastTry): string {
   const words = LAST_TRY_LABEL[last.outcome] ?? String(last.outcome).replaceAll("_", " ");
   return `${last.app} · ${last.outcome === "error" && last.detail ? `${words}: ${last.detail}` : words}`;
 }
 
-/** "45 min", "1 h 20 min", "2 h". Under a minute reads as "1 min". */
 export function formatMinutes(minutes: number): string {
   const whole = Math.max(1, Math.round(minutes));
   if (whole < 60) return `${whole} min`;
@@ -68,7 +52,6 @@ export function formatMinutes(minutes: number): string {
   return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
 }
 
-/** "From Mail", "From Mail and Slack", "From Mail, Slack and 2 more". */
 export function sourceChipLabel(apps: readonly string[]): string {
   const unique = [...new Set(apps.map(app => app.trim()).filter(Boolean))];
   if (unique.length === 0) return "";
@@ -78,13 +61,11 @@ export function sourceChipLabel(apps: readonly string[]): string {
   return `From ${unique[0]}, ${unique[1]} and ${more} more`;
 }
 
-/** Basis points as a whole percent, or a dash when nothing was shown yet. */
 export function percentLabel(basisPoints: number | null | undefined): string {
   if (basisPoints === null || basisPoints === undefined) return "–";
   return `${Math.round(basisPoints / 100)}%`;
 }
 
-/** "850 ms", "1.2 s". */
 export function latencyLabel(milliseconds: number | null | undefined): string {
   if (milliseconds === null || milliseconds === undefined) return "–";
   if (milliseconds < 1000) return `${Math.round(milliseconds)} ms`;
@@ -120,7 +101,6 @@ export const ACCESS_OPTIONS: { value: EverywhereAccess; label: string; descripti
   { value: "off", label: "Off", description: "Everywhere never reads this app." },
 ];
 
-/** Why an app has the access it has, in a few words. */
 export const REASON_LABEL: Record<EverywhereAccessReason, string> = {
   secure_field: "Password fields are never read",
   password_manager: "Password managers are never read",
@@ -169,7 +149,6 @@ function clock(at: Date): string {
   return at.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 }
 
-/** The pause is over once its time has passed; an open-ended pause never ends. */
 export function pausedNow(settings: EverywhereSettings, now: Date): boolean {
   if (!settings.paused) return false;
   if (!settings.pausedUntil) return true;
@@ -177,7 +156,6 @@ export function pausedNow(settings: EverywhereSettings, now: Date): boolean {
   return Number.isNaN(until.getTime()) || until.getTime() > now.getTime();
 }
 
-/** The status line at the top of the dashboard. */
 export function statusLine(settings: EverywhereSettings, native: EverywhereNativeStatus, now: Date): StatusLine {
   if (!settings.enabled) {
     return { tone: "neutral", label: "Off", detail: "Nothing is read and nothing is sent until you turn it on." };
@@ -205,7 +183,6 @@ function dayKey(at: Date): string {
   return `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}`;
 }
 
-/** Sessions grouped by the local day they started, newest day first. */
 export function groupSessionsByDay(sessions: readonly EverywhereWorkSession[], now: Date): SessionDay[] {
   const today = dayKey(now);
   const yesterday = dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
@@ -227,7 +204,6 @@ export function groupSessionsByDay(sessions: readonly EverywhereWorkSession[], n
   return [...days.values()];
 }
 
-/** "09:10 to 10:05" in local time. An open session runs "to now". */
 export function sessionSpan(session: EverywhereWorkSession): string {
   const started = new Date(session.startedAt);
   const ended = new Date(session.endedAt);
@@ -235,7 +211,6 @@ export function sessionSpan(session: EverywhereWorkSession): string {
   return session.open || Number.isNaN(ended.getTime()) ? `${clock(started)} to now` : `${clock(started)} to ${clock(ended)}`;
 }
 
-/** A pause that lasts an hour from `now`. */
 export function pauseForAnHour(settings: EverywhereSettings, now: Date): EverywhereSettings {
   return { ...settings, paused: true, pausedUntil: new Date(now.getTime() + 60 * 60_000).toISOString() };
 }
@@ -244,32 +219,23 @@ export function resume(settings: EverywhereSettings): EverywhereSettings {
   return { ...settings, paused: false, pausedUntil: null };
 }
 
-/** The settings with one app's access set, or its rule removed when it matches the default. */
 export function withAppAccess(settings: EverywhereSettings, bundleId: string, name: string, access: EverywhereAccess): EverywhereSettings {
   const others = settings.apps.filter(rule => rule.bundleId !== bundleId);
   return { ...settings, apps: [...others, { bundleId, name, access }] };
 }
 
-/**
- * The settings with one connector switched on or off for Everywhere. A rule is
- * kept only where it differs from the default: on for a harness held to
- * read-only tools, off for any other.
- */
 export function withConnector(settings: EverywhereSettings, connector: Pick<EverywhereConnector, "harness" | "server" | "readOnly">, enabled: boolean): EverywhereSettings {
   const { harness, server } = connector;
   const others = settings.connectors.filter(rule => !(rule.harness === harness && rule.server === server));
   return { ...settings, connectors: enabled === connector.readOnly ? others : [...others, { harness, server, enabled }] };
 }
 
-/** Harnesses whose connectors Ask may use without read-only limits, at the person's own risk. */
 export const UNRESTRICTED_HARNESSES = ["codex"] as const;
 
-/** Whether the person let Ask use this harness's connectors without read-only limits. */
 export function allowsUnrestricted(settings: EverywhereSettings, harness: string): boolean {
   return (settings.unrestrictedHarnesses ?? []).includes(harness);
 }
 
-/** The settings with one harness's connectors allowed, or not, without read-only limits. */
 export function withUnrestricted(settings: EverywhereSettings, harness: string, allowed: boolean): EverywhereSettings {
   const others = (settings.unrestrictedHarnesses ?? []).filter(name => name !== harness);
   return { ...settings, unrestrictedHarnesses: allowed ? [...others, harness] : others };

@@ -1,19 +1,3 @@
-/**
- * Org insights (#1437), the pure parts: scopes and periods, the digest a
- * model reads, and the check every report passes before it is stored.
- *
- * The division of labour is strict. Every figure is computed by the store and
- * written into the digest by `renderDigest`; a model on an admin's own Bridge
- * writes prose about it; `judgeReport` refuses any number, person or target
- * the digest does not hold. The Mac runs the same check before it posts
- * (`bridge-core/src/org_insights.rs`), and both read the cases in
- * `testing/fixtures/org-insights/validator-cases.json`, so the two cannot
- * drift apart.
- *
- * People never appear by id, name or email in anything a model reads: only as
- * `Person N`, numbered within one context.
- */
-
 import { badRequest } from "./http";
 import type { DayRange } from "./org-telemetry";
 import type { TelemetryLevel } from "./policy";
@@ -35,12 +19,9 @@ export const INSIGHT_LIMITS = {
   action: 240,
   target: 60,
   model: 128,
-  /** People listed by label in a digest; the rest are counted. */
   peopleListed: 15,
-  /** Teams listed by name in a digest; the rest are counted. */
   teamsListed: 25,
   listPage: 50,
-  /** Open findings a digest names. */
   findingsListed: 10,
 } as const;
 
@@ -51,7 +32,6 @@ export const HARNESS_NAME = /^[a-z0-9._-]{1,64}$/;
 
 export type InsightScope = { kind: "org" } | { kind: "team"; team_id: string } | { kind: "person"; person_id: string };
 
-/** `org`, `team:<team id>` or `person:<person id>`; anything else is a 400. */
 export function parseInsightScope(raw: string | undefined, where = "query.scope"): InsightScope {
   if (raw === "org") return { kind: "org" };
   if (raw?.startsWith("team:")) {
@@ -65,7 +45,6 @@ export function parseInsightScope(raw: string | undefined, where = "query.scope"
   throw badRequest(`${where}: org, team:<team id> or person:<person id>`);
 }
 
-/** The scope as one string, as stored and as the console filters by. */
 export function scopeKey(scope: InsightScope): string {
   return scope.kind === "org" ? "org" : scope.kind === "team" ? `team:${scope.team_id}` : `person:${scope.person_id}`;
 }
@@ -80,11 +59,6 @@ function parseDay(raw: string, name: string): string {
   return raw;
 }
 
-/**
- * The period a report covers and the one before it, of the same length. By
- * default the 7 days ending yesterday: today is not over. At most 31 days,
- * never past today.
- */
 export function insightPeriod(query: Map<string, string>, nowMs: number): { period: DayRange; previous: DayRange } {
   const today = dayOf(nowMs);
   const toRaw = query.get("to");
@@ -99,8 +73,6 @@ export function insightPeriod(query: Map<string, string>, nowMs: number): { peri
   return { period: { from, to }, previous: { from: dayOf(dayMs(previousTo) - (days - 1) * DAY_MS), to: previousTo } };
 }
 
-// ------------------------------------------------------------------ the check
-
 export const TONES = ["neutral", "good", "watch"] as const;
 export type Tone = (typeof TONES)[number];
 
@@ -114,7 +86,6 @@ export interface InsightReport {
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Printable text of 1 to `max` characters after trimming, else null. */
 function text(value: unknown, max: number): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
@@ -130,10 +101,6 @@ function onlyKeys(value: Record<string, unknown>, keys: readonly string[]): bool
   return Object.keys(value).every((key) => keys.includes(key)) && keys.every((key) => key in value);
 }
 
-/**
- * A report's shape and bounds (V4), trimmed. Unknown keys, missing keys, a
- * string out of bounds or a list too long are each refused with a reason.
- */
 export function checkReport(raw: unknown): { report: InsightReport } | { error: string } {
   if (!isObject(raw) || !onlyKeys(raw, ["headline", "summary", "highlights", "risks", "recommendations"])) {
     return { error: "The report must have exactly headline, summary, highlights, risks and recommendations." };
@@ -186,10 +153,6 @@ const NUMBER = /\d[\d,]*(?:\.\d+)?/g;
 const LABEL = /\bperson\s+(\d+)\b/gi;
 const EMAIL = /[^\s@]+@[^\s@]+\.[^\s@]+/;
 
-/**
- * A number as written, compared by value: commas dropped, leading zeros and
- * trailing decimal zeros removed. `$1,234.50` is `1234.5`; `07` is `7`.
- */
 export function canonicalNumber(raw: string): string {
   const plain = raw.replace(/,/g, "");
   const [whole = "", fraction] = plain.split(".");
@@ -198,17 +161,14 @@ export function canonicalNumber(raw: string): string {
   return decimals === "" ? integer : `${integer}.${decimals}`;
 }
 
-/** Every number in `text`, canonical, in order. */
 export function numbersIn(value: string): string[] {
   return [...value.matchAll(NUMBER)].map((match) => canonicalNumber(match[0]));
 }
 
-/** Every `Person N` in `text`, written `Person N`, in order. */
 export function labelsIn(value: string): string[] {
   return [...value.matchAll(LABEL)].map((match) => `Person ${canonicalNumber(match[1] ?? "")}`);
 }
 
-/** Every string of a report a reader sees. */
 export function reportStrings(report: InsightReport): string[] {
   return [
     report.headline,
@@ -221,23 +181,17 @@ export function reportStrings(report: InsightReport): string[] {
 
 export interface Verdict {
   ok: boolean;
-  /** Numbers the digest does not hold, canonical, sorted, each once. */
   numbers: string[];
-  /** `Person N` labels the context does not have, sorted, each once. */
   people: string[];
   emails: boolean;
-  /** Recommendation targets that are neither `org` nor in the digest. */
   targets: string[];
-  /** What was wrong, in words a model can act on; null when ok. */
   reason: string | null;
 }
 
-/** Each once, by `key` then by text. Numbers sort by value, labels by their number, targets by text. */
 function sortedUnique(values: string[], key: (value: string) => number): string[] {
   return [...new Set(values)].toSorted((a, b) => key(a) - key(b) || (a < b ? -1 : a > b ? 1 : 0));
 }
 
-/** V1 to V3 and the target rule, on a report that passed `checkReport`. */
 export function judgeReport(report: InsightReport, digest: string, labels: readonly string[]): Verdict {
   const allowed = new Set(numbersIn(digest));
   const known = new Set(labels);
@@ -254,9 +208,6 @@ export function judgeReport(report: InsightReport, digest: string, labels: reado
   return { ok: reasons.length === 0, numbers, people, emails, targets, reason: reasons.length === 0 ? null : reasons.join(" ") };
 }
 
-// ----------------------------------------------------------------- the digest
-
-/** Labels for the people in a context: most tokens first, ties by id, then the rest by id. */
 export function labelPeople(rows: { person_id: string; tokens: number | null }[], extra: readonly string[] = []): Map<string, string> {
   const ranked = rows.toSorted((a, b) => (b.tokens ?? -1) - (a.tokens ?? -1) || (a.person_id < b.person_id ? -1 : a.person_id > b.person_id ? 1 : 0));
   const labels = new Map<string, string>();
@@ -269,9 +220,7 @@ export interface PeriodFigures {
   sessions: number;
   turns: number;
   tokens: number | null;
-  /** API-key turns. Null when none was priced. */
   billed_microusd: number | null;
-  /** Subscription turns at list price, not billed. Null when none was priced. */
   api_equivalent_microusd: number | null;
   active_people: number;
   unpriced_turns: number;
@@ -294,26 +243,22 @@ export type InsightPersonStatus = keyof typeof PERSON_STATUS_TEXT;
 
 export interface InsightFigures {
   scope: InsightScope["kind"];
-  /** The organization's or team's name, or the person's label. */
   scope_name: string;
   period: DayRange;
   previous: DayRange;
   level: TelemetryLevel;
   totals: { now: PeriodFigures; before: PeriodFigures };
   harnesses: { harness: string | null; now: HarnessFigures; before: HarnessFigures }[];
-  /** Null for a person scope. */
   teams:
     | {
         name: string;
         members: number;
         not_reporting: number;
-        /** People at plan-limit pressure in the period. */
         pressure: number;
         now: HarnessFigures;
         before: HarnessFigures;
       }[]
     | null;
-  /** Teams in scope not listed one by one. */
   teams_unlisted: number;
   people: {
     label: string;
@@ -322,16 +267,13 @@ export interface InsightFigures {
     tokens: number | null;
     billed_microusd: number | null;
     api_equivalent_microusd: number | null;
-    /** Highest 7-day plan reading, whole percent; null with none. */
     peak_7d: number | null;
     five_hour_hits: number | null;
   }[];
-  /** People in scope not listed one by one. */
   people_unlisted: number;
   statuses: Record<InsightPersonStatus, number>;
   coverage: { managed: number; signed_in: number; reporting: number; never_reported: number } | null;
   budgets: { name: string; percent: number; state: "ok" | "warning" | "over" }[];
-  /** Open "Needs attention" findings in scope (#1439), the most severe first. Absent with none. */
   findings?: { severity: "high" | "medium" | "low"; title: string; detail: string; fix: string }[];
 }
 
@@ -340,20 +282,16 @@ const grouped = (value: number) => {
   return sign + String(Math.abs(Math.trunc(value))).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 };
 
-/** `1,234`, or `unknown`. */
 export const countText = (value: number | null) => (value === null ? "unknown" : grouped(value));
 
-/** `$1,234.50` from microdollars, or `unknown`. */
 export function usdText(microusd: number | null): string {
   if (microusd === null) return "unknown";
   const cents = Math.round(microusd / 10_000);
-  // The sign goes before the dollar, and on its own: -50 cents has no whole dollars to carry it.
   const sign = cents < 0 ? "-" : "";
   const whole = Math.abs(cents);
   return `${sign}$${grouped(Math.trunc(whole / 100))}.${String(whole % 100).padStart(2, "0")}`;
 }
 
-/** How `now` compares with `before`, in whole percent. */
 export function changeText(now: number | null, before: number | null): string {
   if (now === null || before === null) return "change unknown";
   if (now === before) return "no change";
@@ -365,16 +303,10 @@ export function changeText(now: number | null, before: number | null): string {
 
 const LEVEL_TEXT: Record<TelemetryLevel, string> = { 0: "Off", 1: "Usage", 2: "Activity", 3: "Prompts", 4: "Transcripts" };
 
-/** `<now> (previous <before>, <change>)` for one figure. */
 function compared(now: number | null, before: number | null, format: (value: number | null) => string): string {
   return `${format(now)} (previous period ${format(before)}, ${changeText(now, before)})`;
 }
 
-/**
- * The digest a model reads: every figure written exactly as it may be quoted,
- * billed spend and API-equivalent value always on separate lines, and a
- * figure nobody reported written `unknown`.
- */
 export function renderDigest(figures: InsightFigures): string {
   const lines: string[] = [];
   const scopeText = figures.scope === "org" ? "the organization" : figures.scope === "team" ? "the team" : "one person";
@@ -450,12 +382,8 @@ export function renderDigest(figures: InsightFigures): string {
   return lines.join("\n");
 }
 
-/** A digest never carries an email address: the Mac refuses to run on one that does. */
 export const digestHasEmail = (digest: string) => EMAIL.test(digest);
 
-// ---------------------------------------------------------------- delivery
-
-/** The text a Slack message or email carries for a stored org insight. */
 export function insightMessage(report: InsightReport, period: DayRange, consoleUrl: string | null): { subject: string; text: string } {
   const lines = [`${period.from} to ${period.to}`, "", report.summary, ""];
   for (const item of report.highlights) lines.push(`- ${item.title}: ${item.detail}`);

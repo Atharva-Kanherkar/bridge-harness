@@ -2,8 +2,6 @@ use crate::agent::{self, NormalizedEvent};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-/// One state per supervised Pi session. Provider timestamps give messages
-/// stable IDs across resume; the nonce also makes timestamp-less frames safe.
 #[derive(Default)]
 pub(super) struct StreamState {
     message: String,
@@ -17,8 +15,6 @@ pub(super) struct StreamState {
     message_order: VecDeque<String>,
     finished_tools: HashSet<String>,
     tools: HashMap<String, (String, Value)>,
-    /// A manual compaction already settled its turn from `compaction_end`;
-    /// the command's own response must not settle or report it again.
     compaction_settled: bool,
 }
 fn string(value: &Value, key: &str) -> String {
@@ -171,7 +167,6 @@ impl StreamState {
                 }
                 self.active = true;
                 self.failed = false;
-                // Bound deduplication history while retaining the current run.
                 self.terminals.clear();
 
                 self.finished_tools.clear();
@@ -209,8 +204,6 @@ impl StreamState {
                 }
                 events
             }
-            // A prompt Pi refused during preflight never started a run. A
-            // refused steer leaves the active run in charge of the turn.
             "bridge_prompt_rejected" => {
                 let error = event(
                     "error",
@@ -291,7 +284,7 @@ impl StreamState {
                         )
                         .into_iter()
                         .collect(),
-                    _ => vec![], // Execution events own the tool's lifecycle.
+                    _ => vec![],
                 }
             }
             "message_end" if value["message"]["role"] == "assistant" => {
@@ -333,8 +326,6 @@ impl StreamState {
                     }
                 }
                 if message["stopReason"] == "error" {
-                    // Pi retries errors after message_end. Keep the run alive;
-                    // only agent_settled turns the terminal failure into idle.
                     self.failed = true;
                     events.push(event(
                         "error",
@@ -388,10 +379,6 @@ impl StreamState {
                 }
                 vec![agent::native_compacting("pi")]
             }
-            // Bridge marks a forwarded /compact as a running turn, but Pi runs
-            // manual compaction outside any agent run: no agent_settled follows.
-            // Its compaction_end is the turn boundary; the command response
-            // only matters when no compaction_end arrived.
             "bridge_compaction_response" => {
                 if std::mem::take(&mut self.compaction_settled) || value["success"] == true {
                     return vec![];
@@ -589,7 +576,6 @@ mod tests {
         assert_eq!(stopped.len(), 1);
         assert_eq!(stopped[0].status.as_deref(), Some("interrupted"));
         state.normalize(&json!({"type":"bridge_compaction_response","success":false}));
-        // Refused before Pi started compacting: the response is the boundary.
         let refused = state.normalize(&json!({"type":"bridge_compaction_response","success":false}));
         assert_eq!(refused.last().unwrap().kind, "turn.completed");
     }

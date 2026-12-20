@@ -1,19 +1,3 @@
-//! Warm connection runtimes: one hidden, turnless process per personal-app
-//! connection, used when the chat asking is not itself that connection.
-//!
-//! A runtime is keyed by `{harness, account, server}`, so a call can never
-//! reach another account's sign-in. It carries no Bridge tools and is never
-//! sent a model turn:
-//! - A Claude runtime is a briefing whose only authority is app control on
-//!   its one server ([`BriefingRuntimePolicy::compile_app_runtime`]).
-//! - A Codex runtime is `codex app-server` with an ephemeral thread and no
-//!   Bridge MCP server.
-//!
-//! Concurrent first callers share one launch, a failed launch is not kept, a
-//! runtime whose process ends is dropped, and one idle for
-//! [`IDLE_LIMIT`] is stopped. Bridge exiting closes each runtime's stdin,
-//! which ends it.
-
 use super::control;
 use crate::adapters::{AdapterRuntime, ShutdownReason, StartRequest};
 use crate::briefing_policy::BriefingRuntimePolicy;
@@ -25,18 +9,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const IDLE_LIMIT: Duration = Duration::from_secs(10 * 60);
-/// At most this many warm runtimes at once. A new one evicts the least
-/// recently used idle runtime; when every runtime is busy it is refused.
 pub const MAX_RUNTIMES: usize = 8;
-/// Backoff before the single retry when a fresh provider home races on its
-/// internal state database during initialization.
 const LAUNCH_RETRY_BACKOFF: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Key {
     pub harness: String,
     pub account: Option<String>,
-    /// The project folder the connection resolves in; `None` is user-wide.
     pub cwd: Option<String>,
     pub server: String,
 }
@@ -55,7 +34,6 @@ impl Drop for Warm {
 
 type Slot = Arc<Mutex<Option<Warm>>>;
 
-/// A started runtime and the stream its replies arrive on.
 pub struct Launched {
     pub runtime: Box<dyn AdapterRuntime>,
     pub reader: Box<dyn BufRead + Send>,
@@ -89,7 +67,6 @@ fn slot(key: &Key) -> Slot {
     lock(&pool().slots).entry(key.clone()).or_default().clone()
 }
 
-/// Stop every runtime idle for longer than `limit`.
 pub fn reap(limit: Duration) {
     reap_matching(limit, |_| true);
 }
@@ -97,7 +74,6 @@ pub fn reap(limit: Duration) {
 fn reap_matching(limit: Duration, matches: impl Fn(&Key) -> bool) {
     let slots: Vec<Slot> = lock(&pool().slots).iter().filter(|(key, _)| matches(key)).map(|(_, slot)| slot.clone()).collect();
     for slot in slots {
-        // A slot in use (launching or sending) is not idle.
         let Ok(mut warm) = slot.try_lock() else { continue };
         if warm.as_ref().is_some_and(|warm| warm.last_used.elapsed() > limit) {
             warm.take();
@@ -105,8 +81,6 @@ fn reap_matching(limit: Duration, matches: impl Fn(&Key) -> bool) {
     }
 }
 
-/// Stop the runtime for `key`, if there is one: a discovery that found no
-/// such server leaves nothing behind.
 pub fn retire(key: &Key) {
     let slot = lock(&pool().slots).get(key).cloned();
     if let Some(slot) = slot {
@@ -114,8 +88,6 @@ pub fn retire(key: &Key) {
     }
 }
 
-/// Make room for one more runtime, before any process starts. Forgets empty
-/// slots, then evicts the least recently used idle runtime when full.
 fn admit(key: &Key) -> Result<(), BridgeError> {
     let mut slots = lock(&pool().slots);
     slots.retain(|candidate, slot| candidate == key || slot.try_lock().map_or(true, |warm| warm.is_some()));
@@ -134,7 +106,6 @@ fn admit(key: &Key) -> Result<(), BridgeError> {
                     }
                 }
             }
-            // In use (launching or sending): live, and not evictable.
             Err(_) => live += 1,
         }
     }
@@ -153,19 +124,13 @@ fn admit(key: &Key) -> Result<(), BridgeError> {
     }
 }
 
-/// One app-control request on the warm runtime for `key`, launching it with
-/// `launch` first when there is none.
 pub fn request_with(key: &Key, request: &Value, launch: &Launcher) -> Result<Value, BridgeError> {
     request_tracked(key, request, launch, None)
 }
 
-/// [`request_with`], marking `dispatch` once the request was written to the
-/// runtime. A refusal to start one (say its project folder is gone) leaves it
-/// unmarked: nothing was sent.
 pub fn request_tracked(key: &Key, request: &Value, launch: &Launcher, dispatch: Option<&control::Dispatch>) -> Result<Value, BridgeError> {
     let slot = slot(key);
     let owner = {
-        // Held across a launch, so concurrent first callers share it.
         let mut warm = lock(&slot);
         if warm.is_none() {
             admit(key)?;
@@ -188,8 +153,6 @@ pub fn request_tracked(key: &Key, request: &Value, launch: &Launcher, dispatch: 
 }
 
 fn start(key: &Key, launch: &Launcher, slot: &Slot) -> Result<Warm, BridgeError> {
-    // One retry: two agents starting against a fresh home can race to create
-    // its state database, and the loser exits during initialization.
     let Launched { runtime, mut reader } = match launch(key) {
         Ok(launched) => launched,
         Err(error) => {
@@ -222,7 +185,6 @@ fn start(key: &Key, launch: &Launcher, slot: &Slot) -> Result<Warm, BridgeError>
                     }
                 }
             }
-            // The process ended: forget it, unless a newer one took the slot.
             if let Some(slot) = reader_slot.upgrade() {
                 let mut warm = lock(&slot);
                 if warm.as_ref().is_some_and(|warm| warm.owner == reader_owner) {
@@ -234,8 +196,6 @@ fn start(key: &Key, launch: &Launcher, slot: &Slot) -> Result<Warm, BridgeError>
     Ok(Warm { owner, runtime, last_used: Instant::now() })
 }
 
-/// Put a runtime in `key`'s slot, as if it had launched. `make` gets the
-/// owner its replies must be delivered to.
 #[cfg(test)]
 pub fn install_for_tests(key: &Key, make: impl FnOnce(&str) -> Box<dyn AdapterRuntime>) {
     let owner = format!("app-runtime:{}", uuid::Uuid::new_v4());
@@ -243,7 +203,6 @@ pub fn install_for_tests(key: &Key, make: impl FnOnce(&str) -> Box<dyn AdapterRu
     *lock(&slot(key)) = Some(Warm { owner, runtime, last_used: Instant::now() });
 }
 
-/// The production launcher: the connection's harness, its account, no tools.
 pub fn launcher(core: &Arc<BridgeCore>) -> impl Fn(&Key) -> Result<Launched, BridgeError> + Send + Sync {
     let core = core.clone();
     move |key: &Key| launch(&core, key)
@@ -253,12 +212,6 @@ fn launch(core: &Arc<BridgeCore>, key: &Key) -> Result<Launched, BridgeError> {
     launch_with(core, key, None)
 }
 
-/// A launch of `key`'s connection under `policy` instead of the app runtime's
-/// own: a Claude one-shot approved write. Same account, folder and settings.
-/// Where and as whom a connection's process runs: the connection's own
-/// account, and its project folder (or a fresh scratch folder for a
-/// user-wide connection). The folder is canonical: OpenCode keys its server
-/// state by path, and a symlinked path (`/tmp`) splits it in two.
 pub fn environment(core: &Arc<BridgeCore>, key: &Key) -> Result<(String, Option<crate::provider_accounts::AccountLaunch>), BridgeError> {
     let account = {
         let db = core.try_db()?;
@@ -276,9 +229,6 @@ pub fn environment(core: &Arc<BridgeCore>, key: &Key) -> Result<(String, Option<
             )
         })
         .transpose()?;
-    // A project connection resolves its servers in that project, exactly as
-    // the chat that found it did; a missing folder is refused rather than
-    // resolving to the user-wide server of the same name.
     let cwd = match &key.cwd {
         Some(project) if std::path::Path::new(project).is_dir() => project.clone(),
         Some(_) => {
@@ -326,10 +276,6 @@ pub fn launch_with(core: &Arc<BridgeCore>, key: &Key, policy: Option<BriefingRun
                 effort: None,
                 speed: None,
                 instructions: None,
-                // Codex: an explicit mode, so the launch never attaches Bridge's
-                // own tools (a launch without one keeps its old meaning and
-                // does). It is never sent a turn, so the mode grants nothing.
-                // Claude: the briefing alone carries the authority.
                 write_mode: policy.is_none().then_some(crate::delegation::WriteMode::Shared),
                 read_only_sandbox: None,
                 briefing: policy.as_ref(),
@@ -351,7 +297,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
 
-    /// A reader fed by the fake runtime: each app_control call answers itself.
     struct Pipe(mpsc::Receiver<Vec<u8>>, Vec<u8>);
     impl Read for Pipe {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -409,7 +354,6 @@ mod tests {
         })
     }
 
-    /// The pool is process-wide, so the tests that fill or reap it take turns.
     fn serial() -> std::sync::MutexGuard<'static, ()> {
         static TURN: Mutex<()> = Mutex::new(());
         TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -447,9 +391,6 @@ mod tests {
         assert_eq!(launches.load(Ordering::SeqCst), 3, "a project connection is its own runtime");
     }
 
-    /// A real `codex app-server` against the fake MCP server, through the pool
-    /// and the Codex adapter: inventory with annotations and a direct read, no
-    /// model turn. Uses a temporary `CODEX_HOME`, never the person's own.
     #[test]
     #[ignore = "needs codex on PATH; run with --ignored"]
     fn live_codex_runtime_inventories_and_reads_without_a_turn() {
@@ -460,7 +401,6 @@ mod tests {
             format!("[mcp_servers.fake]\ncommand = \"node\"\nargs = [\"{}\"]\n", fixture.display()),
         )
         .unwrap();
-        // SAFETY: an ignored test run on its own; nothing else reads the variable concurrently.
         unsafe { std::env::set_var("CODEX_HOME", home.path()) };
         let registry = Arc::new(crate::adapters::AdapterRegistry::built_in().unwrap());
         let ready = Instant::now();
@@ -489,9 +429,6 @@ mod tests {
         reap_matching(Duration::ZERO, |candidate| candidate == &key);
     }
 
-    /// The review's reproduction: the user-wide `review` server is tenant A
-    /// and a trusted project overrides `review` as tenant B. A warm runtime
-    /// for the project connection must read B, and the user-wide one A.
     #[test]
     #[ignore = "needs codex on PATH; run with --ignored"]
     fn live_codex_project_connection_never_becomes_the_user_wide_one() {
@@ -507,7 +444,6 @@ mod tests {
         .unwrap();
         std::fs::create_dir_all(project_path.join(".codex")).unwrap();
         std::fs::write(project_path.join(".codex/config.toml"), server("B")).unwrap();
-        // SAFETY: an ignored test run on its own.
         unsafe { std::env::set_var("CODEX_HOME", home.path()) };
         let registry = Arc::new(crate::adapters::AdapterRegistry::built_in().unwrap());
         let ready = Instant::now();
@@ -532,9 +468,6 @@ mod tests {
         reap_matching(Duration::ZERO, |candidate| candidate.server == "review");
     }
 
-    /// A real Claude sidecar launched as an app runtime (a briefing that never
-    /// gets a prompt) answers inventory and a read for its one server, and
-    /// refuses another server. Uses a temporary `CLAUDE_CONFIG_DIR`.
     #[test]
     #[ignore = "needs claude and the sidecar; run with --ignored"]
     fn live_claude_app_runtime_serves_only_its_server_without_a_turn() {
@@ -545,7 +478,6 @@ mod tests {
             json!({"mcpServers": {"fake": {"type": "stdio", "command": "node", "args": [fixture.to_string_lossy()]}}}).to_string(),
         )
         .unwrap();
-        // SAFETY: an ignored test run on its own.
         unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", home.path()) };
         let registry = Arc::new(crate::adapters::AdapterRegistry::built_in().unwrap());
         let ready = Instant::now();

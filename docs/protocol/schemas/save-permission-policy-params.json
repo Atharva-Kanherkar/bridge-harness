@@ -4,11 +4,9 @@
   "additionalProperties": false,
   "definitions": {
     "PermissionPolicy": {
-      "description": "How much Bridge asks before an agent acts. Mirrors `bridge_core::agent_config::PermissionPolicy`.\n\n`default` on the container, not just the fields: a policy payload written by an older build must still read once slice 3 adds the graduated modes.",
       "properties": {
         "autoApproveProviderPermissions": {
           "default": false,
-          "description": "Full access: auto-accept every provider approval, for every agent, and authorize the write scope a worker proposes. Browser outward effects and prompt changes still ask.",
           "type": "boolean"
         },
         "updatedAt": {
@@ -17,7 +15,6 @@
         },
         "workerPromptProposalRoles": {
           "default": [],
-          "description": "Allows these worker roles to propose guidance; each edit still requires a separate human approval of its exact text.",
           "items": {
             "$ref": "#/definitions/PromptProposalWorkerRole"
           },

@@ -1,9 +1,3 @@
-/**
- * A12 part 2: edge rate limits. Staging and production declare every limit
- * with a 10 or 60 second period and the numbers in `src/rate-limit.ts`; API
- * buckets key on the person, owner or artifact; a refusal is a `429` with
- * `Retry-After` and `retry_after_s`.
- */
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ipKey, RATE_LIMITS } from "../src/rate-limit";
@@ -28,7 +22,6 @@ beforeEach(() => {
 
 afterEach(() => vi.restoreAllMocks());
 
-/** JSONC to JSON: drops `//` comments outside strings and trailing commas. */
 function parseJsonc(text: string): Record<string, unknown> {
   let out = "";
   let inString = false;
@@ -63,7 +56,6 @@ const WORKERS = [
 const at = (ip: string) => ipKey(new Request("https://x.test", { headers: { "cf-connecting-ip": ip } }));
 const refuse = (binding: RateLimit | undefined) => vi.spyOn(binding as RateLimit, "limit").mockResolvedValue({ success: false });
 
-/** A published-to artifact `who` owns. */
 async function artifactOf(who: Awaited<ReturnType<typeof fixture.person>>): Promise<string> {
   const pageId = newPageId();
   expect((await pushPage(who, pageId, who.ownerId, [await wireUpdate(new Page().type("# Plan"))])).status).toBe(200);
@@ -110,7 +102,6 @@ describe("keys", () => {
     expect(at("2001:DB8:aa:bb:1:2:3:4")).toBe("ip6:2001:db8:aa:bb");
     expect(at("2001:db8::1")).toBe("ip6:2001:db8:0:0");
     expect(at("2001:db8::2")).toBe(at("2001:db8::1"));
-    // `::` inside the prefix: the real /64, one bucket per network.
     expect(at("2001::1:a:b:c:d")).toBe("ip6:2001:0:0:1");
     expect(at("2001::1:a:b:c:d")).toBe(at("2001:0:0:1::1"));
     expect(at("2001::1:a:b:c:d")).not.toBe(at("2001::2:a:b:c:d"));
@@ -125,7 +116,6 @@ describe("routes", () => {
     const alice = await fixture.person("alice");
     const id = await artifactOf(alice);
     const spy = refuse(env.RL_PUBLISH);
-    // A stranger who knows the id gets 404 and never spends its budget.
     const bob = await fixture.person("bob");
     expect((await call(`/v1/artifacts/${id}/versions/${"0".repeat(64)}`, { method: "PUT", token: bob.token, device: bob.device, body: {} })).status).toBe(404);
     expect(spy).not.toHaveBeenCalled();
@@ -166,7 +156,6 @@ describe("routes", () => {
     const body = { sha256: "c".repeat(64), mime: "image/png", size_bytes: 10 };
     await expectLimited(await call(`/v1/pages/${pageId}/assets:presign`, { method: "POST", token: alice.token, device: alice.device, body }));
     expect(spy).toHaveBeenCalledWith({ key: `owner:${alice.ownerId}` });
-    // Someone with no access to the page never reaches the limiter.
     const bob = await fixture.person("bob");
     spy.mockClear();
     expect((await call(`/v1/pages/${pageId}/assets:presign`, { method: "POST", token: bob.token, device: bob.device, body })).status).toBe(404);

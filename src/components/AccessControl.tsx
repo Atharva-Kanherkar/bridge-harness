@@ -4,19 +4,6 @@ import { MenuItem, MenuPanel, useMenuPanel } from "@/components/ui/menu-panel";
 import type { PermissionPolicy } from "../types";
 import { Button } from "@/components/ui/button";
 
-/**
- * The composer's access control: how agent approvals are handled for every
- * chat, chosen where the work happens rather than announced as a warning in
- * the chrome. Two modes, named for what the user gets:
- *
- * - **Full access** — every provider permission is granted automatically, and
- *   workers start without a write-scope card.
- * - **User approval** — Bridge asks before an agent acts.
- *
- * Quiet by design. A mode is a setting, not an alarm, so it wears the same
- * ink as the model control next to it. Renders a disabled placeholder until the
- * policy has loaded so the composer row does not jump.
- */
 export type AccessMode = "full" | "ask";
 
 export function accessModeOf(policy: PermissionPolicy | undefined): AccessMode | null {
@@ -33,9 +20,6 @@ export function AccessControl({ policy, disabled, onChange, collapseLabel }: {
   policy: PermissionPolicy | undefined;
   disabled?: boolean;
   onChange: (mode: AccessMode) => void;
-  /** In the composer's controls row: a narrow composer shows only the shield,
-   *  and the tooltip names the mode. Opt-in, because the model picker's
-   *  footer sits inside the same composer and always has room for the words. */
   collapseLabel?: boolean;
 }) {
   const menu = useMenuPanel<HTMLButtonElement>({ width: 220, height: 88 });

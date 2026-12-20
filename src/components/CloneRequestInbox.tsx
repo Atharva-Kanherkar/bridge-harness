@@ -13,7 +13,6 @@ import { useLatest } from "../useLatest";
 const LIFETIMES = [10, 15, 30, 60, 120, 240];
 const lifetimeLabel = (minutes: number) => minutes < 60 ? `${minutes} min` : minutes === 60 ? "1 hour" : `${minutes / 60} hours`;
 
-/** Two-way choice between an imported sign-in and a blank browser. */
 export function SignInToggle({ value, onChange, disabled }: { value: CloneSignInPath; onChange: (next: CloneSignInPath) => void; disabled?: boolean }) {
   return <div className="u-segmented w-fit" role="radiogroup" aria-label="Sign-in">
     {([["import", "Signed in as you"], ["sign_in_inside", "Blank"]] as const).map(([path, label]) =>
@@ -40,7 +39,6 @@ export function CloneConsentCard({ request, label, onOpen, onResolved, onError }
 }) {
   const [settings, setSettings] = useState<CloneSettings>();
   const [busy, setBusy] = useState(false);
-  // Read once per request; a new error handler alone must not re-read.
   const latestOnError = useLatest(onError);
   useEffect(() => {
     let active = true;
@@ -98,7 +96,6 @@ export function CloneConsentCard({ request, label, onOpen, onResolved, onError }
   </section>;
 }
 
-/** Lives outside the dock: requests must reach unvisited panes and other chats. */
 export function CloneRequestInbox({ sessionLabels, onOpen, onError }: {
   sessionLabels: Record<string, string>;
   onOpen: (sessionId: string) => void;

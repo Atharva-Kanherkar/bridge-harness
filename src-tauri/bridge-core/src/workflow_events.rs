@@ -1,27 +1,3 @@
-//! Event triggers: a workflow that starts when something happens in an app.
-//!
-//! Two sources, neither of which costs a model turn of its own:
-//!
-//! * **Slack**, from the connector Inbox's ledger. Ingress already reads the
-//!   account and records each message exactly once; every fresh arrival is
-//!   offered here.
-//! * **GitHub**, from `gh`: pull requests and issues opened in a repository,
-//!   and reviews requested from the person.
-//!
-//! The guarantees, each enforced by the store rather than by a caller:
-//!
-//! * **At most one run per event.** An event is recorded once per workflow
-//!   (`UNIQUE(workflow_id, event_key)`) and claimed under one occasion key, so
-//!   a replayed ingress cycle or a repeated `gh` read adds nothing.
-//! * **Never history.** An event that occurred before the trigger's anchor
-//!   (approval, last change, unpause) never fires. A GitHub source's first read
-//!   after its anchor is a baseline: what it already shows is recorded as seen.
-//! * **Nothing is lost to a busy workflow.** Events that arrive while a run is
-//!   active wait, and run next, oldest first.
-//!
-//! Event text is written by other people. It reaches a run only inside a
-//! fenced block introduced as data.
-
 use std::sync::Arc;
 
 use bridge_protocol::messages as wire;
@@ -37,40 +13,19 @@ use crate::workflow_trigger::{self, Occasion};
 use crate::workflows;
 use crate::BridgeError;
 
-/// The most events one batch run carries; the rest wait for the next slot.
 pub const MAX_BATCH: usize = 50;
-/// How far back a preview counts.
 pub const PREVIEW_DAYS: i64 = 7;
-/// How often one workflow's GitHub source is read.
 pub const GITHUB_POLL_SECONDS: i64 = 60;
-/// The longest a Slack filter may be.
 pub const MAX_FILTER_CHARS: usize = 200;
-/// How many items one `gh` read returns: a preview, a baseline, and the first
-/// page of a poll.
 const GH_LIMIT: usize = 30;
-/// The larger reads a poll repeats when a full page is all newer than what it
-/// has already seen, so a long gap on a busy repository loses nothing (R9).
 const GH_PAGE_LIMITS: [usize; 4] = [GH_LIMIT, 100, 300, 1000];
-/// Review requests have no time of their own to page back to: one read of
-/// this many covers any reviewer.
 const GH_REVIEW_LIMIT: usize = 100;
 const GH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
-/// The fence an event run's first turn carries its events in.
 pub const EVENT_FENCE: &str = "workflow-event";
-/// How many of a run's GitHub events get their details read before it starts.
 pub const MAX_ENRICHED: usize = 10;
-/// The longest description an event carries into a run.
 pub const MAX_BODY_CHARS: usize = 4000;
-/// The most changed files a pull request event lists.
 pub const MAX_FILES: usize = 60;
 
-// --- storage ---------------------------------------------------------------------
-
-/// Migration 92: event runs, and the event ledger.
-///
-/// `workflow_runs.trigger_kind` is a CHECK constraint, which SQLite cannot
-/// alter, so the table is rebuilt with every row, index and constraint, plus
-/// `trigger_event` (a JSON array of the events a run carries).
 pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE workflow_runs_v92 (
@@ -138,9 +93,6 @@ pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     Ok(())
 }
 
-// --- the trigger -----------------------------------------------------------------
-
-/// An event trigger, borrowed from a definition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EventTrigger<'a> {
     pub event: wire::WorkflowEventKind,
@@ -165,14 +117,10 @@ impl<'a> EventTrigger<'a> {
     }
 }
 
-/// Where an event kind is read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventSource {
-    /// The Slack Inbox's ingress ledger.
     Slack,
-    /// `gh`, with no model turn.
     Github,
-    /// A trigger-only ingress turn on this app's connector (`workflow_ingress`).
     Ingress(crate::work_connectors::ConnectorFamily),
 }
 
@@ -196,8 +144,6 @@ pub fn is_github(kind: wire::WorkflowEventKind) -> bool {
     source(kind) == EventSource::Github
 }
 
-/// The filters an event takes: (repository, channel, sender). Linear's
-/// `channel` is its team.
 fn filters_taken(kind: wire::WorkflowEventKind) -> (bool, bool, bool) {
     use wire::WorkflowEventKind as K;
     match kind {
@@ -209,7 +155,6 @@ fn filters_taken(kind: wire::WorkflowEventKind) -> (bool, bool, bool) {
     }
 }
 
-/// `owner/name`, as GitHub spells a repository.
 pub fn valid_repo(repo: &str) -> bool {
     let Some((owner, name)) = repo.split_once('/') else { return false };
     let owner_ok = !owner.is_empty()
@@ -223,7 +168,6 @@ pub fn valid_repo(repo: &str) -> bool {
     owner_ok && name_ok
 }
 
-/// Refuse a malformed event trigger, with a reason a person can act on.
 pub fn validate(trigger: &EventTrigger<'_>) -> Result<(), String> {
     use wire::WorkflowEventKind as K;
     for (label, value) in [("channel", trigger.channel), ("from", trigger.from)] {
@@ -267,7 +211,6 @@ pub fn validate(trigger: &EventTrigger<'_>) -> Result<(), String> {
     Ok(())
 }
 
-/// Lowercase, without a leading `#`, so `#Eng` and `eng` filter alike.
 fn normalized(text: &str) -> String {
     text.trim().trim_start_matches('#').to_lowercase()
 }
@@ -276,7 +219,6 @@ fn payload_text<'v>(payload: &'v Value, key: &str) -> &'v str {
     payload.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// Does this event start this trigger?
 pub fn matches(trigger: &EventTrigger<'_>, sample: &wire::WorkflowEventSample) -> bool {
     if sample.kind != trigger.event {
         return false;
@@ -286,8 +228,6 @@ pub fn matches(trigger: &EventTrigger<'_>, sample: &wire::WorkflowEventSample) -
             .repo
             .is_none_or(|repo| payload_text(&sample.payload, "repo").eq_ignore_ascii_case(repo));
     }
-    // Slack's channel is its channel label, Linear's its team, Notion's its
-    // database.
     let container = match trigger.event {
         wire::WorkflowEventKind::LinearIssueAssigned => "team",
         wire::WorkflowEventKind::NotionPageCreated => "database",
@@ -302,8 +242,6 @@ pub fn matches(trigger: &EventTrigger<'_>, sample: &wire::WorkflowEventSample) -
     channel_ok && from_ok
 }
 
-// --- events from sources ---------------------------------------------------------
-
 fn short(text: &str, limit: usize) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.chars().count() <= limit {
@@ -314,7 +252,6 @@ fn short(text: &str, limit: usize) -> String {
     cut
 }
 
-/// A Slack Inbox arrival as an event.
 pub fn sample_from_inbox(item: &InboxItem) -> wire::WorkflowEventSample {
     let kind = match item.kind {
         ItemKind::Mention => wire::WorkflowEventKind::SlackMention,
@@ -338,8 +275,6 @@ pub fn sample_from_inbox(item: &InboxItem) -> wire::WorkflowEventSample {
     }
 }
 
-/// Parse a `gh` list or search answer. Never panics: an item missing what
-/// identifies it is skipped, and a malformed answer is an error.
 pub fn parse_github(kind: wire::WorkflowEventKind, repo: Option<&str>, stdout: &str) -> Result<Vec<wire::WorkflowEventSample>, String> {
     let value: Value = serde_json::from_str(stdout.trim()).map_err(|_| "GitHub answered with something that is not JSON".to_owned())?;
     let items = value.as_array().ok_or_else(|| "GitHub answered with something that is not a list".to_owned())?;
@@ -377,13 +312,10 @@ pub fn parse_github(kind: wire::WorkflowEventKind, repo: Option<&str>, stdout: &
         .collect())
 }
 
-/// Something that runs `gh`. A trait so tests and the daemon journeys can
-/// answer without a network.
 pub trait GhRunner: Send + Sync {
     fn run(&self, args: &[String]) -> Result<String, String>;
 }
 
-/// The person's own `gh`, signed in as them.
 pub struct SystemGh;
 
 impl GhRunner for SystemGh {
@@ -400,7 +332,6 @@ impl GhRunner for SystemGh {
     }
 }
 
-/// The `gh` arguments that read one GitHub trigger's source.
 pub fn gh_args(event: wire::WorkflowEventKind, repo: Option<&str>, limit: usize) -> Vec<String> {
     use wire::WorkflowEventKind as K;
     let mut args: Vec<String> = match event {
@@ -416,11 +347,6 @@ pub fn gh_args(event: wire::WorkflowEventKind, repo: Option<&str>, limit: usize)
     args
 }
 
-/// A list read keeps a poll cheap, so it carries only what identifies an
-/// event. A run needs the rest: read each GitHub event's description, branch,
-/// size and changed files just before it starts, one `gh` call per event and
-/// at most [`MAX_ENRICHED`] per run. A read that fails leaves its event as it
-/// was, with the reason, so the run still starts.
 pub fn enrich_github(events: &mut [wire::WorkflowEventSample], gh: &dyn GhRunner) {
     for event in events.iter_mut().filter(|event| is_github(event.kind)).take(MAX_ENRICHED) {
         let Some(args) = view_args(event) else { continue };
@@ -444,7 +370,6 @@ pub fn enrich_github(events: &mut [wire::WorkflowEventSample], gh: &dyn GhRunner
     }
 }
 
-/// The `gh` arguments that read one GitHub event in full.
 fn view_args(event: &wire::WorkflowEventSample) -> Option<Vec<String>> {
     let repo = event.payload.get("repo").and_then(Value::as_str).filter(|repo| valid_repo(repo))?;
     let number = event.payload.get("number").and_then(Value::as_i64).filter(|number| *number > 0)?;
@@ -456,7 +381,6 @@ fn view_args(event: &wire::WorkflowEventSample) -> Option<Vec<String>> {
     Some(vec![noun.into(), "view".into(), number.to_string(), "-R".into(), repo.into(), "--json".into(), fields.into()])
 }
 
-/// The parts of a `gh … view` answer a run reads, bounded.
 fn view_details(view: &serde_json::Map<String, Value>) -> Vec<(&'static str, Value)> {
     let mut details = Vec::new();
     if let Some(body) = view.get("body").and_then(Value::as_str) {
@@ -490,7 +414,6 @@ fn view_details(view: &serde_json::Map<String, Value>) -> Vec<(&'static str, Val
     details
 }
 
-/// Cut `text` to `limit` characters, keeping its lines.
 fn clip(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_owned();
@@ -500,12 +423,6 @@ fn clip(text: &str, limit: usize) -> String {
     cut
 }
 
-// --- the ledger ------------------------------------------------------------------
-
-/// Every enabled, approved workflow listening for events, while Workflows are
-/// not paused.
-/// Every approved, enabled workflow listening for events, while Workflows
-/// are not paused.
 pub(crate) fn listening_workflows(db: &Connection) -> Result<Vec<wire::Workflow>, BridgeError> {
     listening(db)
 }
@@ -520,7 +437,6 @@ fn listening(db: &Connection) -> Result<Vec<wire::Workflow>, BridgeError> {
         .collect::<Result<_, _>>()?;
     let mut workflows = Vec::new();
     for id in ids {
-        // One unreadable row must not silence every other workflow's events.
         let Ok(Some(workflow)) = workflows::get(db, &id) else { continue };
         if workflow.approved && EventTrigger::of(&workflow.definition.trigger).is_some() {
             workflows.push(workflow);
@@ -554,14 +470,12 @@ fn insert_event(db: &Connection, workflow_id: &str, sample: &wire::WorkflowEvent
     Ok(inserted == 1)
 }
 
-/// Record each event for every workflow it starts. Returns how many were new.
 pub fn observe(db: &Connection, samples: &[wire::WorkflowEventSample], now: DateTime<Utc>) -> Result<usize, BridgeError> {
     let mut recorded = 0;
     for workflow in listening(db)? {
         let Some(trigger) = EventTrigger::of(&workflow.definition.trigger) else { continue };
         let anchor = workflow_trigger::anchor(db, &workflow)?;
         for sample in samples {
-            // Unknown time is not history: it was just read, so it is now.
             let occurred = instant(&sample.occurred_at).unwrap_or(now);
             if matches(&trigger, sample) && occurred >= anchor && insert_event(db, &workflow.id, sample, "pending", now)? {
                 recorded += 1;
@@ -571,7 +485,6 @@ pub fn observe(db: &Connection, samples: &[wire::WorkflowEventSample], now: Date
     Ok(recorded)
 }
 
-/// The connector family an event comes from.
 pub fn event_family(kind: wire::WorkflowEventKind) -> crate::work_connectors::ConnectorFamily {
     match source(kind) {
         EventSource::Slack => crate::work_connectors::ConnectorFamily::Slack,
@@ -580,16 +493,13 @@ pub fn event_family(kind: wire::WorkflowEventKind) -> crate::work_connectors::Co
     }
 }
 
-/// Does any workflow listen for this family's events? Its ingress runs for it.
 pub fn listens_for(db: &Connection, family: crate::work_connectors::ConnectorFamily) -> Result<bool, BridgeError> {
     Ok(listening(db)?
         .iter()
         .any(|workflow| EventTrigger::of(&workflow.definition.trigger).is_some_and(|event| event_family(event.event) == family)))
 }
 
-/// The Slack Inbox's fresh arrivals, offered to every listening workflow.
 pub fn observe_inbox(db: &Connection, fresh: &[InboxItem], now: DateTime<Utc>) -> Result<usize, BridgeError> {
-    // Only Slack's inbox has event triggers; the poller passes every family's.
     let samples: Vec<_> = fresh
         .iter()
         .filter(|item| item.family == crate::work_connectors::ConnectorFamily::Slack)
@@ -601,17 +511,11 @@ pub fn observe_inbox(db: &Connection, fresh: &[InboxItem], now: DateTime<Utc>) -
     observe(db, &samples, now)
 }
 
-/// What identifies a GitHub source: a changed event or repository, or a new
-/// listener (approval, a change, turning it back on, Workflows resuming),
-/// re-baselines. A review request has no time of its own, so only a fresh
-/// baseline keeps one that arrived while nothing listened from running (R8).
 pub(crate) fn source_digest(trigger: &EventTrigger<'_>, listener: DateTime<Utc>) -> String {
     let scope = trigger.repo.or(trigger.channel).unwrap_or_default().trim().to_lowercase();
     format!("{:?}|{}|{}", trigger.event, scope, workflow_trigger::stamp(listener))
 }
 
-/// Whether a workflow's source (by its digest) still needs its first read:
-/// a new listener, or a read that never succeeded.
 pub(crate) fn source_is_fresh(db: &Connection, workflow_id: &str, digest: &str) -> bool {
     db.query_row("SELECT trigger_digest, baseline_at FROM workflow_event_sources WHERE workflow_id=?1", params![workflow_id], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
@@ -620,16 +524,10 @@ pub(crate) fn source_is_fresh(db: &Connection, workflow_id: &str, digest: &str) 
     .is_none_or(|(stored, baseline)| stored != digest || baseline.is_none())
 }
 
-/// Events with no time of their own: a key the baseline did not hold is new.
 fn has_own_time(kind: wire::WorkflowEventKind) -> bool {
     !matches!(kind, wire::WorkflowEventKind::GithubReviewRequested | wire::WorkflowEventKind::LinearIssueAssigned)
 }
 
-/// Record one read of a workflow's source. The first read after its listener
-/// starts is a baseline: what the source shows is history, seen and never
-/// run. After that, an item the workflow has not seen (and, when it has a
-/// time, one from after the anchor) becomes a pending event. A failed read is
-/// kept for the person. Returns how many events were recorded.
 pub(crate) fn record_source_read(
     db: &Connection,
     workflow: &wire::Workflow,
@@ -678,16 +576,11 @@ pub(crate) fn record_source_read(
     Ok(recorded)
 }
 
-/// The newest event a source has already shown this workflow, or its baseline
-/// time when it showed none: a poll pages back until it reaches this.
 fn watermark(db: &Connection, workflow_id: &str, baseline_at: Option<&str>) -> Result<Option<DateTime<Utc>>, BridgeError> {
     let newest: Option<String> = db.query_row("SELECT MAX(occurred_at) FROM workflow_events WHERE workflow_id=?1", params![workflow_id], |row| row.get(0))?;
     Ok(newest.as_deref().and_then(instant).or_else(|| baseline_at.and_then(instant)))
 }
 
-/// One source's read. A baseline reads one page: it is history. A poll whose
-/// full page is all newer than the watermark reads again, larger, until it
-/// reaches the watermark or the largest read (R9).
 fn read_source(gh: &dyn GhRunner, trigger: &EventTrigger<'_>, baseline: bool, seen_up_to: Option<DateTime<Utc>>) -> Result<Vec<wire::WorkflowEventSample>, String> {
     let read = |limit: usize| gh.run(&gh_args(trigger.event, trigger.repo, limit)).and_then(|stdout| parse_github(trigger.event, trigger.repo, &stdout));
     if baseline {
@@ -708,8 +601,6 @@ fn read_source(gh: &dyn GhRunner, trigger: &EventTrigger<'_>, baseline: bool, se
     Ok(samples)
 }
 
-/// Read each GitHub source that is due and record what is new. `gh` runs with
-/// the store unlocked. Returns how many events were recorded.
 pub fn poll_github(core: &Arc<BridgeCore>, gh: &dyn GhRunner, now: DateTime<Utc>) -> Result<usize, BridgeError> {
     let due: Vec<(wire::Workflow, String, bool, Option<DateTime<Utc>>)> = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -748,7 +639,6 @@ pub fn poll_github(core: &Arc<BridgeCore>, gh: &dyn GhRunner, now: DateTime<Utc>
     Ok(recorded)
 }
 
-/// The last error reading a workflow's GitHub source, if its last read failed.
 pub fn source_error(db: &Connection, workflow_id: &str) -> Option<String> {
     db.query_row(
         "SELECT last_error FROM workflow_event_sources WHERE workflow_id=?1",
@@ -774,7 +664,6 @@ fn read_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<wire::WorkflowEventSa
     })
 }
 
-/// Events waiting for a run, oldest first, observed no later than `until`.
 fn waiting(db: &Connection, workflow_id: &str, until: Option<DateTime<Utc>>, limit: usize) -> Result<Vec<wire::WorkflowEventSample>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT event_key, kind, title, url, occurred_at, payload FROM workflow_events
@@ -787,7 +676,6 @@ fn waiting(db: &Connection, workflow_id: &str, until: Option<DateTime<Utc>>, lim
     Ok(events)
 }
 
-/// Mark the events a claimed run carries as claimed by it.
 pub fn mark_claimed(db: &Connection, workflow_id: &str, events: &[wire::WorkflowEventSample], run_id: &str) -> Result<(), BridgeError> {
     for event in events {
         db.execute(
@@ -798,9 +686,6 @@ pub fn mark_claimed(db: &Connection, workflow_id: &str, events: &[wire::Workflow
     Ok(())
 }
 
-/// Retire, as seen, the waiting events an earlier listener recorded: one
-/// observed before the current listener began, or that no longer matches its
-/// event, repository, channel or sender, never runs (R7).
 fn retire_stale(db: &Connection, workflow: &wire::Workflow, trigger: &EventTrigger<'_>) -> Result<(), BridgeError> {
     let since = workflow_trigger::listener_anchor(db, workflow)?;
     let rows: Vec<(wire::WorkflowEventSample, String)> = db
@@ -822,7 +707,6 @@ fn retire_stale(db: &Connection, workflow: &wire::Workflow, trigger: &EventTrigg
     Ok(())
 }
 
-/// The latest slot of a batch schedule since the workflow's anchor, if any.
 fn batch_slot(db: &Connection, workflow: &wire::Workflow, batch: &wire::WorkflowBatch, now: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, BridgeError> {
     let Ok(schedule) = Schedule::parse(&batch.cron, &batch.timezone) else { return Ok(None) };
     let anchor = workflow_trigger::anchor(db, workflow)?;
@@ -840,8 +724,6 @@ fn batch_slot(db: &Connection, workflow: &wire::Workflow, batch: &wire::Workflow
     Ok(latest)
 }
 
-/// At most one occasion per listening workflow with nothing active: its oldest
-/// waiting event, or, for a batch, the latest slot with events observed by it.
 pub fn due_occasions(db: &Connection, now: DateTime<Utc>) -> Result<Vec<(String, Occasion)>, BridgeError> {
     let mut due = Vec::new();
     for workflow in listening(db)? {
@@ -867,8 +749,6 @@ pub fn due_occasions(db: &Connection, now: DateTime<Utc>) -> Result<Vec<(String,
     }
     Ok(due)
 }
-
-// --- preview ---------------------------------------------------------------------
 
 fn inbox_history(db: &Connection, since: DateTime<Utc>) -> Result<Vec<InboxItem>, BridgeError> {
     let mut statement = db.prepare(
@@ -902,7 +782,6 @@ fn unsupported(reason: impl Into<String>) -> wire::WorkflowTriggerPreview {
     wire::WorkflowTriggerPreview { supported: false, reason: Some(reason.into()), window_days: PREVIEW_DAYS, matches: 0, samples: Vec::new(), note: None }
 }
 
-/// What a trigger would have done in the last week.
 pub fn preview(core: &Arc<BridgeCore>, trigger: &wire::WorkflowTrigger, gh: &dyn GhRunner, now: DateTime<Utc>) -> wire::WorkflowTriggerPreview {
     let Some(event) = EventTrigger::of(trigger) else {
         return unsupported("Only an event trigger has a preview");
@@ -943,8 +822,6 @@ pub fn preview(core: &Arc<BridgeCore>, trigger: &wire::WorkflowTrigger, gh: &dyn
             Ok(samples) => samples,
             Err(error) => return unsupported(error),
         };
-        // `gh` answers with its newest few. If every one of them is in the
-        // window, there may be more than it returned.
         let returned = samples.len();
         let all_recent = samples.iter().all(|sample| instant(&sample.occurred_at).is_some_and(|at| at >= since));
         found = samples
@@ -966,9 +843,6 @@ pub fn preview(core: &Arc<BridgeCore>, trigger: &wire::WorkflowTrigger, gh: &dyn
     wire::WorkflowTriggerPreview { supported: true, reason: None, window_days: PREVIEW_DAYS, matches: matches_count, samples: found, note }
 }
 
-// --- the run's first turn ----------------------------------------------------------
-
-/// The events a run carries, fenced as data, for its first turn.
 pub fn event_turn(events: &[wire::WorkflowEventSample]) -> String {
     if events.is_empty() {
         return String::new();

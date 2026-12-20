@@ -1,7 +1,3 @@
-// The `/` menu's App choice (A9): pick one of the person's locked apps to put
-// in the page as an app block. The block holds only a reference; the app's
-// view and tools stay the person's until they publish the page.
-
 import { useEffect } from "react";
 import { AppWindow } from "lucide-react";
 import { loadApps, usePersonalApps } from "../../../apps/store";
@@ -9,14 +5,12 @@ import { Dialog, DialogDescription, DialogHeader, DialogPopup, DialogTitle } fro
 import { RowButton } from "@/components/ui/row";
 import { accessSummary } from "../../personalAppShared";
 
-/** A fresh block id for an app: its own id and four random letters, never the `app-<n>` form. */
 export function newAppBlockId(appId: string, random: () => number = Math.random): string {
   const letters = Array.from({ length: 4 }, () => "abcdefghijklmnopqrstuvwxyz"[Math.floor(random() * 26)]).join("");
   const base = appId.replace(/^(app|html)-/, "").slice(0, 40) || "block";
   return `${base}-${letters}`;
 }
 
-/** The fence an app block is written as. */
 export function appBlockFence(appId: string, blockId: string): { language: string; text: string } {
   return { language: `app id=${blockId}`, text: JSON.stringify({ app: appId }) };
 }

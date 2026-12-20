@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "BrowserRouteRequest": {
-      "description": "The signals the browser router decides on. Mirrors `bridge_core::browser_bridge::BrowserRouteRequest`.",
       "properties": {
         "domControlAvailable": {
           "type": "boolean"

@@ -1,16 +1,3 @@
-//! The steps of a workflow run.
-//!
-//! A multi-step run is a sequence of single-step runs that share one lease,
-//! one budget and one effect ledger. Each step works in its own chat session,
-//! under a single-step view of the definition ([`step_view`]): its own grants,
-//! the always-allowed tools of those servers, its own files and the budget
-//! that is left. So the policy, write-mode and write-decision code of a
-//! single-step run applies to every step unchanged, and a tool granted to one
-//! step is never in another step's policy.
-//!
-//! Each started step is a row of `workflow_run_steps`. Steps that never
-//! started have no row.
-
 use bridge_protocol::messages as wire;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -19,7 +6,6 @@ use crate::workflow_trigger::stamp;
 use crate::workflows;
 use crate::BridgeError;
 
-/// Migration 113.
 pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS workflow_run_steps (
@@ -52,11 +38,6 @@ fn status_from(text: &str) -> wire::WorkflowRunStatus {
     serde_json::from_value(serde_json::Value::String(text.to_owned())).unwrap_or(wire::WorkflowRunStatus::Failed)
 }
 
-// --- the single-step view ------------------------------------------------------------
-
-/// The definition step `index` runs under: that step alone, its own grants
-/// and always-allowed tools, its own files and `budget`. For a single-step
-/// definition with the full budget this is the definition itself.
 pub fn step_view(definition: &wire::WorkflowDefinition, index: usize, budget: wire::WorkBriefLimits) -> wire::WorkflowDefinition {
     let servers = workflows::step_servers(definition, index);
     let grants: Vec<wire::WorkflowGrant> =
@@ -83,15 +64,11 @@ pub fn step_view(definition: &wire::WorkflowDefinition, index: usize, budget: wi
         always_allow,
         files: workflows::step_files(definition, index),
         budget,
-        // What a finished run looks like is the last step's to deliver.
         expected_result: if last { definition.expected_result.clone() } else { String::new() },
         notify: definition.notify,
     }
 }
 
-// --- hand-off ---------------------------------------------------------------------------
-
-/// What an earlier step reported, for the next step's first turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Handoff {
     pub index: usize,
@@ -99,9 +76,6 @@ pub struct Handoff {
     pub summary: String,
 }
 
-/// The earlier steps' summaries, as data. Another agent wrote them, and what
-/// they quote came from tools, so they are never instructions. A summary
-/// cannot close the fence it sits in.
 pub fn handoff_text(earlier: &[Handoff]) -> String {
     if earlier.is_empty() {
         return String::new();
@@ -123,8 +97,6 @@ pub fn handoff_text(earlier: &[Handoff]) -> String {
     )
 }
 
-/// The brief of step `index` of a multi-step run: the single-step brief of
-/// its view, told where it stands. A single-step run's brief is unchanged.
 pub fn step_brief(definition: &wire::WorkflowDefinition, index: usize, view: &wire::WorkflowDefinition) -> String {
     let brief = crate::workflow_run::run_brief(view);
     let count = definition.steps.len();
@@ -143,9 +115,6 @@ pub fn step_brief(definition: &wire::WorkflowDefinition, index: usize, view: &wi
     format!("{place}\n\n{brief}")
 }
 
-// --- the run-wide budget ----------------------------------------------------------------
-
-/// What earlier steps spent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Spent {
     pub wall_seconds: i64,
@@ -155,7 +124,6 @@ pub struct Spent {
     pub cost_microusd: i64,
 }
 
-/// The budget a step starts with, or `None` when nothing is left.
 pub fn remaining(budget: wire::WorkBriefLimits, spent: Spent) -> Option<wire::WorkBriefLimits> {
     let left = wire::WorkBriefLimits {
         max_wall_seconds: budget.max_wall_seconds - spent.wall_seconds,
@@ -172,9 +140,6 @@ pub fn remaining(budget: wire::WorkBriefLimits, spent: Spent) -> Option<wire::Wo
     positive.then_some(left)
 }
 
-// --- the store ----------------------------------------------------------------------------
-
-/// Record that step `index` started in `session_id`.
 pub fn start(
     db: &Connection,
     run_id: &str,
@@ -200,7 +165,6 @@ pub fn start(
     Ok(())
 }
 
-/// Follow the step's session between working and waiting for a person.
 pub fn set_waiting(db: &Connection, session_id: &str, waiting: bool) -> Result<(), BridgeError> {
     let status = if waiting { "waiting_approval" } else { "running" };
     db.execute(
@@ -210,7 +174,6 @@ pub fn set_waiting(db: &Connection, session_id: &str, waiting: bool) -> Result<(
     Ok(())
 }
 
-/// How a step ended.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StepEnd {
     pub failure_code: Option<String>,
@@ -219,7 +182,6 @@ pub struct StepEnd {
     pub cost_microusd: Option<i64>,
 }
 
-/// Record how the step in `session_id` ended. Only an open step changes.
 pub fn finish(
     db: &Connection,
     session_id: &str,
@@ -235,9 +197,6 @@ pub fn finish(
     Ok(())
 }
 
-/// Close whatever step of `run_id` is still open, with the run's own end.
-/// For the paths that settle a run without its runner: cancel, a lost lease,
-/// a crash found at boot.
 pub fn close_open(
     db: &Connection,
     run_id: &str,
@@ -253,7 +212,6 @@ pub fn close_open(
     Ok(())
 }
 
-/// The run and step a session works for, with the budget it started with.
 pub fn for_session(db: &Connection, session_id: &str) -> Result<Option<(String, usize, wire::WorkBriefLimits)>, BridgeError> {
     let row: Option<(String, i64, String)> = db
         .query_row(
@@ -270,7 +228,6 @@ pub fn for_session(db: &Connection, session_id: &str) -> Result<Option<(String, 
     .transpose()
 }
 
-/// Every started step of a run, in order.
 pub fn list(db: &Connection, run_id: &str) -> Result<Vec<wire::WorkflowRunStep>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT step_index, harness, model, status, session_id, failure_code, summary, tokens, cost_microusd, started_at, finished_at
@@ -315,7 +272,6 @@ pub fn list(db: &Connection, run_id: &str) -> Result<Vec<wire::WorkflowRunStep>,
         .collect()
 }
 
-/// The sessions of a run's started steps, in order.
 pub fn sessions(db: &Connection, run_id: &str) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare("SELECT session_id FROM workflow_run_steps WHERE run_id=?1 ORDER BY step_index")?;
     let sessions = statement.query_map(params![run_id], |row| row.get(0))?.collect::<Result<Vec<String>, _>>()?;

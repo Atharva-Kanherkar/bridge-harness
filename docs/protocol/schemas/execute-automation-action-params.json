@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "AutomationAction": {
-      "description": "What to do to an automation. Mirrors `bridge_core::automations::AutomationAction`. Pause/resume are only honored where the native format has a paused state (Codex).",
       "enum": [
         "pause",
         "resume",
@@ -14,7 +13,6 @@
       "type": "string"
     },
     "AutomationProvider": {
-      "description": "Whose native automation store an entry lives in. Mirrors `bridge_core::automations::AutomationProvider`.",
       "enum": [
         "claude",
         "codex",
@@ -29,7 +27,6 @@
       "$ref": "#/definitions/AutomationAction"
     },
     "id": {
-      "description": "The automation's id in its native store.",
       "type": "string"
     },
     "provider": {

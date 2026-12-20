@@ -8,12 +8,6 @@ import { AppLink, Heading, Notice } from "../ui";
 import { formatCost, formatCount, harnessName, RANGES, type Range, rangeOf } from "../usage";
 import { Card } from "./OverviewScreen";
 
-/**
- * Outcomes (Team Dashboard 17): what the agent work turned into. Pull requests
- * Bridge linked to sessions, how many merged and how fast, what each merged
- * one cost (billed and API-equivalent apart, never added), and what Bridge
- * reviews found on them. Per team, repository and harness, never per person.
- */
 export function OutcomesScreen({ api, org }: ScreenProps) {
   const [days, setDays] = useState<Range>(30);
   const range = useMemo(() => rangeOf(days, Date.now()), [days]);
@@ -105,7 +99,6 @@ const money = (value: number | null) => (value === null ? "None" : formatCost(va
 const rate = (value: number | null) => (value === null ? "None" : `${Math.round(value * 100)}%`);
 const findings = (value: number | null) => (value === null ? "None" : value.toLocaleString("en-US", { maximumFractionDigits: 1 }));
 
-/** Hours under two days, days after. */
 export function formatMergeTime(hours: number | null): string {
   if (hours === null) return "None";
   if (hours < 48) return `${hours.toLocaleString("en-US", { maximumFractionDigits: 1 })} h`;

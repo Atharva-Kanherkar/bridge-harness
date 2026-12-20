@@ -1,20 +1,3 @@
-//! Day and hour roll-ups of the usage ledger, per harness and model.
-//!
-//! Two record sources feed one aggregation: Bridge's own `usage_ledger` rows
-//! (live) and the `agent_usage_observations` an importer wrote from a
-//! provider's transcripts (imported). They describe the same provider
-//! sessions from two vantage points, so when both are asked for, a complete
-//! imported source's observations replace matching Bridge rows. Partial
-//! sources stay out of totals until their bounded rebuild finishes, avoiding
-//! a half-imported transcript suppressing a complete live session. A Bridge
-//! session whose `provider_session_id` matches an imported
-//! `native_session_id` counts once: the transcript is the complete record and
-//! wins, and the live rows it displaces are reported in `duplicates_dropped`.
-//!
-//! Costs are re-priced at read time so a new override or a refreshed rate
-//! table applies to history. A row the provider priced keeps its figure; a
-//! bucket's `cost_source` is the weakest provenance among its rows.
-
 use crate::analytics::{ExactTotalFormula, TokenUsage};
 use crate::usage_pricing::{CostSource, Pricing, PricingStatus};
 use crate::BridgeError;
@@ -36,12 +19,9 @@ pub enum UsageResolution {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageSummaryRequest {
-    /// Inclusive first day, `YYYY-MM-DD` in `time_zone`.
     pub since_day: String,
-    /// Inclusive last day, `YYYY-MM-DD` in `time_zone`.
     pub until_day: String,
     pub resolution: UsageResolution,
-    /// IANA zone the caller lives in; UTC when absent.
     #[serde(default)]
     pub time_zone: Option<String>,
     #[serde(default)]
@@ -49,16 +29,12 @@ pub struct UsageSummaryRequest {
     pub include_imported: bool,
     #[serde(default)]
     pub include_dashboard: bool,
-    /// Exact UTC bounds, required for hour resolution: inclusive start and
-    /// exclusive end, at most 24 hours apart.
     #[serde(default)]
     pub since_time: Option<String>,
     #[serde(default)]
     pub until_time: Option<String>,
 }
 
-/// Mutually exclusive token buckets summed over a cell. `reasoning_tokens` is
-/// a breakdown of `output_tokens`, never an addend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageBucketTotals {
@@ -79,7 +55,6 @@ impl UsageBucketTotals {
     }
 }
 
-/// One `(day, hour_start?, harness, model)` cell.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageBucket {
@@ -97,7 +72,6 @@ pub struct UsageBucket {
     pub sessions: Option<i64>,
 }
 
-/// A history importer's standing, read from `agent_usage_sources`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageSummarySource {
@@ -124,14 +98,11 @@ pub struct UsageSummary {
     pub sources: Vec<UsageSummarySource>,
     pub pricing: PricingStatus,
     pub scan_duration_ms: i64,
-    /// Live rows set aside because an imported transcript covers their
-    /// session.
     pub duplicates_dropped: i64,
     pub live_records: i64,
     pub imported_records: i64,
 }
 
-/// One record as the aggregator sees it, whichever table it came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageInput {
     pub occurred_at: DateTime<Utc>,
@@ -140,14 +111,9 @@ pub struct UsageInput {
     pub session_id: Option<String>,
     pub tokens: TokenUsage,
     pub reported_cost_microusd: Option<i64>,
-    /// The row names its input but never recorded how much of it was cached.
-    /// Cached input costs a tenth of the full rate and is most of an agentic
-    /// request, so a full-rate price would overstate the row several times
-    /// over; such a row counts its tokens and stays unpriced.
     pub cache_split_unknown: bool,
 }
 
-/// The validated shape of a request: parsed zone, day range, and hour bounds.
 struct Window {
     zone: Tz,
     since_day: NaiveDate,
@@ -205,8 +171,6 @@ impl Window {
         instant.with_timezone(&self.zone).date_naive()
     }
 
-    /// A generous UTC envelope for the SQL prefilter; the exact test happens
-    /// in Rust after parsing each timestamp.
     fn coarse_bounds(&self) -> (DateTime<Utc>, DateTime<Utc>) {
         match self.hours {
             Some((since, until)) => (since, until),
@@ -233,8 +197,6 @@ struct MutableBucket {
     sessions: BTreeSet<String>,
 }
 
-/// A bucket mixes rows of one model whose provenance can differ. The weakest
-/// wins so the figure never overstates confidence.
 fn resolve_cost_source(bucket: &MutableBucket) -> CostSource {
     if bucket.unpriced_records == bucket.records {
         CostSource::Unpriced
@@ -245,7 +207,6 @@ fn resolve_cost_source(bucket: &MutableBucket) -> CostSource {
     }
 }
 
-/// Folds records into sorted buckets. Pure: callers own the queries.
 pub fn aggregate(
     request: &UsageSummaryRequest,
     pricing: &Pricing,
@@ -334,7 +295,6 @@ fn parse_instant(value: &str) -> Option<DateTime<Utc>> {
         })
 }
 
-/// A live ledger row with the provider session its Bridge session bound to.
 struct LiveRow {
     input: UsageInput,
     bridge_session_id: Option<String>,
@@ -376,9 +336,6 @@ fn live_rows(
             let cost_source: Option<String> = row.get(11)?;
             let provider_session_id: Option<String> = row.get(12)?;
             let source: String = row.get(13)?;
-            // Rows written before the session's harness was copied onto the
-            // ledger still name their provider in `source`; that is the
-            // harness, not an unknown.
             let harness = harness.or_else(|| source.strip_prefix("provider.").map(str::to_owned));
             Ok((created_at, harness, model, serving_model, session_id, tokens, cost, cost_source, provider_session_id))
         },
@@ -394,13 +351,9 @@ fn live_rows(
         let reported = (cost_source.as_deref() == Some(CostSource::ProviderReported.as_str()))
             .then_some(cost)
             .flatten();
-        // A context gauge with neither tokens nor a cost is not a request.
         if !has_tokens && reported.is_none() {
             continue;
         }
-        // Anthropic reports exclusive input, so a missing cache figure there is
-        // a zero; every other provider reports cache-inclusive input, and the
-        // adapter that wrote no cache figure at all did not know the split.
         let cache_split_unknown = !matches!(harness.as_deref(), Some("claude"))
             && tokens.uncached_input_tokens.is_some()
             && tokens.cache_read_tokens.is_none()
@@ -422,7 +375,6 @@ fn live_rows(
     Ok(live)
 }
 
-/// Imported observations with the native session they belong to.
 fn imported_rows(
     db: &Connection,
     bounds: (DateTime<Utc>, DateTime<Utc>),
@@ -460,8 +412,6 @@ fn imported_rows(
     for row in rows {
         let (occurred_at, agent, model, native_session_id, session_row_id, total_input, uncached, cache_read, cache_write, output, reasoning, formula, reported) = row?;
         let Some(occurred_at) = parse_instant(&occurred_at) else { continue };
-        // Only the cache-inclusive formula lets an exclusive figure be derived;
-        // anything else stays as the importer wrote it.
         let uncached = uncached.or_else(|| {
             (formula == ExactTotalFormula::InputIncludesCachePlusOutput.as_str())
                 .then(|| {
@@ -519,13 +469,10 @@ fn sources(db: &Connection) -> Result<Vec<UsageSummarySource>, BridgeError> {
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// The `usage/summary` body.
 pub fn summarize(db: &Connection, request: &UsageSummaryRequest) -> Result<UsageSummary, BridgeError> {
     summarize_excluding(db, request, None)
 }
 
-/// An account dashboard is an exclusive authority for its harness. Select it
-/// before aggregation so its local rows cannot inflate counts or totals.
 pub(crate) fn summarize_excluding(
     db: &Connection,
     request: &UsageSummaryRequest,
@@ -622,7 +569,6 @@ mod tests {
     #[test]
     fn day_buckets_follow_the_callers_time_zone() {
         let pricing = Pricing::bundled_only();
-        // 04:30Z on the 2nd is 23:30 on the 1st in New York (UTC-5 in January).
         let record = input("2026-01-02T04:30:00Z", "codex", "gpt-5", "s1", 10, None);
         let local = aggregate(&request("2026-01-01", "2026-01-01", Some("America/New_York")), &pricing, [record.clone()]).unwrap();
         assert_eq!(local.len(), 1);
@@ -689,7 +635,6 @@ mod tests {
         assert_eq!(unpriced[0].totals.reasoning_tokens, 10);
         assert_eq!(unpriced[0].sessions, Some(2));
 
-        // Only unpriced when nothing priced: one priced row lifts the bucket.
         let partly = aggregate(&window, &pricing, [
             input("2026-01-01T01:00:00Z", "codex", "gpt-5", "s1", 10, None),
             input("2026-01-01T02:00:00Z", "codex", "gpt-5", "s1", 10, Some(1)),

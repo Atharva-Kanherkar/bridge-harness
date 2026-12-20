@@ -212,7 +212,6 @@ describe("calendar", () => {
   });
 
   it("keeps the whole-window total equal to every visible cell when a bucket falls outside the window", () => {
-    // A zone-edge bucket: buildUsageReport keeps it, so the calendar must show it.
     const edge = { buckets: [bucket("2026-08-31", "claude", "opus", { uncachedInputTokens: 900 }, 0), bucket("2026-09-01", "claude", "opus", { uncachedInputTokens: 100 }, 0)], resolution: "day" as const };
     const days = ["2026-09-01", "2026-09-02"];
     const axis = calendarAxis(days, bucketKeys(edge), "day");

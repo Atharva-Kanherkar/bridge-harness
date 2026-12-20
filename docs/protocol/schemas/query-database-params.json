@@ -7,7 +7,6 @@
       "additionalProperties": false,
       "properties": {
         "dateBucket": {
-          "description": "Dates only: `day`, `week` or `month`.",
           "type": [
             "string",
             "null"
@@ -26,11 +25,9 @@
       "additionalProperties": false,
       "properties": {
         "direction": {
-          "description": "`asc` or `desc`.",
           "type": "string"
         },
         "property": {
-          "description": "A property id or a system property (`title`, `kind`, `state`, …).",
           "type": "string"
         }
       },
@@ -41,7 +38,6 @@
       "type": "object"
     }
   },
-  "description": "Filter, sort, group and page a database's rows. A `viewId` supplies each of `filter`, `sorts` and `groupBy` the call leaves out; `null` is the same as leaving a field out. An explicit `sorts: []` or `filter: {and: []}` replaces the view's. To run a view without its grouping, query without `viewId` and pass the view's filter and sorts.",
   "properties": {
     "cursor": {
       "default": null,
@@ -87,12 +83,10 @@
     },
     "notesOnly": {
       "default": false,
-      "description": "Rows as pages, without their cells: no page document is opened to answer, which is what the Notes list's tabs ask for.",
       "type": "boolean"
     },
     "query": {
       "default": null,
-      "description": "Words to look for, intersected with the filter.",
       "type": [
         "string",
         "null"
@@ -110,7 +104,6 @@
     },
     "today": {
       "default": null,
-      "description": "The caller's local day, `YYYY-MM-DD`, for relative date filters.",
       "type": [
         "string",
         "null"

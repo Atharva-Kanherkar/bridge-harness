@@ -1,5 +1,3 @@
-// The button standard's CI rule (docs/design/design-system.md), run the way CI
-// runs it: oxlint over source, not the rule's functions in isolation.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -17,7 +15,6 @@ const RULE = 'bridge/button-standard';
 const IMPORT = 'import { Button } from "@/components/ui/button";\n';
 const jsx = body => `${IMPORT}export const Screen = ({ busy, size, rest }) => <>${body}</>;\n`;
 
-/** name → [source, what the rule must say, or null when it must say nothing] */
 const APP_CASES = {
   plain: [jsx('<Button>New workflow</Button>'), null],
   looks: [jsx('<Button variant="outline" size="compact">A</Button><Button variant="ghost">B</Button><Button variant="destructive-ghost">C</Button>'), null],
@@ -45,7 +42,6 @@ const APP_CASES = {
   chattable: ['import { chatButtonVariants } from "@/components/ui/button-chat";\nexport const look = chatButtonVariants();\n', /class table/],
 };
 
-// A file chat also draws keeps chat's names; the rest still holds.
 const CHAT_CASES = {
   names: [jsx('<Button variant="quiet" size="xs" shape="round">A</Button>'), null],
   unnamed: [jsx('<Button size="icon-xs" />'), /needs a name/],
@@ -93,8 +89,6 @@ test('every feature file answers to the rule, and nothing is grandfathered', () 
   assert.deepEqual(JSON.parse(readFileSync(join(root, 'lint-baseline.json'), 'utf8')), {});
 });
 
-// Ratchet: the chat button exemption list may only shrink as files adopt
-// standard Button names. Lower this ceiling whenever you remove files.
 const MAX_CHAT_FILES = 85;
 
 test('the chat list names real files, once each, and never grows', () => {
@@ -107,8 +101,6 @@ test('the chat list names real files, once each, and never grows', () => {
   assert.deepEqual([...new Set(chatFiles)], chatFiles);
 });
 
-// Chat's names are for what chat draws. A screen with its own toolbar is an
-// app, so it may be on the list only when chat draws a part of the same file.
 const DRAWN_BY_BOTH = ['src/components/MissionControl.tsx'];
 
 test('no app screen joins the chat list', () => {

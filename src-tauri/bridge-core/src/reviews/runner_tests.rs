@@ -8,42 +8,24 @@ use rusqlite::params;
 use crate::reviews::steps::{post_marker, DraftFinding, Incremental, PassOutcome, PostedReview};
 use crate::reviews::PrHead;
 
-/// What a scripted post does.
 enum PostPlan {
-    /// Posts and answers with the review.
     Post,
-    /// Posts, then times out before answering: GitHub has it, Bridge does not.
     PostThenTimeOut,
     Fail(StepError),
 }
 
-/// Steps that follow a script and record every call. Reviews block while the
-/// gate is closed, stopping only when cancelled.
 #[derive(Default)]
 struct Script {
     prepare: Mutex<VecDeque<Result<Prepared, StepError>>>,
-    /// Prepare results for one job, by the head it was queued with
-    /// (`sha-<number>`). A tick runs the jobs it claims on threads of their
-    /// own, so two jobs reading the shared queue above take its entries in
-    /// whatever order their threads run; a test that gives each job its own
-    /// result puts it here.
     prepare_for: Mutex<HashMap<String, Result<Prepared, StepError>>>,
     review: Mutex<HashMap<String, VecDeque<Result<PassOutcome, StepError>>>>,
     post: Mutex<VecDeque<PostPlan>>,
     gate_closed: AtomicBool,
-    /// Reviews ignore cancellation while waiting at the gate, like a harness
-    /// that finishes its turn after Bridge stopped listening.
     stubborn: AtomicBool,
     panic_on_prepare: AtomicBool,
-    /// The review checkout budget is full.
     full: AtomicBool,
-    /// Prepare waits while this is set.
     prepare_gate_closed: AtomicBool,
-    /// `has_capacity` records a call, then waits (up to half a second) for
-    /// two reviews to start: a window for a second pass to reserve a slot
-    /// between the tick's check and its claim.
     slow_capacity: AtomicBool,
-    /// Review bodies on the simulated pull request.
     github: Mutex<Vec<String>>,
     calls: Mutex<Vec<String>>,
 }
@@ -250,7 +232,6 @@ fn wait_for(core: &Arc<BridgeCore>, id: &str, status: Status) {
     }
 }
 
-/// Tick until nothing is claimable or driven.
 fn drain(runner: &Runner) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -320,7 +301,6 @@ fn cancel_during_reviewing_stops_the_step_and_cleans_up_within_five_seconds() {
     let runner = Runner::with(core.clone(), fast(), Arc::new(Utc::now));
     let handles = runner.tick().unwrap();
     wait_for(&core, &id, Status::Reviewing);
-    // Cancel once the step is running, not between `reviewing` and its start.
     wait_for_reviews(&script, 1);
     let started = Instant::now();
     let cancelled = crate::reviews::cancel(&core, &id).unwrap();
@@ -415,9 +395,6 @@ fn draft_mode_stops_at_drafted_and_releases_the_lease() {
 fn a_re_review_summary_says_what_it_covers_or_why_it_reviewed_everything() {
     let (_scratch, core, script) = fixture();
     let head = "b".repeat(40);
-    // Each job gets its own result: the two run in parallel, so a shared
-    // queue gave the fallback to the first job whenever the second's thread
-    // reached prepare first.
     script.prepare_for.lock().unwrap().extend([
         ("sha-1".to_owned(), Ok(Prepared { head_sha: head.clone(), incremental: Incremental::Since("a".repeat(40)), ..Prepared::default() })),
         ("sha-2".to_owned(), Ok(Prepared { head_sha: head.clone(), incremental: Incremental::FellBack("c".repeat(40)), ..Prepared::default() })),
@@ -437,7 +414,6 @@ fn a_re_review_summary_says_what_it_covers_or_why_it_reviewed_everything() {
 #[test]
 fn only_findings_git_placed_earlier_are_marked_fixed() {
     let (_scratch, core, script) = fixture();
-    // An earlier review of the PR with two kept findings.
     let second = DraftFinding { path: "src/other.rs".into(), fingerprint: "fp-2".into(), ..outcome().findings[0].clone() };
     let two = PassOutcome { findings: vec![outcome().findings[0].clone(), second], ..outcome() };
     script.plan_review("claude", vec![Ok(two)]);
@@ -445,7 +421,6 @@ fn only_findings_git_placed_earlier_are_marked_fixed() {
     drain(&Runner::with(core.clone(), fast(), Arc::new(Utc::now)));
     let ids: Vec<String> = crate::reviews::get(&core, &earlier).unwrap().findings.into_iter().map(|finding| finding.id).collect();
     core.db.lock().unwrap().execute_batch("UPDATE review_findings SET decision='kept'; UPDATE review_jobs SET status='posted';").unwrap();
-    // The re-review's reviewer names both; git placed only the first earlier.
     let mut fixable = std::collections::HashSet::new();
     fixable.insert(ids[0].clone());
     script.prepare.lock().unwrap().push_back(Ok(Prepared { head_sha: "later-head".into(), fixable, ..Prepared::default() }));
@@ -503,7 +478,6 @@ fn a_failed_post_in_draft_mode_returns_to_the_draft() {
     let id = queue(&core, 4, &["claude"]);
     let runner = Runner::with(core.clone(), fast(), Arc::new(Utc::now));
     drain(&runner);
-    // What `reviews/post` will do: hand the draft to the runner to post.
     core.db.lock().unwrap().execute("UPDATE review_jobs SET status='posting' WHERE id=?1", params![id]).unwrap();
     script.post.lock().unwrap().push_back(PostPlan::Fail(StepError::Fatal("gh: HTTP 422 line must be part of the diff".into())));
     drain(&runner);
@@ -518,7 +492,6 @@ fn a_runner_that_stops_renewing_loses_the_job_within_sixty_seconds() {
     let (_scratch, core, script) = fixture();
     let id = queue(&core, 1, &["claude"]);
     let start = Utc::now();
-    // A runner claims the job and then dies: it never renews.
     store::claim_next(&core.db.lock().unwrap(), "dead-runner", start).unwrap().unwrap();
     let now = Arc::new(Mutex::new(start + chrono::Duration::seconds(44)));
     let clock_now = now.clone();
@@ -544,7 +517,6 @@ fn restart_interrupts_the_job_and_retry_completes() {
     let stranded = before.tick().unwrap();
     wait_for(&core, &id, Status::Reviewing);
 
-    // A new host boots against the same store while the old run is mid-review.
     let after = Runner::with(core.clone(), fast(), Arc::new(Utc::now));
     assert_eq!(after.recover().unwrap(), [id.clone()]);
     let interrupted = job(&core, &id);
@@ -628,7 +600,6 @@ fn a_panicking_step_fails_the_job_and_frees_its_slot() {
     drain(&runner);
     let failed = job(&core, &id);
     assert_eq!(failed.status, Status::Failed);
-    // The panic's own text goes to the log, not to the person.
     assert_eq!(failed.error.as_deref(), Some("The review stopped unexpectedly. Try again."));
     assert_eq!(runner.active(), 0);
     assert!(!script.calls(&format!("cleanup:{id}")).is_empty());
@@ -702,12 +673,10 @@ fn a_superseded_driver_cannot_store_its_pass_or_clean_up_the_replacement() {
     let id = queue(&core, 1, &["claude"]);
     let start = Utc::now();
 
-    // The first driver claims the job and stalls in its review past the lease.
     let first = Runner::with(core.clone(), fast(), Arc::new(Utc::now));
     let stalled = first.tick().unwrap();
     wait_for(&core, &id, Status::Reviewing);
 
-    // Another runner, 50 s later by its clock, reclaims and claims the job.
     let later = start + chrono::Duration::seconds(store::LEASE_SECONDS + 5);
     let second = Runner::with(core.clone(), fast(), Arc::new(move || later));
     let replacement = second.tick().unwrap();
@@ -718,7 +687,6 @@ fn a_superseded_driver_cannot_store_its_pass_or_clean_up_the_replacement() {
         std::thread::sleep(Duration::from_millis(5));
     }
 
-    // Both reviews finish. Only the replacement's may count.
     script.open_gate();
     for handle in stalled.into_iter().chain(replacement) {
         handle.join().unwrap();
@@ -744,7 +712,6 @@ fn a_retry_finds_the_review_its_interrupted_original_posted() {
     let (_scratch, core, script) = fixture();
     settings(&core, |settings| settings.post_mode = wire::ReviewPostMode::Auto);
     let id = queue(&core, 1, &["claude"]);
-    // GitHub accepted the post, then Bridge stopped before recording it.
     let original = {
         let db = core.db.lock().unwrap();
         db.execute("UPDATE review_jobs SET status='posting', lease_owner='gone/1', lease_expires_at='2999-01-01T00:00:00.000Z' WHERE id=?1", params![id]).unwrap();
@@ -806,8 +773,6 @@ fn a_moved_head_already_under_review_supersedes_the_job() {
         let head = PrHead { repo_host: "github.com".into(), repo_owner: "octo".into(), repo_name: "repo".into(), head_sha: "sha-2".into(), base_sha: None };
         crate::reviews::start_with(&core, &params, head).unwrap().id
     };
-    // The older job prepares and finds the PR at the head the newer one reviews.
-    // Keyed to the older job, so the newer one cannot take it first.
     script.prepare_for.lock().unwrap().insert("sha-1".into(), Ok(Prepared { head_sha: "sha-2".into(), ..Prepared::default() }));
     drain(&Runner::with(core.clone(), fast(), Arc::new(Utc::now)));
     let retired = job(&core, &stale);
@@ -839,7 +804,6 @@ fn posting_jobs_are_claimed_even_when_the_budget_is_full() {
     settings(&core, |settings| settings.post_mode = wire::ReviewPostMode::Auto);
     let id = queue(&core, 1, &["claude"]);
     let waiting = queue(&core, 2, &["claude"]);
-    // A post nobody holds, as `reviews/post` or a reclaim leaves it.
     core.db.lock().unwrap().execute("UPDATE review_jobs SET status='posting' WHERE id=?1", params![id]).unwrap();
     script.full.store(true, Ordering::SeqCst);
     drain(&Runner::with(core.clone(), fast(), Arc::new(Utc::now)));
@@ -858,7 +822,6 @@ fn second_opinion_on(core: &Arc<BridgeCore>) {
     settings(core, |settings| settings.second_opinion = true);
 }
 
-/// Wait until `count` reviews have started.
 fn wait_for_reviews(script: &Script, count: usize) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while script.calls("review:").len() < count {
@@ -1027,7 +990,6 @@ fn a_lost_claim_merges_nothing() {
     let (_scratch, core, script) = fixture();
     second_opinion_on(&core);
     script.close_gate();
-    // The harnesses finish their turns after Bridge stopped listening.
     script.stubborn.store(true, Ordering::SeqCst);
     let id = queue(&core, 1, &["claude", "codex"]);
     let runner = Runner::with(core.clone(), fast(), Arc::new(Utc::now));
@@ -1056,8 +1018,6 @@ fn a_second_pass_and_a_queued_job_never_exceed_the_limit() {
     assert_eq!(handles.len(), 1);
     let single = queue(&core, 2, &["claude"]);
 
-    // The next tick stops inside its capacity check; meanwhile the pair's
-    // driver leaves prepare and asks for a second slot.
     script.slow_capacity.store(true, Ordering::SeqCst);
     let ticking = {
         let runner = runner.clone();
@@ -1100,7 +1060,6 @@ fn a_drafted_job_hands_off_to_the_branch_chat_when_asked() {
     core.db.lock().unwrap().execute("UPDATE review_jobs SET pr_branch='main', pr_title='Add it' WHERE id=?1", params![id]).unwrap();
     drain(&Runner::with(core.clone(), fast(), Arc::new(Utc::now)));
     assert_eq!(job(&core, &id).status, Status::Drafted);
-    // The handoff runs on its own thread.
     let deadline = Instant::now() + Duration::from_secs(5);
     while script.calls("hand_off:").is_empty() {
         assert!(Instant::now() < deadline, "the drafted review never went to the chat");

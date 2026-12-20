@@ -11,7 +11,6 @@ import { saveFile } from "../download";
 import { ConfirmDialog, Notice } from "../ui";
 import { daysOf, formatCount, rangeOf } from "../usage";
 
-/** The longest range one export covers, as the API allows. */
 export const EXPORT_MAX_DAYS = 400;
 
 const DATA_OPTIONS: { value: TelemetryExportQuery["data"]; label: string }[] = [
@@ -19,10 +18,8 @@ const DATA_OPTIONS: { value: TelemetryExportQuery["data"]; label: string }[] = [
   { value: "rollups", label: "Daily totals (CSV)" },
 ];
 
-/** The browser's save dialog that writes a file as it arrives (Chromium); absent elsewhere. */
 type SaveFilePicker = (options: { suggestedName: string }) => Promise<{ name: string; createWritable(): Promise<WritableStream<Uint8Array>> }>;
 
-/** Words for an export the API refused as too large, or null for any other failure. */
 export function exportTooLarge(failure: unknown): string | null {
   if (!(failure instanceof ApiError) || failure.status !== 400) return null;
   const found = /more than (\d+) (events|rows)/.exec(failure.detail ?? "");
@@ -30,7 +27,6 @@ export function exportTooLarge(failure: unknown): string | null {
   return `This range holds more than ${formatCount(Number(found[1]))} ${found[2]}. Choose fewer days${found[2] === "events" ? " or turn off text" : ""}.`;
 }
 
-/** Why the range cannot be exported, or null when it can. */
 export function exportRangeProblem(from: string, to: string): string | null {
   if (!from || !to) return "Choose both days.";
   if (from > to) return "The first day comes after the last.";
@@ -38,7 +34,6 @@ export function exportRangeProblem(from: string, to: string): string | null {
   return null;
 }
 
-/** The org owner's export and erase of recorded agent work (#1436). */
 export function TelemetryData({ api, org }: { api: Api; org: OrgView }) {
   const initial = rangeOf(30, Date.now());
   const [data, setData] = useState<TelemetryExportQuery["data"]>("events");
@@ -63,7 +58,6 @@ export function TelemetryData({ api, org }: { api: Api; org: OrgView }) {
     setNotice(null);
     try {
       if (picker) {
-        // Written to disk as it arrives, so a large export never sits in memory.
         let file: Awaited<ReturnType<SaveFilePicker>>;
         try {
           file = await picker.call(window, { suggestedName: telemetryExportName(query) });

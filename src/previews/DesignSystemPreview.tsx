@@ -65,7 +65,6 @@ export function DesignSystemPreview() {
   const [query, search] = useState("");
   const [theme, setTheme] = useState(() => resolveTheme(readThemePreference()));
   const scroll = useRef<HTMLDivElement>(null);
-  // Preview locally. Changing the gallery shouldn't change another Bridge window.
   useLayoutEffect(() => { applyTheme(theme); }, [theme]);
   useLayoutEffect(() => { if (scroll.current) scroll.current.scrollTop = 0; }, [layer, query]);
 

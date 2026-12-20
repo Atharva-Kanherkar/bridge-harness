@@ -8,9 +8,6 @@ import { NoteEditor, HAND_OVER_MS, type NoteEditorHandle, type NoteEditorProps }
 import { imageWidthOf } from "./views";
 import { BLOCK_CHOICES } from "./slash";
 
-// No core assets in jsdom: images draw from a fake url, which still exercises
-// the caption and the resize handles.
-// Excalidraw itself needs a real canvas; the block around it is what is tested here.
 vi.mock("./drawingCanvas", () => ({
   DrawingPreview: ({ scene }: { scene: { elements: unknown[] } }) => <p data-preview="">{scene.elements.length} elements</p>,
   DrawingEditor: ({ body, onSave, onClose }: { body: string; onSave: (body: string) => void; onClose: () => void }) => <div data-drawing-editor="">
@@ -60,13 +57,11 @@ async function mount(text: string, overrides: Partial<NoteEditorProps> = {}) {
 const editor = () => (host.querySelector(".note-editor") as HTMLElement & { editor: Editor }).editor;
 const commit = async () => { await act(async () => { handle.current!.commit(); }); };
 const key = async (name: string) => { await act(async () => { editor().view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true })); }); await settle(); };
-/** Type on a new line at the end, where `/` opens the block menu. */
 const typeOnNewLine = async (text: string) => {
   await act(async () => { editor().chain().focus("end").insertContent({ type: "paragraph" }).run(); });
   await act(async () => { editor().commands.insertContent(text); });
   await settle();
 };
-/** Append text to the paragraph that holds `needle`. */
 const typeAfter = async (needle: string, text: string) => {
   let at = -1;
   editor().state.doc.descendants((node, pos) => { if (at < 0 && node.isText && node.text!.includes(needle)) at = pos + node.text!.indexOf(needle) + needle.length; });
@@ -176,11 +171,9 @@ describe("NoteEditor", () => {
     expect(open).toHaveBeenCalledWith("0190-db");
     await commit();
     expect(onChange).not.toHaveBeenCalled();
-    // Typing elsewhere keeps the block exactly as written.
     await typeAfter("Heading two", "!");
     await commit();
     expect(onChange.mock.calls[0][0]).toBe(EVERY_BLOCK.replace("## Heading two", "## Heading two!"));
-    // Written fresh, the block takes the same form.
     expect(editor().getMarkdown()).toContain("<database url=\"bridge://p/0190-db\" view=\"v-board\">Reading &lt;list&gt;</database>");
   });
 
@@ -420,8 +413,6 @@ describe("NoteEditor", () => {
     expect((figure.querySelector("img") as HTMLElement).style.width).toBe("420px");
     expect([...host.querySelectorAll("figcaption[aria-label='Caption']")].filter(node => node.getAttribute("data-empty") === null).length).toBe(1);
 
-    // The caption is edited like text: retype it, leave, and only that image
-    // block's Markdown changes.
     await act(async () => {
       caption.textContent = "Old plan, revised";
       caption.dispatchEvent(new Event("input", { bubbles: true }));
@@ -431,7 +422,6 @@ describe("NoteEditor", () => {
     await commit();
     expect(onChange.mock.calls[0][0]).toBe("Before\n\n![Old plan, revised](assets/0123456789abcdef.png \"420\")\n\n![](assets/89abcdef01234567.png)\n");
 
-    // A bracket would end `![…]`, so a typed one is left out.
     await act(async () => {
       caption.textContent = "step 2] [final";
       caption.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
@@ -449,7 +439,6 @@ describe("NoteEditor", () => {
     expect(plain.querySelector("figcaption")!.className).toContain("data-[empty]:hidden");
     await act(async () => { editor().commands.setNodeSelection(editor().state.doc.child(0).nodeSize); });
     expect(plain.querySelector("figcaption")!.className).not.toContain("data-[empty]:hidden");
-    // A worded title is the image's own: shown, never overwritten by a drag.
     expect(titled.querySelector("img")!.getAttribute("title")).toBe("Figure 1");
     expect(titled.querySelector("button[aria-label^='Resize']")).toBeNull();
   });
@@ -481,14 +470,12 @@ describe("NoteEditor", () => {
   it("resizes an image from its handles, clamping to at least 120px", async () => {
     const { onChange } = await mount("Intro\n\n![Plan](assets/0123456789abcdef.png)\n");
     const handle = host.querySelector<HTMLButtonElement>("button[aria-label='Resize from the right edge']")!;
-    // jsdom has no PointerEvent; MouseEvent with clientX does for our use.
     const pointer = (type: string, target: EventTarget, x: number) => target.dispatchEvent(new MouseEvent(type, { clientX: x, bubbles: true, cancelable: true }));
     await act(async () => { pointer("pointerdown", handle, 500); });
     await act(async () => { pointer("pointermove", window, 700); });
     await act(async () => { pointer("pointerup", window, 700); });
     await settle();
     await commit();
-    // jsdom offers no layout, so the drag clamps to the smallest width (120px).
     expect(onChange.mock.calls[0][0]).toBe("Intro\n\n![Plan](assets/0123456789abcdef.png \"120\")\n");
   });
 });
@@ -497,14 +484,10 @@ describe("rich fences", () => {
   const MATH = "Before\n\n```math\nx^2 + y^2\n```\n\nAfter\n";
   const figure = () => host.querySelector("[data-rich-fence]");
   const source = () => host.querySelector<HTMLPreElement>(".note-editor pre")!;
-  // jsdom focuses only an element with a tabindex, never a bare
-  // contenteditable, and runs no frame for tiptap's deferred focus; a browser
-  // needs neither.
   const focusable = async () => {
     editor().view.dom.setAttribute("tabindex", "-1");
     await act(async () => { editor().view.dom.focus(); });
   };
-  /** Put the cursor inside the first code block, with the editor focused. */
   const enterFence = async () => {
     let at = -1;
     editor().state.doc.descendants((node, pos) => { if (at < 0 && node.type.name === "codeBlock") at = pos; });
@@ -614,12 +597,9 @@ describe("rich fences", () => {
       const { onChange } = await mount("first\n");
       await act(async () => { editor().chain().focus("end").insertContent({ type: "paragraph" }).run(); });
       await act(async () => { BLOCK_CHOICES.find(choice => choice.id === "drawing")!.run(editor(), {} as never); });
-      // Let the editor's deferred focus land: the cursor it brings must not be
-      // inside the new fence, or the drawing hides behind its JSON.
       await settle(50);
       await commit();
       expect(onChange).toHaveBeenLastCalledWith('first\n\n```excalidraw\n{"type":"excalidraw","version":2,"source":"bridge","elements":[],"appState":{"viewBackgroundColor":"#ffffff"},"files":{}}\n```\n');
-      // the command's focus lands a frame later; the drawing must survive it.
       await act(async () => { await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0))); });
       expect(editor().isFocused).toBe(true);
       expect(drawingBlock()?.textContent).toContain("Empty drawing. Click to draw.");
@@ -655,7 +635,6 @@ describe("rich fences", () => {
     expect(caret?.textContent).toBe("Ben");
     expect(caret?.style.getPropertyValue("--peer")).toBe("#e11d48");
     expect(host.querySelector(".note-remote-selection")?.textContent).toBe("beta");
-    // A color that is not a hex color is not written into the page.
     await rerender({ peers: [{ personId: "per_ben", displayName: "Ben", color: "red; background: url(x)", anchorUtf16: 0, headUtf16: 0 }] });
     expect(host.querySelector<HTMLElement>(".note-remote-caret")?.style.getPropertyValue("--peer")).toBe("var(--color-ring)");
     await rerender({ peers: [] });
@@ -686,7 +665,6 @@ describe("rich fences", () => {
     expect(mark?.classList.contains("is-active")).toBe(true);
     await act(async () => { editor().view.someProp("handleClick", click => click(editor().view, 1 + "alpha b".length, new MouseEvent("click"))); });
     expect(onOpenThread).toHaveBeenCalledWith("cmt_1");
-    // Someone else typed before it: the core's new offsets land on the same word.
     await rerender({ text: "so alpha **beta** gamma\n", highlights: [{ threadId: "cmt_1", startUtf16: 9, endUtf16: 17 }], activeThread: null });
     expect(host.querySelector(".note-comment-anchor")?.textContent).toBe("beta");
     expect(host.querySelector(".note-comment-anchor.is-active")).toBeNull();
@@ -703,7 +681,6 @@ describe("rich fences", () => {
     expect(button).toBeTruthy();
     await act(async () => { button!.click(); });
     expect(onComment).toHaveBeenCalledWith({ exact: "beta", prefix: "alpha ", suffix: " gamma\n", startUtf16: 6, endUtf16: 10, versionHash: null, headingSlug: null });
-    // A page that takes no comments offers no button.
     await mount("alpha beta gamma\n");
     await act(async () => { editor().commands.focus(); editor().commands.setTextSelection({ from: 7, to: 11 }); });
     await settle(300);

@@ -1,15 +1,3 @@
-//! The Work board: connected integration activity from the past 24 hours.
-//!
-//! [`board`] is the whole read path behind `work/get_work_board`, and it is
-//! **store-only** by construction: it takes a `&Connection`, not a
-//! `&Arc<BridgeCore>`, so it cannot reach an adapter map, a connector, or a
-//! process spawner even by accident. The briefing runner reads integrations and
-//! stores source activity dates separately from observation dates. Legacy local
-//! fact projections remain available internally, but are never part of the board.
-//!
-//! The DTOs are `bridge_protocol::messages`' Work types used directly. A second
-//! copy in this crate would only create something to drift.
-
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension};
 
@@ -21,30 +9,18 @@ use crate::{
     BridgeError, WORKER_APPROVAL_TIMEOUT_SECONDS,
 };
 
-/// The defaults a board reports when Work has never been configured. Chosen to
-/// match the epic's stated operational bounds: a 10-minute run deadline inside
-/// a 15-minute lease, and a cooldown that cannot be shorter than the lease.
 pub const DEFAULT_MAX_WALL_SECONDS: i64 = 600;
 pub const DEFAULT_MAX_TURNS: i64 = 12;
 pub const DEFAULT_MAX_TOOL_CALLS: i64 = 24;
 pub const DEFAULT_COOLDOWN_MINUTES: i64 = 15;
 
-/// The `work_fact_cache` kind holding base-branch divergence, keyed by
-/// workspace id. Divergence needs a git subprocess to measure, which a
-/// store-only read path cannot do, so it is observed elsewhere and read here.
 pub const FACT_CACHE_BASE_DIVERGENCE: &str = "workspace_behind_base";
 
-/// How long an observation counts as current. Past this the numbers still
-/// describe something real, but they describe the past, and the board says so
-/// rather than quietly presenting them as now.
 pub const WORK_FACT_STALE_AFTER_SECONDS: i64 = 900;
 
-/// Where Work's configuration lives in `configuration_entries`.
 const SETTINGS_KIND: &str = "work";
 const SETTINGS_ID: &str = "settings";
 
-/// Work's configuration before anyone has configured it: facts only, no model,
-/// no connector, no cadence.
 pub fn default_settings() -> wire::WorkSettings {
     wire::WorkSettings {
         briefing: None,
@@ -62,12 +38,7 @@ pub fn default_settings() -> wire::WorkSettings {
     }
 }
 
-/// Read Work's settings. `Ok(None)` means never configured; `Err` means a row
-/// exists that this contract cannot read, which the caller degrades rather than
-/// failing the whole board over.
 fn stored_settings(db: &Connection) -> Result<Option<wire::WorkSettings>, BridgeError> {
-    // `optional()`, not `ok()`: an absent row means "never configured", while a
-    // database error means the read failed and must not read as the same thing.
     let payload: Option<String> = db
         .query_row(
             "SELECT payload FROM configuration_entries WHERE kind=?1 AND id=?2",
@@ -83,10 +54,6 @@ fn stored_settings(db: &Connection) -> Result<Option<wire::WorkSettings>, Bridge
         .map_err(|error| BridgeError::Invalid(format!("stored Work settings are invalid: {error}")))
 }
 
-/// The settings with their provenance: `configured: false` is a fresh install
-/// reading defaults, `configured: true` with `briefing: None` is a user who
-/// switched briefing off. The write path below is what keeps those two states
-/// distinguishable.
 pub fn read_settings(db: &Connection) -> Result<wire::WorkSettingsSnapshot, BridgeError> {
     Ok(match stored_settings(db)? {
         Some(settings) => wire::WorkSettingsSnapshot { configured: true, settings },
@@ -94,8 +61,6 @@ pub fn read_settings(db: &Connection) -> Result<wire::WorkSettingsSnapshot, Brid
     })
 }
 
-/// The bounds the write path enforces. Constants rather than literals in the
-/// checks, so the refusal messages and the rules cannot drift apart.
 pub const MIN_REFRESH_INTERVAL_MINUTES: i64 = 15;
 pub const MAX_REFRESH_INTERVAL_MINUTES: i64 = 1440;
 pub const MAX_COOLDOWN_MINUTES: i64 = 1440;
@@ -104,20 +69,10 @@ pub const MAX_WALL_SECONDS: i64 = 3600;
 pub const MAX_TURNS_CEILING: i64 = 64;
 pub const MAX_TOOL_CALLS_CEILING: i64 = 256;
 
-/// Validate a settings payload. This is the authority — the frontend may
-/// pre-empt an obvious mistake, but a payload that bypasses it is refused here
-/// with the same rules.
 pub fn validate_settings(settings: &wire::WorkSettings) -> Result<(), String> {
     validate_settings_keeping(settings, None)
 }
 
-/// Validate against what is already stored. `stored_briefing` is the profile
-/// the database currently holds: submitting it back unchanged is not making a
-/// choice, so it is exempt from the conformance gate. Without the exemption, a
-/// harness that loses certification after being stored would freeze the whole
-/// settings row — cadence, focus, even turning briefing off would be refused
-/// over a profile the user is not changing. The run-time `resolve_briefing`
-/// still refuses to *run* the uncertified profile, so nothing unsafe executes.
 pub fn validate_settings_keeping(
     settings: &wire::WorkSettings,
     stored_briefing: Option<&wire::WorkBriefingProfile>,
@@ -128,8 +83,6 @@ pub fn validate_settings_keeping(
         ));
     }
     if let Some(interval) = settings.refresh_interval_minutes {
-        // The same floor the learning schedule enforces: a background model run
-        // per minute is a subscription drain, not a cadence.
         if !(MIN_REFRESH_INTERVAL_MINUTES..=MAX_REFRESH_INTERVAL_MINUTES).contains(&interval) {
             return Err(format!(
                 "refreshIntervalMinutes must be between {MIN_REFRESH_INTERVAL_MINUTES} and {MAX_REFRESH_INTERVAL_MINUTES}"
@@ -167,11 +120,6 @@ pub fn validate_settings_keeping(
         if briefing.model.trim().is_empty() {
             return Err("the briefing model cannot be blank".into());
         }
-        // The conformance gate is the authority on which harnesses may brief.
-        // Refusing here keeps an unsupported harness out of storage entirely,
-        // rather than storing it and skipping every run it would have caused.
-        // The one exemption is the profile already stored, unchanged — see
-        // `validate_settings_keeping`.
         if stored_briefing != Some(briefing) {
             crate::briefing_policy::adapter_may_brief(briefing.harness.as_str())
                 .map_err(|unsupported| unsupported.reason())?;
@@ -180,7 +128,6 @@ pub fn validate_settings_keeping(
     Ok(())
 }
 
-/// Persist Work's settings. The only production writer.
 pub fn write_settings(
     db: &Connection,
     settings: &wire::WorkSettings,
@@ -203,18 +150,8 @@ pub fn write_settings(
     })
 }
 
-// ---------------------------------------------------------------------------
-// Fact projection
-// ---------------------------------------------------------------------------
-
-/// How deep to walk a delegation chain looking for the session a human is
-/// actually being asked something on. `MAX_DEPTH` for delegation is 3, so this
-/// is generous; it exists to bound the recursion, not to express a policy.
 const MAX_ANCESTOR_WALK: i64 = 16;
 
-/// A projected fact plus the instant its timestamp parsed to. The instant is a
-/// sort key only — the fact carries the text so a board never invents precision
-/// a stored timestamp did not have.
 struct Projected {
     fact: wire::WorkFact,
     at: DateTime<Utc>,
@@ -227,17 +164,10 @@ fn instant(raw: &str) -> Option<DateTime<Utc>> {
 }
 
 fn projected(fact: wire::WorkFact) -> Projected {
-    // An unparseable timestamp sorts last within its severity rather than
-    // first: it is unknown, and unknown is not "oldest".
     let at = instant(&fact.actionable_at).unwrap_or(DateTime::<Utc>::MAX_UTC);
     Projected { fact, at }
 }
 
-/// Sort into the board's documented order and drop repeats.
-///
-/// Severity, then oldest actionable first, then key. The key tie-break is what
-/// makes the order total: two facts can never compare equal, so the board does
-/// not depend on the order SQLite happened to return rows in.
 fn finalize(mut projections: Vec<Projected>) -> Vec<wire::WorkFact> {
     projections.sort_by(|left, right| {
         left.fact
@@ -254,11 +184,6 @@ fn finalize(mut projections: Vec<Projected>) -> Vec<wire::WorkFact> {
         .collect()
 }
 
-/// Failed completion checks on attempts nobody has resolved.
-///
-/// An attempt that is verified, waived, or superseded is settled; its old failed
-/// check rows are history, not work. A required check blocks — the completion
-/// gate will not pass without it — while an optional one only warrants a look.
 fn failed_completion_checks(db: &Connection) -> Result<Vec<Projected>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT c.attempt_id,c.check_id,c.required,c.detail,
@@ -297,7 +222,6 @@ fn failed_completion_checks(db: &Connection) -> Result<Vec<Projected>, BridgeErr
             },
             actionable_at: at.clone(),
             observed_at: at,
-            // The row *is* the observation; there is nothing cached about it.
             freshness: wire::WorkFactFreshness::Live,
             action: wire::WorkFactAction::ReviewCompletionCheck {
                 session_id,
@@ -309,12 +233,6 @@ fn failed_completion_checks(db: &Connection) -> Result<Vec<Projected>, BridgeErr
     Ok(facts)
 }
 
-/// Queued workers parked because someone upstream is waiting on a human.
-///
-/// The action points at the session the approval is actually on, found by
-/// walking `parent_session_id` up to the nearest `waiting` ancestor. Pointing it
-/// at the queue row would be useless: a queue row is not something a person
-/// answers.
 fn blocked_queue_items(db: &Connection) -> Result<Vec<Projected>, BridgeError> {
     let mut chain = db.prepare(
         "WITH RECURSIVE chain(queue_id,session_id,depth) AS (
@@ -335,7 +253,6 @@ fn blocked_queue_items(db: &Connection) -> Result<Vec<Projected>, BridgeError> {
     })?;
     for row in rows {
         let (queue_id, session_id) = row?;
-        // Ordered by depth, so the first row for a queue item is the nearest.
         waiting.entry(queue_id).or_insert(session_id);
     }
 
@@ -358,8 +275,6 @@ fn blocked_queue_items(db: &Connection) -> Result<Vec<Projected>, BridgeError> {
     let mut facts = Vec::new();
     for row in rows {
         let (queue_id, workspace_id, parent_session_id, at, label) = row?;
-        // No `waiting` ancestor recorded means the queue and the session tree
-        // disagree. Send the human to the parent rather than nowhere.
         let session_id = waiting
             .get(&queue_id)
             .cloned()
@@ -367,7 +282,6 @@ fn blocked_queue_items(db: &Connection) -> Result<Vec<Projected>, BridgeError> {
         facts.push(projected(wire::WorkFact {
             kind: wire::WorkFactKind::BlockedWorkerQueueItem,
             dedupe_key: format!("worker-queue:{queue_id}"),
-            // Queued work is stopped, and only a person restarts it.
             severity: wire::WorkFactSeverity::Blocking,
             title: format!("A queued worker for {label} is waiting on you"),
             detail: Some(
@@ -389,15 +303,6 @@ fn blocked_queue_items(db: &Connection) -> Result<Vec<Projected>, BridgeError> {
     Ok(facts)
 }
 
-/// Approval requests nobody has answered.
-///
-/// Two resolution shapes reach the store: adapter approvals carry
-/// `requestEventId` (nested under the event envelope's `data`, or top-level),
-/// and policy approvals carry `approvalId`. An entry is unresolved when neither
-/// match exists.
-///
-/// Provider approvals require a live session. Prompt proposals change future
-/// role defaults and remain reviewable after the originating adapter stops.
 fn actionable_approvals(db: &Connection, now: DateTime<Utc>) -> Result<Vec<Projected>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT e.session_id,e.sequence,e.created_at,
@@ -433,8 +338,6 @@ fn actionable_approvals(db: &Connection, now: DateTime<Utc>) -> Result<Vec<Proje
     let mut facts = Vec::new();
     for row in rows {
         let (session_id, sequence, at, title) = row?;
-        // Past the approval deadline the thing it was holding has already been
-        // given up on, so it is not merely waiting — it is overdue.
         let expired = instant(&at).is_some_and(|requested| {
             now.signed_duration_since(requested).num_seconds() >= WORKER_APPROVAL_TIMEOUT_SECONDS
         });
@@ -468,14 +371,6 @@ fn actionable_approvals(db: &Connection, now: DateTime<Utc>) -> Result<Vec<Proje
     Ok(facts)
 }
 
-/// Workspaces that have drifted behind their base branch, read from
-/// `work_fact_cache`.
-///
-/// This never calls git. A row's `observed_at` is the whole truth about how
-/// current it is: inside the staleness window it is `live`, outside it is
-/// `stale`, and a failed observation is `unknown`. A workspace with **no** row
-/// projects nothing at all — Bridge has not looked, and rendering "up to date"
-/// for something never measured is the failure this cache exists to prevent.
 fn workspaces_behind_base(db: &Connection, now: DateTime<Utc>) -> Result<Vec<Projected>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT c.cache_key,c.status,c.payload,c.detail,c.observed_at,w.title,
@@ -502,8 +397,6 @@ fn workspaces_behind_base(db: &Connection, now: DateTime<Utc>) -> Result<Vec<Pro
     let mut facts = Vec::new();
     for row in rows {
         let (workspace_id, status, payload, detail, observed_at, title, session_id) = row?;
-        // The only local action on divergence resolves a session's repository, so
-        // a workspace with no session has nothing to offer and is not surfaced.
         let Some(session_id) = session_id else { continue };
 
         let measured = (status == "ok")
@@ -513,15 +406,11 @@ fn workspaces_behind_base(db: &Connection, now: DateTime<Utc>) -> Result<Vec<Pro
                 serde_json::from_str::<crate::git::BaseBranchDivergence>(payload).ok()
             });
         let (freshness, summary) = match measured {
-            // Written as `ok` by a binary from before an unavailable comparison
-            // was recorded as a failure. It means the same thing: no comparison
-            // was obtained, so nothing is claimed.
             Some(divergence) if divergence.unavailable_reason.is_some() => {
                 (wire::WorkFactFreshness::Unknown, divergence.summary())
             }
             Some(divergence) => {
                 if !divergence.should_warn() {
-                    // Close enough to its base to be nobody's problem.
                     continue;
                 }
                 let stale = instant(&observed_at).is_none_or(|seen| {
@@ -536,9 +425,6 @@ fn workspaces_behind_base(db: &Connection, now: DateTime<Utc>) -> Result<Vec<Pro
                     divergence.summary(),
                 )
             }
-            // Either the observation failed, or it succeeded and stored something
-            // this binary cannot read. Both mean the same thing to a reader:
-            // nothing is known, so nothing is claimed.
             None => (
                 wire::WorkFactFreshness::Unknown,
                 detail.unwrap_or_else(|| "the last measurement did not complete".to_owned()),
@@ -563,9 +449,6 @@ fn workspaces_behind_base(db: &Connection, now: DateTime<Utc>) -> Result<Vec<Pro
             actionable_at: observed_at.clone(),
             observed_at,
             freshness,
-            // A stale or unreadable observation is not something to act on. Offer
-            // to measure again; do not offer to fast-forward onto a number
-            // nobody has checked recently.
             action: match freshness {
                 wire::WorkFactFreshness::Live => wire::WorkFactAction::RefreshWorkspaceBase {
                     session_id,
@@ -581,7 +464,6 @@ fn workspaces_behind_base(db: &Connection, now: DateTime<Utc>) -> Result<Vec<Pro
     Ok(facts)
 }
 
-/// Every fact, ordered and deduplicated. Store-only.
 pub fn facts(db: &Connection, now: DateTime<Utc>) -> Result<Vec<wire::WorkFact>, BridgeError> {
     let mut projections = failed_completion_checks(db)?;
     projections.extend(blocked_queue_items(db)?);
@@ -590,7 +472,6 @@ pub fn facts(db: &Connection, now: DateTime<Utc>) -> Result<Vec<wire::WorkFact>,
     Ok(finalize(projections))
 }
 
-/// The board. Deterministic, offline, and useful with no model configured.
 fn wire_task_state(state: TaskState) -> wire::WorkTaskState {
     match state {
         TaskState::Active => wire::WorkTaskState::Active,
@@ -609,8 +490,6 @@ fn checked_evidence_target(stored: Option<&str>, source_kind: &str) -> Option<wi
     }
 }
 
-/// Project durable tasks without touching connectors or providers. Expired snoozes are
-/// reactivated before visibility is decided, so a read reveals them immediately.
 fn suggested_tasks(db: &Connection, now: DateTime<Utc>) -> Result<Vec<wire::WorkTask>, BridgeError> {
     let now_text = now.to_rfc3339();
     db.execute(
@@ -670,9 +549,6 @@ pub fn board(db: &Connection) -> Result<wire::WorkBoard, BridgeError> {
     let (settings, settings_error) = match stored_settings(db) {
         Ok(Some(settings)) => (settings, None),
         Ok(None) => (default_settings(), None),
-        // A configuration row we cannot read is worth saying out loud, but it
-        // is not worth withholding every fact over: the facts do not depend on
-        // it. Fall back to defaults and let `suggestions` carry the reason.
         Err(_) => (
             default_settings(),
             Some("stored Work settings could not be read; using defaults".to_owned()),
@@ -769,7 +645,6 @@ mod tests {
         assert!(read.configured);
         assert_eq!(read.settings, settings);
 
-        // A second write updates the same row rather than erroring on the key.
         settings.refresh_interval_minutes = Some(30);
         write_settings(&db, &settings).unwrap();
         assert_eq!(read_settings(&db).unwrap().settings.refresh_interval_minutes, Some(30));
@@ -837,8 +712,6 @@ mod tests {
 
     #[test]
     fn an_uncertified_harness_is_refused_at_write_time_with_the_gates_reason() {
-        // The frontend offers only certified harnesses, but the frontend is not
-        // the authority: a payload naming codex directly is refused here.
         let db = memory_db();
         let mut settings = default_settings();
         settings.briefing = Some(wire::WorkBriefingProfile {
@@ -857,9 +730,6 @@ mod tests {
 
     #[test]
     fn a_stored_profile_that_lost_certification_does_not_freeze_the_settings_row() {
-        // A profile can be certified when stored and uncertified later. Keeping
-        // it unchanged is not making a choice, so cadence edits and turning the
-        // briefing off must still write — only naming it anew is gated.
         let db = memory_db();
         let uncertified = wire::WorkBriefingProfile {
             harness: wire::HarnessId::parse("codex").unwrap(),
@@ -868,8 +738,6 @@ mod tests {
         };
         let mut stored = default_settings();
         stored.briefing = Some(uncertified.clone());
-        // Planted directly, simulating certification lost after storage: the
-        // production writer would have accepted this while the gate passed.
         db.execute(
             "INSERT INTO configuration_entries(kind,id,payload,created_at,updated_at)
              VALUES(?1,?2,?3,'2026-08-19T00:00:00+00:00','2026-08-19T00:00:00+00:00')",
@@ -881,7 +749,6 @@ mod tests {
         )
         .unwrap();
 
-        // Changing the cadence while keeping the stored profile writes.
         let mut cadence_edit = stored.clone();
         cadence_edit.refresh_interval_minutes = Some(60);
         write_settings(&db, &cadence_edit).unwrap();
@@ -890,13 +757,11 @@ mod tests {
             Some(60)
         );
 
-        // Turning the briefing off writes: null names no harness at all.
         let mut off = cadence_edit.clone();
         off.briefing = None;
         write_settings(&db, &off).unwrap();
         assert_eq!(read_settings(&db).unwrap().settings.briefing, None);
 
-        // Naming the uncertified harness *again* is a new choice, and refused.
         let mut renamed = off;
         renamed.briefing = Some(uncertified);
         let refused = write_settings(&db, &renamed).unwrap_err();
@@ -920,8 +785,6 @@ mod tests {
         );
     }
 
-    /// A project, workspace, and session, so the foreign keys the projections
-    /// join through are satisfiable.
     fn seed(db: &Connection) {
         db.execute_batch(
             "INSERT INTO projects(id,name,path,created_at) VALUES('p','Bridge','/tmp/p','now');
@@ -942,7 +805,6 @@ mod tests {
         .unwrap();
     }
 
-    /// One completion attempt with one check in the given state.
     fn add_check(
         db: &Connection,
         attempt: &str,
@@ -1093,8 +955,6 @@ mod tests {
     fn a_blocked_queue_item_points_at_the_nearest_waiting_ancestor() {
         let db = memory_db();
         seed(&db);
-        // parent (working) -> middle (waiting) -> leaf (working); the queue item
-        // hangs off the leaf, so the human is being asked on `middle`.
         add_session(&db, "middle", Some("parent"), "waiting");
         add_session(&db, "leaf", Some("middle"), "working");
         add_blocked_queue_item(&db, "q-1", "leaf", "2026-08-19T08:00:00+00:00");
@@ -1172,8 +1032,6 @@ mod tests {
             }
         );
 
-        // The same request, read an hour after it arrived — past the 30-minute
-        // approval deadline.
         let overdue = facts(&db, instant("2026-08-19T10:00:00+00:00").unwrap()).unwrap();
         assert_eq!(overdue[0].severity, wire::WorkFactSeverity::Blocking);
         assert!(overdue[0].detail.as_deref().is_some_and(|d| d.contains("30 minutes")));
@@ -1181,8 +1039,6 @@ mod tests {
 
     #[test]
     fn a_resolved_approval_projects_nothing_in_either_resolution_shape() {
-        // Adapter shape: the resolution names the request's sequence, nested in
-        // the normalized event envelope.
         let db = memory_db();
         seed(&db);
         add_entry(&db, "parent", 4, "approval.requested", r#"{"title":"Approve command"}"#);
@@ -1195,7 +1051,6 @@ mod tests {
         );
         assert!(facts(&db, now()).unwrap().is_empty());
 
-        // Policy shape: the resolution names the approval id instead.
         let db = memory_db();
         seed(&db);
         add_entry(
@@ -1243,8 +1098,6 @@ mod tests {
     fn facts_are_ordered_by_severity_then_age_then_key() {
         let db = memory_db();
         seed(&db);
-        // An overdue approval and a required failed check are both blocking; the
-        // check is older, so it comes first. The optional check is attention.
         add_entry(&db, "parent", 4, "approval.requested", r#"{"title":"Approve command"}"#);
         add_check(&db, "a-1", "cargo-test", true, "failed", "running", "2026-08-19T07:00:00+00:00");
         add_check(&db, "a-1", "clippy", false, "failed", "running", "2026-08-19T06:00:00+00:00");
@@ -1279,8 +1132,6 @@ mod tests {
 
     #[test]
     fn the_key_tie_break_makes_the_order_total() {
-        // Same severity and same instant: only the key can separate them, and it
-        // always does, so the board never depends on SQLite's row order.
         let facts = finalize(vec![
             projected(sample_fact("b", wire::WorkFactSeverity::Attention, "2026-08-19T08:00:00+00:00")),
             projected(sample_fact("a", wire::WorkFactSeverity::Attention, "2026-08-19T08:00:00+00:00")),
@@ -1333,17 +1184,10 @@ mod tests {
         }
     }
 
-    // -----------------------------------------------------------------------
-    // The board is store-only
-    // -----------------------------------------------------------------------
-
     #[test]
     fn reading_the_board_starts_no_git_process() {
         let db = memory_db();
         seed(&db);
-        // Point the workspace at a path that is not a repository and does not
-        // exist. Anything that reached for git would fail or report
-        // "unavailable"; the board instead answers from what it was told.
         db.execute("UPDATE workspaces SET path='/nonexistent/not-a-repo' WHERE id='w'", [])
             .unwrap();
         crate::work_observation::record_base_divergence(
@@ -1382,8 +1226,6 @@ mod tests {
 
     #[test]
     fn the_git_process_counter_is_not_vacuous() {
-        // A counter that never moves would make the test above prove nothing.
-        // Measuring a real directory moves it.
         let repository = tempfile::tempdir().unwrap();
         let before = crate::git::git_processes_started_on_this_thread();
         let _ = crate::git::base_branch_divergence(repository.path(), false);
@@ -1395,14 +1237,6 @@ mod tests {
 
     #[test]
     fn the_board_read_path_reaches_for_no_io() {
-        // The projections take a `&Connection`, so they cannot reach the runtime.
-        // This gate covers the other half: that nothing in this module grows a
-        // subprocess, an HTTP client, or a connector call over time. Type names
-        // are fine — `git::BaseBranchDivergence` is how a cached payload is
-        // read — so what is banned is the call, `git::` followed by a function.
-        // Only the production half: the tests below legitimately observe
-        // divergence to set a fixture up, and this module's own gate literal
-        // would otherwise match itself.
         let source = include_str!("work.rs");
         let source = &source[..source.find("#[cfg(test)]").expect("this module has tests")];
         for forbidden in [
@@ -1437,17 +1271,11 @@ mod tests {
 
     #[test]
     fn reading_the_board_through_the_api_starts_no_provider() {
-        // The whole way in, not just the projection: `work::board` takes a
-        // `&Connection` and so has nothing to start a provider with, and this
-        // pins that the one caller that *does* hold the runtime does not either.
         let fixture = tempfile::tempdir().unwrap();
         let data_dir = fixture.path();
         {
             let db = store::open(&data_dir.join("bridge.db")).unwrap();
             seed(&db);
-            // Boot reconciles `working` and `waiting` sessions to `stopped`,
-            // which would correctly take the approval off the board — the point
-            // here is the read path, so leave the session somewhere boot keeps.
             db.execute("UPDATE sessions SET status='idle' WHERE id='parent'", []).unwrap();
             add_entry(&db, "parent", 4, "approval.requested", r#"{"title":"Approve command"}"#);
         }
@@ -1568,7 +1396,6 @@ mod tests {
     #[test]
     fn settings_that_cannot_be_read_degrade_instead_of_failing_the_board() {
         let db = memory_db();
-        // An unknown field is exactly what a rolled-back binary would meet.
         store_settings(
             &db,
             r#"{"briefing":null,"enabledConnectorInstances":[],"refreshOnFocus":false,

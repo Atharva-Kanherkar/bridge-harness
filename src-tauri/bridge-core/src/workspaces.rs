@@ -1,10 +1,3 @@
-//! Projects & workspaces domain: the state logic behind the `projects/*`
-//! and `workspaces/*` protocol methods, as [`BridgeCore`] methods.
-//!
-//! Host shells keep only transport concerns — which threads run blocking Git
-//! or filesystem scans, and event emission after a mutation. Everything that
-//! reads or writes runtime state lives here.
-
 use crate::model::{BridgeState, Workspace};
 use crate::runtime::BridgeCore;
 use crate::{git, store, BridgeError};
@@ -13,22 +6,16 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-/// `workspaces/refresh_workspace_stats`'s result: the workspace as stored
-/// after the read, absent when it was archived while Git ran.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RefreshedWorkspace {
     pub workspace: Option<Workspace>,
 }
 
-/// A folder's repository root and branch when the folder is the root of a
-/// Git repository. Runs Git: call it without Bridge's database held.
 pub(crate) fn probe_folder(folder: &Path) -> Option<(String, Option<String>)> {
     git::validate_repo(folder).ok().map(|root| (root, git::current_branch(folder)))
 }
 
-/// Insert a repo-less workspace named `title`, as "New project" does, and
-/// return its id.
 pub(crate) fn insert_workspace(db: &Connection, title: &str) -> Result<String, BridgeError> {
     let name = title.trim();
     if name.is_empty() {
@@ -43,7 +30,6 @@ pub(crate) fn insert_workspace(db: &Connection, title: &str) -> Result<String, B
     Ok(id)
 }
 
-/// The project for the repository at `root`, made when Bridge has none.
 fn project_at(db: &Connection, root: &str) -> Result<String, BridgeError> {
     let name = Path::new(root).file_name().and_then(|value| value.to_str()).unwrap_or("Repository");
     db.execute(
@@ -53,8 +39,6 @@ fn project_at(db: &Connection, root: &str) -> Result<String, BridgeError> {
     Ok(db.query_row("SELECT id FROM projects WHERE path=?1", params![root], |row| row.get(0))?)
 }
 
-/// The folder of a workspace that has one but no project. `None` for anything
-/// else: a linked checkout, a workspace with no folder, an archived one.
 fn plain_folder(db: &Connection, workspace_id: &str) -> Result<Option<String>, BridgeError> {
     Ok(db
         .query_row(
@@ -65,9 +49,6 @@ fn plain_folder(db: &Connection, workspace_id: &str) -> Result<Option<String>, B
         .optional()?)
 }
 
-/// Connect a workspace to `folder`, as opening a folder does: a repository
-/// root (from [`probe_folder`]) makes or joins its project, any other folder
-/// is connected as it is.
 pub(crate) fn connect_folder(
     db: &Connection,
     workspace_id: &str,
@@ -91,8 +72,6 @@ pub(crate) fn connect_folder(
 }
 
 impl BridgeCore {
-    /// Clone a GitHub repository, then deliberately reuse the normal folder
-    /// connection path so all downstream workspace/session semantics stay identical.
     pub fn clone_workspace_repo(&self, url: &str, destination: Option<&str>) -> Result<BridgeState, BridgeError> {
         let name = crate::project_onboarding::validate_github_url(url)?
             .trim_end_matches('/').rsplit(['/', ':']).next().unwrap_or("project").trim_end_matches(".git").to_string();
@@ -127,7 +106,6 @@ impl BridgeCore {
         store::state(&db)
     }
 
-    /// Create a repo-less workspace. A folder/git repo can be connected later.
     pub fn create_workspace(&self, title: &str) -> Result<BridgeState, BridgeError> {
         let db = self.db.lock().unwrap();
         insert_workspace(&db, title)?;
@@ -143,23 +121,12 @@ impl BridgeCore {
         if !folder.is_dir() {
             return Err(BridgeError::Invalid("That folder no longer exists".into()));
         }
-        // Probe Git before taking the database lock so subprocess I/O never
-        // blocks the send path.
         let repo_info = probe_folder(folder);
         let db = self.db.lock().unwrap();
         connect_folder(&db, workspace_id, folder, repo_info)?;
         store::state(&db)
     }
 
-    /// Link a plain folder that has become a Git repository since it was
-    /// opened: someone ran `git init` in it, or connected it to GitHub. Its
-    /// chats, path and place in the sidebar stay as they are. Returns whether
-    /// it was linked, and publishes the hints when it was.
-    ///
-    /// Waits for the first commit. Until then there is no branch to pick and
-    /// no worktree to cut, so the link would only turn on controls that fail.
-    ///
-    /// A folder that already has a project costs one read and starts no Git.
     pub fn link_new_repository(&self, workspace_id: &str) -> Result<bool, BridgeError> {
         let Some(path) = plain_folder(&*self.try_db()?, workspace_id)? else {
             return Ok(false);
@@ -171,8 +138,6 @@ impl BridgeCore {
         let place_moved = {
             let db = self.try_db()?;
             let transaction = db.unchecked_transaction()?;
-            // Git ran with the database released: the folder may have been
-            // archived, reconnected or linked since.
             if plain_folder(&transaction, workspace_id)?.as_deref() != Some(path.as_str()) {
                 return Ok(false);
             }
@@ -193,10 +158,6 @@ impl BridgeCore {
         Ok(true)
     }
 
-    /// Resolve a session's workspace root (`s.cwd` falling back to the
-    /// connected workspace's `path`). Returns `None` for chats with no folder
-    /// — e.g. direct chats — or when the recorded path no longer exists on
-    /// disk.
     pub fn session_workspace_root(&self, session_id: &str) -> Option<PathBuf> {
         let path: Option<String> = self
             .db
@@ -213,9 +174,6 @@ impl BridgeCore {
         candidate.is_dir().then_some(candidate)
     }
 
-    /// The workspace's recorded path. Hosts resolve this under the lock, then
-    /// run Git scans outside it so a slow status scan cannot delay message
-    /// submission or streaming writes.
     pub fn workspace_path(&self, workspace_id: &str) -> Result<String, BridgeError> {
         let db = self.db.lock().unwrap();
         let path: Option<String> = db.query_row(
@@ -226,12 +184,6 @@ impl BridgeCore {
         path.ok_or_else(|| BridgeError::Invalid("Connect a folder to this project first".into()))
     }
 
-    /// Record the result of a Git status scan produced by [`git::stats`].
-    /// When `branch` is set, the stored checkout name is refreshed too so a
-    /// switch made in the terminal is not stuck on the previous chip.
-    /// Store a workspace's Git counts and branch, and return the workspace.
-    /// `None` when it was archived between the path read and this write.
-    /// Writes only when something moved: the app polls this every few seconds.
     pub fn record_workspace_git_stats(
         &self,
         workspace_id: &str,
@@ -248,17 +200,6 @@ impl BridgeCore {
         store::workspace(&db, workspace_id)
     }
 
-    /// Archive a clean, fully-stopped workspace: delete its dependent records
-    /// in one transaction and remove the worktree. Returns without building a
-    /// snapshot so the host can emit its state-changed notification as soon
-    /// as the mutation lands — a snapshot failure afterwards must not
-    /// suppress the notification for an archive that already happened.
-    ///
-    /// The caller holds the workspace's operation lock
-    /// ([`BridgeCore::workspace_operation`]), as [`crate::api::archive_workspace`]
-    /// does: Git runs here with the database released, and that lock is what
-    /// keeps a session from starting in the workspace between the checks and
-    /// the commit. It is not taken here because it is not reentrant.
     pub fn archive_workspace(&self, workspace_id: &str) -> Result<(), BridgeError> {
         let (path, repo, external, workers) = {
             let db = self.try_db()?;
@@ -277,13 +218,7 @@ impl BridgeCore {
                     "Stop every running session before archiving this workspace".into(),
                 ));
             }
-            // Another tool's worktree, adopted in place: archiving it here only
-            // forgets it. Its folder, and any uncommitted work in it, stay as they
-            // are, so there is nothing to protect by refusing.
             let external = crate::import_worktrees::is_external(&db, workspace_id)?;
-            // Enumerate before mutating: the worker rows cascade away with the
-            // sessions this archive deletes, so anything missed here becomes an
-            // orphan nothing can locate afterwards.
             let workers = worker_worktrees(&db, workspace_id)?;
             (path, repo, external, workers)
         };
@@ -303,9 +238,6 @@ impl BridgeCore {
             )));
         }
         let reclaimed_worktrees = workers.len() + usize::from(!external);
-        // Dry-run the database mutations and audit write before deleting any
-        // directory on disk, so a constraint or audit failure leaves worktrees
-        // intact while keeping `git worktree remove` off the database lock.
         {
             let db = self.try_db()?;
             let active: i64 = db.query_row(
@@ -322,8 +254,6 @@ impl BridgeCore {
             archive_workspace_records_tx(&transaction, workspace_id, reclaimed_worktrees)?;
             transaction.rollback()?;
         }
-        // Workers first: if one of these fails the archive stops before the
-        // task worktree or database rows are removed.
         for worker in &workers {
             if worker.exists() {
                 git::remove_worktree(Path::new(&repo), worker)?;
@@ -336,26 +266,11 @@ impl BridgeCore {
             let db = self.try_db()?;
             archive_workspace_records(&db, workspace_id, reclaimed_worktrees, || Ok(()))?;
         }
-        // The archive is committed; publish only now so a rolled-back
-        // transaction can never announce itself.
         self.events.publish(crate::events::CoreEvent::StateChanged);
         Ok(())
     }
 }
 
-/// Every worker (child) worktree the workspace owns.
-///
-/// Worker worktrees are siblings of the task worktree, not children of it
-/// (`git::worker_worktree_path`), so removing the task worktree leaves them
-/// behind. Their rows reference `sessions(id) ON DELETE CASCADE`, which the
-/// archive deletes — so a worktree this query does not find here can never be
-/// found again: the directory stays on disk, still registered in the repo, with
-/// nothing left pointing at it. Enumerating them is what makes the archive's
-/// reclamation complete instead of a slow leak.
-///
-/// Both the live runtime table and the durable adoption table are consulted: a
-/// worker that finished and was adopted is recorded in one, a worker that never
-/// got that far in the other.
 fn worker_worktrees(db: &Connection, workspace_id: &str) -> Result<Vec<PathBuf>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT DISTINCT path FROM (
@@ -376,11 +291,6 @@ fn worker_worktrees(db: &Connection, workspace_id: &str) -> Result<Vec<PathBuf>,
     Ok(paths.into_iter().map(PathBuf::from).collect())
 }
 
-/// Which of a workspace's worker worktrees still hold uncommitted work.
-///
-/// A path that is no longer on disk is already reclaimed, not a problem. A path
-/// git cannot read is reported as at-risk rather than assumed clean: the archive
-/// refuses on doubt instead of deleting something it failed to inspect.
 fn worker_worktrees_at_risk(worktrees: &[PathBuf]) -> Vec<PathBuf> {
     worktrees
         .iter()
@@ -390,11 +300,6 @@ fn worker_worktrees_at_risk(worktrees: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Delete every record that depends on a workspace, then the workspace row
-/// itself, in one transaction; `remove_worktrees` runs inside it so a failed
-/// worktree removal rolls everything back — and it runs strictly after the audit
-/// write, because a rollback can undo rows but never a deleted directory.
-/// `reclaimed_worktrees` is what the audit entry records as freed.
 fn archive_workspace_records_tx(
     transaction: &rusqlite::Transaction<'_>,
     workspace_id: &str,
@@ -426,9 +331,6 @@ fn archive_workspace_records_tx(
         "DELETE FROM sessions WHERE workspace_id=?1",
         params![workspace_id],
     )?;
-    // The Work fact cache is keyed by workspace id but carries no foreign key,
-    // because its key is kind-defined. Clean it up here so an archived
-    // workspace's last observation does not linger.
     transaction.execute(
         "DELETE FROM work_fact_cache WHERE kind=?1 AND cache_key=?2",
         params![crate::work::FACT_CACHE_BASE_DIVERGENCE, workspace_id],
@@ -455,8 +357,6 @@ pub fn archive_workspace_records(
 ) -> Result<(), BridgeError> {
     let transaction = db.unchecked_transaction()?;
     archive_workspace_records_tx(&transaction, workspace_id, reclaimed_worktrees)?;
-    // Strictly after the audit write: a rollback can undo rows but not a deleted
-    // directory, so anything that can fail on its own must fail before this.
     remove_worktrees()?;
     transaction.commit()?;
     Ok(())
@@ -537,7 +437,6 @@ mod tests {
         let snapshot = core.add_project(repo.to_str().unwrap()).unwrap();
         assert_eq!(snapshot.projects.len(), 1);
         assert_eq!(snapshot.projects[0].name, "repo");
-        // Registering the same repository again is idempotent.
         let snapshot = core.add_project(repo.to_str().unwrap()).unwrap();
         assert_eq!(snapshot.projects.len(), 1);
     }
@@ -571,7 +470,6 @@ mod tests {
             .connect_workspace_folder(&workspace_id, scratch.path().join("gone").to_str().unwrap())
             .is_err());
 
-        // A plain folder connects as-is: no project link, no branch.
         let plain = scratch.path().join("plain");
         std::fs::create_dir(&plain).unwrap();
         core.connect_workspace_folder(&workspace_id, plain.to_str().unwrap())
@@ -589,7 +487,6 @@ mod tests {
         assert_eq!(path, plain.to_string_lossy());
         assert_eq!((project_id, branch), (None, None));
 
-        // A repository resolves to its root, registers a project, records the branch.
         core.connect_workspace_folder(&workspace_id, repo.to_str().unwrap())
             .unwrap();
         let (project_id, branch): (Option<String>, Option<String>) = core
@@ -608,7 +505,6 @@ mod tests {
         assert!(event_exists(&core, "workspace.connected", &workspace_id));
     }
 
-    /// A workspace on a folder that is not a repository, as the picker makes one.
     fn plain_workspace(core: &BridgeCore, folder: &Path) -> String {
         std::fs::create_dir_all(folder).unwrap();
         let state = core.create_workspace("Notes").unwrap();
@@ -664,7 +560,6 @@ mod tests {
         assert!(matches!(events.try_recv(), Ok(crate::events::CoreEvent::StateChanged)));
         assert!(event_exists(&core, "workspace.repository_linked", &id));
 
-        // The chat on screen polls this: a linked folder must cost no Git.
         let before = git::git_processes_started_on_this_thread();
         assert!(!core.link_new_repository(&id).unwrap());
         assert_eq!(git::git_processes_started_on_this_thread(), before);
@@ -812,15 +707,12 @@ mod tests {
             )
             .unwrap();
         assert_eq!((dirty, adds, dels), (3, 10, 2));
-        // The refresh race: a workspace archived between the path resolve and
-        // the stats write updates zero rows and is reported as gone, not as an error.
         assert!(core
             .record_workspace_git_stats("already-archived", (1, 1, 1), None)
             .unwrap()
             .is_none());
     }
 
-    /// Workspace 'w' backed by a real worktree of a real repository.
     fn archive_fixture(core: &BridgeCore, root: &Path) -> (PathBuf, PathBuf) {
         let repo = repository(root);
         let worktree = root.join("worktree");
@@ -844,8 +736,6 @@ mod tests {
         (repo, worktree)
     }
 
-    /// Add `count` worker worktrees to the archive fixture's workspace, each a
-    /// real child checkout of the same repository with its own session row.
     fn with_worker_worktrees(
         core: &BridgeCore,
         repo: &Path,
@@ -898,7 +788,6 @@ mod tests {
         let (scratch, core) = fixture();
         let (repo, worktree) = archive_fixture(&core, scratch.path());
         let workers = with_worker_worktrees(&core, &repo, scratch.path(), 2);
-        // One worker still holds work nobody committed.
         std::fs::write(workers[1].join("scratch.txt"), "unsaved\n").unwrap();
 
         let mut events = core.events.subscribe();
@@ -911,7 +800,6 @@ mod tests {
             events.try_recv().is_err(),
             "a refused archive announces nothing"
         );
-        // Nothing at all was destroyed — not the rows, not the clean worker.
         assert_eq!(count(&core, "workspaces"), 1);
         assert_eq!(count(&core, "sessions"), 3);
         assert!(worktree.exists(), "the task worktree survives");
@@ -925,7 +813,6 @@ mod tests {
         let (_repo, worktree) = archive_fixture(&core, scratch.path());
         let mut events = core.events.subscribe();
         core.archive_workspace("w").unwrap();
-        // Exactly one state-changed refetch hint, published after the commit.
         assert!(matches!(
             events.try_recv().unwrap(),
             crate::events::CoreEvent::StateChanged
@@ -950,7 +837,6 @@ mod tests {
         for worker in &workers {
             assert!(!worker.exists(), "worker worktree {worker:?} is reclaimed");
         }
-        // Git must not be left holding registrations for directories we removed.
         let registered = std::process::Command::new("git")
             .args(["worktree", "list"])
             .current_dir(&repo)
@@ -968,8 +854,6 @@ mod tests {
         let (scratch, core) = fixture();
         let (repo, _worktree) = archive_fixture(&core, scratch.path());
         let workers = with_worker_worktrees(&core, &repo, scratch.path(), 1);
-        // The directory vanished (manual cleanup, a previous partial archive):
-        // its record still exists, and that must not block the archive.
         std::fs::remove_dir_all(&workers[0]).unwrap();
 
         core.archive_workspace("w").unwrap();
@@ -1043,9 +927,6 @@ mod tests {
     fn archive_workspace_rolls_back_when_worktree_removal_fails() {
         let (scratch, core) = fixture();
         let (_repo, worktree) = archive_fixture(&core, scratch.path());
-        // Replace the worktree with a clean plain repository at the same
-        // path: the pre-checks pass, but `git worktree remove` fails because
-        // the path is not a worktree of the project repository.
         std::fs::remove_dir_all(&worktree).unwrap();
         let imposter = repository(scratch.path().join("elsewhere").as_path());
         std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();

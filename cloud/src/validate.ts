@@ -11,26 +11,12 @@ import {
   ARTIFACT_AUDIENCES,
 } from "./policy";
 
-/**
- * Input rules. A request whose JSON has the wrong shape (a missing or unknown
- * field, a wrong type, too many changes) is refused whole with a 400. A change
- * whose values break a rule is refused alone, with a reason, so one bad
- * change never blocks the rest of a push.
- */
 export const LIMITS = {
   maxChanges: 100,
   maxPullLimit: 500,
-  /**
-   * A pull page also stops once its payloads pass this many UTF-8 bytes,
-   * always returning at least one record. 500 records of 64 KB would be about
-   * 31 MB, and twice that as JavaScript strings, which is near the RPC message
-   * cap and past what a 128 MB isolate should hold.
-   */
   maxPullBytes: 4 * 1024 * 1024,
   maxPayloadBytes: 64 * 1024,
-  /** 100 changes of 64 KB each, plus their envelopes. */
   maxBodyBytes: 8 * 1024 * 1024,
-  /** Longest string accepted in a field before it is a shape error. */
   maxFieldChars: 512,
 } as const;
 
@@ -43,7 +29,6 @@ const SLUG_PART = /^[A-Za-z0-9._-]{1,100}$/;
 const PROJECT_SCOPE = /^project:([^/]+)\/([^/]+)$/;
 const DECIMAL = /^(0|[1-9][0-9]{0,15})$/;
 
-/** Read a JSON object, refusing any key outside `allowed`. */
 export function strictObject(
   value: unknown,
   allowed: readonly string[],
@@ -84,7 +69,6 @@ function boolean(value: unknown, where: string): boolean {
   return value;
 }
 
-/** Printable text: no control characters, 1 to `max` characters. */
 function displayText(value: string, max: number): boolean {
   if (value.length === 0 || value.length > max) return false;
   for (let i = 0; i < value.length; i += 1) {
@@ -94,7 +78,6 @@ function displayText(value: string, max: number): boolean {
   return true;
 }
 
-/** Refuse any query parameter outside `allowed`, and any repeated one. */
 export function strictQuery(url: URL, allowed: readonly string[]): Map<string, string> {
   const out = new Map<string, string>();
   for (const [key, value] of url.searchParams) {
@@ -105,7 +88,6 @@ export function strictQuery(url: URL, allowed: readonly string[]): Map<string, s
   return out;
 }
 
-/** A non-negative safe integer from a query string, or the fallback when absent. */
 export function queryInt(raw: string | undefined, fallback: number, where: string): number {
   if (raw === undefined) return fallback;
   if (!DECIMAL.test(raw)) throw badRequest(`${where}: expected a non-negative integer`);
@@ -116,11 +98,6 @@ export function queryInt(raw: string | undefined, fallback: number, where: strin
 
 const bodyTooLarge = () => new HttpError(413, "body_too_large");
 
-/**
- * The body, counted while it streams. A body with no `Content-Length`
- * (chunked, or HTTP/2) is cut off as soon as it passes the limit instead of
- * being buffered whole first.
- */
 export async function readBody(request: Request, maxBytes: number = LIMITS.maxBodyBytes): Promise<Uint8Array> {
   const declared = Number(request.headers.get("content-length") ?? "0");
   if (declared > maxBytes) throw bodyTooLarge();
@@ -156,12 +133,9 @@ export async function readJson(request: Request, maxBytes: number = LIMITS.maxBo
   try {
     return JSON.parse(new TextDecoder().decode(bytes));
   } catch {
-    // The parser's message quotes the body, so it is dropped, not forwarded.
     throw badRequest("body: not valid JSON");
   }
 }
-
-// ---------------------------------------------------------------- devices
 
 export interface DeviceInput {
   id: string;
@@ -187,9 +161,6 @@ export function parseDeviceInput(body: unknown): DeviceInput {
   return { id, name, platform };
 }
 
-// ---------------------------------------------------------------- profile hints
-
-/** Display hints only. They never take part in an access decision. */
 export interface DisplayHints {
   email: string | null;
   name: string | null;
@@ -204,7 +175,6 @@ function base64UrlToText(raw: string): string {
   return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
 }
 
-/** `X-Bridge-Profile`: base64url of `{"email","name","avatar_url"}`, each optional. */
 const invalidProfile = () => new HttpError(400, "invalid_profile");
 
 export function parseProfileHeader(raw: string | null): DisplayHints | null {
@@ -236,14 +206,11 @@ export function parseProfileHeader(raw: string | null): DisplayHints | null {
   return hints;
 }
 
-// ---------------------------------------------------------------- records
-
 export interface Change {
   collection: string;
   id: string;
   scope_key: string;
   schema_version: number;
-  /** Absent or null on a delete. */
   payload: unknown;
   base_rev: number;
   deleted: boolean;
@@ -302,7 +269,6 @@ export type Refusal =
   | "workflow_grants_not_shared"
   | PolicyRefusal;
 
-/** Whether `collection` and `id` name a record the store could hold. */
 export function validRecordRef(collection: string, id: string): boolean {
   return COLLECTION.test(collection) && RECORD_ID.test(id);
 }
@@ -320,7 +286,6 @@ export function payloadBytes(payload: unknown): number {
   return new TextEncoder().encode(JSON.stringify(payload)).byteLength;
 }
 
-/** The value rules one change must meet, or the reason it is refused. */
 export function refusalFor(change: Change): Refusal | null {
   if (!COLLECTION.test(change.collection)) return "invalid_collection";
   if (!RECORD_ID.test(change.id)) return "invalid_id";
@@ -336,18 +301,8 @@ export function refusalFor(change: Change): Refusal | null {
   return null;
 }
 
-/**
- * The payload keys a workflow definition may carry its "Always allow" grants
- * under: `always_allow` is what the desktop sends; `alwaysAllow` is held to
- * the same rule so a client that forgets to rename cannot slip grants past.
- */
 export const WORKFLOW_GRANT_KEYS = ["always_allow", "alwaysAllow"] as const;
 
-/**
- * Whether a payload carries workflow grants. Any present value other than
- * `[]` or `null` counts: a malformed value is still a claim to grants, and a
- * shared copy must claim none.
- */
 export function carriesWorkflowGrants(payload: unknown): boolean {
   if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return false;
   const record = payload as Record<string, unknown>;
@@ -358,26 +313,16 @@ export function carriesWorkflowGrants(payload: unknown): boolean {
   });
 }
 
-/** A workflow payload with its grants removed and every other key kept. */
 export function withoutWorkflowGrants(payload: Record<string, unknown>): Record<string, unknown> {
   const copy = { ...payload };
   for (const key of WORKFLOW_GRANT_KEYS) delete copy[key];
   return copy;
 }
 
-/**
- * The extra rule for an owner inside an organization (a team or the org
- * itself). "Always allow" grants belong to one person; a shared workflow
- * that carried them would hand that person's permissions to every member.
- * A personal owner is never held to this, because every copy there is the
- * same person's. A tombstone carries no payload, so it is never refused here.
- */
 export function sharedRefusalFor(change: Change): Refusal | null {
   if (change.deleted || change.collection !== "workflow") return null;
   return carriesWorkflowGrants(change.payload) ? "workflow_grants_not_shared" : null;
 }
-
-// ---------------------------------------------------------------- orgs & teams
 
 export const ORG_ID = /^org_[0-9a-f]{32}$/;
 const EMAIL = /^[^\s@]{1,128}@[^\s@]{1,190}\.[^\s@]{1,63}$/;
@@ -396,7 +341,6 @@ export function parseCreateOrgInput(body: unknown): { name: string } {
   return { name: trimmedName(obj.name, "body.name") };
 }
 
-/** The Admin Portal screens an org admin may open for their IT team. */
 export const ADMIN_PORTAL_INTENTS = ["sso", "dsync", "domain_verification"] as const;
 export type AdminPortalIntent = (typeof ADMIN_PORTAL_INTENTS)[number];
 
@@ -412,11 +356,9 @@ export interface CreateTeamInput {
   name: string;
   parent_owner_id: string | null;
   share_requires_approval: boolean | undefined;
-  /** The team's telemetry ceiling; `null` or absent follows the organization. */
   telemetry_level: TelemetryLevel | null | undefined;
 }
 
-/** A team's ceiling: `0..4`, or `null` to follow the organization. */
 function teamTelemetryLevel(obj: Record<string, unknown>): TelemetryLevel | null | undefined {
   if (!("telemetry_level" in obj) || obj.telemetry_level === undefined) return undefined;
   if (obj.telemetry_level === null) return null;
@@ -433,7 +375,6 @@ export function parseCreateTeamInput(body: unknown): CreateTeamInput {
     if (!OWNER_ID.test(raw)) throw badRequest("body.parent_owner_id: malformed");
     parentOwnerId = raw;
   }
-  // Absent: the team follows the organization's `share_needs_team_admin`.
   const shareRequiresApproval =
     "share_requires_approval" in obj && obj.share_requires_approval !== undefined
       ? boolean(obj.share_requires_approval, "body.share_requires_approval")
@@ -449,7 +390,6 @@ export function parseCreateTeamInput(body: unknown): CreateTeamInput {
 export interface UpdateTeamInput {
   name?: string;
   share_requires_approval?: boolean;
-  /** `null` clears the team's ceiling, so it follows the organization again. */
   telemetry_level?: TelemetryLevel | null;
 }
 
@@ -512,9 +452,7 @@ export function parseInviteInput(body: unknown): InviteInput {
   return { email, role, team_owner_id: teamOwnerId, team_role: teamRole };
 }
 
-/** A person id as WorkOS issues it, in a path or a body. */
 const PERSON_ID = /^[A-Za-z0-9_.:|-]{1,255}$/;
-/** A WorkOS invitation id. */
 export const INVITATION_ID = /^[A-Za-z0-9_]{1,200}$/;
 
 export interface AddTeamMemberInput {
@@ -522,7 +460,6 @@ export interface AddTeamMemberInput {
   role: "team_admin" | "member";
 }
 
-/** `POST /v1/organizations/{org_id}/teams/{team_owner_id}/members`. */
 export function parseAddTeamMemberInput(body: unknown): AddTeamMemberInput {
   const obj = strictObject(body, ["person_id", "role"], "body");
   requireKeys(obj, ["person_id"], "body");
@@ -580,13 +517,8 @@ export function parseCascadeQuery(raw: string | undefined): boolean {
   throw badRequest("cascade: expected true or false");
 }
 
-/** Longest `collections_allowed` list a policy takes. */
 const MAX_POLICY_COLLECTIONS = 32;
 
-/**
- * `PATCH /v1/organizations/{org_id}/policy`: any subset of the policy's keys.
- * The collection list is sorted so the same set always reads the same.
- */
 export function parsePolicyPatch(body: unknown): PolicyPatch {
   const obj = strictObject(body, POLICY_KEYS, "body");
   const out: PolicyPatch = {};
@@ -683,17 +615,12 @@ export function parsePolicyPatch(body: unknown): PolicyPatch {
   return out;
 }
 
-/** A capture level, `0` (Off) to `4` (Transcripts). */
 export function telemetryLevel(value: unknown, where: string): TelemetryLevel {
   const level = TELEMETRY_LEVELS.find((candidate) => candidate === value);
   if (level === undefined) throw badRequest(`${where}: 0, 1, 2, 3 or 4`);
   return level;
 }
 
-/**
- * `{ repositories: null | string[] }`. Each entry is an `owner/name` glob,
- * saved lowercased (GitHub names ignore case), duplicates dropped, order kept.
- */
 function telemetryScope(value: unknown): { repositories: string[] | null } {
   const obj = strictObject(value, ["repositories"], "body.telemetry_scope");
   requireKeys(obj, ["repositories"], "body.telemetry_scope");

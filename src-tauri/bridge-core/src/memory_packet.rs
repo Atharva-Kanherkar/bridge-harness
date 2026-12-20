@@ -1,18 +1,3 @@
-//! The one gate through which memory reaches a prompt.
-//!
-//! Delivery is the frozen snapshot: the packet is built at session start,
-//! restore, and worker spawn and handed to the provider inside the
-//! session-context frame (`session_context`), in the conversation tail. It is
-//! in no part of the compiled prompt — not the stable prefix and, since #528,
-//! not the variable suffix either, because that suffix is inside the system
-//! block and a re-ranked packet there re-writes the provider's whole prefix
-//! cache. Eligibility and rank are deterministic, the budget is a hard cap
-//! that drops whole lines, no line runs past `MAX_PACKET_LINE_CHARS` for a
-//! recipient that can fetch the rest with `memory_search` (any other gets
-//! whole records), one claim takes one line, and every built packet writes one retrieval-audit
-//! row naming what was selected, what was excluded and why, and who received
-//! it. Off means no packet and no audit — the setting is the record of why.
-
 use crate::memory_ledger;
 use crate::BridgeError;
 use bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE;
@@ -22,23 +7,13 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 pub(crate) const MAX_PACKET_CHARS: usize = 4_000;
-/// The longest line one record may take, prefix included. Without it one long
-/// pin (a whole assistant reply saved with "Remember this") cost the space of
-/// ten short constraints, and the constraints were the ones dropped.
 pub(crate) const MAX_PACKET_LINE_CHARS: usize = 320;
-/// Ends a clipped body. The agent tools can return the full text.
 pub(crate) const CLIPPED_MARKER: &str = " ... (clipped; memory_search returns the full text)";
 const EXCLUDE_UNSAFE: &str = "unsafe_body";
-/// Why a taste rule is in a packet: the person approved it for this code.
 const TASTE_REASON: &str = "your code taste";
-/// Why a team or organization rule is in a packet: an admin of theirs set it.
 pub(crate) const TEAM_REASON: &str = "your team's rule";
-/// The share of the packet team rules may take before memories get the rest.
 const TEAM_RULES_MAX_CHARS: usize = MAX_PACKET_CHARS / 2;
 const EXCLUDE_OVER_BUDGET: &str = "over_budget";
-/// The codes that say an active record was held back at the gate. The audit
-/// also codes records that were never eligible (proposed, superseded); those
-/// are not "left out" in any sense a reader cares about.
 pub(crate) const GATE_EXCLUSION_CODES: [&str; 5] = [
     EXCLUDE_UNSAFE,
     EXCLUDE_OVER_BUDGET,
@@ -46,22 +21,10 @@ pub(crate) const GATE_EXCLUSION_CODES: [&str; 5] = [
     EXCLUDE_TRUNCATED,
     EXCLUDE_NEAR_DUPLICATE,
 ];
-/// The record says what a record already in the packet says. One line per
-/// claim: four copies of one status update used to take four lines.
 const EXCLUDE_NEAR_DUPLICATE: &str = "near_duplicate";
-/// A second member of a conflict group reaching the same packet is the failure
-/// the group exists to prevent, so the packet excludes it by code rather than
-/// trusting the ledger's one-active-member rule to have held.
 const EXCLUDE_CONFLICT_GROUP: &str = "conflict_group";
-/// More active records exist than one packet reads. Said once, so an audit
-/// never implies it weighed a record it did not.
 const EXCLUDE_TRUNCATED: &str = "candidate_window_truncated";
-/// How many active records one packet reads. The cap bounds the query, not the
-/// selection: the rows arrive in rank order and the character budget fills
-/// long before this many, so what it leaves behind could not have made it in.
 const ACTIVE_CANDIDATE_CAP: usize = 500;
-/// Records that are not active are read only to say why they were left out,
-/// and only the newest of them: they can never reach a packet.
 const EXCLUSION_REPORT_CAP: usize = 200;
 
 pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
@@ -88,9 +51,6 @@ pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
     Ok(())
 }
 
-/// Keep the append-only delivery ledger while bounding its sensitive payload.
-/// The newest packet for a recipient remains a frozen, disclosable snapshot;
-/// older rows retain only selected ids, which is the historical audit contract.
 pub(crate) fn install_bounded_audit_retention(
     transaction: &Transaction<'_>,
 ) -> Result<(), BridgeError> {
@@ -158,10 +118,6 @@ pub(crate) fn install_bounded_audit_retention(
     Ok(())
 }
 
-/// `team_rules`: the team and organization rules a packet carried, as
-/// `[{owner_id, record_id}]`, or NULL when it carried none. A newer packet for
-/// the same chat compacts `selected_ids` to bare ids; this column keeps who
-/// set each rule, for `rule.delivered` telemetry.
 pub(crate) fn install_team_rules(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     crate::store::add_column_if_missing(transaction, "memory_retrieval_audits", "team_rules", "TEXT")?;
     transaction.execute_batch(
@@ -200,7 +156,6 @@ pub struct SelectedMemory {
     pub body: String,
     pub kind: String,
     pub reason: String,
-    /// The cloud owner of a team or organization rule; `None` for the person's own.
     pub owner_id: Option<String>,
 }
 
@@ -211,10 +166,6 @@ pub struct MemoryPacket {
     pub token_estimate: i64,
 }
 
-/// The packet's citation grammar is line-based, so a body carrying newlines
-/// could forge additional `[id] kind (reason):` lines and pass its own text
-/// off as separately cited memories. Bodies are rendered on one line; the
-/// break becomes a visible space rather than a new citation.
 pub(crate) fn render_body(body: &str) -> String {
     body.split(['\n', '\r'])
         .map(str::trim)
@@ -223,7 +174,6 @@ pub(crate) fn render_body(body: &str) -> String {
         .join(" ")
 }
 
-/// Why a record is in the packet, as the line says it.
 fn reason_for(provenance: &str, confidence_bps: Option<i64>) -> String {
     match provenance {
         "user_explicit" => "explicit pin".to_string(),
@@ -240,10 +190,6 @@ fn line_prefix(id: &str, kind: &str, reason: &str) -> String {
     format!("[{short_id}] {kind} ({reason}): ")
 }
 
-/// Fit one rendered body into a line that starts with `prefix_chars`
-/// characters. A body that fits is returned whole; a longer one is cut on a
-/// character boundary, trimmed, and ends with [`CLIPPED_MARKER`], so the line
-/// says it is partial rather than passing a fragment off as the claim.
 fn clip_body(rendered: &str, prefix_chars: usize) -> String {
     let room = MAX_PACKET_LINE_CHARS.saturating_sub(prefix_chars);
     if rendered.chars().count() <= room {
@@ -263,32 +209,17 @@ pub(crate) fn unsafe_body(body: &str) -> bool {
         || lowered.contains("x-bridge-proxy-auth")
 }
 
-/// Build the packet for one recipient session and write its audit row.
-/// `None` means no packet: injection off, no scope content, or nothing fit.
-/// Whether the recipient can fetch a record's full text. Clipping a line is
-/// only honest when it can: the marker names `memory_search`, and a recipient
-/// without it (a Cursor chat, a worker, a host without the chat-tools route)
-/// would lose the rest of the record for good.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Retrieval {
-    /// The recipient has `memory_search`: long lines are clipped.
     MemorySearch,
-    /// The packet is all the recipient gets: every record goes in whole.
     PacketOnly,
 }
 
-/// The packet's team section and what it selected.
 struct TeamSection {
-    /// The heading, a line per rule that fit and the left-out line; empty
-    /// when the chat's organization and teams set no rule.
     text: String,
     selected: Vec<SelectedMemory>,
 }
 
-/// Rules the person's organization and teams set come first and take their
-/// share of the budget before any memory: an admin made them for every chat.
-/// What does not fit is excluded over budget and counted in the packet. Best
-/// effort: a packet is never lost because the rules could not be read.
 fn team_section(db: &Connection, session_id: &str, exclusions: &mut Vec<(String, &'static str)>) -> TeamSection {
     use crate::taste::chat_rules::{team_for_chat, team_left_out, team_line, TEAM_HEADING};
     let team = team_for_chat(db, session_id).unwrap_or_else(|error| {
@@ -300,8 +231,6 @@ fn team_section(db: &Connection, session_id: &str, exclusions: &mut Vec<(String,
         return section;
     }
     section.text.push_str(TEAM_HEADING);
-    // Room for the left-out line is kept back, so a rule that does not fit is
-    // always counted. Every length here is in bytes, as across the packet.
     let notice = team_left_out(team.len()).len() + 1;
     let mut left_out = 0usize;
     for rule in &team {
@@ -338,18 +267,6 @@ pub fn for_session(
     if !injection_enabled(db, &scope_key)? {
         return Ok(None);
     }
-    // Only active records are candidates, and they are read apart from the
-    // rest. Every edit supersedes a record and extraction keeps proposing, so
-    // a shared newest-first window used to fill with that churn and push a
-    // long-lived pin out before its status was ever checked: it showed as
-    // active on the Memory screen and never reached a prompt.
-    //
-    // The order is the packet's rank (before the whole-before-clipped split
-    // below). Explicit pins outrank suggestions;
-    // within each, a constraint outranks a preference, a decision and then a
-    // fact, because a rule the agent breaks costs more than a fact it lacks;
-    // then confidence; newest first breaks ties. It is total, so the packet is
-    // reproducible from the ledger.
     let mut statement = db.prepare(
         "SELECT id, body, kind, provenance, confidence_bps, conflict_group, updated_at
          FROM memory_records
@@ -430,11 +347,6 @@ pub fn for_session(
     let truncated = rows.len() > ACTIVE_CANDIDATE_CAP;
     rows.truncate(ACTIVE_CANDIDATE_CAP);
 
-    // Whole claims before clipped ones. A body too long for one line is
-    // usually pasted text, and its clipped line carries part of a claim in the
-    // space a whole one would use; it still reaches the packet when there is
-    // room, and memory_search still returns all of it. The sort is stable, so
-    // within each half the rank above holds.
     rows.sort_by_key(|row| {
         let prefix = line_prefix(&row.id, &row.kind, &reason_for(&row.provenance, row.confidence_bps));
         prefix.chars().count() + render_body(&row.body).chars().count() > MAX_PACKET_LINE_CHARS
@@ -477,21 +389,8 @@ pub fn for_session(
         exclusions.push((id, code));
     }
 
-    // One subject, one answer. The ledger already leaves at most one member of
-    // a group active, so a second one here means something wrote around that
-    // rule; the packet still refuses to inject two contradictory facts, and
-    // says which one it dropped and why.
-    //
-    // A group is spoken for only once a member is actually selected: a first
-    // member dropped over budget must not shut out a second that fits.
     let mut spoken_for: Vec<String> = Vec::new();
-    // The full bodies already selected. Compared in full, never as the clipped
-    // text a line carries: the clip marker would make two copies of one long
-    // record look different.
     let mut said: Vec<String> = Vec::new();
-    // Rules the person's organization and teams set come first and take
-    // their share of the budget before any memory: an admin made them
-    // Required for every chat. What does not fit is counted in the packet.
     let team = team_section(db, recipient_session_id, &mut exclusions);
     let mut used = team.text.len();
     let mut selected: Vec<SelectedMemory> = team.selected;
@@ -532,9 +431,6 @@ pub fn for_session(
         });
     }
 
-    // The person's code taste for the chat's repository (#1204), after the
-    // memories and inside the same budget. Best effort: a packet is never
-    // lost because the rules could not be read.
     let taste = crate::taste::chat_rules::for_chat(db, recipient_session_id).unwrap_or_else(|error| {
         eprintln!("[taste] code rules for {recipient_session_id} could not be read: {error}");
         Vec::new()
@@ -558,8 +454,6 @@ pub fn for_session(
         });
     }
 
-    // A team section that selected no rule still says how many were left
-    // out: the agent should know the organization set rules it cannot see.
     let packet = if selected.is_empty() && team.text.is_empty() {
         None
     } else {
@@ -602,10 +496,6 @@ pub fn for_session(
         "{:x}",
         Sha256::digest(format!("session:{recipient_session_id}").as_bytes())
     );
-    // The audit records what was sent, not a pointer at rows that keep moving.
-    // Reading bodies back from `memory_records` would let an edit rewrite what
-    // a running session is told it received, and a delete would shrink the
-    // count while the packet is still in the prompt.
     let selected_items: Vec<serde_json::Value> = packet
         .as_ref()
         .map(|packet| {
@@ -632,7 +522,6 @@ pub fn for_session(
         .map(|(id, code)| serde_json::json!({"id": id, "code": code}))
         .collect();
     if truncated {
-        // No record id: the point is the records it never read.
         exclusion_json.push(serde_json::json!({"id": null, "code": EXCLUDE_TRUNCATED}));
     }
     let team_rules: Vec<serde_json::Value> = packet
@@ -694,8 +583,6 @@ pub struct PacketAudit {
     pub created_at: String,
 }
 
-/// The newest audit for a session, joined back to record bodies. An empty
-/// selection means the session started without a packet.
 pub fn latest_audit(
     db: &Connection,
     recipient_session_id: &str,
@@ -718,8 +605,6 @@ pub fn latest_audit(
     let selected = entries
         .into_iter()
         .filter_map(|entry| {
-            // Rows written before the selection was frozen carry bare ids.
-            // They are still a truthful count; their bodies are simply gone.
             let record_id = entry
                 .get("id")
                 .or(Some(&entry))
@@ -752,17 +637,11 @@ pub fn latest_audit(
     }))
 }
 
-/// The launch-path helper: account scope, swallowing nothing silently — an
-/// error surfaces, a disabled or empty scope is simply no section.
 pub fn for_compile(db: &Connection, session_id: &str) -> Result<Option<String>, BridgeError> {
     let retrieval = retrieval_for(crate::memory_tools::has_memory_search(db, session_id));
     Ok(for_session(db, ACCOUNT_MEMORY_SCOPE, session_id, retrieval)?.map(|packet| packet.text))
 }
 
-/// Clip long records only for a chat that can call `memory_search`: the
-/// clip marker sends the model there for the rest. A chat without it, a
-/// worker, another harness, or any chat while the Memory app is off, gets
-/// every record whole; the packet's own character budget still bounds it.
 pub(crate) fn retrieval_for(has_memory_search: bool) -> Retrieval {
     if has_memory_search { Retrieval::MemorySearch } else { Retrieval::PacketOnly }
 }
@@ -864,8 +743,6 @@ mod tests {
 
     #[test]
     fn a_recipient_without_memory_search_gets_long_records_whole() {
-        // Review finding: a Cursor chat (no bridge server, so no memory_search)
-        // lost the tail of a long pin behind a marker naming a tool it lacks.
         let (_dir, db) = packet_db();
         db.execute(
             "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind)
@@ -883,8 +760,6 @@ mod tests {
 
     #[test]
     fn two_copies_of_one_long_record_take_one_line() {
-        // Found by the packet property: comparing against the clipped line
-        // let the clip marker hide the repeat.
         let (_dir, db) = packet_db();
         let long = format!("Run the full suite before a pull request {}", "and more detail ".repeat(30));
         insert(&db, "copy-a", &long, "user_explicit", "active", None);
@@ -903,8 +778,6 @@ mod tests {
 
     #[test]
     fn a_line_exactly_at_the_cap_ranks_with_the_whole_claims() {
-        // Killed a surviving mutant: with `>` turned into `>=`, a line that fits
-        // exactly fell behind every shorter claim of a lower tier.
         let (_dir, db) = packet_db();
         let prefix = line_prefix("exact-pin", "preference", "explicit pin");
         let body = "x".repeat(MAX_PACKET_LINE_CHARS - prefix.chars().count());
@@ -928,7 +801,6 @@ mod tests {
     #[test]
     fn a_conflict_group_member_dropped_over_budget_does_not_shut_out_one_that_fits() {
         let (_dir, db) = packet_db();
-        // Fill most of the budget with distinct whole lines that outrank the group.
         for index in 0..12 {
             insert(&db, &format!("filler-{index:02}"), &format!("filler claim {index} {}", "word ".repeat(52)), "user_explicit", "active", None);
         }
@@ -1171,9 +1043,6 @@ mod tests {
 
     #[test]
     fn an_old_active_pin_survives_newer_churn() {
-        // Every edit supersedes a record and extraction keeps proposing, so the
-        // newest rows of a long-lived ledger are mostly not active. They used to
-        // fill the candidate window before status was checked.
         let (_dir, db) = packet_db();
         insert_at(
             &db,
@@ -1206,7 +1075,6 @@ mod tests {
             .collect();
         assert_eq!(ids, vec!["old-pin"]);
         assert_eq!(latest_candidate_count(&db), 1);
-        // Churn is still explained, newest first and capped.
         let exclusions = audit_exclusions(&db);
         assert_eq!(exclusions.len(), EXCLUSION_REPORT_CAP);
         assert!(exclusions
@@ -1302,9 +1170,7 @@ mod tests {
     #[test]
     fn the_budget_drops_whole_lines_and_long_bodies_are_clipped_not_dropped() {
         let (_dir, db) = packet_db();
-        // Fifteen clipped lines are more than the budget holds.
         for index in 0..15 {
-            // Distinct claims: copies of one body would collapse to one line.
             insert(
                 &db,
                 &format!("big-{index}"),
@@ -1397,8 +1263,6 @@ mod tests {
             None,
         );
         for_session(&db, "account:local", "session-1", Retrieval::MemorySearch).unwrap();
-        // The session is running with that packet. Editing and deleting the
-        // records must not rewrite or shrink what it was told it received.
         db.execute(
             "UPDATE memory_records SET body='Prefers spaces now' WHERE id='a1'",
             [],
@@ -1553,8 +1417,6 @@ mod tests {
 
     #[test]
     fn pins_enter_prompts_only_through_the_packet_gate() {
-        // live_turn has no test scaffold; the boundary claim is checked the
-        // way this workspace checks cross-module wiring: against the source.
         let live_turn = include_str!("live_turn.rs");
         assert_eq!(
             live_turn.matches("memory_packet::for_compile").count(),
@@ -1585,10 +1447,6 @@ mod tests {
 
     #[test]
     fn the_packet_never_reaches_the_compiled_prompt_at_all() {
-        // It used to be a variable section, which kept `prefix_hash` still but
-        // not the provider's cache: the variable suffix is inside the system
-        // block. The packet is a turn frame now, so a re-ranked packet moves
-        // no compiled byte in either region.
         let compile = || {
             crate::prompt_compiler::PromptCompiler::new("session")
                 .stable_section("bridge_role", "stable text")

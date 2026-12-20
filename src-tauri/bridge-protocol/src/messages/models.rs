@@ -1,13 +1,8 @@
-//! The model-profiles domain: which provider, model, and effort each role runs
-//! on.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::common::Effort;
 
-/// The role a profile fills. Mirrors
-/// `bridge_core::model_profiles::ProfilePurpose`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ProfilePurpose {
@@ -29,9 +24,6 @@ pub enum ProfileSelectionMode {
     Pinned,
 }
 
-/// A profile as the operator edits it, before the server stamps a version.
-/// Mirrors `bridge_core::model_profiles::ModelProfileDraft`, including its
-/// refusal of unknown fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ModelProfileDraft {
@@ -39,13 +31,10 @@ pub struct ModelProfileDraft {
     pub provider: String,
     pub model: String,
     pub effort: Effort,
-    /// Purpose to fall back to when this one cannot run.
     #[serde(default)]
     pub fallback_purpose: Option<ProfilePurpose>,
-    /// Optional for compatibility with clients that predate explicit tracking.
     #[serde(default)]
     pub selection_mode: Option<ProfileSelectionMode>,
-    /// Pinned profiles are exempt from learned routing.
     pub pinned: bool,
     pub learning_enabled: bool,
     #[serde(default)]
@@ -57,37 +46,21 @@ pub struct ModelProfileDraft {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveModelProfilesParams {
-    /// The complete profile set; saving replaces what is stored.
     pub profiles: Vec<ModelProfileDraft>,
 }
 
-/// `models/recommended_model_profiles`' result: a bare array on the wire.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct RecommendedModelProfilesResult(pub Vec<ModelProfileDraft>);
 
-// ---------------------------------------------------------------------------
-// Inline suggestions: the composer's draft-completion typeahead.
-// ---------------------------------------------------------------------------
-
-/// The composer typeahead's configuration. A small standalone blob rather than
-/// a `ProfilePurpose` — that enum is closed and mirrored across three layers
-/// with role semantics ("what runs the orchestrator") that a keystroke-driven
-/// draft completion does not share.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SuggestionSettings {
-    /// Off by default: nothing about the user's draft reaches a model until
-    /// they opt in.
     pub enabled: bool,
     pub provider: String,
     pub model: String,
 }
 
-/// `models/get_suggestion_settings`' and `models/save_suggestion_settings`'
-/// result. `configured` mirrors the Work settings pattern: `false` is a fresh
-/// install reading defaults, `true` is a user who has saved this at least once
-/// (including saving it switched off).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SuggestionSettingsSnapshot {
@@ -104,12 +77,9 @@ pub struct SaveSuggestionSettingsParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SuggestCompletionParams {
-    /// The composer's current, unsent draft text, verbatim. Sent to the model
-    /// only because and while the setting above is enabled.
     pub text: String,
 }
 
-/// Why the configured suggestion model was skipped in favour of the fallback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SuggestionFallbackReason {
@@ -121,8 +91,6 @@ pub enum SuggestionFallbackReason {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SuggestCompletionResult {
-    /// The suggested continuation of `text`, or empty when the model had
-    /// nothing to add. Never includes the draft itself.
     pub suggestion: String,
     pub used_fallback: bool,
     pub fallback_reason: Option<SuggestionFallbackReason>,

@@ -1,13 +1,3 @@
-//! Reclaims what Bridge's own background runs leave behind.
-//!
-//! Every hidden run (a briefing, a suggestion, a memory extraction, a
-//! connector run, ...) gets a `chats/<session id>` working folder that
-//! nothing removes once the run has settled, and connector runs keep a
-//! session row with no history long after they end. Both pile up by the tens
-//! of thousands. This pass runs on the worktree maintenance thread; the
-//! database is only held for short batched queries, and every folder removal
-//! happens with it released.
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -16,7 +6,6 @@ use rusqlite::{params, Connection};
 use crate::BridgeError;
 use crate::runtime::DbLock;
 
-/// Session kinds Bridge starts for itself, never shown as a chat.
 const HIDDEN_RUN_KINDS: &[&str] = &[
     "briefing",
     "suggestion",
@@ -27,8 +16,6 @@ const HIDDEN_RUN_KINDS: &[&str] = &[
     "chat_search",
 ];
 
-/// Statuses a run ends in. A settled run also has an `ended_at`; a warm
-/// suggestion session that is still alive has neither.
 const SETTLED_STATUSES: &[&str] = &[
     "idle",
     "ended",
@@ -39,21 +26,16 @@ const SETTLED_STATUSES: &[&str] = &[
     "cancelled",
 ];
 
-/// Folder names checked per database query.
 const FOLDER_BATCH: usize = 500;
-/// Connector sessions deleted per lock: about 50 ms each on a real database
-/// in a debug build.
 const CONNECTOR_BATCH: usize = 200;
 const PAUSE: Duration = Duration::from_millis(20);
 
-/// What one pass reclaimed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct SweepOutcome {
     pub folders_removed: usize,
     pub connector_sessions_removed: usize,
 }
 
-/// Run both halves and log what they reclaimed.
 pub fn run_pass(db: &DbLock, chats_dir: &Path) {
     let mut outcome = SweepOutcome::default();
     match sweep_hidden_run_folders(db, chats_dir) {
@@ -76,12 +58,6 @@ fn sql_list(values: &[&str]) -> String {
     values.iter().map(|value| format!("'{value}'")).collect::<Vec<_>>().join(",")
 }
 
-/// Remove the empty `chats/<uuid>` folders of settled hidden runs.
-///
-/// `remove_dir` refuses a folder with anything in it, so a run that wrote a
-/// file keeps its folder. Names that are not a session id (the shared
-/// `warm-*` folders, the connector runs folder), folders with no session row,
-/// and folders of chats or of runs still going are all left alone.
 pub fn sweep_hidden_run_folders(db: &DbLock, chats_dir: &Path) -> Result<usize, BridgeError> {
     let entries = match std::fs::read_dir(chats_dir) {
         Ok(entries) => entries,
@@ -119,12 +95,10 @@ pub fn sweep_hidden_run_folders(db: &DbLock, chats_dir: &Path) -> Result<usize, 
     Ok(removed)
 }
 
-/// A canonical, lowercase, hyphenated UUID: the only shape a session id has.
 fn is_session_id(name: &str) -> bool {
     uuid::Uuid::try_parse(name).is_ok_and(|id| id.hyphenated().to_string() == name)
 }
 
-/// Delete settled connector sessions that recorded no history, in batches.
 pub fn purge_retired_connector_sessions(db: &DbLock) -> Result<usize, BridgeError> {
     let mut after = String::new();
     let mut removed = 0;
@@ -142,20 +116,6 @@ pub fn purge_retired_connector_sessions(db: &DbLock) -> Result<usize, BridgeErro
     }
 }
 
-/// One batch of [`purge_retired_connector_sessions`]: the next `batch`
-/// candidates after `after` in id order. Returns how many were deleted and
-/// the last candidate id, or `None` once there are no candidates left.
-///
-/// A candidate that any table still points at through a foreign key is kept,
-/// whatever that key's delete action, and so is one that another session
-/// names as its parent (`parent_session_id` is not declared as a key): only
-/// `session_heads`, which every session may have, goes with it. With every other reference ruled out the
-/// delete runs with foreign key checks off, as `import_placement` does: with
-/// them on, each deleted row scans the child tables whose key has no index,
-/// 1.7 s per 500 rows on a real database.
-///
-/// The caller holds Bridge's database lock for the whole batch, so no write
-/// lands between the reference check and the delete.
 fn purge_connector_batch(db: &Connection, after: &str, batch: usize) -> Result<(usize, Option<String>), BridgeError> {
     db.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS connector_purge(id TEXT PRIMARY KEY);

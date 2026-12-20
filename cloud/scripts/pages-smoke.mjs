@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-// Checks a live bridge-pages deployment (and bridge-viewer behind its
-// /assets/* route) without credentials. It writes nothing:
-//   GET /health                       -> 200
-//   GET /a/<unknown artifact>         -> 200 generic signed-out shell, private, no-store
-//   GET the shell's script            -> 200, immutable (bridge-viewer)
-//   GET /p/<unknown token>            -> 404, s-maxage=5
-// It retries, because a new route can take a minute to come up.
-//
 //   node cloud/scripts/pages-smoke.mjs https://bridge-pages-staging.agentclash.dev
 import { pathToFileURL } from 'node:url';
 
@@ -17,7 +9,6 @@ async function get(fetchImpl, url) {
   return fetchImpl(url, { redirect: 'manual', signal: AbortSignal.timeout(10_000) });
 }
 
-/** One pass of every check: null when the deployment looks right, else what failed. */
 export async function checkOnce(base, fetchImpl = globalThis.fetch) {
   try {
     const health = await get(fetchImpl, `${base}/health`);

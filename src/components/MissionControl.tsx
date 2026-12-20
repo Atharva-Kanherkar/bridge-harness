@@ -46,22 +46,15 @@ export type MissionControlProps = {
   onFocusSession: (sessionId: string) => void;
   onStopWorker?: (childSessionId: string) => Promise<void>;
   onNewChat?: (workspaceId: string) => void;
-  /** Open a chat on its Work pane, on this PR when the shelf was about exactly one. */
   onOpenWork?: (sessionId: string, number?: number) => void;
-  /** Workflow runs, for the strip of active ones; opening one goes to its run view. */
   workflowRuns?: WorkflowRun[];
   workflowNames?: Map<string, string>;
   onOpenWorkflowRun?: (run: WorkflowRun) => void;
-  /** The chats whose conversation is on the stage right now, so the host can
-   * count them as on screen; called with none when the board unmounts. */
   onStageChange?: (sessionIds: string[]) => void;
 };
 
 const FOREST_DEBOUNCE_MS = 300;
 
-// one signal pops: a tile that needs you is the only inverted ink on the board.
-// warning is a warm grey by design, so the salience is luminance plus an icon and
-// words, never a tint. running work stays quiet; failure keeps its red.
 const TONE_INK: Record<WorkerTone, { text: string; dot: string }> = {
   working: { text: "text-foreground", dot: "bg-foreground" },
   waiting: { text: "text-foreground", dot: "bg-foreground" },
@@ -73,15 +66,10 @@ const TONE_INK: Record<WorkerTone, { text: string; dot: string }> = {
   idle: { text: "text-muted-foreground", dot: "border border-muted-foreground" },
 };
 
-// a worker tile can render before any forest has carried its runtime; the live
-// session status is a better answer than "status unavailable" meanwhile.
 function tileStatus(session: Session, runtime?: WorkerRuntimeRecord): WorkerStatus {
   return workerStatus(runtime || !session.parentSessionId ? session : { ...session, parentSessionId: null }, runtime);
 }
 
-// a waiting lifecycle is an approval or a question addressed to you. a worker's
-// blocked or unreadable result goes back to its orchestrator, so counting it here
-// would dilute the one signal the board has (and why `isWaiting` is too broad).
 const needsYou = (status: WorkerStatus) => status.tone === "waiting";
 const sentenceCase = (label: string) => label.charAt(0) + label.slice(1).toLowerCase();
 
@@ -103,7 +91,6 @@ type TileActions = {
   toggleExpanded: (id: string) => void;
   dropChat: (id: string, fromSidebar: boolean, target?: string, place?: DropPlace) => void;
   setDragging: (id: string | null) => void;
-  /** Moves a tile one place earlier (-1) or later (1) on the board; absent at that end. */
   move: (id: string, step: -1 | 1) => void;
   canMove: (id: string, step: -1 | 1) => boolean;
   pinnedSessionIds: string[];
@@ -118,7 +105,6 @@ function IconButton({ title, onClick, children }: { title: string; onClick: () =
   return <Button variant="quiet" size="icon-2xs" tooltip={title} aria-label={title} onClick={onClick}>{children}</Button>;
 }
 
-// durable history per tile, reloaded shortly after that session's live events move.
 function useSessionForest(sessionId: string, events: AgentEvent[], onForest: (sessionId: string, forest: SessionForestSnapshot) => void) {
   const [forest, setForest] = useState<SessionForestSnapshot | null>(null);
   const last = events.at(-1);
@@ -151,14 +137,10 @@ function Tile({ id, actions }: { id: string; actions: TileActions }) {
   const events = useMemo(() => actions.events.filter(event => event.sessionId === id), [actions.events, id]);
   const forest = useSessionForest(id, events, actions.onForest);
   const recordedAsk = useMemo(() => latestAsk(forest?.entries, events), [forest?.entries, events]);
-  // what you just sent shows at once, and gives way the moment the stream records any ask.
   const [sent, setSent] = useState<{ text: string; over: string | null } | null>(null);
   const ask = sent && sent.over === recordedAsk ? sent.text : recordedAsk;
-  // the tile's own background-work slot: the global store belongs to the open
-  // chat, and two tiles sharing one slot would show each other's tasks.
   const [work] = useState(createBackgroundWorkStore);
   const prs = useChatPullRequests(id, session?.workspaceId ?? undefined);
-  // Stable per chat: a new handler each frame would redraw every transcript row.
   const resolve = useCallback((eventId: number, decision: ApprovalDecision, optionId?: string): Promise<InteractionResolutionResult | void> => bridgeApi.resolveApproval(id, eventId, decision, optionId), [id]);
   const answer = useCallback((eventId: number, action: QuestionAction, answers: Record<string, string[]>): Promise<InteractionResolutionResult | void> => bridgeApi.resolveQuestion(id, eventId, action, answers), [id]);
   if (!session) return null;
@@ -175,7 +157,6 @@ function Tile({ id, actions }: { id: string; actions: TileActions }) {
   const dimmed = !!actions.highlightedProject && actions.highlightedProject !== project;
   const workspace = session.workspaceId ? actions.workspaces.get(session.workspaceId) : undefined;
   const stored = session.title?.trim() || session.label;
-  // a chat still wearing its birth label is better named by what was asked.
   const unnamed = !session.title?.trim() && PLACEHOLDER_LABELS.has(session.label.trim().toLowerCase());
   const title = unnamed && ask ? ask : displayTitle(stored, project);
   const subtitle = !unnamed && ask ? ask : [harnessLabel(session.harness), session.model].filter(Boolean).join(" · ");
@@ -190,7 +171,7 @@ function Tile({ id, actions }: { id: string; actions: TileActions }) {
   }
   async function interrupt() {
     setStopping(true);
-    try { await bridgeApi.interruptTurn(session!.id); } catch { /* the transcript reports adapter failures */ } finally { setStopping(false); }
+    try { await bridgeApi.interruptTurn(session!.id); } catch { } finally { setStopping(false); }
   }
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.nativeEvent.isComposing) return;
@@ -233,10 +214,6 @@ function Tile({ id, actions }: { id: string; actions: TileActions }) {
           </Tip>
           <Tip label="Elapsed"><span className="font-mono text-muted-foreground group-hover/header:hidden group-focus-within/header:hidden">{formatElapsed(session.startedAt, actions.now)}</span></Tip>
         </span>
-        {/* on header hover or keyboard focus the actions take the elapsed time's
-            place and the title gives up width; the status pill never hides, since
-            a waiting tile is exactly the one you are about to act on. collapsed,
-            the buttons are clipped rather than removed, so Tab still reaches them. */}
         <div className="flex w-0 shrink-0 items-center gap-0.5 overflow-hidden opacity-0 transition-opacity group-hover/header:w-auto group-hover/header:opacity-100 group-focus-within/header:w-auto group-focus-within/header:opacity-100">
           <IconButton title="Focus chat" onClick={() => actions.onFocusSession(id)}><ArrowUpRight size={13} /></IconButton>
           {actions.canMove(id, -1) && <IconButton title="Move earlier" onClick={() => actions.move(id, -1)}><ArrowLeft size={13} /></IconButton>}
@@ -285,12 +262,10 @@ function Tile({ id, actions }: { id: string; actions: TileActions }) {
           onOpen={number => (actions.onOpenWork ? actions.onOpenWork(id, number) : actions.onFocusSession(id))}
           onFix={pr => setDraft(fixPrompt(pr))} />} />
     </div>
-    {/* where the dragged chat will land; nothing splits or resizes. */}
     {drop && <div aria-hidden="true" data-drop-place={drop} className={cn("pointer-events-none absolute inset-y-1 z-10 w-1 rounded-full bg-ring", drop === "before" ? "left-0.5" : "right-0.5")} />}
   </section>;
 }
 
-// left half lands before the tile, right half after it.
 function dropPlace(rect: { left: number; width: number }, clientX: number): DropPlace {
   return rect.width && clientX - rect.left >= rect.width / 2 ? "after" : "before";
 }
@@ -300,7 +275,6 @@ const waitingLine = (run: WorkflowRun, now: number) => `Waiting for your decisio
 
 type QueueCardProps = { id: string; actions: TileActions; strip: boolean; onPromote: (id: string) => void };
 
-// a chat waiting off stage: who, what, and whether it needs you, in one line or a chip.
 function QueueCard({ id, actions, strip, onPromote }: QueueCardProps) {
   const session = actions.sessions.get(id);
   const events = useMemo(() => actions.events.filter(event => event.sessionId === id), [actions.events, id]);
@@ -385,22 +359,16 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
   const expandedId = stored.expandedId && order.includes(stored.expandedId) ? stored.expandedId : null;
   const pinnedKey = pinnedSessionIds.join("\u0000");
   const dismissedKey = dismissedSessionIds.join("\u0000");
-  // Keyed by content, not identity: the arrays are rebuilt every render.
   const layout: MissionLayout = useMemo(() => ({ version: 2, order, pinnedSessionIds, dismissedSessionIds, expandedId, stageLimit: stored.stageLimit }),
     [orderKey, pinnedKey, dismissedKey, expandedId, stored.stageLimit]); // eslint-disable-line react-hooks/exhaustive-deps
-  // The reconciled layout is folded back into state in the commit that also
-  // writes it to storage, so the next reconcile starts from what was saved.
   // oxlint-disable-next-line react/set-state-in-effect -- keeps state and storage in step; sameLayout stops it at one pass
   useEffect(() => { setStored(prev => sameLayout(prev, layout) ? prev : layout); writeLayout(layout); }, [layout]);
 
   const statuses = useMemo(() => new Map(order.flatMap(id => { const session = sessionMap.get(id); return session ? [[id, tileStatus(session, runtimes.get(id))] as const] : []; })), [order, sessionMap, runtimes]);
   const statusOf = useCallback((id: string) => statuses.get(id), [statuses]);
   const waits = useCallback((id: string) => { const status = statuses.get(id); return !!status && needsYou(status); }, [statuses]);
-  // what needs you leads, so it is on the stage whenever one tile fits.
   const shownOrder = useMemo(() => displayOrder(order, waits), [order, waits]);
   const waitingIds = shownOrder.filter(waits);
-  // Includes active pinned workers the visibility filter kept out of `live` —
-  // otherwise a pinned worker can be visible and working while this reads 0.
   const workingCount = order.filter(id => isActive(id) && !waitingIds.includes(id)).length;
   const legend = useMemo(() => {
     const counts = new Map<string, number>();
@@ -413,8 +381,6 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
   const plan = planBoard(size.width, size.height, arranged.length, expandedId ? 1 : stored.stageLimit);
   const stageIds = arranged.slice(0, plan.shown);
   const queueIds = arranged.slice(plan.shown);
-  // a tile on the stage shows its conversation, so reading it there is reading
-  // the chat: the host stamps it seen like the chat open in the single view.
   const stageKey = stageIds.join("\u0000");
   const onStageChangeRef = useLatest(onStageChange);
   useEffect(() => { onStageChangeRef.current?.(stageKey ? stageKey.split("\u0000") : []); }, [stageKey, onStageChangeRef]);
@@ -426,29 +392,22 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
     setDropOnCanvas(false);
     setDragging(null);
     if (!sessionMap.has(id) || (!fromSidebar && !order.includes(id)) || (!fromSidebar && target === id)) return;
-    // on a tile: that slot. on open board: a tile goes to the end, a sidebar chat
-    // already on the board stays put.
     const placed = (prev: readonly string[]) => target ? moveInOrder(prev, id, target, place)
       : !fromSidebar ? moveToEnd(prev, id)
       : prev.includes(id) ? [...prev] : [...prev, id];
     update(prev => ({
       order: placed(prev.order),
       pinnedSessionIds: fromSidebar ? [...new Set([...prev.pinnedSessionIds, id])] : prev.pinnedSessionIds,
-      // Bringing a chat back in by hand is what un-closes it.
       dismissedSessionIds: prev.dismissedSessionIds.filter(dismissed => dismissed !== id),
     }));
   }
 
-  // steps through what you see, so a press always moves the tile one visible place.
   function neighbour(id: string, step: -1 | 1) { return shownOrder[shownOrder.indexOf(id) + step]; }
   function move(id: string, step: -1 | 1) {
     const other = neighbour(id, step);
     if (other) update(prev => ({ order: moveInOrder(prev.order, id, other, step < 0 ? "before" : "after") }));
   }
 
-  // the next waiting tile after the one you were last in, in board order,
-  // wrapping. anchored to a tile rather than a counter, so tiles resolving
-  // between presses never make it skip or repeat.
   function jumpToAttention() {
     if (!waitingIds.length) return;
     const from = lastFocusedTile.current ? shownOrder.indexOf(lastFocusedTile.current) : -1;
@@ -456,7 +415,6 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
     if (expandedId && expandedId !== target) update(() => ({ expandedId: null }));
     setJumpTarget(target);
   }
-  // runs after the commit that restored the grid, so the target tile is mounted.
   useEffect(() => {
     if (!jumpTarget) return;
     const tile = [...board.current?.querySelectorAll<HTMLElement>("[data-session-id]") ?? []].find(element => element.dataset.sessionId === jumpTarget);
@@ -477,7 +435,6 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
   const promote = (id: string) => update(prev => ({ order: moveToFront(prev.order, id), expandedId: null }));
   const setLimit = (limit: StageLimit | null) => update(() => ({ stageLimit: limit, expandedId: null }));
   const hasBoard = order.length > 0;
-  // A run waiting for approval is a row with a way in; nothing here approves it.
   const runs = onOpenWorkflowRun ? activeWorkflowRuns(workflowRuns) : [];
   const runsWaiting = runs.filter(run => run.status === "waiting_approval");
   const runsActive = runs.filter(run => run.status !== "waiting_approval");
@@ -518,7 +475,6 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
       className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", dropOnCanvas && !hasBoard && "ring-2 ring-inset ring-ring")}>
       <h1 className="sr-only">Mission Control</h1>
       {hasBoard && <div role="toolbar" aria-label="Board" className="@container flex h-11 shrink-0 items-center gap-4 border-b border-foreground/8 px-5 text-meta text-foreground/68">
-        {/* announces only what needs you; the working count changes too often to speak. */}
         <span aria-live="polite" className="sr-only">{waitingIds.length > 0 ? `${waitingIds.length} needs you` : ""}</span>
         {waitingIds.length > 0 && <Button variant="secondary" size="compact" onClick={jumpToAttention} tooltip="Go to the next chat waiting for you">
           <Hand aria-hidden="true" />{waitingIds.length} needs you
@@ -535,7 +491,6 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
             <span className="truncate">{name}</span><span className="text-foreground/60 tabular-nums">{count}</span>
           </Button>)}
         </div>}
-        {/* below 600px only one tile fits anyway, so the control would only crowd the bar. */}
         <SegmentedGroup label="Tiles on the stage" className="ml-auto @max-[600px]:hidden">
           {([null, ...STAGE_LIMITS] as const).map(limit => <Tip key={limit ?? "auto"} label={limit == null ? "Fit as many tiles as the board holds" : `Show at most ${limit} ${limit === 1 ? "tile" : "tiles"}`}>
             <span className="flex">
@@ -552,12 +507,9 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
         </div>)}
       </div>}
       {hasBoard
-        // The chats on the stage share the standard `"app"` look with the chat
-        // workspace they open.
         ? <div className="flex min-h-0 min-w-0 flex-1 bg-sidebar p-2">
           <div ref={area} data-board-area className={cn("flex min-h-0 min-w-0 flex-1 gap-2 overflow-hidden", plan.queue === "strip" ? "flex-col" : "flex-row")}>
             {plan.queue === "strip" && queue}
-            {/* the column and row counts are measured at runtime, so the track template is the one inline value. */}
             <div data-stage data-cols={plan.cols} data-rows={plan.rows} className="grid min-h-0 min-w-0 flex-1 gap-2 overflow-hidden"
               style={{ gridTemplateColumns: `repeat(${plan.cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${plan.rows}, minmax(0, 1fr))` }}>
               {stageIds.map(id => <Tile key={id} id={id} actions={actions} />)}

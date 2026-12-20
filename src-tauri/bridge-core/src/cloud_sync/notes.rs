@@ -1,17 +1,3 @@
-//! Bridge Notes over Bridge Cloud (artifacts A1, `docs/artifacts.md`).
-//!
-//! Each synced space belongs to one cloud owner. A page's changes go up to
-//! its `PageRoom` in merged batches, and come down only for pages whose head
-//! moved in the owner's change feed (`OwnerCatalog`), so an idle space costs
-//! one feed read and no room request. Everything here goes through
-//! [`PageCloud`], which a pass or a session implements with its own token
-//! handling and a test implements in memory.
-//!
-//! What crosses: shared rows only (never `scope = 'local'`), with the actor's
-//! local session id stripped, and never the raw history of a page whose older
-//! rows still name a project or chats: such a page goes up once as a clean
-//! baseline (`page_sync.scrubbed_v6`).
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::Engine;
@@ -25,14 +11,9 @@ use crate::notes::service::NotesService;
 use crate::notes::sync::SyncUpdate;
 use crate::BridgeError;
 
-/// The switch's name in `sync/set_sync_collection` and an organization's
-/// `collections_allowed`.
 pub(crate) const NAME: &str = "notes";
-/// The device a pulled row is logged under: never this install's own, so it
-/// is never pushed back.
 pub(crate) const CLOUD_DEVICE: &str = "cloud";
 
-/// A merged batch stops growing here, under the cloud's 512 KB per update.
 const MERGE_BYTES: usize = 400 * 1024;
 const MAX_UPDATE_BYTES: usize = 512 * 1024;
 const MAX_UPDATES_PER_PUSH: usize = 50;
@@ -40,8 +21,6 @@ const MAX_PUSH_BYTES: usize = 3 * 1024 * 1024;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
-/// The calls notes sync makes. A pass, a session and a test each implement
-/// it; every method is one request.
 pub(crate) trait PageCloud {
     fn push(&mut self, page_id: &str, owner_id: &str, updates: &[WireUpdate]) -> Result<PagePushAnswer, CallError>;
     fn pull(&mut self, page_id: &str, after: u64) -> Result<PagePullAnswer, CallError>;
@@ -53,8 +32,6 @@ pub(crate) trait PageCloud {
     fn asset(&mut self, page_id: &str, hash: &str) -> Result<AssetDownload, CallError>;
 }
 
-/// The switch for notes. Its pages travel through [`sync_space`], not the
-/// record outbox, so the record engine skips it.
 #[derive(Default)]
 pub(crate) struct NotesCollection;
 
@@ -84,9 +61,6 @@ impl Collection for NotesCollection {
     }
 }
 
-/// An actor as it may cross to Cloud: `person`, `system` or `agent:<harness>`.
-/// A local chat's session id never leaves (`agent:claude:s1` is `agent:claude`),
-/// and anything else (a model pass, an import) goes up as `system`.
 pub(crate) fn cloud_actor(actor: &str) -> String {
     match actor {
         "person" | "system" => return actor.to_owned(),
@@ -101,25 +75,16 @@ pub(crate) fn cloud_actor(actor: &str) -> String {
     "system".to_owned()
 }
 
-/// One space and the owner it syncs with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SpaceTarget {
     pub space: String,
     pub owner_id: String,
 }
 
-/// Whether a person's role in an organization owner lets them edit its
-/// pages. Members only read, and reading an organization's pages comes with
-/// publishing (A3), so only admins sync its space.
 fn org_admin(role: &str) -> bool {
     matches!(role, "org_owner" | "org_admin" | "owner" | "admin")
 }
 
-/// The spaces to sync for these owners, binding the personal space to the
-/// person owner and making a space for each team (and, for its admins, the
-/// organization) the first time. Team and organization spaces whose owner
-/// is no longer in `members` are dropped from this install. `owners` is the
-/// subset whose notes the policy lets through.
 pub(crate) fn notes_targets(notes: &NotesService, owners: &[Owner], members: &[Owner]) -> Result<Vec<SpaceTarget>, BridgeError> {
     for space in notes.spaces()? {
         let Some(owner_id) = space.owner_id.as_deref() else { continue };
@@ -134,7 +99,6 @@ pub(crate) fn notes_targets(notes: &NotesService, owners: &[Owner], members: &[O
                 let personal = notes.space().to_owned();
                 match notes.bind_space_owner(&personal, &owner.id, "person") {
                     Ok(()) => personal,
-                    // This install's notes already belong to another account.
                     Err(_) => continue,
                 }
             }
@@ -153,12 +117,10 @@ pub(crate) fn notes_targets(notes: &NotesService, owners: &[Owner], members: &[O
     Ok(targets)
 }
 
-/// The spaces already bound to an owner, for a quick pass between full ones.
 pub(crate) fn bound_targets(notes: &NotesService) -> Result<Vec<SpaceTarget>, BridgeError> {
     Ok(notes.spaces()?.into_iter().filter_map(|space| Some(SpaceTarget { owner_id: space.owner_id?, space: space.id })).collect())
 }
 
-/// One line for the Notes switch from a pass's page errors.
 pub(crate) fn error_line(errors: &[(String, String)]) -> Option<String> {
     let (_, first) = errors.first()?;
     Some(match errors.len() {
@@ -167,21 +129,14 @@ pub(crate) fn error_line(errors: &[(String, String)]) -> Option<String> {
     })
 }
 
-/// What one [`sync_space`] did, and what it could not.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SpaceReport {
     pub pushed_pages: usize,
     pub pulled_pages: usize,
     pub page_errors: Vec<(String, String)>,
-    /// Structured refusals recorded per page (e.g. quota refusals on image upload).
     pub page_refusals: Vec<(String, Refusal)>,
-    /// Images could not go up: this Cloud has no image storage configured.
     pub assets_unavailable: bool,
-    /// Pages whose room answered `404` or `403` to a pull, or `403` to a
-    /// push: this person can no longer edit them. A shared page's copy
-    /// (A5b) is wiped or locked on this.
     pub ended: Vec<String>,
-    /// Pages the feed says have requests for the agent open (A8).
     pub pending_dispatches: Vec<String>,
 }
 
@@ -193,15 +148,9 @@ impl SpaceReport {
 
 const OWNER_CONFLICT: &str = "Bridge Cloud has this page under another space, so it is not synced.";
 const KEPT_BACK: &str = "This page still holds project or chat links from an older Bridge, so it was not uploaded.";
-/// Not errors: page marks that make later passes try a page's images again.
-/// A reader whose page names an image the writer has not uploaded yet:
 const IMAGES_PENDING: &str = "Waiting for images from another Mac.";
-/// A writer whose upload was refused for now (a Cloud without image storage):
 const IMAGES_UNSENT: &str = "Images not uploaded yet.";
-/// Pages one pass tries again, per mark.
 const IMAGE_RETRY_PAGES: usize = 20;
-/// Sets `last_error` to NULL unless it holds one of the image marks (both are
-/// constants without quotes, so they inline safely).
 fn clear_error() -> String {
     format!("last_error=CASE WHEN last_error IN ('{IMAGES_PENDING}', '{IMAGES_UNSENT}') THEN last_error ELSE NULL END")
 }
@@ -240,8 +189,6 @@ fn mark_page(db: &Connection, page_id: &str, error: Option<&str>) -> Result<(), 
     Ok(())
 }
 
-/// Pull then push one space. Errors that concern one page are recorded on the
-/// page and reported; a transport error stops the space.
 pub(crate) fn sync_space(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarget) -> Result<SpaceReport, CallError> {
     let mut report = SpaceReport::default();
     pull_space(notes, cloud, target, &mut report)?;
@@ -250,8 +197,6 @@ pub(crate) fn sync_space(notes: &NotesService, cloud: &mut dyn PageCloud, target
     Ok(report)
 }
 
-/// Bring one page up to its room's head without reading the owner's feed:
-/// for a shared page's copy (A5b), whose owner this person does not sync.
 pub(crate) fn pull_one(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarget, page_id: &str) -> Result<SpaceReport, CallError> {
     let mut report = SpaceReport::default();
     let from = notes
@@ -268,15 +213,11 @@ pub(crate) fn pull_one(notes: &NotesService, cloud: &mut dyn PageCloud, target: 
     Ok(report)
 }
 
-/// Push one page now (before publishing it), registering it with Cloud if it
-/// is new there.
 pub(crate) fn push_page(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarget, page_id: &str) -> Result<SpaceReport, CallError> {
     let mut report = SpaceReport::default();
     push_space(notes, cloud, target, Some(page_id), &mut report)?;
     Ok(report)
 }
-
-// ---------------------------------------------------------------- pull
 
 fn pull_space(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarget, report: &mut SpaceReport) -> Result<(), CallError> {
     let local = |error: BridgeError| {
@@ -296,7 +237,6 @@ fn pull_space(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTar
     loop {
         let answer = cloud.changes(&target.owner_id, after)?;
         if answer.latest_feed_seq < after && !reset {
-            // The feed started over (a new Cloud): read it from the start.
             after = 0;
             reset = true;
             continue;
@@ -330,11 +270,6 @@ fn pull_space(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTar
     }
 }
 
-/// A page this person edited as a shared page's copy (A5b) whose owner's
-/// space now syncs here (they joined the team): send the copy's unsent edits
-/// under that owner, then drop the copy so the page comes into the owner's
-/// space with no second copy. False when the copy has to stay (its edits
-/// were refused), so the page is skipped this pass.
 fn release_mirror(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarget, page_id: &str, report: &mut SpaceReport) -> Result<bool, CallError> {
     let local = |error: BridgeError| {
         eprintln!("[notes sync] local error: {error}");
@@ -364,7 +299,6 @@ fn release_mirror(notes: &NotesService, cloud: &mut dyn PageCloud, target: &Spac
     Ok(true)
 }
 
-/// Bring one page up to its room's head. Answers whether anything applied.
 fn pull_page(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarget, page_id: &str, from: u64, report: &mut SpaceReport) -> Result<bool, CallError> {
     let mut after = from;
     let mut applied = false;
@@ -450,8 +384,6 @@ fn pull_page(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarg
     Ok(applied)
 }
 
-// ---------------------------------------------------------------- push
-
 struct LocalRow {
     n: i64,
     bytes: Vec<u8>,
@@ -459,7 +391,6 @@ struct LocalRow {
     hlc: String,
 }
 
-/// Pages of `space` with shared rows this device wrote and Cloud has not had.
 fn dirty_pages(db: &Connection, space: &str, device: &str, only: Option<&str>) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT DISTINCT u.page_id FROM page_updates u
@@ -473,8 +404,6 @@ fn dirty_pages(db: &Connection, space: &str, device: &str, only: Option<&str>) -
     Ok(pages)
 }
 
-/// Whether a page's shared history still names a project or chats from
-/// before `notes.db` v6 moved those links out of the shared document.
 fn has_legacy_rows(db: &Connection, page_id: &str) -> Result<bool, BridgeError> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM page_updates WHERE page_id=?1 AND scope='shared'
@@ -484,13 +413,8 @@ fn has_legacy_rows(db: &Connection, page_id: &str) -> Result<bool, BridgeError> 
     )?)
 }
 
-/// A page's whole shared state as one update, for a page whose older rows
-/// named local links. Built from the live document, where those keys were
-/// deleted at v6, so their values are gone from the encoding. Refused if any
-/// local value still shows up in the bytes.
 pub(crate) fn scrubbed_baseline(db: &Connection, page_id: &str) -> Result<Option<Vec<u8>>, BridgeError> {
     let (live, _) = doc::load_page(db, page_id, None)?;
-    // Not moved out yet: the shared document itself still holds them.
     if !live.legacy_local().is_empty() {
         return Ok(None);
     }
@@ -498,7 +422,6 @@ pub(crate) fn scrubbed_baseline(db: &Connection, page_id: &str) -> Result<Option
     let props = live.props();
     let mut local_values: Vec<String> = props.session_ids.clone();
     local_values.extend(props.workspace_id.clone());
-    // Values recorded in local rows, in case the index lost them.
     let mut statement = db.prepare("SELECT update_bytes FROM page_updates WHERE page_id=?1 AND scope='local'")?;
     let local_rows: Vec<Vec<u8>> = statement.query_map(params![page_id], |row| row.get(0))?.collect::<Result<_, _>>()?;
     let leaks = |needle: &[u8]| needle.len() >= 4 && bytes.windows(needle.len()).any(|window| window == needle);
@@ -521,9 +444,6 @@ fn wire(bytes: &[u8], actor: &str, hlc: &str) -> WireUpdate {
     WireUpdate { update_id: doc::update_id(bytes), bytes: B64.encode(bytes), hlc: hlc.to_owned(), actor: cloud_actor(actor) }
 }
 
-/// Merge consecutive rows into updates under [`MERGE_BYTES`]. Each carries
-/// the last row's `n`, actor and stamp. A row too large to send alone is an
-/// error for the page.
 fn merged_batches(rows: Vec<LocalRow>) -> Result<Vec<(i64, WireUpdate)>, &'static str> {
     let mut out = Vec::new();
     let mut group: Vec<LocalRow> = Vec::new();
@@ -554,11 +474,8 @@ fn merged_batches(rows: Vec<LocalRow>) -> Result<Vec<(i64, WireUpdate)>, &'stati
     Ok(out)
 }
 
-/// Merged updates, each with the last local row it covers.
 type Batches = Vec<(i64, WireUpdate)>;
 
-/// The merged updates one page still has to send, with the last local row
-/// they cover, or `None` when the page is held back (its error recorded).
 fn page_batches(notes: &NotesService, target: &SpaceTarget, page_id: &str, state: &PageSync, legacy: bool, report: &mut SpaceReport, local: &dyn Fn(BridgeError) -> CallError) -> Result<Option<(Batches, i64)>, CallError> {
     let page_id = page_id.to_owned();
 Ok(Some(if legacy {
@@ -632,14 +549,10 @@ fn push_space(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTar
             continue;
         };
         notes.with_db(|db| ensure_page_sync(db, &page_id, &target.owner_id)).map_err(local)?;
-        // Images go before the text that names them once Cloud knows the
-        // page; a new page has to be registered by its first push first.
         let known = state.pushed_n > 0 || state.pulled_seq > 0;
         if known {
             send_images(notes, cloud, target, &page_id, report)?;
         }
-        // Send in requests of at most 50 updates and a few MB, advancing the
-        // cursor after each confirmed request.
         let mut sent = 0usize;
         let mut failed = None;
         while sent < batches.len() {
@@ -653,9 +566,6 @@ fn push_space(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTar
             match cloud.push(&page_id, &target.owner_id, &chunk) {
                 Ok(answer) => {
                     let n = batches[end - 1].0;
-                    // Seqs right after what this install already pulled that
-                    // are its own updates need no pull: skip past them, and
-                    // stop at the first seq someone else wrote.
                     let mut seqs: Vec<u64> = answer.results.iter().map(|result| result.seq).collect();
                     seqs.sort_unstable();
                     let mut pulled = notes.with_db(|db| page_sync(db, &page_id)).map_err(local)?.pulled_seq.max(0) as u64;
@@ -708,9 +618,6 @@ fn push_space(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTar
     Ok(())
 }
 
-// ---------------------------------------------------------------- images
-
-/// The `assets/<16 hex>.<ext>` names a page's Markdown uses.
 pub(crate) fn asset_refs(body: &str) -> BTreeSet<(String, String)> {
     let mut found = BTreeSet::new();
     for (index, _) in body.match_indices("assets/") {
@@ -756,10 +663,7 @@ fn has_unsent_asset(notes: &NotesService, target: &SpaceTarget, page_id: &str) -
     Ok(false)
 }
 
-/// Upload a page's images and keep the writer's mark in step: set while this
-/// Cloud refuses images, cleared once they are all up.
 fn send_images(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarget, page_id: &str, report: &mut SpaceReport) -> Result<bool, CallError> {
-    // Once Cloud refused images this pass, mark only pages that still have unsent images.
     let sent = if report.assets_unavailable { !has_unsent_asset(notes, target, page_id)? } else { upload_assets(notes, cloud, target, page_id, report)? };
     notes
         .with_db(|db| {
@@ -774,9 +678,6 @@ fn send_images(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTa
     Ok(sent)
 }
 
-/// Try again the images a pass could not move: uploads a Cloud refused, and
-/// images that had not arrived when their page was pulled (a new page's text
-/// reaches Cloud before its images).
 fn retry_images(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarget, report: &mut SpaceReport) -> Result<(), CallError> {
     let marked = |mark: &str| {
         notes
@@ -800,8 +701,6 @@ fn retry_images(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceT
     Ok(())
 }
 
-/// Upload the images a page names that its owner lacks. `Ok(false)`: this
-/// Cloud stores no images right now.
 fn upload_assets(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarget, page_id: &str, report: &mut SpaceReport) -> Result<bool, CallError> {
     let local = |_: BridgeError| CallError::Malformed;
     let body = notes.with_db(|db| page_body(db, page_id)).map_err(local)?;
@@ -842,9 +741,6 @@ fn upload_assets(notes: &NotesService, cloud: &mut dyn PageCloud, target: &Space
     Ok(true)
 }
 
-/// Put one image in the page owner's storage unless it is there already.
-/// `Ok(Ok(false))`: this Bridge Cloud stores no images.
-/// `Ok(Err(refusal))`: Cloud refused the presign or commit with a structured refusal.
 pub(crate) fn upload_image(cloud: &mut dyn PageCloud, page_id: &str, sha256: &str, mime: &str, bytes: Vec<u8>) -> Result<Result<bool, Refusal>, CallError> {
     let answer = match cloud.presign(page_id, sha256, mime, bytes.len() as u64)? {
         Ok(answer) => answer,
@@ -875,7 +771,6 @@ fn ext_for(mime: &str) -> Option<&'static str> {
     }
 }
 
-/// Fetch the images a pulled page names that this install lacks.
 fn download_assets(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarget, page_id: &str, report: &mut SpaceReport) -> Result<(), CallError> {
     let local = |_: BridgeError| CallError::Malformed;
     let body = notes.with_db(|db| page_body(db, page_id)).map_err(local)?;
@@ -900,7 +795,6 @@ fn download_assets(notes: &NotesService, cloud: &mut dyn PageCloud, target: &Spa
             Err(error) => return Err(error),
         };
         let sha256 = format!("{:x}", Sha256::digest(&download.bytes));
-        // The name is the hash's first 16 hex digits; anything else is not the image the page meant.
         if !sha256.starts_with(&hash) || ext_for(&download.mime) != Some(ext.as_str()) {
             report.page_errors.push((page_id.to_owned(), "an image did not match its name".into()));
             continue;
@@ -918,7 +812,6 @@ fn download_assets(notes: &NotesService, cloud: &mut dyn PageCloud, target: &Spa
     }
     notes
         .with_db(|db| {
-            // Mark the page while an image is missing; clear only this mark.
             if missing {
                 mark_page(db, page_id, Some(IMAGES_PENDING))
             } else {
@@ -935,12 +828,6 @@ fn download_assets(notes: &NotesService, cloud: &mut dyn PageCloud, target: &Spa
 #[path = "tests/notes.rs"]
 mod tests;
 
-// ---------------------------------------------------------------- live lane (A7)
-
-/// A page's place for its live socket (`notes/realtime.rs`): the space its
-/// rows apply to, the room's owner, how far it has pulled and pushed, and
-/// whether its history still names local links. Such a page's rows wait for
-/// the pass, which sends it once as a clean baseline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LiveStart {
     pub space: String,
@@ -950,8 +837,6 @@ pub(crate) struct LiveStart {
     pub legacy: bool,
 }
 
-/// Where a live socket for `page_id` starts, or `None` for a page that may
-/// not have one: never synced, or a shared page's copy whose access ended.
 pub(crate) fn live_start(notes: &NotesService, page_id: &str) -> Result<Option<LiveStart>, BridgeError> {
     let found: Option<(String, String, i64, i64, bool, bool)> = notes.with_db(|db| {
         Ok(db
@@ -972,14 +857,11 @@ pub(crate) fn live_start(notes: &NotesService, page_id: &str) -> Result<Option<L
     Ok(Some(LiveStart { space, owner_id, pulled_seq: pulled_seq.max(0) as u64, pushed_n, legacy }))
 }
 
-/// Whether the page names an image Cloud does not have yet. Its rows wait
-/// for the pass, which sends images before the text that names them.
 pub(crate) fn live_images_pending(notes: &NotesService, start: &LiveStart, page_id: &str) -> bool {
     let target = SpaceTarget { space: start.space.clone(), owner_id: start.owner_id.clone() };
     has_unsent_asset(notes, &target, page_id).unwrap_or(true)
 }
 
-/// One local row the live socket sends on its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LiveRow {
     pub n: i64,
@@ -989,8 +871,6 @@ pub(crate) struct LiveRow {
     pub hlc: String,
 }
 
-/// This device's shared rows of `page_id` after `after_n`, oldest first,
-/// stopping before a row too large for one update (the pass reports it).
 pub(crate) fn live_rows(notes: &NotesService, page_id: &str, after_n: i64) -> Result<Vec<LiveRow>, BridgeError> {
     let rows: Vec<LocalRow> = notes.with_db(|db| {
         let mut statement = db.prepare(
@@ -1009,8 +889,6 @@ pub(crate) fn live_rows(notes: &NotesService, page_id: &str, after_n: i64) -> Re
         .collect())
 }
 
-/// Record what the room confirmed: rows through `pushed_n` are in Cloud,
-/// and the page has every room seq through `pulled_seq`. Neither moves back.
 pub(crate) fn live_progress(notes: &NotesService, page_id: &str, pushed_n: Option<i64>, pulled_seq: Option<u64>) -> Result<(), BridgeError> {
     notes.with_db(|db| {
         db.execute(
@@ -1025,7 +903,6 @@ pub(crate) fn live_progress(notes: &NotesService, page_id: &str, pushed_n: Optio
     })
 }
 
-/// One room row the socket brought.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LiveUpdate {
     pub seq: u64,
@@ -1036,8 +913,6 @@ pub(crate) struct LiveUpdate {
     pub bytes: Vec<u8>,
 }
 
-/// Apply room rows to the page, logged under [`CLOUD_DEVICE`] as a pull
-/// does. An error names why the page refused them.
 pub(crate) fn live_apply(notes: &NotesService, space: &str, page_id: &str, updates: &[LiveUpdate]) -> Result<(), String> {
     let rows: Vec<SyncUpdate> = updates
         .iter()

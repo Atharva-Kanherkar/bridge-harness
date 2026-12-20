@@ -13,10 +13,6 @@ import { asWireKind } from "../transcript/wire";
 import { durableEntriesFrom } from "../transcript/golden";
 import type { AgentEvent, Session, SessionEntry } from "../types";
 
-// The three-layer tool card: what a row shows at a glance, what it opens into,
-// and what it folds away. Motion is skipped so these are assertions about the
-// rendering, not about a frame.
-
 const session: Session = {
   id: "s", workspaceId: "w", harness: "codex", label: "Orchestrator", status: "working",
   startedAt: "now", endedAt: null, contextPercent: null, usagePercent: null,
@@ -64,9 +60,6 @@ const buttonWith = (text: string) =>
 const activityToggle = () => host.querySelector<HTMLButtonElement>("[data-activity-group] > button")!;
 const openActivity = () => act(() => activityToggle().click());
 describe("observable background work", () => {
-  // Background work no longer draws in the transcript: the chat publishes it,
-  // and the composer shelf and the Work pane draw it. Mounting both beside the
-  // chat, through a private store, asserts what a person would see.
   let store: BackgroundWorkStore;
   beforeEach(() => { store = createBackgroundWorkStore(); });
   function Work() {
@@ -105,7 +98,6 @@ describe("observable background work", () => {
     expect(panel()?.querySelectorAll("li")).toHaveLength(2);
     show(<AgentConversation session={{ ...session, status: "ready" }} working={false} events={[...events, event(4, "tool.completed", { itemId: "one", status: "completed" }), event(5, "tool.completed", { itemId: "two", status: "failed" })]} onResolve={() => {}} />);
     expect(panel()).toBeNull();
-    // The shelf names the failure before it goes, and counts the other.
     expect(host.querySelector("[data-shelf-notice]")?.textContent).toBe("LintFailed · +1");
   });
 
@@ -269,7 +261,6 @@ afterEach(() => {
 });
 
 describe("anonymous tool starts", () => {
-  // Adapter-shaped regression data, not a capture of the original report.
   const start = () => event(1, "tool.started", {
     itemId: "context", title: "", status: "inProgress",
     data: { kind: "other", update: { sessionUpdate: "tool_call", toolCallId: "context", title: "", kind: "other", status: "in_progress" } },
@@ -390,7 +381,6 @@ describe("inline diffs", () => {
 
   it("still opens a group whose edit carries no diff only on request", () => {
     mount([event(1, "file_change.completed", { title: "lib.rs", data: { path: "src-tauri/src/lib.rs", additions: 1, deletions: 0 } })]);
-    // Nothing to show inline, so the group stays folded the way it always did.
     expect(host.textContent).not.toContain("src-tauri/src/lib.rs");
     expect(buttonWith("Edited 1 file")).toBeDefined();
   });
@@ -399,7 +389,6 @@ describe("inline diffs", () => {
 describe("command rows", () => {
   const command = (data: Record<string, unknown>, overrides: Partial<AgentEvent> = {}) =>
     event(1, "command.completed", {
-      // A plain shell command: build, test and lint runs draw as check rows.
       title: "bun run migrate",
       data: { type: "commandExecution", command: "bun run migrate", aggregatedOutput: "92 rows\n0 skipped", ...data },
       ...overrides,
@@ -560,7 +549,6 @@ describe("three layers", () => {
     expect(buttonWith("Edited lib.rs")?.closest("[data-activity-group]")).toBe(activity);
     expect(buttonWith("Read lib.rs")?.closest("[data-activity-group]")).toBe(activity);
     expect(host.querySelector(".stx")).not.toBeNull();
-    // The basename appears once per action, with the parent path as context.
     expect(buttonWith("Read lib.rs")?.closest("[data-tool-row]")?.textContent).toBe("Read lib.rssrc-tauri/src");
   });
 
@@ -577,9 +565,6 @@ describe("three layers", () => {
   });
 
   it("keeps a plan in stream order without splitting the run around it", () => {
-    // A plan update is the model narrating work in progress, so it travels
-    // with the run rather than cutting it in two. It keeps its place in the
-    // timeline: between the command before it and the command after it.
     mount([
       event(1, "command.completed", { title: "bun test", data: { type: "commandExecution", command: "bun test" } }),
       event(2, "plan.updated", { title: "Next step", data: { steps: [{ step: "Run tests", status: "completed" }] } }),
@@ -587,7 +572,6 @@ describe("three layers", () => {
     ]);
     expect([...host.querySelectorAll("button")].filter(btn => btn.textContent?.includes("Ran 2 commands"))).toHaveLength(1);
     act(() => buttonWith("Ran 2 commands")!.click());
-    // Checks are labelled by the command as typed; the order is what matters.
     const expanded = host.querySelector("[data-activity-group] > div:last-child")!.textContent ?? "";
     expect(expanded.indexOf("bun test")).toBeLessThan(expanded.indexOf("Next step"));
     expect(expanded.indexOf("Next step")).toBeLessThan(expanded.indexOf("bun run check"));
@@ -632,9 +616,6 @@ describe("three layers", () => {
   });
 
   it("interleaves live-only rows into durable history by causal anchor", () => {
-    // Streamed frames carry sequence 0 until persisted. The reply that
-    // followed a durably sequenced tool card must render below it — not
-    // hoisted above the turn, and not pinned under later durable rows.
     const entries: SessionEntry[] = [
       forestEntry("e1", null, 1, "user.message", { text: "where does it live?", role: "user" }),
       forestEntry("e2", "e1", 2, "command.started", { itemId: "t1", title: "bun test", status: "inProgress", data: { type: "commandExecution", command: "bun test" } }),
@@ -672,9 +653,6 @@ describe("three layers", () => {
   });
 
   it("keeps a reply that streamed before its tools above their cards after it persists", () => {
-    // The forest sequences an assistant message at completion time — after
-    // tool entries it causally preceded. The live window watched the text
-    // stream first, so the merged row takes that earlier anchor.
     const entries: SessionEntry[] = [
       forestEntry("e1", null, 1, "user.message", { itemId: "u1", text: "where does it live?", role: "user" }),
       forestEntry("e2", "e1", 2, "command.started", { itemId: "t1", title: "bun test", status: "inProgress", data: { type: "commandExecution", command: "bun test" } }),
@@ -719,10 +697,6 @@ describe("three layers", () => {
   });
 
   it("draws a thought once when the forest catches up with it", () => {
-    // A thought carries no provider item id on most harnesses, so its live row
-    // and its stored twin are keyed from two id spaces that never agree. The
-    // merge has to recognise them as one row on the text itself, or the Thinking
-    // card prints the same paragraph twice.
     const thought = "Confirmed: while a turn is live, messages get miscategorized as tools.";
     const entries = [
       forestEntry("e1", null, 1, "user.message", { text: "fix the transcript", role: "user", status: "completed" }),
@@ -735,22 +709,14 @@ describe("three layers", () => {
     act(() => {
       root.render(<AgentConversation session={session} events={live} forestEntries={entries} activeLeafId="e2" onResolve={() => {}} />);
     });
-    // One card, settled, holding the thought once. It is the same component in
-    // both states: nothing here hides thinking, it stops repeating it.
     const thinking = host.querySelector("[data-thinking]");
     expect(host.querySelectorAll("[data-thinking]")).toHaveLength(1);
     expect(thinking?.getAttribute("data-thinking")).toBe("completed");
     expect(thinking?.querySelector("summary")?.textContent).toContain("Thought for a moment");
-    // Once as the collapsed summary's preview, once in the body it opens to.
     expect(thinking?.querySelector(".md")?.textContent?.split(thought).length ?? 0).toBe(2);
   });
 
   it("keeps one thought card on screen when the body it streamed arrives", () => {
-    // A thought's live row and its stored twin are paired on text, so their ids
-    // never met. Dropping the doubled row is only half of it. The survivor also
-    // has to be keyed as the row already on screen, or the card the reader was
-    // watching mid-thought plays its exit while the settled one enters and both
-    // are drawn at once, which is the same double this branch set out to remove.
     const opened = "Confirmed: while a turn is live, messages get misc";
     const whole = "Confirmed: while a turn is live, messages get miscategorized as tools.";
     const live = [
@@ -792,7 +758,6 @@ describe("three layers", () => {
     expect(details).not.toBeNull();
     expect(details.tagName).toBe("DETAILS");
     expect(details.open).toBe(false);
-    // The live harness mark lives on the persistent tail row, not duplicated inside Reasoning.
     expect(details.querySelector("[data-thinking-row]")).toBeNull();
     expect(host.querySelectorAll("[data-turn-status] [data-thinking-row]")).toHaveLength(1);
 
@@ -807,7 +772,6 @@ describe("three layers", () => {
     expect(body.className).toContain("overflow-y-auto");
     expect(body.contains(summary)).toBe(false);
 
-    // Expanding while streaming opens the body and keeps it open through new deltas and completion.
     act(() => { summary.click(); });
     expect(details.open).toBe(true);
 
@@ -875,12 +839,10 @@ describe("three layers", () => {
     Object.defineProperty(body, "clientHeight", { configurable: true, value: 192 });
     Object.defineProperty(body, "scrollHeight", { configurable: true, value: 360 });
 
-    // Opening jumps to the bottom (360 - 192 = 168).
     act(() => { details.querySelector("summary")?.click(); });
     expect(details.open).toBe(true);
     expect(body.scrollTop).toBe(168);
 
-    // Streaming more text follows the tail (460 - 192 = 268).
     Object.defineProperty(body, "scrollHeight", { configurable: true, value: 460 });
     act(() => {
       root.render(<AgentConversation session={session} events={[
@@ -889,7 +851,6 @@ describe("three layers", () => {
     });
     expect(body.scrollTop).toBe(268);
 
-    // Scrolling up unpins and holds position on subsequent chunks.
     body.scrollTop = 60;
     act(() => { body.dispatchEvent(new Event("scroll")); });
     Object.defineProperty(body, "scrollHeight", { configurable: true, value: 560 });
@@ -900,7 +861,6 @@ describe("three layers", () => {
     });
     expect(body.scrollTop).toBe(60);
 
-    // Scrolling back to the bottom re-pins and follows new chunks (640 - 192 = 448).
     body.scrollTop = 368;
     act(() => { body.dispatchEvent(new Event("scroll")); });
     Object.defineProperty(body, "scrollHeight", { configurable: true, value: 640 });
@@ -953,8 +913,6 @@ describe("run trailer", () => {
     });
 
   it("reports the run's wall-clock span, not the summed duration of overlapping calls", () => {
-    // Two calls run in parallel: same start, 10s each. The trailer must read the
-    // union of their windows (~10s), never the doubled sum (20s).
     mount([parallelCommand(1, "2026-01-01T00:00:00.000Z"), parallelCommand(2, "2026-01-01T00:00:00.000Z")]);
     expect(host.textContent).toContain("Worked for 10s");
     expect(host.textContent).not.toContain("20s");
@@ -983,7 +941,6 @@ describe("activity timeline", () => {
     act(() => host.querySelector<HTMLButtonElement>("[data-activity-group] > button")!.click());
     const rows = [...host.querySelectorAll("[data-tool-row]")];
     expect(rows).toHaveLength(3);
-    // Stroke-drawn git mark, the Notion path, and the lucide wrench fallback.
     expect(rows[0].querySelector('svg[stroke="currentColor"]')).not.toBeNull();
     expect(rows[1].textContent).toContain("Used notion");
     expect(rows[1].querySelector("svg path[fill='currentColor']")).not.toBeNull();
@@ -992,9 +949,6 @@ describe("activity timeline", () => {
 });
 
 describe("mid-turn narration", () => {
-  // The live channel carries persisted frames under their forest kind. Before
-  // the forest poll catches up, the model's updates must still split the run
-  // and read as prose, not fold into the Working group as "used N tools".
   it("shows each update between the runs it narrates, before the forest has it", () => {
     const command = (id: number, cmd: string) => event(id, "command.completed", { itemId: `c${id}`, title: cmd, data: { type: "commandExecution", command: cmd, exitCode: 0 } });
     mount([
@@ -1013,7 +967,6 @@ describe("mid-turn narration", () => {
     expect(text).not.toMatch(/used \d+ tools?/i);
     expect(host.querySelectorAll("[data-activity-group]")).toHaveLength(2);
     expect(text.indexOf("Now committing")).toBeLessThan(text.indexOf("Next I'm running"));
-    // One bubble per message: the replay and its forest twin never double up.
     expect(text.split("Now committing the test contract.")).toHaveLength(2);
   });
 });
@@ -1038,7 +991,6 @@ describe("check rows", () => {
     expect(rows[0].textContent).toContain("Passed");
     expect(rows[0].querySelector(".text-success")).not.toBeNull();
     expect(rows[1].textContent).toContain("built in 6.76s");
-    // The exploratory search is work, not a result: it stays folded away.
     expect(list.textContent).not.toContain("rg TokenStore");
   });
 
@@ -1055,7 +1007,6 @@ describe("check rows", () => {
   });
 
   it("fails a zero-exit run whose test file failed to collect, and flags the group for the agent", () => {
-    // `vitest run | cat` without pipefail exits 0 while a suite failed.
     mount([run(1, "bunx vitest run | cat", { exitCode: 0, aggregatedOutput: " Test Files  1 failed | 1 passed (2)\n      Tests  1 passed (1)" })]);
     const row = host.querySelector("[data-check-list] [data-tool-row]")!;
     expect(row.textContent).toContain("Failed");
@@ -1125,8 +1076,6 @@ describe("turn liveness", () => {
     });
     expect(buttonWith("Working")).toBeUndefined();
     expect(host.textContent).not.toContain("Running");
-    // The item keeps the status the provider gave it; the presentation just
-    // stops claiming a turn that is no longer running.
     expect(host.textContent).toContain("Pending");
     expect(buttonWith("Ran 1 command")).toBeDefined();
   });
@@ -1162,7 +1111,6 @@ describe("forest bookkeeping", () => {
     const bodies = details.map(detail => detail.querySelector("[data-forest-detail]")!.textContent);
     expect(bodies[0]).toBe(long);
     expect(bodies[1]).toBe(`${long}\nKept the store`);
-    // The body is not a truncating element.
     for (const detail of details) expect(detail.querySelector("[data-forest-detail]")!.className).not.toContain("truncate");
   });
 
@@ -1308,28 +1256,24 @@ describe("persistent turn live state", () => {
       });
     };
 
-    // 1. Initial thinking gap before any item arrives.
     renderTurn([user]);
     const tail = host.querySelector("[data-turn-status]")!;
     expect(tail).not.toBeNull();
     expect(tail.getAttribute("data-turn-status")).toBe("thinking_gap");
     expect(host.querySelectorAll("[data-thinking-row]")).toHaveLength(1);
 
-    // 2. Streaming thought: same DOM node, still exactly one ThinkingRow.
     const thoughtLive = event(2, "reasoning.started", { itemId: "r1", status: "streaming", text: "Inspecting state" });
     renderTurn([user, thoughtLive]);
     expect(host.querySelector("[data-turn-status]")).toBe(tail);
     expect(tail.getAttribute("data-turn-status")).toBe("streaming_thought");
     expect(host.querySelectorAll("[data-thinking-row]")).toHaveLength(1);
 
-    // 3. Gap after thought settles: same DOM node, no blank frame.
     const thoughtDone = event(3, "reasoning.completed", { itemId: "r1", status: "completed", text: "Inspecting state", data: { durationMs: 1200 } });
     renderTurn([user, thoughtDone]);
     expect(host.querySelector("[data-turn-status]")).toBe(tail);
     expect(tail.getAttribute("data-turn-status")).toBe("thinking_gap");
     expect(host.querySelectorAll("[data-thinking-row]")).toHaveLength(1);
 
-    // 4. Running tool: same DOM node switches label to Working.
     const toolLive = event(4, "tool.started", { itemId: "t1", title: "Read", status: "inProgress", data: { name: "Read", input: { file_path: "src/app.ts" } } });
     renderTurn([user, thoughtDone, toolLive]);
     expect(host.querySelector("[data-turn-status]")).toBe(tail);
@@ -1337,7 +1281,6 @@ describe("persistent turn live state", () => {
     expect(tail.textContent).toContain("Working");
     expect(host.querySelectorAll("[data-thinking-row]")).toHaveLength(1);
 
-    // 5. Gap after tool completes: same DOM node returns to Thinking, open ActivityGroup stays Working.
     const toolDone = event(5, "tool.completed", {
       itemId: "t1", title: "Read", status: "completed",
       createdAt: "2026-04-12T10:00:00Z",
@@ -1349,7 +1292,6 @@ describe("persistent turn live state", () => {
     expect(host.querySelector("[data-activity-group]")?.textContent).toContain("Working");
     expect(host.querySelector("[data-activity-group]")?.textContent).not.toContain("Worked for");
 
-    // 6. Streaming reply: same DOM node stays mounted in quiet mark-only mode.
     const replyLive = event(6, "message.delta", { itemId: "m1", role: "assistant", status: "streaming", text: "Here is the fix." });
     renderTurn([user, thoughtDone, toolDone, replyLive]);
     expect(host.querySelector("[data-turn-status]")).toBe(tail);
@@ -1357,7 +1299,6 @@ describe("persistent turn live state", () => {
     expect(tail.textContent).toBe("");
     expect(host.querySelectorAll("[data-thinking-row]")).toHaveLength(1);
 
-    // 7. Turn settles: tail unmounts and ActivityGroup settles to Worked for.
     const replyDone = event(7, "message.completed", { itemId: "m1", role: "assistant", status: "completed", text: "Here is the fix." });
     renderTurn([user, thoughtDone, toolDone, replyDone], false);
     expect(host.querySelector("[data-turn-status]")).toBeNull();
@@ -1376,7 +1317,6 @@ describe("persistent turn live state", () => {
       act(() => {
         root.render(<AgentConversation session={session} working events={[readLive]} onResolve={() => {}} />);
       });
-      // Immediately after starting, no 80px NowCard flashes for a silent read.
       expect(host.querySelector("[data-now-card]")).toBeNull();
       act(() => { vi.advanceTimersByTime(349); });
       expect(host.querySelector("[data-now-card]")).toBeNull();

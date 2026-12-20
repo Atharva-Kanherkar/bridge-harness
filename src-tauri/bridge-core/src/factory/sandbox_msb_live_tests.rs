@@ -1,16 +1,3 @@
-//! End to end against a real microsandbox and a real agent. Ignored by
-//! default; run on an Apple Silicon Mac (or Linux with KVM) with `msb` on
-//! PATH and a Claude Code login:
-//!
-//! ```sh
-//! BRIDGE_FACTORY_LIVE_MSB=1 cargo test -p bridge-core --lib live_microsandbox -- --ignored --nocapture
-//! ```
-//!
-//! The Claude OAuth token comes from `CLAUDE_CODE_OAUTH_TOKEN`, else from the
-//! `Claude Code-credentials` Keychain item. It is never printed. msb state
-//! defaults to `~/.bridge/msb/livetest` so the image stays cached
-//! between runs (`BRIDGE_FACTORY_MSB_HOME` overrides it).
-
 use std::net::{TcpListener, UdpSocket};
 use std::path::Path;
 
@@ -50,8 +37,6 @@ fn claude_token() -> Zeroizing<String> {
     Zeroizing::new(oauth["accessToken"].as_str().unwrap().to_string())
 }
 
-/// A repository whose one test fails until `sum.js` adds instead of
-/// subtracting.
 fn failing_repo(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let home = dir.join("home");
     let repo = dir.join("repo");
@@ -70,15 +55,12 @@ fn failing_repo(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     (repo, home)
 }
 
-/// This Mac's LAN address, as the VM would have to dial it.
 fn lan_address() -> Option<std::net::IpAddr> {
     let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("192.0.2.1:9").ok()?;
     socket.local_addr().ok().map(|addr| addr.ip())
 }
 
-/// Tears a VM down when dropped, so a failed assertion never leaves one
-/// running, holding the token's proxy binding, for its six-hour lifetime.
 pub(super) struct TeardownOnDrop<'a> {
     provider: &'a dyn SandboxProvider,
     handle: SandboxHandle,
@@ -105,7 +87,6 @@ impl Drop for TeardownOnDrop<'_> {
     }
 }
 
-/// A VM that never answers: what a refused connection looks like to curl.
 fn refused(out: &ExecOutput) -> bool {
     out.exit_code != Some(0) && out.stdout.trim() == "000"
 }
@@ -119,11 +100,8 @@ fn spec(script: &str, seconds: u64, env: &[(&str, &str)]) -> ExecSpec {
     }
 }
 
-/// Runs a script in the VM with a timeout in seconds and extra variables.
 type Run<'a> = dyn Fn(&str, u64, &[(&str, &str)]) -> ExecOutput + 'a;
 
-/// The host and cloud metadata are out of reach, the internet is not, and
-/// the placeholder sent anywhere but its host is refused.
 fn assert_egress_boundary(run: &Run<'_>) {
     let listener = TcpListener::bind("0.0.0.0:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -136,7 +114,6 @@ fn assert_egress_boundary(run: &Run<'_>) {
         assert!(refused(&out), "the host answered through {target}: {out:?}");
     }
     assert!(listener.accept().is_err(), "nothing in the VM reached the host listener");
-    // Any HTTP answer, even IMDSv2's 401, means the endpoint was reached.
     for metadata in ["169.254.169.254/latest/meta-data/", "100.100.100.200/latest/meta-data/"] {
         let out = run(&format!("curl -s -m 5 -o /dev/null -w '%{{http_code}}' http://{metadata}"), 30, &[]);
         assert!(refused(&out), "{metadata}: {out:?}");
@@ -146,7 +123,6 @@ fn assert_egress_boundary(run: &Run<'_>) {
     assert_eq!(elsewhere.stdout, "403", "{elsewhere:?}");
 }
 
-/// An allowlist opens its hosts and nothing else, against the real msb.
 fn assert_allowlist_holds(provider: &dyn SandboxProvider, task: TaskSpec) {
     let allowlist = EgressPolicy::parse(&["registry.npmjs.org".into()], &[]).unwrap();
     let narrow = TeardownOnDrop::new(provider, provider.prepare(&task, &allowlist, &ScopedSecretGrant::default()).unwrap());
@@ -174,7 +150,6 @@ fn live_microsandbox_runs_an_agent_and_returns_its_branch() {
         providers,
     );
 
-    // Auto mode picks the microVM for an L3 run.
     let policy = crate::factory::policy_merge::EffectivePolicy::platform_defaults();
     let l3 = |kind| crate::factory::admission::decide_provider(kind, AutonomyTier::L3, false, &policy);
     let choice = service.select_for_auto(Some(&l3));
@@ -208,7 +183,6 @@ fn live_microsandbox_runs_an_agent_and_returns_its_branch() {
         out
     };
 
-    // The VM holds a placeholder, never the token.
     let placeholder = run(&format!("printenv {TOKEN_ENV}"), 30, &[]);
     assert_eq!(placeholder.stdout.trim(), format!("$MSB_{TOKEN_ENV}"));
     assert_eq!(placeholder.redactions, 0);
@@ -217,8 +191,6 @@ fn live_microsandbox_runs_an_agent_and_returns_its_branch() {
 
     assert_egress_boundary(&run);
 
-    // Claude Code fixes the test and commits, talking to the API through the
-    // placeholder.
     let install = run("npm install -g --no-fund --no-audit @anthropic-ai/claude-code >/dev/null 2>&1; claude --version", 600, &[]);
     assert_eq!(install.exit_code, Some(0), "{install:?}");
     let agent_env = [("IS_SANDBOX", "1"), ("DISABLE_TELEMETRY", "1"), ("DISABLE_ERROR_REPORTING", "1"), ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")];
@@ -228,7 +200,6 @@ fn live_microsandbox_runs_an_agent_and_returns_its_branch() {
     assert_eq!(agent.redactions, 0, "the token never reached the VM, so there is nothing to scrub");
     assert!(!agent.stdout.contains(token.as_str()) && !agent.stderr.contains(token.as_str()));
 
-    // The branch comes back and its test passes on the host.
     let exported = provider.export_branch(&handle).unwrap();
     println!("exported {exported:?}");
     assert!(exported.commits >= 1, "{exported:?}");
@@ -247,8 +218,6 @@ fn live_microsandbox_runs_an_agent_and_returns_its_branch() {
     println!("done in {:?}", started.elapsed());
 }
 
-/// The guard tears the VM down when the test fails between prepare and its
-/// own teardown.
 #[test]
 fn a_failed_live_assertion_still_tears_the_vm_down() {
     struct Recording(Mutex<Vec<String>>);

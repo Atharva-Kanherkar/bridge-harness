@@ -22,57 +22,16 @@
       "type": "object"
     },
     "BenchExclusion": {
-      "description": "Why a chat is not a task.",
-      "oneOf": [
-        {
-          "enum": [
-            "non_git"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The commit the work started from is unknown or gone.",
-          "enum": [
-            "no_start_state"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Nothing shows the change was accepted.",
-          "enum": [
-            "no_outcome"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The change was reverted within seven days.",
-          "enum": [
-            "reverted"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The pull request was closed without merging.",
-          "enum": [
-            "abandoned"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The request points at an issue, a link or an attachment the replay would not have.",
-          "enum": [
-            "needs_outside_context"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The chat produced more than one merged change.",
-          "enum": [
-            "several_changes"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "no_start_state",
+        "no_outcome",
+        "reverted",
+        "abandoned",
+        "non_git",
+        "needs_outside_context",
+        "several_changes"
+      ],
+      "type": "string"
     },
     "BenchFamily": {
       "enum": [
@@ -89,7 +48,6 @@
     },
     "BenchModel": {
       "additionalProperties": false,
-      "description": "A harness and the model it runs.",
       "properties": {
         "harness": {
           "type": "string"
@@ -105,7 +63,6 @@
       "type": "object"
     },
     "BenchOutcomeSource": {
-      "description": "What shows the original change was accepted.",
       "enum": [
         "pull_request",
         "chat_snapshots"
@@ -113,10 +70,8 @@
       "type": "string"
     },
     "BenchTask": {
-      "description": "A chat that can be replayed.",
       "properties": {
         "acceptedAt": {
-          "description": "When the accepted change landed (RFC 3339).",
           "type": [
             "string",
             "null"
@@ -138,8 +93,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "The harness and model the chat ran on."
+          ]
         },
         "originalTokens": {
           "format": "uint64",
@@ -150,13 +104,11 @@
           ]
         },
         "originalTurns": {
-          "description": "Messages the person sent in the original chat.",
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
         },
         "pullRequest": {
-          "description": "The merged pull request the reference change comes from.",
           "format": "uint64",
           "minimum": 0.0,
           "type": [
@@ -171,7 +123,6 @@
           "$ref": "#/definitions/BenchOutcomeSource"
         },
         "startCommit": {
-          "description": "The commit the replay starts from.",
           "type": "string"
         },
         "taskId": {
@@ -206,7 +157,6 @@
       "type": "array"
     },
     "tasks": {
-      "description": "Newest first.",
       "items": {
         "$ref": "#/definitions/BenchTask"
       },

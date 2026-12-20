@@ -104,7 +104,6 @@ describe("DatabaseCalendar", () => {
     const query = vi.spyOn(bridgeApi, "queryDatabase");
     await act(async () => { root.render(<DatabaseCalendar {...props(made, calendar(due.id))} today="2026-11-05" />); });
     await settle();
-    // Starts on or before the last shown day; overlap with the grid is kept client-side.
     expect(query.mock.calls[0][0].filter).toEqual({ and: [{ property: due.id, op: "onOrBefore", value: "2026-12-06" }] });
     act(() => button("Next month").click());
     await settle();
@@ -129,7 +128,6 @@ describe("DatabaseCalendar", () => {
     fire(dayCell("2026-11-24"), "dragover");
     fire(dayCell("2026-11-24"), "drop");
     await settle();
-    // The range starts on the day it is dropped on, three days long as before.
     expect(mockReadPage(range).values).toEqual({ [due.id]: { start: "2026-11-24", end: "2026-11-26" } });
     expect(["2026-11-24", "2026-11-25", "2026-11-26"].map(titlesOn)).toEqual([["Range"], ["Range"], ["Range"]]);
   });
@@ -170,7 +168,6 @@ describe("composed filters", () => {
     await settle();
     expect(titlesOn("2026-11-12")).toEqual(["Novel"]);
     expect(titlesOn("2026-11-13")).toEqual(["Manual"]);
-    // Twenty conditions already: the window cannot be added as two more.
     const full = { and: Array.from({ length: 20 }, (_, index) => ({ property: "title", op: "notContains", value: `zz${index}` })) };
     await act(async () => { root.render(<DatabaseCalendar {...given} key="full" query={{ ...given.query, filter: full }} today="2026-11-05" />); });
     await settle();
@@ -230,7 +227,6 @@ describe("DatabaseList", () => {
     expect(document.querySelectorAll("[role=listitem]")).toHaveLength(27);
   });
 });
-
 
 describe("composeFilter and empty groups", () => {
   it("keeps an empty group true when composing into an or", () => {

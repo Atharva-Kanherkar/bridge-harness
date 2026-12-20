@@ -22,16 +22,10 @@ export async function makeKey(kid: string): Promise<SigningKey> {
   return { kid, privateKey, publicJwk };
 }
 
-/**
- * A stand-in for api.workos.com behind a `fetch` stub. The Worker runs in the
- * test isolate, so the stub is what it reaches. Any other outbound request
- * fails the test: the API must call nothing else.
- */
 export class FakeWorkOS {
   readonly published = new Map<string, JWK[]>();
   readonly requests: string[] = [];
   down = false;
-  /** Another service a test stands in for (APNs). Answers null for a URL it does not serve. */
   other: ((request: Request) => Promise<Response | null>) | null = null;
 
   publish(clientId: string, ...keys: SigningKey[]): void {
@@ -74,15 +68,12 @@ export interface TokenOptions {
   sub?: string | null;
   clientId?: string;
   issuer?: string;
-  /** Seconds from now; negative is expired. null omits `exp`. */
   expiresIn?: number | null;
   key: SigningKey;
   kid?: string;
-  /** The WorkOS session. Defaults to one per person; null omits `sid`. */
   sid?: string | null;
 }
 
-/** One session per person unless a test asks for another. */
 export const defaultSession = (sub: string) => `session_${sub.replace(/[^A-Za-z0-9_]/g, "_")}`;
 
 export async function mintToken(options: TokenOptions): Promise<string> {
@@ -142,7 +133,6 @@ export interface SignedIn {
   ownerId: string;
 }
 
-/** Sign a person in on one device: `/me`, then register the device. */
 export async function signIn(
   key: SigningKey,
   sub: string,
@@ -173,7 +163,6 @@ export async function count(table: string, where = "1 = 1", ...binds: unknown[])
   return row?.n ?? 0;
 }
 
-/** Rows in every directory table: proof a refused request wrote nothing. */
 export async function directoryRowCount(): Promise<number> {
   const tables = ["persons", "owners", "memberships", "devices", "audit_events", "organizations"];
   const counts = await Promise.all(tables.map((table) => count(table)));
@@ -220,11 +209,6 @@ export async function pull(who: SignedIn, query = "", ownerId = who.ownerId) {
   );
 }
 
-/**
- * Stand in for `bridge-pages`' revocation queue (`PAGES_PURGE`) and record
- * every batch of tags `bridge-cloud` sends it. Call the returned function to
- * remove it again.
- */
 export function recordPurges(): { tags: string[][]; stop: () => void } {
   const target = env as unknown as { PAGES_PURGE?: { enqueueTags(tags: string[]): Promise<void> } };
   const tags: string[][] = [];
@@ -236,12 +220,6 @@ export function recordPurges(): { tags: string[][]; stop: () => void } {
   return { tags, stop: () => delete target.PAGES_PURGE };
 }
 
-/**
- * Makes a telemetry store's `method` throw what Cloudflare throws when the
- * object's queue is too long, after `passing` calls that run, until the
- * returned function puts it back. RPC finds methods on the class, so the
- * prototype is what changes.
- */
 export async function overloadStore(stub: DurableObjectStub<OrgTelemetry>, method: "ingest" | "ingestMany" | "roster", passing = 0): Promise<() => void> {
   let prototype: OrgTelemetry | null = null;
   await runInDurableObject(stub, (instance: OrgTelemetry) => {

@@ -106,7 +106,6 @@ it("does nothing when the confirmation is cancelled", async () => {
 
 it("reports a failed archive and shows what the backend still lists", async () => {
   vi.spyOn(bridgeApi, "archiveProject").mockImplementation(async () => {
-    // One chat went before the failure; the project stays in view.
     currentState = { ...currentState, sessions: currentState.sessions.filter(item => item.id !== "Fix the build") };
     throw new Error("Another operation (start chat) is already in progress for this session");
   });

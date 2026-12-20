@@ -1,6 +1,3 @@
-// Adapted from Orca's terminal-tab-types.ts and headless-terminal-split-layout.ts
-// at f2d5711b2d32e9f11277cd63805c76b0b5f9ddf7. Copyright (c) 2026 Lovecast Inc.
-// MIT; see THIRD_PARTY_NOTICES.md. Bridge adds validated workspace tab actions.
 export type SplitDirection = "horizontal" | "vertical";
 export type PaneNode = { type: "leaf"; leafId: string } | {
   type: "split"; direction: SplitDirection; first: PaneNode; second: PaneNode; ratio: number;
@@ -58,8 +55,6 @@ export function insertSplit(layout: TerminalLayout, target: string, leafId: stri
   return { ...stripped, tabs: stripped.tabs.map(tab => tab.id === targetTab.id ? { ...tab, root: splitLeaf(tab.root, target, leafId, direction, before) } : tab), activeTabId: targetTab.id, activeLeafId: leafId, expandedLeafId: null };
 }
 
-/** Persisted input is untrusted. Repair missing/duplicate terminal references
- * and bounded-depth trees without launching anything while restoring. */
 export function restoreLayout(value: unknown, terminals: { terminalId: string; title: string }[]): TerminalLayout {
   const available = new Set(terminals.map(t => t.terminalId));
   const seen = new Set<string>();
@@ -89,22 +84,17 @@ export function restoreLayout(value: unknown, terminals: { terminalId: string; t
   return { version: 1, tabs, activeTabId: active?.id ?? null, activeLeafId: ids.includes(raw.activeLeafId ?? "") ? raw.activeLeafId! : ids[0] ?? null, expandedLeafId: ids.length > 1 && ids.includes(raw.expandedLeafId ?? "") ? raw.expandedLeafId! : null };
 }
 
-/** Depth of a leaf below `node`, or null when absent. */
 export function leafDepth(node: PaneNode, leafId: string, depth = 0): number | null {
   if (node.type === "leaf") return node.leafId === leafId ? depth : null;
   return leafDepth(node.first, leafId, depth + 1) ?? leafDepth(node.second, leafId, depth + 1);
 }
 
-/** Fallback for when a pane cannot be measured: alternate by depth so the
- * grid stays balanced. Even depth (including the root) splits horizontally. */
 export function autoSplitDirection(root: PaneNode, leafId: string): SplitDirection {
   return (leafDepth(root, leafId) ?? 0) % 2 === 0 ? "horizontal" : "vertical";
 }
 
 export const lastLeafId = (node: PaneNode): string => leafIds(node).at(-1)!;
 
-/** Append `leafId` as a split of the last leaf in the active tab; becomes its
- * own tab when there is nothing to attach to. Moves an existing leaf. */
 export function appendToLastLeaf(layout: TerminalLayout, leafId: string, title: string, direction: SplitDirection = "horizontal"): TerminalLayout {
   const active = layout.tabs.find(tab => tab.id === layout.activeTabId) ?? layout.tabs.at(-1);
   if (!active) return addTab(layout, leafId, title);
@@ -112,8 +102,6 @@ export function appendToLastLeaf(layout: TerminalLayout, leafId: string, title: 
   return target ? insertSplit(layout, target, leafId, direction) : layout;
 }
 
-/** Move tab `fromId` beside `targetId`, before it or `after` it. Unknown ids
- * and a tab dropped on itself leave the layout as it was. */
 export function reorderTab(layout: TerminalLayout, fromId: string, targetId: string, after: boolean): TerminalLayout {
   const moving = layout.tabs.find(tab => tab.id === fromId);
   if (!moving || fromId === targetId || !layout.tabs.some(tab => tab.id === targetId)) return layout;
@@ -122,9 +110,6 @@ export function reorderTab(layout: TerminalLayout, fromId: string, targetId: str
   return { ...layout, tabs };
 }
 
-/** Close several panes at once. When the active tab goes with them, its
- * neighbour takes over the way a browser's does: the next tab to the right,
- * else the last one left. */
 export function closeLeaves(layout: TerminalLayout, ids: readonly string[]): TerminalLayout {
   const next = ids.reduce(closeLeaf, layout);
   if (!next.tabs.length || next.tabs.some(tab => tab.id === layout.activeTabId)) return next;

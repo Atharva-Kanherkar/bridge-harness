@@ -1,5 +1,3 @@
-//! Which model family is which, who judges whom, and what a run will cost.
-
 use bridge_protocol::messages::{BenchEstimate, BenchModel};
 
 use super::session::ISOLATED;
@@ -9,7 +7,6 @@ use crate::usage_pricing::{cost_microusd, Pricing};
 use crate::analytics::TokenUsage;
 use crate::BridgeError;
 
-/// Words in a model id that name who made it.
 const FAMILIES: [(&str, &[&str]); 12] = [
     ("anthropic", &["claude", "anthropic", "opus", "sonnet", "haiku", "fable"]),
     ("openai", &["gpt", "openai", "codex", "o1", "o3", "o4"]),
@@ -25,9 +22,6 @@ const FAMILIES: [(&str, &[&str]); 12] = [
     ("nvidia", &["nemotron", "nvidia"]),
 ];
 
-/// The family a model belongs to. The model's own name decides, because a
-/// gateway serves everyone's models; the harness decides when it says nothing.
-/// `None` when neither does: an unknown model is never taken for independent.
 pub fn family(model: &BenchModel) -> Option<&'static str> {
     let id = model.model.to_lowercase();
     let name = id.rsplit('/').next().unwrap_or(&id);
@@ -36,7 +30,6 @@ pub fn family(model: &BenchModel) -> Option<&'static str> {
         FAMILIES.iter().find_map(|(family, names)| {
             let known = |word: &&str| {
                 names.iter().any(|name| match word.strip_prefix(name) {
-                    // `gpt5`, `qwen3` and `o3` are the name and a version.
                     Some(rest) => rest.chars().all(|character| character.is_ascii_digit()),
                     None => false,
                 })
@@ -51,14 +44,10 @@ pub fn family(model: &BenchModel) -> Option<&'static str> {
     })
 }
 
-/// Whether `judge` may judge `model`.
 pub fn independent(judge: &BenchModel, model: &BenchModel) -> bool {
     matches!((family(judge), family(model)), (Some(judge), Some(model)) if judge != model)
 }
 
-/// Who judges `model`: the first signed-in harness whose default model is of
-/// another family, always in the same order, so two runs of the same model
-/// get the same judge and compare.
 pub fn pick_judge(descriptors: &[AdapterDescriptor], model: &BenchModel) -> Option<BenchModel> {
     ISOLATED.iter().find_map(|harness| {
         let descriptor = descriptors.iter().find(|descriptor| descriptor.id == *harness && descriptor.available)?;
@@ -71,14 +60,10 @@ pub fn pick_judge(descriptors: &[AdapterDescriptor], model: &BenchModel) -> Opti
     })
 }
 
-/// Whether a model id names one model. `sonnet` is whatever is newest today,
-/// so two runs judged by it may have had different judges.
 pub fn is_exact(model: &BenchModel) -> bool {
     model.model.chars().any(|character| character.is_ascii_digit())
 }
 
-/// Whether a harness says what it spent by itself, so a model with no list
-/// price still stops at its budget.
 fn reports_cost(harness: &str) -> bool {
     matches!(harness, "claude" | "opencode")
 }
@@ -95,9 +80,6 @@ fn median<T: Copy + Ord>(mut values: Vec<T>) -> Option<T> {
     values.get(values.len() / 2).copied()
 }
 
-/// What replaying `tasks` on `model` will likely take: what the chats took,
-/// priced as `model`. A chat that recorded nothing counts as the median of
-/// those that did.
 pub fn estimate(tasks: &[Task], model: &BenchModel, judge: Option<BenchModel>, pricing: &Pricing) -> BenchEstimate {
     let tokens = |usage: &OriginalUsage| TokenUsage {
         uncached_input_tokens: i64::try_from(usage.input).ok(),

@@ -1,5 +1,3 @@
-//! Seed dependencies only when the checkout describes the same installation.
-//! Never symlink or hardlink node_modules: worker writes must stay isolated.
 use std::{path::Path, process::Command, time::Duration};
 
 pub fn seed(source: &Path, destination: &Path) -> &'static str {
@@ -32,7 +30,6 @@ pub fn seed(source: &Path, destination: &Path) -> &'static str {
     if cloned && std::fs::rename(&staging, destination.join("node_modules")).is_ok() {
         "seeded: independent copy-on-write dependencies; run the normal install after dependency changes"
     } else {
-        // Only the staging directory minted above, never a user's installation.
         let _ = std::fs::remove_dir_all(staging);
         "not seeded: copy-on-write unavailable; run the normal install"
     }

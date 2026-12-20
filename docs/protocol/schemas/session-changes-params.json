@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "properties": {
     "includePatches": {
-      "description": "Include each file's patch. Off, only the counts are computed: what a badge polls for.",
       "type": [
         "boolean",
         "null"

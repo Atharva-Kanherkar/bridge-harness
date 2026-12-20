@@ -4,7 +4,6 @@
   "definitions": {
     "AgentDefinition": {
       "additionalProperties": false,
-      "description": "A configured agent. Mirrors `bridge_core::agent_config::AgentDefinition`, including its refusal of unknown fields.",
       "properties": {
         "createdAt": {
           "default": "",
@@ -25,7 +24,6 @@
         },
         "id": {
           "default": "",
-          "description": "Empty when creating; the server assigns the id.",
           "type": "string"
         },
         "isBuiltIn": {
@@ -68,7 +66,6 @@
       "type": "object"
     },
     "Effort": {
-      "description": "A reasoning-effort level on the wire. Mirrors `bridge_core::delegation::Effort` variant for variant; a mirror test in bridge-core keeps the two from drifting.",
       "enum": [
         "low",
         "medium",
@@ -79,11 +76,9 @@
     },
     "HarnessConfig": {
       "additionalProperties": false,
-      "description": "Per-harness defaults. Mirrors `bridge_core::agent_config::HarnessConfig`, including its refusal of unknown fields.",
       "properties": {
         "advanced": {
-          "default": {},
-          "description": "Harness-specific settings passed through untouched."
+          "default": {}
         },
         "defaultModel": {
           "default": null,
@@ -111,7 +106,6 @@
         },
         "isOverride": {
           "default": false,
-          "description": "Set when this config overrides a built-in default.",
           "type": "boolean"
         },
         "label": {
@@ -130,11 +124,9 @@
       "type": "object"
     },
     "PermissionPolicy": {
-      "description": "How much Bridge asks before an agent acts. Mirrors `bridge_core::agent_config::PermissionPolicy`.\n\n`default` on the container, not just the fields: a policy payload written by an older build must still read once slice 3 adds the graduated modes.",
       "properties": {
         "autoApproveProviderPermissions": {
           "default": false,
-          "description": "Full access: auto-accept every provider approval, for every agent, and authorize the write scope a worker proposes. Browser outward effects and prompt changes still ask.",
           "type": "boolean"
         },
         "updatedAt": {
@@ -143,7 +135,6 @@
         },
         "workerPromptProposalRoles": {
           "default": [],
-          "description": "Allows these worker roles to propose guidance; each edit still requires a separate human approval of its exact text.",
           "items": {
             "$ref": "#/definitions/PromptProposalWorkerRole"
           },
@@ -163,7 +154,6 @@
       "type": "string"
     }
   },
-  "description": "The configuration snapshot every config mutation returns. Mirrors `bridge_core::agent_config::ConfigState`.",
   "properties": {
     "agents": {
       "items": {

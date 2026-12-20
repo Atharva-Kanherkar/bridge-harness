@@ -1,7 +1,3 @@
-//! The sync tables (migration 114). Local first: everything here is the
-//! engine's own bookkeeping, next to data that collections keep elsewhere.
-//! No column holds a token.
-
 use super::policy::{EffectiveTelemetry, OrgPolicy};
 use crate::BridgeError;
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -88,11 +84,6 @@ pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
     Ok(())
 }
 
-/// Migration 118: records pulled from a team or organization owner, kept with
-/// the owner they came from. They are read only here: nothing gathers local
-/// changes for them or pushes them, and no collection's own store is written
-/// from them, so a team's rule never turns into the person's own. When the
-/// cloud stops serving the owner they are dropped with its cursors.
 pub(crate) fn install_shared_records(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS sync_shared_records (
@@ -112,14 +103,6 @@ pub(crate) fn install_shared_records(transaction: &Transaction<'_>) -> Result<()
     Ok(())
 }
 
-/// Migration 116: what changed locally, for the real collections. Triggers
-/// write it, so every write path is caught (the API, the taste learner, score
-/// recompute, import, and records applied from a pull), and a collection
-/// reads it from its watermark. One row per record: a newer change replaces
-/// it with a higher `seq`. Delete then insert, not `INSERT OR REPLACE`: a
-/// trigger takes the conflict policy of the statement that fired it, so an
-/// upsert outside would turn REPLACE into ABORT. Also the evidence count another device reported
-/// for a taste rule, since its evidence rows never travel.
 pub(crate) fn install_change_log(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     crate::store::add_column_if_missing(transaction, "memory_records", "synced_evidence_count", "INTEGER NOT NULL DEFAULT 0")?;
     transaction.execute_batch(
@@ -183,9 +166,6 @@ pub(crate) fn install_change_log(transaction: &Transaction<'_>) -> Result<(), Br
     Ok(())
 }
 
-/// Migration 119: change-log triggers for the `memory` collection (`account:local`
-/// memories on the `memory` layer) and `synced_from_remote`, which marks rows
-/// written by a cloud pull so local consolidation and dreaming ignore them.
 pub(crate) fn install_memory_sync(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     crate::store::add_column_if_missing(transaction, "memory_records", "synced_from_remote", "INTEGER NOT NULL DEFAULT 0")?;
     transaction.execute_batch(
@@ -221,11 +201,6 @@ pub(crate) fn install_memory_sync(transaction: &Transaction<'_>) -> Result<(), B
     Ok(())
 }
 
-/// Migration 120: change-log triggers for the `workflow` collection. Only
-/// definition and binding changes (`INSERT`, `DELETE`, or `UPDATE` of
-/// `current_revision_id`, `name`, or `project_id`) are logged; local-only
-/// enablement (`enabled`, `disabled_reason`), approvals, and run/effect/event/
-/// ingress tables stay on this device.
 pub(crate) fn install_workflow_sync(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TRIGGER IF NOT EXISTS sync_log_workflow_insert AFTER INSERT ON workflows
@@ -250,10 +225,6 @@ pub(crate) fn install_workflow_sync(transaction: &Transaction<'_>) -> Result<(),
     Ok(())
 }
 
-/// Migration 128: a person's "always allow" grants travel with the personal
-/// `workflow` record (its `always_allow`), so adding or removing one logs the
-/// workflow. Installed after the backfill, which changes nothing a pushed
-/// payload did not already carry.
 pub(crate) fn install_workflow_grant_sync(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TRIGGER IF NOT EXISTS sync_log_workflow_grant_insert AFTER INSERT ON workflow_grants
@@ -271,10 +242,6 @@ pub(crate) fn install_workflow_grant_sync(transaction: &Transaction<'_>) -> Resu
     Ok(())
 }
 
-/// Migration 129: a team's or organization's workflow (`cloud_owner_id` set)
-/// belongs to its owner, so neither its own writes nor a person's grants on it
-/// enter the change log: it is never gathered and pushed as the person's own.
-/// Runs, effects, steps and transcripts have no trigger at all.
 pub(crate) fn install_shared_workflow_sync(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "DROP TRIGGER IF EXISTS sync_log_workflow_insert;
@@ -319,13 +286,6 @@ pub(crate) fn install_shared_workflow_sync(transaction: &Transaction<'_>) -> Res
     Ok(())
 }
 
-/// Migration 123: organizations and teams on the device.
-///
-/// Rebuilds `memory_records` so `visibility` accepts `'private' | 'team' | 'org'`
-/// and adds nullable `cloud_owner_id`, keeping all rows, indexes, FTS triggers,
-/// and sync change-log triggers (scoped to `visibility = 'private'` so shared
-/// records never enter `sync_local_changes`). Also creates `sync_owners`, the
-/// local cache of the person's organizations and teams from `GET /v1/me`.
 const ORG_TEAMS_MIGRATION_SQL: &str = "CREATE TABLE IF NOT EXISTS sync_owners (
             person_id TEXT NOT NULL,
             owner_id TEXT NOT NULL,
@@ -494,8 +454,6 @@ pub(crate) fn install_org_teams(transaction: &Transaction<'_>) -> Result<(), Bri
     Ok(())
 }
 
-/// Migration 124: the organization that manages each signed-in person, as
-/// `GET /v1/me` last said, and whether they have read the notice about it.
 pub(crate) fn install_managed_notice(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS sync_managed (
@@ -509,8 +467,6 @@ pub(crate) fn install_managed_notice(transaction: &Transaction<'_>) -> Result<()
     Ok(())
 }
 
-/// Migration 125: each organization's policy, as the signed-in person's last
-/// `GET /v1/me` listed it on the organization's own owner.
 pub(crate) fn install_org_policy(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS sync_org_policy (
@@ -525,9 +481,6 @@ pub(crate) fn install_org_policy(transaction: &Transaction<'_>) -> Result<(), Br
     Ok(())
 }
 
-/// Migration 130: what the organization that manages the person records of
-/// their agent work, as the last `GET /v1/me` said, and the highest level
-/// they have read about since it last went down.
 pub(crate) fn install_telemetry(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS sync_telemetry (
@@ -543,17 +496,12 @@ pub(crate) fn install_telemetry(transaction: &Transaction<'_>) -> Result<(), Bri
     Ok(())
 }
 
-/// The telemetry row for a person, with whether its level rose since they
-/// last read about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TelemetryRow {
     pub telemetry: EffectiveTelemetry,
     pub notice_pending: bool,
 }
 
-/// Record what the managing organization records. A lower level than the one
-/// read about lowers that mark too, so the next rise is told again; another
-/// organization starts from nothing read. Returns true when anything changed.
 pub(crate) fn record_telemetry(db: &Connection, person_id: &str, telemetry: &EffectiveTelemetry, now: DateTime<Utc>) -> Result<bool, BridgeError> {
     let (Some(org_id), Some(org_name)) = (telemetry.org_id.as_deref(), telemetry.org_name.as_deref()) else {
         return clear_telemetry(db, person_id);
@@ -583,7 +531,6 @@ pub(crate) fn clear_telemetry(db: &Connection, person_id: &str) -> Result<bool, 
     Ok(db.execute("DELETE FROM sync_telemetry WHERE person_id = ?1", [person_id])? > 0)
 }
 
-/// What is recorded for `person_id`, if an organization manages them.
 pub(crate) fn telemetry_row(db: &Connection, person_id: &str) -> Result<Option<TelemetryRow>, BridgeError> {
     let row: Option<(String, String, u8, Option<String>, u8)> = db
         .query_row(
@@ -597,14 +544,12 @@ pub(crate) fn telemetry_row(db: &Connection, person_id: &str) -> Result<Option<T
             org_id: Some(org_id),
             org_name: Some(org_name),
             level,
-            // A list this build cannot read covers no repository.
             repositories: repositories.map(|text| serde_json::from_str(&text).unwrap_or_default()),
         },
         notice_pending: level > acknowledged,
     }))
 }
 
-/// The person read what is now recorded. False when there is nothing to read.
 pub(crate) fn acknowledge_telemetry(db: &Connection, person_id: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
     Ok(db.execute(
         "UPDATE sync_telemetry SET acknowledged_level = level, updated_at = ?2 WHERE person_id = ?1 AND acknowledged_level < level",
@@ -612,7 +557,6 @@ pub(crate) fn acknowledge_telemetry(db: &Connection, person_id: &str, now: DateT
     )? > 0)
 }
 
-/// One organization's policy, as `/v1/me` listed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OrgPolicyRow {
     pub org_id: String,
@@ -620,8 +564,6 @@ pub(crate) struct OrgPolicyRow {
     pub policy: OrgPolicy,
 }
 
-/// Replace what this install knows of `person_id`'s organizations' policies.
-/// Returns true when the stored policies changed.
 pub(crate) fn replace_org_policies(tx: &Transaction<'_>, person_id: &str, rows: &[OrgPolicyRow], now: DateTime<Utc>) -> Result<bool, BridgeError> {
     let existing: BTreeMap<String, (String, OrgPolicy)> = {
         let mut statement = tx.prepare("SELECT org_id, org_name, policy FROM sync_org_policy WHERE person_id = ?1")?;
@@ -648,8 +590,6 @@ pub(crate) fn replace_org_policies(tx: &Transaction<'_>, person_id: &str, rows: 
     Ok(existing != incoming)
 }
 
-/// The policy of the organization that manages `person_id`, with the name
-/// the notice gave it. `None` for a person no organization manages.
 pub(crate) fn managing_policy(db: &Connection, person_id: &str) -> Result<Option<(String, OrgPolicy)>, BridgeError> {
     let row: Option<(String, String)> = db
         .query_row(
@@ -663,8 +603,6 @@ pub(crate) fn managing_policy(db: &Connection, person_id: &str) -> Result<Option
     Ok(row.map(|(name, policy)| (name, serde_json::from_str(&policy).unwrap_or_default())))
 }
 
-/// The collections, of `names`, the managing organization keeps out of the
-/// person's own owner, and that organization's name.
 pub(crate) fn held_collections<'a>(db: &Connection, person_id: &str, names: impl IntoIterator<Item = &'a str>) -> Result<(BTreeSet<&'a str>, String), BridgeError> {
     Ok(match managing_policy(db, person_id)? {
         Some((org_name, policy)) => (names.into_iter().filter(|name| policy.blocks_personal(name)).collect(), org_name),
@@ -672,9 +610,6 @@ pub(crate) fn held_collections<'a>(db: &Connection, person_id: &str, names: impl
     })
 }
 
-/// Clear queued personal changes, local refusals, stale errors, and the local
-/// gather watermark for a collection held off by organization policy. Returns
-/// true when anything visible to status was cleared.
 pub(crate) fn drop_personal_pending(tx: &Transaction<'_>, person_id: &str, collection: &str) -> Result<bool, BridgeError> {
     let owners = "SELECT owner_id FROM sync_state WHERE person_id = ?1 AND owner_kind = 'person' AND collection = ?2";
     let mut dropped = 0;
@@ -699,9 +634,6 @@ pub(crate) fn drop_personal_pending(tx: &Transaction<'_>, person_id: &str, colle
     Ok(dropped > 0 || cleared_error > 0)
 }
 
-/// Drop what this install holds of one collection from a team or
-/// organization owner, cursor included: its organization no longer allows
-/// that collection. A later pull starts it over if it is allowed again.
 pub(crate) fn forget_owner_collection(tx: &Transaction<'_>, owner_id: &str, collection: &str) -> Result<bool, BridgeError> {
     let mut dropped = 0;
     for table in ["sync_shared_records", "sync_outbox", "sync_record_revs", "sync_local_refusals", "sync_state"] {
@@ -710,7 +642,6 @@ pub(crate) fn forget_owner_collection(tx: &Transaction<'_>, owner_id: &str, coll
     Ok(dropped > 0)
 }
 
-/// The organization that manages a person, as this install knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ManagedNotice {
     pub org_id: String,
@@ -728,8 +659,6 @@ pub(crate) fn managed_notice(db: &Connection, person_id: &str) -> Result<Option<
         .optional()?)
 }
 
-/// Record that `org_id` manages the person. A different organization than
-/// before needs reading again. Returns whether the notice was acknowledged.
 pub(crate) fn record_managed(db: &Connection, person_id: &str, org_id: &str, org_name: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
     db.execute(
         "INSERT INTO sync_managed (person_id, org_id, org_name, acknowledged_at, updated_at)
@@ -748,7 +677,6 @@ pub(crate) fn clear_managed(db: &Connection, person_id: &str) -> Result<bool, Br
     Ok(db.execute("DELETE FROM sync_managed WHERE person_id = ?1", [person_id])? > 0)
 }
 
-/// The person read the notice. False when there is none to read.
 pub(crate) fn acknowledge_managed(db: &Connection, person_id: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
     let changed = db.execute(
         "UPDATE sync_managed SET acknowledged_at = coalesce(acknowledged_at, ?2), updated_at = ?2 WHERE person_id = ?1",
@@ -757,8 +685,6 @@ pub(crate) fn acknowledge_managed(db: &Connection, person_id: &str, now: DateTim
     Ok(changed > 0)
 }
 
-/// What changed in `collection` after `after` (a change-log `seq`), in order,
-/// and the highest `seq` it holds.
 pub(crate) fn local_changes(db: &Connection, collection: &str, after: i64) -> Result<(Vec<String>, i64), BridgeError> {
     let mut statement = db.prepare("SELECT record_id, seq FROM sync_local_changes WHERE collection=?1 AND seq>?2 ORDER BY seq")?;
     let rows = statement
@@ -768,13 +694,10 @@ pub(crate) fn local_changes(db: &Connection, collection: &str, after: i64) -> Re
     Ok((rows.into_iter().map(|(id, _)| id).collect(), top))
 }
 
-/// The highest change-log `seq` of `collection`, or 0.
 pub(crate) fn latest_change(db: &Connection, collection: &str) -> Result<i64, BridgeError> {
     Ok(db.query_row("SELECT COALESCE(MAX(seq), 0) FROM sync_local_changes WHERE collection=?1", params![collection], |row| row.get(0))?)
 }
 
-/// Whether this install ever synced `record_id` of `collection`, for any
-/// owner.
 pub(crate) fn ever_synced(db: &Connection, collection: &str, record_id: &str) -> Result<bool, BridgeError> {
     Ok(db
         .query_row("SELECT 1 FROM sync_record_revs WHERE collection=?1 AND record_id=?2 LIMIT 1", params![collection, record_id], |_| Ok(()))
@@ -782,16 +705,10 @@ pub(crate) fn ever_synced(db: &Connection, collection: &str, record_id: &str) ->
         .is_some())
 }
 
-/// One timestamp format everywhere, so text comparison orders correctly.
 pub(crate) fn stamp(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// A fingerprint of a record's state: its scope and its canonical JSON, or a
-/// tombstone. Keys are sorted first: this workspace keeps JSON objects in
-/// insertion order, and two devices may write the same record with its keys
-/// in another order. The scope is part of it, so a record that only moved
-/// scope still counts as changed.
 pub(crate) fn fingerprint(scope_key: &str, payload: Option<&serde_json::Value>) -> String {
     let mut text = String::from(scope_key);
     text.push('\u{0}');
@@ -834,15 +751,12 @@ fn canonical(value: &serde_json::Value, out: &mut String) {
     }
 }
 
-// ---------------------------------------------------------------- device
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Device {
     pub id: String,
     pub name: String,
 }
 
-/// This install as `person_id`'s device, made the first time it is asked for.
 pub(crate) fn device(db: &Connection, person_id: &str) -> Result<Device, BridgeError> {
     let read = |db: &Connection| {
         db.query_row("SELECT id, name FROM sync_device WHERE person_id = ?1", [person_id], |row| {
@@ -864,10 +778,6 @@ pub(crate) fn new_device_id() -> String {
     format!("dev_{}", uuid::Uuid::new_v4().simple())
 }
 
-/// The cloud revoked this person's device id: from now on this install is a
-/// new device for them, under `id`. Only updates when `expected` is still
-/// stored, returning the winning device so a racing caller never registers a
-/// second id.
 pub(crate) fn replace_device(db: &Connection, person_id: &str, expected: &str, id: &str) -> Result<Device, BridgeError> {
     db.execute(
         "UPDATE sync_device SET id = ?3, created_at = ?4 WHERE person_id = ?1 AND id = ?2",
@@ -876,11 +786,8 @@ pub(crate) fn replace_device(db: &Connection, person_id: &str, expected: &str, i
     device(db, person_id)
 }
 
-/// What the person will recognise in a device list: the computer's name.
 pub(crate) fn device_name() -> String {
     let mut buffer = [0u8; 256];
-    // SAFETY: the buffer is valid for its length; gethostname writes at most
-    // that many bytes and the result is read up to the first NUL.
     let ok = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } == 0;
     let host = ok
         .then(|| {
@@ -895,8 +802,6 @@ pub(crate) fn device_name() -> String {
         printable
     }
 }
-
-// ---------------------------------------------------------------- the person's switches
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CollectionSwitch {
@@ -938,8 +843,6 @@ pub(crate) fn set_enabled(db: &Connection, person_id: &str, collection: &str, en
     Ok(())
 }
 
-/// A collection finished a pass: when, and (unless the pass itself found a
-/// problem with it) no error any more.
 pub(crate) fn mark_synced(db: &Connection, person_id: &str, collection: &str, at: DateTime<Utc>, clear_error: bool) -> Result<(), BridgeError> {
     db.execute(
         "UPDATE sync_collections SET last_synced_at = ?3, last_error = CASE WHEN ?4 THEN NULL ELSE last_error END
@@ -949,8 +852,6 @@ pub(crate) fn mark_synced(db: &Connection, person_id: &str, collection: &str, at
     Ok(())
 }
 
-/// A collection's own problem, in plain words: a refused change, a record
-/// that could not be applied.
 pub(crate) fn mark_error(db: &Connection, person_id: &str, collection: &str, error: &str) -> Result<(), BridgeError> {
     db.execute(
         "UPDATE sync_collections SET last_error = ?3 WHERE person_id = ?1 AND collection = ?2",
@@ -959,11 +860,6 @@ pub(crate) fn mark_error(db: &Connection, person_id: &str, collection: &str, err
     Ok(())
 }
 
-/// The cloud deleted the person's own owner (`owner_id`): every collection is
-/// off for them, and the bookkeeping for that owner and any earlier personal
-/// owner of theirs is gone: queued changes, cursors, watermarks, revs and
-/// local refusals. A later sync starts over as a first one. The device row,
-/// the change log and the collections' own data are not touched.
 pub(crate) fn forget_cloud_data(tx: &Transaction<'_>, person_id: &str, owner_id: &str) -> Result<(), BridgeError> {
     tx.execute(
         "UPDATE sync_collections SET enabled = 0, last_synced_at = NULL, last_error = NULL, updated_at = ?2 WHERE person_id = ?1",
@@ -976,9 +872,6 @@ pub(crate) fn forget_cloud_data(tx: &Transaction<'_>, person_id: &str, owner_id:
     Ok(())
 }
 
-// ---------------------------------------------------------------- shared owners
-
-/// One record pulled from a team or organization owner.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SharedRecord {
     pub owner_id: String,
@@ -1025,7 +918,6 @@ pub(crate) fn drop_shared(db: &Connection, owner_id: &str, collection: &str, rec
     Ok(())
 }
 
-/// The team and organization owners this person synced on this install.
 pub(crate) fn shared_owners(db: &Connection, person_id: &str) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT owner_id FROM sync_state WHERE person_id = ?1 AND owner_kind IN ('team', 'org')
@@ -1037,12 +929,6 @@ pub(crate) fn shared_owners(db: &Connection, person_id: &str) -> Result<Vec<Stri
     Ok(owners)
 }
 
-/// Whether this install holds anything a team or organization owns for
-/// `person_id`: an owner `/me` listed for them, or one they synced. Every
-/// mirrored record, shared memory, rule and workflow belongs to such an
-/// owner, and `drop_departed` clears only those, so only then does a pass
-/// with every collection off still ask `/me`. Someone who never joined a
-/// team makes no request, whatever another person left on this Mac.
 pub(crate) fn has_team_data(db: &Connection, person_id: &str) -> Result<bool, BridgeError> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sync_state WHERE person_id = ?1 AND owner_kind IN ('team', 'org'))
@@ -1052,9 +938,6 @@ pub(crate) fn has_team_data(db: &Connection, person_id: &str) -> Result<bool, Br
     )?)
 }
 
-/// Migration 132: when a pass with nothing on last asked `/v1/me` whether
-/// an organization manages the person, as wall-clock time (a monotonic
-/// clock stops while the Mac sleeps).
 pub(crate) fn install_management_checks(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS sync_management_checks (
@@ -1065,12 +948,8 @@ pub(crate) fn install_management_checks(transaction: &Transaction<'_>) -> Result
     Ok(())
 }
 
-/// How often a pass with nothing on asks whether an organization now
-/// manages a person nothing here says it does.
 pub(crate) const MANAGEMENT_CHECK_EVERY: chrono::Duration = chrono::Duration::hours(24);
 
-/// Whether a pass with nothing on should ask `/v1/me` for `person_id`: never
-/// asked, a day since, signed in again since, or the clock went back.
 pub(crate) fn management_check_due(db: &Connection, person_id: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
     let checked: Option<String> =
         db.query_row("SELECT checked_at FROM sync_management_checks WHERE person_id = ?1", [person_id], |row| row.get(0)).optional()?;
@@ -1095,10 +974,6 @@ pub(crate) fn management_checked(db: &Connection, person_id: &str, now: DateTime
     Ok(())
 }
 
-/// Whether an organization may manage `person_id`: they signed in through
-/// one, or a pass already read its telemetry policy. Such a person's pass
-/// asks `/me` with every collection off, so a change to what the
-/// organization records reaches this Mac.
 pub(crate) fn may_be_managed(db: &Connection, person_id: &str) -> Result<bool, BridgeError> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM bridge_account WHERE id = 1 AND user_id = ?1 AND TRIM(COALESCE(organization_id, '')) != '')
@@ -1108,8 +983,6 @@ pub(crate) fn may_be_managed(db: &Connection, person_id: &str) -> Result<bool, B
     )?)
 }
 
-/// The cloud no longer serves this owner to this install: drop every local
-/// copy of its records and all the bookkeeping for it.
 pub(crate) fn forget_owner(tx: &Transaction<'_>, owner_id: &str) -> Result<(), BridgeError> {
     for table in ["sync_shared_records", "sync_outbox", "sync_record_revs", "sync_local_refusals", "sync_state", "sync_owners"] {
         tx.execute(&format!("DELETE FROM {table} WHERE owner_id = ?1"), [owner_id])?;
@@ -1118,7 +991,6 @@ pub(crate) fn forget_owner(tx: &Transaction<'_>, owner_id: &str) -> Result<(), B
     Ok(())
 }
 
-/// One owner (personal, team, or organization) cached from `GET /v1/me`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CloudOwnerRow {
     pub owner_id: String,
@@ -1130,7 +1002,6 @@ pub(crate) struct CloudOwnerRow {
     pub workos_organization_id: Option<String>,
 }
 
-/// Replace the cached owner list for `person_id` with what `GET /v1/me` just returned.
 pub(crate) fn replace_owners(tx: &Transaction<'_>, person_id: &str, owners: &[CloudOwnerRow], now: DateTime<Utc>) -> Result<(), BridgeError> {
     let at = stamp(now);
     tx.execute("DELETE FROM sync_owners WHERE person_id = ?1", [person_id])?;
@@ -1199,9 +1070,6 @@ pub(crate) fn owner_by_id(db: &Connection, person_id: &str, owner_id: &str) -> R
         .optional()?)
 }
 
-/// Whether `person_id`'s cached role allows writing records in `owner_id`.
-/// Org owners and org admins can write to their org and any team in it;
-/// team admins can write to their team; plain members are read-only.
 pub(crate) fn can_write_owner(db: &Connection, person_id: &str, owner_id: &str) -> Result<bool, BridgeError> {
     let Some(owner) = owner_by_id(db, person_id, owner_id)? else {
         return Ok(false);
@@ -1232,7 +1100,6 @@ pub(crate) fn can_write_owner(db: &Connection, person_id: &str, owner_id: &str) 
     Ok(false)
 }
 
-/// Look up a shared record by its `record_id` for `person_id` (across any team/org owner).
 pub(crate) fn shared_record_by_id(db: &Connection, person_id: &str, record_id: &str) -> Result<Option<SharedRecord>, BridgeError> {
     Ok(db
         .query_row(
@@ -1261,7 +1128,6 @@ pub(crate) fn shared_record_by_id(db: &Connection, person_id: &str, record_id: &
         .optional()?)
 }
 
-/// One mirrored record, by owner, collection and id.
 pub(crate) fn shared_record(db: &Connection, owner_id: &str, collection: &str, record_id: &str) -> Result<Option<SharedRecord>, BridgeError> {
     Ok(db
         .query_row(
@@ -1287,8 +1153,6 @@ pub(crate) fn shared_record(db: &Connection, owner_id: &str, collection: &str, r
         .optional()?)
 }
 
-/// The records this person holds from team and organization owners, for one
-/// collection.
 pub(crate) fn shared_records(db: &Connection, person_id: &str, collection: &str) -> Result<Vec<SharedRecord>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT r.owner_id, r.owner_kind, r.collection, r.record_id, r.scope_key, r.schema_version, r.rev, r.locked, r.payload, r.updated_at
@@ -1317,8 +1181,6 @@ pub(crate) fn shared_records(db: &Connection, person_id: &str, collection: &str)
     Ok(rows)
 }
 
-// ---------------------------------------------------------------- cursors
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Cursor {
     pub last_seq: u64,
@@ -1342,7 +1204,6 @@ pub(crate) fn cursor(db: &Connection, owner_id: &str, collection: &str) -> Resul
         .optional()?)
 }
 
-/// Start tracking an owner and collection, at seq 0 with no watermark.
 pub(crate) fn track(db: &Connection, owner_id: &str, owner_kind: &str, collection: &str, person_id: &str) -> Result<(), BridgeError> {
     db.execute(
         "INSERT INTO sync_state(owner_id, owner_kind, collection, person_id) VALUES(?1, ?2, ?3, ?4)
@@ -1360,7 +1221,6 @@ pub(crate) fn set_watermark(db: &Connection, owner_id: &str, collection: &str, w
     Ok(())
 }
 
-/// Move a cursor forward, never back.
 pub(crate) fn advance(db: &Connection, owner_id: &str, collection: &str, seq: u64) -> Result<(), BridgeError> {
     db.execute(
         "UPDATE sync_state SET last_seq = MAX(last_seq, ?3) WHERE owner_id = ?1 AND collection = ?2",
@@ -1368,8 +1228,6 @@ pub(crate) fn advance(db: &Connection, owner_id: &str, collection: &str, seq: u6
     )?;
     Ok(())
 }
-
-// ---------------------------------------------------------------- record revs
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RecordRev {
@@ -1387,7 +1245,6 @@ pub(crate) fn record_rev(db: &Connection, owner_id: &str, collection: &str, reco
         .optional()?)
 }
 
-/// What the cloud now has for a record: its rev and fingerprint.
 pub(crate) fn set_record_rev(db: &Connection, owner_id: &str, collection: &str, record_id: &str, rev: u64, hash: &str) -> Result<(), BridgeError> {
     db.execute(
         "INSERT INTO sync_record_revs(owner_id, collection, record_id, rev, synced_hash) VALUES(?1, ?2, ?3, ?4, ?5)
@@ -1396,8 +1253,6 @@ pub(crate) fn set_record_rev(db: &Connection, owner_id: &str, collection: &str, 
     )?;
     Ok(())
 }
-
-// ---------------------------------------------------------------- local refusals
 
 pub(crate) fn refuse_locally(db: &Connection, owner_id: &str, collection: &str, record_id: &str, reason: &str) -> Result<(), BridgeError> {
     db.execute(
@@ -1408,7 +1263,6 @@ pub(crate) fn refuse_locally(db: &Connection, owner_id: &str, collection: &str, 
     Ok(())
 }
 
-/// The record was written cleanly, deleted or replaced: no longer refused.
 pub(crate) fn clear_refusal(db: &Connection, owner_id: &str, collection: &str, record_id: &str) -> Result<(), BridgeError> {
     db.execute(
         "DELETE FROM sync_local_refusals WHERE owner_id = ?1 AND collection = ?2 AND record_id = ?3",
@@ -1417,7 +1271,6 @@ pub(crate) fn clear_refusal(db: &Connection, owner_id: &str, collection: &str, r
     Ok(())
 }
 
-/// Local changes still refused for one person's owners in one collection.
 pub(crate) fn refusal_count(db: &Connection, person_id: &str, collection: &str) -> Result<u32, BridgeError> {
     Ok(db.query_row(
         "SELECT COUNT(*) FROM sync_local_refusals
@@ -1428,7 +1281,6 @@ pub(crate) fn refusal_count(db: &Connection, person_id: &str, collection: &str) 
     )?)
 }
 
-/// The visible refusal reason recorded for one local record, if any.
 #[cfg(test)]
 pub(crate) fn local_refusal(db: &Connection, owner_id: &str, collection: &str, record_id: &str) -> Result<Option<String>, BridgeError> {
     Ok(db
@@ -1440,9 +1292,6 @@ pub(crate) fn local_refusal(db: &Connection, owner_id: &str, collection: &str, r
         .optional()?)
 }
 
-/// One remaining refusal reason for a person's collection, ordered
-/// deterministically by record id so clearing another refusal replaces stale
-/// error text with a still-active reason.
 pub(crate) fn any_refusal_reason(db: &Connection, person_id: &str, collection: &str) -> Result<Option<String>, BridgeError> {
     Ok(db
         .query_row(
@@ -1457,8 +1306,6 @@ pub(crate) fn any_refusal_reason(db: &Connection, person_id: &str, collection: &
         .optional()?)
 }
 
-// ---------------------------------------------------------------- outbox
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OutboxRow {
     pub id: String,
@@ -1468,10 +1315,8 @@ pub(crate) struct OutboxRow {
     pub scope_key: String,
     pub schema_version: u32,
     pub base_rev: u64,
-    /// JSON text, or `None` for a delete.
     pub payload: Option<String>,
     pub attempt_count: u32,
-    /// The cloud refused it; it waits for a newer local change.
     pub parked: bool,
 }
 
@@ -1495,9 +1340,6 @@ pub(crate) struct Queued<'a> {
     pub payload: Option<&'a serde_json::Value>,
 }
 
-/// Queue a change, replacing a queued change for the same record. The
-/// replacement keeps the first `base_rev`: the local state it builds on did
-/// not change. A parked row becomes pending again.
 pub(crate) fn queue(db: &Connection, change: &Queued<'_>, now: DateTime<Utc>) -> Result<(), BridgeError> {
     let at = stamp(now);
     db.execute(
@@ -1540,7 +1382,6 @@ fn outbox_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OutboxRow> {
     })
 }
 
-/// The queued change for a record, pending or parked.
 pub(crate) fn queued(db: &Connection, owner_id: &str, collection: &str, record_id: &str) -> Result<Option<OutboxRow>, BridgeError> {
     Ok(db
         .query_row(
@@ -1551,9 +1392,6 @@ pub(crate) fn queued(db: &Connection, owner_id: &str, collection: &str, record_i
         .optional()?)
 }
 
-/// Pending rows for one owner whose time has come, oldest first and, within
-/// one instant, in the order they were queued: a collection can rely on two
-/// records it gathered together arriving elsewhere in that order.
 pub(crate) fn due(db: &Connection, owner_id: &str, collections: &[&str], now: DateTime<Utc>, limit: usize) -> Result<Vec<OutboxRow>, BridgeError> {
     let mut statement = db.prepare(&format!(
         "SELECT {OUTBOX_COLUMNS} FROM sync_outbox
@@ -1584,13 +1422,11 @@ pub(crate) fn set_base_rev(db: &Connection, id: &str, rev: u64) -> Result<(), Br
     Ok(())
 }
 
-/// The cloud refused it: keep it, with the reason, and stop sending it.
 pub(crate) fn park(db: &Connection, id: &str, reason: &str) -> Result<(), BridgeError> {
     db.execute("UPDATE sync_outbox SET status = 'parked', last_error = ?2 WHERE id = ?1", params![id, reason])?;
     Ok(())
 }
 
-/// Try again later: one more attempt counted, the next one at `next`.
 pub(crate) fn back_off(db: &Connection, id: &str, next: DateTime<Utc>) -> Result<(), BridgeError> {
     db.execute(
         "UPDATE sync_outbox SET attempt_count = attempt_count + 1, next_attempt_at = ?2 WHERE id = ?1",
@@ -1599,7 +1435,6 @@ pub(crate) fn back_off(db: &Connection, id: &str, next: DateTime<Utc>) -> Result
     Ok(())
 }
 
-/// Changes still to send for one person's owners in one collection.
 pub(crate) fn pending_count(db: &Connection, person_id: &str, collection: &str) -> Result<u32, BridgeError> {
     Ok(db.query_row(
         "SELECT COUNT(*) FROM sync_outbox
@@ -1610,7 +1445,6 @@ pub(crate) fn pending_count(db: &Connection, person_id: &str, collection: &str) 
     )?)
 }
 
-/// Refused changes for one person's owners in one collection.
 pub(crate) fn parked_count(db: &Connection, person_id: &str, collection: &str) -> Result<u32, BridgeError> {
     Ok(db.query_row(
         "SELECT COUNT(*) FROM sync_outbox

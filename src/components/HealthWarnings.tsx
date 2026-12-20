@@ -6,10 +6,6 @@ import type { HealthWarning } from "../types";
 import { Tip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
-/** Warnings the user has closed, keyed by the backend's stable warning id.
- * Detection keeps firing — an ad-hoc signature is still an ad-hoc signature on
- * the next rebuild — so the dismissal has to outlive the process to be worth
- * anything. */
 export const DISMISSED_WARNINGS_KEY = "bridge.health.dismissedWarnings";
 
 export function readDismissedWarnings(): Set<string> {
@@ -28,17 +24,9 @@ export function writeDismissedWarnings(ids: Set<string>): void {
   try {
     localStorage.setItem(DISMISSED_WARNINGS_KEY, JSON.stringify([...ids]));
   } catch {
-    // A read-only storage should never stop the warning from closing.
   }
 }
 
-/** Environment warnings from `health/health` — conditions outside Bridge's
- * process (macOS TCC-protected project folders, ad-hoc code signing) whose
- * shared symptom is file-access prompts that keep coming back. The backend
- * owns detection and the guidance text; this renders nothing when clean or
- * when every warning it reports has already been dismissed. Each warning is one
- * line until opened. Over a chat it floats on glass rather than pushing the chat
- * down; `glass={false}` is for an app screen, where it has a row of its own. */
 export function HealthWarnings({ warnings, className, glass = true }: { warnings: HealthWarning[]; className?: string; glass?: boolean }) {
   const [dismissed, setDismissed] = useState(readDismissedWarnings);
   const [open, setOpen] = useState<string | null>(null);

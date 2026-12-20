@@ -1,9 +1,3 @@
-//! Importing an n8n or Zapier export never panics, answers the same way twice,
-//! never emits a planted secret, and never grants more than the source used.
-//!
-//! Odd first byte: the rest is the file, as is. Even: the bytes build an n8n
-//! or Zapier export from a palette of nodes whose servers and read/write use
-//! are known, with canaries planted in every field the import must not read.
 #![no_main]
 
 use std::collections::BTreeMap;
@@ -32,7 +26,6 @@ fn context() -> DraftContext {
     }
 }
 
-/// (n8n type, operation, Zapier api, Zapier action, Zapier type_of, server, writes)
 struct Palette {
     n8n: &'static str,
     operation: Option<&'static str>,
@@ -79,7 +72,6 @@ impl Bytes<'_> {
     }
 }
 
-/// A name, sometimes carrying a token the scrubber must hide.
 fn name(bytes: &mut Bytes, index: usize) -> String {
     match bytes.next() % 5 {
         0 => format!("Step {index} xoxb-{CANARY}{index:08}-abcdef"),
@@ -102,8 +94,6 @@ fn parameters(bytes: &mut Bytes, operation: Option<&str>) -> Value {
     parameters.insert("jsCode".into(), json!(format!("return '{CANARY}-code';")));
     match bytes.next() % 5 {
         3 => {
-            // Many comparisons, some on headers or tokens: the draft must
-            // still fit the save limits and never copy the header.
             let count = usize::from(bytes.next()) * 4;
             let conditions: Vec<Value> = (0..count)
                 .map(|index| {
@@ -127,7 +117,6 @@ fn parameters(bytes: &mut Bytes, operation: Option<&str>) -> Value {
     Value::Object(parameters)
 }
 
-/// Build an export and record, per server, whether it was read and written.
 fn build(bytes: &mut Bytes) -> (Value, BTreeMap<&'static str, (bool, bool)>) {
     let zapier = bytes.next() % 2 == 1;
     let count = usize::from(bytes.next() % 12) + 1;
@@ -169,7 +158,6 @@ fn build(bytes: &mut Bytes) -> (Value, BTreeMap<&'static str, (bool, bool)>) {
             map.insert(if zapier { "paused" } else { "disabled" }.into(), json!(true));
         }
         secret_fields(&mut map);
-        // A parent among earlier nodes keeps it acyclic; a rare later one may loop.
         let parent = if index == 0 { None } else if bytes.next() % 17 == 0 { Some(usize::from(bytes.next()) % count) } else { Some(usize::from(bytes.next()) % index) };
         parents.push(parent);
         nodes.push(Value::Object(map));

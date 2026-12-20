@@ -1,15 +1,3 @@
-//! Databases: a page whose children are its rows.
-//!
-//! A database page stores its scope, one schema entry per property and one
-//! entry per saved view in its own doc. A row stores its values in its own doc,
-//! keyed by property id, so renaming a column is one schema edit rather than a
-//! rewrite of every row. This module owns the rules around those records:
-//! property and value validation, the conversions a retype makes, the name
-//! rules, the values index, and the system database's seeded views.
-//!
-//! The index in `database_props` and `page_values` is rebuilt from the docs on
-//! every write (and by `service::rebuild_index`), never written independently.
-
 use std::collections::BTreeMap;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -20,37 +8,28 @@ use super::ids::new_id;
 use super::service::invalid;
 use crate::BridgeError;
 
-/// Every property type a person can add.
 pub const PROPERTY_TYPES: [&str; 9] = ["text", "number", "select", "multiSelect", "date", "checkbox", "url", "relation", "status"];
-/// The system properties every page already has. Views address them by id and
-/// they are never written to a row's values map.
 pub const SYSTEM_PROPERTIES: [&str; 9] = ["title", "kind", "state", "tags", "project", "chats", "created", "updated", "createdBy"];
-/// The parent page: filterable because the "All" view excludes child tasks,
-/// not a property a person can add or set.
 pub const FILTER_ONLY_PROPERTIES: [&str; 1] = ["parent"];
 pub const STATUS_GROUPS: [&str; 3] = ["todo", "inProgress", "done"];
 pub const SCOPES: [&str; 2] = ["children", "space"];
 
-/// A database page's records, read from its doc.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DatabaseDoc {
     pub id: String,
     pub scope: String,
     pub schema: BTreeMap<String, PropertyDef>,
     pub views: BTreeMap<String, ViewDef>,
-    /// Old property names, mapping each to the property id that owned it.
     pub retired: BTreeMap<String, String>,
 }
 
 impl DatabaseDoc {
-    /// Properties in the order a file, a table and a picker show them.
     pub fn ordered(&self) -> Vec<(&String, &PropertyDef)> {
         let mut ordered: Vec<_> = self.schema.iter().collect();
         ordered.sort_by_key(|(id, def)| (def.order, id.as_str()));
         ordered
     }
 
-    /// The property names a view can address, for an error message.
     pub fn property_names(&self) -> String {
         let mut names: Vec<&str> = self.ordered().into_iter().map(|(_, def)| def.name.as_str()).collect();
         names.sort_unstable();
@@ -58,8 +37,6 @@ impl DatabaseDoc {
     }
 }
 
-/// Read a database from `pages` and its doc, or `None` when `id` is not a
-/// live database page.
 pub fn read(db: &Connection, id: &str) -> Result<Option<DatabaseDoc>, BridgeError> {
     let kind: Option<String> = db
         .query_row("SELECT kind FROM pages WHERE id=?1 AND deleted_at IS NULL", params![id], |row| row.get(0))
@@ -77,7 +54,6 @@ pub fn read(db: &Connection, id: &str) -> Result<Option<DatabaseDoc>, BridgeErro
     }))
 }
 
-/// The database a page is a row of, when its parent is one.
 pub fn database_of(db: &Connection, page_id: &str) -> Result<Option<String>, BridgeError> {
     Ok(db
         .query_row(
@@ -91,14 +67,12 @@ pub fn database_of(db: &Connection, page_id: &str) -> Result<Option<String>, Bri
         .flatten())
 }
 
-/// The rows of a database, newest last.
 pub fn row_ids(db: &Connection, database_id: &str) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare("SELECT id FROM pages WHERE parent_id=?1 AND deleted_at IS NULL ORDER BY created_at, id")?;
     let ids: Vec<String> = statement.query_map(params![database_id], |row| row.get(0))?.collect::<Result<_, _>>()?;
     Ok(ids)
 }
 
-/// One property's value on every row that has one, with the row id.
 pub fn row_values(db: &Connection, database_id: &str, prop: &str) -> Result<Vec<(String, Value)>, BridgeError> {
     let mut out = Vec::new();
     for row in row_ids(db, database_id)? {
@@ -109,7 +83,6 @@ pub fn row_values(db: &Connection, database_id: &str, prop: &str) -> Result<Vec<
     Ok(out)
 }
 
-/// A property name, trimmed, or the reason it cannot be used.
 pub fn check_name(schema: &BTreeMap<String, PropertyDef>, name: &str, except: Option<&str>) -> Result<String, BridgeError> {
     let name = name.trim();
     if name.is_empty() {
@@ -118,12 +91,10 @@ pub fn check_name(schema: &BTreeMap<String, PropertyDef>, name: &str, except: Op
     if name.chars().count() > 80 {
         return Err(invalid("a property name is at most 80 characters"));
     }
-    // The name becomes a plain YAML key in every row's file.
     let lowered = name.to_lowercase();
     if name.starts_with(['-', '?', ':', '#', '&', '*', '!', '|', '>', '@', '`']) || name.chars().any(|character| matches!(character, ':' | '#' | '[' | ']' | '{' | '}' | ',' | '&' | '*' | '?' | '|' | '>' | '!' | '@' | '`' | '"' | '\'' | '%' | '\n' | '\r' | '\t')) {
         return Err(invalid(format!("{name} cannot be a property name: it needs to be a plain YAML key")));
     }
-    // YAML reads these as booleans, null or numbers, not as a key a person can read back.
     if matches!(lowered.as_str(), "true" | "false" | "null" | "yes" | "no" | "on" | "off" | "~") || lowered.parse::<f64>().is_ok() {
         return Err(invalid(format!("{name} cannot be a property name: YAML would not read it as one")));
     }
@@ -141,7 +112,6 @@ pub fn check_name(schema: &BTreeMap<String, PropertyDef>, name: &str, except: Op
     Ok(name.to_owned())
 }
 
-/// One option name, trimmed and unique within its property.
 pub fn check_option_name(def: &PropertyDef, name: &str, except: Option<&str>) -> Result<String, BridgeError> {
     let name = name.trim();
     if name.is_empty() {
@@ -154,7 +124,6 @@ pub fn check_option_name(def: &PropertyDef, name: &str, except: Option<&str>) ->
     Ok(name.to_owned())
 }
 
-/// The value a property of this type accepts, or the reason it does not.
 pub fn validate_value(def: &PropertyDef, value: &Value) -> Result<(), BridgeError> {
     let bad = |wanted: &str| invalid(format!("{} is {wanted}", def.name));
     match def.kind {
@@ -230,12 +199,10 @@ fn option_names(def: &PropertyDef) -> String {
     }
 }
 
-/// `YYYY-MM-DD` or RFC 3339.
 pub fn check_date(raw: &str) -> bool {
     instant(raw).is_some()
 }
 
-/// A date or a datetime as one comparable instant. A bare day is midnight UTC.
 pub fn instant(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     let raw = raw.trim();
     if raw.len() == 10 {
@@ -245,8 +212,6 @@ pub fn instant(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     Some(chrono::DateTime::parse_from_rfc3339(raw).ok()?.with_timezone(&chrono::Utc))
 }
 
-/// The `date_v` an index row stores. A `datetime` keeps its instant in UTC; a
-/// `date` keeps its day.
 fn date_key(def: &PropertyDef, raw: &str) -> Option<String> {
     let at = instant(raw)?;
     if def.date_format.as_deref() == Some("datetime") {
@@ -256,8 +221,6 @@ fn date_key(def: &PropertyDef, raw: &str) -> Option<String> {
     }
 }
 
-/// The type a JSON value most likely came from. Used to repair a value left
-/// behind by a retype that did not finish.
 pub fn infer_type(value: &Value) -> Option<PropertyType> {
     match value {
         Value::Bool(_) => Some(PropertyType::Checkbox),
@@ -269,9 +232,6 @@ pub fn infer_type(value: &Value) -> Option<PropertyType> {
     }
 }
 
-/// The value a retype produces. `None` clears the cell. A retype to `select`
-/// or `status` may add options: the ids have to exist before values that name
-/// them are written.
 pub fn convert(old: &PropertyDef, next: &mut PropertyDef, value: &Value) -> Option<Value> {
     use PropertyType::*;
     match (old.kind, next.kind) {
@@ -312,23 +272,15 @@ fn number_text(value: &Value) -> Option<String> {
     Some(if number.fract() == 0.0 && number.abs() < 1e15 { format!("{}", number as i64) } else { number.to_string() })
 }
 
-// ---------------------------------------------------------------------------
-// Index maintenance
-// ---------------------------------------------------------------------------
-
-/// Rebuild one page's rows in `database_props` and `page_values` from the doc
-/// the write path already holds.
 pub(crate) fn reindex_page(db: &Connection, space: &str, page_id: &str, live: &doc::PageDoc) -> Result<(), BridgeError> {
     db.execute("DELETE FROM page_values WHERE space_id=?1 AND page_id=?2", params![space, page_id])?;
     db.execute("DELETE FROM database_props WHERE space_id=?1 AND database_id=?2", params![space, page_id])?;
     let props = live.props();
     if props.deleted_at.is_some() {
-        // A tombstoned database leaves no values behind for the rows it owned.
         db.execute("DELETE FROM page_values WHERE space_id=?1 AND database_id=?2", params![space, page_id])?;
         return Ok(());
     }
     if props.kind.as_deref() == Some("database") {
-        // The rows keep their values; only this database's own records change.
         return write_props(db, space, page_id, &live.schema());
     }
     let Some(parent) = props.parent_id else { return Ok(()) };
@@ -336,8 +288,6 @@ pub(crate) fn reindex_page(db: &Connection, space: &str, page_id: &str, live: &d
     write_values(db, space, &parent, page_id, &database.schema, &live.values())
 }
 
-/// Rebuild every row of one database from its docs. The database's own space
-/// is read here so a caller cannot index it under another one.
 pub(crate) fn reindex_database(db: &Connection, database_id: &str) -> Result<(), BridgeError> {
     let space: String = db
         .query_row("SELECT space_id FROM pages WHERE id=?1", params![database_id], |row| row.get(0))
@@ -365,8 +315,6 @@ fn write_props(db: &Connection, space: &str, database_id: &str, schema: &BTreeMa
     Ok(())
 }
 
-/// One index row of a value: a scalar, or one item of a multi-select or a
-/// relation.
 struct ScalarRow {
     item: i64,
     text: Option<String>,
@@ -387,7 +335,6 @@ fn write_values(
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
     )?;
     for (prop_id, value) in values {
-        // A value whose property was deleted stays in the doc but is not indexed.
         let Some(def) = schema.get(prop_id) else { continue };
         for row in scalar_rows(def, value) {
             statement.execute(params![space, database_id, page_id, prop_id, row.item, row.text, row.number, row.date])?;
@@ -396,7 +343,6 @@ fn write_values(
     Ok(())
 }
 
-/// One row per scalar, `text_v` for everything a text comparison can match.
 fn scalar_rows(def: &PropertyDef, value: &Value) -> Vec<ScalarRow> {
     let row = |item: i64, text: Option<String>, number: Option<f64>, date: Option<String>| ScalarRow { item, text, number, date };
     match def.kind {
@@ -420,11 +366,6 @@ fn scalar_rows(def: &PropertyDef, value: &Value) -> Vec<ScalarRow> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Markdown
-// ---------------------------------------------------------------------------
-
-/// A value as the text a person reads in their editor.
 pub fn render_value(db: &Connection, space: &str, def: &PropertyDef, value: &Value) -> Option<String> {
     match def.kind {
         PropertyType::Text | PropertyType::Url => value.as_str().map(super::markdown::scalar),
@@ -455,8 +396,6 @@ pub fn render_value(db: &Connection, space: &str, def: &PropertyDef, value: &Val
     }
 }
 
-/// A related page as `[[Title]]`, or its id when the title is missing or
-/// ambiguous, so the file always reads back to the same row.
 fn relation_target(db: &Connection, space: &str, def: &PropertyDef, id: &str) -> String {
     let title: Option<String> = db
         .query_row("SELECT title FROM pages WHERE id=?1 AND space_id=?2 AND deleted_at IS NULL", params![id, space], |row| row.get(0))
@@ -480,8 +419,6 @@ fn relation_target(db: &Connection, space: &str, def: &PropertyDef, id: &str) ->
     }
 }
 
-/// The row a relation item names: a page id, or a `[[Title]]` resolved inside
-/// the database the property points at.
 fn relation_page(db: &Connection, space: &str, def: &PropertyDef, raw: &str) -> Option<String> {
     let target = raw.trim();
     let by_id: Option<String> = db
@@ -505,8 +442,6 @@ fn relation_page(db: &Connection, space: &str, def: &PropertyDef, raw: &str) -> 
     .flatten()
 }
 
-/// A frontmatter value parsed by its property's type, or `None` when it does
-/// not parse (the line is then kept verbatim as an unknown key).
 pub fn parse_value(db: &Connection, space: &str, def: &PropertyDef, raw: &str) -> Option<Value> {
     match def.kind {
         PropertyType::Text | PropertyType::Url => super::markdown::read_scalar(raw).map(Value::String),
@@ -549,25 +484,12 @@ pub fn parse_value(db: &Connection, space: &str, def: &PropertyDef, raw: &str) -
     }
 }
 
-// ---------------------------------------------------------------------------
-// The system database
-// ---------------------------------------------------------------------------
-
-/// The filter operators a saved view may use. #888 owns the executor and its
-/// per-type rules; this table is what the seeded views are written against and
-/// what their test validates, so the two cannot drift silently.
 pub const FILTER_OPS: [&str; 6] = ["is", "isNot", "isAnyOf", "isNoneOf", "isEmpty", "isNotEmpty"];
 
-/// The one view a database a person makes starts with.
 pub fn table_view() -> ViewDef {
     ViewDef { name: "Table".into(), kind: ViewType::Table, order: 0, filter: None, sorts: Vec::new(), group_by: None, date_property: None, properties: Vec::new() }
 }
 
-/// The views every space starts with, reproducing the Notes list's tabs.
-///
-/// A view executor hides the system database itself the same way
-/// `notes/list_notes` does, from `spaces.system_database_id`: a saved filter
-/// cannot say "not the list's own database".
 pub fn default_views() -> Vec<(String, ViewDef)> {
     let view = |name: &str, order: i64, filter: Value| ViewDef {
         name: name.to_owned(),
@@ -609,7 +531,6 @@ pub fn default_views() -> Vec<(String, ViewDef)> {
                 1,
                 and(vec![
                     condition("state", "is", Some(json!("inbox"))),
-                    // Today's Inbox never shows a task that sits under a page.
                     or(vec![condition("kind", "isNot", Some(json!("task"))), condition("parent", "isEmpty", None)]),
                 ]),
             ),
@@ -646,7 +567,6 @@ pub(crate) mod tests {
         notes.database(id).unwrap().ordered().into_iter().find(|(_, def)| def.name == name).map(|(id, _)| id.clone()).unwrap()
     }
 
-    /// `count` rows with a title and a rating, for the query performance gate.
     pub(crate) fn seed_rows(notes: &NotesService, id: &str, count: usize) {
         let rating = property(notes, id, "Rating", PropertyType::Number);
         for index in 0..count {
@@ -775,7 +695,6 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(rendered.as_deref(), Some("[\"[[Unique]]\"]"));
         assert_eq!(parsed, Some(json!([only.id.clone()])));
-        // Two rows share a title, so the file names the row it means.
         let (rendered, parsed) = notes
             .with_db(|db| Ok((render_value(db, &space, &def, &json!([second.id.clone()])), parse_value(db, &space, &def, &format!("[\"{}\"]", second.id)))))
             .unwrap();
@@ -801,7 +720,6 @@ pub(crate) mod tests {
         };
         let before = values(&row.id);
         assert_eq!(before, vec![(rating.clone(), 0, None, Some(5.0), None)]);
-        // Clearing, reparenting and a deleted property all leave the index clean.
         notes.set_values(&row.id, &[(rating.clone(), None)], PERSON).unwrap();
         assert!(values(&row.id).is_empty());
         notes.set_values(&row.id, &[(rating.clone(), Some(json!(4)))], PERSON).unwrap();
@@ -861,9 +779,6 @@ pub(crate) mod tests {
         assert_eq!(reopened.with_db(|db| Ok(db.query_row("SELECT COUNT(*) FROM pages WHERE kind='database'", [], |r| r.get::<_, i64>(0))?)).unwrap(), 1);
     }
 
-    /// A reference evaluator for the seeded filters. #888's executor is the
-    /// real one; this is here so the seeded views can be checked against
-    /// today's Notes list on a fixture instead of against their own text.
     fn matches(filter: &Value, note: &bridge_protocol::messages::Note) -> bool {
         if let Some(items) = filter.get("and").and_then(Value::as_array) {
             return items.iter().all(|item| matches(item, note));
@@ -905,7 +820,6 @@ pub(crate) mod tests {
         notes.update(crate::notes::service::UpdateNote { id: working.id, add_session_id: Some("chat".into()), ..Default::default() }, PERSON).unwrap();
 
         let all = notes.list(&ListFilter { include_archived: true, ..Default::default() }).unwrap();
-        // Today's NotesScreen list logic, ported.
         let child_task = |note: &bridge_protocol::messages::Note| note.parent_id.is_some() && note.kind == "task";
         let today = |tab: &str| -> std::collections::BTreeSet<String> {
             all.iter()

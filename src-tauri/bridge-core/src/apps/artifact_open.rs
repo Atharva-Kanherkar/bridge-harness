@@ -1,25 +1,3 @@
-//! Other people's app blocks, run through the reader's own connections (A9).
-//!
-//! A published app block carries its view and what it may call, but no
-//! connection: the author's `harness`, `account` and `cwd` were stripped. A
-//! reader in Bridge picks one of their **own** connections to the block's
-//! server and approves this exact block, by its `blockContentHash`, before
-//! any tool runs. Cloud never runs a tool; the reader's agent does, here.
-//!
-//! - The block always comes from the artifact's last reading on this Mac
-//!   (`cloud_sync::shared`), never from the caller, and its fields must still
-//!   hash to its `blockContentHash`.
-//! - Approvals and opens belong to the person signed in when they were made.
-//!   Another account on this Mac finds none, and signing out (or a session
-//!   ending) removes every open and waiting write.
-//! - An approval is keyed by artifact, block and hash. An editor who changes
-//!   one character of the view, a tool or the server changes the hash, so the
-//!   old approval no longer matches and the reader is asked again.
-//! - Each call is checked against the open's stored block: reads run through
-//!   the router as a Surface's do; a write is first offered behind a
-//!   single-use token and runs only when the reader sends it; any other tool
-//!   is refused.
-
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -83,15 +61,12 @@ pub fn install_store(tx: &Transaction<'_>) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Every open and waiting write, at daemon start and whenever the signed-in
-/// person changes or signs out. Approvals stay, each with its own person.
 pub fn remove_opens(db: &Db) -> Result<(), BridgeError> {
     db.execute("DELETE FROM artifact_app_write_approvals", [])?;
     db.execute("DELETE FROM artifact_app_opens", [])?;
     Ok(())
 }
 
-/// Close one reader open and any write waiting on it. `true` when it was open.
 pub fn close(db: &Db, open_id: &str) -> Result<bool, BridgeError> {
     let tx = db.unchecked_transaction()?;
     tx.execute("DELETE FROM artifact_app_write_approvals WHERE open_id=?1", [open_id])?;
@@ -100,7 +75,6 @@ pub fn close(db: &Db, open_id: &str) -> Result<bool, BridgeError> {
     Ok(removed)
 }
 
-/// Every open of one artifact, when access to it ends.
 pub fn close_artifact(db: &Db, artifact_id: &str) -> Result<(), BridgeError> {
     db.execute("DELETE FROM artifact_app_write_approvals WHERE open_id IN (SELECT open_id FROM artifact_app_opens WHERE artifact_id=?1)", [artifact_id])?;
     db.execute("DELETE FROM artifact_app_opens WHERE artifact_id=?1", [artifact_id])?;
@@ -109,12 +83,10 @@ pub fn close_artifact(db: &Db, artifact_id: &str) -> Result<(), BridgeError> {
 
 const SIGN_IN: &str = "Sign in to Bridge to use this app";
 
-/// Who is signed in on this Mac now. Nobody signed in, nothing runs.
 fn person(db: &Db) -> Result<String, BridgeError> {
     crate::bridge_account::stored_user(db)?.map(|user| user.id).ok_or_else(|| invalid(SIGN_IN))
 }
 
-/// Where the block comes from: the artifact's last reading on this Mac.
 pub trait Blocks {
     fn block(&self, artifact_id: &str, block_id: &str) -> Option<PublishedAppBlock>;
 }
@@ -125,13 +97,11 @@ impl Blocks for BridgeCore {
     }
 }
 
-/// The block named, checked against the hash the caller expects and its own fields.
 fn current(blocks: &dyn Blocks, artifact_id: &str, block_id: &str, block_content_hash: &str) -> Result<PublishedAppBlock, BridgeError> {
     let block = blocks.block(artifact_id, block_id).ok_or_else(|| invalid(UNKNOWN))?;
     if block.block_content_hash != block_content_hash || hash_of(&block) != block.block_content_hash {
         return Err(invalid(CHANGED));
     }
-    // Checked when the reading listed it; checked again before anything runs.
     super::published::validate_published(&block).map_err(|_| invalid(UNKNOWN))?;
     Ok(block)
 }
@@ -144,8 +114,6 @@ fn of_wire(connection: &PersonalAppConnection) -> Connection {
     Connection { harness: connection.harness.clone(), account: connection.account.clone(), cwd: connection.cwd.clone(), server: connection.server.clone() }
 }
 
-/// The reader's own connections to try for `server`: their user-wide Claude
-/// Code and Codex logins, and OpenCode when they turned it on for apps.
 pub fn candidates(opencode: bool, server: &str) -> Vec<Connection> {
     let mut harnesses = vec!["claude", "codex"];
     if opencode {
@@ -154,13 +122,10 @@ pub fn candidates(opencode: bool, server: &str) -> Vec<Connection> {
     harnesses.into_iter().map(|harness| Connection { harness: harness.into(), account: None, cwd: None, server: server.into() }).collect()
 }
 
-/// Which of the reader's connections has `server` connected now.
 pub trait Connections {
     fn connected(&self, server: &str) -> Result<Vec<Connection>, BridgeError>;
 }
 
-/// Asks each candidate's agent for its inventory, waiting for a Codex server
-/// that is still starting as `router::choose` does.
 pub struct Live<'a>(pub &'a Arc<BridgeCore>);
 
 impl Connections for Live<'_> {
@@ -170,7 +135,6 @@ impl Connections for Live<'_> {
     }
 }
 
-/// The candidates whose (settled) inventory says the server is connected.
 pub(crate) fn connected_among(candidates: Vec<Connection>, mut inventory: impl FnMut(&Connection) -> Result<Value, BridgeError>) -> Vec<Connection> {
     candidates.into_iter().filter(|candidate| inventory(candidate).is_ok_and(|answer| answer["status"] == "connected")).collect()
 }
@@ -185,8 +149,6 @@ fn approval(db: &Db, person_id: &str, artifact_id: &str, block_id: &str, content
         .optional()?)
 }
 
-/// A fresh open for an approved block, replacing the block's earlier one and
-/// any write waiting on it.
 fn open(db: &Db, person_id: &str, artifact_id: &str, block: &PublishedAppBlock, connection: &Connection) -> Result<String, BridgeError> {
     let open_id = uuid::Uuid::new_v4().to_string();
     let tx = db.unchecked_transaction()?;
@@ -214,16 +176,6 @@ fn open(db: &Db, person_id: &str, artifact_id: &str, block: &PublishedAppBlock, 
     Ok(open_id)
 }
 
-/// `artifacts/get_artifact_app_connection`.
-///
-/// An approval counts only while its connection is still one of the
-/// reader's connected ones (OpenCode included only while it is allowed);
-/// otherwise the reader picks again from what they have now. `ask` lists the
-/// connections even when one is approved, so the reader can switch.
-///
-/// `db` is taken only for the moment each statement needs it: asking the
-/// reader's agents which of them has the server connected takes the
-/// database lock itself (and can start a runtime), so it never runs under it.
 pub fn get_connection<G, D>(db: &G, blocks: &dyn Blocks, connections: &dyn Connections, p: &GetArtifactAppConnectionParams) -> Result<ArtifactAppConnection, BridgeError>
 where
     G: Fn() -> Result<D, BridgeError>,
@@ -247,10 +199,6 @@ where
     Ok(ArtifactAppConnection::NeedsApproval { connections: found.iter().map(wire).collect() })
 }
 
-/// `artifacts/approve_artifact_app_connection`: the reader agrees to this
-/// exact block through one of their own connections. The block and the
-/// chosen server are checked before any agent is asked anything, and the
-/// agents are asked with no database lock held.
 pub fn approve<G, D>(db: &G, blocks: &dyn Blocks, connections: &dyn Connections, p: &ApproveArtifactAppConnectionParams) -> Result<ApproveArtifactAppConnectionResult, BridgeError>
 where
     G: Fn() -> Result<D, BridgeError>,
@@ -278,8 +226,6 @@ struct Opened {
     connection: Connection,
 }
 
-/// The open, made by whoever is signed in now, its block re-verified and
-/// still approved by them through the same connection.
 fn load(db: &Db, open_id: &str, content_hash: &str) -> Result<Opened, BridgeError> {
     let person_id = person(db)?;
     let row: Option<(String, String, String, String, Option<String>, Option<String>)> = db
@@ -301,10 +247,8 @@ fn load(db: &Db, open_id: &str, content_hash: &str) -> Result<Opened, BridgeErro
     Ok(Opened { artifact_id, block, connection })
 }
 
-/// How a call reaches the tool. Live calls go through the router; tests stand in.
 pub trait Runner {
     fn read(&self, connection: &Connection, tool: &str, arguments: &Value) -> Result<Value, BridgeError>;
-    /// Runs one approved write. `Ok` with whether sending began, beside its result.
     fn write(&self, connection: &Connection, tool: &str, arguments: &Value) -> (Result<Value, BridgeError>, bool);
 }
 
@@ -320,7 +264,6 @@ impl Runner for Live<'_> {
     }
 }
 
-/// `artifacts/call_artifact_app_tool`.
 pub fn call(core: &Arc<BridgeCore>, p: &CallArtifactAppToolParams) -> Result<PersonalAppCallResult, BridgeError> {
     let db = || core.try_db();
     call_with(&db, &Live(core), p, Utc::now(), &|opened, tool, outcome, started| record(core, opened, tool, outcome, started))
@@ -328,7 +271,6 @@ pub fn call(core: &Arc<BridgeCore>, p: &CallArtifactAppToolParams) -> Result<Per
 
 type Ledger<'a> = dyn Fn(&OpenedRef<'_>, &str, Outcome, Instant) + 'a;
 
-/// What the ledger may know about a call: never its arguments or result.
 pub struct OpenedRef<'a> {
     pub artifact_id: &'a str,
     pub block_id: &'a str,
@@ -390,8 +332,6 @@ where
     }
 }
 
-/// Use a write's token once: this open's, this tool's, fresh, and holding
-/// arguments that still hash to their digest.
 fn claim(db: &Db, p: &CallArtifactAppToolParams, token: &str, now: DateTime<Utc>) -> Result<Value, BridgeError> {
     let tx = db.unchecked_transaction()?;
     let row: Option<(String, String, String, String)> = tx

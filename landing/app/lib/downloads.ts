@@ -40,7 +40,6 @@ function isOlder(version: string, than: string): boolean {
   return false;
 }
 
-// Serve the ad-hoc macOS build only while the notarized DMG is older or missing.
 export function preferNewerMacBuild(stableUrl: string, adhoc: AdhocBuild): string {
   if (!adhoc) return stableUrl;
   const stableVersion = /\/Bridge_([\d.]+)_(?:aarch64|arm64)\.dmg$/.exec(stableUrl)?.[1];
@@ -72,7 +71,6 @@ async function latestStableUrl(
     );
     if (response.ok) return stableAssetUrl(await response.json(), platform);
   } catch {
-    // GitHub's release page remains useful during API outages or rate limiting.
   }
   return latestReleaseUrl;
 }

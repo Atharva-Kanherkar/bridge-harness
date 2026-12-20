@@ -1,16 +1,4 @@
 #!/usr/bin/env node
-// Auto-review and incremental re-review end to end, in the browser preview
-// linked to a real `bridged --listen` (testing/feat-review-auto-incremental.md,
-// E2E): Settings persists the three controls, then a posted review, a new
-// commit and a re-review that leaves the repeat out, marks the posted finding
-// fixed and raises only what is new. Fully offline: GitHub
-// is a local bare repository holding PR #103 plus the shared fake `gh`
-// (testing/fixtures/github), and the reviewer is Bridge's real Claude sidecar
-// against the fake SDK (testing/fixtures/workflow-e2e). Everything lives in a
-// scratch folder with its own HOME.
-//
-//   BRIDGED_BIN=<path to bridged> BRIDGE_PLAYWRIGHT_MODULE=<playwright> \
-//     node scripts/e2e-review-auto-incremental.mjs [--out <screenshot dir>]
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -35,7 +23,6 @@ const waitFor = async (check, what, ms = 30_000) => {
   throw new Error(`timed out waiting for ${what}`);
 };
 
-// A repository whose origin stands in for GitHub, with PR #103 changing README.md line 2.
 const repo = path.join(scratch, "repo");
 const github = path.join(scratch, "github.git");
 fs.mkdirSync(repo);
@@ -52,7 +39,6 @@ git(repo, "commit", "-q", "-am", "the PR");
 git(repo, "push", "-q", "origin", "HEAD:refs/pull/103/head");
 git(repo, "checkout", "-q", "main");
 
-// The shared fake gh, first on PATH, resolving the repository by its default.
 const gh = path.join(scratch, "gh");
 fs.mkdirSync(gh);
 const fixtures = path.join(repoRoot, "testing/fixtures/github");
@@ -80,7 +66,6 @@ const children = [];
 const stopAll = () => { for (const child of children) child.kill("SIGTERM"); };
 process.on("exit", stopAll);
 
-// The first start creates the store; then a project, its workspace and a chat.
 const boot = daemon();
 await waitFor(() => fs.existsSync(path.join(data, "daemon.token")) && fs.existsSync(path.join(scratch, "d.sock")), "the first daemon start");
 boot.kill("SIGTERM");
@@ -106,7 +91,6 @@ const sql = query => execFileSync("sqlite3", [path.join(data, "bridge.db"), quer
 const link = `${origin}/#bridge-daemon=${encodeURIComponent(`ws://127.0.0.1:${daemonPort}`)}&bridge-token=${encodeURIComponent(token)}`;
 
 const openSettings = async page => {
-  // The review settings live in the Reviews app.
   await page.getByText("Apps", { exact: true }).first().click();
   await page.getByText("Reviews", { exact: true }).first().click({ timeout: 15_000 });
   await page.getByRole("radio", { name: "Settings", exact: true }).click({ timeout: 15_000 });
@@ -122,7 +106,6 @@ const openPullRequest = async page => {
   await pane.getByText("Changes requested", { exact: true }).first().click({ timeout: 30_000 });
   return pane;
 };
-/** Review with Claude from the pane and wait for its draft; returns the job id. */
 const review = async (page, pane) => {
   const before = await pane.locator("[data-review-job]").evaluateAll(rows => rows.map(row => row.getAttribute("data-review-job")));
   await pane.getByRole("button", { name: "Review", exact: true }).click();
@@ -141,7 +124,6 @@ try {
   page.on("pageerror", error => errors.push(String(error)));
   await page.goto(link);
 
-  // 1. Settings: the three controls, saved and still there after a reload.
   let group = await openSettings(page);
   assert.match(await group.innerText(), /Reviews start only when you ask/);
   await group.getByRole("button", { name: "All PRs", exact: true }).click();
@@ -155,11 +137,9 @@ try {
   assert.equal(await group.getByRole("switch", { name: "Incremental re-review" }).getAttribute("aria-checked"), "true", "incremental persisted");
   assert.match(await group.innerText(), /Every open pull request is reviewed/, "auto-review persisted");
   assert.equal(sql("SELECT json_extract(payload,'$.autoReview')||','||json_extract(payload,'$.incremental') FROM configuration_entries WHERE kind='review_job_settings'"), "all,1");
-  // Auto-review stays out of the rest of the run: its trigger has its own tests.
   await group.getByRole("button", { name: "Off", exact: true }).click();
   await group.getByText("Reviews start only when you ask").waitFor();
 
-  // 2. A first review, kept and posted.
   await page.goto(link);
   let pane = await openPullRequest(page);
   const first = await review(page, pane);
@@ -171,8 +151,6 @@ try {
   await pane.locator(`[data-review-job="${first}"]`).getByRole("link", { name: /View on GitHub/ }).waitFor({ timeout: 60_000 });
   const firstHead = sql(`SELECT head_sha FROM review_jobs WHERE id='${first}'`);
 
-  // 3. A new commit lands on the PR. It rewrites the second line the posted
-  // finding was about, and adds a third.
   git(repo, "checkout", "-q", firstHead);
   fs.writeFileSync(path.join(repo, "README.md"), "base\nchanged by the PR, so reviews have something to read\nthe PR again\n");
   git(repo, "commit", "-q", "-am", "a later push");
@@ -180,8 +158,6 @@ try {
   const newHead = git(repo, "rev-parse", "HEAD");
   git(repo, "checkout", "-q", "main");
 
-  // 4. The re-review: since the posted head, the repeat left out, the posted
-  // finding marked fixed, only the new finding to triage.
   const second = await review(page, pane);
   const row = pane.locator(`[data-review-job="${second}"]`);
   assert.match(await row.innerText(), new RegExp(`Re-review since ${firstHead.slice(0, 7)}`));
@@ -196,7 +172,6 @@ try {
   await pane.screenshot({ path: path.join(out, "light-2-re-review.png") });
   results.light = { errors: [...errors] };
 
-  // 5. The same screens in dark.
   const dark = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
   const darkErrors = [];
   dark.on("pageerror", error => darkErrors.push(String(error)));

@@ -3,7 +3,6 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { SelectField } from "@/components/ui/select";
 import { advertisedEfforts, availableModelOptions, isOrchestratorPurpose, normalizedEffort, profileLabels, profilePurposes } from "../modelProfiles";
 
-
 export function ModelProfileEditor({ profiles, adapters, disabled, onChange }: {
   profiles: ModelProfileDraft[];
   adapters: AdapterDescriptor[];
@@ -18,16 +17,12 @@ export function ModelProfileEditor({ profiles, adapters, disabled, onChange }: {
   return <div className="@container/profiles space-y-6">
     {adapters.filter(adapter => adapter.modelCatalog?.stale || adapter.modelCatalog?.lastError).map(adapter => <div key={adapter.id} className="rounded-panel border border-warning/30 bg-warning/10 px-3 py-2 text-meta text-muted-foreground"><span className="font-medium text-foreground">{adapter.label} catalog:</span> {adapter.modelCatalog?.source === "last_known_good" ? "using last-known-good models" : "using curated fallback"}{adapter.modelCatalog?.lastError ? ` · ${adapter.modelCatalog.lastError}` : ""}</div>)}
 
-    {/* Orchestrator: the model the user talks to. A direct choice from whatever
-        the provider exposes — no fast/standard/strong tier in sight. */}
     <section className="space-y-3">
       <div>
         <h3 className="text-sm font-medium text-foreground">Orchestrator model</h3>
       </div>
       {orchestrators.map(profile => {
         const selected = options.find(option => option.value === `${profile.provider}:${profile.model}`);
-        // A model with no advertised effort levels has no thinking knob (e.g.
-        // Claude Haiku): show the levels it does advertise, or hide the control.
         const efforts = advertisedEfforts(selected?.model);
         return <section key={profile.purpose} className="rounded-panel border border-border bg-card p-4">
           <h4 className="mb-3 text-sm font-medium text-foreground">{profileLabels[profile.purpose]}</h4>
@@ -43,7 +38,6 @@ export function ModelProfileEditor({ profiles, adapters, disabled, onChange }: {
       })}
     </section>
 
-    {/* Worker roles: delegated agents, routed by capability tier. */}
     <section className="space-y-3">
       <div>
         <h3 className="text-sm font-medium text-foreground">Worker roles</h3>

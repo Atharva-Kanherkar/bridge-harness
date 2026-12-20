@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// Plan a nightly macOS pre-release.
-//
-// The GitHub Actions cron is 19:30 UTC, which is 01:00 Asia/Kolkata. The tag
-// nightly-YYYY-MM-DD names the IST calendar day that just ended. Asia/Kolkata
-// is a fixed UTC+05:30 offset (no daylight saving).
 import { spawnSync } from "node:child_process";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -54,7 +49,6 @@ export function istCalendarDay(instant) {
   return `${year}-${month}-${day}`;
 }
 
-// The IST day that just ended. At 01:00 IST this is yesterday's calendar date.
 export function shippedIstDate(now) {
   const today = istCalendarDay(now);
   const [year, month, day] = today.split("-").map(Number);
@@ -69,7 +63,6 @@ export function istDayBounds(isoDate) {
   return { start: new Date(start), end: new Date(start + 24 * 60 * 60 * 1000) };
 }
 
-// Cron fires one hour after the IST day ends (19:30 UTC). Include that second.
 export function mainSnapshotBefore(isoDate) {
   const cron = istDayBounds(isoDate).end.getTime() + 60 * 60 * 1000;
   return new Date(cron + 1000).toISOString();

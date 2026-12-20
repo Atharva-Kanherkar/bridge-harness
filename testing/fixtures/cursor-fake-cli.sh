@@ -1,13 +1,4 @@
 #!/bin/sh
-# A stand-in for the Cursor CLI, for the discovery and probe tests in
-# bridge-core's cursor_adapter module. It exists so those tests can exercise
-# real executables on a real search path, a real handshake, and a real
-# pre-protocol build, without depending on the vendor being installed.
-#
-# Behaviour is chosen entirely by environment variables so one fixture covers
-# every case. Request ids are echoed back by extracting the value between
-# "id":" and ","method", which is exact: the protocol crate serializes a request
-# as {"jsonrpc":"2.0","id":"<uuid>","method":"<name>","params":{...}}.
 
 set -u
 
@@ -15,9 +6,6 @@ version="${BRIDGE_CURSOR_FAKE_VERSION-2026.07.23-e383d2b}"
 mode="${BRIDGE_CURSOR_FAKE_MODE:-protocol}"
 agent_name="${BRIDGE_CURSOR_FAKE_AGENT_NAME:-Cursor Agent}"
 
-# FakeCli publishes a symlink to this immutable executable and supplies data
-# beside the link. Read data rather than executing a newly written wrapper;
-# direct fixture invocations still use the environment variables above.
 if [ -r "${0}.fixture-config" ]; then
     {
         IFS= read -r version
@@ -35,10 +23,6 @@ if [ "${1:-}" = "--version" ]; then
     exit 0
 fi
 
-# A build that predates the ACP subcommand does not reject it. It treats "acp"
-# as a prompt, starts an interactive terminal session, and paints control
-# sequences where a client is waiting for a protocol message. It consumes the
-# handshake as if it were typed input.
 if [ "$mode" = "terminal" ] || [ "${1:-}" != "acp" ]; then
     printf '\033[?1049h\033[2J\033[H'
     printf 'Cursor Agent %s\n' "$version"
@@ -57,9 +41,6 @@ initialize_result() {
     printf '"description":"Run the login command in a terminal"}]}}\n'
 }
 
-# The session's configuration selectors, with the model one set to whichever
-# value is passed in. Two selectors, because the vendor surfaces models, modes
-# and thought levels through the same mechanism.
 config_options() {
     printf '"configOptions":[{"id":"model","name":"Model","category":"model","type":"select",'
     printf '"currentValue":"%s","options":[' "$1"
@@ -90,10 +71,6 @@ while IFS= read -r line; do
     case "$line" in
         *'"method":"initialize"'*)
             initialize_result "$id"
-            # Cursor issues requests outside the protocol's own vocabulary, and
-            # some of them block until answered. This one goes out before the
-            # session exists, so the handshake cannot complete unless the client
-            # answered it.
             if [ "$mode" = "vendor_traffic" ]; then
                 printf '{"jsonrpc":"2.0","id":"cursor-ask-1","method":"cursor/ask_question",'
                 printf '"params":{"question":"Which package should I change?"}}\n'
@@ -127,8 +104,6 @@ while IFS= read -r line; do
             esac
             ;;
         *'"method":"session/set_config_option"'*)
-            # Echoed straight back so a test can see the identifier that
-            # actually went on the wire, rather than the one it asked for.
             value=$(printf '%s' "$line" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p')
             printf '{"jsonrpc":"2.0","id":"%s","result":{' "$id"
             config_options "$value"

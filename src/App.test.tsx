@@ -4,8 +4,6 @@ import { join } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-// xterm paints to canvas, which jsdom lacks; the pane's own suite covers the
-// terminal wiring, and here it only needs to mount.
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     options: Record<string, unknown> = {};
@@ -29,12 +27,8 @@ vi.mock("@xterm/xterm", () => ({
   },
 }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
-// The WebGL renderer draws a canvas at import; jsdom has none.
 vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class { onContextLoss() { return { dispose() {} }; } dispose() {} } }));
 
-// Spy on the headline without changing its behaviour, so a test can assert
-// what the welcome hero feeds it (the owning project name, not the workspace
-// title).
 vi.mock("./greetings", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./greetings")>();
   return { ...actual, welcomeHeadline: vi.fn(actual.welcomeHeadline) };
@@ -42,7 +36,6 @@ vi.mock("./greetings", async (importOriginal) => {
 
 import { App, ChatModelControl } from "./App";
 import { welcomeHeadline } from "./greetings";
-// Pre-resolve the lazy pane chunks so Suspense settles inside act().
 import "./components/TerminalPane";
 import "./components/CodePanel";
 import type { AdapterDescriptor } from "./types";
@@ -53,8 +46,6 @@ import { SHORTCUTS } from "./keymap";
 import { agentName } from "./components/agentIdentity";
 import { reportDaemonCallFailure, reportWebDaemonStatus, resetDaemonConnection } from "./daemonConnection";
 
-// jsdom has no Web Animations API; Base UI's dialog asks for running
-// animations when it closes.
 if (typeof Element !== "undefined" && !Element.prototype.getAnimations) {
   Element.prototype.getAnimations = () => [];
 }
@@ -90,8 +81,6 @@ describe("ChatModelControl", () => {
   });
 });
 
-// The Cursor sidebar mock rendered invented repos and no session list. The
-// real rail is the only rail; this guard keeps the mock from coming back.
 describe("shell flags", () => {
   it("ships the real rail, not the Cursor sidebar mock", () => {
     const source = readFileSync(join(__dirname, "App.tsx"), "utf8");
@@ -100,19 +89,16 @@ describe("shell flags", () => {
     expect(source).not.toContain("RightRailPreview");
     expect(source).not.toContain("NewChatDialog");
     expect(source).toContain("BridgeSidebar");
-    // Every screen the old rows opened is an app now, opened through one path.
     expect(source).toContain("onOpenApps={() => setLauncherOpen(true)}");
     expect(source).toContain("onOpenApp={openApp}");
     expect(source).toContain('if (view !== "memory") setMemoryDraft(null)');
     expect(source).toContain('view === "workflows"');
     expect(source).not.toContain("Scheduled tasks");
     expect(source).toContain("chromeFullscreen");
-    expect(source).toContain("data-flush-window");
+    expect(source).toContain("isFlushWindowDocument");
     expect(source).toContain("setLayoutFullscreenDocument");
     expect(source).toContain("notifyLayoutFullscreen");
     expect(source).not.toContain("chromeFullscreen && <AppTitleBar");
-    // A hidden rail has no header to hold them, so the chrome row does — and
-    // the panel button is then the only pointer route back to the sidebar.
     expect(source).toContain("WindowHistoryChevrons");
     expect(source).toContain("WindowPanelButton");
     expect(source).toContain("sidebarHidden={sidebarCollapsed}");
@@ -128,18 +114,11 @@ describe("shell flags", () => {
   });
 
   it("mounts every window inside one tooltip group", () => {
-    // Without the provider each tooltip waits its full delay, even when the
-    // pointer only moved to the next button on the same toolbar.
     const source = readFileSync(join(__dirname, "main.tsx"), "utf8");
     expect(source).toContain("root.render(<TooltipProvider>");
     expect(source.match(/root\.render\(/g)).toHaveLength(1);
   });
 });
-
-// ── The dock in the real App ─────────────────────────────────────────────────
-// Contract: testing/feat-dock-shell.md §4 and §5. These mount the whole App on
-// the mock api. jsdom has no ResizeObserver, so a controllable stand-in drives
-// the section width the sheet threshold reads.
 
 let observedWidth = 1280;
 const resizeObservers = new Set<MockResizeObserver>();
@@ -201,7 +180,6 @@ const key = async (init: KeyboardEventInit) => {
   await settle(1);
 };
 const chord = { altKey: true, metaKey: true };
-/** Every app opens from the launcher now: the Apps row, then its tile. */
 const launcherOption = (name: string) => document.body.querySelector<HTMLElement>(`[role="option"][aria-label^="${name}"]`);
 const openFromLauncher = async (name: string) => {
   await click(container.querySelector('nav[aria-label="Main navigation"] button[aria-label^="Apps"]')!);
@@ -210,9 +188,6 @@ const openFromLauncher = async (name: string) => {
   await click(option);
 };
 
-/** Open a workspace session identified by its Review pill. The pill counts
- * the chat's own changes: in the browser mock, demo-1's chats own "2 files"
- * and demo-2's own "1 file" (see `mockSessionChanges`). */
 async function openWorkspaceSession(pill: string) {
   for (const row of chatRows()) {
     await click(row);
@@ -229,8 +204,6 @@ describe("the dock in the session view", () => {
 
   beforeEach(() => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    // The environment's storage shim is read-only-ish (no clear/removeItem), so
-    // each test gets a fresh full stub, the same way the sidebar tests do.
     const store = new Map<string, string>();
     Object.defineProperty(globalThis, "localStorage", {
       configurable: true,
@@ -249,21 +222,14 @@ describe("the dock in the session view", () => {
     container?.remove();
     resizeObservers.clear();
   });
-  // The mock state's workspace ("Build session supervisor") sits under a project
-  // named "Bridge"; the hero must name the project, not the workspace's own title.
   it("feeds the welcome hero its owning project name, not the workspace title", async () => {
     vi.mocked(welcomeHeadline).mockClear();
-    // Select the mock workspace ("Build session supervisor", project "Bridge")
-    // as the welcome target, the way returning to a repo would.
     localStorage.setItem("bridge.chat.lastWorkspaceId", "demo-1");
     await mountApp();
     const welcomeCalls = vi.mocked(welcomeHeadline).mock.calls;
     expect(welcomeCalls.length).toBeGreaterThan(0);
-    // Once the workspace resolves, the hero is fed the owning project ("Bridge").
     expect(welcomeCalls.at(-1)?.[0]).toBe("Bridge");
-    // The hero streams its lines in; the accessible copy is the whole first line.
     expect(container.querySelector("h1 .sr-only")?.textContent).toBe("What should we build in Bridge?");
-    // And it is never fed the workspace's own title, on any render.
     expect(welcomeCalls.some(args => args[0] === "Build session supervisor")).toBe(false);
   });
 
@@ -281,18 +247,12 @@ describe("the dock in the session view", () => {
     await settle(2);
 
     expect(refresh).toHaveBeenCalledTimes(1);
-    // The tray must not pull the main window forward — that is what made a
-    // menu-bar click feel like it opened "in the app", and the reveal it
-    // attempted was the ungranted `window.show` IPC behind the error banner.
     expect(reveal).not.toHaveBeenCalled();
-    // The meter is a separate menu-bar window now. Nothing renders it over
-    // the app, so no dialog may appear here at all.
     expect(container.querySelector('[role="dialog"][aria-label="Usage meter"]')).toBeNull();
     onTray.mockRestore();
     reveal.mockRestore();
     refresh.mockRestore();
   });
-
 
   it("cancels new orchestrator setup without creating a session", async () => {
     await mountApp();
@@ -327,8 +287,6 @@ describe("the dock in the session view", () => {
     expect(composer()!.disabled).toBe(false);
   });
 
-  // A double click on empty canvas must not paint a highlight across labels
-  // and the composer placeholder. New chrome inherits this by default.
   it("makes chrome non-selectable at the shell root, and keeps the composer selectable", async () => {
     await mountApp();
     await openWorkspaceSession("2 files");
@@ -367,8 +325,6 @@ describe("the dock in the session view", () => {
     expect(container.querySelector("[data-testid='changes-branch']")).toBeNull();
   });
 
-  // Contract: testing/feat-soft-graphite.md. The Overview card holds the
-  // panes while the dock is shut, and the toggle swaps the two.
   it("swaps the Overview card for the dock, and brings a hidden card back", async () => {
     localStorage.removeItem("bridge.dock.overview");
     await mountApp();
@@ -447,10 +403,8 @@ describe("the dock in the session view", () => {
     expect(dockToggle()!.getAttribute("aria-pressed")).toBe("false");
   });
 
-  // Contract: testing/feat-dock-changes.md §5.
   it("quotes a file and a hunk from the diff into the composer", async () => {
     await mountApp();
-    // policy.rs is one of demo-2's own changes in the browser mock.
     await openWorkspaceSession("1 file");
     await key({ ...chord, code: "Digit1", key: "1" });
     await settle(3);
@@ -461,7 +415,6 @@ describe("the dock in the session view", () => {
     expect(textarea.value).toContain("@src-tauri/bridge-core/src/policy.rs");
     expect(document.activeElement).toBe(textarea);
 
-    // Scoped to the pane: the strip's + button is a collapsed control too.
     await click(dock.querySelector('[role="tabpanel"][aria-label="Changes"] button[aria-expanded="false"][aria-label^="src-tauri/bridge-core/src/policy.rs"]')!);
     await settle(2);
     await click(dock.querySelector('button[aria-label="Reference lines 10-30 in the composer"]')!);
@@ -470,7 +423,6 @@ describe("the dock in the session view", () => {
 
   it("opens a file from the diff in Files", async () => {
     await mountApp();
-    // policy.rs is one of demo-2's own changes in the browser mock.
     await openWorkspaceSession("1 file");
     await key({ ...chord, code: "Digit1", key: "1" });
     await settle(3);
@@ -482,8 +434,6 @@ describe("the dock in the session view", () => {
     expect([...container.querySelectorAll("button[data-tip]")].some(node => node.getAttribute("data-tip") === "src-tauri/bridge-core/src/policy.rs")).toBe(true);
   });
 
-  // Review fix: ⌘P in the launcher pins; it must not also reach the Code
-  // pane's window listener and open its file palette underneath.
   it("pins from the launcher without opening the Files pane's Open file dialog", async () => {
     resetMockApps();
     resetAppsStore();
@@ -508,7 +458,6 @@ describe("the dock in the session view", () => {
     resetAppsStore();
   });
 
-  // Contract: testing/feat-apps-pin-controls.md §Integration.
   it("pins from a launcher tile's button and unpins from the sidebar", async () => {
     resetMockApps();
     resetAppsStore();
@@ -531,7 +480,6 @@ describe("the dock in the session view", () => {
     resetAppsStore();
   });
 
-  // Contract: testing/feat-dock-code.md §4.
   it("turns a sent mention into a live link back into the editor", async () => {
     await mountApp();
     await openWorkspaceSession("2 files");
@@ -556,9 +504,7 @@ describe("the dock in the session view", () => {
     expect([...container.querySelectorAll("button[data-tip]")].some(node => node.getAttribute("data-tip") === "src/App.tsx")).toBe(true);
   });
 
-  // Contract: testing/feat-t3-inspired-chat-ui.md §H.
   it("lists @ files name first, marks the ones this chat changed, and inserts the picked path unchanged", async () => {
-    // jsdom has no scrollIntoView; the menu keeps its active row in view with it.
     const scrollIntoView = Element.prototype.scrollIntoView;
     Element.prototype.scrollIntoView = () => undefined;
     onTestFinished(() => { Element.prototype.scrollIntoView = scrollIntoView; });
@@ -576,7 +522,6 @@ describe("the dock in the session view", () => {
     const listbox = container.querySelector<HTMLElement>("#file-mention-listbox")!;
     expect(listbox.textContent).toContain("matching “to”");
     expect(textarea.getAttribute("aria-controls")).toBe("file-mention-listbox");
-    // The mock chat edited src/auth/tokenStore.ts in its stored history.
     const option = [...listbox.querySelectorAll<HTMLElement>('[role="option"]')].find(row => row.dataset.tip === "src/auth/tokenStore.ts")!;
     expect(option.querySelector("[data-mention-name]")!.textContent).toBe("tokenStore.ts");
     expect([...option.querySelectorAll("[data-mention-name] mark")].map(mark => mark.textContent)).toEqual(["to"]);
@@ -593,7 +538,6 @@ describe("the dock in the session view", () => {
     expect(container.querySelector("#file-mention-listbox")).toBeNull();
   });
 
-  // Contract: testing/feat-dock-transcript.md §4.
   it("opens the transcript with the session's replayed events, in repo sessions and direct chats", async () => {
     await mountApp();
     await openWorkspaceSession("2 files");
@@ -647,7 +591,6 @@ describe("the dock in the session view", () => {
     expect(after.every(event => event.sequence > all[0].sequence)).toBe(true);
   });
 
-  // Contract: testing/feat-dock-browser.md §3.
   it("opens the browser pane from the toolbar menu and keeps it across pane switches", async () => {
     await mountApp();
     await openWorkspaceSession("2 files");
@@ -659,14 +602,12 @@ describe("the dock in the session view", () => {
     const browserTab = [...container.querySelectorAll('[role="tab"]')].find(tab => tab.getAttribute("aria-label") === "Browser")!;
     expect(browserTab.getAttribute("aria-selected")).toBe("true");
 
-    // The checkbox closes what it opened: a second activation collapses the dock.
     await click(container.querySelector('button[aria-label="Session actions"]')!);
     const again = [...document.querySelectorAll('[role="menu"] [role="menuitemcheckbox"]')].find(node => node.textContent?.includes("Browser"))!;
     await click(again);
     await settle(2);
     expect(dockToggle()!.getAttribute("aria-pressed")).toBe("false");
     await click(dockToggle()!);
-    // Browser page state and its engine host survive dock pane switches.
     const surface = () => dockAside()!.querySelector("[data-browser-viewport]");
     const before = surface();
     expect(before).toBeTruthy();
@@ -689,7 +630,6 @@ describe("the dock in the session view", () => {
     expect(dockAside()!.querySelector('[aria-label="Browser pages"]')).not.toBeNull();
   });
 
-  // Contract: testing/feat-plain-browser-only.md. Browser clones are off.
   it("shows the plain browser in the Browser pane and keeps it across pane switches", async () => {
     await mountApp();
     await openWorkspaceSession("2 files");
@@ -738,7 +678,6 @@ describe("the dock in the session view", () => {
     expect(document.body.textContent).not.toMatch(/throwaway|browser clone|Browser copies/i);
   });
 
-  // Contract: testing/feat-dock-terminal.md §4.
   it("opens the multi-shell terminal pane on the third chord", async () => {
     await mountApp();
     await openWorkspaceSession("2 files");
@@ -753,7 +692,6 @@ describe("the dock in the session view", () => {
     expect(dockAside()!.textContent).toContain("lines scrollback");
   });
 
-  // Contract: testing/feat-dock-tasks.md §4.
   it("opens the agents pane on the sixth chord with only what is running", async () => {
     await mountApp();
     await openWorkspaceSession("2 files");
@@ -763,9 +701,7 @@ describe("the dock in the session view", () => {
     expect(dock.textContent).toContain(agentName("session-1w"));
     expect(dock.textContent).toContain("Implementation");
     expect(dock.textContent).toContain("Refactor the auth module to use the new token store");
-    // The lineage writes states in sentence case.
     expect(dock.textContent).toContain("Working");
-    // The finished verification worker is the chat's history, not a running agent.
     expect(dock.textContent).not.toContain("Verification");
     expect(dock.textContent).toContain("Update the auth serializer");
     expect(dock.textContent).toContain("owned_path_conflict");
@@ -785,8 +721,6 @@ describe("the dock in the session view", () => {
     await click(dockToggle()!);
     await key({ ...chord, code: "Digit6", key: "6" });
     await settle(3);
-    // A row opens the worker's chat in the pane; its own session is one more
-    // click from there.
     await click(dockAside()!.querySelector<HTMLButtonElement>(`button[aria-label="View ${agentName("session-1w")}"]`)!);
     expect(dockAside()!.querySelector('[role="region"][aria-label="Agent Refactor the auth module to use the new token store"]')).not.toBeNull();
     await click(dockAside()!.querySelector<HTMLButtonElement>('button[aria-label="Open session"]')!);
@@ -815,7 +749,6 @@ describe("the dock in the session view", () => {
 
   it("offers Stop on a full-page harness child that is waiting for an approval", async () => {
     const real = await bridgeApi.state();
-    // A Claude child carries no turn id, so waiting is its only live signal.
     const spy = vi.spyOn(bridgeApi,"state").mockResolvedValue({ ...real, sessions: real.sessions.map(item => item.id === "session-1w" ? { ...item, kind: "harness_subagent", status: "waiting", activeTurnId: null } : item) });
     const stop = vi.spyOn(bridgeApi,"stopSession").mockResolvedValue(real);
     try {
@@ -874,8 +807,6 @@ describe("the dock in the session view", () => {
     expect(lens!.querySelector('[aria-label="Context pressure"]')).not.toBeNull();
     expect([...container.querySelectorAll('[role="tab"]')].find(tab => tab.getAttribute("aria-label") === "Context")).toBeUndefined();
     await click(lens!.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!);
-    // The dialog unmounts after its exit animation frame, which a loaded
-    // runner can push past a few event-loop turns.
     for (let round = 0; round < 100 && document.body.querySelector('[role="dialog"][aria-label="Context lens"]'); round++) {
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
     }
@@ -890,12 +821,9 @@ describe("the dock in the session view", () => {
     expect(container.querySelector('button[aria-label="Restore dock"]')).not.toBeNull();
 
     await key({ ...chord, key: "f" });
-    // Fullscreen chrome is signalled on the shell root now, not toolbar padding.
     const shell = () => container.querySelector("[data-fullscreen]");
     expect(shell()).not.toBeNull();
 
-    // The dock is concealed in fullscreen, so the restore is observed through
-    // the persisted layout: the first Escape lands on the expand, not fullscreen.
     await key({ key: "Escape" });
     expect(JSON.parse(localStorage.getItem("bridge.dock.v1.demo-1")!).expanded).toBe(false);
     expect(shell()).not.toBeNull();
@@ -904,10 +832,6 @@ describe("the dock in the session view", () => {
     expect(shell()).toBeNull();
   });
 
-  // Contract: testing/feat-360-session-shell-cold-start.md §Part 1.
-  // AppTitleBar is the only <header> in the flush/no-brand form the shell
-  // mounts it in; other components (worker cards, plan cards, …) also render
-  // a bare <header>, so this pins on the flush-specific class instead.
   const appTitleBar = () => container.querySelector('header[data-tauri-drag-region="deep"]');
 
   it("collapses to one chrome row on the session view — no second AppTitleBar strip", async () => {
@@ -919,10 +843,7 @@ describe("the dock in the session view", () => {
 
   it("carries the model picker only in the composer, not the toolbar", async () => {
     await mountApp();
-    // policy.rs is one of demo-2's own changes in the browser mock.
     await openWorkspaceSession("1 file");
-    // The toolbar no longer duplicates the composer's model control; the sole
-    // picker lives below and opens upward, into the view.
     const pickers = [...container.querySelectorAll<HTMLButtonElement>('button[aria-label*="model:"]')];
     expect(pickers).toHaveLength(1);
     await click(pickers[0]);
@@ -931,9 +852,6 @@ describe("the dock in the session view", () => {
     expect(panel.className).toContain("bottom-full");
   });
 
-  // Contract: testing/feat-aside-chat.md. A `$harness` shortcut typed inside
-  // an open chat is a delegation, not a navigation: the aside floats over the
-  // conversation, which stays selected and untouched underneath.
   it("opens a $harness shortcut as an aside over the current chat", async () => {
     await mountApp();
     await openWorkspaceSession("2 files");
@@ -951,15 +869,11 @@ describe("the dock in the session view", () => {
     const aside = document.body.querySelector<HTMLElement>('div[role="dialog"][aria-label="Aside with Claude"]')!;
     expect(aside).not.toBeNull();
     expect(aside.textContent).toContain("is the plan sound?");
-    // The chat underneath never moved.
     expect(container.querySelector("h1")!.textContent).toBe(titleBefore);
 
-    // Promote: the aside becomes the active chat and the panel goes away.
     const promote = [...aside.querySelectorAll("button")].find(button => button.textContent?.includes("Open as chat"))!;
     await click(promote);
     expect(document.body.querySelector('div[role="dialog"][aria-label^="Aside"]')).toBeNull();
-    // The browser mock has no native title resolver. Keep its placeholder rather
-    // than treating the full first message as an explicitly chosen chat name.
     expect(container.querySelector("h1")!.textContent).toBe("New aside");
   });
 
@@ -989,14 +903,8 @@ describe("the dock in the session view", () => {
     prepareTurn.mockRestore();
   });
 
-  // Contract: testing/fix-side-chat-model.md. A side chat begins on a resolved
-  // model, not the bare adapter default. Opened from a Claude chat, a $codex
-  // aside must start on Codex's Standard model (GPT Terra), where the old code
-  // used Codex's Fast defaultModel (GPT Luna).
   it("begins a $codex side chat on the Standard model, not the Fast default", async () => {
     await mountApp();
-    // Re-query the composer each time: the welcome textarea unmounts once the
-    // first shortcut opens a session and a fresh session composer takes over.
     const type = async (text: string) => {
       const box = composer()!;
       await act(async () => {
@@ -1007,18 +915,14 @@ describe("the dock in the session view", () => {
       await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
       await settle(4);
     };
-    // A Claude chat to consult from, then a Codex side chat over it.
     await type("$claude review the plan");
     const createSpy = vi.spyOn(bridgeApi, "createAsideChat");
     await type("$codex sanity check");
     const aside = document.body.querySelector<HTMLElement>('div[role="dialog"][aria-label="Aside with Codex"]');
     expect(aside).not.toBeNull();
-    // The prompt is conversation content, not a permanent user-chosen title.
     expect(createSpy).toHaveBeenCalledWith(expect.any(String), "codex", "gpt-5.6-terra", null);
   });
 
-  // Contract: testing/fix-side-chat-model.md. The header picker switches the
-  // side chat's own model through update_chat_model, never the chat underneath.
   it("switches the side chat's model through update_chat_model on the aside session", async () => {
     await mountApp();
     await openWorkspaceSession("2 files");
@@ -1042,10 +946,6 @@ describe("the dock in the session view", () => {
     expect(asideId).not.toBe("session-1");
   });
 
-  // Contract: the /btw side chat. The command is Bridge's, not a turn for the
-  // open chat: the question opens beside this conversation with its context,
-  // the chat underneath keeps its selection, its forest, and its composer —
-  // and the turn is delivered to the aside session, never to the parent.
   it("opens /btw as a side chat that reads the parent and never writes to it", async () => {
     await mountApp();
     await openWorkspaceSession("2 files");
@@ -1066,10 +966,8 @@ describe("the dock in the session view", () => {
     const aside = document.body.querySelector<HTMLElement>('div[role="dialog"][aria-label="Aside with Claude"]');
     expect(aside).not.toBeNull();
     expect(aside!.textContent).toContain("is the plan sound?");
-    // The parent chat never moved and its composer is clean.
     expect(container.querySelector("h1")!.textContent).toBe(titleBefore);
     expect(composer()!.value).toBe("");
-    // The turn went to the aside session, never to the consulted chat.
     const sourceId = createSpy.mock.calls[0]?.[0];
     expect(sourceId).toBeTruthy();
     expect(submitSpy).toHaveBeenCalled();
@@ -1095,8 +993,6 @@ describe("the dock in the session view", () => {
     await mountApp();
     await openWorkspaceSession("2 files");
     const box = composer()!;
-    // A refused ask costs nothing: the image stays on the composer with the
-    // draft, because it was never handed to an aside.
     const file = new File(["fake-image-bytes"], "refused.png", { type: "image/png" });
     const pasteEvent = new Event("paste", { bubbles: true, cancelable: true });
     Object.defineProperty(pasteEvent, "clipboardData", {
@@ -1109,26 +1005,18 @@ describe("the dock in the session view", () => {
       setter.call(box, "/btw");
       box.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    // Discovery owns the first Enter. Dismiss it to submit the bare command.
     await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
     await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
     await settle(4);
     expect(document.body.querySelector('div[role="dialog"][aria-label^="Aside"]')).toBeNull();
     expect(container.textContent).toContain("Ask a side question");
-    // The draft and its attachment survive the refusal for the retry.
     expect(box.value).toBe("/btw");
     expect(container.querySelectorAll("img").length).toBeGreaterThan(0);
   });
 
-  // Contract: selection opens a side chat. Selecting prose in the transcript
-  // raises "Ask in side chat"; clicking it opens the side chat with the
-  // excerpt quoted as its first message — the parent conversation untouched.
   it("offers Ask in side chat on a transcript selection and quotes the excerpt", async () => {
     await mountApp();
     await openWorkspaceSession("2 files");
-    // Earlier cases leave this a new chat, whose transcript is only its
-    // greeting now that the session-start marker draws no card. Send one
-    // message so there is transcript prose to select.
     const box = composer()!;
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!;
@@ -1156,14 +1044,10 @@ describe("the dock in the session view", () => {
     expect(aside).not.toBeNull();
     const expectedQuote = (selectable!.textContent ?? "").trim();
     expect(aside.textContent).toContain(expectedQuote);
-    // The selection is spent and the bar gone.
     expect(window.getSelection()!.isCollapsed).toBe(true);
     expect(document.body.querySelector("[data-selection-actions]")).toBeNull();
   });
 
-  // The bar speaks only for its own transcript: the parent conversation stays
-  // mounted under an aside panel, and the chrome carries selectable text of
-  // its own, so a selection anchored outside the transcript must not raise it.
   it("offers nothing for selections outside the transcript", async () => {
     await mountApp();
     await openWorkspaceSession("2 files");
@@ -1179,10 +1063,6 @@ describe("the dock in the session view", () => {
     expect(document.body.querySelector("[data-selection-actions]")).toBeNull();
   });
 
-  // An image on the composer is not stranded by the side-chat command: the
-  // attachments ride along as the aside's first-message attachments — the same
-  // delivery the aside's own composer uses — and the parent composer is left
-  // clean.
   it("carries composer attachments with the /btw side chat's first message", async () => {
     await mountApp();
     await openWorkspaceSession("2 files");
@@ -1209,14 +1089,10 @@ describe("the dock in the session view", () => {
     const sourceId = createSpy.mock.calls[0]?.[0];
     const carried = submitSpy.mock.calls.find(([id, , attachments]) => id !== sourceId && attachments && attachments.length === 1);
     expect(carried).toBeTruthy();
-    // The parent composer is clean: every rendered image lives inside the
-    // aside panel (its pending bubble), none on the chat underneath.
     const outside = [...container.querySelectorAll("img")].filter(img => !aside.contains(img));
     expect(outside).toHaveLength(0);
   });
 
-  // A review-comment jump from Pulls into a workspace with no chat: the
-  // draft's first message creates the chat, and the file still opens in it.
   it("keeps a Pulls file jump through a new chat's first message", async () => {
     const real = await bridgeApi.state();
     const lonely = real.workspaces.find(workspace => workspace.id === "demo-3")!;
@@ -1262,7 +1138,6 @@ describe("the dock in the session view", () => {
       await click(launcherOption(app)!);
       await settle(2);
       expect(sidebarHidden(), app).toBe(true);
-      // No drawer to open either: Home is the way out at every width.
       expect(appTitleBar()?.querySelector('button[aria-label="Open navigation"]'), app).toBeNull();
       expect(home(), app).not.toBeNull();
       await click(home()!);
@@ -1276,7 +1151,6 @@ describe("the dock in the session view", () => {
     const board = () => container.querySelector<HTMLElement>('main[aria-label="Mission Control"]');
     const toolbarButton = (label: string) => container.querySelector<HTMLButtonElement>(`header[data-slot="app-toolbar"] button[aria-label="${label}"]`);
     const openApp = async (name: string) => {
-      // The Apps row is in the sidebar, which an app may have put away.
       await key({ key: "k", code: "KeyK", metaKey: true });
       await settle(2);
       await click(launcherOption(name)!);
@@ -1298,7 +1172,6 @@ describe("the dock in the session view", () => {
       expect(sidebarHidden()).toBe(false);
       expect(board(), "the board stays").not.toBeNull();
       expect(toolbarButton("Back to chats"), "Home stays").not.toBeNull();
-      // Above drawer width the open sidebar's header has these, so they are not drawn twice.
       expect(toolbarButton("Show sidebar")!.closest(".sm\\:hidden")).not.toBeNull();
       expect(toolbarButton("Back")!.closest(".sm\\:hidden")).not.toBeNull();
 
@@ -1320,7 +1193,6 @@ describe("the dock in the session view", () => {
       await click(toolbarButton("Back to chats")!);
       expect(sidebarHidden()).toBe(false);
 
-      // The other way round: chats without a sidebar, the board with one.
       await commandB();
       expect(sidebarHidden()).toBe(true);
       expect(preference()).toBe("1");
@@ -1394,7 +1266,6 @@ describe("the dock in the session view", () => {
     }
     expect(toolbar).not.toBeNull();
     expect(sidebarHidden()).toBe(true);
-    // One chrome row: the toolbar replaces the title bar instead of stacking under it.
     expect(container.querySelectorAll('header[data-tauri-drag-region="deep"]')).toHaveLength(1);
     expect(toolbar!.querySelector('button[aria-label="Open navigation"]')).toBeNull();
     const home = toolbar!.querySelector<HTMLButtonElement>('button[aria-label="Back to chats"]');
@@ -1407,11 +1278,9 @@ describe("the dock in the session view", () => {
   it("gives Settings the sidebar's place and returns from its Back row", async () => {
     await mountApp();
     await click(container.querySelector<HTMLButtonElement>('button[aria-label^="Open settings"]')!);
-    // The settings screen is a lazy chunk.
     for (let round = 0; round < 100 && !container.querySelector('nav[aria-label="Settings"]'); round++) {
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
     }
-    // One navigation column: the chat sidebar steps aside for the settings rail.
     expect(container.querySelector('nav[aria-label="Settings"]')).not.toBeNull();
     expect(container.querySelector('nav[aria-label="Main navigation"]')?.closest(".hidden")).not.toBeNull();
     expect(appTitleBar()).toBeNull();
@@ -1422,10 +1291,6 @@ describe("the dock in the session view", () => {
     expect(container.querySelector('nav[aria-label="Main navigation"]')?.closest(".hidden")).toBeNull();
   });
 
-  // #457 / #458: the screens stay in the tree, but nothing in the mounted
-  // shell — rail, title bar, session chrome, or the keymap/menu table —
-  // may offer a way into them. Sidebar-only tests would miss a later
-  // title-bar, menu, or chord entry point.
   it("exposes Terminals while keeping the Work board out of navigation", async () => {
     await mountApp();
 
@@ -1447,23 +1312,14 @@ describe("the dock in the session view", () => {
     expect(namedControls(container), "session chrome").toEqual([]);
     expect(container.querySelector("h1")?.textContent).not.toMatch(hiddenNav);
 
-    // The sheet and the native menu both read this table; a new chord or
-    // menu item for either screen has to land here first.
     expect(SHORTCUTS.some(shortcut => /mission|work-board|workboard/i.test(shortcut.id))).toBe(false);
     expect(SHORTCUTS.some(shortcut => /Agent Fleet|Work board/i.test(shortcut.label))).toBe(false);
   });
 
   it("forks a message into a new session and switches to it; rewind asks first", async () => {
     await mountApp();
-    // Open the demo orchestrator; its transcript carries entry-bearing
-    // messages, so the hover actions exist in the DOM even before a hover
-    // reveals them.
     await openWorkspaceSession("2 files");
-    // The transcript projects from the fetched forest; let the effects land.
     await settle(8);
-    // Earlier tests mutate the shared mock (extra orchestrators, fresh
-    // forests), so find the chat whose transcript carries entry-bearing
-    // messages instead of assuming demo-1 is the first open.
     let forkButton = [...container.querySelectorAll("button")].find(button => button.getAttribute("aria-label") === "Fork from here");
     for (const row of chatRows()) {
       if (forkButton) break;
@@ -1475,8 +1331,6 @@ describe("the dock in the session view", () => {
     await click(forkButton!);
     expect(container.textContent).toContain("New branch of Orchestrator from this message");
     await click([...container.querySelectorAll("button")].find(button => button.textContent?.includes("Create fork"))!);
-    // The fork is created and the app switches to it: the conversation header
-    // belongs to the forked session now.
     expect(container.textContent).toContain("Fork of Orchestrator");
     const rewind = [...container.querySelectorAll("button")].find(button => button.getAttribute("aria-label") === "Rewind to here")!;
     expect(rewind).toBeTruthy();
@@ -1536,8 +1390,6 @@ describe("the dock in the session view", () => {
     expect(items.some(text => text.startsWith("Fork chat"))).toBe(true);
     expect(items.some(text => text.startsWith("Archive"))).toBe(true);
     await click([...menu!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent?.startsWith("Copy chat ID"))!);
-    // Mock ids are not uuids, so assert the alias shape the sidebar derives
-    // rather than a hex pattern.
     expect(writeText).toHaveBeenCalledTimes(1);
     expect(String(writeText.mock.calls[0][0])).toMatch(/^brio_/);
     await click(trigger!);
@@ -1548,10 +1400,6 @@ describe("the dock in the session view", () => {
     expect(container.textContent).toContain("history attaches on send");
   });
 
-  // The regression that green per-component tests hid: the chat list drops
-  // every session with a `parentSessionId`, so a fork recorded as a worker
-  // opened once and then became unreachable — and the rail's own breadcrumb
-  // could never render. Drive it through the real App, not the component.
   it("leaves a fork reachable in the rail, with a breadcrumb back to its source", async () => {
     await mountApp();
     await openWorkspaceSession("2 files");
@@ -1568,12 +1416,10 @@ describe("the dock in the session view", () => {
     await click(forkButton!);
     await click([...container.querySelectorAll("button")].find(button => button.textContent?.includes("Create fork"))!);
     await settle(8);
-    // The rail gained the fork, and it names where it came from.
     const titles = chatRows().map(row => row.getAttribute("data-tip") ?? "");
     expect(chatRows().length).toBe(before + 1);
     expect(titles.some(title => title.includes("Fork of"))).toBe(true);
     expect(container.textContent).toContain("forked from");
-    // And it is still reachable after navigating away to another chat.
     const other = chatRows().find(row => !(row.getAttribute("data-tip") ?? "").includes("Fork of"))!;
     await click(other);
     await settle(4);
@@ -1581,9 +1427,6 @@ describe("the dock in the session view", () => {
   });
 });
 
-// A new chat's harness/model is resolved by the host, so the first frames have
-// no answer and possibly no provider catalog either. The pill must show the last
-// confirmed choice, or say it is loading, never a fallback it is about to drop.
 describe("a new chat's model before the host answers", () => {
   const LAST_DRAFT = "bridge.chat.lastDraftModel";
   let health: Awaited<ReturnType<typeof bridgeApi.health>>;
@@ -1615,7 +1458,6 @@ describe("a new chat's model before the host answers", () => {
     vi.restoreAllMocks();
   });
 
-  // Every adapter reports an empty catalog: discovery has not landed.
   const discovering = () => ({
     ...health,
     adapters: health.adapters.map(adapter => ({ ...adapter, models: [], defaultModel: null })),
@@ -1638,8 +1480,6 @@ describe("a new chat's model before the host answers", () => {
     const stored = JSON.parse(localStorage.getItem(LAST_DRAFT) ?? "null");
     expect(stored?.harness).toBeTruthy();
     expect(stored?.model).toBeTruthy();
-    // The label comes from the catalog, so the next chat can paint the name
-    // before discovery lands.
     expect(stored?.label).toBeTruthy();
   });
 
@@ -1653,8 +1493,6 @@ describe("a new chat's model before the host answers", () => {
     expect(opus).toBeTruthy();
     await click(opus!);
     await settle(2);
-    // The next chat is created from saved defaults, not from this draft's
-    // override, so remembering the pick would make the pill lie.
     expect(JSON.parse(localStorage.getItem(LAST_DRAFT) ?? "null")).toEqual(before);
   });
 
@@ -1663,7 +1501,6 @@ describe("a new chat's model before the host answers", () => {
     vi.spyOn(bridgeApi, "resolveChatSettings").mockImplementation(() => new Promise(() => {}));
     await mountApp();
     expect(pill()?.textContent).not.toContain("Loading models");
-    // The grace period: a fast local read never flashes a spinner.
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 700)); });
     expect(pill()?.getAttribute("data-tip")).toBe("Loading models");
     expect(pill()?.getAttribute("aria-busy")).toBe("true");
@@ -1672,7 +1509,6 @@ describe("a new chat's model before the host answers", () => {
   it("sends the draft tool choice inside createConfiguredChatSession and sends the first message after it", async () => {
     const readTools = bridgeApi.chatTools;
     const createChat = bridgeApi.createConfiguredChatSession;
-    // A draft lists one server for whichever harness the draft resolves to.
     const drafts = vi.spyOn(bridgeApi, "chatTools").mockImplementation(async params => params.draft ? {
       harness: params.draft.harness,
       account: params.draft.account ?? null,
@@ -1710,7 +1546,6 @@ describe("a new chat's model before the host answers", () => {
     await settle(4);
     expect(create).toHaveBeenCalledTimes(1);
     expect(create.mock.calls[0]![0].toolSelection).toEqual(expect.objectContaining({ harness: draft.harness, account: draft.account ?? null, serversOff: ["github"] }));
-    // The create has not returned, so the first message waits.
     expect(prepare).not.toHaveBeenCalled();
     expect(submit).not.toHaveBeenCalled();
 
@@ -1730,7 +1565,6 @@ describe("a new chat's model before the host answers", () => {
     await settle(2);
     const chip = () => container.querySelector<HTMLButtonElement>('button[aria-label^="Tools:"]')!;
     const pick = async (label: string) => {
-      // The picker stays open after a pick that offers an effort.
       if (pill()!.getAttribute("aria-expanded") !== "true") await click(pill()!);
       await click([...container.querySelectorAll<HTMLElement>('[role="option"]')].find(option => option.textContent?.includes(label))!);
       await settle(2);
@@ -1746,7 +1580,6 @@ describe("a new chat's model before the host answers", () => {
       await settle(4);
     };
 
-    // Apps off in a Codex draft, then the draft moves to OpenCode before its first turn.
     await pick("GPT Luna");
     await click(chip());
     await click(document.querySelector('[data-tool-item="codex_apps"] [role="menuitemcheckbox"]')!);
@@ -1755,13 +1588,11 @@ describe("a new chat's model before the host answers", () => {
     await pick("Big Pickle");
     expect(chip().getAttribute("aria-label")).toBe("Tools: not applied");
 
-    // The create refuses the choice and says why.
     await send();
     expect(create).toHaveBeenCalledTimes(1);
     expect(create.mock.calls[0]![0].toolSelection).toMatchObject({ harness: "codex", codexAppsOff: true });
     expect(document.body.textContent).toContain("The tool choice was made for Codex (own login), but the chat starts on OpenCode (own login)");
 
-    // The panel of the OpenCode draft clears the choice, and the next create starts the chat without one.
     await click(chip());
     expect(document.querySelector('[role="menu"] [role="note"]')?.textContent).toBe("Chosen for Codex (own login), not applied");
     const clear = [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')].find(button => button.textContent === "Clear this choice");
@@ -1788,7 +1619,6 @@ describe("a new chat's model before the host answers", () => {
       await settle(2);
     };
 
-    // Apps off in a Codex draft, then the draft moves to Cursor, which lists no tools.
     await pick("GPT Luna");
     await click(chip()!);
     await click(document.querySelector('[data-tool-item="codex_apps"] [role="menuitemcheckbox"]')!);
@@ -1817,8 +1647,6 @@ describe("a new chat's model before the host answers", () => {
   });
 });
 
-// The connection banner is the app's, not one screen's: it shows in the settings
-// view and on the startup screen, where a refused link is otherwise a blank wait.
 describe("the daemon connection banner across screens", () => {
   beforeAll(() => { vi.stubGlobal("ResizeObserver", MockResizeObserver); });
   beforeEach(() => {

@@ -23,11 +23,9 @@
         },
         "type": "array"
       },
-      "description": "Question id to one or more exact selected/free-form values. Form elicitations use property names as ids.",
       "type": "object"
     },
     "eventId": {
-      "description": "The durable sequence of the `question.requested` event.",
       "format": "int64",
       "type": "integer"
     },

@@ -1,25 +1,3 @@
-//! The ACP Registry as a Bridge surface: the catalog with this host's install
-//! state, and the operations that change it.
-//!
-//! This module holds no install or protocol logic of its own. It joins the
-//! catalog ([`crate::acp_registry`]), the receipts ([`crate::acp_registry_install`])
-//! and the live adapters ([`crate::registry_acp_adapter`]) into the one shape a
-//! client draws, and keeps the adapter registry in step with what is on disk:
-//! an install registers a harness, a removal unregisters it, and boot
-//! registers every receipt it finds.
-//!
-//! **Nothing here touches the network implicitly, and nothing slow runs on a
-//! request.** Reading the catalog reads the cache. A refresh, an install and a
-//! sign-in each return at once and finish on a thread of their own, announcing
-//! themselves with `adapters_changed`: the daemon answers a connection's
-//! requests one at a time, so a slow CDN or a person in a browser must never
-//! hold that connection.
-//!
-//! **One operation per agent.** Install, update, sign-in and removal all claim
-//! the agent in one table first and are refused while another holds it, so a
-//! removal cannot run underneath a sign-in, and a panicking operation releases
-//! its claim instead of wedging the agent until restart.
-
 use crate::{
     acp_registry::{self, RegistryAgent},
     acp_registry_install::{self, AgentReceipt},
@@ -41,8 +19,6 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-/// The outcome of the last refresh, per data directory, so a snapshot read
-/// from cache can still say the catalog is old and why.
 static LAST_REFRESH: Mutex<Option<HashMap<PathBuf, (bool, Option<String>)>>> = Mutex::new(None);
 
 fn remember_refresh(data_dir: &Path, stale: bool, error: Option<String>) {
@@ -62,8 +38,6 @@ fn last_refresh(data_dir: &Path) -> (bool, Option<String>) {
         .unwrap_or((false, None))
 }
 
-/// Installs and sign-ins in flight, and the last failure of each, keyed by
-/// data directory and agent id.
 static OPERATIONS: Mutex<Option<HashMap<(PathBuf, String), AcpAgentOperation>>> = Mutex::new(None);
 
 fn operation(data_dir: &Path, agent_id: &str) -> Option<AcpAgentOperation> {
@@ -88,7 +62,6 @@ fn set_operation(data_dir: &Path, agent_id: &str, operation: Option<AcpAgentOper
     }
 }
 
-/// Claim the agent for one operation, returning false when another already holds it.
 fn try_begin(data_dir: &Path, agent_id: &str, kind: &str) -> bool {
     let mut guard = OPERATIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let operations = guard.get_or_insert_with(HashMap::new);
@@ -100,7 +73,6 @@ fn try_begin(data_dir: &Path, agent_id: &str, kind: &str) -> bool {
     true
 }
 
-/// Claim the agent for one background operation, refusing a second.
 fn begin(data_dir: &Path, agent_id: &str, kind: &str) -> Result<(), BridgeError> {
     if !try_begin(data_dir, agent_id, kind) {
         return Err(BridgeError::Invalid(format!("{agent_id} is busy; wait for the current step to finish")));
@@ -108,15 +80,11 @@ fn begin(data_dir: &Path, agent_id: &str, kind: &str) -> Result<(), BridgeError>
     Ok(())
 }
 
-/// Run `work` with a panic turned into an error, so the operation it belongs
-/// to always ends and never holds its agent forever.
 fn contained<T>(work: impl FnOnce() -> Result<T, BridgeError>) -> Result<T, BridgeError> {
     catch_unwind(AssertUnwindSafe(work))
         .unwrap_or_else(|_| Err(BridgeError::Invalid("the operation stopped unexpectedly".into())))
 }
 
-/// Record how an operation ended: cleared on success, kept with its error on
-/// failure so a client can show it.
 fn finish(data_dir: &Path, agent_id: &str, kind: &str, outcome: &Result<(), BridgeError>) {
     set_operation(
         data_dir,
@@ -129,7 +97,6 @@ fn finish(data_dir: &Path, agent_id: &str, kind: &str, outcome: &Result<(), Brid
     );
 }
 
-/// Run `work` off the request thread, record how it ended, and tell clients.
 fn in_background(
     core: &Arc<BridgeCore>,
     agent_id: &str,
@@ -165,8 +132,6 @@ fn adapters_changed(core: &BridgeCore) -> Arc<dyn Fn() + Send + Sync> {
     Arc::new(move || events.publish(CoreEvent::AdaptersChanged))
 }
 
-/// Register a harness for every installed registry agent. Called once at
-/// boot; a receipt that no longer describes a runnable install is skipped.
 pub fn register_installed(
     registry: &AdapterRegistry,
     data_dir: &Path,
@@ -222,8 +187,6 @@ fn installed(registry: &AdapterRegistry, receipt: &AgentReceipt, listed: Option<
     }
 }
 
-/// Only an HTTPS link leaves the catalog: a registry entry must not be able to
-/// put a `javascript:`, `file:` or other scheme behind a "Source" link.
 fn https_only(url: Option<&String>) -> Option<String> {
     url.map(|url| url.trim())
         .filter(|url| url.starts_with("https://") && !url.chars().any(char::is_whitespace))
@@ -244,7 +207,6 @@ fn distributions(agent: &RegistryAgent) -> Vec<String> {
     offered
 }
 
-/// The catalog joined with this host's installs, from cache only.
 pub fn snapshot_for(registry: &AdapterRegistry, data_dir: &Path) -> AcpRegistrySnapshot {
     let catalog = acp_registry::cached_catalog(data_dir);
     let mut receipts: BTreeMap<String, AgentReceipt> = acp_registry_install::read_receipts(data_dir)
@@ -279,8 +241,6 @@ pub fn snapshot_for(registry: &AdapterRegistry, data_dir: &Path) -> AcpRegistryS
             }
         })
         .collect();
-    // An install the registry no longer lists stays visible, so it can still
-    // be signed in to or removed.
     agents.extend(receipts.into_values().map(|receipt| AcpRegistryEntry {
         id: receipt.agent_id.clone(),
         name: receipt.name.clone(),
@@ -314,7 +274,6 @@ pub fn snapshot(core: &BridgeCore) -> AcpRegistrySnapshot {
     snapshot_for(&core.adapter_registry, &data_dir(core))
 }
 
-/// Fetch the registry (conditionally, by ETag) and any missing logos.
 pub fn refresh_catalog(data_dir: &Path) -> Result<acp_registry::Catalog, BridgeError> {
     match acp_registry::refresh(data_dir) {
         Ok(refreshed) => {
@@ -335,7 +294,6 @@ pub fn refresh_catalog(data_dir: &Path) -> Result<acp_registry::Catalog, BridgeE
     }
 }
 
-/// Data directories with a catalog refresh in flight.
 static REFRESHING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
 fn is_refreshing(data_dir: &Path) -> bool {
@@ -345,10 +303,6 @@ fn is_refreshing(data_dir: &Path) -> bool {
         .contains(data_dir)
 }
 
-/// Start a catalog and logo refresh in the background, unless one is already
-/// running, and return the cached snapshot marked as refreshing. A failed
-/// refresh is reported on the next snapshot, not as an error: the cached
-/// catalog is still worth drawing.
 pub fn refresh(core: &Arc<BridgeCore>) -> AcpRegistrySnapshot {
     let directory = data_dir(core);
     let claimed = REFRESHING
@@ -376,17 +330,12 @@ pub fn refresh(core: &Arc<BridgeCore>) -> AcpRegistrySnapshot {
     snapshot(core)
 }
 
-/// Outcome of one synchronous keeper update for an installed registry agent.
 #[derive(Debug, PartialEq, Eq)]
 pub enum KeeperUpdateOutcome {
     Updated,
-    /// Another operation (e.g. sign-in or removal) already holds this agent.
     Busy,
 }
 
-/// Update one installed registry agent synchronously on the caller's thread
-/// (used by the background keeper so it sees real install failures and backs
-/// them off instead of detaching a thread and assuming success).
 pub fn update_for_keeper(
     core: &Arc<BridgeCore>,
     agent_id: &str,
@@ -410,9 +359,6 @@ pub fn update_for_keeper(
     outcome.map(|()| KeeperUpdateOutcome::Updated)
 }
 
-/// Install (or update) one agent from the registry and register it as a
-/// harness without a restart. Returns at once; the work runs in the
-/// background and its progress is on the snapshot.
 pub fn install(core: &Arc<BridgeCore>, agent_id: &str) -> Result<AcpRegistrySnapshot, BridgeError> {
     let data_dir = data_dir(core);
     if let Some(harness) = acp_registry::builtin_alias(agent_id) {
@@ -447,11 +393,6 @@ fn install_now(core: &Arc<BridgeCore>, agent_id: &str) -> Result<(), BridgeError
         .register_registry_agent(Arc::new(RegistryAcpAdapter::new(receipt, Some(adapters_changed(core)))))
 }
 
-/// Remove an installed agent and its harness. Its chats keep their history.
-///
-/// The harness is unregistered before any file is touched, so a removal that
-/// fails part way never leaves a harness pointing at a half-deleted install;
-/// if the receipt survives the failure, the harness is put back.
 pub fn uninstall(core: &Arc<BridgeCore>, agent_id: &str) -> Result<AcpRegistrySnapshot, BridgeError> {
     let data_dir = data_dir(core);
     begin(&data_dir, agent_id, "remove")?;
@@ -474,8 +415,6 @@ pub fn uninstall(core: &Arc<BridgeCore>, agent_id: &str) -> Result<AcpRegistrySn
     Ok(snapshot(core))
 }
 
-/// Run one of the agent's own sign-in methods in the background. The person
-/// may take minutes in a browser; the snapshot shows it running meanwhile.
 pub fn authenticate(core: &Arc<BridgeCore>, agent_id: &str, method_id: &str) -> Result<AcpRegistrySnapshot, BridgeError> {
     if core.adapter_registry.with_registry_agent(agent_id, |_| ()).is_none() {
         return Err(BridgeError::Invalid(format!("{agent_id} is not installed")));
@@ -489,8 +428,6 @@ pub fn authenticate(core: &Arc<BridgeCore>, agent_id: &str, method_id: &str) -> 
     Ok(snapshot(core))
 }
 
-/// The terminal sign-in command for an installed registry agent, or `None`
-/// when `agent_id` is not one. `method_id` picks one of its terminal methods.
 pub fn terminal_login(
     core: &BridgeCore,
     agent_id: &str,
@@ -500,8 +437,6 @@ pub fn terminal_login(
         .with_registry_agent(agent_id, |adapter| adapter.terminal_login(method_id))
 }
 
-/// After a terminal sign-in ends, prove the outcome with a real session in
-/// the background. Returns false when `agent_id` is not a registry agent.
 pub fn verify_after_login(core: &BridgeCore, agent_id: &str) -> bool {
     core.adapter_registry
         .with_registry_agent(agent_id, RegistryAcpAdapter::verify_in_background)
@@ -526,7 +461,6 @@ mod tests {
             },
         )
         .unwrap();
-        // A delisted install: a receipt for an id the catalog does not carry.
         let root = acp_registry_install::agents_root(data.path()).join("gone-agent");
         std::fs::create_dir_all(root.join("1.0.0-binary")).unwrap();
         let executable = root.join("1.0.0-binary").join("agent");
@@ -576,12 +510,9 @@ mod tests {
         assert!(!try_begin(data.path(), "gemini", "update"), "keeper sees busy without clobbering");
         let error = begin(data.path(), "gemini", "sign_in").unwrap_err().to_string();
         assert!(error.contains("busy"), "{error}");
-        // Another agent, or the same id under another data dir, is independent.
         begin(data.path(), "amp-acp", "install").unwrap();
         let other = tempfile::tempdir().unwrap();
         begin(other.path(), "gemini", "install").unwrap();
-        // A finished operation keeps its failure for the client to show, and
-        // no longer blocks a retry.
         set_operation(data.path(), "gemini", Some(AcpAgentOperation { kind: "install".into(), running: false, error: Some("npm failed".into()) }));
         assert_eq!(operation(data.path(), "gemini").unwrap().error.as_deref(), Some("npm failed"));
         begin(data.path(), "gemini", "install").unwrap();

@@ -35,7 +35,6 @@ function change(element: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElem
 }
 const click = (element: HTMLElement | null | undefined) => act(() => { element!.click(); });
 
-/** Claude reads Slack, Codex fixes the code in the worktree, Claude writes Linear. */
 function threeSteps(): WorkflowDefinition {
   return {
     name: "Fix what Slack asks",
@@ -70,7 +69,6 @@ describe("a workflow's steps", () => {
     expect(stepsProblem({ ...workflow, steps: workflow.steps.map((step, index) => index === 2 ? { ...step, servers: [] } : step) })).toBe("No step uses claude.ai Linear. Give it to a step, or remove it.");
     expect(stepsProblem({ ...workflow, steps: workflow.steps.map((step, index) => index === 1 ? { ...step, servers: ["claude.ai Slack"] } : step) })).toBe("Step 2 works in the worktree, so it cannot use connectors.");
     expect(stepsProblem({ ...workflow, steps: workflow.steps.map(step => ({ ...step, files: "none" })) })).toMatch(/No step works in the worktree/);
-    // One step is checked as the daemon checks it.
     expect(stepsProblem({ ...workflow, steps: [workflow.steps[0]] })).toBe("No step uses claude.ai Linear. Give it to a step, or remove it.");
     expect(stepsProblem({ ...workflow, files: "none", steps: [{ ...workflow.steps[0], servers: null, files: null }] })).toBeNull();
     expect(stepServers({ ...workflow, steps: [{ ...workflow.steps[0], servers: null }] }, 0)).toEqual(["claude.ai Slack", "claude.ai Linear"]);
@@ -92,10 +90,8 @@ describe("a workflow's steps", () => {
     await chooseOption(field("Step 2 model")!, "sonnet");
     await settle();
     expect(button("Approve and save")!.disabled).toBe(false);
-    // Step 1 keeps Slack; step 2 has nothing until it is given something.
     expect(field<HTMLInputElement>("Step 1 uses claude.ai Slack")!.getAttribute("aria-checked")).toBe("true");
     expect(field<HTMLInputElement>("Step 2 uses claude.ai Slack")!.getAttribute("aria-checked")).toBe("false");
-    // Codex cannot run a step with no files: it is offered with the reason.
     const choices = await openSelect(field("Step 2 agent")!);
     const codex = choices!.querySelector<HTMLElement>('[role="option"][data-value="codex"]')!;
     expect(codex.getAttribute("aria-disabled")).toBe("true");
@@ -144,19 +140,16 @@ describe("a workflow's steps", () => {
     expect(document.body.textContent).not.toMatch(/cannot run this step/);
     expect(button("Approve and save")!.disabled).toBe(false);
 
-    // Out of the worktree, Codex cannot run step 2, and Save waits.
     await click(field<HTMLInputElement>("Step 2 works in the worktree"));
     expect(document.body.textContent).toMatch(/Codex cannot run this step/);
     expect(button("Approve and save")!.disabled).toBe(true);
     await click(field<HTMLInputElement>("Step 2 works in the worktree"));
 
-    // Taking Linear from step 3 leaves it unused.
     await click(field<HTMLInputElement>("Step 3 uses claude.ai Linear"));
     expect(document.body.textContent).toContain("No step uses claude.ai Linear.");
     expect(button("Approve and save")!.disabled).toBe(true);
     await click(field<HTMLInputElement>("Step 3 uses claude.ai Linear"));
 
-    // Ungranting Slack takes it out of step 1 too.
     await click(field<HTMLInputElement>("Read claude.ai Slack"));
     await click(button("Approve and save"));
     const saved = submitted.at(-1)!.definition;
@@ -175,7 +168,6 @@ describe("a workflow's steps", () => {
     await click(field<HTMLInputElement>("Read claude.ai Slack"));
     await click(button("Add a step"));
     await click(field<HTMLInputElement>("Work in a worktree"));
-    // Step 1 kept Slack and stayed out of the worktree; step 2 can take the worktree on Codex.
     expect(field<HTMLInputElement>("Step 1 works in the worktree")!.getAttribute("aria-checked")).toBe("false");
     expect(field<HTMLInputElement>("Step 1 uses claude.ai Slack")!.getAttribute("aria-checked")).toBe("true");
     await click(field<HTMLInputElement>("Step 2 works in the worktree"));
@@ -200,7 +192,6 @@ describe("a workflow's steps", () => {
     await click(field<HTMLInputElement>("Read claude.ai Linear"));
     await click(button("Add a step"));
     change(field<HTMLTextAreaElement>("Step 2 instructions")!, "File them.");
-    // Step 1 keeps Slack, step 2 takes Linear.
     await click(field<HTMLInputElement>("Step 1 uses claude.ai Linear"));
     await click(field<HTMLInputElement>("Step 2 uses claude.ai Linear"));
     await settle();
@@ -208,8 +199,6 @@ describe("a workflow's steps", () => {
 
     await click(button("Remove step 2"));
     expect(field("Step 1 uses claude.ai Slack")).toBeNull();
-    // Linear was only step 2's: it goes with it. Granting a connector again
-    // gives it to the one step, as with any single-step workflow.
     expect(field<HTMLInputElement>("Read claude.ai Linear")!.getAttribute("aria-checked")).toBe("false");
     await click(field<HTMLInputElement>("Read claude.ai Gmail"));
     await settle();
@@ -227,7 +216,6 @@ describe("a workflow's steps", () => {
     const options = await bridgeApi.workflowOptions();
     const projects = [{ id: "proj-1", name: "app", path: "/repo/app" }] as never;
     const full = threeSteps();
-    // Codex works in the worktree, then Claude files Linear issues.
     const definition = { ...full, steps: [full.steps[1], full.steps[2]], grants: [full.grants![1]], alwaysAllow: ["mcp__claude_ai_Linear__save_issue"] };
     const workflow = { id: "wf-1", enabled: true, disabledReason: null, revisionId: "r1", revision: 1, approved: true, approvedAt: null, definition, createdAt: "now", updatedAt: "now" } as Workflow;
     const submitted: EditorSubmit[] = [];
@@ -291,7 +279,6 @@ describe("a workflow's steps", () => {
     expect(replay).toHaveBeenLastCalledWith("s-1", 0, 1000);
     const rows = [...list.querySelectorAll("button")];
     expect(rows[1].getAttribute("aria-pressed")).toBe("true");
-    // A step that has not started has nothing to open, so it is a plain line.
     expect(rows).toHaveLength(2);
     expect(list.querySelectorAll("li")[2].textContent).toContain("not started yet");
     await click(rows[0]);

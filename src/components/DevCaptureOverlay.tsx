@@ -224,7 +224,6 @@ export function DevCaptureOverlay({
       aria-label="Dev capture annotation"
       className="fixed inset-0 z-50 select-none overflow-hidden bg-background"
     >
-      {/* Frozen native screenshot so popovers and hover states never vanish while annotating. */}
       <img
         src={snapshotDataUri}
         alt="Captured Bridge window"
@@ -232,7 +231,6 @@ export function DevCaptureOverlay({
         className="pointer-events-none block h-full w-full object-fill"
       />
 
-      {/* Interactive selection surface */}
       <div
         data-dev-capture-ui=""
         onPointerMove={handlePointerMove}
@@ -241,7 +239,6 @@ export function DevCaptureOverlay({
         className={selectedBox ? "fixed inset-0 bg-background/25" : "fixed inset-0 cursor-crosshair bg-background/10"}
       />
 
-      {/* Top instruction HUD */}
       <div
         data-dev-capture-ui=""
         className="u-overlay-strong fixed top-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-float border border-border px-2.5 py-1.5 shadow-float"
@@ -266,7 +263,6 @@ export function DevCaptureOverlay({
         </Button>
       </div>
 
-      {/* Hover highlight */}
       {!selectedBox && !dragBox && hovered && hovered.rect.width > 0 && hovered.rect.height > 0 && (
         <div
           data-dev-capture-ui=""
@@ -286,7 +282,6 @@ export function DevCaptureOverlay({
         </div>
       )}
 
-      {/* Active drag box */}
       {dragBox && dragBox.width > 2 && dragBox.height > 2 && (
         <div
           data-dev-capture-ui=""
@@ -300,7 +295,6 @@ export function DevCaptureOverlay({
         />
       )}
 
-      {/* Selected bounding box */}
       {selectedBox && (
         <div
           data-dev-capture-ui=""
@@ -314,7 +308,6 @@ export function DevCaptureOverlay({
         />
       )}
 
-      {/* Anchored inline note composer */}
       {selectedBox && cardPos && (
         <div
           data-dev-capture-ui=""

@@ -1,14 +1,4 @@
 #!/usr/bin/env node
-// Scores the drawings `notes::evals::live_drawing_quality` kept.
-//
-//   node scripts/drawing-bench/score.mjs <results dir> [more dirs...]
-//   node scripts/drawing-bench/score.mjs --scene file.excalidraw   (one scene)
-//
-// Each scene is completed and drawn by the real Excalidraw in headless Chrome,
-// through the same code a page's drawing preview runs, at the note column's
-// width. The PNG of what the person sees goes to <dir>/png/, the scores to
-// <dir>/scores.json, and a summary is printed. Needs Google Chrome; set
-// CHROME to its binary elsewhere.
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -61,7 +51,6 @@ export async function openRenderer() {
   if (!fontsLoaded) console.warn("warning: Excalifont did not load; label sizes may be off");
   return {
     evaluate,
-    /** A screenshot of `html` laid out at `width` px, for side-by-side sheets. */
     async shoot(html, width, png) {
       await send("Emulation.setDeviceMetricsOverride", { width, height: 1000, deviceScaleFactor: 1, mobile: false });
       const height = await evaluate(`(async () => { document.body.innerHTML = ${JSON.stringify(html)}; await Promise.all([...document.images].map(i => i.decode().catch(() => {}))); return document.body.scrollHeight; })()`);

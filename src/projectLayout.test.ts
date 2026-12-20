@@ -35,7 +35,6 @@ import { projectWorld } from "./projectLayoutRules";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const world = projectWorld([{ id: "web-app" }], [{ id: "notes", projectId: null }]);
-// Top level: Work, then notes.
 const CORE: ProjectLayout = {
   groups: [{ id: "work", name: "Work", parentId: null, position: 0, collapsed: false, color: null }],
   places: [{ item: { kind: "workspace", id: "notes" }, groupId: null, position: 1, collapsed: false }],
@@ -48,7 +47,6 @@ const toFront: ArrangeProjectsParams = { container: { kind: "root" }, children: 
 
 let root: Root;
 let host: HTMLDivElement;
-/** Draws the layout as JSON, so a test reads what a component sees. */
 function Probe() {
   const ready = useProjectLayoutReady();
   return createElement("pre", { "data-ready": ready }, JSON.stringify(useProjectLayout()));
@@ -96,7 +94,6 @@ describe("project layout store", () => {
     root = createRoot(host);
     await act(async () => root.render(createElement(Probe)));
     expect(movable()).toBe(false);
-    // The rail has no groups to show yet, so this order would empty them all.
     let result!: Awaited<ReturnType<typeof arrangeProjects>>;
     await act(async () => { result = await arrangeProjects(toFront, world); });
     expect(result.ok).toBe(false);
@@ -155,7 +152,6 @@ describe("project layout store", () => {
 
   it("sends a move its own rules refuse, without guessing, and keeps core's answer", async () => {
     api.arrangeProjects.mockResolvedValue(NOTES_FIRST);
-    // The app does not know "fresh" yet; core does.
     const params: ArrangeProjectsParams = { container: { kind: "root" }, children: [{ kind: "workspace", id: "fresh" }] };
     let result!: Awaited<ReturnType<typeof arrangeProjects>>;
     await act(async () => { result = await arrangeProjects(params, world); });

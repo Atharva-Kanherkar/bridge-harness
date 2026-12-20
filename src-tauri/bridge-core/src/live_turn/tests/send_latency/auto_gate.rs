@@ -1,8 +1,3 @@
-//! An Auto chat end to end against the fake adapter: fresh Auto chats launch
-//! in `WriteMode::ReadOnly` to have the model inspect the repository and write
-//! a goal-specific plan, wait for human approval with no wake assertion or
-//! permission auto-approval, then relaunch in `WriteMode::Full` on approval.
-
 use super::*;
 use bridge_protocol::messages::{AutoRunState, ChatAccess, CreateConfiguredChatParams, TurnImage};
 
@@ -104,7 +99,6 @@ fn sending_a_goal_plans_read_only_then_relaunches_full_on_approval() -> TestResu
     let goal = "Add a dark mode toggle wired to system preferences.";
     let before_entries = repo_entry_names(&fixture.repo)?;
 
-    // Before approval, Auto chats launch in ReadOnly mode.
     {
         let db = fixture.core.try_db()?;
         assert_eq!(
@@ -138,7 +132,6 @@ fn sending_a_goal_plans_read_only_then_relaunches_full_on_approval() -> TestResu
     assert!(proposal.steps[0].contains("src/theme.ts"));
     assert_eq!(before_entries, repo_entry_names(&fixture.repo)?, "workspace must stay unchanged before approval");
 
-    // Approving stops the read-only adapter and relaunches with WriteMode::Full + sleep_guard.
     let approved = api::approve_auto_plan(&fixture.core, &session, &proposal.plan_id)?;
     assert_eq!(approved.session.auto_run_state, Some(AutoRunState::Running));
     assert_eq!(approved.session.auto_non_interactive, Some(true));
@@ -170,7 +163,6 @@ fn pending_plan_waits_for_approval_and_refuses_attachments_in_planning_and_gate(
         media_type: "image/png".into(),
         base64_data: "iVBORw0KGgo=".into(),
     };
-    // Refused during initial Planning state too (no adapter spawned).
     assert!(api::submit_input_with_attachments(
         &fixture.core,
         session.clone(),
@@ -218,8 +210,6 @@ fn pending_plan_waits_for_approval_and_refuses_attachments_in_planning_and_gate(
     Ok(())
 }
 
-/// A running Auto chat as the provider sees it: its reader, the turn slot the
-/// reader shares with the runtime, and the provider thread.
 struct ApprovedRun {
     session: String,
     reader: ReaderControl,
@@ -265,8 +255,6 @@ impl ApprovedRun {
         );
     }
 
-    /// The frames a provider sends when its turn is interrupted or crashes:
-    /// an error and a failed turn end.
     fn fail_turn(&self, fixture: &Fixture, id: &str, message: &str) {
         fixture.frame(
             &self.session,
@@ -337,7 +325,6 @@ fn a_clean_turn_end_completes_the_run_once() -> TestResult {
     let run_id = outcome["data"]["runId"].as_str().ok_or("no run id")?;
     assert!(run_id.starts_with("host-") && run_id.ends_with("-run-1"), "{run_id}");
     assert_eq!(outcome["itemId"], format!("auto-run:{run_id}"));
-    // The outcome is published live, not only written.
     let mut published = false;
     while let Ok(event) = events.try_recv() {
         if let CoreEvent::Agent(event) = event {
@@ -345,7 +332,6 @@ fn a_clean_turn_end_completes_the_run_once() -> TestResult {
         }
     }
     assert!(published, "the outcome never reached subscribers");
-    // A later turn end in the completed chat writes nothing more.
     fixture.complete(&run.session, &run.turn, &run.thread, "run-1");
     assert_eq!(outcomes(&fixture, &run.session)?.len(), 1);
     run.finish(&fixture)
@@ -364,7 +350,6 @@ fn an_adapter_error_fails_the_run_with_its_words() -> TestResult {
     assert_eq!(outcome["title"], "Auto run failed");
     assert_eq!(outcome["text"], "Model overloaded");
     assert_eq!(outcome["data"]["error"], "Model overloaded");
-    // A follow-up in a failed Auto chat resumes the run and settles it again.
     api::submit_input(&fixture.core, run.session.clone(), "Try again".into())?;
     assert_eq!(run_state(&fixture, &run.session)?, Some(AutoRunState::Running));
     assert_eq!(fixture.core.sleep_guard.active_count(), 1);
@@ -390,7 +375,6 @@ fn stopping_a_running_run_cancels_it_and_never_fails_it() -> TestResult {
         run_events(&fixture, &run.session, crate::auto_run::EVENT_RUN_CANCELLED)?.len(),
         1
     );
-    // The provider's interrupt fallout and its exit come after the stop.
     run.fail_turn(&fixture, "run-1", "Turn aborted");
     let ApprovedRun { session, reader, .. } = run;
     reader.close()?;
@@ -420,7 +404,6 @@ fn a_redirected_turn_keeps_the_run_going() -> TestResult {
     let fixture = Fixture::new(SMALL)?;
     let run = approved_run(&fixture)?;
     run.start_turn(&fixture, "run-1");
-    // A steer interrupts the turn; the interrupt reads as a failed turn end.
     fixture
         .core
         .steer_requested
@@ -431,7 +414,6 @@ fn a_redirected_turn_keeps_the_run_going() -> TestResult {
     assert_eq!(run_state(&fixture, &run.session)?, Some(AutoRunState::Running));
     assert!(outcomes(&fixture, &run.session)?.is_empty());
 
-    // The steered turn that follows is the run's, and its end settles it.
     run.start_turn(&fixture, "run-2");
     fixture.complete(&run.session, &run.turn, &run.thread, "run-2");
     assert_eq!(run_state(&fixture, &run.session)?, Some(AutoRunState::Completed));
@@ -485,7 +467,6 @@ fn the_harness_exiting_mid_run_fails_it() -> TestResult {
     run.start_turn(&fixture, "run-1");
     let ApprovedRun { session, reader, .. } = run;
     reader.close()?;
-    // The exit is handled on the reader thread after the read returns.
     let deadline = Instant::now() + Duration::from_secs(5);
     while run_state(&fixture, &session)? == Some(AutoRunState::Running) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
@@ -517,7 +498,6 @@ fn a_prompt_control_pause_leaves_the_run_running() -> TestResult {
     let fixture = Fixture::new(SMALL)?;
     let run = approved_run(&fixture)?;
     run.start_turn(&fixture, "run-1");
-    // The turn asked for a prompt change and now waits on the person.
     store::event(
         &*fixture.core.try_db()?,
         "prompt_mutation",
@@ -550,8 +530,6 @@ fn a_pending_stop_keeps_an_interrupted_turn_end_from_settling_the_run() -> TestR
         .lock()
         .map_err(|error| error.to_string())?
         .insert(run.session.clone());
-    // An interrupted turn end with no error frame: nothing is swallowed, so
-    // the stop flag stays set and is what keeps the run from settling.
     fixture.frame(
         &run.session,
         &run.turn,
@@ -589,7 +567,6 @@ fn a_follow_up_the_provider_never_takes_fails_the_resumed_run() -> TestResult {
     run.finish(&fixture)
 }
 
-/// Queue a follow-up behind the run's live turn, then end that turn.
 fn queue_behind_the_run(fixture: &Fixture, run: &ApprovedRun) -> TestResult {
     run.start_turn(fixture, "run-1");
     let queued = api::submit_input_with_preference(
@@ -610,8 +587,6 @@ fn a_queued_follow_up_resumes_the_run_it_waited_behind() -> TestResult {
     let fixture = Fixture::new(SMALL)?;
     let run = approved_run(&fixture)?;
     queue_behind_the_run(&fixture, &run)?;
-    // The turn end completed the run, then the boundary delivered the queued
-    // follow-up, which resumed it.
     assert_eq!(run_state(&fixture, &run.session)?, Some(AutoRunState::Running));
     assert_eq!(outcomes(&fixture, &run.session)?.len(), 1);
     {
@@ -668,7 +643,6 @@ fn a_stop_that_cannot_claim_the_session_cancels_nothing() -> TestResult {
     }
     assert_eq!(run_state(&fixture, &run.session)?, Some(AutoRunState::Running));
     assert!(run_events(&fixture, &run.session, crate::auto_run::EVENT_RUN_CANCELLED)?.is_empty());
-    // Once the session is free, the same Stop cancels the run.
     api::interrupt_turn(&fixture.core, &run.session)?;
     assert_eq!(run_state(&fixture, &run.session)?, Some(AutoRunState::Cancelled));
     let ApprovedRun { session, reader, .. } = run;
@@ -685,7 +659,6 @@ fn a_late_end_of_an_earlier_turn_does_not_settle_the_running_one() -> TestResult
     fixture.complete(&run.session, &run.turn, &run.thread, "run-1");
     api::submit_input(&fixture.core, run.session.clone(), "Also add a test".into())?;
     run.start_turn(&fixture, "run-2");
-    // The provider repeats the first turn's end while the follow-up runs.
     fixture.frame(
         &run.session,
         &run.turn,
@@ -709,7 +682,6 @@ fn an_image_refused_from_the_queue_leaves_a_completed_run_completed() -> TestRes
     let run = approved_run(&fixture)?;
     run.start_turn(&fixture, "run-1");
     fixture.complete(&run.session, &run.turn, &run.thread, "run-1");
-    // A turn is live again, so the next input routes to the queue.
     run.start_turn(&fixture, "run-x");
     let image = TurnImage {
         media_type: "image/png".into(),
@@ -746,7 +718,6 @@ fn a_redirect_whose_steer_never_lands_fails_the_run() -> TestResult {
         .map_err(|error| error.to_string())?
         .insert(run.session.clone());
     lock(&fixture.script)?.send_error = Some("broken pipe".into());
-    // The redirect ends the turn without settling; the steer then fails to land.
     run.fail_turn(&fixture, "run-1", "Turn interrupted");
     assert_eq!(run_state(&fixture, &run.session)?, Some(AutoRunState::Failed));
     let outcome = one(outcomes(&fixture, &run.session)?)?;
@@ -761,7 +732,6 @@ fn a_follow_up_the_provider_took_keeps_the_run_running_when_recording_it_fails()
     let run = approved_run(&fixture)?;
     run.start_turn(&fixture, "run-1");
     fixture.complete(&run.session, &run.turn, &run.thread, "run-1");
-    // The provider takes the message; writing it to history then fails.
     fixture.core.try_db()?.execute_batch(
         "CREATE TEMP TRIGGER refuse_user_message BEFORE INSERT ON session_entries
          WHEN NEW.kind='user.message'
@@ -774,7 +744,6 @@ fn a_follow_up_the_provider_took_keeps_the_run_running_when_recording_it_fails()
         .execute_batch("DROP TRIGGER temp.refuse_user_message;")?;
     assert!(sent.is_err(), "the failed write was reported as success");
     assert_eq!(lock(&fixture.script)?.sent.len(), 2, "the provider never took the message");
-    // Its turn is live, so the run is running and that turn's end settles it.
     assert_eq!(run_state(&fixture, &run.session)?, Some(AutoRunState::Running));
     assert_eq!(outcomes(&fixture, &run.session)?.len(), 1);
     run.start_turn(&fixture, "run-2");
@@ -824,8 +793,6 @@ fn a_steer_the_provider_refuses_keeps_the_resumed_run_running() -> TestResult {
         script.steers = true;
         script.refuse_steer = true;
     }
-    // Refused into a live turn, the steer is held and redirects it instead:
-    // the run it resumed goes on.
     steer(&fixture, &run)?;
     assert_eq!(run_state(&fixture, &run.session)?, Some(AutoRunState::Running));
     assert_eq!(outcomes(&fixture, &run.session)?.len(), 1);
@@ -842,8 +809,6 @@ fn a_steer_lost_in_transport_leaves_a_running_run_to_its_turn() -> TestResult {
         script.steers = true;
         script.send_error = Some("broken pipe".into());
     }
-    // The steer did not resume the run, so its failure is not the run's: the
-    // live turn, or the harness exit, settles it.
     assert!(steer(&fixture, &run).is_err());
     assert_eq!(run_state(&fixture, &run.session)?, Some(AutoRunState::Running));
     assert!(outcomes(&fixture, &run.session)?.is_empty());
@@ -905,7 +870,6 @@ fn active_auto_run_auto_approves_permissions_except_protected_branch_pushes() ->
     let mut main_push = agent::NormalizedEvent::new("permission.requested");
     main_push.data = json!({ "command": "git push origin main" });
 
-    // Before the run starts (Planning), permissions are NOT auto-approved.
     {
         let db = fixture.core.try_db()?;
         assert!(!should_auto_approve_permission(&db, &session, &safe_perm));
@@ -914,7 +878,6 @@ fn active_auto_run_auto_approves_permissions_except_protected_branch_pushes() ->
 
     api::submit_input(&fixture.core, session.clone(), "Ship feature".into())?;
     let plan_reader = lock(&fixture.reader)?.take().ok_or("no plan reader")?;
-    // Even during an active planning turn, permissions are NOT auto-approved.
     {
         let db = fixture.core.try_db()?;
         assert!(!should_auto_approve_permission(&db, &session, &safe_perm));
@@ -949,9 +912,6 @@ fn active_auto_run_auto_approves_permissions_except_protected_branch_pushes() ->
         (runtime.provider_session_id().to_owned(), runtime.current_turn())
     };
 
-    // While running: ordinary commands & feature branch pushes auto-approve;
-    // pushing straight to main/master is NOT auto-approved by Auto mode alone;
-    // normal chats remain unaffected.
     {
         let db = fixture.core.try_db()?;
         assert!(should_auto_approve_permission(&db, &session, &safe_perm));
@@ -959,7 +919,6 @@ fn active_auto_run_auto_approves_permissions_except_protected_branch_pushes() ->
         assert!(!should_auto_approve_permission(&db, &normal, &safe_perm));
     }
 
-    // After turn completes, Auto stops auto-approving permissions.
     fixture.frame(
         &session,
         &turn,
@@ -1023,7 +982,6 @@ fn auto_chat_creates_isolated_git_worktree_unless_opted_out() -> TestResult {
     let isolated = {
         let mut params = composer::create_params(&fixture.core, WORKSPACE)?;
         params.auto_mode = Some(true);
-        // composer::create_params sets create_worktree = Some(false) for latency benchmarks.
         params.overrides.create_worktree = None;
         composer::create(&fixture.core, &params)?
     };
@@ -1073,7 +1031,6 @@ fn revision_turn_rewrites_plan_and_rejects_stale_plan_id() -> TestResult {
     };
     assert_eq!(v1.revision, 1);
 
-    // Text feedback launches a fresh read-only revision turn that includes v1 for full rewrite.
     let revise_res = api::revise_auto_plan(&fixture.core, &session, &v1.plan_id, "Use streaming Parquet instead of CSV")?;
     assert_eq!(revise_res.session.auto_run_state, Some(AutoRunState::Planning));
     assert!(revise_res.proposal.is_none());
@@ -1103,10 +1060,8 @@ fn revision_turn_rewrites_plan_and_rejects_stale_plan_id() -> TestResult {
     assert_eq!(v2.revision, 2);
     assert_eq!(v2.summary, "Streaming Parquet invoice export");
     assert!(!v2.steps.iter().any(|s| s.contains("csv.rs")));
-    // Stale v1 planId is rejected for both approve and revise.
     assert!(api::approve_auto_plan(&fixture.core, &session, &v1.plan_id).is_err());
     assert!(api::revise_auto_plan(&fixture.core, &session, &v1.plan_id, "more").is_err());
-    // Still only one ReadOnly launch across initial plan + warm revision.
     assert_eq!(
         *lock(&fixture.write_modes)?,
         vec![Some(crate::delegation::WriteMode::ReadOnly)]
@@ -1127,7 +1082,6 @@ fn failed_or_stopped_planning_turn_stays_in_planning_and_allows_retry() -> TestR
         let runtime = runtimes.get(&session).ok_or("no runtime")?;
         (runtime.provider_session_id().to_owned(), runtime.current_turn())
     };
-    // Malformed / prose-only reply leaves session in Planning with auto.plan_failed.
     emit_assistant_and_complete(
         &fixture,
         &session,
@@ -1148,7 +1102,6 @@ fn failed_or_stopped_planning_turn_stays_in_planning_and_allows_retry() -> TestR
         assert_eq!(failed_count, 1);
     }
 
-    // Retry succeeds and moves to AwaitingPlanApproval.
     api::submit_input(&fixture.core, session.clone(), "Add keyboard shortcuts".into())?;
     emit_assistant_and_complete(
         &fixture,
@@ -1168,7 +1121,6 @@ fn failed_or_stopped_planning_turn_stays_in_planning_and_allows_retry() -> TestR
     };
     assert_eq!(proposal.summary, "Add Cmd+K shortcut map");
 
-    // Stop during an in-flight revision planning turn fails the row and keeps Planning for retry.
     api::submit_input(&fixture.core, session.clone(), "Also add Vim j/k navigation".into())?;
     assert_eq!(run_state(&fixture, &session)?, Some(AutoRunState::Planning));
     crate::auto_run::cancel_on_user_stop(&fixture.core, &session);
@@ -1192,7 +1144,6 @@ fn approve_rolls_back_to_pending_when_full_relaunch_fails() -> TestResult {
     let fixture = Fixture::new(SMALL)?;
     let session = auto_chat(&fixture)?;
     api::submit_input(&fixture.core, session.clone(), "Refactor router".into())?;
-    // Deliberately leave `fixture.reader` occupied so the next `start()` returns Err.
     let (thread, turn) = {
         let runtimes = lock(&fixture.core.adapters)?;
         let runtime = runtimes.get(&session).ok_or("no runtime")?;

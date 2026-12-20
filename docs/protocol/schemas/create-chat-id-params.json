@@ -9,7 +9,6 @@
       "type": "string"
     }
   },
-  "description": "Create a direct chat with an exact identity result for concurrent clients.",
   "properties": {
     "harness": {
       "$ref": "#/definitions/HarnessId"

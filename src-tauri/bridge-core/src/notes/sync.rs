@@ -1,23 +1,3 @@
-//! What a second install, or a second person, needs from Bridge Notes: a way
-//! to hand a page's changes out and a way to take another install's in.
-//!
-//! Nothing here talks to a network. [`NotesService::export_updates`] returns
-//! the shared rows of one space after a cursor, and
-//! [`NotesService::apply_remote`] takes rows written elsewhere through the
-//! same write path as a local edit: log, index, links, values, Markdown file,
-//! `notes/page_changed`. Whatever carries the rows between two installs (a
-//! sync service, a file, a test) decides nothing about how they merge: a page
-//! is a CRDT, so changes apply in any order and a change delivered twice is
-//! stored once.
-//!
-//! What never leaves: rows with `scope = 'local'` (the project and chats a
-//! page is linked to on this install) and each space's system database, whose
-//! saved tabs stay per install for now.
-//!
-//! A space is the unit that syncs. It can name the cloud owner it belongs to
-//! (a person, a team or an organization), and a space that is not this
-//! install's own can be dropped whole when a membership ends.
-
 use std::collections::BTreeMap;
 
 use bridge_protocol::messages::NotePageChanged;
@@ -30,72 +10,53 @@ use super::service::{invalid, now, stamp_time, upsert_index, NotesService, SYSTE
 use super::database;
 use crate::BridgeError;
 
-/// The most rows one [`NotesService::export_updates`] call returns.
 pub const MAX_EXPORT: usize = 500;
-/// The kinds of cloud owner a space can belong to.
 pub const OWNER_KINDS: [&str; 3] = ["person", "team", "org"];
 
-/// One change to one page, as it travels between installs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncUpdate {
-    /// The change's identity everywhere: [`doc::update_id`] of `bytes`.
     pub update_id: String,
     pub page_id: String,
-    /// The clock stamp of the device that made the change.
     pub hlc: String,
     pub actor: String,
     pub device_id: String,
-    /// The Bridge account signed in where the change was made, if any.
     pub person_id: Option<String>,
-    /// The Yjs update.
     pub bytes: Vec<u8>,
 }
 
-/// A page of [`NotesService::export_updates`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExportBatch {
     pub updates: Vec<SyncUpdate>,
-    /// Pass as `after` to continue.
     pub next_after: i64,
     pub has_more: bool,
 }
 
-/// A page whose changes were refused, and why. Nothing was written for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefusedPage {
     pub page_id: String,
     pub reason: String,
 }
 
-/// What [`NotesService::apply_remote`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RemoteApplied {
-    /// Changes logged now.
     pub applied: usize,
-    /// Changes this install already had.
     pub known: usize,
-    /// Pages that changed, in the order they were first named.
     pub pages: Vec<String>,
     pub refused: Vec<RefusedPage>,
 }
 
-/// One space and the owner it is bound to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpaceInfo {
     pub id: String,
     pub name: String,
-    /// `personal`, `team` or `org`.
     pub kind: String,
     pub owner_id: Option<String>,
     pub owner_kind: Option<String>,
 }
 
-/// How far a space has synced with one peer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SyncCursor {
-    /// The newest `n` of this device's log the peer has.
     pub pushed: i64,
-    /// The peer's own position this install has taken changes up to.
     pub pulled: i64,
 }
 
@@ -112,12 +73,6 @@ fn check_owner_kind(kind: &str) -> Result<(), BridgeError> {
 }
 
 impl NotesService {
-    /// Shared changes of `space` after position `after`, oldest first.
-    ///
-    /// `after` and `next_after` are positions in this device's log, so a
-    /// caller resumes where it stopped. `authored_here` keeps only changes
-    /// this device made, which is what an upload wants: the rest came from
-    /// the peer in the first place.
     pub fn export_updates(&self, space: &str, after: i64, limit: usize, authored_here: bool) -> Result<ExportBatch, BridgeError> {
         let limit = limit.clamp(1, MAX_EXPORT);
         self.with_db(|db| {
@@ -152,17 +107,6 @@ impl NotesService {
         })
     }
 
-    /// Take changes made on another install into `space`.
-    ///
-    /// Each page's changes land in one transaction through the write path's
-    /// own steps, keeping the sender's stamp, actor, device and account. A
-    /// change this install already has is skipped, so a batch can be
-    /// delivered again, and batches can arrive in any order.
-    ///
-    /// A page whose changes do not fit is refused whole and reported, and the
-    /// other pages still apply: a change whose id does not match its bytes,
-    /// bytes that are not a Yjs update, a page that belongs to another space,
-    /// or a page that would become a system database.
     pub fn apply_remote(&self, space: &str, updates: &[SyncUpdate]) -> Result<RemoteApplied, BridgeError> {
         if !self.with_db(|db| space_exists(db, space))? {
             return Err(invalid(format!("no space with id {space}")));
@@ -197,16 +141,11 @@ impl NotesService {
                 Err(error) => result.refused.push(RefusedPage { page_id: page_id.to_owned(), reason: error.to_string() }),
             }
         }
-        // A row can arrive before its database. Once the database is here,
-        // every row it owns is indexed against its schema.
         if !databases.is_empty() {
             self.with_db(|db| {
                 let transaction = db.unchecked_transaction()?;
                 for id in &databases {
                     database::reindex_database(&transaction, id)?;
-                    // A renamed or removed property changes what every row's
-                    // file says without changing the row, so no sequence
-                    // marks those files as behind. Mark them here.
                     let mut statement = transaction.prepare("SELECT id FROM pages WHERE parent_id=?1 AND deleted_at IS NULL")?;
                     let rows: Vec<String> = statement.query_map(params![id], |row| row.get(0))?.collect::<Result<_, _>>()?;
                     transaction.execute("UPDATE pages SET projected_seq=NULL WHERE parent_id=?1 AND deleted_at IS NULL", params![id])?;
@@ -279,15 +218,11 @@ impl NotesService {
         if props.created_by.as_deref() == Some(SYSTEM) && props.kind.as_deref() == Some("database") {
             return Err(invalid("a system database is not shared"));
         }
-        // The page was last changed by whoever made its newest change, when
-        // they made it: not by the last batch to arrive, nor when it arrived.
-        // Bridge's own bookkeeping rows are nobody's edit.
         let (actor, hlc): (String, String) = transaction.query_row(
             "SELECT actor, hlc FROM page_updates WHERE page_id=?1 ORDER BY actor=?2, hlc DESC, seq DESC LIMIT 1",
             params![page_id, SYSTEM],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        // Never earlier than this install already shows.
         let known_at: Option<String> = transaction.query_row("SELECT updated_at FROM pages WHERE id=?1", params![page_id], |row| row.get(0)).optional()?;
         let updated_at = known_at.into_iter().chain([stamp_time(&hlc)]).max().unwrap_or_else(now);
         upsert_index(&transaction, page_id, &live, page.seq, &actor, &updated_at, space, true)?;
@@ -302,7 +237,6 @@ impl NotesService {
         Ok(page)
     }
 
-    /// Where `space` stands with `peer` (a sync service, another device).
     pub fn sync_cursor(&self, space: &str, peer: &str) -> Result<SyncCursor, BridgeError> {
         self.with_db(|db| {
             Ok(db
@@ -328,7 +262,6 @@ impl NotesService {
         })
     }
 
-    /// Every space on this install, the personal one first.
     pub fn spaces(&self) -> Result<Vec<SpaceInfo>, BridgeError> {
         self.with_db(|db| {
             let mut statement = db.prepare("SELECT id, name, kind, owner_id, owner_kind FROM spaces ORDER BY kind='personal' DESC, created_at, id")?;
@@ -339,13 +272,10 @@ impl NotesService {
         })
     }
 
-    /// The space bound to a cloud owner, if this install has one.
     pub fn space_of_owner(&self, owner_id: &str) -> Result<Option<String>, BridgeError> {
         self.with_db(|db| Ok(db.query_row("SELECT id FROM spaces WHERE owner_id=?1", params![owner_id], |row| row.get(0)).optional()?))
     }
 
-    /// Say which cloud owner a space belongs to. One owner has one space, and
-    /// a space keeps the owner it was given.
     pub fn bind_space_owner(&self, space: &str, owner_id: &str, owner_kind: &str) -> Result<(), BridgeError> {
         check_owner_kind(owner_kind)?;
         let owner_id = owner_id.trim();
@@ -369,7 +299,6 @@ impl NotesService {
         })
     }
 
-    /// Make a space for a team's or an organization's pages. Returns its id.
     pub fn create_space(&self, name: &str, owner_id: &str, owner_kind: &str) -> Result<String, BridgeError> {
         check_owner_kind(owner_kind)?;
         let (name, owner_id) = (name.trim(), owner_id.trim());
@@ -391,10 +320,6 @@ impl NotesService {
         })
     }
 
-    /// The one space that holds editable mirrors of pages shared with this
-    /// person (artifacts A5b), made the first time one is opened. It has no
-    /// owner, so no sync pass ever lists it as a target, and the personal
-    /// list and search never read it.
     pub fn shared_space(&self) -> Result<String, BridgeError> {
         self.with_db(|db| {
             if let Some(id) = db.query_row("SELECT id FROM spaces WHERE kind='shared' ORDER BY created_at, id LIMIT 1", [], |row| row.get(0)).optional()? {
@@ -406,10 +331,6 @@ impl NotesService {
         })
     }
 
-    /// Remove one mirrored page from the `shared` space: its history,
-    /// indexes, sync row, Markdown file, and the images no other mirror
-    /// names. For access that ended, or a person removing it. A page in any
-    /// other space is refused. Answers whether a page went.
     pub fn remove_mirror(&self, page_id: &str) -> Result<bool, BridgeError> {
         let _projection = self.projection_guard();
         let files: Option<Vec<String>> = self.with_db(|db| {
@@ -455,7 +376,6 @@ impl NotesService {
             ] {
                 transaction.execute(&format!("DELETE FROM {table} WHERE {column}=?1"), params![page_id])?;
             }
-            // Images live per space; keep the ones another mirror still shows.
             transaction.execute(
                 "DELETE FROM assets WHERE space_id=?1 AND NOT EXISTS (
                    SELECT 1 FROM pages p WHERE p.space_id=?1 AND instr(coalesce(p.body, ''), 'assets/' || assets.hash) > 0)",
@@ -475,12 +395,7 @@ impl NotesService {
         Ok(true)
     }
 
-    /// Remove a space and everything in it from this install: pages, their
-    /// history, indexes, images, queued passes and Markdown files. For a
-    /// membership that ended. The personal space is never dropped. Returns
-    /// how many pages went.
     pub fn drop_space(&self, space: &str) -> Result<usize, BridgeError> {
-        // Hold the projection lock so no mirror writes a file back mid-drop.
         let _projection = self.projection_guard();
         let (files, pages): (Vec<String>, usize) = self.with_db(|db| {
             let space_row: Option<(String, Option<String>)> = db
@@ -497,7 +412,6 @@ impl NotesService {
                 let rows = statement.query_map(params![space], |row| row.get(0))?.collect::<Result<_, _>>()?;
                 rows
             };
-            // A page is in the space if its log or its index row says so.
             transaction.execute_batch("CREATE TEMP TABLE IF NOT EXISTS dropped_pages(id TEXT PRIMARY KEY); DELETE FROM dropped_pages;")?;
             transaction.execute(
                 "INSERT OR IGNORE INTO dropped_pages SELECT id FROM pages WHERE space_id=?1 UNION SELECT page_id FROM page_updates WHERE space_id=?1",
@@ -534,8 +448,6 @@ impl NotesService {
                 Err(error) => eprintln!("[notes] could not remove {file} with its space: {error}"),
             }
         }
-        // Links resolve inside one space, so no other space's pages pointed
-        // here and nothing else needs rewriting.
         Ok(pages)
     }
 }

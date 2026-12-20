@@ -4,11 +4,9 @@
   "additionalProperties": false,
   "properties": {
     "sourceSessionId": {
-      "description": "The chat whose stored history is projected into the brief.",
       "type": "string"
     },
     "targetSessionId": {
-      "description": "The chat receiving the projected context (usually a brand-new one).",
       "type": "string"
     }
   },

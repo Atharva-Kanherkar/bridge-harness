@@ -38,13 +38,10 @@ describe("mock notes", () => {
       expect.objectContaining({ pageId: tagged.id, kind: "page", excerpt: "Launch plan" }),
     ]));
 
-    // Case aside, the link resolves, and code never becomes one.
     const cased = mockCaptureNote("Plans: [[Launch plan|the launch]]!\ncode:\n\n```\n[[Launch plan]]\n```\n");
     expect(mockReadPage(plan.id).backlinks.find(row => row.pageId === cased.id)).toMatchObject({ kind: "wiki", excerpt: "Plans: the launch!" });
     expect(mockReadPage(plan.id).backlinks).toHaveLength(3);
 
-    // A title two pages can hold sends its link to the first one, and that
-    // page's rename alone carries the link.
     const other = mockCreatePage({ title: "Launch plan", content: "duplicate" });
     mockUpdateNote({ id: other.id, title: "Renamed" });
     const rows = mockReadPage(plan.id).backlinks;
@@ -57,14 +54,11 @@ describe("mock notes", () => {
     mockUpdateNote({ id: target.id, title: "New Title!" });
     expect(mockReadPage(source.id).markdown).toBe(`[[New Title!]] and [[New Title!|mine]] plus <page url="bridge://p/${target.id}">New Title!</page>`);
 
-    // The rename does not touch code blocks, and the next rename still moves
-    // the links that now name the new title.
     const fenced = mockCaptureNote("code now\n```\n[[New Title!]]\n```\nstill itself");
     mockUpdateNote({ id: target.id, title: "Part Two" });
     expect(mockReadPage(source.id).markdown).toContain("[[Part Two]]");
     expect(mockReadPage(fenced.id).markdown.includes("```\n[[New Title!]]\n```")).toBe(true);
 
-    // A title the wiki grammar cannot hold becomes a page tag, alias kept.
     mockUpdateNote({ id: target.id, title: "Q4 | Launches" });
     expect(mockReadPage(source.id).markdown).toBe(`<page url="bridge://p/${target.id}">Q4 | Launches</page> and <page url="bridge://p/${target.id}">mine</page> plus <page url="bridge://p/${target.id}">Q4 | Launches</page>`);
   });
@@ -76,7 +70,6 @@ describe("mock notes", () => {
     const wiki = mockCreatePage({ content: "[[Shared]]" });
     mockUpdateNote({ id: target.id, title: "Moved" });
     expect(mockReadPage(tagOnly.id).markdown).toBe(`see <page url="bridge://p/${target.id}">Moved</page>`);
-    // `[[Shared]]` resolves to the oldest page, so this rename leaves it be.
     expect(mockReadPage(wiki.id).markdown).toBe("[[Shared]]");
     expect(mockReadPage(first.id).note.title).toBe("Shared");
   });
@@ -296,19 +289,16 @@ describe("mock databases", () => {
     const query = () => mockQueryDatabase({ databaseId: page.note.id, viewId: view.id });
     const saved = () => mockReadPage(page.note.id).database!.views.find(candidate => candidate.id === view.id)!;
 
-    // Removing an option drops the condition that named it alone and keeps the survivor of a list.
     mockUpdateSchema({ id: page.note.id, changes: [{ op: "setOptions", propertyId: genre.id, options: [{ id: tech.id, name: "Tech" }] }] });
     expect(query).not.toThrow();
     expect(saved().filter).toEqual({ and: [{ property: genre.id, op: "isAnyOf", value: [tech.id] }, { property: rating.id, op: "gte", value: 3 }] });
 
-    // Deleting a property drops its condition, sort and column.
     mockUpdateSchema({ id: page.note.id, changes: [{ op: "delete", propertyId: rating.id }] });
     expect(query).not.toThrow();
     expect(saved().filter).toEqual({ and: [{ property: genre.id, op: "isAnyOf", value: [tech.id] }] });
     expect((saved().sorts ?? []).map(sort => sort.property)).toEqual(["title"]);
     expect((saved().properties ?? []).map(column => column.id)).toEqual([genre.id]);
 
-    // Retyping to text: a list op and a grouping the type cannot take go.
     mockUpdateSchema({ id: page.note.id, changes: [{ op: "retype", propertyId: genre.id, type: "text" }] });
     expect(query).not.toThrow();
     expect([saved().filter ?? null, saved().groupBy ?? null]).toEqual([null, null]);
@@ -348,8 +338,6 @@ describe("mock databases", () => {
   it("pages by a title in any script, refuses what the core refuses, and returns only live cells", () => {
     const page = mockCreateDatabase({ title: "Books", properties: [{ name: "Rating", type: "number" }, { name: "Genre", type: "select", options: [{ name: "Fiction" }] }, { name: "Due", type: "date" }, { name: "Status", type: "status", options: [{ name: "Done", group: "done" }] }] });
     const [rating, genre, , status] = page.database!.properties;
-    // Titles fold ASCII case only and sort by code point, the core's UTF-8
-    // byte order: 🚀 (U+1F680) after ﬁ (U+FB01), which UTF-16 would reverse.
     for (const title of ["日本語メモ", "Émile", "plain", "🚀 launch", "ﬁle"]) mockCreatePage({ title, parentId: page.note.id });
     const first = mockQueryDatabase({ databaseId: page.note.id, sorts: [{ property: "title", direction: "desc" }], limit: 1 });
     const rest = mockQueryDatabase({ databaseId: page.note.id, sorts: [{ property: "title", direction: "desc" }], limit: 5, cursor: first.nextCursor });
@@ -368,11 +356,9 @@ describe("mock databases", () => {
     refuse({ groupBy: { property: page.database!.properties[2].id, dateBucket: "year" } }, "day, week or month");
     refuse({ today: "11/04/2026" }, "YYYY-MM-DD");
 
-    // A page moved into the database takes cells in the same update.
     const loose = mockCreatePage({ title: "Loose" });
     mockUpdateNote({ id: loose.id, parentId: page.note.id, values: { [rating.id]: 3 } });
     expect(mockReadPage(loose.id).values).toEqual({ [rating.id]: 3 });
-    // A deleted property's cell is not a row value.
     mockUpdateSchema({ id: page.note.id, changes: [{ op: "delete", propertyId: rating.id }] });
     const rows = mockQueryDatabase({ databaseId: page.note.id, groupBy: { property: genre.id } });
     expect(rows.rows.every(row => !(rating.id in row.values))).toBe(true);
@@ -426,7 +412,6 @@ describe("mock databases", () => {
   });
 });
 
-
 describe("mock dev seed", () => {
   it("seeds a reading list with ten rows across every property type", () => {
     const id = seedMockReadingList();
@@ -458,7 +443,6 @@ describe("mock system views", () => {
     const all = mockListNotes({ includeArchived: true });
     const views = mockReadPage(all.systemDatabaseId!).database!.views;
     const ids = (name: string) => mockQueryDatabase({ databaseId: all.systemDatabaseId!, viewId: views.find(view => view.name === name)!.id, limit: 500 }).rows.map(row => row.note.id).sort();
-    // The Notes list's old client-side tabs, as they were written.
     const isChildTask = (note: { parentId?: string | null; kind: string }) => !!note.parentId && note.kind === "task";
     const old = (filter: string) => all.notes.filter(note => {
       if (filter === "archived") return note.state === "archived";

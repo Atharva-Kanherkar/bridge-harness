@@ -31,8 +31,6 @@ describe("SettingsRow", () => {
     await unmount();
   });
 
-  // A row that opens a page is the whole row, so the hit target matches what
-  // the chevron promises.
   it("becomes the button that opens a detail page, ending in a chevron", async () => {
     const onOpen = vi.fn();
     const { container, unmount } = await mount(<SettingsRow label="OpenCode" onOpen={onOpen} />);
@@ -83,8 +81,6 @@ describe("Switch", () => {
 });
 
 describe("Select", () => {
-  // Native selects render a system menu that ignores every token in the kit,
-  // which is the reason the design bans them from Settings outright.
   it("is a listbox button with no native select anywhere", async () => {
     const { container, unmount } = await mount(
       <Select label="Effort" value="low" options={options} onChange={() => undefined} />,
@@ -115,7 +111,6 @@ describe("Select", () => {
       high.click();
     });
     expect(onChange.mock.calls).toEqual([["high"]]);
-    // Closing can retain the popup briefly while Base UI finishes its exit.
     expect(container.querySelector("button")!.getAttribute("aria-expanded")).toBe("false");
     await unmount();
   });
@@ -204,8 +199,6 @@ describe("SettingsPage and SettingsGroup", () => {
     );
     const column = container.querySelector("[data-settings-column]")!;
     expect(column.classList.contains("max-w-236")).toBe(true);
-    // Centered in the space beside the rail: Settings owns the window's
-    // sidebar slot, so a left-aligned column left a dead strip on the right.
     expect(column.classList.contains("mx-auto")).toBe(true);
     expect(container.querySelector("h2")!.textContent).toBe("Permissions");
     expect(container.textContent).toContain("Provider prompts");

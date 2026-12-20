@@ -25,21 +25,12 @@ import { queryInt, readBody, readJson, strictObject, strictQuery } from "./valid
 import { rateLimit } from "./rate-limit";
 import { currentUsage, ensureUsageRow, QuotaExceededError, releaseOwnerBytes, reserveOwnerBytes, resolveOwnerQuota } from "./quotas";
 
-/**
- * Published artifacts and their versions (A2). A version is a deterministic
- * JSON bundle the Mac builds (`notes/publish.rs`), stored immutably in R2 under
- * the artifact's own prefix and listed in the page's `PageRoom`. D1 holds the
- * pointer (`current_version`) and the bookkeeping. Design in
- * `docs/artifacts.md` (D3) and issue #1458.
- */
-
 export const VERSION_LIMITS = {
   maxBundleBytes: 10 * 1024 * 1024,
   maxTitleChars: 120,
   maxSummaryChars: 200,
   maxNameChars: 120,
   maxListLimit: 200,
-  /** `share_latest` publishes at most once a minute per artifact. */
   autoPublishIntervalMs: 60_000,
 } as const;
 
@@ -77,13 +68,11 @@ export interface ArtifactAccess {
   role: PageRole;
   inherited: PageRole | null;
   ownerKind: "person" | "team" | "org";
-  /** The organization that governs it now (see `governingOrg`), its policy and policy epoch; null when none does. */
   governingOrg: string | null;
   policy: PublicPolicy | null;
   policyEpoch: number | null;
 }
 
-/** An artifact with what governs it, in one read. */
 interface GovernedArtifact {
   artifact: ArtifactRow;
   ownerKind: "person" | "team" | "org";
@@ -116,16 +105,9 @@ export async function loadGoverned(db: D1Database, artifactId: string): Promise<
 const artifactPrefix = (artifactId: string) => `artifacts/${artifactId}/`;
 const versionKey = (artifactId: string, hash: string) => `${artifactPrefix(artifactId)}versions/${hash}.json`;
 
-/** In a publish's UPDATE (title ?4, summary ?5): drop the image when either changes. */
 const RETIRE_OG_SQL = "og_image_hash = CASE WHEN published_title IS ?4 AND published_summary IS ?5 THEN og_image_hash ELSE NULL END";
 const OG_KEY_SQL = "'artifacts/' || id || '/og/' || og_image_hash || '.png'";
 
-/**
- * Queue the artifact's current preview image, read in SQL so a write that
- * landed after the row was loaded is never missed. `except` keeps an image
- * that is staying; `ifRetitled` queues only when the published title or
- * summary is about to change.
- */
 export function queueOgImage(
   db: D1Database,
   artifactId: string,
@@ -143,7 +125,6 @@ export function queueOgImage(
     .bind(artifactId, at, options.except ?? null, ...(options.ifRetitled ? [options.ifRetitled.title, options.ifRetitled.summary] : []));
 }
 
-/** Never leave the live preview image queued: the last statement of any batch that queues one. */
 export function unqueueLiveOgImage(db: D1Database, artifactId: string): D1PreparedStatement {
   return db
     .prepare(
@@ -168,17 +149,12 @@ export function parseArtifactId(raw: string | undefined): string {
   return id;
 }
 
-/**
- * The caller's role on an artifact, or a 404 identical for a missing
- * artifact and one the caller may not see.
- */
 export async function artifactAccess(env: Env, personId: string, artifactId: string, needed: PageRole): Promise<ArtifactAccess> {
   const access = await accessOf(env, personId, artifactId);
   if (!access || access.role === null || !atLeast(access.role, needed)) throw notFound();
   return { ...access, role: access.role };
 }
 
-/** A live artifact with what governs it and the caller's role on it, null when they have none. Null when it is gone. */
 export async function accessOf(
   env: Env,
   personId: string,
@@ -189,7 +165,6 @@ export async function accessOf(
   if (!loaded) return null;
   const owner = await ownerAccess(db, personId, loaded.artifact.owner_id);
   const inherited = inheritedRole(owner);
-  // Grants count only as far as the governing policy allows them now.
   const role = highest(inherited, await grantRole(db, artifactId, personId));
   return { ...loaded, role, inherited };
 }
@@ -198,7 +173,6 @@ export function room(env: Env, pageId: string) {
   return env.PAGE_ROOM.get(env.PAGE_ROOM.idFromName(pageId));
 }
 
-/** Who acts, as an audit row records it. A web viewer has no device. */
 export interface Acting {
   caller: { personId: string };
   deviceId: string | null;
@@ -211,7 +185,6 @@ export function auditArtifact(
   action: AuditAction,
   ctx: Acting,
   detail: Record<string, unknown>,
-  /** In a batch: write the row only if the statement before it changed a row. */
   onlyIfChanged = false,
 ): D1PreparedStatement {
   return db
@@ -222,51 +195,34 @@ export function auditArtifact(
     .bind(newAuditId(), artifact.org_id, ctx.caller.personId, ctx.deviceId, action, artifact.id, JSON.stringify(detail), iso(ctx.now));
 }
 
-/**
- * The organization that governs an owner's artifacts now: the owner's own
- * `org_id`, which moves when a person becomes managed, else the one the
- * artifact was made in. Null only for a person no organization manages.
- */
 export async function governingOrg(db: D1Database, ownerId: string, recorded: string | null): Promise<string | null> {
   const row = await db.prepare("SELECT org_id FROM owners WHERE id = ?1").bind(ownerId).first<{ org_id: string | null }>();
   return row?.org_id ?? recorded;
 }
 
-/** An artifact as policy sees it: `org_id` is its governing organization. */
 export async function governed<T extends Pick<ArtifactRow, "owner_id" | "org_id">>(db: D1Database, artifact: T): Promise<T> {
   return { ...artifact, org_id: await governingOrg(db, artifact.owner_id, artifact.org_id) };
 }
 
-/** The policy of the organization that governs an artifact; null when none does. */
 export async function artifactPolicy(db: D1Database, orgId: string | null): Promise<PublicPolicy | null> {
   if (orgId === null) return null;
   const row = await db.prepare("SELECT policy FROM organizations WHERE id = ?1").bind(orgId).first<{ policy: string | null }>();
   return publicPolicy(parsePolicy(row?.policy));
 }
 
-/** Refuse when the organization turned artifacts off. Narrowing actions stay allowed. */
 export function requireArtifactsOn(policy: PublicPolicy | null): void {
   if (policy && policy.artifacts === "off") throw new HttpError(403, "policy_artifacts_off");
 }
 
-/** The harness a call is made for (A6), from `x-bridge-agent`; null for a person's own call. */
 export function agentOf(ctx: Context): string | null {
   const agent = ctx.request.headers.get("x-bridge-agent");
   return agent === null ? null : agent.trim().toLowerCase() || "agent";
 }
 
-/** Whether the person approved this agent call in Bridge's card (`x-bridge-agent-approved: 1`). */
 export function agentApproved(ctx: Context): boolean {
   return ctx.request.headers.get("x-bridge-agent-approved") === "1";
 }
 
-/**
- * Hold an agent's call to the organization's `artifact_agent_publish` (A6):
- * `off` refuses it, `always_ask` refuses it unless the person approved it in
- * the card. A person's own call, and an artifact no organization governs,
- * pass. The header is the Mac's word for who is acting: it keeps an honest
- * Bridge inside policy, it does not stop a person's own scripted client.
- */
 export function requireAgentAllowed(ctx: Context, policy: PublicPolicy | null): void {
   if (agentOf(ctx) === null || policy === null) return;
   if (policy.artifact_agent_publish === "off") {
@@ -277,25 +233,16 @@ export function requireAgentAllowed(ctx: Context, policy: PublicPolicy | null): 
   }
 }
 
-/** Purge tags for an artifact and its public link (the first 16 hex of the token hash). */
 export function artifactPurgeTags(artifact: Pick<ArtifactRow, "id" | "public_token_hash">): string[] {
   return [`a:${artifact.id}`, ...(artifact.public_token_hash ? [`pt:${artifact.public_token_hash.slice(0, 16)}`] : [])];
 }
-
-// ---------------------------------------------------------------- views
 
 export function pagesOrigin(env: Env): string {
   return env.PAGES_ORIGIN ?? "https://bridge-pages.agentclash.dev";
 }
 
-/** At most this many pending access requests are listed, newest first. */
 export const LISTED_REQUESTS = 50;
 
-/**
- * The artifact as the caller may see it. `freshInviteLinks` are invite links
- * minted by the call answering now; no other read returns an invite link,
- * since invite tokens are stored only hashed.
- */
 export async function artifactView(
   env: Env,
   access: ArtifactAccess,
@@ -306,10 +253,6 @@ export async function artifactView(
   const now = options.now ?? Date.now();
   const db = primary(env);
   const canShare = role === "owner";
-  // A grant's name comes from the directory: a person's name or the address
-  // WorkOS verified (never the address a device declared), a team's or an
-  // organization's name. A principal gone from it keeps its id. A grant the
-  // governing policy no longer allows is listed as suspended.
   const grants = await db
     .prepare(
       `SELECT g.principal_kind, g.principal_id, g.role, g.granted_at,
@@ -349,14 +292,10 @@ export async function artifactView(
         .all<{ id: string; email: string; role: string; expires_at: string; created_at: string }>()
     : { results: [] };
   const pendingInvites = invites.results.map((invite) => ({ ...invite, invite_url: options.freshInviteLinks?.get(invite.id) ?? null }));
-  // What the governing organization allows, so the owner's dialog can say why
-  // an option is off. Null for a person no organization manages.
   const sharingPolicy =
     canShare && policy
       ? { artifacts: policy.artifacts, audiences: policy.artifact_audiences, people_outside_org: policy.artifact_people_outside_org }
       : null;
-  // Colleagues asking the owner for access: only people still in the
-  // governing organization, newest first, at most LISTED_REQUESTS.
   const accessRequests =
     canShare && orgNow !== null
       ? (
@@ -375,9 +314,6 @@ export async function artifactView(
             .all<{ id: string; person_id: string; display_name: string; email: string | null; role: string; note: string; created_at: string }>()
         ).results
       : [];
-  // The public URL goes only to those who may share it, opened per read so
-  // D1 never holds the token in the clear. An envelope under the previous key
-  // is stored again under the current one.
   let publicUrl: string | null = null;
   if (canShare && artifact.public_link_role && artifact.public_token_ciphertext) {
     const opened = await openPublicToken(env, artifact.id, artifact.public_token_ciphertext).catch(() => null);
@@ -406,7 +342,6 @@ export async function artifactView(
     page_id: artifact.page_id,
     owner_id: artifact.owner_id,
     owner_kind: ownerKind,
-    // The organization that governs it now, which moves with a managed owner.
     org_id: orgNow,
     title: artifact.published_title,
     summary: artifact.published_summary,
@@ -460,15 +395,11 @@ export async function reread(env: Env, ctx: Context, artifactId: string): Promis
   return artifactAccess(env, ctx.caller.personId, artifactId, "viewer");
 }
 
-// ---------------------------------------------------------------- bookkeeping
-
-/** D1 statements that release removed versions: image refs, bundle bytes, and delayed R2 cleanup. */
 function releaseStatements(db: D1Database, artifact: ArtifactRow, removed: RemovedVersion[], now: number): D1PreparedStatement[] {
   const at = iso(now);
   const statements: D1PreparedStatement[] = [];
   for (const version of removed) {
     for (const sha of version.images) {
-      // Each row takes exactly one of the two: the last reference goes, any other drops by one.
       statements.push(
         db.prepare("DELETE FROM artifact_assets WHERE artifact_id = ? AND sha256 = ? AND ref_count = 1").bind(artifact.id, sha),
         db
@@ -491,9 +422,6 @@ function releaseStatements(db: D1Database, artifact: ArtifactRow, removed: Remov
   return statements;
 }
 
-// ---------------------------------------------------------------- handlers
-
-/** POST /v1/pages/:page_id/artifact: the page's artifact, made on first call. Editors only. */
 export async function ensureArtifactHandler(ctx: Context): Promise<Response> {
   const pageId = parsePageId(ctx.params[0]);
   const db = primary(ctx.env);
@@ -513,11 +441,6 @@ export async function ensureArtifactHandler(ctx: Context): Promise<Response> {
   const id = newArtifactId();
   const at = iso(ctx.now);
   const created = { id, org_id: page.org_id };
-  // The unique live-per-page index settles a race: the loser's insert is skipped.
-  // A new link shares the latest version: an edit reaches it without another
-  // Publish. Pinning a version, or turning it off, freezes the link.
-  // The quota gates the INSERT directly inside the same batch, so a parallel
-  // burst never leaves more artifacts than the limit and no ghost row is written.
   const quota = await resolveOwnerQuota(db, page.owner_id);
   const results = await db.batch([
     ensureUsageRow(db, page.owner_id, at),
@@ -557,7 +480,6 @@ export async function ensureArtifactHandler(ctx: Context): Promise<Response> {
   return json(winner === id ? 201 : 200, { artifact: await artifactView(ctx.env, access) });
 }
 
-/** GET /v1/pages/:id/artifact: the page's live artifact, for an install that did not publish it. 404 when none. */
 export async function pageArtifactHandler(ctx: Context): Promise<Response> {
   const pageId = parsePageId(ctx.params[0]);
   const existing = await primary(ctx.env)
@@ -569,13 +491,11 @@ export async function pageArtifactHandler(ctx: Context): Promise<Response> {
   return json(200, { artifact: await artifactView(ctx.env, access) });
 }
 
-/** GET /v1/artifacts/:id */
 export async function getArtifactHandler(ctx: Context): Promise<Response> {
   const access = await artifactAccess(ctx.env, ctx.caller.personId, parseArtifactId(ctx.params[0]), "viewer");
   return json(200, { artifact: await artifactView(ctx.env, access) });
 }
 
-/** POST /v1/artifacts/:id/unpublish: take the link down; versions stay for the owner. */
 export async function unpublishArtifactHandler(ctx: Context): Promise<Response> {
   const artifactId = parseArtifactId(ctx.params[0]);
   const { artifact, policy } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "owner");
@@ -602,7 +522,6 @@ export async function unpublishArtifactHandler(ctx: Context): Promise<Response> 
   return json(200, { artifact: await artifactView(ctx.env, await reread(ctx.env, ctx, artifactId)) });
 }
 
-/** DELETE /v1/artifacts/:id: soft delete and release this artifact's recorded versions from its room. */
 export async function deleteArtifactHandler(ctx: Context): Promise<Response> {
   const artifactId = parseArtifactId(ctx.params[0]);
   const { artifact, policy } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "owner");
@@ -611,7 +530,6 @@ export async function deleteArtifactHandler(ctx: Context): Promise<Response> {
   const at = iso(ctx.now);
   const auditId = newAuditId();
   const [, deleted] = await db.batch([
-    // Read in SQL inside the batch: an image set after the row was loaded is queued too.
     queueOgImage(db, artifactId, at),
     db
       .prepare(
@@ -640,7 +558,6 @@ export async function deleteArtifactHandler(ctx: Context): Promise<Response> {
   return json(200, { ok: true });
 }
 
-/** Control characters become spaces, so they never reach a title, summary or name. */
 export function withoutControls(text: string): string {
   let out = "";
   for (const char of text) {
@@ -664,7 +581,6 @@ function headerText(request: Request, name: string, max: number): string | null 
   return text;
 }
 
-/** The image hashes a bundle lists, checked for shape. */
 function bundleImages(bytes: Uint8Array): string[] {
   let parsed: unknown;
   try {
@@ -685,14 +601,11 @@ function bundleImages(bytes: Uint8Array): string[] {
   });
 }
 
-/** PUT /v1/artifacts/:id/versions/:hash: upload a bundle. Idempotent per hash. */
 export async function putVersionHandler(ctx: Context): Promise<Response> {
   const artifactId = parseArtifactId(ctx.params[0]);
   const hash = ctx.params[1] ?? "";
   if (!HASH.test(hash)) throw notFound();
   const access = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "editor");
-  // Counted only for someone who may publish here, so a stranger who knows
-  // the id cannot use up the artifact's publish budget.
   await rateLimit(ctx.env.RL_PUBLISH, "RL_PUBLISH", `art:${artifactId}`);
   const { artifact } = access;
   if (artifact.takedown_at) throw new HttpError(403, "takedown_active");
@@ -723,14 +636,11 @@ export async function putVersionHandler(ctx: Context): Promise<Response> {
   const prefix = artifactPrefix(artifactId);
   const key = versionKey(artifactId, hash);
   const pageRoom = room(ctx.env, artifact.page_id);
-  // Idempotent fast path: an already-recorded version succeeds even at or over quota.
   const existing = await pageRoom.getVersion(artifact.owner_id, prefix, hash);
   if (existing) {
     return json(200, { created: false, version: versionView(existing, artifact) });
   }
   const at = iso(ctx.now);
-  // Reserved before anything reaches R2; given back when a racing publish
-  // already recorded it or when recording is confirmed not to have committed.
   await reserveOwnerBytes(db, artifact.owner_id, "bundle_bytes", bytes.byteLength, at);
   let putSucceeded = false;
   let recorded: { created: boolean; version: VersionRow } | null;
@@ -758,7 +668,6 @@ export async function putVersionHandler(ctx: Context): Promise<Response> {
       try {
         committedInRoom = (await pageRoom.getVersion(artifact.owner_id, prefix, hash)) !== null;
       } catch {
-        // Unknown room state: keep reservation rather than risk double-decrement on later delete.
         committedInRoom = true;
       }
     }
@@ -766,7 +675,6 @@ export async function putVersionHandler(ctx: Context): Promise<Response> {
       try {
         await releaseOwnerBytes(db, artifact.owner_id, "bundle_bytes", bytes.byteLength, at);
       } catch {
-        // Keep the original error.
       }
       if (putSucceeded) {
         try {
@@ -778,7 +686,6 @@ export async function putVersionHandler(ctx: Context): Promise<Response> {
             .bind(key, artifact.owner_id, bytes.byteLength, iso(ctx.now + ROOM_LIMITS.versionGraceMs), at)
             .run();
         } catch {
-          // Best-effort cleanup queue; keep the original error.
         }
       }
     }
@@ -812,7 +719,6 @@ export async function putVersionHandler(ctx: Context): Promise<Response> {
   return json(recorded.created ? 201 : 200, { created: recorded.created, version: versionView(recorded.version, artifact) });
 }
 
-/** GET /v1/artifacts/:id/versions */
 export async function listVersionsHandler(ctx: Context): Promise<Response> {
   const artifactId = parseArtifactId(ctx.params[0]);
   const query = strictQuery(ctx.url, ["cursor", "limit"]);
@@ -831,7 +737,6 @@ export async function listVersionsHandler(ctx: Context): Promise<Response> {
   return json(200, { versions: listed.versions.map((version) => versionView(version, artifact)), next_cursor: listed.next });
 }
 
-/** GET /v1/artifacts/:id/versions/:hash: a bundle's bytes, for restore and duplicate. */
 export async function getVersionHandler(ctx: Context): Promise<Response> {
   const artifactId = parseArtifactId(ctx.params[0]);
   const hash = ctx.params[1] ?? "";
@@ -849,7 +754,6 @@ export async function getVersionHandler(ctx: Context): Promise<Response> {
   });
 }
 
-/** PATCH /v1/artifacts/:id/versions/:hash: name or unname a version. */
 export async function nameVersionHandler(ctx: Context): Promise<Response> {
   const artifactId = parseArtifactId(ctx.params[0]);
   const hash = ctx.params[1] ?? "";
@@ -868,7 +772,6 @@ export async function nameVersionHandler(ctx: Context): Promise<Response> {
   return json(200, { version: versionView(version, artifact) });
 }
 
-/** DELETE /v1/artifacts/:id/versions/:hash: remove a historical version, for one that leaked something. */
 export async function deleteVersionHandler(ctx: Context): Promise<Response> {
   const artifactId = parseArtifactId(ctx.params[0]);
   const hash = ctx.params[1] ?? "";
@@ -880,7 +783,6 @@ export async function deleteVersionHandler(ctx: Context): Promise<Response> {
   const removed = await pageRoom.deleteVersion(artifact.owner_id, artifactPrefix(artifactId), hash);
   if (!removed) throw notFound();
   const db = primary(ctx.env);
-  // Viewer tickets minted before the delete stop working (A4); the epoch bump also invalidates racing publishes.
   const bumped = await db
     .prepare(
       `UPDATE artifacts SET grant_epoch = grant_epoch + 1, updated_at = ?2
@@ -901,23 +803,12 @@ export async function deleteVersionHandler(ctx: Context): Promise<Response> {
     ...releaseStatements(db, artifact, [removed], ctx.now),
     auditArtifact(db, artifact, "artifact.version_delete", ctx, { hash }),
   ]);
-  // Viewers' cached access markers carry `a:<artifact_id>`; purging it makes
-  // the epoch bump above reach open tickets at once rather than within 30 s.
   await enqueuePurge(ctx.env, [`a:${artifactId}`]);
   return json(200, { ok: true });
 }
 
 type CurrentMode = "auto" | "manual" | "pin" | "unpin";
 
-/**
- * POST /v1/artifacts/:id/current: point the link at a version.
- *
- * - `auto` (share latest) moves forward only: `base_room_seq` must be newer
- *   than the current version's, at most once a minute, and never while pinned.
- *   An older one answers `skipped_stale` and changes nothing.
- * - `manual`, `pin` and `unpin` are compare-and-set on
- *   `expected_current_version`; a concurrent publish answers 409.
- */
 export async function setCurrentHandler(ctx: Context): Promise<Response> {
   const artifactId = parseArtifactId(ctx.params[0]);
   const body = strictObject(
@@ -1005,8 +896,6 @@ export async function setCurrentHandler(ctx: Context): Promise<Response> {
       .bind(artifactId, target, version.room_seq, title, summary, at, expected, mode === "pin" ? target : null, artifact.grant_epoch);
   }
   const action: AuditAction = restore ? "artifact.version_restore" : "artifact.publish";
-  // A new title or summary retires the preview image drawn from the old ones:
-  // the link shows the default card until the owner's Bridge draws the new one.
   const [, result] = await db.batch([
     queueOgImage(db, artifactId, at, { ifRetitled: { title, summary } }),
     statement,
@@ -1034,7 +923,6 @@ export async function setCurrentHandler(ctx: Context): Promise<Response> {
     throw new HttpError(409, "version_conflict");
   }
   const fresh = await reread(ctx.env, ctx, artifactId);
-  // Retention: keep the newest unnamed versions plus current, pinned and named ones.
   const keep = [fresh.artifact.current_version, fresh.artifact.pinned_version].filter((h): h is string => h !== null);
   const removed = await room(ctx.env, artifact.page_id).pruneVersions(artifact.owner_id, prefix, keep, ROOM_LIMITS.keepUnnamedVersions);
   if (removed.length > 0) await db.batch(releaseStatements(db, fresh.artifact, removed, ctx.now));

@@ -29,9 +29,6 @@ fn finding(path: &str, severity: ReviewSeverity) -> DraftFinding {
     }
 }
 
-/// A job in `workspace` created on `day`, run by `harnesses` for `seconds`,
-/// ending in `status`, with `findings` from its first pass. Returns its id
-/// and pass ids.
 fn job(
     db: &Connection,
     workspace: &str,
@@ -72,8 +69,6 @@ fn job(
     if let Some(first) = passes.first() {
         store::insert_findings(db, &job.id, first, findings, at(day, seconds)).unwrap();
     }
-    // As the store leaves it: only a terminal job has a finish time; a draft
-    // waits for a person.
     let terminal = matches!(status, "posted" | "failed" | "interrupted" | "cancelled");
     db.execute(
         "UPDATE review_jobs SET status=?2, started_at=?3, finished_at=?4, pr_title=?5 WHERE id=?1",
@@ -167,7 +162,6 @@ fn repository_filter_limits_everything() {
     let (_scratch, db) = open();
     job(&db, "w1", 1, 20, &["claude"], 60, "drafted", &[finding("a", ReviewSeverity::Major)]);
     let (other, _) = job(&db, "w2", 2, 20, &["codex"], 60, "posted", &[finding("b", ReviewSeverity::Minor)]);
-    // A second worktree of the same repository.
     let (sibling, _) = job(&db, "w2", 3, 20, &["codex"], 60, "posted", &[]);
     db.execute("UPDATE review_jobs SET workspace_id='w2-worktree' WHERE id=?1", params![sibling]).unwrap();
     let overview = overview_at(&db, None, Some("OCTO/Repo-W2")).unwrap();

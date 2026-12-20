@@ -1,7 +1,3 @@
-// Budgets (#1434) through the Worker: who sets and reads which budgets, what
-// a body must hold, masked channels in every answer and audit row, and what a
-// person's Mac reads at /v1/me/telemetry/budget.
-
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -92,7 +88,6 @@ const list = (org: Org, who: Person) =>
     as(who),
   );
 
-/** An org at Usage with Ada in team A, and an outsider in another org. */
 async function world() {
   const org = await organization();
   const ada = await person("ada");
@@ -304,7 +299,6 @@ describe("a person's Mac", () => {
     ]);
     await patchPolicy(org, { telemetry_member_visibility: "org_totals" });
     expect((await mine(ada)).body.budgets.map((budget) => budget.target_kind)).toEqual(["team", "person", "org"]);
-    // An org admin sees every budget that covers them, whatever the visibility.
     await patchPolicy(org, { telemetry_member_visibility: "own" });
     expect((await mine(org.admin)).body.budgets.map((budget) => budget.target_kind)).toEqual(["org"]);
 

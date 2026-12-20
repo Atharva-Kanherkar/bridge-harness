@@ -1,6 +1,3 @@
-// Org insights (#1437), the pure parts: the shared validator cases, scopes,
-// periods, labels and the digest a model reads.
-
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import {
@@ -207,7 +204,6 @@ describe("the digest", () => {
     expect(usdText(1_234_567_890_000)).toBe("$1,234,567.89");
     expect(usdText(4_999)).toBe("$0.00");
     expect(usdText(null)).toBe("unknown");
-    // The sign leads, even with no whole dollars to carry it.
     expect(usdText(-500_000)).toBe("-$0.50");
     expect(usdText(-1_500_000)).toBe("-$1.50");
     expect(usdText(-1_234_567_890_000)).toBe("-$1,234,567.89");

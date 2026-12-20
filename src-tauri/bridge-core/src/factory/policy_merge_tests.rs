@@ -125,7 +125,6 @@ fn every_field_tightens_and_refuses_loosening() {
             }
             other => panic!("{}: expected loosening, got {other:?}", case.field.as_str()),
         }
-        // The same value is neither tighter nor looser: accepted, provenance kept.
         let kept = merge(&[layer(PolicyLayerKind::Team, case.upper.clone()), layer(PolicyLayerKind::Agent, case.upper)]).unwrap();
         assert_eq!(kept.provenance.get(&case.field), Some(&PolicyLayerKind::Team), "{}", case.field.as_str());
     }
@@ -145,7 +144,6 @@ fn defaults_refuse_loosening_too() {
     )])
     .unwrap_err();
     assert!(matches!(error, PolicyMergeError::Loosening { field: "maxAutoMergeRisk", .. }));
-    // Turning off a requirement nobody set is not a loosening.
     let policy = merge(&[layer(
         PolicyLayerKind::Repo,
         PolicyConstraints { require_human_blueprint_approval: Some(false), ..Default::default() },
@@ -201,7 +199,6 @@ fn layers_out_of_order_or_repeated_are_rejected() {
     ])
     .unwrap_err();
     assert_eq!(error, PolicyMergeError::LayerOutOfOrder { kind: "team", after: "team" });
-    // Skipping layers is fine; every kind in order is fine.
     let all = [
         PolicyLayerKind::Platform,
         PolicyLayerKind::LockedOrg,
@@ -237,7 +234,6 @@ fn hash_is_stable_and_sensitive() {
     assert!(super::super::canonical::is_sha256_hex(&base.hash().unwrap()));
     let tighter = merge(&[layer(PolicyLayerKind::Team, tier(AutonomyTier::L1))]).unwrap();
     assert_ne!(base.hash().unwrap(), tighter.hash().unwrap());
-    // Same values, different source of the value: a different policy.
     let other_layer = merge(&[layer(PolicyLayerKind::Repo, tier(AutonomyTier::L2))]).unwrap();
     assert_ne!(base.hash().unwrap(), other_layer.hash().unwrap());
 }
@@ -270,7 +266,6 @@ fn a_grant_is_undecided_until_a_layer_decides_and_a_refusal_is_final() {
     assert!(org.granted_by_org(PolicyField::AllowLocalWorktree));
     assert!(org.granted_by_org(PolicyField::AllowConsumerSubscriptions));
 
-    // true over true keeps the org's provenance.
     let kept = merge(&[
         layer(PolicyLayerKind::LockedOrg, grants(Some(true), None)),
         layer(PolicyLayerKind::Repo, grants(Some(true), None)),
@@ -278,7 +273,6 @@ fn a_grant_is_undecided_until_a_layer_decides_and_a_refusal_is_final() {
     .unwrap();
     assert!(kept.granted_by_org(PolicyField::AllowLocalWorktree));
 
-    // A lower layer may refuse what the org granted.
     let refused = merge(&[
         layer(PolicyLayerKind::LockedOrg, grants(Some(true), None)),
         layer(PolicyLayerKind::Team, grants(Some(false), None)),
@@ -287,7 +281,6 @@ fn a_grant_is_undecided_until_a_layer_decides_and_a_refusal_is_final() {
     assert_eq!(refused.allow_local_worktree, Some(false));
     assert!(!refused.granted_by_org(PolicyField::AllowLocalWorktree));
 
-    // Nobody grants after a refusal.
     let error = merge(&[
         layer(PolicyLayerKind::LockedOrg, grants(None, Some(false))),
         layer(PolicyLayerKind::Repo, grants(None, Some(true))),
@@ -331,13 +324,11 @@ fn private_cidrs_are_opened_by_the_org_and_only_narrowed_below_it() {
         let error = merge(&[layer(PolicyLayerKind::LockedOrg, cidrs(&higher)), layer(PolicyLayerKind::Team, cidrs(&lower))]).unwrap_err();
         assert_eq!(error.code(), "loosening", "{higher:?} then {lower:?}");
     }
-    // Only the platform or org layer may open a network in the first place.
     for kind in [PolicyLayerKind::Team, PolicyLayerKind::Repo, PolicyLayerKind::Blueprint, PolicyLayerKind::Agent] {
         let error = merge(&[layer(kind, cidrs(&["10.0.0.0/8"]))]).unwrap_err();
         assert_eq!(error.code(), "loosening", "{kind:?}");
     }
     assert!(merge(&[layer(PolicyLayerKind::Platform, cidrs(&["10.0.0.0/8"]))]).is_ok());
-    // The org may not widen what the platform opened.
     let error = merge(&[
         layer(PolicyLayerKind::Platform, cidrs(&["10.20.0.0/16"])),
         layer(PolicyLayerKind::LockedOrg, cidrs(&["10.0.0.0/8"])),
@@ -364,15 +355,12 @@ fn public_link_local_and_malformed_cidrs_are_refused() {
 
 #[test]
 fn a_p1_policy_serializes_and_hashes_as_it_did() {
-    // The exact canonical JSON P1 stored for the platform defaults.
     let p1 = r#"{"maxAutoMergeRisk":"high","maxAutonomyTier":"l4","maxBudgetTokens":null,"maxBudgetUsdCents":null,"maxParallelTasks":16,"provenance":{},"requireHumanBlueprintApproval":false}"#;
     let defaults = EffectivePolicy::platform_defaults();
     assert_eq!(canonical_json_of(&defaults).unwrap(), p1);
     assert_eq!(defaults.hash().unwrap(), sha256_hex(p1.as_bytes()));
-    // A stored P1 row still reads back.
     let read: EffectivePolicy = serde_json::from_str(p1).unwrap();
     assert_eq!(read, defaults);
-    // The new fields appear only once decided.
     let decided = merge(&[layer(PolicyLayerKind::LockedOrg, grants(Some(false), None))]).unwrap();
     let json = canonical_json_of(&decided).unwrap();
     assert!(json.contains(r#""allowLocalWorktree":false"#), "{json}");

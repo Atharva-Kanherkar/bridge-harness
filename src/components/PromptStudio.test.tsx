@@ -5,9 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../api";
 import { PromptStudio } from "./PromptStudio";
 
-// CodeMirror owns a real DOM and its own measurement loop, neither of which
-// jsdom provides usefully — same stand-in CodePanel.test.tsx uses for the
-// same reason. What this file checks is PromptStudio's wiring around it.
 vi.mock("./editor/CodeEditor", () => ({
   CodeEditor: ({ docKey, doc, onChange, onSave }: {
     docKey: string; doc: string; onChange: (value: string) => void; onSave: () => void;
@@ -33,9 +30,6 @@ async function flush() {
   await new Promise(resolve => setTimeout(resolve, 0));
 }
 
-/** The preview reloads via a second, cascading effect (stack loads, then the
- * preview fetch it triggers resolves via a real `crypto.subtle` digest) —
- * polling is more robust here than guessing a fixed flush count. */
 async function waitFor(predicate: () => boolean, attempts = 20) {
   for (let attempt = 0; attempt < attempts; attempt++) {
     if (predicate()) return;
@@ -44,8 +38,6 @@ async function waitFor(predicate: () => boolean, attempts = 20) {
   throw new Error("waitFor: condition never became true");
 }
 
-/** React listens for `input` via its own value tracker, so a bare
- *  `element.value = x` is invisible to it. */
 async function typeInto(element: HTMLTextAreaElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
   await act(async () => {
@@ -70,7 +62,6 @@ async function clickOption(option: HTMLElement) {
   });
 }
 
-/** Pick a prompt target from the header select. */
 async function chooseTarget(container: HTMLElement, label: string) {
   const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Instructions for"]')!;
   await act(async () => { trigger.click(); await flush(); });
@@ -79,30 +70,25 @@ async function chooseTarget(container: HTMLElement, label: string) {
   await clickOption(option);
 }
 
-/** The list page's row for a section id: its mono id, tokens, and pills. */
 function rowText(container: HTMLElement, id: string): string {
   const open = container.querySelector<HTMLButtonElement>(`button[aria-label="Edit ${id}"]`);
   return open?.parentElement?.textContent ?? "";
 }
 
-/** Open a section's editor from the list page. */
 async function openSection(container: HTMLElement, id: string) {
   const open = container.querySelector<HTMLButtonElement>(`button[aria-label="Edit ${id}"]`)!;
   await act(async () => { open.click(); await flush(); });
 }
 
-/** Back to the list, via the breadcrumb's first crumb. */
 async function backToList(container: HTMLElement) {
   const crumb = container.querySelector<HTMLButtonElement>('[aria-label="Breadcrumb"] button')!;
   await act(async () => { crumb.click(); await flush(); });
 }
 
-/** The save bar's Save, which replaced every per-card Save button. */
 function saveButton(container: HTMLElement): HTMLButtonElement | undefined {
   return buttonWithText(container, "Save");
 }
 
-/** Edit a section, save it from the bar, and return to the list. */
 async function editAndSave(container: HTMLElement, id: string, text: string) {
   await openSection(container, id);
   await typeInto(editorTextarea(container), text);
@@ -125,9 +111,6 @@ async function selectFile(input: HTMLInputElement, content: string) {
 }
 
 beforeEach(async () => {
-  // Prompt Studio's browser-mode overrides live in a module-level map inside
-  // src/api.ts; reset it between tests the same way a settings-wide reset
-  // does, so one test's saved override cannot leak into the next.
   await bridgeApi.resetAllConfig();
 });
 
@@ -150,8 +133,6 @@ describe("PromptStudio", () => {
     await unmount();
   });
 
-  // The list page has to answer "which of these did I change" without opening
-  // any of them, which is the whole reason it is a list.
   it("section_rows_show_token_estimates_and_modified_badges", async () => {
     const { container, unmount } = await mount(<PromptStudio />);
     await flush();
@@ -172,7 +153,6 @@ describe("PromptStudio", () => {
     await flush();
     const saveSpy = vi.spyOn(bridgeApi, "savePromptSection");
     await openSection(container, "bridge_role");
-    // A clean page has no save bar at all: there is nothing to save yet.
     expect(saveButton(container)).toBeUndefined();
 
     await typeInto(editorTextarea(container), "You are Bridge's customized orchestrator.");
@@ -204,8 +184,6 @@ describe("PromptStudio", () => {
     await unmount();
   });
 
-  // Drafts survive navigation, which is what makes a list-and-detail split safe
-  // to click through.
   it("an_unsaved_draft_survives_going_back_to_the_list", async () => {
     const { container, unmount } = await mount(<PromptStudio />);
     await flush();
@@ -278,13 +256,10 @@ describe("PromptStudio", () => {
 
     expect(container.textContent).toContain("bridge-delegate");
     expect(container.textContent).toContain("missing");
-    // A warning explains, it does not block: the save bar is still offered.
     expect(saveButton(container)!.disabled).toBe(false);
     await unmount();
   });
 
-  // The preview describes the target, not any one section, so it lives on the
-  // list page — which is also the only page a direct session ever has.
   it("preview_splits_exact_envelopes_from_provider_layers", async () => {
     const { container, unmount } = await mount(<PromptStudio />);
     await waitFor(() => container.textContent!.includes("Exact Bridge bytes"));
@@ -304,7 +279,6 @@ describe("PromptStudio", () => {
       expect(container.textContent).toContain(layer.detail);
     }
 
-    // Provider-owned detail never lands inside the exact-bytes block itself.
     const [stablePrefixPre] = container.querySelectorAll("pre");
     expect(stablePrefixPre.textContent).not.toContain(expected.providerLayers[0].detail);
     await unmount();
@@ -340,7 +314,6 @@ describe("PromptStudio", () => {
     await selectFile(fileInput(container), JSON.stringify([1, 2, 3]));
     expect(container.textContent).toMatch(/JSON object/);
     expect(saveSpy).not.toHaveBeenCalled();
-    // Failures are announced through the same live region as successes.
     const liveRegion = () => container.querySelector('[aria-live="polite"]')!;
     expect(liveRegion().textContent).toMatch(/JSON object/);
 
@@ -387,7 +360,6 @@ describe("PromptStudio", () => {
       expect(revokeObjectURL).toHaveBeenCalledTimes(1);
       const blob = createObjectURL.mock.calls[0][0] as Blob;
       expect(blob.type).toBe("application/json");
-      // jsdom's Blob predates .text(); FileReader is the portable read.
       const payload = JSON.parse(await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result));
@@ -423,9 +395,6 @@ describe("PromptStudio", () => {
   });
 
   it("every_target_is_offered_exactly_once", async () => {
-    // Locks the exact set the target select renders. A future target id that no
-    // group matched used to vanish from the old rail silently; the select is
-    // now the whole list, so this pins it.
     const { container, unmount } = await mount(<PromptStudio />);
     await flush();
     const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Instructions for"]')!;
@@ -461,13 +430,6 @@ describe("PromptStudio", () => {
   });
 
   it("mount_time_stack_load_does_not_clobber_a_save_that_lands_first", async () => {
-    // The mount effect fetches every target's stack once (for the target
-    // select's override notes) via Promise.all(TARGETS.map(...)) — 7 calls,
-    // fired synchronously in TARGETS order before anything else awaits. Every
-    // call after that is the per-target effect / a mutation handler. Holding
-    // the first 7 calls back and releasing them only after a save has landed
-    // reproduces the exact race: a stale snapshot resolving after a fresh save
-    // must not overwrite it.
     const TARGETS_COUNT = 7;
     const original = bridgeApi.promptStack.bind(bridgeApi);
     let callIndex = 0;
@@ -516,8 +478,6 @@ describe("PromptStudio", () => {
     expect(container.textContent).toContain("override");
     const restoreButtons = [...container.querySelectorAll<HTMLButtonElement>('button[aria-label^="Restore bridge_role to revision"]')];
     expect(restoreButtons.length).toBeGreaterThanOrEqual(2);
-    // History renders most-recent first: index 0 is "Second override", index 1
-    // is "First override" — restoring index 1 should bring the older text back.
     const olderRestoreButton = restoreButtons[1];
     const restoreSpy = vi.spyOn(bridgeApi, "restorePromptRevision");
 

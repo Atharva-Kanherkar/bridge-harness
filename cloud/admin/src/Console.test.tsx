@@ -16,7 +16,6 @@ function cloudWith(owners: object[]) {
     .on("GET /v1/organizations/org_1/telemetry/teams", { teams: [], next_cursor: null });
 }
 
-/** My usage's reads, for a person with nothing sent yet. */
 function usageCloud(cloud: FakeCloud): FakeCloud {
   return cloud
     .on("GET /v1/organizations/org_1/telemetry/access", { scope: "self", content: false, totals: "own", self_id: "p_ada", level: 1 })
@@ -42,7 +41,6 @@ describe("console shell", () => {
   });
 
   it("names the organizations a guest belongs to, and still offers the form", async () => {
-    // A member the organization does not manage, who admins no team in it.
     const cloud = cloudWith([org("org_1", "Acme", "member")]);
     const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
     expect(host.textContent).toContain("You already belong to Acme. To manage it, ask an admin there");

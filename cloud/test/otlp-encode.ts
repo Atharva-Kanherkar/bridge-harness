@@ -1,9 +1,5 @@
-// OTLP request builders for the tests: the JSON form, and the same request
-// encoded as protobuf by a writer independent of the decoder under test.
-
 export type Json = Record<string, unknown>;
 
-/** An OTLP JSON `AnyValue` from a plain value: string, bytes, boolean, bigint (int), number (double), array or object. */
 export function anyValue(value: unknown): Json {
   if (typeof value === "string") return { stringValue: value };
   if (value instanceof Uint8Array) return { bytesValue: btoa(String.fromCharCode(...value)) };
@@ -23,7 +19,6 @@ export interface RecordSpec {
   attributes: Json;
 }
 
-/** One `ExportLogsServiceRequest` in OTLP JSON with these records under one resource. */
 export function logsJson(resource: Json, records: RecordSpec[]): Json {
   return {
     resourceLogs: [
@@ -42,8 +37,6 @@ export function logsJson(resource: Json, records: RecordSpec[]): Json {
     ],
   };
 }
-
-// ------------------------------------------------------------------ protobuf
 
 class Writer {
   readonly bytes: number[] = [];
@@ -117,7 +110,6 @@ const pbKeyValue = (pair: Json) =>
     w.len(2, pbAny(pair.value as Json));
   });
 
-/** The protobuf `ExportLogsServiceRequest` for an OTLP JSON logs request. */
 export function logsProtobuf(request: Json): Uint8Array {
   const bytes = message((root) => {
     for (const resourceLogs of request.resourceLogs as Json[]) {
@@ -143,7 +135,6 @@ export function logsProtobuf(request: Json): Uint8Array {
               }),
             );
           }
-          // The resource after its scopes, as an encoder may write it.
           if (resource) rl.len(1, message((r) => ((resource.attributes as Json[]) ?? []).forEach((pair) => r.len(1, pbKeyValue(pair)))));
         }),
       );
@@ -152,7 +143,6 @@ export function logsProtobuf(request: Json): Uint8Array {
   return new Uint8Array(bytes);
 }
 
-/** A protobuf `ExportMetricsServiceRequest` with one sum metric of `points` data points. */
 export function metricsProtobuf(points: number): Uint8Array {
   const point = message((p) => p.double(4, 1.5));
   const sum = message((s) => {

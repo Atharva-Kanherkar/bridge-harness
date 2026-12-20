@@ -1,26 +1,5 @@
 #!/usr/bin/env node
-// Continue an imported chat with the real Claude Code, Codex or OpenCode CLI
-// (#1061, #1054, #1055; TOOL=claude_code, codex or opencode). It drives
-// the real app in a browser tab attached to a real `bridged` that signs in as
-// the person, imports two real sessions (made with `claude -p`, `codex exec`
-// or `opencode run`), and then, like a person would:
-//   1. opens the first, sees "Continues the <tool> session", asks for the
-//      code word it was told, and gets it from the same native session,
-//      whose transcript grows by the new turn;
-//   2. deletes the second session's transcript, opens it, sees "Starts a new
-//      chat with this history" and why, asks again, and gets the word from
-//      the imported history.
-// The imported chats must not change. Every step asserts what is on screen or
-// in the store; any mismatch exits non-zero. It records screenshots and a GIF.
-//
 //   CLAUDE_CONFIG_DIR=<config> bridged --data-dir <dir> --listen 127.0.0.1:4391 --allowed-origin http://127.0.0.1:1471
-//   LINK=... OUT=... DB=<dir>/bridge.db IMPORT_HOME=<folder holding the two sessions as projects/<slug>/<id>.jsonl>
-//   SESSIONS="<id1> <word1>,<id2> <word2>" TRANSCRIPTS="<real path 1>,<real path 2>" node scripts/e2e/import-continue-real.mjs
-//
-// OpenCode keeps sessions as rows, not files: IMPORT_HOME is its data folder
-// and both TRANSCRIPTS are its store (`opencode.db`). A session's length is its
-// rows, and "deleting its transcript" deletes its rows, so run it against a
-// scratch data folder (XDG_DATA_HOME), never your own.
 
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -98,7 +77,6 @@ async function caption(line) {
   })()`);
   await sleep(900);
 }
-/** Click the first visible element of `selector` whose text includes `label`, like a person would. */
 async function click(label, selector = "button, a, [role=button], [role=switch]") {
   const found = await js(`(() => {
     const items = [...document.querySelectorAll(${JSON.stringify(selector)})].filter(el => el.offsetParent !== null);
@@ -126,7 +104,6 @@ const LABEL = { claude_code: "Claude Code", codex: "Codex", opencode: "OpenCode"
 const NATIVE = { claude_code: "claude", codex: "codex", opencode: "opencode" }[TOOL];
 if (!LABEL) throw new Error(`TOOL must be claude_code, codex or opencode, not ${TOOL}`);
 const ROWS = TOOL === "opencode";
-// The second session's copy in IMPORT_HOME, removed with the real one.
 const SECOND_LINK = process.env.SECOND_LINK;
 const DB = process.env.DB;
 const IMPORT_HOME = process.env.IMPORT_HOME;
@@ -143,11 +120,9 @@ const storeSql = (store, query) => {
   if (run.status !== 0) throw new Error(`sqlite3 ${store}: ${run.stderr}`);
   return run.stdout.trim();
 };
-/** How long a session is: its transcript's lines, or OpenCode's rows. */
 const length = (path, session) => ROWS
   ? Number(storeSql(path, `SELECT COUNT(*) FROM session_message WHERE session_id='${session}'`))
   : readFileSync(path, "utf8").split("\n").filter(Boolean).length;
-/** The tool forgets a session: its transcript goes, or OpenCode's rows do. */
 function forget(path, session) {
   if (ROWS) {
     storeSql(path, `DELETE FROM session_message WHERE session_id='${session}'; DELETE FROM session_v2 WHERE id='${session}';`);
@@ -187,7 +162,6 @@ try {
     check(`Setup completes for someone who uses ${LABEL}`, done === true);
   }
 
-  // The two real sessions, imported the way a folder import does.
   const imported = await js(`(async () => {
     const { bridgeApi } = await import("/src/api.ts");
     const discovery = await bridgeApi.discoverExternalImport({ provider: ${JSON.stringify(TOOL)}, approvedRoots: [${JSON.stringify(IMPORT_HOME)}], selectedExport: null, sourceVersion: null, schemaVersion: null, formatVersions: {} });
@@ -218,8 +192,6 @@ try {
 
   await caption("Ask it what it was told to remember");
   await ask(QUESTION);
-  // Lowercase: the copied history shows the word only in capitals, so only a
-  // real answer can match.
   await waitFor(`the reply from the same ${LABEL} session`, `document.body.innerText.includes(${JSON.stringify(first.word.toLowerCase())})`, 180000);
   await sleep(2500);
   const firstContinuation = sql(`SELECT id, kind, provider_session_id FROM sessions WHERE fork_parent_session_id='${firstImported}'`);
@@ -251,7 +223,7 @@ try {
   check("Both imported chats are unchanged, entry for entry", entries(firstImported) === before.first && entries(secondImported) === before.second);
   log("all checks passed");
 } finally {
-  if (RECORD) { try { await send("Page.stopScreencast"); } catch { /* closing */ } }
+  if (RECORD) { try { await send("Page.stopScreencast"); } catch { } }
   writeFileSync(join(OUT, "results.json"), JSON.stringify({ results, shots }, null, 2));
   socket.close();
   chrome.kill();

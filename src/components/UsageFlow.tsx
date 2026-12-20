@@ -6,23 +6,15 @@ import { formatPercent, formatPeriodLabel, formatTokens, formatUsd } from "../us
 import { flowBandPath, flowLayout, harnessesByMetric, harnessValue, modelsOf, modelValue, spreadLabels, stackColumns, type FlowNode } from "../usageGeometry";
 import { AxisLabels, EYEBROW, formatMetric, KIND_SHADE, LAYOUT_SECTION, periodNoun, type UsageLayoutProps } from "./UsageLayoutParts";
 
-// Layout C: where the tokens go. Bands run harness → model → token kind, so
-// the dominant fact of most histories (nearly everything is a cache read)
-// is something you see rather than a tile you read. Cost is not split by
-// token kind in the ledger, so cost mode stops at the model and says so.
-
 const WIDTH = 900;
 const NODE = 10;
 const TIMELINE = { width: 900, height: 72 };
-/** Models drawn per harness before the rest share one `N more` band. */
 const MAX_MODELS = 4;
 const TOKEN_KIND_ROWS = 4;
-/** Vertical room each label needs: two lines for harnesses and big kinds, one for models. */
 const HARNESS_GAP = 36;
 const MODEL_GAP = 19;
 const KIND_GAP = 34;
 
-/** A short elbow from a node's edge to its label when the label had to move to clear a neighbour. */
 function Leader({ x, from, to, side }: { x: number; from: number; to: number; side: "left" | "right" }) {
   if (Math.abs(from - to) < 3) return null;
   const reach = side === "left" ? -7 : 7;
@@ -31,8 +23,6 @@ function Leader({ x, from, to, side }: { x: number; from: number; to: number; si
 
 export function UsageFlow({ report, window, metric }: UsageLayoutProps) {
   const format = formatMetric(metric);
-  // The drawing grows with the number of labels it has to carry, so a long
-  // model list or many harnesses never stack their labels on top of each other.
   const layout = useMemo(() => {
     let harnessCount = 0;
     let modelCount = 0;

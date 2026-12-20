@@ -16,14 +16,9 @@ pub(crate) use repository_stamp::{measure_repository, repository_stamp};
 
 pub const COMPLETION_SCHEMA_VERSION: u32 = 1;
 
-/// Deterministic checks Bridge itself runs, in the attempt's repository.
 pub const SHELL_EXECUTOR: &str = "bridge.shell";
-/// Semantic checks a verification worker settles.
 pub const WORKER_EXECUTOR: &str = "bridge.worker";
-/// Evidence derived from a verification worker's typed result. Never sufficient
-/// for a planned `bridge.shell` check: the digest only proves which JSON arrived.
 pub const WORKER_RESULT_EXECUTOR: &str = "bridge.worker_result";
-/// Verdicts Bridge records about its own machinery (gate errors, deadlines).
 pub const SYSTEM_EXECUTOR: &str = "bridge.system";
 const UNAVAILABLE_REPOSITORY: &str = "unavailable";
 
@@ -45,9 +40,6 @@ impl RiskTier {
     }
 }
 
-/// Path/content tokens that mark a change `RiskTier::High` regardless of
-/// anything else. Shared between the deterministic-check planner (aggregate
-/// risk over a whole change) and per-file importance scoring.
 const HIGH_RISK_TOKENS: &[&str] = &[
     "auth",
     "secret",
@@ -64,8 +56,6 @@ const HIGH_RISK_FILENAMES: &[&str] = &[
     "session_supervisor.rs",
     "learning_router.rs",
 ];
-/// Extensions/paths whose presence marks a change user-facing (`RiskTier::Medium`
-/// absent a High signal).
 const USER_FACING_PATH_NEEDLES: &[&str] = &[".tsx", ".jsx", "src/components", "src/app"];
 
 fn path_is_high_risk(lower_path: &str) -> bool {
@@ -81,10 +71,6 @@ fn path_is_user_facing(lower_path: &str) -> bool {
         .any(|needle| lower_path.contains(needle))
 }
 
-/// A single file's importance, using the same signals `plan()` weighs in
-/// aggregate: known high-risk tokens/filenames, then user-facing surface.
-/// Unlike `plan()`, a lone file is never promoted to `Medium` just for being
-/// one of many changed paths.
 pub fn risk_tier_for_path(path: &str) -> RiskTier {
     let lower = path.to_ascii_lowercase();
     if path_is_high_risk(&lower) {
@@ -96,9 +82,6 @@ pub fn risk_tier_for_path(path: &str) -> RiskTier {
     }
 }
 
-/// Lockfiles, generated output, and vendored trees carry little review signal
-/// even when they change substantially — they should be visible, never hidden
-/// silently, but collapsed out of the way by default.
 pub fn is_low_signal_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     const SUFFIXES: &[&str] = &[".lock", "lock.json", "lock.yaml"];
@@ -395,13 +378,9 @@ pub struct PlanInput {
     pub acceptance_criteria: Vec<String>,
     pub changed_paths: Vec<String>,
     pub repository_commands: Vec<String>,
-    /// The exact checkout the proof will run in. Manifest and package-script
-    /// discovery reads this tree instead of assuming one repository layout.
     pub repository_root: Option<std::path::PathBuf>,
 }
 
-/// The file-name extensions the planner actually treats as code. Matching the
-/// suffix, not a substring, is what keeps `.json` out of the JavaScript family.
 fn has_extension(path: &str, extension: &str) -> bool {
     Path::new(path)
         .extension()
@@ -425,9 +404,6 @@ fn is_javascript_source(path: &str) -> bool {
         || file_name_is(path, "package.json")
 }
 
-/// A changed path as a repository-relative candidate, or `None` when it points
-/// outside the root. The planner never walks to a manifest a worker named with
-/// `..` or an absolute path.
 fn repository_relative(root: &Path, path: &str) -> Option<std::path::PathBuf> {
     let candidate = Path::new(path);
     let relative = candidate
@@ -444,7 +420,6 @@ fn repository_relative(root: &Path, path: &str) -> Option<std::path::PathBuf> {
     Some(relative)
 }
 
-/// The nearest manifest of `name` at or above each changed path, inside `root`.
 fn discover_manifest(
     root: &Path,
     changed_paths: &[String],
@@ -475,8 +450,6 @@ fn relative_manifest_argument(root: &Path, manifest: &Path) -> Option<String> {
     Some(relative.to_string_lossy().replace('\\', "/"))
 }
 
-/// The package manager a JavaScript project actually uses, from its lockfile or
-/// its `packageManager` field. Never assumes Bun.
 fn package_manager(package_dir: &Path) -> &'static str {
     let declared = std::fs::read_to_string(package_dir.join("package.json"))
         .ok()
@@ -503,8 +476,6 @@ fn package_manager(package_dir: &Path) -> &'static str {
     }
 }
 
-/// The package scripts a repository really declares. An absent script is not a
-/// check that passed; it is a check that must not be planned at all.
 fn declared_scripts(package_dir: &Path) -> HashSet<String> {
     let Ok(text) = std::fs::read_to_string(package_dir.join("package.json")) else {
         return HashSet::new();
@@ -543,8 +514,6 @@ fn add_rust_commands(
             commands.insert(format!("cargo check{manifest_argument} --workspace"));
             commands.insert(format!("cargo test{manifest_argument} --workspace"));
         }
-        // No discoverable manifest: a generic cargo invocation is still the
-        // honest check, and it runs in the attempt's own checkout.
         None => {
             commands.insert("cargo check --workspace".into());
             commands.insert("cargo test --workspace".into());
@@ -576,9 +545,6 @@ fn add_javascript_commands(
     }
 }
 
-/// The shell checks the plan carries, plus the verification prose that must be
-/// settled by a verifier instead. A string is a command only when the runner's
-/// own authorizer accepts it; prose never becomes a program named `Confirm`.
 fn planned_commands(input: &PlanInput) -> (BTreeSet<String>, Vec<String>) {
     let mut commands = BTreeSet::new();
     let mut semantic = Vec::new();
@@ -1014,18 +980,8 @@ pub fn latest_summary(
     }))
 }
 
-/// Marker for an attempt that ended because its verification deadline expired
-/// rather than because its checks reached verdicts.
 pub const VERIFY_DEADLINE_ESCALATION: &str = "verify_deadline";
 
-/// Whether the completion gate still holds the session back.
-///
-/// `Verifying` and `ChangesRequested` are live states: more automatic work is
-/// expected, so the session stays blocked. A gate that could not be built keeps
-/// failing closed and must be waived by a human. A gate that ran *out of time*
-/// is different: nothing further will ever happen on its own, so holding the
-/// session in `waiting` forever is a deadlock, not a safety property — the parent
-/// is released to report the checks that never ran.
 pub fn completion_allows_ready(db: &Connection, session_id: &str) -> Result<bool, BridgeError> {
     let Some(summary) = latest_summary(db, session_id)? else {
         return Ok(true);
@@ -1053,9 +1009,6 @@ pub fn reconcile_parent_readiness(db: &Connection, session_id: &str) -> Result<b
         params![session_id],
         |row| row.get(0),
     )?;
-    // Changes that exist only in a child worktree have not reached the user's
-    // task checkout. A session with unadopted worker output is not finished, no
-    // matter what its checks say.
     let unadopted = !crate::worker_adoption::pending_for_parent(db, session_id)?.is_empty();
     if remaining == 0 && !unadopted {
         if let Some(summary) = latest_summary(db, session_id)? {
@@ -1091,9 +1044,6 @@ pub fn reconcile_parent_readiness(db: &Connection, session_id: &str) -> Result<b
     Ok(ready)
 }
 
-/// Superseded proofs the maintenance loop should re-verify now. A chat with a
-/// turn in flight is still changing its tree; verifying it would only spend the
-/// attempt budget, so the rerun waits for the turn to end.
 pub(crate) fn superseded_reverify_candidates(db: &Connection) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT a.id FROM eval_attempts a WHERE a.status='superseded' AND a.adoption_reverify=1
@@ -1104,7 +1054,6 @@ pub(crate) fn superseded_reverify_candidates(db: &Connection) -> Result<Vec<Stri
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// Re-run the stored plan against the task checkout, once per stale proof.
 pub fn reverify_superseded(db: &Connection, attempt_id: &str, path: &Path, stamp: &RepositoryStamp) -> Result<CompletionSummary, BridgeError> {
     stamp.validate()?;
     let row: Option<(String, String, String, Option<String>, i64)> = db.query_row(
@@ -1203,34 +1152,6 @@ pub fn labels_for_paths(paths: &[String]) -> Vec<String> {
     labels.into_iter().collect()
 }
 
-/// Whether an implementation worker's result is a **completion candidate** — a
-/// revision that has to be verified before the task can be called done.
-///
-/// Not every revision is one. A `needs_delegation` handoff can mean two very
-/// different things, and only one of them is a candidate:
-///
-/// - "the implementation is done, please verify it" — `suggestedRole:
-///   verification`. The change set is real, usually sitting uncommitted in the
-///   worker's own worktree awaiting adoption, and it is exactly the kind of
-///   result that most needs review. Gating only on `completed` left it with no
-///   `eval_attempts` row, so the verifier the orchestrator routed next had no
-///   revision to bind to and died on a raw `QueryReturnedNoRows`.
-/// - "I need another implementation worker" — anything else. That is a **partial
-///   revision**: real work, but not a claim of completeness. Opening a gate over
-///   it would let a verifier drive incomplete work to `verified` while the
-///   follow-up the worker actually asked for never ran. It opens nothing, and the
-///   routing notice carries `suggestedRole`/`suggestedTask` so the orchestrator
-///   routes what was asked for instead.
-///
-/// `suggestedRole` is always populated for `needs_delegation` — `delegation`
-/// derives it from `suggestedTask` and falls back to `implementation` — so the
-/// default direction is the safe one.
-///
-/// `files_changed` is trustworthy here because `worker_adoption` has already
-/// replaced it with the paths derived from Git, empty list included, so a worker
-/// cannot open a gate by naming files it never touched. Every other status
-/// (`failed`, `blocked`, `cancelled`, `protocol_invalid`) opens nothing: there is
-/// either no work to judge or nothing readable to judge it by.
 fn opens_completion_gate(result: &WorkerResult) -> bool {
     match result.status {
         WorkerResultStatus::Completed => true,
@@ -1242,21 +1163,8 @@ fn opens_completion_gate(result: &WorkerResult) -> bool {
     }
 }
 
-/// Typed reason reported when a verification worker has no revision to bind to.
 pub const VERIFICATION_TARGET_UNAVAILABLE: &str = "implementation_revision_unavailable";
 
-/// The checkout a verifier must run in: the repository behind the newest open
-/// completion gate for this task.
-///
-/// The newest attempt is selected *first* and only then asked whether it is
-/// live. Filtering by status inside the query let an older `failed` attempt be
-/// handed back while a newer terminal one existed, and `failed` was never a
-/// bindable target anyway — `settle_verification_result` treats it as final and
-/// refuses to re-open it, so a verifier sent there could only die at settlement.
-///
-/// `Ok(None)` is the routing fact "this task has no live gate to verify" —
-/// unroutable, but not a database failure, and the two must not reach the
-/// orchestrator as the same sentence.
 #[derive(PartialEq, Eq)]
 pub(crate) struct VerificationTarget {
     pub attempt_id: String,
@@ -1274,9 +1182,6 @@ pub(crate) fn verification_target(
             |row| Ok((row.get(0)?, VerificationTarget { attempt_id: row.get(1)?, path: row.get(2)? })),
         )
         .optional()?;
-    // Matched on the stored status rather than through `parse_verdict`, whose
-    // catch-all reads anything unrecognized as `verifying`. A status Bridge does
-    // not know is not a gate it should send a verifier into.
     Ok(newest.and_then(|(status, target)| {
         matches!(status.as_str(), "verifying" | "changes_requested").then_some(target)
     }))
@@ -1335,16 +1240,6 @@ fn bind_verifier_reservation(
     Ok(())
 }
 
-/// What the orchestrator can actually do about a missing implementation
-/// revision. `permanent` is the right failure class for this, but "retry will
-/// not help" is only half the answer the orchestrator needs.
-///
-/// The wording must cover both ways this state arises, because they have
-/// different remedies and only one of them involves a worker at all (issue
-/// #327): an implementation worker whose changes sit unadopted in its own
-/// worktree, versus no recorded implementation work anywhere. Telling the
-/// second case to "adopt the worker's changes" sends the orchestrator looking
-/// for a worker that never existed.
 pub fn verification_target_unavailable_reason() -> String {
     format!(
         "no implementation revision is recorded for this task ({VERIFICATION_TARGET_UNAVAILABLE}) \
@@ -1484,9 +1379,6 @@ fn apply_worker_result(
         repository,
         Some(&context.harness),
     )?;
-    // A bare HEAD cannot say what the change is relative to or who produced it.
-    // Binding the attempt to the worker's base revision, branch, and session
-    // makes the proof answer "what changed, from what, by whom".
     if let Some(binding) = crate::worker_adoption::binding(db, child_session_id)? {
         db.execute(
             "UPDATE eval_attempts SET base_commit=?2,base_ref=?3,worker_branch=?4,worker_session_id=?5 WHERE id=?1",
@@ -1502,27 +1394,13 @@ fn apply_worker_result(
     latest_summary(db, &context.parent_session_id)
 }
 
-/// How [`ensure_verification_target`] resolved a verifier's bind target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerificationTargetResolution {
-    /// An open gate already existed; nothing was written.
     Existing,
-    /// A gate was just opened over the orchestrator's own uncommitted edits.
     SelfRecorded,
-    /// No open gate and nothing recordable: the delegation must be refused
-    /// before a worker is reserved for it.
     Missing,
 }
 
-/// Make sure a verification delegation has an implementation revision to bind
-/// to, opening one when the orchestrator edited the checkout itself.
-///
-/// Issue #327: revisions were recorded only from a *delegated* worker's
-/// completion event, so "I made the change myself, now verify it" left real
-/// work on disk with no `eval_attempts` row — and the verifier died at launch.
-/// This runs before the worker reservation so a task with nothing to verify is
-/// rejected as a delegation, not discovered as a launch failure after a worker
-/// was already created.
 pub fn ensure_verification_target(
     db: &crate::runtime::DbLock,
     parent_session_id: &str,
@@ -1581,9 +1459,6 @@ fn orchestrator_checkout(
     parent_session_id: &str,
 ) -> Result<Option<(String, std::path::PathBuf)>, BridgeError> {
     let path = store::repository_path_for_session(db, parent_session_id)?;
-    // The contract pins the workspace the gate belongs to. Without one there is
-    // no durable checkout identity to bind verification to — the same reason a
-    // worker lease cannot exist without it.
     let workspace_id: Option<String> = db
         .query_row(
             "SELECT workspace_id FROM sessions WHERE id=?1",
@@ -1595,20 +1470,6 @@ fn orchestrator_checkout(
     Ok(workspace_id.zip(path))
 }
 
-/// Open a completion gate over edits the orchestrator made itself — the
-/// parallel of [`create_from_worker_result`] for work no worker ever reported.
-///
-/// Everything is derived from Git rather than claimed by anyone: the stamp is
-/// the checkout's HEAD + dirty digest, the changed paths come from porcelain
-/// status, and the acceptance criteria and commands are the ones the
-/// verification directive itself carries (what the orchestrator asked to have
-/// checked). `implementer_family` records the orchestrator's own harness; no
-/// worker binding is written because no worker exists.
-///
-/// Committed-only orchestrator work is deliberately out of scope: without a
-/// recorded base commit there is no honest way to say which commits belong to
-/// this task, so detection covers the uncommitted tree state direct edits
-/// actually produce.
 fn create_from_orchestrator_edits(
     db: &Connection,
     parent_session_id: &str,
@@ -1672,8 +1533,6 @@ fn settle_verification_result(
             "verification worker completed without an active completion gate".into(),
         ));
     };
-    // Automatic dispatches claim one check. A replay after it was settled must
-    // not fall through to another unresolved check in the same attempt.
     if request.objective.starts_with("Review check ")
         && !summary.checks.iter().any(|check| {
             check.status == CheckStatus::Running
@@ -1692,10 +1551,6 @@ fn settle_verification_result(
         )
     );
     let mut updated = 0usize;
-    // Deterministic checks planned as `bridge.shell` belong to the check runner:
-    // a worker's `tests[]` entry is a claim, and hashing the JSON it arrived in
-    // does not make it evidence. Only non-shell deterministic checks — ones with
-    // no executor of their own — can be settled from a typed result.
     for check in summary.checks.iter().filter(|check| {
         check.kind == EvalKind::Deterministic
             && check.status != CheckStatus::Passed
@@ -1791,8 +1646,6 @@ fn settle_verification_result(
             WorkerResultStatus::Cancelled
             | WorkerResultStatus::Blocked
             | WorkerResultStatus::NeedsDelegation
-            // Blocked, not failed: the work may well be fine, but nothing
-            // readable came back to judge it by.
             | WorkerResultStatus::ProtocolInvalid => CheckStatus::Blocked,
         };
         let mut detail = result.summary.clone();
@@ -1824,9 +1677,6 @@ fn settle_verification_result(
         updated += 1;
     }
     if updated == 0 {
-        // Blocking a shell check here would be the same trust violation, so the
-        // fallback only touches checks a worker is allowed to settle. Any shell
-        // check left pending is the runner's, or the deadline's.
         if let Some(check) = summary.checks.iter().find(|check| {
             check.required
                 && check.status != CheckStatus::Passed
@@ -2106,18 +1956,12 @@ pub fn record_check(db: &Connection, attempt_id: &str, run: &CheckRun) -> Result
                 run.check_id
             ))
         })?;
-    // `bridge.system` is Bridge reporting on its own machinery — a deadline that
-    // expired, a gate it could not build. Those are never passes, so it must not
-    // become a way to mark any check passed without an executor having run it.
     if run.executor == SYSTEM_EXECUTOR && run.status == CheckStatus::Passed {
         return Err(BridgeError::Invalid(format!(
             "{SYSTEM_EXECUTOR} records why a check could not run; it cannot pass check {}",
             run.check_id
         )));
     }
-    // A `bridge.shell` check is proven by running the command. A digest of a
-    // worker's JSON says only which message arrived, so worker-reported evidence
-    // may never resolve one — the runner must, or the deadline must fail it.
     if check.executor == SHELL_EXECUTOR
         && !matches!(run.executor.as_str(), SHELL_EXECUTOR | SYSTEM_EXECUTOR)
     {
@@ -2288,8 +2132,6 @@ fn compare_repository_stamp(
     Ok(false)
 }
 
-/// Check the observation still belongs to the checkout recorded for this
-/// attempt before applying evidence gathered while the database was unlocked.
 pub(crate) fn confirm_attempt_stamp(
     db: &Connection,
     attempt_id: &str,
@@ -2314,9 +2156,6 @@ pub(crate) fn confirm_attempt_stamp(
     }
     let matches = compare_repository_stamp(db, attempt_id, &head, &digest, current)?;
     if !matches {
-        // The checkout moved under a live gate. Superseded no longer counts as
-        // ready and the deadline only watches live attempts, so without the
-        // rerun marker nothing could ever release this chat.
         if in_flight {
             db.execute(
                 "UPDATE eval_attempts SET adoption_reverify=1 WHERE id=?1 AND status='superseded' AND adoption_reverify=0",
@@ -2328,8 +2167,6 @@ pub(crate) fn confirm_attempt_stamp(
     Ok(matches)
 }
 
-/// A human may dismiss the system's gate error so the parent can continue.
-/// The dismissal has no measured checkout and creates no proof bundle.
 pub(crate) fn waive_gate_error(
     db: &Connection,
     attempt_id: &str,
@@ -2351,8 +2188,6 @@ pub(crate) fn waive_gate_error(
     let Some(repository) = repository else {
         return Ok(false);
     };
-    // Earlier Bridge versions sometimes stored a porcelain stamp for the
-    // synthetic gate error. Use the stored identity only for this dismissal.
     let transaction = db.unchecked_transaction()?;
     waive(&transaction, attempt_id, check_ids, reason, granted_by, &repository)?;
     transaction.execute(
@@ -2363,7 +2198,6 @@ pub(crate) fn waive_gate_error(
     Ok(true)
 }
 
-/// Record a human waiver against the current checkout, never the stale proof.
 pub(crate) fn waive_superseded(
     db: &Connection,
     attempt_id: &str,
@@ -2539,8 +2373,6 @@ mod tests {
 
     #[test]
     fn rust_changes_verify_the_whole_cargo_workspace() {
-        // Without --workspace, cargo at the workspace root only exercises the
-        // bridge-deck shell and silently skips every bridge-core test.
         let repository = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(repository.path().join("src-tauri")).unwrap();
         std::fs::write(
@@ -2605,7 +2437,6 @@ mod tests {
             "npm project must not be planned with Bun: {commands:?}"
         );
         assert!(commands.iter().any(|command| command.ends_with("run build")));
-        // No test script was declared, so no test command may be invented.
         assert!(!commands.iter().any(|command| command.ends_with("run test")));
     }
 
@@ -2846,9 +2677,6 @@ mod tests {
         );
     }
 
-    /// An implementation worker that finished in `worktree`, with its durable
-    /// completion input registered, ready to hand a result to
-    /// `create_from_worker_result`.
     fn implementation_worker(db: &Connection, session_id: &str, worktree: &str) {
         db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,parent_session_id,kind,continuation_fidelity) VALUES(?1,'w','claude','impl','completed','estimated','s','worker','native')", params![session_id]).unwrap();
         db.execute("INSERT INTO worker_leases(session_id,workspace_id,role,capability_tier,task_family,owned_paths,write_mode,lease_status,created_at,updated_at) VALUES(?1,'w','implementation','standard','implementation','[]','isolated','released','now','now')", params![session_id]).unwrap();
@@ -2857,8 +2685,6 @@ mod tests {
         db.execute("INSERT INTO worker_completion_inputs(child_session_id,request,updated_at) VALUES(?1,?2,'now')", params![session_id, request.to_string()]).unwrap();
     }
 
-    /// A handoff asking for verification: the shape that is a completion
-    /// candidate. `asking_for` overrides the requested follow-up.
     fn implementation_result(
         status: WorkerResultStatus,
         files_changed: Vec<String>,
@@ -2890,10 +2716,6 @@ mod tests {
         }
     }
 
-    /// The regression: a worker that hands off with its change set still
-    /// uncommitted in its own worktree used to open no gate at all, which left
-    /// the verification worker the orchestrator routed next with no revision to
-    /// bind to.
     #[test]
     fn needs_delegation_with_changes_opens_a_bindable_gate() {
         let db = fixture();
@@ -2902,8 +2724,6 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         implementation_worker(&db, "child", &cwd);
-        // The worktree the worker wrote in, still awaiting adoption: a recorded
-        // base revision and branch, but no commit of its own.
         db.execute(
             "INSERT INTO worker_worktree_adoptions(session_id,parent_session_id,workspace_id,worktree_path,worktree_branch,task_worktree_path,state,base_commit,base_branch,baseline_dirty_paths,changed_paths,dirty,created_at,updated_at)
              VALUES('child','s','w',?1,'codex/fix-model-profile-migration',?1,'pending_adoption','7d7e79fe','main','[]','[]',1,'now','now')",
@@ -2927,8 +2747,6 @@ mod tests {
             Some(cwd),
             "the verifier binds to the worktree the implementation left dirty"
         );
-        // And the attempt still says what the change is relative to and who
-        // produced it, so the verifier reviews a revision rather than a folder.
         assert_eq!(
             db.query_row(
                 "SELECT base_commit,base_ref,worker_branch,worker_session_id FROM eval_attempts WHERE id=?1",
@@ -2958,8 +2776,6 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         implementation_worker(&db, "child", &cwd);
-        // Nothing changed, so there is nothing to verify — and a failure still
-        // opens nothing even when it did change files.
         for (status, files) in [
             (WorkerResultStatus::NeedsDelegation, vec![]),
             (WorkerResultStatus::Failed, vec!["src/App.tsx".into()]),
@@ -2987,10 +2803,6 @@ mod tests {
         );
     }
 
-    /// A handoff can mean "please verify this" or "I need another implementation
-    /// worker". Only the first is a completion candidate: opening a gate over the
-    /// second would let a verifier drive incomplete work to `verified` while the
-    /// follow-up the worker asked for never ran.
     #[test]
     fn only_a_handoff_asking_for_verification_opens_a_gate() {
         use crate::delegation::WorkerRole;
@@ -3028,7 +2840,6 @@ mod tests {
                 "and it is not offered as a verification target"
             );
         }
-        // The same result asking for verification is a candidate.
         let db = fixture();
         implementation_worker(&db, "child", &cwd);
         assert!(create_from_worker_result(
@@ -3045,29 +2856,18 @@ mod tests {
         .is_some());
     }
 
-    /// "There is no revision to verify" is a routing fact with a remediation,
-    /// not the raw `QueryReturnedNoRows` the bind site used to forward.
     #[test]
     fn a_task_without_a_gate_reports_a_typed_unroutable_reason() {
         let db = fixture();
         assert_eq!(verification_target_path(&db, "s").unwrap(), None);
         let reason = verification_target_unavailable_reason();
         assert!(reason.contains(VERIFICATION_TARGET_UNAVAILABLE));
-        // Issue #327: the message must cover both ways to arrive here — an
-        // unadopted worker's changes, and no implementation work recorded at
-        // all — instead of assuming an implementation worker exists.
         assert!(reason.contains("adopt or commit the"));
         assert!(reason.contains("delegate the implementation before requesting verification"));
-        // "Nothing to verify" and "the database is broken" are different facts,
-        // and the bind site reports them differently.
         db.execute("DROP TABLE eval_attempts", []).unwrap();
         assert!(verification_target_path(&db, "s").is_err());
     }
 
-    /// Only the newest attempt decides, and only two of its statuses are a
-    /// target. The old query filtered inside the SELECT, so an older `failed`
-    /// attempt could be handed back while a newer terminal one existed — and
-    /// `failed` was never bindable to begin with.
     #[test]
     fn only_the_newest_live_attempt_is_a_verification_target() {
         let db = fixture();
@@ -3177,15 +2977,11 @@ mod tests {
         }
         let final_summary = latest_summary(&db, "s").unwrap().unwrap();
         assert_eq!(final_summary.attempt_id, first.attempt_id);
-        // Semantic checks are the verifier's to settle, and both closed.
         assert!(final_summary
             .checks
             .iter()
             .filter(|check| check.kind != EvalKind::Deterministic)
             .all(|check| check.status == CheckStatus::Passed));
-        // The shell checks are NOT closed by the verifier's `tests[]`. A digest of
-        // the JSON that arrived is not evidence the command ran, so they stay
-        // pending for the check runner and the gate stays open.
         let shell: Vec<_> = final_summary
             .checks
             .iter()
@@ -3198,7 +2994,6 @@ mod tests {
             .iter()
             .all(|check| check.status == CheckStatus::Pending));
         assert_eq!(final_summary.verdict, CompletionVerdict::Verifying);
-        // And they cannot be closed that way even directly.
         let refused = record_check(
             &db,
             &final_summary.attempt_id,
@@ -3221,8 +3016,6 @@ mod tests {
             "{refused}"
         );
 
-        // A delayed delivery for a settled automatic check cannot satisfy the
-        // next running check on the same attempt.
         db.execute("UPDATE worker_completion_inputs SET request=json_set(request,'$.objective','Review check scrutiny-review: Independent scrutiny review') WHERE child_session_id='verify-code'", []).unwrap();
         db.execute("UPDATE eval_check_runs SET status='running' WHERE attempt_id=?1 AND check_id='user-journey'", params![first.attempt_id]).unwrap();
         let before_replay = latest_summary(&db, "s").unwrap().unwrap();
@@ -3234,10 +3027,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_ne!(replacement.attempt_id, first.attempt_id);
-        // Reusing the same verifier session must not rebind a result that was
-        // stored before the reuse, including an outbox row from older Bridge.
         let db = crate::runtime::DbLock::new(db);
-        // A launch claimed for the old attempt cannot silently bind to its replacement.
         assert_eq!(
             bind_verification_worker(&db, "s", "verify-code", Some(&first.attempt_id)).unwrap(),
             None
@@ -3262,8 +3052,6 @@ mod tests {
         );
     }
 
-    /// `bridge.system` exists so Bridge can say *why* a check could not run. It
-    /// must not be a way for a caller to mark one passed without an executor.
     #[test]
     fn the_system_executor_can_explain_a_failure_but_never_pass_a_check() {
         let db = fixture();
@@ -3303,7 +3091,6 @@ mod tests {
             output_digest: Some("digest".into()),
             artifact_refs: vec![],
         };
-        // Neither the system executor nor a worker result can pass a shell check.
         let system = record_check(&db, &attempt, &forged(SYSTEM_EXECUTOR)).unwrap_err();
         assert!(system.to_string().contains("cannot pass check"), "{system}");
         let worker = record_check(&db, &attempt, &forged(WORKER_RESULT_EXECUTOR)).unwrap_err();
@@ -3313,7 +3100,6 @@ mod tests {
             0
         );
 
-        // The system executor may still record why the check could not run.
         record_check(
             &db,
             &attempt,
@@ -3328,7 +3114,6 @@ mod tests {
             latest_summary(&db, "s").unwrap().unwrap().checks[0].status,
             CheckStatus::Blocked
         );
-        // And the runner itself can pass it.
         db.execute(
             "UPDATE eval_check_runs SET status='pending' WHERE attempt_id=?1",
             params![attempt],
@@ -3574,8 +3359,6 @@ mod tests {
         assert_eq!(summary.verdict, CompletionVerdict::Failed);
         assert_eq!(summary.checks[0].status, CheckStatus::Blocked);
         assert!(!completion_allows_ready(&db, "s").unwrap());
-        // Older versions could put a real Git HEAD and porcelain hash on
-        // this synthetic failure. It still requires a human override.
         db.execute(
             "UPDATE eval_attempts SET repository_head='abc',dirty_digest='legacy' WHERE id=?1",
             params![summary.attempt_id],
@@ -3782,8 +3565,6 @@ mod tests {
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
     }
 
-    /// A real one-commit repository, so the Git-derived revision paths have
-    /// honest state to read instead of a fixture pretending to be a checkout.
     pub(super) fn repository() -> (tempfile::TempDir, String) {
         let fixture = tempfile::tempdir().unwrap();
         let repo = fixture.path().join("task");
@@ -3885,7 +3666,6 @@ mod tests {
             }
             let ids: Vec<String> = plan.checks.iter().filter(|check| check.required).map(|check| check.id.clone()).collect();
             let snapshot = crate::api::reverify_adoption_snapshot(&db, "s").unwrap();
-            // The fuzz witness also reached this guard on an older marker.
             db.execute("UPDATE eval_attempts SET adoption_reverify=0 WHERE id=?1", params![old]).unwrap();
             assert!(reverify_superseded(&db, &old, Path::new(&repo), &stamp).is_err());
             db.execute("UPDATE eval_attempts SET adoption_reverify=1 WHERE id=?1", params![old]).unwrap();
@@ -3960,8 +3740,6 @@ mod tests {
         let ids: Vec<String> = plan.checks.iter().filter(|check| check.required).map(|check| check.id.clone()).collect();
         assert!(!ids.is_empty());
         let snapshot = crate::api::reverify_adoption_snapshot(&db, "s").unwrap();
-        // An adoption can complete after the checkout was measured, leaving no
-        // pending decision but invalidating the measured tree nevertheless.
         db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,continuation_fidelity) VALUES('child','w','codex','child','idle','estimated','orchestrator','native')", []).unwrap();
         db.execute("INSERT INTO worker_worktree_adoptions(session_id,parent_session_id,workspace_id,worktree_path,worktree_branch,task_worktree_path,state,head,created_at,updated_at) VALUES('child','s','w','/child','branch',?1,'adopted','new-head','now','now')", params![repo]).unwrap();
         let error = waive_superseded(&db, &latest, &repo, &stamp, &snapshot, &ids, "manual review", "user").unwrap_err();
@@ -3986,15 +3764,12 @@ mod tests {
         let stamp = repository_stamp(Path::new(&repo)).unwrap();
         let attempt = create_flow(&db, &contract, &plan, "s", &repo, &stamp, None).unwrap();
         db.execute("UPDATE sessions SET status='waiting' WHERE id='s'", []).unwrap();
-        // Someone edits the checkout by hand while a check is running.
         std::fs::write(Path::new(&repo).join("README.md"), "edited by hand\n").unwrap();
         let moved = repository_stamp(Path::new(&repo)).unwrap();
         assert!(!confirm_attempt_stamp(&db, &attempt, &repo, &moved).unwrap());
         let summary = latest_summary(&db, "s").unwrap().unwrap();
         assert_eq!(summary.verdict, CompletionVerdict::Superseded);
         assert!(!completion_allows_ready(&db, "s").unwrap());
-        // The deadline never sees a superseded attempt, so the automatic rerun
-        // and the waiver are the only ways out. Both must be open.
         assert!(summary.can_waive_superseded);
         assert_eq!(superseded_reverify_candidates(&db).unwrap(), vec![attempt.clone()]);
         let fresh = reverify_superseded(&db, &attempt, Path::new(&repo), &moved).unwrap();
@@ -4138,7 +3913,6 @@ mod tests {
     fn completion_stamp_rejects_an_unreadable_untracked_directory() {
         use std::os::unix::fs::PermissionsExt;
 
-        // A privileged test runner can read the directory even in mode 000.
         if unsafe { libc::geteuid() } == 0 {
             return;
         }
@@ -4218,8 +3992,6 @@ mod tests {
         let root = Path::new(&repo);
         let first_target = fixture.path().join("outside");
         let second_target = fixture.path().join("other");
-        // APFS refuses names that are not UTF-8 (EILSEQ), so macOS uses a
-        // non-ASCII UTF-8 name, which Git still quotes unless it runs with -z.
         #[cfg(target_os = "macos")]
         let raw_name: &[u8] = "link-\u{e9}".as_bytes();
         #[cfg(not(target_os = "macos"))]
@@ -4315,8 +4087,6 @@ mod tests {
         }
     }
 
-    /// Point the fixture workspace at the real temp repo so
-    /// `repository_path_for_session` (`COALESCE(s.cwd, w.path)`) resolves to it.
     fn wire_workspace_to(db: &Connection, repository_path: &str) {
         db.execute(
             "UPDATE workspaces SET path=?2 WHERE id='w'",
@@ -4325,9 +4095,6 @@ mod tests {
         .unwrap();
     }
 
-    /// Issue #327, happy path: the orchestrator edited files directly and then
-    /// delegated verification. A gate must open from the checkout's Git state —
-    /// with no implementation worker ever having run.
     #[test]
     fn orchestrator_edits_open_a_verification_gate_without_a_worker() {
         let (_fixture, repo) = repository();
@@ -4348,7 +4115,6 @@ mod tests {
             !summary.checks.is_empty(),
             "the gate plans checks over the changed paths"
         );
-        // The verifier can now find its bind target.
         assert_eq!(
             verification_target_path(&db, "s").unwrap(),
             Some(repo.clone())
@@ -4364,8 +4130,6 @@ mod tests {
         assert_eq!(stored_head, summary.repository.head);
     }
 
-    /// Nothing implemented anywhere means nothing to record — but that must be
-    /// a clean refusal, not a fabricated revision over a pristine tree.
     #[test]
     fn a_clean_checkout_records_no_orchestrator_revision() {
         let (_fixture, repo) = repository();
@@ -4379,7 +4143,6 @@ mod tests {
             .unwrap();
         assert_eq!(attempts, 0);
 
-        // A directory that is not even a repository is also Missing, not an error.
         let scratch = tempfile::tempdir().unwrap();
         wire_workspace_to(&db.lock().unwrap(), scratch.path().to_string_lossy().as_ref());
         let resolution = ensure_verification_target(&db, "s", &verification_directive(), &HashSet::new())
@@ -4387,8 +4150,6 @@ mod tests {
         assert_eq!(resolution, VerificationTargetResolution::Missing);
     }
 
-    /// Recording twice over the same tree state must not stack gates: the first
-    /// call self-records, the second finds the live gate and leaves it alone.
     #[test]
     fn self_recording_dedupes_while_the_stamp_is_unchanged() {
         let (_fixture, repo) = repository();
@@ -4408,8 +4169,6 @@ mod tests {
         assert_eq!(attempts, 1, "one revision per unchanged tree state");
     }
 
-    /// An already-open gate wins over any new recording, whatever the directive
-    /// says — self-recording exists to fill the gap, not to supersede live work.
     #[test]
     fn an_open_gate_is_left_alone_by_self_recording() {
         let (_fixture, repo) = repository();
@@ -4431,8 +4190,6 @@ mod tests {
         assert_eq!(contracts, 1, "no second contract behind the live gate");
     }
 
-    /// Issue #327's complaint about the message: it assumed an implementation
-    /// worker existed. Both remedies must now be named, each for its own case.
     #[test]
     fn missing_target_reason_names_both_remediations() {
         let reason = verification_target_unavailable_reason();

@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readSpawns } from "./agentSpawns";
 
-// Contract: testing/feat-agents-pane-auto-open.md, spawn detection.
-
 describe("readSpawns", () => {
   it("seeds a chat's first reading without reporting what was already running", () => {
     const { next, spawned } = readSpawns(undefined, "chat", ["w1", "w2"]);

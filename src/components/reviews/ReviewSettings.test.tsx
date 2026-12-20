@@ -18,7 +18,6 @@ const adapter = (id: string, label: string, extra: Partial<AdapterDescriptor> = 
   ({ id, label, available: true, authState: "signed_in", capabilities: ["messages", "reviews"], models: [], ...extra }) as unknown as AdapterDescriptor;
 const codex = adapter("codex", "Codex", { models: [{ id: "gpt-5-codex", label: "GPT-5 Codex" }] as AdapterDescriptor["models"] });
 const ADAPTERS = [adapter("claude", "Claude Code"), codex, adapter("opencode", "OpenCode")];
-// A registry ACP agent that works, and harnesses that cannot review now.
 const antigravity = adapter("antigravity-acp", "Google Antigravity");
 const NOT_REVIEWING = [
   adapter("grok", "Grok Build", { authState: "signed_out" }),
@@ -60,7 +59,6 @@ it("saves an edited prompt through the save bar and never reports a failed save 
   await submit();
   expect(host.querySelector('[role="status"]')?.textContent).toBe("Saved");
   expect([...host.querySelectorAll("button")].some(button => button.textContent === "Save")).toBe(false);
-  // Use default clears the text so the default applies again.
   await act(async () => { [...host.querySelectorAll("button")].find(button => button.textContent === "Use default")!.click(); });
   expect(host.querySelector<HTMLTextAreaElement>('[aria-label="Reviewer instructions"]')!.value).toBe("");
 });
@@ -84,7 +82,6 @@ it("saves a reviewer model on change without the unsaved prompt", async () => {
 });
 
 it("saves every field of the loaded record, not only the two the form edits", async () => {
-  // A field this form does not show (one a newer host adds) must survive a save.
   const loaded = { harnesses: {}, systemPrompt: "stored", futureSetting: "keep me" } as ReviewerSettingsWithExtra;
   vi.spyOn(bridgeApi, "reviewerSettings").mockResolvedValue({ settings: loaded, defaultSystemPrompt: "default" });
   const save = vi.spyOn(bridgeApi, "saveReviewerSettings").mockImplementation(async settings => ({ settings, defaultSystemPrompt: "default" }));
@@ -101,8 +98,6 @@ it("saves every field of the loaded record, not only the two the form edits", as
 
 type ReviewerSettingsWithExtra = Parameters<typeof bridgeApi.saveReviewerSettings>[0] & { futureSetting: string };
 
-// --- review job settings (testing/feat-review-pane.md) ------------------------
-
 type JobSettings = Awaited<ReturnType<typeof bridgeApi.getReviewJobSettings>>;
 const JOB_DEFAULTS: JobSettings = { defaultHarnesses: [], fallbackHarnesses: [], maxConcurrentReviews: 2, maxReviewWorktrees: 8, postMode: "draft", secondOpinion: false };
 
@@ -115,7 +110,6 @@ function mockJobSettings(initial: JobSettings = JOB_DEFAULTS) {
 
 const pick = async (label: string, text: string) => {
   await act(async () => host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
-  // An earlier select's list can still be mounted: take the newest match.
   const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].filter(node => node.textContent === text).at(-1)!;
   await act(async () => { option.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })); option.click(); });
 };
@@ -235,12 +229,9 @@ it("sends reviews to the chat that wrote the pull request only when turned on, a
   expect(host.textContent).toContain("what you posted (with your edits)");
 });
 
-// --- any live harness can review (testing/feat-review-any-harness.md) --------
-
 const rowLabels = () => [...host.querySelectorAll<HTMLButtonElement>('[aria-label$=" reviewer model"]')].map(node => node.getAttribute("aria-label")!.replace(" reviewer model", ""));
 const optionsOf = async (label: string) => {
   await act(async () => host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
-  // An earlier select's list can still be mounted: read the newest one.
   const list = [...document.querySelectorAll<HTMLElement>('[role="listbox"]')].at(-1)!;
   const options = [...list.querySelectorAll<HTMLElement>('[role="option"]')].map(node => node.textContent);
   await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });

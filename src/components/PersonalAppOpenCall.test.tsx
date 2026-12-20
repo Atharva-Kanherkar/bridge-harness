@@ -10,7 +10,6 @@ import { FrameActionsContext } from "../mcp-apps/frameActions";
 
 type ToolCall = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
 const frame: { onToolCall?: ToolCall; input?: unknown } = {};
-/** A call from the view, made the way the frame makes it: inside React's act. */
 function callView(tool: string, args: Record<string, unknown>): Promise<unknown> {
   let call!: Promise<unknown>;
   act(() => { call = frame.onToolCall!(tool, args); });
@@ -21,7 +20,6 @@ vi.mock("../mcp-apps/McpAppFrame", async () => {
   const { useRetainedView } = await import("../mcp-apps/retention");
   return {
     McpAppFrame: ({ onToolCall, input }: { onToolCall: ToolCall; input: unknown }) => { frame.onToolCall = onToolCall; frame.input = input; return <div data-testid="view" />; },
-    // The real retention store, with the viewport under the test's control.
     useRetainedFrame: () => [{ current: null }, ...useRetainedView(view.near)],
   };
 });
@@ -114,7 +112,6 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 const offered = (token: string, argumentsJson: string): Answer => ({ kind: "approvalRequired", token, harness: "claude", server: "claude.ai Slack", tool: "slack_send_message", argumentsJson });
-/** Every settlement of a view call, in order. */
 function track(call: Promise<unknown>, log: string[], name: string) {
   void call.then(() => { log.push(`${name} resolved`); }, (error: Error) => { log.push(`${name} rejected: ${error.message}`); });
 }
@@ -340,7 +337,6 @@ describe("an open that cannot be read", () => {
     await settle();
     expect(asked, "the pane reopened it without asking").toEqual([false]);
     expect(document.body.querySelector('[role="alert"]')).toBeNull();
-    // The fresh open fails too: now the person decides.
     act(() => root.render(<div />));
     show();
     await settle();

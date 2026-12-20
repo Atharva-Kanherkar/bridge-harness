@@ -393,12 +393,10 @@ CREATE TABLE journal_text_tail (
   item_id TEXT NOT NULL,
   seq INTEGER NOT NULL,
   text TEXT NOT NULL,
-  -- What is saved through this row, so the next save reads this row alone.
   saved_chars INTEGER NOT NULL,
   folded_chars INTEGER NOT NULL,
   saved_hash TEXT NOT NULL,
   skeleton TEXT NOT NULL,
-  -- The item's turn, so a finished turn finds its own tails without visiting other turns'.
   turn_item_id TEXT,
   PRIMARY KEY(session_id, epoch, item_id, seq)
 ) WITHOUT ROWID;

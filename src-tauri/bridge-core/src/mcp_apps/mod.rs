@@ -1,15 +1,3 @@
-//! `bridge`: Bridge's own MCP server for chats.
-//!
-//! Chat agents get Bridge's tools here: HTML visual replies
-//! ([`crate::html_render`]), served in this process, and the notes, memory,
-//! outgoing, settings, history and personal-app tools, forwarded to the core.
-//! This module holds the stdio JSON-RPC loop and the rules for which sessions
-//! get the server.
-//!
-//! The server runs as a helper mode of the bundled `bridged` binary, the
-//! same way the keychain helper does, so a release build reaches it without
-//! shipping another executable.
-
 pub mod notes_tools;
 pub mod org_server;
 pub mod server;
@@ -23,15 +11,10 @@ use crate::briefing_policy::BriefingRuntimePolicy;
 use crate::delegation::WriteMode;
 use crate::worker_sandbox::ReadOnlySandbox;
 
-/// The `bridged` flag that turns it into this stdio server.
 pub const HELPER_FLAG: &str = "--bridge-mcp-visualize";
-/// The `bridged` flag for the `bridge-org` server (#1438), launched beside it.
 pub const ORG_HELPER_FLAG: &str = "--bridge-mcp-org";
-/// Overrides where the helper binary is found (tests, unusual installs).
 pub const BIN_ENV: &str = "BRIDGE_VISUALIZE_MCP_BIN";
 
-/// Serialise with object keys sorted, whatever map type serde_json was built
-/// with, so equal data always hashes and compares equal.
 pub fn canonical_json(value: &Value) -> String {
     match value {
         Value::Object(map) => {
@@ -61,11 +44,6 @@ pub fn canonical_json(value: &Value) -> String {
     }
 }
 
-/// Only an interactive chat gets the server. Workers report to an orchestrator,
-/// not a reader; read-only workers and briefings run under strict scopes that
-/// a new tool must not widen. A configured top-level chat states its write
-/// authority explicitly, so `interactive` carries purpose and `write_mode`
-/// carries authority; a launch without a write mode keeps its old meaning.
 pub fn attaches_to(
     interactive: bool,
     write_mode: Option<WriteMode>,
@@ -75,10 +53,6 @@ pub fn attaches_to(
     (interactive || write_mode.is_none()) && read_only_sandbox.is_none() && briefing.is_none()
 }
 
-/// The `bridge` server a launch gets: a top-level chat's, or a worker's when
-/// the person lets chats use Android devices. A worker that may write gets
-/// the device tools and nothing else; a read-only worker, a briefing and a
-/// background job (no session) get nothing.
 pub fn server_for(
     session_id: Option<&str>,
     interactive: bool,
@@ -93,8 +67,6 @@ pub fn server_for(
     crate::device_tools::worker_may_use(worker).then(|| ServerLaunch::for_session(Some(worker))).flatten()
 }
 
-/// A worker that may write, the only kind that can be offered device tools.
-/// Read-only workers, briefings and launches without a session never are.
 fn writing_worker<'a>(
     session_id: Option<&'a str>,
     interactive: bool,
@@ -106,10 +78,6 @@ fn writing_worker<'a>(
     session_id.filter(|_| !interactive && writes && read_only_sandbox.is_none() && briefing.is_none())
 }
 
-/// The `bridged` binary that serves the tool: an explicit override, this
-/// process when it is `bridged` (daemon host), or the `bridged` bundled next
-/// to it (embedded host). `None` leaves the tool off rather than failing the
-/// session.
 pub fn helper_binary() -> Option<PathBuf> {
     if let Some(explicit) = std::env::var_os(BIN_ENV) {
         let path = PathBuf::from(explicit);
@@ -123,15 +91,11 @@ pub fn helper_binary() -> Option<PathBuf> {
     sibling.is_file().then_some(sibling)
 }
 
-/// How a harness launches the server, or `None` when it cannot be found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerLaunch {
     pub command: PathBuf,
     pub args: Vec<String>,
-    /// Extra environment for the server process: a chat's notes URL and token.
     pub env: Vec<(String, String)>,
-    /// Whether the chat also gets `bridge-org` (#1438), the same binary with
-    /// [`ORG_HELPER_FLAG`] and the same chat route.
     pub org: bool,
 }
 
@@ -145,25 +109,19 @@ impl ServerLaunch {
         })
     }
 
-    /// The server for one chat. With a session it also carries that chat's
-    /// notes URL and token, which turn on the notes tools.
     pub fn for_session(session_id: Option<&str>) -> Option<Self> {
         let mut launch = Self::resolve()?;
         if let Some(session_id) = session_id.filter(|id| !id.is_empty()) {
             launch.env = crate::notes::tool::launch_env(session_id);
-            // Only a top-level chat with a live loopback route can reach the
-            // core, and only a person in an organization has anything to ask.
             launch.org = !launch.env.is_empty() && crate::org_tools::attaches_for_session(session_id);
         }
         Some(launch)
     }
 
-    /// The `bridge-org` server beside this one, when the chat gets it.
     fn org_server(&self) -> Option<Self> {
         self.org.then(|| Self { command: self.command.clone(), args: vec![ORG_HELPER_FLAG.to_owned()], env: self.env.clone(), org: false })
     }
 
-    /// Every server this launch attaches, by name: `bridge`, then `bridge-org`.
     fn named(&self) -> Vec<(&'static str, Self)> {
         let mut servers = vec![(tool::SERVER_NAME, Self { org: false, ..self.clone() })];
         if let Some(org) = self.org_server() {
@@ -172,12 +130,10 @@ impl ServerLaunch {
         servers
     }
 
-    /// Claude Agent SDK `mcpServers` entries, by server name.
     pub fn claude_entries(&self) -> Vec<(String, Value)> {
         self.named().into_iter().map(|(name, launch)| (name.to_owned(), launch.claude_entry())).collect()
     }
 
-    /// ACP `session/new` entries: `bridge`, and `bridge-org` when the chat gets it.
     pub fn acp_entries(&self) -> Vec<agent_client_protocol::schema::v1::McpServer> {
         self.named().into_iter().map(|(name, launch)| launch.acp_entry_named(name)).collect()
     }
@@ -186,7 +142,6 @@ impl ServerLaunch {
         Value::Object(self.env.iter().map(|(key, value)| (key.clone(), Value::String(value.clone()))).collect())
     }
 
-    /// Claude Agent SDK `mcpServers` entry.
     pub fn claude_entry(&self) -> Value {
         let mut entry = json!({
             "type": "stdio",
@@ -199,9 +154,6 @@ impl ServerLaunch {
         entry
     }
 
-    /// Codex `-c` overrides. Values are TOML: the path is a basic string, the
-    /// args an array of them. Scoped to `mcp_servers.bridge` so the user's
-    /// own servers are untouched.
     pub fn codex_overrides(&self) -> Vec<String> {
         self.named().into_iter().flat_map(|(name, launch)| launch.codex_overrides_named(name)).collect()
     }
@@ -226,8 +178,6 @@ impl ServerLaunch {
         overrides
     }
 
-    /// ACP `session/new` entry, for agents driven over the Agent Client
-    /// Protocol (Cursor, Grok, and ACP Registry agents).
     pub fn acp_entry(&self) -> agent_client_protocol::schema::v1::McpServer {
         self.acp_entry_named(tool::SERVER_NAME)
     }
@@ -240,7 +190,6 @@ impl ServerLaunch {
         McpServer::Stdio(server)
     }
 
-    /// OpenCode `mcp` entry, merged into `OPENCODE_CONFIG_CONTENT`.
     pub fn opencode_entry(&self) -> Value {
         let mut command = vec![self.command.to_string_lossy().into_owned()];
         command.extend(self.args.iter().cloned());
@@ -252,8 +201,6 @@ impl ServerLaunch {
     }
 }
 
-/// Merge the `bridge` server into an existing `OPENCODE_CONFIG_CONTENT`
-/// value, keeping whatever the user put there.
 pub fn merge_opencode_config(existing: Option<&str>, launch: &ServerLaunch) -> String {
     let mut config = existing
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
@@ -268,14 +215,12 @@ pub fn merge_opencode_config(existing: Option<&str>, launch: &ServerLaunch) -> S
     config.to_string()
 }
 
-/// Entry point for `bridged --bridge-mcp-visualize`.
 pub fn serve_stdio() -> std::io::Result<()> {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     server::BridgeServer::with_notes(notes_tools::NotesLink::from_env()).serve(stdin.lock(), stdout.lock())
 }
 
-/// Entry point for `bridged --bridge-mcp-org`.
 pub fn serve_org_stdio() -> std::io::Result<()> {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
@@ -314,7 +259,6 @@ mod tests {
         assert_eq!(opencode["mcp"]["bridge"]["environment"]["BRIDGE_NOTES_URL"], url.as_str());
         assert_eq!(opencode["mcp"]["bridge"]["environment"]["BRIDGE_NOTES_TOKEN"], token.as_str());
 
-        // Without a session (a background job), nothing extra is passed.
         assert!(launch().claude_entry().get("env").is_none());
         assert_eq!(launch().codex_overrides().len(), 2);
         let plain: Value = serde_json::from_str(&merge_opencode_config(None, &launch())).unwrap();
@@ -346,7 +290,6 @@ mod tests {
         assert_eq!(acp.iter().map(|server| server["name"].as_str().unwrap()).collect::<Vec<_>>(), vec!["bridge", "bridge-org"]);
         assert_eq!(acp[1]["args"], json!([ORG_HELPER_FLAG]));
 
-        // Without an organization, only `bridge`, exactly as before.
         let plain = ServerLaunch { env, ..launch() };
         assert_eq!(plain.claude_entries().len(), 1);
         assert_eq!(plain.codex_overrides().len(), 3);
@@ -357,7 +300,6 @@ mod tests {
 
     #[test]
     fn a_launch_without_a_host_core_never_attaches_bridge_org() {
-        // Tests run with no installed core, as a background job's launch does.
         assert!(!crate::org_tools::attaches());
         assert!(!crate::org_tools::attaches_for_session("chat-1"));
     }
@@ -376,7 +318,6 @@ mod tests {
         assert!(attaches_to(false, None, None, None));
         assert!(!attaches_to(false, Some(WriteMode::Isolated), None, None));
         assert!(!attaches_to(false, Some(WriteMode::ReadOnly), None, None));
-        // Configured top-level chats carry explicit authority and still draw.
         assert!(attaches_to(true, Some(WriteMode::Shared), None, None));
         assert!(attaches_to(true, Some(WriteMode::Full), None, None));
     }
@@ -390,7 +331,6 @@ mod tests {
         assert_eq!(writing_worker(Some("w"), false, None, None, None), None);
         assert_eq!(writing_worker(None, false, Some(WriteMode::Full), None, None), None);
         assert_eq!(writing_worker(Some("chat"), true, Some(WriteMode::Full), None, None), None, "a chat attaches the usual way");
-        // Without a core installed, nobody is let in.
         assert!(server_for(Some("w"), false, Some(WriteMode::Full), None, None).is_none());
     }
 
@@ -423,8 +363,6 @@ mod tests {
 
     #[test]
     fn no_server_is_attached_when_the_helper_binary_cannot_be_resolved() {
-        // Every adapter attaches through `ServerLaunch::resolve`; `None` means
-        // the session starts without the tool rather than failing.
         std::env::set_var(BIN_ENV, "/nowhere/bridged");
         assert_eq!(helper_binary(), None);
         assert_eq!(ServerLaunch::resolve(), None);

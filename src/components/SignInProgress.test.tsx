@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// Sign-in progress: every provider walks the same visible stages, an account
-// adds its folder step, and the pane never sits on a bare spinner while a CLI
-// is slow to print.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -84,7 +81,6 @@ describe.each([["claude", "Claude Code"], ["codex", "Codex"]] as const)("%s acco
     expect(stage()).toBe("starting");
     expect(container.querySelector('[aria-current="step"]')?.textContent).toBe("Start agent");
 
-    // Output for another account's terminal never moves this pane on.
     act(() => emit({ sessionId: "provider-login", terminalId: `${provider}:account:other`, data: URLS[provider] } as TerminalChunk));
     expect(stage()).toBe("starting");
 

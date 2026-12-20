@@ -1,4 +1,3 @@
-// The random source first: nothing may make a key before it is installed.
 // oxlint-disable-next-line import/no-unassigned-import
 import '../src/platform/random'
 
@@ -19,11 +18,8 @@ SplashScreen.preventAutoHideAsync().catch(() => {})
 
 const persist = persistOptions(appVersion)
 
-// A pairing link opened from outside lands with the Mac list under it, so
-// Back always has somewhere to go.
 export const unstable_settings = { initialRouteName: 'index' }
 
-/** The tokens as the navigator's theme: what a header falls back to when nothing overrides it. */
 function navigationTheme(colors: Palette, scheme: 'light' | 'dark') {
   const base = scheme === 'dark' ? DarkTheme : DefaultTheme
   return {
@@ -39,13 +35,6 @@ function navigationTheme(colors: Palette, scheme: 'light' | 'dark') {
   }
 }
 
-/**
- * iOS draws its own bar: Liquid Glass from iOS 26, with its scroll edge
- * effect under the bar. Setting a header background there hides the large
- * title, and forcing colours fights the glass (dark glyphs on gray discs in
- * dark mode), so iOS gets the system's colours and older iOS the theme's.
- * The web build has no system bar and keeps the tokens.
- */
 function headerOptions(colors: Palette) {
   if (Platform.OS === 'ios') {
     return {}

@@ -1,11 +1,3 @@
-//! The transcript and the key schedule.
-//!
-//! The transcript is every field both sides agreed on, length-prefixed in a
-//! fixed order, so no two different handshakes encode to the same bytes. Its
-//! hash binds the session keys and the phone's sign-in signature to this one
-//! connection: a signature recorded on one socket is worthless on another,
-//! and a relayed session cannot be replayed as a direct one.
-
 use crate::handshake::{LinkContext, Transport};
 use crate::Bytes32;
 use hkdf::Hkdf;
@@ -43,7 +35,6 @@ pub(crate) fn transcript(fields: &TranscriptFields<'_>) -> Vec<u8> {
     ];
     let mut out = Vec::with_capacity(parts.iter().map(|part| part.len() + 4).sum());
     for part in parts {
-        // Every part is a short constant or a 32-byte value.
         out.extend_from_slice(&(part.len() as u32).to_be_bytes());
         out.extend_from_slice(part);
     }
@@ -57,10 +48,6 @@ pub(crate) struct SessionKeys {
     pub transcript_hash: Bytes32,
 }
 
-/// HKDF-SHA256 over both Diffie-Hellman results. `es` (phone ephemeral with
-/// Mac static) authenticates the Mac: only the holder of the pinned key can
-/// compute it. `ee` (both ephemeral) gives forward secrecy: a Mac key stolen
-/// later cannot open traffic recorded today.
 pub(crate) fn derive(
     es: &Bytes32,
     ee: &Bytes32,
@@ -83,7 +70,6 @@ pub(crate) fn derive(
     info.extend_from_slice(&transcript_hash);
 
     let mut okm = Zeroizing::new([0u8; 96]);
-    // 96 bytes is far below HKDF-SHA256's 8160-byte limit, so expand cannot fail.
     let expanded = Hkdf::<Sha256>::new(Some(&salt), ikm.as_slice()).expand(&info, okm.as_mut_slice());
     debug_assert!(expanded.is_ok());
 

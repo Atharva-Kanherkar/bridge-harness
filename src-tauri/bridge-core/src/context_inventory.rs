@@ -1,10 +1,3 @@
-//! Fail-closed observations of context owned by provider adapters.
-//!
-//! These values describe bytes and catalogs assembled outside
-//! [`crate::prompt_compiler::PromptCompiler`]. In particular, compiler tool
-//! schemas are Bridge-authored prompt bytes and are never evidence of the tools
-//! a provider actually presented to a model.
-
 use crate::{secret_interception, BridgeError};
 use serde::Serialize;
 use std::{collections::HashSet, sync::Mutex};
@@ -289,8 +282,6 @@ impl AdapterContextInventory {
 
 pub const CONTEXT_INVENTORY_ADAPTERS: [&str; 6] = ["claude", "codex", "cursor", "grok", "opencode", "pi"];
 
-/// Static fail-closed contract used by registry conformance and by callers that
-/// need the lifecycle shape before a provider process exists.
 pub fn adapter_context_inventory_contract(
     adapter_id: &str,
     lifecycle_phase: ContextLifecyclePhase,

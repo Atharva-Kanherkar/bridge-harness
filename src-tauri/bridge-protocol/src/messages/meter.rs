@@ -1,14 +1,6 @@
-//! Menu-bar meter: provider registry plus the pace detail CodexBar shows per
-//! quota window. Mirrors `bridge_core::meter`.
-//!
-//! Meter math is ported from steipete/CodexBar (MIT): `UsagePace.weekly`
-//! (`Sources/CodexBarCore/UsagePace.swift`) and the adaptive table
-//! (`Sources/CodexBar/AdaptiveRefreshPolicy.swift`, `docs/refresh-loop.md`).
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// One provider in the meter registry. Mirrors `bridge_core::meter::MeterProviderEntry`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MeterProviderEntry {
@@ -19,7 +11,6 @@ pub struct MeterProviderEntry {
     pub planned_source: Option<String>,
 }
 
-/// Static registry payload for `meter/get_meter_snapshot`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MeterRegistry {

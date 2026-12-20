@@ -1,14 +1,6 @@
-/**
- * Drafted messages in mock mode: one demo draft in the demo chat, and the
- * same revision rules the core enforces, so the card behaves as it will
- * against a real backend. The core owns the real style rules; this mock
- * only knows em dashes, which is enough to exercise Fix.
- */
-
 import type { CopyOutgoingResult, DiscardOutgoingResult, ListOutgoingResult, OutgoingLintFinding, OutgoingMessage, ReadOutgoingAttachmentResult, SendOutgoingResult, UpdateOutgoingResult } from "./protocol/generated/protocol";
 import { errorMessage } from "./errors";
 
-/** A small greyscale error-rate chart, standing in for a screenshot. */
 export const MOCK_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAKAAAABgCAAAAAC/TCZFAAABwklEQVR42u3Y23GEMAwFUBV2+y9ENaSAhGQX1mCD9QJlRvrarztHss2sTV/JiwpYwAIWsIAFLGABC1jAAhawgI8DsVRiIF6VFQjohTcBeam0wJdvISYF8lopgUgP5NxApAdybiDSA7mAtuICFrCABSxgAQtYwAL+E6D+gWceCAPQ8MAjAEINtDzwSIBQArE98GB3K7Oh2Sik1rcjOoyV2bbIdLy9riB8lhdQKqTO7bqBaTf3ECjMos7ldSNajt8JEFIg0EuB8QPRbb17EK+BfF2OQJZsauoP0Es4iMb8+aPJAeoemMfR00IJEI7AlngOnPRpRojJzuEERAzwVEiTR0Q1wunocyBz1AjhkCwCCkcIj95J4pMC+XagSAhZ77gfyB7RJExB0ACH0UKgYIRC3yg6DAg5EB7AaaHYN4iOAuI5IKJ8fSFxxAjxKBAD0vrHDkpfN5pc+sS+WFdOQET5eiMkhz4/SCZed4Rk79NGuhghyNynp6+zOmTt09d3XB0yxjj7DqvDWiCCfO0I1cC/9x/rkb0ULunEemGIr9k+rAdylG8Twgb8CeKg+t3h7/aJ81WzfTICm+2TErgQ37+SArf6BsYsowlIg1IcAAAAAElFTkSuQmCC";
 
 const EM_DASH = "—";
@@ -42,7 +34,6 @@ function demo(): OutgoingMessage {
 let items: OutgoingMessage[] = [demo()];
 const approvals = new Map<string, { token: string; revision: number }>();
 
-/** Back to the single demo draft. Tests call this between cases. */
 export function resetMockOutgoing(seed: OutgoingMessage[] = [demo()]) {
   items = seed.map(item => structuredClone(item));
   approvals.clear();
@@ -122,7 +113,6 @@ export function onMockOutgoingChanged(handler: (payload: { sessionId: string; id
   return () => listeners.delete(handler);
 }
 
-/** The mock never touches a provider; it exercises the real two-call UI. */
 export async function mockSendOutgoing(id: string, revision: number, approved?: boolean, approvalToken?: string): Promise<SendOutgoingResult> {
   if (approved === false) {
     if (approvals.get(id)?.token === approvalToken) approvals.delete(id);

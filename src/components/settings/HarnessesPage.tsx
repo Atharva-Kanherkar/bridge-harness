@@ -1,17 +1,3 @@
-// Harnesses: a list of runtimes, and one detail page each.
-//
-// The old page was a 3800px scroll that mixed two different questions: whether a
-// runtime is installed at all (`ManagedAgentsPanel`) and how it behaves once it
-// runs (the harness config form). They are now the list and the detail of the
-// same object, so the first question is answered by a row and the second by
-// opening it.
-//
-// Saving follows the screen's one rule. Enabled, Default model, Default effort,
-// and the visible-model switches persist on change, and each writes the *stored*
-// record with exactly one field replaced, so a half-typed system prompt is never
-// dragged along by a switch. The system prompt, the executable path, and the
-// advanced JSON are text, so they dirty the page and go through the save bar.
-
 import { useMemo, type ReactNode } from "react";
 import type { AdapterDescriptor, HarnessConfig, OpenCodeCatalog, ReasoningEffort } from "../../types";
 import { advertisedEfforts } from "../../modelProfiles";
@@ -31,7 +17,6 @@ import {
 
 const EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh"];
 
-/** Unsaved text for one harness. Absent keys are clean. */
 export type HarnessDraft = {
   systemPrompt?: string;
   advancedText?: string;
@@ -62,7 +47,6 @@ export function HarnessesPage(props: Shared & {
   detailId: string | null;
   onOpenDetail: (id: string) => void;
   onCloseDetail: () => void;
-  /** Settings for every coding agent at once, drawn on the list under the agents. */
   extra?: ReactNode;
 }) {
   const { harnesses, managed, adapters, detailId, onOpenDetail, onCloseDetail, onAuthenticationChanged, extra } = props;
@@ -127,7 +111,6 @@ function HarnessDetail({
     [modelOptions, harness.id],
   );
 
-  /** Write the stored record with exactly one field replaced. */
   const persist = async (patch: Partial<HarnessConfig>, key: string) => {
     try { await onSaveHarness({ ...harness, ...patch }); flash(key); }
     catch (error) { onError(friendlyError(error, `Couldn't save the ${harness.label} setting.`)); }
@@ -224,7 +207,6 @@ function HarnessDetail({
       accounts={accountsOf(harness)}
       disabled={busy}
       onChange={async accounts => {
-        // Written onto the stored record, never the half-edited JSON draft.
         const { accounts: _previous, ...rest } = (harness.advanced ?? {}) as Record<string, unknown>;
         try { await onSaveHarness({ ...harness, advanced: accounts.length ? { ...rest, accounts } : rest }); }
         catch (error) { onError(friendlyError(error, `Couldn't save the ${harness.label} accounts.`)); throw error; }
@@ -256,7 +238,6 @@ function HarnessDetail({
       onCatalog={onCatalog}
       onError={onError}
       onChange={value => {
-        // A model that just went invisible cannot stay the default.
         const stillVisible = !harness.defaultModel
           || !value.visibleModels?.length
           || value.visibleModels.includes(harness.defaultModel);

@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "SkillProvider": {
-      "description": "Whose skill root a skill is installed into. Mirrors `bridge_core::skill_marketplace::SkillProvider`.",
       "enum": [
         "codex",
         "claude",
@@ -18,7 +17,6 @@
       "$ref": "#/definitions/SkillProvider"
     },
     "query": {
-      "description": "Free text describing the capability the operator is looking for.",
       "type": "string"
     }
   },

@@ -9,8 +9,6 @@ let host: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  // Node's global Storage can shadow jsdom's in Vitest 2. These interactions
-  // exercise persisted theme changes, so give each test browser-like storage.
   const values = new Map<string, string>();
   vi.stubGlobal("localStorage", {
     getItem: (name: string) => values.get(name) ?? null,
@@ -42,7 +40,6 @@ it("navigates reasoning radios and keeps disabled choices inert", () => {
   const props = { levels: [{ value: "low", label: "Low" }, { value: "medium", label: "Med" }, { value: "high", label: "High" }], value: "low", onChange };
   act(() => root.render(<EffortControl {...props} />));
   const radios = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-  // Arrows wrap, and focus follows the pick.
   radios[0].focus(); key(radios[0], "ArrowLeft");
   expect(onChange).toHaveBeenLastCalledWith("high"); expect(document.activeElement).toBe(radios[2]);
   act(() => root.render(<EffortControl {...props} value="high" />));

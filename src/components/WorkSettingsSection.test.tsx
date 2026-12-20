@@ -4,8 +4,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkBriefingOptions, WorkSettings, WorkSettingsSnapshot } from "../protocol/generated/protocol";
 
-// The api is mocked wholesale: this file tests the form's behaviour, and the
-// validation the form pre-empts is tested where it is enforced, in Rust.
 const readWorkSettings = vi.fn<() => Promise<WorkSettingsSnapshot>>();
 const workBriefingOptions = vi.fn<() => Promise<WorkBriefingOptions>>();
 const writeWorkSettings = vi.fn<(settings: WorkSettings) => Promise<WorkSettingsSnapshot>>();
@@ -88,14 +86,11 @@ afterEach(() => {
 });
 
 const text = () => host.textContent ?? "";
-/** The switch belonging to a row, found by the row's own label. */
 const switchFor = (label: string) =>
   host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${label}"]`);
 const click = (element: HTMLElement | null | undefined) => act(async () => element?.click());
 
 describe("Work briefing", () => {
-  // Every control on this page persists on change, so the page carries no save
-  // bar and no native input at all.
   it("uses switches and listboxes, never a native checkbox or select", async () => {
     await render();
     expect(host.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
@@ -107,14 +102,12 @@ describe("Work briefing", () => {
     await render();
     expect(text()).toContain("What it reads");
     expect(switchFor("Everything connected")?.getAttribute("aria-checked")).toBe("true");
-    // The individual list is folded away while everything is selected.
     expect(text()).not.toContain("claude.ai Slack");
   });
 
   it("narrowing starts from every signed-in tool and persists the picked ids", async () => {
     await render();
     await click(switchFor("Everything connected"));
-    // All three appear; the signed-in two start on, Gmail cannot be picked.
     expect(text()).toContain("claude.ai Slack");
     expect(switchFor("claude.ai Gmail")?.disabled).toBe(true);
     expect(text()).toContain("Needs sign-in in Claude Code");
@@ -132,7 +125,6 @@ describe("Work briefing", () => {
     const before = writeWorkSettings.mock.calls.length;
     await click(switchFor("claude.ai GitHub"));
     expect(text()).toContain("Pick at least one tool");
-    // The empty narrowing is held locally rather than sent and bounced.
     expect(writeWorkSettings.mock.calls).toHaveLength(before);
   });
 
@@ -142,7 +134,6 @@ describe("Work briefing", () => {
       settings: settings({ enabledConnectorInstances: ["claude.ai Slack"] }),
     });
     await render();
-    // A stored narrowing renders as narrowed with the stored id on.
     expect(switchFor("Everything connected")?.getAttribute("aria-checked")).toBe("false");
     expect(switchFor("claude.ai Slack")?.getAttribute("aria-checked")).toBe("true");
     expect(switchFor("claude.ai GitHub")?.getAttribute("aria-checked")).toBe("false");
@@ -157,7 +148,6 @@ describe("Work briefing", () => {
     expect(text()).not.toContain("What it reads");
     expect(text()).toContain("Codex");
     expect(text()).toContain("no per-tool authority");
-    // Off is still a reachable, stored choice, so the switch is still there.
     expect(switchFor("Integration briefing")?.getAttribute("aria-checked")).toBe("false");
   });
 

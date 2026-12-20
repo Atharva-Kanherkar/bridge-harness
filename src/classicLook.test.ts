@@ -37,8 +37,6 @@ describe("pinsClassicLook", () => {
   });
 
   it("lists exactly the views App's main chain renders ahead of Mission Control", () => {
-    // classicLook mirrors a ternary chain in App.tsx; read the chain so the
-    // two cannot drift apart.
     const app = readFileSync(join(__dirname, "App.tsx"), "utf8");
     const chain = app.slice(app.indexOf("<main className="), app.indexOf('view === "mission-control" || paradigm === "grid" ?'));
     const ahead = new Set([...chain.matchAll(/view === "([a-z-]+)"(?: && personalAppId)? \? </g)].map(match => match[1]));

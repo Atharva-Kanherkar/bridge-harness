@@ -1,13 +1,3 @@
-//! Supervised persistent-warm bridge to the local Apple Silicon Metal speech runtime.
-//!
-//! Detection is metadata-only. Models are downloaded explicitly with SHA-256
-//! verification and stored per model under `<data_dir>/voice/local/models/<id>/`
-//! sharing one checksum-pinned `libtranscribe.dylib` Metal runtime.
-//!
-//! Once a model is loaded in `bridge-voice-helper`, the helper process stays
-//! warm across takes until an idle timeout or provider switch so subsequent
-//! dictations start in < 1 ms without holding RAM forever.
-
 use super::{
     catalog,
     local::{EngineFailure, LocalVoiceService, VoiceProvider, VoiceStream},
@@ -436,7 +426,6 @@ fn spawn_warm_helper(
         _launch: launch,
     };
 
-    // Wait for RESPONSE_READY while observing cancellation.
     let deadline = Instant::now() + READY_TIMEOUT;
     loop {
         if cancelled.load(Ordering::Acquire) {
@@ -519,7 +508,6 @@ impl VoiceProvider for MetalHelperProvider {
     }
 
     fn start(&self, cancelled: Arc<AtomicBool>) -> Result<Box<dyn VoiceStream>, EngineFailure> {
-        // Reuse an already-warm helper (or await an in-flight pre-warm); otherwise spawn fresh.
         let mut helper = match self.warm.take_or_wait(&cancelled) {
             Some(mut existing) => {
                 if matches!(existing.child.try_wait(), Ok(None)) {
@@ -631,8 +619,6 @@ impl Drop for MetalHelperStream {
         let Some(mut helper) = self.helper.take() else {
             return;
         };
-        // Only try a fast reset if the stream is healthy and was not interrupted
-        // mid-inference; otherwise kill and reap immediately.
         if self.healthy
             && !self.cancelled.load(Ordering::Acquire)
             && write_frame(&mut helper.stdin, COMMAND_CANCEL, &[]).is_ok()
@@ -786,8 +772,6 @@ fn model_gguf_path(data_dir: &Path, spec: &catalog::LocalModelSpec) -> PathBuf {
     model_dir(data_dir, spec.id).join(spec.file_name)
 }
 
-/// Remove the pre-Metal sherpa-onnx layout (`voice/local/installs` and
-/// `voice/local/active.json`) so upgrades do not strand ~662 MiB on disk.
 pub fn cleanup_legacy_installs(data_dir: &Path) {
     let root = voice_local_root(data_dir);
     let legacy_installs = root.join("installs");
@@ -1553,7 +1537,6 @@ while True:
         let manager = InstallManager::new(dir.path().to_path_buf());
         let service = LocalVoiceService::new(Some(Arc::new(StubProvider("sense-voice-small"))));
 
-        // Active config says default model, but the live provider slot holds sense-voice-small.
         drop(manager.remove(
             Some("sense-voice-small"),
             catalog::DEFAULT_LOCAL_MODEL_ID,
@@ -1575,7 +1558,6 @@ while True:
         let payload = b"hello verified voice asset".to_vec();
         let good_sha = format!("{:x}", Sha256::digest(&payload));
 
-        // 1. Happy path
         let url_ok = serve_once(payload.clone())?;
         let dest_ok = dir.path().join("ok.bin");
         let mut last_progress = 0u64;
@@ -1590,7 +1572,6 @@ while True:
         assert_eq!(last_progress, payload.len() as u64);
         assert!(dest_ok.is_file());
 
-        // 2. Wrong digest (exact size)
         let url_bad_sha = serve_once(payload.clone())?;
         let dest_bad_sha = dir.path().join("bad-sha.bin");
         let err_sha = download_verified(
@@ -1604,14 +1585,12 @@ while True:
         assert!(err_sha.is_err());
         assert!(!dest_bad_sha.exists());
 
-        // 3. Oversized payload
         let url_big = serve_once(vec![b'x'; 64])?;
         let dest_big = dir.path().join("big.bin");
         let err_big = download_verified(&client, &url_big, &dest_big, 16, &good_sha, |_| {});
         assert!(err_big.is_err());
         assert!(!dest_big.exists());
 
-        // 4. Truncated payload
         let url_short = serve_once(b"short".to_vec())?;
         let dest_short = dir.path().join("short.bin");
         let err_short = download_verified(&client, &url_short, &dest_short, 32, &good_sha, |_| {});
@@ -1679,7 +1658,6 @@ while True:
         #[cfg(unix)]
         {
             let pid: i32 = fs::read_to_string(&pid_file)?.trim().parse()?;
-            // Process must be dead and reaped (ESRCH).
             let alive = std::process::Command::new("kill")
                 .args(["-0", &pid.to_string()])
                 .status()?
@@ -1859,7 +1837,6 @@ while True:
             released: Arc::clone(&released),
         })));
 
-        // Calling start_setup on an already-installed non-active model must keep active model A.
         let voice_ref = &voice;
         let result = voice.local_install.start_setup(
             "sense-voice-small",
@@ -1875,7 +1852,6 @@ while True:
             );
             assert!(!released.load(Ordering::Acquire));
 
-            // Switching to cloud releases any resident warm helper.
             voice.config.update(wire::VoiceConfigSetParams {
                 provider: Some(wire::VoiceProviderId::Cloud),
                 local_model_id: None,
@@ -1937,7 +1913,6 @@ while True:
             dir.path().join("model.gguf"),
         );
         provider.prewarm();
-        // Second call while warming or warm must be a no-op.
         provider.prewarm();
 
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -2062,7 +2037,6 @@ transcribe_status transcribe_stream_get_text(const struct transcribe_session *s,
         let mut stream = provider
             .start(Arc::new(AtomicBool::new(false)))
             .map_err(|e| format!("{e:?}"))?;
-        // 500 ms (8000 samples) triggers partial #1 which takes 250 ms (> 220 ms) -> stride doubles to 1000 ms.
         assert_eq!(
             stream
                 .append(&vec![0i16; 8000])
@@ -2070,14 +2044,12 @@ transcribe_status transcribe_stream_get_text(const struct transcribe_session *s,
                 .as_deref(),
             Some("partial-1")
         );
-        // Next 500 ms (8000 samples) must NOT decode yet because stride backed off to 1000 ms.
         assert_eq!(
             stream
                 .append(&vec![0i16; 8000])
                 .map_err(|e| format!("{e:?}"))?,
             None
         );
-        // Another 500 ms reaches 1000 ms stride -> partial #2 MUST emit (not disabled!).
         assert_eq!(
             stream
                 .append(&vec![0i16; 8000])

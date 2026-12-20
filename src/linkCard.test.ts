@@ -113,7 +113,6 @@ describe("refreshLinkCard", () => {
     fail(new Error("offline"));
     await Promise.all([older, newer]);
     expect(put).toHaveBeenCalledTimes(2);
-    // The failed older card did not evict the newer one, so it is not sent again.
     await refreshLinkCard(artifact({ title: "New" }));
     expect(put).toHaveBeenCalledTimes(2);
   });

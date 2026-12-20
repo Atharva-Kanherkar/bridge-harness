@@ -1,7 +1,3 @@
-/**
- * A9: block storage on a synced page. Checks from `testing/feat-artifacts.md`
- * (A9 part 1 test plan, `page-storage.test.ts`).
- */
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -195,7 +191,6 @@ describe("storage bounds", () => {
     const over = await put(w, w.viewer, { block_id: "d", scope: "personal", key: "a", value: big });
     expect(over.status).toBe(413);
     expect(over.body).toEqual({ error: "quota_exceeded", resource: "personal_bytes", limit: STORAGE_LIMITS.personalBytes, used: 2 * (200 * 1024 + 1) });
-    // Shrinking always works, and another reader still has room.
     expect((await put(w, w.viewer, { block_id: "b", scope: "personal", key: "a", value: "small" })).status).toBe(200);
     expect((await put(w, w.editor, { block_id: "d", scope: "personal", key: "a", value: big })).status).toBe(200);
   });

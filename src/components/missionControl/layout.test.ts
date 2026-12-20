@@ -5,8 +5,6 @@ import {
   QUEUE_RAIL_WIDTH, QUEUE_STRIP_HEIGHT, TILE_GAP, TILE_MIN_HEIGHT, TILE_MIN_WIDTH,
 } from "./layout";
 
-// the board Mission Control gets at each window size: sidebar (248px) and the
-// title bar plus toolbar (about 110px) come off, then the board's own padding.
 const WINDOWS = [[720, 800], [1024, 700], [1380, 860], [2560, 1440]] as const;
 const ZOOMS = [0.67, 1, 1.5] as const;
 const board = (width: number, height: number, zoom: number) => ({ width: Math.max(0, width / zoom - 248 - 16), height: Math.max(0, height / zoom - 110 - 16) });
@@ -28,10 +26,8 @@ describe("fitGrid", () => {
         const tileHeight = (height - (fit.rows - 1) * TILE_GAP) / fit.rows;
         expect(tileWidth).toBeGreaterThan(0);
         expect(tileHeight).toBeGreaterThan(0);
-        // tiles only drop below the minimum when not even one would fit.
         if (maxCols * TILE_MIN_WIDTH <= width) expect(tileWidth).toBeGreaterThanOrEqual(TILE_MIN_WIDTH);
         if (maxRows * TILE_MIN_HEIGHT <= height) expect(tileHeight).toBeGreaterThanOrEqual(TILE_MIN_HEIGHT);
-        // a full row or column never wastes a whole empty track.
         expect(fit.cols * (fit.rows - 1)).toBeLessThan(fit.shown);
       }
     });

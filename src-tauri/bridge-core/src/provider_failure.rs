@@ -1,23 +1,3 @@
-//! What kind of failure ended a provider turn, from the provider's own codes.
-//!
-//! Every provider already says what went wrong in a machine-readable way:
-//! Codex sends `codexErrorInfo` (`cyberPolicy`, `usageLimitExceeded`, ...),
-//! Claude puts an `error` code and a refusal's `stop_details` on the message it
-//! synthesizes for an API failure, and OpenCode names its errors
-//! (`ContentFilterError`, `ContextOverflowError`, ...). Bridge used to keep
-//! only the prose and let the client guess from it with a regex that knew five
-//! kinds, so a provider's safety block, a spent session and a model at
-//! capacity all drew as "Something went wrong".
-//!
-//! This module reads the typed code first and the wording second, and the
-//! result rides on every `error` event as `data.failure`. It only describes;
-//! it never decides to retry, reroute or wait. A safety block in particular is
-//! the provider's decision, and Bridge never routes around it.
-//!
-//! The Codex and Claude readers belong to their adapters
-//! (`codex_adapter::failure`, `claude_adapter::failure`), which also resolve
-//! a turn's outcome from them; [`classify`] delegates to those readers.
-
 use bridge_protocol::messages::{
     ProviderFailure, ProviderFailureCategory as Category, ProviderFailureSource as Source,
 };
@@ -27,8 +7,6 @@ use std::sync::OnceLock;
 
 use crate::agent::NormalizedEvent;
 
-/// Stamp `data.failure` on every `error` event. An event that already carries
-/// one keeps it: whoever built it knew more than the wording does.
 pub fn stamp(adapter: &str, events: &mut [NormalizedEvent]) {
     for event in events.iter_mut().filter(|event| event.kind == "error") {
         if event.data.get("failure").is_some() {
@@ -44,7 +22,6 @@ pub fn stamp(adapter: &str, events: &mut [NormalizedEvent]) {
     }
 }
 
-/// Classify one error event from its adapter, text and provider data.
 pub fn classify(adapter: &str, text: Option<&str>, data: &Value) -> ProviderFailure {
     let text = text.unwrap_or_default();
     let typed = match adapter {
@@ -58,13 +35,10 @@ pub fn classify(adapter: &str, text: Option<&str>, data: &Value) -> ProviderFail
     failure
 }
 
-/// Whether [`classify`] reads this adapter's typed codes before its wording.
-/// Kept beside `classify`, whose match must name exactly these ids.
 pub fn reads_typed_codes(adapter: &str) -> bool {
     matches!(adapter, "codex" | "claude" | "opencode")
 }
 
-/// Classify from the provider's wording alone.
 pub fn classify_text(text: &str) -> ProviderFailure {
     let haystack = fold(text);
     let (category, reason, vendor) = text_reading(&haystack);
@@ -87,7 +61,6 @@ pub(crate) fn failure(category: Category, source: Source) -> ProviderFailure {
     }
 }
 
-/// Whether the same message, sent again unchanged, could succeed.
 fn default_retryable(category: Category) -> bool {
     matches!(
         category,
@@ -100,9 +73,6 @@ fn default_retryable(category: Category) -> bool {
     )
 }
 
-/// The provider's own link, only for a safety block, only on a vendor host.
-/// The text is the provider's, but it can relay anything upstream sent; a link
-/// the client renders as "Learn more" must not point somewhere arbitrary.
 fn finish(failure: &mut ProviderFailure, text: &str) {
     if failure.category != Category::SafetyBlock {
         failure.learn_more_url = None;
@@ -137,7 +107,6 @@ fn first_vendor_url(text: &str) -> Option<String> {
     pattern.find_iter(text).find_map(|found| vendor_url(found.as_str()))
 }
 
-/// Lowercase with curly apostrophes folded, so one pattern covers "You’ve".
 pub(crate) fn fold(text: &str) -> String {
     text.to_lowercase().replace('\u{2019}', "'")
 }
@@ -275,16 +244,12 @@ const CONNECTION_PHRASES: &[&str] = &[
     "no response from api",
 ];
 
-/// Whether the wording says the account is spent, as opposed to throttled.
 pub(crate) fn says_spent(haystack: &str) -> bool {
     hit_your_limit(haystack)
         || any(haystack, SPENT_PHRASES)
         || haystack.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| word == "quota")
 }
 
-/// The reading from wording: category, reason, vendor. Ordered so the most
-/// specific statement wins: a safety block that also says "try again" is
-/// still a safety block.
 pub(crate) fn text_reading(haystack: &str) -> (Category, Option<&'static str>, Option<&'static str>) {
     if haystack.contains("flagged for possible cybersecurity risk") {
         return (Category::SafetyBlock, Some("cyber"), Some("openai"));
@@ -343,14 +308,6 @@ pub(crate) fn text_reading(haystack: &str) -> (Category, Option<&'static str>, O
     (Category::Unknown, None, None)
 }
 
-// --- Codex and Claude ---------------------------------------------------------
-//
-// Each adapter owns the reading of its own typed codes:
-// `codex_adapter::failure::read` and `claude_adapter::failure::read`.
-
-// --- OpenCode ---------------------------------------------------------------
-
-/// `session.error` properties: `{error: {name, data: {message, statusCode}}}`.
 fn opencode(text: &str, data: &Value) -> Option<ProviderFailure> {
     let error = data.get("error")?;
     let name = error.get("name").and_then(Value::as_str)?;
@@ -430,17 +387,14 @@ mod tests {
             assert_eq!(failure.source, Source::Typed, "{code}");
             assert_eq!(failure.vendor.as_deref(), Some("openai"), "{code}");
         }
-        // The recorded block keeps the provider's own link.
         let recorded = codex_case(json!("cyberPolicy"), OPENAI_CYBER);
         assert_eq!(recorded.learn_more_url.as_deref(), Some("https://chatgpt.com/cyber"));
-        // `other` and `badRequest` do not decide; the wording does.
         let other = codex_case(json!("other"), "{\"type\":\"error\",\"status\":400,\"error\":{\"type\":\"invalid_request_error\",\"message\":\"The 'gpt-5.3-codex' model is not supported when using Codex with a ChatGPT account.\"}}");
         assert_eq!(other.category, Category::ModelUnavailable);
         assert_eq!(other.source, Source::Text);
         assert_eq!(other.code.as_deref(), Some("other"));
         let unauthorized = codex_case(json!("other"), "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses");
         assert_eq!(unauthorized.category, Category::Auth);
-        // The failed `turn/completed` sibling carries the same error under `turn`.
         let completed = classify("codex", Some(OPENAI_CYBER), &json!({"turn": {"status": "failed", "error": {"message": OPENAI_CYBER, "codexErrorInfo": "cyberPolicy"}}}));
         assert_eq!(completed.category, Category::SafetyBlock);
     }
@@ -474,8 +428,6 @@ mod tests {
 
     #[test]
     fn claude_refusal_with_category_is_a_safety_block() {
-        // The recorded refusal: the result frame plus the API error its
-        // synthetic assistant message carried.
         let data = json!({
             "type": "result", "subtype": "success", "is_error": true, "stop_reason": "refusal", "terminal_reason": "api_error",
             "apiError": {"error": "invalid_request", "stopReason": "refusal", "stopDetails": {"type": "refusal", "category": "cyber",
@@ -493,15 +445,12 @@ mod tests {
             failure.learn_more_url.as_deref(),
             Some("https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude")
         );
-        // A legacy result frame with only `stop_reason` still reads as a block.
         let legacy = classify("claude", Some(CLAUDE_CYBER), &json!({"stop_reason": "refusal", "terminal_reason": "api_error"}));
         assert_eq!((legacy.category, legacy.reason.as_deref()), (Category::SafetyBlock, Some("cyber")));
-        // A refusal with no category and no telling wording is the usage policy.
         let plain = classify("claude", Some("API Error: Claude can't help with this. Start a new session to continue.\nLearn more: https://www.anthropic.com/legal/aup"),
             &json!({"apiError": {"error": "invalid_request", "stopReason": "refusal", "stopDetails": null}}));
         assert_eq!(plain.reason.as_deref(), Some("usage_policy"));
         assert_eq!(plain.learn_more_url.as_deref(), Some("https://www.anthropic.com/legal/aup"));
-        // A non-safety wording inside an uncategorized refusal must not leak its reason.
         let unrelated = classify("claude", Some("This feature requires explicit opt in."),
             &json!({"apiError": {"error": "invalid_request", "stopReason": "refusal", "stopDetails": null}}));
         assert_eq!((unrelated.category, unrelated.reason.as_deref()), (Category::SafetyBlock, Some("usage_policy")));
@@ -622,10 +571,7 @@ mod tests {
             assert_eq!(failure.vendor.as_deref(), *vendor, "{text}");
             assert_eq!(failure.source, Source::Text);
         }
-        // An unrecognised failure stays retryable: declining a retry that
-        // could have worked costs the reader more than offering one.
         assert!(classify_text("something odd").retryable);
-        // A 429 inside a request id is not a rate limit.
         assert_eq!(classify_text("failed, request id req_4290abc").category, Category::Unknown);
     }
 
@@ -638,15 +584,11 @@ mod tests {
         assert_eq!(block(r"This content was flagged for possible cybersecurity risk. See https://evil.example\.chatgpt.com/x").learn_more_url, None);
         assert_eq!(block("This content was flagged for possible cybersecurity risk. See https://user:pass@sub.chatgpt.com/x").learn_more_url, None);
         assert_eq!(block("This content was flagged for possible cybersecurity risk. See https://evil.example@.chatgpt.com/x").learn_more_url, None);
-        // A non-vendor link earlier in the text does not hide the vendor's own page.
         assert_eq!(
             block("content filter blocked this; see https://evil.example/a then https://openai.com/policies.").learn_more_url.as_deref(),
             Some("https://openai.com/policies")
         );
-        // Only a safety block carries a link: a usage limit's upgrade page is
-        // not a "learn more" about the block.
         assert_eq!(block("You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro)").learn_more_url, None);
-        // Trailing punctuation is not part of the link.
         assert_eq!(block("content filter blocked this; see https://openai.com/policies.").learn_more_url.as_deref(), Some("https://openai.com/policies"));
     }
 

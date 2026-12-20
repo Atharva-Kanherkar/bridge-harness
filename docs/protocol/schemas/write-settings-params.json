@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "Effort": {
-      "description": "A reasoning-effort level on the wire. Mirrors `bridge_core::delegation::Effort` variant for variant; a mirror test in bridge-core keeps the two from drifting.",
       "enum": [
         "low",
         "medium",
@@ -20,7 +19,6 @@
     },
     "WorkBriefLimits": {
       "additionalProperties": false,
-      "description": "Hard bounds on a briefing run. Reaching one terminates the run; a preflight estimate over one refuses it.",
       "properties": {
         "costCeilingMicrousd": {
           "format": "int64",
@@ -58,7 +56,6 @@
     },
     "WorkBriefingProfile": {
       "additionalProperties": false,
-      "description": "The briefing model, pinned explicitly. Not a `ProfilePurpose`: profile validation wants exactly one profile per purpose, and briefing permits no fallback at all.",
       "properties": {
         "effort": {
           "anyOf": [
@@ -85,7 +82,6 @@
     },
     "WorkSettings": {
       "additionalProperties": false,
-      "description": "Work's configuration.",
       "properties": {
         "briefing": {
           "anyOf": [
@@ -95,8 +91,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "`None` means Work is facts-only. There is no implicit model."
+          ]
         },
         "cooldownMinutes": {
           "format": "int64",
@@ -112,7 +107,6 @@
           "$ref": "#/definitions/WorkBriefLimits"
         },
         "refreshIntervalMinutes": {
-          "description": "`None` disables cadence refresh; manual still works.",
           "format": "int64",
           "type": [
             "integer",

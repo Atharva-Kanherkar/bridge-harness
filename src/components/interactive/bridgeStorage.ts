@@ -1,11 +1,6 @@
-// An HTML block's state in Bridge (A9): the page's room, through the core's
-// `artifacts/*_artifact_storage` methods. Refusals come back as the same codes
-// a block sees on the web.
-
 import { bridgeApi } from "../../api";
 import { BlockError, type BlockStorage } from "./rpc";
 
-/** The typed detail an artifact error carries, from Tauri or the web daemon. */
 function detailOf(error: unknown): { code: number | null; data: Record<string, unknown> | null; message: string } {
   const value = (error && typeof error === "object" ? error : {}) as Record<string, unknown>;
   const data = value.data && typeof value.data === "object" ? (value.data as Record<string, unknown>) : null;

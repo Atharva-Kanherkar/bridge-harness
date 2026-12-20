@@ -1,13 +1,3 @@
-/**
- * The "Needs attention" findings (#1439) in an organization's telemetry
- * store: what the rules read, and the rows they leave. Plain functions over
- * the object's SQL, as for budgets and insights, so `OrgTelemetry` only adds
- * what needs the network and the clock.
- *
- * One row per rule and target. A run moves `last_seen` on every row it still
- * sees and resolves the others, so what an open one says is still true.
- */
-
 import { dayOfMs } from "./budgets";
 import { iso, toHex } from "./bytes";
 import {
@@ -34,7 +24,6 @@ export const FINDING_STATUSES = ["open", "acknowledged", "resolved"] as const;
 export type FindingStatus = (typeof FINDING_STATUSES)[number];
 
 export const FINDING_SCHEMA = [
-  // Findings (#1439). `person_id` is set only when the finding is about a person; the others hold counts.
   `CREATE TABLE IF NOT EXISTS findings (
     finding_id TEXT PRIMARY KEY,
     detector TEXT NOT NULL,
@@ -72,46 +61,29 @@ export type FindingRow = {
   alerted_at: string | null;
 };
 
-/** A finding as the store hands it to the Worker, with its evidence parsed. */
 export type FindingRecord = Omit<FindingRow, "evidence" | "alerted_at"> & {
   evidence: Candidate["evidence"];
-  /** Whether the last run still saw it. */
   firing: boolean;
 };
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
-/**
- * Rules whose finding outlives the run that stops seeing it: a spend jump is
- * about one day, and a sign-in is still broken when its failure is too old to
- * read, until a turn works. Either is over after this long unseen.
- */
 const LINGERING: readonly Detector[] = ["login_expired", "spend_jump"];
 const LINGER_MS = 7 * DAY_MS;
-/** Not seen for this long, then seen again: someone who acknowledged it has not acknowledged this. */
 const QUIET_MS = DAY_MS;
-/** At most one alert per finding in this long. */
 const ALERT_EVERY_MS = DAY_MS;
-/** A resolved finding is forgotten, and a sent alert of one before it. */
 const FORGET_AFTER_MS = 90 * DAY_MS;
 const FORGET_ALERT_AFTER_MS = 30 * DAY_MS;
-/** A turn that fails halfway writes its usage just after the failure: it did not work. */
 const FAILED_TURN_MS = 5_000;
-/** Sessions named on a spend jump. */
 const TOP_SESSIONS = 5;
-/** Findings a list returns at most. */
 export const FINDINGS_LISTED = 200;
 
-// ---------------------------------------------------------------------- facts
-
-/** The failures a run asks about: those that stop someone until something changes. */
 const BLOCKING = ["auth", "capacity", "server_error", "connection"];
 
 function blocksOf(sql: SqlStorage, nowMs: number): BlockFact[] {
   const now = iso(nowMs);
   const failures = sql
     .exec<{ person_id: string; harness: string; reason: string; at: string; session_id: string | null }>(
-      // With MAX, SQLite takes the other columns from the row that holds it.
       `SELECT person_id, harness, json_extract(failure, '$.reason') AS reason, MAX(at) AS at, session_id
        FROM events
        WHERE kind = 'turn.failed' AND at > ? AND at <= ? AND harness IS NOT NULL AND failure IS NOT NULL
@@ -140,7 +112,6 @@ function blocksOf(sql: SqlStorage, nowMs: number): BlockFact[] {
   return failures.map((row) => {
     const lastWorked = worked.get(`${row.person_id}\u0000${row.harness}`) ?? 0;
     if (lastWorked > Date.parse(row.at) + FAILED_TURN_MS) return { ...row, first_at: row.at, times: 0, worked_since: true };
-    // The failures since it last worked: earlier ones are another, finished story.
     const run = sql
       .exec<{ first_at: string; times: number }>(
         `SELECT MIN(at) AS first_at, COUNT(*) AS times FROM events
@@ -156,7 +127,6 @@ function blocksOf(sql: SqlStorage, nowMs: number): BlockFact[] {
   });
 }
 
-/** Days of the last 7 with a limit: a 5-hour window that ran out, and, with `failures`, a turn that failed on one. */
 function limitsOf(sql: SqlStorage, nowMs: number, failures: boolean): LimitFact[] {
   const today = dayOfMs(nowMs);
   const from = addDays(today, -6);
@@ -190,7 +160,6 @@ function limitsOf(sql: SqlStorage, nowMs: number, failures: boolean): LimitFact[
   return [...limits.values()];
 }
 
-/** Daily spend of everyone whose today or yesterday reached the floor; nobody else can have a jump. */
 function spendOf(sql: SqlStorage, nowMs: number, floor: number): SpendDay[] {
   const today = dayOfMs(nowMs);
   const yesterday = addDays(today, -1);
@@ -225,7 +194,6 @@ function toolsOf(sql: SqlStorage, nowMs: number): ToolFact[] {
     .toArray();
 }
 
-/** Each harness's last day, and how many of `managed` used it in the week up to it. `other` is no one harness. */
 function harnessesOf(sql: SqlStorage, nowMs: number, managed: ReadonlySet<string>): HarnessSeen[] {
   const today = dayOfMs(nowMs);
   const people = JSON.stringify([...managed]);
@@ -249,7 +217,6 @@ function harnessesOf(sql: SqlStorage, nowMs: number, managed: ReadonlySet<string
     .toArray();
 }
 
-/** Each person's last day, and how many of the 14 days up to it they were active on. */
 function peopleOf(sql: SqlStorage, nowMs: number): PersonSeen[] {
   const today = dayOfMs(nowMs);
   return sql
@@ -267,11 +234,6 @@ function peopleOf(sql: SqlStorage, nowMs: number): PersonSeen[] {
     .toArray();
 }
 
-/**
- * What the rules read at `nowMs`, about people the organization manages now:
- * someone who left is no one's to look after. Failed turns and tools are read
- * only from Activity, whatever the store still holds from before.
- */
 export function gatherFacts(sql: SqlStorage, nowMs: number, settings: FindingSettings, level: TelemetryLevel, managed: ReadonlySet<string>): Facts {
   const activity = level >= 2;
   const here = <T extends { person_id: string }>(rows: T[]): T[] => rows.filter((row) => managed.has(row.person_id));
@@ -286,7 +248,6 @@ export function gatherFacts(sql: SqlStorage, nowMs: number, settings: FindingSet
   };
 }
 
-/** The sessions that used the most on a person's day, for a spend jump. */
 export function topSessions(sql: SqlStorage, personId: string, day: string): SessionCost[] {
   return sql
     .exec<SessionCost>(
@@ -302,21 +263,12 @@ export function topSessions(sql: SqlStorage, personId: string, day: string): Ses
     .toArray();
 }
 
-// ------------------------------------------------------------------- findings
-
 export const findingRecord = ({ evidence, alerted_at: _alerted, ...row }: FindingRow, lastRun: string | undefined): FindingRecord => ({
   ...row,
   evidence: JSON.parse(evidence) as Candidate["evidence"],
   firing: row.status !== "resolved" && row.last_seen === lastRun,
 });
 
-/**
- * Write what a run found, in its caller's transaction: a new row for a new
- * target, `last_seen` and the evidence for one still there. One that is back
- * after a quiet day opens as new; sooner it is the same trouble, and stays
- * acknowledged if it was. What this run no longer sees is resolved, except
- * what lingers. Returns the rows this run opened.
- */
 export function applyFindings(
   sql: SqlStorage,
   candidates: Candidate[],
@@ -387,7 +339,6 @@ export function applyFindings(
     JSON.stringify([...managed]),
     JSON.stringify(signedInAgain(sql, nowMs)),
   );
-  // A sent alert names a person: it goes well before the finding that says whose it is.
   sql.exec(
     "DELETE FROM insight_deliveries WHERE status <> 'pending' AND created_at < ? AND insight_id IN (SELECT finding_id FROM findings)",
     iso(nowMs - FORGET_ALERT_AFTER_MS),
@@ -397,7 +348,6 @@ export function applyFindings(
   return sql.exec<FindingRow>("SELECT * FROM findings WHERE finding_id IN (SELECT value FROM json_each(?)) ORDER BY rowid", JSON.stringify(opened)).toArray();
 }
 
-/** Broken sign-ins that work again: the person wrote something on that harness after the failure. */
 function signedInAgain(sql: SqlStorage, nowMs: number): string[] {
   const broken = sql
     .exec<{ finding_id: string; person_id: string; harness: string; failed_at: string }>(
@@ -422,7 +372,6 @@ function signedInAgain(sql: SqlStorage, nowMs: number): string[] {
     .map((row) => row.finding_id);
 }
 
-/** The opened findings to alert on now, marked as alerted: rules that alert, at most once a day each. */
 export function claimAlerts(sql: SqlStorage, opened: FindingRow[], settings: FindingSettings, nowMs: number): FindingRow[] {
   const due = opened.filter(
     (row) => settings.alerts.includes(row.detector) && (row.alerted_at === null || nowMs - Date.parse(row.alerted_at) >= ALERT_EVERY_MS),
@@ -432,13 +381,11 @@ export function claimAlerts(sql: SqlStorage, opened: FindingRow[], settings: Fin
 }
 
 export interface FindingFilter {
-  /** Everyone's and the organization's own when null, else only findings about these people. */
   people: string[] | null;
   detectors: readonly Detector[];
   openOnly: boolean;
 }
 
-/** Findings a reader may see: firing first, the most severe first, then the newest. */
 export function listFindings(sql: SqlStorage, filter: FindingFilter, lastRun: string | undefined): FindingRecord[] {
   const people = filter.people === null ? null : JSON.stringify(filter.people);
   return sql
@@ -461,10 +408,6 @@ export function listFindings(sql: SqlStorage, filter: FindingFilter, lastRun: st
     .map((row) => findingRecord(row, lastRun));
 }
 
-/**
- * A person's deletion (#1436), before their findings go: alerts about them
- * that wait are dropped, and no sent one still names them.
- */
 export function forgetFindingAlerts(sql: SqlStorage, personId: string): void {
   sql.exec("DELETE FROM insight_deliveries WHERE insight_id IN (SELECT finding_id FROM findings WHERE person_id = ?)", personId);
 }

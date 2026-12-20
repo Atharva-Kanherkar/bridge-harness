@@ -5,11 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { EditorView } from "@codemirror/view";
 import { CodeEditor, lineSeparatorOf, minimalReplacement } from "./CodeEditor";
 
-// The real CodeMirror, not a stand-in: line separators and in-place sync are
-// properties of the editor state, and a textarea mock cannot show them.
-
 beforeAll(() => {
-  // jsdom has no layout; CodeMirror only needs these to exist.
   const rects = () => Object.assign([], { item: () => null }) as unknown as DOMRectList;
   Range.prototype.getClientRects ??= rects;
   Range.prototype.getBoundingClientRect ??= () => new DOMRect();
@@ -94,7 +90,6 @@ describe("CodeEditor", () => {
     const props = { docKey: "k", doc: "x", path: "a.txt", onChange, onSave: () => undefined };
     const sync = { text: "y", version: 1 };
     await act(async () => { root.render(<CodeEditor {...props} syncDoc={sync} />); });
-    // Mounted with version 1 already: the seed is the doc, not the sync.
     expect(view().state.doc.toString()).toBe("x");
     await act(async () => { view().dispatch({ changes: { from: 0, to: 1, insert: "typed" } }); });
     await act(async () => { root.render(<CodeEditor {...props} syncDoc={{ ...sync }} />); });

@@ -7,7 +7,6 @@ use crate::factory::sandbox_container::{CliCall, Engine};
 use crate::factory::sandbox_e2b::UnavailableTransport;
 use crate::factory::sandbox_microsandbox::{MsbCall, MsbCli};
 
-/// An engine that answers just what preflight asks.
 #[derive(Default)]
 struct FakeEngine {
     running: AtomicBool,
@@ -36,7 +35,6 @@ impl ContainerCli for FakeEngine {
     }
 }
 
-/// An `msb` that answers just what preflight asks; `doctor` passes or not.
 struct FakeMsb {
     healthy: AtomicBool,
 }
@@ -72,7 +70,6 @@ fn service_with(engine: Option<Arc<FakeEngine>>, e2b: bool, env: &'static [(&'st
     });
     let read_env: ReadEnv = Box::new(move |key| env.iter().find(|(name, _)| *name == key).map(|(_, value)| (*value).to_string()));
     let root = tempfile::tempdir().unwrap().keep();
-    // E2B's preflight reads only its config, so no transport is needed.
     let e2b = e2b.then(|| {
         let config = E2bConfig {
             api_key: zeroize::Zeroizing::new("e2b_test".into()),
@@ -96,7 +93,6 @@ fn running_engine() -> Arc<FakeEngine> {
     engine
 }
 
-/// The admission rule of a solo run at `tier`.
 fn solo(tier: AutonomyTier) -> impl Fn(SandboxProviderKind) -> Result<(), AdmissionRefusal> {
     let policy = crate::factory::policy_merge::EffectivePolicy::platform_defaults();
     move |kind| crate::factory::admission::decide_provider(kind, tier, false, &policy)
@@ -195,9 +191,6 @@ fn the_instance_label_is_stable_per_database_and_distinct_across_them() {
     assert!(one.bytes().all(|b| b.is_ascii_hexdigit()));
 }
 
-// ---------------------------------------------------------------------------
-// Auto mode
-
 fn recommended(service: &SandboxService, tier: AutonomyTier) -> (Option<SandboxProviderKind>, Option<String>) {
     let decide = solo(tier);
     let result = service.preflight(None, Some(&decide));
@@ -206,8 +199,6 @@ fn recommended(service: &SandboxService, tier: AutonomyTier) -> (Option<SandboxP
 
 #[test]
 fn a_high_tier_run_with_no_isolated_sandbox_is_refused_with_how_to_get_one() {
-    // No Docker and no E2B key. The local worktree is available but not
-    // admitted past L1, so nothing is picked rather than an unconfined one.
     let service = service(None, &[]);
     for tier in [AutonomyTier::L2, AutonomyTier::L3, AutonomyTier::L4] {
         let (kind, reason) = recommended(&service, tier);
@@ -241,7 +232,6 @@ fn a_working_microsandbox_outranks_a_running_engine_and_e2b_at_every_tier() {
     assert!(status.available && status.egress_enforced && status.vm_isolated == Some(true), "{status:?}");
     assert_eq!(status.version.as_deref(), Some("0.8.4"));
 
-    // msb breaks (say libkrunfw was removed): auto mode falls through.
     msb.healthy.store(false, Ordering::SeqCst);
     assert_eq!(recommended(&service, AutonomyTier::L3).0, Some(SandboxProviderKind::Container));
     let alone = service_full(None, false, Some(msb), &[]);
@@ -265,7 +255,6 @@ fn a_running_container_engine_outranks_e2b() {
     let engine = running_engine();
     let service = service_with(Some(engine.clone()), true, &[]);
     assert_eq!(recommended(&service, AutonomyTier::L3), (Some(SandboxProviderKind::Container), None));
-    // The engine stops: auto mode falls through to E2B on the next run.
     engine.running.store(false, Ordering::SeqCst);
     assert_eq!(recommended(&service, AutonomyTier::L3).0, Some(SandboxProviderKind::E2b));
 }

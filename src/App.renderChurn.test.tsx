@@ -4,17 +4,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 
-// Counts renders of the open chat's transcript. The stand-in keeps the real
-// component's `memo` boundary, so a render here means App handed it a prop
-// with a new identity.
 const transcript = vi.hoisted(() => ({ renders: 0 }));
 
 vi.mock("./components/AgentConversation", async importOriginal => {
   const actual = await importOriginal<typeof import("./components/AgentConversation")>();
   const { memo } = await import("react");
   const Counted = memo(function Counted(props: { leading?: unknown }) {
-    // Only the main chat passes `leading`; Mission Control tiles and dock
-    // agents render the same component without it.
     if (props.leading !== undefined) transcript.renders += 1;
     return null;
   });
@@ -38,7 +33,6 @@ let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(async () => {
-  // jsdom here has no localStorage, and the sidebar reads it during mount.
   const store = new Map<string, string>();
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,

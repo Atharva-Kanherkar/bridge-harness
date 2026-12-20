@@ -1,14 +1,3 @@
-//! One approved personal-app write on a Claude connection.
-//!
-//! A one-shot launch of the connection's own account and folder whose whole
-//! authority is one exact call ([`BriefingRuntimePolicy::compile_app_write`]).
-//! Rust sends its own copy of the approved arguments; the sidecar refuses a
-//! frame that is not deep-equal to its grant, and the SDK gate checks again
-//! and consumes it. The launch stops as soon as the call answers.
-//!
-//! Codex needs none of this: its writes are a direct `mcpServer/tool/call`
-//! on the connection's runtime, sent by the router after the approval.
-
 use super::control::Dispatch;
 use super::runtimes::{self, Key, Launched};
 use crate::briefing_policy::BriefingRuntimePolicy;
@@ -29,7 +18,6 @@ pub fn claude(core: &Arc<BridgeCore>, key: &Key, tool: &str, arguments: &Value, 
     claude_with(key, tool, arguments, |key, policy| runtimes::launch_with(core, key, Some(policy)), dispatch)
 }
 
-/// [`claude`] with the launch supplied, so a live test can use real adapters.
 pub fn claude_with(
     key: &Key,
     tool: &str,
@@ -52,7 +40,6 @@ pub fn claude_with(
         .as_str()
         .ok_or_else(failed)
         .and_then(|wire_tool| runtime.call_tool(&id, wire_tool, &grant["arguments"]));
-    // Policy, launch and folder refusals all came before this: nothing went.
     if sent.is_ok() {
         dispatch.mark();
     }
@@ -80,8 +67,6 @@ fn forward(mut reader: Box<dyn BufRead + Send>) -> mpsc::Receiver<String> {
     receiver
 }
 
-/// The tool result for `id`, kept to the MCP result shape. A refusal or a
-/// failure never relays the connector's own text: it can carry credentials.
 fn await_result(lines: &mpsc::Receiver<String>, id: &str, deadline: Instant) -> Result<Value, BridgeError> {
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -128,8 +113,6 @@ mod tests {
         std::fs::read_to_string(log).unwrap_or_default().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
     }
 
-    /// A real Claude sidecar, launched with the exact-write policy, sends the
-    /// one approved call and the fake server receives exactly its arguments.
     #[test]
     #[ignore = "needs claude and the sidecar; run with --ignored"]
     fn live_claude_exact_write_sends_exactly_the_approved_arguments_once() {
@@ -140,7 +123,6 @@ mod tests {
             json!({"mcpServers": {"fake": {"type": "stdio", "command": "node", "args": [fixture_server().to_string_lossy()], "env": {"FAKE_MCP_LOG": log.to_string_lossy()}}}}).to_string(),
         )
         .unwrap();
-        // SAFETY: an ignored test run on its own.
         unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", home.path()) };
         let registry = Arc::new(crate::adapters::AdapterRegistry::built_in().unwrap());
         let ready = Instant::now();
@@ -166,8 +148,6 @@ mod tests {
         assert_eq!(crate::mcp_apps::canonical_json(&calls[0]["arguments"]), crate::mcp_apps::canonical_json(&arguments));
     }
 
-    /// A real codex app-server: inventory and reads reach the server, but it
-    /// logs no call until the approved write, which arrives byte-for-byte.
     #[test]
     #[ignore = "needs codex on PATH; run with --ignored"]
     fn live_codex_write_reaches_the_server_only_as_the_approved_call() {
@@ -178,7 +158,6 @@ mod tests {
             format!("[mcp_servers.fake]\ncommand = \"node\"\nargs = [\"{}\"]\nenv = {{ FAKE_MCP_LOG = \"{}\" }}\n", fixture_server().display(), log.display()),
         )
         .unwrap();
-        // SAFETY: an ignored test run on its own.
         unsafe { std::env::set_var("CODEX_HOME", home.path()) };
         let registry = Arc::new(crate::adapters::AdapterRegistry::built_in().unwrap());
         let ready = Instant::now();

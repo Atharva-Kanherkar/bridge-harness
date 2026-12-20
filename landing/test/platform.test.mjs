@@ -19,8 +19,6 @@ function sourceFiles(dir) {
   });
 }
 
-// Everything a visitor can read: the README and every source file under landing/app.
-// content/changelog.ts is history of past releases and is judged by its own entries.
 const publicText = ["README.md", ...sourceFiles("landing/app").filter((file) => !file.endsWith("content/changelog.ts"))];
 
 const escaped = (text) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");

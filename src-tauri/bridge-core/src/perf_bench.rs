@@ -1,31 +1,3 @@
-//! Load benchmarks for "many chats at once", run by hand against real data.
-//!
-//! Every benchmark here is `#[ignore]` and skips unless its input is named, so
-//! the normal suite never pays for them. Only `perf_bench_build_profile_smoke`
-//! runs by default, against a tiny fixture, to keep the benchmark compiling and
-//! its rollback honest:
-//!
-//! ```text
-//! BRIDGE_PERF_DB=<copy of bridge.db> \
-//! BRIDGE_PERF_REPOS=<git clone>:<git clone>:... \
-//! cargo test -p bridge-core --lib perf_bench -- --ignored --nocapture --test-threads=1
-//! ```
-//!
-//! For the offline build-profile comparison (dev vs optimized deps vs release):
-//!
-//! ```text
-//! BRIDGE_PERF_DB=<copy of bridge.db> \
-//! cargo test --manifest-path src-tauri/Cargo.toml --locked -p bridge-core --lib \
-//!   perf_bench::perf_bench_build_profile -- --exact --ignored --nocapture --test-threads=1
-//! ```
-//!
-//! `BRIDGE_PERF_DB` must be a copy (`sqlite3 -readonly live.db ".backup copy.db"`,
-//! or a clone of a history snapshot), never the live file. Every write a bench
-//! makes to it is rolled back. Nothing here boots a core, so a copy's recorded
-//! adapter PIDs are never signalled.
-//! `BRIDGE_PERF_REPOS` should be scratch clones: every chat runs `git status`
-//! in them, which may refresh their index.
-
 use std::path::PathBuf;
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
@@ -79,8 +51,6 @@ fn summary(label: &str, mut samples: Vec<f64>) {
     );
 }
 
-/// Best of `runs` wall-clock timings, so one scheduling hiccup on a loaded
-/// machine does not become the number.
 fn best_of<T>(runs: usize, mut run: impl FnMut() -> T) -> (f64, T) {
     let mut best = f64::INFINITY;
     let mut last = None;
@@ -93,10 +63,6 @@ fn best_of<T>(runs: usize, mut run: impl FnMut() -> T) -> (f64, T) {
     (best, last.expect("at least one run"))
 }
 
-/// B1: what one app state read costs on this database: the build under the
-/// lock, then the serialization every response pays. `full` is the document
-/// the app read before (`state/get_state`, background runs included); `app`
-/// is what it reads now (`state/get_app_state`).
 #[test]
 #[ignore = "benchmark: set BRIDGE_PERF_DB to a copy of bridge.db"]
 fn perf_bench_app_state() {
@@ -117,15 +83,11 @@ fn perf_bench_app_state() {
     }
 }
 
-/// B2: the worker pool's once-a-second terminal-outcome read, which runs under
-/// the database lock. Read-only: the bench rolls its transaction back.
 #[test]
 #[ignore = "benchmark: set BRIDGE_PERF_DB to a copy of bridge.db"]
 fn perf_bench_worker_pool_pass() {
     let Some(path) = perf_db() else { return };
     let db = Connection::open(&path).unwrap();
-    // DDL is transactional in SQLite: the index exists for the second half of
-    // this run only, and the copy is left as it was.
     let transaction = db.unchecked_transaction().unwrap();
     for label in ["without index", "with index   "] {
         if label.starts_with("with ") {
@@ -146,9 +108,6 @@ fn perf_bench_worker_pool_pass() {
     transaction.rollback().unwrap();
 }
 
-/// B4: the app's every-5-seconds workspace poll, minus the Git scan both
-/// versions share. Before, the write was followed by the whole app state;
-/// now it returns the one workspace row. Rolled back.
 #[test]
 #[ignore = "benchmark: set BRIDGE_PERF_DB to a copy of bridge.db"]
 fn perf_bench_workspace_poll() {
@@ -177,10 +136,6 @@ fn perf_bench_workspace_poll() {
     );
 }
 
-/// B3: twelve chats streaming at once, each storing entries for a chat in a
-/// git repository, all through one shared database lock as in the core. The
-/// numbers that matter: how long each entry holds the lock, and how long the
-/// others wait for it.
 #[test]
 #[ignore = "benchmark: set BRIDGE_PERF_REPOS to scratch git clones"]
 fn perf_bench_concurrent_chat_streams() {
@@ -255,8 +210,6 @@ fn perf_bench_concurrent_chat_streams() {
                         ms(finished - acquired),
                         ms(finished - preparation_started),
                     ]));
-                    // A provider frame arrives every few milliseconds while a
-                    // chat streams; do not let one thread monopolize the lock.
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 let git = crate::git::git_processes_started_on_this_thread() - git_before;
@@ -303,7 +256,6 @@ fn report_concurrent_chat_streams(
         .map(|(_, _, timings)| timings[3]).collect());
 }
 
-/// B5: SHA-256 throughput as a history snapshot pays it, over a 512 MiB file.
 #[test]
 #[ignore = "benchmark: set BRIDGE_PERF_HASH=1"]
 fn perf_bench_snapshot_hash() {
@@ -358,9 +310,6 @@ struct BuildProfileMetrics {
     append_p50_ms: f64,
     append_p95_ms: f64,
     normalize_frames: usize,
-    /// Events produced per provider (Claude, Codex, OpenCode). A provider at
-    /// zero means its sample frames no longer parse, and the timing would only
-    /// measure the reject path.
     normalize_events: [usize; 3],
     normalize_total_ms: f64,
 }
@@ -751,9 +700,6 @@ fn seed_synthetic_db(
     Ok(())
 }
 
-/// Seeds a new `bridge.db` at `path`. Refuses an existing file: a mistyped
-/// path could be a live `bridge.db`, and a leftover `-wal` would be replayed
-/// into the new database.
 fn write_synthetic_fixture(
     path: &std::path::Path,
     chats: i64,
@@ -777,8 +723,6 @@ fn write_synthetic_fixture(
     seed_synthetic_db(&db, chats, background, chat_entries, deep_chat_entries)
 }
 
-/// Generates a deterministic large synthetic `bridge.db` for offline
-/// build-profile benchmarks when no copied live database is available.
 #[test]
 #[ignore = "benchmark helper: set BRIDGE_PERF_OUT to a new scratch bridge.db path"]
 fn perf_bench_generate_fixture() -> BenchResult {
@@ -796,10 +740,6 @@ fn perf_bench_generate_fixture() -> BenchResult {
     Ok(())
 }
 
-/// Offline build-profile benchmark: opens a copied `bridge.db` through
-/// `store::open` (never booting `BridgeCore` or signalling adapters) and times
-/// `store::state`, forest snapshot, rolled-back entry append, and frame
-/// normalization.
 #[test]
 #[ignore = "benchmark: set BRIDGE_PERF_DB to a copy of bridge.db"]
 fn perf_bench_build_profile() -> BenchResult {
@@ -865,11 +805,6 @@ fn perf_bench_build_profile_smoke() -> BenchResult {
     Ok(())
 }
 
-/// B7: the one-time purge of imported runs (Bridge's own background runs and
-/// slash-command probes an early import brought in as chats) on a copy of a
-/// real database, and what it does to the app state read. Destructive: point
-/// BRIDGE_PERF_DB at a throwaway copy. BRIDGE_PERF_DATA_DIR names the data
-/// folder the copy came from, so its runs are recognized as Bridge's.
 #[test]
 #[ignore = "benchmark: set BRIDGE_PERF_DB to a throwaway copy of bridge.db"]
 fn perf_bench_purge_imported_runs() {
@@ -904,8 +839,6 @@ fn perf_bench_purge_imported_runs() {
         started.elapsed().as_secs_f64()
     );
     measure("after ");
-    // What a state read costs with deltas: the first read whole, then a read
-    // after one chat changed.
     let revisions = crate::app_state_delta::AppStateRevisions::default();
     let state = store::state(&db.lock().unwrap()).unwrap();
     let started = Instant::now();

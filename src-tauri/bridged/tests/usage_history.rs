@@ -1,6 +1,3 @@
-//! `usage/scan_history` and `usage/list_history_sources` over the socket
-//! against a temporary home holding one synthetic Claude transcript line.
-
 use bridged::{Daemon, DaemonConfig};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -87,8 +84,6 @@ fn history_is_discovered_scanned_once_and_reported_incrementally() {
     let fixture = tempfile::tempdir().unwrap();
     let home = fixture.path().join("home");
     seed_home(&home);
-    // The importers read the process environment the way each CLI does; this
-    // binary holds one test, so pointing it at the fixture is safe.
     std::env::set_var("HOME", &home);
     for variable in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_DATA_HOME"] {
         std::env::remove_var(variable);
@@ -170,7 +165,6 @@ fn history_is_discovered_scanned_once_and_reported_incrementally() {
     let refused = client.call(6, "usage/scan_history", Some(json!({"bogus": 1})));
     assert_eq!(refused["error"]["code"], json!(-32602));
 
-    // The summary sees the imported observation.
     let summary = client.call(
         7,
         "usage/summary",
@@ -179,8 +173,6 @@ fn history_is_discovered_scanned_once_and_reported_incrementally() {
     assert_eq!(summary["result"]["importedRecords"], json!(1), "{summary}");
     assert_eq!(summary["result"]["buckets"][0]["totals"]["cacheReadTokens"], json!(40));
 
-    // The same RPC returns the shared dashboard cache without importing its
-    // aggregates into the transcript ledger or reading any credentials.
     {
         let db = bridge_core::store::open(&data_dir.join("bridge.db")).unwrap();
         let mut settings = bridge_core::menu_bar::load(&db).unwrap();

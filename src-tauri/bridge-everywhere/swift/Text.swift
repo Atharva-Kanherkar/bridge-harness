@@ -1,17 +1,10 @@
 import Foundation
 
-/// How a suggestion is taken a piece at a time, and when one is worth asking
-/// for. Pure, so the native tests pin every rule.
 enum EverywhereText {
-    /// Punctuation that ends a phrase when whitespace or the end follows it,
-    /// so "4,180.00" stays whole and "Thursday, at 3" breaks after the comma.
     static let phraseEnds: Set<Character> = [".", ",", ";", ":", "!", "?", "…"]
-    /// Full-width punctuation ends a phrase on its own: no space follows it.
     static let wideEnds: Set<Character> = ["。", "，", "、", "；", "：", "！", "？"]
-    /// A phrase with no punctuation in it still stops after this many words.
     static let maxPhraseWords = 6
 
-    /// What Tab inserts: through the next phrase-ending punctuation, or six words.
     static func nextPhrase(_ suggestion: String) -> String {
         let chars = Array(suggestion)
         var index = 0
@@ -38,9 +31,6 @@ enum EverywhereText {
         return String(chars[..<index])
     }
 
-    /// What Shift+Tab inserts: the spaces before the next word, the word, and
-    /// punctuation stuck to it. Ideographic text has no spaces, so there the
-    /// word is the first one the system's word breaker finds.
     static func nextWord(_ suggestion: String) -> String {
         let chars = Array(suggestion)
         var index = 0
@@ -72,10 +62,7 @@ enum EverywhereText {
         }
     }
 
-    /// A suggestion is asked for only at the end of a word: something before
-    /// the caret, nothing after it on its line, and at most one space typed since.
     static func caretAtWordEnd(before: String, after: String) -> Bool {
-        // The rest of the caret's line must be blank: ghost text would cover it.
         if after.prefix(while: { !$0.isNewline }).contains(where: { !$0.isWhitespace }) { return false }
         guard let last = before.last, !last.isNewline else { return false }
         if before.filter({ !$0.isWhitespace }).count < 3 { return false }
@@ -86,8 +73,6 @@ enum EverywhereText {
         return true
     }
 
-    /// "From Mail", "From Mail and Slack", "From Mail, Slack and 2 more".
-    /// The same words as the dashboard's chips.
     static func sourceLabel(_ apps: [String]) -> String {
         var seen: [String] = []
         for app in apps.map({ $0.trimmingCharacters(in: .whitespaces) }) where !app.isEmpty && !seen.contains(app) {
@@ -101,9 +86,6 @@ enum EverywhereText {
         }
     }
 
-    /// The line under an Ask answer that names every call a lookup without
-    /// read-only limits made: "Codex ran Linear search_issues, Linear
-    /// update_issue (failed)". The same words as the host's errors.
     static func ranLine(_ calls: [EverywhereToolCall]) -> String {
         var harnesses: [String] = []
         for call in calls where !harnesses.contains(call.harness) {
@@ -124,12 +106,10 @@ enum EverywhereText {
         }
     }
 
-    /// The last `limit` characters, cut at a character boundary.
     static func tail(_ text: String, _ limit: Int) -> String {
         text.count <= limit ? text : String(text.suffix(limit))
     }
 
-    /// The first `limit` characters.
     static func head(_ text: String, _ limit: Int) -> String {
         text.count <= limit ? text : String(text.prefix(limit))
     }

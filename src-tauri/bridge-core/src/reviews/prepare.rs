@@ -1,28 +1,3 @@
-//! Preparing a review: the pull request's head in a detached checkout of its
-//! own, and a context folder with what the reviewer needs, so the reviewer
-//! reads the PR's real code with no network, no `gh` and no shell.
-//!
-//! Everything an attempt makes is the attempt's own: the checkout
-//! `<worktrees>/reviews/pr-<n>-<job12>-<attempt>`, the folder
-//! `<data>/review-jobs/<job>/<attempt>/`, and the refs
-//! `refs/bridge/reviews/<job12>-<attempt>/{head,base}`. A driver that lost its
-//! job can only ever remove what it made. The checkout is detached and
-//! registers no workspace, so the person's checkout, branches and sidebar
-//! never change.
-//!
-//! Its ownership is reserved (`review_jobs.worktree_path`) before it exists,
-//! and reserving, cutting, removing and sweeping all hold one lock, so a sweep
-//! never takes a checkout being cut for an orphan.
-//!
-//! Four layers remove it, so a leak needs all four to fail:
-//! 1. the [`Guard`] in [`Prepared`], dropped when the step that holds it ends,
-//!    panics included;
-//! 2. [`cleanup`], which the runner calls after the review step and on every
-//!    terminal transition;
-//! 3. [`reap`], at startup, every ten minutes and whenever the budget is full;
-//! 4. the budget itself ([`has_capacity`]): a job stays queued rather than cut
-//!    a checkout past `maxReviewWorktrees`.
-
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
@@ -39,25 +14,15 @@ use crate::runtime::BridgeCore;
 use crate::worktree_registry::{self, canonical_key, NewWorktree};
 use crate::{git, BridgeError};
 
-/// The largest `diff.patch` a reviewer is handed. Whole files only: a file
-/// that does not fit is left out and named in `pr.json`.
 pub const MAX_DIFF_BYTES: usize = 400 * 1024;
-/// How much of the full patch is read to fill it.
 const PATCH_READ_LIMIT: usize = 16 * 1024 * 1024;
-/// How a shallow clone is deepened, in turn, until the PR and its base meet.
 const DEEPEN_STEPS: [git::Deepen; 4] =
     [git::Deepen::By(64), git::Deepen::By(512), git::Deepen::By(4096), git::Deepen::Unshallow];
-/// Where fetched review refs live.
 const REF_ROOT: &str = "refs/bridge/reviews/";
 
-/// Where review checkouts and job folders live.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
-    /// `<worktrees>/reviews`: one checkout per job attempt, directly inside.
     pub reviews: PathBuf,
-    /// `<data dir>/review-jobs`: one folder per job, one per attempt inside,
-    /// outside the worktree namespace so the inventory never mistakes it for a
-    /// checkout.
     pub jobs: PathBuf,
 }
 
@@ -84,18 +49,15 @@ fn attempt(job: &JobRow) -> u32 {
     job.attempts.max(1)
 }
 
-/// The refs one attempt fetches into.
 fn attempt_refs(job: &JobRow) -> (String, String) {
     let prefix = format!("{REF_ROOT}{}-{}", job_tag(&job.id), attempt(job));
     (format!("{prefix}/head"), format!("{prefix}/base"))
 }
 
-/// The first 12 hex digits of a job id: enough to tell jobs apart in a name.
 pub fn job_tag(job_id: &str) -> String {
     job_id.chars().filter(char::is_ascii_hexdigit).take(12).collect()
 }
 
-/// Whether a checkout name belongs to the job tagged `tag`.
 fn belongs_to(name: &str, tag: &str) -> bool {
     name.starts_with("pr-") && name.contains(&format!("-{tag}-"))
 }
@@ -111,8 +73,6 @@ impl Default for PrepareConfig {
     }
 }
 
-/// The steps a host runs: real preparation, the hidden reviewer session,
-/// posting and cleanup.
 pub struct LiveSteps {
     core: Weak<BridgeCore>,
     config: PrepareConfig,
@@ -179,14 +139,11 @@ impl ReviewSteps for LiveSteps {
 
 fn surface_error(error: GithubSurfaceError) -> StepError {
     match error {
-        // The network or GitHub hiccuped: worth another try.
         GithubSurfaceError::CommandFailed { .. } | GithubSurfaceError::Io(_) => StepError::transient_logged(error.user_message(), &error),
         GithubSurfaceError::RateLimited { ref message, retry_after, .. } => {
             eprintln!("[reviews] GitHub is rate limiting Bridge: {message}");
             StepError::RateLimited(error.user_message(), retry_after)
         }
-        // Signed out, no repository, a response Bridge cannot read: trying
-        // again changes nothing.
         other => StepError::fatal_logged(other.user_message(), &other),
     }
 }
@@ -200,16 +157,12 @@ fn fetch_error(what: &str, error: BridgeError) -> StepError {
     }
 }
 
-/// What a person reads when Bridge could not write the review's own files.
 const PREPARE_FAILED: &str = "Bridge couldn't prepare the pull request for review. Try again.";
 
 fn fatal(error: BridgeError) -> StepError {
     StepError::fatal_logged(PREPARE_FAILED, error)
 }
 
-/// The remote whose URL is the pull request's repository, so a fork setup
-/// (origin = your fork, upstream = the PR's repository) fetches from the
-/// right one. Falls back to the branch's push/upstream remote, then `origin`.
 fn remote_for(workspace: &Path, owner: &str, name: &str) -> String {
     let matches = |url: &str| {
         crate::github_surface::parse_remote_url(url)
@@ -221,9 +174,6 @@ fn remote_for(workspace: &Path, owner: &str, name: &str) -> String {
         .unwrap_or_else(|| crate::github_surface::resolve_remote_name(workspace))
 }
 
-/// The repository the job was started for, on the host the workspace
-/// resolves to: metadata and threads are read from it, never from whatever
-/// the workspace points at by the time the job runs.
 pub(crate) fn job_repository(core: &BridgeCore, workspace: &Path, job: &JobRow) -> GithubRepository {
     let host = core
         .github_surface
@@ -233,9 +183,6 @@ pub(crate) fn job_repository(core: &BridgeCore, workspace: &Path, job: &JobRow) 
     GithubRepository { host, owner: job.repo_owner.clone(), name: job.repo_name.clone() }
 }
 
-/// The best common ancestor of the PR and its base. A shallow clone may not
-/// hold it yet: deepen the two refs step by step, and only call the PR
-/// unrelated once the whole history is there.
 fn find_merge_base(workspace: &Path, remote: &str, refspecs: &[String], base: &str, head: &str) -> Result<String, StepError> {
     let mut last = match git::merge_base(workspace, base, head) {
         Ok(found) => return Ok(found),
@@ -255,8 +202,6 @@ fn find_merge_base(workspace: &Path, remote: &str, refspecs: &[String], base: &s
     Err(StepError::fatal_logged("The pull request shares no history with its base branch.", last))
 }
 
-/// What one attempt left: its checkout, its folder (and the job's, once
-/// empty) and its refs. Takes the checkout lock.
 fn remove_attempt(core: &BridgeCore, layout: &Layout, workspace: &Path, checkout: &Path, attempt_dir: &Path, refs: &[String]) {
     {
         let _checkouts = core.reviews.checkouts();
@@ -264,8 +209,6 @@ fn remove_attempt(core: &BridgeCore, layout: &Layout, workspace: &Path, checkout
     }
     remove_dir_inside(&layout.jobs, attempt_dir, 2);
     if let Some(job_dir) = attempt_dir.parent() {
-        // Only when empty: another attempt may still be using its own, and
-        // then this fails, which is the point.
         drop(std::fs::remove_dir(job_dir));
     }
     for name in refs {
@@ -275,8 +218,6 @@ fn remove_attempt(core: &BridgeCore, layout: &Layout, workspace: &Path, checkout
     }
 }
 
-/// Check the PR head out for `job` and write its context folder. See the
-/// module docs.
 pub fn prepare(
     core: &Arc<BridgeCore>,
     config: &PrepareConfig,
@@ -295,7 +236,6 @@ pub fn prepare(
     let attempt_dir = layout.attempt_dir(job);
     let (head_ref, base_ref) = attempt_refs(job);
     let from_ref = head_ref.replace("/head", "/from");
-    // From here on, however this ends, what this attempt made goes with it.
     let guard = {
         let core = Arc::downgrade(core);
         let (layout, workspace, checkout, attempt_dir) = (layout.clone(), workspace.clone(), checkout.clone(), attempt_dir.clone());
@@ -311,7 +251,6 @@ pub fn prepare(
     let remote = remote_for(&workspace, &job.repo_owner, &job.repo_name);
     let number = job.number;
     let detail = core.github_surface.pr_detail_in(&workspace, &repository, number).map_err(surface_error)?;
-    // For the Reviews dashboard: which PR this was, by name.
     store::set_pr_meta(
         &super::lock_db(core),
         &job.id,
@@ -348,8 +287,6 @@ pub fn prepare(
         return Err(StepError::Cancelled);
     }
 
-    // Reserve, then cut, under the checkout lock: a sweep that runs meanwhile
-    // waits, and then finds the checkout owned.
     let cut = {
         let _checkouts = core.reviews.checkouts();
         cut_checkout(core, &workspace, job, &claim, &checkout, &head)
@@ -388,16 +325,10 @@ pub fn prepare(
     Ok(Prepared { worktree: Some(checkout), context: Some(context), head_sha: head, incremental, fixable, guard: Some(guard) })
 }
 
-/// How an earlier review's head stands to the head under review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Relation {
-    /// The same commit.
     Same,
-    /// An ancestor: the commits since may have fixed what it found.
     Earlier,
-    /// Neither ancestor nor descendant: the history was rewritten (a rebase or
-    /// force-push). What a person decided still holds, but git cannot say it
-    /// came first, so nothing of it is marked fixed.
     Rewritten,
 }
 
@@ -411,12 +342,6 @@ impl Relation {
     }
 }
 
-/// The earlier findings a review of `head` may learn from, each with how its
-/// head stands to `head`. History never runs backward: a finding of a newer
-/// head (one `head` is an ancestor of) is left out, so a review of an older
-/// head never learns of, or marks fixed, what a newer one found. A head
-/// missing here is fetched once; one that still cannot be found is left out,
-/// since it cannot be placed.
 fn before_head(
     workspace: &Path,
     remote: &str,
@@ -449,10 +374,6 @@ fn before_head(
         .collect()
 }
 
-/// Whether `from` can be the start of a re-review of `head`: it is fetched
-/// (it may only be in the repository's object store from an earlier review,
-/// or still on GitHub) and an ancestor of `head`. A force-push that dropped
-/// it from the PR's history falls back to a full review.
 fn settle_incremental(workspace: &Path, remote: &str, from: &str, head: &str, from_ref: &str) -> Incremental {
     let present = git::resolve_commit(workspace, &format!("{from}^{{commit}}")).is_ok()
         || git::fetch_ref(workspace, remote, from, from_ref).is_ok();
@@ -463,14 +384,11 @@ fn settle_incremental(workspace: &Path, remote: &str, from: &str, head: &str, fr
     }
 }
 
-/// Reserve the checkout for the claim, then cut it. Runs under the checkout
-/// lock. A reservation that cannot be cut is given back.
 fn cut_checkout(core: &BridgeCore, workspace: &Path, job: &JobRow, claim: &str, checkout: &Path, head: &str) -> Result<(), StepError> {
     let reserved = store::set_worktree(&super::lock_db(core), &job.id, claim, &canonical_key(checkout)).map_err(fatal)?;
     if !reserved {
         return Err(StepError::Cancelled);
     }
-    // An earlier try of this very attempt may have left its checkout behind.
     remove_checkout(core, &Layout::for_core(core), checkout);
     if let Err(error) = git::add_detached_worktree(workspace, checkout, head) {
         if let Err(clear) = store::clear_worktree(&super::lock_db(core), &job.id, claim) {
@@ -490,13 +408,9 @@ struct ContextFacts<'a> {
     merge_base: &'a str,
     incremental: &'a Incremental,
     prior: &'a [(store::PriorFinding, Relation)],
-    /// The person's taste rules for these changed paths (#1202).
     taste_for: &'a dyn Fn(&[String]) -> Vec<bridge_protocol::messages::MemoryRecord>,
 }
 
-/// The repository's active taste rules for a review of these changed paths,
-/// when the setting is on. Best effort: a review never fails because its
-/// taste could not be read.
 fn taste_rules_for(core: &Arc<BridgeCore>, job: &JobRow, changed: &[String]) -> Vec<bridge_protocol::messages::MemoryRecord> {
     let db = super::lock_db(core);
     let rules = super::settings::load(&db).and_then(|settings| {
@@ -522,8 +436,6 @@ fn write_context(workspace: &Path, context: &Path, config: &PrepareConfig, facts
     std::fs::create_dir_all(context).map_err(|error| StepError::fatal_logged(PREPARE_FAILED, error))?;
     let files = git::diff_files(workspace, merge_base, head).map_err(fatal)?;
     let (patch, omitted) = capped_patch(workspace, merge_base, head, &files, config.max_diff_bytes)?;
-    // The new commits of a re-review, under the same cap. What does not fit
-    // is named, never dropped in silence.
     let new_commits = match incremental {
         Incremental::Since(from) => {
             let new_files = git::diff_files(workspace, from, head).map_err(fatal)?;
@@ -585,11 +497,8 @@ fn write_context(workspace: &Path, context: &Path, config: &PrepareConfig, facts
     write_conventions(workspace, &context.join(super::session::CONVENTIONS_DIR), base_tip)
 }
 
-/// The commits since the earlier review, when the job is a re-review.
 pub const INCREMENTAL_PATCH: &str = "incremental.patch";
-/// What earlier reviews of the PR said and what became of it.
 pub const PRIOR_FINDINGS: &str = "prior_findings.json";
-/// Longest reply text kept per thread reply in `prior_findings.json`.
 const MAX_REPLY_CHARS: usize = 600;
 
 fn incremental_json(incremental: &Incremental, head: &str, omitted: Option<&[String]>) -> serde_json::Value {
@@ -604,7 +513,6 @@ fn incremental_json(incremental: &Incremental, head: &str, omitted: Option<&[Str
     }
 }
 
-/// The GitHub thread a posted finding's comment opened, if any.
 fn thread_of<'a>(
     finding: &store::PriorFinding,
     threads: &'a [crate::github_surface::ReviewThread],
@@ -615,9 +523,6 @@ fn thread_of<'a>(
         .find(|thread| thread.comments.iter().any(|item| item.database_id.is_some_and(|id| id.to_string() == comment)))
 }
 
-/// How the threads of this PR's earlier posted findings stand, as taste
-/// signals: resolved, or gone stale with no reply. Best effort, since a review
-/// must not fail because its signals could not be written.
 fn record_thread_signals(core: &Arc<BridgeCore>, job: &JobRow, threads: &[crate::github_surface::ReviewThread]) {
     use crate::taste::signals;
     let db = super::lock_db(core);
@@ -643,9 +548,6 @@ fn record_thread_signals(core: &Arc<BridgeCore>, job: &JobRow, threads: &[crate:
     }
 }
 
-/// Each earlier finding with its decision, whether it was posted, how its
-/// head stands to the one under review, and the state of its thread on
-/// GitHub (found by the posted comment's id).
 pub fn prior_findings_json(prior: &[(store::PriorFinding, Relation)], threads: &[crate::github_surface::ReviewThread]) -> serde_json::Value {
     json!(prior
         .iter()
@@ -663,8 +565,6 @@ pub fn prior_findings_json(prior: &[(store::PriorFinding, Relation)], threads: &
                 "title": finding.title,
                 "body": finding.body,
                 "fingerprint": finding.fingerprint,
-                // What a second opinion merged into it: other wordings of the
-                // same finding, settled along with it.
                 "alsoKnownAs": finding.also_known_as,
                 "decision": finding.decision.as_str(),
                 "posted": finding.posted,
@@ -682,13 +582,8 @@ pub fn prior_findings_json(prior: &[(store::PriorFinding, Relation)], threads: &
         .collect::<Vec<_>>())
 }
 
-/// A convention file past this size is left out rather than read whole.
 const MAX_CONVENTION_BYTES: usize = 256 * 1024;
 
-/// The repository's conventions as the base branch has them, flat under
-/// `conventions/`. The reviewer reads these, not the checkout's: the PR's
-/// copies are part of what is under review, so a PR cannot rewrite the rules
-/// it is judged by.
 fn write_conventions(workspace: &Path, folder: &Path, base_tip: &str) -> Result<(), StepError> {
     for file in super::session::CONVENTION_FILES {
         let Ok(output) = git::git_command(workspace).args(["cat-file", "blob", &format!("{base_tip}:{file}")]).output() else {
@@ -704,13 +599,9 @@ fn write_conventions(workspace: &Path, folder: &Path, base_tip: &str) -> Result<
     Ok(())
 }
 
-/// The path a `diff --git a/<p> b/<p>` header names, when both sides name the
-/// same path (everything but a rename or copy).
 fn section_path(section: &[u8]) -> Option<&[u8]> {
     let header = section.split(|byte| *byte == b'\n').next()?;
     let names = header.strip_prefix(b"diff --git ")?;
-    // `a/<p> b/<p>`, possibly quoted as `"a/<p>" "b/<p>"`: two equal halves
-    // around one space, once the a/ and b/ prefixes are set aside.
     if names.len() % 2 == 0 {
         return None;
     }
@@ -723,12 +614,6 @@ fn section_path(section: &[u8]) -> Option<&[u8]> {
     (left == right).then_some(left)
 }
 
-/// The patch, whole files only, within `max` bytes, and the files left out.
-///
-/// `git diff` prints files in the order `diff_files` lists them, but one file
-/// can take several sections (a type change is a deletion and an addition of
-/// the same path), so consecutive sections of one path are grouped first and
-/// each group is one file.
 fn capped_patch(
     workspace: &Path,
     merge_base: &str,
@@ -749,7 +634,6 @@ fn capped_patch(
         }
     }
     let mut sections: Vec<&[u8]> = starts.windows(2).map(|pair| &full[pair[0]..pair[1]]).collect();
-    // The last section is cut short when the read was.
     if let (Some(&last), false) = (starts.last(), read_truncated) {
         sections.push(&full[last..]);
     }
@@ -779,9 +663,6 @@ fn capped_patch(
     Ok((patch, omitted))
 }
 
-/// Remove one review checkout and what git knows of it. Only ever touches a
-/// directory directly inside `layout.reviews`. The caller holds the checkout
-/// lock.
 fn remove_checkout(core: &BridgeCore, layout: &Layout, checkout: &Path) {
     let inside = checkout.parent().is_some_and(|parent| canonical_key(parent) == canonical_key(&layout.reviews));
     if !inside {
@@ -795,7 +676,6 @@ fn remove_checkout(core: &BridgeCore, layout: &Layout, checkout: &Path) {
             }
         }
     }
-    // Git could not read it, or refused: it is still Bridge's own checkout.
     if std::fs::symlink_metadata(checkout).is_ok_and(|metadata| metadata.is_dir()) {
         if let Err(error) = std::fs::remove_dir_all(checkout) {
             eprintln!("[reviews] could not remove {}: {error}", checkout.display());
@@ -812,7 +692,6 @@ fn remove_checkout(core: &BridgeCore, layout: &Layout, checkout: &Path) {
     }
 }
 
-/// Remove a directory `depth` levels inside `root`, and nothing else.
 fn remove_dir_inside(root: &Path, dir: &Path, depth: usize) {
     let inside = dir.ancestors().nth(depth).is_some_and(|ancestor| canonical_key(ancestor) == canonical_key(root));
     if inside && dir.exists() {
@@ -834,8 +713,6 @@ fn subdirectories(root: &Path) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-/// Remove every checkout of `job_id`, all attempts, its job folder and its
-/// fetched refs. Idempotent.
 pub fn cleanup(core: &BridgeCore, job_id: &str) {
     let layout = Layout::for_core(core);
     let tag = job_tag(job_id);
@@ -863,7 +740,6 @@ pub fn cleanup(core: &BridgeCore, job_id: &str) {
     }
 }
 
-/// What a reap removed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Reaped {
     pub checkouts: usize,
@@ -872,9 +748,6 @@ pub struct Reaped {
     pub refs: usize,
 }
 
-/// Remove every review checkout, job or attempt folder, git registration and
-/// fetched ref that no live job's current attempt owns. Holds the checkout
-/// lock throughout, so nothing is cut while it decides.
 pub fn reap(core: &BridgeCore) -> Result<Reaped, BridgeError> {
     let _checkouts = core.reviews.checkouts();
     let layout = Layout::for_core(core);
@@ -902,7 +775,6 @@ pub fn reap(core: &BridgeCore) -> Result<Reaped, BridgeError> {
                 remove_dir_inside(&layout.jobs, &job_dir, 1);
                 reaped.job_dirs += 1;
             }
-            // A live job: only its current attempt's folder stays.
             Some((_, current)) => {
                 for attempt_dir in subdirectories(&job_dir) {
                     if attempt_dir.file_name().is_some_and(|name| name.to_string_lossy() != current.max(&1).to_string()) {
@@ -943,8 +815,6 @@ pub fn reap(core: &BridgeCore) -> Result<Reaped, BridgeError> {
     Ok(reaped)
 }
 
-/// Review checkouts in use: those on disk or reserved by a job preparing or
-/// reviewing, plus claimed jobs that have not reserved theirs yet.
 fn in_use(core: &BridgeCore, layout: &Layout) -> usize {
     let (reserved, pending) = {
         let db = super::lock_db(core);
@@ -955,8 +825,6 @@ fn in_use(core: &BridgeCore, layout: &Layout) -> usize {
     checkouts.len() + pending
 }
 
-/// Whether one more job may cut a checkout without passing
-/// `maxReviewWorktrees`. Sweeps first when the budget looks full.
 pub fn has_capacity(core: &BridgeCore) -> bool {
     let budget = usize::from(
         super::settings::load(&super::lock_db(core))

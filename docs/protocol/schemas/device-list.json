@@ -5,7 +5,6 @@
     "DeviceInfo": {
       "properties": {
         "device": {
-          "description": "The adb serial of a running device, or the name of a stopped emulator.",
           "type": "string"
         },
         "kind": {
@@ -15,7 +14,6 @@
           "type": "string"
         },
         "needsApproval": {
-          "description": "The phone is asking its owner to allow USB debugging from this Mac.",
           "type": "boolean"
         },
         "osVersion": {
@@ -38,21 +36,11 @@
       "type": "object"
     },
     "DeviceKind": {
-      "oneOf": [
-        {
-          "enum": [
-            "emulator"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A phone or tablet on USB or Wi-Fi.",
-          "enum": [
-            "physical"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "emulator",
+        "physical"
+      ],
+      "type": "string"
     }
   },
   "properties": {
@@ -63,7 +51,6 @@
       "type": "array"
     },
     "sdkMissing": {
-      "description": "Set when the Android SDK was not found on this Mac: what to install.",
       "type": [
         "string",
         "null"

@@ -2,7 +2,6 @@ use super::*;
 use proptest::prelude::*;
 use std::path::Path;
 
-/// Two repositories with checkouts, and two plain folders.
 fn database() -> Connection {
     let db = crate::store::open(Path::new(":memory:")).unwrap();
     db.execute_batch(
@@ -35,7 +34,6 @@ fn new_group(db: &Connection, name: &str, parent: Option<&str>) -> String {
     create_group(db, name, parent, None, None, "now").unwrap().0
 }
 
-/// The arranged children of a container, as `kind:id`.
 fn order(db: &Connection, holder: Holder) -> Vec<String> {
     children(db, &holder)
         .unwrap()
@@ -129,7 +127,6 @@ fn a_folder_that_joins_a_project_reports_no_group() {
     let work = new_group(&db, "Work", None);
     arrange(&db, &in_group(&work), &[workspace("f1")], "now").unwrap();
     assert_eq!(layout_place(&db, &workspace("f1")).group_id.as_deref(), Some(work.as_str()));
-    // The folder is now a checkout of p1: it sits under its project, not in the group.
     db.execute("UPDATE workspaces SET project_id='p1' WHERE id='f1'", []).unwrap();
     assert_eq!(layout_place(&db, &workspace("f1")).group_id, None);
 }
@@ -150,10 +147,8 @@ fn a_folder_that_becomes_a_repository_hands_its_place_to_the_project() {
     assert!(layout_place(&db, &project("p3")).collapsed);
     assert!(layout(&db).unwrap().places.iter().all(|place| place.item != workspace("f1")), "the checkout starts unarranged in its project");
 
-    // A folder nobody arranged has nothing to hand over.
     assert!(!hand_place_to_project(&db, "w2", "p2").unwrap());
 
-    // A project with a place of its own keeps it.
     db.execute("UPDATE workspaces SET project_id='p1' WHERE id='f2'", []).unwrap();
     assert!(hand_place_to_project(&db, "f2", "p1").unwrap());
     assert_eq!(order(&db, Holder::Group(work)), vec!["p:p3", "p:p1"]);
@@ -193,21 +188,17 @@ fn an_archived_item_stays_beside_its_old_neighbour_through_a_move() {
     let db = database();
     let archive = |id: &str, at: Option<&str>| db.execute("UPDATE workspaces SET archived_at=?2 WHERE id=?1", params![id, at]).unwrap();
     arrange(&db, &ProjectContainer::Root, &[project("p1"), workspace("f1"), workspace("f2"), project("p2")], "now").unwrap();
-    // The app cannot see f1, so it names the rest with p2 one place up.
     archive("f1", Some("now"));
     arrange(&db, &ProjectContainer::Root, &[project("p1"), project("p2"), workspace("f2")], "now").unwrap();
     archive("f1", None);
     assert_eq!(order(&db, Holder::Root), vec!["p:p1", "w:f1", "p:p2", "w:f2"]);
 
-    // A project goes off screen with its last live checkout. It led, so it
-    // still does, and what followed it still follows it.
     archive("w1", Some("now"));
     archive("w1b", Some("now"));
     archive("f1", Some("now"));
     arrange(&db, &ProjectContainer::Root, &[workspace("f2"), project("p2")], "now").unwrap();
     assert_eq!(order(&db, Holder::Root), vec!["p:p1", "w:f1", "w:f2", "p:p2"]);
 
-    // One live checkout keeps a project on screen: unnamed, it goes last.
     archive("w1b", None);
     arrange(&db, &ProjectContainer::Root, &[project("p2"), workspace("f2")], "now").unwrap();
     assert_eq!(order(&db, Holder::Root), vec!["p:p2", "w:f2", "p:p1", "w:f1"]);
@@ -293,7 +284,6 @@ fn groups_nest_at_most_the_maximum_depth() {
     refused(create_group(&db, "Too deep", parent.as_deref(), None, None, "now"), "nest at most");
     let pair = new_group(&db, "Pair", None);
     new_group(&db, "Inner", Some(&pair));
-    // The pair is two levels: under level 15 it would reach 17.
     refused(arrange(&db, &in_group(&chain[MAX_PROJECT_GROUP_DEPTH - 2]), &[group(&pair)], "now"), "nest at most");
     arrange(&db, &in_group(&chain[MAX_PROJECT_GROUP_DEPTH - 3]), &[group(&pair)], "now").unwrap();
 }
@@ -307,7 +297,6 @@ fn deleting_a_group_puts_its_contents_in_its_place_and_deletes_nothing_else() {
     let inner = new_group(&db, "Inner", Some(&work));
     arrange(&db, &in_group(&code), &[workspace("f2")], "now").unwrap();
     arrange(&db, &in_group(&work), &[project("p1"), group(&inner), workspace("f1")], "now").unwrap();
-    // p2 is only folded, inside Work: it has no position.
     arrange(&db, &in_group(&work), &[project("p2")], "now").unwrap();
     db.execute("UPDATE project_places SET position=NULL WHERE project_id='p2'", []).unwrap();
     assert_eq!(order(&db, Holder::Group(code.clone())), vec!["w:f2".to_owned(), format!("g:{work}"), format!("g:{tail}")]);
@@ -411,7 +400,6 @@ fn the_migration_installs_both_tables_on_an_existing_database() {
     assert!(empty.is_err(), "a place holds exactly one item");
 }
 
-/// One random step against the seeded database.
 #[derive(Debug, Clone)]
 enum Step {
     Create { parent: usize, index: Option<u32> },
@@ -431,9 +419,6 @@ fn step() -> impl Strategy<Value = Step> {
     ]
 }
 
-/// Every group reaches the top level without a loop and within the depth
-/// limit; positions in each container are 0..n with no repeats; no project or
-/// folder is lost.
 fn assert_sound(db: &Connection) {
     let layout = layout(db).unwrap();
     let parents = parents(db).unwrap();
@@ -481,7 +466,6 @@ proptest! {
             let container = |index: usize| -> ProjectContainer {
                 groups.get(index).map_or(ProjectContainer::Root, |id| in_group(id))
             };
-            // Refusals are expected; what matters is that the store stays sound.
             let outcome = match step {
                 Step::Create { parent, index } => create_group(&db, "G", groups.get(parent).map(String::as_str), index, None, "now").map(|_| ()),
                 Step::Delete(index) => match groups.get(index) {

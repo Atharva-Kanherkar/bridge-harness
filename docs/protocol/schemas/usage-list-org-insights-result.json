@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "OrgInsight": {
-      "description": "One kept report.",
       "properties": {
         "createdAt": {
           "type": "string"
@@ -24,7 +23,6 @@
           "additionalProperties": {
             "$ref": "#/definitions/OrgInsightPerson"
           },
-          "description": "Names for the labels whose person the reader may see; any other label stays `Person N`.",
           "type": "object"
         },
         "period": {
@@ -34,7 +32,6 @@
           "$ref": "#/definitions/OrgInsightReport"
         },
         "scope": {
-          "description": "`org`, `team:<team id>` or `person:<person id>`.",
           "type": "string"
         },
         "scopeName": {
@@ -56,7 +53,6 @@
       "type": "object"
     },
     "OrgInsightMayGenerate": {
-      "description": "Which scopes the caller may generate: `teams` is absent when any team is theirs to use (an org owner or admin).",
       "properties": {
         "org": {
           "type": "boolean"
@@ -92,7 +88,6 @@
       "type": "object"
     },
     "OrgInsightPerson": {
-      "description": "A person the reader may name, behind a label or as the report's author.",
       "properties": {
         "name": {
           "type": [
@@ -115,7 +110,6 @@
           "type": "string"
         },
         "target": {
-          "description": "`org`, a team name or a `Person N` label from the digest.",
           "type": "string"
         },
         "title": {
@@ -134,7 +128,6 @@
       "type": "object"
     },
     "OrgInsightReport": {
-      "description": "What the model wrote, as Bridge Cloud kept it. People appear as `Person N`.",
       "properties": {
         "headline": {
           "type": "string"
@@ -205,7 +198,6 @@
       "type": "object"
     },
     "UsageInsightTone": {
-      "description": "Emphasis on a highlight card, chosen by the model from a closed set.",
       "enum": [
         "neutral",
         "good",
@@ -216,7 +208,6 @@
   },
   "properties": {
     "consoleUrl": {
-      "description": "The console's Insights page for the organization, when this build knows the console.",
       "type": [
         "string",
         "null"
@@ -229,7 +220,6 @@
       "type": "array"
     },
     "level": {
-      "description": "The organization's capture level; 0 is off.",
       "format": "int64",
       "type": "integer"
     },

@@ -29,43 +29,21 @@ import { OutcomesScreen } from "./screens/OutcomesScreen";
 import { TeamsUsageScreen } from "./screens/TeamsUsageScreen";
 import { Notice } from "./ui";
 
-/** An organization this person can open here. */
 export interface OrgView {
-  /** The organization's id. */
   id: string;
-  /** Its own owner, which holds its members and rules. */
   ownerId: string;
   name: string;
-  /** Their role in the organization itself (a team admin is a `member` here). */
   role: Role;
-  /** Whether they admin a team in it. */
   teamAdmin?: boolean;
 }
 
 export interface ScreenProps {
   api: Api;
   org: OrgView;
-  /** The signed-in person, who cannot remove themselves here. */
   selfId: string;
-  /**
-   * Read the person's organizations again, after a change to one of them (a
-   * rename, leaving). An organization they no longer run closes.
-   */
   reload: () => Promise<void>;
 }
 
-/**
- * Every screen, and who it is for. The nav shows only what the person can use
- * (#1428): the agent screens to anyone the organization records or who admins
- * a team in it, the rest to org owners and admins. People (#1430) lists agent
- * usage per person; Members manages who is in the organization. Sessions
- * (#1432) is for everyone: a member sees their own. Team usage and
- * Repositories (#1433) are for those who run the organization's telemetry,
- * like People, and so are Budgets (#1434) and Insights (#1437); Teams manages
- * the teams themselves. Playbooks (#1440) is for everyone: admins publish and
- * decide, members propose. Outcomes (#1441) is for those who run the telemetry,
- * like Repositories.
- */
 export const SCREENS = [
   { slug: "overview", label: "Overview", Screen: OverviewScreen, admin: false },
   { slug: "people", label: "People", Screen: PeopleUsageScreen, admin: false },
@@ -93,18 +71,10 @@ type ScreenEntry = (typeof SCREENS)[number];
 
 const isAdminRole = (role: Role) => role === "org_owner" || role === "org_admin";
 
-/** Whether the person runs the organization's telemetry view: an org owner or admin, or a team admin. */
 const runsOverview = (org: OrgView) => isAdminRole(org.role) || org.teamAdmin === true;
 
-/** Screens that name people in teams: org owners, org admins and team admins only. */
 const RUNNER_SCREENS = new Set<string>(["people", "teams-usage", "repositories", "outcomes", "budgets", "insights"]);
 
-/**
- * The screens `org` offers this person. Overview (#1429) is for org owners,
- * admins and team admins, and for a member whose organization shares team or
- * org totals (`access`, once read). People (#1430) names others, so it is for
- * org owners, admins and team admins only.
- */
 export function screensFor(org: OrgView, access?: TelemetryAccess | null): readonly ScreenEntry[] {
   return SCREENS.filter((screen) => {
     if (screen.slug === "overview") return runsOverview(org) || (access != null && access.totals !== "own");
@@ -113,14 +83,8 @@ export function screensFor(org: OrgView, access?: TelemetryAccess | null): reado
   });
 }
 
-/** Where opening `org` lands: Overview for those who run it, My usage for everyone else. */
 export const homeOf = (org: OrgView) => (runsOverview(org) ? "overview" : "me");
 
-/**
- * The organizations this person can open: the ones they run, the one that
- * manages them, and any where they admin a team. A guest's organizations are
- * not among them.
- */
 export function consoleOrgs(me: Me): OrgView[] {
   return me.owners
     .filter((owner) => owner.kind === "org" && owner.org_id)
@@ -139,7 +103,6 @@ export function consoleOrgs(me: Me): OrgView[] {
     }));
 }
 
-/** Organizations this person belongs to without anything to open here. */
 export function memberOrgNames(me: Me): string[] {
   const open = new Set(consoleOrgs(me).map((org) => org.id));
   return me.owners.filter((owner) => owner.kind === "org" && !open.has(owner.org_id ?? "")).map((owner) => owner.name);
@@ -213,14 +176,11 @@ export function Console({
     };
   }, [api, email, name]);
 
-  /** Read the person again; the redirect below closes an organization they no longer run. */
   const reload = useCallback(async () => {
     const next = await api.me({ email, name });
-    // Commit the new list before any path change that follows reads it.
     flushSync(() => setMe(next));
   }, [api, email, name]);
 
-  /** Read the person again so the new organization is in the list, then open it. */
   const openCreated = useCallback(
     async (createdId: string) => {
       try {
@@ -229,8 +189,6 @@ export function Console({
         setError(failure);
         return;
       }
-      // A path to an organization the list does not hold yet sends the console
-      // back to the first one, so the list is committed first.
       setCreating(false);
       navigate(`/${createdId}/teams`);
     },
@@ -241,7 +199,6 @@ export function Console({
   const [, orgId = "", slug = ""] = path.split("/");
   const org = orgs.find((item) => item.id === orgId);
 
-  // What a member may read decides whether they get Overview; undefined until read.
   const [access, setAccess] = useState<{ orgId: string; value: TelemetryAccess | null } | undefined>(undefined);
   const needsAccess = org !== undefined && !runsOverview(org);
   useEffect(() => {
@@ -261,10 +218,8 @@ export function Console({
   useEffect(() => {
     const first = orgs[0];
     if (!first || (org && screen)) return;
-    // A member's Overview waits for what they may read before sending them away.
     if (org && needsAccess && orgAccess === undefined && slug === "overview") return;
     const target = org ?? first;
-    // A screen this person may not use, or none: their organization's home.
     const known = screensFor(target, org ? orgAccess : undefined).some((item) => item.slug === slug);
     navigate(`/${target.id}/${org && known ? slug : homeOf(target)}`, true);
   }, [orgs, org, screen, slug, needsAccess, orgAccess]);

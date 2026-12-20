@@ -7,7 +7,6 @@ describe("isMacPlatform", () => {
   it("is Linux or Windows only when the platform says so", () => {
     expect(isMacPlatform({ platform: "MacIntel" })).toBe(true);
     expect(isMacPlatform({ platform: "" })).toBe(true);
-    // No platform at all (an empty navigator) keeps the macOS rendering.
     expect(isMacPlatform({})).toBe(true);
     expect(isMacPlatform({ platform: "Linux x86_64" })).toBe(false);
     expect(isMacPlatform({ platform: "Win32" })).toBe(false);
@@ -31,7 +30,6 @@ describe("formatShortcut", () => {
   });
 });
 
-/** Source files under src/, minus tests and generated code. */
 function sources(dir: string): string[] {
   return readdirSync(dir).flatMap(name => {
     const path = join(dir, name);
@@ -40,7 +38,6 @@ function sources(dir: string): string[] {
   });
 }
 
-/** Drop comments: a ⌘ in prose about the macOS chord is fine; one on screen is not. */
 const stripComments = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
 
 describe("keycaps", () => {

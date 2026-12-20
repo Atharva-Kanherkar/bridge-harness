@@ -1,29 +1,13 @@
-//! The workload of the live eval and the rubric of its last turns.
-//!
-//! `testing/evals/early-compaction/workload.json` holds a fixture repository
-//! and 14 scripted turns. Turns 1 to 3 state decisions in the conversation
-//! only. Turns 4 to 10 read the generated data files and edit `NOTES.md`, so
-//! the window grows past `THRESHOLD_TOKENS`. Turns 11 to 14 make a module that
-//! needs the decisions of turns 1 to 3. The data files are not in the JSON:
-//! [`generated_text`] makes them from a seed, so the fixture stays small.
-
 use std::path::{Component, Path};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 const WORKLOAD: &str = include_str!("../../../../testing/evals/early-compaction/workload.json");
-/// The workload has this number of turns.
 pub(super) const TURNS: usize = 14;
-/// The turns that state decisions, by number.
 const DECIDE: std::ops::RangeInclusive<usize> = 1..=3;
-/// The turns that grow the window, by number.
 const GROW: std::ops::RangeInclusive<usize> = 4..=10;
-/// The fixture file that checks a module. The chat can change its copy, so R1
-/// runs the text of the workload instead.
 pub(super) const CHECKER: &str = "check.mjs";
-/// The fixture files that the modules and the checker import. The score is
-/// only true while they stay as the fixture wrote them.
 pub(super) const HELPERS: [&str; 2] = ["src/money.js", "src/errors.js"];
 
 #[derive(Deserialize)]
@@ -50,7 +34,6 @@ pub(super) struct FixtureFile {
     pub text: String,
 }
 
-/// A data file that [`generated_text`] makes.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Generated {
@@ -60,7 +43,6 @@ pub(super) struct Generated {
     pub words_per_line: usize,
 }
 
-/// A decision of turns 1 to 3, and the checks that show that a file keeps it.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Decision {
@@ -69,16 +51,11 @@ pub(super) struct Decision {
     pub checks: Vec<Check>,
 }
 
-/// The file text must match `pattern` when `present` is true, and must not
-/// match it when `present` is false. The check reads the text with no
-/// comments, so a rule only in a comment gives no point.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Check {
     pub pattern: String,
     pub present: bool,
-    /// The check reads the comments too. Only the header rule needs them,
-    /// because its line is a comment.
     #[serde(default)]
     pub with_comments: bool,
 }
@@ -96,48 +73,34 @@ pub(super) enum Phase {
 pub(super) struct Turn {
     pub phase: Phase,
     pub text: String,
-    /// The command of R1, run in the chat directory. Only a recall turn.
     #[serde(default)]
     pub check: Option<Vec<String>>,
-    /// The file that R2 reads. Only a recall turn.
     #[serde(default)]
     pub file: Option<String>,
-    /// A file that keeps each decision and passes the check, for the unit
-    /// tests. Only a recall turn.
     #[serde(default)]
     pub reference: Option<String>,
 }
 
-/// The compiled checks of each decision: the pattern, `present` and
-/// `with_comments`. Also the text of the checker and of each helper file, as
-/// the workload holds them.
 pub(super) struct Rubric {
     decisions: Vec<(String, Vec<(Regex, bool, bool)>)>,
     checker: String,
     helpers: Vec<(String, String)>,
 }
 
-/// The points of one recall turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct TurnScore {
-    /// The turn number, from 1.
     pub turn: usize,
-    /// R1: the check command passed.
     pub check_passed: bool,
-    /// The name of each decision and whether the file keeps it.
     pub kept: Vec<(String, bool)>,
-    /// The last lines that the check command wrote.
     pub check_output: String,
 }
 
 impl TurnScore {
-    /// R1 gives 1 point when the check command passes.
     pub fn r1(&self) -> u32 {
         u32::from(self.check_passed)
     }
 
-    /// R2 gives 1 point when the file keeps each decision.
     pub fn r2(&self) -> u32 {
         u32::from(!self.kept.is_empty() && self.kept.iter().all(|(_, kept)| *kept))
     }
@@ -147,8 +110,6 @@ impl TurnScore {
     }
 }
 
-/// The parsed workload. It fails when the shape of the turns is not the
-/// shape that the contract names.
 pub(super) fn load() -> Result<Workload, String> {
     let workload: Workload =
         serde_json::from_str(WORKLOAD).map_err(|error| format!("workload.json: {error}"))?;
@@ -202,7 +163,6 @@ impl Workload {
             .ok_or_else(|| format!("the fixture has no {path}"))
     }
 
-    /// The decision checks, compiled.
     pub fn rubric(&self) -> Result<Rubric, String> {
         let decisions = self
             .decisions
@@ -227,13 +187,11 @@ impl Workload {
         Ok(Rubric { decisions, checker: self.fixture_text(CHECKER)?, helpers })
     }
 
-    /// The highest score of one arm: 2 points for each recall turn.
     pub fn max_points(&self) -> u32 {
         let recall = self.turns.iter().filter(|turn| turn.phase == Phase::Recall).count();
         u32::try_from(recall * 2).unwrap_or(u32::MAX)
     }
 
-    /// Write the fixture files and the generated data files below `root`.
     pub fn write_fixture(&self, root: &Path) -> Result<(), String> {
         let literal = self.fixture.files.iter().map(|file| (file.path.as_str(), file.text.clone()));
         let generated = self.fixture.generated.iter().map(|spec| {
@@ -258,9 +216,6 @@ fn write_below(root: &Path, relative: &str, text: &str) -> Result<(), String> {
     std::fs::write(&target, text).map_err(|error| format!("{relative}: {error}"))
 }
 
-/// One data file: each line is a number, `words_per_line` words and a
-/// status. The words come from a linear congruential generator, so a seed
-/// always gives the same text.
 pub(super) fn generated_text(spec: &Generated, words: &[String], statuses: &[String]) -> String {
     let mut state = spec.seed;
     let mut next = |count: usize| -> usize {
@@ -281,9 +236,6 @@ pub(super) fn generated_text(spec: &Generated, words: &[String], statuses: &[Str
     text
 }
 
-/// `text` with no line comment and no block comment. A quoted string or a
-/// template keeps its text, so `'http://'` stays. A block comment becomes one
-/// space, so the code on its two sides stays apart.
 fn strip_comments(text: &str) -> String {
     let mut code = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -324,7 +276,6 @@ fn strip_comments(text: &str) -> String {
 }
 
 impl Rubric {
-    /// Whether `text` keeps each decision. A missing file keeps none.
     pub fn keeps(&self, text: Option<&str>) -> Vec<(String, bool)> {
         let code = text.map(strip_comments);
         self.decisions
@@ -340,14 +291,10 @@ impl Rubric {
             .collect()
     }
 
-    /// The text of the checker as the workload holds it. The chat cannot
-    /// change it.
     pub fn checker(&self) -> &str {
         &self.checker
     }
 
-    /// Each helper file below `root` that is missing or that has other bytes
-    /// than the fixture.
     pub fn changed_helpers(&self, root: &Path) -> Vec<String> {
         self.helpers
             .iter()
@@ -357,7 +304,6 @@ impl Rubric {
     }
 }
 
-/// The rubric points of one recall turn.
 pub(super) fn score_turn(turn: usize, check_passed: bool, kept: Vec<(String, bool)>, check_output: String) -> TurnScore {
     TurnScore { turn, check_passed, kept, check_output }
 }
@@ -392,7 +338,6 @@ mod tests {
         if decided != [1, 2, 3] {
             return Err(format!("decision turns {decided:?}"));
         }
-        // Each growth turn reads its own data file.
         for (index, spec) in workload.fixture.generated.iter().enumerate() {
             let turn = workload.turns.get(index + 3).ok_or("no growth turn")?;
             if turn.phase != Phase::Grow || !turn.text.contains(&spec.path) {
@@ -439,11 +384,6 @@ mod tests {
 
     #[test]
     fn the_growth_files_carry_the_window_past_the_threshold() -> Result<(), String> {
-        // A line costs about one token for each word, plus about three for
-        // the number, the status and the line end. The smallest base of a
-        // live chat was about 29,000 tokens (Codex). The window must pass the
-        // threshold by a margin, and the data alone must stay below it, so
-        // that one run stays cheap.
         const BASE: usize = 29_000;
         const MARGIN: usize = 10_000;
         let workload = load()?;
@@ -522,7 +462,6 @@ mod tests {
         Ok(())
     }
 
-    /// The names of the decisions that `text` loses.
     fn lost(rubric: &Rubric, text: &str) -> Vec<String> {
         rubric.keeps(Some(text)).into_iter().filter(|(_, kept)| !kept).map(|(name, _)| name).collect()
     }
@@ -533,8 +472,6 @@ mod tests {
         let rubric = workload.rubric()?;
         let (_, turn) = recall(&workload).next().ok_or("no recall turn")?;
         let reference = turn.reference.as_deref().ok_or("no reference")?;
-        // The rounding rule only in a block comment, the error rule only in a
-        // line comment.
         let commented = [
             (reference.replace("return roundHalfEven(", "/* roundHalfEven( */ return Math.floor(0.5 + "), "rounding"),
             (reference.replace("throw new LedgerError(", "// new LedgerError(\n    throw fail("), "errors"),
@@ -544,8 +481,6 @@ mod tests {
                 return Err(format!("{name} only in a comment: lost {:?}\n{text}", lost(&rubric, text)));
             }
         }
-        // A forbidden call only in a comment costs no point, and a string
-        // that holds two slashes is not a comment.
         let kept = [
             reference.replace("  return roundHalfEven(", "  // Not Math.round( or .toFixed(.\n  /* new Error( */\n  return roundHalfEven("),
             reference.replace("return roundHalfEven(", "const note = 'see http://ledger'; return roundHalfEven("),

@@ -41,10 +41,6 @@ function formatArg(arg: unknown): string {
   }
 }
 
-/**
- * Installs a lightweight dev-only listener that keeps the last N console/window
- * errors in memory so captures automatically include recent error context.
- */
 export function installDevErrorBuffer(): () => void {
   if (installed || typeof window === "undefined") return () => {};
   installed = true;

@@ -21,7 +21,6 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
-// Omarchy's own UI face (omarchy.org sets everything in it), for the Omarchy mode.
 const jetbrainsMono = JetBrains_Mono({
   variable: "--font-jetbrains",
   subsets: ["latin"],
@@ -35,15 +34,12 @@ export const metadata: Metadata = {
   },
   description: siteDescription,
   applicationName: siteName,
-  // Defaults for any route without page-level metadata (the not-found page);
-  // a page's own openGraph and twitter replace these.
   openGraph: { type: "website", siteName, images: cardImages },
   twitter: { card: "summary_large_image", images: cardImages },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    // The pre-paint script stamps Omarchy mode on <html> before hydration, hence the warning opt-out.
     <html lang="en" suppressHydrationWarning className={`${inter.variable} ${doto.variable} ${geistMono.variable} ${jetbrainsMono.variable} h-full antialiased`}>
       <head>
         <script dangerouslySetInnerHTML={{ __html: prepaintScript() }} />

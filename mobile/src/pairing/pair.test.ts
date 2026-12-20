@@ -37,7 +37,6 @@ describe('pairing', () => {
       lastGoodEndpoint: LAN
     })
     expect(mac.paired()[offer.deviceId]?.name).toBe('Ada’s iPhone')
-    // The pairing socket is closed; the supervisor opens its own.
     await vi.advanceTimersByTimeAsync(0)
     expect(network.alive).toBe(0)
   })

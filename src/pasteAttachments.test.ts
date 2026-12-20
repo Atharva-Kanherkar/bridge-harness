@@ -65,7 +65,6 @@ describe("fittedSize", () => {
   });
 });
 
-/** A fake encoder whose output size is proportional to pixels, scaled by format. */
 function fakeEncoder(bytesPerPixel: Record<string, number>) {
   const calls: Array<{ width: number; height: number; mediaType: string; quality?: number }> = [];
   const encode = async (width: number, height: number, mediaType: string, quality?: number) => {

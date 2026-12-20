@@ -1,8 +1,3 @@
-//! A stand-in for the Cloud API (`cloud/` in this repo) that speaks its
-//! contract: sessions and devices bound to one person, a revoked device and
-//! its session refused on every route, push with base_rev, pull after seq.
-//! It counts every request, so a test can assert that none was made.
-
 use crate::cloud_sync::Config;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -30,110 +25,57 @@ struct FakeDevice {
 
 #[derive(Default)]
 pub struct State {
-    /// token -> (person, session)
     tokens: HashMap<String, (String, String)>,
     blocked_sessions: HashSet<String>,
     devices: HashMap<String, FakeDevice>,
     records: HashMap<String, BTreeMap<(String, String), Rec>>,
     seq: HashMap<String, u64>,
     pub requests: Vec<String>,
-    /// Requests as they arrive, before any delay: a test can act while one
-    /// is in flight.
     pub arrived: Vec<String>,
-    /// The token and device id each request carried, with its path.
     pub credentials: Vec<(Option<String>, Option<String>, String)>,
-    /// The agent headers (A6) each request carried: `x-bridge-agent` and
-    /// `x-bridge-agent-approved`, with its path.
     pub agents: Vec<(Option<String>, Option<String>, String)>,
-    /// Answer every request with this status.
     pub fail_with: Option<u16>,
-    /// Answer only the next this many requests with this status.
     pub fail_next: Option<(u16, u32)>,
-    /// Apply pushes, then answer 500 as if the process died before the ack.
     pub lose_push_acks: bool,
     pub delay: Duration,
-    /// A request whose "METHOD url" line contains this text is carried out at
-    /// once but answered only this long after, while other requests are
-    /// served: the cloud has acted, the client does not know yet.
     pub hold: Option<(String, Duration)>,
-    /// Record ids every push of which is refused.
     pub refuse_ids: HashSet<String>,
-    /// Refuse any change whose payload contains this text.
     pub refuse_marker: Option<String>,
-    /// The reason those refusals give; `payload_too_large` when unset.
     pub refuse_reason: Option<String>,
-    /// The policy `/v1/me` lists on every organization owner.
     pub org_policy: Option<Value>,
-    /// The `telemetry` `/v1/me` lists on every organization owner: what it
-    /// records of the calling person.
     pub org_telemetry: Option<Value>,
-    /// Team owners every person belongs to, listed before their own owner.
     pub team_owners: Vec<String>,
     pub team_admin_owners: HashSet<String>,
-    /// `(person, team)`: that one person is a team admin there.
     pub team_admins: HashSet<(String, String)>,
-    /// Organization owners every person belongs to, listed first.
     pub org_owners: Vec<String>,
-    /// Records an organization locked, by owner and record id.
     pub locked: HashSet<(String, String)>,
-    /// Team owners that reject `records:share` with `403 approval_required`.
     pub approval_required_teams: HashSet<String>,
-    /// Org owners that reject `/leave` with `409 last_org_owner`.
     pub sole_org_owners: HashSet<String>,
-    /// Owners `/v1/me` still lists but whose routes answer 404, as when a
-    /// membership ends between the two requests.
     pub gone_owners: HashSet<String>,
-    /// Answer 404 to every push, as if the owner were gone.
     pub push_not_found: bool,
-    /// Answer 500 to an owner delete and delete nothing.
     pub fail_owner_delete: bool,
-    /// The Bridge organization `/v1/me` says manages every person. Its org
-    /// owners carry `org_id` "org_1" and WorkOS id "org_workos_1".
     pub managed_org: Option<String>,
-    /// How many times each person's personal owner was deleted. The next
-    /// `/v1/me` gives them a fresh owner with a new id, as the cloud does.
     deleted_owners: HashMap<String, u32>,
-    /// Org owners in which every person is an org admin, not a member.
     pub org_admin_owners: HashSet<String>,
-    /// Org insights (#1437): the digest every context carries, as
-    /// `(digest, labels)`; none answers 404.
     pub insight_digest: Option<(String, Vec<String>)>,
-    /// The org's decision-settings time zone; none answers 404.
     pub decision_time_zone: Option<String>,
-    /// Slack channels an org-scope insight is delivered to.
     pub insight_slack_channels: usize,
-    /// Every posted insight body, in order.
     pub insights: Vec<Value>,
-    /// Every Slack message the digest sent.
     pub slack: Vec<String>,
-    /// Playbook proposals (#1440) as `(person, body)`, in order.
     pub playbook_proposals: Vec<(String, Value)>,
-    /// The refusal every proposal gets, when set: `(status, code)`.
     pub playbook_refusal: Option<(u16, String)>,
-    /// The playbook context every `GET .../playbooks/context` answers; none answers 404.
     pub playbook_context: Option<Value>,
-    /// Each context request's query, and each posted draft as `(person, body)`.
     pub playbook_context_queries: Vec<String>,
     pub playbook_drafts: Vec<(String, Value)>,
-    /// Shared pages (A5), by artifact id, in the cloud's keys. Only a
-    /// person in `readers` reads one through `/v1/artifacts/:id`.
     pub artifacts: BTreeMap<String, Value>,
-    /// `(person, artifact id)`: a grant or ownership that reaches it.
     pub readers: HashSet<(String, String)>,
-    /// Public link tokens, to the artifact each opens.
     pub public_tokens: HashMap<String, String>,
-    /// Version bundles by hash.
     pub bundles: HashMap<String, Vec<u8>>,
-    /// Images by full SHA-256: mime and bytes.
     pub images: HashMap<String, (String, Vec<u8>)>,
-    /// Page rooms (A5b), by page id: the owner and each update in the
-    /// cloud's keys, in seq order. Only someone an artifact on that page
-    /// gives `editor` or `owner` pushes or pulls.
     pub rooms: BTreeMap<String, (String, Vec<Value>)>,
 }
 
 impl State {
-    /// The person's personal owner as it is now.
     fn personal_owner(&self, person: &str) -> String {
         match self.deleted_owners.get(person) {
             None | Some(0) => owner_of(person),
@@ -148,9 +90,6 @@ pub struct FakeCloud {
     server: Arc<tiny_http::Server>,
 }
 
-/// Stops the server when the test ends: tiny_http keeps an accept thread and
-/// idle workers alive for as long as the server lives, and a whole test run
-/// that never stops them runs out of threads on macOS.
 impl Drop for FakeCloud {
     fn drop(&mut self) {
         self.server.unblock();
@@ -201,7 +140,6 @@ impl FakeCloud {
                 std::thread::sleep(delay);
                 let (status, answer) = handle(&mut shared.lock().unwrap(), &call);
                 let respond = move || {
-                    // A raw body (a bundle or an image), base64 in `__raw`.
                     let (body, mime) = match (answer.get("__raw").and_then(Value::as_str), answer.get("__mime").and_then(Value::as_str)) {
                         (Some(raw), Some(mime)) => (base64::Engine::decode(&base64::engine::general_purpose::STANDARD, raw).unwrap(), mime.to_owned()),
                         _ => (answer.to_string().into_bytes(), "application/json".to_owned()),
@@ -215,8 +153,6 @@ impl FakeCloud {
                         .ok();
                 };
                 match held {
-                    // Done in the cloud, the answer still on its way: other
-                    // requests are served meanwhile.
                     Some(wait) => {
                         std::thread::spawn(move || {
                             std::thread::sleep(wait);
@@ -230,13 +166,10 @@ impl FakeCloud {
         Self { config: Config::parse(&format!("http://127.0.0.1:{port}")).unwrap(), state, server }
     }
 
-    /// A WorkOS session for `person`, reachable with `token`.
     pub fn sign_in(&self, person: &str, token: &str, session: &str) {
         self.state.lock().unwrap().tokens.insert(token.into(), (person.into(), session.into()));
     }
 
-    /// Revoke a device, as another of the person's devices would: the device
-    /// id and the session it last used are refused from now on.
     pub fn revoke_device(&self, id: &str) {
         let mut state = self.state.lock().unwrap();
         let session = state.devices.get_mut(id).map(|device| {
@@ -248,12 +181,10 @@ impl FakeCloud {
         }
     }
 
-    /// The person's personal owner as it is now: `owner_of` until a delete.
     pub fn personal_owner(&self, person: &str) -> String {
         self.state.lock().unwrap().personal_owner(person)
     }
 
-    /// A device of `person` registered from another Mac, last seen at `seen`.
     pub fn add_device(&self, person: &str, id: &str, name: &str, seen: Option<&str>) {
         self.state.lock().unwrap().devices.insert(
             id.into(),
@@ -276,12 +207,10 @@ impl FakeCloud {
         out
     }
 
-    /// Put a record straight into an owner, as another member would have.
     pub fn seed(&self, owner: &str, collection: &str, id: &str, payload: Value) {
         self.seed_in(owner, collection, id, "account", payload);
     }
 
-    /// Another device's record, already in the cloud, in `scope_key`.
     pub fn seed_in(&self, owner: &str, collection: &str, id: &str, scope_key: &str, payload: Value) {
         let mut state = self.state.lock().unwrap();
         let seq = {
@@ -293,7 +222,6 @@ impl FakeCloud {
         state.records.entry(owner.to_owned()).or_default().insert((collection.to_owned(), id.to_owned()), rec);
     }
 
-    /// Another member deleted a record: a tombstone with the next rev and seq.
     pub fn tombstone(&self, owner: &str, collection: &str, id: &str) {
         let mut state = self.state.lock().unwrap();
         let seq = {
@@ -318,7 +246,6 @@ impl FakeCloud {
             .unwrap_or_default()
     }
 
-    /// Every live record under every owner, as "owner/id".
     pub fn all_records(&self) -> Vec<String> {
         let state = self.state.lock().unwrap();
         let mut out: Vec<String> = state
@@ -357,9 +284,6 @@ struct Call {
     body: Value,
 }
 
-/// The routes the weekly organization digest calls: the decision settings'
-/// time zone, the anonymized digest, and the stored insight with its Slack
-/// delivery.
 fn insight_route(state: &mut State, call: &Call, person: &str, path: &str) -> (u16, Value) {
     match (call.method.as_str(), path) {
         ("GET", "/v1/organizations/org_1/decisions/settings") => match &state.decision_time_zone {
@@ -392,7 +316,6 @@ fn insight_route(state: &mut State, call: &Call, person: &str, path: &str) -> (u
     }
 }
 
-/// Playbooks (#1440) as a member reaches them: propose, and read their own.
 fn playbook_route(state: &mut State, call: &Call, person: &str, path: &str) -> (u16, Value) {
     let playbook = |index: usize, body: &Value| {
         json!({ "playbook_id": format!("pb_{index}"), "kind": body["kind"], "source": "member", "status": "candidate",
@@ -445,8 +368,6 @@ fn playbook_route(state: &mut State, call: &Call, person: &str, path: &str) -> (
     }
 }
 
-/// The routes `bridge-org` reads (#1438), as a member sees them: their own
-/// rows, and a refusal for a statement that is not one SELECT.
 fn org_data_route(call: &Call, person: &str, path: &str) -> (u16, Value) {
     match (call.method.as_str(), path) {
         ("GET", "/v1/organizations/org_1/telemetry/access") => {
@@ -493,7 +414,6 @@ fn org_data_route(call: &Call, person: &str, path: &str) -> (u16, Value) {
     }
 }
 
-/// `GET /v1/me`: the person, every owner they belong to and their devices.
 fn me_route(state: &State, person: &str) -> (u16, Value) {
     let devices: Vec<Value> = state
         .devices
@@ -533,13 +453,10 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
             return (*status, json!({ "error": "fake_failure" }));
         }
     }
-    // The pages host on the same server: anonymous, as `bridge-pages` is.
     if let Some(rest) = call.url.strip_prefix("/p/") { return pages_route(state, rest) }
     let Some((person, session)) = call.token.as_ref().and_then(|token| state.tokens.get(token)).cloned() else {
         return (401, json!({ "error": "unauthorized" }));
     };
-    // As the cloud does: a person's own revoked device, or a session one
-    // held, hears why; someone else's device id is only unauthorized.
     if state.blocked_sessions.contains(&session) {
         return (401, json!({ "error": "device_revoked" }));
     }
@@ -609,12 +526,9 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
                 }
                 _ => return (404, json!({ "error": "not_found" })),
             };
-            // The cloud blocks the session a revoked device last used.
             state.blocked_sessions.insert(session);
             (200, json!({ "device": device_json(&id, &state.devices[&id]) }))
         }
-        // One shared page anyone signed in may read, as Bridge Cloud answers
-        // it, and only from a registered device.
         ("GET", _) if path.starts_with("/v1/artifacts/") => {
             if device.is_none() {
                 return (403, json!({ "error": "device_not_registered" }));
@@ -626,8 +540,6 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
     }
 }
 
-/// Shared with me, public links, readings and images (A5), or `None` for
-/// every other route.
 fn shared_route(state: &mut State, call: &Call, person: &str, device: Option<&(String, bool)>, path: &str, query: &str) -> Option<(u16, Value)> {
     let person = person.to_owned();
     Some(match (call.method.as_str(), path) {
@@ -708,13 +620,9 @@ fn shared_route(state: &mut State, call: &Call, person: &str, device: Option<&(S
     })
 }
 
-/// Publishing (A2), or `None` for every other route.
 fn publish_route(state: &mut State, call: &Call, person: &str, path: &str) -> Option<(u16, Value)> {
     let person = person.to_owned();
     Some(match (call.method.as_str(), path) {
-        // Publishing (A2): store a version bundle, then move the link the
-        // way the cloud does, a person's publish at once and an automatic
-        // one only forward and only while it shares the latest version.
         ("PUT", _) if path.starts_with("/v1/artifacts/") && path.contains("/versions/") => {
             let mut parts = path.trim_start_matches("/v1/artifacts/").split('/');
             let (id, hash) = (parts.next().unwrap_or_default().to_owned(), parts.nth(1).unwrap_or_default().to_owned());
@@ -755,7 +663,6 @@ fn publish_route(state: &mut State, call: &Call, person: &str, path: &str) -> Op
     })
 }
 
-/// Whether an artifact on the page gives the person `editor` or `owner`.
 fn edits(state: &State, person: &str, page: &str) -> bool {
     state.artifacts.iter().any(|(id, artifact)| {
         artifact["page_id"] == page && matches!(artifact["viewer_role"].as_str(), Some("editor" | "owner")) && state.readers.contains(&(person.to_owned(), id.clone()))
@@ -766,8 +673,6 @@ fn raw(mime: &str, bytes: &[u8]) -> (u16, Value) {
     (200, json!({ "__raw": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes), "__mime": mime }))
 }
 
-/// `/p/<token>/bundle/<hash>.json` and `/p/<token>/assets/<sha256>`: only the
-/// current version and its images, as `bridge-pages` serves them.
 fn pages_route(state: &mut State, rest: &str) -> (u16, Value) {
     let mut parts = rest.split('/');
     let (Some(token), Some(kind), Some(file), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return (404, json!({ "error": "not_found" })) };
@@ -784,7 +689,6 @@ fn pages_route(state: &mut State, rest: &str) -> (u16, Value) {
     }
 }
 
-/// A shared page as Bridge Cloud answers it, in its keys.
 pub fn artifact_json(id: &str, page_id: &str, role: &str, version: Option<&str>) -> Value {
     let mut artifact = shared_artifact(id);
     artifact["page_id"] = json!(page_id);
@@ -831,7 +735,6 @@ fn owner_route(state: &mut State, call: &Call, person: &str, device: &Option<(St
         ("DELETE", "") if owner != personal => (403, json!({ "error": "not_personal" })),
         ("DELETE", "") if state.fail_owner_delete => (500, json!({ "error": "internal" })),
         ("DELETE", "") => {
-            // Records first, then the owner; the next `/v1/me` makes a new one.
             state.records.remove(owner);
             state.seq.remove(owner);
             *state.deleted_owners.entry(person.to_owned()).or_default() += 1;
@@ -888,8 +791,6 @@ fn push(state: &mut State, owner: &str, call: &Call) -> (u16, Value) {
             results.push(json!({ "status": "refused", "collection": collection, "id": id, "reason": reason }));
             continue;
         }
-        // As the cloud does: a team or organization workflow never carries
-        // anyone's "always allow" grants.
         let shared_owner = state.team_owners.iter().chain(&state.org_owners).any(|shared| shared == owner);
         let grants = ["always_allow", "alwaysAllow"]
             .iter()
@@ -970,8 +871,6 @@ fn share_record(state: &mut State, owner: &str, personal: &str, person: &str, ca
     let new_id = format!("shared_{record_id}");
     let mut payload = source.payload;
     if let Some(obj) = payload.as_object_mut() {
-        // As the cloud does: a shared workflow never carries the sharer's
-        // "always allow" grants.
         if collection == "workflow" {
             obj.remove("always_allow");
             obj.remove("alwaysAllow");

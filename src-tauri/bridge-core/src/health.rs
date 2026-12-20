@@ -1,90 +1,47 @@
-//! macOS environment checks for `health/health`.
-//!
-//! Two conditions outside Bridge's process make it look broken while nothing
-//! in Bridge is wrong, and both end the same way: macOS file-access prompts
-//! that keep coming back.
-//!
-//! * A registered project or workspace path inside a TCC-protected folder
-//!   (`~/Desktop`, `~/Documents`, `~/Downloads`). macOS gates those behind
-//!   per-app consent, so Bridge and every agent process it supervises each
-//!   trigger their own "would like to access" prompt — and a denied one turns
-//!   into silent file-access failures later.
-//! * A running binary that is only ad-hoc signed. macOS keys file-access
-//!   grants to the app's code-signing identity, and an ad-hoc identity changes
-//!   on every rebuild, so grants silently reset and the prompts return.
-//!
-//! The predicates are pure and host-agnostic so they test everywhere; only
-//! the glue that reads the registry and spawns `codesign` is macOS-gated.
-//! Classification is deliberately conservative: output we cannot interpret is
-//! [`SigningIdentity::Unknown`] and produces no warning, because a wrong
-//! "your build is broken" banner costs more trust than a missed one.
-
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-/// The home-relative folders macOS places behind per-app consent (TCC).
 pub const TCC_PROTECTED_FOLDERS: [&str; 3] = ["Desktop", "Documents", "Downloads"];
 
-/// Stable id for the protected-folder warning.
 pub const TCC_WARNING_ID: &str = "macos-tcc-protected-path";
-/// Stable id for the ad-hoc-signature warning.
 pub const ADHOC_WARNING_ID: &str = "macos-adhoc-signature";
 
-/// Where the remediation lives; both warnings point readers here by name.
 const README_SECTION: &str = "\u{201c}macOS file access prompts\u{201d} in README.md";
 
-/// One actionable environment warning on the health response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HealthWarning {
-    /// Stable kebab-case id a client may key styling or dismissal on.
     pub id: String,
     pub title: String,
-    /// Actionable guidance: the symptom, the cause, and where the fix is.
     pub detail: String,
-    /// The offending registered paths; empty when the warning is not about paths.
     pub paths: Vec<String>,
 }
 
-/// What `codesign` says about the running binary's identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SigningIdentity {
-    /// A certificate-backed signature: file-access grants survive rebuilds.
     Stable,
-    /// Ad-hoc (including linker-signed): the identity changes every build.
     AdHoc,
     Unsigned,
-    /// Output we could not interpret — deliberately never a warning.
     Unknown,
 }
 
-/// The protected folder containing `path`, if any.
-///
-/// Component-wise on purpose: `~/Documents/notes` is inside, `~/DocumentsOld`
-/// is not, and a relative path can never match an absolute home.
 pub fn tcc_protected_folder(path: &Path, home: &Path) -> Option<&'static str> {
     TCC_PROTECTED_FOLDERS
         .into_iter()
         .find(|folder| path.starts_with(home.join(folder)))
 }
 
-/// Classify `codesign --display --verbose` output (codesign details go to
-/// stderr; pass whichever stream carried them).
 pub fn signing_identity(codesign_output: &str) -> SigningIdentity {
     if codesign_output.contains("code object is not signed at all") {
         return SigningIdentity::Unsigned;
     }
     let lines: Vec<&str> = codesign_output.lines().map(str::trim).collect();
-    // `Signature=adhoc` is the direct verdict; the CodeDirectory flags carry
-    // the same fact for linker-signed builds (`flags=0x20002(adhoc,linker-signed)`).
     if lines.iter().any(|line| {
         *line == "Signature=adhoc"
             || (line.starts_with("CodeDirectory") && line.contains("(adhoc"))
     }) {
         return SigningIdentity::AdHoc;
     }
-    // A certificate chain or a real team is a stable identity. Ad-hoc builds
-    // print `TeamIdentifier=not set`, which is excluded above.
     if lines.iter().any(|line| {
         line.starts_with("Authority=")
             || (line.strip_prefix("TeamIdentifier=")
@@ -95,8 +52,6 @@ pub fn signing_identity(codesign_output: &str) -> SigningIdentity {
     SigningIdentity::Unknown
 }
 
-/// Assemble the warnings from already-gathered facts. Pure so every branch
-/// tests off-macOS; deterministic order (paths first) so clients render stably.
 pub fn macos_warnings(
     registered_paths: impl IntoIterator<Item = String>,
     home: Option<&Path>,
@@ -144,7 +99,6 @@ pub fn macos_warnings(
     warnings
 }
 
-/// The macOS environment warnings for `health/health`. Inert off-macOS.
 pub fn macos_environment_warnings(core: &crate::BridgeCore) -> Vec<HealthWarning> {
     #[cfg(not(target_os = "macos"))]
     {
@@ -162,7 +116,6 @@ pub fn macos_environment_warnings(core: &crate::BridgeCore) -> Vec<HealthWarning
     }
 }
 
-/// Every path the registry ties Bridge to: project roots and workspace paths.
 #[cfg(target_os = "macos")]
 fn registered_paths(core: &crate::BridgeCore) -> Vec<String> {
     core.state_snapshot()
@@ -182,9 +135,6 @@ fn current_exe_signing_identity() -> SigningIdentity {
     let Ok(exe) = std::env::current_exe() else {
         return SigningIdentity::Unknown;
     };
-    // /usr/bin/codesign ships with macOS; details land on stderr, and an
-    // unsigned binary reports there with a non-zero status, so read both
-    // streams without gating on success.
     let Ok(output) = std::process::Command::new("/usr/bin/codesign")
         .args(["--display", "--verbose"])
         .arg(&exe)
@@ -222,11 +172,9 @@ mod tests {
 
     #[test]
     fn similar_names_siblings_and_relative_paths_are_not_protected() {
-        // `starts_with` is component-wise, so a folder merely named like a
-        // protected one must not match — that was the easy bug to write.
         for path in [
             "/Users/dev/DesktopBackup/app",
-            "/Users/dev/Code/Documents", // protected names only directly under home
+            "/Users/dev/Code/Documents",
             "/Users/dev",
             "/Users/other/Documents/app",
             "Documents/app",
@@ -242,7 +190,6 @@ mod tests {
                      Signature=adhoc\nTeamIdentifier=not set\n";
         assert_eq!(signing_identity(adhoc), SigningIdentity::AdHoc);
 
-        // A locally built binary macOS linker-signed is still ad-hoc.
         let linker = "CodeDirectory v=20400 size=568 flags=0x20002(adhoc,linker-signed) \
                       hashes=12+0 location=embedded\nSignature=adhoc\nTeamIdentifier=not set\n";
         assert_eq!(signing_identity(linker), SigningIdentity::AdHoc);
@@ -253,7 +200,6 @@ mod tests {
                             TeamIdentifier=ABCDE12345\n";
         assert_eq!(signing_identity(developer_id), SigningIdentity::Stable);
 
-        // `codesign -dv` (verbose=1) prints the team without Authority lines.
         let team_only = "CodeDirectory v=34816 size=1980 flags=0x10000(runtime)\n\
                          Signature size=8968\nTeamIdentifier=ABCDE12345\n";
         assert_eq!(signing_identity(team_only), SigningIdentity::Stable);
@@ -272,7 +218,6 @@ mod tests {
                 "/Users/dev/Documents/b".to_owned(),
                 "/Users/dev/Code/safe".to_owned(),
                 "/Users/dev/Desktop/a".to_owned(),
-                // A workspace sharing its project's path must not list twice.
                 "/Users/dev/Documents/b".to_owned(),
             ],
             Some(&home()),

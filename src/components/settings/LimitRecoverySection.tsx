@@ -17,14 +17,9 @@ const STORABLE_EFFORTS = ["low", "medium", "high", "xhigh"] as const satisfies r
 
 const targetValue = (target: Pick<LimitRecoveryTarget, "harness" | "model">) => JSON.stringify({ harness: target.harness ?? "", model: target.model ?? null });
 
-/** Holds the form's draft; a backup mode without a backup stays a draft so
- * the server never sees a setting it would refuse. */
 type Draft = { mode: LimitRecoveryMode; backup: LimitRecoveryTarget | null };
 const normalize = (settings: LimitRecoverySettings): Draft => ({ mode: settings.mode ?? "off", backup: settings.backup?.harness ? settings.backup : null });
 
-/** What a chat does when its provider says the usage limit is reached. One
- * setting for every chat. It works while this Mac is awake and Bridge is
- * running; Bridge keeps the Mac from idle-sleeping while a chat waits. */
 export function LimitRecoverySection({ adapters }: { adapters: AdapterDescriptor[] }) {
   const [draft, setDraft] = useState<Draft>();
   const [busy, setBusy] = useState(false);
@@ -60,8 +55,6 @@ export function LimitRecoverySection({ adapters }: { adapters: AdapterDescriptor
     modelOptions.push({ value: backupValue, label: `${draft.backup.harness} · ${draft.backup.model ?? "default"} (unavailable)`, disabled: true });
   }
   const backupAdapter = adapters.find(adapter => adapter.id === draft.backup?.harness);
-  // Only the levels the setting can store; a model's extra levels (Claude's
-  // "max") are chat-only for now.
   const efforts = (backupAdapter?.models.find(model => model.id === (draft.backup?.model ?? backupAdapter.defaultModel))?.supportedEffortLevels ?? [])
     .filter(level => (STORABLE_EFFORTS as readonly string[]).includes(level));
   return <SettingsGroup anchor="limit-recovery" label="When a usage limit stops a chat" note="Works while this Mac is awake and Bridge is open.">

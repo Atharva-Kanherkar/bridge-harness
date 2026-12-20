@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "ReviewActivityEntry": {
-      "description": "One thing a reviewer pass did.",
       "properties": {
         "at": {
           "type": "string"
@@ -18,20 +17,17 @@
           "type": "string"
         },
         "seq": {
-          "description": "From 1, per pass.",
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
         },
         "text": {
-          "description": "The message, the prompt, or a tool's detail (a path, a pattern).",
           "type": [
             "string",
             "null"
           ]
         },
         "title": {
-          "description": "A tool's or command's name, or a short heading.",
           "type": [
             "string",
             "null"
@@ -48,54 +44,17 @@
       "type": "object"
     },
     "ReviewActivityKind": {
-      "description": "What a reviewer did, one entry at a time.",
-      "oneOf": [
-        {
-          "description": "What Bridge asked the reviewer.",
-          "enum": [
-            "prompt"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Something the reviewer said.",
-          "enum": [
-            "message"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A tool the reviewer used (a read, a search).",
-          "enum": [
-            "tool"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A command the reviewer ran in its sandbox.",
-          "enum": [
-            "command"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A permission request or question Bridge refused.",
-          "enum": [
-            "denied"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A provider error that ended the turn.",
-          "enum": [
-            "error"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "prompt",
+        "message",
+        "tool",
+        "command",
+        "denied",
+        "error"
+      ],
+      "type": "string"
     }
   },
-  "description": "Every entry of a job's passes: pass by pass, each in order.",
   "properties": {
     "entries": {
       "items": {

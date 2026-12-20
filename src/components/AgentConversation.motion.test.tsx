@@ -7,11 +7,6 @@ import { AgentConversation } from "./AgentConversation";
 import { asWireKind } from "../transcript/wire";
 import type { AgentEvent, Session } from "../types";
 
-// The static suite covers what the transcript renders. This one covers how it
-// moves: what stays mounted while it leaves, and what is swapped rather than
-// overwritten. `skipAnimations` collapses the frames, so every assertion is
-// about lifecycle and structure — never about a computed style mid-flight.
-
 const session: Session = {
   id: "s", workspaceId: "w", harness: "codex", label: "Orchestrator", status: "working",
   startedAt: "now", endedAt: null, contextPercent: null, usagePercent: null,
@@ -26,7 +21,6 @@ const event = (id: number, kind: string, overrides: Partial<AgentEvent> = {}): A
 });
 
 const command = (overrides: Partial<AgentEvent> = {}) => event(1, "command.completed", {
-  // A plain shell command: build and test runs draw as check rows instead.
   title: "bun run migrate",
   data: { type: "commandExecution", command: "bun run migrate", durationMs: 3000, aggregatedOutput: "92 rows\n0 skipped" },
   ...overrides,
@@ -41,7 +35,6 @@ function mount(events: AgentEvent[], props: Record<string, unknown> = {}) {
   });
 }
 
-/** Let Framer's frame loop run so finished exits actually unmount. */
 async function settle() {
   await act(async () => {
     await new Promise(resolve => setTimeout(resolve, 40));
@@ -82,8 +75,6 @@ describe("transcript entrances", () => {
     expect(before).not.toBeNull();
 
     mount([first, event(2, "message.completed", { role: "assistant", text: "On it." })]);
-    // Same node, not a remount: an arriving row must not restart the entrance of
-    // what is already there.
     expect(host.querySelector('[class*="ml-auto"]')).toBe(before);
   });
 });
@@ -106,7 +97,6 @@ describe("tool row disclosure", () => {
     expect(host.textContent).toContain("92 rows");
 
     act(() => row!.click());
-    // Held for its height transition rather than snapping shut.
     expect(host.textContent).toContain("92 rows");
     await settle();
     expect(host.textContent).not.toContain("92 rows");
@@ -124,15 +114,11 @@ describe("tool row disclosure", () => {
   });
 
   it("shows exactly one status glyph, swapped when the run finishes", async () => {
-    // A live run stays collapsed and names the step it is on, so the one
-    // live glyph on screen is the current step's, not a row's.
     mount([command({ status: "inProgress" })]);
     await settle();
     expect(host.querySelectorAll("[data-skeleton-dot]")).toHaveLength(1);
     expect(host.querySelector(".animate-spin")).toBeNull();
 
-    // Opened by hand, the finished call wears no glyph at all: only running
-    // and failed rows earn one.
     mount([command({ status: "completed" })]);
     await settle();
     const summary = [...host.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes("Ran 1 command"));
@@ -145,16 +131,10 @@ describe("tool row disclosure", () => {
 
 describe("session switches and optimistic bubbles", () => {
   it("replaces the transcript atomically on a session switch instead of animating every old row out", async () => {
-    // Real durations here: the defect this guards is *timing-shaped*. Under
-    // skipped animations an unkeyed presence also drops its ghosts between
-    // acts, and the regression would be invisible.
     mount([event(1, "message.completed", { role: "user", text: "First session message" })]);
     const next = { ...session, id: "s2" };
     MotionGlobalConfig.skipAnimations = false;
     try {
-      // A synchronous switch: the old transcript must not linger through exit
-      // frames — keyed presence replaces the tree in one commit. Distinct
-      // item ids, so the incoming row is genuinely a different child.
       mount([event(42, "message.completed", { role: "user", text: "Second session message" })], { session: next });
       expect(host.textContent).not.toContain("First session message");
       expect(host.textContent).toContain("Second session message");
@@ -172,8 +152,6 @@ describe("session switches and optimistic bubbles", () => {
     const beta = bubblesWith("beta");
     expect(beta).toHaveLength(1);
 
-    // "alpha" becomes a real message in one commit with no leaving ghost below
-    // it, while "beta" stays on the exact same DOM node.
     mount([event(1, "message.completed", { role: "user", text: "alpha" })], { pendingMessages: [{ text: "beta" }] });
     expect(bubblesWith("beta")).toHaveLength(1);
     expect(bubblesWith("beta")[0]).toBe(beta[0]);
@@ -232,7 +210,6 @@ describe("pending bubbles", () => {
   const STEER = "Steer · lands after this step";
   const QUEUED = "Queued · sent when this step finishes";
   const captions = () => [...host.querySelectorAll<HTMLElement>("p[data-delivery-caption]")];
-  /** The caption sits directly above its bubble, right-aligned. */
   const expectAbove = (caption: HTMLElement, text: string) => {
     expect(caption.className).toContain("justify-end");
     expect(caption.nextElementSibling?.textContent).toBe(text);
@@ -268,7 +245,6 @@ describe("pending bubbles", () => {
     expect([...host.querySelectorAll("p")].filter(node => node.textContent === QUEUED)).toHaveLength(1);
     expectAbove(captions()[0], "then run lint");
 
-    // Delivered: the queue let it go, so the note goes too.
     mount([acknowledged], { working: true, queuedFollowUps: 0 });
     expect(host.textContent).not.toContain(QUEUED);
   });
@@ -324,7 +300,6 @@ describe("alerts and approvals", () => {  it("gives an error item the alert role
   it("still resolves through the callback it is given", () => {
     const onResolve = vi.fn();
     mount([event(1, "approval.requested", { title: "Push branch", status: "pending", data: { command: "git push" } })], { onResolve });
-    // The command under review is content people copy; the decision buttons are not.
     const command = [...host.querySelectorAll("code")].find(code => code.textContent === "git push")!;
     expect(command.closest(".select-none, .select-text")?.classList.contains("select-text")).toBe(true);
     act(() => buttonWith("Allow once")!.click());

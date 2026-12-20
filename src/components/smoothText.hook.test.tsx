@@ -13,7 +13,6 @@ function DictationProbe({ text, active }: { text: string; active: boolean }) {
   return <p data-stable={stableLength} data-rewritten={rewritten ? "true" : "false"}>{shown}</p>;
 }
 
-/** One act per frame: each frame's state update schedules the next frame from an effect. */
 async function frames(ms: number) {
   for (let elapsed = 0; elapsed < ms; elapsed += 16) await act(async () => { vi.advanceTimersByTime(16); });
 }
@@ -54,12 +53,6 @@ describe("useSmoothText", () => {
   });
 
   it("shows the whole reply at once when only the status settles", async () => {
-    // The terminal frame of a stream carries no new characters: the same text
-    // the last delta delivered, with the row now settled. Only watching `text`
-    // ignored that, so a reply could sit on a truncated prefix for the rest of
-    // the reveal window while its own action bar was already showing. No frames
-    // are advanced here on purpose: the row is settled, so there is nothing to
-    // drain.
     const host = document.createElement("div");
     const root = createRoot(host);
     await act(async () => root.render(<Probe text="A" streaming />));
@@ -91,7 +84,6 @@ describe("useSmoothDictation", () => {
     await frames(REVEAL_MS + 16);
     expect(host.textContent).toBe("Hello war");
 
-    // A tail rewrite preserves "Hello " as stable and never drops back to 0.
     await act(async () => root.render(<DictationProbe text="Hello world today" active />));
     const p = host.querySelector("p")!;
     expect(p.getAttribute("data-stable")).toBe("6");

@@ -1,6 +1,3 @@
-// Byte helpers for the phone link. Strict on purpose: every value has exactly
-// one accepted text spelling, matching the Mac (src-tauri/bridge-phone-link).
-
 const STANDARD = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 const URL_SAFE = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
 
@@ -56,31 +53,25 @@ function decode(text: string, alphabet: string, pad: boolean): Uint8Array | null
       out[written++] = (buffer >> bits) & 0xff
     }
   }
-  // Canonical only: the bits left over after the last byte must be zero, and
-  // the padded form must round-trip exactly.
   if ((buffer & ((1 << bits) - 1)) !== 0) {
     return null
   }
   return encode(out, alphabet, pad) === text ? out : null
 }
 
-/** Standard base64 with padding: keys, nonces, signatures. */
 export function toBase64(bytes: Uint8Array): string {
   return encode(bytes, STANDARD, true)
 }
 
-/** Canonical padded base64, optionally of an exact length. */
 export function fromBase64(text: string, length?: number): Uint8Array | null {
   const bytes = decode(text, STANDARD, true)
   return bytes && (length === undefined || bytes.length === length) ? bytes : null
 }
 
-/** Unpadded base64url: tickets, invites, the offer code in a link. */
 export function toBase64Url(bytes: Uint8Array): string {
   return encode(bytes, URL_SAFE, false)
 }
 
-/** Canonical unpadded base64url, optionally of an exact length. */
 export function fromBase64Url(text: string, length?: number): Uint8Array | null {
   const bytes = decode(text, URL_SAFE, false)
   return bytes && (length === undefined || bytes.length === length) ? bytes : null
@@ -112,7 +103,6 @@ export function utf8(text: string): Uint8Array {
   return encoder.encode(text)
 }
 
-/** UTF-8 to text, or null for bytes that are not valid UTF-8. */
 export function fromUtf8(bytes: Uint8Array): string | null {
   try {
     return decoder.decode(bytes)
@@ -131,7 +121,6 @@ export function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
   return out
 }
 
-/** Equal length and contents, without an early exit on the first difference. */
 export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) {
     return false
@@ -143,12 +132,10 @@ export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   return difference === 0
 }
 
-/** `[A-Za-z0-9_-]{min,max}`: ids that need no escaping. */
 export function isId(value: string, min: number, max: number): boolean {
   return value.length >= min && value.length <= max && /^[A-Za-z0-9_-]*$/.test(value)
 }
 
-/** A name a person typed: not blank, at most `max` characters, no control characters. */
 export function isDisplayName(value: string, max: number): boolean {
   return value.trim().length > 0 && Array.from(value).length <= max && !/\p{Cc}/u.test(value)
 }

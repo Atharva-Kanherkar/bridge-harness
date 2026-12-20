@@ -1,11 +1,3 @@
-//! The Git state behind the Files tree and the Changes pane: which branch is
-//! checked out, what it is measured against, and every changed path sorted
-//! into the area it lives in (staged, unstaged, untracked, or committed on
-//! the branch since it left its base).
-//!
-//! Read-only. Every command runs with bounded output, and no revision or path
-//! from the caller reaches Git as anything but a literal pathspec after `--`.
-
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -19,31 +11,18 @@ use crate::git::{
 };
 use crate::BridgeError;
 
-/// Uncommitted rows carried in one answer. Past this the list says it was cut.
-/// Git lists tracked changes before untracked files, so a stray build folder
-/// is what gets cut, not the edits.
 pub const MAX_UNCOMMITTED_ENTRIES: usize = 1_000;
-/// Files committed on the branch carried in one answer.
 pub const MAX_COMMITTED_ENTRIES: usize = 1_000;
-/// Gitignored paths for the tree. Wholly ignored folders count once.
 pub const MAX_IGNORED_ENTRIES: usize = 1_000;
-/// Untracked files whose lines are counted. The rest show no counts rather
-/// than a read of every file an agent dumped into the folder.
 const MAX_UNTRACKED_INSPECTED: usize = 300;
-/// One file's diff, for the row that asked for it.
 pub const MAX_FILE_DIFF_BYTES: usize = 256 * 1024;
 
-/// Where a changed path lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceControlArea {
-    /// In the index, waiting for the next commit.
     Staged,
-    /// Changed in the working tree but not staged, including merge conflicts.
     Unstaged,
-    /// New and never added.
     Untracked,
-    /// Committed on this branch since it left its base.
     Committed,
 }
 
@@ -66,25 +45,18 @@ pub struct SourceControlEntry {
     pub previous_path: Option<String>,
     pub area: SourceControlArea,
     pub status: SourceControlStatus,
-    /// `None` when not counted: binary, or an untracked file past the
-    /// inspection budget.
     pub additions: Option<i64>,
     pub deletions: Option<i64>,
     pub binary: bool,
 }
 
-/// The branch measured against the branch accepted work lands on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceControlCompare {
-    /// What the branch is compared with, as Git names it: `origin/main`.
     pub base_ref: String,
     pub merge_base: String,
-    /// Commits on HEAD that the base does not have.
     pub ahead: i64,
-    /// Commits on the base that HEAD does not have.
     pub behind: i64,
-    /// Every file that differs between the merge base and HEAD.
     pub entries: Vec<SourceControlEntry>,
     pub entries_truncated: bool,
 }
@@ -93,20 +65,13 @@ pub struct SourceControlCompare {
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceSourceControl {
     pub repository_state: WorkspaceRepositoryState,
-    /// The checked-out branch; `None` when HEAD is detached or not a repository.
     pub branch: Option<String>,
-    /// The commit HEAD points at; `None` before the first commit.
     pub head: Option<String>,
-    /// The branch's upstream, when one is set: `origin/feature`.
     pub upstream: Option<String>,
-    /// Staged, unstaged and untracked rows. A path staged and then edited
-    /// again appears twice, once per area.
     pub entries: Vec<SourceControlEntry>,
     pub entries_truncated: bool,
     pub compare: Option<SourceControlCompare>,
-    /// Why there is no comparison, when `compare` is `None` in a repository.
     pub compare_unavailable: Option<String>,
-    /// Gitignored files and folders (`dir/`), for the tree to show dimmed.
     pub ignored: Vec<String>,
     pub ignored_truncated: bool,
 }
@@ -114,7 +79,6 @@ pub struct WorkspaceSourceControl {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceControlFileDiff {
-    /// Unified diff without the `diff --git` header; empty for binary files.
     pub patch: String,
     pub truncated: bool,
     pub binary: bool,
@@ -137,8 +101,6 @@ impl WorkspaceSourceControl {
     }
 }
 
-/// Read the checkout's branch, its changes by area, the branch compare, and
-/// its ignored paths.
 pub fn source_control(worktree: &Path) -> Result<WorkspaceSourceControl, BridgeError> {
     if !git::is_repository(worktree) {
         return Ok(WorkspaceSourceControl::not_git());
@@ -203,8 +165,6 @@ pub fn source_control(worktree: &Path) -> Result<WorkspaceSourceControl, BridgeE
     })
 }
 
-/// One file's diff in one area. The committed area is measured from the merge
-/// base the server resolves itself; the caller never names a revision.
 pub fn file_diff(
     worktree: &Path,
     path: &str,
@@ -321,8 +281,6 @@ fn branch_compare(worktree: &Path) -> Result<SourceControlCompare, String> {
     Ok(SourceControlCompare { base_ref, merge_base, ahead, behind, entries, entries_truncated })
 }
 
-/// Ignored files, and ignored folders once each (`target/`) rather than
-/// everything inside them.
 fn ignored_paths(worktree: &Path) -> (Vec<String>, bool) {
     let Ok(output) = run_bounded_bytes(
         worktree,
@@ -374,8 +332,6 @@ fn entry(path: &str, previous_path: Option<String>, area: SourceControlArea, sta
     }
 }
 
-/// Parse `git status --porcelain=v2 -z --branch`. A path may hold spaces, so
-/// each record splits only as many fields as its kind has before the path.
 fn parse_status_v2(bytes: &[u8]) -> ParsedStatus {
     let mut parsed = ParsedStatus::default();
     let mut records = bytes.split(|byte| *byte == 0).filter(|record| !record.is_empty());
@@ -401,7 +357,6 @@ fn parse_status_v2(bytes: &[u8]) -> ParsedStatus {
             }
             Some(b'2') => {
                 let fields: Vec<&str> = text.splitn(10, ' ').collect();
-                // The original path is the next NUL record, whatever it holds.
                 let original = records.next().map(path_string);
                 if fields.len() < 10 {
                     continue;
@@ -417,8 +372,6 @@ fn parse_status_v2(bytes: &[u8]) -> ParsedStatus {
             }
             Some(b'?') => {
                 let Some(path) = record.strip_prefix(b"? ") else { continue };
-                // A nested repository or parked worktree is not this
-                // repository's change and has nothing to diff.
                 if is_nested_repository_entry(path) {
                     continue;
                 }
@@ -460,8 +413,6 @@ mod tests {
         assert!(status.success(), "git {args:?}");
     }
 
-    /// A repository whose `main` is published as `origin/main`, with a
-    /// feature branch checked out on top of it.
     fn repo_with_branch() -> tempfile::TempDir {
         let scratch = tempfile::tempdir().unwrap();
         let dir = scratch.path();

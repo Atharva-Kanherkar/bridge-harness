@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "MemoryExclusionCount": {
-      "description": "How many packets left a record out for one reason, as the audit coded it.",
       "properties": {
         "code": {
           "type": "string"
@@ -20,7 +19,6 @@
       "type": "object"
     },
     "MemoryInsightsReport": {
-      "description": "The Memory Insights report. `stats` and `kinds` are Bridge's own figures; the prose is the model's.",
       "properties": {
         "headline": {
           "type": "string"
@@ -66,7 +64,6 @@
       "type": "object"
     },
     "MemoryKindUse": {
-      "description": "Active records of one kind and how many of them reached a packet.",
       "properties": {
         "active": {
           "format": "int64",
@@ -76,7 +73,6 @@
           "type": "string"
         },
         "recalled": {
-          "description": "Active records of this kind recalled at least once in the window.",
           "format": "int64",
           "type": "integer"
         },
@@ -94,10 +90,8 @@
       "type": "object"
     },
     "MemoryRecallStat": {
-      "description": "One record's recall history over the last 14 days of packet audits.",
       "properties": {
         "daily": {
-          "description": "14-day recall series, oldest first.",
           "items": {
             "format": "int64",
             "type": "integer"
@@ -108,12 +102,10 @@
           "type": "string"
         },
         "inPacketRatio": {
-          "description": "recalls / packets built in the window.",
           "format": "double",
           "type": "number"
         },
         "lastRecalledDay": {
-          "description": "Day bucket of the last recall (0 = 13 days ago, 13 = today); -1 if none.",
           "format": "int64",
           "type": "integer"
         },
@@ -132,7 +124,6 @@
       "type": "object"
     },
     "MemoryRecallStats": {
-      "description": "Recall analytics for the account scope, folded from the retrieval audits. It measures delivery (what reached a prompt), not whether the model used it.",
       "properties": {
         "activeRecords": {
           "format": "int64",
@@ -159,7 +150,6 @@
           "type": "array"
         },
         "injectionsPerDay": {
-          "description": "Packets built per day bucket, oldest first, 14 entries.",
           "items": {
             "format": "int64",
             "type": "integer"
@@ -167,7 +157,6 @@
           "type": "array"
         },
         "packets": {
-          "description": "Packets built in the window, and how many carried at least one memory.",
           "format": "int64",
           "type": "integer"
         },
@@ -182,7 +171,6 @@
           "type": "array"
         },
         "recalledRecords": {
-          "description": "Active records recalled at least once in the window.",
           "format": "int64",
           "type": "integer"
         }
@@ -221,7 +209,6 @@
       "type": "object"
     },
     "UsageInsightTheme": {
-      "description": "One theme the model found across the prompts it was shown. `share` is the model's estimate of the fraction of prompts it covers, 0–1.",
       "properties": {
         "example": {
           "type": [
@@ -244,7 +231,6 @@
       "type": "object"
     },
     "UsageInsightTone": {
-      "description": "Emphasis on a highlight card, chosen by the model from a closed set.",
       "enum": [
         "neutral",
         "good",
@@ -253,24 +239,13 @@
       "type": "string"
     },
     "UsageInsightsStatus": {
-      "description": "How a run ended. `unavailable` means no harness could be asked (nothing installed, or the one configured cannot run headless); `failed` names why the run that started did not produce a report.",
-      "oneOf": [
-        {
-          "enum": [
-            "ready",
-            "unavailable",
-            "failed"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "No report has ever been generated; nothing was attempted.",
-          "enum": [
-            "empty"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "ready",
+        "unavailable",
+        "failed",
+        "empty"
+      ],
+      "type": "string"
     }
   },
   "properties": {

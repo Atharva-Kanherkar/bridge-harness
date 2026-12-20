@@ -25,8 +25,6 @@ describe("parseFindCommand", () => {
   });
 });
 
-// Enter opens the selected card. Search deeper is an explicit action, offered
-// only while the index is unsure and the deep stage may run.
 describe("canSearchDeeper", () => {
   it("is offered when the index is unsure and deep search can run, with or without hits", () => {
     expect(canSearchDeeper(result())).toBe(true);

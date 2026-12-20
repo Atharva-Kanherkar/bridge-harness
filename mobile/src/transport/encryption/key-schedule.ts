@@ -1,10 +1,3 @@
-// The transcript and the key schedule (docs/phone-link.md).
-//
-// The transcript length-prefixes every field both sides agreed on, in a fixed
-// order. Its hash binds the session keys and the sign-in signature to this
-// one connection, and to its transport: a relayed session cannot be replayed
-// as a direct one.
-
 import { concatBytes, utf8 } from './bytes'
 import { hkdfSha256, sha256Bytes } from './primitives'
 import type { LinkContext } from './link-context'
@@ -50,11 +43,6 @@ export type SessionKeys = {
   transcriptHash: Uint8Array
 }
 
-/**
- * HKDF-SHA256 over both Diffie-Hellman results: `es` (phone ephemeral with
- * the pinned Mac key) authenticates the Mac, `ee` (both ephemeral) gives
- * forward secrecy.
- */
 export function deriveSessionKeys(args: {
   es: Uint8Array
   ee: Uint8Array

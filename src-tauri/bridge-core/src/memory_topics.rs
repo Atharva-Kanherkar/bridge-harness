@@ -1,22 +1,3 @@
-//! Topics: what a person's memories are about, for a screen that shows the
-//! shape of them before the list.
-//!
-//! Sorting is the last turn of a dream. It reads every active and waiting
-//! memory, sees aliases instead of ids, and answers with named groups. It is
-//! written against [`ConsolidationModel`] like the dream itself, so every rule
-//! here is checkable without a network.
-//!
-//! The choices worth naming:
-//!
-//! * A topic is a label beside a record, never a change to it. Sorting writes
-//!   only its own two tables, so a wrong answer costs a badly placed dot and
-//!   not a memory, and there is nothing to undo.
-//! * The model is shown the topics that exist and where each record sits. A
-//!   person learns where things are, so a topic keeps its id, and a night with
-//!   nothing new to place makes no call at all.
-//! * A summary is prose about the person, so it is held to what the records
-//!   say: a number, an address or a name that none of them hold drops it.
-
 use std::collections::{HashMap, HashSet};
 
 use bridge_protocol::messages::{self as wire, ACCOUNT_MEMORY_SCOPE};
@@ -30,7 +11,6 @@ use crate::memory_dream::DreamDb;
 use crate::{memory_cleanup, BridgeError};
 
 pub(crate) const FENCE_TAG: &str = "```bridge-memory-topics";
-/// Fewer memories than this read fine as a list.
 pub const MIN_RECORDS: usize = 6;
 const MAX_RECORDS: usize = 400;
 const MAX_PAYLOAD_CHARS: usize = 60_000;
@@ -40,15 +20,12 @@ const MIN_TOPIC_RECORDS: usize = 2;
 const MIN_NAME_CHARS: usize = 2;
 const MAX_NAME_CHARS: usize = 40;
 const MAX_SUMMARY_CHARS: usize = 140;
-/// Names that describe the ledger and not the person.
 const EMPTY_NAMES: &[&str] = &[
     "constraints", "decisions", "facts", "general", "memories", "misc", "miscellaneous", "other",
     "others", "preferences", "uncategorized", "unsorted", "various",
 ];
-/// Capitalized words a summary may use without a record holding them.
 const KNOWN_ACRONYMS: &[&str] = &["ai", "api", "ci", "cli", "pr", "ui"];
 
-/// Schema 138: topics, and the topic each memory is in.
 pub(crate) fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS memory_topics (
@@ -70,15 +47,11 @@ pub(crate) fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeE
     Ok(())
 }
 
-/// What one sort did, kept on the dream's report.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TopicSort {
-    /// Records that had no topic and have one now.
     pub sorted: usize,
-    /// Topics those records went into.
     pub topics: usize,
-    /// Records shown that fit no topic.
     pub unsorted: usize,
 }
 
@@ -93,7 +66,6 @@ struct Existing {
     name: String,
 }
 
-/// Everything one sort reads. Aliases are positions: `r1` is `records[0]`.
 pub struct TopicPlan {
     records: Vec<Shown>,
     topics: Vec<Existing>,
@@ -105,7 +77,6 @@ fn position(alias: &str, prefix: char, count: usize) -> Option<usize> {
     (1..=count).contains(&number).then(|| number - 1)
 }
 
-/// What the next sort would read, or `None` when there is nothing to place.
 pub fn plan(db: &Connection) -> Result<Option<TopicPlan>, BridgeError> {
     let left_out = memory_cleanup::agent_replies(db)?;
     let topics: Vec<(String, String, Option<String>)> = db
@@ -113,7 +84,6 @@ pub fn plan(db: &Connection) -> Result<Option<TopicPlan>, BridgeError> {
         .query_map(params![ACCOUNT_MEMORY_SCOPE], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
         .collect::<Result<_, _>>()?;
     let known: HashMap<&str, usize> = topics.iter().enumerate().map(|(index, topic)| (topic.0.as_str(), index)).collect();
-    // Unsorted first, so a record past the cap is one that already has a place.
     let mut statement = db.prepare(
         "SELECT r.id, r.kind, r.status, r.body, t.id
          FROM memory_records r
@@ -209,12 +179,9 @@ struct Placed {
     existing: Option<String>,
     name: String,
     summary: Option<String>,
-    /// Positions in the plan's records.
     records: Vec<usize>,
 }
 
-/// One line of plain text, or nothing when it is too long or is not a line
-/// anyone should read.
 fn line(text: &str, max: usize) -> Option<String> {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let text = text.trim_matches(|c: char| matches!(c, '"' | '`' | '*' | '#' | '_') || c.is_whitespace());
@@ -222,8 +189,6 @@ fn line(text: &str, max: usize) -> Option<String> {
     (fits && !crate::memory_packet::unsafe_body(text)).then(|| text.to_string())
 }
 
-/// A word as two texts can be compared by it: lowercased, without a
-/// possessive or a plural `s`.
 fn folded(word: &str) -> String {
     let word = word.to_lowercase().replace('\u{2019}', "'");
     let word = word.strip_suffix("'s").unwrap_or(&word);
@@ -236,10 +201,6 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
-/// Whether a summary says only what its records say, as far as words can
-/// show: every number, address and capitalized name in it is in one of them.
-/// A sentence's first word is capitalized anyway, so a name there is not
-/// caught. Ordinary words are the model's to choose.
 fn supported(summary: &str, bodies: &[&str]) -> bool {
     let known: HashSet<String> = bodies.iter().flat_map(|body| words(body)).map(folded).collect();
     let mut opens_sentence = true;
@@ -259,7 +220,6 @@ fn supported(summary: &str, bodies: &[&str]) -> bool {
     true
 }
 
-/// The answer as topics that may be stored, or why none of it may be.
 fn gate(plan: &TopicPlan, answer: &str) -> Result<Vec<Placed>, &'static str> {
     let raw: Vec<RawTopic> = crate::memory_dream::fenced_payload(answer, FENCE_TAG)
         .and_then(|json| serde_json::from_str(json).ok())
@@ -285,7 +245,6 @@ fn gate(plan: &TopicPlan, answer: &str) -> Result<Vec<Placed>, &'static str> {
             .filter_map(|alias| position(alias, 'r', plan.records.len()))
             .filter(|index| taken.insert(*index))
             .collect();
-        // One topic named twice, by its name or by its ref, is one topic.
         let same = placed.iter_mut().find(|other| {
             other.name.to_lowercase() == lowered || (existing.is_some() && other.existing == existing)
         });
@@ -312,8 +271,6 @@ fn gate(plan: &TopicPlan, answer: &str) -> Result<Vec<Placed>, &'static str> {
     Ok(placed)
 }
 
-/// Store an answer. `Ok(Err(reason))` is an answer the gate refused, which
-/// leaves every topic as it was.
 pub fn apply(
     db: &Connection,
     plan: &TopicPlan,
@@ -351,8 +308,6 @@ pub fn apply(
         sort.sorted += added;
         sort.topics += usize::from(added > 0);
     }
-    // A topic nothing live is in has nothing to show. Its old members go with
-    // it, so restoring one later makes it unsorted instead of pointing nowhere.
     transaction.execute(
         "DELETE FROM memory_topics WHERE scope_key=?1 AND id NOT IN (
              SELECT m.topic_id FROM memory_topic_members m JOIN memory_records r ON r.id=m.record_id
@@ -364,16 +319,12 @@ pub fn apply(
     Ok(Ok(sort))
 }
 
-/// One sort's call and what came of it.
 #[derive(Debug)]
 pub struct SortOutcome {
     pub result: Result<TopicSort, String>,
     pub output: ConsolidationOutput,
 }
 
-/// Sort what is waiting for a place: plan, one bounded turn, store. `None`
-/// when there was nothing to sort. The store is never held across the turn,
-/// and `still_ours` is asked under it before anything is written.
 pub fn sort<D: DreamDb>(
     db: &D,
     model: &mut dyn ConsolidationModel,
@@ -391,7 +342,6 @@ pub fn sort<D: DreamDb>(
     Ok(Some(SortOutcome { result: result.map_err(str::to_string), output }))
 }
 
-/// A successor sits where its source did. The first source with a topic wins.
 pub(crate) fn inherit(db: &Connection, successor: &str, source: &str) -> Result<(), BridgeError> {
     db.execute(
         "INSERT OR IGNORE INTO memory_topic_members(record_id, topic_id, sorted_at)
@@ -401,7 +351,6 @@ pub(crate) fn inherit(db: &Connection, successor: &str, source: &str) -> Result<
     Ok(())
 }
 
-/// The topics and what is in them, biggest first, then what has no topic yet.
 pub fn wire(db: &Connection) -> Result<wire::MemoryTopics, BridgeError> {
     let left_out = memory_cleanup::agent_replies(db)?;
     let mut topics: Vec<wire::MemoryTopic> = db
@@ -479,7 +428,6 @@ mod tests {
         (dir, db)
     }
 
-    /// Answers with groups of record ids, spelled in the plan's aliases.
     fn answer(plan: &TopicPlan, groups: &[(&str, &str, &[&str])]) -> String {
         let topics: Vec<serde_json::Value> = groups
             .iter()

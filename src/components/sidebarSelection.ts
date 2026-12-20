@@ -4,7 +4,6 @@ import { itemKey } from "../projectLayoutRules";
 import { ancestorsOf, type StructureNode } from "../projectTree";
 import type { Session } from "../types";
 
-/** The single place the main canvas is showing beside the sidebar rail. */
 export type SidebarSelection =
   | { kind: "session"; sessionId: string }
   | { kind: "workspace-draft"; workspaceId: string }
@@ -13,18 +12,11 @@ export type SidebarSelection =
   | { kind: "settings" }
   | { kind: "none" };
 
-/** The subset of rail selection that can target a row in the project tree. */
 export type TreeSelection =
   | { kind: "session"; sessionId: string }
   | { kind: "workspace-draft"; workspaceId: string }
   | { kind: "none" };
 
-/**
- * How a structural project-tree row relates to the active target:
- * - `"selected"`: the row itself is the active target (an unstarted workspace draft).
- * - `"ancestor"`: the row is folded and hides the active target inside it.
- * - `"none"`: resting row.
- */
 export type RowHighlight = "none" | "selected" | "ancestor";
 
 export const NO_SIDEBAR_SELECTION: SidebarSelection = { kind: "none" };
@@ -39,7 +31,6 @@ export type DeriveSidebarSelectionInput = {
   draftWorkspaceId: string | null;
 };
 
-/** Derives the single active target for the sidebar rail from app state. */
 export function deriveSidebarSelection({
   view,
   paradigm,
@@ -58,7 +49,6 @@ export function deriveSidebarSelection({
   return NO_SIDEBAR_SELECTION;
 }
 
-/** Narrows a rail-wide selection to the variants that can target the project tree. */
 export function treeSelectionFrom(selection: SidebarSelection): TreeSelection {
   switch (selection.kind) {
     case "session":
@@ -77,7 +67,6 @@ export type TreeActiveTarget =
   | { kind: "session"; own: string; path: ReadonlySet<string> }
   | { kind: "workspace-draft"; own: string; ancestors: ReadonlySet<string> };
 
-/** Resolves the target workspace key and ancestor path inside the project tree. */
 export function resolveTreeActiveTarget(
   selection: TreeSelection,
   tree: readonly StructureNode[],
@@ -103,7 +92,6 @@ export function resolveTreeActiveTarget(
   }
 }
 
-/** Computes a structural tree row's highlight state for the resolved target. */
 export function resolveTreeRowHighlight(
   target: TreeActiveTarget,
   rowKey: string,

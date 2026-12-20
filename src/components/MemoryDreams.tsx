@@ -9,7 +9,6 @@ import { friendlyError } from "../errors";
 import { relative } from "./UsageInsights";
 import type { MemoryActivityEntry, MemoryDreamOperation, MemoryDreamReport, MemoryDreamTally } from "../types";
 
-/** What a dream changed, in the order a person reads a night's cleanup. */
 const DREAM_COUNTS: [keyof MemoryDreamTally, string][] = [
   ["merged", "merged"],
   ["corrected", "corrected"],
@@ -20,7 +19,6 @@ const DREAM_COUNTS: [keyof MemoryDreamTally, string][] = [
   ["rejected", "rejected"],
 ];
 
-/** The local wall-clock time a dream settled, as 03:02. */
 export function dreamClock(at: string): string {
   const instant = new Date(at);
   return `${String(instant.getHours()).padStart(2, "0")}:${String(instant.getMinutes()).padStart(2, "0")}`;
@@ -31,7 +29,6 @@ function spendLabel(microusd: number): string {
   return `$${dollars < 0.01 ? dollars.toFixed(4) : dollars.toFixed(2)}`;
 }
 
-/** One line for a settled dream: "Dreamed at 03:02: merged 6, approved 4 · $0.04". */
 export function dreamSummary(entry: MemoryActivityEntry): string {
   const tally = entry.dream;
   const counts = tally ? DREAM_COUNTS.filter(([key]) => (tally[key] ?? 0) > 0).map(([key, label]) => `${label} ${tally[key]}`) : [];
@@ -55,7 +52,6 @@ function changeLabel(operation: MemoryDreamOperation): string {
   }
 }
 
-/** One change: what it read, what it left, and its Undo. */
 function DreamChange({ operation, pending, disabled, onUndo }: {
   operation: MemoryDreamOperation;
   pending: boolean;
@@ -83,8 +79,6 @@ function DreamChange({ operation, pending, disabled, onUndo }: {
   </li>;
 }
 
-/** A settled dream in Recent runs. Opening it reads its report; every change
- *  has an Undo, and the night has one for all of them. */
 export function DreamRun({ entry, onError }: { entry: MemoryActivityEntry; onError: (message: string) => void }) {
   const [open, setOpen] = useState(false);
   const [report, setReport] = useState<MemoryDreamReport>();

@@ -100,7 +100,6 @@ describe("TrailsScreen selection", () => {
     await settle();
     screen({ trailId: "trail-reply" });
     await settle();
-    // B answers first, then A's slow GitHub refresh lands.
     await act(async () => { pending.get("trail-reply")!.shift()!.resolve(); });
     await settle();
     await act(async () => { pending.get("trail-archive")!.shift()!.resolve(); });
@@ -108,9 +107,6 @@ describe("TrailsScreen selection", () => {
     expect(host.querySelector("h1")?.textContent).toBe("Outgoing: reply watch");
     await chooseMenuItem(host, "More for Outgoing: reply watch", "Archive trail");
     expect(update).toHaveBeenCalledWith("trail-reply", { archived: true });
-    // An older request for the same trail loses to a newer one, errors
-    // included: the open's GitHub refresh (older) against the read a rename
-    // makes (newer).
     screen({ trailId: "trail-archive" });
     await settle();
     await act(async () => { pending.get("trail-archive")!.shift()!.resolve(); });
@@ -130,7 +126,6 @@ describe("TrailsScreen selection", () => {
     await settle();
     expect(host.textContent).not.toContain("GitHub timed out");
     expect(host.querySelector("h1")?.textContent).toBe("Archive a chat from the sidebar");
-    // The refresh settled, so Refresh stops spinning.
     expect(button(/^Refresh from GitHub$/)!.getAttribute("aria-busy")).not.toBe("true");
   });
 });
@@ -154,14 +149,12 @@ describe("TrailsScreen loading", () => {
     const known = mockListTrails().trails;
     screen({ trailId: "trail-archive", knownTrails: known });
     await settle();
-    // Before any read answers: the title and reason from the summary, the timeline a labelled skeleton.
     expect(host.querySelector("h1")?.textContent).toBe("Archive a chat from the sidebar");
     expect(host.textContent).toContain("vitest is failing on #1012");
     expect(host.querySelector("[role=status][aria-label='Loading trail']")).not.toBeNull();
     expect(calls.map(call => call.refresh)).toEqual([false]);
     await act(async () => { calls[0].resolve(); });
     await settle();
-    // The local read painted the timeline; the GitHub read started after it.
     expect(host.querySelector("[role=status][aria-label='Loading trail']")).toBeNull();
     expect(host.querySelector("ol[aria-label=Timeline]")).not.toBeNull();
     expect(calls.map(call => call.refresh)).toEqual([false, true]);
@@ -176,7 +169,6 @@ describe("TrailsScreen loading", () => {
     expect(refreshButton().getAttribute("aria-busy")).toBe("true");
     expect(refreshButton().disabled).toBe(true);
     expect(refreshButton().querySelector(".animate-spin")).toBeNull();
-    // The page stays: no skeleton while GitHub answers.
     expect(host.querySelector("ol[aria-label=Timeline]")).not.toBeNull();
     expect(host.querySelector("[role=status]")).toBeNull();
     await act(async () => { calls[1].reject(new Error("gh: rate limited")); });
@@ -186,7 +178,6 @@ describe("TrailsScreen loading", () => {
     expect(host.querySelector("ol[aria-label=Timeline]")).not.toBeNull();
     expect(host.textContent).not.toContain("gh: rate limited");
     expect(host.textContent).toContain("rate limit");
-    // Refresh by hand reads from GitHub again.
     act(() => refreshButton().click());
     expect(calls.at(-1)?.refresh).toBe(true);
     expect(refreshButton().getAttribute("aria-busy")).toBe("true");
@@ -200,7 +191,6 @@ describe("TrailsScreen loading", () => {
     await settle();
     await act(async () => { calls[0].resolve(); });
     await settle();
-    // A rename's local read overtakes the GitHub read.
     act(() => host.querySelector<HTMLButtonElement>("h1 button")!.click());
     const input = host.querySelector<HTMLInputElement>("input[aria-label='Trail title']")!;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
@@ -212,7 +202,6 @@ describe("TrailsScreen loading", () => {
     await settle();
     await act(async () => { calls[1].resolve(); });
     await settle();
-    // One catch-up local read, and no more.
     expect(calls.map(call => call.refresh)).toEqual([false, true, false, false]);
     await act(async () => { calls[3].resolve(); });
     await settle();

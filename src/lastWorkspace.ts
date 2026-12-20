@@ -12,9 +12,6 @@ export function readLastWorkspaceId(): string | null {
   return localStorage.getItem(LAST_WORKSPACE_KEY);
 }
 
-/** First match wins: the chat already on screen, then the last repo the user
- * was in, then the only workspace. Stale ids fall through rather than creating
- * a session in a workspace that no longer exists. */
 export function resolveNewChatWorkspaceId(args: {
   activeWorkspaceId?: string | null;
   lastWorkspaceId?: string | null;

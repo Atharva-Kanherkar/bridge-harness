@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "PromptTargetChoice": {
-      "description": "Which compiled prompt stack a Prompt Studio method operates on. Wire values equal the storage keys the core prompt model uses.",
       "enum": [
         "orchestrator",
         "worker:research",
@@ -17,7 +16,6 @@
       "type": "string"
     }
   },
-  "description": "Every Prompt Studio method addresses one target; `depth` selects the worker topology depth for depth-sensitive worker contracts, is ignored by non-worker targets, and defaults to 0 when omitted. Each method repeats these fields because params types are named after their method.",
   "properties": {
     "depth": {
       "format": "int64",

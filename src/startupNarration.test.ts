@@ -52,8 +52,6 @@ describe("computeTurnLiveState", () => {
     expect(at.elapsedSeconds).toBe(10);
   });
 
-  // The switch state is Bridge's own activity: it mounts without pending
-  // work, outranks every phase label, and vanishes the moment it is cleared.
   it("narrates a model switch even with no pending work", () => {
     const view = computeTurnLiveState({ ...base, hasPendingWork: false, switchingToLabel: "Opus" });
     expect(view.phase).toBe("switching");
@@ -74,8 +72,6 @@ describe("computeTurnLiveState", () => {
     expect(at.elapsedSeconds).toBe(10);
   });
 
-  // A compaction is the harness's own work. Nothing is being thought or
-  // streamed while it runs, so the row must stop saying "Thinking".
   it("narrates a compaction as the one thing happening, not as thinking", () => {
     const view = computeTurnLiveState({ ...base, compactingSince: 0, latestPhase: "session_open" });
     expect(view.phase).toBe("compacting");
@@ -139,7 +135,6 @@ describe("computeTurnLiveState", () => {
     expect(view.reducedMotion).toBe(true);
   });
 
-  // Contract: testing/feat-tool-calls-in-chat.md, T6.
   it("stays and says Working while the turn works out of sight, and goes quiet for a drawn reply", () => {
     const hidden = computeTurnLiveState({ ...base, hiddenWork: true, now: 60_000 });
     expect([hidden.mounted, hidden.quiet, hidden.label, hidden.showElapsed]).toEqual([true, false, "Working", true]);

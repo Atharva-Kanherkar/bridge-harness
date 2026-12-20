@@ -38,14 +38,10 @@ describe("OpenCodeHarnessSettings", () => {
     expect(html).toContain("Anthropic");
     expect(html).toContain('type="password"');
     expect(html).toContain("never saved by Bridge");
-    // Fully qualified ids are preserved, and the visibility control is a switch
-    // rather than a native checkbox.
     expect(html).toContain("opencode-go/kimi-k2.5");
     expect(html).toContain('role="switch"');
     expect(html).not.toContain('type="checkbox"');
     expect(html).toContain("Disconnect");
-    // The executable override is an Advanced row on the harness detail page,
-    // not a field buried inside the provider list.
     expect(html).not.toContain("/custom/opencode");
   });
 

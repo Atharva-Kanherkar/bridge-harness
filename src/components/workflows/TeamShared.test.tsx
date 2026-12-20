@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// Test 12 of testing/feat-workflows-team-shared.md: the Workflows page for a
-// workflow a team shares. Mounted through react-dom/client + act, on the mock
-// api, with the Bridge Cloud calls spied.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,10 +28,8 @@ afterEach(async () => {
 const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
 const buttons = () => [...document.querySelectorAll<HTMLButtonElement>("button")];
 const button = (label: string) => buttons().find(candidate => candidate.textContent?.trim() === label);
-// A library row's button opens the workflow; it starts with the workflow's name.
 const libraryRow = (name: string) => [...container.querySelectorAll<HTMLElement>('[role="table"] [role="row"]')].find(row => row.querySelector('[role="cell"]')?.textContent?.startsWith(name));
 const openRow = (name: string) => libraryRow(name)?.querySelector<HTMLButtonElement>("button");
-// Edit, Pause, Share, Copy and Delete live in the details toolbar's More menu.
 const openMore = () => act(async () => document.querySelector<HTMLButtonElement>('[aria-label="More"]')!.click());
 const noop = () => {};
 
@@ -58,7 +53,6 @@ function makeWorkflow(overrides?: Partial<Workflow>): Workflow {
   };
 }
 
-/** The details page as the Workflows screen draws it: the toolbar's actions over the page. */
 function renderDetail(workflow: Workflow, handlers: { onCopy?: () => void; onShare?: () => void; onApprove?: () => void; onRevoke?: (identity: string) => void } = {}) {
   const props: WorkflowDetailProps = { workflow, runs: [], projects: [], nextRunAt: null, busy: false,
     onRun: noop, onToggle: noop, onApprove: handlers.onApprove ?? noop, onEdit: noop, onDelete: noop, onOpenRun: noop,
@@ -66,7 +60,6 @@ function renderDetail(workflow: Workflow, handlers: { onCopy?: () => void; onSha
   return act(async () => root.render(<><WorkflowDetailActions {...props}/><WorkflowDetail {...props}/></>));
 }
 
-/** Workflows sync on, and a person in two teams of one organization. */
 function inTeams() {
   const status: SyncStatus = { available: true, syncing: false, collections: [{ collection: "workflow", enabled: true, pending: 0, lastSyncedAt: null }] };
   const owners: CloudOwner[] = [
@@ -110,7 +103,6 @@ describe("read-only shared workflow", () => {
     expect(button("Edit workflow")).toBeUndefined();
     expect(button("Delete workflow")?.getAttribute("aria-label") ?? "Delete workflow for the team").toBe("Delete workflow for the team");
     expect(document.querySelector('[aria-label="Delete workflow for the team"]')).toBeNull();
-    // A team's copy is never shared again.
     expect(button("Share with team")).toBeUndefined();
     expect(container.textContent).toContain("Read-only: copy it to personal to change it.");
     await act(async () => button("Copy to personal")!.click());
@@ -166,7 +158,6 @@ describe("read-only shared workflow", () => {
     expect(copy).toHaveBeenCalledWith("wf-team-standup");
     const saved = await copy.mock.results[0].value;
     expect(saved.workflow.id).not.toBe("wf-team-standup");
-    // The copy is the person's own: no badge, editable, deletable, unapproved.
     expect(container.querySelector("h1, h2")?.textContent).toContain("Team standup notes");
     expect(container.textContent).not.toContain("Team · Engineering");
     expect(button("Approve")).toBeDefined();
@@ -193,7 +184,6 @@ describe("approval and grants are the person's own", () => {
   });
 
   it("asks a member again when someone else approved it", async () => {
-    // `approved` from an older field says yes; this person has not.
     await renderDetail(makeWorkflow({ owner: ENGINEERING, approved: true, approvedByMe: false }));
     expect(button("Approve for me")).toBeDefined();
   });
@@ -290,7 +280,6 @@ describe("Share with team", () => {
     const platform = { id: "own_team_platform", kind: "team", name: "Platform", orgId: "org_acme", role: "member" };
     const other = { id: "own_team_other", kind: "team", name: "Other", orgId: "org_other", role: "member" };
     expect(writableTeams([acme, eng, platform, other]).map(team => team.id)).toEqual(["own_team_eng"]);
-    // An owner or admin of the organization writes every team in it, and only in it.
     expect(writableTeams([{ ...acme, role: "org_admin" }, eng, platform, other]).map(team => team.id)).toEqual(["own_team_eng", "own_team_platform"]);
     expect(writableTeams([{ ...acme, role: "org_owner" }, platform]).map(team => team.id)).toEqual(["own_team_platform"]);
     expect(writableTeams([{ ...acme, role: "org_admin", orgId: null }, platform])).toEqual([]);
@@ -311,7 +300,6 @@ describe("Share with team", () => {
     await settle();
     const dialog = document.querySelector('[aria-label="Share workflow with team"]')!;
     expect(dialog.textContent).toContain("Morning brief");
-    // Teams only: the organization is not a choice.
     const choices = [...dialog.querySelectorAll('[role="radio"]')].map(choice => choice.textContent);
     expect(choices).toHaveLength(2);
     expect(choices.join(" ")).not.toMatch(/^Acme/);
@@ -348,7 +336,6 @@ describe("Share with team", () => {
     expect(shareErrorText(new Error("policy_personal_sync"))).toBe("Your organization turned off personal sync for this account.");
     expect(shareErrorText(new Error("record_not_found"))).toBe("That workflow or team could not be found in Bridge Cloud.");
     expect(shareErrorText(new Error("not_found"))).toBe("That workflow or team could not be found in Bridge Cloud.");
-    // The sentences core writes pass through as they are.
     expect(shareErrorText(new Error("Workflow \"Fix bugs\" cannot be shared: it is tied to a local project.")))
       .toBe("Workflow \"Fix bugs\" cannot be shared: it is tied to a local project.");
     expect(shareErrorText(new Error("Sharing with this team requires a team admin."))).toBe("Sharing with this team requires a team admin.");
@@ -407,7 +394,6 @@ describe("the open run's workflow was deleted", () => {
     expect(container.textContent).toContain("Waiting for a free slot");
     expect(button("Stop")).toBeDefined();
 
-    // The run is settled, and a moment later the copy is gone with it.
     const { workflows } = await bridgeApi.listWorkflows();
     vi.spyOn(bridgeApi, "listWorkflows").mockResolvedValue({ workflows: workflows.filter(row => row.id !== "wf-team-standup") });
     vi.spyOn(bridgeApi, "getWorkflow").mockRejectedValue(new Error("workflow wf-team-standup does not exist"));
@@ -424,7 +410,6 @@ describe("the open run's workflow was deleted", () => {
     expect(button("Stop")).toBeUndefined();
     expect(button("Continue in chat")).toBeUndefined();
 
-    // Back goes to the list, which no longer has it.
     await act(async () => buttons().find(candidate => candidate.textContent?.includes("Team standup notes"))!.click());
     await settle();
     expect(container.textContent).not.toContain("Team · Engineering");

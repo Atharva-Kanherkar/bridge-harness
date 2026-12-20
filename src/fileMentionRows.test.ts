@@ -24,8 +24,6 @@ describe("mentionMatch", () => {
   });
 
   it("prefers the name even when the folder matches first", () => {
-    // "policy" is in the folder before it is in the name; the name is what the
-    // reader is looking at.
     expect(mentionMatch("docs/policy/delegation-policy.md", "policy")).toEqual({ name: [11, 17] });
   });
 
@@ -34,7 +32,6 @@ describe("mentionMatch", () => {
   });
 
   it("splits a match that straddles the slash between the two halves", () => {
-    // "auth/tok" covers the end of the folder and the start of the name.
     expect(mentionMatch("src/auth/tokenStore.ts", "auth/tok")).toEqual({ folder: [4, 8], name: [0, 3] });
   });
 

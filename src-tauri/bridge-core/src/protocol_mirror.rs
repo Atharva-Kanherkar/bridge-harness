@@ -1,20 +1,3 @@
-//! The drift gate between core DTOs and their `bridge-protocol` mirrors.
-//!
-//! The protocol crate deliberately does not depend on core: a wire contract
-//! that imports the runtime it describes is not a contract. The cost is that
-//! several payload types exist twice, and nothing makes the compiler compare
-//! them. This module is that comparison, and it is test-only.
-//!
-//! Two mechanisms, because two things can drift:
-//!
-//! * **Enums** get an exhaustive `match` from the core variant to the protocol
-//!   one. Adding a variant to core stops this module from compiling until the
-//!   contract names it, and the assertions then check the two agree on the wire
-//!   spelling — which is where `snake_case` and `lowercase` mirrors diverge.
-//! * **Structs** get a JSON round-trip: serialize the core value, deserialize
-//!   it *as the mirror*, serialize that, and compare documents. A field added,
-//!   renamed, or removed on either side changes exactly one of the two.
-
 use serde::{de::DeserializeOwned, Serialize};
 
 use bridge_protocol::messages as wire;
@@ -25,7 +8,6 @@ use crate::{
     skill_marketplace, suggestion_engine,
 };
 
-/// Assert a core DTO and its protocol mirror describe the same document.
 fn assert_mirrors<Mirror>(core: &impl Serialize)
 where
     Mirror: Serialize + DeserializeOwned,
@@ -41,7 +23,6 @@ where
     );
 }
 
-/// Assert a core enum variant and its protocol mirror share a wire value.
 fn assert_same_wire_value(core: &impl Serialize, mirror: &impl Serialize) {
     assert_eq!(
         serde_json::to_value(core).unwrap(),
@@ -216,8 +197,6 @@ fn harness_ids_round_trip_with_identical_wire_values() {
 
 #[test]
 fn builtin_harnesses_keep_the_wire_values_protocol_0_8_published() {
-    // These four strings are persisted in `sessions.harness` and keyed on in
-    // the adapter registry. Opening the identifier must not have moved one.
     for (harness, expected) in [
         (model::Harness::Claude, "claude"),
         (model::Harness::Codex, "codex"),
@@ -233,12 +212,6 @@ fn builtin_harnesses_keep_the_wire_values_protocol_0_8_published() {
 
 #[test]
 fn a_registry_agent_sharing_a_builtin_name_is_one_identity_not_two() {
-    // The live ACP registry ships entries whose ids are `opencode` and
-    // `cursor`, and Bridge ships an adapter for each. They are the same agents
-    // reached two ways, so each is one harness with one id and one history. An
-    // earlier draft spelled the registry one `acp:opencode`, which made a
-    // single agent look like two competing products and leaked the transport
-    // into identity.
     for (stored, expected) in [
         ("opencode", model::Harness::OpenCode),
         ("cursor", model::Harness::Cursor),
@@ -254,8 +227,6 @@ fn a_registry_agent_sharing_a_builtin_name_is_one_identity_not_two() {
         assert!(model::Harness::parse(&format!("acp:{stored}")).is_err());
     }
 
-    // An agent with no bespoke adapter is named by its own id, not by how it
-    // is run — so writing one later changes nothing about its sessions.
     let gemini = model::Harness::from_stored("gemini");
     assert_eq!(
         gemini,
@@ -267,12 +238,6 @@ fn a_registry_agent_sharing_a_builtin_name_is_one_identity_not_two() {
 
 #[test]
 fn the_state_snapshot_mirrors_a_session_whose_harness_cannot_be_interpreted() {
-    // `assert_mirrors` deserializes what core emits into the wire type, so this
-    // is the gate that catches a result violating its own published schema.
-    // `Session.harness` is deliberately the tolerant `StoredHarnessId`: a
-    // session persisted by a newer Bridge, or one whose agent was uninstalled,
-    // must still appear in the snapshot. Were it the strict `HarnessId`, this
-    // panics — which is exactly the bug this test exists to prevent.
     for harness in [
         model::Harness::from_stored("gemini"),
         model::Harness::from_stored("acp:gemini"),
@@ -294,8 +259,6 @@ fn the_state_snapshot_mirrors_a_session_whose_harness_cannot_be_interpreted() {
         let mirrored: wire::BridgeState =
             serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
         assert_eq!(mirrored.sessions[0].harness.as_str(), expected);
-        // The strict id is available only when the value actually satisfies
-        // the grammar, so a client can tell "actionable" from "readable only".
         assert_eq!(
             mirrored.sessions[0].harness.interpreted().is_some(),
             model::Harness::parse(&expected).is_ok(),
@@ -306,9 +269,6 @@ fn the_state_snapshot_mirrors_a_session_whose_harness_cannot_be_interpreted() {
 
 #[test]
 fn unknown_harnesses_serialize_under_their_own_id_but_are_not_valid_parameters() {
-    // The deliberate asymmetry: outbound tolerant so a session whose harness
-    // this build cannot interpret still lists and replays under its own name;
-    // inbound strict, because nothing can be done with such an id.
     let unknown = model::Harness::from_stored("acp:gemini");
     assert_eq!(unknown, model::Harness::Unknown("acp:gemini".into()));
     assert_eq!(
@@ -323,9 +283,6 @@ fn unknown_harnesses_serialize_under_their_own_id_but_are_not_valid_parameters()
 
 #[test]
 fn a_stored_harness_id_is_idempotent_through_its_canonical_form() {
-    // Reading a row and writing it back must be a fixed point, and a value
-    // `from_stored` produces must never alias a different variant: two
-    // harnesses that serialize the same are the same harness.
     let ids = [
         "claude",
         "codex",
@@ -360,8 +317,6 @@ fn a_stored_harness_id_is_idempotent_through_its_canonical_form() {
 
 #[test]
 fn a_stored_harness_id_is_never_read_as_a_different_harness() {
-    // Regression for the removed `_ => Harness::Shell` fallthrough, which
-    // turned a corrupt or forward-dated row into a runnable shell session.
     for raw in ["", "acp:gemini", "Gemini", "SHELL", "gem ini", "claude "] {
         let restored = model::Harness::from_stored(raw);
         assert_eq!(
@@ -369,7 +324,6 @@ fn a_stored_harness_id_is_never_read_as_a_different_harness() {
             model::Harness::Unknown(raw.to_owned()),
             "{raw:?} was interpreted as {restored:?}"
         );
-        // Whatever it is, it round-trips back to the same stored bytes.
         assert_eq!(restored.id(), raw);
     }
 }
@@ -1044,8 +998,6 @@ fn browser_payloads_mirror_core() {
     });
 }
 
-// --- snapshot DTOs (#125) ----------------------------------------------------
-
 fn mirror_session_status(status: &model::SessionStatus) -> wire::SessionStatus {
     match status {
         model::SessionStatus::Idle => wire::SessionStatus::Idle,
@@ -1204,8 +1156,6 @@ fn populated_session() -> model::Session {
 
 #[test]
 fn the_bridge_state_snapshot_mirrors_core() {
-    // Every field populated with Some(...) so a renamed, retyped, or removed
-    // field on either side breaks JSON equality.
     assert_mirrors::<wire::BridgeState>(&model::BridgeState {
         projects: vec![model::Project {
             id: "p-1".into(),
@@ -1447,8 +1397,6 @@ fn result_payloads_mirror_core() {
         snapshot_count: 9,
         snapshot_total_bytes: 4_096,
         adapters: vec![model::AdapterDescriptor {
-            // Deliberately a partial declaration so the mirror proves the wire
-            // shape carries the exact list rather than a defaulted one.
             sandbox_modes: vec![
                 model::SandboxMode::ReadOnly,
                 model::SandboxMode::WorkspaceWrite,
@@ -1459,8 +1407,6 @@ fn result_payloads_mirror_core() {
             auth_state: model::AuthState::SignedIn,
             version: Some("1.0".into()),
             capabilities: vec!["shell".into()],
-            // A kind on the wire mirrors; `None` is covered by every other
-            // descriptor in the workspace, which leaves the field out.
             unavailable_kind: Some(model::UnavailableKind::NotReady),
             unavailable_reason: Some("offline".into()),
             models: vec![model::ModelOption {
@@ -1628,8 +1574,6 @@ fn result_payloads_mirror_core() {
     prompt_studio_payloads_mirror_core();
 }
 
-// --- Prompt Studio (#241) ----------------------------------------------------
-
 #[test]
 fn prompt_studio_payloads_mirror_core() {
     let overridden = prompt_sections::PromptSectionState::Overridden { text: "Custom.".into() };
@@ -1707,8 +1651,6 @@ fn prompt_studio_payloads_mirror_core() {
     });
 }
 
-/// A database's records are core defs keyed by id; on the wire they carry the
-/// id. Every field of each def has to reach its mirror unchanged.
 #[test]
 fn notes_database_records_mirror_their_wire_shapes() {
     use crate::notes::doc::{GroupByDef, OptionDef, PropertyDef, PropertyType, RelationDef, SortDef, ViewDef, ViewPropertyDef, ViewType};
@@ -1737,7 +1679,6 @@ fn notes_database_records_mirror_their_wire_shapes() {
         properties: vec![ViewPropertyDef { id: "p1".into(), visible: false, width: Some(120) }],
     };
     assert_eq!(serde_json::to_value(crate::notes::wire::view("v1", &view)).unwrap(), with_id(&view, "v1"));
-    // And back: a wire view input becomes the same def.
     let input: wire::NoteViewInput = serde_json::from_value({
         let mut value = with_id(&view, "v1");
         value.as_object_mut().unwrap().remove("id");

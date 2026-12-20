@@ -1,9 +1,3 @@
-//! Ported sandbox harness launch recipes and base snapshot cache helpers.
-//!
-//! Secrets never enter the VM directly: callers convert a recipe's secret
-//! metadata into a [`ScopedSecretGrant`] whose placeholder is swapped by the
-//! sandbox provider outside the guest on requests to the listed hosts.
-
 use std::collections::BTreeMap;
 
 use serde_json::json;
@@ -12,31 +6,21 @@ use zeroize::Zeroizing;
 use crate::factory::canonical::{canonical_json, sha256_hex};
 use crate::factory::sandbox::{InjectedSecret, Lockfile, ScopedSecretGrant, SnapshotRecipe};
 
-/// Broad default base image for unattended Auto runs (node 22 + apt + curl + git).
 pub const DEFAULT_AUTO_BASE_IMAGE: &str = "node:22-bookworm";
 
-/// Base system packages installed by [`default_base_snapshot_recipe`].
 pub const DEFAULT_BASE_PACKAGES: &[&str] = &["python3", "python3-pip", "python3-venv", "build-essential", "git", "ca-certificates", "curl"];
 
-/// Launch recipe for running one coding harness unattended inside a sandbox VM.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HarnessRecipe {
     pub harness_id: &'static str,
-    /// Non-interactive install command run before the agent if the CLI is missing.
     pub install_cmd: String,
-    /// Shell invocation receiving the task prompt via `$FACTORY_PROMPT`.
     pub launch_cmd: String,
-    /// Extra environment variables passed to the harness process (never secrets).
     pub env: BTreeMap<String, String>,
-    /// Environment variable name holding the provider-injected secret placeholder.
     pub secret_env: &'static str,
-    /// Hostnames permitted to receive the swapped secret value outside the VM.
     pub secret_hosts: Vec<String>,
 }
 
 impl HarnessRecipe {
-    /// Builds a [`ScopedSecretGrant`] using the recipe's placeholder env var and
-    /// host allowlist. Never stores a git token.
     pub fn secret_grant(&self, token: Zeroizing<String>) -> ScopedSecretGrant {
         ScopedSecretGrant {
             git_token: None,
@@ -58,10 +42,6 @@ fn shell_quote(raw: &str) -> String {
     format!("'{}'", raw.replace('\'', "'\\''"))
 }
 
-/// Claude Code recipe: `IS_SANDBOX=1`, `--dangerously-skip-permissions`,
-/// placeholder secret `CLAUDE_CODE_OAUTH_TOKEN` scoped to `api.anthropic.com`.
-/// Only sets `--max-turns` when explicitly requested so the runner's wall-clock
-/// budget remains the sole hard stop, and disables AI commit trailers.
 pub fn claude_recipe(model: Option<&str>, max_turns: Option<u32>) -> HarnessRecipe {
     let model_arg = model.filter(|m| !m.trim().is_empty()).unwrap_or("sonnet");
     let turns_flag = max_turns
@@ -92,7 +72,6 @@ pub fn claude_recipe(model: Option<&str>, max_turns: Option<u32>) -> HarnessReci
     }
 }
 
-/// Codex recipe: `codex exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox`.
 pub fn codex_recipe(model: Option<&str>) -> HarnessRecipe {
     let model_flag = model
         .filter(|m| !m.trim().is_empty())
@@ -110,8 +89,6 @@ pub fn codex_recipe(model: Option<&str>) -> HarnessRecipe {
     }
 }
 
-/// OpenCode recipe: `opencode run` with allow-all `OPENCODE_PERMISSION` inside
-/// the isolated sandbox.
 pub fn opencode_recipe(model: Option<&str>) -> HarnessRecipe {
     let model_arg = model.filter(|m| !m.trim().is_empty()).unwrap_or("opencode/big-pickle");
     HarnessRecipe {
@@ -127,10 +104,6 @@ pub fn opencode_recipe(model: Option<&str>) -> HarnessRecipe {
     }
 }
 
-/// Antigravity CLI (`agy`) recipe: installs the standalone native binary from
-/// `antigravity.google/cli/install.sh` into `$HOME/.local/bin`, enables Gemini
-/// API key mode (`modelProvider: "gemini"`) when `GEMINI_API_KEY` is injected,
-/// and invokes headless print mode with `--dangerously-skip-permissions`.
 pub fn antigravity_recipe(model: Option<&str>) -> HarnessRecipe {
     let model_flag = model
         .filter(|m| !m.trim().is_empty())
@@ -162,7 +135,6 @@ pub fn antigravity_recipe(model: Option<&str>) -> HarnessRecipe {
     }
 }
 
-/// Resolves a launch recipe for a known harness identifier.
 pub fn recipe_for_harness(harness_id: &str, model: Option<&str>) -> Option<HarnessRecipe> {
     match harness_id.trim().to_ascii_lowercase().as_str() {
         "claude" | "claude-code" | "claude_code" => Some(claude_recipe(model, None)),
@@ -175,8 +147,6 @@ pub fn recipe_for_harness(harness_id: &str, model: Option<&str>) -> Option<Harne
     }
 }
 
-/// Builds the broad default [`SnapshotRecipe`] installing python3, uv,
-/// build-essential, and git atop a pinned `node:22-bookworm@sha256:...` image.
 pub fn default_base_snapshot_recipe(pinned_base_image: &str) -> SnapshotRecipe {
     let manifest = format!(
         "base={DEFAULT_AUTO_BASE_IMAGE}\npackages={}\ntools=uv\n",
@@ -203,9 +173,6 @@ pub fn default_base_snapshot_recipe(pinned_base_image: &str) -> SnapshotRecipe {
     }
 }
 
-/// Computes the deterministic snapshot cache key from the base recipe digest
-/// and the post-run toolchain ledger digest:
-/// `sha256(canonical_json({ "recipeDigest": ..., "ledgerDigest": ... }))`.
 pub fn snapshot_cache_digest(recipe_digest: &str, ledger_digest: &str) -> String {
     let payload = json!({
         "recipeDigest": recipe_digest,

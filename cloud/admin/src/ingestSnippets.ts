@@ -1,14 +1,5 @@
-/**
- * The setup an ingest key's token goes into (Team Dashboard 18): Claude
- * Code's environment and Codex's `[otel]` table. Both send logs only, as
- * protobuf, and include prompts only where the organization keeps them
- * (Prompts, level 3, and above); below that Bridge would drop the text anyway.
- */
-
-/** Whether the organization keeps prompt text. */
 export const keepsPrompts = (level: number) => level >= 3;
 
-/** `base` is the API's `/v1/otlp`: exporters add `/v1/logs` themselves. */
 export function claudeCodeSnippet(base: string, token: string, level: number): string {
   return [
     "export CLAUDE_CODE_ENABLE_TELEMETRY=1",
@@ -22,7 +13,6 @@ export function claudeCodeSnippet(base: string, token: string, level: number): s
   ].join("\n");
 }
 
-/** Codex wants the full logs URL. */
 export function codexSnippet(base: string, token: string, level: number): string {
   return [
     "[otel]",

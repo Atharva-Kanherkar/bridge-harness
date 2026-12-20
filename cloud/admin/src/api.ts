@@ -2,12 +2,6 @@ import { WorkosUnreachable } from "./auth";
 import type { ConsoleConfig } from "./config";
 import { messageFor } from "./errors";
 
-/**
- * Bridge Cloud, as the console calls it: the same endpoints and role checks
- * the desktop uses. The access token goes to the API's origin and nowhere
- * else; a path that would leave it is refused before any request.
- */
-
 export type Role = "org_owner" | "org_admin" | "team_admin" | "member";
 
 export type TelemetryLevel = 0 | 1 | 2 | 3 | 4;
@@ -23,9 +17,7 @@ export interface Policy {
   telemetry_member_visibility: "own" | "team_totals" | "org_totals";
   telemetry_content_readers: "org_admins" | "org_and_team_admins";
   telemetry_retention_days: number;
-  /** Whether a person may delete their own recorded agent work. */
   telemetry_self_delete: boolean;
-  /** Published artifacts (docs/artifacts.md): off stops new publishing and sharing. */
   artifacts: "on" | "off";
   artifact_audiences: ArtifactAudience[];
   artifact_people_outside_org: boolean;
@@ -37,32 +29,22 @@ export type ArtifactAudience = "people" | "team" | "organization" | "public_link
 
 export type PolicyPatch = Partial<Omit<Policy, "version">>;
 
-/** What an export of recorded agent work covers (#1436). */
 export interface TelemetryExportQuery {
   data: "events" | "rollups";
   from: string;
   to: string;
-  /** Events only: include each event's text. */
   text?: boolean;
 }
 
-/** The export's path, as the API takes it. */
 export function telemetryExportPath(orgId: string, query: TelemetryExportQuery): string {
   const params = new URLSearchParams({ data: query.data, from: query.from, to: query.to });
   if (query.data === "events" && query.text) params.set("text", "true");
   return `/v1/organizations/${encodeURIComponent(orgId)}/telemetry/export?${params.toString()}`;
 }
 
-/** The file name an export gets when the API does not name one. */
 export const telemetryExportName = (query: TelemetryExportQuery) =>
   `bridge-telemetry-${query.data}-${query.from}-${query.to}.${query.data === "events" ? "jsonl" : "csv"}`;
 
-/**
- * What deleting a person's agent data removed so far, and the id their seats
- * and decisions now carry. `content`, a person's own, keeps the daily totals;
- * `all`, an org owner's, removes everything. `pending`: the rest is deleted
- * in the background.
- */
 export interface PersonDeletion {
   deleted: { events: number; bodies: number; rollup_rows: number };
   tombstone: string | null;
@@ -70,10 +52,8 @@ export interface PersonDeletion {
   pending: boolean;
 }
 
-/** A person whose agent data was deleted: their seats and decisions keep this id in place of theirs. */
 export const isDeletedPerson = (personId: string | null | undefined) => typeof personId === "string" && personId.startsWith("deleted_");
 
-/** How the console names a deleted person. */
 export const DELETED_PERSON = "Deleted person";
 
 export interface Owner {
@@ -87,37 +67,30 @@ export interface Owner {
 }
 
 export interface Me {
-  /** `managed_org_id`: the organization that manages this person, if any. */
   person: { id: string; email: string | null; name: string | null; managed_org_id?: string | null };
   owners: Owner[];
 }
 
-/** What the caller may read of an organization's agent telemetry (#1428). */
 export interface TelemetryAccess {
   scope: "org" | { teams: string[] } | "self";
   content: boolean;
   totals: Policy["telemetry_member_visibility"];
   self_id: string;
-  /** The organization's capture level. */
   level: TelemetryLevel;
 }
 
-/** What the Overview ranks and draws by (#1429). */
 export type BoardMetric = "sessions" | "tokens" | "billed" | "api_equivalent";
 
 export interface BoardFigures {
   sessions: number;
   tokens: number | null;
-  /** API-key turns: reported cost, else the list-price estimate. */
   billed_microusd: number;
-  /** Subscription turns at list price. Not billed. */
   api_equivalent_microusd: number | null;
 }
 
 export type HeatMetric = "sessions" | "active_minutes" | "tokens";
 
 export interface HeatCell {
-  /** Monday is 0. */
   weekday: number;
   hour: number;
   sessions: number;
@@ -126,12 +99,6 @@ export interface HeatCell {
   top?: Record<HeatMetric, { person_id: string; value: number }[]>;
 }
 
-/**
- * Cost two ways (#1540): `bridge_microusd` is agents run in Bridge;
- * `all_microusd` adds agents not run in Bridge (Claude Code or Codex in a
- * terminal, read from their transcripts at list price), which are
- * `outside_microusd` over `outside_turns`. Null when nothing in it was priced.
- */
 export interface CostLedgers {
   bridge_microusd: number | null;
   all_microusd: number | null;
@@ -139,7 +106,6 @@ export interface CostLedgers {
   outside_turns: number;
 }
 
-/** `GET .../telemetry/overview`: the Overview screen's numbers. Who-fields are null for members. */
 export interface Board {
   from: string;
   to: string;
@@ -160,7 +126,6 @@ export interface Board {
     signed_in: number;
     reporting: number;
     never_reported: number;
-    /** Events ingest keys sent that named no one Bridge could find; null for a team admin. */
     unmatched_events?: number | null;
     people: { person_id: string; signed_in: boolean; reporting: boolean; ever_reported: boolean }[];
   } | null;
@@ -183,7 +148,6 @@ export interface BoardQuery {
 
 export type TokenField = "uncached_input" | "cache_read" | "cache_write" | "output" | "reasoning";
 
-/** Sums over a range. A count is 0 when nothing happened; a sum nobody reported is null. */
 export interface UsageTotals {
   sessions: number;
   turns: number;
@@ -212,9 +176,7 @@ export interface AccountUsageRow extends UsageTotals {
   account_email: string | null;
 }
 
-/** Figures the person page shows (#1430). A cost nobody priced is null; billed and API-equivalent are never added. */
 export interface PersonFigures {
-  /** Sessions that called a model. */
   sessions: number;
   turns: number;
   tokens: number | null;
@@ -245,7 +207,6 @@ export interface HarnessPressure {
 export interface PersonUsage {
   from: string;
   to: string;
-  /** The organization's capture level. */
   level: TelemetryLevel;
   person: { id: string; name: string | null; email: string | null };
   totals: UsageTotals;
@@ -267,7 +228,6 @@ export interface PersonUsage {
   pressure: HarnessPressure[];
 }
 
-/** How the People list reads a person's last 14 days (#1430). */
 export type PersonStatus = "active" | "quiet" | "not_reporting" | "never_reported";
 
 export interface PeopleHarnessCell {
@@ -279,9 +239,7 @@ export interface PeopleHarnessCell {
   api_equivalent_microusd: number | null;
   api_key_turns: number;
   subscription_turns: number;
-  /** Null when no 7-day reading arrived. */
   peak_7d: number | null;
-  /** Null when no 5-hour reading arrived. */
   five_hour_hits: number | null;
 }
 
@@ -292,7 +250,6 @@ export interface PeopleRow {
   teams: { team_id: string; name: string }[];
   signed_in: boolean;
   managed: boolean;
-  /** An ingest key's identity, such as a CI pipeline (Team Dashboard 18): never a managed person. */
   service?: boolean;
   status: PersonStatus;
   active_days: number;
@@ -309,7 +266,6 @@ export interface PeopleList {
   sort: string;
   dir: "asc" | "desc";
   total: number;
-  /** Every harness in the whole list, and whether any row has API-key or subscription turns on it. */
   harnesses: { harness: string | null; api_key: boolean; subscription: boolean }[];
   people: PeopleRow[];
   next_cursor: string | null;
@@ -338,15 +294,11 @@ export interface SessionRow {
   tool_calls: number;
   tool_failures: number;
   denials: number;
-  /** Absent when the caller may not know whether the session holds text. */
   has_text?: boolean;
-  /** From start to end; null until the session ends. */
   duration_ms?: number | null;
-  /** An agent not run in Bridge, read from its transcript (#1540). */
   outside?: boolean;
 }
 
-/** A row of the sessions explorer (#1432): a session with its person's name and teams. */
 export interface SessionListRow extends SessionRow {
   duration_ms: number | null;
   name: string | null;
@@ -363,7 +315,6 @@ export interface SessionsQuery {
   team?: string;
   harness?: string;
   repo?: string;
-  /** Only sessions with text the caller may read. */
   text?: boolean;
   sort?: SessionSort;
   limit?: number;
@@ -377,19 +328,16 @@ export interface SessionsPage {
   next_cursor: string | null;
 }
 
-/** The "Needs attention" rules (#1439), in `cloud/src/detectors/types.ts`. */
 export type FindingRule = "login_expired" | "provider_down" | "limit_days" | "spend_jump" | "tool_failing" | "harness_silent" | "person_silent";
 
 interface FindingBase {
   finding_id: string;
   severity: "high" | "medium" | "low";
   status: "open" | "acknowledged" | "resolved";
-  /** Whether the last check still saw it; an open one it did not is a past day's, or not fixed yet. */
   firing: boolean;
   person: { person_id: string; name: string | null } | null;
   harness: string | null;
   tool: string | null;
-  /** The words, written by the API for this reader. */
   title: string;
   detail: string;
   fix: string;
@@ -398,7 +346,6 @@ interface FindingBase {
   acknowledged: { name: string | null; at: string } | null;
 }
 
-/** One thing that needs attention. Evidence the console links to is typed; the rest is in the words. */
 export type Finding = FindingBase &
   (
     | { rule: "login_expired"; evidence: { session_id: string | null } }
@@ -408,9 +355,7 @@ export type Finding = FindingBase &
 
 export interface FindingList {
   level: TelemetryLevel;
-  /** When the store last checked, or null before its first check. */
   last_run: string | null;
-  /** Rules the organization's level records nothing for. */
   needs_activity: FindingRule[];
   may_acknowledge: boolean;
   may_configure: boolean;
@@ -428,7 +373,6 @@ export interface FindingSettings {
   silent_people: number;
   silent_days: number;
   person_silent_days: number;
-  /** Rules turned off, and rules that send an alert. */
   off: FindingRule[];
   alerts: FindingRule[];
 }
@@ -436,7 +380,6 @@ export interface FindingSettings {
 export interface FindingSettingsView {
   settings: FindingSettings;
   defaults: FindingSettings;
-  /** How many digest channels there are for an alert to go to. */
   channels: number;
 }
 
@@ -452,7 +395,6 @@ export type TimelineKind =
   | "reply"
   | "tool.io";
 
-/** One event of a session's timeline. A field the event did not carry is absent; text is never here. */
 export interface TimelineEvent {
   event_id: string;
   kind: TimelineKind;
@@ -466,15 +408,12 @@ export interface TimelineEvent {
   tool?: { name?: string; kind?: "builtin" | "mcp" | "skill" | "subagent"; mcp_server?: string; success?: boolean; duration_ms?: number; error_class?: string };
   approval?: { decision?: "allow" | "deny" | "auto"; tool?: string };
   pr?: { repo?: string; number?: number; state?: string };
-  /** Why a turn failed: one of a fixed list, never the error's words. */
   failure?: { reason?: string };
-  /** Only on prompts, replies and tool output. */
   has_text?: boolean;
 }
 
 export interface TimelinePage {
   level: TelemetryLevel;
-  /** Whether the caller may read this session's text at the level now. */
   content: boolean;
   events: TimelineEvent[];
   next_cursor: string | null;
@@ -486,7 +425,6 @@ export interface EventText {
   text: string;
 }
 
-/** A prompt that matched a search; `snippet` holds the matched words apart, never as markup. */
 export interface PromptHit {
   event_id: string;
   session_id: string | null;
@@ -513,27 +451,20 @@ export interface TeamUsage extends UsageTotals {
   name: string | null;
 }
 
-/** Which team work counts for (#1433): the team recorded at the time, or today's teams. */
 export type Attribution = "recorded" | "current";
 
-/** One team's row on the Team usage table. Billed spend and API-equivalent are never added together. */
 export interface TeamUsageFigures {
-  /** People with usage counted for the team. */
   people: number;
   active_people: number;
   sessions: number;
   turns: number;
   unpriced_turns: number;
   tokens: number | null;
-  /** API-key turns. Null when none was priced. */
   billed_microusd: number | null;
-  /** Subscription turns at list price, not billed. */
   api_equivalent_microusd: number | null;
   harnesses: { harness: string | null; sessions: number; turns: number; tokens: number | null }[];
-  /** People at plan pressure in the range. */
   pressure: number;
   not_reporting: number;
-  /** Seats of today's members, prorated over the range. Only org admins get it. */
   seats_microusd?: number;
 }
 
@@ -541,7 +472,6 @@ export interface TeamUsageRow extends TeamUsageFigures {
   team_id: string;
   name: string;
   parent_id: string | null;
-  /** Today's members of the team and the teams inside it. */
   members_now: number;
 }
 
@@ -552,7 +482,6 @@ export interface TeamUsageList {
   attribution: Attribution;
   total: number;
   teams: TeamUsageRow[];
-  /** The whole organization once; org admins only. */
   organization: TeamUsageFigures | null;
   next_cursor: string | null;
 }
@@ -561,7 +490,6 @@ export interface TeamMemberRow {
   person_id: string;
   name: string | null;
   email: string | null;
-  /** Whether they are in the team or a team inside it today. */
   member_now: boolean;
   sessions: number;
   turns: number;
@@ -594,14 +522,12 @@ export interface TeamUsagePage {
   repositories: RepoFigures[];
   members: TeamMemberRow[];
   members_total: number;
-  /** People the figures count whom the caller may not name. */
   unlisted: number;
   next_cursor: string | null;
 }
 
 export type RepositorySort = "tokens" | "sessions" | "people" | "billed" | "api_equivalent" | "name";
 
-/** One repository's row (#1433). Tool and pull request figures only from Activity. */
 export interface RepositoryRow {
   repo: string;
   people: number;
@@ -628,7 +554,6 @@ export interface RepositoryList {
   next_cursor: string | null;
 }
 
-/** What a set of linked pull requests turned into (Team Dashboard 17). Billed and API-equivalent are never added. */
 export interface OutcomeFigures {
   prs: number;
   merged: number;
@@ -642,7 +567,6 @@ export interface OutcomeFigures {
   findings_per_reviewed: number | null;
 }
 
-/** Outcomes: pull requests first linked in the range, below Activity only the level. */
 export type Outcomes =
   | { state: "needs_activity"; level: TelemetryLevel; from: string; to: string }
   | {
@@ -658,7 +582,6 @@ export type Outcomes =
 
 export type RoiVerdict = "thin_data" | "barely_used" | "needs_more" | "at_limit" | "could_downgrade" | "right_sized";
 
-/** One open seat's ROI (Team Dashboard 17). */
 export interface SeatRoiRow {
   seat_id: string;
   person_id: string;
@@ -705,7 +628,6 @@ export interface Team {
   org_id: string;
   parent_owner_id: string;
   share_requires_approval: boolean;
-  /** The most this team records; `null` follows the organization. */
   telemetry_level: TelemetryLevel | null;
   directory_managed: boolean;
   created_at: string;
@@ -719,7 +641,6 @@ export interface TeamMembership {
   directory_managed: boolean;
 }
 
-/** Seats (#1431): one paid agent seat per person per harness. */
 export type SeatFlag = "stale" | "unconfirmed";
 
 export interface Seat {
@@ -732,7 +653,6 @@ export interface Seat {
   billing_source: string;
   payment_ref: string | null;
   started_on: string;
-  /** The first day without the seat; null while open. */
   ended_on: string | null;
   approved_by: string | null;
   note: string | null;
@@ -754,8 +674,6 @@ export interface SeatSummary {
   unconfirmed: number;
 }
 
-/** An ingest key for OpenTelemetry from CI and machines without Bridge (Team Dashboard 18). */
-/** How the people behind an ingest key pay for Claude Code, which its telemetry does not say. */
 export type ClaudeBilling = "subscription" | "api_key" | "unknown";
 
 export interface IngestKey {
@@ -828,15 +746,12 @@ export interface SeatImportPreview {
   valid: boolean;
 }
 
-/** Budgets (#1434): a monthly limit on billed spend for the organization, a team or a person. */
 export type BudgetTarget = "org" | "team" | "person";
 
-/** A channel as the API shows it: Slack and webhook URLs only as a hint. */
 export type BudgetChannel =
   | { channel_id: string; kind: "email"; people: string[] }
   | { channel_id: string; kind: "slack" | "webhook"; hint: string };
 
-/** A channel to save: a new one, or `{channel_id}` to keep a stored one with its secrets. */
 export type BudgetChannelInput = { kind: "email"; people: string[] } | { kind: "slack" | "webhook"; url: string } | { channel_id: string };
 
 export interface BudgetSpend {
@@ -867,11 +782,8 @@ export interface BudgetStatus extends Budget {
   spent: BudgetSpend;
   percent: number;
   forecast_microusd: number;
-  /** Thresholds reached this month, each recorded once. */
   fired: number[];
-  /** Thresholds with an alert delivered on some channel this month. */
   sent: number[];
-  /** Cumulative billed spend at the end of each day of the month so far. */
   days: { day: string; total_microusd: number }[];
 }
 
@@ -881,9 +793,7 @@ export interface BudgetList {
   level: TelemetryLevel;
   may_create: Record<BudgetTarget, boolean>;
   budgets: BudgetStatus[];
-  /** Names for targets and email people. */
   people: Record<string, { name: string | null; email: string | null }>;
-  /** Who and what the caller may budget or email. */
   choices: { people: { person_id: string; name: string | null; email: string | null }[]; teams: { id: string; name: string }[] };
 }
 
@@ -895,13 +805,11 @@ export interface BudgetInput {
   channels: BudgetChannelInput[];
 }
 
-/** A saved budget, and each new webhook's signing secret, shown this once. */
 export interface BudgetSaved {
   budget: Budget;
   signing_secrets: { channel_id: string; secret: string }[];
 }
 
-/** Org insights (#1437): a model's report on a scope's usage, checked against the figures it read. */
 export type InsightTone = "neutral" | "good" | "watch";
 
 export interface InsightReport {
@@ -914,15 +822,12 @@ export interface InsightReport {
 
 export interface Insight {
   insight_id: string;
-  /** `org`, `team:<owner id>` or `person:<person id>`. */
   scope: string;
   scope_name: string;
   period: { from: string; to: string };
   harness: string;
   model: string;
-  /** People appear in the text as `Person N`. */
   report: InsightReport;
-  /** The `Person N` labels this reader may see a name for. */
   names: Record<string, { person_id: string; name: string | null }>;
   created_by: { person_id: string; name: string | null };
   created_at: string;
@@ -930,7 +835,6 @@ export interface Insight {
 
 export interface InsightList {
   level: TelemetryLevel;
-  /** `teams` is null when the caller may generate for any team. */
   may_generate: { org: boolean; teams: string[] | null };
   insights: Insight[];
   next_cursor: string | null;
@@ -949,7 +853,6 @@ export interface InsightSettingsSaved extends InsightSettings {
   signing_secrets: { channel_id: string; secret: string }[];
 }
 
-/** Plan decisions (#1435): rule suggestions and members' seat requests, for admins to decide. */
 export type DecisionKind = "upgrade" | "downgrade" | "cancel" | "budget_warning" | "new_seat" | "change";
 export type DecisionStatus = "pending" | "held" | "approved" | "dismissed" | "withdrawn" | "expired";
 export type RequestKind = "new_seat" | "change" | "cancel";
@@ -965,7 +868,6 @@ export interface Decision {
   reason_text: string;
   status: DecisionStatus;
   source: "rule" | "request";
-  /** The plan proposed or asked for, and the organization's latest price on it. */
   plan: string | null;
   plan_label: string | null;
   monthly_microusd: number | null;
@@ -974,7 +876,6 @@ export interface Decision {
   decided_by: string | null;
   decided_at: string | null;
   comment: string | null;
-  /** The seat it is about, as it is now. */
   seat: Seat | null;
 }
 
@@ -1084,7 +985,6 @@ export interface AuditEvent {
 export interface AuditFilters {
   actor?: string;
   action?: string;
-  /** ISO times; `from` inclusive, `to` exclusive. */
   from?: string;
   to?: string;
 }
@@ -1109,7 +1009,6 @@ export interface Invitation {
   created_at: string;
 }
 
-/** Playbooks (#1440): rules and recommendations admins publish to a team or the organization. */
 export type PlaybookKind = "rule" | "mcp_setup" | "model_default";
 export type PlaybookStatus = "candidate" | "active" | "flagged" | "dismissed" | "withdrawn" | "retired";
 export type PlaybookRuleKind = "code_prefer" | "review_prefer" | "review_avoid";
@@ -1129,7 +1028,6 @@ export interface Playbook {
   required: boolean;
   reason: string | null;
   primary_metric: PlaybookMetric | null;
-  /** A model default's harness and model, or the harness and model that drafted an agent's draft (#1440); else null. */
   harness: string | null;
   model: string | null;
   author_person_id: string;
@@ -1139,9 +1037,7 @@ export interface Playbook {
   comment: string | null;
   published_at: string | null;
   published_record_id: string | null;
-  /** Sessions a playbook points to; an agent's draft keeps what each cited label stood for. */
   evidence?: PlaybookEvidence[];
-  /** The live playbook an agent's draft suggests it replaces. */
   replaces_suggested?: string | null;
 }
 
@@ -1164,12 +1060,10 @@ export interface PlaybookInput {
   required?: boolean;
   reason?: string;
   primary_metric?: PlaybookMetric | null;
-  /** Both required for a model default, and refused on any other kind. */
   harness?: string;
   model?: string;
 }
 
-/** A live playbook as a member is shown it: what reaches them, not who asked for it or why. */
 export type ReachingPlaybook = Pick<
   Playbook,
   "playbook_id" | "kind" | "status" | "target_owner_id" | "target_kind" | "title" | "text" | "rule_kind" | "path_globs" | "required" | "harness" | "model" | "created_at" | "published_at"
@@ -1186,7 +1080,6 @@ export interface PlaybookPublishInput {
 export interface PlaybookReview {
   reach: { sessions: number; people: number; days: number };
   context: { tokens: number; live_tokens: number; budget: number };
-  /** The desktop's team section without this rule, in UTF-8 bytes, against its cap; and the owner name its line carries. */
   section: { bytes: number; budget: number; owner_name: string | null };
   conflicts: { playbook_id: string; title: string; target_owner_id: string; overlap: number }[];
 }
@@ -1212,21 +1105,18 @@ export interface PlaybookResult {
   };
 }
 
-/** Reads a busy answer may send again before the console says so. */
 const BUSY_RETRIES = 2;
 
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
-    /** The API's own line about what it refused, such as which header a CSV needs. */
     readonly detail: string | null = null,
   ) {
     super(messageFor(code));
   }
 }
 
-/** A request body sent as is, with its own content type, such as a CSV file. */
 export class RawBody {
   constructor(
     readonly text: string,
@@ -1252,9 +1142,7 @@ function filterQuery(filters: AuditFilters, extra: Record<string, string> = {}):
 }
 
 export class Api {
-  /** Called when the session cannot go on: signed out, or ended from another device. */
   onSignedOut: ((code: string) => void) | null = null;
-  /** How the client waits before reading again after a busy answer; tests replace it. */
   sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   constructor(
@@ -1264,7 +1152,6 @@ export class Api {
     private readonly fetchImpl: typeof fetch = (...args) => fetch(...args),
   ) {}
 
-  /** The URL for an API path, refused unless it stays on the API's origin. */
   urlFor(path: string): string {
     const url = new URL(path, this.config.api);
     if (url.origin !== this.config.api || !url.pathname.startsWith("/v1/")) {
@@ -1324,7 +1211,6 @@ export class Api {
     } catch {
       code = "unknown";
     }
-    // An access token that expired early: refresh once and try again.
     if (response.status === 401 && code === "unauthorized" && !retried) {
       try {
         await this.tokens.refresh();
@@ -1333,7 +1219,6 @@ export class Api {
       }
       return this.#send(method, path, body, true, extra, busyRetries);
     }
-    // Cloudflare turned the read away because a store's queue was long: nothing ran, so read again after the wait asked.
     if (response.status === 503 && (code === "busy" || code === "telemetry_busy") && method === "GET" && busyRetries < BUSY_RETRIES) {
       const seconds = Number(response.headers.get("retry-after"));
       await this.sleep(Math.min(Number.isFinite(seconds) && seconds > 0 ? seconds : 2, 10) * 1000);
@@ -1343,10 +1228,6 @@ export class Api {
     throw new ApiError(response.status, code, detail);
   }
 
-  /**
-   * A refresh that did not work. WorkOS refusing it ends the session; WorkOS
-   * not answering is a network error, and the session may still be good.
-   */
   #refreshFailed(failure: unknown): ApiError {
     if (failure instanceof WorkosUnreachable) return new ApiError(0, "network");
     this.onSignedOut?.("unauthorized");
@@ -1362,12 +1243,10 @@ export class Api {
     return this.request("POST", "/v1/devices", { id: this.deviceId, name: "Admin console", platform: "web" });
   }
 
-  /** Revoke this console's own device, which also ends its WorkOS session for Bridge Cloud. */
   async revokeDevice(): Promise<void> {
     await this.#send("DELETE", `/v1/devices/${enc(this.deviceId)}`);
   }
 
-  /** The person and their owners. `profile` is shown, never used for access, as from the desktop. */
   async me(profile?: { email: string; name: string }): Promise<Me> {
     const extra: Record<string, string> = {};
     if (profile) {
@@ -1379,19 +1258,16 @@ export class Api {
     return (await response.json()) as Me;
   }
 
-  /** Start an organization. The caller becomes its owner. */
   async createOrganization(name: string): Promise<{ id: string; name: string }> {
     const created = await this.request<{ organization: { id: string; name: string } }>("POST", "/v1/organizations", { name });
     return { id: created.organization.id, name: created.organization.name };
   }
 
-  /** Rename an organization; WorkOS takes the name first, for its invitation emails. */
   async renameOrganization(orgId: string, name: string): Promise<{ id: string; name: string }> {
     return (await this.request<{ organization: { id: string; name: string } }>("PATCH", `/v1/organizations/${enc(orgId)}`, { name }))
       .organization;
   }
 
-  /** Leave an organization or team. The only owner of an organization is refused. */
   leave(ownerId: string): Promise<unknown> {
     return this.request("POST", `/v1/owners/${enc(ownerId)}/leave`);
   }
@@ -1417,7 +1293,6 @@ export class Api {
     ).team;
   }
 
-  /** Cap what a team records, or `null` to follow the organization again. */
   async setTeamTelemetryLevel(orgId: string, teamId: string, level: TelemetryLevel | null): Promise<Team> {
     return (
       await this.request<{ team: Team }>("PATCH", `/v1/organizations/${enc(orgId)}/teams/${enc(teamId)}`, {
@@ -1426,7 +1301,6 @@ export class Api {
     ).team;
   }
 
-  /** Put someone already in the organization in one of its teams. */
   addTeamMember(orgId: string, teamId: string, personId: string, role: "team_admin" | "member"): Promise<unknown> {
     return this.request("POST", `/v1/organizations/${enc(orgId)}/teams/${enc(teamId)}/members`, { person_id: personId, role });
   }
@@ -1440,17 +1314,14 @@ export class Api {
     return answer.deleted_owner_ids;
   }
 
-  /** Each open seat's ROI verdict over the last 30 days (Team Dashboard 17). */
   seatRoi(orgId: string): Promise<SeatRoi> {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/seats/roi`);
   }
 
-  /** Every ingest key, live and revoked, newest first. */
   async ingestKeys(orgId: string): Promise<IngestKey[]> {
     return (await this.request<{ keys: IngestKey[] }>("GET", `/v1/organizations/${enc(orgId)}/ingest-keys`)).keys;
   }
 
-  /** A new key and its token, which no later answer repeats. */
   createIngestKey(orgId: string, input: IngestKeyInput): Promise<{ key: IngestKey; token: string }> {
     return this.request<{ key: IngestKey; token: string }>("POST", `/v1/organizations/${enc(orgId)}/ingest-keys`, input);
   }
@@ -1459,12 +1330,10 @@ export class Api {
     return (await this.request<{ key: IngestKey }>("DELETE", `/v1/organizations/${enc(orgId)}/ingest-keys/${enc(keyId)}`)).key;
   }
 
-  /** Where OpenTelemetry exporters send, without the signal's own path. */
   otlpBase(): string {
     return this.urlFor("/v1/otlp").replace(/\/$/, "");
   }
 
-  /** One page of the seat ledger: open, ended or all seats, newest start first. */
   seats(orgId: string, status: "open" | "ended" | "all", cursor?: string): Promise<SeatList> {
     const params = new URLSearchParams({ status });
     if (cursor) params.set("cursor", cursor);
@@ -1475,23 +1344,19 @@ export class Api {
     return (await this.request<{ seat: Seat }>("POST", `/v1/organizations/${enc(orgId)}/seats`, input)).seat;
   }
 
-  /** End a seat; `endedOn` is its first day without it, today when left out. */
   async endSeat(orgId: string, seatId: string, endedOn?: string): Promise<Seat> {
     const body = endedOn ? { ended_on: endedOn } : {};
     return (await this.request<{ seat: Seat }>("POST", `/v1/organizations/${enc(orgId)}/seats/${enc(seatId)}:end`, body)).seat;
   }
 
-  /** A new plan, price or payer from `on` (today when left out): ends the seat and opens its successor. */
   changeSeat(orgId: string, seatId: string, input: SeatFieldsInput & { on?: string }): Promise<{ ended: Seat; seat: Seat }> {
     return this.request("POST", `/v1/organizations/${enc(orgId)}/seats/${enc(seatId)}:change`, input);
   }
 
-  /** Check a seat CSV row by row; stores nothing. */
   previewSeatImport(orgId: string, csv: string): Promise<SeatImportPreview> {
     return this.request("POST", `/v1/organizations/${enc(orgId)}/seats:import?dry_run=1`, new RawBody(csv, "text/csv"));
   }
 
-  /** Import a seat CSV: every seat, or none when a row is bad. */
   async importSeats(orgId: string, csv: string): Promise<number> {
     return (await this.request<{ imported: number }>("POST", `/v1/organizations/${enc(orgId)}/seats:import`, new RawBody(csv, "text/csv"))).imported;
   }
@@ -1500,12 +1365,10 @@ export class Api {
     return (await this.request<{ detected: DetectedSeat[] }>("GET", `/v1/organizations/${enc(orgId)}/seats/detected`)).detected;
   }
 
-  /** The decision queue: open items oldest first, or the last decided ones, with the last applied run. */
   decisions(orgId: string, status: "open" | "history"): Promise<DecisionList> {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/decisions?status=${status}`);
   }
 
-  /** Run the plan rules now; `dryRun` previews and writes nothing. */
   runDecisions(orgId: string, dryRun: boolean): Promise<{ report: DecisionRunReport; people: DecisionPeople }> {
     return this.request("POST", `/v1/organizations/${enc(orgId)}/decisions:run${dryRun ? "?dry_run=1" : ""}`);
   }
@@ -1518,7 +1381,6 @@ export class Api {
     return (await this.request<{ settings: DecisionSettings }>("PUT", `/v1/organizations/${enc(orgId)}/decisions/settings`, patch)).settings;
   }
 
-  /** Approve a decision: a plan change or new seat with its plan and price, a cancel on a day. */
   approveDecision(orgId: string, decisionId: string, input: DecisionApprovalInput): Promise<{ decision: Decision; ended: Seat | null; seat: Seat | null }> {
     return this.request("POST", `/v1/organizations/${enc(orgId)}/decisions/${enc(decisionId)}:approve`, input);
   }
@@ -1531,7 +1393,6 @@ export class Api {
     return (await this.request<{ decision: Decision }>("POST", `/v1/organizations/${enc(orgId)}/decisions/${enc(decisionId)}:dismiss`, comment ? { comment } : {})).decision;
   }
 
-  /** The caller's own seats and seat requests, and the plans they may ask for. */
   myDecisions(orgId: string): Promise<MyDecisions> {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/decisions/mine`);
   }
@@ -1544,7 +1405,6 @@ export class Api {
     return (await this.request<{ decision: Decision }>("POST", `/v1/organizations/${enc(orgId)}/decisions/${enc(decisionId)}:withdraw`, {})).decision;
   }
 
-  /** This month's budgets the caller may read, where each stands, and what they may budget. */
   budgets(orgId: string): Promise<BudgetList> {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/budgets`);
   }
@@ -1553,7 +1413,6 @@ export class Api {
     return this.request("POST", `/v1/organizations/${enc(orgId)}/budgets`, input);
   }
 
-  /** Change the amount, thresholds or channels; `channels` replaces the list. */
   updateBudget(orgId: string, budgetId: string, patch: Partial<Omit<BudgetInput, "target_kind" | "target_id">>): Promise<BudgetSaved> {
     return this.request("PATCH", `/v1/organizations/${enc(orgId)}/budgets/${enc(budgetId)}`, patch);
   }
@@ -1562,23 +1421,18 @@ export class Api {
     return (await this.request<{ budget: Budget }>("POST", `/v1/organizations/${enc(orgId)}/budgets/${enc(budgetId)}:archive`)).budget;
   }
 
-  /** What needs attention, as far as the caller may see it. `all` adds what was acknowledged or is over. */
-  /** Playbooks (#1440) in one tab of the queue: `candidates`, `active` (with flagged), `flagged` or `closed`. */
   playbooks(orgId: string, status: "candidates" | "active" | "flagged" | "closed"): Promise<{ playbooks: Playbook[]; people: PlaybookPeople; scope: "organization" | "teams" }> {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/playbooks?status=${status}`);
   }
 
-  /** The caller's own proposals and the live playbooks that reach them. */
   myPlaybooks(orgId: string): Promise<{ proposals: Playbook[]; active: ReachingPlaybook[]; max_open_proposals: number }> {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/playbooks/mine`);
   }
 
-  /** An admin writes one by hand; `publish` publishes it at once. */
   async createPlaybook(orgId: string, input: PlaybookInput, publish: boolean): Promise<Playbook> {
     return (await this.request<{ playbook: Playbook }>("POST", `/v1/organizations/${enc(orgId)}/playbooks`, { ...input, publish, via: "web" })).playbook;
   }
 
-  /** A member proposes one for an admin to decide. */
   async proposePlaybook(orgId: string, input: PlaybookInput): Promise<Playbook> {
     return (await this.request<{ playbook: Playbook }>("POST", `/v1/organizations/${enc(orgId)}/playbooks/proposals`, { ...input, via: "web" })).playbook;
   }
@@ -1587,7 +1441,6 @@ export class Api {
     return (await this.request<{ playbook: Playbook }>("POST", `/v1/organizations/${enc(orgId)}/playbooks/${enc(playbookId)}:publish`, { ...input, via: "web" })).playbook;
   }
 
-  /** Dismiss, withdraw, retire or keep one; `comment` is what its author sees. */
   async decidePlaybook(orgId: string, playbookId: string, verb: "dismiss" | "withdraw" | "retire" | "keep", comment: string | null): Promise<Playbook> {
     const body = verb === "withdraw" || comment === null ? { via: "web" } : { comment, via: "web" };
     return (await this.request<{ playbook: Playbook }>("POST", `/v1/organizations/${enc(orgId)}/playbooks/${enc(playbookId)}:${verb}`, body)).playbook;
@@ -1607,22 +1460,18 @@ export class Api {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/findings?${params.toString()}`);
   }
 
-  /** Acknowledge a finding, or open it again. */
   async setFindingStatus(orgId: string, findingId: string, status: "acknowledged" | "open"): Promise<Finding> {
     return (await this.request<{ finding: Finding }>("PATCH", `/v1/organizations/${enc(orgId)}/telemetry/findings/${enc(findingId)}`, { status })).finding;
   }
 
-  /** The rules' thresholds and which are on. Org owners and admins only. */
   findingSettings(orgId: string): Promise<FindingSettingsView> {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/findings/settings`);
   }
 
-  /** Change the settings given; the rest stay. */
   async updateFindingSettings(orgId: string, patch: Partial<FindingSettings>): Promise<FindingSettings> {
     return (await this.request<{ settings: FindingSettings }>("PUT", `/v1/organizations/${enc(orgId)}/telemetry/findings/settings`, patch)).settings;
   }
 
-  /** Insights the caller may read, newest period first; `scope` narrows to one. */
   insights(orgId: string, query: { scope?: string; cursor?: string } = {}): Promise<InsightList> {
     const params = new URLSearchParams();
     if (query.scope) params.set("scope", query.scope);
@@ -1631,12 +1480,10 @@ export class Api {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/insights${text ? `?${text}` : ""}`);
   }
 
-  /** Where the weekly org digest goes. Org owners and admins only. */
   insightSettings(orgId: string): Promise<InsightSettingsView> {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/insights/settings`);
   }
 
-  /** Replace the digest channels; `{channel_id}` keeps a stored one with its secrets. */
   updateInsightSettings(orgId: string, channels: BudgetChannelInput[]): Promise<InsightSettingsSaved> {
     return this.request("PUT", `/v1/organizations/${enc(orgId)}/insights/settings`, { channels });
   }
@@ -1691,7 +1538,6 @@ export class Api {
       .removed;
   }
 
-  /** Every record in an owner, following pages to the end. */
   async allRecords(ownerId: string): Promise<CloudRecord[]> {
     const out: CloudRecord[] = [];
     let after = 0;
@@ -1735,7 +1581,6 @@ export class Api {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/people?${params.toString()}`);
   }
 
-  /** One person's sessions that called a model, newest first. */
   telemetrySessions(
     orgId: string,
     query: { from: string; to: string; person_id: string; cursor?: string; limit?: number },
@@ -1746,7 +1591,6 @@ export class Api {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions?${params.toString()}`);
   }
 
-  /** The sessions explorer (#1432): any session in the caller's scope, filtered and sorted on the server. */
   telemetrySessionList(orgId: string, query: SessionsQuery): Promise<SessionsPage> {
     const params = new URLSearchParams({ from: query.from, to: query.to, limit: String(query.limit ?? 50) });
     for (const key of ["person_id", "team", "harness", "repo", "sort", "cursor"] as const) {
@@ -1757,7 +1601,6 @@ export class Api {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions?${params.toString()}`);
   }
 
-  /** One session's counts and person; `personId` picks it when two people share its id. */
   telemetrySession(orgId: string, sessionId: string, personId?: string | null): Promise<{ level: TelemetryLevel; session: SessionListRow }> {
     const query = personId ? `?${new URLSearchParams({ person_id: personId }).toString()}` : "";
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions/${enc(sessionId)}${query}`);
@@ -1771,14 +1614,12 @@ export class Api {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions/${enc(sessionId)}/events${suffix}`);
   }
 
-  /** One event's text. The server writes an audit row for every answer, so call it only when someone asks to read. */
   telemetryText(orgId: string, sessionId: string, eventId: string, personId?: string | null): Promise<EventText> {
     const params = new URLSearchParams({ event_id: eventId });
     if (personId) params.set("person_id", personId);
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions/${enc(sessionId)}/text?${params.toString()}`);
   }
 
-  /** Search prompt text. Every call is an audit row. */
   telemetrySearch(orgId: string, query: { q: string; from: string; to: string; cursor?: string }): Promise<PromptSearch> {
     const params = new URLSearchParams({ q: query.q, from: query.from, to: query.to, limit: "20" });
     if (query.cursor) params.set("cursor", query.cursor);
@@ -1812,7 +1653,6 @@ export class Api {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/teams?${params.toString()}`);
   }
 
-  /** The Team usage table (#1433): every team in the caller's scope, in tree order. */
   telemetryTeamUsage(
     orgId: string,
     query: { from: string; to: string; attribution: Attribution; cursor?: string; limit?: number },
@@ -1822,7 +1662,6 @@ export class Api {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/team-usage?${params.toString()}`);
   }
 
-  /** One team's page; `cursor` pages its members. */
   telemetryTeamUsagePage(
     orgId: string,
     teamId: string,
@@ -1833,7 +1672,6 @@ export class Api {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/team-usage/${enc(teamId)}?${params.toString()}`);
   }
 
-  /** The Repositories table (#1433), sorted on the server. */
   telemetryRepositoryUsage(
     orgId: string,
     query: { from: string; to: string; sort: RepositorySort; cursor?: string; limit?: number },
@@ -1843,13 +1681,11 @@ export class Api {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/repository-usage?${params.toString()}`);
   }
 
-  /** Outcomes (Team Dashboard 17): the pull requests first linked in the range and what became of them. */
   outcomes(orgId: string, query: { from: string; to: string }): Promise<Outcomes> {
     const params = new URLSearchParams({ from: query.from, to: query.to });
     return this.request("GET", `/v1/organizations/${enc(orgId)}/outcomes?${params.toString()}`);
   }
 
-  /** One repository's page; `repo` is `owner/name`, and `cursor` pages its people. */
   telemetryRepositoryPage(orgId: string, repo: string, query: { from: string; to: string; cursor?: string; limit?: number }): Promise<RepositoryPage> {
     const [owner = "", name = ""] = repo.split("/");
     const params = new URLSearchParams({ from: query.from, to: query.to, limit: String(query.limit ?? 50) });
@@ -1863,13 +1699,11 @@ export class Api {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/audit${filterQuery(filters, extra)}`);
   }
 
-  /** Recorded agent work as the file the API names: events as JSON lines, or the daily rollups as CSV. */
   async exportTelemetry(orgId: string, query: TelemetryExportQuery): Promise<{ blob: Blob; filename: string }> {
     const { response, filename } = await this.#telemetryExport(orgId, query);
     return { blob: await response.blob(), filename };
   }
 
-  /** The same export as it arrives, for a caller that writes it straight to a file. */
   async exportTelemetryStream(orgId: string, query: TelemetryExportQuery): Promise<{ body: ReadableStream<Uint8Array>; filename: string }> {
     const { response, filename } = await this.#telemetryExport(orgId, query);
     if (!response.body) throw new ApiError(0, "network");
@@ -1882,18 +1716,15 @@ export class Api {
     return { response, filename: /filename="([^"]+)"/.exec(disposition)?.[1] ?? telemetryExportName(query) };
   }
 
-  /** Delete one person's recorded agent work: an org owner's call, or the person's own when the policy allows. */
   deletePersonTelemetry(orgId: string, personId: string): Promise<PersonDeletion> {
     return this.request("DELETE", `/v1/organizations/${enc(orgId)}/telemetry/people/${enc(personId)}`);
   }
 
-  /** Erase all of the organization's recorded agent work; `confirm` is its name, exactly. */
   async eraseTelemetry(orgId: string, confirm: string): Promise<{ events: number; bodies: number }> {
     return (await this.request<{ erased: { events: number; bodies: number } }>("POST", `/v1/organizations/${enc(orgId)}/telemetry:erase`, { confirm }))
       .erased;
   }
 
-  /** The whole log for these filters, as the file the API names. */
   async exportAudit(orgId: string, filters: AuditFilters, format: "csv" | "jsonl"): Promise<{ blob: Blob; filename: string }> {
     const response = await this.#send("GET", `/v1/organizations/${enc(orgId)}/audit/export${filterQuery(filters, { format })}`);
     const disposition = response.headers.get("content-disposition") ?? "";

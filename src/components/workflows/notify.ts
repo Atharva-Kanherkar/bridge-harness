@@ -2,14 +2,6 @@ import type { WorkflowRun } from "../../protocol/generated/protocol";
 
 export type WorkflowNotice = { title: string; body: string };
 
-/**
- * Whether a run's new status deserves a native notification, and what it says.
- *
- * Each run and status notifies once (`seen` remembers what was said). Anything
- * that needs the person, or went wrong, always notifies: waiting for approval,
- * waiting for quota, failed, and unverified (it ended without the result it was
- * asked for). A success notifies only when its workflow asked for that.
- */
 export function workflowNotification(run: WorkflowRun, name: string, notifyOnSuccess: boolean, seen: Set<string>): WorkflowNotice | null {
   const key = `${run.id}:${run.status}`;
   if (seen.has(key)) return null;
@@ -37,7 +29,6 @@ export function workflowNotification(run: WorkflowRun, name: string, notifyOnSuc
   return notice;
 }
 
-/** What the sidebar counts: runs waiting for the person, and unread results. */
 export function needsYouCount(runs: WorkflowRun[]): number {
   return runs.filter(run => run.status === "waiting_approval" || (run.unread && run.status !== "running" && run.status !== "queued")).length;
 }

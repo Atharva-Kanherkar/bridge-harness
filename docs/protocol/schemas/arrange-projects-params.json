@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "ProjectContainer": {
-      "description": "Something that holds items: the top level, a group, or a project (which holds only its own workspaces).",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -63,7 +62,6 @@
     },
     "ProjectItem": {
       "additionalProperties": false,
-      "description": "A group, project or workspace, by id.",
       "properties": {
         "id": {
           "type": "string"
@@ -79,7 +77,6 @@
       "type": "object"
     },
     "ProjectItemKind": {
-      "description": "What kind of thing an item is.",
       "enum": [
         "group",
         "project",
@@ -88,7 +85,6 @@
       "type": "string"
     }
   },
-  "description": "Put `children` into `container`, first to last, ahead of everything already there that is not named, which keeps its order after them. Moving a child here takes it out of wherever it was. Refused when a group would end up inside itself, when a workspace of a project would leave that project, or when an id names nothing.",
   "properties": {
     "children": {
       "items": {

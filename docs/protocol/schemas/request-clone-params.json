@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "CloneBrowserKind": {
-      "description": "Source browser for sign-in. Safari uses fresh sign-in in a Chromium clone.",
       "enum": [
         "chrome",
         "brave",
@@ -13,23 +12,11 @@
       "type": "string"
     },
     "CloneSignInPath": {
-      "description": "How the clone gets signed in.",
-      "oneOf": [
-        {
-          "description": "Copy the approved site's cookies from the user's browser.",
-          "enum": [
-            "import"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Read nothing; the person signs in inside the clone.",
-          "enum": [
-            "sign_in_inside"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "import",
+        "sign_in_inside"
+      ],
+      "type": "string"
     }
   },
   "properties": {

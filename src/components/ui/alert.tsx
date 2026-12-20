@@ -18,13 +18,10 @@ const alertVariants = cva(
       variant: "default",
     },
     variants: {
-      // Floats over content: blurred glass instead of the tint, so what sits
-      // beneath stays readable through it. Keeps the variant's border and icon.
       glass: {
         false: "",
         true: "u-glass-liquid bg-popover/55 reduced-transparency:bg-popover contrast-more:bg-popover",
       },
-      // One line that sits in a 44px toolbar row.
       size: {
         default: "px-3.5 py-3",
         sm: "px-3 py-1.5",
@@ -49,7 +46,6 @@ export function Alert({
   ...props
 }: React.ComponentProps<"div"> &
   VariantProps<typeof alertVariants> & {
-    /** A toast over the app: the overlay shadow on a popover surface. */
     floating?: boolean;
   }): React.ReactElement {
   return (

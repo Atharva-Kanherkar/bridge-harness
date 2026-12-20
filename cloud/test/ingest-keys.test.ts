@@ -1,6 +1,3 @@
-// Ingest keys (Team Dashboard 18): create, list and revoke, who may, the
-// limit, the audit rows, and that only the secret's hash is kept.
-
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
@@ -162,7 +159,6 @@ describe("ingest keys", () => {
     const org = await organization();
     const made = await create(org.owner, org, { label: "Box", identity: "ci:box" });
     const keyId = made.body.key?.id ?? "";
-    // D1 refuses the audit insert after the revoke's update would have run.
     const failing = new Proxy(env.DB, {
       get(held, prop) {
         const value = Reflect.get(held, prop) as unknown;

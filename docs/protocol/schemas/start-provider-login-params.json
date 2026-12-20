@@ -4,14 +4,12 @@
   "additionalProperties": false,
   "properties": {
     "account": {
-      "description": "An extra provider account already stored in Settings. The host resolves its folder itself, rather than accepting a client-supplied path.",
       "type": [
         "string",
         "null"
       ]
     },
     "method": {
-      "description": "For an agent installed from the ACP Registry, which of its terminal sign-in methods to run. Absent runs the first one it offers.",
       "type": [
         "string",
         "null"

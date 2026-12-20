@@ -5,7 +5,6 @@
   "properties": {
     "refresh": {
       "default": false,
-      "description": "Re-read the harness's MCP health instead of serving the cached verdict.",
       "type": "boolean"
     }
   },

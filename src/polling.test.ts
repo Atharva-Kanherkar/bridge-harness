@@ -18,7 +18,6 @@ describe("createCoalescedRefresh", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(started).toEqual([0]);
 
-      // Ten chats' notifications during the read: one more read, after the rest.
       const burst = Array.from({ length: 10 }, () => refresh());
       await vi.advanceTimersByTimeAsync(1000 + 749);
       expect(task).toHaveBeenCalledTimes(1);
@@ -28,7 +27,6 @@ describe("createCoalescedRefresh", () => {
       await vi.advanceTimersByTimeAsync(100);
       await Promise.all([first, ...burst]);
 
-      // A quick read rests only as long as it took.
       const next = refresh();
       await vi.advanceTimersByTimeAsync(99);
       expect(task).toHaveBeenCalledTimes(2);

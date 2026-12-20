@@ -20,7 +20,6 @@ import { Toggle } from "@/components/ui/toggle";
 import { ToggleGroup, ToggleGroupItem, ToggleGroupSeparator } from "@/components/ui/toggle-group";
 import { Tip } from "@/components/ui/tooltip";
 
-// A new look needs a name and an example. Record makes omissions a type error.
 function examples<T extends string>(labels: Record<T, string>) {
   return Object.entries(labels) as [T, string][];
 }

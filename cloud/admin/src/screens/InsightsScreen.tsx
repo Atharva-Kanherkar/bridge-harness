@@ -12,14 +12,6 @@ import { Section } from "../rollups";
 import { AppLink, Heading, Notice } from "../ui";
 import { channelText, SecretsDialog } from "./BudgetsScreen";
 
-/**
- * Insights (#1437): a model on an admin's own Bridge reads a scope's usage
- * figures, with people only as `Person N`, and writes a short report that
- * Bridge Cloud checks against those figures before keeping it. Here an admin
- * reads them by period, and an org owner or admin picks where the weekly org
- * digest goes. Names replace labels only for people the reader may see.
- */
-
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const MAX_CHANNELS = 5;
 const MAX_EMAIL_PEOPLE = 10;
@@ -27,7 +19,6 @@ const ALL = "all";
 
 const dayParts = (day: string) => ({ year: day.slice(0, 4), month: MONTHS[Number(day.slice(5, 7)) - 1] ?? "", date: String(Number(day.slice(8, 10))) });
 
-/** "Dec 7 to Dec 13, 2026", or across years "Dec 28, 2026 to Jan 3, 2027". */
 export function periodText(period: { from: string; to: string }): string {
   const from = dayParts(period.from);
   const to = dayParts(period.to);
@@ -35,15 +26,10 @@ export function periodText(period: { from: string; to: string }): string {
   return from.year === to.year ? `${from.month} ${from.date} to ${to.month} ${to.date}, ${to.year}` : `${from.month} ${from.date}, ${from.year} to ${to.month} ${to.date}, ${to.year}`;
 }
 
-/**
- * `Person N` as the name the reader may see, else left as written. Read as
- * the check reads labels: any case, any spacing, leading zeros dropped.
- */
 export function withNames(text: string, names: Insight["names"]): string {
   return text.replace(/\bperson\s+(\d+)\b/gi, (label, digits: string) => names[`Person ${digits.replace(/^0+(?=\d)/, "")}`]?.name ?? label);
 }
 
-/** Reports grouped by period in first-seen order, one group per period however the list interleaves them. */
 export function groupByPeriod(insights: readonly Insight[]): { key: string; period: Insight["period"]; insights: Insight[] }[] {
   const groups = new Map<string, { key: string; period: Insight["period"]; insights: Insight[] }>();
   for (const insight of insights) {
@@ -56,17 +42,14 @@ export function groupByPeriod(insights: readonly Insight[]): { key: string; peri
 }
 
 const KIND_LABEL = (scope: string) => (scope === "org" ? "Organization" : scope.startsWith("team:") ? "Team" : "Person");
-// Achromatic but for "watch": the light success tint fails contrast at badge size.
 const TONE: Record<InsightTone, { label: string; variant: "muted" | "outline" | "warning" }> = {
   neutral: { label: "Note", variant: "muted" },
   good: { label: "Good", variant: "outline" },
   watch: { label: "Watch", variant: "warning" },
 };
 
-/** Whether the caller may generate any scope: the org, any team, or some of theirs. */
 export const mayGenerate = (list: InsightList) => list.may_generate.org || list.may_generate.teams === null || list.may_generate.teams.length > 0;
 
-/** Where a new report is written. Bridge registers no URL scheme, so a browser cannot open it: this is said, not linked. */
 export const GENERATE_HINT = "To write a new one, open Bridge on your Mac: Usage, then Insights, then Organization insights.";
 
 function Part({ title, children }: { title: string; children: ReactNode }) {
@@ -153,7 +136,6 @@ function Field({ id, label, children }: { id?: string; label: string; children: 
 type Draft = { key: string; channel: BudgetChannelInput; text: string };
 type People = BudgetList["people"];
 
-/** Change where the weekly org digest goes: email people, Slack, or a signed webhook. */
 function DigestDialog({
   api,
   orgId,
@@ -196,7 +178,6 @@ function DigestDialog({
 
   const submit = async () => {
     if (busy) return;
-    // Unchanged email recipients keep their channel, and with it any delivery still pending on it.
     const storedEmail = settings.channels.filter((channel) => channel.kind === "email");
     const storedPeople = new Set(storedEmail.flatMap((channel) => (channel.kind === "email" ? channel.people : [])));
     const emailSame = storedEmail.length > 0 && emailPeople.length === storedPeople.size && emailPeople.every((id) => storedPeople.has(id));
@@ -362,7 +343,6 @@ function DigestSection({ settings, onEdit }: { settings: InsightSettingsView; on
   );
 }
 
-/** The scopes seen so far, as filter labels: a filtered list still offers the others. */
 function withScopes(current: Map<string, string>, insights: Insight[]): Map<string, string> {
   const next = new Map(current);
   for (const insight of insights) next.set(insight.scope, `${insight.scope_name} (${KIND_LABEL(insight.scope)})`);
@@ -389,7 +369,6 @@ export function InsightsScreen({ api, org }: ScreenProps) {
     const mine = seq.current;
     setList(null);
     setError(null);
-    // A page still loading for the old filter is dropped with it.
     setMore({ busy: false, error: null });
     try {
       const next = await api.insights(org.id, filter === ALL ? {} : { scope: filter });

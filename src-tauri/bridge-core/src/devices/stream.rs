@@ -1,9 +1,3 @@
-//! One pane's connection to a live device: video out, input in.
-//!
-//! A WebSocket on loopback, because the app's event channel carries JSON and
-//! this is several megabits a second. Each listener serves one viewer, who
-//! must name its token; any other connection is turned away.
-
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -22,7 +16,6 @@ use super::scrcpy::session::{Session, VideoEvent};
 use super::{DeviceError, Point, Result};
 
 const CLAIM_WITHIN: Duration = Duration::from_secs(30);
-/// The largest input is pasted text, under the device's 256 KiB limit.
 const MAX_INPUT_BYTES: usize = 2 * 1024 * 1024;
 const CONFIG: u8 = 1;
 const KEY: u8 = 2;
@@ -35,7 +28,6 @@ enum Phase {
     End,
 }
 
-/// What a pane sends.
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 enum Input {
@@ -45,11 +37,8 @@ enum Input {
     Rotate,
 }
 
-/// Turns the screen to its other orientation. Not a scrcpy message: its own
-/// rotate does nothing on Android 15.
 pub type Turn = Box<dyn Fn(&Session) + Send>;
 
-/// Listen for one viewer of `session` and return the URL it connects to.
 pub fn offer(session: Arc<Session>, turn: Turn) -> Result<String> {
     let failed = |error: std::io::Error| DeviceError::failed(format!("Could not open the video connection: {error}"));
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(failed)?;
@@ -81,7 +70,7 @@ fn claim(stream: TcpStream, path: &str) -> Option<WebSocket<TcpStream>> {
     stream.set_nonblocking(false).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
     stream.set_nodelay(true).ok()?;
-    #[allow(clippy::result_large_err)] // tungstenite's callback type
+    #[allow(clippy::result_large_err)]
     let check = |request: &Request, response: Response| {
         if request.uri().path() == path {
             return Ok(response);
@@ -102,8 +91,6 @@ fn limits() -> WebSocketConfig {
 
 fn serve(mut socket: WebSocket<TcpStream>, session: &Arc<Session>, turn: Turn) {
     session.viewers.fetch_add(1, Ordering::SeqCst);
-    // Input has its own thread on a second handle, so a still screen never
-    // holds up a touch and a slow paste never holds up video.
     if let Ok(stream) = socket.get_ref().try_clone() {
         let session = session.clone();
         std::thread::spawn(move || take_input(WebSocket::from_raw_socket(stream, Role::Server, Some(limits())), &session, &turn));
@@ -118,8 +105,6 @@ fn serve(mut socket: WebSocket<TcpStream>, session: &Arc<Session>, turn: Turn) {
                 bytes.extend_from_slice(&frame.data);
                 Message::binary(bytes)
             }
-            // A still screen sends nothing, so this is how a pane that went
-            // away is noticed.
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Message::Ping(Default::default()),
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         };
@@ -166,7 +151,6 @@ fn take_input(mut socket: WebSocket<TcpStream>, session: &Session, turn: &Turn) 
             break;
         }
     }
-    // A pane that went away mid-drag must not leave a finger on the screen.
     if let Some(at) = held {
         input::finger(session, Touch::Up, at);
     }

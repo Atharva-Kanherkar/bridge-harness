@@ -1,13 +1,3 @@
-//! Team playbooks from Bridge (#1440): a person proposes a rule to a team or
-//! the whole organization, and reads what became of their proposals. Admins
-//! decide in the console; this side only proposes and reads.
-//!
-//! A chat proposes through the `bridge-org` tool `playbook_propose`, which
-//! only writes a draft on this Mac. Nothing reaches Bridge Cloud until the
-//! person presses Send on it, so an agent can never speak for the person to
-//! their team. Every proposal goes out as the signed-in person, marked
-//! `via: "chat"`, the same route the console's Propose uses.
-
 use std::sync::Arc;
 
 use bridge_protocol::messages::{self as wire, PlaybookDraftAction};
@@ -27,11 +17,9 @@ pub const MAX_TEXT: usize = 2000;
 pub const MAX_REASON: usize = 500;
 pub const MAX_GLOBS: usize = 16;
 pub const MAX_GLOB: usize = 200;
-/// Drafts one chat may leave, and drafts kept on this Mac at once.
 pub const MAX_DRAFTS_PER_CHAT: i64 = 3;
 pub const MAX_DRAFTS: i64 = 20;
 pub const RULE_KINDS: [&str; 3] = ["code_prefer", "review_prefer", "review_avoid"];
-/// The `bridge-org` tool that drafts a proposal.
 pub const PROPOSE_TOOL: &str = "playbook_propose";
 
 const NOT_SET_UP: &str = "Bridge Cloud is not set up in this version of Bridge, so playbooks cannot be proposed.";
@@ -43,7 +31,6 @@ const NO_DRAFT: &str = "That draft is gone: it was sent or discarded already.";
 const PICK_TARGET: &str = "Choose the team to send this to.";
 const INCOGNITO: &str = "This is an incognito chat: nothing from it is kept, so no playbook is drafted.";
 
-/// The drafts table. Schema 139.
 pub(crate) fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS playbook_drafts (
@@ -70,8 +57,6 @@ fn has_control(value: &str, multiline: bool) -> bool {
     value.chars().any(|character| (character < ' ' || character == '\u{7f}') && !(multiline && character == '\n'))
 }
 
-/// One field as the cloud takes it: trimmed, within `max` characters, and
-/// free of control characters (a newline allowed where `multiline`).
 fn field(value: &str, name: &str, max: usize, multiline: bool) -> Result<String, String> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -86,8 +71,6 @@ fn field(value: &str, name: &str, max: usize, multiline: bool) -> Result<String,
     Ok(trimmed.to_owned())
 }
 
-/// A proposal's fields, checked as Bridge Cloud checks them, so a refusal
-/// reads here before anything is sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proposal {
     pub title: String,
@@ -136,7 +119,6 @@ fn org_segment(org_id: &str) -> Result<&str, BridgeError> {
     segment(org_id).ok_or_else(|| BridgeError::Invalid("That is not an organization id.".into()))
 }
 
-/// Send one proposal to Bridge Cloud as the signed-in person.
 pub fn propose(core: &Arc<BridgeCore>, params: &wire::ProposePlaybookParams) -> Result<wire::Playbook, BridgeError> {
     let proposal = validate(&params.title, &params.text, params.rule_kind.as_deref(), &params.path_globs, params.reason.as_deref()).map_err(BridgeError::Invalid)?;
     send(core, &params.org_id, &params.target_owner_id, &proposal)
@@ -167,7 +149,6 @@ fn send(core: &Arc<BridgeCore>, org_id: &str, target_owner_id: &str, proposal: &
     }
 }
 
-/// The person's proposals in `org_id` and the live playbooks that reach them.
 pub fn list_mine(core: &Arc<BridgeCore>, org_id: &str) -> Result<wire::MyPlaybooks, BridgeError> {
     let path = format!("/v1/organizations/{}/playbooks/mine", org_segment(org_id)?);
     let answer = with_signed_in(core, NOT_SET_UP, SIGN_IN, |cloud| cloud.json(Method::GET, &path, None)).map_err(BridgeError::Invalid)?;
@@ -202,13 +183,10 @@ fn draft_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<wire::PlaybookDraft> {
 
 const DRAFT_COLUMNS: &str = "id, org_id, org_name, target_owner_id, target_name, title, text, rule_kind, reason, session_id, created_at";
 
-/// The signed-in person, whose drafts these are; none when signed out.
 fn person(db: &Connection) -> Result<Option<String>, BridgeError> {
     Ok(crate::bridge_account::stored_user(db)?.map(|user| user.id))
 }
 
-/// The signed-in person's drafts, newest first. Another person who signs in
-/// on this Mac never sees, sends or discards them.
 pub fn drafts(db: &Connection) -> Result<Vec<wire::PlaybookDraft>, BridgeError> {
     let Some(person) = person(db)? else { return Ok(Vec::new()) };
     let mut statement = db.prepare(&format!("SELECT {DRAFT_COLUMNS} FROM playbook_drafts WHERE person_id=?1 ORDER BY created_at DESC, id"))?;
@@ -221,8 +199,6 @@ pub fn list_drafts(core: &Arc<BridgeCore>) -> Result<wire::PlaybookDrafts, Bridg
     Ok(wire::PlaybookDrafts { drafts: drafts(&db)? })
 }
 
-/// Send a draft as a proposal (and drop it once Bridge Cloud has it), or
-/// discard it. A failed send keeps the draft.
 pub fn resolve_draft(core: &Arc<BridgeCore>, params: &wire::ResolvePlaybookDraftParams) -> Result<wire::ResolvePlaybookDraftResult, BridgeError> {
     let draft = {
         let db = core.try_db()?;
@@ -244,8 +220,6 @@ pub fn resolve_draft(core: &Arc<BridgeCore>, params: &wire::ResolvePlaybookDraft
     Ok(wire::ResolvePlaybookDraftResult { drafts: drafts(&db)?, proposed })
 }
 
-/// The team the chat named, among the person's teams in `org_id`: by id, or
-/// by exact name (case aside) when one team has it.
 fn named_team(db: &Connection, org_id: &str, named: &str) -> Result<Option<(String, String)>, String> {
     let Ok(Some(user)) = crate::bridge_account::stored_user(db) else { return Ok(None) };
     let teams: Vec<(String, String)> = crate::cloud_sync::store::list_owners(db, &user.id)
@@ -269,8 +243,6 @@ fn text<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
 }
 
-/// `playbook_propose` from a chat: a draft on this Mac for the person to
-/// send or discard. Answers an HTTP status and a body for the loopback route.
 pub fn propose_from_chat(core: &Arc<BridgeCore>, session_id: &str, args: &Value) -> (u16, Value) {
     match draft_from_chat(core, session_id, args) {
         Ok(draft) => (
@@ -345,7 +317,6 @@ fn draft_from_chat(core: &Arc<BridgeCore>, session_id: &str, args: &Value) -> Re
     Ok(draft)
 }
 
-/// The tool's definition, as `tools/list` answers it.
 pub fn definition() -> Value {
     json!({
         "name": PROPOSE_TOOL,

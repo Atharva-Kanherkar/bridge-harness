@@ -54,7 +54,6 @@ describe("toast identity", () => {
         harnessRendered: true,
       },
     });
-    // One toast, sharper wording — not two toasts for one DM.
     expect(upgraded).toHaveLength(1);
     expect(upgraded[0].headline).toBe("Nina wants the release checklist reviewed");
     expect(upgraded[0].settled).toBe(true);
@@ -140,7 +139,6 @@ describe("the empty state never lies about a failed read", () => {
     });
     expect(state?.tone).toBe("degraded");
     expect(state?.detail).toContain("timed out");
-    // The most misleading thing this surface could do is claim calm here.
     expect(state?.title).not.toContain("caught up");
   });
 
@@ -189,8 +187,6 @@ describe("connector selection and hints", () => {
       descriptor({ family: "gmail", displayName: "Gmail", hasInbox: false, available: false, reason: "noResolver" }),
       descriptor({ available: false, reason: "notConfigured" }),
     ]);
-    // No family is named in the implementation — "has an inbox here" is the
-    // property that makes a connector worth explaining.
     expect(chosen?.family).toBe("slack");
   });
 
@@ -245,9 +241,6 @@ describe("item subtitle", () => {
 
 describe("unread hydration", () => {
   it("reports the count from the authoritative inbox, not from live events", () => {
-    // Arrival events are transient and never replayed, so a launch with items
-    // left unresolved from a previous session has no event to learn from. The
-    // count has to come from the inbox read.
     const persisted = [item({ state: "pending" }), item({ itemKey: "b", state: "rendered" })];
     expect(unreadCount(persisted)).toBe(2);
     expect(hasAttention({ unreadCount: unreadCount(persisted), poll: [] })).toBe(true);

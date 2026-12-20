@@ -181,7 +181,7 @@ describe("first-run choose and connect", () => {
     expect(prepare).toHaveBeenCalledWith(id);
     expect(button("Start using Bridge").disabled).toBe(false);
     await click("Start using Bridge");
-    expect(prepare).toHaveBeenCalledTimes(2); // Final completion must recheck.
+    expect(prepare).toHaveBeenCalledTimes(2);
     expect(complete).toHaveBeenCalledOnce();
     expect(vi.mocked(bridgeApi.saveModelProfiles).mock.calls[0][0].every(profile => profile.provider === id && profile.model === "real-model")).toBe(true);
   });
@@ -238,9 +238,6 @@ describe("first-run choose and connect", () => {
     expect(complete).not.toHaveBeenCalled();
   });
 
-  // An agent that is installed and signed in but cannot start: the card says
-  // why, in the adapter's words, and never offers a sign-in that cannot help.
-  // Each sentence arrives with the kind the backend sends it with.
   const fixture = JSON.parse(readFileSync("testing/fixtures/agent-availability/reasons.json", "utf8")) as { reasons: Record<string, { agent: string; kind: UnavailableKind; text: string; example: { path?: string; version?: string } }> };
   const blockers = Object.entries(fixture.reasons)
     .filter(([, reason]) => reason.agent === "codex" || reason.agent === "claude")
@@ -262,18 +259,12 @@ describe("first-run choose and connect", () => {
     expect(button("Start using Bridge").disabled).toBe(true);
     const offersUpdate = [...card.querySelectorAll("button")].find(item => item.textContent === "Update Codex");
     expect(Boolean(offersUpdate)).toBe(text.includes("is incompatible with Bridge"));
-    // Bridge installs its own current Codex rather than sending the person to
-    // update theirs.
     if (offersUpdate) { await act(async () => { offersUpdate.click(); await flush(); }); expect(install).toHaveBeenCalledWith("codex"); expect(update).not.toHaveBeenCalled(); }
   });
-  // OpenCode reports "no models" and "not finished starting" while signed out
-  // too, so those leave the sign-in in place; a runtime it cannot start does not.
   const openCodeAgent: ManagedAgentStatus = { ...installed, agentId: "opencode", label: "OpenCode" };
   const openCodeRows = Object.entries(fixture.reasons)
     .filter(([, reason]) => reason.agent === "opencode" && reason.text !== "OpenCode binary is not installed")
     .map(([key, reason]) => ({ key, kind: reason.kind, text: reason.text.replace("{path}", reason.example.path ?? "").replace("{version}", reason.example.version ?? ""),
-      // Named by key, not read from the kind: a wrong kind in the fixture
-      // or the backend must fail here.
       signIn: key === "opencode_no_models" || key === "opencode_starting" }));
   it.each(openCodeRows)("a signed-out OpenCode with $key offers sign-in only when signing in can help", async ({ kind, text, signIn }) => {
     agents = [installed, openCodeAgent];
@@ -311,8 +302,6 @@ describe("first-run choose and connect", () => {
     expect([...card.querySelectorAll("button")].some(item => item.textContent?.startsWith("Sign in"))).toBe(false);
     expect(card.textContent).toContain("cannot start yet");
   });
-  // The kind decides, not the English: a sentence no pattern knows, sent as
-  // cannot_start, takes Sign in away from a signed-out OpenCode.
   it("a signed-out OpenCode with an unknown sentence sent as cannot_start offers no sign-in", async () => {
     const text = "OpenCode stopped for a reason no screen has seen before.";
     agents = [installed, openCodeAgent];
@@ -323,10 +312,6 @@ describe("first-run choose and connect", () => {
     expect([...card.querySelectorAll("button")].some(item => item.textContent?.startsWith("Sign in"))).toBe(false);
     expect(card.textContent).toContain("cannot start yet");
   });
-  // A daemon from before the kind sends none (legacy fallback): Codex, Claude
-  // Code and OpenCode read as unable to start, the safer answer, except
-  // OpenCode's two readiness sentences, which keep Sign in; Cursor and Grok
-  // keep Sign in while signed out.
   it.each([
     { id: "opencode", label: "OpenCode", text: "OpenCode has no connected provider models selected", signIn: true },
     { id: "opencode", label: "OpenCode", text: "OpenCode has not finished starting", signIn: true },
@@ -354,12 +339,10 @@ describe("first-run choose and connect", () => {
   });
 
   it("Check again turns a fixed agent ready", async () => {
-    // No Codex build for this computer, so Bridge cannot install its own.
     agents = [{ ...installed, pinnedVersion: undefined }];
     adapters = [{ ...codex, available: false, unavailableReason: "Codex codex-cli 0.150.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer." }];
     await render(); await select("Codex"); await click("Continue");
     expect(button("Start using Bridge").disabled).toBe(true);
-    // Without a handler there is no Update Codex button to press.
     expect(host.textContent).not.toContain("Update Codex");
     adapters = [codex];
     await act(async () => { [...host.querySelectorAll(`[data-testid="onboarding-agent-codex"] button`)].find(item => item.textContent === "Check again")!.dispatchEvent(new MouseEvent("click", { bubbles: true })); await flush(); });

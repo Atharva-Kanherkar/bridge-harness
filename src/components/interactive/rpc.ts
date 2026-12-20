@@ -1,8 +1,3 @@
-// The host's side of an interactive block's requests (A9). Every request
-// arrives on the host's own `MessagePort`; this checks its shape, asks the
-// surface's store, and shapes the answer. Nothing here trusts the block: a
-// bad request is answered with an error, never thrown at the page.
-
 export type StorageScope = "personal" | "shared";
 
 export interface StorageItem {
@@ -11,7 +6,6 @@ export interface StorageItem {
   rev: number;
 }
 
-/** One block's state on one surface: the web API, the public link, or Bridge. */
 export interface BlockStorage {
   get(scope: StorageScope, key: string): Promise<{ value: string | null; rev: number }>;
   set(scope: StorageScope, key: string, value: string, ifRev: number | null): Promise<{ rev: number }>;
@@ -19,7 +13,6 @@ export interface BlockStorage {
   list(scope: StorageScope, options: { prefix: string; cursor: string | null; limit: number }): Promise<{ items: StorageItem[]; cursor: string | null }>;
 }
 
-/** A refusal the block sees as `error.code`, with any extra fields beside it. */
 export class BlockError extends Error {
   constructor(
     readonly code: string,
@@ -38,9 +31,7 @@ export interface BlockFile {
 
 export interface HostHooks {
   storage: BlockStorage;
-  /** Asked before a `shared` write until the reader agrees; absent when nobody needs asking. */
   confirmShared?: () => Promise<boolean>;
-  /** Shows the file to the reader and resolves with whether they saved it. */
   offerDownload: (file: BlockFile) => Promise<boolean>;
   resize: (height: number) => void;
 }
@@ -82,7 +73,6 @@ function ifRevOf(value: unknown): number | null {
 
 const MIME = /^[a-z0-9][a-z0-9.+-]{0,63}\/[a-z0-9][a-z0-9.+-]{0,63}$/i;
 
-/** A name the reader's system can save: no folders, no control characters. */
 export function safeFilename(value: unknown): string {
   if (typeof value !== "string") throw new BlockError("bad_request", "filename must be a string");
   // eslint-disable-next-line no-control-regex
@@ -145,10 +135,6 @@ async function run(method: string, params: Record<string, unknown>, hooks: HostH
   }
 }
 
-/**
- * The answer to one message from the block, or null when it needs none (a
- * resize, or something that is not a request at all).
- */
 export async function answer(message: unknown, hooks: HostHooks): Promise<Reply | null> {
   if (!message || typeof message !== "object") return null;
   const { bridge, id, method, params } = message as Record<string, unknown>;

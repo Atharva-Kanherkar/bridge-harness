@@ -1,10 +1,3 @@
-//! Provider-neutral, local-only import primitives.
-//!
-//! Adapters may discover and normalize source-owned data. This module owns the
-//! invariants that must not drift between Claude Code, Codex, OpenCode, and
-//! Cursor: approved paths, schema gates, deterministic identity, secret
-//! exclusion, durable provenance, and the atomic destination schema.
-
 use crate::{secret_interception, BridgeError};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -35,11 +28,8 @@ pub enum CandidateKind {
     Hook,
     McpServer,
     Plugin,
-    /// A project lifecycle script (setup, run, archive) from another tool. Inert.
     Script,
-    /// A setting from another tool (default model, effort). Inert until applied.
     Preference,
-    /// An agent or provider configuration from another tool. Inert.
     ProviderInstance,
     Unsupported,
 }
@@ -126,7 +116,6 @@ pub struct ImportDiagnostic {
     pub classification: SourceClassification,
     pub message: String,
     pub recovery: Option<String>,
-    /// Safe relative/category reference only. Never rejected raw content.
     pub source_label: Option<String>,
 }
 
@@ -153,7 +142,6 @@ pub struct ImportCandidate {
     pub project_hint: Option<String>,
     pub content_hash: String,
     pub stability: Stability,
-    /// Basis points, so the persisted/wire value is deterministic.
     pub confidence_bps: u16,
     pub selected_by_default: bool,
     pub redaction_summary: RedactionSummary,
@@ -336,9 +324,6 @@ pub trait ExternalHarnessImporter {
     fn fixture_manifest(&self) -> FixtureManifest;
 }
 
-/// Resolve an existing source while proving its final canonical path is under
-/// one of the user-approved canonical roots. This rejects `..` and symlink
-/// escapes with the same check.
 pub fn canonicalize_approved_path(
     approved_roots: &[PathBuf],
     source: &Path,
@@ -413,9 +398,6 @@ pub fn validate_schema_version(gate: &SchemaGate, actual: Option<&str>) -> Valid
     }
 }
 
-/// Structured exclusion runs before text scanning. Keys that can transport
-/// authentication or executable environment values are removed whole; all
-/// remaining strings pass through the high-confidence credential scanner.
 pub fn sanitize_import_payload(payload: &Value) -> (Value, RedactionSummary) {
     let mut summary = RedactionSummary {
         safely_representable: true,
@@ -534,8 +516,6 @@ fn hex_digest(bytes: impl AsRef<[u8]>) -> String {
         .collect()
 }
 
-/// Test hook: commit, then fail after the `n`th candidate write, to prove the
-/// whole import rolls back from any point.
 #[cfg(test)]
 pub(crate) fn commit_import_failing_after(
     db: &Connection,
@@ -717,8 +697,6 @@ fn validate_selected_candidates<'a>(
     Ok(selected)
 }
 
-/// A chat that names a parent in the same import is written after it, so the
-/// writer can link them whatever order the caller listed them in.
 fn parents_first(selected: Vec<&NormalizedImportCandidate>) -> Vec<&NormalizedImportCandidate> {
     let ids: HashSet<&str> = selected
         .iter()
@@ -891,10 +869,6 @@ fn classify_candidate(
     })
 }
 
-/// One native session is one Bridge chat, whichever tool it was reached
-/// through: a session Bridge itself ran is never imported again, and a
-/// session already imported from another source is a duplicate (same
-/// content) or a changed source (new content).
 fn classify_native_session(
     db: &Connection,
     candidate: &ImportCandidate,
@@ -906,7 +880,6 @@ fn classify_native_session(
         payload_str(payload, "nativeKey"),
         payload.pointer("/nativeRef/sessionId").and_then(Value::as_str),
     ) else {
-        // No native identity: an older import may still know this file.
         return classify_legacy_import(db, candidate, plan, dry_run);
     };
     let harness = payload.pointer("/nativeRef/harness").and_then(Value::as_str);
@@ -958,9 +931,6 @@ fn classify_native_session(
             "This chat changed since it was imported; choose a new historical revision or skip it",
         )));
     }
-    // A new historical revision, possibly through another tool than the
-    // first import: the per-tool ledger cannot see that predecessor, so it is
-    // carried from here.
     Ok(Some(ImportCandidateResult {
         candidate_id: candidate.candidate_id.clone(),
         status: if dry_run {
@@ -974,14 +944,8 @@ fn classify_native_session(
     }))
 }
 
-/// `import_session_sources.tool` for the original transcript a copied chat
-/// came from (Codex's `external_agent_session_imports.json`).
 const EXTERNAL_IMPORT_ALIAS: &str = "external_import_alias";
 
-/// One tool's copy of another's chat meets the same conversation imported
-/// through the other tool, in either order. Unchanged, it is a duplicate. A
-/// side that went on after the copy was made holds turns the other lacks, so
-/// it is a changed chat, as when a chat grows after its import: never dropped.
 fn classify_external_copy(
     db: &Connection,
     candidate: &ImportCandidate,
@@ -989,7 +953,6 @@ fn classify_external_copy(
     dry_run: bool,
 ) -> Result<Option<ImportCandidateResult>, BridgeError> {
     let payload = &candidate.normalized_payload;
-    // The copy, after its original.
     if let Some(original) = payload_str(payload, "externalSourceFingerprint") {
         if let Some((session, _)) = live_source_session(db, original, None)? {
             let continued = payload
@@ -999,7 +962,6 @@ fn classify_external_copy(
             return Ok(Some(external_copy_result(candidate, plan, dry_run, session, continued)));
         }
     }
-    // The original, after its copy: changed if it went on past the copy.
     let Some((session, copied_at)) = live_source_session(
         db,
         &candidate.source.source_path_fingerprint,
@@ -1054,8 +1016,6 @@ fn external_copy_result(
     }
 }
 
-/// The chat still in Bridge that a source file was imported into, with when
-/// that chat started. A chat since removed does not count.
 fn live_source_session(
     db: &Connection,
     fingerprint: &str,
@@ -1073,10 +1033,6 @@ fn live_source_session(
         .optional()?)
 }
 
-/// A chat an older adapter version imported, recorded under its old key
-/// (for the Claude v1 reader, the first message id). Recognised so an upgrade
-/// never imports the same history twice: unchanged is a duplicate whose native
-/// mapping is filled in at commit, changed asks first.
 fn classify_legacy_import(
     db: &Connection,
     candidate: &ImportCandidate,
@@ -1084,8 +1040,6 @@ fn classify_legacy_import(
     dry_run: bool,
 ) -> Result<Option<ImportCandidateResult>, BridgeError> {
     let payload = &candidate.normalized_payload;
-    // Every copy the chat was merged from: the primary source, then each
-    // other copy, each with the identity an older version recorded for it.
     let mut copies: Vec<(String, String, Option<String>, Option<String>)> = vec![(
         candidate.source.provider.clone(),
         candidate.source.source_path_fingerprint.clone(),
@@ -1118,8 +1072,6 @@ fn classify_legacy_import(
             .optional()?;
         if found.is_some() {
             previous = found;
-            // No hash: the source has outgrown what the older version could
-            // read, so it cannot be unchanged.
             legacy_hash = hash;
             break;
         }
@@ -1159,12 +1111,8 @@ fn classify_legacy_import(
 }
 
 const LEGACY_IMPORT_RECOGNISED: &str = "legacy_import_recognised";
-/// A chat an older version imported that has changed since: left as it is,
-/// but its native mapping is still filled in so its new children find it.
 const LEGACY_IMPORT_CHANGED: &str = "legacy_import_changed";
 
-/// Fill in the native mapping for a chat an earlier version imported, so the
-/// same session through any other tool is recognised from now on.
 fn remember_legacy_native_session(
     transaction: &Transaction<'_>,
     normalized: &NormalizedImportCandidate,
@@ -1177,8 +1125,6 @@ fn remember_legacy_native_session(
     let (Some(native_key), Some(session)) = (payload_str(payload, "nativeKey"), classified.revision_of.as_deref()) else {
         return Ok(());
     };
-    // A changed chat keeps a hash no transcript will match, so the next import
-    // still sees it as changed rather than a duplicate.
     let current = payload_str(payload, "transcriptHash").unwrap_or(&normalized.candidate.content_hash);
     let stale = format!("legacy-changed:{current}");
     let transcript_hash = if unchanged { current } else { stale.as_str() };
@@ -1334,12 +1280,8 @@ fn write_candidate(
     Ok(created)
 }
 
-/// Harness ids an imported chat may carry. Anything else is refused rather
-/// than stored under a harness Bridge would later try to launch.
 const IMPORTABLE_HARNESSES: &[&str] = &["claude", "codex", "opencode", "cursor"];
 
-/// Forest kinds an imported entry may become. Each is validated by
-/// `session_forest::EntryKind::validate_payload` before it is written.
 const IMPORTABLE_ENTRY_KINDS: &[&str] = &[
     "user.message",
     "assistant.message",
@@ -1356,8 +1298,6 @@ fn payload_str<'a>(payload: &'a Value, field: &str) -> Option<&'a str> {
 }
 
 fn imported_harness(payload: &Value) -> Result<&str, BridgeError> {
-    // Candidates from before the transfer bundle carry no harness; they were
-    // all Claude Code transcripts.
     let harness = payload_str(payload, "harness").unwrap_or("claude");
     if IMPORTABLE_HARNESSES.contains(&harness) {
         Ok(harness)
@@ -1375,9 +1315,6 @@ fn imported_source_label(candidate: &ImportCandidate) -> String {
     )
 }
 
-/// The Bridge chat an imported child belongs under: the parent written in
-/// this import, or, when the parent was skipped as already imported or
-/// changed, the chat that parent's native session already became.
 fn imported_parent(
     transaction: &Transaction<'_>,
     payload: &Value,
@@ -1401,8 +1338,6 @@ fn imported_parent(
     let Some(native_key) = payload_str(payload, "parentNativeKey") else {
         return Ok(None);
     };
-    // The parent's native session already became a Bridge chat: through an
-    // earlier import, or because Bridge ran it (skipped as Bridge's own).
     let existing: Option<String> = transaction
         .query_row(
             "SELECT session_id FROM import_native_sessions WHERE native_key=?1
@@ -1419,8 +1354,6 @@ fn imported_parent(
     Ok(existing.as_deref().map(lookup).transpose()?.flatten())
 }
 
-/// The Bridge chat an imported fork branched from: stays top-level with
-/// `fork_parent_session_id`, never in `parent_session_id`.
 fn imported_fork_parent(
     transaction: &Transaction<'_>,
     payload: &Value,
@@ -1477,8 +1410,6 @@ fn write_conversation(
     }
     let harness = imported_harness(payload)?;
     let cwd = payload_str(payload, "cwd");
-    // A chat is filed under a workspace only on an exact path match; a folder
-    // Bridge does not know stays on the chat as its cwd.
     let workspace_id: Option<String> = match payload_str(payload, "workspacePath").or(cwd) {
         Some(path) => transaction
             .query_row(
@@ -1566,8 +1497,6 @@ fn write_conversation(
         crate::session_forest::EntryKind::from_storage(kind)
             .validate_payload(&Value::Object(entry_payload.clone()))
             .map_err(|error| BridgeError::Invalid(error.to_string()))?;
-        // The same method as every live entry, so imported and native rows
-        // sum together.
         let token_estimate = crate::entry_tokens::estimate(kind, message);
         transaction.execute(
             "INSERT INTO session_entries(id,session_id,parent_entry_id,sequence,semantic_schema_version,kind,
@@ -1662,9 +1591,6 @@ fn write_conversation(
     }
     if let Some(project_hint) = candidate.project_hint.as_deref() {
         let hint_hash = sha256_hex(project_hint.as_bytes());
-        // Scoped by content_hash, like `revision_scoped_source_id` above, so
-        // importing a changed-history revision of the same conversation gets
-        // its own hint row instead of colliding on the ledger's primary key.
         let revision_scoped_hint = format!("{}:{project_hint}", candidate.content_hash);
         let hint_id = deterministic_identity(
             &candidate.source.provider,
@@ -1747,8 +1673,6 @@ fn write_memory(
     Ok(normalized.deterministic_bridge_id.clone())
 }
 
-/// Where a setup item applies: its scope and, for a project item, the
-/// project it belongs to (the same project key whichever tool it came from).
 fn setup_place(candidate: &ImportCandidate) -> (&str, Option<&str>) {
     let payload = &candidate.normalized_payload;
     (
@@ -1757,8 +1681,6 @@ fn setup_place(candidate: &ImportCandidate) -> (&str, Option<&str>) {
     )
 }
 
-/// A setup item conflicts only with one of the same kind and name in the
-/// same place: the same script in two projects is two items.
 fn setup_conflict_exists(db: &Connection, candidate: &ImportCandidate) -> Result<bool, BridgeError> {
     let (scope, project) = setup_place(candidate);
     Ok(db.query_row(
@@ -1914,15 +1836,6 @@ fn existing_memory_conflict(
         .optional()?)
 }
 
-/// Claude's own memory taxonomy (an `index` doc vs a per-topic note) has no
-/// counterpart in `memory_ledger`'s closed kind set, so every imported memory
-/// lands as a `fact` — the ledger's most neutral kind. This keeps imported
-/// records inside `memory_ledger::parse_kind`'s allowlist (so they round-trip
-/// through the editor) and makes them a real target for conflict detection
-/// against Bridge-authored memories, instead of a kind value no other writer
-/// ever produces.
-/// `claude_code:auto_memory` for the shipped Claude path, `<tool>:memory`
-/// for every other source.
 fn imported_memory_provenance(candidate: &ImportCandidate) -> String {
     if candidate.source.provider == "claude_code" {
         return "claude_code:auto_memory".into();
@@ -2079,10 +1992,6 @@ pub(crate) fn install_import_foundation(transaction: &Transaction<'_>) -> Result
     Ok(())
 }
 
-/// Imported history outlives the workspace it was filed under. Archiving a
-/// workspace deletes its live chats' history, which immutable imported
-/// entries refuse, so the imported chats leave the workspace first and keep
-/// their folder (`cwd`), and project hints stop pointing at it.
 pub(crate) fn detach_imported_from_workspace(
     transaction: &Transaction<'_>,
     workspace_id: &str,
@@ -2099,9 +2008,6 @@ pub(crate) fn detach_imported_from_workspace(
     Ok(())
 }
 
-/// Schema 84: one row per imported native session, so the same Claude or
-/// Codex session reached through several tools lands once, and every tool
-/// that pointed at an imported chat.
 pub(crate) fn install_import_native_identity(
     transaction: &Transaction<'_>,
 ) -> Result<(), BridgeError> {
@@ -2604,11 +2510,6 @@ mod tests {
         assert!(error.to_string().contains("cannot resume"));
     }
 
-    /// The composer's send path never calls `api::start_chat` — it resumes a
-    /// stopped session through `live_turn::resume_for_send` ->
-    /// `live_turn::start_chat` directly. The gate has to live in that shared
-    /// function, or typing into an imported chat silently launches a real
-    /// provider session on top of immutable history.
     #[test]
     fn imported_sessions_cannot_resume_through_the_composer_send_path() {
         let scratch = tempfile::tempdir().unwrap();
@@ -2628,10 +2529,6 @@ mod tests {
         assert_eq!(row_count(&core.db.lock().unwrap(), "session_entries"), 2);
     }
 
-    /// An imported conversation has no workspace, so `sessions.workspace_id`
-    /// is NULL — `session_forest_snapshot` used to read that column as a
-    /// non-null `String` and fail every fetch, leaving the imported chat
-    /// permanently blank in the UI.
     #[test]
     fn imported_sessions_have_a_fetchable_forest_snapshot() {
         let db = crate::store::open(Path::new(":memory:")).unwrap();

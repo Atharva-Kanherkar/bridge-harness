@@ -1,13 +1,3 @@
-//! Interactive blocks' state on synced pages (artifacts A9, `docs/artifacts.md`
-//! D5 and D10): the `artifacts/*_artifact_storage` methods over Bridge Cloud's
-//! `/v1/pages/:page_id/storage` (`cloud/src/page-storage.ts`), and the
-//! `shared` snapshot a publish puts in the bundle for public readers.
-//!
-//! The room keys `personal` rows by the caller's verified person, checks the
-//! caller's role for `shared` writes, and enforces the quotas; nothing here
-//! decides access. Refusals come back as typed artifact errors, so a block
-//! sees the same codes in Bridge as on the web.
-
 use std::sync::Arc;
 
 use bridge_protocol::messages as wire;
@@ -26,7 +16,6 @@ fn invalid(message: impl Into<String>) -> ArtifactError {
     ArtifactError::Runtime(BridgeError::Invalid(message.into()))
 }
 
-/// A page id goes into the path; Cloud's are `[A-Za-z0-9_-]`.
 fn page_segment(id: &str) -> Result<&str> {
     if !id.is_empty() && id.len() <= 128 && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_') {
         Ok(id)
@@ -35,7 +24,6 @@ fn page_segment(id: &str) -> Result<&str> {
     }
 }
 
-/// A block id, as `BLOCK_ID` in `src/artifactBundle.ts` checks it.
 fn block_id(id: &str) -> Result<&str> {
     if (1..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_') {
         Ok(id)
@@ -51,7 +39,6 @@ fn scope_name(scope: wire::BlockStorageScope) -> &'static str {
     }
 }
 
-/// Percent-encode a query value: everything but RFC 3986's unreserved bytes.
 fn encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
@@ -69,7 +56,6 @@ fn path(page_id: &str, fields: &[(&str, Option<String>)]) -> Result<String> {
     Ok(format!("/v1/pages/{}/storage?{}", page_segment(page_id)?, query.join("&")))
 }
 
-/// A refusal from the room in the protocol's terms.
 pub(crate) fn refused(status: u16, body: &Value) -> ArtifactError {
     let code = body.get("error").and_then(Value::as_str).unwrap_or_default();
     let number = |field: &str| body.get(field).and_then(Value::as_u64).unwrap_or(0);
@@ -151,12 +137,10 @@ pub(crate) fn list_with(cloud: &mut dyn CommentCloud, params: &wire::ListArtifac
     serde_json::from_value(call(cloud, Method::GET, &path, None)?).map_err(|_| malformed())
 }
 
-/// Where a publish reads every block's `shared` state (editor or owner only).
 pub(crate) fn snapshot_path(page_id: &str) -> Result<String> {
     Ok(format!("/v1/pages/{}/storage/snapshot", page_segment(page_id)?))
 }
 
-/// The snapshot route's answer: the state, or `None` when it is too large.
 pub(crate) fn snapshot_answer(answer: &Value) -> Result<Option<SharedState>> {
     if answer.get("too_large").and_then(Value::as_bool) == Some(true) {
         return Ok(None);
@@ -164,9 +148,6 @@ pub(crate) fn snapshot_answer(answer: &Value) -> Result<Option<SharedState>> {
     serde_json::from_value(answer.get("blocks").cloned().unwrap_or_else(|| json!({}))).map(Some).map_err(|_| malformed())
 }
 
-/// Whether to ask the page's room. A page of this Mac's that is not synced
-/// has none; a page shared with this person that this Mac does not hold (the
-/// shared reader) is asked, and the room decides.
 fn synced(notes: &NotesService, page_id: &str) -> Result<()> {
     match sync_state(notes, page_id)? {
         SyncState::Synced => Ok(()),

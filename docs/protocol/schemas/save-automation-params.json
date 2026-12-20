@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "AutomationProvider": {
-      "description": "Whose native automation store an entry lives in. Mirrors `bridge_core::automations::AutomationProvider`.",
       "enum": [
         "claude",
         "codex",
@@ -14,7 +13,6 @@
       "type": "string"
     }
   },
-  "description": "Create a provider-native automation when `id` is absent, or edit the identified native automation when it is present. Capability checks remain authoritative in bridge-core.",
   "properties": {
     "id": {
       "type": [

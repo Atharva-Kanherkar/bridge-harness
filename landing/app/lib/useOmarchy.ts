@@ -8,7 +8,6 @@ function subscribe(onChange: () => void) {
   return () => window.removeEventListener(OMARCHY_CHANGE_EVENT, onChange);
 }
 
-/** The Omarchy theme showing (null in the Graphite skin) and a setter. */
 export function useOmarchy(): [string | null, (theme: string | null) => void] {
   const theme = useSyncExternalStore(
     subscribe,

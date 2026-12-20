@@ -1,19 +1,3 @@
-//! Live co-editing of a synced page (artifacts A7, `docs/artifacts.md`).
-//!
-//! The page open in Notes gets a WebSocket to its `PageRoom`
-//! (`GET /v1/pages/:page_id/ws`, `cloud/src/page-room.ts`). Over it, this
-//! install's edits go up one row at a time as they are written, everyone
-//! else's come down as they land, and carets travel as sticky positions.
-//! The pass stays the source of truth: a socket only moves `page_sync`
-//! forward (`pushed_n` over the rows the room acked, `pulled_seq` over the
-//! seqs it applied in order), so whatever the socket missed, the next pass
-//! sends or pulls, and nothing goes twice.
-//!
-//! One coordinator ([`Realtime`]), one thread per open socket. Switching
-//! pages keeps the old socket for two minutes, then closes it. A dropped
-//! socket reconnects with jittered backoff from 500 ms to 30 s; a refusal
-//! (`403`, `404`, close `4403`) stops until the page is opened again.
-
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -33,29 +17,18 @@ use crate::BridgeError;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
-/// A page left behind keeps its socket this long, so flipping back is instant.
 const LINGER: Duration = Duration::from_secs(120);
-/// How often the socket thread looks for local rows and commands.
 const TICK: Duration = Duration::from_millis(50);
 const PING_EVERY: Duration = Duration::from_secs(30);
 const BACKOFF_FIRST: Duration = Duration::from_millis(500);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
-/// A caret nobody refreshed in this long is gone.
 const PEER_STALE: Duration = Duration::from_secs(60);
-/// At most this many caret frames a second, under the room's 10.
 const AWARENESS_EVERY: Duration = Duration::from_millis(120);
-/// Rows sent and not yet acked before the thread waits for acks.
 const MAX_IN_FLIGHT: usize = 32;
-/// While room rows wait to be written, a read waits only this long for the
-/// next one: a burst lands in one write, and a lone row is not held back.
 const GATHER: Duration = Duration::from_millis(2);
-/// Rows wait at most this long, or until this many came, before the write.
 const GATHER_MAX: Duration = Duration::from_millis(30);
 const GATHER_ROWS: usize = 256;
 
-// ---------------------------------------------------------------- frames
-
-/// The room's frame kinds (`cloud/src/live-frames.ts`).
 pub(crate) mod kind {
     pub const SYNC_STEP1: u8 = 1;
     pub const SYNC_UPDATE: u8 = 2;
@@ -71,7 +44,6 @@ pub(crate) mod kind {
 const FRAME_VERSION: u8 = 1;
 const MAX_HEADER_BYTES: usize = 256 * 1024;
 
-/// A decoded frame: its kind, JSON header and body bytes.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Frame {
     pub kind: u8,
@@ -79,7 +51,6 @@ pub(crate) struct Frame {
     pub body: Vec<u8>,
 }
 
-/// `[version=1, kind, u32 BE header length, JSON header, body]`.
 pub(crate) fn encode_frame(kind: u8, header: &Value, body: &[u8]) -> Vec<u8> {
     let head = serde_json::to_vec(header).unwrap_or_else(|_| b"{}".to_vec());
     let mut out = Vec::with_capacity(6 + head.len() + body.len());
@@ -91,7 +62,6 @@ pub(crate) fn encode_frame(kind: u8, header: &Value, body: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A frame, or `None` for anything that is not one.
 pub(crate) fn decode_frame(bytes: &[u8]) -> Option<Frame> {
     if bytes.len() < 6 || bytes[0] != FRAME_VERSION {
         return None;
@@ -112,58 +82,41 @@ fn seq_of(header: &Map<String, Value>, key: &str) -> Option<u64> {
     header.get(key).and_then(Value::as_u64)
 }
 
-// ---------------------------------------------------------------- sockets
-
-/// What a socket hands back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LiveMessage {
     Binary(Vec<u8>),
     Text(String),
-    /// The other end closed, with its code when it gave one.
     Close(Option<u16>),
 }
 
-/// One open socket to a page's room.
 pub(crate) trait LiveSocket: Send {
     fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), ()>;
     fn send_text(&mut self, text: &str) -> Result<(), ()>;
-    /// One message, or `None` when nothing came within a tick.
     fn recv(&mut self) -> Result<Option<LiveMessage>, ()>;
-    /// How long `recv` waits from now on.
     fn set_wait(&mut self, _wait: Duration) {}
     fn close(&mut self, code: u16);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ConnectError {
-    /// Cloud said no (`403`, `404`): stop until the page is opened again.
     Refused,
-    /// Anything else: try again later.
     Unreachable,
 }
 
-/// Opens sockets. The app's goes to Bridge Cloud; a test's to a room in memory.
 pub(crate) trait Connector: Send + Sync {
     fn connect(&self, page_id: &str) -> Result<Box<dyn LiveSocket>, ConnectError>;
 }
 
-/// What a socket thread tells the rest of Bridge.
 pub(crate) trait LiveEvents: Send + Sync {
     fn presence(&self, change: wire::NotePresenceChanged);
     fn comments(&self, change: wire::NoteCommentsChanged);
-    /// Ask for a pass now: the socket found something only a pass can do.
     fn wake_pass(&self);
 }
 
-// ---------------------------------------------------------------- coordinator
-
 enum Command {
-    /// A local write to the page: send it within a tick.
     Local,
     Cursor(Option<wire::PageCursor>),
-    /// Close at this time unless the page is opened again.
     Linger(Instant),
-    /// The page is open again.
     Keep,
     Stop,
 }
@@ -179,7 +132,6 @@ impl Handle {
     }
 }
 
-/// Every open socket and which page is in front.
 #[derive(Default)]
 pub struct Realtime {
     inner: Mutex<Inner>,
@@ -196,14 +148,12 @@ impl Realtime {
         self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// A local write: the page's socket, if it has one, sends it now.
     pub fn local_change(&self, page_id: &str) {
         if let Some(handle) = self.inner().sockets.get(page_id) {
             drop(handle.commands.send(Command::Local));
         }
     }
 
-    /// Close every socket, as on sign-out.
     pub fn stop_all(&self) {
         let mut inner = self.inner();
         inner.active = None;
@@ -212,8 +162,6 @@ impl Realtime {
         }
     }
 
-    /// Bring `page_id` to the front, opening its socket with `open` when it
-    /// has none; the page in front before lingers. Answers its state.
     fn activate(&self, page_id: Option<&str>, cursor: Option<wire::PageCursor>, open: impl FnOnce() -> Option<Handle>) -> wire::LivePageState {
         let mut inner = self.inner();
         inner.sockets.retain(|_, handle| !matches!(handle.state(), wire::LivePageState::Off));
@@ -246,7 +194,6 @@ impl Realtime {
     }
 }
 
-/// `notes/set_active_page`: the page in front of the person, and their caret.
 pub fn set_active_page(core: &Arc<BridgeCore>, params: &wire::SetActivePageParams) -> Result<wire::ActivePage, BridgeError> {
     let page_id = params.page_id.as_deref();
     let live = core.realtime.activate(page_id, params.cursor.clone(), || {
@@ -303,15 +250,9 @@ fn spawn(page_id: &str, start: LiveStart, notes: Arc<NotesService>, connector: A
     Handle { commands, state }
 }
 
-// ---------------------------------------------------------------- one socket
-
-/// How a connection ended.
 enum End {
-    /// Closed on purpose: the thread ends.
     Stop,
-    /// Cloud refused the page: the thread ends until it is opened again.
     Refused,
-    /// Dropped: reconnect after a backoff.
     Dropped,
 }
 
@@ -338,16 +279,12 @@ struct Lane {
     linger: Option<Instant>,
 }
 
-/// One connection's own state; a reconnect starts a new one.
 struct Session {
     socket: Box<dyn LiveSocket>,
     pulled_seq: u64,
     pushed_n: i64,
-    /// Rows sent, oldest first, with whether the room acked each.
     in_flight: VecDeque<(i64, String, bool)>,
-    /// The highest row sent on this connection.
     sent_n: i64,
-    /// Waiting for the tail after a `sync_step1`; local rows wait too.
     catching_up: bool,
     peers: BTreeMap<String, Peer>,
     client_id: String,
@@ -355,11 +292,8 @@ struct Session {
     last_awareness: Option<Instant>,
     awareness_due: bool,
     want_flush: bool,
-    /// Carets need converting again: the text under them moved.
     presence_due: bool,
     last_presence: Instant,
-    /// Room rows in order after `pulled_seq`, not written to the page yet.
-    /// Writing one is a whole page write, so a burst goes in one.
     pending: Vec<LiveUpdate>,
     pending_since: Instant,
 }
@@ -415,7 +349,6 @@ impl Lane {
         self.linger.is_some_and(|at| Instant::now() >= at)
     }
 
-    /// Sleep through a backoff, still taking commands. False to stop.
     fn wait(&mut self, delay: Duration) -> bool {
         let until = Instant::now() + delay;
         loop {
@@ -436,7 +369,6 @@ impl Lane {
         }
     }
 
-    /// Apply a command that does not need a socket. False for `Stop`.
     fn take(&mut self, command: Command) -> bool {
         match command {
             Command::Local => {}
@@ -449,7 +381,6 @@ impl Lane {
     }
 
     fn live(&mut self, socket: Box<dyn LiveSocket>) -> End {
-        // Read where the page is now: a pass may have moved it since.
         if let Ok(Some(start)) = live_start(&self.notes, &self.page_id) {
             self.start = start;
         }
@@ -518,7 +449,6 @@ impl Lane {
             if session.peers.len() != before {
                 session.presence_due = true;
             }
-            // Converting carets loads the page: at most ten times a second.
             if session.presence_due && session.last_presence.elapsed() >= Duration::from_millis(100) {
                 session.presence_due = false;
                 session.last_presence = Instant::now();
@@ -550,7 +480,6 @@ impl Lane {
         }
     }
 
-    /// Write the room rows gathered so far to the page, in one go.
     fn write_pending(&self, session: &mut Session) -> Option<End> {
         if session.pending.is_empty() {
             return None;
@@ -572,11 +501,9 @@ impl Lane {
         session.socket.send_binary(encode_frame(kind::SYNC_STEP1, &json!({ "lastSeq": session.pulled_seq }), &[]))
     }
 
-    /// Send this device's rows the room has not had, one frame each.
     fn flush(&self, session: &mut Session) -> Result<(), ()> {
         session.want_flush = false;
         if self.start.legacy || live_images_pending(&self.notes, &self.start, &self.page_id) {
-            // History still names local links, or images wait: the pass sends.
             if live_rows(&self.notes, &self.page_id, session.pushed_n).is_ok_and(|rows| !rows.is_empty()) {
                 self.events.wake_pass();
             }
@@ -616,12 +543,9 @@ impl Lane {
         session.socket.send_binary(encode_frame(kind::AWARENESS, &header, &[]))
     }
 
-    /// The room's answer to step1: the rows this page has not seen.
     fn on_step2(&mut self, session: &mut Session, frame: &Frame) -> Option<End> {
         let header = &frame.header;
         if header.get("snapshot").is_some_and(|snapshot| !snapshot.is_null()) {
-            // Compacted past what this page has: only a pass reads
-            // snapshots. Ask for one and wait for it here.
             self.events.wake_pass();
             return Some(End::Dropped);
         }
@@ -659,7 +583,6 @@ impl Lane {
         None
     }
 
-    /// The room kept one of this page's rows.
     fn on_ack(&self, session: &mut Session, header: &serde_json::Map<String, Value>) {
         let update_id = text_of(header, "updateId").unwrap_or_default();
         if let Some(entry) = session.in_flight.iter_mut().find(|entry| entry.1 == update_id) {
@@ -685,7 +608,6 @@ impl Lane {
         session.want_flush = true;
     }
 
-    /// One frame from the room. `Some` ends the connection.
     fn handle(&mut self, session: &mut Session, frame: Frame) -> Option<End> {
         let header = &frame.header;
         match frame.kind {
@@ -703,7 +625,6 @@ impl Lane {
                     return None;
                 }
                 if seq != last + 1 || session.catching_up {
-                    // A gap: write what came in order, then ask for the tail again.
                     if !session.catching_up {
                         if let Some(end) = self.write_pending(session) {
                             return Some(end);
@@ -758,7 +679,6 @@ impl Lane {
                 let code = text_of(header, "code").unwrap_or_default();
                 eprintln!("[notes live] the room refused a frame: {code}");
                 if code == "bad_update" {
-                    // The pass sends what the socket could not, and reports it.
                     self.events.wake_pass();
                 }
             }
@@ -767,7 +687,6 @@ impl Lane {
         None
     }
 
-    /// Tell the app who else is on the page, carets in this page's offsets.
     fn announce(&self, peers: &BTreeMap<String, Peer>) {
         let live = *self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let page = if peers.is_empty() { None } else { self.notes.with_db(|db| doc::load_page(db, &self.page_id, None)).ok().map(|(page, _)| page) };
@@ -791,7 +710,6 @@ fn random_bytes<const N: usize>() -> [u8; N] {
     use ring::rand::SecureRandom;
     let mut bytes = [0u8; N];
     if ring::rand::SystemRandom::new().fill(&mut bytes).is_err() {
-        // No system randomness: the clock still tells sockets apart.
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
         for (byte, source) in bytes.iter_mut().zip(nanos.to_le_bytes().iter().cycle()) {
             *byte = *source;
@@ -804,17 +722,12 @@ fn client_id() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random_bytes::<12>())
 }
 
-/// `delay` give or take a quarter, so sockets that dropped together do not
-/// all come back together.
 fn jitter(delay: Duration) -> Duration {
     let quarter = delay.as_millis() as u64 / 4;
     let spread = if quarter == 0 { 0 } else { u64::from_le_bytes(random_bytes::<8>()) % (2 * quarter + 1) };
     Duration::from_millis(delay.as_millis() as u64 - quarter + spread)
 }
 
-// ---------------------------------------------------------------- Bridge Cloud
-
-/// Sockets to Bridge Cloud: a session's token and device, over TLS.
 struct CloudConnector {
     core: Weak<BridgeCore>,
     config: crate::cloud_sync::Config,
@@ -831,7 +744,6 @@ impl Connector for CloudConnector {
     }
 }
 
-/// A TCP stream, with TLS for `https` Clouds.
 enum Stream {
     Plain(TcpStream),
     Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
@@ -872,8 +784,6 @@ impl Write for Stream {
 
 struct CloudSocket(tungstenite::WebSocket<Stream>);
 
-/// Open `wss://` (or `ws://` for a local Cloud) to `url`, an `https://` or
-/// `http://` address, signed in with `token` as `device`.
 fn open_socket(url: &str, token: &str, device: &str) -> Result<CloudSocket, ConnectError> {
     use tungstenite::client::IntoClientRequest;
     let parsed = reqwest::Url::parse(url).map_err(|_| ConnectError::Unreachable)?;

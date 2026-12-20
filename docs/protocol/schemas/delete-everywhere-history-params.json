@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "EverywhereHistoryScope": {
-      "description": "What to delete. Multi-word fields are renamed one by one because the schema generator does not support `rename_all_fields`.",
       "oneOf": [
         {
           "additionalProperties": false,

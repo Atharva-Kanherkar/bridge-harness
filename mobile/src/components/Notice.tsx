@@ -3,7 +3,6 @@ import { radius, space, useTheme } from '../theme'
 import { AppText } from './AppText'
 import type { Tone } from './status'
 
-/** An inline message: an error to act on, or a note. */
 export function Notice(props: { text: string; tone?: Tone }) {
   const { colors } = useTheme()
   const tone = props.tone ?? 'muted'

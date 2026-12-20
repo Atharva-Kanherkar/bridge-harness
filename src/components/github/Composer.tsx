@@ -8,28 +8,14 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { friendlyError } from "../../errors";
 
-/** A write that reports back: `undefined` when GitHub took it, otherwise the
- *  reason it did not, verbatim. */
 export type InlineWrite = (body: string) => Promise<string | undefined>;
 
-/**
- * The pane's one text composer: a conversation comment, a reply inside a
- * review thread, a new comment on a diff line.
- *
- * Its button is the confirmation. A comment is something the reader typed and
- * then chose to send, the button names what it does, and it can be edited or
- * deleted on GitHub afterwards, so it does not get a second sheet the way a
- * merge or a close does. A refused write keeps the draft and says why.
- */
 export function Composer({ label, placeholder, submitLabel, onSubmit, onCancel, collapsed = false, autoFocus = false, disabled = false, className }: {
-  /** The accessible name of the text field. */
   label: string;
   placeholder: string;
   submitLabel: string;
   onSubmit: InlineWrite;
-  /** Present on a composer that can be dismissed (a diff line's). */
   onCancel?: () => void;
-  /** Start as one quiet line that opens on focus (a thread's reply box). */
   collapsed?: boolean;
   autoFocus?: boolean;
   disabled?: boolean;

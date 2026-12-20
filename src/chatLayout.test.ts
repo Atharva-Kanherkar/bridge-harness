@@ -19,7 +19,6 @@ import { arrangeChats, COALESCE_MS, resetChatLayoutStore, useChatLayout } from "
 
 let root: Root;
 let host: HTMLDivElement;
-/** Draws the layout as JSON, so a test reads what a component sees. */
 function Probe() {
   return createElement("pre", null, JSON.stringify(useChatLayout()));
 }

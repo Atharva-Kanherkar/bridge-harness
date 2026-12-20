@@ -1,6 +1,3 @@
-// Every extension the page editor loads, in one place so the editor and the
-// tests build the same schema and the same Markdown.
-
 import type { AnyExtension } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import CodeBlock from "@tiptap/extension-code-block";
@@ -13,16 +10,13 @@ import { Callout, DatabaseEmbed, NoteBlockMath, NoteInlineMath, PageLink, RawBlo
 
 export interface NoteSchemaOptions {
   placeholder?: string;
-  /** Click on a math formula: edit it. */
   onMathClick?: (kind: "inline" | "block", latex: string, pos: number) => void;
-  /** Extra extensions (menus, node views) that change no Markdown. */
   extra?: AnyExtension[];
   image?: typeof Image;
   pageLink?: typeof PageLink;
   databaseEmbed?: typeof DatabaseEmbed;
   wikiLink?: typeof WikiLink;
   callout?: typeof Callout;
-  /** The code block; the editor's draws Mermaid, diagram, math and HTML fences. */
   codeBlock?: typeof CodeBlock;
 }
 

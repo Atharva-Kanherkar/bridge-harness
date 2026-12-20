@@ -2,9 +2,6 @@ import type { Harness } from "./types";
 
 export const LAST_DRAFT_MODEL_KEY = "bridge.chat.lastDraftModel";
 
-/** The harness/model a new chat was last opened (or submitted) with, plus the
- *  catalog label for that model at the time. The label is what lets the pill
- *  paint the real name before provider discovery has landed. */
 export type LastDraftModel = {
   harness: Harness;
   model: string | null;
@@ -20,13 +17,9 @@ export function writeLastDraftModel(choice: LastDraftModel): void {
       label: choice.label ?? null,
     }));
   } catch {
-    // A blocked or full storage is not worth failing a chat over: the next new
-    // chat simply resolves its model from the profile again.
   }
 }
 
-/** Shape-validated read. Whether the stored harness is still installed, and
- *  whether it still offers the stored model, is the resolver's business. */
 export function readLastDraftModel(): LastDraftModel | null {
   if (typeof localStorage === "undefined") return null;
   let parsed: unknown;

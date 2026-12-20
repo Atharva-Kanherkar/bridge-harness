@@ -1,7 +1,3 @@
-// The People list and person page reads (#1430), through the Worker: who is
-// listed, the status each person gets, billing kept apart, "not measured"
-// plan pressure, sorting and paging, and the same scope rules as every read.
-
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { call, callJson, FakeWorkOS, makeKey, type SigningKey } from "./helpers";
@@ -44,7 +40,6 @@ async function send(who: Person, events: Record<string, unknown>[]) {
   expect(sent.status, JSON.stringify(sent.body)).toBe(202);
 }
 
-/** A session that called a model `turns` times, `daysAgo` days back. */
 function session(id: string, daysAgo: number, harness: string, billing: string, turns: number, extra: Record<string, unknown> = {}) {
   const at = ago(daysAgo);
   return [
@@ -74,13 +69,6 @@ interface World {
   parentAdmin: Person;
 }
 
-/**
- * Capture at Activity. Codex is on team B with API-key Codex usage today.
- * Claude is in Parent with subscription Claude usage and a 7-day reading.
- * Quiet is in Sub (inside Parent) with only a chat minute and a session with
- * no model call in the last 14 days. Gone last worked 20 days ago and signed
- * out. Never is managed and signed in but sent nothing. Guest is unmanaged.
- */
 async function world(): Promise<World> {
   const org = await organization();
   const codex = await person("codex");
@@ -171,7 +159,6 @@ describe("the People list (#1430)", () => {
     expect(ids(body.people).toSorted()).toEqual(
       sorted(org.owner, org.admin, org.teamAdmin, org.member, w.codex, w.claude, w.quiet, w.gone, w.never, w.parentAdmin),
     );
-    // The guest is in the organization but never captured, so never listed.
     expect(by.has(w.guest.sub)).toBe(false);
 
     expect(by.get(w.codex.sub)).toMatchObject({ status: "active", sessions: 1, active_days: 1, top_model: "gpt-5.5", signed_in: true });
@@ -220,7 +207,6 @@ describe("the People list (#1430)", () => {
 
     const byTokens = (await list(w, owner, "?sort=tokens:codex")).body;
     expect(ids(byTokens.people).slice(0, 3)).toEqual([w.codex.sub, ...sorted(w.gone, w.quiet)]);
-    // No Codex usage sorts last whichever the direction.
     const ascending = (await list(w, owner, "?sort=tokens:codex&dir=asc")).body;
     expect(ids(ascending.people).slice(0, 3)).toEqual([...sorted(w.gone, w.quiet), w.codex.sub]);
 

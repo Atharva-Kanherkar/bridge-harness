@@ -1,7 +1,3 @@
-//! The deployment a daemon is pinned to is reported on `health/health` and
-//! enforced at harness start. One test per process: the deployment is
-//! process-wide state.
-
 use bridge_core::credential_policy::{self, CredentialPolicy, DeploymentInfo, ExecutionTopology};
 use bridged::{Daemon, DaemonConfig};
 use serde_json::{json, Value};
@@ -37,8 +33,6 @@ fn a_pinned_deployment_is_reported_and_enforced_at_harness_start() {
     let stream = UnixStream::connect(&socket_path).unwrap();
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut writer = stream;
-    // Notifications (boot-time discovery events) interleave with responses,
-    // so a call returns the frame that answers it, not merely the next one.
     let mut call = |frame: Value| -> Value {
         let id = frame["id"].clone();
         writeln!(writer, "{frame}").unwrap();
@@ -70,8 +64,6 @@ fn a_pinned_deployment_is_reported_and_enforced_at_harness_start() {
         json!({"topology": "remote-runner", "credentialPolicy": "api-key-only"})
     );
 
-    // The adapter gate refuses a harness whose credential Bridge cannot
-    // verify, with the stable code, before any process is spawned.
     let error = daemon
         .core
         .adapter_registry

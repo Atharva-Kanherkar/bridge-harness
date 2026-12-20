@@ -1,9 +1,3 @@
-//! Protocol-version handshake. The first request on every connection must be
-//! `protocol/handshake`; anything else is answered with
-//! [`ErrorCode::InvalidRequest`]. The server advertises its capabilities (the
-//! method domains it serves) so clients can feature-gate instead of sniffing
-//! versions.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -14,712 +8,99 @@ use crate::methods::MethodName;
 
 pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 
-/// The protocol version this crate describes.
-///
-/// Versioning policy: a **major** bump means breaking changes (clients must
-/// upgrade); a **minor** bump means additive changes (new methods,
-/// notifications, or optional fields). Ordinarily a server accepts a client
-/// when the majors match and the client's minor is not newer than the server's.
-/// Protocol 1.17 is also a minimum-client boundary: an older client cannot
-/// represent or disable a persisted automatic-memory setting, so a 1.17-or-
-/// newer daemon must reject it rather than run invisible automatic behavior.
-///
-/// **1.0 is a breaking bump, not a stability claim.** Opening `HarnessId`
-/// widened a value domain that appears in *results*: a session can now report
-/// `acp:<agent>`, which a 0.8-generated client decodes as an out-of-set enum
-/// value. Because `accepts` only compares majors and an upper minor bound,
-/// keeping this at 0.9 would let such a client handshake successfully and then
-/// fail decoding `state/get_state` — a silent success followed by a failure at
-/// the worst possible moment. Widening a result domain is precisely the
-/// "clients must upgrade" case this policy reserves the major for.
-///
-/// The alternative — serving 0.8-compatible responses per connection — was
-/// rejected: the only ways to make an `acp:` session fit a 0.8 client are to
-/// hide it or to rename it, and both break the guarantee that history never
-/// vanishes and is never re-attributed.
-///
-/// **1.3 adds `config/save_permission_policy`.** The minor bump is what stops a
-/// client that needs it from handshaking against a daemon that does not have it
-/// and only finding out at `method_not_found` — the daemon outlives the app, so
-/// that pairing is routine rather than exotic.
-///
-/// **1.4 adds the optional `warnings` array to `health/health`** (macOS
-/// TCC-protected paths and ad-hoc signing). Defaulted on decode, so a 1.4
-/// client still reads a 1.3 daemon's health — the bump only records that a
-/// daemon serving 1.4 emits it.
-///
-/// **1.5 adds workspace branch listing and checkout.** A new desktop must not
-/// accept an older daemon and discover the missing methods only after the user
-/// opens the branch menu.
-/// **1.6 adds exact chat creation identity** for concurrent CLI clients.
-///
-/// **1.7 adds worker prompt proposal grants and attributed prompt revisions.**
-/// A new client must not pair with an older daemon that silently discards
-/// `workerPromptProposalRoles` when saving the permission policy.
-/// **1.8 adds persistent terminal workspaces, snapshots and sequenced frames.**
-///
-/// **1.13 integrates native Menu Bar usage, provider collection and preferences.**
-/// Menu Bar previews independently used versions 1.8 through 1.12 without the
-/// terminal workspace contract. The integrated client must reject both the
-/// mainline 1.8 daemon and those preview daemons, rather than accepting a
-/// numerically newer preview that is missing terminal methods.
-/// **1.14 adds overview summary visibility and separate provider status items.**
-/// **1.15 supports expandable favorites; only favorites appear in provider tabs.**
-/// **1.16 adds dashboard history origins and nullable usage session counts.**
-/// **1.17 enables the `auto_apply` memory extraction mode.** A new client must
-/// not pair with an older daemon that still rejects that persisted setting,
-/// and an older client must not pair with a daemon that may already hold it.
-/// **1.18 adds `config/get_attribution_settings` and
-/// `config/save_attribution_settings`.** A new client must not pair with an
-/// older daemon that answers both with `method_not_found`, leaving the toggle
-/// unable to load or persist; a 1.17 client still pairs with a 1.18 daemon,
-/// which simply serves it without attribution methods.
-/// **1.19 adds `sessions/search_chats`, `config/get_chat_search_settings` and
-/// `config/save_chat_search_settings`.** A new client must not pair with an
-/// older daemon, whose sidebar search would fail with `method_not_found` on
-/// the first keystroke; a 1.18 client still pairs with a 1.19 daemon.
-/// **1.20 adds `sessions/get_context_windows`.** A new client must not pair
-/// with an older daemon, whose Context pane would fail with
-/// `method_not_found`; a 1.19 client still pairs with a 1.20 daemon.
-/// **1.21 adds draft-owned composer dictation, local setup and transcript events.**
-/// Pre-voice clients and daemons are rejected to keep transient events compatible.
-/// **1.22 adds `config/get_delegation_notify_settings` and
-/// `config/save_delegation_notify_settings`.** A new client must not pair with
-/// an older daemon, whose notification-level control would fail with
-/// `method_not_found`; a 1.21 client still pairs with a 1.22 daemon.
-/// **1.23 adds personal project defaults and enforced session-scoped access.**
-/// Older clients cannot display that authority, so both directions require 1.23.
-/// **1.24 adds `attention/list_attention`, `attention/mark_attention_seen` and
-/// the `attention/changed` hint.** A new client must not pair with an older
-/// daemon, whose ledger reads would fail with `method_not_found`; a 1.23
-/// client still pairs with a 1.24 daemon.
-/// **1.25 adds `sessions/deliver_queued_input` and the `escalation` attention
-/// kind.** A 1.24 client still pairs with a 1.25 daemon: its `AttentionKind`
-/// already carries the `other` fallback, so it decodes `escalation` as
-/// `other` and shows nothing for it rather than failing the read.
-/// **1.26 adds `attention/unread_summary`.** A new client must not pair with
-/// an older daemon, whose unread dots and badge would fail with
-/// `method_not_found`; a 1.25 client still pairs with a 1.26 daemon.
-/// **1.27 adds `attention/report_presence`.** A new client must not pair with
-/// an older daemon, whose presence reports would fail with `method_not_found`;
-/// a 1.26 client still pairs with a 1.27 daemon, never reports, and keeps
-/// posting its own banners.
-/// **1.28 adds `canPostBanners` to `attention/report_presence`**, so a browser
-/// tab can own banners. A 1.27 daemon refuses the field, so a new client
-/// needs 1.28; a 1.27 client still pairs with a 1.28 daemon.
-/// **1.29 adds `attention/post` and the `posted` attention kind.** A 1.28
-/// client decodes `posted` as `other` and shows nothing for it, so it still
-/// pairs; a new client needs 1.29 for the method.
-/// **1.30 adds `sessions/wait`.** A new client must not pair with an older
-/// daemon, whose waits would fail with `method_not_found`; a 1.29 client
-/// still pairs with a 1.30 daemon.
-/// **1.31 adds the `outgoing` domain and its `outgoing/changed` hint.** A new
-/// client must not pair with an older daemon, whose draft cards would fail
-/// with `method_not_found`; a 1.30 client still pairs with a 1.31 daemon and
-/// simply never shows a draft card.
-/// **1.32 adds revision-bound outgoing sends and remote receipts.** New clients
-/// require this method before offering Send on a draft card. It is also a
-/// minimum-client boundary: older clients cannot decode the new persisted
-/// sending/sent/failed states, so both sides must upgrade together.
-/// **1.33 adds the `trails` domain and its `trails/changed` hint.** A new
-/// client must not pair with an older daemon, whose Trails screen would fail
-/// with `method_not_found`; a 1.32 client still pairs with a 1.33 daemon and
-/// simply never shows trails.
-/// **1.34 adds `attention/mark_attention_unread`.** A new client must not
-/// pair with an older daemon, whose Mark as unread would fail with
-/// `method_not_found`; a 1.33 client still pairs with a 1.34 daemon.
-/// **1.35 adds GitHub issues to trails** (`issue` member and event kinds). A
-/// 1.33 or 1.34 client reads trails but cannot draw an `issue` member, so a
-/// 1.35 daemon refuses those two; a 1.32 client never reads trails and still
-/// pairs.
-/// **1.36 adds the `apps` domain and its `apps/changed` hint.** A new client
-/// must not pair with an older daemon, whose launcher, pins and Store would
-/// fail with `method_not_found`; a 1.35 client still pairs with a 1.36 daemon
-/// and keeps its own local app list.
-/// **1.37 adds `trails/list_trail_candidates`.** A new client must not pair
-/// with an older daemon, whose Add picker on a trail would fail with
-/// `method_not_found`; a 1.36 client still pairs with a 1.37 daemon.
-///
-/// **1.38 adds personal apps** (`apps/list_personal_apps`,
-/// `apps/get_personal_app`, `apps/lock_personal_app`,
-/// `apps/delete_personal_app`). A new client must not pair with an older
-/// daemon, whose personal app calls would fail with `method_not_found`; a 1.37
-/// client still pairs with a 1.38 daemon.
-/// **1.39 adds chat-bound personal app draft previews** and read-only MCP calls.
-///
-/// **1.40 adds `sessions/record_client_latency`**, the webview's marks for one
-/// send. A new client must not pair with an older daemon, which would answer
-/// it with `method_not_found`; a 1.39 client still pairs with a 1.40 daemon.
-///
-/// **1.41 adds opened personal apps**: `apps/get_personal_app_open` and
-/// `apps/call_personal_app_tool`, whose writes wait for an approval token.
-///
-/// **1.42 adds `allowOpencodeAppCourier` to app preferences.** A 1.42 client
-/// saving it to a 1.41 daemon would be refused as an unknown field.
-///
-/// **1.43 adds "My apps": `apps/open_personal_app_surface` and
-/// `apps/close_personal_app_surface`, `personal` in `apps/list_apps`, and an
-/// optional `sessionId` on opened-app calls (none means the person's own app
-/// surface).** A 1.42 client still pairs: it always sends a session id.
-///
-/// **1.44 adds the background import**: `imports/start_import`,
-/// `imports/import_status` and the `imports/progress` event.
-///
-/// **1.45 adds continuing an imported chat**: `imports/import_continuation`
-/// and `imports/continue_imported_chat`.
-///
-/// **1.46 adds the tools of a chat**: `sessions/get_chat_tools`,
-/// `sessions/update_chat_tools` and an optional `toolSelection` on
-/// `sessions/create_configured_chat`. A 1.45 client still pairs: it never
-/// sends the field.
-///
-/// **1.47 adds Screen Time**: `usage/record_presence` and
-/// `usage/screen_time`. A 1.46 client still pairs: it never calls them.
-///
-/// **1.48 adds binary terminal input**: an optional `binary` on
-/// `terminal/write_terminal`, for xterm's X10 mouse reports. A 1.48 client
-/// always sends the field, so it must not pair with a 1.47 daemon, which
-/// would refuse it as unknown on every keystroke; a 1.47 client still pairs
-/// with a 1.48 daemon.
-///
-/// **1.49 adds chat-scoped changes**: `workspaces/session_changes`. A 1.48
-/// client still pairs: it never calls it.
-///
-/// **1.50 adds the reviews domain**: `reviews/*` methods and the
-/// `reviews/job_updated` notification. Review job settings are their own
-/// record, so `ReviewerSettings` keeps its 1.49 shape. A 1.49 client still
-/// pairs: it never calls `reviews/*`, and every response it can ask for
-/// decodes as before.
-///
-/// **1.51 adds two lean reads for the app**: `state/get_app_state` (the
-/// `state/get_state` document without Bridge's own background runs) and
-/// `workspaces/refresh_workspace_stats` (one workspace's Git counts instead of
-/// the whole state). `state/get_state` answers exactly as before. Results that
-/// carry the app state (`sessions/start_chat`, `workspaces/refresh_workspace`
-/// and the other mutations) now leave out the background runs too; no client
-/// shows them. A 1.50 client still pairs: it never calls the new methods.
-///
-/// **1.52 adds the early compaction switch**:
-/// `config/get_early_compaction_settings` and
-/// `config/save_early_compaction_settings`. A 1.51 client still pairs: it
-/// never calls them.
-///
-/// **1.53 adds review triage and posting**: `reviews/decide_review`,
-/// `reviews/post_review`, and `ReviewFinding.decidedAt`. A 1.52 client still
-/// pairs: it never calls them, and the new field is optional.
-///
-/// **1.54 adds event workflows**: the `event` workflow trigger (in summaries,
-/// definitions and runs), queue and connector fields on workflow summaries and
-/// settings, `viewing` on `connectors/connector_inbox`, and
-/// `workflows/preview_workflow_trigger`, `workflows/list_workflow_templates`
-/// and `workflows/refresh_workflow_connectors`. A 1.54 daemon refuses older
-/// clients: they cannot read an event trigger, and would fail on the first
-/// workflow list that holds one. A 1.54 client cannot pair with a 1.53 daemon,
-/// which lacks the new methods.
-///
-/// **1.55 adds Gmail, Linear and Notion event triggers**: three
-/// `WorkflowEventKind` values. A 1.55 daemon refuses older clients, which
-/// cannot read a workflow that uses one; a 1.55 client cannot pair with a 1.54
-/// daemon, which would refuse those triggers.
-///
-/// **1.56 adds the Reviews dashboard**: `reviews/review_overview`, the
-/// optional `repoOwner`, `repoName`, `prTitle` and `prAuthor` on `ReviewJob`,
-/// and `summary` on `ReviewJobDetail`. A 1.55 client still pairs: it never
-/// calls the new method, and the new fields are optional.
-///
-/// **1.57 pages memory lists**: `memory/list_memory_records` takes optional
-/// `cursor` and `limit` and returns `total` and `nextCursor`, and
-/// `memory/review_memory_records` approves and rejects a batch. Additive: a
-/// 1.57 daemon serves older clients, which read the first page as before; a
-/// 1.57 client cannot pair with a 1.56 daemon, which lacks the batch method.
-///
-/// **1.58 adds reviewer activity**: `reviews/review_activity` and the
-/// `reviews/activity` notification. A 1.57 client still pairs: it never calls
-/// the method and ignores the notification.
-///
-/// **1.59 adds one memory model**: `memory/get_memory_model` and
-/// `memory/set_memory_model`. The `harness` and `model` fields on the
-/// extraction and consolidation settings become read-only mirrors of it.
-/// Additive: a 1.59 daemon serves older clients; a 1.59 client cannot pair
-/// with a 1.58 daemon, which lacks the new methods.
-///
-/// **1.60 adds memory retention**: `memory/get_retention_settings`,
-/// `memory/set_retention_settings`, `memory/restore_memory_record`, and
-/// `expired` as a listable status. Additive: a 1.60 daemon serves older
-/// clients; a 1.60 client cannot pair with a 1.59 daemon.
-///
-/// **1.61 breaks Screen Time down**: `usage/record_presence` takes optional
-/// `chats` (which chat was open each minute) and `usage/screen_time` answers
-/// `projects`, `pullRequests`, `hours` and `harnesses`. Additive: a 1.61
-/// daemon serves older clients; a 1.61 client cannot pair with a 1.60
-/// daemon, which refuses the `chats` field.
-///
-/// **1.62 reconciles extraction against known memories**: `knownCount` on
-/// `MemoryExtractionRun` and `known` on `MemoryActivityEntry`. Additive: both
-/// default to 0, so a 1.62 daemon serves older clients unchanged.
-///
-/// **1.63 dreams nightly**: `memory/start_dream`, `memory/get_dream_report`,
-/// `memory/undo_dream_operation` and `memory/undo_dream`; `dreamHour` on the
-/// consolidation settings; `id` and `trigger` on `MemoryConsolidationRun`;
-/// `runId`, `spendMicrousd` and `dream` on `MemoryActivityEntry`. Additive: an
-/// older client never calls the new methods and reads the new fields as
-/// absent.
-///
-/// **1.64 adds the account domain**: `account/account_status`,
-/// `account/begin_account_sign_in`, `account/cancel_account_sign_in`,
-/// `account/sign_out_account` and the `account/changed` hint. No method in it
-/// accepts or returns a token. A 1.63 client still pairs: it never calls
-/// `account/*` and ignores the hint.
-///
-/// **1.65 names a personal app's connection and adds multi-step workflows**:
-/// optional `account` and `cwd` on personal app summaries, drafts, opens and
-/// write approvals, `before`/`after` connections on a widening lock, and
-/// `unreadablePersonal` on `apps/list_apps`. Multi-step workflows add optional
-/// `servers` and `files` on `WorkflowStep` and `steps` on `WorkflowRun`. A 1.65
-/// daemon refuses older clients, which would drop each step's servers and files
-/// and save every step as the first; a 1.65 client cannot pair with a 1.64
-/// daemon.
-///
-/// **1.66 adds the sync domain**: `sync/sync_status`,
-/// `sync/set_sync_collection`, `sync/run_sync_now` and the `sync/changed`
-/// hint. No method carries a token or a record payload. A 1.65 client still
-/// pairs: it never calls `sync/*` and ignores the hint.
-///
-/// **1.67 adds on-demand background-run reads**: `sessions/get_session` and
-/// `sessions/list_sessions`, and exports `HIDDEN_SESSION_KINDS` so clients
-/// share one canonical list with the daemon. `state/get_app_state` now omits
-/// `workflow` and `workflow_draft` alongside the other background kinds (no
-/// client read them from app state); `state/get_state` stays unchanged.
-/// Additive: a 1.66 client still pairs with a 1.67 daemon; a 1.66 daemon
-/// refuses a 1.67 client, which needs the new session read methods.
-///
-/// **1.68 makes the GitHub write gate server-issued**: a client calls
-/// `github/github_prepare_act { workspaceId, action }` for a single-use
-/// approval, then `github/github_act { workspaceId, approvalId }`. The
-/// caller-supplied `confirmed` flag and the action on `github_act` are gone.
-/// An older client still pairs: its `github_act` body carries `confirmed`
-/// and no `approvalId`, so every GitHub write it sends is refused at decode
-/// and nothing else it does is affected. A 1.67 daemon refuses a 1.68 client,
-/// which needs `github_prepare_act`.
-///
-/// **1.69 lets a person commit and push a chat's checkout**:
-/// `workspaces/commit_session_changes`, then
-/// `workspaces/prepare_push_session_branch` for a single-use approval and
-/// `workspaces/push_session_branch { sessionId, approvalId }`. Additive: a
-/// 1.68 client still pairs with a 1.69 daemon; a 1.68 daemon refuses a 1.69
-/// client, which needs the new methods. See [`SESSION_PUSH_MINOR`].
-///
-/// **1.70 archives a project with its chats**: `workspaces/archive_project`,
-/// `workspaces/unarchive_project` and `workspaces/list_archived_projects`.
-/// App state omits an archived project. Additive: a 1.69 client still pairs
-/// and never calls them; a 1.69 daemon refuses a 1.70 client, which needs them.
-///
-/// **1.71 marks interrupted chats**: `Session.stopReason` (optional, present
-/// only while `status` is `stopped`) says a chat stopped because Bridge closed
-/// before its last turn finished, and error code 1007 `worktree_missing`
-/// refuses a turn whose worktree is gone and could not be restored from its
-/// branch. Additive: a 1.70 client still pairs and shows the chat as stopped.
-///
-/// **1.72 lets a person open a pull request for a chat's branch**:
-/// `github/github_prepare_open_pull_request` for a single-use approval bound to the
-/// branch, its commit, the base, the title, the body and the draft flag, then
-/// `github/github_open_pull_request`. Additive: older clients still pair with a 1.72
-/// daemon; an older daemon refuses a 1.72 client. See [`OPEN_PULL_REQUEST_MINOR`].
-///
-/// **1.73 adds sync devices and cloud data deletion**:
-/// `sync/list_sync_devices`, `sync/revoke_sync_device` and
-/// `sync/delete_cloud_data`. None carries a token, an owner id or a record
-/// payload. Additive: a 1.72 client still pairs with a 1.73 daemon; a 1.72
-/// daemon refuses a 1.73 client, which needs the new methods.
-///
-/// **1.74 adds lean create and start for the app**: sibling methods
-/// `sessions/create_configured_chat_session` and `sessions/start_chat_session`
-/// return the one `Session` that changed (and the reviewed configuration on
-/// create) instead of the aggregate `BridgeState`. The existing
-/// `sessions/create_configured_chat` and `sessions/start_chat` results are
-/// unchanged for older clients and for callers that still need the full state.
-/// Additive: a 1.73 client still pairs with a 1.74 daemon; a 1.73 daemon
-/// refuses a 1.74 client, which needs the new methods.
-///
-/// **1.75 pages a chat back past its snapshot window**:
-/// `sessions/get_earlier_entries { sessionId, beforeEntryId, limit? }` returns
-/// the entries just before one the client holds, on that entry's own branch.
-/// Additive: a 1.74 client still pairs and never calls it; a 1.74 daemon
-/// refuses a 1.75 client, which needs it to scroll past 1,500 entries.
-///
-/// **1.76 pairs an iPhone**: `companion/list_companions`,
-/// `companion/begin_companion_pairing`, `companion/remove_companion`,
-/// `companion/save_companion_settings` and `companion/send_companion_test`.
-/// None carries a token or a push token. Additive: a 1.75 client still pairs
-/// and never calls them; a 1.75 daemon refuses a 1.76 client, which needs them.
-///
-/// **1.77 reports a workflow's exported repository file**:
-/// optional `repoFilePath` and `repoFileError` on `Workflow` and
-/// `WorkflowSummary`. Additive: a 1.76 client still pairs and ignores them; a
-/// 1.76 daemon refuses a 1.77 client.
-/// **1.78 shares one capability set with every account**:
-/// `config/get_shared_capabilities { harness }` reads what every account of an
-/// agent shares and what each has on its own, and
-/// `config/adopt_shared_capability { harness, account, kind, name }` adds an
-/// item only one account has to the shared set. Additive: a 1.77 client still
-/// pairs and never calls them; a 1.77 daemon refuses a 1.78 client.
-///
-/// **1.79 reads Git action state from the chat's own checkout**:
-/// `worktrees/session_checkout_divergence` reports the branch, tracking ref,
-/// and checkout-wide dirty file count without fetching or updating the
-/// workspace cache. Additive: a 1.78 client still pairs and never calls it; a
-/// 1.78 daemon refuses a 1.79 client.
-///
-/// **1.80 re-verifies a superseded proof**:
-/// `completion/reverify_superseded { attemptId }` opens one fresh attempt of
-/// the stored plan against the current checkout. Additive: a 1.79 client
-/// still pairs and never calls it; a 1.79 daemon refuses a 1.80 client.
-///
-/// **1.81 adds organizations, teams, and record sharing**:
-/// `sync/list_cloud_owners`, `sync/leave_cloud_owner`, and
-/// `sync/share_taste_rule`, plus optional `visibility`, `cloudOwnerId`,
-/// `cloudOwnerName`, `locked`, and `readOnly` markers on `MemoryRecord`.
-/// Additive: a 1.80 client still pairs and ignores the optional fields; a 1.80
-/// daemon refuses a 1.81 client, which needs the new methods.
-///
-/// **1.82 tells a person their company manages their cloud copy**:
-/// `sync/acknowledge_managed_notice`, plus an optional `managed` notice on
-/// `SyncStatus`. Additive: a 1.81 client still pairs and ignores the field; a
-/// 1.81 daemon refuses a 1.82 client, which needs the new method.
-///
-/// **1.83 says when a company's policy holds a collection off**: optional
-/// `policyReason` on each `SyncCollectionStatus`. Additive: a 1.82 client
-/// still pairs and ignores the field; a 1.82 daemon refuses a 1.83 client,
-/// which reads it to disable the switch.
-///
-/// **1.84 imports an n8n or Zapier export as drafts**:
-/// `workflows/draft_workflow_from_import { content, projectId? }` returns one
-/// unsaved draft per workflow in the file. Additive: a 1.83 client still pairs
-/// and never calls it; a 1.83 daemon refuses a 1.84 client.
-///
-/// **1.85 adds Bridge Factory**: `factory/initiative_create`, `initiative_list`,
-/// `initiative_get`, `run_start`, `run_get`, `run_list`, `run_pause`,
-/// `run_resume`, `run_stop`, `blueprint_approve` and `decision_resolve`, and
-/// the transient `factory/run_changed` and `factory/decision_created` hints.
-/// Additive: a 1.84 client pairs and never calls them; a 1.84 daemon refuses
-/// a 1.85 client, which needs the new methods.
-///
-/// **1.86 adds Factory sandboxes**: `factory/sandbox_preflight
-/// { provider?, runId? }` reports each sandbox provider's readiness, the
-/// egress proxy, the GitHub App and, with a `runId`, whether that run may use
-/// each provider. Additive: a 1.85 client pairs and never calls it; a 1.85
-/// daemon refuses a 1.86 client. The provider kinds `e2b` and
-/// `microsandbox` and the optional `recommended` and `recommendedReason`
-/// fields joined this method before any client used it.
-///
-/// **1.87 adds Bridge Everywhere**: the `everywhere/*` methods (settings,
-/// complete, ask, activity, assists, work sessions, history, the dashboard
-/// overview and the harness connectors). Additive: a 1.86 client still pairs
-/// and never calls them; a 1.86 daemon refuses a 1.87 client.
-///
-/// **1.88 adds Auto mode plan-approval gate**: optional `autoMode` on chat
-/// creation, `autoMode` / `autoRunState` / `autoNonInteractive` on `Session`,
-/// and `sessions/approve_auto_plan`, `sessions/revise_auto_plan`, and
-/// `sessions/cancel_auto_run`. Additive: a 1.87 client pairs and never calls
-/// them; a 1.87 daemon refuses a 1.88 client.
-///
-/// **1.89 adds structured `AutoGoalSpec` on `AutoPlanProposal`** (replacing
-/// `verificationChecklist`), optional `goalSpec` on `sessions/revise_auto_plan`,
-/// and optional `capabilities` on `FactorySandboxStatus`.
-///
-/// **1.90 makes workflow approvals and "always allow" per person**: optional
-/// `approvedByMe` and `myAlwaysAllow` on `Workflow`. Additive: a 1.89 client
-/// still pairs and reads `approved`, which now answers for the current
-/// person; a 1.89 daemon refuses a 1.90 client.
-///
-/// **1.91 shares workflows with a team**: `workflows/share_workflow` and
-/// `workflows/copy_workflow_to_personal`, `workflows/revoke_always_allow`,
-/// plus optional `owner` and `readOnly` on `Workflow` and `WorkflowSummary`. Additive: a 1.90 client still pairs
-/// and ignores the optional fields; a 1.90 daemon refuses a 1.91 client.
-///
-/// **1.92 tells a managed person what their company records of their agent
-/// work**: optional `telemetry` on `SyncStatus` and
-/// `sync/acknowledge_telemetry_notice`. Additive: a 1.91 client still pairs
-/// and ignores the field; a 1.91 daemon refuses a 1.92 client, which needs the
-/// new method.
-///
-/// **1.93 shows what this Mac sends of the person's agent work**:
-/// `account/telemetry_status`. Additive: a 1.92 client still pairs and never
-/// asks; a 1.92 daemon refuses a 1.93 client, which needs the new method.
-///
-/// **1.94 keeps closed terminals reachable**: optional `closedAt`,
-/// `lastActiveAt`, `command`, `chatId` and `agentSessionId` on
-/// `TerminalRecord`, optional `chatId` on `CreateTerminalParams`, and
-/// `terminal/list_terminal_history`, `terminal/reopen_terminal`,
-/// `terminal/delete_terminal_history` and `terminal/search_terminal_history`.
-/// Additive: a 1.93 client still pairs and never asks; a 1.93 daemon refuses
-/// a 1.94 client, which needs the new methods.
-///
-/// **1.95 prewarms a new Claude chat**: `sessions/prewarm_chat` and
-/// `sessions/cancel_chat_prewarm`, and an optional `reservedId` on
-/// `sessions/create_configured_chat(_session)`. Additive: a 1.94 client pairs
-/// and never calls them; a 1.94 daemon refuses a 1.95 client.
-///
-/// **1.96 lets a repository admin merge past branch rules**: optional `admin`
-/// on the `merge` GitHub action (`gh pr merge --admin`) and `viewerCanBypass`
-/// on `github/github_merge_config`. Additive: a 1.95 client still pairs and
-/// never sends `admin`; a 1.95 daemon refuses a 1.96 client, because its
-/// `GithubAction` denies the unknown field and every admin merge would fail at
-/// decode instead of at the handshake.
-///
-/// **1.97 contracts shared pages (artifacts)**: the fourteen `artifacts/*`
-/// methods, the `artifacts/changed` event, and error codes 3100 to 3104 whose
-/// `data` is an `ArtifactErrorDetail`. Every method answers 3100
-/// `artifact_not_available` until its slice ships. Additive: a 1.96 client
-/// still pairs and never calls them; a 1.96 daemon refuses a 1.97 client.
-/// **1.98 carries account identity on capabilities and usage ledger rows**:
-/// optional `signedInAs` on `SharedCapabilities` and `AccountCapabilities`, and
-/// optional `account` on `UsageLedgerRow`. Additive: a 1.97 client still pairs
-/// and ignores the fields; a 1.97 daemon refuses a 1.98 client.
-/// **1.99 reads the app state as a delta**: `state/get_app_state_delta` sends
-/// only the sessions that changed since a revision the client already holds.
-/// Additive: a 1.98 client still pairs and reads `state/get_app_state`; a
-/// 1.98 daemon refuses a 1.99 client.
-/// **1.100 shares artifacts**: `artifacts/decide_artifact_access_request`,
-/// pending `accessRequests` and the owner's `sharingPolicy` on `Artifact`, and
-/// an owner-only `inviteUrl` on `ArtifactEmailInvite`. Additive: a 1.99 client still pairs and ignores the
-/// fields; a 1.99 daemon refuses a 1.100 client.
-/// **1.101 keeps the chat list's layout in core**: `sessions/get_chat_layout`,
-/// `sessions/arrange_chats` (pinned chats and the manual order) and the
-/// `sessions/chat_layout_changed` hint. Additive: a 1.100 client still pairs
-/// and never calls them; a 1.100 daemon refuses a 1.101 client.
-/// **1.102 reads artifacts in Bridge**: `artifacts/read_artifact` and
-/// `artifacts/read_artifact_image`, and `pagesOrigin` on `AccountStatus`.
-/// Additive: a 1.101 client still pairs and never calls them; a 1.101 daemon
-/// refuses a 1.102 client.
-/// **1.103 edits shared pages in Bridge**: `artifacts/sync_shared_page`,
-/// `artifacts/pin_shared_page`, `artifacts/remove_shared_page` and
-/// `artifacts/copy_shared_page`. Additive: a 1.102 client still pairs and
-/// never calls them; a 1.102 daemon refuses a 1.103 client.
-/// **1.104 writes org insights**: `usage/run_org_insight`,
-/// `usage/list_org_insights`, and an optional `action` on a workflow step
-/// (`orgInsight`, the weekly org digest). Additive: a 1.103 client still
-/// pairs, never calls them and never sends an action; a 1.103 daemon refuses
-/// a 1.104 client.
-/// **1.105 runs the person's `!` commands**: `sessions/run_shell_command` and
-/// `sessions/stop_shell_command`. Additive: a 1.104 client still pairs and
-/// never calls them; a 1.104 daemon refuses a 1.105 client.
-/// **1.106 names agent terminals**: optional `agentTitle` and `agentStartedAt`
-/// on a terminal record and the `terminal-changed` hint. Additive: a 1.105
-/// client still pairs and ignores both; a 1.105 daemon refuses a 1.106 client.
-/// **1.107 lets the person decide what an agent asked to share**:
-/// `artifacts/get_agent_artifact_change` and `artifacts/decide_agent_artifact_change`, the card
-/// behind every widening of an artifact's access an agent asks for.
-/// Additive: a 1.106 client still pairs and never calls them; a 1.106 daemon
-/// refuses a 1.107 client.
-/// **1.108 lets the person stop a background process**:
-/// `sessions/stop_background_task`. Additive: a 1.107 client still pairs and
-/// never calls it; a 1.107 daemon refuses a 1.108 client.
-/// **1.109 keeps the project layout in core**: `workspaces/get_project_layout`,
-/// `workspaces/create_project_group`, `workspaces/update_project_group`,
-/// `workspaces/delete_project_group`, `workspaces/arrange_projects`,
-/// `workspaces/set_project_collapsed` and the
-/// `workspaces/project_layout_changed` hint. Additive: a 1.108 client still
-/// pairs and never calls them; a 1.108 daemon refuses a 1.109 client.
-/// **1.110 adds `toolCallsInChat` to app preferences**: how much of the agent's
-/// tool work a chat draws. Additive: a 1.109 client still pairs and ignores it;
-/// a 1.109 daemon refuses a 1.110 client, which would save a field it does not
-/// know.
-/// **1.111 adds `history` to the GitHub connect result**: whether the
-/// repository's files arrived in a folder that had no commits. Additive: an
-/// older client ignores it.
-/// **1.112 adds the personal benchmark**: the `bench` methods and the
-/// `bench/progress` hint. Additive: a 1.111 client still pairs and never calls
-/// them; a 1.111 daemon refuses a 1.112 client.
-/// **1.113 lets the Bridge phone app in on the local network**:
-/// `phone/phone_link_status`, `save_phone_link_settings`,
-/// `create_phone_offer`, `cancel_phone_offer`, `rename_phone_device`,
-/// `revoke_phone_device` and `reset_phone_link`. A phone itself handshakes with no token: its signed-in
-/// device stands in for it, on the phone listener only. Additive: a 1.112
-/// client pairs and never calls them; a 1.112 daemon refuses a 1.113 client.
-/// **1.114 makes synced pages live and commentable** (artifacts A7, A8):
-/// `notes/set_active_page`, `notes/list_page_comments`,
-/// `notes/add_page_comment`, `notes/resolve_page_comment`,
-/// `notes/dispatch_comment_to_agent`, `notes/decide_comment_dispatch`, and the
-/// `notes/presence_changed` and `notes/comments_changed` events. Additive: a
-/// 1.113 client still pairs and never calls them; a 1.113 daemon refuses a
-/// 1.114 client.
-/// **1.115 cleans up and sorts memory**: `memory/get_cleanup_suggestions`,
-/// `memory/clean_up`, `memory/get_topics`, and `sorted` and `topics` on a
-/// dream's tally. Additive: a 1.114 client still pairs and never calls them; a
-/// 1.114 daemon refuses a 1.115 client.
-/// **1.116 lets a person propose a team playbook (#1440)**:
-/// `sync/propose_playbook`, `sync/list_my_playbooks`,
-/// `sync/list_playbook_drafts` and `sync/resolve_playbook_draft`. Additive: a
-/// 1.115 client still pairs and never calls them; a 1.115 daemon refuses a
-/// 1.116 client.
-/// **1.117 lets an admin draft a team playbook with an agent (#1440)**:
-/// `usage/draft_org_playbook`. Additive: a 1.116 client still pairs and never
-/// calls it; a 1.116 daemon refuses a 1.117 client.
-/// **1.118 runs HTML blocks with state** (artifacts A9):
-/// `artifacts/get_artifact_storage`, `set_artifact_storage`,
-/// `delete_artifact_storage` and `list_artifact_storage`, the
-/// `storage_conflict` error detail, and the `storage_keys`, `storage_bytes`
-/// and `personal_bytes` quotas. Additive: a 1.117 client still pairs and never
-/// calls them; a 1.117 daemon refuses a 1.118 client.
-/// **1.119 adds Android devices**: `devices/list_devices`,
-/// `devices/open_device`, `devices/shut_down_device` and the
-/// `allowDeviceTools` app preference. Additive: a 1.118 client still pairs and
-/// never calls them; a 1.118 daemon refuses a 1.119 client.
-/// **1.120 runs personal-app blocks in pages** (artifacts A9):
-/// `apps/open_page_app_block`, `artifacts/get_artifact_app_connection`,
-/// `artifacts/approve_artifact_app_connection`,
-/// `artifacts/call_artifact_app_tool`, and `ArtifactReading.apps`. Additive:
-/// a 1.119 client still pairs, never calls them and ignores the field; a
-/// 1.119 daemon refuses a 1.120 client.
-/// **1.122 adds source control for the Files and Changes panes**:
-/// `workspaces/workspace_source_control` and `workspaces/workspace_file_diff`.
-/// Additive: a 1.121 client still pairs and never calls them; a 1.121 daemon
-/// refuses a 1.122 client.
-/// **1.123 adds a public link's preview image** (artifacts A10):
-/// `artifacts/put_artifact_og_image`. Additive: a 1.122 client still pairs and
-/// never calls it; a 1.122 daemon refuses a 1.123 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: OG_IMAGE_MINOR,
 };
 
-/// The minor that added a public link's preview image.
 pub const OG_IMAGE_MINOR: u32 = 123;
 
-/// The minor that added the branch-aware source control reads.
 pub const SOURCE_CONTROL_MINOR: u32 = 122;
 
-/// The minor that added exporting a Notes page as files.
 pub const EXPORT_PAGE_MINOR: u32 = 121;
 
-/// The minor that added personal-app blocks in pages.
 pub const APP_BLOCKS_MINOR: u32 = 120;
 
-/// The minor that added interactive blocks' storage.
 pub const BLOCK_STORAGE_MINOR: u32 = 118;
 
-/// The first minor with the device methods.
 pub const DEVICES_MINOR: u32 = 119;
 
-/// The minor that added memory clean-up suggestions and topics.
 pub const MEMORY_TOPICS_MINOR: u32 = 115;
 
-/// The first minor with live pages and comments.
 pub const LIVE_PAGES_MINOR: u32 = 114;
 
-/// The first minor with the phone listener.
 pub const PHONE_LINK_MINOR: u32 = 113;
 
-/// The first minor with the benchmark methods.
 pub const BENCH_MINOR: u32 = 112;
 
-/// The first minor where connecting a repository reports on its files.
 pub const CONNECT_HISTORY_MINOR: u32 = 111;
 
-/// The first minor with the tool calls display preference.
 pub const TOOL_CALLS_IN_CHAT_MINOR: u32 = 110;
 
-/// The minor that adds proposing team playbooks. See [`PROTOCOL_VERSION`].
 pub const PLAYBOOK_PROPOSALS_MINOR: u32 = 116;
 
-/// The minor that adds drafting team playbooks with an agent. See [`PROTOCOL_VERSION`].
 pub const PLAYBOOK_DRAFTS_MINOR: u32 = 117;
 
-/// The first minor where the person stops a background process.
 pub const BACKGROUND_STOP_MINOR: u32 = 108;
 
-/// The first minor where the person decides an agent's share in a card.
 pub const AGENT_SHARING_MINOR: u32 = 107;
 
-/// The first minor with the org insight methods.
 pub const ORG_INSIGHTS_MINOR: u32 = 104;
 
-/// The first minor where Notes edits pages shared with this person.
 pub const SHARED_EDITING_MINOR: u32 = 103;
 
-/// The first minor with the composer's `!` shell commands.
 pub const SHELL_COMMAND_MINOR: u32 = 105;
 
-/// The first minor where a terminal says which agent runs in it and what the
-/// conversation is called.
 pub const AGENT_TERMINAL_MINOR: u32 = 106;
 
-/// The first minor with project groups and the project layout methods.
 pub const PROJECT_LAYOUT_MINOR: u32 = 109;
 
-/// The first minor where Notes reads shared pages it does not hold.
 pub const ARTIFACT_READING_MINOR: u32 = 102;
 
-/// The first minor with the chat layout methods.
 pub const CHAT_LAYOUT_MINOR: u32 = 101;
 
-/// The first minor where an owner answers artifact access requests.
 pub const ARTIFACT_SHARING_MINOR: u32 = 100;
 
-/// The first minor with `state/get_app_state_delta`.
 pub const APP_STATE_DELTA_MINOR: u32 = 99;
 
-/// The first minor carrying account sign-in identity and per-turn ledger account ids.
 pub const ACCOUNT_SIGN_IN_IDENTITY_MINOR: u32 = 98;
 
-/// The first minor with the `artifacts/*` methods.
 pub const ARTIFACTS_MINOR: u32 = 97;
 
-/// The first minor where a merge may bypass branch rules with admin rights.
 pub const GITHUB_ADMIN_MERGE_MINOR: u32 = 96;
 
-/// The first minor with the chat prewarm methods.
 pub const PREWARM_CHAT_MINOR: u32 = 95;
 
-/// The first minor where closed terminals keep a reachable history.
 pub const TERMINAL_HISTORY_MINOR: u32 = 94;
 
-/// The first minor where the app reads what this Mac sends of agent work.
 pub const TEAM_TELEMETRY_STATUS_MINOR: u32 = 93;
 
-/// The first minor where a managed person learns their telemetry level.
 pub const TELEMETRY_POLICY_MINOR: u32 = 92;
 
-/// The first minor where a team shares workflows.
 pub const TEAM_SHARED_WORKFLOWS_MINOR: u32 = 91;
 
-/// The first minor with per-person workflow approvals and grants.
 pub const WORKFLOW_PEOPLE_MINOR: u32 = 90;
 
-/// The first minor with structured Auto goal specs and sandbox capabilities.
 pub const AUTO_SANDBOX_RUNNER_MINOR: u32 = 89;
 
-/// The first minor with Auto mode plan-approval gate methods.
 pub const AUTO_PLAN_GATE_MINOR: u32 = 88;
 
-/// The first minor with the `everywhere/*` methods.
 pub const EVERYWHERE_MINOR: u32 = 87;
 
-/// The first minor with `factory/sandbox_preflight`.
 pub const FACTORY_SANDBOX_MINOR: u32 = 86;
 
-/// The first minor with the `factory/*` methods.
 pub const FACTORY_MINOR: u32 = 85;
 
-/// The first minor with `workflows/draft_workflow_from_import`.
 pub const WORKFLOW_IMPORT_MINOR: u32 = 84;
 
-/// The first minor with the lean chat create and start methods.
 pub const CHAT_SESSION_RESPONSE_MINOR: u32 = 74;
 
-/// First minor supporting manual re-verification of superseded proofs.
 pub const REVERIFY_SUPERSEDED_MINOR: u32 = 80;
 
-/// The first minor with the chat commit and push methods. Not a
-/// minimum-client boundary: the methods are additive, so older clients pair.
 pub const SESSION_PUSH_MINOR: u32 = 69;
 
-/// The first minor with the open-pull-request methods. Not a minimum-client
-/// boundary: the methods are additive, so older clients pair.
 pub const OPEN_PULL_REQUEST_MINOR: u32 = 72;
 
-/// The first minor with the session checkout divergence read.
 pub const SESSION_CHECKOUT_DIVERGENCE_MINOR: u32 = 79;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -730,7 +111,6 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
-    /// Whether a server at `self` can serve a client that expects `client`.
     pub fn accepts(self, client: ProtocolVersion) -> bool {
         const AUTOMATIC_MEMORY_MINOR: u32 = 17;
         const INDEPENDENT_VOICE_MINOR: u32 = 21;
@@ -764,8 +144,6 @@ impl ProtocolVersion {
             && !(self.major == 1
                 && self.minor >= MORE_TRIGGERS_MINOR
                 && client.minor < MORE_TRIGGERS_MINOR)
-            // A workflow step's own servers and files, and a run's steps: an
-            // older client would drop them and save every step as the first.
             && !(self.major == 1
                 && self.minor >= MULTI_STEP_MINOR
                 && client.minor < MULTI_STEP_MINOR)
@@ -791,10 +169,6 @@ pub struct ServerInfo {
 pub struct HandshakeRequest {
     pub protocol_version: ProtocolVersion,
     pub client: ClientInfo,
-    /// The per-install authentication token, required by hosts that serve
-    /// remote-capable transports (the `bridged` daemon). Clients read it from
-    /// the token file in the data directory; it never appears in any response.
-    /// Version negotiation itself ignores it — enforcement is the host's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth_token: Option<String>,
 }
@@ -804,21 +178,11 @@ pub struct HandshakeRequest {
 pub struct HandshakeResponse {
     pub protocol_version: ProtocolVersion,
     pub server: ServerInfo,
-    /// The method domains this server serves (sorted, deduplicated).
     pub capabilities: Vec<String>,
-    /// A content-addressed identity of the server's own executable, so a
-    /// launcher holding a newer binary can tell it is talking to a stale
-    /// daemon. `ServerInfo.version` cannot: it is the workspace version, a
-    /// constant on every dev build. Optional — a host that has none (tests,
-    /// the embedded host, older daemons) omits it, and a launcher treats the
-    /// absence as stale when it has a binary of its own to offer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_id: Option<String>,
 }
 
-/// Negotiate a connection. Rejection uses the stable
-/// [`ErrorCode::IncompatibleProtocol`] code and carries both versions in
-/// `data` so clients can render a precise upgrade prompt.
 pub fn negotiate(request: &HandshakeRequest) -> Result<HandshakeResponse, RpcError> {
     if !PROTOCOL_VERSION.accepts(request.protocol_version) {
         return Err(RpcError::with_data(
@@ -841,16 +205,12 @@ pub fn negotiate(request: &HandshakeRequest) -> Result<HandshakeResponse, RpcErr
         protocol_version: PROTOCOL_VERSION,
         server: ServerInfo {
             name: "bridge".into(),
-            // Inherited from [workspace.package], so this is always the
-            // application version.
             version: env!("CARGO_PKG_VERSION").into(),
         },
         capabilities: MethodName::domains()
             .iter()
             .map(|domain| (*domain).into())
             .collect(),
-        // The host fills this in: negotiation is about the protocol, and only
-        // the serving process knows which binary it is.
         build_id: None,
     })
 }
@@ -946,10 +306,6 @@ mod tests {
 
     #[test]
     fn attribution_client_rejects_daemon_without_attribution_settings() {
-        // A 1.18 client must not pair with a 1.17 daemon: both attribution
-        // calls would fail with `method_not_found` only when the toggle is
-        // used. A 1.17 client still pairs with a 1.18 daemon, which serves it
-        // without attribution methods.
         let before_attribution = ProtocolVersion { major: 1, minor: 17 };
         assert!(!before_attribution.accepts(PROTOCOL_VERSION));
         assert!(
@@ -986,9 +342,6 @@ mod tests {
 
     #[test]
     fn unread_summary_client_rejects_a_daemon_without_the_method() {
-        // A 1.26 client reads `attention/unread_summary` for its dots and
-        // badge, which a 1.25 daemon answers with `method_not_found`. The
-        // method is additive, so a 1.25 client still pairs with a newer daemon.
         let before_unread = ProtocolVersion { major: 1, minor: 25 };
         let unread = ProtocolVersion { major: 1, minor: 26 };
         assert!(!before_unread.accepts(unread));
@@ -1059,7 +412,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: 45 };
         let tools = ProtocolVersion { major: 1, minor: 46 };
         assert!(tools.accepts(before), "a 1.45 client still pairs with a 1.46 daemon");
-        // ...and with every daemon up to 1.52; 1.53 refuses it (event workflows).
         assert!(ProtocolVersion { major: 1, minor: 52 }.accepts(before));
         assert!(!before.accepts(tools), "a 1.46 client needs the tool methods");
     }
@@ -1574,7 +926,6 @@ mod tests {
     #[test]
     fn a_trails_daemon_still_serves_a_client_without_trails() {
         let without_trails = ProtocolVersion { major: 1, minor: 32 };
-        // The last daemon that served it; 1.53 refuses it (event workflows).
         let last = ProtocolVersion { major: 1, minor: 52 };
         assert!(last.accepts(without_trails), "a 1.32 client pairs and never shows trails");
         assert!(!without_trails.accepts(PROTOCOL_VERSION), "a trails client needs a daemon that serves trails");
@@ -1636,11 +987,6 @@ mod tests {
 
     #[test]
     fn protocol_0_clients_are_refused_rather_than_served_values_they_cannot_decode() {
-        // The regression this major bump exists for: a 0.8 client's generated
-        // `HarnessId` is a closed enum over the four built-ins. A session can
-        // now report `acp:<agent>`, reachable through `sessions/create_chat`
-        // with no installer, so such a client must be turned away at the
-        // handshake rather than failing later inside `state/get_state`.
         for stale in [request(0, 9), request(0, 8), request(0, 0)] {
             let error = negotiate(&stale).unwrap_err();
             assert_eq!(error.code, ErrorCode::IncompatibleProtocol.code());
@@ -1691,8 +1037,6 @@ mod tests {
             serde_json::from_str::<HandshakeRequest>(&encoded).unwrap(),
             authenticated
         );
-        // Negotiation ignores the token entirely — hosts enforce it — and no
-        // response field can ever echo it.
         let response = negotiate(&authenticated).unwrap();
         assert!(!serde_json::to_string(&response)
             .unwrap()

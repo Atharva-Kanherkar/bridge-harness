@@ -1,8 +1,3 @@
-/**
- * A1: notes sync transport. Push and pull through `PageRoom`, the
- * `cloud_pages` owner registry, the `OwnerCatalog` feed, compaction into R2,
- * and organization policy. Checks from `testing/feat-artifacts.md` (A1).
- */
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import * as Y from "yjs";
@@ -39,7 +34,6 @@ async function roomRows(pageId: string): Promise<number> {
   );
 }
 
-/** Run the room's alarm until it stops re-arming, up to `max` times. */
 async function drainAlarms(pageId: string, max = 200): Promise<number> {
   let runs = 0;
   while (runs < max && (await runDurableObjectAlarm(roomFor(pageId)))) runs += 1;
@@ -168,7 +162,6 @@ describe("ownership", () => {
     expect(claimAlice.status).toBe(404);
     expect(await roomRows(pageId)).toBe(1);
     expect((await pullPage(mallory, pageId, 0)).status).toBe(404);
-    // A page nobody registered looks exactly the same.
     expect((await pullPage(mallory, newPageId(), 0)).status).toBe(404);
   });
 
@@ -192,7 +185,6 @@ describe("ownership", () => {
     expect(pulled.status).toBe(200);
     const edited = await pushPage(writer, pageId, org.teamA, [await wireUpdate(new Page().type("member edit"))]);
     expect(edited.status).toBe(200);
-    // Team B's members are not in team A.
     const orgPage = newPageId();
     expect((await pushPage(org.member, orgPage, org.ownerId, [await wireUpdate(new Page().type("x"))])).status).toBe(404);
   });
@@ -220,7 +212,6 @@ describe("owner catalog", () => {
     const after = (await changes(alice, alice.ownerId, 0)).body.feed_seq;
     await pushPage(alice, pageId, alice.ownerId, [await wireUpdate(page.type("b"))]);
     await pushPage(alice, pageId, alice.ownerId, [await wireUpdate(page.type("c"))]);
-    // Inside the window: the feed still shows head 1.
     expect((await changes(alice, alice.ownerId, after)).body.changes).toEqual([]);
     expect(await drainAlarms(pageId)).toBeGreaterThan(0);
     const moved = await changes(alice, alice.ownerId, after);
@@ -263,10 +254,8 @@ describe("compaction", () => {
     const snapshot = state.active[0];
     if (!snapshot) throw new Error("no snapshot");
     expect(snapshot.r2_key).toBe(`pages/${pageId}/state/${snapshot.sha256}.yjs`);
-    // Superseded snapshots wait in the cleanup queue for their grace hour.
     expect(await count("r2_gc_queue", "kind = 'snapshot' AND r2_key LIKE ?", `pages/${pageId}/%`)).toBe(state.superseded);
 
-    // A reader from zero gets the snapshot, then the tail, and lands on the same text.
     const pulled = await pullPage(alice, pageId, 0);
     expect(pulled.body.compacted).toBe(true);
     const meta = pulled.body.snapshot;
@@ -292,7 +281,6 @@ describe("compaction", () => {
     const pageId = newPageId();
     await pushPage(alice, pageId, alice.ownerId, [await wireUpdate(new Page().type("seed"))]);
     await runInDurableObject(roomFor(pageId), (_room, state) => {
-      // A row no update could produce, past the push checks, and enough rows to compact.
       const garbage = new Uint8Array([1, 2, 3, 4, 5, 6, 7]);
       for (let i = 0; i < ROOM_LIMITS.compactRows + 1; i += 1) {
         state.storage.sql.exec(

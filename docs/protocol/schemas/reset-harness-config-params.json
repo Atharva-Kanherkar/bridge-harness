@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "properties": {
     "id": {
-      "description": "The harness id to restore to its built-in defaults.",
       "type": "string"
     }
   },

@@ -1,5 +1,3 @@
-// Shared test setup: a Mac, a network to it, and a phone paired with it.
-
 import { expect, vi } from 'vitest'
 import { ConnectionLog } from '../diagnostics/connection-log'
 import { targetFor, type HostCredential } from '../host-credentials/credential'
@@ -41,7 +39,6 @@ export function supervise(
   return { connection, log }
 }
 
-/** Advance fake time in small steps until the connection reaches `status`. */
 export async function reach(
   connection: HostConnection,
   status: ConnectionState['status'],
@@ -56,7 +53,6 @@ export async function reach(
   }
 }
 
-/** The Mac closes every socket, and the phone hears it. */
 export async function dropAll(mac: MockMac): Promise<void> {
   mac.closeAll()
   await vi.advanceTimersByTimeAsync(0)

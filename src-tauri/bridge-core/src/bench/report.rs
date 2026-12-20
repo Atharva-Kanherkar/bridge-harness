@@ -1,10 +1,6 @@
-//! A run in numbers, and when two runs may be compared.
-
 use bridge_protocol::messages::{BenchModel, BenchReport, BenchResult, BenchTier, BenchTierCount, BenchVerdict};
 use sha2::{Digest, Sha256};
 
-/// Infra errors are counted and left out of the success rate: they say
-/// nothing about the model.
 pub fn summarize(results: &[BenchResult]) -> BenchReport {
     let count = |verdict: Option<BenchVerdict>| results.iter().filter(|result| result.verdict == verdict).count() as u32;
     let resolved = count(Some(BenchVerdict::Resolved));
@@ -42,15 +38,12 @@ pub fn summarize(results: &[BenchResult]) -> BenchReport {
 fn digest(parts: impl IntoIterator<Item = String>) -> String {
     let mut hasher = Sha256::new();
     for part in parts {
-        // Length first, so no two lists of parts spell the same bytes.
         hasher.update((part.len() as u64).to_le_bytes());
         hasher.update(part.as_bytes());
     }
     format!("{:x}", hasher.finalize())[..32].to_owned()
 }
 
-/// Names the tasks, the commits they start from and the grader. The order the
-/// tasks were asked in does not matter.
 pub fn task_set_key(tasks: &[(String, String)], grader_version: u32) -> String {
     let mut tasks: Vec<String> = tasks.iter().map(|(id, start)| format!("{id}@{start}")).collect();
     tasks.sort_unstable();
@@ -58,7 +51,6 @@ pub fn task_set_key(tasks: &[(String, String)], grader_version: u32) -> String {
     digest(std::iter::once(format!("grader {grader_version}")).chain(tasks))
 }
 
-/// Adds who judged and which tiers ran.
 pub fn comparison_key(task_set_key: &str, judge: Option<&BenchModel>, tiers: &[BenchTier]) -> String {
     let mut tiers: Vec<String> = tiers.iter().map(|tier| tier.as_str().to_owned()).collect();
     tiers.sort_unstable();

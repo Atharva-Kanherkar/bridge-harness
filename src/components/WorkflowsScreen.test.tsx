@@ -33,7 +33,6 @@ const button = (label: string) => [...document.querySelectorAll<HTMLButtonElemen
 
 describe("WorkflowsScreen", () => {
   it("replaces Scheduled tasks as an app", () => {
-    // Workflows lives in the launcher now, as an app, not a sidebar row.
     const registry = readFileSync(resolve(process.cwd(), "src/apps/registry.ts"), "utf8");
     const sidebar = readFileSync(resolve(process.cwd(), "src/components/BridgeSidebar.tsx"), "utf8");
     expect(registry).toContain('name: "Workflows"');
@@ -128,7 +127,6 @@ describe("importing", () => {
     const input = document.querySelector<HTMLInputElement>('input[type="file"][aria-label="Choose an n8n or Zapier export"]')!;
     expect(input.accept).toBe(".json,application/json");
     const file = new File([content], name, { type: "application/json" });
-    // jsdom has no Blob.text(); the desktop webview does.
     Object.defineProperty(file, "text", { value: async () => content });
     Object.defineProperty(input, "files", { configurable: true, value: [file] });
     await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
@@ -196,7 +194,6 @@ describe("importing", () => {
     await choose("x".repeat(2 * 1024 * 1024));
     expect(importer).toHaveBeenCalledTimes(1);
     expect(container.textContent).not.toContain("larger than 2 MiB");
-    // "é" takes two bytes in UTF-8.
     await expect(bridgeApi.draftWorkflowFromImport("é".repeat(1024 * 1024 + 1))).rejects.toThrow("larger than 2 MiB");
   });
 
@@ -246,7 +243,6 @@ describe("importing", () => {
     expect(document.querySelector('[aria-label="Imported workflows"]')).toBeNull();
     expect(button("Import")!.getAttribute("aria-busy")).toBeNull();
 
-    // A late list is dropped too, and so is a late refusal.
     await choose("{}");
     await act(async () => button("New workflow")!.click());
     await settle();
@@ -256,7 +252,6 @@ describe("importing", () => {
     await settle();
     expect(document.querySelector('[aria-label="Imported workflows"]')).toBeNull();
 
-    // A newer import wins over an older one that answers later.
     await choose("{}");
     const first = answer;
     await choose("{}");
@@ -328,7 +323,6 @@ describe("harnessRefusal", () => {
   });
 
   it("disables a worktree job on a harness core refuses, with the gate's reason rather than a guess", () => {
-    // Core refuses a Codex worktree workflow on save, so it is not offered.
     expect(harnessRefusal(options, "codex", { files: "worktree", grants: [] })).toBe("no per-tool authority");
     const unexplained = { ...options, harnesses: [{ ...options.harnesses[1], connectorsReason: null }] };
     expect(harnessRefusal(unexplained, "codex", { files: "worktree", grants: [] })).toBe("cannot run worktree jobs");
@@ -409,14 +403,12 @@ describe("WorkflowRunView", () => {
   });
 
   it("shows the pending card of a long run whose approval comes after the first page of events", async () => {
-    // A long run: hundreds of calls, then the write it is waiting on.
     const slack = "mcp__claude_ai_Slack__slack_send_message";
     const history = Array.from({ length: 1499 }, (_, index) => ({
       sequence: index + 1, kind: asWireKind(index % 2 ? "tool.completed" : "tool.started"), itemId: `t${Math.floor(index / 2)}`,
       data: { name: "mcp__claude_ai_Linear__list_issues" }, status: "completed", role: null, text: null, title: "mcp__claude_ai_Linear__list_issues", providerMeta: {},
     })) as unknown as AgentEvent[];
     history.push({ sequence: 1500, kind: asWireKind("permission.requested"), itemId: "write", data: { tool_name: slack }, status: "pending", role: null, text: null, title: slack, providerMeta: {} } as unknown as AgentEvent);
-    // The server's paging: events after the cursor, at most `limit` of them.
     const replay = vi.spyOn(bridgeApi, "replaySessionEvents").mockImplementation(async (_session, after = 0, limit = 500) =>
       history.filter(event => event.sequence > after).slice(0, limit));
     const resolve = vi.spyOn(bridgeApi, "resolveApproval").mockResolvedValue({} as never);
@@ -442,7 +434,6 @@ describe("WorkflowRunView", () => {
   });
 
   it("shows each tool call once, with what was decided and whether it ran", () => {
-    // The shapes a real dry run records: a call's events share its tool_use id.
     const event = (sequence: number, kind: string, fields: Record<string, unknown>) =>
       ({ sequence, kind: asWireKind(kind), itemId: null, data: {}, status: null, role: null, text: null, title: null, providerMeta: {}, ...fields }) as unknown as AgentEvent;
     const slack = "mcp__claude_ai_Slack__slack_send_message";
@@ -522,7 +513,6 @@ describe("Workflows library", () => {
     expect(archive[3]).toBe("Next runPaused");
     expect(tableRows()[0].querySelector(".lucide-inbox")).not.toBeNull();
     expect(tableRows()[2].querySelector(".lucide-archive")).not.toBeNull();
-    // A paused workflow cannot be run from its row.
     expect(container.querySelector<HTMLButtonElement>('[aria-label="Run Archive stale drafts now"]')!.disabled).toBe(true);
   });
 
@@ -553,10 +543,8 @@ describe("Workflows library", () => {
     expect(names()).toEqual(["Release notes"]);
     expect(filterButton().textContent).toBe("Failed");
     expect(filterButton().getAttribute("aria-haspopup")).toBe("menu");
-    // Counts are the library's, not the filter's.
     expect(tab("All").textContent).toBe("All3");
     expect(tab("Inbox").getAttribute("aria-label")).toBe("Inbox, 2 need you");
-    // Collapsing on blur can move Filter out from under a pointer before click.
     expect(search.isConnected).toBe(true);
     await act(async () => typeInto(container.querySelector<HTMLInputElement>('input[aria-label="Search workflows"]')!, "inbox"));
     expect(tableRows()).toHaveLength(0);
@@ -598,7 +586,6 @@ describe("Workflows library", () => {
     const [header] = table.querySelectorAll('[role="row"]');
     expect(header.className).toContain("hidden @min-[540px]/main:grid");
     expect([...header.children].find(cell => cell.textContent === "Trigger")!.className).toContain("hidden @min-[760px]/main:block");
-    // Below 760 px the trigger rides on the name's second line instead.
     expect(tableRows()[1].querySelector('[role="cell"]')!.textContent).toContain("Fridays at 16:00");
   });
 });

@@ -1,16 +1,3 @@
-// The frontend's type vocabulary. Protocol shapes come from the GENERATED
-// contract (`src/protocol/generated/protocol.ts`) — never restate one here;
-// regenerate with:
-//   cargo run --manifest-path src-tauri/Cargo.toml -p bridge-protocol --bin generate-protocol-artifacts
-//
-// What legitimately lives in this file:
-// 1. Renames of generated types to the names the app grew up with.
-// 2. Documented *refinements* derived from generated types (never restated).
-// 3. Result shapes the contract still defers (`resultDeferred` in
-//    methods.json) and notification payloads without a schema yet. These are
-//    the only hand-written shapes left; each will move to the generated file
-//    when its slice of the contract lands.
-
 import type {
   CloneBrowserKind,
   QueuedWorkerRequest as WireQueuedWorkerRequest,
@@ -33,10 +20,6 @@ import type {
   AutomationProvider,
   } from "./protocol/generated/protocol";
 import type { WireKind } from "./transcript/wire";
-
-// ---------------------------------------------------------------------------
-// Contracted shapes, re-exported under their app names.
-// ---------------------------------------------------------------------------
 
 export type { WireKind } from "./transcript/wire";
 
@@ -292,9 +275,6 @@ export type {
   ProviderFailureSource,
 } from "./protocol/generated/protocol";
 
-// Artifacts: notes pages shared with people, teams, an organization or the web
-// (docs/artifacts.md). Publishing, versions, sharing, the Shared list, links,
-// reading and duplicating work.
 export type {
   Artifact,
   ArtifactAccessDecision,
@@ -341,36 +321,17 @@ export type {
   HealthResult as Health,
 } from "./protocol/generated/protocol";
 
-// ---------------------------------------------------------------------------
-// Refinements derived from contracted shapes.
-// ---------------------------------------------------------------------------
-
-/** A durable/live agent event. The contract types `data`/`providerMeta` as
- * arbitrary structured JSON; every producer emits objects, and the
- * conversation UI reads them as objects, so the frontend narrows here.
- *
- * `kind` is branded rather than a bare string: the wire vocabulary belongs to
- * the transcript codec, and branding it turns "one more per-harness branch in a
- * component" into a compile error. See `src/transcript/wire.ts`. */
 export type AgentEvent = Omit<ReplaySessionEvent, "data" | "providerMeta" | "kind"> & {
   kind: WireKind;
   data: Record<string, unknown>;
   providerMeta: Record<string, unknown>;
-  /**
-   * The durable `sequence` this transient (sequence-0) event trailed the
-   * first time it was buffered. `appendAgentEventBatch` preserves it through
-   * coalesced deltas, whose eviction order can differ from causal order.
-   */
   causalAnchor?: number;
 };
 
-/** Structured-JSON fields the contract leaves open (`unknown`) but every
- * core serializer emits in one shape; the frontend narrows to that shape. */
 export type SessionEntry = Omit<WireSessionEntry, "payload"> & { payload: Record<string, unknown> };
 export type QueuedWorkerRequest = Omit<WireQueuedWorkerRequest, "request"> & { request: Record<string, unknown> };
 export type WorkerLease = Omit<WireWorkerLease, "ownedPaths"> & { ownedPaths: string[] };
 export type WorkerRuntimeRecord = Omit<WireWorkerRuntimeRecord, "lastResult"> & { lastResult: Record<string, unknown> | null };
-/** A page of a chat older than an entry the client holds. */
 export type EarlierEntries = Omit<WireGetEarlierEntriesResult, "entries"> & { entries: SessionEntry[] };
 export type SessionForestSnapshot = Omit<WireSessionForestSnapshot, "entries" | "activeProcessEntries" | "leaves" | "workerLeases" | "workerRuntimes" | "workerQueue"> & {
   entries: SessionEntry[];
@@ -379,47 +340,27 @@ export type SessionForestSnapshot = Omit<WireSessionForestSnapshot, "entries" | 
   workerLeases: WorkerLease[]; workerRuntimes: WorkerRuntimeRecord[]; workerQueue: QueuedWorkerRequest[];
 };
 
-/** UI narrowing of `AgentDefinition.role` (a contract string). */
 export type AgentRole = "orchestrator" | "research" | "implementation" | "verification" | "planning" | "documentation";
 
-/** UI narrowing of `QueuedWorkerRequest.queueStatus` (a contract string). */
 export type WorkerQueueStatus = "queued" | "blocked_on_human" | "dispatching" | "dispatched" | "expired" | "cancelled" | "rejected" | "dead_letter";
 
-/** Every trigger a learning run can report, local and external. */
 export type LearningTriggerKind = LocalLearningTriggerKind | ExternalLearningTriggerKind;
-
-// ---------------------------------------------------------------------------
-// Notification payloads without a contracted schema yet.
-// ---------------------------------------------------------------------------
 
 export interface TerminalChunk { sessionId: string; terminalId: string; data: string }
 export interface TerminalExit { sessionId: string; terminalId: string }
 
-/** `memory-changed` refetch hint: names the scope, never carries a record. */
 export interface MemoryChangedPayload { scopeKey: string }
 
-/** A database filter: the generated contract carries it as JSON. Refined here
- *  to the grammar the core's planner accepts (`notes/query.rs`). */
 export type DatabaseFilter =
   | { and: DatabaseFilter[] }
   | { or: DatabaseFilter[] }
   | { property: string; op: string; value?: unknown };
 
-/** `notes/page_changed`: a page committed a change. A refetch hint; `actor`
- *  is `person`, `agent:<harness>:<session>`, `file-import` or `model:*`. */
 export interface NotePageChangedPayload { pageId: string; actor: string; seq: number }
-/** `notes/pass_progress`: a Structure or Turn into tasks reply so far. */
 export interface NotePassProgressPayload { jobId: string; pageId: string; kind: string; text: string }
 
-/** `session-startup` cold-start phase, observed at a real adapter launch
- *  boundary. Transient and best-effort: never replayed, never a timer. */
 export type SessionStartupPhase = "spawning" | "handshake" | "session_open";
 export interface SessionStartupPayload { sessionId: string; phase: SessionStartupPhase }
-
-// ---------------------------------------------------------------------------
-// Deferred result shapes (`resultDeferred` methods). Hand-written until their
-// contract slice lands; keep field-for-field with the core serializers.
-// ---------------------------------------------------------------------------
 
 export type CanonicalWorkerRole = "research" | "implementation" | "verification" | "planning" | "documentation";
 export interface ModelProfile extends ModelProfileDraft {
@@ -568,20 +509,8 @@ export interface BrowserBridgeSnapshot {
   remoteProvider: RemoteBrowserConfig | null;
 }
 
-// ---------------------------------------------------------------------------
-// Browser clones (dock surface, UI slice). No wire method exposes clones yet,
-// so these are UI-local shapes, not restated protocol types. When the protocol
-// slice lands they move to the generated contract and this block shrinks to
-// renames. Approvals reuse `BrowserApproval`: a clone asks for the same
-// sensitive-effect grants an attached tab does.
-// ---------------------------------------------------------------------------
-
-/** How a clone gets signed in: seed it from the real browser's cookies for an
- *  approved domain, or leave it blank and let the user sign in inside it. */
 export type CloneSignInPath = "import" | "sign_in_inside";
 
-/** `none` is "no clone yet"; `destroyed` is "one just ended" (destroy or TTL),
- *  kept distinct so the surface can say the profile is gone. */
 export type BrowserCloneStatus = "none" | "requested" | "starting" | "acting" | "waiting_for_you" | "taken_over" | "destroyed";
 
 export interface BrowserCloneSnapshot {
@@ -589,22 +518,16 @@ export interface BrowserCloneSnapshot {
   cloneId: string | null;
   domain: string | null;
   signInPath: CloneSignInPath | null;
-  /** The domain the agent asked for, awaiting the person. Set while `requested`. */
   pendingRequest: string | null;
   pendingRequestId?: string | null;
   extensionPath?: string | null;
   additionalDomains?: string[] | null;
-  /** Why the agent stopped (login wall, 2FA). Set only while waiting_for_you. */
   waitingReason: string | null;
-  /** The TTL deadline; the clone destroys itself when it passes. */
   expiresAt: string | null;
-  /** Latest local frame for the person, as a data URL. */
   screenshot: string | null;
   screenshotRedactedRegions: number;
   pendingApproval: BrowserApproval | null;
-  /** The agent also sees screenshots of this clone. */
   agentVision?: boolean;
-  /** Where the agent's pointer last landed (viewport fractions); `at` is when. */
   agentPointer?: { x: number; y: number; action: string; at: number } | null;
 }
 
@@ -612,12 +535,10 @@ export interface CloneSettings {
   defaultBrowser?: CloneBrowserKind;
   defaultSignInPath: CloneSignInPath;
   ttlMinutes: number;
-  /** Screenshots reach the agent. On unless the person turns it off. */
   agentVision?: boolean;
 }
 
 export interface CloneSettingsSnapshot {
-  /** False when the runtime has no clone backend, so nothing would honour a write. */
   connected: boolean;
   settings: CloneSettings;
 }

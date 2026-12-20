@@ -53,8 +53,6 @@ describe("GithubToasts", () => {
   });
 
   it("expires on time while the parent re-renders with a fresh onDismiss", async () => {
-    // App recreates its handlers on every render, and its git poll renders
-    // every few seconds; that must not keep a CI verdict on screen forever.
     vi.useFakeTimers();
     const dismissed: string[] = [];
     const render = () => root?.render(<GithubToasts toasts={[failed]} onOpen={() => undefined} onDismiss={key => dismissed.push(key)} onDismissHint={() => undefined} />);

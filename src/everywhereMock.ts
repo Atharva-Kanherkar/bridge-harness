@@ -1,8 +1,3 @@
-// Bridge Everywhere outside the desktop app (the dev server, component tests):
-// a day of demo activity, settings that stick, connectors from two harnesses,
-// and history that can be deleted. The native layer reports itself granted,
-// so the dashboard can be seen as a person with Everywhere on would see it.
-
 import type { EverywhereNativeStatus } from "./everywhere";
 import type {
   DeleteEverywhereHistoryResult,
@@ -126,8 +121,6 @@ const CONNECTORS: EverywhereConnector[] = [
 
 const NOT_ALLOWED = "Codex cannot be held to read-only tools. Turn on Codex connectors to let Ask use it, at your own risk.";
 
-// As the host does: a connector on a harness held to read-only tools starts
-// on, any other starts off and is usable only once its harness is allowed.
 export function mockEverywhereConnectors(): ListEverywhereConnectorsResult {
   const allowed = settings.unrestrictedHarnesses ?? [];
   const connectors = CONNECTORS.map(connector => {

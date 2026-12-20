@@ -1,10 +1,3 @@
-//! Each source turns rows Bridge already keeps into events, from its own
-//! cursor. A source that has no cursor yet starts at its current end: capture
-//! begins when the organization raises the level, never before.
-//!
-//! Every function reads through the pooled read connection and returns a
-//! [`Batch`]; the caller commits it with the cursor in one transaction.
-
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
@@ -26,25 +19,19 @@ use super::event::{
 use super::filter::{admits, clean_text, Paths};
 use super::outbox::Built;
 
-/// Rows one source reads per pass and commits in one transaction.
 pub(crate) const BATCH_ROWS: i64 = 500;
-/// A plan reading is sent at most this often per window, and only on change.
 pub(crate) const QUOTA_EVERY: Duration = Duration::minutes(15);
 
-/// What every source needs to know about this pass.
 pub(crate) struct Pass<'a> {
     pub telemetry: &'a EffectiveTelemetry,
-    /// Nothing that happened before this is sent.
     pub since: DateTime<Utc>,
     pub now: DateTime<Utc>,
 }
 
-/// One source's events and where its cursor now stands.
 #[derive(Debug)]
 pub(crate) struct Batch {
     pub position: String,
     pub events: Vec<Built>,
-    /// More rows wait past this batch.
     pub more: bool,
 }
 
@@ -54,26 +41,17 @@ impl Batch {
     }
 }
 
-/// What a Bridge session contributes to its events.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SessionFacts {
     pub stored_harness: String,
-    /// `None` for a shell session: it sends nothing.
     pub harness: Option<&'static str>,
     pub account: Option<Account>,
     pub repo: Option<String>,
     pub billing_mode: Option<BillingMode>,
     pub workspace: Option<String>,
-    /// A chat the person opened (a top-level direct or orchestrator
-    /// session), not a briefing, suggestion, subagent or workflow Bridge ran.
-    /// Only these make session, presence, entry and pull request events, and
-    /// only their turns carry a `session_id`. An incognito chat is not one:
-    /// its usage is counted, its conversation is never sent.
     pub person_driven: bool,
 }
 
-/// Bridge sessions read once per pass, with each checkout's `origin` read
-/// once per path.
 pub(crate) struct Sessions {
     by_id: HashMap<String, Option<SessionFacts>>,
     repos: HashMap<String, Option<String>>,
@@ -169,8 +147,6 @@ impl Sessions {
         if on_api_key { BillingMode::ApiKey } else { BillingMode::Unknown }
     }
 
-    /// The facts of a chat the person drove with an agent; `None` for a
-    /// session Bridge ran on its own, a shell, or an unknown id.
     fn person_facts(&mut self, reader: &Connection, session_id: &str) -> Result<Option<SessionFacts>, BridgeError> {
         Ok(self.facts(reader, session_id)?.filter(|facts| facts.person_driven && facts.harness.is_some()))
     }
@@ -181,8 +157,6 @@ impl Sessions {
             .or_insert_with(|| {
                 crate::taste::repository::origin_of(Path::new(path))
                     .map(|(owner, name)| format!("{owner}/{name}").to_lowercase())
-                    // A remote the server would not take as a repository
-                    // counts as none, in scope checks too.
                     .filter(|repo| super::event::is_repo(repo))
             })
             .clone()
@@ -256,8 +230,6 @@ fn resolve_account_with(
 
 fn with_session(event: &mut Event, session_id: &str, facts: &SessionFacts) {
     event.origin = Some(Origin::Bridge);
-    // A turn of a session Bridge ran on its own still counts as spend, but
-    // never as a session of the person's.
     event.session_id = facts.person_driven.then(|| wire_id(session_id));
     event.harness = facts.harness;
     event.account.clone_from(&facts.account);
@@ -268,7 +240,6 @@ fn integer_position(raw: Option<&str>) -> Option<i64> {
     raw.and_then(|raw| raw.parse().ok())
 }
 
-/// A cursor of a time and a row id, as JSON `["<time>", <rowid>]`.
 fn pair_position(raw: Option<&str>) -> Option<(String, i64)> {
     let value: Value = serde_json::from_str(raw?).ok()?;
     Some((value.get(0)?.as_str()?.to_owned(), value.get(1)?.as_i64()?))
@@ -286,20 +257,14 @@ fn usage(kind: Kind, key: &str, at: DateTime<Utc>) -> Built {
     Built { event: Event::new(kind, key, at), sanitized: false }
 }
 
-// Usage (level 1).
-
-/// A workflow turn whose live (`.progress`) rows the ledger cursor passed
-/// while it ran.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct OpenTurn {
     session: String,
     turn: Option<String>,
-    /// When a pass first found the turn over, in epoch seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     over_at: Option<i64>,
 }
 
-/// The ledger cursor: the last row read, and the workflow turns still open.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct LedgerPosition {
     id: i64,
@@ -322,8 +287,6 @@ impl LedgerPosition {
     }
 }
 
-/// How long a workflow turn stays over with no final row before its live
-/// rows are its spend: the final row lands right after the turn ends.
 pub(crate) const PROGRESS_SETTLE: Duration = Duration::minutes(1);
 
 const LEDGER_COLUMNS: &str = "id, session_id, turn_id, harness, account, model, serving_model, uncached_input_tokens, cache_read_tokens,
@@ -361,11 +324,6 @@ fn ledger_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LedgerRow> {
     ))
 }
 
-/// `turn.usage` from Bridge's own ledger: one row per provider-reported turn.
-/// A workflow writes `.progress` rows while its turn runs and replaces them
-/// with a final row; when the final row reports nothing (a crash), the
-/// progress rows stay as the turn's spend. So a progress row is passed while
-/// its turn runs, and sent only once the turn is over and no final row came.
 pub(crate) fn ledger(reader: &Connection, pass: &Pass<'_>, sessions: &mut Sessions, cursor: Option<&str>) -> Result<Batch, BridgeError> {
     let Some(mut position) = LedgerPosition::parse(cursor) else {
         let end: i64 = reader.query_row("SELECT COALESCE(MAX(id), 0) FROM usage_ledger", [], |row| row.get(0))?;
@@ -398,7 +356,6 @@ pub(crate) fn ledger(reader: &Connection, pass: &Pass<'_>, sessions: &mut Sessio
                     "SELECT {LEDGER_COLUMNS} FROM usage_ledger
                      WHERE session_id = ?1 AND turn_id IS ?2 AND source LIKE 'provider.%.progress' AND id <= ?3 ORDER BY id"
                 ))?;
-                // A row past the cursor opens the turn again when it is read.
                 let rows: Vec<LedgerRow> =
                     statement.query_map(params![turn.session, turn.turn, position.id], ledger_row)?.collect::<Result<_, _>>()?;
                 for row in rows {
@@ -412,11 +369,8 @@ pub(crate) fn ledger(reader: &Connection, pass: &Pass<'_>, sessions: &mut Sessio
 }
 
 enum Settled {
-    /// Still running, or over for less than [`PROGRESS_SETTLE`].
     Open,
-    /// A final row stands for the turn, or nothing is left of it.
     Gone,
-    /// Over with no final row: its progress rows are its spend.
     Spend,
 }
 
@@ -454,8 +408,6 @@ fn settle(reader: &Connection, pass: &Pass<'_>, turn: &mut OpenTurn) -> Result<S
     }
 }
 
-/// One ledger row as `turn.usage`, unless it is from before capture or from
-/// a shell.
 fn turn_usage(reader: &Connection, pass: &Pass<'_>, sessions: &mut Sessions, row: LedgerRow) -> Result<Option<Built>, BridgeError> {
     let (id, session_id, turn_id, harness, row_account, model, serving_model, tokens, cost, cost_source, created_at, _) = row;
     let Some(at) = after_since(pass, parse_time(&created_at)) else { return Ok(None) };
@@ -502,8 +454,6 @@ fn tokens_of([uncached_input, cache_read, cache_write, output, reasoning]: [Opti
     }
 }
 
-/// A cost the provider reported is `reported_microusd`; one Bridge priced
-/// from list rates is `estimated_microusd`; an unpriced turn has neither.
 fn cost_of(ledger_cost: Option<i64>, calculated: Option<i64>, source: Option<String>) -> Option<Cost> {
     let ledger_cost = ledger_cost.filter(|cost| *cost >= 0);
     let mut cost = Cost::default();
@@ -522,14 +472,6 @@ fn cost_of(ledger_cost: Option<i64>, calculated: Option<i64>, source: Option<Str
     Some(cost)
 }
 
-/// `turn.usage` from transcripts of agents run outside Bridge. A turn whose
-/// session Bridge ran is left to the ledger, so no turn counts twice.
-///
-/// The importer stores tokens but no price, so each turn is priced here as
-/// the usage screen prices it (#1540): a cost the transcript reported, else
-/// the model's list price from the bundled or refreshed table. A person's own
-/// rate overrides are not applied to what their organization sees. A model
-/// with no rate stays unpriced.
 pub(crate) fn imports(reader: &Connection, pass: &Pass<'_>, cursor: Option<&str>) -> Result<Batch, BridgeError> {
     let Some(after) = integer_position(cursor) else {
         let end: i64 = reader.query_row("SELECT COALESCE(MAX(rowid), 0) FROM agent_usage_observations", [], |row| row.get(0))?;
@@ -585,8 +527,6 @@ pub(crate) fn imports(reader: &Connection, pass: &Pass<'_>, cursor: Option<&str>
     Ok(batch)
 }
 
-/// An imported turn's cost: what the transcript reported, else its list
-/// price; none for a model with no rate.
 fn import_cost(pricing: &crate::usage_pricing::Pricing, model: Option<&str>, tokens: [Option<i64>; 5], reported: Option<i64>) -> Option<Cost> {
     use crate::usage_pricing::CostSource;
     let [uncached, cache_read, cache_write, output, reasoning] = tokens;
@@ -609,7 +549,6 @@ fn import_cost(pricing: &crate::usage_pricing::Pricing, model: Option<&str>, tok
     Some(cost)
 }
 
-/// Which session time a source follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Edge {
     Started,
@@ -631,7 +570,6 @@ impl Edge {
         }
     }
 
-    /// One start per session (a resume is a duplicate); one end per distinct end.
     fn key(self, prefix: &str, session_id: &str, at: &str) -> String {
         match self {
             Self::Started => format!("{prefix}:{session_id}"),
@@ -640,7 +578,6 @@ impl Edge {
     }
 }
 
-/// `session.started` or `session.ended` for sessions run through Bridge.
 pub(crate) fn bridge_sessions(
     reader: &Connection,
     pass: &Pass<'_>,
@@ -684,12 +621,6 @@ pub(crate) fn bridge_sessions(
     Ok(batch)
 }
 
-/// `session.started` or `session.ended` for sessions found in transcripts
-/// outside Bridge, unless Bridge ran them. Read in the order the importer
-/// last wrote them (`updated_at`, its own clock), not by their start or end:
-/// a scan finds sessions in no particular order, and moves a session's start
-/// earlier or its end later as it reads more. Times are compared parsed, so
-/// transcripts that write them differently still compare right.
 pub(crate) fn import_sessions(reader: &Connection, pass: &Pass<'_>, edge: Edge, cursor: Option<&str>) -> Result<Batch, BridgeError> {
     let column = edge.column();
     let Some((after_time, after_rowid)) = pair_position(cursor) else {
@@ -722,8 +653,6 @@ pub(crate) fn import_sessions(reader: &Connection, pass: &Pass<'_>, edge: Edge, 
         if ran_in_bridge {
             continue;
         }
-        // A start is one event however often the session is written; each
-        // new end is another.
         let at_key = parse_time(&time).map_or(time.clone(), super::event::wire_time);
         let mut built = usage(edge.kind(), &edge.key("import", &native, &at_key), at);
         built.event.session_id = Some(wire_id(&native));
@@ -735,7 +664,6 @@ pub(crate) fn import_sessions(reader: &Connection, pass: &Pass<'_>, edge: Edge, 
     Ok(batch)
 }
 
-/// The last reading sent for one window.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct SentReading {
     used: Option<f64>,
@@ -747,7 +675,6 @@ struct SentReading {
     email: Option<String>,
 }
 
-/// The contract's window for a cached window id; others are not sent.
 fn quota_window(id: &str) -> Option<&'static str> {
     match id {
         "session" => Some("5h"),
@@ -757,15 +684,11 @@ fn quota_window(id: &str) -> Option<&'static str> {
     }
 }
 
-/// A reset time as RFC 3339; the cache keeps epoch seconds.
 fn reset_time(resets_at: i64) -> Option<String> {
     let seconds = if resets_at > 100_000_000_000 { resets_at / 1000 } else { resets_at };
     Utc.timestamp_opt(seconds, 0).single().map(super::event::wire_time).filter(|time| time.as_bytes().get(4) == Some(&b'-'))
 }
 
-/// `quota.reading` for each plan window the usage overview last read (both
-/// default logins and configured extra accounts): sent when it changed, at most
-/// once per window per [`QUOTA_EVERY`].
 pub(crate) fn quota(reader: &Connection, pass: &Pass<'_>, cursor: Option<&str>) -> Result<Batch, BridgeError> {
     quota_with_host(reader, pass, cursor, &HostHomes::from_env())
 }
@@ -843,8 +766,6 @@ pub(crate) fn quota_with_host(
     Ok(Batch { position, events, more: false })
 }
 
-/// `presence.minute`: the minutes the person was active in a chat, one event
-/// per minute with that chat's harness, sent once the hour has ended.
 pub(crate) fn presence(reader: &Connection, pass: &Pass<'_>, sessions: &mut Sessions, cursor: Option<&str>) -> Result<Batch, BridgeError> {
     let hour_start = pass.now.timestamp() / 3600 * 60;
     let Some(from) = integer_position(cursor) else {
@@ -871,11 +792,8 @@ pub(crate) fn presence(reader: &Connection, pass: &Pass<'_>, sessions: &mut Sess
     Ok(batch)
 }
 
-// Activity, Prompts and Transcripts (levels 2 to 4), from session entries.
-
 const TOOL_DONE: [&str; 3] = ["tool.completed", "command.completed", "file_change.completed"];
 
-/// Entry kinds worth reading at a level.
 fn entry_kinds(level: u8) -> Vec<&'static str> {
     let mut kinds = Vec::new();
     if level >= Kind::ToolCompleted.level() {
@@ -892,10 +810,6 @@ fn entry_kinds(level: u8) -> Vec<&'static str> {
     kinds
 }
 
-/// Tool use, approvals, failed turns, prompts, replies and tool output, from the entries
-/// every harness writes, in the order `team_telemetry_entry_log` saw them
-/// written. Below Activity nothing is read; the cursor still moves, so
-/// raising the level never sends the past.
 pub(crate) fn entries(reader: &Connection, pass: &Pass<'_>, sessions: &mut Sessions, cursor: Option<&str>) -> Result<Batch, BridgeError> {
     let end = || -> Result<i64, BridgeError> {
         Ok(reader.query_row("SELECT COALESCE(MAX(seq), 0) FROM team_telemetry_entry_log", [], |row| row.get(0))?)
@@ -907,8 +821,6 @@ pub(crate) fn entries(reader: &Connection, pass: &Pass<'_>, sessions: &mut Sessi
     if kinds.is_empty() {
         return Ok(Batch::start(end()?.max(after).to_string()));
     }
-    // The limit counts log rows, so the cursor never passes a row it did
-    // not see; a log row whose entry is gone or not read is skipped.
     let mut statement = reader.prepare_cached(
         "SELECT l.seq, e.rowid, e.id, e.session_id, e.kind, e.payload, e.created_at
          FROM team_telemetry_entry_log l LEFT JOIN session_entries e ON e.id = l.entry_id
@@ -994,8 +906,6 @@ fn entry_events(
         "error" if allowed(Kind::TurnFailed) => {
             if let Some((reason, turn)) = failure_of(&facts.stored_harness, &entry.payload) {
                 let mut event = base(Kind::TurnFailed);
-                // Codex and Claude can write one failure twice, as an error and
-                // as the failed turn: named by the turn, it is sent once.
                 if let Some(turn) = turn {
                     event.key = format!("turn:{}:{turn}", entry.session_id);
                     event.turn_id = Some(wire_id(turn));
@@ -1020,8 +930,6 @@ fn entry_events(
     Ok(out)
 }
 
-/// A completed tool's name, kind and outcome. Claude names its tool only on
-/// the started entry, found by `itemId`.
 fn tool_of(reader: &Connection, entry: &SessionEntry) -> Result<Option<Tool>, BridgeError> {
     let started = started_entries(reader, entry)?;
     let index = crate::tool_facts::StartedIndex::new(started.iter());
@@ -1033,22 +941,14 @@ fn tool_of(reader: &Connection, entry: &SessionEntry) -> Result<Option<Tool>, Br
             (Some("command".to_owned()), status.map(|_| !failed))
         }
         ToolFact::Edited { failed, .. } => (Some("file_change".to_owned()), Some(!failed)),
-        // Never the title a harness shows: for a background shell task it is
-        // the whole command line.
         ToolFact::Called { failed, .. } => (declared_name(entry, &started), Some(!failed)),
     };
     let (kind, mcp_server) = tool_kind(name.as_deref().unwrap_or_default(), &entry.payload);
     Ok(Some(Tool { name, kind, mcp_server, success }))
 }
 
-/// The tool kinds the Agent Client Protocol names (`acp_events`), the only
-/// names an ACP tool that declares none is sent under.
 const ACP_TOOL_KINDS: [&str; 10] = ["read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other"];
 
-/// The name the harness gave the tool (`data.name` or `data.tool` of the
-/// completed or started entry), only when it looks like a tool name; a
-/// background shell task is `command`; an ACP tool (Cursor, Antigravity),
-/// which names none, is its started entry's kind.
 fn declared_name(entry: &SessionEntry, started: &[SessionEntry]) -> Option<String> {
     let declared = std::iter::once(&entry.payload)
         .chain(started.iter().map(|started| &started.payload))
@@ -1071,8 +971,6 @@ fn declared_name(entry: &SessionEntry, started: &[SessionEntry]) -> Option<Strin
         .map(|kind| (*kind).to_owned())
 }
 
-/// 1 to 128 of `A-Z a-z 0-9 _ . : -`: a tool or server name, never a path,
-/// a command line or prose.
 pub(super) fn is_tool_name(name: &str) -> bool {
     (1..=128).contains(&name.len()) && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b':' | b'-'))
 }
@@ -1108,9 +1006,6 @@ fn started_entries(reader: &Connection, entry: &SessionEntry) -> Result<Vec<Sess
     Ok(out)
 }
 
-/// `mcp` for an MCP tool (Claude's `mcp__<server>__<tool>`, or an entry that
-/// names its server), `subagent` for a task handed to another agent, `skill`
-/// for a skill; otherwise `builtin`.
 pub(super) fn tool_kind(name: &str, payload: &Value) -> (&'static str, Option<String>) {
     if let Some(rest) = name.strip_prefix("mcp__") {
         let server = rest.split("__").next().filter(|server| is_tool_name(server)).map(str::to_owned);
@@ -1126,10 +1021,6 @@ pub(super) fn tool_kind(name: &str, payload: &Value) -> (&'static str, Option<St
     }
 }
 
-/// Why a turn failed and the provider's id of it, from an `error` entry.
-/// `None` for anything that did not end the person's own turn: an error the
-/// provider retries, a warning, a subagent's failure, a message that was never
-/// sent, and a turn someone stopped.
 pub(super) fn failure_of<'a>(stored_harness: &str, payload: &'a Value) -> Option<(ProviderFailureCategory, Option<&'a str>)> {
     if payload.get("status").and_then(Value::as_str).is_some_and(|status| status != "failed") {
         return None;
@@ -1150,8 +1041,6 @@ pub(super) fn failure_of<'a>(stored_harness: &str, payload: &'a Value) -> Option
     Some((reason, turn))
 }
 
-/// How a permission request was decided: `accept*` allows, `decline` and
-/// `cancel` deny, and a decision Bridge's policy made is `auto`.
 pub(super) fn decision_of(payload: &Value) -> Option<&'static str> {
     let data = payload.get("data")?;
     if data.get("failure").is_some_and(|failure| !failure.is_null()) {
@@ -1167,8 +1056,6 @@ pub(super) fn decision_of(payload: &Value) -> Option<&'static str> {
     }
 }
 
-/// `pr.linked` for each pull request a session opened or was linked to, and
-/// again when its state changes.
 pub(crate) fn pull_requests(reader: &Connection, pass: &Pass<'_>, sessions: &mut Sessions, cursor: Option<&str>) -> Result<Batch, BridgeError> {
     const SEEN: &str = "COALESCE(fetched_at, created_at)";
     let Some((after_time, after_rowid)) = pair_position(cursor) else {
@@ -1235,9 +1122,6 @@ pub(crate) fn pull_requests(reader: &Connection, pass: &Pass<'_>, sessions: &mut
     Ok(batch)
 }
 
-/// The distinct findings (by fingerprint) of the Bridge reviews that finished
-/// on a pull request, leaving out dropped ones: `None` when no review finished
-/// on it, so "not reviewed" never reads as "no findings".
 fn review_findings(reader: &Connection, owner: &str, name: &str, number: i64) -> Result<Option<u32>, BridgeError> {
     let (jobs, findings): (i64, i64) = reader.prepare_cached(
         "SELECT COUNT(DISTINCT j.id), COUNT(DISTINCT f.fingerprint) FROM review_jobs j
@@ -1246,16 +1130,9 @@ fn review_findings(reader: &Connection, owner: &str, name: &str, number: i64) ->
            AND j.status IN ('drafted', 'posted')",
     )?
     .query_row(params![owner, name, number], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    // Bridge Cloud refuses a count above 10,000, and one refusal fails the batch.
     Ok((jobs > 0).then(|| u32::try_from(findings.clamp(0, 10_000)).unwrap_or(10_000)))
 }
 
-/// `rule.delivered` for each memory packet that carried rules the person's
-/// organization or teams set (playbooks, Team Dashboard 16): which rules
-/// reached which session, by id. It is what a playbook's adherence is measured
-/// from; the packet's text never leaves the Mac.
-/// The organization's own team and organization owners, as the signed-in
-/// person's directory lists them now: an owner they have left is not one.
 fn owners_of(reader: &Connection, org_id: Option<&str>) -> Result<std::collections::HashSet<String>, BridgeError> {
     let Some(org_id) = org_id else { return Ok(std::collections::HashSet::new()) };
     let Some(user) = crate::bridge_account::stored_user(reader)? else { return Ok(std::collections::HashSet::new()) };
@@ -1313,8 +1190,6 @@ pub(crate) fn rule_deliveries(reader: &Connection, pass: &Pass<'_>, sessions: &m
                     record_id: item.get("record_id")?.as_str()?.to_owned(),
                 })
             })
-            // Only this organization's rules go to its collector: a person
-            // in a second organization gets that one's rules in the same packet.
             .filter(|rule| ours.contains(&rule.owner_id))
             .take(MAX_DELIVERED_RULES)
             .collect();

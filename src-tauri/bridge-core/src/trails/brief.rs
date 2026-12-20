@@ -1,15 +1,3 @@
-//! What a new chat on a trail starts with.
-//!
-//! The brief rides the path the `$harness` shortcut already uses: each chosen
-//! item becomes a `handoff.brief` entry in the new chat's forest before its
-//! first start, and the cold start projects the active branch into labelled
-//! restoration context for whichever harness runs the chat. Nothing here
-//! touches the session's harness, model, access, worktree or scope.
-//!
-//! Restoration clips one entry to a share of its budget and drops the oldest
-//! entries once the budget is spent, so a carry splits a long item into parts
-//! that each fit, and refuses a selection that would not fit at all.
-
 use std::collections::HashSet;
 
 use bridge_protocol::messages::{
@@ -25,22 +13,16 @@ use crate::restoration;
 use crate::session_forest::{append_in_transaction, EntryKind};
 use crate::BridgeError;
 
-/// The most of one note a brief carries.
 pub const NOTE_MAX_BYTES: usize = 12_000;
-/// The most of an issue's body a brief carries, and of each recent comment.
 pub const ISSUE_BODY_MAX_BYTES: usize = 8_000;
 pub const ISSUE_COMMENT_MAX_BYTES: usize = 1_200;
-/// The window a chat's history is projected at: about 12 KB, 3k tokens.
 pub const CHAT_WINDOW_TOKENS: i64 = 24_000;
-/// The share of the restoration budget a brief may take, leaving room for the
-/// first message and the restoration header.
 const BUDGET_PERCENT: usize = 90;
 
 pub fn tokens(text: &str) -> u32 {
     text.len().div_ceil(4) as u32
 }
 
-/// The bytes a new chat on a window of `window_tokens` can carry.
 pub fn budget_bytes(window_tokens: i64) -> usize {
     restoration::restoration_budget_bytes(window_tokens) * BUDGET_PERCENT / 100
 }
@@ -61,8 +43,6 @@ fn clip(text: &str, max: usize) -> String {
     format!("{}\n… (cut at {max} bytes)", &text[..end])
 }
 
-/// Every item a carry could write, in carry order: issues, notes, pull
-/// requests, chats, messages. `exclude` is the chat being briefed.
 pub fn parts(db: &Connection, notes: &dyn NoteSource, trail: &TrailRow, exclude: Option<&str>) -> Result<Vec<BriefPart>, BridgeError> {
     let members = store::members(db, &trail.id)?;
     let of = |kind: TrailMemberKind| members.iter().filter(move |member| member.kind == kind);
@@ -172,8 +152,6 @@ pub fn parts(db: &Connection, notes: &dyn NoteSource, trail: &TrailRow, exclude:
             continue;
         }
         let Some(chat) = session_facts(db, &member.reference)? else { continue };
-        // One chat whose history cannot be projected costs its own item, not
-        // the whole brief.
         let Ok(Some(history)) = restoration::checkpoint_context_with_window(db, &chat.id, CHAT_WINDOW_TOKENS) else { continue };
         let who = harness_name(&chat.harness);
         let text = format!("{}\n\n{history}", header(&format!("recent history of the {who} chat “{}”", chat.title)));
@@ -209,7 +187,6 @@ pub fn preview(db: &Connection, notes: &dyn NoteSource, trail: &TrailRow) -> Res
     Ok(PreviewTrailBriefResult { items, total_tokens, budget_tokens })
 }
 
-/// `text` in pieces of at most `max` bytes, cut at line ends where it can.
 pub fn split(text: &str, max: usize) -> Vec<String> {
     let max = max.max(64);
     let mut pieces = Vec::new();
@@ -236,17 +213,12 @@ pub fn split(text: &str, max: usize) -> Vec<String> {
     pieces
 }
 
-/// What restoration prints before every carried entry's text.
 const ENTRY_PREFIX: &str = "handoff.brief: ";
 
-/// The allowance one restored entry gets on a window, less room for the
-/// kind prefix restoration prints and the part label.
 fn piece_bytes(window_tokens: i64) -> usize {
     restoration::restoration_entry_bytes(restoration::restoration_budget_bytes(window_tokens)).saturating_sub(64)
 }
 
-/// The entry texts a carry writes for one item: the item split to fit the
-/// restoration allowance, each part labelled.
 pub fn entries(text: &str, piece_bytes: usize) -> Vec<String> {
     let pieces = split(text, piece_bytes);
     let count = pieces.len();
@@ -257,14 +229,10 @@ pub fn entries(text: &str, piece_bytes: usize) -> Vec<String> {
         .collect()
 }
 
-/// What restoration charges for these entries: each one's trimmed text, the
-/// kind prefix and a newline. This, not the raw text, is what has to fit.
 pub fn restored_bytes(entries: &[String]) -> usize {
     entries.iter().map(|text| ENTRY_PREFIX.len() + text.trim().len() + 1).sum()
 }
 
-/// Write the chosen items into a new chat and put the chat on the trail.
-/// Returns the number of forest entries written.
 pub fn carry(
     db: &Connection,
     notes: &dyn NoteSource,
@@ -310,8 +278,6 @@ pub fn carry(
         let title = store::get(db, &owner)?.map(|other| other.title).unwrap_or_default();
         return Err(BridgeError::Invalid(format!("This is already on the trail “{title}”. Remove it there first.")));
     }
-    // Every refusal above wrote nothing; from here the entries, the
-    // membership and the audit row land together or not at all.
     let transaction = db.unchecked_transaction()?;
     let mut written = 0u32;
     for (part, texts) in planned {
@@ -372,14 +338,11 @@ mod tests {
         assert!(texts[1].text.contains("Failing: vitest (https://ci/vitest)"));
         assert_eq!(preview.total_tokens, preview.items.iter().map(|item| item.tokens).sum::<u32>());
         assert_eq!(preview.budget_tokens as usize, budget_bytes(crate::model_catalog::DEFAULT_CONTEXT_WINDOW_TOKENS) / 4);
-        // A chat whose history cannot be projected offers nothing, and the
-        // rest of the brief still does.
         db.execute_batch("PRAGMA foreign_keys=OFF; UPDATE session_heads SET active_entry_id='missing' WHERE session_id='s1'; PRAGMA foreign_keys=ON;").unwrap();
         assert!(restoration::checkpoint_context_with_window(&db, "s1", CHAT_WINDOW_TOKENS).is_err(), "the head now points nowhere");
         let degraded = super::preview(&db, &notes, &trail).unwrap();
         assert!(degraded.items.iter().all(|item| !item.id.starts_with("chat:")), "{:?}", degraded.items);
         assert_eq!(degraded.items.len(), 3);
-        // A discarded draft offers nothing.
         db.execute("UPDATE outgoing_messages SET state='discarded'", []).unwrap();
         assert_eq!(super::preview(&db, &notes, &trail).unwrap().items.len(), 2);
     }
@@ -425,7 +388,6 @@ mod tests {
         assert!(context.contains("undo lasts 8 seconds"), "{context}");
         assert!(!context.contains("Please review #12"), "an unchosen item stays out");
         assert_eq!(store::trail_of(&db, &session("new")).unwrap().as_deref(), Some(trail.id.as_str()));
-        // Zero items still joins the trail.
         add_session(&db, "empty", "codex", "Nothing", None);
         assert_eq!(carry(&db, &notes, &trail.id, "empty", &[], "t3").unwrap(), 0);
         assert!(store::trail_of(&db, &session("empty")).unwrap().is_some());
@@ -467,7 +429,6 @@ mod tests {
         let (db, notes, trail) = fixture();
         add_session(&db, "new", "claude", "New", None);
         let items: Vec<String> = parts(&db, &notes, &trail, Some("new")).unwrap().into_iter().map(|part| part.item.id).collect();
-        // The audit row is the last write; make it fail.
         db.execute_batch("ALTER TABLE events RENAME TO events_gone;").unwrap();
         assert!(carry(&db, &notes, &trail.id, "new", &items, "t2").is_err());
         let entries: i64 = db.query_row("SELECT COUNT(*) FROM session_entries WHERE session_id='new'", [], |row| row.get(0)).unwrap();
@@ -487,8 +448,6 @@ mod tests {
         for index in 0..6 {
             store::add_member(&db, &trail.id, &TrailMemberRef { kind: TrailMemberKind::Note, reference: format!("n{index}") }, TrailAddedBy::Person, "t0").unwrap();
         }
-        // No model: the default 128k window. Restoration budget 64 000 bytes,
-        // one entry at most 10 666; a brief at most 57 600.
         add_session(&db, "new", "codex", "New", None);
         let window = restoration::session_context_window_tokens(&db, "new").unwrap();
         assert_eq!(window, crate::model_catalog::DEFAULT_CONTEXT_WINDOW_TOKENS);
@@ -528,7 +487,6 @@ mod tests {
         let refused = carry(&db, &notes, &trail.id, "all", &ids, "t1").unwrap_err().to_string();
         assert!(refused.contains("Untick some"), "{refused}");
 
-        // The largest selection a carry admits restores every entry it wrote.
         let mut admitted = None;
         for count in (100..=1100).rev().step_by(50) {
             let session = format!("s{count}");
@@ -541,7 +499,6 @@ mod tests {
         let (session, written) = admitted.expect("some selection fits");
         let context = restoration::checkpoint_context(&db, &session).unwrap().unwrap();
         assert_eq!(context.matches("handoff.brief: ").count(), written as usize, "nothing an admitted carry wrote is dropped");
-        // The preview's tokens are what restoration charges, label and newline included.
         let preview = preview(&db, &notes, &trail).unwrap();
         let part = &parts(&db, &notes, &trail, None).unwrap()[0];
         assert_eq!(preview.items[0].tokens as usize, ("handoff.brief: ".len() + part.text.trim().len() + 1).div_ceil(4));

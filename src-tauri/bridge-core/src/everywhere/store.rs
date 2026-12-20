@@ -1,13 +1,9 @@
-//! Everywhere's tables. Times are UTC RFC 3339 with milliseconds and a `Z`,
-//! written by [`stamp`] only, so string order is time order in SQL.
-
 use bridge_protocol::messages::{EverywhereAssistKind, EverywhereAssistOutcome, EverywhereNamedBy};
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use crate::BridgeError;
 
-/// Migration 127.
 pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS everywhere_sessions (
@@ -175,8 +171,6 @@ pub fn set_session_name(
     Ok(())
 }
 
-/// Sessions not yet named that have been idle `idle_before` or started
-/// before `started_before`.
 pub fn sessions_due_for_naming(
     db: &Connection,
     idle_before: &str,
@@ -230,7 +224,6 @@ pub fn session_activity(db: &Connection, session_id: &str, limit: usize) -> Resu
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Remembered text from activity since `since`, newest first.
 pub fn recent_activity_text(db: &Connection, since: &str, limit: usize) -> Result<Vec<ActivityRow>, BridgeError> {
     let mut statement = db.prepare(&format!(
         "SELECT {ACTIVITY_COLUMNS} FROM everywhere_activity
@@ -241,7 +234,6 @@ pub fn recent_activity_text(db: &Connection, since: &str, limit: usize) -> Resul
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// App names in a session, most used first.
 pub fn session_apps(db: &Connection, session_id: &str) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT app_name FROM everywhere_activity WHERE session_id=?1
@@ -251,7 +243,6 @@ pub fn session_apps(db: &Connection, session_id: &str) -> Result<Vec<String>, Br
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Window titles in a session, most seen first.
 pub fn session_titles(db: &Connection, session_id: &str, limit: usize) -> Result<Vec<(String, String)>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT window_title, app_name FROM everywhere_activity WHERE session_id=?1 AND length(trim(window_title))>0
@@ -261,8 +252,6 @@ pub fn session_titles(db: &Connection, session_id: &str, limit: usize) -> Result
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Sessions newest first. `query` matches name, summary, window titles and
-/// remembered text, every word.
 pub fn list_sessions(db: &Connection, query: Option<&str>, limit: usize) -> Result<Vec<SessionRow>, BridgeError> {
     let words: Vec<String> = query
         .unwrap_or_default()
@@ -305,7 +294,6 @@ pub fn upsert_app(db: &Connection, bundle_id: &str, app_name: &str, seen_at: &st
     Ok(())
 }
 
-/// Apps seen in front: (bundle id, name, last seen), most recent first.
 pub fn apps(db: &Connection) -> Result<Vec<(String, String, String)>, BridgeError> {
     let mut statement =
         db.prepare("SELECT bundle_id,app_name,last_seen_at FROM everywhere_apps ORDER BY last_seen_at DESC LIMIT 200")?;
@@ -362,8 +350,6 @@ pub struct AssistRow {
     pub bundle_id: String,
     pub app_name: String,
     pub place: String,
-    /// Kept only when the capture level allows text from the app; the
-    /// length is always kept, for the dashboard's counts.
     pub suggestion: String,
     pub suggestion_chars: u32,
     pub text_kept: bool,
@@ -465,7 +451,6 @@ pub fn insert_sample(db: &Connection, bundle_id: &str, place: &str, text: &str, 
         "INSERT INTO everywhere_samples(bundle_id,place,text,created_at) VALUES(?1,?2,?3,?4)",
         params![bundle_id, place, text, now],
     )?;
-    // Keep the newest 50 per app: style needs a handful, not a corpus.
     db.execute(
         "DELETE FROM everywhere_samples WHERE bundle_id=?1 AND id NOT IN (
             SELECT id FROM everywhere_samples WHERE bundle_id=?1 ORDER BY created_at DESC, id DESC LIMIT 50)",
@@ -474,7 +459,6 @@ pub fn insert_sample(db: &Connection, bundle_id: &str, place: &str, text: &str, 
     Ok(())
 }
 
-/// Writing samples for `bundle_id`, same `place` first, newest first.
 pub fn samples(db: &Connection, bundle_id: &str, place: &str, limit: usize) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT text FROM everywhere_samples WHERE bundle_id=?1
@@ -505,7 +489,6 @@ pub fn delete_all(db: &Connection) -> Result<Deleted, BridgeError> {
     Ok(Deleted { sessions, activity, assists, samples })
 }
 
-/// One work session, with the assists and samples made while it ran.
 pub fn delete_session(db: &Connection, id: &str) -> Result<Deleted, BridgeError> {
     let Some(session) = session(db, id)? else {
         return Ok(Deleted::default());
@@ -523,7 +506,6 @@ pub fn delete_session(db: &Connection, id: &str) -> Result<Deleted, BridgeError>
     Ok(Deleted { sessions, activity, assists, samples })
 }
 
-/// Everything from one app. Sessions left with no activity go too.
 pub fn delete_app(db: &Connection, bundle_id: &str) -> Result<Deleted, BridgeError> {
     let activity = count(db.execute("DELETE FROM everywhere_activity WHERE bundle_id=?1", [bundle_id])?);
     let sessions = count(db.execute(

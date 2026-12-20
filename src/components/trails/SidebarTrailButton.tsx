@@ -4,12 +4,6 @@ import { APP_GLYPHS } from "@/apps/registry";
 import { TrailPeek } from "./TrailPeek";
 import { Button } from "@/components/ui/button";
 
-/**
- * A sidebar chat row's trail button: hidden until the row (a `group/row`) is
- * hovered or holds focus, and kept while its card is open, because the
- * pointer leaves the row on its way into the card. Hovering it shows the
- * trail; clicking it opens the trail's page.
- */
 export function SidebarTrailButton({ trail, onOpenTrail }: { trail: TrailSummary; onOpenTrail: (trailId: string) => void }) {
   return (
     <TrailPeek

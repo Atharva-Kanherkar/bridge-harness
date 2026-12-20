@@ -5,14 +5,12 @@ import { HarnessMark } from "../../components/harnessMarks";
 import { cn } from "@/lib/utils";
 import { EXAMPLE_REMAINING, layoutTokens } from "./layout";
 
-/** The bars that stand for "Quota meters", filled to the example. */
 function MeterMark() {
   return <span className="flex w-4 flex-col gap-0.75">{[EXAMPLE_REMAINING, 26].map(left => <span key={left} className="h-[5px] overflow-hidden rounded-xs border border-menubar-ink/70">
     <span className="block h-full bg-menubar-ink" style={{ width: `${left}%` }} />
   </span>)}</span>;
 }
 
-/** What the chosen display puts beside the icon, in the layout's own words. */
 export function previewLines(settings: Pick<MenuBarSettings, "displayMode" | "statusLayout" | "separateProviderIcons">): MenuBarLayoutToken[][] {
   const custom = settings.statusLayout ?? [];
   if (!settings.separateProviderIcons && custom.flat().some(token => token !== "space" && token !== "dot")) return custom;
@@ -21,11 +19,6 @@ export function previewLines(settings: Pick<MenuBarSettings, "displayMode" | "st
   return [token ? ["icon", "space", token] : ["icon"]];
 }
 
-/**
- * The status item as these settings would draw it, on a strip of menu bar. The
- * numbers are examples and the caption says so: a preview that read live usage
- * would look like a reading.
- */
 export function MenuBarPreview({ settings, providers }: { settings: MenuBarSettings; providers: readonly string[] }) {
   const lines = previewLines(settings);
   const marks = settings.separateProviderIcons ? providers : ["bridge"];

@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import { ExportTooLarge } from "../../artifactExport";
 import { renderExportHtml, SLOW_DRAWING } from "./pageExportRender";
 
-// A drawing whose code never arrives: the export must not print its placeholder.
 vi.mock("./editor/drawingCanvas", () => new Promise(() => {}));
 
 const PNG = "iVBORw0KGgo=";
@@ -39,7 +38,6 @@ describe("renderExportHtml", () => {
   });
 
   it("counts an image at every place it shows, and draws nothing past the cap", async () => {
-    // About 700 KB once, about 70 MB at 100 places, toggles included.
     const data = "A".repeat(700_000);
     const line = "![x](assets/0123456789abcdef.png)";
     const markdown = [...Array.from({ length: 60 }, () => line), "<details><summary>More</summary>", "", ...Array.from({ length: 40 }, () => line), "", "</details>"].join("\n\n");

@@ -266,8 +266,6 @@ fn assert_v1_setup(db: &Connection) {
     );
 }
 
-/// Active, archived, forked and subagent chats from the v1 fixture import with
-/// titles, cwd, model, tool calls, fork branch linkage, and idempotent re-import.
 #[test]
 fn fixture_v1_imports_active_archived_fork_subagent_memories_and_setup() {
     let tmp = tempfile::tempdir().unwrap();
@@ -275,7 +273,6 @@ fn fixture_v1_imports_active_archived_fork_subagent_memories_and_setup() {
     copy_dir(&fixture_v1(), &home);
     create_memories_sqlite(&home, true);
     write_forbidden_files(&home);
-    // The skills Codex installs for itself are not the person's.
     fs::create_dir_all(home.join("skills/.system/imagegen")).unwrap();
     fs::write(home.join("skills/.system/imagegen/SKILL.md"), "# Codex's own").unwrap();
 
@@ -332,8 +329,6 @@ fn fixture_v1_imports_active_archived_fork_subagent_memories_and_setup() {
     assert_eq!((again.imported, again.skipped), (0, normalized.len() as u32));
 }
 
-/// A forked thread imported in a later batch (after its parent is already in
-/// the DB) still links `fork_parent_session_id` to its parent.
 #[test]
 fn fork_in_a_later_batch_attaches_to_existing_parent() {
     let tmp = tempfile::tempdir().unwrap();
@@ -353,7 +348,6 @@ fn fork_in_a_later_batch_attaches_to_existing_parent() {
     };
 
     let db = crate::store::open(Path::new(":memory:")).unwrap();
-    // Batch 1: parent only.
     let parent_cands: Vec<_> = CodexImporter
         .preview(
             &discovery,
@@ -367,7 +361,6 @@ fn fork_in_a_later_batch_attaches_to_existing_parent() {
         .collect();
     commit_import(&db, &parent_cands, &plan_for(&parent_cands, ConflictPolicy::Skip, None)).unwrap();
 
-    // Batch 2: fork only.
     let fork_cands: Vec<_> = CodexImporter
         .preview(
             &discovery,
@@ -395,12 +388,8 @@ fn fork_in_a_later_batch_attaches_to_existing_parent() {
     assert_eq!(fork_parent_id.as_deref(), Some(parent_id.as_str()));
 }
 
-/// When Codex copied the Claude Code chat below into a thread of its own.
 const COPIED_AT: &str = "2026-11-01T10:05:00Z";
 
-/// A Claude Code chat and Codex's copy of it, made as Codex makes one: the
-/// original's turns replayed, user turn included, all stamped at [`COPIED_AT`].
-/// `continued_in_codex` adds a turn typed into the copy two minutes later.
 fn write_external_import_fixture(root: &Path, continued_in_codex: bool) -> (PathBuf, PathBuf) {
     let claude = root.join(".claude");
     let claude_session = claude.join("projects/-work-app/claude-sess-1.jsonl");
@@ -499,8 +488,6 @@ fn imported_chats(db: &Connection) -> i64 {
         .unwrap()
 }
 
-/// A Codex copy nobody typed into adds nothing to its original: left out
-/// while the original is there, a duplicate once only Bridge has it.
 #[test]
 fn an_untouched_codex_copy_comes_over_once_through_its_original() {
     let tmp = tempfile::tempdir().unwrap();
@@ -511,7 +498,6 @@ fn an_untouched_codex_copy_comes_over_once_through_its_original() {
     let original = commit(&db, &claude_chats(&claude_dir), ConflictPolicy::Skip);
     assert_eq!(original.imported, 1);
 
-    // The original file is gone now; the copy is its only trace on disk.
     fs::remove_dir_all(&claude_dir).unwrap();
     let copy = codex_chats(&codex_dir);
     assert_eq!(copy.len(), 1);
@@ -520,8 +506,6 @@ fn an_untouched_codex_copy_comes_over_once_through_its_original() {
     assert_eq!(imported_chats(&db), 1);
 }
 
-/// A copy someone went on with in Codex holds turns its original lacks.
-/// Whichever comes first, the conversation is one chat and no turn is lost.
 #[test]
 fn a_codex_copy_continued_after_the_copy_is_never_dropped() {
     let tmp = tempfile::tempdir().unwrap();
@@ -530,7 +514,6 @@ fn a_codex_copy_continued_after_the_copy_is_never_dropped() {
     let codex = codex_chats(&codex_dir);
     assert_eq!(codex.len(), 1);
 
-    // Original first: the copy is a changed chat, not a duplicate.
     let db_a = crate::store::open(Path::new(":memory:")).unwrap();
     let original = commit(&db_a, &claude, ConflictPolicy::Skip);
     let skipped = commit(&db_a, &codex, ConflictPolicy::Skip);
@@ -543,7 +526,6 @@ fn a_codex_copy_continued_after_the_copy_is_never_dropped() {
         "the continuation is a new revision of the original chat"
     );
 
-    // Copy first: everything in the original is already in the copy.
     let db_b = crate::store::open(Path::new(":memory:")).unwrap();
     assert_eq!(commit(&db_b, &codex, ConflictPolicy::Skip).imported, 1);
     let original = commit(&db_b, &claude, ConflictPolicy::Skip);
@@ -551,8 +533,6 @@ fn a_codex_copy_continued_after_the_copy_is_never_dropped() {
     assert_eq!(imported_chats(&db_b), 1);
 }
 
-/// An original someone went on with after Codex copied it is not a
-/// duplicate of the copy Bridge already has.
 #[test]
 fn an_original_continued_after_its_copy_is_changed_not_a_duplicate() {
     let tmp = tempfile::tempdir().unwrap();
@@ -569,21 +549,17 @@ fn an_original_continued_after_its_copy_is_changed_not_a_duplicate() {
     assert_eq!((original.imported, original.skipped, original.changed), (0, 0, 1));
 }
 
-/// A chat removed from Bridge no longer stands in for the other side.
 #[test]
 fn a_removed_chat_does_not_block_its_copy_or_original() {
     let tmp = tempfile::tempdir().unwrap();
     let (claude_dir, codex_dir) = write_external_import_fixture(tmp.path(), true);
     let db = crate::store::open(Path::new(":memory:")).unwrap();
     assert_eq!(commit(&db, &codex_chats(&codex_dir), ConflictPolicy::Skip).imported, 1);
-    // Removed as a purge removes it; its source rows stay behind.
     db.execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM sessions WHERE kind='imported';")
         .unwrap();
     assert_eq!(commit(&db, &claude_chats(&claude_dir), ConflictPolicy::Skip).imported, 1);
 }
 
-/// Codex's own skills (`skills/.system`), a project's `AGENTS.md` and an
-/// empty one are not the person's global setup.
 #[test]
 fn codex_own_skills_and_a_projects_agents_md_stay_out() {
     let tmp = tempfile::tempdir().unwrap();
@@ -592,7 +568,6 @@ fn codex_own_skills_and_a_projects_agents_md_stay_out() {
     fs::write(home.join("skills/.system/imagegen/SKILL.md"), "# Codex's own").unwrap();
     fs::create_dir_all(home.join("skills/deploy")).unwrap();
     fs::write(home.join("skills/deploy/SKILL.md"), "# Deploy").unwrap();
-    // Empty, as Codex leaves it: nothing to import, not a failure.
     fs::write(home.join("AGENTS.md"), "").unwrap();
     let project = tmp.path().join("app");
     fs::create_dir_all(&project).unwrap();
@@ -612,10 +587,6 @@ fn codex_own_skills_and_a_projects_agents_md_stay_out() {
     assert_eq!(count_non_chat_items(&home), (1, 0));
 }
 
-/// A Codex memory folder as Codex keeps one: `MEMORY.md` merged from the
-/// `stage1_outputs` rows, its `memory_summary.md` digest, the rows again in
-/// the ingestion queue, and a note of the person's own. Row `merged` is in
-/// `MEMORY.md`; `pending` is not; `changed` was merged, then changed.
 fn write_codex_memories(home: &Path, with_memory_md: bool) {
     let folder = home.join("memories");
     fs::create_dir_all(folder.join("rollout_summaries")).unwrap();
@@ -662,8 +633,6 @@ fn bodies(candidates: &[ImportCandidate]) -> Vec<String> {
         .collect()
 }
 
-/// Each Codex memory comes over once, from where Codex keeps it, in pieces
-/// Bridge can hold, and Bridge writes every one.
 #[test]
 fn codex_memories_come_over_once_in_pieces_bridge_can_hold() {
     let tmp = tempfile::tempdir().unwrap();
@@ -701,8 +670,6 @@ fn codex_memories_come_over_once_in_pieces_bridge_can_hold() {
     assert_eq!(commit.imported as usize, normalized.len(), "{commit:?}");
 }
 
-/// Without `MEMORY.md`, what Codex merged into it is only in the database
-/// and the digest: both come over.
 #[test]
 fn without_memory_md_every_row_comes_over() {
     let tmp = tempfile::tempdir().unwrap();
@@ -715,8 +682,6 @@ fn without_memory_md_every_row_comes_over() {
     assert!(!bodies.iter().any(|body| body == "Fixed invoice rounding"), "the queue stays out");
 }
 
-/// A memory longer than Bridge holds is cut at headings, then blank lines,
-/// then lines, then characters, never losing text.
 #[test]
 fn long_memories_are_cut_without_losing_text() {
     let limit = bridge_protocol::messages::MAX_MEMORY_BODY_CHARS;
@@ -731,8 +696,6 @@ fn long_memories_are_cut_without_losing_text() {
     assert_eq!(memories::pieces("short"), ["short"]);
 }
 
-/// Memory schema gate fails closed on both an unknown `MEMORY_GATE` version
-/// and an incompatible `memories_1.sqlite` database schema.
 #[test]
 fn memory_gate_rejects_unknown_schema_versions() {
     let tmp = tempfile::tempdir().unwrap();
@@ -741,7 +704,6 @@ fn memory_gate_rejects_unknown_schema_versions() {
     fs::write(home.join("memories/note.md"), "Remember to run clippy.").unwrap();
     create_memories_sqlite(&home, true);
 
-    // 1. Unknown MEMORY_GATE in discovery format_versions fails closed.
     let mut disc = CodexImporter
         .discover_with_homes(&request(&home), std::slice::from_ref(&home))
         .unwrap();
@@ -759,7 +721,6 @@ fn memory_gate_rejects_unknown_schema_versions() {
         .unwrap_err();
     assert!(err.to_string().contains("not allowlisted"), "{err}");
 
-    // 2. memories_1.sqlite without _sqlx_migrations is rejected.
     let bad_dir = tempfile::tempdir().unwrap();
     let bad_home = bad_dir.path().join(".codex");
     fs::create_dir_all(&bad_home).unwrap();
@@ -770,7 +731,6 @@ fn memory_gate_rejects_unknown_schema_versions() {
     let err = memories::read_sqlite_memories(&bad_db, false).unwrap_err();
     assert!(err.to_string().contains("unrecognized"), "{err}");
 
-    // 3. memories_1.sqlite at a newer version that renamed a required column is rejected.
     let drifted_dir = tempfile::tempdir().unwrap();
     let drifted_home = drifted_dir.path().join(".codex");
     fs::create_dir_all(&drifted_home).unwrap();
@@ -803,8 +763,6 @@ fn memory_gate_rejects_unknown_schema_versions() {
     );
 }
 
-/// Every table and column `memories::read_sqlite_memories` queries matches the
-/// declared `memories::READS` list and never touches any unlisted table.
 #[test]
 fn memories_sqlite_reader_only_queries_allowlisted_tables_and_columns() {
     let tmp = tempfile::tempdir().unwrap();
@@ -816,7 +774,6 @@ fn memories_sqlite_reader_only_queries_allowlisted_tables_and_columns() {
     assert_eq!(read.consolidation_max_thread_count, Some(12));
     let statements = crate::import_sqlite::STATEMENTS.with(|s| s.borrow().clone());
     let conn = crate::import_sqlite::open(&db_path).unwrap();
-    // Filter to stage1_outputs reads when checking READS; migration + consolidation are also allowlisted.
     let stage1_only: Vec<String> = statements
         .iter()
         .filter(|sql| sql.contains("stage1_outputs"))
@@ -825,15 +782,12 @@ fn memories_sqlite_reader_only_queries_allowlisted_tables_and_columns() {
     crate::import_sqlite::assert_reads_match(&memories::ALLOWED, &conn, memories::READS, &stage1_only);
 }
 
-/// Importer conformance: manifest, symlink escape rejection, provider validation,
-/// and refusal to normalize unsafe/unsupported candidates.
 #[test]
 fn codex_importer_conformance_checks() {
     let manifest = CodexImporter.fixture_manifest();
     assert_eq!(manifest.provider, PROVIDER);
     assert_eq!(manifest.formats.len(), 3);
 
-    // Symlink outside approved root is rejected during discovery with a diagnostic.
     let outside = tempfile::tempdir().unwrap();
     let secret_file = outside.path().join("outside.md");
     fs::write(&secret_file, "SENTINEL_OUTSIDE_FILE").unwrap();
@@ -853,7 +807,6 @@ fn codex_importer_conformance_checks() {
         disc.diagnostics
     );
 
-    // Validation enforces schema gate on VersionGated candidates and rejects wrong provider.
     let home2 = tmp.path().join(".codex2");
     fs::create_dir_all(home2.join("memories")).unwrap();
     fs::write(home2.join("memories/m.md"), "A Codex memory.").unwrap();
@@ -887,7 +840,6 @@ fn codex_importer_conformance_checks() {
     assert!(CodexImporter.normalize(wrong_provider).is_err());
 }
 
-/// One real rollout (`MEASURE_FILE`), read alone. Prints aggregate numbers.
 #[test]
 #[ignore = "reads a real rollout; run by hand to measure"]
 fn measure_one_rollout() {
@@ -972,9 +924,6 @@ sandbox_mode = "workspace-write"
     assert!(careful.warnings.is_empty());
 }
 
-/// Secret-looking values in a real Codex home, by where they sit: every
-/// string under an env, header, token, key, secret or auth name in
-/// `config.toml`, the credential parts of its URLs, and `auth.json`.
 fn real_home_secrets(home: &Path) -> Vec<(String, String)> {
     fn walk_toml(path: &str, value: &toml::Value, secret: bool, out: &mut Vec<(String, String)>) {
         let named = |key: &str| {
@@ -1002,7 +951,6 @@ fn real_home_secrets(home: &Path) -> Vec<(String, String)> {
                     out.push((format!("{path} (credential part)"), part.to_owned()));
                 }
             }
-            // `env_vars` and `bearer_token_env_var` name variables, by design.
             toml::Value::String(_) if path.ends_with(".env_vars") || path.ends_with("_env_var") => {}
             toml::Value::String(text) if secret => out.push((path.to_owned(), text.clone())),
             _ => {}
@@ -1023,14 +971,10 @@ fn real_home_secrets(home: &Path) -> Vec<(String, String)> {
     if let Ok(text) = fs::read_to_string(home.join("auth.json")) {
         walk_json("auth.json", &serde_json::from_str(&text).unwrap_or(Value::Null), &mut out);
     }
-    // Long enough to be a credential, and not a path or a plain word.
     out.retain(|(_, value)| value.len() >= 12 && !value.starts_with('/') && !value.starts_with('~') && !value.contains(' '));
     out
 }
 
-/// A whole real Codex home (`CODEX_AUDIT_HOME`, a copy of one), imported
-/// into a throwaway database. Prints counts and secret-check results only,
-/// never content.
 #[test]
 #[ignore = "reads a real Codex home; run by hand to audit"]
 fn audit_a_real_codex_home() {

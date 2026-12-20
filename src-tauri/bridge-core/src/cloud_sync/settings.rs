@@ -1,11 +1,3 @@
-//! The `settings` collection: a short, hand-picked list of settings, one
-//! record per key, so a second Mac looks and behaves the same.
-//!
-//! The registry below is the whole list. A setting that is not on it never
-//! leaves, including one added later, and
-//! `every_settings_key_is_synced_or_kept_local_on_purpose` fails until a new
-//! setting is put on one list or the other.
-
 use super::collection::{Applied, Collection, LocalChange, LocalChanges, PulledRecord};
 use super::store;
 use crate::events::CoreEvent;
@@ -20,18 +12,13 @@ pub(crate) const NAME: &str = "settings";
 const SCHEMA_VERSION: u32 = 1;
 const SCOPE: &str = "account";
 
-/// The module that owns a synced setting, and so reads and writes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Owner {
-    /// `app_preferences`: look and transcript display.
     AppPreferences,
-    /// `chat_defaults`: the application-wide new-chat defaults. A project's
-    /// own defaults are keyed by a local project id and stay local.
     ChatDefaults,
 }
 
 impl Owner {
-    /// The change-log id the triggers write for the owner's record.
     fn logged_as(self) -> &'static str {
         match self {
             Owner::AppPreferences => "app_preferences_v1",
@@ -40,8 +27,6 @@ impl Owner {
     }
 }
 
-/// One synced setting: its record id, its owner, the field in the owner's
-/// record (its wire name), and what values it takes.
 pub(crate) struct Synced {
     pub id: &'static str,
     pub owner: Owner,
@@ -59,8 +44,6 @@ pub(crate) const SYNCED: &[Synced] = &[
     Synced { id: "chat.active_turn_input", owner: Owner::ChatDefaults, field: "activeTurnInput", values: "steer or queue" },
 ];
 
-/// Settings that stay on this Mac: (where, field, why). `*` is every column
-/// of a settings table.
 pub(crate) const STAYS_LOCAL: &[(&str, &str, &str)] = &[
     ("app_preferences", "allowDeviceTools", "lets chats drive the Android devices on this Mac: a security choice made per Mac"),
     ("app_preferences", "allowOpencodeAppCourier", "lets personal apps reach servers only OpenCode connects to: a security choice made per Mac"),
@@ -90,8 +73,6 @@ fn owner_values(db: &Connection, owner: Owner) -> Result<Map<String, Value>, Bri
     })
 }
 
-/// Write `values` back through the owner. `Err` with a refusal when the owner
-/// does not accept them; `Ok(true)` when something changed.
 fn write_owner(db: &Connection, owner: Owner, values: Map<String, Value>) -> Result<Result<bool, String>, BridgeError> {
     let refused = || "A setting from another device has a value this version of Bridge does not accept, so it was not applied.".to_owned();
     Ok(match owner {
@@ -112,13 +93,11 @@ fn write_owner(db: &Connection, owner: Owner, values: Map<String, Value>) -> Res
 
 #[derive(Default)]
 pub(crate) struct Settings {
-    /// Owners written by the page being applied, for `applied`.
     touched: Mutex<Vec<Owner>>,
 }
 
 impl Settings {
     fn apply(&self, tx: &Transaction<'_>, record_id: &str, scope_key: &str, value: Option<&Value>) -> Result<Applied, BridgeError> {
-        // A key a newer Bridge syncs and this one does not know: ignored.
         let Some(setting) = SYNCED.iter().find(|setting| setting.id == record_id) else { return Ok(Applied::Done) };
         if scope_key != SCOPE {
             return Ok(Applied::Refused("A setting from another device came with a scope this version of Bridge does not use, so it was not applied.".into()));

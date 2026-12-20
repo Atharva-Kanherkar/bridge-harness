@@ -1,20 +1,3 @@
-//! Orca into Bridge (#1059): its worktrees as Bridge workspaces adopted in
-//! place ([`crate::import_worktrees`]), its chats, and its multi-agent runs as
-//! orchestrator chats with their workers under them.
-//!
-//! Orca runs Claude Code, Codex, OpenCode and other agents. Each chat records
-//! the session it ran as ([`store::NativeSession`]). When that session's file
-//! is in Bridge's folders for the agent (Claude Code's include the account
-//! folder Orca launched it with), the chat is read by the agent's own reader,
-//! so it is the same chat the agent's import makes. When it is gone, the chat
-//! is Orca's own copy, keeping the native identity.
-//!
-//! Built from Orca's source (`stablyai/orca@1f4e0b30`) and its released
-//! 1.4.271, run headless in a sandbox through its own CLI; the schemas it
-//! wrote are the fixtures (`testing/fixtures/import/orca/1.4.271/`). Only
-//! databases are opened, read-only, and only named columns of the allowed
-//! tables and named profile documents; never [`store::DENIED_FILES`].
-
 pub mod layout;
 pub mod store;
 pub mod tree;
@@ -41,7 +24,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use store::{Body, Chat, Item, NativeSession, Place, Store, Worker};
 
-/// The import id the Import page and the job use.
 pub const PROVIDER: &str = "orca";
 pub const ADAPTER_VERSION: &str = "1";
 pub const STORE_GATE: &str = "orca-sqlite";
@@ -49,10 +31,8 @@ pub const STORE_GATE: &str = "orca-sqlite";
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OrcaImporter;
 
-/// Where Orca keeps things.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
-    /// `$ORCA_USER_DATA_PATH`, else `~/Library/Application Support/orca`.
     pub base: PathBuf,
 }
 
@@ -61,12 +41,10 @@ impl Paths {
         Self { base: base.to_path_buf() }
     }
 
-    /// For a home folder, honouring `ORCA_USER_DATA_PATH` as Orca does.
     pub fn for_home(home: &Path, data_path: Option<&Path>) -> Self {
         Self::at(&data_path.map_or_else(|| home.join("Library/Application Support/orca"), Path::to_path_buf))
     }
 
-    /// This machine's, from the environment.
     pub fn from_env(home: &Path) -> Self {
         let data_path = std::env::var_os("ORCA_USER_DATA_PATH").filter(|value| !value.is_empty()).map(PathBuf::from);
         Self::for_home(home, data_path.as_deref())
@@ -80,8 +58,6 @@ impl Paths {
         [store::CHAT_DB, store::OLD_CHAT_DB, store::PROFILE_INDEX].iter().any(|file| self.base.join(file).is_file())
     }
 
-    /// The name the profile index gives each profile, by id. Only `id` and
-    /// `name` are read.
     pub fn profile_names(&self) -> HashMap<String, String> {
         let mut out = HashMap::new();
         let Some(index) = std::fs::read_to_string(self.base.join(store::PROFILE_INDEX)).ok().and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else {
@@ -97,7 +73,6 @@ impl Paths {
         out
     }
 
-    /// Every profile: those the index lists and those with a folder.
     pub fn profiles(&self) -> Vec<String> {
         let mut out = BTreeSet::new();
         if let Some(index) = std::fs::read_to_string(self.base.join(store::PROFILE_INDEX))
@@ -120,10 +95,6 @@ impl Paths {
         out.into_iter().collect()
     }
 
-    /// Profiles Orca keeps something for that have no database Bridge reads:
-    /// one the index lists with a folder there, or one with only the file
-    /// Orca kept a profile in before. A listed profile with no folder was
-    /// never used, and holds nothing.
     pub fn unread_profiles(&self) -> Vec<String> {
         let folder = |id: &str| self.base.join("profiles").join(id);
         let old = std::fs::read_dir(self.base.join("profiles"))
@@ -143,7 +114,6 @@ impl Paths {
     }
 }
 
-/// Read Orca's data, or say why not.
 pub fn read(paths: &Paths) -> Result<(Store, PathBuf), String> {
     if !paths.installed() {
         return Err("Orca was not found on this Mac".into());
@@ -192,7 +162,6 @@ pub fn read(paths: &Paths) -> Result<(Store, PathBuf), String> {
     Ok((Store { chat_version, chats, profiles, runs, notes, every_profile_read }, chat_path))
 }
 
-/// A chat Bridge can bring over: on this Mac, with an agent Bridge runs.
 pub fn is_live(chat: &Chat) -> bool {
     chat.local && store::harness_of(&chat.agent).is_some()
 }
@@ -201,13 +170,10 @@ pub fn chats(store: &Store) -> impl Iterator<Item = &Chat> {
     store.chats.iter().filter(|chat| is_live(chat))
 }
 
-/// Every repository, by id, across profiles.
 pub(crate) fn repos(store: &Store) -> HashMap<&str, &store::Repo> {
     store.profiles.iter().flat_map(|profile| &profile.repos).map(|repo| (repo.id.as_str(), repo)).collect()
 }
 
-/// The folder a chat ran in: its worktree, its folder workspace's folder,
-/// else where Orca launched it.
 pub fn folder(store: &Store, chat: &Chat) -> Option<PathBuf> {
     match &chat.place {
         Place::Worktree { path, .. } => Some(path.clone()),
@@ -218,10 +184,6 @@ pub fn folder(store: &Store, chat: &Chat) -> Option<PathBuf> {
     .filter(|path| path.is_absolute())
 }
 
-/// Archived in Orca, or no longer shown there: the chat's worktree is
-/// archived or its repository is in no profile's `repos`, or its folder
-/// workspace is archived or gone. While a profile is unread, one that no
-/// other profile lists may be there, so it is not taken as gone.
 pub fn is_archived(store: &Store, chat: &Chat) -> bool {
     match &chat.place {
         Place::Worktree { repo, path } => {
@@ -233,22 +195,15 @@ pub fn is_archived(store: &Store, chat: &Chat) -> bool {
     }
 }
 
-/// Setup and archive scripts from the repository's `orca.yaml`.
 pub(crate) fn scripts_of(repo: Option<&&store::Repo>) -> Option<crate::import_worktrees::Scripts> {
     let raw = std::fs::read_to_string(repo?.path.join("orca.yaml")).ok()?;
     (raw.len() <= 256 * 1024).then(|| store::yaml_scripts(&raw)).flatten()
 }
 
-/// Every worktree a profile lists or a live chat ran in, once each, named
-/// by Orca's display name. Main checkouts, SSH repositories' worktrees and
-/// worktrees of repositories no profile lists are left out; a worktree is
-/// archived when Orca archived it.
 pub fn worktree_candidates(store: &Store) -> Vec<Candidate> {
     tree::worktrees(store).0.into_iter().map(|listed| listed.candidate).collect()
 }
 
-/// Orca's tree as this Mac has it: a folder that is gone is left out, and a
-/// temporary folder or one of Bridge's own is never a place.
 pub fn tree_on_disk(store: &Store, rules: &crate::import_placement::Rules) -> tree::Tree {
     tree::build(store, &|path: &Path| {
         if rules.temp_dirs.iter().any(|dir| path.starts_with(dir)) || rules.is_bridge_folder(&path.to_string_lossy()) {
@@ -261,7 +216,6 @@ pub fn tree_on_disk(store: &Store, rules: &crate::import_placement::Rules) -> tr
     })
 }
 
-/// What detection shows for Orca.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Counts {
     pub chats: u64,
@@ -269,8 +223,6 @@ pub struct Counts {
     pub workspaces: u64,
 }
 
-/// Where the tree's chats will go once it is in Bridge: each repository, each
-/// worktree that is there and not archived, and each folder.
 pub(crate) fn places_of(tree: &tree::Tree) -> tree::Places {
     let projects = tree.projects.iter().map(|project| (&project.path, false));
     let worktrees = tree.candidates.iter().filter(|candidate| !candidate.archived && candidate.path.is_dir()).map(|candidate| (&candidate.path, false));
@@ -278,10 +230,6 @@ pub(crate) fn places_of(tree: &tree::Tree) -> tree::Places {
     tree::Places::new(projects.chain(worktrees).chain(folders).flat_map(|(path, plain)| [(path.clone(), plain), (crate::import_worktrees::real_path(path), plain)]))
 }
 
-/// What the import makes of the tree on disk: every chat it reads
-/// ([`crate::import_job::count_orca_chats`], with each agent's folders from
-/// `agent_roots`), a project per repository, and a workspace per folder and
-/// per worktree whose folder exists and Orca did not archive.
 pub(crate) fn counts(store: &Store, rules: &crate::import_placement::Rules, agent_roots: &dyn Fn(crate::import_job::Source) -> Vec<PathBuf>) -> Counts {
     let tree = tree_on_disk(store, rules);
     Counts {
@@ -291,17 +239,12 @@ pub(crate) fn counts(store: &Store, rules: &crate::import_placement::Rules, agen
     }
 }
 
-/// How each live chat comes over.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChatPlan {
-    /// Read by the agent's own importer, from these files.
     pub native: BTreeSet<NativeSession>,
-    /// Orca's own copy, by Orca session id.
     pub copies: Vec<String>,
 }
 
-/// Decide, for every live chat, between its native session (when the file
-/// was found) and Orca's copy.
 pub fn plan_chats(store: &Store, found: &HashSet<NativeSession>) -> ChatPlan {
     let mut plan = ChatPlan::default();
     for chat in chats(store) {
@@ -315,8 +258,6 @@ pub fn plan_chats(store: &Store, found: &HashSet<NativeSession>) -> ChatPlan {
     plan
 }
 
-/// The account folder Orca launched a chat's agent with, as the folder that
-/// agent's import reads (`<CLAUDE_CONFIG_DIR>`, `<HOME>/.claude`, ...).
 pub fn account_root(chat: &Chat) -> Option<(&'static str, PathBuf)> {
     let home = chat.account_home.as_ref()?;
     let harness = store::harness_of(&chat.agent)?;
@@ -329,18 +270,11 @@ pub fn account_root(chat: &Chat) -> Option<(&'static str, PathBuf)> {
     root.is_absolute().then_some((harness, root))
 }
 
-/// The chat that leads each run's workers, by worker: an Orca chat id, or
-/// a native session's key for a terminal worker.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Links {
-    /// Worker chat id to its run's coordinator chat id.
     pub chats: BTreeMap<String, String>,
-    /// Worker native key to its run's coordinator chat id.
     pub sessions: BTreeMap<String, String>,
-    /// Coordinators, by chat id.
     pub coordinators: BTreeSet<String>,
-    /// Workers left top-level: a terminal led their run, or Orca captured
-    /// no session for them.
     pub unlinked: usize,
 }
 
@@ -367,7 +301,6 @@ pub fn links(store: &Store) -> Links {
     out
 }
 
-/// `<chat database>#<session id>`, the source of an Orca copy.
 pub fn source_ref(store: &Path, chat: &str) -> String {
     format!("{}#{chat}", store.to_string_lossy())
 }
@@ -381,7 +314,6 @@ fn supported_format_versions() -> BTreeMap<String, String> {
     BTreeMap::from([(STORE_GATE.to_owned(), STORE_GATE.to_owned())])
 }
 
-/// The job's work item for one copied chat.
 pub fn copy_artifact(store_path: &Path, store: &Store, chat: &Chat) -> DiscoveredArtifact {
     let reference = source_ref(store_path, &chat.id);
     let label = format!("Orca/{}", chat.id);
@@ -401,7 +333,6 @@ pub fn copy_artifact(store_path: &Path, store: &Store, chat: &Chat) -> Discovere
     }
 }
 
-/// A discovery holding one batch of copies, for preview and commit.
 pub fn job_discovery(roots: &[PathBuf], artifacts: Vec<DiscoveredArtifact>) -> DiscoveryResult {
     DiscoveryResult {
         discovery_id: format!("job_{}", uuid::Uuid::new_v4().simple()),
@@ -415,8 +346,6 @@ pub fn job_discovery(roots: &[PathBuf], artifacts: Vec<DiscoveredArtifact>) -> D
     }
 }
 
-/// Orca's copy of a chat: its conversation, title, archived state, folder,
-/// the native identity it ran as, and its place in a multi-agent run.
 pub fn copy_chat(store: &Store, chat: &Chat, items: &[Item], reference: &str, links: &Links) -> BundleChat {
     let entries = items
         .iter()
@@ -533,7 +462,6 @@ fn unsupported_candidate(artifact: &DiscoveredArtifact, discovery: &DiscoveryRes
     }
 }
 
-/// The chat database a reference names, if it is under an approved root.
 fn approved_store(approved: &[PathBuf], store: &Path) -> Result<PathBuf, String> {
     let real = store.canonicalize().map_err(|error| format!("Orca's chats are unavailable: {error}"))?;
     let named = real.file_name().is_some_and(|name| name == store::CHAT_DB);
@@ -544,8 +472,6 @@ fn approved_store(approved: &[PathBuf], store: &Path) -> Result<PathBuf, String>
     }
 }
 
-/// Every selected chat's copy, read into one bundle and lowered to
-/// candidates. Each data folder is read once.
 fn preview_copies(approved: &[PathBuf], artifacts: &[&DiscoveredArtifact], discovery: &DiscoveryResult) -> Result<Vec<ImportCandidate>, BridgeError> {
     let mut out = Vec::new();
     if artifacts.is_empty() {
@@ -672,17 +598,14 @@ impl ExternalHarnessImporter for OrcaImporter {
     }
 }
 
-/// What applying Orca's titles, archived state and run links changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Overlay {
     pub titled: usize,
     pub archived: usize,
     pub linked: usize,
-    /// Chats given the folder they ran in, unknown when they came over.
     pub located: usize,
 }
 
-/// The Bridge chat Orca's own copy of a chat with no native session became.
 fn copy_for(transaction: &rusqlite::Transaction<'_>, chat: &str) -> Result<Option<String>, BridgeError> {
     let made: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='imported_record_provenance')", [], |row| row.get(0))?;
     if !made {
@@ -698,23 +621,17 @@ fn copy_for(transaction: &rusqlite::Transaction<'_>, chat: &str) -> Result<Optio
         .optional()?)
 }
 
-/// The Bridge chat a native session became, if any import made one.
 fn session_for(transaction: &rusqlite::Transaction<'_>, native_key: &str) -> Result<Option<String>, BridgeError> {
     transaction
         .query_row("SELECT session_id FROM import_native_sessions WHERE native_key=?1", params![native_key], |row| row.get(0))
         .optional()
         .or_else(|error| match error {
-            // No import has run yet: the table does not exist.
             rusqlite::Error::SqliteFailure(_, Some(message)) if message.contains("no such table") => Ok(None),
             other => Err(other),
         })
         .map_err(BridgeError::from)
 }
 
-/// Give chats Orca's title (unless renamed in Bridge since) and archived
-/// state, the folder they ran in when no import knew it yet, and put each
-/// run's workers under the chat that led it. Never unarchives, and never
-/// moves a chat that already has a parent.
 pub fn overlay(db: &Connection, store: &Store) -> Result<Overlay, BridgeError> {
     let mut out = Overlay::default();
     let links = links(store);
@@ -762,7 +679,6 @@ pub fn overlay(db: &Connection, store: &Store) -> Result<Overlay, BridgeError> {
             params![parent, depth + 1, worker],
         )?;
         if moved > 0 {
-            // The worker's own subagents move down with it.
             transaction.execute(
                 "WITH RECURSIVE below(id, depth) AS (
                     SELECT id, ?2 FROM sessions WHERE id=?1

@@ -34,7 +34,6 @@ describe("rememberSurface", () => {
     expect(surfaceSnapshot("w0")).toBeUndefined();
     expect(surfaceSnapshot("w1")).toBeUndefined();
     expect(surfaceSnapshot("w8")).toBeDefined();
-    // Re-reading an old workspace renews its claim on the cap.
     rememberSurface("w2", { status });
     rememberSurface("w10", { status });
     expect(surfaceSnapshot("w2")).toBeDefined();

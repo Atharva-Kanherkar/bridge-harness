@@ -1,11 +1,3 @@
-//! Screen Time over the socket (testing/feat-usage-screen-time.md): the
-//! webview's minutes land once, agent history written before migration 88 is
-//! counted by the background backfill without blocking the reply, and bad
-//! params are client errors.
-
-// A test harness: a failed unwrap or expect in a helper is the test failing,
-// which is the behavior wanted. Clippy's in-tests allowances cover `#[test]`
-// fns but not this file's helpers.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use bridged::{Daemon, DaemonConfig};
@@ -15,10 +7,6 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// A chat with entries at 10:00, 10:01 and 10:03 (one silent minute, filled)
-/// and 10:20, a briefing that never counts, and a message of the person's.
-/// The minute rows are then wiped and the cursor rewound, which is exactly
-/// what a history from before migration 88 looks like.
 fn seed(data_dir: &Path) {
     let db = bridge_core::store::open(&data_dir.join("bridge.db")).unwrap();
     db.execute_batch(
@@ -104,14 +92,12 @@ fn screen_time_records_presence_and_backfills_agent_history_over_the_socket() {
     });
     let mut client = Client::connect(&daemon.socket_path, &daemon.state.auth_token);
 
-    // Your time: minutes near now land once; a repeat stores nothing.
     let now_minute = chrono::Utc::now().timestamp() / 60;
     let recorded = client.call("usage/record_presence", json!({"minutes": [now_minute - 1, now_minute, now_minute + 5]}));
     assert_eq!(recorded["result"], json!({"recorded": 2}), "{recorded}");
     let again = client.call("usage/record_presence", json!({"minutes": [now_minute]}));
     assert_eq!(again["result"], json!({"recorded": 0}), "{again}");
 
-    // The first ask answers at once and says history is still being counted.
     let first = client.call("usage/screen_time", json!({"sinceDay": "2026-03-01", "untilDay": "2026-03-01", "timeZone": "UTC"}));
     assert!(first.get("error").is_none(), "{first}");
     assert_eq!(first["result"]["allTime"]["humanSeconds"], json!(120));
@@ -127,14 +113,11 @@ fn screen_time_records_presence_and_backfills_agent_history_over_the_socket() {
         assert!(Instant::now() < deadline, "the backfill never finished: {reply}");
         std::thread::sleep(Duration::from_millis(100));
     };
-    // 10:00, 10:01, 10:02 (filled), 10:03 and 10:20; the briefing and the
-    // person's own message never count.
     assert_eq!(done["result"]["days"], json!([{"day": "2026-03-01", "humanSeconds": 0, "agentSeconds": 300}]));
     assert_eq!(done["result"]["allTime"]["agentSeconds"], json!(300));
     assert_eq!(done["result"]["allTime"]["agentSinceDay"], json!("2026-03-01"));
     assert_eq!(done["result"]["timeZone"], json!("UTC"));
 
-    // A new entry after the migration is counted by the trigger.
     {
         let db = daemon.core.db.lock().unwrap();
         db.execute(
@@ -146,7 +129,6 @@ fn screen_time_records_presence_and_backfills_agent_history_over_the_socket() {
     let later = client.call("usage/screen_time", json!({"sinceDay": "2026-03-01", "untilDay": "2026-03-01"}));
     assert_eq!(later["result"]["allTime"]["agentSeconds"], json!(360), "{later}");
 
-    // Client errors, not crashes.
     let unknown = client.call("usage/screen_time", json!({"sinceDay": "2026-03-01", "untilDay": "2026-03-01", "bogus": 1}));
     assert_eq!(unknown["error"]["code"], json!(-32602), "{unknown}");
     let too_long = client.call("usage/screen_time", json!({"sinceDay": "2026-01-01", "untilDay": "2026-06-01"}));

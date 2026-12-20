@@ -45,7 +45,6 @@ describe("teams", () => {
     await type(document.querySelector<HTMLInputElement>("#team-name")!, "Store 13");
     const trigger = document.querySelector<HTMLElement>('[aria-label="Parent team"]');
     await act(async () => trigger?.click());
-    // Data belongs to the directory, which the API refuses as a parent.
     expect([...document.querySelectorAll('[role="option"]')].map((item) => item.textContent)).not.toContain("Data");
     await act(async () => trigger?.click());
     await choose("Parent team", "Region East");
@@ -76,7 +75,6 @@ describe("teams", () => {
     await render(<TeamsScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
     const rowFor = (name: string) => [...document.querySelectorAll("li")].find((li) => li.textContent?.startsWith(name))!;
     await click([...rowFor("Region East").querySelectorAll("button")].find((b) => b.textContent === "Delete")!);
-    // Region East has no members of its own; its child team's member goes too.
     expect(document.querySelector('[data-slot="dialog-popup"]')?.textContent).toContain("1 child team and 1 membership");
     await click(inDialog("Delete team"));
     await click([...rowFor("Marketing").querySelectorAll("button")].find((b) => b.textContent === "Delete")!);

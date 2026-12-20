@@ -15,21 +15,12 @@ import type { ChatToolItem, ChatTools, ChatToolSelection, ChatToolsDraft } from 
 import { RowButton } from "@/components/ui/row";
 import { SwitchTrack } from "@/components/ui/switch";
 
-/**
- * The connectors and skills a chat starts with, beside the access control.
- *
- * A choice only leaves items out, so the chip counts what is off. A chat saves
- * each switch through the shared busy guard and applies it at its next turn. A
- * busy chat refuses and keeps its old choice. A draft has no chat yet, so its
- * choice stays with the caller and travels inside the create of the chat.
- */
 export type ChatToolsControlProps = { disabled?: boolean } & (
   | { sessionId: string; harness: string; account?: string | null; draft?: undefined }
   | { draft: ChatToolsDraft; choice: ChatToolSelection | null; onChoiceChange: (choice: ChatToolSelection | null) => void; sessionId?: undefined }
 );
 
 type Notice = { tone: "saved" | "refusal" | "error"; text: string };
-/** A server and a skill can share a name, so a row is its kind and its id. */
 type RowId = { kind: string; id: string };
 type Pending = RowId & { on: boolean | null };
 const sameRow = (a: RowId, b: RowId) => a.kind === b.kind && a.id === b.id;
@@ -44,7 +35,6 @@ const SECTIONS = [
 const describeTarget = (harness: string, account: string | null) =>
   `${HARNESS_LABEL[harness] ?? harness} (${account ? `account ${account}` : "own login"})`;
 
-/** The items of one section, in the order the host lists them, under their groups. */
 function grouped(items: ChatToolItem[]): [string, ChatToolItem[]][] {
   const groups = new Map<string, ChatToolItem[]>();
   for (const item of items) groups.set(item.group, [...groups.get(item.group) ?? [], item]);
@@ -65,11 +55,8 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
   const [pending, setPending] = useState<Pending | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const generation = useRef(0);
-  // The read in flight of each target. A read that a save can outdate is not shared.
   const inFlight = useRef(new Map<string, { read: Promise<ChatTools>; shared: boolean }>());
-  // The save in flight of each target, so a return to a chat shows its save.
   const saves = useRef(new Map<string, Pending>());
-  // The target on screen, or null after the control unmounts.
   const shown = useRef<string | null>(null);
   const refocus = useRef<RowId | null>(null);
   const refocusFrame = useRef<number | null>(null);
@@ -79,8 +66,6 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
     if (prior?.shared && !fresh) return prior.read;
     const params = sessionId ? { sessionId } : { draft: { harness: draftHarness ?? "", account: draftAccount, workspaceId: draftWorkspace } };
     const start = () => bridgeApi.chatTools(params);
-    // A warm Codex read sends three requests under a limit of four for each chat, so
-    // a new read of the same target starts when the read in flight ends.
     const entry = { read: prior ? prior.read.then(start, start) : start(), shared: !saves.current.has(key) };
     const release = () => { if (inFlight.current.get(key) === entry) inFlight.current.delete(key); };
     entry.read.then(release, release);
@@ -94,7 +79,6 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
       const data = await read(fresh);
       if (ticket === generation.current) setView({ key, data });
     } catch (error) {
-      // A failed read keeps the last list of this chat on screen.
       if (ticket === generation.current) setView(current => ({ key, data: current.key === key ? current.data : undefined, error: friendlyError(error, "Couldn't load this chat's tools.") }));
     }
   }, [key, read]);
@@ -106,14 +90,11 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
     refocus.current = null;
     void load();
     return () => {
-      // A late answer for the old target, or after an unmount, changes no state.
       shown.current = null;
       generation.current += 1;
     };
   }, [key, load]);
 
-  // The menu gives the focus to its trigger after a click on an item, but a switch leaves
-  // the menu open. The switch takes the focus back once it is enabled again.
   const { panelRef, triggerRef } = menu;
   const restoreFocus = useCallback(() => {
     const row = refocus.current;
@@ -138,7 +119,6 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
   useEffect(() => {
     if (!pending) restoreFocus();
   }, [pending, restoreFocus]);
-  // A focus request ends when the menu closes or the control unmounts.
   useEffect(() => {
     if (!menu.open) return;
     return () => {
@@ -151,20 +131,15 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
   const data = view.key === key ? view.data : undefined;
   const loadError = view.key === key ? view.error : undefined;
   const saved = props.draft ? props.choice : data?.choice ?? null;
-  // A draft knows its own target, so it finds a choice for another target with no read.
   const draftTarget = props.draft && saved && !fits(saved, props.draft.harness, normalizeAccount(props.draft.harness, draftAccount))
     ? `Chosen for ${describeTarget(saved.harness, normalizeAccount(saved.harness, saved.account))}, not applied`
     : null;
   const unitless = !!data && data.items.length === 0 && data.sources.length === 0;
-  // A harness with no units lists nothing and reads nothing. The create refuses a draft
-  // choice for another target, so that choice stays in view until the person clears it.
   if (unitless && !draftTarget) return null;
 
   const account = data ? normalizeAccount(data.harness, data.account) : null;
   const own = !!data && fits(saved, data.harness, account);
   const base = data ? baseChoice(saved, data.harness, account) : null;
-  // The host reads a draft without its choice, so the local choice sets the states. The
-  // host also sets the states from a choice of another account, which the next launch ignores.
   const local = !!props.draft || (!!saved && !own);
   const items = !data || !base ? [] : local ? overlay(data.items.filter(entry => entry.seen), base) : data.items;
   const offCount = items.filter(item => item.state === "off").length;
@@ -179,12 +154,9 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
       return;
     }
     if (!sessionId) return;
-    // The answer of a save reaches the state only while its chat is on screen, also
-    // after the person left the chat and came back to it.
     const target = key;
     const here = () => shown.current === target;
     const end = () => { if (saves.current.get(target) === mine) saves.current.delete(target); };
-    // A save outdates each read that started before it, and no later read shares one.
     ++generation.current;
     const prior = inFlight.current.get(target);
     if (prior) prior.shared = false;
@@ -204,7 +176,6 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
       end();
       if (!here()) return;
       setPending(null);
-      // The saved choice belongs to the target of the chat, so it applies.
       if (ticket === generation.current) setView({ key: target, data: fresh ?? {
         ...data,
         choice: next,
@@ -217,17 +188,13 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
       if (!here()) return;
       setPending(null);
       setNotice({ tone: "error", text: friendlyError(error, "Couldn't save the tool choice.") });
-      // A stale revision means another window saved first: show its choice.
       void load(true);
     }
   };
 
-  // A chat that the harness did not resume with a changed set needs the exact set of no
-  // choice, and a list of each Claude skill is not that set.
   const turnAllOn = () => {
     if (!base) return;
     if (!props.draft) return void change(allOn(base), { kind: "all", id: "", on: true });
-    // A draft drops its choice: no choice is the same set, and it fits each target.
     setNotice(null);
     props.onChoiceChange(null);
   };
@@ -285,7 +252,6 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
       </div>
       {notApplied && <div className="mx-1 mb-1 rounded-md bg-accent px-2 py-1.5">
         <p role="note" className="text-caption leading-4 text-warning">{notApplied}</p>
-        {/* The create refuses a draft choice for another target, so the draft can drop it. */}
         {props.draft && draftTarget && <Button
           variant="outline"
           size="xs"

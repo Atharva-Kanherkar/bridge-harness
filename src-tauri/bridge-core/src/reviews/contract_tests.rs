@@ -9,8 +9,6 @@ fn finding(path: &str, line: u32, severity: &str, title: &str) -> serde_json::Va
     json!({"path": path, "line": line, "side": "RIGHT", "severity": severity, "title": title, "body": "b", "confidence": 0.5})
 }
 
-/// Two hunks in one file: lines 2 to 4 old and new around a change, and a
-/// later hunk with a deleted line.
 const PATCH: &str = "diff --git a/src/a.rs b/src/a.rs
 index 1111111..2222222 100644
 --- a/src/a.rs
@@ -59,7 +57,6 @@ fn the_json_block_is_found_inside_prose() {
 #[test]
 fn a_message_with_no_review_is_an_error_a_repair_turn_can_quote() {
     assert!(parse("No JSON at all.").unwrap_err().contains("no fenced ```json block"));
-    // An object that is not a review is not one.
     assert!(parse("Ran `{\"path\": \"src/a.rs\"}` first.").unwrap_err().contains("no fenced ```json block"));
     assert!(parse("```rust\nfn main() {}\n```").unwrap_err().contains("no fenced ```json block"));
 }
@@ -68,17 +65,12 @@ fn a_message_with_no_review_is_an_error_a_repair_turn_can_quote() {
 fn the_review_is_found_however_the_model_wrapped_it() {
     let review = json!({"summary": "Fine.", "findings": [finding("src/a.rs", 3, "major", "Bug")]});
     let messages = [
-        // A bare object, no fence at all.
         format!("Here is the review:\n{review}\nThanks."),
-        // A fence labelled otherwise, or not at all.
         format!("```JSON\n{review}\n```"),
         format!("```\n{review}\n```"),
         format!("~~~json\n{review}\n~~~"),
-        // The fence opened at the end of a line of prose.
         format!("Final answer: ```json\n{review}\n```"),
-        // The fence never closed.
         format!("```json\n{review}\n"),
-        // A code block before it, whose closing fence must not open one.
         format!("Look at this:\n```rust\nlet x = 1;\n```\n\n```json\n{review}\n```"),
     ];
     for message in messages {
@@ -104,9 +96,7 @@ fn fields_are_read_as_meant() {
     assert_eq!((read.line, read.start_line, read.side, read.severity), (3, Some(2), ReviewSide::Left, ReviewSeverity::Major));
     assert_eq!((read.body.as_str(), read.confidence), ("", 0.5));
     assert_eq!(one(json!({"path": "a", "line": 3, "severity": "blocker", "title": "t", "body": "b"})).unwrap().severity, ReviewSeverity::Critical);
-    // A field the contract does not name is ignored, not fatal.
     assert_eq!(parse(&fenced(json!({"summary": "s", "findings": [], "verdict": "approve"}))).unwrap().summary, "s");
-    // Either half alone is still a review.
     assert!(parse(&fenced(json!({"summary": "Nothing to raise."}))).unwrap().findings.is_empty());
     assert_eq!(parse(&fenced(json!({"findings": []}))).unwrap().summary, "");
 }
@@ -133,7 +123,6 @@ fn findings_inside_a_hunk_are_inline_and_the_rest_move_to_the_summary() {
         finding("src/a.rs", 3, "major", "Added line"),
         finding("src/a.rs", 5, "minor", "Context line"),
         {"path": "src/a.rs", "line": 21, "side": "LEFT", "severity": "minor", "title": "Deleted line", "body": "b", "confidence": 0.4},
-        // New line 5 is in the first hunk; old line 5 is not.
         {"path": "src/a.rs", "line": 5, "side": "LEFT", "severity": "minor", "title": "A new line on the old side", "body": "b", "confidence": 0.4},
         finding("src/a.rs", 12, "major", "Between hunks"),
         {"path": "src/a.rs", "line": 4, "startLine": 2, "side": "RIGHT", "severity": "nit", "title": "Range in one hunk", "body": "b", "confidence": 0.1},
@@ -233,7 +222,6 @@ fn oversized_and_empty_reviews_validate() {
 
 #[test]
 fn header_like_lines_inside_a_hunk_are_content() {
-    // Deleting SQL comments `-- one` and `-- two`, and adding `++ counter;`.
     let patch = "diff --git a/schema.sql b/schema.sql
 --- a/schema.sql
 +++ b/schema.sql
@@ -272,7 +260,6 @@ fn octal_quoted_names_decode_to_the_real_path() {
 
 #[test]
 fn real_git_output_round_trips_through_the_parser() {
-    // The same names git prints with its default core.quotePath.
     let dir = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
         let output = crate::git::git_command(dir.path()).args(args).output().unwrap();
@@ -304,9 +291,6 @@ fn fixed_is_optional_and_read_on_a_re_review() {
     assert_eq!(validated.fixed, ["f-1", "f-2"], "validation passes them on; the pass checks them against prior findings");
 }
 
-/// The live second-opinion fixture's `get`: lines 7 to 13, the faulty bound
-/// check on line 8, its `if` closing on line 12. Lines 3 and 4 close `first`,
-/// which opens on line 2, outside the hunk.
 const BLOCK_PATCH: &str = "diff --git a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs

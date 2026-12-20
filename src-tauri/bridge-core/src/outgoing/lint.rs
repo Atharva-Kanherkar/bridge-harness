@@ -1,11 +1,3 @@
-//! The built-in style rules a draft is checked against.
-//!
-//! Pure functions of the text and the destination's format. Two kinds of
-//! rule: hard rules Bridge can fix by itself (em dashes, AI attribution
-//! lines) and format warnings it can only point at (a table Slack will show
-//! as raw pipes). Text inside code spans and fences is never touched: an em
-//! dash in a log line is data, not style.
-
 use std::sync::OnceLock;
 
 use bridge_protocol::messages::{OutgoingFormat, OutgoingLintFinding, SLACK_MAX_ELEMENT_CHARS};
@@ -18,7 +10,6 @@ pub const SLACK_HEADING: &str = "slack_heading";
 pub const MAX_LINES: &str = "max_lines";
 pub const SLACK_LENGTH: &str = "slack_length";
 
-/// Slack messages past this many lines get a warning.
 pub const SLACK_MAX_LINES: usize = 15;
 
 const EM_DASH: char = '\u{2014}';
@@ -33,9 +24,6 @@ fn finding(rule: &str, message: impl Into<String>, line: Option<usize>, fixable:
     }
 }
 
-/// The opening run of a fence line: its character and length, if the line
-/// opens or could close a fence (up to three spaces of indent, then three or
-/// more backticks or tildes).
 fn fence_run(line: &str) -> Option<(char, usize, &str)> {
     let indent = line.len() - line.trim_start_matches(' ').len();
     if indent > 3 {
@@ -47,10 +35,6 @@ fn fence_run(line: &str) -> Option<(char, usize, &str)> {
     (length >= 3).then(|| (marker, length, &rest[length..]))
 }
 
-/// Each line with whether it is code (inside a fenced block or one of its
-/// fence lines) and whether it is itself a fence line. A fence closes only
-/// on the same character, at least as many of them, and nothing else on the
-/// line, so a four-backtick fence can hold a three-backtick example.
 pub(crate) fn fenced_lines(body: &str) -> Vec<(&str, bool, bool)> {
     let mut open: Option<(char, usize)> = None;
     body.split('\n')
@@ -73,9 +57,6 @@ fn lines_with_fences(body: &str) -> Vec<(&str, bool)> {
     fenced_lines(body).into_iter().map(|(line, code, _)| (line, code)).collect()
 }
 
-/// A line split into prose and inline code. A run of backticks opens a
-/// code span only if a run of exactly the same length closes it later on
-/// the line; an unmatched run is just text.
 fn segments(line: &str) -> Vec<(bool, &str)> {
     let bytes = line.as_bytes();
     let run_at = |at: usize| bytes[at..].iter().take_while(|byte| **byte == b'`').count();
@@ -119,7 +100,6 @@ fn segments(line: &str) -> Vec<(bool, &str)> {
     out
 }
 
-/// Apply `transform` to the prose of one line, leaving inline code alone.
 pub(crate) fn map_prose(line: &str, transform: impl Fn(&str) -> String) -> String {
     segments(line).into_iter().map(|(code, part)| if code { part.to_owned() } else { transform(part) }).collect()
 }
@@ -128,7 +108,6 @@ fn prose_has(line: &str, needle: char) -> bool {
     segments(line).into_iter().any(|(code, part)| !code && part.contains(needle))
 }
 
-/// The line with its inline code removed: what a structural check reads.
 pub(crate) fn prose_only(line: &str) -> String {
     segments(line).into_iter().filter(|(code, _)| !code).map(|(_, part)| part).collect()
 }
@@ -140,10 +119,6 @@ fn footer_pattern() -> &'static Regex {
     })
 }
 
-/// A whole line that only attributes the text to an assistant: a
-/// `Co-Authored-By:` trailer naming one, or the "Generated with Claude Code"
-/// footer. Code spans are not part of the line for this check, so a sentence
-/// that quotes the footer, or mentions it, stays.
 fn attribution_line(line: &str) -> bool {
     let prose = prose_only(line);
     let text = prose.trim();
@@ -162,7 +137,6 @@ fn dash_pattern() -> &'static Regex {
 
 fn replace_dashes(prose: &str) -> String {
     let replaced = dash_pattern().replace_all(prose, ", ").into_owned();
-    // A dash that opened or closed the text leaves a dangling comma.
     let replaced = replaced.strip_prefix(", ").map(str::to_owned).unwrap_or(replaced);
     replaced.strip_suffix(", ").map(str::to_owned).unwrap_or(replaced).replace(",,", ",")
 }
@@ -180,8 +154,6 @@ fn is_heading(line: &str) -> bool {
     (1..=6).contains(&hashes) && trimmed[hashes..].starts_with(' ')
 }
 
-/// What is wrong with `body` for `format`, nothing changed. Every finding
-/// comes back with `fixed: false`.
 pub fn check(body: &str, format: OutgoingFormat) -> Vec<OutgoingLintFinding> {
     let lines = lines_with_fences(body);
     let mut findings = Vec::new();
@@ -194,8 +166,6 @@ pub fn check(body: &str, format: OutgoingFormat) -> Vec<OutgoingLintFinding> {
             findings.push(finding(NO_AI_ATTRIBUTION, "AI attribution line", Some(number), true, false));
         }
     }
-    // Text pasted into Slack by hand stays raw: tables and headings do not
-    // survive. Through the connector they do, so only the clipboard warns.
     if format == OutgoingFormat::Slack {
         for (index, (line, in_fence)) in lines.iter().enumerate() {
             if *in_fence {
@@ -237,8 +207,6 @@ pub fn check(body: &str, format: OutgoingFormat) -> Vec<OutgoingLintFinding> {
     findings
 }
 
-/// Apply every fixable rule. Returns the new text and one `fixed: true`
-/// finding per change, so the card can say what Bridge did.
 pub fn fix(body: &str) -> (String, Vec<OutgoingLintFinding>) {
     let mut fixed = Vec::new();
     let mut kept: Vec<String> = Vec::new();
@@ -257,7 +225,6 @@ pub fn fix(body: &str) -> (String, Vec<OutgoingLintFinding>) {
     }
     let mut text = kept.join("\n");
     if fixed.iter().any(|finding| finding.rule == NO_AI_ATTRIBUTION) {
-        // A removed footer leaves the blank line that introduced it.
         text = text.trim_end().to_owned();
     }
     (text, fixed)
@@ -297,9 +264,7 @@ mod tests {
         let (text, fixed) = fix(nested);
         assert_eq!(text, "````md\n```\nlog \u{2014} line\n```\n````\nafter, this", "only the prose after the outer fence changes");
         assert_eq!(fixed.len(), 1);
-        // A lone backtick opens nothing, so the dash after it is prose.
         assert_eq!(fix("it's a ` tick \u{2014} really").0, "it's a ` tick, really");
-        // A fence closes only on its own character.
         let tilde = "~~~\n```\nx \u{2014} y\n~~~";
         assert_eq!(fix(tilde).0, tilde);
     }
@@ -311,7 +276,6 @@ mod tests {
         let (text, fixed) = fix(body);
         assert_eq!(text, "Fixed the flake.");
         assert_eq!(fixed.len(), 2);
-        // A human co-author is not attribution to an assistant.
         assert!(check("Co-Authored-By: Nina <nina@example.com>", OutgoingFormat::Plain).is_empty());
     }
 
@@ -326,7 +290,6 @@ mod tests {
             assert_eq!(text, body);
             assert!(fixed.is_empty(), "{body}");
         }
-        // The real footers are still whole lines and still go.
         for footer in ["Generated with Claude Code", "\u{1F916} Generated with [Claude Code](https://claude.com/claude-code)", "co-authored-by: Codex <codex@openai.com>"] {
             assert_eq!(fix(&format!("Done.\n\n{footer}")).0, "Done.", "{footer}");
         }

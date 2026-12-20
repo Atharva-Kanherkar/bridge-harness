@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "properties": {
     "opIndex": {
-      "description": "The change's `index` in the report.",
       "format": "int64",
       "type": "integer"
     },

@@ -35,7 +35,6 @@ describe("the button standard", () => {
   it("is 29px tall with 4px corners, a 13px medium label and a 14px icon", () => {
     const standard = classes({});
     for (const name of ["h-control", "rounded-control", "text-ui", "font-medium", "gap-2", "px-3", "[&_svg:not([class*='size-'])]:size-3.5"]) expect(standard, name).toContain(name);
-    // The names above are only as good as the tokens behind them.
     const css = readFileSync(join(__dirname, "../../index.css"), "utf8");
     expect(css).toMatch(/--spacing-control:\s*29px/);
     expect(css).toMatch(/--spacing-control-sm:\s*24px/);
@@ -74,8 +73,6 @@ describe("the button standard", () => {
 
 describe("chat's buttons", () => {
   it("are the ones chat had before the standard, for every variant, size and shape", () => {
-    // A digest of all 420 class strings, taken from the table as it was before
-    // the standard. A new value here means the chat screen looks different.
     const all = CHAT_VARIANTS.flatMap(variant => CHAT_SIZES.flatMap(size => (["default", "round"] as const).map(shape => chatButtonVariants({ variant, size, shape }))));
     expect(all).toHaveLength(420);
     expect(createHash("sha256").update(all.join("\n")).digest("hex")).toBe("fe114e5941d76e4ca9faff5e66a7f295d906e6f91ceac74a3bafcc712a966b7e");

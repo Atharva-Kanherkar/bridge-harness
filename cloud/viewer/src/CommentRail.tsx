@@ -1,9 +1,3 @@
-// The comment rail on a shared page (A8), for a signed-in reader at their
-// role: threads in page order with Detached apart, replies, resolve and
-// reopen, and requests for the owner's agent. A request waiting on the owner
-// is decided in Bridge, where the agent runs. Comment words are shown as
-// text, never as Markdown or HTML.
-
 import { useState, type ReactNode } from "react";
 import { Bot, Check, MessageSquare, RotateCcw, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -25,12 +19,10 @@ export interface RailActions {
 
 export interface CommentRailProps {
   comments: WebComments;
-  /** Where each thread's quote is in the page as it reads now. */
   placed: ReadonlyMap<string, number>;
   draft: WebAnchor | null;
   active: string | null;
   actions: RailActions;
-  /** Read the threads again after a change. */
   onChanged: () => void;
   onActivate: (threadId: string) => void;
   onCancelDraft: () => void;
@@ -223,15 +215,12 @@ export function CommentRail({ comments, placed, draft, active, actions, onChange
       return true;
     } catch (caught) {
       setError(caught instanceof CommentError ? caught.message : "Couldn't save that. Try again.");
-      // Saved without the agent's answer: the composer clears all the same.
       return caught instanceof CommentError && caught.saved;
     } finally {
       onChanged();
     }
   };
-  // A quote the page no longer has (resolved ones stay with the rest).
   const detached = (thread: WebThread) => thread.anchor !== null && !thread.resolved && !placed.has(thread.thread_id);
-  // Page order: anchored threads where their quote is, the rest after.
   const onPage = comments.threads.filter((thread) => !detached(thread)).sort((a, b) => (placed.get(a.thread_id) ?? Infinity) - (placed.get(b.thread_id) ?? Infinity));
   const gone = comments.threads.filter(detached);
   const open = comments.threads.filter((thread) => !thread.resolved).length;

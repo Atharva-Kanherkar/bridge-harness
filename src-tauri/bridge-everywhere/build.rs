@@ -1,6 +1,3 @@
-//! Compiles swift/*.swift (and e2e/*.swift with the `e2e` feature) into a
-//! static library, like bridge-menu-bar's build.
-
 use std::{env, path::Path, path::PathBuf, process::Command};
 
 fn swift_sources(dir: &Path) -> Result<Vec<PathBuf>, String> {
@@ -62,7 +59,6 @@ fn main() -> Result<(), String> {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
     if env::var_os("CARGO_FEATURE_E2E").is_some() {
-        // The E2E checks what a screen share sees.
         println!("cargo:rustc-link-lib=framework=ScreenCaptureKit");
     }
     println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");

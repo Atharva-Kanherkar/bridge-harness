@@ -10,15 +10,10 @@ export type InputProps = Omit<
   InputPrimitive.Props & React.RefAttributes<HTMLInputElement>,
   "size"
 > & {
-  /** `bare`: no box of its own, for a field drawn inside a composer or popover frame. */
   size?: "sm" | "default" | "lg" | "bare" | number;
   unstyled?: boolean;
   nativeInput?: boolean;
-  /** Code-like values: paths, ids, cron expressions. */
   mono?: boolean;
-  /** `launcher`: the launcher's search box, its words set 8px past the glyph
-   *  in softer ink with the link-blue caret. `app-field`: a field inside an
-   *  app screen's framed box, with a lighter placeholder. */
   look?: "default" | "launcher" | "app-field";
 };
 
@@ -35,8 +30,6 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(function Inp
   const windowLook = useLook();
   const chat = windowLook === "chat";
   const inputClassName = cn(
-    // The type size lives on the field too, so an unstyled input (one drawn
-    // inside a header or a composer) keeps the UI size instead of the body's.
     unstyled && size !== "bare" && "text-ui",
     "w-full min-w-0 rounded-[inherit] not-read-only:outline-none [transition:background-color_5000000s_ease-in-out_0s]",
     chat ? "placeholder:text-muted-foreground" : "placeholder:text-foreground/60",
@@ -45,7 +38,6 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(function Inp
     chat && size === "sm" &&
       "h-7.5 px-[calc(--spacing(2.5)-1px)] leading-7.5 sm:h-6.5 sm:leading-6.5",
     chat && size === "lg" && "h-9.5 leading-9.5 sm:h-8.5 sm:leading-8.5",
-    // The box sets the height, so a field and the button beside it match.
     !chat && size !== "bare" && (unstyled ? "h-control px-3" : "h-full px-3"),
     !chat && size === "sm" && (unstyled ? "h-control-sm px-2" : "px-2"),
     mono && "font-mono",

@@ -10,7 +10,6 @@ import { mockCreatePage, mockReadPage, resetMockNotes } from "../../notesMock";
 import type { ArtifactReading, ArtifactsChangedPayload } from "../../types";
 import { readingParts, SHARED_FOCUS_MIN_MS, SHARED_LIST_PAGES, SHARED_REFRESH_MS, SharedBadge, SharedPagesContext, SharedReader, SharedSection } from "./SharedPages";
 
-// Excalidraw needs a real canvas; mirror NoteEditor.test.tsx to test the block around it.
 vi.mock("./editor/drawingCanvas", () => ({
   DrawingPreview: ({ scene }: { scene: { elements: unknown[] } }) => <p data-drawing-preview="">{scene.elements.length} elements</p>,
 }));
@@ -42,7 +41,6 @@ const click = async (label: string) => {
 };
 const rows = (list: string) => [...host.querySelectorAll(`ul[aria-label="${list}"] li`)].map(item => item.textContent ?? "");
 
-/** Captures the `artifacts/changed` handlers, as the daemon would call them. */
 function changes() {
   const handlers: ((payload: ArtifactsChangedPayload) => void)[] = [];
   vi.spyOn(bridgeApi, "onArtifactsChanged").mockImplementation(async handler => { handlers.push(handler); return () => {}; });
@@ -102,7 +100,6 @@ describe("Shared section", () => {
     const late = { ...first, id: "art_mockmine0000000000000099", pageId: "page-late", title: "Late page", viewerRole: "owner" as const };
     const list = vi.spyOn(bridgeApi, "listArtifacts").mockImplementation(async (filter, cursor) => {
       if (filter === "shared_with_me") return cursor ? { artifacts: [second], nextCursor: null } : { artifacts: [first], nextCursor: "c1" };
-      // A first page of my own artifacts that held only unpublished ones: the published one is on the next.
       return cursor ? { artifacts: [late], nextCursor: null } : { artifacts: [], nextCursor: "c2" };
     });
     const onMine = vi.fn();
@@ -140,7 +137,6 @@ describe("Shared section", () => {
     await click("Published");
     expect(rows("Published by me")).toEqual([expect.stringMatching(/^Draft specOwnerPublished /)]);
 
-    // Real Cloud `mine` still returns the artifact with currentVersion: null after unpublish.
     mockUnpublishArtifact(published.artifact.id);
     const raw = await bridgeApi.listArtifacts("mine");
     expect(raw.artifacts.some(artifact => artifact.id === published.artifact.id && artifact.currentVersion === null)).toBe(true);
@@ -243,7 +239,6 @@ describe("reader", () => {
     expect(host.querySelector('[role="alert"] h2')?.textContent).toBe("Access removed");
     expect(host.querySelector("article")).toBeNull();
 
-    // Window focus after focusMinMs also catches remote revocation.
     act(() => root.unmount());
     root = createRoot(host);
     resetArtifactsMock();
@@ -286,27 +281,22 @@ describe("reader", () => {
     vi.spyOn(bridgeApi, "readArtifact").mockResolvedValue(reading);
     const onOpenArtifact = vi.fn();
     await read(ROADMAP, { onOpenArtifact });
-    // Let lazy DrawingPreview resolve.
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
     await settle();
 
     const article = host.querySelector("article")!;
-    // Child page link is navigable rather than literal <page> tag text.
     expect(article.textContent).not.toContain("<page");
     const childLink = article.querySelector<HTMLAnchorElement>(`a[href="bridge://a/${ONBOARDING}"]`);
     expect(childLink?.textContent).toBe("Onboarding & setup");
     await act(async () => { childLink!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })); });
     expect(onOpenArtifact).toHaveBeenCalledWith(`bridge://a/${ONBOARDING}`);
 
-    // Drawing renders through DrawingPreview rather than a raw code fence.
     expect(article.querySelector("[data-drawing]")?.textContent).toContain("1 elements");
     expect(article.querySelector("pre code")).toBeNull();
 
-    // Toggle renders as a disclosure block.
     expect(article.querySelector("details summary")?.textContent).toBe("Details");
     expect(article.querySelector("details")?.textContent).toContain("Inside toggle.");
 
-    // Escaped pipe stays inside the first cell under the two Name/Status headers.
     const headers = [...article.querySelectorAll("table th")].map(node => node.textContent);
     const cells = [...article.querySelectorAll("table td")].map(node => node.textContent);
     expect(headers).toEqual(["Name", "Status"]);

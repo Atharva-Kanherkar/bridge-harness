@@ -5,68 +5,37 @@
 @custom-variant dark (&:is(.dark *));
 @custom-variant reduced-transparency (@media (prefers-reduced-transparency: reduce));
 
-/* ── Graphite & Paper ───────────────────────────────────────────────────────
-   Bridge hosts Codex, Claude Code, and OpenCode side by side, so its chrome
-   stays achromatic and color is reserved for meaning: agent status, diffs,
-   and approvals. Navigation, content, and floating controls occupy distinct neutral surfaces.
-   The default shell is opaque; native vibrancy is an optional material. */
-
 @theme inline {
-    /* The GitHub pane merge-flow curves (issue #1028), exposed as utilities.
-       New names, on purpose: Tailwind's `--ease-out` theme variable carries a
-       different curve and is read by every `ease-out` utility in the app, so
-       this file must not retune it. */
     --ease-out-bridge: cubic-bezier(0.22, 1, 0.36, 1);
     --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
-    /* Letter spacing: snug for UI text, display for large figures. Tailwind's
-       tight (-0.025em) sits between them. */
     --tracking-snug: -0.01em;
     --tracking-display: -0.035em;
-    /* Room for the macOS window controls, and the top gap of a sheet that
-       hangs from the viewport (pt-viewport, sm:pt-viewport-lg). */
     --spacing-window-control: var(--window-control-inset);
     --spacing-viewport: 8vh;
     --spacing-viewport-lg: 12vh;
-    /* The two control heights: every button, field and select outside chat is
-       one of them (docs/design/design-system.md). */
     --spacing-control: 29px;
     --spacing-control-sm: 24px;
-    /* Settings' picture of the macOS menu bar: dark in both themes, like the
-       desktop it stands for. */
     --color-menubar-sky: #43434b;
     --color-menubar-ground: #19191c;
     --color-menubar-strip: rgb(0 0 0 / 0.4);
     --color-menubar-item: rgb(255 255 255 / 0.14);
     --color-menubar-ink: #ffffff;
-    /* The Cursor mark's facet shades, which flip with the theme. */
     --color-cursor-facet-darkest: var(--cursor-facet-darkest);
     --color-cursor-facet-mid: var(--cursor-facet-mid);
     --color-cursor-facet-light: var(--cursor-facet-light);
     --color-cursor-facet-lighter: var(--cursor-facet-lighter);
     --color-cursor-facet-lightest: var(--cursor-facet-lightest);
-    /* Reveal motion for charts and meters: marks grow from their baseline once. */
     --animate-meter-fill: meter-fill 600ms ease-out both;
     --animate-chart-rise: chart-rise 600ms ease-out both;
     --animate-insight-rise: insight-rise 420ms ease-out both;
     --animate-thinking-pulse: thinking-pulse 1.6s ease-in-out infinite;
-    /* App chrome: a toolbar menu drops in from its trigger; list rows rise once
-       on first load, staggered by an inline delay. */
     --animate-menu-in: menu-in 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
     --animate-row-rise: row-rise 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
-    /* Shared desktop hierarchy: reading, controls, metadata, and page titles. */
     --container-conversation: 50rem;
     --container-conversation-frame: 54rem;
     --container-page: 64rem;
-    /* A note: a 680px text column and its 3rem gutters. */
     --container-note: 48.5rem;
-    /* Storage only: a disk explorer plus its copilot rail needs the room. */
     --container-page-wide: 76rem;
-    /* The type scale. Every UI size in Bridge is one of these; arbitrary
-       `text-[Npx]` under 16px is rejected by designSystem.test.ts.
-         micro 10.5 badges, kbd · caption 11.5 times, counts, labels
-         meta 12.5 secondary rows · ui 13 controls and lists
-         body 14 dialogs and panes · message 15 reading
-         heading 18 section titles · title 24 page titles */
     --text-micro: 0.65625rem;
     --text-caption: 0.71875rem;
     --text-caption--line-height: 1.45;
@@ -82,28 +51,20 @@
     --text-title: 1.5rem;
     --text-title--line-height: 1.25;
     --text-title--letter-spacing: -0.022em;
-    /* A note's own title, the top of its reading scale: larger than any
-       heading inside the note, and smaller in a narrow pane. */
     --text-note-title: clamp(1.75rem, 1rem + 4cqi, 2.625rem);
     --text-note-title--line-height: 1.16;
     --text-note-title--letter-spacing: -0.018em;
-    /* `--skin-font` is unset except under the Omarchy skin, which follows the
-       system monospace everywhere (see src/omarchy.ts). */
     --font-family-display: var(--skin-font, "Geist Variable", "Inter Variable", ui-sans-serif, system-ui, -apple-system, sans-serif);
     --font-family-sans: var(--skin-font, "Geist Variable", "Inter Variable", ui-sans-serif, system-ui, -apple-system, sans-serif);
     --font-display: var(--skin-font, "Geist Variable", "Inter Variable", ui-sans-serif, system-ui, -apple-system, sans-serif);
     --font-heading: var(--font-display);
     --font-mono: var(--skin-font, "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
     --font-sans: var(--skin-font, "Geist Variable", "Inter Variable", ui-sans-serif, system-ui, -apple-system, sans-serif);
-    /* Notes pages read in a serif; every control keeps Geist. Hiragino Mincho
-       carries Japanese, which Source Serif does not draw. */
     --font-reading: var(--skin-font, "Source Serif 4 Variable", Georgia, "Hiragino Mincho ProN", "Noto Serif CJK JP", ui-serif, serif);
     --color-selection: var(--selection);
     --color-selection-foreground: var(--selection-foreground);
     --shadow-control: var(--control-shadow);
-    /* Carries a row's highlight past its edges, which sit flush with the column. */
     --shadow-row-fill: -10px 0 0 var(--accent), 10px 0 0 var(--accent);
-    /* A card that floats over the conversation (outgoing drafts). */
     --shadow-float: 0 1px 2px rgb(0 0 0 / 0.04), 0 12px 32px -16px rgb(0 0 0 / 0.18);
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
@@ -116,20 +77,12 @@
     --color-code-highlight: var(--code-highlight);
     --code-foreground: var(--code-foreground);
     --color-code: var(--code);
-    /* Inline code ink, the composer's fill and hairline, and the merged and
-       closed pull request marks. Each is its own token so the classic scope
-       below can pin it to the value it had before the soft graphite pass. */
     --color-code-ink: var(--code-ink);
     --color-composer: var(--composer);
     --color-composer-border: var(--composer-border);
     --color-bubble: var(--bubble);
     --color-pr-merged: var(--pr-merged);
     --color-pr-closed: var(--pr-closed);
-    /* The syntax ramp, exposed as Tailwind colour utilities (`text-syn-tag`,
-       `bg-syn-string/10`). The `.stx-*` classes below consume the raw
-       `--syn-*` tokens directly; these exist so JSX that wants a syntax hue —
-       the file tree's type glyphs — can reach it with a utility instead of an
-       arbitrary `text-[var(--syn-tag)]`. Same values, one source. */
     --color-syn-comment: var(--syn-comment);
     --color-syn-keyword: var(--syn-keyword);
     --color-syn-string: var(--syn-string);
@@ -177,41 +130,24 @@
     --color-destructive-foreground: var(--destructive-foreground);
     --color-merged: var(--merged);
     --color-scrim: var(--scrim);
-    /* Harness tints. Only ever worn by a harness's own mark while its session
-       starts — transient, and identifying rather than decorative, which is why
-       the achromatic ladder above stays achromatic. */
     --color-harness-claude: var(--harness-claude);
     --color-harness-codex: var(--harness-codex);
     --color-harness-opencode: var(--harness-opencode);
-    /* Chart series, one per harness. Validated as a categorical palette in
-       both appearances (lightness band, chroma floor, CVD and normal-vision
-       separation, contrast) — worn only by marks, never by text. */
     --color-chart-codex: var(--chart-codex);
     --color-chart-cursor: var(--chart-cursor);
     --color-chart-claude: var(--chart-claude);
     --color-chart-opencode: var(--chart-opencode);
     --color-chart-antigravity: var(--chart-antigravity);
-    /* Context lens segments: an ordinal ramp for what fills a window, worn
-       by the composition bar and its legend in rank order. */
     --color-ctx-1: var(--ctx-1);
     --color-ctx-2: var(--ctx-2);
     --color-ctx-3: var(--ctx-3);
     --color-ctx-4: var(--ctx-4);
     --color-ctx-5: var(--ctx-5);
     --color-ctx-6: var(--ctx-6);
-    /* Nested chrome shares a corner center with the window: inner = outer − inset. */
     --radius-window: var(--window-radius);
     --radius-window-control: calc(var(--window-radius) - var(--window-control-inset));
 }
 
-/* The radius scale. Fixed steps, not a multiple of one base: controls and
-   rows take 4px, cards, panels and fields that hold paragraphs 5px, menus and
-   popovers 6px, dialogs and the launcher 8px. Nothing but a switch, a radio,
-   an avatar, a dot or a meter is round.
-
-   Not `inline`, so every `rounded-*` utility reads the variable at use and a
-   scope can re-declare it: the chat look, the classic scope and the Omarchy
-   skin below do. The role steps name what wears them. */
 @theme {
     --radius-sm: 4px;
     --radius-md: 4px;
@@ -229,30 +165,22 @@
     --radius-card: 5px;
     --radius-panel: 5px;
     --radius-tile: 4px;
-    /* Floating layers: popovers, menus, sheets, toasts. Two names only because
-       the classic scope restores each to a different step. */
     --radius-float: 6px;
     --radius-float-card: 6px;
-    /* App rows and key caps, the draft field and the launcher panel. These
-       hold in every look: the launcher opens over chat too. */
     --radius-app: 4px;
     --radius-app-field: 5px;
     --radius-launcher: 8px;
 }
 
-/* ── Light · paper ────────────────────────────────────────────────────────── */
 :root {
     color-scheme: light;
 
-    /* The ladder */
     --sidebar: #f4f4f3;
     --background: #fbfbfa;
     --card: #ffffff;
     --popover: #ffffff;
-    /* Menus opened from an app toolbar. Paper keeps the popover white. */
     --menu: #ffffff;
 
-    /* Text */
     --foreground: #18181a;
     --card-foreground: #18181a;
     --popover-foreground: #18181a;
@@ -261,7 +189,6 @@
     --selection-foreground: #1f1f1d;
     --control-shadow: 0 1px 3px rgb(24 24 26 / 0.06), 0 4px 16px rgb(24 24 26 / 0.03);
 
-    /* Structure */
     --border: #e7e7e4;
     --border-card: #e2e2df;
     --input: #dcdcd8;
@@ -271,27 +198,17 @@
     --accent: color-mix(in srgb, #18181a 5%, transparent);
     --accent-foreground: #18181a;
 
-    /* Primary is an inversion, not a hue */
     --primary: #18181a;
     --primary-foreground: #fafaf9;
 
-    /* Slate signal — focus, links, selection. Interaction plumbing, not brand */
     --ring: #5b63d3;
 
-    /* Scrim always darkens, in both modes — never a tint of --foreground. */
     --scrim: rgb(24 24 26 / 0.38);
 
-    /* The merged state. The one deliberate colour on this chrome: the purple
-       everyone already reads as "merged" on GitHub. Reserved for the merged
-       verdict — the pill, the merge graph, the receipt badge — never for
-       buttons or open pull requests. */
     --merged: #8250df;
 
-    /* Meaning — status, diffs, approvals */
     --success: #2f7d4f;
     --success-foreground: #fafaf9;
-    /* Warning is a quiet warm grey, not a yellow: attention comes from the
-       icon and the words, never from a tint that fights the paper. */
     --warning: #6f6862;
     --warning-foreground: #fafaf9;
     --info: #3d6fa5;
@@ -299,26 +216,21 @@
     --destructive: #be3d3d;
     --destructive-foreground: #fafaf9;
 
-    /* Harness marks — one hue each, read against paper */
     --harness-claude: #b8542f;
     --harness-codex: #0f8f6f;
     --harness-opencode: #6a5acd;
 
-    /* Chart series on paper. */
     --chart-codex: #0f8f6f;
     --chart-cursor: #2f6cb3;
     --chart-claude: #b8542f;
     --chart-opencode: #7a58c9;
     --chart-antigravity: #2f854d;
 
-    /* Google Antigravity's four-stop brand mark on paper. */
     --antigravity-blue: #4285f4;
     --antigravity-red: #ea4335;
     --antigravity-yellow: #fbbc04;
     --antigravity-green: #34a853;
 
-    /* Context lens segments on paper: six hues in one lightness band, ranked
-       largest first, so a window's composition reads at a glance. */
     --ctx-1: #2f6cb3;
     --ctx-2: #0f8f6f;
     --ctx-3: #7a58c9;
@@ -326,17 +238,12 @@
     --ctx-5: #a3771f;
     --ctx-6: #b03a6e;
 
-    /* Cursor draws its own five facets rather than taking a Bridge hue. Paper
-       runs the ladder inverted so the mark keeps its shape against light. */
     --cursor-facet-darkest: #b5b5b5;
     --cursor-facet-mid: #909090;
     --cursor-facet-light: #707070;
     --cursor-facet-lighter: #303030;
     --cursor-facet-lightest: #121212;
 
-    /* Appearance preview swatches: the literal sidebar and canvas each mode
-       renders. Fixed in both themes on purpose, because the Paper tile has to
-       look like paper while Graphite is the one switched on. */
     --preview-paper-sidebar: #f4f4f3;
     --preview-paper-canvas: #fbfbfa;
     --preview-paper-line: #c2c2bf;
@@ -348,21 +255,10 @@
     --preview-graphite-head: #a0a0a6;
     --preview-graphite-field: #3c3c40;
 
-    /* Code */
     --code: #f3f3f1;
     --code-foreground: #1f1f1d;
     --code-highlight: color-mix(in srgb, #18181a 5%, transparent);
 
-    /* Syntax — tuned for paper. Thirteen buckets, six hue families: violet
-       (keyword), green (string), amber (number/param), blue (function/
-       property), magenta (type), cyan (tag/regex), plus a neutral ramp for
-       comments, punctuation and identifiers. Chroma is pushed far enough that
-       a token family is identifiable at a glance; hue assignment is the
-       conventional one, so code from outside Bridge still reads correctly.
-       Every colour here clears WCAG 4.5:1 against every `--code` background
-       in this file, including the vibrancy skin's — asserted by
-       `palette.test.ts`, because the previous version of this comment claimed
-       it and two greys did not actually hold. */
     --syn-comment: #6b6b60;
     --syn-keyword: #7a3fae;
     --syn-string: #16724a;
@@ -370,31 +266,15 @@
     --syn-function: #1d5cad;
     --syn-type: #a03d7f;
     --syn-tag: #10697f;
-    /* Deliberately *lighter* than it was: punctuation is the one family that
-       should recede now that operators have left it. */
     --syn-punct: #6f6f66;
     --syn-operator: #a1495f;
-    /* Identifiers are the bulk of any file, so this sits a half-step off
-       `--code-foreground` rather than becoming a seventh hue — enough to
-       separate a name from the syntax around it, not enough to shout. */
     --syn-variable: #33333c;
-    /* Properties and members are the highest-frequency coloured token in
-       most files, so they separate from function-blue and tag-cyan by
-       *chroma* rather than by hue: a quiet slate reads as "a name" without
-       competing with the call it hangs off. */
     --syn-property: #4c6273;
     --syn-param: #7a5320;
     --syn-regex: #0b7a68;
-    /* Diff runs inside a code block carry a tint of their own colour, so the
-       surface they are read against is *not* `--code` — it is `--code` with
-       12%/11% of the same hue mixed in, which is darker in the paper theme
-       and drags the ratio down. These sit a step darker than the chrome
-       `--success`/`--destructive` for exactly that reason; `palette.test.ts`
-       composites the tint before measuring, so the two cannot drift apart. */
     --syn-addition: #256b42;
     --syn-deletion: #ac3232;
 
-    /* Paper keeps its colours; these name what graphite retunes. */
     --code-ink: var(--foreground);
     --composer: var(--card);
     --composer-border: var(--border-card);
@@ -402,17 +282,8 @@
     --pr-merged: var(--info);
     --pr-closed: var(--muted-foreground);
 
-    /* The base the classic scope and the Omarchy skin multiply. */
     --radius: 0.5rem;
 
-    /* Motion durations for the GitHub pane's merge flow (issue #1028). The
-       two easing curves the same flow uses are registered in `@theme inline`
-       at the top of this file as `--ease-out-bridge` and `--ease-spring`
-       (JSX reaches them as `ease-out-bridge` / `ease-spring` utilities). They
-       carry distinct names because Tailwind's own `--ease-out` theme variable
-       means a different (globally used) curve that this file must not
-       retune; Tailwind's `ease-in` utility already equals the issue's
-       `--ease-in`, so exits use `--duration-base` + `ease-in`. */
     --duration-fast: 120ms;
     --duration-base: 200ms;
     --duration-slow: 320ms;
@@ -429,36 +300,27 @@
     --sidebar-ring: #5b63d3;
 }
 
-/* ── Dark · graphite ──────────────────────────────────────────────────────── */
 .dark {
     color-scheme: dark;
 
-    /* Soft graphite (issue #1252): one ground for the canvas and the sidebar,
-       one lifted surface for cards, bubbles and panels, visible hairlines.
-       Color lives only in harness marks, status ink and the link blue. */
     --sidebar: #0b0b0c;
     --background: #0b0b0c;
     --card: #141417;
     --popover: #19191c;
-    /* Menus opened from an app toolbar lift a step above the popover. */
     --menu: #252528;
 
     --foreground: #ededef;
     --card-foreground: #ededef;
     --popover-foreground: #ededef;
-    /* Body copy sits a step under --foreground; muted is the row subtitle ink. */
     --body: #cfcfd3;
-    /* The reference's #7c7d84, nudged to clear 4.5:1 on every surface. */
     --muted-foreground: #80818a;
     --selection: #26262b;
     --selection-foreground: #ededef;
     --control-shadow: none;
-    /* Faint ink for times, counts and paths. */
     --faint: #6b6b71;
     --faint-2: #4a4a50;
 
     --border: #222225;
-    /* Hairline lifts to #242424 on cards/inputs where it needs to read. */
     --border-card: #26262a;
     --input: #2f2f32;
     --muted: #1b1b1e;
@@ -467,11 +329,9 @@
     --accent: color-mix(in srgb, #ededef 6%, transparent);
     --accent-foreground: #ededef;
 
-    /* The primary action is a white pill on the ground's ink. */
     --primary: #ffffff;
     --primary-foreground: #0b0b0c;
 
-    /* One calm link blue for focus, links and references. */
     --ring: #5f95c4;
     --scrim: rgb(0 0 0 / 0.62);
 
@@ -486,25 +346,21 @@
     --destructive: #e5695e;
     --destructive-foreground: #210f0d;
 
-    /* Harness marks — lifted for graphite, like the meaning colours above */
     --harness-claude: #d97757;
     --harness-codex: #4bc39c;
     --harness-opencode: #9b8cf0;
 
-    /* Chart series on graphite — their own steps, not a flipped light set. */
     --chart-codex: #2fa07b;
     --chart-cursor: #5688cf;
     --chart-claude: #c8684a;
     --chart-opencode: #9378e6;
     --chart-antigravity: #4db86e;
 
-    /* Google Antigravity's four-stop brand mark, lifted for graphite. */
     --antigravity-blue: #5e97f6;
     --antigravity-red: #ee675c;
     --antigravity-yellow: #fdd663;
     --antigravity-green: #5bb974;
 
-    /* Context lens segments on graphite — lifted like the chart series. */
     --ctx-1: #5688cf;
     --ctx-2: #2fa07b;
     --ctx-3: #9378e6;
@@ -512,7 +368,6 @@
     --ctx-5: #c9a24a;
     --ctx-6: #d05c8e;
 
-    /* Cursor's own greys, as the vendor draws them. */
     --cursor-facet-darkest: #4a4a4a;
     --cursor-facet-mid: #6f6f6f;
     --cursor-facet-light: #8f8f8f;
@@ -526,16 +381,11 @@
 
     --composer: #151519;
     --composer-border: #2f2f32;
-    /* The user's bubble sits on the lifted surface. */
     --bubble: var(--card);
 
     --pr-merged: #a26bb8;
     --pr-closed: #e0605a;
 
-    /* Same six hue families as the paper ramp, lifted for a near-black
-       canvas. Keep them in step: a token that is violet on paper must be
-       violet on graphite, or a screenshot from one theme stops teaching you
-       how to read the other. */
     --syn-comment: #7c7c72;
     --syn-keyword: #c9a4f0;
     --syn-string: #7fd39a;
@@ -561,11 +411,6 @@
     --sidebar-ring: #5f95c4;
 }
 
-/* ── Chat look ──────────────────────────────────────────────────────────────
-   The chat screen keeps its own corners: pill controls, 14px cards and an
-   18px bubble. `<body data-look="chat">` is set while a chat is on screen
-   (src/components/ui/look.tsx), so its menus and dialogs read them too.
-   Deleting this block and the chat button table puts chat on the standard. */
 html:not([data-skin="omarchy"]) [data-look="chat"] {
     --radius-sm: 6px;
     --radius-md: 10px;
@@ -587,8 +432,6 @@ html:not([data-skin="omarchy"]) [data-look="chat"] {
     --radius-float-card: 18px;
 }
 
-/* Omarchy paints the palette and `--radius`; the standard's steps keep their
-   ratio to it. */
 html[data-skin="omarchy"] {
     --radius-sm: calc(var(--radius) * 0.5);
     --radius-md: calc(var(--radius) * 0.5);
@@ -613,15 +456,6 @@ html[data-skin="omarchy"] {
     --radius-launcher: var(--radius);
 }
 
-/* ── Classic scope ──────────────────────────────────────────────────────────
-   Mission Control and the New chat screen keep the look they had before the
-   soft graphite pass: the canvas hosting them carries `data-look="classic"`
-   (see src/classicLook.ts), and every token that pass changed is re-declared
-   here at its old value. Chat under the Omarchy skin keeps the same shapes,
-   because its palette paints `--radius` and every corner used to follow it. Portalled
-   layers (menus, popovers, dialogs) render outside the scope.
-
-   designSystem.test.ts holds this list to the tokens `.dark` changed. */
 html[data-skin="omarchy"] [data-look="chat"],
 [data-look="classic"] {
     --radius-sm: calc(var(--radius) * 0.6);
@@ -647,8 +481,6 @@ html[data-skin="omarchy"] [data-look="chat"],
     --radius-launcher: var(--radius);
 }
 
-/* Omarchy paints the palette inline on <html>; only the tokens it does not
-   paint need their pre-pass values back. */
 .dark[data-skin="omarchy"] {
     --code-ink: var(--foreground);
     --composer: var(--card);
@@ -658,9 +490,6 @@ html[data-skin="omarchy"] [data-look="chat"],
     --pr-closed: var(--muted-foreground);
 }
 
-/* Secondary and faint ink one step lighter on app screens, so the small text
-   there clears 4.5:1 on every surface. Chat keeps its own (the two blocks of
-   values above). Paper already clears it. */
 .dark:not([data-skin="omarchy"]) [data-look="app"] {
     --muted-foreground: #9d9da3;
     --faint: #8c8c93;
@@ -693,9 +522,6 @@ html[data-skin="omarchy"] [data-look="chat"],
     --sidebar-ring: #8b91f0;
 }
 
-/* Custom CSS reads the `--color-*` aliases, and an alias resolves where it
-   is declared: on <html>. Re-declared here, they resolve against the classic
-   values above instead of carrying the new ones in. */
 [data-look="classic"] {
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
@@ -721,8 +547,6 @@ html[data-skin="omarchy"] [data-look="chat"],
     --color-info: var(--info);
 }
 
-/* The opt-in dark material restores the original near-black surfaces, in
-   the classic scope too: it comes after that block so it wins there. */
 .dark[data-skin="vibrancy"],
 .dark[data-skin="vibrancy"] [data-look="classic"] {
     --sidebar: #0d0d0d;
@@ -735,9 +559,6 @@ html[data-skin="omarchy"] [data-look="chat"],
     --sidebar-primary-foreground: #111111;
 }
 
-/* Unlayered so this beats `:root { --window-radius: 16px }`. Fullscreen is a
-   flush rectangle; chip radius stays 10pt because there is no window arc to
-   stay concentric with. */
 html[data-fullscreen],
 html[data-flush-window] {
     --window-radius: 0px;
@@ -745,9 +566,6 @@ html[data-flush-window] {
     --radius-window-control: 10px;
 }
 
-/* Traffic-light inset (`pl-24`) is only real in a windowed Tauri frame.
-   Vite, and native macOS fullscreen (lights auto-hide), sit the panel on
-   the left edge. Unlayered so this beats the utility. */
 html:not([data-tauri]) .u-traffic-inset,
 html[data-native-fullscreen] .u-traffic-inset {
     padding-left: 0.5rem;
@@ -770,8 +588,6 @@ html[data-native-fullscreen] .u-traffic-inset {
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     }
-  /* Desktop-only: let AppKit's Sidebar material (and wallpaper tint) show
-     through. Vite in Chrome never sets data-tauri, so it stays opaque. */
   html[data-tauri],
   html[data-tauri] body,
   html[data-tauri] #root {
@@ -780,37 +596,25 @@ html[data-native-fullscreen] .u-traffic-inset {
   code, kbd, samp, pre {
     font-family: var(--font-mono);
     }
-  /* Geist Mono's contextual ligatures swallow the space before `--`, so
-     `gh pr view 70 --json` drew as `70--json`. Code reads character by character. */
   code, kbd, samp, pre, .font-mono, .cm-editor {
     font-variant-ligatures: none;
     }
   ::selection {
     background: color-mix(in srgb, var(--color-ring) 26%, transparent);
     }
-  /* The app shell is `select-none`: a double click on empty canvas or a label
-     must not paint a highlight across the window. Content opts back in with
-     `select-text`; anything a person types into stays selectable here, whatever
-     its ancestors say. */
   input, textarea, [contenteditable]:not([contenteditable="false"]), .cm-editor, .note-editor {
     -webkit-user-select: text;
     user-select: text;
     }
-  /* One focus treatment for every control: 2px slate ring, 2px offset, both
-     modes. The keyboard draws it; a mouse click on a control does not. */
   :focus-visible {
     outline: 2px solid var(--color-ring);
     outline-offset: 2px;
     }
-  /* A text field matches :focus-visible on a click too, and its caret already
-     says where focus is. `:read-write` is every field a person can type in, so
-     a checkbox, a slider and a read-only field keep the ring. */
   :read-write:focus-visible {
     outline: none;
     }
 }
 
-/* Scale the two chart corners with the active skin. */
 @utility rounded-glass-panel {
   border-radius: calc(var(--radius) * 2.5);
 }
@@ -819,8 +623,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   border-radius: calc(var(--radius) * 1.625);
 }
 
-/* The storage charts layer reflected light over the data colour. The
-   coloured marks stay translucent without a separate blur per tile. */
 @utility storage-glass {
   background-image:
     radial-gradient(ellipse at 0% 0%, --alpha(var(--color-white) / 15%), transparent 64%),
@@ -840,21 +642,13 @@ html[data-native-fullscreen] .u-traffic-inset {
     radial-gradient(ellipse 40% 140% at 100% 100%, --alpha(var(--color-ctx-2) / 13%), transparent);
 }
 
-/* ── Surface system ─────────────────────────────────────────────────────────
-   Two tiers only. Resting surfaces are opaque and quiet; floating surfaces
-   get a shadow because they genuinely sit above the page. Nothing blurs.
-   The `u-glass*` names are retained as aliases so existing markup keeps
-   working while it migrates to the `u-surface` / `u-overlay` vocabulary. */
-
 @layer components {
-  /* Resting: cards, rows, tiles, inputs, the sidebar rail. */
   .u-surface,
   .u-glass-soft {
     background: var(--color-card);
     border: 1px solid var(--color-border);
   }
 
-  /* Floating: menus, popovers, dialogs, toasts. */
   .u-overlay,
   .u-glass {
     background: var(--color-popover);
@@ -873,8 +667,6 @@ html[data-native-fullscreen] .u-traffic-inset {
       0 4px 12px -6px color-mix(in srgb, #000 28%, transparent);
   }
 
-  /* Liquid glass: a floating layer that refracts what sits beneath it. Same
-     popover token family, thinned so the blur has something to chew on. */
   .u-glass-liquid {
     background: color-mix(in srgb, var(--color-popover) 76%, transparent);
     -webkit-backdrop-filter: blur(24px) saturate(160%);
@@ -886,7 +678,6 @@ html[data-native-fullscreen] .u-traffic-inset {
       0 4px 12px -6px color-mix(in srgb, #000 28%, transparent);
   }
 
-  /* Unavailable context material: present in the window, uncountable by Bridge. */
   .ctx-hatch {
     background: repeating-linear-gradient(
       -45deg,
@@ -895,8 +686,6 @@ html[data-native-fullscreen] .u-traffic-inset {
     );
   }
 
-  /* Occupied context the harness counted but did not attribute to a
-     segment: known to be there, so neutral, never the alarm hatch above. */
   .ctx-hatch-neutral {
     background: repeating-linear-gradient(
       -45deg,
@@ -905,8 +694,6 @@ html[data-native-fullscreen] .u-traffic-inset {
     );
   }
 
-  /* Segmented control (Cost / Tokens, Solid / Vibrancy, …): a tinted track the
-     height of a button, the chosen item raised on it. */
   .u-segmented {
     display: inline-flex;
     align-items: center;
@@ -915,8 +702,6 @@ html[data-native-fullscreen] .u-traffic-inset {
     height: var(--spacing-control);
     border-radius: var(--radius-control);
     background: color-mix(in srgb, var(--color-foreground) 6%, transparent);
-    /* Never wider than the row it sits in. A track that cannot fit scrolls
-       sideways, rather than widening the page or running under its neighbour. */
     max-width: 100%;
     overflow-x: auto;
     scrollbar-width: none;
@@ -948,10 +733,8 @@ html[data-native-fullscreen] .u-traffic-inset {
   .dark .u-segmented-item[data-active="true"] {
     background: var(--color-selection);
   }
-  /* In the chat look: the macOS pill it had. */
   :is([data-look="chat"], [data-look="classic"]) .u-segmented {
     height: auto;
-    /* Concentric with its items: the control step plus the 2px padding. */
     border-radius: calc(var(--radius-control) + 2px);
     background: var(--color-muted);
     border: 1px solid var(--color-border);
@@ -979,24 +762,13 @@ html[data-native-fullscreen] .u-traffic-inset {
     border-top: 1px solid var(--color-border);
   }
 
-  /* Apple squircles where the engine supports them. Unsupported browsers keep
-     circular arcs; those still share a center when the radius follows the inset. */
   .rounded-window,
   .rounded-window-control {
     corner-shape: squircle;
   }
 }
 
-/* Desktop-only: native Sidebar material sits behind the webview, and only the
-   rail lets it through. The rail keeps a light token wash over the material —
-   high fills multiply the wallpaper wash away (90% left 10% of an already
-   subtle signal and read as solid), while a bare material reads too raw. The
-   canvas stays solid: against a near-black ground even a few percent of the
-   material lifts it to a grey haze. These live in utilities so they beat
-   `bg-sidebar` / `bg-background`. Vite in Chrome never sets data-tauri, so it
-   stays fully opaque. */
 @layer utilities {
-  /* Opaque by default; the native skin opts navigation into vibrancy. */
   html[data-tauri] .u-app-shell {
     background: var(--color-background);
   }
@@ -1007,8 +779,6 @@ html[data-native-fullscreen] .u-traffic-inset {
     background-color: var(--color-background);
   }
 
-  /* Light mode limits native material to navigation. Dark vibrancy retains
-     its original translucent canvas when the user opts into that skin. */
   html[data-tauri][data-skin="vibrancy"] .u-app-shell {
     background: transparent;
   }
@@ -1023,8 +793,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   }
 }
 
-
-/* ── Scrollbars: thin, transient, macOS-style ─────────────────────────────── */
 * {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--color-foreground) 18%, transparent) transparent;
@@ -1051,9 +819,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   background: transparent;
 }
 
-/* ── Motion ─────────────────────────────────────────────────────────────────
-   Entrances are short and directional; nothing loops except live-state hints. */
-
 @keyframes home-rise {
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }
@@ -1063,11 +828,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   animation: home-rise 0.5s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
-/* A chat title rewording itself to fit the rail (`FittedTitle`). Only the words
-   the new rung adds come in; the ones it shares with the old rung stay put, so
-   the title reads as growing or shrinking in place. Inline-block, because a
-   transform does not apply to an inline box. Reduced motion shows them at once,
-   delay included. */
 @keyframes title-word-in {
   from { opacity: 0; filter: blur(3px); transform: translateY(0.2em); }
   to { opacity: 1; filter: blur(0); transform: translateY(0); }
@@ -1083,7 +843,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   .title-word-in { animation: none; }
 }
 
-/* The caret riding the end of the streamed new-chat headline while it streams. */
 @keyframes caret-blink {
   0%, 45% { opacity: 1; }
   55%, 100% { opacity: 0; }
@@ -1093,22 +852,11 @@ html[data-native-fullscreen] .u-traffic-inset {
   animation: caret-blink 1s steps(1, end) infinite;
 }
 
-/* Soft breathing dot used instead of loading spinners. */
 @keyframes thinking-pulse {
   0%, 100% { opacity: 0.3; transform: scale(0.72); }
   50% { opacity: 1; transform: scale(1); }
 }
 
-/* The transcript's 6px rise and its 40ms stagger now live in `src/motion.ts`,
-   because a CSS animation replays on every remount and cannot be told "only the
-   row that just arrived" — which is the one thing a transcript needs. The curve
-   and the cadence are unchanged; `BRIDGE_EASE` and `MOTION_STAGGER` carry them. */
-
-/* The startup mark: the harness's own glyph, breathing while Bridge waits on
-   it. These are vendor marks, so they never rotate or deform — opacity is the
-   only channel that moves. The breathe is the same 2s cadence the shimmer and
-   the in-progress pulse keep. `@media (prefers-reduced-motion)` at the bottom
-   of this file freezes it. */
 @keyframes harness-breathe {
   0%, 100% { opacity: 0.6; }
   50% { opacity: 1; }
@@ -1118,9 +866,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   animation: harness-breathe 2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
-/* The word beside the mark while the agent thinks. Opacity only, on the same
-   2s cadence, and it rests at full ink: the reduced-motion freeze at the bottom
-   of this file lands on the last keyframe, which must be the readable one. */
 @keyframes thinking-word {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.4; }
@@ -1130,12 +875,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   animation: thinking-word 2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
-/* Text that shimmers while something is in flight. Now one caller: the startup
-   narration row, which is session-level and says what Bridge is waiting on
-   before any item exists. The transcript's own thinking mark is
-   `.thinking-word` above, and it is the only animation an item-level row
-   uses to say "there is more of this coming" (see
-   `docs/transcript-behavior-contract.md`). */
 .text-shimmer {
   background: linear-gradient(
     90deg,
@@ -1154,10 +893,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   to { background-position: 200% 0; }
 }
 
-/* The boot splash: static markup in index.html, painted before any JS runs,
-   so the window never shows a blank frame while the webview boots and React
-   hydrates (#370). `dismissBootSplash` (src/bootSplash.ts) adds `.boot-splash-hide`
-   once the app has actually painted, then removes the node once the fade ends. */
 @keyframes boot-splash-in {
   from { opacity: 0; filter: blur(6px); transform: scale(0.97); }
   to { opacity: 1; filter: blur(0); transform: scale(1); }
@@ -1200,14 +935,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   animation: page-enter 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-/* ── Skeletons ──────────────────────────────────────────────────────────────
-   Every first-load placeholder in the app, drawn through the kit in
-   `src/components/ui/skeleton.tsx` (only that file names these classes; the
-   design-system test enforces it). The whole block waits a beat before fading
-   in, so a fast load never flashes placeholders. Each bar carries one soft
-   highlight that travels left to right; rows stagger their delay so the sweep
-   reads top to bottom. Under reduced motion the global rule below leaves
-   static bars. */
 @keyframes skeleton-in {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -1217,8 +944,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   animation: skeleton-in 0.24s ease-out 0.12s both;
 }
 
-/* The import progress bar: a soft highlight runs along the filled part while
-   Bridge works through the import. Reduced motion leaves the plain bar. */
 .import-progress-sweep {
   background-image: linear-gradient(
     100deg,
@@ -1235,11 +960,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   .import-progress-sweep { animation: none; }
 }
 
-/* The import's transfer stage (ImportTransfer.tsx): chats arc from the tool's
-   tile to Bridge's, like a file copy. Each card rides three nested animations
-   on one 2.4s clock: across (linear, so the arc stays on the dashed path), up
-   and down (ease out, then ease in: a parabola), and its own fade, scale and
-   tilt. Reduced motion removes the cards and stills the rest. */
 .import-transfer-tile {
   position: relative;
   display: grid;
@@ -1364,10 +1084,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   to { background-position: -50% 0; }
 }
 
-/* A control whose action is in flight: the same sweep, drawn in the control's
-   own text colour over whatever surface it already has, so a primary button
-   and a ghost icon button read the same way. Only `pendingClass` in the kit
-   names it. */
 .skeleton-pending {
   background-image: linear-gradient(
     100deg,
@@ -1391,8 +1107,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   );
   background-size: 200% 100%;
   background-repeat: no-repeat;
-  /* Longhands, not the shorthand: this rule is unlayered, so a shorthand would
-     reset the per-row `[animation-delay:…]` utility the stagger relies on. */
   animation-name: skeleton-sweep;
   animation-duration: 1.6s;
   animation-timing-function: linear;
@@ -1400,11 +1114,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   animation-fill-mode: both;
 }
 
-/* ── GitHub pane ────────────────────────────────────────────────────────────
-   A check that is still running used to spin a loader glyph on every row, so a
-   red CI run read as a page full of jitter. Motion here says one thing only —
-   "this row is still live" — and it says it the way the rest of the app does:
-   opacity, on the app's 2.4s cadence, with nothing rotating or deforming. */
 @keyframes github-check-breathe {
   0%, 100% { opacity: 0.45; }
   50% { opacity: 1; }
@@ -1414,9 +1123,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   animation: github-check-breathe 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
-/* List rows arriving together. The per-row delay is an inline custom property
-   because it is an index, and `@media (prefers-reduced-motion)` at the bottom
-   of this file collapses the whole thing to its final frame. */
 @keyframes github-row-enter {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
@@ -1427,15 +1133,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   animation-delay: var(--github-row-delay, 0ms);
 }
 
-/* ── Trails · scroll motion ─────────────────────────────────────────────────
-   Rows rise in one after another on first paint (the per-row delay is an
-   inline custom property because it is an index, capped in `riseDelay`), the
-   timeline's spine draws downward with them, and below the fold each event
-   fades up as it scrolls into view. The reveal is scroll-driven, so it only
-   exists where `animation-timeline: view()` does; elsewhere rows just sit
-   there. Reduced motion: the global freeze settles the rise and the draw at
-   their last frame, and the reveal is removed outright because a
-   scroll-driven animation ignores durations. */
 @keyframes trail-rise {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
@@ -1474,17 +1171,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   .trail-reveal { animation: none; }
 }
 
-/* ── GitHub pane · merge flow (issue #1028) ─────────────────────────────────
-   One motion system with the merge animation as its hero. Everything animates
-   transform, opacity, grid-template-rows or SVG stroke-dashoffset /
-   offset-distance only, and every curve/duration is the issue's own spec:
-   readiness rows collapse over `--duration-slow`, the merge choreography runs
-   on one clock (gather 420ms, curve 560ms from 500ms, ring at 1.06s, receipt
-   at 1.2s), and reduced motion collapses all of it via the global freeze at
-   the bottom of this file (the JS side renders the graph in its final state
-   instead of playing). */
-
-/* The verdict label rolling up to its new word (Running → Passing). */
 @keyframes github-roll-up {
   from { transform: translateY(0); }
   to { transform: translateY(-100%); }
@@ -1494,10 +1180,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   animation: github-roll-up 320ms var(--ease-out-bridge) both;
 }
 
-/* A check that just finished: the glyph springs from 40% while the row
-   flashes one wash of success. One-shot by construction — the class is
-   removed after the flash. */
-/* The verdict label rolling up to its new word (Running → Passing). */
 @keyframes github-roll-up {
   from { transform: translateY(0); }
   to { transform: translateY(-100%); }
@@ -1525,7 +1207,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   animation: check-glyph-settle-spring 320ms var(--ease-spring) both;
 }
 
-/* The indeterminate hairline under the merge box while `gh` is in flight. */
 .merge-hairline {
   position: absolute;
   left: 0;
@@ -1554,7 +1235,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   to { left: 100%; }
 }
 
-/* When GitHub refuses: the button shakes once, the reason stays. */
 @keyframes merge-shake {
   0%, 100% { transform: none; }
   20% { transform: translateX(-4px); }
@@ -1565,9 +1245,6 @@ html[data-native-fullscreen] .u-traffic-inset {
 
 .merge-shake { animation: merge-shake 300ms var(--ease-out-bridge); }
 
-/* Collapsible regions inside the merge box. Height tweens without measuring
-   anything: the row is a grid whose only track goes 1fr → 0fr while the
-   child clips. */
 .u-collapse {
   display: grid;
   grid-template-rows: 1fr;
@@ -1587,18 +1264,10 @@ html[data-native-fullscreen] .u-traffic-inset {
   pointer-events: none;
 }
 
-/* A 0fr track still leaves the child's own padding showing: a shut confirm
-   or receipt left an empty band under the merge box's actions. */
 .u-collapse.shut > div {
   padding-block: 0;
 }
 
-
-/* ── The merged receipt graph (issue #1028) ────────────────────────────────────
-   Two states: `.merge-graph-play` runs the full choreography once (gather,
-   curve draw, travelling commit, landing ring, receipt rise); everything else
-   renders `.merge-graph-final`, the choreography's last frame with no motion.
-   SVG-only properties: stroke-dashoffset and offset-distance. */
 .merge-graph .rail {
   stroke: var(--color-border-card);
   stroke-width: 2;
@@ -1672,8 +1341,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   to { stroke-dashoffset: 0; }
 }
 
-/* Squash: the branch commits gather into one, which then travels. Each node
-   carries its own gather distance via `--merge-gather-x`. */
 @keyframes merge-gather {
   to { transform: translateX(var(--merge-gather-x, 70px)); }
 }
@@ -1694,8 +1361,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   animation: merge-fade-out 420ms var(--ease-out-bridge) forwards;
 }
 
-/* The travelling commit rides the curve itself via offset-path (Safari 16+
-   supports motion paths; components probe and fall back to a rAF walk). */
 .merge-graph-play .traveller {
   offset-rotate: 0deg;
   animation: merge-travel var(--duration-hero) var(--ease-out-bridge) forwards;
@@ -1730,14 +1395,12 @@ html[data-native-fullscreen] .u-traffic-inset {
   animation: merge-fade-in 260ms var(--ease-out-bridge) 1.15s forwards;
 }
 
-/* Rebase's second replay: its commit departs later and lands later. */
 .merge-graph-play .traveller.b { animation-delay: 0.85s; }
 .merge-graph-play .c-vanish.d1 { animation-delay: 0.5s; }
 .merge-graph-play .c-vanish.d2 { animation-delay: 0.85s; }
 .merge-graph-play .landed.b { animation-delay: 1.27s; }
 .merge-graph-play .ring.b { animation-delay: 1.27s; }
 
-/* The receipt's check badge draws its tick as it rises. */
 .merge-graph .badge-check {
   stroke-dasharray: 24;
   stroke-dashoffset: 24;
@@ -1751,7 +1414,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   stroke-dashoffset: 0;
 }
 
-/* The receipt text and its actions rise in after the landing. */
 @keyframes merge-rise {
   to { opacity: 1; transform: none; }
 }
@@ -1765,8 +1427,6 @@ html[data-native-fullscreen] .u-traffic-inset {
 .merge-rise.d1 { animation-delay: 1.2s; }
 .merge-rise.d2 { animation-delay: 1.32s; }
 
-
-/* One quiet sweep across the header the moment the pill flips to merged. */
 .merge-sweep {
   position: relative;
 }
@@ -1796,7 +1456,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   100% { opacity: 1; background-position: -30% 0; }
 }
 
-/* The travelling dots beside "Merging". */
 @keyframes merge-dot {
   0%, 100% { opacity: 0.25; }
   50% { opacity: 1; }
@@ -1814,15 +1473,7 @@ html[data-native-fullscreen] .u-traffic-inset {
 .merge-dot:nth-child(2) { animation-delay: 0.15s; }
 .merge-dot:nth-child(3) { animation-delay: 0.3s; }
 
-/* The GitHub markdown surface. A comment body is written for GitHub, where a
-   single newline inside a paragraph is a hard break — collapsing them (which
-   is correct for the transcript) turns a reviewer's numbered walkthrough into
-   one run-on line. Scoped to this surface so the transcript keeps its own
-   paragraph behaviour. */
 .gh-md .md {
-  /* The pane's compact scale. This lives here rather than as a utility
-     because `.md` sets its own unlayered `font-size`, which beats any
-     Tailwind utility regardless of specificity. */
   font-size: 12.5px;
   line-height: 1.65;
 }
@@ -1836,28 +1487,16 @@ html[data-native-fullscreen] .u-traffic-inset {
   margin-top: 1em;
 }
 
-/* Bot comments carry long unbroken tokens (hashes, URLs, base64 state), and a
-   card is only as wide as the pane. They wrap rather than run off the edge. */
 .gh-md .md {
   overflow-wrap: break-word;
 }
 
-/* GitHub's own table rule: as wide as the content, never wider than the
-   comment, scrolling sideways when a column cannot wrap. */
 .gh-md .md table {
   display: block;
   width: max-content;
   max-width: 100%;
   overflow-x: auto;
 }
-
-/* ── Connector surface ──────────────────────────────────────────────────────
-   A notification arrives unannounced, so its motion has to read as "this came
-   to you" rather than "you opened this": toasts rise and settle, and the card
-   that lands a second later *replaces text inside a toast that is already
-   there*. All of it is collapsed to its final frame by the reduced-motion
-   block at the bottom of this file, which is why none of these are branched in
-   JS — there is one code path and it simply lands instantly. */
 
 @keyframes connector-toast-in {
   from { opacity: 0; transform: translateY(10px) scale(0.97); filter: blur(3px); }
@@ -1869,9 +1508,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   animation-delay: var(--connector-toast-delay, 0ms);
 }
 
-/* The moment a harness-rendered card replaces Bridge's placeholder wording.
-   A brief lift rather than a colour flash: the chrome is achromatic, and the
-   point is "this just got sharper", not "something is wrong". */
 @keyframes connector-settle {
   0% { opacity: 0.55; transform: translateY(2px); }
   60% { opacity: 1; transform: translateY(-1px); }
@@ -1882,7 +1518,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   animation: connector-settle 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-/* The unread dot. Slow enough to notice without pulling the eye off the text. */
 @keyframes connector-dot-pulse {
   0%, 100% { opacity: 0.4; transform: scale(0.88); }
   50% { opacity: 1; transform: scale(1); }
@@ -1892,8 +1527,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   animation: connector-dot-pulse 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
-/* Inbox rows arriving together. Same index-as-custom-property trick as the
-   GitHub list, and collapsed the same way. */
 @keyframes connector-row-enter {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
@@ -1904,9 +1537,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   animation-delay: var(--connector-row-delay, 0ms);
 }
 
-/* The placeholder a card occupies while its render run is in flight. The sweep
-   runs over the *text tone*, not a grey box, so the item stays readable — the
-   message already arrived and hiding it would be the wrong trade. */
 .connector-shimmer {
   background: linear-gradient(
     100deg,
@@ -1921,7 +1551,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   animation: text-shimmer-sweep 2.1s linear infinite;
 }
 
-/* The approval sheet sliding over the card it describes. */
 @keyframes connector-approval-in {
   from { opacity: 0; transform: translateY(14px); }
   to { opacity: 1; transform: translateY(0); }
@@ -1931,11 +1560,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   animation: connector-approval-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-/* Provider sign-in progress. A vendor CLI can sit silent for seconds while it
-   boots, so the pane shows that work is happening without a spinner: a halo
-   that blooms from the agent's mark, and a light that travels along the
-   active step's rail. Transform and opacity only; the reduced-motion rule at
-   the bottom of this file freezes both on a readable frame. */
 @keyframes signin-halo {
   0% { opacity: 0.5; transform: scale(0.75); }
   70%, 100% { opacity: 0; transform: scale(1.55); }
@@ -1954,7 +1578,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   animation: signin-rail 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
-/* The live accent bar on a working Agent Fleet tile. */
 @keyframes mission-pulse {
   0%, 100% { opacity: 0.45; }
   50% { opacity: 1; }
@@ -1980,9 +1603,6 @@ html[data-native-fullscreen] .u-traffic-inset {
     padding-bottom: max(1rem, env(safe-area-inset-bottom));
   }
 }
-
-/* ── Markdown ───────────────────────────────────────────────────────────────
-   The agent's prose sits directly on the canvas — no bubble, no card. */
 
 .md {
   font-size: 15px;
@@ -2022,7 +1642,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   border-left: 2px solid var(--color-border);
   color: var(--color-muted-foreground);
 }
-/* A quote (and a GitHub alert) holds blocks; its edges are its own padding. */
 .md :is(blockquote, [data-alert-body]) > :first-child { margin-top: 0; }
 .md :is(blockquote, [data-alert-body]) > :last-child { margin-bottom: 0; }
 .md li > :is(ul, ol) { margin: 0.15em 0; }
@@ -2044,9 +1663,6 @@ html[data-native-fullscreen] .u-traffic-inset {
 }
 .md th { background: var(--color-muted); font-weight: 600; }
 
-/* A note reads as a page. The editor (ProseMirror owns its DOM, so it is
-   styled here rather than with utilities) and the read-only copies of a note
-   (shared pages, page history) share one reading scale. */
 .note-editor, .note-md {
   font-family: var(--font-reading);
   font-size: 19px;
@@ -2062,9 +1678,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   caret-color: var(--color-foreground);
 }
 
-/* Space between blocks. The rule that clears each block's own margin has to
-   stay less specific than the gap below it, or it wins and the paragraphs run
-   together (noteReading.test.ts holds this). */
 :is(.note-editor, .note-md) :is(p, h1, h2, h3, h4, ul, ol, blockquote) { margin: 0; }
 :is(.note-editor, .note-md .md) > * + * { margin-top: 1em; }
 :is(.note-editor, .note-md .md) > * + h1 { margin-top: 1.9em; }
@@ -2074,8 +1687,6 @@ html[data-native-fullscreen] .u-traffic-inset {
 :is(.note-editor, .note-md .md) > :is(h3, h4) + * { margin-top: 0.5em; }
 :is(.note-editor, .note-md .md) > * + blockquote,
 :is(.note-editor, .note-md .md) > blockquote + :not(h1, h2, h3, h4, hr) { margin-top: 1.35em; }
-/* Figures stand a little apart from the words on both sides. Links to pages
-   are a list. */
 .note-editor > :is(.node-codeBlock, .node-image, .node-databaseEmbed, .tableWrapper) { margin-block: 1.6em; }
 .note-editor > .node-pageLink + .node-pageLink { margin-top: 0.15em; }
 .note-editor > :first-child { margin-top: 0; }
@@ -2100,7 +1711,6 @@ html[data-native-fullscreen] .u-traffic-inset {
 :is(.note-editor, .note-md .md) li > * + * { margin-top: 0.35em; }
 :is(.note-editor, .note-md .md) li::marker { color: var(--color-muted-foreground); }
 
-/* Upright where a font has no real italic: a slanted Mincho is hard to read. */
 :is(.note-editor, .note-md .md) blockquote {
   padding: 0 0 0 1.2em;
   border-left: 2px solid color-mix(in srgb, var(--color-foreground) 26%, transparent);
@@ -2112,9 +1722,6 @@ html[data-native-fullscreen] .u-traffic-inset {
 :is(.note-editor, .note-md .md) blockquote > * + * { margin-top: 0.7em; }
 :is(.note-editor, .note-md .md) hr { margin: 2.4em 0; border: 0; border-top: 1px solid var(--color-border); }
 
-/* A read-only copy keeps the line breaks a person typed, since a capture is
-   often one thought per line. It comes in pieces: words, then a drawing or an
-   image, then words again. */
 .note-md .md p { white-space: pre-line; }
 .note-md > * + * { margin-top: 1.6em; }
 .note-md > * + .md > :is(h1, h2, h3):first-child { margin-top: 1.9em; }
@@ -2208,7 +1815,6 @@ html[data-native-fullscreen] .u-traffic-inset {
 }
 .note-editor .ProseMirror-gapcursor::after { border-top-color: var(--color-foreground); }
 .note-dropcursor { background: var(--color-ring) !important; }
-/* Other people on a live page: a caret, their selection, a figure's edge. */
 .note-editor .note-remote-caret {
   position: relative;
   margin: 0 -1px;
@@ -2229,15 +1835,12 @@ html[data-native-fullscreen] .u-traffic-inset {
 }
 .note-editor .note-remote-selection { background: color-mix(in srgb, var(--peer) 22%, transparent); }
 .note-editor .note-remote-block { box-shadow: -3px 0 0 var(--peer); }
-/* Passages with comment threads; the open thread's stands out. */
 .note-editor .note-comment-anchor {
   background: color-mix(in srgb, var(--color-warning) 18%, transparent);
   border-bottom: 2px solid color-mix(in srgb, var(--color-warning) 55%, transparent);
   cursor: pointer;
 }
 .note-editor .note-comment-anchor.is-active { background: color-mix(in srgb, var(--color-warning) 34%, transparent); }
-
-/* ── Code ───────────────────────────────────────────────────────────────── */
 
 .code-block {
   margin: 0.8em 0;
@@ -2305,10 +1908,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   color: var(--color-code-ink);
 }
 
-/* ── Math / Mermaid copy affordance ────────────────────────────────────────
-   These blocks have no header like code does, so the copy button floats in
-   the corner and only asserts itself on hover/focus. */
-
 .rich-block {
   position: relative;
 }
@@ -2341,12 +1940,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   background: var(--color-accent);
 }
 
-/* Two or more hover actions share one anchored row instead of stacking on the
-   same top-right pixel. The buttons stay individual `.rich-block-copy`s so the
-   hover reveal and the look are identical to a single action. The row carries
-   its own surface: these buttons sit on top of a drawing, and the translucent
-   highlight a code block can afford to use would leave the labels illegible
-   over a node. */
 .rich-block-actions {
   position: absolute;
   top: 0.35rem;
@@ -2376,11 +1969,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   background: transparent;
 }
 
-/* ── Fullscreen visual ──────────────────────────────────────────────────────
-   The overlay's width is the 100% zoom baseline, expressed as the canvas
-   width. Turning that width into an SVG width is what actually makes the
-   labels legible. `max-width: none` has to win over the inline `max-width`
-   Mermaid writes onto its own <svg>, hence the one `!important` here. */
 .visual-fullscreen-canvas svg {
   width: 100%;
   height: auto;
@@ -2390,8 +1978,6 @@ html[data-native-fullscreen] .u-traffic-inset {
 .visual-fullscreen-canvas figcaption {
   max-width: 72ch;
 }
-
-/* ── HTML block ─────────────────────────────────────────────────────────── */
 
 .html-block {
   overflow: hidden;
@@ -2405,19 +1991,10 @@ html[data-native-fullscreen] .u-traffic-inset {
   height: 22rem;
 }
 
-/* ── Diff rows ───────────────────────────────────────────────────────────────
-   A hunk header bands across the row, gutter included. The pinned gutter stays
-   opaque via `bg-inherit` from the row. The band is pre-composed against
-   `--color-card` so it matches the rounded patch surface. */
 .u-diff-band {
   background: color-mix(in srgb, var(--color-info) 10%, var(--color-card));
 }
 
-/* ── Syntax highlighting ────────────────────────────────────────────────── */
-/* Class names emitted by `highlight.ts`'s scope classifier (Shiki tokens
-   bucketed by TextMate scope, not Shiki's own theme colours) — kept
-   deliberately generic (not `shiki-*`) because the classifier, not the
-   library, owns this taxonomy. */
 .stx {
   color: var(--code-foreground);
   background: transparent;
@@ -2498,12 +2075,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   background: color-mix(in srgb, var(--syn-deletion) 11%, transparent);
 }
 
-
-/* ── Code editor ─────────────────────────────────────────────────────────────
-   CodeMirror ships its own class names, so it is one of the few things
-   utilities cannot express. It is themed here from the same `--syn-*` tokens
-   the diff viewer and markdown code blocks use, via `classHighlighter`'s
-   `tok-*` classes — one palette for every piece of code in the app. */
 .cm-editor {
   height: 100%;
   background: var(--color-code);
@@ -2518,22 +2089,15 @@ html[data-native-fullscreen] .u-traffic-inset {
 .cm-editor .cm-scroller {
   font-family: inherit;
   line-height: inherit;
-  /* Momentum scrolling over a repaint-heavy surface; without this the gutter
-     visibly lags the text on a trackpad flick. */
   overscroll-behavior: contain;
 }
 .cm-editor .cm-content {
   padding: 8px 0 12px;
   caret-color: var(--color-foreground);
 }
-/* The full-tab editor keeps a screenful of slack below the last line, so the
-   line you are working on can sit mid-screen. Inline editors size to their
-   content instead, and would just render a hole. */
 .cm-roomy .cm-content {
   padding-bottom: 40vh;
 }
-/* An editor embedded in a scrolling page: as tall as the file, then it
-   scrolls internally rather than swallowing the page. */
 .cm-fit .cm-editor {
   height: auto;
 }
@@ -2543,9 +2107,6 @@ html[data-native-fullscreen] .u-traffic-inset {
 .cm-editor .cm-line {
   padding: 0 10px 0 6px;
 }
-/* The gutter is its own column, not a hairline in the same field as the code:
-   a faint inset tint reads as structure at a glance and gives the numbers
-   somewhere to sit under horizontal scroll. */
 .cm-editor .cm-gutters {
   background: color-mix(in srgb, var(--code-foreground) 3.5%, var(--color-code));
   border-right: 1px solid var(--color-border);
@@ -2555,8 +2116,6 @@ html[data-native-fullscreen] .u-traffic-inset {
 .cm-editor .cm-lineNumbers .cm-gutterElement {
   padding: 0 10px 0 14px;
   font-variant-numeric: tabular-nums;
-  /* Line numbers are reference, not content: they should be legible when
-     looked for and invisible when not. */
   opacity: 0.62;
   transition: opacity 120ms ease;
 }
@@ -2575,9 +2134,6 @@ html[data-native-fullscreen] .u-traffic-inset {
 .cm-editor .cm-activeLine {
   background: var(--color-code-highlight);
 }
-/* The active line is marked with an *edge* as well as a fill. The fill alone
-   is a 5–7% tint, which disappears the moment the line also carries a
-   selection or a search match; the edge survives both. */
 .cm-editor .cm-activeLineGutter {
   background: var(--color-code-highlight);
   color: var(--color-foreground);
@@ -2619,7 +2175,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   color: var(--color-muted-foreground);
   padding: 0 0.35em;
 }
-/* Find/replace panel: CodeMirror's own markup, dressed in app tokens. */
 .cm-editor .cm-panels {
   background: var(--color-popover);
   color: var(--color-foreground);
@@ -2659,14 +2214,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   background: color-mix(in srgb, var(--color-warning) 55%, transparent);
 }
 
-/* The editor emits the same `.stx-*` classes as the diff viewer and markdown
-   code blocks — see `editor/highlighter.ts`. There is deliberately no second
-   `.tok-*` family here any more: the stock `classHighlighter` could not emit
-   most of the names the old block styled, so `.tok-function`,
-   `.tok-tagName`, `.tok-attributeName`, `.tok-regexp` and their siblings were
-   dead rules, and functions, JSX tags and attributes went uncoloured. */
-
-/* Accessibility preferences also apply to custom webview materials. */
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   .storage-halo { display: none; }
   .storage-glass {
@@ -2727,8 +2274,6 @@ html[data-native-fullscreen] .u-traffic-inset {
   }
 }
 
-/* Charts and the meter: marks grow in from their baseline once, then sit
-   still. Motion is the reveal, never a loop. */
 @keyframes meter-fill {
   from { transform: scaleX(0); }
   to { transform: scaleX(1); }

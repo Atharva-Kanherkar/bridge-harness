@@ -37,7 +37,6 @@ fn every_real_schema_reads_projects_threads_worktrees_and_native_sessions() {
         assert_eq!(first.native, Some(claude("11111111-2222-4333-8444-555555555555")), "{version}");
         let second = by("t2");
         assert_eq!(second.native, Some(NativeSession { harness: "codex", id: "01a1f9f8-cbdc-7a20-a62a-3e214132a143".into() }), "{version}");
-        // Archiving arrived in migration 17.
         assert_eq!(second.archived, version >= 17, "{version}");
         assert!(!first.archived && !first.deleted);
         assert_eq!(chats(&store).count(), 2);
@@ -106,11 +105,9 @@ fn a_subagent_comes_under_its_parent_and_is_not_counted() {
     let child = store.threads.iter().find(|thread| thread.parent.is_some()).unwrap();
     assert_eq!(child.parent.as_deref(), Some("parent"));
     assert_eq!(counts(&store).chats, 1);
-    // Natively read Claude parent: the subagent comes in its transcript.
     let plan = plan_chats(&store, &HashSet::from([claude("c8f56b8b-b26c-4398-9f58-93fdb97b388a")]));
     assert_eq!(plan.native.len(), 1);
     assert!(plan.copies.is_empty());
-    // Parent's transcript gone: both are T3 Code's copies.
     let plan = plan_chats(&store, &HashSet::new());
     assert_eq!(plan.copies.len(), 2);
 }
@@ -220,7 +217,6 @@ fn the_version_gate_fails_closed_with_the_version_it_saw() {
     assert!(store::read(&fixture.conn).unwrap_err().contains("missing what Bridge reads (version 43)"));
 }
 
-/// The newest checked schema with a migration T3 Code has not shipped yet.
 fn newer(dir: &Path, migration: i64) -> Fixture {
     let fixture = Fixture::in_base(dir, store::MIGRATIONS.newest_checked);
     fixture.conn.execute("INSERT INTO effect_sql_migrations(migration_id,name) VALUES(?1,'Future')", [migration]).unwrap();
@@ -238,7 +234,6 @@ fn a_newer_database_with_everything_bridge_reads_is_read_like_the_newest_checked
     for migration in [store::MIGRATIONS.newest_checked + 1, 140, 10_000] {
         let dir = tempfile::tempdir().unwrap();
         let fixture = newer(dir.path(), migration);
-        // What a later release might add: a table and a column Bridge never reads.
         fixture.conn.execute_batch("CREATE TABLE future_secrets(token TEXT); ALTER TABLE orchestration_v2_projection_threads ADD COLUMN future_json TEXT;").unwrap();
         fixture.project("p", Path::new("/code/shop"), "Shop");
         fixture.thread(&ThreadRow { branch: Some("feat/a"), ..row("t1", "Add a discount", Some("11111111-2222-4333-8444-555555555555")) });
@@ -274,14 +269,11 @@ fn a_newer_database_that_changed_any_column_bridge_reads_is_refused_and_names_it
             assert!(error.ends_with("; update Bridge and try again"), "{error}");
         }
     }
-    // A whole table gone names its columns.
     let dir = tempfile::tempdir().unwrap();
     let fixture = newer(dir.path(), migration);
     fixture.conn.execute_batch("DROP TABLE orchestration_v2_legacy_imports").unwrap();
     let error = store::read(&fixture.conn).unwrap_err();
     assert!(error.contains("orchestration_v2_legacy_imports.thread_id, orchestration_v2_legacy_imports.transcript_imported_at"), "{error}");
-    // The checked versions keep the narrower check: a column only the
-    // newest version reads may be absent from an older one.
     let dir = tempfile::tempdir().unwrap();
     let fixture = Fixture::in_base(dir.path(), store::MIGRATIONS.newest_checked);
     fixture.conn.execute_batch("DROP TABLE orchestration_v2_legacy_imports").unwrap();
@@ -314,9 +306,7 @@ fn newest_reads_is_exactly_what_the_reader_reads_at_the_newest_checked_version()
 fn the_newest_schema_has_every_denied_table_and_no_allowed_one_is_denied() {
     let dir = tempfile::tempdir().unwrap();
     let fixture = Fixture::in_base(dir.path(), store::MIGRATIONS.newest_checked);
-    // Denied ahead of time: no checked T3 Code schema has it yet.
     let ahead = ["auth_connect_denied_requests"];
-    // Dropped by T3 Code after 55; still denied for older databases.
     let retired = ["checkpoint_diff_blobs"];
     for table in store::DENIED_TABLES {
         let expected = !ahead.contains(table) && !retired.contains(table);
@@ -393,7 +383,6 @@ fn only_allowed_tables_are_queried_and_no_secret_reaches_the_output() {
         }
         let output = format!("{store:?}{messages:?}{}", serde_json::to_string(&chat).unwrap());
         assert!(!output.contains(CANARY), "{version}: a secret reached the output");
-        // The canaries are really there.
         if fixture.has("auth_sessions", "session_id") {
             let found: i64 = fixture.conn.query_row("SELECT count(*) FROM auth_sessions", [], |row| row.get(0)).unwrap();
             assert_eq!(found, 1);
@@ -503,7 +492,6 @@ fn a_corrupt_payload_reads_as_empty_fields_not_a_failure() {
     assert_eq!(store.threads[0].native, None);
 }
 
-
 #[test]
 fn a_copy_without_a_native_session_takes_its_harness_from_the_driver() {
     let dir = tempfile::tempdir().unwrap();
@@ -609,11 +597,9 @@ fn copied_subagents_link_to_their_parent_by_key_or_by_native_identity() {
     let payload = |candidates: &[crate::external_import::ImportCandidate], title: &str| {
         candidates.iter().find(|candidate| candidate.title == title).unwrap().normalized_payload.clone()
     };
-    // Together: the child points at the parent's candidate.
     let together = preview(&["parent", "child"]);
     let parent_id = together.iter().find(|candidate| candidate.title == "Parent").unwrap().candidate_id.clone();
     assert_eq!(payload(&together, "Child")["parentCandidateId"].as_str(), Some(parent_id.as_str()));
-    // Alone: it points at the parent's native session, for the writer to find.
     let alone = preview(&["child"]);
     assert_eq!(payload(&alone, "Child")["parentNativeKey"].as_str(), Some("codex:cx-parent"));
     assert_eq!(payload(&alone, "Child")["agentRole"].as_str(), Some("subagent"));

@@ -1,12 +1,9 @@
-// The TypeScript half of the CodexBar meter port: `paceWeekly`,
-// `paceVisible`, and `adaptiveDelay` must agree with
-// `src-tauri/bridge-core/src/meter.rs` case for case.
 import { describe, expect, it } from "vitest";
 import { adaptiveDelay, paceLabel, pacePhrase, paceTokenDelta, paceVisible, paceWeekly, type AdaptiveInput } from "./meter";
 import type { RateWindow } from "./usage";
 import fixture from "../testing/fixtures/meter-pace-cases.json";
 
-const NOW = Date.UTC(2026, 8, 7, 12, 0, 0); // a Monday noon UTC
+const NOW = Date.UTC(2026, 8, 7, 12, 0, 0);
 const WEEK_MS = 10_080 * 60_000;
 
 function window(usedPercent: number, resetsInMs: number): RateWindow {
@@ -38,7 +35,6 @@ describe("meter (CodexBar port)", () => {
     expect(pacePhrase(paceWeekly(window(20, WEEK_MS / 2), NOW)!)).toBe("under pace · lasts to reset");
     expect(pacePhrase(paceWeekly(window(50, WEEK_MS / 2), NOW)!)).toBe("on pace · lasts to reset");
     expect(pacePhrase(paceWeekly(window(100, WEEK_MS / 2), NOW)!)).toBe("ahead of pace · limit reached");
-    // No signed deltas anywhere in the phrase.
     expect(pacePhrase(paceWeekly(window(75, WEEK_MS / 2), NOW)!)).not.toMatch(/[+-]\d/);
   });
 

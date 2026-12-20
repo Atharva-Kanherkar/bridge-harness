@@ -67,8 +67,6 @@ fn a_token_never_prints_its_value() {
     assert_eq!(token.basic_auth().as_str(), format!("Basic {}", STANDARD.encode("x-access-token:ghs_supersecretvalue")));
 }
 
-/// A fresh RSA key from `openssl`, in PKCS#8 and PKCS#1 PEM. Generated per
-/// run so no private key is ever committed.
 fn generated_keys() -> (String, String) {
     let dir = tempfile::tempdir().unwrap();
     let pkcs8 = dir.path().join("key8.pem");
@@ -79,8 +77,6 @@ fn generated_keys() -> (String, String) {
         .status()
         .expect("openssl is needed to generate a test key");
     assert!(status.success());
-    // OpenSSL 3 writes PKCS#8 unless told `-traditional`; LibreSSL writes
-    // PKCS#1 and does not know the flag.
     let traditional = Command::new("openssl").args(["rsa", "-traditional", "-in"]).arg(&pkcs8).arg("-out").arg(&pkcs1).output().unwrap();
     if !traditional.status.success() {
         assert!(Command::new("openssl").args(["rsa", "-in"]).arg(&pkcs8).arg("-out").arg(&pkcs1).status().unwrap().success());
@@ -141,8 +137,6 @@ struct Seen {
     body: String,
 }
 
-/// A fake GitHub API on loopback answering each request with the next
-/// canned `(status, body)`.
 fn fake_api(responses: Vec<(u16, &'static str)>) -> (String, Arc<Mutex<Vec<Seen>>>) {
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let base = format!("http://{}", server.server_addr().to_ip().unwrap());

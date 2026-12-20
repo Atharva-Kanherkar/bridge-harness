@@ -1,5 +1,3 @@
-//! Booting an AVD and waiting for it.
-
 use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
@@ -13,23 +11,17 @@ use super::sdk::AndroidSdk;
 use crate::devices::{DeviceError, DeviceErrorCode, Result};
 
 pub const BOOT_TIMEOUT: Duration = Duration::from_secs(180);
-/// Within the 60 s an agent's tool call may take.
 pub const POWER_OFF_TIMEOUT: Duration = Duration::from_secs(40);
 pub const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const DETAIL_LINES: usize = 3;
-/// adb lists a new emulator about 1.5 s after launch, so an empty listing
-/// proves no other instance is booting only after this many polls.
 const REGISTRATION_POLLS: usize = 2;
 
-/// A launch that can report why it ended.
 pub trait Launch {
-    /// The reason, once the launch failed.
     fn failure(&mut self) -> Option<String>;
 }
 
 pub type Launcher<'a> = &'a dyn Fn(&Path, &str) -> Result<Box<dyn Launch>>;
 
-/// The serial of `device`, booting it first when it is a stopped AVD.
 pub fn ensure_booted(runner: &dyn Runner, sdk: &AndroidSdk, device: &str, launcher: Launcher<'_>, timeout: Duration, poll: Duration) -> Result<String> {
     let running = inventory::running(runner, sdk)?;
     if running.iter().any(|found| found.serial == device) {
@@ -38,7 +30,6 @@ pub fn ensure_booted(runner: &dyn Runner, sdk: &AndroidSdk, device: &str, launch
     if let Some(serial) = inventory::serial_of_avd(runner, sdk, device, &running) {
         return Ok(serial);
     }
-    // Reject a stale serial here rather than launch it and wait out the boot.
     let emulator = sdk.emulator.as_ref().filter(|_| inventory::avds(runner, sdk).iter().any(|avd| avd == device));
     let Some(emulator) = emulator else {
         return Err(DeviceError::new(DeviceErrorCode::NotFound, format!("\"{device}\" is not a running device or a known virtual device.")));
@@ -48,7 +39,6 @@ pub fn ensure_booted(runner: &dyn Runner, sdk: &AndroidSdk, device: &str, launch
     let deadline = Instant::now() + timeout;
     let mut polls = 0;
     while Instant::now() < deadline {
-        // Read before polling, so an instance that appeared as ours ended is still seen.
         let failure = launch.failure();
         let listed = inventory::all(runner, sdk);
         let fresh: Vec<_> = listed.iter().flatten().filter(|found| found.is_emulator && !known.contains(&found.serial)).cloned().collect();
@@ -58,8 +48,6 @@ pub fn ensure_booted(runner: &dyn Runner, sdk: &AndroidSdk, device: &str, launch
                 return Ok(serial);
             }
         } else if let (Some(detail), true) = (failure, listed.is_ok() && polls >= REGISTRATION_POLLS) {
-            // Our launch exits on the AVD's lock when another instance is
-            // booting, so fail only when adb shows none.
             return Err(DeviceError::new(DeviceErrorCode::HelperFailed, format!("\"{device}\" stopped before it finished booting: {detail}")));
         }
         polls += 1;
@@ -76,16 +64,12 @@ struct EmulatorLaunch {
 impl Launch for EmulatorLaunch {
     fn failure(&mut self) -> Option<String> {
         let reason = self.ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()?;
-        // The emulator prints its reason last.
         let tail = self.tail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         Some(if tail.is_empty() { reason } else { tail.iter().cloned().collect::<Vec<_>>().join("\n") })
     }
 }
 
-/// Power off an emulator and wait until adb no longer lists it.
 pub fn power_off(runner: &dyn Runner, sdk: &AndroidSdk, serial: &str, timeout: Duration, poll: Duration) -> Result<()> {
-    // The console refuses without its token, as `KO: ...` with exit 0. Android
-    // can still turn itself off.
     let killed = runner.run(&sdk.adb, &on_device(serial, &["emu", "kill"]), DEFAULT_TIMEOUT);
     if killed.code != 0 || killed.stdout.contains("KO:") {
         runner.run(&sdk.adb, &on_device(serial, &["shell", "reboot", "-p"]), DEFAULT_TIMEOUT);
@@ -100,9 +84,6 @@ pub fn power_off(runner: &dyn Runner, sdk: &AndroidSdk, serial: &str, timeout: D
     Err(DeviceError::failed("The emulator did not shut down. Try again."))
 }
 
-/// Start the emulator without a window, in its own process group so it
-/// outlives Bridge. Its output is drained for its whole life: a full pipe
-/// would block it.
 pub fn launch_emulator(emulator: &Path, avd: &str) -> Result<Box<dyn Launch>> {
     use std::os::unix::process::CommandExt;
     let mut child = Command::new(emulator)
@@ -132,8 +113,6 @@ pub fn launch_emulator(emulator: &Path, avd: &str) -> Result<Box<dyn Launch>> {
     }
     let ended = launch.ended.clone();
     std::thread::spawn(move || {
-        // A clean exit may be a launcher handing off to qemu, so only a
-        // failed one ends the wait.
         if let Ok(status) = child.wait() {
             if !status.success() {
                 *ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(status.to_string());
@@ -158,7 +137,6 @@ mod tests {
         }
     }
 
-    /// An adb whose emulator shows up at listing `appears` and is booted one later.
     fn booting(appears: usize) -> FakeRunner {
         let listings = AtomicUsize::new(0);
         FakeRunner::new(move |args| match args.last().map(String::as_str) {
@@ -212,7 +190,6 @@ mod tests {
         assert_eq!(boot(&booting(3), "Pixel", Some("another instance is running")).0, Ok("emulator-5554".into()));
     }
 
-    /// An emulator whose console and whose own power-off may each not work.
     fn powering_off(console: &'static str, off: &'static str) -> (Result<()>, Vec<Vec<String>>) {
         let gone = AtomicUsize::new(0);
         let runner = FakeRunner::new(move |args| match args.last().map(String::as_str) {

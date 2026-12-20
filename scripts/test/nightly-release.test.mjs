@@ -56,7 +56,6 @@ test("01:00 IST ships the calendar day that just ended", () => {
   const ranAt = new Date("2026-09-23T19:30:00.000Z");
   assert.equal(shippedIstDate(ranAt), "2026-09-23");
   assert.equal(shippedIstDate(new Date("2026-09-24T18:29:59.000Z")), "2026-09-23");
-  // 18:30 UTC is 00:00 IST the next calendar day, so the day that just ended is still the 23rd.
   assert.equal(shippedIstDate(new Date("2026-09-23T18:30:00.000Z")), "2026-09-23");
   assert.equal(shippedIstDate(new Date("2026-09-23T18:29:59.000Z")), "2026-09-22");
 });

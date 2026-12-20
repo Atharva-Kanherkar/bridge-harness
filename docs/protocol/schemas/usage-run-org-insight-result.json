@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "OrgInsight": {
-      "description": "One kept report.",
       "properties": {
         "createdAt": {
           "type": "string"
@@ -24,7 +23,6 @@
           "additionalProperties": {
             "$ref": "#/definitions/OrgInsightPerson"
           },
-          "description": "Names for the labels whose person the reader may see; any other label stays `Person N`.",
           "type": "object"
         },
         "period": {
@@ -34,7 +32,6 @@
           "$ref": "#/definitions/OrgInsightReport"
         },
         "scope": {
-          "description": "`org`, `team:<team id>` or `person:<person id>`.",
           "type": "string"
         },
         "scopeName": {
@@ -71,7 +68,6 @@
       "type": "object"
     },
     "OrgInsightPerson": {
-      "description": "A person the reader may name, behind a label or as the report's author.",
       "properties": {
         "name": {
           "type": [
@@ -94,7 +90,6 @@
           "type": "string"
         },
         "target": {
-          "description": "`org`, a team name or a `Person N` label from the digest.",
           "type": "string"
         },
         "title": {
@@ -113,7 +108,6 @@
       "type": "object"
     },
     "OrgInsightReport": {
-      "description": "What the model wrote, as Bridge Cloud kept it. People appear as `Person N`.",
       "properties": {
         "headline": {
           "type": "string"
@@ -165,7 +159,6 @@
       "type": "object"
     },
     "OrgInsightRunStatus": {
-      "description": "How an org insight run ended. `unavailable` means nothing was asked (signed out, no Bridge Cloud, no harness, a scope the caller may not use, or telemetry off); `failed` means a run started and no report was kept.",
       "enum": [
         "ready",
         "failed",
@@ -193,7 +186,6 @@
       "type": "object"
     },
     "UsageInsightTone": {
-      "description": "Emphasis on a highlight card, chosen by the model from a closed set.",
       "enum": [
         "neutral",
         "good",
@@ -204,7 +196,6 @@
   },
   "properties": {
     "detail": {
-      "description": "Why there is no insight, when there is none.",
       "type": [
         "string",
         "null"

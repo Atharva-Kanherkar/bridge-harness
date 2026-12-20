@@ -1,10 +1,3 @@
-//! Google Antigravity quota, read only through the official CLI: the
-//! `agy usage` subcommand (agy 1.5.22 and later), or on an older CLI its
-//! print-mode equivalent `agy -p "/usage"`, which the CLI answers itself
-//! (agy 1.1.11 and later). Bridge never reads, forwards or reuses
-//! Antigravity's OAuth tokens and never calls Google's endpoints itself: the
-//! person's own CLI asks, exactly as either command in a terminal would, and
-//! no conversation is started.
 use super::*;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -14,13 +7,9 @@ use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const OUTPUT_LIMIT: u64 = 256 * 1024;
-/// The first release with `agy usage`.
 const MINIMUM_VERSION: &str = "1.5.22";
 const USAGE_COMMAND: [&str; 2] = ["usage", "--json"];
-/// The same report from print mode. The CLI answers it without a model turn.
 const PRINT_USAGE: [&str; 4] = ["-p", "/usage", "--output-format", "json"];
-/// The first release that answers `-p "/usage"` itself. An older one would send
-/// `/usage` to the model as a prompt, so it is never asked.
 const PRINT_USAGE_VERSION: [u64; 3] = [1, 1, 11];
 const NOT_INSTALLED: &str = "Install the Antigravity CLI (agy) and sign in to see Antigravity limits.";
 
@@ -28,8 +17,6 @@ pub(super) fn read() -> Result<AccountUsage, String> {
     read_from(candidates())
 }
 
-/// `agy usage` from the first copy that has it. Only when none does is an older
-/// copy asked through print mode, and only one new enough to answer it itself.
 fn read_from(candidates: Vec<PathBuf>) -> Result<AccountUsage, String> {
     if candidates.is_empty() {
         return Err(NOT_INSTALLED.into());
@@ -60,9 +47,6 @@ fn read_from(candidates: Vec<PathBuf>) -> Result<AccountUsage, String> {
     ))
 }
 
-/// Every distinct `agy` on this Mac, the one on `PATH` first. An older copy
-/// (such as the helper inside an app bundle that cannot update itself) is
-/// skipped for a newer one rather than reported as the answer.
 fn candidates() -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let mut found: Vec<PathBuf> = Vec::new();
@@ -94,8 +78,6 @@ enum Run {
     NoUsageCommand,
 }
 
-/// Whether `agy --version` names a release that answers `-p "/usage"` itself.
-/// Text that holds no version counts as too old.
 fn answers_print_usage(version: &str) -> bool {
     version
         .split_whitespace()
@@ -163,8 +145,6 @@ fn lacks_usage_command(stderr: &str) -> bool {
     stderr.contains("unexpected argument \"usage\"") || stderr.contains("unknown command \"usage\"")
 }
 
-/// A short, single-line reason. The CLI's own message is kept only when it is
-/// plainly about signing in; anything else could carry account details.
 fn failure(stderr: &str) -> String {
     let lower = stderr.to_ascii_lowercase();
     if ["login", "log in", "logged in", "sign in", "signed in", "authenticat", "oauth"].iter().any(|needle| lower.contains(needle)) {
@@ -174,9 +154,6 @@ fn failure(stderr: &str) -> String {
     }
 }
 
-/// Parse `agy usage --json` or `agy -p "/usage" --output-format json`, which
-/// carry the same `command.data`. Each group (Gemini, Claude and GPT, ...) shares a
-/// weekly and a five-hour limit; each becomes its own window.
 pub(super) fn parse(text: &str, now: i64) -> Result<AccountUsage, String> {
     let value: Value = serde_json::from_str(text.trim()).map_err(|_| "Antigravity usage could not be read.")?;
     if value["status"].as_str().is_some_and(|status| status != "SUCCESS") {
@@ -205,7 +182,6 @@ pub(super) fn parse(text: &str, now: i64) -> Result<AccountUsage, String> {
                 .as_f64()
                 .filter(|fraction| fraction.is_finite() && (0.0..=1.0).contains(fraction))
                 .map(|fraction| ((1.0 - fraction) * 100.0).clamp(0.0, 100.0));
-            // An unused bucket reports the epoch: it has nothing to reset.
             let resets_at = timestamp(&bucket["reset_time"]).filter(|reset| *reset > 86_400);
             windows.push(window(&id, &format!("{short} · {cadence}"), used, resets_at, minutes));
         }
@@ -317,8 +293,6 @@ mod tests {
         assert!(!lacks_usage_command("Error: not logged in"));
     }
 
-    /// Reads the real account through the installed `agy`. Run by hand:
-    /// `cargo test -p bridge-core --lib antigravity::tests::live -- --ignored --nocapture`
     #[test]
     #[ignore = "reads the signed-in Antigravity account"]
     fn live_read_through_the_installed_cli() {
@@ -364,8 +338,6 @@ mod tests {
     }
 
     proptest::proptest! {
-        /// Whatever `--version` prints, reading it never panics, and a version
-        /// among other words is asked exactly when it is 1.1.11 or later.
         #[test]
         fn the_print_mode_gate_matches_the_version_it_reads(
             noise in "\\PC{0,40}",
@@ -388,7 +360,6 @@ mod tests {
         assert_eq!(usage.windows[2].resets_at, None);
     }
 
-    /// A fake `agy` that logs every invocation and has no `usage` subcommand.
     #[cfg(unix)]
     fn outdated_cli(directory: &Path, name: &str, version: Option<&str>) -> (PathBuf, PathBuf) {
         let fixture = directory.join("print.json");

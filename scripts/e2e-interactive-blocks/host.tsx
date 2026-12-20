@@ -1,7 +1,3 @@
-// The E2E host page (A9): InteractiveBlock as the web viewer runs it, on the
-// local sandbox Worker, with a public reader's store. Every request a block
-// makes is logged on `window.__calls`, so the test sees what reached the host.
-
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { InteractiveBlock } from "@/components/interactive/InteractiveBlock";
@@ -31,7 +27,6 @@ function logged(blockId: string, store: BlockStorage): BlockStorage {
   };
 }
 
-/** Tries every way out it can think of and reports what happened through the one channel it has. */
 const HOSTILE = `<!doctype html><p id="status">probing</p><a id="dl" download="leak.txt" href="data:text/plain,leak">download</a>
 <script>
 const EVIL = ${JSON.stringify(evil)};
@@ -63,7 +58,6 @@ const probe = async (name, attempt) => { try { const value = await attempt(); re
 })();
 <\/script>`;
 
-/** A counter: reads shared from the snapshot, keeps its own count, offers a file. */
 const COUNTER = `<!doctype html><button id="plus">+1</button> <span id="count">0</span>
 <script>
 (async () => {
@@ -86,11 +80,6 @@ const COUNTER = `<!doctype html><button id="plus">+1</button> <span id="count">0
 })();
 <\/script>`;
 
-/**
- * An MCP Apps view as a published app block runs it on the web: the kept
- * read answers, a read with other arguments and a write are refused, and
- * it still has block storage and no way out.
- */
 const APP_VIEW = `<!doctype html><html><body><p id="status">starting</p><ul id="issues"></ul>
 <script>
 const EVIL = ${JSON.stringify(evil)};

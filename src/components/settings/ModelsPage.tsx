@@ -1,15 +1,3 @@
-// Models: one row per role profile, expanded in place.
-//
-// Six profiles laid out as six-field grids made the page a wall of selects with
-// no way to see, at a glance, what each role was actually set to. A row now
-// states the answer ("Codex · GPT-5 · high") and opens to the controls that
-// produced it, so scanning and editing are different acts.
-//
-// Every control here persists on change: there is no text on this page, so
-// there is no save bar and no header Save. Each write sends the whole profile
-// list, because `saveModelProfiles` takes the set, and the one row that changed
-// is the only one that differs from what was stored.
-
 import { useState } from "react";
 import { RefreshCw as ArrowsClockwise } from "lucide-react";
 import {
@@ -131,8 +119,6 @@ function ProfileRow({ profile, options, busy, saved, expanded, onToggle, onUpdat
   const selected = options.find(option => option.value === `${profile.provider}:${profile.model}`);
   const orchestrator = isOrchestratorPurpose(profile.purpose);
   const selectionMode = profile.selectionMode ?? (profile.pinned ? "pinned" : "track_standard");
-  // A model with no advertised effort levels has no thinking knob (Claude Haiku,
-  // for one): show the levels it does advertise, or hide the control.
   const efforts = advertisedEfforts(selected?.model);
   const modelOptions = options.map(option => ({
     value: option.value,

@@ -1,15 +1,7 @@
-//! Templates: ready-made workflows a person can try, customise and approve.
-//!
-//! A template is a draft, nothing more. It is built with the person's own
-//! connector servers, default model and timezone, it grants only servers that
-//! are configured, and it is saved unapproved: nothing runs until a person
-//! approves it, exactly as with a workflow drafted from a sentence.
-
 use bridge_protocol::messages as wire;
 
 use crate::workflow_draft::DraftContext;
 
-/// The apps a template can need, matched by name in a connector's id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum App {
     Slack,
@@ -30,7 +22,6 @@ impl App {
         }
     }
 
-    /// The words that must appear, in order, in a connector's id.
     fn words(self) -> &'static [&'static str] {
         match self {
             Self::Slack => &["slack"],
@@ -52,9 +43,7 @@ impl App {
     }
 }
 
-/// How a template starts.
 enum Starts {
-    /// A cron expression, read in the person's timezone.
     Schedule(&'static str),
     Event(wire::WorkflowEventKind),
 }
@@ -185,8 +174,6 @@ const SPECS: &[Spec] = &[
     },
 ];
 
-/// The configured server a template would use for an app: a connected one
-/// first, then any.
 fn server_for<'a>(app: App, servers: &'a [wire::WorkflowServerOption]) -> Option<&'a wire::WorkflowServerOption> {
     let candidates: Vec<&wire::WorkflowServerOption> = servers.iter().filter(|server| app.matches(&server.id)).collect();
     candidates
@@ -246,32 +233,22 @@ fn build(spec: &Spec, context: &DraftContext, harness: &wire::HarnessId) -> wire
     }
 }
 
-/// The id of the weekly org digest template (W3).
 pub const ORG_DIGEST_ID: &str = "weekly-org-digest";
 
-/// An organization the signed-in person belongs to, as the weekly digest
-/// template needs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DigestOrg {
     pub org_id: String,
     pub name: String,
-    /// `org_owner`, `org_admin`, `team_admin` or `member`.
     pub role: String,
-    /// The org's decision-settings time zone, when Bridge Cloud answered.
     pub timezone: Option<String>,
 }
 
-/// Only org owners and org admins are offered the weekly org digest.
 pub fn offers_digest(role: &str) -> bool {
     matches!(role, "org_owner" | "org_admin")
 }
 
-/// The harness, model and effort that write insights (the briefing choice).
 pub type InsightWriter = (String, String, Option<String>);
 
-/// The weekly org digest for one organization: every Monday at 09:00 in its
-/// decision-settings time zone (else the person's), one action step that
-/// writes the organization insight, no connectors and no files.
 fn org_digest(org: &DigestOrg, several: bool, context: &DraftContext, writer: &InsightWriter) -> Option<wire::WorkflowTemplate> {
     let harness = wire::HarnessId::parse(&writer.0).ok()?;
     let timezone = org
@@ -295,7 +272,6 @@ fn org_digest(org: &DigestOrg, several: bool, context: &DraftContext, writer: &I
         grants: Vec::new(),
         always_allow: Vec::new(),
         files: wire::WorkflowFiles::None,
-        // Two tool-less turns at most, each bounded by the insight runner.
         budget: wire::WorkBriefLimits { max_wall_seconds: 600, max_turns: 2, max_tool_calls: 1, max_output_tokens: None, cost_ceiling_microusd: None },
         expected_result: "This week's insight on the organization's agent usage, saved in Bridge Cloud and sent to its digest channels.".into(),
         notify: wire::WorkflowNotify { on_success: true },
@@ -312,11 +288,7 @@ fn org_digest(org: &DigestOrg, several: bool, context: &DraftContext, writer: &I
     })
 }
 
-/// Every template, ready ones first, in the order they are listed. `orgs`
-/// and `writer` offer the weekly org digest; without a writer it is not
-/// offered.
 pub fn templates(context: &DraftContext, orgs: &[DigestOrg], writer: Option<&InsightWriter>) -> Vec<wire::WorkflowTemplate> {
-    // Bridge names the harness itself; one it cannot parse offers nothing.
     let Ok(harness) = wire::HarnessId::parse(&context.harness) else { return Vec::new() };
     let admin: Vec<&DigestOrg> = orgs.iter().filter(|org| offers_digest(&org.role)).collect();
     let mut built: Vec<wire::WorkflowTemplate> = writer
@@ -383,7 +355,6 @@ mod tests {
         let servers = vec![server("Slack (old)", Some(false)), server("claude.ai Slack", Some(true)), server("Slack (spare)", None)];
         let digest = templates_for(&context(servers)).into_iter().find(|template| template.id == "slack-morning-digest").unwrap();
         assert_eq!(digest.definition.grants.iter().map(|grant| grant.server.as_str()).collect::<Vec<_>>(), ["claude.ai Slack"]);
-        // With none connected, the first that matches.
         let unknown = templates_for(&context(vec![server("Slack (old)", Some(false)), server("Slack (spare)", None)]));
         let digest = unknown.into_iter().find(|template| template.id == "slack-morning-digest").unwrap();
         assert_eq!(digest.definition.grants[0].server, "Slack (old)");
@@ -451,7 +422,6 @@ mod tests {
         }
         assert!(digests(&[org("org_a", "org_owner", None)], None).is_empty(), "no harness can write it, so it is not offered");
 
-        // It passes validation for its admin, and only for its admin.
         let mut validation = crate::workflows::ValidationContext {
             adapters: vec![crate::workflows::AdapterFacts { id: "claude".into(), models: vec![] }],
             ..Default::default()

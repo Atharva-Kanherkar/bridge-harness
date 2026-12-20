@@ -25,11 +25,10 @@ const chat = (id: string, overrides: Partial<Session> = {}): Session => ({
 
 const workspace = (id: string, title: string): Workspace => ({ id, title, status: "ready", dirtyFiles: 0 } as Workspace);
 
-/** Local noon, so a day bucket never straddles a boundary because of the offset. */
 const at = (year: number, month: number, day: number, hour = 12) =>
   new Date(year, month - 1, day, hour).toISOString();
 
-const NOW = new Date(2026, 7, 19, 16, 0).getTime(); // 19 Aug 2026, local
+const NOW = new Date(2026, 7, 19, 16, 0).getTime();
 
 describe("dayLabel", () => {
   it("names today and yesterday", () => {
@@ -43,8 +42,6 @@ describe("dayLabel", () => {
   });
 
   it("still says yesterday across a spring-forward boundary", () => {
-    // US spring forward 2026: 8 March. The 8th is 23 hours after the 7th, so a
-    // fixed 86_400_000 subtraction would mislabel it.
     const now = new Date(2026, 2, 8, 12).getTime();
     expect(dayLabel(new Date(2026, 2, 7, 12).getTime(), now)).toBe("Yesterday");
   });
@@ -198,7 +195,6 @@ describe("filterChats", () => {
     const inProject = chat("p", { title: "Token cost report", workspaceId: "ws-1" });
     const resolver = (id: string | null | undefined) => (id === "ws-1" ? "agentclash" : undefined);
     expect(filterChats([...chats, inProject], { query: "agentclash", workspaceTitle: resolver }).map(item => item.id)).toEqual(["p"]);
-    // Without the resolver the project name is simply not searchable.
     expect(filterChats([...chats, inProject], { query: "agentclash" })).toEqual([]);
   });
 
@@ -345,10 +341,6 @@ describe("hidden sessions", () => {
   });
 
   it("keeps a briefing session out of every surface that filters through here", () => {
-    // The contract named `a_briefing_session_is_hidden_from_every_surface`, and this is
-    // it: the rail, Agent Fleet and default selection all read the list this
-    // predicate produces, so one assertion covers all three. Review caught that the
-    // name existed in the contract and nowhere else.
     const briefing = chat("briefing-1", BRIEFING_SESSION_KIND);
     const chats = [chat("plain"), briefing, chat("orchestrated", "orchestrator")];
     const visible = visibleChats(chats);
@@ -357,8 +349,6 @@ describe("hidden sessions", () => {
   });
 
   it("names the same kinds the backend does", () => {
-    // The Rust side owns these literals; if they ever diverge, a hidden session
-    // becomes visible in the rail, which is the one place it must never appear.
     expect(BRIEFING_SESSION_KIND).toBe("briefing");
     expect(SUGGESTION_SESSION_KIND).toBe("suggestion");
     expect(EVALUATION_SESSION_KIND).toBe("outcome_evaluation");
@@ -450,7 +440,6 @@ describe("isWorkerSession", () => {
   });
 });
 
-
 describe("manual order", () => {
   const workspaces = [workspace("w1", "Alpha"), workspace("w2", "Beta")];
   const chats = [
@@ -523,7 +512,6 @@ describe("the project tree under a search or filter", () => {
   const project = (id: string) => ({ id, name: id, path: `/code/${id}`, createdAt: "2026-01-01T00:00:00Z" });
   const checkout = (id: string, projectId: string | null, branch: string | null = null) =>
     ({ ...workspace(id, id), projectId, path: `/code/wt/${id}`, branch } as Workspace);
-  // Work › Apps › web-app (two checkouts); Personal › notes; api at the top.
   const tree = buildProjectTree({
     layout: {
       groups: [

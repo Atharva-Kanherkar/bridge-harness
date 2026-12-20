@@ -1,16 +1,5 @@
-// A database as a table: a sticky header, the title pinned at the left, one
-// row per page in the order the query returned, and one selected cell that
-// the keyboard moves and edits.
-//
-// Rows are windowed from the scroll container's own `scrollTop` (an
-// IntersectionObserver's rootMargin is dead in nested scrollers in WKWebView),
-// so a thousand rows draw a few dozen. The table never sorts or filters: the
-// order is the server's.
-
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, Calendar, CheckSquare, CircleDashed, Clock, Folder, Hash, Link2, List, MessageSquare, Plus, Tags, Text as TextIcon, Type } from "lucide-react";
-// clsx rather than cn: tailwind-merge does not know the text-ui and
-// text-caption sizes, and drops them beside a text color.
 import { clsx } from "clsx";
 import type { DatabaseRow, NoteDatabase, NoteDatabaseView } from "../../../types";
 import { Floating } from "./Floating";
@@ -38,10 +27,8 @@ export interface DatabaseTableProps {
   host: CellHost;
   actions: TableActions;
   onCommit: (row: DatabaseRow, column: Column, value: unknown) => void;
-  /** Make a row; resolves to its id once made. */
   onNewRow: () => Promise<string | null>;
   onOpenRow: (id: string) => void;
-  /** A bounded frame (an embed) rather than a page's table. */
   bounded?: boolean;
 }
 
@@ -55,18 +42,14 @@ export const typeIcon = (type: string, size = 13) => {
 };
 
 const EDITABLE_BY_TYPING = new Set(["title", "text", "number", "url"]);
-// No editor at all. Chats is read-only too, but opens its links.
 const READ_ONLY = new Set(["created", "updated"]);
 
-/** The rows to draw for a scroll position: the visible ones plus `OVERSCAN`
- *  on each side. */
 export function windowOf(count: number, scrollTop: number, height: number): [number, number] {
   const start = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
   const end = Math.min(count, Math.ceil((scrollTop + height) / ROW_HEIGHT) + OVERSCAN);
   return [start, Math.max(start, end)];
 }
 
-/** What to draw: rows by index, with a spacer for every run left out. */
 export function drawnRows(count: number, start: number, end: number, pinned: number | null): ({ gap: true; from: number; to: number } | { gap: false; index: number })[] {
   const indices = Array.from({ length: end - start }, (_, offset) => start + offset);
   if (pinned !== null && pinned >= 0 && pinned < count && (pinned < start || pinned >= end)) {
@@ -93,9 +76,6 @@ export function DatabaseTable({ database, view, rows, host, actions, onCommit, o
   const grid = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(0);
-  // The selected cell names its row and its column by id, so a refresh that
-  // reorders rows, or a column hidden or moved beside it, never moves it (or
-  // an open editor) to another cell.
   const [focus, setFocus] = useState<{ id: string; column: string } | null>(null);
   const selected = useMemo(() => {
     if (!focus) return null;
@@ -107,7 +87,6 @@ export function DatabaseTable({ database, view, rows, host, actions, onCommit, o
   const [menu, setMenu] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [madeId, setMadeId] = useState<string | null>(null);
-  // A width dragged here holds until the saved view brings its own.
   useResetOnChange([view], () => setWidths({}));
 
   useLayoutEffect(() => {
@@ -121,18 +100,12 @@ export function DatabaseTable({ database, view, rows, host, actions, onCommit, o
     return () => observer.disconnect();
   }, []);
 
-  // The selection stays inside the table as rows and columns come and go.
   if (focus && (!visible.some(column => column.id === focus.column) || !rows.some(row => row.note.id === focus.id))) { setFocus(null); setEditing(null); }
 
-
   const [start, end] = windowOf(rows.length, scrollTop, height);
-  // The window, plus the row being edited wherever it is, so scrolling or a
-  // reorder never unmounts an open editor and its draft. Spacers keep every
-  // drawn row at its own height.
   const drawn = useMemo(() => drawnRows(rows.length, start, end, editing && selected ? selected.row : null), [rows.length, start, end, editing, selected]);
   const totalWidth = visible.reduce((sum, column) => sum + widthOf(column), 0) + ADD_WIDTH;
 
-  /** Bring a row into the scrolled window. */
   const reveal = useCallback((row: number) => {
     const box = scroller.current;
     if (!box) return;
@@ -143,14 +116,10 @@ export function DatabaseTable({ database, view, rows, host, actions, onCommit, o
     setScrollTop(box.scrollTop);
   }, []);
 
-  // A row made by `+ New` is scrolled into the window, selected and its title
-  // opened, once the query returns it.
   useEffect(() => {
     if (!madeId) return;
     const index = rows.findIndex(row => row.note.id === madeId);
     if (index < 0) return;
-    // Scrolling the new row into the window is DOM work, so selecting it
-    // happens in the same pass, once the query has returned it.
     // oxlint-disable-next-line react/set-state-in-effect -- a one-shot reveal of the row `+ New` made
     setMadeId(null);
     reveal(index);
@@ -172,8 +141,6 @@ export function DatabaseTable({ database, view, rows, host, actions, onCommit, o
   };
 
   const onKeyDown = (event: React.KeyboardEvent) => {
-    // Only the grid's own focus navigates: a header button, a cell's Open
-    // button or an editor keeps its keys.
     if (event.target !== event.currentTarget) return;
     if (editing || !rows.length || !visible.length) return;
     const at = selected ?? { row: 0, col: 0 };
@@ -227,7 +194,6 @@ export function DatabaseTable({ database, view, rows, host, actions, onCommit, o
     if (id) setMadeId(id);
   };
 
-  // A system column not on the view yet can be shown from the `+` menu.
   const showable: Column[] = [
     ...columns.filter(column => !column.visible),
     ...SYSTEM_COLUMNS.filter(id => !columns.some(column => column.id === id)).map(id => ({ id, name: TYPE_LABELS[id], type: id, width: defaultWidth(id), visible: false })),
@@ -250,7 +216,6 @@ export function DatabaseTable({ database, view, rows, host, actions, onCommit, o
         aria-colcount={visible.length}
         tabIndex={0}
         onKeyDown={onKeyDown}
-        // Widths are per column and saved per view, so they are computed.
         style={{ width: totalWidth, minWidth: "100%" }}
         className="relative outline-none"
       >
@@ -284,8 +249,6 @@ export function DatabaseTable({ database, view, rows, host, actions, onCommit, o
                 role="gridcell"
                 aria-selected={isSelected}
                 aria-colindex={col + 1}
-                // A click inside the open editor (its floating panel too, which
-                // React bubbles here through the portal) is the editor's own.
                 onClick={() => { if (!isEditing) clickCell(index, col); }}
                 style={cellStyle(column)}
                 className={clsx(
@@ -336,7 +299,6 @@ function HeaderCell({ column, width, pinned, open, onOpen, onClose, onWidth, onR
   open: boolean;
   onOpen: () => void;
   onClose: () => void;
-  /** A live width while dragging; null drops it. */
   onWidth: (width: number | null) => void;
   onResized: (width: number) => void;
   menuBody: (close: () => void) => ReactNode;
@@ -351,7 +313,6 @@ function HeaderCell({ column, width, pinned, open, onOpen, onClose, onWidth, onR
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", stop);
       window.removeEventListener("pointercancel", stop);
-      // A click, or a drag of under 2 px, saves nothing.
       if (upEvent.type === "pointerup" && Math.abs(upEvent.clientX - startX) >= 2) onResized(nextWidth(width, upEvent.clientX - startX));
       else onWidth(null);
     };

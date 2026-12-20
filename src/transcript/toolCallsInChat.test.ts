@@ -4,8 +4,6 @@ import { groupItems } from "./grouping";
 import type { ConversationItem, ConversationItemType } from "./item";
 import { drawnItems, hasWorkSince, lastAnswer, type DrawnOptions } from "./toolCallsInChat";
 
-// Contract: testing/feat-tool-calls-in-chat.md, T1 to T5, T7 and T9.
-
 let sequence = 0;
 const item = (type: ConversationItemType, name: string, overrides: Partial<ConversationItem> = {}): ConversationItem => {
   sequence += 1;
@@ -21,7 +19,6 @@ const settled: DrawnOptions = { liveTurn: null };
 const names = (items: ConversationItem[], mode: ToolCallsInChat, options: DrawnOptions = settled) =>
   drawnItems(items, mode, options).map(row => row.key);
 
-/** One settled turn: an opening thought, prose, a run with a failure in it, the answer. */
 const turn = () => [
   prompt("ask"),
   item("reasoning", "opening thought", { text: "hm" }),

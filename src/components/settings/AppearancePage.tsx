@@ -1,8 +1,3 @@
-// General: how Bridge looks, its zoom, and what a conversation shows.
-//
-// The mode is three small windows rather than a select, because it is the one
-// setting here whose value is a look. Everything else is a row.
-
 import { useRef } from "react";
 import { CircleCheck, Minus, Plus } from "lucide-react";
 import { useThemePreference, type ThemePreference, type ThemeSkin } from "../../theme";
@@ -30,7 +25,6 @@ const SKINS: { value: ThemeSkin; label: string; hint: string }[] = [
   { value: "graphite", label: "Solid", hint: "A solid window" },
   { value: "vibrancy", label: "Vibrancy", hint: "Sidebar tinted by your desktop" },
 ];
-/* Only offered when the shell has detected Omarchy. */
 const OMARCHY_SKIN = { value: "omarchy" as const, label: "Omarchy", hint: "Follows your Omarchy theme" };
 
 const TOOL_CALLS_LABEL: Record<ToolCallsInChat, string> = {
@@ -46,7 +40,6 @@ const GROUND = {
   graphite: { sidebar: "bg-[var(--preview-graphite-sidebar)]", canvas: "bg-[var(--preview-graphite-canvas)]", line: "bg-[var(--preview-graphite-line)]", head: "bg-[var(--preview-graphite-head)]", field: "bg-[var(--preview-graphite-field)]" },
 } as const;
 
-/** A small Bridge window in the mode's own grounds. */
 function WindowPreview({ sidebar, canvas }: { sidebar: Ground; canvas: Ground }) {
   const side = GROUND[sidebar], main = GROUND[canvas];
   return <span aria-hidden="true" className="flex h-[73px] w-[122px] overflow-hidden rounded-control border border-foreground/15 shadow-md">
@@ -87,8 +80,6 @@ function ModePicker({ value, onChange }: { value: ThemePreference; onChange: (ne
   </div>;
 }
 
-/* The stepper is here because Tauri's own step is not adjustable and the level
-   it leaves behind is otherwise only reachable through a chord. */
 function ZoomControl({ level, onChange }: { level: number; onChange: (next: number) => void }) {
   return <div className="flex items-center gap-1.5">
     <Button variant="secondary" size="icon" aria-label="Zoom out" disabled={!canZoom(level, -1)} onClick={() => onChange(stepZoom(level, -1))}><Minus aria-hidden="true" /></Button>
@@ -106,13 +97,11 @@ export function AppearancePage() {
   const toolCallsControl = useRef<HTMLSpanElement>(null);
   const resetToolCalls = () => {
     setToolCallsInChat("showAll");
-    // Reset leaves with the choice it undid; the keyboard stays on the row.
     toolCallsControl.current?.querySelector("button")?.focus();
   };
   const [zoom, setZoom] = useZoomLevel();
   const omarchy = useOmarchyTheme();
   const skins: { value: ThemeSkin; label: string; hint: string }[] = omarchy ? [OMARCHY_SKIN, ...SKINS] : SKINS;
-  // A stored `omarchy` without a payload renders as Graphite, so say so.
   const shownSkin: ThemeSkin = skin === "omarchy" && !omarchy ? "graphite" : skin;
   const onOmarchy = shownSkin === "omarchy" && omarchy;
   return <SettingsPage

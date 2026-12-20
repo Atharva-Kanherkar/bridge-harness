@@ -1,46 +1,9 @@
-//! The end-to-end proof epic #161 requires, for the half a machine can run.
-//!
-//! Every unit test in this epic passes against fixtures. None of them has ever
-//! fetched a real vendor closure, so nothing has yet proven that a 270 MB npm
-//! tree survives the digest walk, the shim pruning, the atomic promotion, and the
-//! receipt round trip. That is where the remaining bugs live: the same pattern
-//! bit the delegation epic, where every unit test passed while every live stage
-//! was broken.
-//!
-//! Opt-in because it needs the network, `npm`, and several minutes:
-//!
-//! ```text
-//! cargo test --manifest-path src-tauri/Cargo.toml -p bridge-core \
-//!   --test managed_agents_live -- --ignored --nocapture
-//! ```
-//!
-//! `--test-threads=1` is no longer required. The managed-root registration is
-//! process-wide, so two of these running concurrently pointed one test's storage
-//! at the other's temp directory — which failed as a bare `No such file or
-//! directory` from inside an install, an error that says nothing about its cause.
-//! [`exclusive_managed_root`] serializes them instead of relying on the caller
-//! remembering a flag.
-//!
-//! What this covers of the epic's proof: step 1 (start from no managed payload),
-//! step 2's mechanics (install — through the API the desktop UI calls, not
-//! through the UI), step 5 (uninstall), step 6's file-level half (a runtime the
-//! user owns is untouched), and step 7 (reinstall). Steps 3, 4, and the
-//! history-readable half of 6 need vendor auth and a real session, so they stay a
-//! human pass.
-
 use bridge_core::managed_agents::{self, ManagedAgentError};
 use bridge_core::managed_payload::{ManagedPayloadStatus, ManagedPayloadStore};
 use bridge_core::managed_runtime;
 
-/// Serializes the tests in this file, which share one process-wide managed root.
 static MANAGED_ROOT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Register `root` and hold exclusive use of the registration.
-///
-/// The returned guard must live for the whole test: dropping it early would let a
-/// sibling re-register while this test is still reading its own storage. Poison is
-/// tolerated because a panicking sibling has already failed the run, and turning
-/// that into a second confusing failure here would only obscure the first.
 fn exclusive_managed_root(root: std::path::PathBuf) -> std::sync::MutexGuard<'static, ()> {
     let guard = MANAGED_ROOT
         .lock()
@@ -52,7 +15,6 @@ use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// A sessions table with just the columns the liveness check reads.
 fn empty_sessions_db() -> Connection {
     let db = Connection::open_in_memory().expect("in-memory db");
     db.execute_batch(
@@ -93,20 +55,16 @@ fn tree_size(path: &Path) -> (u64, usize) {
     (bytes, files)
 }
 
-/// Install → verify → uninstall → verify → reinstall, against the real vendor
-/// registry, for one agent.
 fn prove(agent_id: &str, user_owned: &Path) {
     let db = empty_sessions_db();
     println!("\n=== {agent_id} ===");
 
-    // Step 1: nothing of Bridge's yet, and the user's own copy is what resolves.
     assert!(
         matches!(status_of(agent_id), ManagedPayloadStatus::NotInstalled),
         "{agent_id} must start with no managed payload"
     );
     let before = std::fs::read(user_owned).ok();
 
-    // Step 2: install through the same API the desktop UI calls.
     let started = Instant::now();
     let installed = managed_agents::install_managed_agent(agent_id)
         .unwrap_or_else(|error| panic!("{agent_id} install failed: {error}"));
@@ -133,9 +91,6 @@ fn prove(agent_id: &str, user_owned: &Path) {
     );
     println!("  entrypoint: {}", entrypoint.display());
 
-    // The entrypoint the receipt names has to be a real, executable file — this is
-    // the claim that only a live tree can falsify, because a fixture always has
-    // exactly the shape the test author imagined.
     assert!(entrypoint.is_file(), "{agent_id} entrypoint is not a file");
     #[cfg(unix)]
     {
@@ -143,26 +98,20 @@ fn prove(agent_id: &str, user_owned: &Path) {
         let mode = std::fs::metadata(&entrypoint).unwrap().permissions().mode();
         assert!(mode & 0o111 != 0, "{agent_id} entrypoint is not executable");
     }
-    // No symlink may survive into a payload the engine claims to own.
     assert_eq!(
         symlinks_under(&installation),
         Vec::<PathBuf>::new(),
         "{agent_id} payload still contains symlinks"
     );
 
-    // Status must agree with itself on a second read: the digest is recomputed
-    // from disk, so a tree that hashes differently the second time would show up
-    // here and nowhere else.
     assert!(
         matches!(status_of(agent_id), ManagedPayloadStatus::Installed { .. }),
         "{agent_id} status is not stable across reads"
     );
 
-    // Installing again converges instead of redoing the work.
     let again = managed_agents::install_managed_agent(agent_id).expect("second install");
     println!("  reinstall-when-current: {:?}", again.outcome);
 
-    // Step 5: uninstall.
     let removed = managed_agents::uninstall_managed_agent(&db, agent_id)
         .unwrap_or_else(|error| panic!("{agent_id} uninstall failed: {error}"));
     println!("  uninstall: {:?}", removed.outcome);
@@ -175,7 +124,6 @@ fn prove(agent_id: &str, user_owned: &Path) {
         "{agent_id} payload survived uninstall"
     );
 
-    // Step 6, the half a machine can check: the user's own runtime is untouched.
     assert_eq!(
         std::fs::read(user_owned).ok(),
         before,
@@ -183,7 +131,6 @@ fn prove(agent_id: &str, user_owned: &Path) {
         user_owned.display()
     );
 
-    // Step 7: reinstall works.
     let reinstalled = managed_agents::install_managed_agent(agent_id)
         .unwrap_or_else(|error| panic!("{agent_id} reinstall failed: {error}"));
     println!("  reinstall-after-removal: {:?}", reinstalled.outcome);
@@ -192,7 +139,6 @@ fn prove(agent_id: &str, user_owned: &Path) {
         ManagedPayloadStatus::Installed { .. }
     ));
 
-    // Leave the root clean for the next agent.
     managed_agents::uninstall_managed_agent(&db, agent_id).expect("final cleanup");
 }
 
@@ -223,8 +169,6 @@ fn the_full_lifecycle_holds_against_real_vendor_payloads() {
     let fixture = tempfile::tempdir().expect("temp managed root");
     let _root = exclusive_managed_root(fixture.path().join("managed-runtimes"));
 
-    // A stand-in for a runtime the user installed themselves, so the untouched
-    // assertion is checked against a real file rather than assumed.
     let user_owned = fixture.path().join("user-owned-runtime");
     std::fs::write(&user_owned, b"the user's own binary").expect("write user runtime");
 
@@ -240,13 +184,9 @@ fn the_full_lifecycle_holds_against_real_vendor_payloads() {
 #[test]
 #[ignore = "fetches a real vendor closure from npm; needs network, npm, and several minutes"]
 fn a_live_process_blocks_removal_of_a_real_payload() {
-    // The safety rule that matters most, against a real installed tree rather
-    // than a fixture: a payload must not be deletable while something is running
-    // against it.
     let fixture = tempfile::tempdir().expect("temp managed root");
     let _root = exclusive_managed_root(fixture.path().join("managed-runtimes"));
 
-    // OpenCode is the smallest of the three closures.
     let agent_id = "opencode";
     managed_agents::install_managed_agent(agent_id).expect("install for the busy check");
     let ManagedPayloadStatus::Installed { receipt, .. } = status_of(agent_id) else {
@@ -256,7 +196,6 @@ fn a_live_process_blocks_removal_of_a_real_payload() {
         .unwrap()
         .join(&receipt.owned_paths[0]);
 
-    // This test process is a genuinely live pid with a verifiable identity.
     let db = empty_sessions_db();
     let pid = std::process::id();
     db.execute(
@@ -281,21 +220,12 @@ fn a_live_process_blocks_removal_of_a_real_payload() {
     );
     println!("live process refused removal: {refused}");
 
-    // With the session gone, removal proceeds.
     db.execute("DELETE FROM sessions", [])
         .expect("clear sessions");
     managed_agents::uninstall_managed_agent(&db, agent_id).expect("removal after the process ends");
     assert!(!installation.exists());
 }
 
-/// The keeper's whole path against the real registry: ask npm for `latest`,
-/// resolve a closure for it, check that closure, install it to staging, run the
-/// staged binary, and only then promote it over the pinned install.
-///
-/// ```text
-/// cargo test --manifest-path src-tauri/Cargo.toml -p bridge-core \
-///   --test managed_agents_live keeper_ -- --ignored --nocapture
-/// ```
 #[test]
 #[ignore = "network, npm, and several hundred megabytes"]
 fn keeper_moves_codex_from_its_pin_to_npm_latest() {
@@ -324,7 +254,6 @@ fn keeper_moves_codex_from_its_pin_to_npm_latest() {
     let reported = String::from_utf8_lossy(&reported.stdout);
     assert!(reported.contains(&target), "the promoted binary reports {reported:?}");
 
-    // A second pass is a no-op: the receipt already names this release.
     let again = managed_agents::install_version("codex", &target).expect("converges");
     eprintln!("second pass: {again:?}");
 }

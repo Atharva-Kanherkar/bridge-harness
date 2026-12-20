@@ -37,7 +37,7 @@ describe("computeChatOptionsLayout", () => {
 
   it("clamps to the right and left viewport margins", () => {
     const nearRight = computeChatOptionsLayout(rect({ left: 360, top: 500 }), { width: 400, height: 600 })!;
-    expect(nearRight.left).toBe(72); // 400 - 320 - 8
+    expect(nearRight.left).toBe(72);
     expect(nearRight.width).toBe(320);
 
     const nearLeft = computeChatOptionsLayout(rect({ left: -20, top: 500 }), { width: 400, height: 600 })!;
@@ -46,7 +46,7 @@ describe("computeChatOptionsLayout", () => {
 
   it("shrinks panel width on very narrow viewports and restores full width when widened", () => {
     const narrow = computeChatOptionsLayout(rect({ left: 160, top: 400 }), { width: 280, height: 500 })!;
-    expect(narrow.width).toBe(264); // 280 - 16
+    expect(narrow.width).toBe(264);
     expect(narrow.left).toBe(8);
 
     const widened = computeChatOptionsLayout(rect({ left: 160, top: 400 }), { width: 1000, height: 500 })!;
@@ -62,8 +62,8 @@ describe("computeChatOptionsLayout", () => {
   it("clamps maxHeight to available vertical space on short viewports", () => {
     const fit = computeChatOptionsLayout(rect({ left: 100, top: 200, width: 32, height: 32 }), { width: 800, height: 260 }, 240)!;
     expect(fit.side).toBe("up");
-    expect(fit.maxHeight).toBe(184); // 200 - 8 - 8
-    expect(fit.bottom).toBe(68); // 260 - 200 + 8
+    expect(fit.maxHeight).toBe(184);
+    expect(fit.bottom).toBe(68);
   });
 });
 
@@ -140,23 +140,19 @@ describe("ChatOptionsControl", () => {
     expect(dialog.style.top).toBe("100px");
     expect(dialog.style.width).toBe("320px");
 
-    // Shrink viewport narrower than 320px -> panel shrinks with 8px margins.
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 280 });
     await act(async () => window.dispatchEvent(new Event("resize")));
     expect(dialog.style.width).toBe("264px");
     expect(dialog.style.left).toBe("8px");
 
-    // Widen back out -> full 320px width is restored.
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1000 });
     await act(async () => window.dispatchEvent(new Event("resize")));
     expect(dialog.style.width).toBe("320px");
     expect(dialog.style.left).toBe("40px");
 
-    // Inside pointerdown keeps dialog open; outside pointerdown closes it.
     await act(async () => dialog.dispatchEvent(new Event("pointerdown", { bubbles: true })));
     expect(document.body.querySelector('[role="dialog"][aria-label="Chat settings"]')).not.toBeNull();
 
-    // Escape closes the dialog and returns focus to the trigger.
     await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
     expect(document.body.querySelector('[role="dialog"][aria-label="Chat settings"]')).toBeNull();
     expect(document.activeElement).toBe(trigger);

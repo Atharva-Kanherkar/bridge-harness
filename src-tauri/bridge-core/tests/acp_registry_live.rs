@@ -1,19 +1,3 @@
-//! The live half of the ACP Registry harness work: real agents, from the real
-//! registry, installed the way the app installs them, then asked to speak ACP.
-//!
-//! Every unit test runs against fixtures and a fake agent. This one downloads
-//! real archives and npm packages, so it is opt-in:
-//!
-//! ```text
-//! cargo test --manifest-path src-tauri/Cargo.toml -p bridge-core \
-//!   --test acp_registry_live -- --ignored --nocapture
-//! ```
-//!
-//! `BRIDGE_ACP_LIVE_AGENTS=goose,amp-acp` picks the agents; the default is one
-//! binary agent and one npm agent. A turn needs each vendor's sign-in, so this
-//! proves install, `initialize`, and the advertised sign-in methods, and leaves
-//! the turn to a human pass in the app.
-
 use bridge_core::{
     acp_registry, acp_registry_install,
     adapters::HarnessAdapter,

@@ -1,6 +1,3 @@
-// The handle beside the block under the pointer: `+` adds a block below and
-// opens the `/` menu; the grip drags the block, or opens its menu on click.
-
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { Editor } from "@tiptap/core";
 import { NodeSelection } from "@tiptap/pm/state";
@@ -10,7 +7,6 @@ import { RowButton } from "@/components/ui/row";
 
 interface Hover { index: number; pos: number; top: number; element: HTMLElement }
 
-/** The top-level block at `y`, if any. */
 function blockAt(editor: Editor, y: number): Omit<Hover, "top"> | null {
   const { doc } = editor.state;
   const children = Array.from(editor.view.dom.children) as HTMLElement[];
@@ -38,7 +34,6 @@ export function BlockHandle({ editor, area }: { editor: Editor; area: RefObject<
       if (!block) return;
       const box = element.getBoundingClientRect();
       const rect = block.element.getBoundingClientRect();
-      // Centered on the block's first line, so headings line up too.
       const line = Math.min(parseFloat(getComputedStyle(block.element).lineHeight) || 24, rect.height || 24);
       setHover({ ...block, top: rect.top - box.top + line / 2 - 12 });
     };
@@ -77,7 +72,6 @@ export function BlockHandle({ editor, area }: { editor: Editor; area: RefObject<
     event.dataTransfer.setData("text/plain", text);
     event.dataTransfer.effectAllowed = "copyMove";
     event.dataTransfer.setDragImage(hover.element, 0, 0);
-    // ProseMirror reads a block drag off its view; setting it is its API.
     // oxlint-disable-next-line react/immutability -- the editor view is ProseMirror's object, not React state
     view.dragging = { slice, move: true };
   };

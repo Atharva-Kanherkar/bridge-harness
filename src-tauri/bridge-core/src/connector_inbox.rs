@@ -1,15 +1,3 @@
-//! The durable inbox: what has arrived, what has been rendered, what is resolved.
-//!
-//! This module exists for one invariant — **a message is announced exactly once,
-//! ever**. Polling ingress re-reads the same recent window every cycle, so without
-//! a durable ledger every poll would re-announce the whole window, and a restart
-//! would re-announce it again. Announcement is therefore a *write*: an item is new
-//! if and only if inserting its key succeeded.
-//!
-//! What is stored is the structured envelope plus the message body, because the
-//! pane has to show the message and the fallback card is built from it. What is
-//! never stored is a credential or a token — Bridge has none to store.
-
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
@@ -17,18 +5,12 @@ use crate::connector_surface::{ConnectorCard, InboxItem, ItemKind};
 use crate::work_connectors::ConnectorFamily;
 use crate::BridgeError;
 
-/// How far back ingress looks. Bounded so a first run on a busy workspace does
-/// not announce a month of history as if it had all just happened.
 pub const INGRESS_LOOKBACK_MINUTES: i64 = 60;
 
-/// Where an item is in its life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemState {
-    /// Announced; no card yet. The toast is already up, showing Bridge's own text.
     Pending,
-    /// A card is attached — harness-rendered or the fallback.
     Rendered,
-    /// Dealt with: replied, reacted, or dismissed. Never re-announced, never re-rendered.
     Resolved,
 }
 
@@ -42,8 +24,6 @@ impl ItemState {
     }
 }
 
-/// How an item stopped needing attention. Recorded because "I replied" and "I
-/// dismissed it" are different facts about the same message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resolution {
     Replied,
@@ -61,24 +41,15 @@ impl Resolution {
     }
 }
 
-/// One item as the pane reads it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredItem {
     pub item: InboxItem,
     pub state: ItemState,
     pub card: Option<ConnectorCard>,
-    /// Why the harness's card was refused, when it was. Surfaced in the pane as a
-    /// quiet note rather than hidden: a card that silently degraded is a card
-    /// nobody can debug.
     pub render_rejection: Option<String>,
     pub resolution: Option<String>,
 }
 
-/// Insert the items ingress just reported, and return only the genuinely new ones.
-///
-/// The dedup is the `INSERT OR IGNORE` itself, not a prior `SELECT`: two polls
-/// racing on the same message must produce one announcement, and only the unique
-/// index can promise that. The returned list is exactly what may be announced.
 pub fn record_arrivals(
     db: &Connection,
     items: &[InboxItem],
@@ -109,8 +80,6 @@ pub fn record_arrivals(
     Ok(fresh)
 }
 
-/// Attach a card to an item. A resolved item is left alone — a render run that
-/// lands after the user already replied must not reopen it.
 pub fn attach_card(
     db: &Connection,
     item_key: &str,
@@ -130,9 +99,6 @@ pub fn attach_card(
     Ok(updated == 1)
 }
 
-/// Mark an item dealt with. Returns false when it was already resolved, which is
-/// what makes a double-send refusable at the storage layer rather than only in
-/// the UI.
 pub fn resolve(
     db: &Connection,
     item_key: &str,
@@ -161,7 +127,6 @@ pub fn load(db: &Connection, item_key: &str) -> Result<Option<StoredItem>, Bridg
     .map_err(BridgeError::from)
 }
 
-/// The pane's list: unresolved first and newest first, bounded.
 pub fn list(db: &Connection, limit: usize) -> Result<Vec<StoredItem>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT family,channel_id,channel_label,message_ts,author,kind,body,permalink,received_at,
@@ -173,7 +138,6 @@ pub fn list(db: &Connection, limit: usize) -> Result<Vec<StoredItem>, BridgeErro
     let rows = statement.query_map(params![limit as i64], row_to_item)?;
     let mut items = Vec::new();
     for row in rows {
-        // A row this build cannot name is skipped, not guessed at.
         if let Some(item) = row? {
             items.push(item);
         }
@@ -181,16 +145,6 @@ pub fn list(db: &Connection, limit: usize) -> Result<Vec<StoredItem>, BridgeErro
     Ok(items)
 }
 
-/// Unread items this build can actually render.
-///
-/// Counted from the known-family list rather than with `COUNT(*)`, so the dock
-/// badge can never claim messages the pane then refuses to show.
-/// Announced items that never got a card, oldest first.
-///
-/// The backlog a burst leaves behind. `state='pending'` is exactly "announced,
-/// no card": `attach_card` moves an item to `rendered` whether the card came
-/// from the harness or from Bridge's fallback, so anything still pending has
-/// genuinely never been through a render.
 pub fn pending_without_cards(
     db: &Connection,
     family: ConnectorFamily,
@@ -228,13 +182,6 @@ pub fn unread_count(db: &Connection) -> Result<i64, BridgeError> {
     Ok(count)
 }
 
-/// Read one row, or `None` when this build cannot render it.
-///
-/// The `None` case is a family string this build does not know — a row written
-/// by a newer Bridge. It must not be *guessed*: an earlier version defaulted to
-/// the first family, which would have labelled a foreign row as Slack and then
-/// offered to reply to it there. Skipping is the only safe reading, and the
-/// row stays on disk for whichever build does understand it.
 fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<StoredItem>> {
     let family: String = row.get(0)?;
     let Some(family) = ConnectorFamily::parse(&family) else {
@@ -255,8 +202,6 @@ fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<StoredItem>> 
             received_at: row.get(8)?,
         },
         state: ItemState::parse(&row.get::<_, String>(9)?),
-        // A card that no longer parses is a card this build cannot draw. Dropping
-        // it degrades to the fallback rather than failing the whole list read.
         card: card.and_then(|raw| serde_json::from_str(&raw).ok()),
         render_rejection: row.get(11)?,
         resolution: row.get(12)?,
@@ -279,11 +224,6 @@ fn parse_kind(value: &str) -> ItemKind {
     }
 }
 
-// ── Poll bookkeeping ─────────────────────────────────────────────────────────
-
-/// What the last ingress cycle did. The pane shows this instead of pretending an
-/// inbox that could not be read is an inbox that is empty — the distinction
-/// matters most exactly when something is wrong.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PollStatus {
     pub family: ConnectorFamily,
@@ -306,9 +246,6 @@ pub fn record_poll_success(
     Ok(())
 }
 
-/// Record a failed cycle. Deliberately does not touch `last_success_at` or any
-/// item row: a failed read tells you nothing about the inbox, so it must not be
-/// allowed to look like an empty one.
 pub fn record_poll_failure(
     db: &Connection,
     family: ConnectorFamily,
@@ -350,9 +287,6 @@ pub fn poll_status(db: &Connection, family: ConnectorFamily) -> Result<PollStatu
     })
 }
 
-/// Parse an ingress run's JSON into items. Strict: the run is asked for exactly
-/// this shape, and an item missing an identity field is dropped rather than
-/// guessed at, because a guessed key breaks announce-once.
 pub fn parse_ingress(
     value: &Value,
     family: ConnectorFamily,
@@ -381,8 +315,6 @@ pub fn parse_ingress(
                     Some("thread_reply") => ItemKind::ThreadReply,
                     _ => ItemKind::DirectMessage,
                 },
-                // A body is allowed to be empty (a file share, a reaction-only
-                // post); an identity field is not.
                 text: entry.get("text").and_then(Value::as_str).unwrap_or_default().to_owned(),
                 permalink: text("permalink").map(str::to_owned),
                 received_at: text("receivedAt").unwrap_or(received_at).to_owned(),
@@ -438,8 +370,6 @@ mod tests {
     fn a_seen_key_is_never_reannounced() {
         let db = db();
         record_arrivals(&db, &[item("1.1")]).unwrap();
-        // Ingress re-reads an overlapping window every cycle; the second sight of
-        // the same message is not news.
         let second = record_arrivals(&db, &[item("1.1")]).unwrap();
         assert!(second.is_empty());
         assert_eq!(unread_count(&db).unwrap(), 1, "and it is not stored twice");
@@ -462,8 +392,6 @@ mod tests {
             let db = store::open(&path).unwrap();
             record_arrivals(&db, &[item("1.1")]).unwrap();
         }
-        // A restart that re-announced yesterday's messages would make the whole
-        // surface untrustworthy, so this is the load-bearing case.
         let db = store::open(&path).unwrap();
         assert!(record_arrivals(&db, &[item("1.1")]).unwrap().is_empty());
     }
@@ -475,7 +403,6 @@ mod tests {
         let key = item("1.1").key();
         assert!(resolve(&db, &key, Resolution::Replied, "2026-09-13T09:20:00Z").unwrap());
         assert_eq!(unread_count(&db).unwrap(), 0);
-        // The second attempt is what a double-send looks like from storage.
         assert!(!resolve(&db, &key, Resolution::Replied, "2026-09-13T09:21:00Z").unwrap());
         assert_eq!(load(&db, &key).unwrap().unwrap().state, ItemState::Resolved);
     }
@@ -505,7 +432,6 @@ mod tests {
         record_arrivals(&db, &[item("1.1")]).unwrap();
         let key = item("1.1").key();
         resolve(&db, &key, Resolution::Replied, "2026-09-13T09:20:00Z").unwrap();
-        // The render run was already in flight when the user replied.
         assert!(!attach_card(&db, &key, &card(&key), None).unwrap());
         assert_eq!(load(&db, &key).unwrap().unwrap().state, ItemState::Resolved);
     }
@@ -529,8 +455,6 @@ mod tests {
         record_poll_failure(&db, ConnectorFamily::Slack, "2026-09-13T09:05:00Z", "provider timed out").unwrap();
         let status = poll_status(&db, ConnectorFamily::Slack).unwrap();
         assert_eq!(status.degraded.as_deref(), Some("provider timed out"));
-        // Still the last time the inbox was actually known-good, and the item is
-        // untouched: a failed read must never read as an empty inbox.
         assert_eq!(status.last_success_at.as_deref(), Some("2026-09-13T09:00:00Z"));
         assert_eq!(unread_count(&db).unwrap(), 1);
     }
@@ -572,7 +496,6 @@ mod tests {
             {"messageTs": "1.2", "author": "nina", "text": "no channel"},
         ]});
         let parsed = parse_ingress(&payload, ConnectorFamily::Slack, "2026-09-13T09:00:00Z");
-        // A guessed key would break announce-once, so a partial entry is dropped.
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].kind, ItemKind::Mention);
         assert_eq!(parsed[0].channel_label, "C1", "the id stands in for a missing label");
@@ -592,11 +515,6 @@ mod tests {
     fn a_row_from_a_newer_build_is_skipped_rather_than_mislabelled() {
         let db = db();
         record_arrivals(&db, &[item("1.1")]).unwrap();
-        // A family a future Bridge knows and this one does not. The name is
-        // deliberately one no real connector will ever use, so adding a genuine
-        // family later cannot quietly turn this case into the ordinary one.
-        // Defaulting it to the first known family would offer to reply to it in
-        // the wrong product entirely.
         db.execute(
             "INSERT INTO connector_inbox_items
                  (item_key,family,channel_id,channel_label,message_ts,author,kind,body,received_at,state)
@@ -609,8 +527,6 @@ mod tests {
         assert_eq!(listed.len(), 1, "the unknown row is skipped");
         assert_eq!(listed[0].item.family, ConnectorFamily::Slack);
         assert!(load(&db, "futurecorp:C1:2.0").unwrap().is_none());
-        // And the badge agrees with the list rather than counting a row the
-        // pane will never show.
         assert_eq!(unread_count(&db).unwrap(), 1);
     }
 
@@ -625,9 +541,6 @@ mod tests {
         record_arrivals(&db, &[older.clone(), newer.clone(), carded.clone()]).unwrap();
         attach_card(&db, &carded.key(), &ConnectorCard::fallback(&carded), None).unwrap();
 
-        // A burst bigger than the per-cycle cap leaves rows announced but never
-        // rendered; later polls drop them from `fresh`, so this query is the
-        // only thing that can pick them up.
         let backlog = pending_without_cards(&db, ConnectorFamily::Slack, 10).unwrap();
         assert_eq!(
             backlog.iter().map(|entry| entry.message_ts.clone()).collect::<Vec<_>>(),

@@ -35,13 +35,11 @@
         {
           "type": "null"
         }
-      ],
-      "description": "The id on a response: the request's id, or `null` when the request id could not be recovered (parse errors, invalid requests) as JSON-RPC requires."
+      ]
     },
     "RpcError": {
       "properties": {
         "code": {
-          "description": "A stable code from the [`crate::error::ErrorCode`] registry.",
           "format": "int64",
           "type": "integer"
         },
@@ -85,9 +83,7 @@
         "jsonrpc": {
           "$ref": "#/definitions/JsonRpcVersion"
         },
-        "result": {
-          "description": "Present even when `null` — commands returning nothing succeed with `\"result\": null`."
-        }
+        "result": true
       },
       "required": [
         "id",
@@ -97,6 +93,5 @@
       "type": "object"
     }
   },
-  "description": "A response is exactly one of success or failure. `deny_unknown_fields` on the variants makes a payload carrying both `result` and `error` (or neither) undecodable, and a `null` result is a decodable success because variant selection keys on the *presence* of `result`, not its value.",
   "title": "RpcResponse"
 }

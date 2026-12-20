@@ -1,13 +1,3 @@
-//! The chat prewarm end to end, through the daemon
-//! (`testing/perf-prewarm-claude-launch.md`: E2, P4, S3, U1, K3, O3, T5, T6).
-//!
-//! Only the model is fake. `BRIDGE_CLAUDE_SIDECAR` runs Bridge's real Claude
-//! sidecar against `testing/fixtures/prewarm-e2e/fake-sdk.mjs`, through a
-//! wrapper that records what each process was launched with
-//! (`<data dir>/prewarm-e2e/<pid>.json`), and the fake SDK logs each turn's
-//! pid, model and prompt in `turns.jsonl` beside them.
-
-// A test harness: a failed unwrap or expect in a helper is the test failing.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use bridged::{Daemon, DaemonConfig, TOKEN_FILE_NAME};
@@ -25,12 +15,9 @@ fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures")
 }
 
-/// Every test here runs with the fake model; set once, before any daemon
-/// starts, because the environment is process-wide.
 fn fake_model() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        // The workflow suite's fake `claude` CLI answers discovery.
         let mut paths = vec![fixtures().join("workflow-e2e/bin")];
         paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
         std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
@@ -38,8 +25,6 @@ fn fake_model() {
     });
 }
 
-/// Point OpenCode at a nonexistent executable so background discovery fails
-/// at once instead of spawning a real OpenCode server.
 fn seed_data_dir(data_dir: &Path) {
     let db = bridge_core::store::open(&data_dir.join("bridge.db")).unwrap();
     let mut opencode = bridge_core::agent_config::state(&db)
@@ -102,8 +87,6 @@ impl RunningDaemon {
     }
 }
 
-/// A real `bridged` process. Dropping it sends SIGKILL, so a failing
-/// assertion cannot leave it running.
 struct DaemonProcess(std::process::Child);
 
 impl DaemonProcess {
@@ -141,7 +124,6 @@ impl Drop for DaemonProcess {
     }
 }
 
-/// A JSON-RPC client over the daemon's socket.
 struct Rpc {
     reader: BufReader<UnixStream>,
     writer: UnixStream,
@@ -193,7 +175,6 @@ impl Rpc {
         self.request(method, params).map_err(|error| format!("{method} failed: {error}")).unwrap()
     }
 
-    /// A direct Claude chat's overrides on `model`.
     fn overrides(model: &str) -> Value {
         json!({ "target": { "kind": "direct" }, "model": { "harness": "claude", "model": model } })
     }
@@ -202,8 +183,6 @@ impl Rpc {
         self.call("sessions/resolve_chat_settings", json!({ "workspaceId": null, "overrides": Self::overrides(model) }))["revision"].clone()
     }
 
-    /// Ask for a warm process, waiting out Claude's discovery: `None` when the
-    /// daemon answers `skipped` for a reason other than availability.
     fn prewarm(&mut self, model: &str, reserved: Option<&str>) -> Value {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
@@ -220,7 +199,6 @@ impl Rpc {
         }
     }
 
-    /// Create a direct Claude chat on `model`, under `reserved` when given.
     fn create(&mut self, model: &str, reserved: Option<&str>) -> String {
         let revision = self.revision(model);
         let mut params = json!({ "workspaceId": null, "overrides": Self::overrides(model), "expectedRevision": revision, "title": null });
@@ -230,12 +208,10 @@ impl Rpc {
         self.call("sessions/create_configured_chat_session", params)["session"]["id"].as_str().unwrap().to_owned()
     }
 
-    /// Start the chat and send it one message.
     fn start_and_send(&mut self, id: &str, text: &str) {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let started = self.request("sessions/start_chat_session", json!({ "sessionId": id }));
-            // Claude's discovery may still be running on a fresh daemon.
             let discovering =
                 started.as_ref().is_err_and(|error| Instant::now() < deadline && error.to_string().contains("unavailable"));
             if !discovering {
@@ -248,7 +224,6 @@ impl Rpc {
     }
 }
 
-/// What one sidecar process was launched with.
 #[derive(Debug, Clone)]
 struct Record {
     pid: u32,
@@ -274,7 +249,6 @@ fn records(data_dir: &Path) -> Vec<Record> {
     records
 }
 
-/// `(pid, model, prompt)` of every turn the fake SDK ran.
 fn turns(data_dir: &Path) -> Vec<(u32, String, String)> {
     std::fs::read_to_string(data_dir.join("prewarm-e2e/turns.jsonl"))
         .unwrap_or_default()
@@ -297,7 +271,6 @@ fn eventually<T>(what: &str, timeout: Duration, mut check: impl FnMut() -> Optio
     }
 }
 
-/// The record of the one sidecar started for `id`.
 fn record_of(data_dir: &Path, id: &str) -> Record {
     eventually("the chat's sidecar recorded its launch", Duration::from_secs(30), || {
         records(data_dir).into_iter().find(|record| record.cwd.ends_with(id))
@@ -308,8 +281,6 @@ fn alive(pid: u32) -> bool {
     Command::new("kill").args(["-0", &pid.to_string()]).status().is_ok_and(|status| status.success())
 }
 
-/// Wait until the chat's first turn completed and its harness timing, which
-/// follows the result, is recorded.
 fn turn_done(daemon: &RunningDaemon, id: &str) {
     eventually("the first turn completes", Duration::from_secs(30), || {
         let kinds = daemon.query("SELECT kind FROM session_entries WHERE session_id=?1", id, |row| row.get::<_, String>(0));
@@ -323,8 +294,6 @@ fn launch_report(daemon: &RunningDaemon, id: &str) -> Value {
     serde_json::from_str::<Value>(&bodies[0]).unwrap()["prewarm"].clone()
 }
 
-/// A record with the chat's id and its data dir written as placeholders and
-/// the provider's random session id removed, so two chats' launches compare.
 fn normalized(record: &Record, id: &str, data_dir: &Path) -> (String, String) {
     let mut config = record.config.clone();
     config.as_object_mut().unwrap().remove("sessionId");
@@ -333,28 +302,22 @@ fn normalized(record: &Record, id: &str, data_dir: &Path) -> (String, String) {
     (text(config.to_string()), text(record.cwd.clone()))
 }
 
-/// E2, P4 and U1: an adopted launch spawned exactly what a cold launch of the
-/// same settings spawns, its boot frames left no trace, and only its turn was
-/// billed.
 #[test]
 fn an_adopted_launch_spawns_what_a_cold_one_spawns() {
     let daemon = RunningDaemon::start();
     let mut rpc = daemon.rpc();
 
-    // A cold chat, as today.
     let cold = rpc.create("sonnet", None);
     rpc.start_and_send(&cold, "hello");
     turn_done(&daemon, &cold);
     let cold_record = record_of(&daemon.data_dir, &cold);
     assert!(launch_report(&daemon, &cold).is_null(), "a chat with no warm process reports none");
 
-    // A warm one: the process starts before the chat exists.
     let answer = rpc.prewarm("sonnet", None);
     assert_eq!(answer["outcome"], "warming", "{answer}");
     let reserved = answer["reservedId"].as_str().unwrap().to_owned();
     let warm_record = record_of(&daemon.data_dir, &reserved);
     assert!(daemon.query("SELECT id FROM sessions WHERE id=?1", &reserved, |row| row.get::<_, String>(0)).is_empty(), "no row before Send");
-    // Its boot hook frames have arrived and been dropped.
     eventually("the warm boot is drained", Duration::from_secs(10), || {
         (daemon.daemon.core.chat_prewarm.dropped_kinds().get("system/hook_response").copied() == Some(1)).then_some(())
     });
@@ -367,17 +330,14 @@ fn an_adopted_launch_spawns_what_a_cold_one_spawns() {
     assert_eq!(report["outcome"], "adopted", "{report}");
     assert!(report["droppedFrames"].as_u64().unwrap() >= 2, "{report}");
 
-    // E2: one process per chat, and the adopted one ran the turn.
     let all = records(&daemon.data_dir);
     assert_eq!(all.len(), 2, "{all:?}");
     let turns = turns(&daemon.data_dir);
-    // The prompt carries Bridge's own framing around the person's words.
     assert_eq!(
         turns.iter().map(|(pid, _, text)| (*pid, text.contains("hello"))).collect::<Vec<_>>(),
         [(cold_record.pid, true), (warm_record.pid, true)]
     );
     assert_eq!(normalized(&warm_record, &warm, &daemon.data_dir), normalized(&cold_record, &cold, &daemon.data_dir));
-    // `PWD` is the cwd, compared above with the chat id written out.
     let differing: Vec<&String> = cold_record
         .env
         .keys()
@@ -386,7 +346,6 @@ fn an_adopted_launch_spawns_what_a_cold_one_spawns() {
         .collect();
     assert!(differing.is_empty(), "the environments differ in {differing:?}");
 
-    // P4: the boot left nothing; both chats' forests and events read alike.
     let kinds = |id: &str| daemon.query("SELECT kind FROM session_entries WHERE session_id=?1 ORDER BY sequence", id, |row| row.get::<_, String>(0));
     assert_eq!(kinds(&warm), kinds(&cold));
     let events = |id: &str| daemon.query("SELECT kind FROM events WHERE entity_id=?1 ORDER BY id", id, |row| row.get::<_, String>(0));
@@ -394,7 +353,6 @@ fn an_adopted_launch_spawns_what_a_cold_one_spawns() {
     let hooks = daemon.query("SELECT COUNT(*) FROM session_entries WHERE session_id=?1 AND payload LIKE '%SessionStart%'", &warm, |row| row.get::<_, i64>(0));
     assert_eq!(hooks, [0]);
 
-    // U1: one usage row per turn, none from a warm process.
     let usage = |id: &str| daemon.query("SELECT COUNT(*) FROM usage_ledger WHERE session_id=?1", id, |row| row.get::<_, i64>(0))[0];
     assert_eq!((usage(&cold), usage(&warm)), (1, 1));
     let stray = daemon.query("SELECT COUNT(*) FROM usage_ledger WHERE session_id NOT IN (SELECT id FROM sessions) AND ?1=?1", "", |row| row.get::<_, i64>(0));
@@ -402,8 +360,6 @@ fn an_adopted_launch_spawns_what_a_cold_one_spawns() {
     daemon.stop();
 }
 
-/// S3: a setting changed between warm-up and Send is never sent with the old
-/// value: the first turn runs on a process launched with the new one.
 #[test]
 fn a_setting_changed_before_send_runs_on_the_new_one() {
     let daemon = RunningDaemon::start();
@@ -431,8 +387,6 @@ fn a_setting_changed_before_send_runs_on_the_new_one() {
     daemon.stop();
 }
 
-/// T5: the connection that asked owns the warm process. Another connection
-/// closing leaves it; its own closing stops it.
 #[test]
 fn the_owning_connection_closing_stops_the_warm_process() {
     let daemon = RunningDaemon::start();
@@ -454,7 +408,6 @@ fn the_owning_connection_closing_stops_the_warm_process() {
     daemon.stop();
 }
 
-/// T6: daemon shutdown stops the warm process.
 #[test]
 fn daemon_shutdown_stops_the_warm_process() {
     let daemon = RunningDaemon::start();
@@ -470,8 +423,6 @@ fn daemon_shutdown_stops_the_warm_process() {
     assert!(std::fs::read_dir(data_dir.join("process-ledger")).map(|entries| entries.count()).unwrap_or(0) == 0, "no ledger file is left");
 }
 
-/// K3: with `BRIDGE_PREWARM=off`, prewarm calls start nothing and the first
-/// send is a cold launch.
 #[test]
 fn the_kill_switch_starts_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -491,39 +442,28 @@ fn the_kill_switch_starts_nothing() {
     assert_eq!(records(&data_dir).len(), 1, "one process: the chat's own");
 }
 
-/// O3: a warm process outlives a SIGKILLed daemon; the next daemon on the
-/// directory kills it and says so once.
 #[test]
 fn a_warm_process_orphaned_by_a_killed_daemon_is_reaped_at_the_next_boot() {
     let dir = tempfile::tempdir().unwrap();
     let data_dir = dir.path().join("data");
     std::fs::create_dir_all(&data_dir).unwrap();
     seed_data_dir(&data_dir);
-    // The fake boot outlives its stdin, as one stuck in a slow SessionStart
-    // hook would; a real sidecar whose boot is done exits on stdin's EOF.
-    // The parent-death watchdog is off: it ends the orphan within about 2
-    // seconds, before a slow machine's next boot can, and a boot that finds
-    // nothing alive rightly records no kill.
     let (mut daemon, mut rpc) =
         DaemonProcess::spawn(&data_dir, &[("PREWARM_E2E_HOLD", "1"), (bridge_core::adapters::PARENT_WATCHDOG_DISABLE_ENV, "1")]);
     let answer = rpc.prewarm("sonnet", None);
     assert_eq!(answer["outcome"], "warming", "{answer}");
     let pid = record_of(&data_dir, answer["reservedId"].as_str().unwrap()).pid;
-    // The launch record is written before the sidecar loads the SDK; a kill
-    // before the fake SDK holds would end the boot on stdin's EOF.
     let holding = data_dir.join("prewarm-e2e").join(format!("{pid}.holding"));
     eventually("the warm boot holds", Duration::from_secs(30), || holding.exists().then_some(()));
     daemon.kill();
     drop(rpc);
     std::thread::sleep(Duration::from_millis(300));
     assert!(alive(pid), "the warm process outlived the SIGKILLed daemon");
-    // The dead daemon's socket and token are stale; the next one writes its own.
     drop(std::fs::remove_file(data_dir.join(bridged::SOCKET_FILE_NAME)));
     drop(std::fs::remove_file(data_dir.join(TOKEN_FILE_NAME)));
 
     let (_next, _rpc) = DaemonProcess::spawn(&data_dir, &[]);
     eventually("the next boot kills the orphan", Duration::from_secs(30), || (!alive(pid)).then_some(()));
-    // The kill lands before its event is written: wait for the row.
     let killed = || -> Vec<String> {
         let db = rusqlite::Connection::open(data_dir.join("bridge.db")).unwrap();
         let mut statement = db.prepare("SELECT entity_id FROM events WHERE kind='process.orphan_killed'").unwrap();

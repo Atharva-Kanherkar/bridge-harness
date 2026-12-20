@@ -40,7 +40,6 @@ afterEach(() => {
 
 describe("sign-in", () => {
   it("uses S256 of the verifier as the challenge", async () => {
-    // RFC 7636, appendix B.
     expect(await challengeFor("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")).toBe("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
   });
 

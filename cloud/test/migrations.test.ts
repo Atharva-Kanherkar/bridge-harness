@@ -1,7 +1,6 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 
-/** The epic's directory contract, column for column. */
 const CONTRACT: Record<string, string[]> = {
   organizations: [
     "id",
@@ -11,7 +10,6 @@ const CONTRACT: Record<string, string[]> = {
     "policy",
     "created_at",
     "deleted_at",
-    // 0002_artifacts.sql: one counter voids every viewer ticket in the org.
     "policy_epoch",
   ],
   organization_domains: ["org_id", "domain", "verified_at"],
@@ -39,7 +37,6 @@ const CONTRACT: Record<string, string[]> = {
     "detail",
     "at",
   ],
-  // 0004_ingest_keys.sql: OpenTelemetry ingest keys (Team Dashboard 18).
   ingest_keys: [
     "id",
     "org_id",
@@ -157,7 +154,6 @@ describe("directory migration", () => {
     expect(
       await env.DB.prepare("SELECT count(*) AS n FROM owners WHERE org_id = 'org_nested'").first(),
     ).toEqual({ n: 3 });
-    // A second live org owner for the same organization is refused.
     await expect(
       env.DB.prepare(
         "INSERT INTO owners (id, kind, name, org_id, created_at) VALUES ('own_org_2', 'org', 'Dup', 'org_nested', ?1)",

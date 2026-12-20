@@ -1,5 +1,3 @@
-// The toolbar over selected text: marks, a link, math, and Turn into.
-
 import { useState, type ReactNode } from "react";
 import type { Editor } from "@tiptap/core";
 import { useEditorState } from "@tiptap/react";
@@ -37,7 +35,6 @@ function Tool({ label, active = false, onClick, children }: { label: string; act
 export function SelectionToolbar({ editor, onMath, onComment }: { editor: Editor; onMath: () => void; onComment?: () => void }) {
   const [linking, setLinking] = useState<string | null>(null);
   const [turning, setTurning] = useState(false);
-  // Read on every transaction, so the buttons follow the selection.
   const active = useEditorState({
     editor,
     selector: ({ editor: current }) => ({

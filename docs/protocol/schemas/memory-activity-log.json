@@ -3,10 +3,8 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "MemoryActivityEntry": {
-      "description": "One settled extraction or consolidation run.",
       "properties": {
         "applied": {
-          "description": "Proposals written (extraction) or changes applied (consolidation).",
           "format": "int64",
           "type": "integer"
         },
@@ -27,12 +25,10 @@
             {
               "type": "null"
             }
-          ],
-          "description": "What a dream changed, by kind. Absent for other sources."
+          ]
         },
         "known": {
           "default": 0,
-          "description": "Candidates an extraction run found already remembered. 0 for other sources and from a pre-1.62 daemon.",
           "format": "int64",
           "type": "integer"
         },
@@ -41,19 +37,16 @@
           "type": "integer"
         },
         "runId": {
-          "description": "The run's id. Present for consolidation runs from a 1.63 daemon, so a dream can be opened and undone.",
           "type": [
             "string",
             "null"
           ]
         },
         "source": {
-          "description": "`extraction`, `consolidation`, or `retention` (a sweep that expired proposals or retired unused memories).",
           "type": "string"
         },
         "spendMicrousd": {
           "default": 0,
-          "description": "Observed spend. 0 for sweeps and from a pre-1.63 daemon.",
           "format": "int64",
           "type": "integer"
         },
@@ -71,7 +64,6 @@
       "type": "object"
     },
     "MemoryDreamTally": {
-      "description": "What one dream applied, by kind, and how many of those were undone.",
       "properties": {
         "approved": {
           "format": "int64",
@@ -107,13 +99,11 @@
         },
         "sorted": {
           "default": 0,
-          "description": "Memories that had no topic and got one. 0 from a pre-1.112 daemon.",
           "format": "int64",
           "type": "integer"
         },
         "topics": {
           "default": 0,
-          "description": "Topics those memories went into.",
           "format": "int64",
           "type": "integer"
         },
@@ -136,7 +126,6 @@
       "type": "object"
     }
   },
-  "description": "Settled runs, newest first.",
   "properties": {
     "entries": {
       "items": {

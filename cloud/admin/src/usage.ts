@@ -1,13 +1,7 @@
 import type { UsageTotals } from "./api";
 
-/**
- * Formatting shared by the agent usage screens (#1428, #1429, #1430). A
- * figure nobody sent reads "Not measured", never a made-up zero.
- */
-
 export const NOT_MEASURED = "Not measured";
 
-/** Every token field added up, or null when no field was reported. */
 export function tokenTotal(totals: UsageTotals): number | null {
   const reported = Object.values(totals.tokens).filter((value): value is number => value !== null);
   return reported.length === 0 ? null : reported.reduce((sum, value) => sum + value, 0);
@@ -61,7 +55,6 @@ const HARNESS_NAMES: Record<string, string> = {
 
 export const harnessName = (harness: string | null) => (harness === null ? "Unknown" : (HARNESS_NAMES[harness] ?? harness));
 
-/** Each harness's chart color, as whole class names so Tailwind sees them. */
 const HARNESS_FILL: Record<string, string> = {
   claude: "fill-chart-claude",
   codex: "fill-chart-codex",
@@ -85,18 +78,15 @@ export type Range = (typeof RANGES)[number];
 const DAY_MS = 86_400_000;
 const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
-/** The `days` UTC days ending today. */
 export function rangeOf(days: Range, now: number): { from: string; to: string } {
   return { from: dayOf(now - (days - 1) * DAY_MS), to: dayOf(now) };
 }
 
-/** Every day from `from` to `to`, oldest first. */
 export function daysOf(from: string, to: string): string[] {
   const out: string[] = [];
   for (let ms = Date.parse(`${from}T00:00:00.000Z`); ms <= Date.parse(`${to}T00:00:00.000Z`); ms += DAY_MS) out.push(dayOf(ms));
   return out;
 }
 
-/** Sort labels ascending with null placed last regardless of locale collation. */
 export const compareNullable = (left: string | null, right: string | null): number =>
   left === right ? 0 : left === null ? 1 : right === null ? -1 : left.localeCompare(right);

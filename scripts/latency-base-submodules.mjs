@@ -1,14 +1,3 @@
-// Drops `mod name;` declarations whose file the base checkout does not have.
-//
-//   node scripts/latency-base-submodules.mjs <path/to/send_latency.rs>
-//
-// The send latency workflow copies the pull request's benchmark file into the
-// merge base so both sides measure the same workload. A pull request can also
-// add a test submodule next to the benchmark (`send_latency/<name>.rs`) that
-// uses code the base does not have. Only `measure` is compared, so the base
-// keeps the submodules it already has and drops the declarations of the rest,
-// with any attribute lines directly above them.
-
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 

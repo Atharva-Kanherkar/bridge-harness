@@ -4,11 +4,6 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { friendlyError } from "../errors";
 import { warmStartCost, warmStartGain } from "../warmStart";
 
-/**
- * Asked once per ACP agent, the first time a new chat is on it: start the
- * agent while the first message is typed, or not. Either button saves the
- * choice; closing the dialog saves nothing.
- */
 export function WarmStartDialog({ name, onChoose, onDismiss }: {
   name: string;
   onChoose: (on: boolean) => Promise<void>;

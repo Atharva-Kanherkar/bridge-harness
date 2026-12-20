@@ -6,16 +6,8 @@ import { mapClaude } from "./map-claude";
 import { mapCodex } from "./map-codex";
 import { turnCost } from "./pricing";
 
-/**
- * OTLP log records → event contract v1 (`origin = "otlp"`). Claude Code's and
- * Codex's own events, and the usage Action's `bridge.agent_run`, map to a
- * contract kind; every other name is counted and dropped. The event id is
- * given by the route, from the key and the record.
- */
-
 export interface Mapped {
   event: Draft;
-  /** `user.email`, lowercased: who the event is about when the key has no identity. */
   email: string | undefined;
 }
 
@@ -28,7 +20,6 @@ export function emailOf(attributes: AttributeReader): string | undefined {
   return text(attributes, "user.email", 254)?.toLowerCase();
 }
 
-/** The Action's run summary: one turn with the run's totals. */
 function mapAction(base: Base): Draft {
   const { attributes } = base;
   const harness = rawString(attributes, "harness") === "codex" ? "codex" : "claude";
@@ -57,7 +48,6 @@ function mapAction(base: Base): Draft {
   });
 }
 
-/** The time a record happened at, as the contract keeps it. */
 function momentOf(record: LogRecord, now: number): string | SkipReason {
   if (record.timeUnixNano === null) return "no_time";
   const ms = Number(record.timeUnixNano / 1_000_000n);

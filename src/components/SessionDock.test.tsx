@@ -8,8 +8,6 @@ import { DOCK_TAB_LABEL_MIN_WIDTH, dockBadgeText, SessionDock, type DockPaneDesc
 import type { SessionPullRequest } from "../protocol/generated/protocol";
 import { LookProvider } from "@/components/ui/look";
 
-// Contract: testing/feat-dock-shell.md §3.
-
 let container: HTMLDivElement;
 let root: Root;
 
@@ -19,9 +17,6 @@ const PANES: DockPaneDescriptor[] = [
   { id: "terminal", label: "Terminal", icon: TerminalSquare, available: true },
 ];
 
-// The shipped switcher: seven panes, so the active tab's inline label is the
-// last thing that fits beside the Expand and Close buttons. Icons are reused
-// from the three above — only the labels and the count matter here.
 const ALL_PANES: DockPaneDescriptor[] = [
   { id: "changes", label: "Changes", icon: FileCode2, available: true },
   { id: "code", label: "Code", icon: Code2, available: true },
@@ -180,14 +175,12 @@ describe("SessionDock", () => {
   });
 
   it("never renders a stored width that starves the conversation", () => {
-    // A width dragged on a large window, restored into a smaller one.
     const onAction = vi.fn();
     mount({ state: open({ width: 1080 }), availableWidth: 900, onAction });
     const dock = container.querySelector<HTMLElement>('aside[aria-label="Dock"]')!;
     expect(dock.style.width).toBe(`${900 - MIN_CONVERSATION_WIDTH}px`);
     const divider = container.querySelector<HTMLElement>('[role="separator"]')!;
     expect(divider.getAttribute("aria-valuenow")).toBe(String(900 - MIN_CONVERSATION_WIDTH));
-    // Resizing starts from what is on screen, not from the stale record.
     act(() => {
       divider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     });
@@ -224,8 +217,6 @@ describe("SessionDock", () => {
     expect(changesTab.textContent).toContain("4");
   });
 
-  // A badge inside a fixed 28px square spilled past the tab and covered the
-  // next tab's icon; a four-digit count covered two.
   it("grows a badged tab instead of spilling the count over its neighbours", () => {
     const panes = PANES.map(pane => pane.id === "changes" ? { ...pane, badge: 8047 } : pane);
     mount({ state: open({ pane: "code", visited: ["code"] }), panes });
@@ -250,7 +241,6 @@ describe("SessionDock", () => {
     expect(container.querySelector('[data-testid="dock-alert-terminal"]')).not.toBeNull();
   });
 
-  // Contract: testing/feat-unify-browser-pane.md §1.
   it("marks the browser tab while another pane is active and keeps its body mounted", () => {
     const panes: DockPaneDescriptor[] = [...PANES.filter(pane => pane.id !== "browser"), { id: "browser", label: "Browser", icon: Code2, available: true, alert: true }];
     mount({ state: open({ pane: "browser", visited: ["changes", "browser"] }), panes });
@@ -276,9 +266,6 @@ describe("SessionDock", () => {
     expect(hidden(body("changes"))).toBe(true);
     expect(container.querySelector('[role="separator"]')).toBeNull();
   });
-  // Seven icon tabs plus an inline label are wider than the room the header
-  // leaves beside Expand and Close: at the dock's minimum the label used to
-  // spill past the strip's own rounded border and over those buttons.
   it("drops the active tab's inline label at the dock's minimum width", () => {
     mount({ state: open({ pane: "github", visited: ["github"], width: MIN_DOCK_WIDTH }), panes: ALL_PANES });
     expect(activeTab().textContent).toBe("");
@@ -314,7 +301,6 @@ describe("SessionDock", () => {
     expect(container.querySelector('aside button[aria-label="Close dock"]')).not.toBeNull();
   });
 });
-
 
 describe("dock keyboard navigation", () => {
   it("takes each tab's chord from DOCK_PANES, so a pane drawn first borrows no digit", () => {
@@ -379,9 +365,6 @@ describe("SessionDock hidden tabs", () => {
   });
 });
 
-// Contract: testing/feat-soft-graphite.md (issue #1252). The Overview card
-// replaces the toolbar's pane buttons and the dock's strip while the dock is
-// shut.
 describe("SessionDock Overview card", () => {
   const OVERVIEW_PANES: DockPaneDescriptor[] = [
     { id: "work", label: "Work", icon: Code2, available: true, badge: 3 },
@@ -404,7 +387,6 @@ describe("SessionDock Overview card", () => {
     mount({ state: shut(), panes: OVERVIEW_PANES, overview: true });
     const labels = stops().map(stop => stop.getAttribute("aria-label"));
     expect([...labels].sort()).toEqual(OVERVIEW_PANES.map(pane => pane.label).sort());
-    // Work and Agents (tasks) report activity, so they close the card.
     expect(labels.slice(-2)).toEqual(["Work", "Tasks"]);
     expect(card()!.textContent).toContain("3");
   });

@@ -3,14 +3,6 @@ import { bridgeId, count, flag, microusd, promptText, rawString, repository, tex
 import { draft, type Base, type Draft } from "./draft";
 import { turnCost } from "./pricing";
 
-/**
- * Claude Code's OpenTelemetry events (its monitoring docs): `api_request`,
- * `user_prompt`, `tool_result` and `tool_decision`, named with or without
- * the `claude_code.` prefix. Claude Code reports nothing that says whether a
- * turn was billed to a subscription or an API key, so `billing_mode` is the
- * key's `claude_billing`, which the admin chose for the people behind it.
- */
-
 const PREFIX = "claude_code.";
 
 function common(base: Base): Partial<Draft> {

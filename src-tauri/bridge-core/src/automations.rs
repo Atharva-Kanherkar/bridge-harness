@@ -1,20 +1,3 @@
-//! Unified automations: the scheduled jobs each harness already keeps on
-//! disk, read from their native stores and shown in one catalog. Bridge is
-//! not a scheduler here — Claude Code and Codex own execution; Bridge only
-//! lists what they will run and applies the few mutations their formats
-//! support (create/edit/delete for Claude; pause/resume/delete for Codex).
-//!
-//! Sources:
-//! * Claude Code — `~/.claude/scheduled_tasks.json`, guarded by a sibling
-//!   `scheduled_tasks.lock`. Its own reader skips malformed entries rather
-//!   than failing the file, and this module mirrors that tolerance.
-//! * Codex — `~/.codex/sqlite/*.db`, whichever databases carry an
-//!   `automations` table (the app has shipped both `codex.db` and
-//!   `codex-dev.db`). Read-only connections for the catalog; a short-lived
-//!   writable connection for actions.
-//! * Cursor and OpenCode have no automations feature; the catalog reports
-//!   them absent so the UI can say so instead of guessing.
-
 use crate::BridgeError;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
@@ -29,9 +12,7 @@ use uuid::Uuid;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 
-/// How many run-history rows ride along per Codex automation.
 const MAX_RUNS_PER_AUTOMATION: usize = 20;
-/// How long an action waits for Claude Code's schedule lock before giving up.
 const CLAUDE_LOCK_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
@@ -85,10 +66,8 @@ pub enum AutomationStatus {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutomationSchedule {
-    /// `cron` (Claude, 5-field local-time cron) or `rrule` (Codex).
     pub kind: String,
     pub expression: String,
-    /// Best-effort human phrasing; falls back to the raw expression.
     pub human: String,
 }
 
@@ -113,7 +92,6 @@ pub struct UnifiedAutomation {
     pub schedule: AutomationSchedule,
     pub status: AutomationStatus,
     pub recurring: bool,
-    /// Millisecond epochs, straight from the native store.
     pub created_at: Option<i64>,
     pub next_run_at: Option<i64>,
     pub last_run_at: Option<i64>,
@@ -128,7 +106,6 @@ pub struct UnifiedAutomation {
 pub struct AutomationProviderState {
     pub provider: AutomationProvider,
     pub available: bool,
-    /// Why the provider is unavailable, or where its store was found.
     pub detail: String,
     pub count: usize,
     pub capabilities: Vec<AutomationCapability>,
@@ -172,12 +149,10 @@ pub fn provider_capabilities(provider: AutomationProvider) -> Vec<AutomationCapa
             AutomationCapability::Resume,
             AutomationCapability::Delete,
         ],
-        // Neither ships an automations store, so neither exposes a control.
         AutomationProvider::Cursor | AutomationProvider::OpenCode => Vec::new(),
     }
 }
 
-/// A provider Bridge can only report on, never mutate.
 fn unsupported_provider_state(provider: AutomationProvider) -> AutomationProviderState {
     AutomationProviderState {
         provider,
@@ -187,8 +162,6 @@ fn unsupported_provider_state(provider: AutomationProvider) -> AutomationProvide
         capabilities: provider_capabilities(provider),
     }
 }
-
-// ---- Claude Code: ~/.claude/scheduled_tasks.json ---------------------------
 
 fn claude_tasks_path(home: &Path) -> PathBuf {
     home.join(".claude").join("scheduled_tasks.json")
@@ -206,8 +179,6 @@ struct ClaudeTaskFile {
     extra: serde_json::Map<String, serde_json::Value>,
 }
 
-/// The fields Claude Code's own reader requires; everything else on the raw
-/// value is preserved verbatim when the file is rewritten.
 struct ClaudeTask {
     id: String,
     cron: String,
@@ -286,8 +257,6 @@ fn claude_automations(home: &Path) -> (AutomationProviderState, Vec<UnifiedAutom
                 human: cron_human(&task.cron),
                 expression: task.cron,
             },
-            // The file format has no paused state: a task is either present
-            // and live or deleted.
             status: AutomationStatus::Active,
             recurring: task.recurring,
             created_at: Some(task.created_at),
@@ -314,9 +283,6 @@ fn claude_automations(home: &Path) -> (AutomationProviderState, Vec<UnifiedAutom
     )
 }
 
-/// Rewrite Claude's schedule file with `mutate` applied to the raw task list,
-/// holding the same lock file Claude Code itself uses. Unparseable entries are
-/// preserved untouched — Bridge never launders another writer's data.
 fn edit_claude_tasks(
     home: &Path,
     mutate: impl FnOnce(&mut Vec<serde_json::Value>) -> Result<(), BridgeError>,
@@ -373,15 +339,10 @@ fn edit_claude_tasks(
     result
 }
 
-// ---- Codex: ~/.codex/sqlite/*.db -------------------------------------------
-
 fn codex_sqlite_dir(home: &Path) -> PathBuf {
     home.join(".codex").join("sqlite")
 }
 
-/// Every database under `~/.codex/sqlite` that carries the Codex automation
-/// and run-history schemas. The app has shipped differently named files across
-/// channels, so membership is decided by schema, not filename.
 fn has_codex_automation_schema(db: &Connection) -> bool {
     const AUTOMATION_COLUMNS: [&str; 12] = [
         "id", "name", "prompt", "status", "next_run_at", "last_run_at", "cwds", "rrule", "model",
@@ -453,8 +414,6 @@ fn codex_automations(home: &Path) -> (AutomationProviderState, Vec<UnifiedAutoma
             Err(error) => errors.push(format!("{}: {error}", path.display())),
         }
     }
-    // The same automation can surface from more than one database file after
-    // a channel migration; the first (alphabetically stable) copy wins.
     automations.sort_by(|a, b| a.id.cmp(&b.id));
     automations.dedup_by(|a, b| a.id == b.id);
     let detail = if errors.is_empty() {
@@ -538,15 +497,12 @@ fn codex_runs(db: &Connection, automation_id: &str) -> Result<Vec<AutomationRun>
     Ok(runs)
 }
 
-// ---- catalog ----------------------------------------------------------------
-
 pub fn catalog(home: &Path) -> AutomationCatalog {
     let (claude_state, mut claude) = claude_automations(home);
     let (codex_state, mut codex) = codex_automations(home);
     let mut automations = Vec::with_capacity(claude.len() + codex.len());
     automations.append(&mut claude);
     automations.append(&mut codex);
-    // Most recently created first, providers interleaved.
     automations.sort_by(|a, b| b.created_at.unwrap_or(0).cmp(&a.created_at.unwrap_or(0)));
     AutomationCatalog {
         automations,
@@ -559,12 +515,9 @@ pub fn catalog(home: &Path) -> AutomationCatalog {
     }
 }
 
-// ---- actions ----------------------------------------------------------------
-
 const MONTH_NAMES: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const DAY_NAMES: [&str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
-/// One cron field's numeric domain, plus the three-letter aliases it accepts.
 struct CronField {
     label: &'static str,
     min: u8,
@@ -577,7 +530,6 @@ const CRON_FIELDS: [CronField; 5] = [
     CronField { label: "hour", min: 0, max: 23, names: &[] },
     CronField { label: "day of month", min: 1, max: 31, names: &[] },
     CronField { label: "month", min: 1, max: 12, names: &MONTH_NAMES },
-    // 0 and 7 both mean Sunday, the way every cron implementation reads it.
     CronField { label: "day of week", min: 0, max: 7, names: &DAY_NAMES },
 ];
 
@@ -585,15 +537,12 @@ impl CronField {
     fn value(&self, token: &str) -> Option<u8> {
         let lowered = token.to_ascii_lowercase();
         let number = match self.names.iter().position(|name| *name == lowered) {
-            // Named months are one-based; named weekdays are zero-based.
             Some(index) => u8::try_from(index).ok()? + self.min,
             None => token.parse::<u8>().ok()?,
         };
         (self.min..=self.max).contains(&number).then_some(number)
     }
 
-    /// A field is a comma-separated list of `*`, `n`, `a-b`, or any of those
-    /// followed by `/step`. Anything else is not a schedule Claude Code can run.
     fn accepts(&self, field: &str) -> bool {
         !field.is_empty()
             && field.split(',').all(|item| {
@@ -612,9 +561,6 @@ impl CronField {
     }
 }
 
-/// Claude Code parses these expressions itself, and a file it cannot parse is
-/// a file it may reject wholesale — so Bridge refuses to write a cron it does
-/// not understand rather than reporting success for a task that never fires.
 fn validate_cron(expression: &str) -> Result<(), BridgeError> {
     let fields: Vec<&str> = expression.split_whitespace().collect();
     let Ok(fields) = <[&str; 5]>::try_from(fields.as_slice()) else {
@@ -642,9 +588,6 @@ fn validate_claude_draft(prompt: &str, schedule_expression: &str) -> Result<(), 
     validate_cron(schedule_expression)
 }
 
-/// Create or edit an automation only through a native provider store that
-/// exposes a safe write shape. This never calculates a next occurrence or
-/// synthesizes Codex/Cursor records.
 pub fn save(
     home: &Path,
     provider: AutomationProvider,
@@ -661,9 +604,6 @@ pub fn save(
             if id.is_some() { "editing" } else { "creation" }
         )));
     }
-    // Capabilities say *whether* a provider can be written; this match says
-    // *where* that write lands. Both have to agree before a byte moves, so
-    // widening a capability list can never redirect one store into another.
     match provider {
         AutomationProvider::Claude => save_claude(home, id, prompt, schedule_expression, recurring),
         AutomationProvider::Codex | AutomationProvider::Cursor | AutomationProvider::OpenCode => {
@@ -765,9 +705,6 @@ pub fn execute(
             "Deleted from Claude Code's schedule file".to_string()
         }
         (AutomationProvider::Codex, action) => codex_execute(home, id, action)?,
-        // Same contract as `save`: the capability list decides whether an
-        // action is offered, this match decides which store performs it. A
-        // capability with no store behind it is an error, never a panic.
         (provider, action) => {
             return Err(BridgeError::Invalid(format!(
                 "Bridge has no native {action:?} path for {} automations",
@@ -785,9 +722,6 @@ pub fn execute(
 }
 
 fn codex_execute(home: &Path, id: &str, action: AutomationAction) -> Result<String, BridgeError> {
-    // Resolved once, up front: every action Codex's schema can perform maps to
-    // one statement and one message here, and anything else leaves with an
-    // error rather than reaching a panic further in.
     let (statement, stamps_updated_at, success) = match action {
         AutomationAction::Pause => (
             "UPDATE automations SET status='PAUSED', updated_at=?2 WHERE id=?1",
@@ -825,12 +759,8 @@ fn codex_execute(home: &Path, id: &str, action: AutomationAction) -> Result<Stri
     Err(BridgeError::Invalid(format!("No Codex automation with id {id}")))
 }
 
-// ---- schedule phrasing --------------------------------------------------------
-
 const WEEKDAY_NAMES: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
-/// Best-effort phrasing for the 5-field cron shapes Claude Code produces.
-/// Anything irregular falls back to the raw expression.
 fn cron_human(expression: &str) -> String {
     let fields: Vec<&str> = expression.split_whitespace().collect();
     let [minute, hour, day_of_month, month, day_of_week] = fields.as_slice() else {
@@ -867,8 +797,6 @@ fn cron_human(expression: &str) -> String {
     expression.to_string()
 }
 
-/// Best-effort phrasing for the RRULE subset Codex writes
-/// (FREQ/INTERVAL/BYHOUR/BYMINUTE/BYDAY).
 fn rrule_human(rrule: &str) -> String {
     let mut freq = None;
     let mut interval: u32 = 1;
@@ -987,8 +915,6 @@ mod tests {
         assert_eq!(claude_state.capabilities, vec![AutomationCapability::Create, AutomationCapability::Edit, AutomationCapability::Delete]);
         let codex_state = catalog.providers.iter().find(|state| state.provider == AutomationProvider::Codex).unwrap();
         assert_eq!(codex_state.capabilities, vec![AutomationCapability::Pause, AutomationCapability::Resume, AutomationCapability::Delete]);
-        // Bridge ships four harnesses; the two without an automations store
-        // must still be named, or the strip silently under-reports the machine.
         for provider in [AutomationProvider::Cursor, AutomationProvider::OpenCode] {
             let state = catalog.providers.iter().find(|state| state.provider == provider).unwrap();
             assert!(!state.available, "{provider:?}");
@@ -1158,7 +1084,6 @@ mod tests {
             assert!(validate_cron(good).is_ok(), "{good} should be accepted");
         }
         for (bad, needle) in [
-            // Five words is not five cron fields.
             ("every day at nine am", "minute"),
             ("60 9 * * *", "minute"),
             ("0 24 * * *", "hour"),
@@ -1188,8 +1113,6 @@ mod tests {
 
     #[test]
     fn only_claude_has_a_write_path_even_if_a_capability_list_widens() {
-        // The capability gate is bypassed here on purpose: this asserts the
-        // second, independent guard that decides *which* store a save touches.
         let home = fixture_home();
         for provider in [AutomationProvider::Codex, AutomationProvider::Cursor, AutomationProvider::OpenCode] {
             let error = save(home.path(), provider, None, "valid", "0 9 * * *", true).unwrap_err();

@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "OrgPlaybookDraftStatus": {
-      "description": "How a playbook draft ended. `nothing` means the model found nothing worth proposing; `unavailable` means nothing was asked (signed out, no harness, a target the caller may not write for, or telemetry off); `failed` means a run started and no candidate was kept.",
       "enum": [
         "ready",
         "nothing",
@@ -13,10 +12,8 @@
       "type": "string"
     },
     "Playbook": {
-      "description": "A team playbook (#1440) as the person sees it: one they proposed, or a live one that reaches them. Read from Bridge Cloud; fields it adds later are ignored.",
       "properties": {
         "comment": {
-          "description": "What the admin said when deciding it, which its author sees.",
           "type": [
             "string",
             "null"
@@ -34,7 +31,6 @@
         },
         "kind": {
           "default": "",
-          "description": "`rule`, `mcp_setup` or `model_default`.",
           "type": "string"
         },
         "pathGlobs": {
@@ -72,12 +68,10 @@
         },
         "status": {
           "default": "",
-          "description": "`candidate`, `active`, `flagged`, `dismissed`, `withdrawn` or `retired`.",
           "type": "string"
         },
         "targetKind": {
           "default": "",
-          "description": "`org` or `team`.",
           "type": "string"
         },
         "targetOwnerId": {
@@ -98,7 +92,6 @@
   },
   "properties": {
     "detail": {
-      "description": "Why there is no candidate, or the model's reason for `nothing`.",
       "type": [
         "string",
         "null"
@@ -112,8 +105,7 @@
         {
           "type": "null"
         }
-      ],
-      "description": "The candidate Bridge Cloud kept, when `ready`."
+      ]
     },
     "status": {
       "$ref": "#/definitions/OrgPlaybookDraftStatus"

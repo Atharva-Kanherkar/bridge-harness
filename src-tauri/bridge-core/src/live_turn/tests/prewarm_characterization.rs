@@ -1,17 +1,7 @@
-//! Characterization of a cold Claude chat launch as it is today, before any
-//! prewarm exists (`testing/perf-prewarm-claude-launch.md`, C1 and C3).
-//!
-//! These pin what a Send with no warm process does: the start request and
-//! tool launch the adapter is handed, the rows, forest entries, events and
-//! published events the launch leaves, and what the reader does with frames
-//! that arrive before any turn. They must pass unchanged on every later
-//! commit of the branch.
-
 use super::*;
 use crate::adapters::{AdapterRuntime, StartupPhase};
 use crate::harness_lifecycle::{LaunchKind, PreparedLaunch};
 
-/// Every field of one start request, owned.
 #[derive(Debug, Clone, PartialEq)]
 struct Request {
     session_id: Option<String>,
@@ -24,7 +14,6 @@ struct Request {
     read_only_sandbox: bool,
     briefing: bool,
     interactive: bool,
-    /// The account's harness, the variables it sets and the ones it removes.
     account: Option<(String, Vec<(String, String)>, Vec<String>)>,
     on_progress: bool,
 }
@@ -56,19 +45,13 @@ impl Request {
 
 #[derive(Default)]
 struct Record {
-    /// The kind of each plan the registry prepared for this adapter.
     prepared: Vec<String>,
-    /// Each start: the request and the tool launch beside it.
     started: Vec<(Request, Option<ToolLaunch>)>,
-    /// Lines the reader of the next launch reads before it waits.
     output: Vec<Value>,
 }
 
 type Recorded = Arc<Mutex<Record>>;
 
-/// A Claude adapter that records every launch and answers it the way the
-/// real one does: two startup phases, a `session_ready` startup message, and
-/// a reader that never ends.
 struct ColdClaude(Recorded);
 
 fn plan_kind(kind: LaunchKind<'_>) -> &'static str {
@@ -152,7 +135,6 @@ struct ColdRuntime {
 }
 
 impl AdapterRuntime for ColdRuntime {
-    /// The pid of the test: a launch records the identity of a real process.
     fn process_id(&self) -> u32 {
         std::process::id()
     }
@@ -204,7 +186,6 @@ fn fresh_world() -> World {
     World { dir, core: Arc::new(core), record }
 }
 
-/// How one variant creates its chat.
 struct Draft {
     workspace: Option<&'static str>,
     overrides: Value,
@@ -212,8 +193,6 @@ struct Draft {
     speed: Option<&'static str>,
 }
 
-/// Create the chat the way the app does on Send: resolve, then
-/// `create_configured_chat_session`, then the draft speed.
 fn create(world: &World, draft: &Draft) -> String {
     let overrides: wire::ChatDefaults = serde_json::from_value(draft.overrides.clone()).unwrap();
     let resolved = crate::chat_defaults::resolve(
@@ -243,7 +222,6 @@ fn create(world: &World, draft: &Draft) -> String {
     id
 }
 
-/// A compact name for each published event.
 fn label(event: &CoreEvent) -> String {
     match event {
         CoreEvent::StateChanged => "StateChanged".into(),
@@ -279,7 +257,6 @@ fn event_kinds(core: &BridgeCore, id: &str) -> Vec<String> {
     kinds(core, "SELECT kind FROM events WHERE entity_id=?1 ORDER BY id", id)
 }
 
-/// What the launch of one variant must look like.
 struct Expected {
     cwd: String,
     kind: &'static str,
@@ -290,7 +267,6 @@ struct Expected {
     servers_off: Option<Vec<String>>,
 }
 
-/// The instructions a fresh chat of this kind is compiled with today.
 fn compiled(core: &BridgeCore, kind: &str) -> prompt_compiler::CompiledPrompt {
     let db = core.db.lock().unwrap();
     if kind == "orchestrator" {
@@ -302,8 +278,6 @@ fn compiled(core: &BridgeCore, kind: &str) -> prompt_compiler::CompiledPrompt {
     }
 }
 
-/// Create and start one chat, and check every observable effect of the
-/// launch against today's.
 fn check_cold_launch(world: &World, draft: Draft, expected: impl FnOnce(&str) -> Expected) {
     let core = &world.core;
     let id = create(world, &draft);
@@ -315,7 +289,6 @@ fn check_cold_launch(world: &World, draft: Draft, expected: impl FnOnce(&str) ->
     let started = crate::api::start_chat_session(core, id.clone()).unwrap();
     let published = drain(&mut published);
 
-    // The registry prepared one chat plan, and the adapter got one start.
     let record = std::mem::take(&mut *world.record.lock().unwrap());
     assert_eq!(record.prepared, ["Chat"]);
     assert_eq!(record.started.len(), 1);
@@ -338,8 +311,6 @@ fn check_cold_launch(world: &World, draft: Draft, expected: impl FnOnce(&str) ->
             on_progress: true,
         }
     );
-    // A chat with no tool choice launches with none; a chosen one with its
-    // first revision.
     match (&expected.servers_off, tools) {
         (None, None) => {}
         (Some(off), Some(tools)) => {
@@ -353,17 +324,12 @@ fn check_cold_launch(world: &World, draft: Draft, expected: impl FnOnce(&str) ->
     check_rows_after_start(core, &id, &expected, &prompt);
     check_forest_and_events(core, &id, &expected);
 
-    // What was published, in order. The startup entry is persisted and not
-    // published: the closing state hint covers it.
     assert_eq!(published, ["SessionStartup:Spawning", "SessionStartup:Handshake", "StateChanged"]);
 
-    // The runtime is the one the adapter returned.
     assert_eq!(warm_thread(core, &id).as_deref(), Some("provider-1"));
 }
 
-/// The chat row, the prompt compilation and the head a cold start leaves.
 fn check_rows_after_start(core: &BridgeCore, id: &str, expected: &Expected, prompt: &prompt_compiler::CompiledPrompt) {
-    // The row after the start.
     let row: (String, Option<String>, String, Option<String>, Option<i64>, Option<String>, Option<String>, String) = core
         .db
         .lock()
@@ -383,7 +349,6 @@ fn check_rows_after_start(core: &BridgeCore, id: &str, expected: &Expected, prom
     assert_eq!(row.6.as_deref(), Some(ContinuationFidelity::Native.as_str()));
     assert_eq!(row.7, expected.kind);
 
-    // One prompt compilation, of a fresh start.
     let compilations: Vec<(Option<String>, String, String, Option<String>, String, String, String)> = {
         let db = core.db.lock().unwrap();
         let mut statement = db
@@ -400,7 +365,6 @@ fn check_rows_after_start(core: &BridgeCore, id: &str, expected: &Expected, prom
         [(None, prompt.metadata.prefix_hash.clone(), "claude".into(), Some("sonnet".into()), role.into(), family.into(), RestorationMode::Fresh.as_str().into())]
     );
 
-    // The head: a fresh start on the new provider thread.
     let head: (Option<String>, String, String) = core
         .db
         .lock()
@@ -414,10 +378,7 @@ fn check_rows_after_start(core: &BridgeCore, id: &str, expected: &Expected, prom
     assert_eq!(head, (Some("provider-1".into()), RestorationMode::Fresh.as_str().into(), ResumeEligibility::Fresh.as_str().into()));
 }
 
-/// The forest entries and the events a cold start leaves.
 fn check_forest_and_events(core: &BridgeCore, id: &str, expected: &Expected) {
-    // The forest holds what the startup message became, after the hidden
-    // context entry of an orchestrator.
     let entries: &[&str] = if expected.kind == "orchestrator" { &["session.context", "session.started"] } else { &["session.started"] };
     assert_eq!(entry_kinds(core, id), entries);
     let ready: Value = {
@@ -437,7 +398,6 @@ fn check_forest_and_events(core: &BridgeCore, id: &str, expected: &Expected) {
         json!({"type": "system", "subtype": "session_ready", "session_id": "provider-1", "cwd": expected.cwd, "model": "sonnet", "resumed": false})
     );
 
-    // Events: the create, the start and one launch timing row.
     assert_eq!(event_kinds(core, id), ["chat.created", "session.started", "latency.launch"]);
     let launch: Value = {
         let body: String = core
@@ -457,7 +417,6 @@ fn check_forest_and_events(core: &BridgeCore, id: &str, expected: &Expected) {
 
 #[test]
 fn a_cold_claude_chat_launch() {
-    // Direct, no project: the scratch folder, ask access.
     let world = fresh_world();
     check_cold_launch(
         &world,
@@ -473,7 +432,6 @@ fn a_cold_claude_chat_launch() {
         },
     );
 
-    // A workspace orchestrator: the workspace path, full access, an effort.
     let world = fresh_world();
     let path = world.dir.path().join("project").to_string_lossy().into_owned();
     check_cold_launch(
@@ -487,7 +445,6 @@ fn a_cold_claude_chat_launch() {
         |_| Expected { cwd: path.clone(), kind: "orchestrator", effort: Some("high"), speed: None, write_mode: crate::delegation::WriteMode::Full, account: None, servers_off: None },
     );
 
-    // An account: its folder rides on the request.
     let world = fresh_world();
     let homes = tempfile::tempdir().unwrap();
     let home = homes.path().join("claude-work");
@@ -523,7 +480,6 @@ fn a_cold_claude_chat_launch() {
         },
     );
 
-    // A first tool choice: launched beside the request at revision 1.
     let world = fresh_world();
     check_cold_launch(
         &world,
@@ -544,7 +500,6 @@ fn a_cold_claude_chat_launch() {
         },
     );
 
-    // Fast mode, set after create the way the app sets the draft speed.
     let world = fresh_world();
     check_cold_launch(
         &world,
@@ -561,8 +516,6 @@ fn a_cold_claude_chat_launch() {
     );
 }
 
-/// Wait until the reader has handled the sentinel frame, which it handles
-/// after every frame before it.
 fn wait_for_sentinel(core: &BridgeCore, id: &str) {
     for _ in 0..500 {
         let seen: bool = core
@@ -583,8 +536,6 @@ fn wait_for_sentinel(core: &BridgeCore, id: &str) {
     panic!("the reader never reached the sentinel");
 }
 
-/// What a fresh reader with no turn does today with the frames a warm process
-/// would emit before its first user frame. This names what a leak is.
 #[test]
 fn frames_with_no_turn_today() {
     let world = fresh_world();
@@ -612,13 +563,9 @@ fn frames_with_no_turn_today() {
         entry_kinds(core, &id),
         ["session.started", "session.status", "session.status", "turn.started", "turn.completed", "usage.updated"]
     );
-    // The result's timing frame is the sentinel; the frames themselves leave
-    // no event row.
     assert_eq!(event_kinds(core, &id), ["chat.created", "session.started", "latency.launch", "latency.harness"]);
     let usage: i64 = core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM usage_ledger WHERE session_id=?1", [&id], |r| r.get(0)).unwrap();
     assert_eq!(usage, 1, "the result's usage is billed to the chat");
-    // Every frame is published as a durable agent event. The reader runs
-    // beside the end of the start, so the state hints are only counted.
     let hints = published.iter().filter(|label| *label == "StateChanged").count();
     let rest: Vec<&str> = published.iter().map(String::as_str).filter(|label| *label != "StateChanged").collect();
     assert_eq!(

@@ -118,7 +118,6 @@ describe("WorkflowDetail", () => {
         />,
       );
     });
-    // Each step names its own agent.
     expect(container.textContent).toContain("Claude · claude-sonnet-4-6");
     expect(container.textContent).toContain("Codex · gpt-5.4");
     expect(container.textContent).toContain("Step 1");
@@ -197,7 +196,6 @@ describe("WorkflowDetail page", () => {
     await mount(props({ workflow: makeWorkflow({ approved: false }) }));
     expect(button("Approve")).toBeDefined();
     expect(button("Run now")!.disabled).toBe(true);
-    // Approve is the primary action; Run now steps back to a plain one.
     expect(button("Approve")!.className).toContain("bg-foreground");
     expect(button("Run now")!.className).not.toContain("bg-foreground text-background");
   });

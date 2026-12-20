@@ -63,7 +63,6 @@ fn another_bridges_data_folder_is_known_by_its_layout() {
     assert!(rules.is_bridge_folder(&other.join("chats/3f2a").to_string_lossy()), "a chat's folder, even once gone");
     assert!(rules.is_bridge_folder(&other.join("worktrees/orchestrators/bridge/61de").to_string_lossy()));
     assert!(!rules.is_bridge_folder(&other.to_string_lossy()), "the data folder itself is not a run");
-    // A project that happens to hold a bridge.db is still a project.
     let project = root.join("code/app");
     std::fs::create_dir_all(project.join("src")).unwrap();
     std::fs::write(project.join("bridge.db"), "").unwrap();
@@ -72,7 +71,6 @@ fn another_bridges_data_folder_is_known_by_its_layout() {
     let lookalike = root.join("notes/chats");
     std::fs::create_dir_all(&lookalike).unwrap();
     assert!(!rules.is_bridge_folder(&lookalike.join("x").to_string_lossy()), "chats/ without a bridge.db beside it");
-    // A Bridge data folder deleted altogether: its exact layout is enough.
     let gone = root.join("bench/data-xny7Pi");
     assert!(rules.is_bridge_folder(&gone.join("chats/8a166b66-bf0c-47ed-8856-d323a08b9ba2").to_string_lossy()));
     assert!(rules.is_bridge_folder(&gone.join("chats/title-runs").to_string_lossy()));
@@ -156,8 +154,6 @@ fn imported(core: &BridgeCore, id: &str, cwd: &str, parent: Option<&str>) {
         .unwrap();
 }
 
-/// History as an import writes it: entries, then the provenance that makes
-/// them immutable.
 fn history(core: &BridgeCore, id: &str, entries: &[(&str, &str)]) {
     let db = core.db.lock().unwrap();
     for (index, (kind, text)) in entries.iter().enumerate() {
@@ -208,7 +204,6 @@ fn imported_chats_are_filed_under_their_project_made_once_and_kept_where_they_we
     let api = repo(&home.join("code"), "api");
     std::fs::create_dir_all(app.join("src")).unwrap();
     let tree = worktree(&app, &home.join("wt/app-x"), "x");
-    // Bridge already has a project for api; app has none.
     core.db.lock().unwrap().execute(
         "INSERT INTO workspaces(id,title,status,path,created_at) VALUES('api-ws','api','idle',?1,'2026-01-01')",
         params![api.to_string_lossy()],
@@ -300,7 +295,6 @@ fn bridges_own_runs_and_probes_are_removed_and_real_chats_are_kept_immutable() {
     imported(&core, "chat", "/Users/me/code/app", None);
     history(&core, "chat", &[("user.message", "fix the login"), ("assistant.message", "Fixed.")]);
     imported(&core, "empty", "/Users/me/code/app", None);
-    // A chat Bridge ran itself is never touched, even in its own folder.
     core.db.lock().unwrap().execute(
         "INSERT INTO sessions(id,harness,label,status,metric_source,kind,cwd) VALUES('own','claude','x','stopped','reported','chat',?1)",
         params![slack],
@@ -347,9 +341,6 @@ fn removal_goes_in_batches() {
     assert_eq!(left, 0);
 }
 
-/// What tidying would do to this Mac's real Bridge data, read-only: how many
-/// imported runs it would remove and which projects the rest would land in.
-/// Writes nothing.
 #[test]
 #[ignore = "reads the real Bridge database; run by hand to measure"]
 fn measure_tidying_on_this_machine() {
@@ -423,9 +414,6 @@ fn adopting_a_worktree_later_moves_its_chats_from_the_repository_to_it() {
     assert_eq!(workspace_of(&core, "r"), Some(app.to_string_lossy().into_owned()), "the repository's own chat stays");
 }
 
-/// The real purge on a copy of a real Bridge database
-/// (`BRIDGE_PURGE_COPY=<copy>/bridge.db`), opened the way Bridge opens it:
-/// how long it takes and the longest it holds the database.
 #[test]
 #[ignore = "deletes from the database it is given; run by hand on a copy"]
 fn measure_the_purge_on_a_copy() {
@@ -505,7 +493,6 @@ fn a_run_something_else_points_at_is_removed_with_checks_on() {
     let slack = data.join("chats/0a1b").to_string_lossy().into_owned();
     imported(&core, "slack", &slack, None);
     history(&core, "slack", &[("user.message", "Check my Slack inbox")]);
-    // A title job points at it: its foreign key cascades.
     core.db
         .lock()
         .unwrap()
@@ -521,10 +508,6 @@ fn a_run_something_else_points_at_is_removed_with_checks_on() {
     assert_eq!(foreign_keys, 1);
 }
 
-/// The regression: with foreign key checks on, every deleted entry made
-/// SQLite read the whole history (`parent_entry_id` has no index). On a large
-/// history the old purge took most of a second per entry and held Bridge's
-/// database for minutes per batch.
 #[test]
 fn removal_stays_fast_on_a_large_history() {
     let scratch = tempfile::tempdir().unwrap();
@@ -538,7 +521,6 @@ fn removal_stays_fast_on_a_large_history() {
             [],
         )
         .unwrap();
-        // 400,000 entries of a chat Bridge ran, each pointing at the one before.
         db.execute_batch(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400000)
              INSERT INTO session_entries(id,session_id,parent_entry_id,sequence,kind,payload,created_at)
@@ -571,12 +553,10 @@ fn only_archived_chats_never_make_a_project_but_join_one_bridge_has() {
     let removed = repo(&home.join("code"), "legacy");
     let known = repo(&home.join("code"), "api");
     let live = repo(&home.join("code"), "web-app");
-    // Bridge knows api as a project (its worktree was adopted) but has no workspace at its folder.
     core.db.lock().unwrap().execute("INSERT INTO projects(id,name,path,created_at) VALUES('p-api','api',?1,'2026-01-01')", params![known.to_string_lossy()]).unwrap();
     for (id, folder) in [("old", &removed), ("old-api", &known), ("old-web", &live), ("new-web", &live)] {
         imported(&core, id, &folder.to_string_lossy(), None);
     }
-    // A live worker of the archived chat, in the same folder, makes nothing either.
     imported(&core, "worker", &removed.to_string_lossy(), Some("old"));
     core.db.lock().unwrap().execute("UPDATE sessions SET archived_at='2026-12-01' WHERE id LIKE 'old%'", []).unwrap();
 

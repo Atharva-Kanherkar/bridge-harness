@@ -82,7 +82,6 @@ describe("SidebarFilterMenu", () => {
     click(rowByLabel("Status"));
     click([...menu()!.querySelectorAll('[role="menuitemradio"]')].find(option => option.textContent === "Waiting")!);
     expect(onChange).toHaveBeenCalledWith({ ...DEFAULT_CHAT_VIEW, status: "waiting" });
-    // Back on the root panel, so a second setting can be changed in one visit.
     expect(menu()!.querySelector('[role="menuitem"]')).not.toBeNull();
   });
 

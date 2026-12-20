@@ -1,5 +1,3 @@
-//! Test support: real git, and `git http-backend` as a stand-in GitHub.
-
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -23,7 +21,6 @@ pub fn git(dir: &Path, home: &Path, args: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
-/// `git http-backend` behind a tiny CGI adapter: a real smart-HTTP server.
 pub fn git_backend(root: PathBuf, home: PathBuf) -> (String, Arc<Mutex<Vec<Option<String>>>>) {
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let base = format!("http://{}", server.server_addr().to_ip().unwrap());
@@ -83,9 +80,6 @@ pub fn git_backend(root: PathBuf, home: PathBuf) -> (String, Arc<Mutex<Vec<Optio
     (base, auths)
 }
 
-
-/// A bare `acme/app.git` under a fresh server root with one commit on
-/// `main`. Returns the server root, a scratch `HOME` and the bare repo.
 pub fn seed_repo(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let home = dir.join("home");
     let root = dir.join("server");

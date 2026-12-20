@@ -1,20 +1,3 @@
-//! The volatile half of Bridge's application context, and when a provider
-//! thread is owed it.
-//!
-//! Bridge must tell a harness some things that change for reasons unrelated to
-//! the conversation: the API key calling contract (whose port and saved keys
-//! can change between Bridge launches), the actual harness capability
-//! roots selected for this launch, and the memory packet (re-ranked on every
-//! memory edit). Volatile context used to be a variable section of the compiled prompt, which is
-//! Claude's `systemPrompt.append`, Codex's `developerInstructions` and
-//! OpenCode's `system` — i.e. inside the block that precedes every message in
-//! a prefix cache. A few changed bytes there re-write the whole conversation.
-//!
-//! So they are delivered here instead: one Bridge-authored frame in the
-//! conversation *tail*, beside the user's message and never folded into it.
-//! The compiled prompt keeps only what is genuinely fixed for the launch, and
-//! stays byte-identical across restarts.
-
 use crate::prompt_compiler::canonical_text;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -22,7 +5,6 @@ use std::collections::HashMap;
 
 pub const SESSION_CONTEXT_SCHEMA_VERSION: u32 = 1;
 
-/// One rendered frame plus the digest the delivery ledger compares on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionContext {
     text: String,
@@ -50,16 +32,10 @@ struct Envelope<'a> {
     sections: &'a [NamedText<'a>],
 }
 
-/// Render the frame for a launch. Section order is fixed by construction, an
-/// absent or blank section is omitted rather than emitted empty, and nothing
-/// to say is `None` rather than an empty frame.
 pub fn build(capabilities: &str, memory_packet: Option<&str>) -> Option<SessionContext> {
     build_with_handoff(capabilities, memory_packet, None)
 }
 
-/// [`build`] plus what a resumed thread missed while the chat ran on another
-/// model (`provider_threads`). It rides here, in the tail, for the same reason
-/// the packet does: the resumed thread's system prompt must stay as it was.
 pub fn build_with_handoff(
     capabilities: &str,
     memory_packet: Option<&str>,
@@ -90,8 +66,6 @@ pub fn build_with_handoff(
     if sections.is_empty() {
         return None;
     }
-    // `serde_json` cannot fail on a struct of borrowed strings, but a panic in
-    // the turn path would be a worse answer than skipping the frame.
     let body = serde_json::to_string(&Envelope {
         sections: &sections,
     })
@@ -120,26 +94,16 @@ struct Delivered {
 
 #[derive(Debug, Default)]
 struct Entry {
-    /// Armed by a launch, owed to the next turn Bridge sends on this session.
     pending: Option<Pending>,
-    /// What this session's provider thread has actually been handed.
     delivered: Option<Delivered>,
 }
 
-/// Which sessions are owed a frame and which already hold one.
-///
-/// In-memory on purpose: its lifetime is the Bridge process, which is exactly
-/// the lifetime of the proxy token it exists to protect. A new process cannot
-/// inherit a claim that a dead token was already delivered.
 #[derive(Debug, Default)]
 pub struct SessionContextLedger {
     entries: HashMap<String, Entry>,
 }
 
 impl SessionContextLedger {
-    /// Record that a launch compiled `context` for `provider_session_id`, and
-    /// owe it to the next turn — unless that exact frame is already in that
-    /// exact thread's history, which is the same-process native resume case.
     pub fn arm(
         &mut self,
         session_id: &str,
@@ -148,8 +112,6 @@ impl SessionContextLedger {
     ) {
         let entry = self.entries.entry(session_id.to_owned()).or_default();
         let Some(context) = context else {
-            // Nothing volatile to say. Leave the thread with whatever it holds
-            // rather than claiming a frame was owed and then never sent.
             entry.pending = None;
             return;
         };
@@ -163,7 +125,6 @@ impl SessionContextLedger {
         });
     }
 
-    /// The frame the next turn on this session must carry, if any.
     pub fn pending(&self, session_id: &str) -> Option<SessionContext> {
         self.entries
             .get(session_id)?
@@ -172,16 +133,6 @@ impl SessionContextLedger {
             .map(|pending| pending.context.clone())
     }
 
-    /// Called once the turn carrying the frame actually reached the provider.
-    ///
-    /// Acknowledges one specific frame, by digest. A caller reads the pending
-    /// frame, releases the lock, and only then sends — so between those two
-    /// points a relaunch can arm a *newer* frame for a *different* thread.
-    /// Acknowledging whatever happens to be pending would consume that newer
-    /// frame on the strength of having sent the older one, and the new thread
-    /// would silently never receive its proxy token or memory packet. A digest
-    /// that no longer matches means the frame this caller sent is stale, so
-    /// the acknowledgement is dropped and the newer one stays owed.
     pub fn record_delivered(&mut self, session_id: &str, digest: &str) {
         let Some(entry) = self.entries.get_mut(session_id) else {
             return;
@@ -197,8 +148,6 @@ impl SessionContextLedger {
         }
     }
 
-    /// The conversation is gone (`/clear`), so nothing Bridge believes it
-    /// delivered survives either.
     pub fn forget(&mut self, session_id: &str) {
         self.entries.remove(session_id);
     }
@@ -238,8 +187,6 @@ mod tests {
         assert_eq!(first, second);
         assert!(first.text().starts_with("<bridge-session-context schema=\"1\">"));
         assert!(first.text().ends_with("</bridge-session-context>"));
-        // Capabilities first, then memory: order is fixed by construction, not
-        // by whatever the caller happened to pass.
         let capabilities_at = first.text().find("session_capabilities").unwrap();
         let memory_at = first.text().find("memory_packet").unwrap();
         assert!(capabilities_at < memory_at);
@@ -250,10 +197,7 @@ mod tests {
     #[test]
     fn the_digest_moves_with_either_volatile_half() {
         let base = build(CAPABILITIES, Some("Prefers tabs")).unwrap();
-        // A restarted Bridge process regenerates the proxy token. This is the
-        // byte change that used to re-write the provider's whole prefix.
         let rotated = build(OTHER_CAPABILITIES, Some("Prefers tabs")).unwrap();
-        // An edited memory record re-ranks the packet.
         let edited = build(CAPABILITIES, Some("Prefers spaces")).unwrap();
         assert_ne!(base.digest(), rotated.digest());
         assert_ne!(base.digest(), edited.digest());
@@ -290,12 +234,9 @@ mod tests {
         ledger.arm("chat", "thread-a", Some(context.clone()));
         ledger.record_delivered("chat", context.digest());
 
-        // The slice-2 model switch: same process, same provider thread, so the
-        // frame is still in the provider's history and still valid.
         ledger.arm("chat", "thread-a", Some(context.clone()));
         assert!(ledger.pending("chat").is_none());
 
-        // A fresh thread cannot hold it, however unchanged the bytes are.
         ledger.arm("chat", "thread-b", Some(context.clone()));
         assert_eq!(ledger.pending("chat").as_ref(), Some(&context));
     }
@@ -327,7 +268,6 @@ mod tests {
         ledger.arm("chat", "thread-a", Some(context.clone()));
         ledger.record_delivered("chat", context.digest());
         ledger.forget("chat");
-        // Forgotten means forgotten: the next launch owes the frame again.
         ledger.arm("chat", "thread-a", Some(context.clone()));
         assert_eq!(ledger.pending("chat").as_ref(), Some(&context));
     }
@@ -339,21 +279,15 @@ mod tests {
         assert!(ledger.pending("unknown").is_none());
     }
 
-    /// A caller reads the pending frame, releases the lock, then sends. A
-    /// relaunch in that window arms a newer frame for a newer thread, and the
-    /// late acknowledgement must not consume it — otherwise the new thread
-    /// never receives its proxy token or memory packet.
     #[test]
     fn a_late_acknowledgement_cannot_consume_a_newer_frame() {
         let mut ledger = SessionContextLedger::default();
         let old = build(CAPABILITIES, Some("Prefers tabs")).unwrap();
         ledger.arm("chat", "thread-a", Some(old.clone()));
-        // The sender snapshots `old` here and releases the lock.
 
         let new = build(OTHER_CAPABILITIES, Some("Prefers spaces")).unwrap();
         ledger.arm("chat", "thread-b", Some(new.clone()));
 
-        // The in-flight send finally lands and acknowledges what it sent.
         ledger.record_delivered("chat", old.digest());
         assert_eq!(
             ledger.pending("chat").as_ref(),
@@ -361,7 +295,6 @@ mod tests {
             "the newer frame is still owed"
         );
 
-        // The newer send acknowledges its own frame and clears it.
         ledger.record_delivered("chat", new.digest());
         assert!(ledger.pending("chat").is_none());
     }

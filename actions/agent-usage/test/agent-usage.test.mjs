@@ -86,7 +86,6 @@ test("the endpoint resolves to the logs path once", () => {
   assert.equal(logsUrl("not a url"), null);
 });
 
-/** `status` may be a list: one answer a try, the last one repeated. */
 function harness({ status = 200, retryAfter = null, body = "server said: key bik1.secret", fail = false, file = JSON.stringify(EXECUTION), env = ENV } = {}) {
   const logged = [];
   const sent = [];
@@ -141,7 +140,6 @@ test("a failure warns with the status only and never prints the key, file or ans
   }
 });
 
-/** A `codex exec --json` run as codex-cli 0.172.0 writes it: two turns, the second partly cached. */
 const CODEX_RUN = [
   { type: "thread.started", thread_id: "0199a213-81c0-7800-8aa1-bbab2a035a53" },
   { type: "turn.started" },
@@ -156,7 +154,6 @@ const CODEX_RUN = [
 test("reads a codex exec --json run: every turn's tokens, the cached part apart, no model or cost", async () => {
   const summary = summaryOf(messagesOf(CODEX_RUN), "codex");
   assert.deepEqual(summary, { input_tokens: 1315, output_tokens: 172, cache_read_tokens: 24448, cache_creation_tokens: undefined, num_turns: 2 });
-  // A Claude run read as Codex, and a Codex run read as Claude, are both nothing.
   assert.equal(summaryOf(EXECUTION, "codex"), null);
   assert.equal(summaryOf(messagesOf(CODEX_RUN)), null);
 

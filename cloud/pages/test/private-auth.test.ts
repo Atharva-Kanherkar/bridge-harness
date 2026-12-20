@@ -15,7 +15,6 @@ async function sessionFor(personId: string, sid = `session_${personId.slice(-6)}
   return `${SESSION_COOKIE}=${await sign(env, session)}`;
 }
 
-/** The `bridge_at` values a response sets, by path. */
 function tickets(response: Response): Map<string, string> {
   const out = new Map<string, string>();
   for (const cookie of response.headers.getSetCookie()) {
@@ -29,10 +28,6 @@ function bootOf(html: string): Record<string, unknown> {
   return JSON.parse(html.match(/id="bridge-boot">(.*?)<\/script>/)?.[1] ?? "null") as Record<string, unknown>;
 }
 
-/**
- * The edge cache the markers live in, as the `SELF` binding reaches it: a
- * map keyed by URL whose entries a purge by tag removes.
- */
 class MarkerCache {
   readonly entries = new Map<string, { body: string; tag: string }>();
   async fetch(input: string): Promise<Response> {
@@ -48,7 +43,6 @@ class MarkerCache {
   }
 }
 
-/** Count D1 statements the Worker prepares, through `withSession` too. */
 function countD1(): { reads: () => number; stop: () => void } {
   const real = env.DB;
   let count = 0;
@@ -148,7 +142,6 @@ describe("sign-in", () => {
     expect(sessionCookie).toMatch(/Path=\/; Max-Age=604800; HttpOnly; Secure; SameSite=Lax$/);
     const session = await verify<WebSession>(env, sessionCookie.split(";")[0]?.split("=")[1], "web_sess", nowS());
     expect(session).toMatchObject({ personId: userId, sid: "session_web1", email: "cy@example.org", emailVerified: true });
-    // A web-only reader gets a person row and a personal space.
     const person = await env.DB.prepare("SELECT email FROM persons WHERE id = ?1").bind(userId).first<{ email: string }>();
     expect(person?.email).toBe("Cy@Example.org");
   });
@@ -178,7 +171,6 @@ describe("signed cookies", () => {
     const forged = btoa(JSON.stringify({ ...value, personId: "user_2" })).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
     expect(await verify({ VIEWER_TICKET_KEY: keyA }, `${kid}.${forged}.${mac}`, "web_sess", nowS())).toBeNull();
     expect(await verify({ VIEWER_TICKET_KEY: keyA }, `${kid}.${payload}.${mac}x`, "web_sess", nowS())).toBeNull();
-    // The key id is not the key.
     expect(signed).not.toContain(keyA);
   });
 });
@@ -214,7 +206,6 @@ describe("private pages", () => {
     const first = await get(`/a/${seeded.artifactId}`, { headers: { cookie: session } });
     const ticket = tickets(first).get(`/a/${seeded.artifactId}`);
     const cookie = `${session}; bridge_at=${ticket}`;
-    // Warm the markers, then count.
     expect((await get(`/a/${seeded.artifactId}`, { headers: { cookie } })).status).toBe(200);
     const counter = countD1();
     try {
@@ -224,7 +215,6 @@ describe("private pages", () => {
       const bundle = await get(`/a/${seeded.artifactId}/bundle/${seeded.version}.json`, { headers: { cookie } });
       expect(await bundle.text()).toBe(seeded.bundle);
       expect(counter.reads()).toBe(0);
-      // The counter does see the Worker's reads: without the ticket, D1 is asked.
       await get(`/a/${seeded.artifactId}`, { headers: { cookie: session } });
       expect(counter.reads()).toBeGreaterThan(0);
     } finally {
@@ -237,17 +227,13 @@ describe("private pages", () => {
     const viewer = await seedPerson();
     await grant(seeded.artifactId, viewer, "viewer", seeded.personId);
     const session = await sessionFor(viewer);
-    // Warm the artifact marker on V1 with a ticket visit.
     const first = await get(`/a/${seeded.artifactId}`, { headers: { cookie: session } });
     const warm = `${session}; bridge_at=${tickets(first).get(`/a/${seeded.artifactId}`)}`;
     expect((await get(`/a/${seeded.artifactId}`, { headers: { cookie: warm } })).status).toBe(200);
-    // Publish V2: no epoch moves, nothing is purged.
     const v2 = await seedVersion(seeded, { current: true, markdown: "# V2" });
-    // A fresh visit reads D1, so the page names V2 and mints a new ticket.
     const fresh = await get(`/a/${seeded.artifactId}`, { headers: { cookie: session } });
     expect(bootOf(await fresh.text())).toMatchObject({ version: v2, currentVersion: v2 });
     const cookie = `${session}; bridge_at=${tickets(fresh).get(`/a/${seeded.artifactId}`)}`;
-    // The cached marker still says V1; the bundle request must not stop there.
     const bundle = await get(`/a/${seeded.artifactId}/bundle/${v2}.json`, { headers: { cookie } });
     expect(bundle.status).toBe(200);
     expect(await bundle.text()).toContain("# V2");
@@ -286,7 +272,6 @@ describe("private pages", () => {
           await env.DB.prepare("UPDATE organizations SET policy = json_set(policy, '$.artifacts', 'off'), policy_epoch = policy_epoch + 1 WHERE id = ?1").bind(seeded.orgId).run();
           return `org:${seeded.orgId}`;
         },
-        // A grant stops counting when artifacts are off (A3), so the grantee hears only "no access".
         mode: "no_access",
       },
       {
@@ -316,7 +301,6 @@ describe("private pages", () => {
       const cookie = `${session}; bridge_at=${ticket}`;
       expect((await get(`/a/${seeded.artifactId}`, { headers: { cookie } })).status, name).toBe(200);
       const tag = await revoke(seeded, reader);
-      // Until the purge, the cached markers still agree with the ticket: the 30 s bound.
       expect((await get(`/a/${seeded.artifactId}`, { headers: { cookie } })).status, `${name}: before purge`).toBe(200);
       cache.purge(tag);
       const refused = await get(`/a/${seeded.artifactId}`, { headers: { cookie } });
@@ -388,7 +372,6 @@ describe("private pages", () => {
     const as = { headers: { cookie: await sessionFor(seeded.personId) } };
     const response = await get(`/a/${seeded.artifactId}/assets/${sha}`, as);
     expect(response.status).toBe(200);
-    // Like the bundle: nothing a revocation or a sign-out cannot reach.
     expect(response.headers.get("cache-control")).toBe("private, no-store, no-transform");
     const bundle = await get(`/a/${seeded.artifactId}/bundle/${seeded.version}.json`, as);
     expect(bundle.headers.get("cache-control")).toBe(response.headers.get("cache-control"));
@@ -410,7 +393,6 @@ describe("private pages", () => {
     const asEditor = { headers: { cookie: await sessionFor(editor) } };
     expect((await get(`/a/${seeded.artifactId}/assets/${current}`, asViewer)).status).toBe(200);
     expect((await get(`/a/${seeded.artifactId}/assets/${draftOnly}`, asViewer)).status).toBe(404);
-    // History readers may open every recorded version, so its images too.
     expect((await get(`/a/${seeded.artifactId}/assets/${draftOnly}`, asEditor)).status).toBe(200);
     await env.DB.prepare("UPDATE artifacts SET allow_viewer_history = 1 WHERE id = ?1").bind(seeded.artifactId).run();
     cache.purge(`a:${seeded.artifactId}`);
@@ -427,7 +409,6 @@ describe("private pages", () => {
     expect(memberPage).not.toContain("Org plan");
     const outsiderPage = await (await get(`/a/${seeded.artifactId}`, { headers: { cookie: await sessionFor(outsider) } })).text();
     expect(bootOf(outsiderPage)).toEqual({ mode: "no_access", canRequest: false, artifactId: null });
-    // The same answer as for an artifact that does not exist.
     const missing = await (await get("/a/art_000000000000000000000000", { headers: { cookie: await sessionFor(outsider) } })).text();
     expect(bootOf(missing)).toEqual(bootOf(outsiderPage));
   });
@@ -440,7 +421,6 @@ describe("private pages", () => {
   });
 });
 
-/** WorkOS answering one user lookup, as invites and access requests ask. */
 function workosUser(personId: string, email: string): void {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = input instanceof Request ? input.url : String(input);
@@ -466,24 +446,20 @@ describe("invites and the viewer API", () => {
     expect(signedOut.headers.get("location")).toBe(`/auth/start?next=${encodeURIComponent(`/i/${token}`)}`);
     workosUser(reader, "Cy@example.org");
     const cookie = await sessionFor(reader);
-    // A probe or a link preview with the reader's cookies uses nothing up.
     const head = await get(`/i/${token}`, { method: "HEAD", headers: { cookie } });
     expect(head.status).toBe(405);
     expect(head.headers.get("allow")).toBe("GET, POST");
     const asked = await get(`/i/${token}`, { headers: { cookie } });
     expect(asked.status).toBe(200);
     expect(bootOf(await asked.text())).toEqual({ mode: "invite" });
-    // Its one form may post back here; every other page keeps forms off.
     expect(asked.headers.get("content-security-policy")).toContain("form-action 'self'");
     expect((await get(`/a/${seeded.artifactId}`, { headers: { cookie: await sessionFor(seeded.personId) } })).headers.get("content-security-policy")).toContain("form-action 'none'");
     expect(await invite()).toEqual({ accepted_at: null });
     expect(await grantRow()).toBeNull();
-    // Another site cannot accept for the reader.
     const crossSite = await get(`/i/${token}`, { method: "POST", headers: { cookie, origin: "https://evil.example", "sec-fetch-site": "cross-site" } });
     expect(crossSite.status).toBe(403);
     expect(await invite()).toEqual({ accepted_at: null });
     expect(await grantRow()).toBeNull();
-    // The wrong account is refused; the reader's own POST accepts.
     const wrongPerson = await seedPerson();
     vi.restoreAllMocks();
     workosUser(wrongPerson, "someone@example.org");

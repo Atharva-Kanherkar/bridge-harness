@@ -6,8 +6,6 @@ import type { SessionChangesResult, SourceControlEntry, Workspace, WorkspaceSour
 import { CHANGES_POLL_MS, ChangesPanel, STATS_REFRESH_DEBOUNCE_MS, sameSourceControl, sinceLabel } from "./ChangesPanel";
 import { bridgeApi } from "../api";
 
-// Contract: testing/feat-files-panel.md §12 to §18.
-
 const workspace = (overrides: Partial<Workspace> = {}): Workspace => ({
   id: "demo-1",
   projectId: "demo-project",
@@ -120,7 +118,6 @@ describe("ChangesPanel", () => {
     expect(rowsIn("Changes")).toEqual(["notes/todo.md, untracked", "src/app.tsx, modified", "src/policy.rs, modified"]);
     expect(rowsIn("Committed on branch")).toEqual(["README.md, modified", "src/new.ts, added"]);
     expect(container.querySelector("section[aria-label='Committed on branch']")?.textContent).toContain("vs origin/main");
-    // Distinct paths across every section: policy.rs counts once.
     expect(container.querySelector("[data-testid='changes-count']")?.textContent).toBe("5");
   });
 

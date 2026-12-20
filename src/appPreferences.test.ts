@@ -11,7 +11,6 @@ class MemoryStorage {
   setItem(key: string, value: string) { this.items.set(key, value); }
 }
 
-/** A core that keeps one record and tells subscribers when it moves. */
 function fakeCore(initial: AppPreferenceValues = {}) {
   let record: AppPreferences = { revision: 0, values: { ...initial } };
   const listeners = new Set<() => void>();
@@ -26,7 +25,6 @@ function fakeCore(initial: AppPreferenceValues = {}) {
     }),
     onAppPreferencesChanged: async handler => { listeners.add(handler); return () => listeners.delete(handler); },
   };
-  /** A change made somewhere else: a chat, another window. */
   const setElsewhere = (values: AppPreferenceValues) => {
     record = { revision: record.revision + 1, values: { ...record.values, ...values } };
     listeners.forEach(listener => listener());
@@ -80,7 +78,6 @@ describe("app preferences", () => {
     await settle();
     expect(storage.getItem("bridge.theme")).toBe("light");
     expect(core.saves).toEqual([{ skin: "vibrancy" }]);
-    // Defaults this window never chose are not promoted into choices.
     expect(core.values()).toEqual({ theme: "light", skin: "vibrancy" });
     stop();
   });
@@ -108,7 +105,6 @@ describe("app preferences", () => {
     const core = fakeCore({ theme: "light" });
     const stop = startAppPreferenceSync(core.api, storage, target as unknown as Window);
     await settle();
-    // What Settings does: write the cache, then fire the event.
     storage.setItem("bridge.theme", "dark");
     target.dispatchEvent(new Event(THEME_EVENT));
     await settle();
@@ -137,7 +133,6 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
-/** A core whose reads, saves and hints the test drives by hand. */
 function scriptedCore(initial: AppPreferences) {
   let record = initial;
   let notify: () => void = () => undefined;
@@ -166,7 +161,6 @@ function scriptedCore(initial: AppPreferences) {
   return { api, state };
 }
 
-/** What Settings does in one window: write the shared cache, then tell that window. */
 function chooseTheme(storage: MemoryStorage, target: EventTarget, theme: string) {
   storage.setItem("bridge.theme", theme);
   target.dispatchEvent(new Event(THEME_EVENT));
@@ -206,7 +200,6 @@ describe("app preferences across windows and a flaky backend", () => {
     await settle();
     notify();
     notify();
-    // Replies on separate lanes: the newer read answers first.
     reads[2].resolve({ revision: 3, values: { theme: "dark" } });
     await settle();
     reads[1].resolve({ revision: 2, values: { theme: "light" } });
@@ -230,7 +223,6 @@ describe("app preferences across windows and a flaky backend", () => {
     await settle();
     chooseTheme(storage, target, "dark");
     await settle();
-    // Our save lands as revision 2, then another window stores system as 3.
     record = { revision: 3, values: { theme: "system" } };
     notify();
     await settle();
@@ -250,9 +242,6 @@ describe("app preferences across windows and a flaky backend", () => {
     chooseTheme(storage, target, "dark");
     await settle();
     expect(storage.getItem("bridge.theme")).toBe("dark");
-    // The connection comes back and the host sends its reconciliation hint.
-    // The core's older light must never be painted over the person's choice,
-    // not even for the moment before the retried save lands.
     const written: string[] = [];
     const setItem = storage.setItem.bind(storage);
     storage.setItem = (key: string, value: string) => { if (key === "bridge.theme") written.push(value); setItem(key, value); };
@@ -269,7 +258,6 @@ describe("app preferences across windows and a flaky backend", () => {
   it("seeds local-only keys after a first read that failed, when the next hint arrives", async () => {
     const storage = new MemoryStorage();
     storage.setItem("bridge.skin", "vibrancy");
-    // Nothing in the core to apply, so no repaint event can seed by accident.
     const core = scriptedCore({ revision: 0, values: {} });
     core.state.failReads = true;
     const stop = startAppPreferenceSync(core.api, storage, new EventTarget() as unknown as Window);

@@ -272,7 +272,6 @@ export function DevCaptureInbox({
     loadedVideosRef.current = {};
   }, []);
 
-  // Lazily load full-resolution annotated / cropped PNG (or storyboard) for the selected capture.
   useEffect(() => {
     if (!open || !selected) return;
     const isVideo = isVideoCapture(selected);
@@ -291,7 +290,6 @@ export function DevCaptureInbox({
     };
   }, [imageView, loadedImages, open, selected]);
 
-  // Lazily load saved recording bytes into a revocable Blob URL for inline playback.
   useEffect(() => {
     if (!open || !selected || !isVideoCapture(selected)) return;
     if (loadedVideos[selected.id] || videoLoadFailed[selected.id]) return;
@@ -412,7 +410,6 @@ export function DevCaptureInbox({
             </div>
           </div>
 
-          {/* Single worktree bar: every bug discussion & GitHub filing follows this directory */}
           <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-border pt-2.5">
             <div className="flex shrink-0 items-center gap-1.5 text-caption font-medium text-foreground">
               <GitBranch size={13} className="text-muted-foreground" aria-hidden="true" />
@@ -438,7 +435,6 @@ export function DevCaptureInbox({
         </DialogHeader>
 
         <div className="grid h-[min(68vh,600px)] min-h-[380px] grid-cols-1 border-t border-border sm:grid-cols-[270px_1fr]">
-          {/* Left capture list */}
           <div className="flex min-h-0 flex-col border-b border-border sm:border-r sm:border-b-0">
             <div className="min-h-0 flex-1 overflow-y-auto p-2">
               {visibleRecords.length === 0 ? (
@@ -522,7 +518,6 @@ export function DevCaptureInbox({
             </div>
           </div>
 
-          {/* Right detail pane */}
           <div className="flex min-h-0 flex-col overflow-y-auto p-4">
             {!selected ? (
               <div className="flex h-full items-center justify-center text-meta text-muted-foreground">
@@ -530,7 +525,6 @@ export function DevCaptureInbox({
               </div>
             ) : (
               <div className="flex flex-col gap-3">
-                {/* Action bar */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
                     {primaryLinkedChat ? (
@@ -656,7 +650,6 @@ export function DevCaptureInbox({
                   </div>
                 )}
 
-                {/* Per-bug linked & attachable chats */}
                 <div className="flex flex-col gap-2 rounded-panel border border-border bg-card p-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-caption font-medium text-foreground">
@@ -773,7 +766,6 @@ export function DevCaptureInbox({
                   )}
                 </div>
 
-                {/* Screenshot or screen recording preview */}
                 {(selectedIsVideo || previewSrc) && (
                   <div className="flex flex-col gap-1.5">
                     <div className="flex items-center justify-between gap-2">
@@ -844,7 +836,6 @@ export function DevCaptureInbox({
                   </div>
                 )}
 
-                {/* Editable note */}
                 <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between">
                     <span className="text-caption font-medium text-foreground">Note</span>
@@ -869,7 +860,6 @@ export function DevCaptureInbox({
                   />
                 </div>
 
-                {/* Inline GitHub sub-issue drawer (used only after discussion confirms root cause) */}
                 {githubFormOpen && (
                   <div className="flex flex-col gap-2.5 rounded-panel border border-border bg-card p-3">
                     <div className="flex items-center justify-between">
@@ -940,7 +930,6 @@ export function DevCaptureInbox({
                   </div>
                 )}
 
-                {/* Auto-captured technical metadata */}
                 <div className="flex flex-col gap-1 rounded-panel border border-border bg-card px-3 py-2 text-caption">
                   <span className="font-medium text-foreground">Captured context</span>
                   {selected.element ? (

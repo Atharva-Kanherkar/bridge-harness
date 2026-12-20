@@ -52,7 +52,6 @@ describe("logs", () => {
       change({ id: "y", payload: { blob: PAYLOAD_MARKER.repeat(10_000) } }),
     ]);
     await pull(who);
-    // Failures log too: a bad body, a forged token, an unknown path, a wrong method.
     await call(`/v1/owners/${who.ownerId}/records:push`, {
       method: "POST",
       token,

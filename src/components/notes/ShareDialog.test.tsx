@@ -67,7 +67,6 @@ it("invites an address, offers its link again, and revokes it", async () => {
   expect(text()).toContain("Invited · can view");
   expect(control("Copy invite link for client@example.com")).toBeTruthy();
   expect(onChanged).toHaveBeenLastCalledWith(expect.objectContaining({ visibility: "shared" }));
-  // The link outlives later changes while the dialog stays open.
   await click("Always share the latest version");
   expect(control("Copy invite link for client@example.com")).toBeTruthy();
   await click("Revoke invite for client@example.com");
@@ -112,13 +111,11 @@ it("offers one link, and it follows the public switch", async () => {
   const artifact = published();
   await open(artifact);
   const links = () => [...text().matchAll(/https:\/\/pages\.bridge\.test\/[ap]\//g)].length;
-  // Off: the signed-in link, saying who it works for.
   expect(links()).toBe(1);
   expect(text()).toContain("Only people with access can open this link. They sign in first.");
   await click("Copy link");
   expect(writeText).toHaveBeenLastCalledWith(artifact.links.webUrl);
   expect(document.body.querySelector('[role="status"]')?.textContent).toBe("Link copied.");
-  // On: the same row and button now give the public link, and only it.
   await click("Anyone with the link can view");
   expect(links()).toBe(1);
   expect(text()).not.toContain(artifact.links.webUrl);
@@ -167,7 +164,6 @@ it("approves one access request and denies another", async () => {
   const decide = vi.spyOn(bridgeApi, "decideArtifactAccessRequest");
   expect(text()).toContain("asks to comment");
   await click("Approve Ada");
-  // Approve grants the role the owner picks, view by default, not the asked one.
   expect(decide).toHaveBeenLastCalledWith({ artifactId: artifact.id, requestId: "areq_a", decision: "approve", role: "viewer" });
   expect(control("Remove Ada")).toBeTruthy();
   expect(control("Role for Ada")?.textContent).toContain("Can view");
@@ -209,7 +205,6 @@ it("when the organization turns sharing off, says so and keeps only narrowing", 
   expect(document.body.querySelector('[role="note"]')?.textContent).toContain("turned off sharing pages");
   expect(document.body.querySelector<HTMLInputElement>('input[aria-label="Email address"]')?.disabled).toBe(true);
   expect(control("Viewers can see earlier versions")?.hasAttribute("disabled")).toBe(true);
-  // The link that is already on can still be turned off.
   expect(control("Anyone with the link can view")?.hasAttribute("disabled")).toBe(false);
   await click("Anyone with the link can view");
   expect(switchOn("Anyone with the link can view")).toBe(false);
@@ -223,7 +218,6 @@ it("stops sharing in one click: grants, invites and the public link", async () =
   const revoke = vi.spyOn(bridgeApi, "revokeArtifactInvite");
   const invite = (await bridgeApi.pageArtifact(artifact.pageId))?.pendingInvites[0]?.id;
   await click("Stop sharing");
-  // One all-or-nothing change, so a refusal halfway can never leave a half-shared page.
   expect(share).toHaveBeenCalledTimes(1);
   expect(share).toHaveBeenLastCalledWith(expect.objectContaining({ revokeInvites: [invite], publicLink: "off" }));
   expect(revoke).not.toHaveBeenCalled();

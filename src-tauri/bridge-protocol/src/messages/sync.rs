@@ -1,61 +1,36 @@
-//! Bridge Cloud sync: whether this host syncs, and the person's switch per
-//! collection. Nothing here carries a token or a record's payload.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncStatus {
-    /// A cloud address exists, this host can sign in, and someone is signed
-    /// in. False leaves Bridge working exactly as it does without sync.
     pub available: bool,
-    /// Why it is not available, in words a person can act on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// A pass is running now.
     pub syncing: bool,
-    /// What went wrong with the last pass, in plain words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
-    /// Every collection this build can sync, on or off.
     pub collections: Vec<SyncCollectionStatus>,
-    /// The company that manages the signed-in person's cloud copy, once
-    /// Bridge Cloud says one does. Absent for everyone else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed: Option<SyncManagedNotice>,
-    /// What the company that manages the signed-in person records of their
-    /// agent work, as Bridge Cloud last said. Absent for everyone else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telemetry: Option<SyncTelemetry>,
 }
 
-/// The capture level the managing organization set, after the ceilings of
-/// the person's teams. Read only: the organization's admins set it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncTelemetry {
     pub organization_name: String,
-    /// 0 Off, 1 Usage, 2 Activity, 3 Prompts, 4 Transcripts. Each level
-    /// records everything below it.
     pub level: u8,
-    /// `owner/name` patterns Activity and above are recorded in. Absent is
-    /// every repository; empty is none. Usage is never limited by it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repositories: Option<Vec<String>>,
-    /// The level rose since the person last read about it, so the Account
-    /// page says what is now recorded. Lowering it never sets this.
     pub notice_pending: bool,
 }
 
-/// A company manages this account: people who sign in with a company
-/// identity, or whom its directory provisioned. Until `acknowledged`, sync
-/// holds and the Account page explains what that means.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncManagedNotice {
     pub organization_name: String,
-    /// The person read the notice; sync runs again.
     pub acknowledged: bool,
 }
 
@@ -66,21 +41,13 @@ pub struct SyncCollectionStatus {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_synced_at: Option<String>,
-    /// Local changes still to send.
     pub pending: u32,
-    /// A problem with this collection: a change that was refused, or one that
-    /// could not be applied. In plain words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
-    /// Set when the organization that manages the signed-in person keeps
-    /// this collection off: why, in plain words. The collection is off and
-    /// cannot be turned on while this is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_reason: Option<String>,
 }
 
-/// Turn one collection on or off for the signed-in person. Off stops pushing
-/// and pulling it and clears nothing.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetSyncCollectionParams {
@@ -88,9 +55,6 @@ pub struct SetSyncCollectionParams {
     pub enabled: bool,
 }
 
-/// The signed-in person's devices that can still sync. The current device
-/// comes first, the rest by most recent `lastSeenAt`; a revoked one is left
-/// out.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncDevices {
@@ -105,20 +69,15 @@ pub struct SyncDevice {
     pub platform: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen_at: Option<String>,
-    /// This install's device for the signed-in person.
     pub current: bool,
 }
 
-/// Remove one of the person's other devices from sync. The current device is
-/// refused.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RevokeSyncDeviceParams {
     pub device_id: String,
 }
 
-/// The organizations and teams the signed-in person belongs to. Personal
-/// owners are left out; no tokens or provider ids cross this boundary.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudOwners {
@@ -129,27 +88,21 @@ pub struct CloudOwners {
 #[serde(rename_all = "camelCase")]
 pub struct CloudOwner {
     pub id: String,
-    /// `"org"` or `"team"`.
     pub kind: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub org_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_owner_id: Option<String>,
-    /// `"org_owner"`, `"org_admin"`, `"team_admin"`, or `"member"`.
     pub role: String,
 }
 
-/// Leave an organization or team owner. Leaving an organization drops its
-/// teams too; personal owners and sole `org_owner` memberships are refused.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LeaveCloudOwnerParams {
     pub owner_id: String,
 }
 
-/// Share one of the person's personal taste rules with a team they belong to.
-/// Leaves the personal rule untouched and creates a team-owned copy.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ShareTasteRuleParams {
@@ -160,25 +113,18 @@ pub struct ShareTasteRuleParams {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ShareTasteRuleResult {
-    /// The new record id created under the team owner.
     pub record_id: String,
     pub team_owner_id: String,
     pub team_name: String,
 }
 
-/// A team playbook (#1440) as the person sees it: one they proposed, or a
-/// live one that reaches them. Read from Bridge Cloud; fields it adds later
-/// are ignored.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Playbook {
     pub playbook_id: String,
-    /// `rule`, `mcp_setup` or `model_default`.
     pub kind: String,
-    /// `candidate`, `active`, `flagged`, `dismissed`, `withdrawn` or `retired`.
     pub status: String,
     pub target_owner_id: String,
-    /// `org` or `team`.
     pub target_kind: String,
     pub title: String,
     pub text: String,
@@ -188,7 +134,6 @@ pub struct Playbook {
     pub required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// What the admin said when deciding it, which its author sees.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
     pub created_at: String,
@@ -198,8 +143,6 @@ pub struct Playbook {
     pub published_at: Option<String>,
 }
 
-/// Propose a rule to a team or the organization for an admin to decide.
-/// Sent to Bridge Cloud as the signed-in person, marked as from Bridge.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProposePlaybookParams {
@@ -207,7 +150,6 @@ pub struct ProposePlaybookParams {
     pub target_owner_id: String,
     pub title: String,
     pub text: String,
-    /// `code_prefer` (the default), `review_prefer` or `review_avoid`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -222,26 +164,20 @@ pub struct ListMyPlaybooksParams {
     pub org_id: String,
 }
 
-/// The person's proposals in one organization and the live playbooks that
-/// reach them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MyPlaybooks {
     pub proposals: Vec<Playbook>,
     pub active: Vec<Playbook>,
-    /// How many proposals may wait at once.
     pub max_open_proposals: u32,
 }
 
-/// A proposal a chat wrote down (`playbook_propose`). It stays on this Mac
-/// until the person sends or discards it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybookDraft {
     pub draft_id: String,
     pub org_id: String,
     pub org_name: String,
-    /// The team the chat named, when it named one the person belongs to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_owner_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -251,7 +187,6 @@ pub struct PlaybookDraft {
     pub rule_kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// The chat it came from.
     pub session_id: String,
     pub created_at: String,
 }
@@ -269,8 +204,6 @@ pub enum PlaybookDraftAction {
     Discard,
 }
 
-/// Send a chat's draft to Bridge Cloud as a proposal, or discard it.
-/// `targetOwnerId` picks the team when the draft has none, or another one.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResolvePlaybookDraftParams {
@@ -280,7 +213,6 @@ pub struct ResolvePlaybookDraftParams {
     pub target_owner_id: Option<String>,
 }
 
-/// The drafts left, and the proposal when one was sent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvePlaybookDraftResult {
@@ -415,7 +347,6 @@ mod tests {
         assert!(serde_json::from_value::<ResolvePlaybookDraftParams>(json!({ "draftId": "pd_1", "action": "publish" })).is_err());
         assert!(serde_json::from_value::<ResolvePlaybookDraftParams>(json!({ "draftId": "pd_1", "action": "discard", "via": "chat" })).is_err());
 
-        // A playbook from the cloud keeps what it knows and ignores the rest.
         let playbook: Playbook = serde_json::from_value(json!({
             "playbookId": "pb_1", "kind": "rule", "status": "dismissed", "title": "Lint", "comment": "Covered by CI", "future": true
         }))

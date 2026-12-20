@@ -25,7 +25,6 @@ test("the theme list matches Omarchy's shipped themes", () => {
   assert.ok(OMARCHY_THEMES.some(theme => theme.name === DEFAULT_OMARCHY_THEME));
 });
 
-/** Run the pre-paint script against a fake document, storage and URL. */
 function boot({ search = "", stored = {}, storageThrows = false, store: shared } = {}) {
   const store = shared ?? { ...stored };
   const location = { search, href: `https://bridge.example/${search}` };

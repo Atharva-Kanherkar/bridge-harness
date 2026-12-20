@@ -11,10 +11,8 @@ import { useResetOnChange } from "../useResetOnChange";
 
 export type { TrailStartRequest } from "./trails/TrailStartDialog";
 
-/** The Trails destination: the list, or one trail's page when `trailId` is set. */
 export function TrailsScreen({ trailId, knownTrails, onSelectTrail, workspaces, defaultWorkspaceId, harnesses, defaultHarness, onOpenSession, onOpenNote, onOpenUrl, onStart }: {
   trailId: string | null;
-  /** Summaries the host already holds: a trail opened from elsewhere paints its header from them at once. */
   knownTrails?: readonly TrailSummary[];
   onSelectTrail: (trailId: string | null) => void;
   workspaces: TrailWorkspace[];
@@ -24,7 +22,6 @@ export function TrailsScreen({ trailId, knownTrails, onSelectTrail, workspaces, 
   onOpenSession: (sessionId: string) => void;
   onOpenNote: (pageId: string) => void;
   onOpenUrl: (url: string) => void;
-  /** Create the chat, carry the brief, send the first message. */
   onStart: (request: TrailStartRequest) => Promise<void>;
 }) {
   const [trails, setTrails] = useState<TrailSummary[] | null>(null);
@@ -34,7 +31,6 @@ export function TrailsScreen({ trailId, knownTrails, onSelectTrail, workspaces, 
   const [detailError, setDetailError] = useState<string>();
   const [starting, setStarting] = useState(false);
   const [adding, setAdding] = useState(false);
-  // A GitHub re-read in flight for the trail on screen: Refresh spins.
   const [refreshing, setRefreshing] = useState(false);
 
   const loadList = useCallback(() => {
@@ -43,12 +39,8 @@ export function TrailsScreen({ trailId, knownTrails, onSelectTrail, workspaces, 
       .catch(cause => setListError(friendlyError(cause, "Couldn't load your trails.")));
   }, []);
 
-  // A read answers for the trail it asked about. Only the newest request for
-  // the trail still on screen may land, success or error: a slow refresh of a
-  // trail the person left must not replace the one rename and archive act on.
   const selectedRef = useLatest(trailId);
   const requestRef = useRef(0);
-  // The newest GitHub re-read: only its settling stops the spinner.
   const refreshRef = useRef(0);
   const loadDetail = useCallback(function loadDetail(id: string, refresh = false): Promise<void> {
     const request = ++requestRef.current;
@@ -57,9 +49,6 @@ export function TrailsScreen({ trailId, knownTrails, onSelectTrail, workspaces, 
     return bridgeApi.readTrail(id, refresh)
       .then(result => {
         if (current()) { setDetail(result.trail); setDetailError(undefined); }
-        // GitHub's answer lost to a newer local read, which may have run
-        // before the refresh stored what it found: read once more so that
-        // reaches the screen. A newer refresh carries it anyway.
         else if (refresh && refreshRef.current === request && selectedRef.current === id) void loadDetail(id);
       })
       .catch(cause => { if (current()) setDetailError(friendlyError(cause, "Couldn't load this trail.")); })
@@ -75,9 +64,6 @@ export function TrailsScreen({ trailId, knownTrails, onSelectTrail, workspaces, 
   useEffect(() => {
     refreshRef.current = 0;
     if (!trailId) return;
-    // Paint from what Bridge has stored, then re-read the trail's pull
-    // requests and issues from GitHub once, behind the page: that read runs
-    // `gh` per pull request and can take seconds.
     let live = true;
     // oxlint-disable-next-line react/set-state-in-effect -- a read without refresh sets state only from its answer
     void loadDetail(trailId).then(() => { if (live) void loadDetail(trailId, true); });
@@ -114,7 +100,6 @@ export function TrailsScreen({ trailId, knownTrails, onSelectTrail, workspaces, 
 
   if (trailId) {
     const shown = detail?.summary.id === trailId ? detail : null;
-    // What the page can say before its detail arrives.
     const summary = shown?.summary ?? trails?.find(trail => trail.id === trailId) ?? knownTrails?.find(trail => trail.id === trailId) ?? null;
     return <>
       <TrailPage

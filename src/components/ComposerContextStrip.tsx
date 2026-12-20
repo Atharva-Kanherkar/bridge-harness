@@ -11,12 +11,10 @@ export type ComposerContextStripProps = {
   workspaces: Workspace[];
   workspace: Workspace | null;
   worktree: boolean;
-  /** Existing chats keep their checkout; menus still explain the restriction. */
   locked: boolean;
   lockReason?: string;
   onNewChat?: () => void;
   branches: string[];
-  /** Git's HEAD name when it differs from the last stored `workspace.branch`. */
   currentBranch?: string | null;
   branchBusy?: boolean;
   branchError?: string | null;
@@ -24,13 +22,10 @@ export type ComposerContextStripProps = {
   onRequestBranches: () => void;
   onSelectBranch: (branch: string) => void;
   onToggleWorktree: () => void;
-  /** Enabled worker agents a new chat can start with. */
   agents?: AgentDefinition[];
   agent?: AgentDefinition | null;
   onSelectAgent?: (agent: AgentDefinition | null) => void;
-  /** Opens the Agents page to create one. */
   onCreateAgent?: () => void;
-  /** Drawn at the strip's right end, from a medium width up: the composer's key hints. */
   trailing?: ReactNode;
 };
 
@@ -74,9 +69,6 @@ export function ComposerContextStrip({
   const displayedBranch = currentBranch || workspace?.branch || "No branch";
 
   return (
-    // Buttons do not shrink by default, so in a narrow column (the dock open
-    // beside the chat) the chips ran past the composer and drew over the
-    // pane next to it. The named chips shrink and truncate instead.
     <div className="@container/composer-context flex min-h-7 min-w-0 items-center gap-0.5 text-muted-foreground" aria-label="Chat context">
       <Button
         variant="ghost"
@@ -201,7 +193,6 @@ export function ComposerContextStrip({
           className="ml-auto min-w-0 max-w-[12rem] shrink"
         >
           <APP_GLYPHS.agents size={13} strokeWidth={1.7} className="shrink-0" aria-hidden="true" />
-          {/* "No agent" is the default; spelling it out only crowded the row. */}
           {agent && <span className="hidden min-w-0 truncate @xl/composer-context:inline">{agent.name}</span>}
           <ChevronDown size={10} className="shrink-0 opacity-60" aria-hidden="true" />
         </Button>

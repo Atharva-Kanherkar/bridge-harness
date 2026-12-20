@@ -1,6 +1,3 @@
-// The iPhone Keychain through expo-secure-store. Readable only while the
-// phone is unlocked and never restored to another device from a backup.
-
 import * as SecureStore from 'expo-secure-store'
 import type { SecureStorage } from './credential-store'
 

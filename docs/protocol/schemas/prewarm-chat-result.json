@@ -3,84 +3,27 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "PrewarmOutcome": {
-      "oneOf": [
-        {
-          "description": "A warm process for these settings is being started.",
-          "enum": [
-            "warming"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A warm process (or its start) for these settings already exists; its idle deadline moved.",
-          "enum": [
-            "kept"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Nothing was started; `reason` says why.",
-          "enum": [
-            "skipped"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "warming",
+        "kept",
+        "skipped"
+      ],
+      "type": "string"
     },
     "PrewarmSkipReason": {
-      "oneOf": [
-        {
-          "enum": [
-            "worktree",
-            "agent",
-            "harness_disabled",
-            "unavailable"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "`BRIDGE_PREWARM=off`.",
-          "enum": [
-            "disabled"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A harness Bridge cannot start ahead of the first message.",
-          "enum": [
-            "not_claude"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "An agent Bridge starts ahead only when the person chose it (`warmStart`), and they have not.",
-          "enum": [
-            "not_opted_in"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The chat defaults changed since the draft resolved them.",
-          "enum": [
-            "stale_defaults"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The `reservedId` already belongs to a created chat.",
-          "enum": [
-            "consumed"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A chat just sent is still waiting for its warm process.",
-          "enum": [
-            "pinned"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "disabled",
+        "not_claude",
+        "not_opted_in",
+        "worktree",
+        "agent",
+        "harness_disabled",
+        "unavailable",
+        "stale_defaults",
+        "consumed",
+        "pinned"
+      ],
+      "type": "string"
     }
   },
   "properties": {

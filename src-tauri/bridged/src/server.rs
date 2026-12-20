@@ -1,20 +1,3 @@
-//! The socket server: accept loops, per-connection framing, the handshake
-//! gate, request handling, and event forwarding.
-//!
-//! Two transports share one connection layer. The Unix socket frames
-//! newline-delimited JSON — one complete JSON-RPC frame per line in both
-//! directions. The optional remote listener (see [`crate::remote`]) carries the
-//! same frames as WebSocket text messages. Both reduce to a [`FrameSource`]
-//! and a [`FrameSink`], so the handshake gate, limits, dispatch and event
-//! forwarding below are written once. Requests on a connection are handled sequentially in
-//! arrival order; notifications from the event hub interleave between frames
-//! (each write holds the connection's writer lock for exactly one line).
-//!
-//! Every read carries a short timeout so the loops can observe shutdown and
-//! connection-close flags: an idle connection drains within one poll interval
-//! of a shutdown request, and a connection that never handshakes is reclaimed
-//! at the handshake deadline.
-
 use crate::dispatch::dispatch;
 use crate::{Daemon, DaemonState, MAX_CONNECTIONS, MAX_FRAME_BYTES};
 use bridge_core::BridgeCore;
@@ -29,28 +12,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// How often blocked loops wake to check shutdown/close flags.
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
-/// Run the accept loop until shutdown is requested. Polling (rather than a
-/// blocking accept) lets the signal handler stop the loop without tricks.
 pub fn serve(daemon: &Daemon, listener: UnixListener) -> std::io::Result<()> {
     serve_with_remote(daemon, listener, None)
 }
 
-/// [`serve`], plus the optional remote WebSocket listener on its own accept
-/// thread. Both transports draw from the same connection cap and stop on the
-/// same shutdown flag; a failure of either loop stops the other.
 pub fn serve_with_remote(
     daemon: &Daemon,
     listener: UnixListener,
     remote: Option<crate::remote::RemoteListener>,
 ) -> std::io::Result<()> {
     std::thread::scope(|scope| {
-        // Phones on the local network, while the person has that turned on.
-        // Its failures are reported in `phone/phone_link_status`, never fatal.
-        // Marked before the first client can ask, so the status never reads
-        // as an embedded host's.
         daemon.core.phone_link.mark_supervised();
         scope.spawn(|| {
             crate::phone::supervise(
@@ -106,10 +79,6 @@ fn serve_unix(daemon: &Daemon, listener: UnixListener) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Reserve a connection slot, or report that the cap is reached. The slot is
-/// released by [`spawn_connection`] when the connection ends. Both accept
-/// loops call this concurrently, so the check and the increment are one atomic
-/// step: two loops at `cap - 1` cannot both succeed.
 pub(crate) fn admit(daemon: &Daemon) -> bool {
     admit_state(&daemon.state)
 }
@@ -124,7 +93,6 @@ pub(crate) fn reserve_slot(connections: &std::sync::atomic::AtomicUsize, cap: us
         .is_ok()
 }
 
-/// Run one admitted connection on its own thread and release its slot after.
 pub(crate) fn spawn_connection<F>(daemon: &Daemon, run: F)
 where
     F: FnOnce(&Arc<BridgeCore>, &Arc<DaemonState>, &crate::EventHub) -> std::io::Result<()>
@@ -134,8 +102,6 @@ where
     spawn_with(daemon.core.clone(), daemon.state.clone(), daemon.events.clone(), run);
 }
 
-/// [`spawn_connection`] for a caller holding the parts rather than the
-/// [`Daemon`]. The slot must already be reserved.
 pub(crate) fn spawn_with<F>(core: Arc<BridgeCore>, state: Arc<DaemonState>, events: crate::EventHub, run: F)
 where
     F: FnOnce(&Arc<BridgeCore>, &Arc<DaemonState>, &crate::EventHub) -> std::io::Result<()>
@@ -151,8 +117,6 @@ where
         .expect("connection thread spawns");
 }
 
-/// One `overloaded` frame, then close — the defined refusal beyond the
-/// connection cap.
 fn refuse_overloaded(mut stream: UnixStream) {
     drop(stream.set_write_timeout(Some(POLL_INTERVAL)));
     let _ = write_line(&mut stream, &overloaded_response());
@@ -172,23 +136,14 @@ fn write_line<T: serde::Serialize>(writer: &mut impl Write, frame: &T) -> std::i
     writer.flush()
 }
 
-/// Where a connection's frames are written. One implementation per transport;
-/// every write is one whole frame, serialised against concurrent writers and
-/// bounded by the daemon's write timeout.
 pub(crate) trait FrameSink: Send + Sync {
     fn send(&self, frame: &[u8]) -> std::io::Result<()>;
-    /// Tear the connection down without acquiring the writer mutex, so
-    /// shutdown can interrupt a blocked write; the paired source then reads EOF.
     fn close(&self);
 }
 
-/// Where a connection's frames are read from.
 pub(crate) trait FrameSource {
     fn next(&mut self) -> std::io::Result<Frame>;
 
-    /// An absolute handshake deadline this transport already started (the
-    /// WebSocket one starts at TCP accept, so the HTTP upgrade and the protocol
-    /// handshake share a single budget). `None` starts it at the first read.
     fn handshake_deadline(&self) -> Option<Instant> {
         None
     }
@@ -205,8 +160,6 @@ struct UnixWriter {
 
 struct UnixSink {
     writer: Mutex<UnixWriter>,
-    /// Independent descriptor for the same socket so `close()` can interrupt a
-    /// blocked write without acquiring the writer mutex.
     control: UnixStream,
     closed: AtomicBool,
     state: Arc<DaemonState>,
@@ -228,10 +181,6 @@ impl UnixSink {
         })
     }
 
-    /// Write the whole frame, giving up when the peer accepts no bytes for the
-    /// daemon's write timeout. The clock restarts on every byte accepted: a
-    /// peer on a slow link that keeps reading finishes a large frame, while one
-    /// that stopped reading is cut off one timeout after its buffer filled.
     fn write_all_bounded(&self, writer: &mut UnixWriter, bytes: &[u8]) -> std::io::Result<()> {
         let timeout = self.state.write_timeout();
         let mut deadline = Instant::now() + timeout;
@@ -312,22 +261,13 @@ impl FrameSink for UnixSink {
     }
 }
 
-/// One read attempt's outcome.
 pub(crate) enum Frame {
-    /// A complete newline-terminated line.
     Line(Vec<u8>),
-    /// The frame exceeded [`MAX_FRAME_BYTES`]; the connection must close.
     TooLong,
-    /// The peer closed the connection.
     Eof,
-    /// The read timed out with no complete frame; poll flags and retry.
-    /// Partial bytes stay buffered — a frame may arrive across many polls.
     Idle,
 }
 
-/// A frame reader that survives read timeouts: bytes consumed before a
-/// timeout are kept in `buffer`, so a slowly-arriving frame is assembled
-/// across polls instead of being dropped.
 struct FrameReader {
     reader: BufReader<UnixStream>,
     buffer: Vec<u8>,
@@ -349,14 +289,11 @@ impl FrameSource for FrameReader {
             let budget = (MAX_FRAME_BYTES + 1 - self.buffer.len()) as u64;
             let mut bounded = (&mut self.reader).take(budget);
             match bounded.read_until(b'\n', &mut self.buffer) {
-                // EOF — a partial buffered line is not a frame either way.
                 Ok(0) => return Ok(Frame::Eof),
                 Ok(_) => {
                     if self.buffer.last() == Some(&b'\n') {
                         return Ok(Frame::Line(std::mem::take(&mut self.buffer)));
                     }
-                    // No newline yet: either the cap was hit (checked at the
-                    // top of the loop) or more bytes are coming.
                     continue;
                 }
                 Err(error)
@@ -373,7 +310,6 @@ impl FrameSource for FrameReader {
     }
 }
 
-/// Serve one Unix-socket connection.
 fn handle_unix(
     core: &Arc<BridgeCore>,
     state: &Arc<DaemonState>,
@@ -386,16 +322,9 @@ fn handle_unix(
     handle_connection(core, state, events, reader, sink, Principal::Token)
 }
 
-/// Who is on the other end of a connection, decided by its transport before
-/// the first JSON-RPC frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Principal {
-    /// The Unix socket and `--listen`: the handshake must carry the token,
-    /// and every method and notification is open to it.
     Token,
-    /// A phone the phone listener signed in with its device key. It
-    /// handshakes with no token, may call only the phone allowlist, and
-    /// receives only the phone's notifications.
     Phone,
 }
 
@@ -415,8 +344,6 @@ impl Principal {
     }
 }
 
-/// The transport-independent connection: handshake gate, event forwarding,
-/// then the sequential request loop.
 pub(crate) fn handle_connection(
     core: &Arc<BridgeCore>,
     state: &Arc<DaemonState>,
@@ -425,7 +352,6 @@ pub(crate) fn handle_connection(
     writer: Arc<dyn FrameSink>,
     principal: Principal,
 ) -> std::io::Result<()> {
-    // --- handshake gate --------------------------------------------------
     let response = match expect_handshake(state, &mut reader, &principal) {
         Ok(response) => response,
         Err(response) => {
@@ -434,19 +360,12 @@ pub(crate) fn handle_connection(
             return Ok(());
         }
     };
-    // Register with the hub BEFORE acknowledging the handshake: an event
-    // published the instant after the response is sent must reach this
-    // connection.
     let subscription = events.register();
     if let Err(error) = write_frame(&*writer, &response) {
         writer.close();
         return Err(error);
     }
 
-    // --- event forwarding ------------------------------------------------
-    // The `closed` flag and mutex-free `close()` bound the forwarder's
-    // lifetime: if the request loop ends (or a notification write fails/times
-    // out), both sides tear down promptly so joining cannot stall the slot.
     let closed = Arc::new(AtomicBool::new(false));
     let forward_writer = writer.clone();
     let forward_closed = closed.clone();
@@ -480,9 +399,6 @@ pub(crate) fn handle_connection(
         })
         .expect("event forwarder spawns");
 
-    // --- request loop ------------------------------------------------------
-    // Requests run on this thread, so a prewarm it asks for names this
-    // connection as its owner, and the connection's close stops it.
     let owner = next_connection_owner();
     bridge_core::chat_prewarm::set_thread_owner(Some(owner.clone()));
     let result = request_loop(core, state, &mut reader, &*writer, &closed, &principal);
@@ -494,18 +410,11 @@ pub(crate) fn handle_connection(
     result
 }
 
-/// A name for one connection, unique in this process: the owner of the
-/// prewarms it asks for.
 fn next_connection_owner() -> String {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     format!("connection-{}", NEXT.fetch_add(1, Ordering::SeqCst))
 }
 
-/// Enforce handshake-first: the first frame must be a `protocol/handshake`
-/// request with the correct per-install token and a compatible version, and
-/// it must arrive before the handshake deadline — a silent connection cannot
-/// hold a slot. `Ok` carries the success response to send once the caller has
-/// subscribed; `Err` carries the rejection to send before closing.
 fn expect_handshake(
     state: &DaemonState,
     reader: &mut impl FrameSource,
@@ -572,9 +481,6 @@ fn expect_handshake(
                 RpcError::new(ErrorCode::InvalidParams, "handshake params are invalid"),
             )
         })?;
-    // Token first: an unauthenticated peer learns nothing about the server —
-    // not even its protocol version. A phone signed in before its first
-    // frame; its transport is its proof, and it never holds the token.
     let presented = handshake.auth_token.as_deref().unwrap_or_default();
     if *principal == Principal::Token && !crate::token_matches(&state.auth_token, presented) {
         return Err(RpcResponse::error(
@@ -590,8 +496,6 @@ fn expect_handshake(
     }
     match negotiate(&handshake) {
         Ok(mut accepted) => {
-            // Negotiation is about the protocol; only the serving process
-            // knows which binary it is, so the identity is stamped here.
             accepted.build_id = state.build_id.clone();
             Ok(RpcResponse::result(
                 id,
@@ -602,9 +506,6 @@ fn expect_handshake(
     }
 }
 
-/// Handle requests sequentially until EOF, write-triggered close, or shutdown.
-/// Idle polls let an open but quiet connection observe shutdown within one
-/// interval.
 fn request_loop(
     core: &Arc<BridgeCore>,
     state: &Arc<DaemonState>,
@@ -652,8 +553,6 @@ fn request_loop(
     }
 }
 
-/// Requests a person waits on when they press Send. Each call leaves its own
-/// `latency.rpc` row; they happen at the rate a person sends.
 const SEND_PATH_METHODS: &[&str] = &[
     "sessions/resolve_chat_settings",
     "sessions/create_configured_chat",
@@ -663,11 +562,7 @@ const SEND_PATH_METHODS: &[&str] = &[
     "sessions/start_chat_session",
     "sessions/submit_input",
 ];
-/// The state-read methods. Every `state-changed` triggers one, so both are
-/// counted on every call and written as one `latency.rpc_window` row per
-/// minute per method rather than a row per call.
 const STATE_METHODS: &[&str] = &["state/get_state", "state/get_app_state", "state/get_app_state_delta"];
-/// Any other request this slow is counted in its method's window.
 const SLOW_REQUEST: Duration = Duration::from_millis(250);
 const WINDOW: Duration = Duration::from_secs(60);
 
@@ -684,9 +579,6 @@ fn mentions(line: &[u8], method: &str) -> bool {
     line.windows(method.len()).any(|window| window == method.as_bytes())
 }
 
-/// Time a request after its response is already on the wire, so measuring
-/// never delays the answer: a row per send-path call, a per-minute window for
-/// state reads and slow requests, nothing for the rest.
 fn observe_request(
     core: &Arc<BridgeCore>,
     line: &[u8],
@@ -705,8 +597,6 @@ fn observe_request(
         #[serde(rename = "sessionId")]
         session_id: Option<String>,
     }
-    // Cheap reject before parsing: a fast request naming none of these costs a
-    // few substring scans.
     let send_path = SEND_PATH_METHODS.iter().any(|method| mentions(line, method));
     let state_read = STATE_METHODS.iter().any(|method| mentions(line, method));
     if !send_path && total < SLOW_REQUEST && !state_read {
@@ -744,9 +634,6 @@ fn observe_request(
     }
 }
 
-/// Add one call to its method's window; return the window's row once a full
-/// window has passed. A window closes on the first call after it ends, so a
-/// quiet method writes nothing.
 fn count_in_window(method: &str, total: Duration, bytes: usize, now: Instant) -> Option<Value> {
     static WINDOWS: std::sync::OnceLock<Mutex<std::collections::HashMap<String, RequestWindow>>> =
         std::sync::OnceLock::new();
@@ -804,9 +691,6 @@ mod request_window_tests {
     }
 }
 
-/// Decode and answer one frame. Notifications get no response per JSON-RPC;
-/// everything else gets exactly one, carrying the request's own id whenever
-/// it can be recovered.
 fn handle_frame(
     core: &Arc<BridgeCore>,
     state: &Arc<DaemonState>,
@@ -818,8 +702,6 @@ fn handle_frame(
         Err(_) => return classify_undecodable(line),
     };
     let id = request.id.clone();
-    // An in-flight request finishes normally during shutdown; only frames
-    // arriving after the flag are refused — with their own id.
     if state.shutting_down.load(Ordering::SeqCst) {
         return Some(RpcResponse::error(
             id,
@@ -833,9 +715,6 @@ fn handle_frame(
         ));
     }
     if request.method == CANCEL_METHOD {
-        // The contract defines $/cancel as a notification; the request form
-        // is a malformed frame and saying "ok" to it would claim a
-        // cancellation that never happened.
         return Some(RpcResponse::error(
             id,
             RpcError::new(
@@ -847,8 +726,6 @@ fn handle_frame(
             ),
         ));
     }
-    // A method a phone may not call reads exactly like one that does not
-    // exist, so a phone cannot map what else the daemon offers.
     let Some(method) = MethodName::parse(&request.method).filter(|method| principal.may_call(*method)) else {
         return Some(RpcResponse::error(
             id,
@@ -865,18 +742,12 @@ fn handle_frame(
     }
 }
 
-/// A frame that did not decode as a request: distinguish invalid JSON
-/// (`parse_error`), a notification (consumed without a response — `$/cancel`
-/// is validated, everything else ignored), and a structurally invalid request
-/// (`invalid_request`, echoing the id when one is recoverable).
 fn classify_undecodable(line: &[u8]) -> Option<RpcResponse> {
     let Ok(value) = serde_json::from_slice::<Value>(line) else {
         return Some(RpcResponse::parse_error("the frame was not valid JSON"));
     };
     if let Ok(notification) = serde_json::from_slice::<bridge_protocol::RpcNotification>(line) {
         if notification.method == CANCEL_METHOD {
-            // Validated but necessarily a no-op: requests on this connection
-            // are sequential, so nothing is in flight while frames are read.
             let _ = notification
                 .params
                 .map(Params::into_value)
@@ -894,8 +765,6 @@ fn invalid_request_for_line(line: &[u8], message: &str) -> RpcResponse {
     }
 }
 
-/// An `invalid_request` failure that echoes the offending frame's id when it
-/// carries a usable one, as JSON-RPC asks.
 fn invalid_request_response(value: &Value, message: &str) -> RpcResponse {
     let id = value
         .get("id")
@@ -911,7 +780,6 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
-    /// One handshake line, then EOF.
     struct OneLine(Option<Vec<u8>>);
 
     impl FrameSource for OneLine {
@@ -1009,8 +877,6 @@ mod tests {
             }
         });
 
-        // Wait until the socket buffer is full and the writer is actively
-        // blocked inside `send()` while holding the writer mutex.
         let blocked_deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let before = writes.load(Ordering::SeqCst);
@@ -1024,9 +890,6 @@ mod tests {
             );
         }
 
-        // `close()` must interrupt the blocked write without acquiring the
-        // writer mutex, and the blocked writer must exit far sooner than the
-        // 30-second write timeout.
         let close_started = Instant::now();
         sink.close();
         assert!(
@@ -1052,10 +915,6 @@ mod tests {
         let payload = vec![b's'; 8 * burst];
         let expected = payload.len() + 1;
 
-        // Read a burst, then pause for longer than one write slice and well
-        // short of the timeout: the writer keeps seeing a full buffer, but the
-        // peer never stops reading for anything near the timeout. The pauses
-        // alone add up to more than two timeouts.
         let reader = std::thread::spawn(move || {
             let mut chunk = vec![0u8; 64 * 1024];
             let mut total = 0;

@@ -40,7 +40,6 @@ describe("turnInFlight", () => {
     expect(turnInFlight({ activeTurnId: "turn-1" })).toBe(true);
     expect(turnInFlight({ activeTurnId: null }, true)).toBe(true);
     expect(turnInFlight({ activeTurnId: null })).toBe(false);
-    // A provider that is up with nothing to do writes `working` too.
     expect(turnInFlight(session("up", { status: "working", activeTurnId: null }))).toBe(false);
   });
 });
@@ -136,7 +135,6 @@ describe("runningChats clocks and order", () => {
       now: NOW,
     });
     expect(rows[0].since).toBe(NOW - 72_000);
-    // Seen running already (its turn just ended): the clock carries on.
     const carried = runningChats({ chats: [chat], liveAgents: new Map([["orchestrator", ["w1"]]]), seen: new Map([["orchestrator", NOW - 5_000]]), now: NOW });
     expect(carried[0].since).toBe(NOW - 5_000);
   });
@@ -201,7 +199,6 @@ describe("runningDetail", () => {
     expect(runningDetail(row({ workers: 1 })).text).toBe("1 worker working");
     expect(runningDetail(row({ workers: 3, turn: false })).text).toBe("3 workers working");
     expect(runningDetail(row({ turn: false, background: 1 }))).toEqual({ text: "1 task in background", tone: "live" });
-    // The turn's own step, or plain Working, outranks what it left running.
     expect(runningDetail(row({ background: 1 })).text).toBe("Working");
     expect(runningDetail(row({ turn: false, workers: 1, background: 1 })).text).toBe("1 worker working");
     expect(runningDetail(row({}))).toEqual({ text: "Working", tone: "live" });

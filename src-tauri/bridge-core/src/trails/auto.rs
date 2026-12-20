@@ -1,20 +1,3 @@
-//! Automatic adds: records that join a trail because a hard link already ties
-//! them to one of its chats. No model decides anything here.
-//!
-//! For each chat S on an open trail:
-//! 1. a pull request attached to S,
-//! 2. a message S drafted (not discarded),
-//! 3. a notes page linked to S, or written by S with the notes tools,
-//! 4. a chat forked from S or spawned by it,
-//!
-//! and for each pull request P and issue I on it (`trail_issue_links`, read
-//! from GitHub by `issues`):
-//! 5. an issue P closes,
-//! 6. a pull request attached to any chat that closes I,
-//!
-//! joins the trail, unless it sits on another trail or the person took it off
-//! this one. Rules repeat until nothing new joins, so a fork of a fork follows.
-
 use std::collections::HashSet;
 
 use bridge_protocol::messages::{TrailAddedBy, TrailMemberAdded, TrailMemberKind, TrailMemberRef};
@@ -24,8 +7,6 @@ use super::store;
 use super::timeline::{pull_facts, session_facts, NoteFacts, NoteSource};
 use crate::BridgeError;
 
-/// One pass over every open trail. Returns what joined, once: a second sweep
-/// with no new links returns nothing.
 pub fn sweep(db: &Connection, notes: &dyn NoteSource, now: &str) -> Result<Vec<TrailMemberAdded>, BridgeError> {
     let trails = store::list(db, false)?;
     if trails.is_empty() {
@@ -64,11 +45,6 @@ pub fn sweep(db: &Connection, notes: &dyn NoteSource, now: &str) -> Result<Vec<T
     Ok(added)
 }
 
-/// Whether [`sweep`] would add anything, found without writing. Nearly every
-/// sweep adds nothing, so the live loop asks this on a read connection and
-/// takes the store's write lock only when something can join. A sweep's later
-/// rounds only follow members its first round added, so the first round
-/// decides.
 pub fn has_pending(db: &Connection, notes: &dyn NoteSource) -> Result<bool, BridgeError> {
     let trails = store::list(db, false)?;
     if trails.is_empty() {
@@ -101,8 +77,6 @@ fn strings(db: &Connection, sql: &str, sessions: &[String]) -> Result<Vec<String
     Ok(rows)
 }
 
-/// Rules 5 and 6: issues the trail's PRs close, then attached PRs that close
-/// the trail's issues.
 fn issue_links(db: &Connection, pulls: &[String], issues: &[String]) -> Result<Vec<TrailMemberRef>, BridgeError> {
     let mut found = Vec::new();
     if !pulls.is_empty() {
@@ -127,7 +101,6 @@ fn issue_links(db: &Connection, pulls: &[String], issues: &[String]) -> Result<V
     Ok(found)
 }
 
-/// Linked records in a stable order: PRs, drafts, notes, chats.
 fn candidates(db: &Connection, sessions: &[String], notes: &[NoteFacts]) -> Result<Vec<TrailMemberRef>, BridgeError> {
     if sessions.is_empty() {
         return Ok(Vec::new());
@@ -173,7 +146,6 @@ fn candidates(db: &Connection, sessions: &[String], notes: &[NoteFacts]) -> Resu
     Ok(found)
 }
 
-/// What a toast names: `PR #12 Fix login`, `Chat “Fix login”`, ...
 pub fn label(db: &Connection, notes: &dyn NoteSource, member: &TrailMemberRef) -> Result<String, BridgeError> {
     Ok(match member.kind {
         TrailMemberKind::Issue => match super::issues::get(db, &member.reference)? {
@@ -212,8 +184,6 @@ mod tests {
         added.iter().map(|added| (added.member.kind, added.member.reference.clone())).collect()
     }
 
-    /// The sweep, after checking the read-only probe agrees with it: the
-    /// live loop skips the locked sweep whenever the probe says nothing joins.
     fn checked_sweep(db: &Connection, notes: &dyn NoteSource, now: &str) -> Result<Vec<TrailMemberAdded>, BridgeError> {
         let pending = has_pending(db, notes)?;
         let added = sweep(db, notes, now)?;
@@ -264,8 +234,6 @@ mod tests {
 
     #[test]
     fn a_note_a_member_chat_wrote_joins_and_its_child_too() {
-        // The notes tools record their chat only as the page's author, never
-        // in its linked chats: the plan and PR notes an agent writes.
         let db = database();
         add_session(&db, "s1", "claude", "Lint baseline", None);
         add_session(&db, "other", "codex", "Unrelated", None);
@@ -284,7 +252,6 @@ mod tests {
         assert_eq!(refs(&added), vec![(TrailMemberKind::Note, "plan".into()), (TrailMemberKind::Note, "pr-notes".into())]);
         assert_eq!(added[0].label, "Note “Plan: lint baseline”");
 
-        // Taken off by the person, it stays off.
         let plan = TrailMemberRef { kind: TrailMemberKind::Note, reference: "plan".into() };
         store::remove_member(&db, &trail.id, &plan, "t2").unwrap();
         assert!(checked_sweep(&db, &notes, "t3").unwrap().is_empty());
@@ -315,7 +282,6 @@ mod tests {
         let trail = store::create(&db, "T", None, "t0").unwrap();
         store::add_member(&db, &trail.id, &session("member"), TrailAddedBy::Person, "t0").unwrap();
         assert!(checked_sweep(&db, &notes, "t1").unwrap().is_empty());
-        // A trail with no chats has nothing to follow.
         store::create(&db, "Empty", None, "t0").unwrap();
         assert!(checked_sweep(&db, &notes, "t1").unwrap().is_empty());
     }
@@ -337,7 +303,6 @@ mod tests {
         store::remove_member(&db, &first.id, &dismissed, "t0").unwrap();
         assert!(checked_sweep(&db, &FakeNotes::default(), "t1").unwrap().is_empty());
         assert_eq!(store::trail_of(&db, &claimed).unwrap().as_deref(), Some(second.id.as_str()));
-        // An archived trail is left alone.
         store::add_member(&db, &first.id, &dismissed, TrailAddedBy::Person, "t2").unwrap();
         store::remove_member(&db, &first.id, &dismissed, "t3").unwrap();
         db.execute("DELETE FROM trail_dismissals", params![]).unwrap();
@@ -367,7 +332,6 @@ mod tests {
         let trail = store::create(&db, "Archive", None, "t0").unwrap();
         store::add_member(&db, &trail.id, &session("s1"), TrailAddedBy::Person, "t0").unwrap();
         assert_eq!(refs(&checked_sweep(&db, &FakeNotes::default(), "t1").unwrap()), vec![(TrailMemberKind::PullRequest, URL.to_string())]);
-        // The PR's closing references arrive later, from GitHub.
         crate::trails::issues::save_closing(&db, URL, &["https://github.com/o/r/issues/41".into()], "t2").unwrap();
         let added = checked_sweep(&db, &FakeNotes::default(), "t3").unwrap();
         assert_eq!(refs(&added), vec![(TrailMemberKind::Issue, issue(41).reference)]);
@@ -380,10 +344,8 @@ mod tests {
         let db = database();
         add_session(&db, "elsewhere", "claude", "Some other chat", None);
         attach_pr(&db, "elsewhere", URL, "2026-11-10T01:00:00Z", None);
-        // A trail with only an issue on it: no chats, still swept.
         let trail = store::create(&db, "Archive", None, "t0").unwrap();
         store::add_member(&db, &trail.id, &issue(41), TrailAddedBy::Person, "t0").unwrap();
-        // The issue says which PRs close it; one is attached to a chat, one is not.
         crate::trails::issues::save(&db, &crate::trails::issues::tests::snapshot(41, true, None, &[URL, "https://github.com/o/r/pull/99"])).unwrap();
         let added = checked_sweep(&db, &FakeNotes::default(), "t1").unwrap();
         assert_eq!(refs(&added), vec![(TrailMemberKind::PullRequest, URL.to_string())], "a PR no chat holds cannot render, so it stays off");
@@ -401,7 +363,6 @@ mod tests {
         assert_eq!(checked_sweep(&db, &FakeNotes::default(), "t1").unwrap().len(), 2);
         store::remove_member(&db, &trail.id, &issue(41), "t2").unwrap();
         assert!(checked_sweep(&db, &FakeNotes::default(), "t3").unwrap().is_empty());
-        // On another trail, the issue is not pulled across either.
         let other = store::create(&db, "Other", None, "t0").unwrap();
         store::add_member(&db, &other.id, &issue(41), TrailAddedBy::Person, "t4").unwrap();
         assert!(checked_sweep(&db, &FakeNotes::default(), "t5").unwrap().is_empty());

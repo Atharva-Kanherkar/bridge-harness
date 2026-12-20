@@ -11,9 +11,6 @@ function modules(dir: string) {
     .map(file => join(dir, file));
 }
 
-// The browser proves each family renders. Also catch a new part added to an
-// existing file. Count JSX inside the kit itself (e.g. DialogPopup composes
-// DialogBackdrop), but never count an import, a comment or a test fixture.
 it("uses every declared public UI component in gallery or kit JSX", () => {
   const components = new Map<string, string>();
   const rendered = new Set<string>();

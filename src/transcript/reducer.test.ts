@@ -81,15 +81,10 @@ describe("reduceTranscript", () => {
   });
 
   it("drops an answer whose request is not on this branch", () => {
-    // A bare "resolved" row says nothing on its own, and a live window that
-    // opened after the request would otherwise grow one.
     expect(reduce([live(8, "approval.resolved", { data: { requestEventId: 7, decision: "accept" } })])).toEqual([]);
   });
 
   it("does not let an approval join the tool call it is about", () => {
-    // Claude sends the permission request under the tool's own item id. Sharing
-    // the row would make the command answer for the approval and give both the
-    // same identity in the live/durable merge.
     const items = reduce([
       live(1, "command.started", { itemId: "tool-1", title: "bun test", status: "inProgress" }),
       live(2, "permission.requested", { itemId: "tool-1", title: "Run this command?", status: "pending" }),
@@ -101,9 +96,6 @@ describe("reduceTranscript", () => {
   });
 
   describe("a question card stands for the call that asked it", () => {
-    // Claude's AskUserQuestion reaches Bridge twice: as the assistant's
-    // tool_use and as the can_use_tool request that becomes the card. Both
-    // carry the same tool id, and the card is the one the person answers.
     const questionData = { tool_use_id: "toolu_q", tool_name: "AskUserQuestion", requestMethod: "claude.askUserQuestion", interactionKind: "question" };
     const toolData = (phase: string) => ({ type: "tool_use", id: "toolu_q", name: "AskUserQuestion", phase });
     const questionLive = (id: number) => live(id, "question.requested", { itemId: "toolu_q", title: "Junk chats", status: "pending", data: questionData });
@@ -142,8 +134,6 @@ describe("reduceTranscript", () => {
     });
 
     it("keeps an MCP tool row its elicitation asks about", () => {
-      // Codex's elicitation names the MCP call that is doing real work; the
-      // call is not the question, so its row stays beside the card.
       const items = reduce([
         live(1, "tool.started", { itemId: "mcp-1", title: "deploy", status: "inProgress", data: { type: "mcpToolCall", tool: "deploy" } }),
         live(2, "question.requested", { itemId: "mcp-1", title: "Tool input required", status: "pending", data: { requestMethod: "mcpServer/elicitation/request", interactionKind: "question" } }),
@@ -198,8 +188,6 @@ describe("reduceTranscript", () => {
       }
       events.push(live(id++, "turn.completed", { status: "completed" }));
     }
-    // Count the sizes of maps traversed, independently of CPU/JIT timings.
-    // Scanning every row on each of the 200 settles visits ~2,000,000 entries.
     let visited = 0;
     const values = Map.prototype.values;
     const spy = vi.spyOn(Map.prototype, "values").mockImplementation(function(this: Map<unknown, unknown>) {
@@ -212,7 +200,6 @@ describe("reduceTranscript", () => {
     })();
     expect(items).toHaveLength(20_200);
     expect(items.filter(item => item.type === "reasoning").every(item => item.status === "completed")).toBe(true);
-    // One final pass over the fold is unavoidable; the per-turn scans are not.
     expect(visited).toBeLessThan(60_000);
   });
 
@@ -262,12 +249,6 @@ describe("reduceTranscript", () => {
     vi.restoreAllMocks();
   });
 
-  /* ── Turn stamping ─────────────────────────────────────────────────────
-     The index has to come from something the forest also stores. A turn
-     marker is transient — sequence 0, never persisted — so counting those
-     alone would give a reload a different set of turns than the live window
-     the reader just watched. */
-
   it("stamps every row with the turn its user message opened", () => {
     const items = reduce([
       live(1, "message.completed", { itemId: "u1", role: "user", text: "first", status: "completed" }),
@@ -291,8 +272,6 @@ describe("reduceTranscript", () => {
   });
 
   it("lets a turn marker open a turn the user did not ask for", () => {
-    // A continuation the model started on its own still separates its work
-    // from the turn before it.
     const items = reduce([
       live(1, "message.completed", { itemId: "u1", role: "user", text: "go", status: "completed" }),
       live(0, "turn.started", { sequence: 0 }),
@@ -304,8 +283,6 @@ describe("reduceTranscript", () => {
   });
 
   it("counts one turn once when the marker opens it before the user's message", () => {
-    // Codex announces the turn and then echoes the prompt inside it. Counting
-    // both frames numbered one real turn twice, so a run split in half.
     const items = reduce([
       live(0, "turn.started", { sequence: 0 }),
       live(1, "message.completed", { itemId: "u1", role: "user", text: "go", status: "completed" }),
@@ -342,8 +319,6 @@ describe("reduceTranscript", () => {
     expect(items.map(item => item.turn)).toEqual([1, 2]);
   });
 
-  // The fourth shape — a durable branch of user messages with no markers at
-  // all — is the case below: the forest never stores a turn marker.
   it("agrees with the durable projection about which turn a row belongs to", () => {
     const persisted = [
       entry("e1", null, "user.message", { itemId: "u1", role: "user", text: "go", status: "completed" }, 1),
@@ -366,11 +341,6 @@ describe("reduceTranscript", () => {
   });
 
   it("keeps the harness's own boundary out of Bridge's maintenance window", () => {
-    // A Bridge checkpoint request opens a window in which the model's prose is
-    // protocol traffic rather than conversation. A native compaction is not
-    // part of that exchange, so it must neither open the window nor close one
-    // a checkpoint request opened, which would let the checkpoint's own reply
-    // land in the transcript as a message.
     const items = reduce([
       live(1, "compaction.requested", { data: { reason: "phase_boundary" } }),
       live(2, "context.compacted", { status: "completed", data: { harness: "claude", preTokens: 180_000, postTokens: 20_000 } }),
@@ -389,16 +359,12 @@ describe("reduceTranscript", () => {
       live(2, "compaction.requested", { data: { reason: "manual" } }),
       live(3, "compaction", { data: { summary: "Saved the plan", reason: "manual" } }),
     ]);
-    // A request and the boundary it commits are already two rows. What this
-    // pins is that neither of them absorbs the native one.
     expect(items.map(item => item.type)).toEqual(["context-compacted", "compaction", "compaction"]);
     expect(items[1]).toMatchObject({ title: "Compaction requested" });
     expect(items[2]).toMatchObject({ title: "Checkpoint saved" });
   });
 
   it("draws nothing for a compaction in flight; the status row and the boundary carry it", () => {
-    // Two announcements, because Bridge and the harness each make one. Neither
-    // may leave a row behind: the transcript keeps the boundary, not the wait.
     const items = reduce([
       live(0, "context.compacting", { sequence: 0, status: "inProgress", data: { harness: "claude" } }),
       live(0, "context.compacting", { sequence: 0, status: "inProgress", data: { harness: "claude" } }),
@@ -408,10 +374,6 @@ describe("reduceTranscript", () => {
   });
 
   it("keeps messages visible during and after a background model-switch handoff checkpoint", () => {
-    // A model switch starts a background handoff summary on the detached
-    // outgoing runtime (`background: true`) and settles it with a standalone
-    // `checkpoint` entry — never a `compaction` boundary. Neither the in-flight
-    // request nor the checkpoint may suppress conversation on the new runtime.
     const persisted = [
       entry("e1", null, "compaction.requested", { reason: "before_downgrade", background: true }, 1),
       entry("e2", "e1", "session.model_changed", { text: "Switched models" }, 2),
@@ -438,9 +400,6 @@ describe("reduceTranscript", () => {
   });
 
   it("closes a foreground compaction window when settled by a standalone checkpoint", () => {
-    // Older entries or foreground handoffs without `background: true` still
-    // hide internal checkpoint prose before `checkpoint`, then resume normal
-    // messages once `checkpoint` lands.
     const persisted = [
       entry("e1", null, "compaction.requested", { reason: "before_downgrade" }, 1),
       entry("e2", "e1", "assistant.message", { itemId: "internal", role: "assistant", text: '{"schemaVersion":1,"summary":"internal"}', status: "completed" }, 2),
@@ -455,7 +414,6 @@ describe("reduceTranscript", () => {
     ]);
   });
 });
-
 
 describe("ACP title-less updates", () => {
   it("retains the start title through progress and completion, live and replayed", () => {

@@ -1,7 +1,3 @@
-// Comments on a page for the mock backend (plain vite and tests): one person,
-// who owns every page, so every control shows. A request for the agent is
-// answered by "Claude via You" a moment later.
-
 import type { AddPageCommentParams, CommentDispatchDecision, CommentThread, NoteCommentsChanged, PageComment, PageComments } from "./protocol/generated/protocol";
 
 const ME = "per_mock";

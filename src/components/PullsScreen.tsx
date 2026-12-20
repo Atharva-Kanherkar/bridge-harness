@@ -13,20 +13,10 @@ import { MoreMenu } from "@/components/ui/more-menu";
 import { PaneState } from "@/components/ui/pane";
 import { Tip } from "@/components/ui/tooltip";
 
-// GitHub as a place of its own. The dock pane only exists inside a chat, so
-// with no chat open there was no way to look at a pull request. Pulls hosts
-// the same pane at full width, for any project Bridge knows about, and needs
-// no session: every GitHub read is keyed on the workspace alone.
-
-// The stored key keeps the old name: people who already chose a repository
-// must not lose that choice because the screen was renamed.
 export const PULLS_REPO_KEY = "bridge.gitplace.workspace";
 
 export type PullsRepo = { workspace: Workspace; label: string };
 
-/// One entry per project: its task worktrees share a remote, so listing each
-/// of them would show the same repository several times. The newest worktree
-/// stands for the project. Workspaces with no folder have nothing to read.
 export function pullsRepos(workspaces: Workspace[], projects: Project[]): PullsRepo[] {
   const byKey = new Map<string, Workspace>();
   for (const workspace of workspaces) {
@@ -45,14 +35,12 @@ function readRemembered(): string | null {
 }
 
 function remember(workspaceId: string) {
-  try { window.localStorage.setItem(PULLS_REPO_KEY, workspaceId); } catch { /* private mode: not remembered */ }
+  try { window.localStorage.setItem(PULLS_REPO_KEY, workspaceId); } catch { }
 }
 
 export function PullsScreen({ workspaces, projects, onJumpToFile, onAddProject }: {
   workspaces: Workspace[];
   projects: Project[];
-  /** A review comment's file lives in a worktree, so opening it needs a chat
-   *  in that workspace; the host finds or starts one. */
   onJumpToFile: (workspaceId: string, path: string, line: number | undefined, headBranch: string) => void;
   onAddProject: () => void;
 }) {
@@ -73,8 +61,6 @@ export function PullsScreen({ workspaces, projects, onJumpToFile, onAddProject }
     remember(workspaceId);
   };
 
-  // Keyed on the workspace: a switch must not carry one repository's selection,
-  // filters or detail into another's.
   return <GitHubPane
     key={current.workspace.id}
     layout="page"
@@ -86,7 +72,6 @@ export function PullsScreen({ workspaces, projects, onJumpToFile, onAddProject }
       <FilterMenu label="Repository" tone="ghost" icon={FolderGit2} value={current.workspace.id} onChange={choose} width={280}
         options={repos.map(repo => ({ value: repo.workspace.id, label: repo.label }))} />
       <ToolbarSeparator />
-      {/* Stays pressable while a read is in flight: a second press restarts it. */}
       <Button variant="ghost" size="icon" onClick={refresh.run} aria-busy={refresh.busy || undefined} aria-label="Refresh GitHub" tooltip="Refresh"><RefreshCw aria-hidden="true" /></Button>
       <MoreMenu label="More for Pulls" width={280} actions={[
         { label: "Hide AI attribution", hint: "Models never add Co-authored-by or harness mentions to commits or PR text", checked: attribution.hide, disabled: !attribution.loaded || attribution.saving, onSelect: () => attribution.setHide(!attribution.hide) },

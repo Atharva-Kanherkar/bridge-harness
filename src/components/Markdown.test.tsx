@@ -209,8 +209,6 @@ describe("Mermaid rendering", () => {
     const open = container.querySelector('[aria-label="Fullscreen"]') as HTMLButtonElement;
     expect(open).toBeTruthy();
     await act(async () => { open.click(); });
-    // A wide flowchart is exactly the case the overlay exists for: labels that
-    // fit a chat column are unreadable, and the window is the only way out.
     const overlay = document.body.querySelector('[role="dialog"][aria-label="mermaid fullscreen"]') as HTMLElement;
     expect(overlay).toBeTruthy();
     expect(overlay.querySelector('[data-testid="mermaid-svg"]')).toBeTruthy();
@@ -220,17 +218,14 @@ describe("Mermaid rendering", () => {
 
   it("keeps a wide diagram readable at the minimum scale instead of shrinking it to dust", async () => {
     mermaidMock.parse.mockResolvedValue(true);
-    // A flowchart that is three docks wide.
     mermaidMock.render.mockResolvedValue({ svg: '<svg data-testid="mermaid-svg" viewBox="0 0 1200 600"></svg>' });
     const clientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
     Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 440 });
     try {
       await act(async () => { root.render(<Markdown text={"```mermaid\nflowchart LR; A-->B;\n```"} />); });
-      // Two settles: the svg renders in an effect, the measurement follows.
       await act(async () => { await Promise.resolve(); await Promise.resolve(); });
       const clamped = container.querySelector("[data-mermaid-clamped]");
       expect(clamped).toBeTruthy();
-      // 1200 * 0.75 = 900: three quarters of the natural size, not 36%.
       const inner = clamped!.firstElementChild as HTMLElement;
       expect(inner.style.width).toBe("900px");
       expect(container.textContent).toContain("Scroll horizontally or expand");
@@ -295,8 +290,6 @@ describe("GFM table rendering", () => {
   });
 });
 
-// Math renders through KaTeX loaded on first use; synchronous renders below
-// need it loaded up front.
 beforeAll(() => loadMath());
 
 describe("math loading", () => {
@@ -311,7 +304,6 @@ describe("math loading", () => {
   it("holds math's place with a skeleton, not its source, until KaTeX loads", async () => {
     vi.resetModules();
     const fresh = await import("./Markdown");
-    // No effects run in a static render, so KaTeX is still unloaded here.
     const inline = renderToStaticMarkup(<fresh.Markdown text={"Growth is $r = p \\cdot q$ a quarter."} />);
     expect(inline).toContain("data-math-pending");
     expect(inline).toMatch(/<span class="sr-only">r = p \\cdot q<\/span>/);
@@ -340,7 +332,6 @@ describe("HtmlBlock sandbox isolation", () => {
   it("renders untrusted html inside a fully sandboxed iframe", () => {
     const html = renderToStaticMarkup(<Markdown text={"```html\n<h1>Report</h1>\n```"} />);
     expect(html).toContain('sandbox=""');
-    // The empty sandbox must never be widened; scripts and same-origin stay off.
     expect(html).not.toContain("allow-scripts");
     expect(html).not.toContain("allow-same-origin");
   });
@@ -423,8 +414,6 @@ describe("copy affordances (interactive)", () => {
     const overlay = document.body.querySelector('[role="dialog"][aria-label="diagram fullscreen"]') as HTMLElement;
     expect(overlay).toBeTruthy();
     expect(container.contains(overlay)).toBe(false);
-    // The figure and its caption come along; the overlay is a wider look at
-    // the same drawing, not a different rendering.
     expect(overlay.querySelector("svg")).toBeTruthy();
     expect(overlay.textContent).toContain("A leads to B.");
 
@@ -442,9 +431,6 @@ describe("copy affordances (interactive)", () => {
     expect(open).toBeTruthy();
 
     await act(async () => { open.click(); });
-    // The overlay is portalled to document.body so no transformed ancestor can
-    // become its `position: fixed` containing block and clip it to the bubble.
-    // It therefore lives outside the message container, not inside it.
     expect(container.querySelector('[aria-label="Exit fullscreen"]')).toBeNull();
     const overlay = document.body.querySelector('[role="dialog"][aria-label="HTML preview"]') as HTMLElement;
     expect(overlay).toBeTruthy();
@@ -471,7 +457,7 @@ class MockIntersectionObserver {
     MockIntersectionObserver.instances.push(this);
   }
   observe(element: Element) { this.observed.push(element); }
-  unobserve() { /* one-shot hook never unobserves */ }
+  unobserve() { }
   disconnect() { this.disconnected = true; }
   takeRecords(): IntersectionObserverEntry[] { return []; }
   trigger(isIntersecting: boolean) {
@@ -591,14 +577,10 @@ describe("CodeBlock async colorization", () => {
 
 describe("link scheme allowlist", () => {
   it("only anchors schemes the shell will open, and keeps the rest as text", () => {
-    // The Tauri webview sets no CSP and the click interceptor in
-    // `externalLinks` only claims http(s)/mailto, so any other scheme would
-    // keep the webview's default action — in-app execution for `javascript:`.
     for (const hostile of ["javascript:void%200", "data:text/html,<script>x</script>", "file:///etc/passwd"]) {
       const html = renderToStaticMarkup(<Markdown text={`a [click me](${hostile}) b`} />);
       expect(html).not.toContain("<a ");
       expect(html).not.toContain(hostile.split(":")[0] + ":");
-      // The label survives, so the reader still sees what was written.
       expect(html).toContain("click me");
     }
     const safe = renderToStaticMarkup(<Markdown text={"[docs](https://example.test/x) and [mail](mailto:me@example.test)"} />);
@@ -666,7 +648,6 @@ describe("lists and quotes as GitHub draws them", () => {
     expect(html).not.toContain("[!WARNING]");
     expect(html).toContain('role="note" aria-label="Warning" data-alert="warning"');
     expect(html).toContain("<p>Back up first.</p>");
-    // Only the five GitHub kinds are alerts; anything else is a quote.
     expect(renderToStaticMarkup(<Markdown text={"> [!SHOUT]\n> hi"} />)).toContain("<blockquote>");
   });
 });
@@ -772,7 +753,6 @@ describe("bare URLs in prose", () => {
   it("leaves a written-out markdown link as the one link", () => {
     const html = render("see [the PR](https://github.com/o/r/pull/341) please");
     expect(html).toMatch(/<a [^>]*href="https:\/\/github\.com\/o\/r\/pull\/341"[^>]*>the PR<\/a>/);
-    // The address must not also appear as its own second anchor.
     expect(html.match(/<a /g)?.length).toBe(1);
   });
 

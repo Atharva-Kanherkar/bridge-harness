@@ -3,14 +3,6 @@ import { bridgeId, count, flag, promptText, rawString, text } from "./attributes
 import { draft, type Base, type Draft } from "./draft";
 import { turnCost } from "./pricing";
 
-/**
- * Codex's OpenTelemetry events (`codex-rs/otel`): `codex.sse_event` for a
- * completed response, `codex.user_prompt`, `codex.tool_result` and
- * `codex.tool_decision`. Its per-turn `codex.turn_cost` is not read: it has
- * no token split and would count the turn twice, so cost comes from list
- * price. Tool arguments and output are never kept.
- */
-
 function billingMode(value: string | undefined): Draft["billing_mode"] {
   const mode = value?.toLowerCase().replace(/[^a-z]/g, "");
   if (mode === "apikey" || mode === "api") return "api_key";
@@ -38,7 +30,6 @@ function responseCompleted(base: Base): Draft {
   const output = count(attributes, "output_token_count");
   const reasoning = count(attributes, "reasoning_token_count");
   const tokens: Tokens = {};
-  // Codex's input count includes the cached part; the contract counts them apart.
   if (input !== undefined) tokens.uncached_input = Math.max(0, input - (cached ?? 0) - (cacheWrite ?? 0));
   if (cached !== undefined) tokens.cache_read = cached;
   if (cacheWrite !== undefined) tokens.cache_write = cacheWrite;

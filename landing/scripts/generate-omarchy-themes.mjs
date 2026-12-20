@@ -1,6 +1,3 @@
-// Regenerates app/content/omarchyThemes.ts from the repo's Omarchy fixtures
-// (testing/fixtures/omarchy/themes, copied verbatim from basecamp/omarchy).
-// Run from landing/: node scripts/generate-omarchy-themes.mjs
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const dir = new URL("../../testing/fixtures/omarchy/themes/", import.meta.url);

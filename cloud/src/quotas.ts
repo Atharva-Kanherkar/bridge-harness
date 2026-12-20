@@ -1,16 +1,8 @@
 import { HttpError } from "./http";
 
-/**
- * Per-owner limits on shared pages (A12). Usage lives in D1 `owner_usage` and
- * only ever changes through one conditional statement inside a batch, so two
- * requests racing for the last slot cannot both get it. `owner_quotas` holds
- * per-owner overrides; a null column falls back to the default here.
- */
-
 export const QUOTA_DEFAULTS = {
   personal: { maxArtifacts: 200, maxTotalBytes: 512 * 1024 * 1024 },
   shared: { maxArtifacts: 2_000, maxTotalBytes: 5 * 1024 * 1024 * 1024 },
-  /** Uploads presigned but not yet committed, per owner. */
   maxPendingUploads: 50,
 } as const;
 
@@ -25,7 +17,6 @@ export interface OwnerQuota {
   maxPendingUploads: number;
 }
 
-/** Bytes in the largest unit that reads as at least one, promoting at rounded unit boundaries. */
 export function sizeText(bytes: number): string {
   if (bytes < 1024) return bytes === 1 ? "1 byte" : `${bytes} bytes`;
   const units = ["KB", "MB", "GB"] as const;
@@ -51,7 +42,6 @@ function quotaMessage(resource: QuotaResource, limit: number, ownerKind: OwnerKi
   }
 }
 
-/** A refused reservation: `402` for storage and page count, `429` for pending uploads. */
 export class QuotaExceededError extends HttpError {
   constructor(
     readonly resource: QuotaResource,
@@ -75,7 +65,6 @@ export class QuotaExceededError extends HttpError {
   }
 }
 
-/** The owner's limits: overrides from `owner_quotas`, else the defaults for its kind. */
 export async function resolveOwnerQuota(db: D1Database, ownerId: string): Promise<OwnerQuota> {
   const row = await db
     .prepare(
@@ -94,7 +83,6 @@ export async function resolveOwnerQuota(db: D1Database, ownerId: string): Promis
   };
 }
 
-/** Makes the usage row so a conditional UPDATE has something to match. */
 export function ensureUsageRow(db: D1Database, ownerId: string, at: string): D1PreparedStatement {
   return db.prepare("INSERT OR IGNORE INTO owner_usage (owner_id, updated_at) VALUES (?1, ?2)").bind(ownerId, at);
 }
@@ -109,7 +97,6 @@ function assertNonNegativeBytes(bytes: number): void {
   }
 }
 
-/** Adds `bytes` to `column` only while committed plus live pending bytes stay within `limit`. */
 export function reserveBytesStatement(db: D1Database, ownerId: string, column: UsageColumn, bytes: number, limit: number, at: string): D1PreparedStatement {
   assertNonNegativeBytes(bytes);
   return db
@@ -117,7 +104,6 @@ export function reserveBytesStatement(db: D1Database, ownerId: string, column: U
     .bind(ownerId, bytes, limit, at);
 }
 
-/** Gives bytes back, never below zero. */
 export function releaseBytesStatement(db: D1Database, ownerId: string, column: UsageColumn, bytes: number, at: string): D1PreparedStatement {
   assertNonNegativeBytes(bytes);
   return db
@@ -125,7 +111,6 @@ export function releaseBytesStatement(db: D1Database, ownerId: string, column: U
     .bind(ownerId, bytes, at);
 }
 
-/** What the owner holds now, for a refusal's `used`. */
 export async function currentUsage(
   db: D1Database,
   ownerId: string,
@@ -151,7 +136,6 @@ export async function currentUsage(
   };
 }
 
-/** Reserves `bytes` in `column`, or throws `quota_exceeded`. */
 export async function reserveOwnerBytes(db: D1Database, ownerId: string, column: UsageColumn, bytes: number, at: string): Promise<void> {
   assertNonNegativeBytes(bytes);
   const quota = await resolveOwnerQuota(db, ownerId);

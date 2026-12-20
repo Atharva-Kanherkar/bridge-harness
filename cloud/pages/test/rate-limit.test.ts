@@ -1,4 +1,3 @@
-/** A12 part 2: per-IP limits on bridge-pages, which only run when the cache missed. */
 import { env, exports } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sign, SESSION_COOKIE, type WebSession } from "../src/tickets";

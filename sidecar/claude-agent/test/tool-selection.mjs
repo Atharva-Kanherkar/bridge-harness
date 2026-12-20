@@ -10,14 +10,6 @@ import { buildOptions, withDeniedServers } from "../options.mjs";
 import { childPermissions, withChildPermissions } from "../subagents.mjs";
 import { contextUsageFrame } from "../usage.mjs";
 
-// The tool choice of a chat only removes. Each launch case below starts the
-// real query() of the SDK with a process stub, then reads the real CLI
-// arguments and the first control request on stdin, and compares them with
-// the same launch without a choice.
-
-// The SDK warns at each launch that the bare Bridge allow rules come before
-// canUseTool. That is true of each chat today and is the same with a choice,
-// so the warning only hides the test output.
 process.removeAllListeners("warning");
 process.on("warning", (warning) => {
   if (warning.code !== "CLAUDE_SDK_CAN_USE_TOOL_SHADOWED") console.error(warning);
@@ -37,15 +29,11 @@ const chat = {
   timing: true,
 };
 
-// The value that Rust sends for a chat that leaves out two servers and keeps
-// two skills.
 const SELECTION = {
   deniedMcpServers: ["claude.ai Gmail", "chrome-devtools"],
   skills: ["review", "chrome-devtools-mcp:a11y-debugging"],
 };
 
-/** A process for spawnClaudeCodeProcess: it hands each stdin line to
- * `onLine` and exits when stdin closes or on a kill. */
 function processStub(onLine) {
   const events = new EventEmitter();
   const stdout = new PassThrough();
@@ -86,7 +74,6 @@ function processStub(onLine) {
   return proc;
 }
 
-/** The CLI flags of a spawn by name. A flag that repeats keeps each value. */
 function flagsOf(args) {
   const flags = {};
   for (let index = 0; index < args.length; index += 1) {
@@ -107,9 +94,6 @@ function flagsOf(args) {
   return flags;
 }
 
-/** Launch the real SDK query with the options that index.mjs builds for
- * `config`. Resolves with the spawn arguments, their flags, the request of
- * the first stdin control frame and the options. */
 async function launch(config) {
   const options = withChildPermissions(
     buildOptions({ projectTrusted: false, ...config }, async () => "deny"),
@@ -125,7 +109,7 @@ async function launch(config) {
     };
   });
   const run = query({ prompt: (async function* () {})(), options });
-  const pump = (async () => { try { for await (const _ of run) { /* nothing arrives */ } } catch { /* the stub exits */ } })();
+  const pump = (async () => { try { for await (const _ of run) { } } catch { } })();
   try {
     const frame = await first;
     assert.equal(frame.type, "control_request");
@@ -143,8 +127,6 @@ const settings = ({ flags }) => (flags.settings ? JSON.parse(flags.settings[0]) 
 const isSkillRule = (rule) => rule === "Skill" || rule.startsWith("Skill(");
 const NAMED_SKILL = /^Skill\([^(),]+\)$/;
 
-/** Each hook of the options by event: its matcher and the names of its
- * functions. */
 const hookShape = (hooks) => Object.fromEntries(Object.entries(hooks ?? {}).map(([event, matchers]) => [
   event,
   matchers.map((matcher) => [matcher.matcher ?? null, matcher.hooks.map((hook) => hook.name)]),
@@ -158,8 +140,6 @@ test("no selection leaves skills all and the flag settings unchanged", async () 
       assert.ok(allowed(baseline).includes("Skill"), `${writeMode}: "all" gives the Skill rule`);
       assert.deepEqual(settings(baseline), speed ? { fastMode: true } : null);
       assert.equal("skills" in baseline.init, false);
-      // A choice that leaves nothing out, and values of the wrong shape,
-      // launch with the same arguments and the same control request.
       for (const toolSelection of [{ deniedMcpServers: [] }, {}, null, "all", ["github"], { deniedMcpServers: "github", skills: "all" }]) {
         const same = await launch({ ...chat, writeMode, speed, toolSelection });
         assert.deepEqual(same.args, baseline.args, `${writeMode} ${JSON.stringify(toolSelection)}`);
@@ -179,7 +159,6 @@ test("a skill list gives Skill(name) allow rules that are a subset of Skill", as
     assert.equal(after.includes("Skill"), false, `${writeMode}: the bare Skill rule allows every skill`);
     assert.deepEqual(after.filter(isSkillRule), ["Skill(review)", "Skill(chrome-devtools-mcp:a11y-debugging)"]);
     assert.deepEqual(after.filter((rule) => !isSkillRule(rule)), before.filter((rule) => !isSkillRule(rule)));
-    // Each new rule names one skill, so it allows less than the Skill rule.
     for (const rule of after.filter((rule) => !before.includes(rule))) assert.match(rule, NAMED_SKILL);
   }
 });
@@ -192,7 +171,6 @@ test("an empty skill list gives no Skill allow rule", async () => {
     assert.equal(allowed(chosen).some(isSkillRule), false, writeMode);
     assert.deepEqual(allowed(chosen), allowed(baseline).filter((rule) => rule !== "Skill"));
   }
-  // With no other allow rule, the flag is gone.
   const full = await launch({ ...chat, writeMode: "Full", toolSelection: { skills: [] } });
   assert.equal(full.flags.allowedTools, undefined);
 });
@@ -221,13 +199,11 @@ test("omitted servers merge into deniedMcpServers and keep each existing deny", 
     assert.deepEqual(rest, settings(baseline), `${writeMode}: each other flag setting stays`);
     assert.deepEqual(rest, { fastMode: true, ultracode: true });
     assert.deepEqual(deniedMcpServers, [{ serverName: "claude.ai Gmail" }, { serverName: "chrome-devtools" }]);
-    // The user tier still loads, so a deny in the user settings still holds.
     assert.deepEqual(chosen.flags["setting-sources"], baseline.flags["setting-sources"]);
   }
   const plain = await launch({ ...chat, writeMode: "Shared", toolSelection: { deniedMcpServers: ["github"] } });
   assert.deepEqual(settings(plain), { deniedMcpServers: [{ serverName: "github" }] });
 
-  // The merge is a union: each existing entry stays, in its place.
   const existing = { fastMode: true, deniedMcpServers: [{ serverName: "github" }, { serverName: "linear", scope: "user" }] };
   assert.deepEqual(withDeniedServers(existing, ["linear", "notion", "notion"]), {
     fastMode: true,
@@ -258,7 +234,6 @@ test("permission mode, hooks and the bridge allow list do not change in any writ
       const label = `${writeMode} trusted=${projectTrusted}`;
       const baseline = await launch({ ...chat, writeMode, projectTrusted, speed: "fast" });
       const chosen = await launch({ ...chat, writeMode, projectTrusted, speed: "fast", toolSelection: SELECTION });
-      // Only the allow list and the flag settings differ.
       const names = new Set([...Object.keys(baseline.flags), ...Object.keys(chosen.flags)]);
       const changed = [...names].filter((name) => !isDeepStrictEqual(baseline.flags[name], chosen.flags[name]));
       assert.deepEqual(changed.sort(), ["allowedTools", "settings"], label);
@@ -269,12 +244,9 @@ test("permission mode, hooks and the bridge allow list do not change in any writ
       assert.deepEqual(chosen.init.hooks, baseline.init.hooks, label);
       const mcpRules = (launched) => allowed(launched).filter((rule) => rule.startsWith("mcp__"));
       assert.deepEqual(mcpRules(chosen), mcpRules(baseline), label);
-      // The allow set is a subset of the baseline: a new rule names one skill
-      // where the baseline allowed each skill.
       for (const rule of allowed(chosen)) {
         assert.ok(allowed(baseline).includes(rule) || (NAMED_SKILL.test(rule) && allowed(baseline).includes("Skill")), `${label}: ${rule}`);
       }
-      // The deny set holds the baseline, and each other flag setting stays.
       const { deniedMcpServers, ...rest } = settings(chosen);
       assert.deepEqual(rest, settings(baseline));
       assert.deepEqual(deniedMcpServers.map((entry) => entry.serverName), SELECTION.deniedMcpServers);
@@ -315,8 +287,6 @@ test("the context usage frame keeps the token figure of each skill", () => {
     ...Array.from({ length: 70 }, (_, index) => ({ name: `skill-${index}`, source: "userSettings", path: `/skills/${index}/SKILL.md`, tokens: index + 1 })),
     { name: "vercel-plugin:deploy", source: "plugin", pluginName: "vercel-plugin", pluginId: "vercel-plugin@vercel", path: "/p/deploy.md", tokens: 500 },
     { name: "vercel-plugin:deploy", source: "plugin", tokens: 450 },
-    // Names that cannot be an identity: a control character, too many bytes,
-    // none at all. The frame drops each one and does not cut it.
     { name: "bad\u0007name", tokens: 900 },
     { name: "x".repeat(129), tokens: 800 },
     { name: "", tokens: 700 },
@@ -329,13 +299,10 @@ test("the context usage frame keeps the token figure of each skill", () => {
   assert.deepEqual(items[0], { name: "vercel-plugin:deploy", tokens: 500 });
   assert.deepEqual(items.slice(1, 3), [{ name: "skill-69", tokens: 70 }, { name: "skill-68", tokens: 69 }]);
   assert.deepEqual(items.at(-1), { name: "skill-7", tokens: 8 });
-  // One row for each name, with its largest figure. Each row holds only the name
-  // and the figure: no path, source or plugin id crosses to Rust.
   assert.equal(items.filter((row) => row.name === "vercel-plugin:deploy").length, 1);
   assert.ok(items.every((row) => isDeepStrictEqual(Object.keys(row), ["name", "tokens"])));
   assert.ok(items.every((row) => row.name && !/[\x00-\x1f\x7f]/.test(row.name) && Buffer.byteLength(row.name) <= 128));
 
-  // A filtered list: the one kept skill keeps its figure under its init name.
   const kept = contextUsageFrame({ totalTokens: 10, maxTokens: 100, skills: { totalSkills: 218, includedSkills: 1, tokens: 32, skillFrontmatter: [{ name: "asd-ste100:ste-check", source: "plugin", pluginName: "asd-ste100", tokens: 32 }] } });
   assert.deepEqual(kept.skills, { included: 1, total: 218, tokens: 32, items: [{ name: "asd-ste100:ste-check", tokens: 32 }] });
   const edge = contextUsageFrame({ totalTokens: 10, maxTokens: 100, skills: { totalSkills: 1, includedSkills: 1, tokens: 4, skillFrontmatter: [{ name: "y".repeat(128), tokens: 4 }] } });
@@ -351,7 +318,6 @@ test("a run with connectors off starts no MCP server and keeps its own subagents
   const denied = chosen.flags.disallowedTools[0].split(",");
   assert.ok(denied.includes("mcp__*") && denied.includes("SendMessage") && denied.includes("RemoteTrigger"));
   assert.ok(!denied.includes("Task") && !denied.includes("Agent") && !denied.includes("Bash"));
-  // Only `true` turns them off, and an ordinary chat is as it was.
   for (const connectorsOff of [undefined, false, "yes", 1]) {
     const usual = await launch({ ...chat, writeMode: "Full", toolSelection: { deniedMcpServers: [], connectorsOff } });
     assert.equal("strict-mcp-config" in usual.flags, false);

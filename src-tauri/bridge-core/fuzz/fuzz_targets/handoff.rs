@@ -1,8 +1,3 @@
-//! The model-switch handoff on raw bytes: any branch of messages, checkpoints
-//! and tool calls in any payload shape, and any window. The handoff never
-//! panics, stays within the incoming model's budget (and the 96 KiB cap),
-//! keeps every `tools:` line at 480 bytes, and never carries a credential
-//! planted in a tool call.
 #![no_main]
 
 use std::cell::{Cell, RefCell};
@@ -24,8 +19,6 @@ thread_local! {
     static RUNS: Cell<usize> = const { Cell::new(0) };
 }
 
-/// A fresh chat in a database that is replaced every few thousand inputs,
-/// so throughput goes to the handoff and not to migrations or a growing file.
 fn with_chat(run: impl FnOnce(&Connection, &str)) {
     let count = RUNS.with(|runs| {
         runs.set(runs.get() + 1);

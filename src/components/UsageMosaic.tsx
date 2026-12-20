@@ -6,13 +6,8 @@ import { formatAxisUsd, formatPercent, formatPeriodLabel, formatTokens, formatUs
 import { harnessesByMetric, modelValue, periodHarnessValue, stackColumns, TOKEN_KINDS, treemap } from "../usageGeometry";
 import { AxisLabels, formatMetric, KIND_SHADE, LAYOUT_SECTION, PeriodReadout, periodNoun, useScrub, type UsageLayoutProps } from "./UsageLayoutParts";
 
-// Layout D: discrete stacked columns instead of curves, so no bar ever draws
-// a value between two real periods, beside a treemap where each model's area
-// is its share of the metric. The table stays one disclosure away.
-
 const COLUMNS = { width: 560, height: 250, left: 44, top: 8, bottom: 4 };
 const TREE = { width: 360, height: 262 };
-/** Depth by rank inside a harness: the largest model is the full hue. */
 const RANK_OPACITY = [0.92, 0.68, 0.5, 0.38];
 
 export function UsageMosaic({ report, window, metric }: UsageLayoutProps) {

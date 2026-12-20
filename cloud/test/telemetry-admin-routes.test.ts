@@ -1,8 +1,3 @@
-// Export, person deletion and erase (#1436), through the Worker: who may call
-// each, what each answers, the audit row behind each, an export streamed
-// across pages and held to its limits, and the policy keys only an org owner
-// may change.
-
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -58,7 +53,6 @@ async function send(who: Person, batch: Record<string, unknown>[]) {
   }
 }
 
-/** A short session: a prompt, a reply and a turn's usage, `minutesAgo` before now. */
 function session(id: string, minutesAgo = 30, words = "deploy the billing worker") {
   const start = Date.now() - minutesAgo * 60_000;
   const at = (offset: number) => new Date(start + offset).toISOString();
@@ -78,7 +72,6 @@ interface World {
   outsider: Person;
 }
 
-/** Owner, org admin, member and Bo, all managed; captured at Transcripts; the member and Bo each sent one session. */
 async function world(): Promise<World> {
   const org = await organization();
   const bo = await person("bo");
@@ -111,7 +104,6 @@ async function auditRows(org: Org, action: string): Promise<AuditRow[]> {
 
 const stubOf = (org: Org) => env.ORG_TELEMETRY.get(env.ORG_TELEMETRY.idFromName(org.id));
 
-/** Rows of a table in the organization's store. */
 async function storeCount(org: Org, table: string, where = "1 = 1", ...binds: unknown[]): Promise<number> {
   return runInDurableObject(stubOf(org), (_instance: OrgTelemetry, state) =>
     state.storage.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`, ...binds).one().n,
@@ -122,7 +114,6 @@ function exportOf(org: Org, who: Person, query: string) {
   return call(`/v1/organizations/${org.id}/telemetry/export?${query}`, { token: who.token, device: who.device });
 }
 
-/** The body as text; `.text()` warns on a JSON lines body. */
 const bodyText = async (response: Response) => new TextDecoder().decode(await response.arrayBuffer());
 
 async function lines(response: Response): Promise<Record<string, unknown>[]> {
@@ -163,7 +154,6 @@ describe("telemetry export", () => {
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
     const from = dayOf(Date.now() - 29 * DAY_MS);
     expect(response.headers.get("content-disposition")).toBe(`attachment; filename="bridge-telemetry-events-${from}-${today}.jsonl"`);
-    // The audit row is written before the body is read.
     const audits = await auditRows(org, "telemetry.exported");
     expect(audits).toEqual([
       {
@@ -222,7 +212,6 @@ describe("telemetry export", () => {
     await patchPolicy(org, { telemetry_level: 3 });
     EXPORT_LIMITS.maxEventsWithText = 1;
     EXPORT_LIMITS.maxEvents = 10;
-    // At Prompts (level 3), replies have no text; requesting kinds=reply&text=true must use maxEvents and audit text:false.
     const replies = await exportOf(org, org.owner, "data=events&kinds=reply&text=true");
     expect(replies.status).toBe(200);
     expect(await lines(replies)).toHaveLength(2);
@@ -261,7 +250,6 @@ describe("telemetry export", () => {
   it("answers 500 rather than a broken 200 stream when page 1 fails in the store", async () => {
     const { org } = await world();
     await runInDurableObject(stubOf(org), (_instance: OrgTelemetry, state) => {
-      // Corrupt a stored JSON column so exportCount succeeds and exportEvents fails on page 1.
       state.storage.sql.exec("UPDATE events SET team_ids = '{bad' WHERE rowid = (SELECT MIN(rowid) FROM events)");
     });
     const res = await exportOf(org, org.owner, "data=events");
@@ -466,7 +454,6 @@ describe("person deletion", () => {
     const own = await deletePerson(org, org.member, org.member.sub);
     expect(own.status).toBe(200);
     expect(own.body).toMatchObject({ deleted: { events: 4 }, tombstone: null, scope: "content", pending: false });
-    // Content only: their events, search rows and sessions go; the daily totals budgets and seats rest on stay.
     expect(await storeCount(org, "events", "person_id = ?", org.member.sub)).toBe(0);
     expect(await storeCount(org, "sessions", "person_id = ?", org.member.sub)).toBe(0);
     expect(await storeCount(org, "events_fts", "body LIKE '%deploy the billing worker%'")).toBe(0);
@@ -491,7 +478,6 @@ describe("person deletion", () => {
     }
     expect((await patch({ telemetry_retention_days: 365 }, org.admin)).status).toBe(200);
     await patchPolicy(org, { telemetry_retention_days: 30, telemetry_self_delete: true });
-    // Turning it off is the owner's too; leaving it as it is is not a change.
     expect((await patch({ telemetry_self_delete: false }, org.admin)).status).toBe(403);
     expect((await patch({ telemetry_self_delete: true, telemetry_retention_days: 30 }, org.admin)).status).toBe(200);
   });
@@ -508,7 +494,6 @@ describe("person deletion", () => {
 
   it("keeps former members reachable on their person page and marked reported after events expire", async () => {
     const { org, bo } = await world();
-    // Remove bo from org membership and delete only bo's events (as retention or self-delete would), keeping rollups.
     await env.DB.prepare("DELETE FROM memberships WHERE person_id = ?1").bind(bo.sub).run();
     await runInDurableObject(stubOf(org), (_instance: OrgTelemetry, state) => {
       state.storage.sql.exec("DELETE FROM events WHERE person_id = ?", bo.sub);
@@ -518,7 +503,6 @@ describe("person deletion", () => {
       device: org.owner.device,
     });
     expect(personRes.status).toBe(200);
-    // For a current member whose events expired outside the selected range, roster must not mark them never_reported.
     await runInDurableObject(stubOf(org), (_instance: OrgTelemetry, state) => {
       state.storage.sql.exec("DELETE FROM events WHERE person_id = ?", org.member.sub);
       state.storage.sql.exec("UPDATE rollup_daily SET day = '2026-01-01' WHERE person_id = ?", org.member.sub);

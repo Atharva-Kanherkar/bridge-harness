@@ -1,7 +1,3 @@
-// Rebuilds the T3 Code schema fixtures from T3 Code's own migrations.
-// Copy into a t3code checkout at apps/server/src/persistence/ and run
-//   T3_SCHEMA_OUT=<this folder> npx vitest run src/persistence/schemaDump.test.ts
-// Structure only: no rows are written.
 import { describe, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
@@ -35,7 +31,6 @@ describe("schema dump", () => {
               .prepare("SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id")
               .all() as Array<{ migration_id: number; name: string }>;
             db.close();
-            // FTS shadow tables are created by their virtual table; skip them.
             const shadow = new Set(
               rows.filter((row) => /CREATE VIRTUAL TABLE/i.test(row.sql)).flatMap((row) =>
                 ["_config", "_data", "_docsize", "_idx", "_content"].map((suffix) => `${row.name}${suffix}`),

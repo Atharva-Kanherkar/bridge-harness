@@ -1,5 +1,3 @@
-// Runs in the untrusted page. It has no Tauri permissions or IPC bridge.
-// Rust reads the bounded result explicitly; page data is never an instruction.
 (() => {
   if (window.__bridgeBrowser || window.top !== window) return;
   let revision = 0;
@@ -16,8 +14,6 @@
   const escape = value => CSS.escape(bounded(value, 160));
   function visibleText(element) {
     if (element.closest('[hidden],[aria-hidden="true"],script,style,noscript,template')) return false;
-    // Checking the immediate node misses hidden wrappers and opacity on an
-    // ancestor. Do not include content the user cannot see in the selection.
     for (let node = element; node; node = node.parentElement) {
       const style = getComputedStyle(node);
       if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || (style.opacity !== '' && Number(style.opacity) === 0)) return false;
@@ -43,7 +39,6 @@
   function snippetFor(element) {
     const encode = value => bounded(value, 240).replace(/[&<>"']/g, character => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[character]));
     if (sensitive(element)) return `<${element.localName}>[editable or private content omitted]</${element.localName}>`;
-    // Never serialize outerHTML: even invisible descendants can hold credentials.
     const attributes = ['id', 'class', 'role', 'aria-label', 'data-testid']
       .filter(name => element.hasAttribute(name))
       .map(name => `${name}="${encode(element.getAttribute(name))}"`).join(' ');
@@ -78,8 +73,6 @@
       outline.setAttribute('aria-hidden', 'true');
       document.documentElement.appendChild(outline);
     }
-    // This page script cannot use Bridge's Tailwind stylesheet. Every value is
-    // runtime geometry; no product chrome or styles are injected into the app.
     outline.style.cssText = `position:fixed;pointer-events:none;z-index:2147483647;border:2px solid Highlight;background:transparent;box-sizing:border-box;left:${bounds.x}px;top:${bounds.y}px;width:${bounds.width}px;height:${bounds.height}px;`;
   }
   function routeChanged(action) {
@@ -103,8 +96,6 @@
     if (inspecting) draw(event.composedPath().find(node => node instanceof Element));
   }, true);
   addEventListener('scroll', () => { if (inspecting && highlighted) draw(highlighted); }, true);
-  // Some controls activate on press/release rather than click. Keep inspection
-  // observational throughout the gesture; the click handler still picks its node.
   for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup']) {
     addEventListener(type, event => {
       if (!inspecting || !event.isTrusted) return;
@@ -115,8 +106,6 @@
   addEventListener('click', event => {
     if (!event.isTrusted) return;
     if (!inspecting) {
-      // WKWebView can suppress target=_blank before its new-window delegate is
-      // called. Capture the user's anchor intent without creating an OS window.
       const anchor = event.composedPath().find(node => node instanceof HTMLAnchorElement);
       const target = anchor?.target || document.querySelector('base[target]')?.target;
       if (!anchor || anchor.hasAttribute('download') || (target?.toLowerCase() !== '_blank' && !event.metaKey && !event.ctrlKey)) return;

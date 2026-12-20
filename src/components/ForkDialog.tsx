@@ -10,7 +10,6 @@ export type ForkWorktreeChoice = "shared" | "new";
 
 export type ForkDialogProps = {
   open: boolean;
-  /** The session being forked (used for the subtitle). */
   sessionLabel: string;
   sessionId: string;
   entryId: string;
@@ -20,12 +19,6 @@ export type ForkDialogProps = {
   onClose: () => void;
 };
 
-/**
- * The Fork dialog: pick a title and a worktree policy, then create an
- * independent session whose forest begins with the parent's history up to
- * the fork point. The parent is never modified — that is the one-line
- * reassurance the dialog opens with.
- */
 export function ForkDialog({
   open,
   sessionLabel,

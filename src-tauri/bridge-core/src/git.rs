@@ -42,7 +42,6 @@ pub fn validate_repo(path: &Path) -> Result<String, BridgeError> {
     }
     Ok(canonical.to_string_lossy().to_string())
 }
-/// Current branch name for a repo, if resolvable and not detached.
 pub fn current_branch(path: &Path) -> Option<String> {
     run(path, ["rev-parse", "--abbrev-ref", "HEAD"])
         .ok()
@@ -57,9 +56,6 @@ pub struct WorkspaceBranches {
     pub branches: Vec<String>,
 }
 
-/// Local branches available to the workspace checkout. Remote-only refs are
-/// intentionally excluded: choosing one would need explicit tracking-branch
-/// creation rather than silently inventing local state.
 pub fn list_branches(path: &Path) -> Result<WorkspaceBranches, BridgeError> {
     if !is_repository(path) {
         return Err(BridgeError::Invalid(
@@ -78,8 +74,6 @@ pub fn list_branches(path: &Path) -> Result<WorkspaceBranches, BridgeError> {
     })
 }
 
-/// Switch a clean, inactive workspace to an existing local branch. The branch
-/// must come from Git's own ref list, which also prevents option injection.
 pub fn checkout_branch(
     worktree: &Path,
     branch: &str,
@@ -154,11 +148,6 @@ pub fn fetch_branch(repo: &Path, remote: &str, branch: &str) -> Result<(), Bridg
     Ok(())
 }
 
-/// Add a worktree on an already-fetched branch — the PR-checkout shape, unlike
-/// [`create_worktree`] which cuts a *new* branch from HEAD. Reuses the local
-/// branch when one exists (git itself refuses if it is checked out elsewhere,
-/// which is exactly the isolation we want to keep); otherwise creates it
-/// tracking `remote/branch`.
 pub fn create_worktree_on_branch(
     repo: &Path,
     path: &Path,
@@ -188,18 +177,8 @@ pub fn create_worktree_on_branch(
     Ok(())
 }
 
-// --- review checkouts --------------------------------------------------------
-//
-// A review job reads a pull request's head in a detached checkout of its own:
-// fetched into Bridge's ref namespace, never onto a local branch, so the
-// person's checkout and branches are never touched.
-
-/// How long a fetch may take. A first fetch of a large pull request can move a
-/// lot of objects; every other git call keeps the 30 s default.
 const FETCH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(300);
 
-/// Fetch `source` from `remote` into the local ref `destination` (forced), and
-/// return the commit it now names. Touches no branch and no working tree.
 pub fn fetch_ref(repo: &Path, remote: &str, source: &str, destination: &str) -> Result<String, BridgeError> {
     let refspec = format!("+{source}:{destination}");
     let output = command_output_deadline(
@@ -212,25 +191,16 @@ pub fn fetch_ref(repo: &Path, remote: &str, source: &str, destination: &str) -> 
     resolve_commit(repo, destination)
 }
 
-// --- a folder that connects to a repository with history ----------------------
-
-/// Whether `HEAD` names a commit. A repository fresh from `git init` has none:
-/// there is no branch to pick and nothing to cut a worktree from.
 pub(crate) fn has_commits(path: &Path) -> bool {
     run(path, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).is_ok()
 }
 
-/// Why a remote's files did not arrive in a folder with no commits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteFilesRefusal {
-    /// Files already here have the same names. Nothing was written.
     WouldReplace(Vec<String>),
-    /// The remote did not answer, or git failed for another reason.
     Failed(String),
 }
 
-/// Fetch every branch of `remote` and name its default one, as a clone does.
-/// `Ok(None)`: the remote has no commits yet. Touches no branch and no file.
 pub fn fetch_default_branch(worktree: &Path, remote: &str) -> Result<Result<Option<String>, String>, BridgeError> {
     let branch = match ask_remote_default_branch(worktree, remote)? {
         Ok(Some(branch)) => branch,
@@ -255,13 +225,8 @@ pub fn fetch_default_branch(worktree: &Path, remote: &str) -> Result<Result<Opti
     Ok(Ok(Some(branch)))
 }
 
-/// Check out a fetched branch in a repository with no commits, beside whatever
-/// files are already in the folder. Git itself refuses when that would replace
-/// one, and `--no-overwrite-ignore` makes it refuse for ignored files too (a
-/// local `.env`, say), so a refusal leaves every file as it was.
 pub fn check_out_beside_local_files(worktree: &Path, remote: &str, branch: &str) -> Result<Result<(), RemoteFilesRefusal>, BridgeError> {
     let mut command = git_command(worktree);
-    // The refusal is read from git's message, so its language is pinned.
     command.env("LC_ALL", "C").args([
         "checkout",
         "--quiet",
@@ -278,7 +243,6 @@ pub fn check_out_beside_local_files(worktree: &Path, remote: &str, branch: &str)
         return Ok(Ok(()));
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
-    // Git lists the files in the way one to a line, each behind a tab.
     let blocked: Vec<String> = stderr.lines().filter_map(|line| line.strip_prefix('\t')).map(str::to_owned).collect();
     Ok(Err(if blocked.is_empty() {
         RemoteFilesRefusal::Failed(tail_text(stderr.as_bytes(), HOOK_OUTPUT_LIMIT))
@@ -287,16 +251,12 @@ pub fn check_out_beside_local_files(worktree: &Path, remote: &str, branch: &str)
     }))
 }
 
-/// How much history a deepening fetch adds to a shallow clone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Deepen {
     By(u32),
-    /// Fetch everything: the clone stops being shallow.
     Unshallow,
 }
 
-/// Fetch several refspecs at once, deepening a shallow clone's history for
-/// them. Touches no branch and no working tree.
 pub fn fetch_deepening(repo: &Path, remote: &str, refspecs: &[String], deepen: Deepen) -> Result<(), BridgeError> {
     let depth = match deepen {
         Deepen::By(commits) => format!("--deepen={commits}"),
@@ -311,15 +271,11 @@ pub fn fetch_deepening(repo: &Path, remote: &str, refspecs: &[String], deepen: D
     Ok(())
 }
 
-/// Whether the repository is a shallow clone.
 pub fn is_shallow(repo: &Path) -> bool {
     run(repo, ["rev-parse", "--is-shallow-repository"]).is_ok_and(|answer| answer.trim() == "true")
 }
 
-/// Every ref under `prefix` (for example `refs/bridge/reviews/abc-`).
 pub fn refs_with_prefix(repo: &Path, prefix: &str) -> Result<Vec<String>, BridgeError> {
-    // for-each-ref matches whole path components, so list the parent and
-    // filter by the full prefix.
     let parent = prefix.rsplit_once('/').map_or(prefix, |(parent, _)| parent);
     Ok(run(repo, ["for-each-ref", "--format=%(refname)", parent])?
         .lines()
@@ -329,7 +285,6 @@ pub fn refs_with_prefix(repo: &Path, prefix: &str) -> Result<Vec<String>, Bridge
         .collect())
 }
 
-/// Delete a ref if it exists.
 pub fn delete_ref(repo: &Path, name: &str) -> Result<(), BridgeError> {
     if resolve_commit(repo, name).is_err() {
         return Ok(());
@@ -338,7 +293,6 @@ pub fn delete_ref(repo: &Path, name: &str) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Every remote and the URL it fetches from.
 pub fn remote_urls(repo: &Path) -> Result<Vec<(String, String)>, BridgeError> {
     let mut remotes = Vec::new();
     for name in run(repo, ["remote"])?.lines().map(str::trim).filter(|name| !name.is_empty()) {
@@ -349,17 +303,14 @@ pub fn remote_urls(repo: &Path) -> Result<Vec<(String, String)>, BridgeError> {
     Ok(remotes)
 }
 
-/// The commit a revision names, or an error when it names none.
 pub fn resolve_commit(repo: &Path, revision: &str) -> Result<String, BridgeError> {
     Ok(run(repo, ["rev-parse", "--verify", "--quiet", &format!("{revision}^{{commit}}")])?.trim().to_owned())
 }
 
-/// The best common ancestor of two commits.
 pub fn merge_base(repo: &Path, left: &str, right: &str) -> Result<String, BridgeError> {
     Ok(run(repo, ["merge-base", left, right])?.trim().to_owned())
 }
 
-/// A checkout of `commit` with no branch: `git worktree add --detach`.
 pub fn add_detached_worktree(repo: &Path, path: &Path, commit: &str) -> Result<(), BridgeError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -368,22 +319,16 @@ pub fn add_detached_worktree(repo: &Path, path: &Path, commit: &str) -> Result<(
     Ok(())
 }
 
-/// Remove a checkout Bridge owns even when it holds changes, and its
-/// registration with it.
 pub fn force_remove_worktree(repo: &Path, path: &Path) -> Result<(), BridgeError> {
     run(repo, ["worktree", "remove", "--force", &path.to_string_lossy()])?;
     Ok(())
 }
 
-/// One changed path between two commits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffFile {
     pub path: String,
-    /// The path before a rename or copy.
     pub previous_path: Option<String>,
-    /// `added`, `modified`, `deleted`, `renamed`, `copied` or `typechange`.
     pub status: &'static str,
-    /// `None` for a binary file.
     pub additions: Option<u64>,
     pub deletions: Option<u64>,
 }
@@ -399,8 +344,6 @@ fn diff_status(code: &str) -> &'static str {
     }
 }
 
-/// Every changed path from `from` to `to`, in the order `git diff` prints
-/// them, with rename detection on, as [`diff_patch`] uses.
 pub fn diff_files(repo: &Path, from: &str, to: &str) -> Result<Vec<DiffFile>, BridgeError> {
     let names = run_bytes(repo, ["diff", "-M", "--no-ext-diff", "--name-status", "-z", from, to])?;
     let stats = run_bytes(repo, ["diff", "-M", "--no-ext-diff", "--numstat", "-z", from, to])?;
@@ -418,8 +361,6 @@ pub fn diff_files(repo: &Path, from: &str, to: &str) -> Result<Vec<DiffFile>, Br
         };
         files.push(DiffFile { path, previous_path, status, additions: None, deletions: None });
     }
-    // numstat -z: "<add>\t<del>\t<path>\0", or for a rename
-    // "<add>\t<del>\t\0<old>\0<new>\0". Same order as name-status.
     let mut records = stats.split(|byte| *byte == 0).map(|field| String::from_utf8_lossy(field).into_owned());
     let mut index = 0;
     while let Some(record) = records.next() {
@@ -430,7 +371,6 @@ pub fn diff_files(repo: &Path, from: &str, to: &str) -> Result<Vec<DiffFile>, Br
         let additions = parts.next().and_then(|count| count.parse().ok());
         let deletions = parts.next().and_then(|count| count.parse().ok());
         if parts.next().is_some_and(str::is_empty) {
-            // A rename: the two paths follow as their own fields.
             records.next();
             records.next();
         }
@@ -443,8 +383,6 @@ pub fn diff_files(repo: &Path, from: &str, to: &str) -> Result<Vec<DiffFile>, Br
     Ok(files)
 }
 
-/// The patch from `from` to `to`, read up to `limit` bytes. The flag is true
-/// when there was more.
 pub fn diff_patch(repo: &Path, from: &str, to: &str, limit: usize) -> Result<(Vec<u8>, bool), BridgeError> {
     let output = run_bounded_bytes(
         repo,
@@ -455,9 +393,6 @@ pub fn diff_patch(repo: &Path, from: &str, to: &str, limit: usize) -> Result<(Ve
     Ok((output.stdout, output.truncated))
 }
 
-/// One entry of `git worktree list --porcelain`. `prunable` is git's own
-/// verdict that the registration outlived its directory — the state a
-/// reconcile pass exists to clear.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitWorktreeEntry {
     pub path: PathBuf,
@@ -468,10 +403,6 @@ pub struct GitWorktreeEntry {
     pub prunable: bool,
 }
 
-/// Every worktree git knows about for this repository, main worktree included.
-/// The inventory needs git's own answer rather than a directory walk: a
-/// registration can outlive its directory, and a directory can outlive its
-/// registration, and only the two together say which.
 pub fn list_worktrees(repo: &Path) -> Result<Vec<GitWorktreeEntry>, BridgeError> {
     let output = run(repo, ["worktree", "list", "--porcelain"])?;
     let mut entries = Vec::new();
@@ -513,45 +444,29 @@ pub fn list_worktrees(repo: &Path) -> Result<Vec<GitWorktreeEntry>, BridgeError>
     Ok(entries)
 }
 
-/// Clear registrations whose directories are gone. Safe by construction: git
-/// prunes administrative state only, and only where the checkout it named no
-/// longer exists.
 pub fn prune_worktrees(repo: &Path) -> Result<(), BridgeError> {
     run(repo, ["worktree", "prune"])?;
     Ok(())
 }
 
-/// The main checkout backing a linked worktree — where `git worktree remove`
-/// and `git worktree prune` have to run. Derived from the common git dir, so it
-/// holds for a path that is itself a linked worktree.
 pub fn main_worktree_root(path: &Path) -> Option<PathBuf> {
     let common = run(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok()?;
     let common = PathBuf::from(common.trim());
     if common.as_os_str().is_empty() {
         return None;
     }
-    // `<root>/.git` for a normal checkout; a bare repo has no working root.
     common
         .parent()
         .filter(|_| common.file_name().is_some_and(|name| name == ".git"))
         .map(Path::to_path_buf)
 }
 
-/// The repository a linked worktree belongs to, read straight from its `.git`
-/// pointer file rather than by asking git.
-///
-/// This is the fallback for a checkout whose administrative directory has been
-/// pruned out from under it: every git command in it fails, but the pointer
-/// file still names where it came from. Without this such a checkout has no
-/// attributable repository at all, so it would not count against any budget and
-/// a storage view could not say which repository it belongs to.
 pub fn linked_worktree_repo_root(worktree: &Path) -> Option<PathBuf> {
     let pointer = std::fs::read_to_string(worktree.join(".git")).ok()?;
     let gitdir = pointer
         .lines()
         .find_map(|line| line.strip_prefix("gitdir:"))?
         .trim();
-    // `<repo>/.git/worktrees/<name>` — walk back up to `<repo>`.
     let admin = Path::new(gitdir);
     let git_dir = admin.parent()?.parent()?;
     if git_dir.file_name()? != ".git" {
@@ -560,7 +475,6 @@ pub fn linked_worktree_repo_root(worktree: &Path) -> Option<PathBuf> {
     git_dir.parent().map(Path::to_path_buf)
 }
 
-/// HEAD of a checkout, when it resolves at all.
 pub fn head_commit(worktree: &Path) -> Option<String> {
     run(worktree, ["rev-parse", "HEAD"])
         .ok()
@@ -568,7 +482,6 @@ pub fn head_commit(worktree: &Path) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// The commit a branch points at, if the branch exists.
 pub fn branch_commit(repo: &Path, branch: &str) -> Option<String> {
     run(repo, ["rev-parse", "--verify", &format!("refs/heads/{branch}")])
         .ok()
@@ -576,7 +489,6 @@ pub fn branch_commit(repo: &Path, branch: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// Whether every commit on `branch` is already reachable from `target`.
 pub fn branch_is_contained_in(
     repo: &Path,
     branch: &str,
@@ -585,19 +497,11 @@ pub fn branch_is_contained_in(
     is_ancestor(repo, branch, target)
 }
 
-/// Delete a branch ref, refusing anything not already merged.
-///
-/// `-d`, never `-D`: git's own refusal to drop an unmerged branch is the last
-/// line of defence behind the containment check callers make first, and a
-/// forced delete would discard commits that exist nowhere else.
 pub fn delete_merged_branch(repo: &Path, branch: &str) -> Result<(), BridgeError> {
     run(repo, ["branch", "-d", branch])?;
     Ok(())
 }
 
-/// Commits in this checkout that are not reachable from `base`. Zero means
-/// nothing would be lost by discarding the checkout — the precise question a
-/// reclaim decision turns on, answered without consulting any remote.
 pub fn commits_ahead_of(worktree: &Path, base: &str) -> Result<i64, BridgeError> {
     let range = format!("{base}..HEAD");
     run(worktree, ["rev-list", "--count", range.as_str()])?
@@ -606,8 +510,6 @@ pub fn commits_ahead_of(worktree: &Path, base: &str) -> Result<i64, BridgeError>
         .map_err(|error| BridgeError::Git(format!("could not count commits past {base}: {error}")))
 }
 
-/// Whether any remote-tracking ref contains this commit — the question that
-/// separates "recoverable from the remote" from "exists only on this disk".
 pub fn remote_refs_contain(worktree: &Path, commit: &str) -> Result<bool, BridgeError> {
     let output = run(
         worktree,
@@ -650,22 +552,13 @@ pub struct WorkerChangeSet {
     pub patch: String,
 }
 
-/// Hard bounds for the Changes-tab snapshot. The response is an interactive
-/// review aid, not an archive format: callers receive explicit truncation
-/// metadata and can open the underlying file when a patch exceeds the budget.
 pub const MAX_WORKSPACE_CHANGE_FILES: usize = 100;
 pub const MAX_WORKSPACE_PATCH_BYTES: usize = 64 * 1024;
 pub const MAX_WORKSPACE_TOTAL_PATCH_BYTES: usize = 512 * 1024;
 pub(crate) const MAX_WORKSPACE_METADATA_BYTES: usize = 2 * 1024 * 1024;
 const MAX_GIT_ERROR_BYTES: usize = 64 * 1024;
-/// SHA-1 empty-tree OID, used only as a last-resort fallback: an
-/// `--object-format=sha256` repository has no object with this name, so an
-/// unborn-HEAD diff against it fails. [`empty_tree_oid`] computes the
-/// object-format-correct OID instead.
 const EMPTY_TREE_OID: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
-/// The empty tree's OID for `worktree`'s object format (SHA-1 or SHA-256), so
-/// diffing an unborn HEAD against it doesn't fail in a SHA-256 repository.
 fn empty_tree_oid(worktree: &Path) -> String {
     run(worktree, ["hash-object", "-t", "tree", "/dev/null"])
         .map(|value| value.trim().to_owned())
@@ -690,8 +583,6 @@ pub enum WorkspaceChangeKind {
     ModeOnly,
 }
 
-/// One file's working-tree diff against `HEAD`, with the importance signal an
-/// importance-first review UI needs to triage it without opening every file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceFileChange {
@@ -705,21 +596,15 @@ pub struct WorkspaceFileChange {
     pub binary: bool,
     pub importance: RiskTier,
     pub labels: Vec<String>,
-    /// Lockfiles, generated output, vendored trees: real changes, low review
-    /// signal. A UI may collapse these by default, but never omit them.
     pub low_signal: bool,
 }
 
-/// The workspace's uncommitted changeset: every path that differs from
-/// `HEAD`, tracked or not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceChangeset {
     pub base_commit: Option<String>,
     pub repository_state: WorkspaceRepositoryState,
     pub files: Vec<WorkspaceFileChange>,
-    /// Exact when present. `None` means Git metadata itself exceeded its bound,
-    /// so `files.len()` is only a lower bound.
     pub total_files: Option<usize>,
     pub files_truncated: bool,
 }
@@ -747,8 +632,6 @@ impl WorkspaceOperation {
     }
 }
 
-/// Marks the explicit conversation-only operation. This deliberately performs no
-/// repository lookup or filesystem operation.
 pub fn branch_conversation_only() -> WorkspaceOperation {
     WorkspaceOperation::ConversationBranchOnly
 }
@@ -824,41 +707,25 @@ pub fn create_child_worktree(
     })
 }
 
-/// How far a checkout has drifted from the branch it is meant to build on.
-///
-/// This is *not* the same question as `RepositoryDivergence`, which compares a
-/// conversation entry's saved local stamp with the current local tree: both sides
-/// of that comparison can be months behind the default branch and still look
-/// "aligned". This measures the checkout against the best available fetched ref
-/// for the default branch, and reports how stale that ref itself is, so an
-/// offline stale ref is never presented as current truth.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BaseBranchDivergence {
-    /// The ref compared against, e.g. `origin/main`. `None` when the repository
-    /// has no upstream or default branch to compare with.
     pub base_ref: Option<String>,
     pub base_commit: Option<String>,
     pub head: Option<String>,
     pub branch: Option<String>,
     pub ahead: i64,
     pub behind: i64,
-    /// Age of the compared ref's newest commit, in seconds. A large value means
-    /// the local copy of the base branch is itself stale.
     pub ref_age_seconds: Option<i64>,
     pub fetch_attempted: bool,
     pub fetched: bool,
     pub dirty: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dirty_files: Option<i64>,
-    /// Why no comparison was possible, when `base_ref` is `None`.
     pub unavailable_reason: Option<String>,
 }
 
 impl BaseBranchDivergence {
-    /// How far behind is far enough to be worth interrupting for. One or two
-    /// commits behind is normal; dozens means the work is being done against
-    /// code nobody else is running.
     pub const WARN_BEHIND: i64 = 20;
 
     pub fn should_warn(&self) -> bool {
@@ -893,11 +760,6 @@ impl BaseBranchDivergence {
     }
 }
 
-/// Measure `worktree` against its default/upstream branch.
-///
-/// `allow_fetch` controls whether a network fetch is attempted; when it fails or
-/// is skipped, the comparison still happens against the last fetched ref and says
-/// so. This never mutates the working tree.
 pub fn base_branch_divergence(worktree: &Path, allow_fetch: bool) -> BaseBranchDivergence {
     let unavailable = |reason: &str| BaseBranchDivergence {
         base_ref: None,
@@ -972,13 +834,6 @@ pub fn base_branch_divergence(worktree: &Path, allow_fetch: bool) -> BaseBranchD
     }
 }
 
-/// The "refresh" half of the stale-base choice: fast-forward the workspace onto
-/// its base ref.
-///
-/// Deliberately conservative. A dirty tree, an active session, or any history
-/// that is not a pure fast-forward is refused with an explanation instead of
-/// rebased or reset — losing uncommitted work to a background warning would be
-/// far worse than staying behind.
 pub fn fast_forward_to_base(
     worktree: &Path,
     session_active: bool,
@@ -986,9 +841,6 @@ pub fn fast_forward_to_base(
     fast_forward_to_base_fetching(worktree, session_active, true)
 }
 
-/// Same as [`fast_forward_to_base`], but `allow_fetch` controls whether this
-/// call hits the network. Callers that already fetched outside a workspace
-/// lock should pass `false`.
 pub fn fast_forward_to_base_fetching(
     worktree: &Path,
     session_active: bool,
@@ -996,9 +848,6 @@ pub fn fast_forward_to_base_fetching(
 ) -> Result<BaseBranchDivergence, BridgeError> {
     ensure_inactive(session_active, "refresh the workspace")?;
     if !is_repository(worktree) {
-        // Before ensure_clean, whose raw git stderr ("fatal: not a git
-        // repository…") is the error a user should never have to read. The
-        // workspace the board described is gone or was never a checkout.
         return Err(BridgeError::Invalid(
             "this workspace directory is not a Git repository, so there is nothing to refresh. Re-create the workspace from its repository, or remove it from Work.".into(),
         ));
@@ -1025,9 +874,6 @@ pub fn fast_forward_to_base_fetching(
     Ok(base_branch_divergence(worktree, false))
 }
 
-/// Best available ref for "the branch this work should build on": the tracked
-/// upstream first, then the remote's advertised default branch, then a local
-/// conventional default. Only refs that actually exist are returned.
 fn resolve_base_ref(worktree: &Path) -> Option<String> {
     run(worktree, ["rev-parse", "--abbrev-ref", "@{upstream}"])
         .ok()
@@ -1036,8 +882,6 @@ fn resolve_base_ref(worktree: &Path) -> Option<String> {
         .or_else(|| default_branch_ref(worktree))
 }
 
-/// The branch accepted work lands on, whatever is checked out: the remote's
-/// advertised default, then a conventional name. Only a ref that exists.
 pub(crate) fn default_branch_ref(repo: &Path) -> Option<String> {
     run(repo, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
         .ok()
@@ -1051,9 +895,6 @@ fn ref_resolves(repo: &Path, name: &str) -> bool {
     run(repo, ["rev-parse", "--verify", "--quiet", name]).is_ok_and(|value| !value.trim().is_empty())
 }
 
-/// What the repository actually shows for a worker's checkout: the revision it
-/// produced, what it is relative to, and every path it touched — committed or
-/// still dirty. This is derived from Git, never from what a worker claimed.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepositoryEvidence {
@@ -1069,7 +910,6 @@ pub struct RepositoryEvidence {
 }
 
 impl RepositoryEvidence {
-    /// Union of committed and uncommitted paths, sorted and deduplicated.
     pub fn changed_paths(&self) -> Vec<String> {
         let mut paths = self.committed_paths.clone();
         paths.extend(self.dirty_paths.iter().cloned());
@@ -1078,9 +918,6 @@ impl RepositoryEvidence {
         paths
     }
 
-    /// True when Git shows no change at all: no commits past the base and a
-    /// clean tree. A `completed` write-mode result with empty evidence is a
-    /// claim the repository does not support.
     pub fn is_empty(&self) -> bool {
         self.commits.is_empty() && self.dirty_paths.is_empty() && self.committed_paths.is_empty()
     }
@@ -1097,17 +934,11 @@ impl RepositoryEvidence {
     }
 }
 
-/// Derive [`RepositoryEvidence`] for a checkout. `base_commit` is the revision
-/// the worker started from; when known, commits and the diffstat cover
-/// `base..HEAD` plus the working tree, so committed work is not invisible.
 pub fn derive_repository_evidence(
     worktree: &Path,
     base_commit: Option<&str>,
 ) -> Result<RepositoryEvidence, BridgeError> {
     let head = run(worktree, ["rev-parse", "HEAD"])?.trim().to_owned();
-    // `--untracked-files=all` matters: the default collapses a new directory to
-    // `src/`, which is neither a path the worker reported nor one the owned-path
-    // lease can be checked against file by file.
     let dirty_paths = porcelain_paths(&run(
         worktree,
         [
@@ -1142,8 +973,6 @@ pub fn derive_repository_evidence(
         }
         _ => (Vec::new(), Vec::new()),
     };
-    // Numstat against the base when known, otherwise against HEAD, so the
-    // diffstat matches the same range the paths came from.
     let numstat = run(
         worktree,
         ["diff", "--numstat", base.as_deref().unwrap_or("HEAD")],
@@ -1170,8 +999,6 @@ pub fn derive_repository_evidence(
         insertions,
         deletions,
     };
-    // Untracked files never appear in `git diff --numstat`; count them so the
-    // file total matches the path list callers compare against `filesChanged`.
     let counted = evidence.changed_paths().len() as i64;
     evidence.files_changed = evidence.files_changed.max(counted);
     Ok(evidence)
@@ -1185,8 +1012,6 @@ fn commit_exists(worktree: &Path, commit: &str) -> bool {
     .is_ok()
 }
 
-/// Paths from `git status --porcelain`, including the destination half of a
-/// rename (`R old -> new`).
 fn porcelain_paths(porcelain: &str) -> Vec<String> {
     let mut paths = porcelain
         .lines()
@@ -1259,11 +1084,6 @@ pub fn extract_worker_changes(
     })
 }
 
-/// Commit whatever the worker left uncommitted onto its own branch, so its work
-/// can be integrated. A coding harness routinely edits without committing, and
-/// `integrate_worker_changes` requires a clean worker tree — without this, the
-/// normal case would be permanently unadoptable and the only exit would be
-/// discarding verified work. Returns the new commit, or `None` if already clean.
 pub fn commit_worker_worktree(
     worker_worktree: &Path,
     message: &str,
@@ -1275,9 +1095,6 @@ pub fn commit_worker_worktree(
         return Ok(None);
     }
     run(worker_worktree, ["add", "--all", "."])?;
-    // `--no-verify` keeps a repository hook from blocking adoption of work the
-    // user has already chosen to keep; the checks that matter are the completion
-    // gate's, which ran against this same tree.
     run(
         worker_worktree,
         ["commit", "--no-verify", "--no-gpg-sign", "-m", message],
@@ -1289,9 +1106,6 @@ pub fn commit_worker_worktree(
     ))
 }
 
-/// Would integrating this worker be a pure fast-forward? True when the task
-/// worktree's HEAD is already an ancestor of the worker's commit, i.e. the task
-/// branch has not advanced since the worker branched.
 pub fn integration_is_fast_forward(
     task_worktree: &Path,
     worker_worktree: &Path,
@@ -1387,10 +1201,6 @@ pub fn safe_remove_worker_worktree(
     remove_worktree(repo, worker_worktree)
 }
 
-/// Remove a worktree a person chose to delete despite what it holds:
-/// uncommitted changes, or commits that exist nowhere else. The inactive
-/// check is not optional here — a worktree a live session still owns is never
-/// something a "force" flag may touch, only the dirty-tree guard is skipped.
 pub fn force_remove_worker_worktree(
     repo: &Path,
     worker_worktree: &Path,
@@ -1413,18 +1223,10 @@ fn ensure_inactive(active: bool, operation: &str) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Whether git recognizes the directory as a repository at all — the cheapest
-/// question to answer before any operation that would otherwise fail with raw
-/// stderr deep in its first command.
 pub(crate) fn is_repository(path: &Path) -> bool {
     run(path, ["rev-parse", "--git-dir"]).is_ok()
 }
 
-/// Whether a worktree has any uncommitted change, tracked or not — the same
-/// question [`ensure_clean`] asks, as a value instead of a refusal. Callers that
-/// must classify several worktrees *before* mutating any of them need the answer
-/// without the error, so a refusal can name every problem at once and leave the
-/// filesystem untouched.
 pub fn worktree_is_dirty(worktree: &Path) -> Result<bool, BridgeError> {
     Ok(!run(worktree, ["status", "--porcelain"])?.trim().is_empty())
 }
@@ -1446,9 +1248,6 @@ fn nonempty_lines(value: &str) -> Vec<String> {
         .map(str::to_owned)
         .collect()
 }
-/// The workspace's uncommitted changeset — every path that differs from
-/// `HEAD`, tracked or not — with per-file importance for an importance-first
-/// review UI. Working-tree diff vs `HEAD`, the same scope [`stats`] covers.
 pub fn workspace_changeset(path: &Path) -> Result<WorkspaceChangeset, BridgeError> {
     if !is_repository(path) {
         return Ok(WorkspaceChangeset {
@@ -1477,9 +1276,6 @@ pub fn workspace_changeset(path: &Path) -> Result<WorkspaceChangeset, BridgeErro
         }
     };
 
-    // Both metadata streams are NUL-delimited. Git's quoted line format cannot
-    // represent tabs/newlines/backslashes without a second decoding pass, and
-    // feeding that display spelling back to Git targets the wrong path.
     let raw = run_bounded_bytes(
         path,
         [
@@ -1543,8 +1339,6 @@ pub fn workspace_changeset(path: &Path) -> Result<WorkspaceChangeset, BridgeErro
         }
     }
 
-    // Apply the row budget after importance ranking so a generated tree cannot
-    // push auth/policy/migration changes out of the transported review window.
     descriptors.sort_by(|left, right| {
         risk_rank(completion::risk_tier_for_path(&left.path))
             .cmp(&risk_rank(completion::risk_tier_for_path(&right.path)))
@@ -1583,9 +1377,6 @@ pub fn workspace_changeset(path: &Path) -> Result<WorkspaceChangeset, BridgeErro
         remaining_patch_bytes = remaining_patch_bytes.saturating_sub(patch.len());
         files.push(workspace_file_change(descriptor, patch, patch_truncated));
     }
-    // Preserve the longstanding stable wire order. The frontend applies the
-    // visible importance sort, while pre-cap selection above ensures the
-    // bounded response still contains the highest-risk paths.
     files.sort_by(|left, right| left.path.cmp(&right.path));
 
     Ok(WorkspaceChangeset {
@@ -1597,13 +1388,6 @@ pub fn workspace_changeset(path: &Path) -> Result<WorkspaceChangeset, BridgeErro
     })
 }
 
-/// The changeset between two snapshot trees, keeping only the paths `keep`
-/// accepts, in the shape the Changes pane already renders, so a chat's own
-/// changes and the folder's uncommitted ones read the same way.
-///
-/// Gitlinks are ignored: a nested repository snapshotted inside the tree is
-/// another checkout, not this chat's edit. Without `include_patches` only the
-/// counts are computed, which is what a badge polls for.
 pub(crate) fn tree_changeset(
     repo: &Path,
     from: &str,
@@ -1650,8 +1434,6 @@ pub(crate) fn tree_changeset(
             .cmp(&risk_rank(completion::risk_tier_for_path(&right.path)))
             .then_with(|| left.path.cmp(&right.path))
     });
-    // Totals over every kept file, not just the bounded window below: the
-    // badge reads them, and a sum of the first hundred would undercount.
     let totals = descriptors.iter().fold((0, 0), |(additions, deletions), descriptor| {
         (additions + descriptor.additions, deletions + descriptor.deletions)
     });
@@ -1726,9 +1508,6 @@ fn workspace_file_change(
     }
 }
 
-/// Drop the `diff --git`/`index`/`--- a/…`/`+++ b/…` file-header block that
-/// precedes the first `@@` hunk. Mode and rename metadata has no hunk, but is
-/// itself review content and must survive.
 fn strip_diff_header(patch: &str) -> String {
     if patch.starts_with("@@") {
         return patch.to_owned();
@@ -1755,9 +1534,6 @@ fn strip_diff_header(patch: &str) -> String {
     }
 }
 
-/// A new, untracked file has nothing in `HEAD` to diff against; synthesize an
-/// "entirely added" patch via `git diff --no-index` instead of touching the
-/// index (`--intent-to-add` would mutate state this read-only view must not).
 pub(crate) fn untracked_file_patch(worktree: &Path, relative_path: &str, budget: usize) -> (String, bool) {
     if budget == 0 {
         return (String::new(), true);
@@ -1793,8 +1569,6 @@ fn tracked_file_patch(
     file_patch(worktree, &[base], relative_path, previous_path, budget)
 }
 
-/// One file's patch between `revisions`: a single base (against the working
-/// tree) or a `from`/`to` pair of trees.
 pub(crate) fn file_patch(
     worktree: &Path,
     revisions: &[&str],
@@ -1805,11 +1579,6 @@ pub(crate) fn file_patch(
     if budget == 0 {
         return Ok((String::new(), true));
     }
-    // A pathspec of only the new name hides the old name's deletion from git,
-    // so it has nothing to pair the addition with and can't detect the rename
-    // — it emits a full "file added" patch instead of a rename+modify one.
-    // Literal: a path is a path, not a glob. `app/[id].tsx` as a pattern also
-    // matches `app/i.tsx`, and that file's whole diff rendered under this row.
     let mut args = vec![
         "--literal-pathspecs",
         "diff",
@@ -1847,9 +1616,6 @@ fn truncate_utf8(mut value: String, limit: usize) -> String {
 
 pub(crate) fn inspect_untracked_file(worktree: &Path, relative_path: &str) -> (i64, bool) {
     let full = worktree.join(relative_path);
-    // Git diffs a symlink as its target path (one added line), never as the
-    // file it points at. Following it counted the target's lines instead, and
-    // flagged links to directories or nowhere as binary.
     if std::fs::symlink_metadata(&full).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
         return (1, false);
     }
@@ -1875,8 +1641,6 @@ pub(crate) fn inspect_untracked_file(worktree: &Path, relative_path: &str) -> (i
         };
         any = true;
         last = buffer[read - 1];
-        // Git's binary sniff looks at the first 8000 bytes only; a NUL deeper
-        // in is still a text file to `git diff`, so it must be one here too.
         let sniff = GIT_BINARY_SNIFF_BYTES.saturating_sub(offset).min(read);
         if buffer[..sniff].contains(&0) {
             return (0, true);
@@ -1907,10 +1671,6 @@ pub(crate) fn parse_raw_changes(bytes: &[u8]) -> Vec<ChangeDescriptor> {
         let status = header_text.split_ascii_whitespace().last().unwrap_or("M");
         let first_path = path_string(fields[index]);
         index += 1;
-        // A mode change alone (no content change) is reclassified to
-        // `ModeOnly` further down once the numstat merge shows zero
-        // additions/deletions — a chmod bundled with real edits must stay
-        // `Modified`, and that later pass is where content is known.
         let (path, previous_path, change_kind) = match status.as_bytes().first().copied() {
             Some(b'R') | Some(b'C') if index < fields.len() && !fields[index].is_empty() => {
                 let new_path = path_string(fields[index]);
@@ -1965,8 +1725,6 @@ pub(crate) fn parse_numstat(bytes: &[u8]) -> HashMap<String, (i64, i64, bool)> {
             && !fields[index].is_empty()
             && !fields[index + 1].is_empty()
         {
-            // Rename/copy records carry old and new paths as two following
-            // NUL fields. The new path is the identity shown by the review.
             index += 1;
             let new_path = path_string(fields[index]);
             index += 1;
@@ -1981,14 +1739,8 @@ pub(crate) fn parse_numstat(bytes: &[u8]) -> HashMap<String, (i64, i64, bool)> {
     stats
 }
 
-/// How far into a file git looks for a NUL before calling it binary.
 const GIT_BINARY_SNIFF_BYTES: usize = 8000;
 
-/// An untracked entry git would not descend into: with `--untracked-files=all`
-/// the only directory-shaped (`dir/`) entries left are nested repositories:
-/// other checkouts, agent worktrees parked inside the repo, vendored clones.
-/// They are not this repository's changes, have no diff, and cannot be opened;
-/// counted, a folder of worktrees turned the header into "241 files".
 pub(crate) fn is_nested_repository_entry(path: &[u8]) -> bool {
     path.last() == Some(&b'/')
 }
@@ -2002,10 +1754,6 @@ fn parse_untracked_paths(bytes: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// Count entries in `git status --porcelain=v1 -z` output. A rename/copy
-/// entry is `XY new_path\0orig_path\0`: the orig path is a second
-/// NUL-delimited record with no `XY ` prefix of its own, so a naive count of
-/// non-empty records double-counts every rename/copy.
 fn count_porcelain_entries(bytes: &[u8]) -> i64 {
     let mut records = bytes.split(|byte| *byte == 0).filter(|record| !record.is_empty());
     let mut count = 0_i64;
@@ -2035,9 +1783,6 @@ fn risk_rank(tier: RiskTier) -> u8 {
     }
 }
 
-/// How many lines an untracked file contributes as additions, or 0 when it is
-/// binary or unreadable. Mirrors `untracked_file_patch`'s count without paying
-/// for the extra `git diff --no-index` the patch view needs.
 fn untracked_addition_count(worktree: &Path, relative_path: &str) -> i64 {
     let (additions, binary) = inspect_untracked_file(worktree, relative_path);
     if binary {
@@ -2053,12 +1798,6 @@ pub fn dirty_file_count(path: &Path) -> Result<i64, BridgeError> {
 }
 
 pub fn stats(path: &Path) -> Result<(i64, i64, i64), BridgeError> {
-    // `git diff --numstat HEAD` only sees tracked changes, and plain
-    // `--porcelain` collapses a new directory to one line. Enumerate untracked
-    // files in full so brand-new files (the common case when an agent writes
-    // code) count toward both the file total and additions — matching
-    // `workspace_changeset`, which the Changes panel reads. Without this the
-    // chip reads "N files +0 −0".
     if !is_repository(path) {
         return Ok((0, 0, 0));
     }
@@ -2095,26 +1834,14 @@ pub fn stats(path: &Path) -> Result<(i64, i64, i64), BridgeError> {
     Ok((dirty, adds, dels))
 }
 thread_local! {
-    /// How many `git` processes this thread has started. Per-thread rather than
-    /// global so a test can assert on it while the rest of the suite runs in
-    /// parallel and spawns git of its own.
     static GIT_PROCESSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 const DEFAULT_GIT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
-/// `git merge` into the task worktree runs the repository's own hooks and may
-/// sign the merge commit, and it already runs with no database lock held. The
-/// 30-second observation bound would SIGKILL a legitimate merge mid-checkout and
-/// leave a stale `index.lock` in the person's checkout that `merge --abort`
-/// cannot clear, so the merge gets the fetch-length bound instead.
 const MERGE_DEADLINE: std::time::Duration = FETCH_DEADLINE;
 const MAX_GIT_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_UNTRACKED_INSPECT_BYTES: usize = 16 * 1024 * 1024;
 
-/// Production has no Git overrides. The test build's version of this module
-/// sits below the production code, with the other test-only items, so the
-/// source scans in `tests`, which stop at the first test-only attribute, still
-/// cover `git_command` and the deadline runners.
 #[cfg(not(test))]
 mod test_overrides {
     use std::path::{Path, PathBuf};
@@ -2136,9 +1863,6 @@ fn git_deadline_or(cwd: &Path, deadline: std::time::Duration) -> std::time::Dura
     test_overrides::deadline_for(cwd).unwrap_or(deadline)
 }
 
-/// Every `git` process Bridge starts goes through here, so "this code path runs
-/// no git" is a thing a test can measure instead of a thing a comment asserts.
-/// See `work::tests` for the read path that depends on it.
 pub(crate) fn git_command(cwd: &Path) -> Command {
     crate::runtime::assert_not_holding_db_for_process("git");
     GIT_PROCESSES.with(|count| count.set(count.get() + 1));
@@ -2169,8 +1893,6 @@ pub(crate) fn complete_nul_records(output: &BoundedOutput) -> &[u8] {
     &output.stdout[..completed]
 }
 
-/// Read stdout only through the configured byte budget. stderr is drained on
-/// a sibling thread so Git cannot deadlock when a command fails verbosely.
 pub(crate) fn run_bounded_bytes<'a, I>(
     cwd: &Path,
     args: I,
@@ -2231,8 +1953,6 @@ where
     Ok(output.stdout)
 }
 
-/// How many `git` processes the calling thread has started. Compare two readings
-/// around a call to prove it shelled out — or that it did not.
 pub fn git_processes_started_on_this_thread() -> u64 {
     GIT_PROCESSES.with(std::cell::Cell::get)
 }
@@ -2244,8 +1964,6 @@ where
     Ok(String::from_utf8_lossy(&run_bytes(cwd, args)?).into())
 }
 
-/// Bound wall time as well as output, including a child that keeps a pipe open.
-/// The caller never joins a blocked reader after its deadline.
 pub(crate) fn command_output_deadline(command: &mut Command, timeout: std::time::Duration) -> Result<std::process::Output, BridgeError> {
     let output = command_output_prefix_deadline(command, timeout, MAX_GIT_OUTPUT_BYTES)?;
     if output.stdout.len() > MAX_GIT_OUTPUT_BYTES {
@@ -2254,16 +1972,12 @@ pub(crate) fn command_output_deadline(command: &mut Command, timeout: std::time:
     Ok(output)
 }
 
-// Keep one extra byte so prefix callers can distinguish exact output from
-// truncation. Pipes are still drained even after the retention budget is spent.
 fn command_output_prefix_deadline(command: &mut Command, timeout: std::time::Duration, limit: usize) -> Result<std::process::Output, BridgeError> {
     command_output_with_input(command, None, timeout, limit)?.ok_or_else(|| {
         BridgeError::Git(format!("repository command timed out after {} ms", timeout.as_millis()))
     })
 }
 
-/// The deadline runner, optionally writing `input` to the child's stdin.
-/// `None` means the deadline passed and the child's process group was killed.
 fn command_output_with_input(
     command: &mut Command,
     input: Option<Vec<u8>>,
@@ -2275,10 +1989,8 @@ fn command_output_with_input(
     let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
     let mut child = command.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     if let (Some(input), Some(mut pipe)) = (input, child.stdin.take()) {
-        // A child that exits without reading must not block the caller.
         thread::spawn(move || {
             use std::io::Write as _;
-            // A child that exits early closes the pipe; that is not an error here.
             if pipe.write_all(&input).is_err() {}
         });
     }
@@ -2304,7 +2016,6 @@ fn command_output_with_input(
             #[cfg(unix)]
             unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL); }
             let _ = child.kill();
-            // Reap off the caller: an uninterruptible filesystem must not hold it.
             thread::spawn(move || { let _ = child.wait(); });
             return Ok(None);
         }
@@ -2315,35 +2026,18 @@ pub fn workspace_path(base: &Path, project: &str, city: &str) -> PathBuf {
     base.join(slug(project)).join(city)
 }
 
-// --- committing and pushing a chat's checkout --------------------------------
-
-/// A commit runs the person's hooks, which may lint or test; a push talks to a
-/// remote and runs `pre-push`. Both get the same bound.
 const COMMIT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
 const PUSH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
-/// Asking a remote for its default branch is one round trip.
 const REMOTE_HEAD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
-/// How much of a failing hook's output a refusal carries: the end, where the
-/// reason usually is.
 pub const HOOK_OUTPUT_LIMIT: usize = 4 * 1024;
-/// How much of a remote's own refusal text a push refusal carries.
 const REMOTE_REASON_LIMIT: usize = 1024;
-/// How much of each output stream a hook-running command keeps: the end.
 const HOOK_RUN_TAIL: usize = 64 * 1024;
-/// After git exits, how long to wait for its output pipes to close. A hook may
-/// leave a background child holding them open; that must not hold the caller.
 const READER_GRACE: std::time::Duration = std::time::Duration::from_millis(300);
-/// After SIGTERM, how long git gets to remove its lock files before SIGKILL.
 const TERMINATE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// What a hook-running git command left behind.
 struct HookRun {
-    /// `None` when the deadline passed and the process group was stopped.
     status: Option<std::process::ExitStatus>,
-    /// The end of stdout, or of stdout and stderr together in arrival order
-    /// when they shared one pipe.
     stdout: Vec<u8>,
-    /// The end of stderr; empty when it shared stdout's pipe.
     stderr: Vec<u8>,
 }
 
@@ -2369,13 +2063,10 @@ fn read_tail_into(
                 Ok(read) => keep_tail(&buffer, &chunk[..read]),
             }
         }
-        // The receiver may have stopped listening; that is fine.
         if done.send(()).is_err() {}
     });
 }
 
-/// Stop a timed-out command: SIGTERM to its process group so git can remove
-/// its lock files, a short grace, then SIGKILL to whatever is left.
 fn terminate_process_group(mut child: std::process::Child) {
     #[cfg(unix)]
     unsafe {
@@ -2392,16 +2083,10 @@ fn terminate_process_group(mut child: std::process::Child) {
     unsafe {
         libc::kill(-(child.id() as i32), libc::SIGKILL);
     }
-    // Already gone is fine: the group kill above may have reaped it.
     if child.kill().is_err() {}
-    // Reap off the caller: an uninterruptible filesystem must not hold it.
     thread::spawn(move || if child.wait().is_err() {});
 }
 
-/// Run a git command that runs the person's hooks, which may print a lot, keep
-/// pipes open from a background child, or never finish. Keeps the end of the
-/// output, not the start. `merge_output` sends stdout and stderr down one pipe
-/// so their tail keeps arrival order; use it only when nothing parses stdout.
 fn run_with_hooks(
     mut command: Command,
     input: Option<Vec<u8>>,
@@ -2425,13 +2110,10 @@ fn run_with_hooks(
         None
     };
     let mut child = command.spawn()?;
-    // The command holds this process's copies of the shared pipe's write end;
-    // drop them so the reader sees end-of-file when git and its hooks exit.
     drop(command);
     if let (Some(input), Some(mut pipe)) = (input, child.stdin.take()) {
         thread::spawn(move || {
             use std::io::Write as _;
-            // A child that exits early closes the pipe; that is not an error here.
             if pipe.write_all(&input).is_err() {}
         });
     }
@@ -2477,7 +2159,6 @@ fn run_with_hooks(
     }
 }
 
-/// Why a commit was not made. None of these leaves a commit behind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommitRefusal {
     EmptyMessage,
@@ -2533,8 +2214,6 @@ pub struct CommitOutcome {
     pub deletions: i64,
 }
 
-/// The branch HEAD is on, or `None` when HEAD is detached. Read as the full
-/// ref so a branch whose short name is also a tag or remote name stays exact.
 fn symbolic_branch(worktree: &Path) -> Option<String> {
     run(worktree, ["symbolic-ref", "-q", "HEAD"])
         .ok()
@@ -2542,9 +2221,6 @@ fn symbolic_branch(worktree: &Path) -> Option<String> {
         .filter(|branch| !branch.is_empty())
 }
 
-/// `path` as a checkout-relative, `/`-joined path, or `None` when it is
-/// absolute, climbs with `..`, points into `.git`, or reaches outside the
-/// checkout through a symlinked directory.
 fn checkout_relative_path(root: &Path, path: &str) -> Option<String> {
     use std::path::Component;
     let candidate = Path::new(path);
@@ -2563,7 +2239,6 @@ fn checkout_relative_path(root: &Path, path: &str) -> Option<String> {
         return None;
     }
     let canonical_root = std::fs::canonicalize(root).ok()?;
-    // The file itself may be new or deleted; its directory must resolve inside.
     let mut directory = parts[..parts.len() - 1].iter().fold(root.to_path_buf(), |acc, part| acc.join(part));
     while !directory.exists() {
         directory = directory.parent()?.to_path_buf();
@@ -2579,15 +2254,12 @@ fn checkout_relative_path(root: &Path, path: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// Whether Git can name the author and committer from configuration alone,
-/// without guessing an address from the host name.
 fn identity_is_set(worktree: &Path) -> bool {
     ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"]
         .into_iter()
         .all(|variable| run(worktree, ["-c", "user.useConfigOnly=true", "var", variable]).is_ok())
 }
 
-/// An executable hook among `names`, honouring `core.hooksPath`.
 fn has_hook(worktree: &Path, names: &[&str]) -> bool {
     let Ok(hooks) = run(worktree, ["rev-parse", "--git-path", "hooks"]) else {
         return false;
@@ -2606,7 +2278,6 @@ fn has_hook(worktree: &Path, names: &[&str]) -> bool {
     })
 }
 
-/// The last `limit` bytes of `bytes` as text, cut on a character boundary.
 fn tail_text(bytes: &[u8], limit: usize) -> String {
     let text = String::from_utf8_lossy(bytes);
     let trimmed = text.trim_end();
@@ -2620,8 +2291,6 @@ fn tail_text(bytes: &[u8], limit: usize) -> String {
     trimmed[start..].to_owned()
 }
 
-/// The end of two separately captured streams within `limit` bytes: stdout's
-/// tail takes at most half, stderr's tail the rest.
 fn two_tails(stdout: &[u8], stderr: &[u8], limit: usize) -> String {
     let out = tail_text(stdout, limit / 2);
     let budget = limit.saturating_sub(out.len() + 1);
@@ -2633,7 +2302,6 @@ fn two_tails(stdout: &[u8], stderr: &[u8], limit: usize) -> String {
     }
 }
 
-/// Remove `user[:password]@` from every URL in `text`.
 fn strip_credentials(text: &str) -> String {
     let mut result = String::with_capacity(text.len());
     let mut rest = text;
@@ -2655,8 +2323,6 @@ fn strip_credentials(text: &str) -> String {
     result
 }
 
-/// Causes a failed `git add` or `git commit` shares with every command, ruled
-/// out before a hook is blamed.
 fn classify_commit_failure(output: &str) -> Option<CommitRefusal> {
     if output.contains("Author identity unknown")
         || output.contains("Committer identity unknown")
@@ -2684,13 +2350,10 @@ fn classify_commit_failure(output: &str) -> Option<CommitRefusal> {
     None
 }
 
-/// A checkout staged for a commit, with what [`commit_staged`] needs to finish.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StagedCommit {
     branch: String,
-    /// Checkout-relative paths to commit, or `None` for everything.
     paths: Option<Vec<String>>,
-    /// HEAD before the commit, `None` on an unborn branch.
     head_before: Option<String>,
 }
 
@@ -2700,8 +2363,6 @@ fn literal_pathspec(paths: Option<&[String]>) -> Vec<&str> {
         .unwrap_or_default()
 }
 
-/// Check a commit can be made and stage it: everything (`git add -A`), or
-/// exactly `paths`. Pathspec magic is off, so a file named `:!x` is that file.
 pub fn stage_checkout(
     worktree: &Path,
     message: &str,
@@ -2752,9 +2413,6 @@ pub fn stage_checkout(
     Ok(Ok(StagedCommit { branch, paths: selected, head_before }))
 }
 
-/// Make the commit [`stage_checkout`] prepared. The message goes in on stdin,
-/// verbatim; the person's hooks, identity and signing apply. Takes no lock: a
-/// slow hook must not stall the rest of Bridge.
 pub fn commit_staged(
     worktree: &Path,
     staged: &StagedCommit,
@@ -2773,7 +2431,6 @@ pub fn commit_staged(
     let made_commit = head_after.is_some() && head_after != staged.head_before;
     match ran.status {
         Some(status) if status.success() => {}
-        // Stopped after the commit was written (a slow post-commit hook): it stands.
         None if made_commit => {}
         None => return Ok(Err(CommitRefusal::TimedOut)),
         Some(_) => {
@@ -2799,7 +2456,6 @@ pub fn commit_staged(
     Ok(Ok(CommitOutcome { sha, branch: staged.branch.clone(), files_changed, insertions, deletions }))
 }
 
-/// Stage and commit in one call, for callers that hold no lock between them.
 pub fn commit_checkout(
     worktree: &Path,
     message: &str,
@@ -2811,29 +2467,20 @@ pub fn commit_checkout(
     }
 }
 
-/// What a push approval fixes: the push sends exactly `head_sha` to
-/// `refs/heads/<branch>` on `remote`, and runs only if the branch, its head
-/// and the remote's single push URL are all still these.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PushTarget {
     pub branch: String,
     pub head_sha: String,
     pub remote: String,
-    /// The remote's only push URL as configured. Compared, never shown.
     pub remote_url: String,
-    /// The branch pulls from another remote and pushes here by
-    /// `pushRemote` or `remote.pushDefault`: its upstream is left alone.
     pub keep_upstream: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PushPlan {
     pub target: PushTarget,
-    /// The push URL with any credentials removed.
     pub display_url: String,
-    /// Commits the remote does not have yet, when a remote ref to count from is known.
     pub commits_ahead: Option<i64>,
-    /// The branch's current upstream, when the push will replace it.
     pub previous_upstream: Option<String>,
 }
 
@@ -2843,7 +2490,6 @@ pub struct PushOutcome {
     pub set_upstream: bool,
 }
 
-/// Why a push was not prepared or not run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PushRefusal {
     DetachedHead,
@@ -2858,9 +2504,7 @@ pub enum PushRefusal {
     RemoteChanged { remote: String },
     NonFastForward(String),
     AuthFailed(String),
-    /// The push itself ran out of time; whether the remote took it is unknown.
     TimedOut,
-    /// Asking the remote for its default branch ran out of time; nothing was sent.
     RemoteQueryTimedOut,
     RemoteUnreachable(String),
     RemoteRejected(String),
@@ -2939,7 +2583,6 @@ impl PushRefusal {
         }
     }
 
-    /// Git's or the remote's own words, when the refusal came from them.
     pub fn detail(&self) -> Option<&str> {
         match self {
             Self::NonFastForward(detail)
@@ -2950,7 +2593,6 @@ impl PushRefusal {
         }
     }
 
-    /// A failing `pre-push` hook's output.
     pub fn hook_output(&self) -> Option<&str> {
         match self {
             Self::HookFailed(output) => Some(output),
@@ -2959,8 +2601,6 @@ impl PushRefusal {
     }
 }
 
-/// A remote URL fit to show: no scheme, no `user[:password]@`, no query or
-/// fragment, no trailing `.git`. `git@host:owner/repo.git` reads `host/owner/repo`.
 pub fn display_remote_url(url: &str) -> String {
     let url = url.trim();
     let without_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
@@ -2974,7 +2614,6 @@ pub fn display_remote_url(url: &str) -> String {
         Some(index) => format!("{}{path}", &authority[index + 1..]),
         None => format!("{authority}{path}"),
     };
-    // scp-like `host:owner/repo` (no scheme, no slash before the colon).
     let display = if !has_scheme && !url.starts_with('/') && !url.starts_with('.') {
         match host_and_path.split_once(':') {
             Some((host, path)) if !host.contains('/') => format!("{host}/{}", path.trim_start_matches('/')),
@@ -2986,7 +2625,6 @@ pub fn display_remote_url(url: &str) -> String {
     display.strip_suffix(".git").unwrap_or(&display).trim_end_matches('/').to_owned()
 }
 
-/// Every push URL of `remote`, in Git's order.
 fn remote_push_urls(worktree: &Path, remote: &str) -> Vec<String> {
     run(worktree, ["remote", "get-url", "--push", "--all", "--", remote])
         .map(|urls| urls.lines().map(str::trim).filter(|url| !url.is_empty()).map(str::to_owned).collect())
@@ -3006,13 +2644,11 @@ fn ref_exists(worktree: &Path, name: &str) -> bool {
     run(worktree, ["show-ref", "--verify", "--quiet", name]).is_ok()
 }
 
-/// The remote's default branch from `refs/remotes/<remote>/HEAD`, when recorded.
 fn recorded_default_branch(worktree: &Path, remote: &str) -> Option<String> {
     let head = run(worktree, ["symbolic-ref", "-q", &format!("refs/remotes/{remote}/HEAD")]).ok()?;
     head.trim().strip_prefix(&format!("refs/remotes/{remote}/")).map(str::to_owned)
 }
 
-/// A git command that talks to a remote and must never wait on a person.
 fn no_prompt_git(worktree: &Path) -> Command {
     let mut command = git_command(worktree);
     command
@@ -3023,8 +2659,6 @@ fn no_prompt_git(worktree: &Path) -> Command {
     command
 }
 
-/// Ask the remote which branch its HEAD names, without recording the answer.
-/// `Ok(None)`: it answered but named none.
 fn ask_remote_default_branch(worktree: &Path, remote: &str) -> Result<Result<Option<String>, PushRefusal>, BridgeError> {
     let mut command = no_prompt_git(worktree);
     command.args(["ls-remote", "--symref", "--", remote, "HEAD"]);
@@ -3052,7 +2686,6 @@ fn ask_remote_default_branch(worktree: &Path, remote: &str) -> Result<Result<Opt
     })))
 }
 
-/// How a branch's upstream reads to a person: `origin/main`.
 fn upstream_name(remote: &str, merge: &str) -> String {
     let branch = merge.strip_prefix("refs/heads/").unwrap_or(merge);
     if remote == "." {
@@ -3062,9 +2695,6 @@ fn upstream_name(remote: &str, merge: &str) -> String {
     }
 }
 
-/// Decide what a push of this checkout's branch would send, or why not.
-/// Nothing is fetched or pushed and nothing is written; when no default branch
-/// is recorded the remote is asked for one.
 pub fn plan_push(worktree: &Path) -> Result<Result<PushPlan, PushRefusal>, BridgeError> {
     let Some(branch) = symbolic_branch(worktree) else {
         return Ok(Err(PushRefusal::DetachedHead));
@@ -3075,8 +2705,6 @@ pub fn plan_push(worktree: &Path) -> Result<Result<PushPlan, PushRefusal>, Bridg
         Ok(chosen) => chosen,
         Err(refusal) => return Ok(Err(refusal)),
     };
-    // A push remote configured apart from the upstream (a fork workflow)
-    // leaves the upstream where it is.
     let keep_upstream = configured && upstream_remote.as_ref().is_some_and(|pull| *pull != remote);
     let urls = remote_push_urls(worktree, &remote);
     let remote_url = match urls.as_slice() {
@@ -3128,7 +2756,6 @@ pub fn plan_push(worktree: &Path) -> Result<Result<PushPlan, PushRefusal>, Bridg
     }))
 }
 
-/// The host's own sentence for a push approval.
 pub fn describe_push(plan: &PushPlan) -> String {
     let PushTarget { branch, head_sha, remote, .. } = &plan.target;
     let what = match plan.commits_ahead {
@@ -3143,10 +2770,6 @@ pub fn describe_push(plan: &PushPlan) -> String {
     statement
 }
 
-/// The remote a push of `branch` goes to, in Git's own order: the branch's
-/// `pushRemote`, else `remote.pushDefault`, else its upstream remote, when
-/// that remote still exists; else `origin`, else the only remote. Never
-/// guesses between several. The flag says the remote came from configuration.
 fn choose_remote(worktree: &Path, branch: &str) -> Result<Result<(String, bool), PushRefusal>, BridgeError> {
     let remotes: Vec<String> = run(worktree, ["remote"])?
         .lines()
@@ -3157,8 +2780,6 @@ fn choose_remote(worktree: &Path, branch: &str) -> Result<Result<(String, bool),
     if remotes.is_empty() {
         return Ok(Err(PushRefusal::NoRemote));
     }
-    // In a fork workflow the upstream remote is the repository pulled from,
-    // not the one the person pushes to.
     let push_remote = config_value(worktree, &format!("branch.{branch}.pushRemote"))
         .or_else(|| config_value(worktree, "remote.pushDefault"))
         .or_else(|| config_value(worktree, &format!("branch.{branch}.remote")));
@@ -3170,7 +2791,6 @@ fn choose_remote(worktree: &Path, branch: &str) -> Result<Result<(String, bool),
     })
 }
 
-/// The chat's own branch and its head commit. `None`: detached HEAD.
 pub fn branch_and_head(worktree: &Path) -> Result<Option<(String, String)>, BridgeError> {
     let Some(branch) = symbolic_branch(worktree) else {
         return Ok(None);
@@ -3179,28 +2799,19 @@ pub fn branch_and_head(worktree: &Path) -> Result<Option<(String, String)>, Brid
     Ok(Some((branch, head)))
 }
 
-/// Whether `name` is a branch name Git accepts and no command line could read
-/// as an option.
 pub fn valid_branch_name(worktree: &Path, name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('-')
         && run(worktree, ["check-ref-format", &format!("refs/heads/{name}")]).is_ok()
 }
 
-/// The remote a pull request's head branch was pushed to, and its address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullRequestRemote {
     pub name: String,
-    /// Its one push URL, after Git's own rewriting: the address a push of the
-    /// branch actually reaches.
     pub push_url: String,
-    /// Its fetch URL, when it has one.
     pub fetch_url: Option<String>,
 }
 
-/// The remote a pull request for `branch` is opened from: exactly the remote
-/// and push URL [`plan_push`] picks, with the same refusals for several push
-/// URLs and for a mirror.
 pub fn pull_request_remote(worktree: &Path, branch: &str) -> Result<Result<PullRequestRemote, PushRefusal>, BridgeError> {
     let name = match choose_remote(worktree, branch)? {
         Ok((name, _)) => name,
@@ -3221,18 +2832,14 @@ pub fn pull_request_remote(worktree: &Path, branch: &str) -> Result<Result<PullR
     Ok(Ok(PullRequestRemote { name, push_url, fetch_url }))
 }
 
-/// What one `git ls-remote` said about a remote: the branch its HEAD names and
-/// the commit of each branch asked for that it has.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RemoteBranches {
     pub default_branch: Option<String>,
-    /// The commit the remote's HEAD is at.
     pub default_sha: Option<String>,
     pub heads: std::collections::BTreeMap<String, String>,
 }
 
 impl RemoteBranches {
-    /// The commit of `branch` on the remote, if it has that branch.
     pub fn branch_sha(&self, branch: &str) -> Option<&str> {
         self.heads.get(branch).map(String::as_str).or_else(|| {
             (self.default_branch.as_deref() == Some(branch)).then_some(self.default_sha.as_deref()).flatten()
@@ -3240,9 +2847,6 @@ impl RemoteBranches {
     }
 }
 
-/// Read the default branch and the named branches at `address` (a remote URL)
-/// in one `git ls-remote --symref`, without a prompt and within 15 seconds.
-/// Nothing is fetched or recorded.
 pub fn read_remote_branches(
     worktree: &Path,
     address: &str,
@@ -3280,7 +2884,6 @@ pub fn read_remote_branches(
             read.default_sha = Some(sha.trim().to_owned());
             continue;
         }
-        // A pattern matches a ref's tail, so keep exact names only.
         if let Some(branch) = name.trim().strip_prefix("refs/heads/") {
             if branches.contains(&branch) {
                 read.heads.insert(branch.to_owned(), sha.trim().to_owned());
@@ -3290,20 +2893,15 @@ pub fn read_remote_branches(
     Ok(Ok(read))
 }
 
-/// A tool's own words fit to show: the last `limit` bytes, without credentials.
 pub(crate) fn bounded_detail(text: &str, limit: usize) -> String {
     strip_credentials(&tail_text(text.as_bytes(), limit))
 }
 
-/// How many commits `head` has that `base` lacks, when `base` is a commit
-/// this repository has. `None`: the base was never fetched here.
 pub fn commits_not_in(worktree: &Path, base_sha: &str, head_sha: &str) -> Option<i64> {
     run(worktree, ["cat-file", "-e", &format!("{base_sha}^{{commit}}")]).ok()?;
     run(worktree, ["rev-list", "--count", &format!("{base_sha}..{head_sha}")]).ok()?.trim().parse().ok()
 }
 
-/// The remote's reason from a porcelain `[remote rejected] (reason)` summary,
-/// with any `remote:` lines it printed, bounded and without credentials.
 fn remote_rejection_text(summary: &str, stderr: &str) -> String {
     let reason = summary
         .split_once('(')
@@ -3371,8 +2969,6 @@ fn classify_push_failure(stdout: &str, stderr: &str) -> Option<PushRefusal> {
     None
 }
 
-/// Push the approved commit, refusing if the branch, its head, or the remote's
-/// push URLs moved since approval. Never forces; never prompts.
 pub fn push_target(worktree: &Path, target: &PushTarget) -> Result<Result<PushOutcome, PushRefusal>, BridgeError> {
     let current = symbolic_branch(worktree);
     if current.as_deref() != Some(target.branch.as_str()) {
@@ -3391,8 +2987,6 @@ pub fn push_target(worktree: &Path, target: &PushTarget) -> Result<Result<PushOu
     send_push(worktree, target)
 }
 
-/// Send `head_sha` (not whatever the branch points at by now) to the branch on
-/// the remote, alone: no tags, no submodules. Then record the upstream.
 fn send_push(worktree: &Path, target: &PushTarget) -> Result<Result<PushOutcome, PushRefusal>, BridgeError> {
     let merge_ref = format!("refs/heads/{}", target.branch);
     let had_upstream = config_value(worktree, &format!("branch.{}.remote", target.branch)).as_deref() == Some(target.remote.as_str())
@@ -3404,7 +2998,6 @@ fn send_push(worktree: &Path, target: &PushTarget) -> Result<Result<PushOutcome,
         "--porcelain",
         "--no-follow-tags",
         "--recurse-submodules=no",
-        // A remote may be named like an option (`--force`); it is never read as one.
         "--",
         target.remote.as_str(),
         refspec.as_str(),
@@ -3415,7 +3008,6 @@ fn send_push(worktree: &Path, target: &PushTarget) -> Result<Result<PushOutcome,
     };
     let stdout = String::from_utf8_lossy(&ran.stdout);
     let stderr = String::from_utf8_lossy(&ran.stderr);
-    // A `!` line is a refused ref whatever the exit status says.
     let any_rejected = stdout.lines().any(|line| line.starts_with("!\t"));
     if !status.success() || any_rejected {
         if let Some(refusal) = classify_push_failure(&stdout, &stderr) {
@@ -3431,8 +3023,6 @@ fn send_push(worktree: &Path, target: &PushTarget) -> Result<Result<PushOutcome,
     Ok(Ok(PushOutcome { up_to_date, set_upstream }))
 }
 
-/// Point the branch's upstream at the pushed remote branch. A failure here
-/// leaves the push standing; the caller reports the upstream as not set.
 fn record_upstream(worktree: &Path, remote: &str, branch: &str) -> bool {
     if ref_exists(worktree, &format!("refs/remotes/{remote}/{branch}")) {
         let upstream = format!("--set-upstream-to={remote}/{branch}");
@@ -3529,8 +3119,6 @@ pub(crate) mod test_overrides {
             .and_then(|entry| entry.deadline)
     }
 
-    /// RAII helper that creates the release trigger file on drop so a panicking
-    /// test never leaves a background thread blocked inside a slow-Git wrapper.
     #[cfg(unix)]
     pub(crate) struct GateRelease {
         path: PathBuf,
@@ -3550,9 +3138,6 @@ pub(crate) mod test_overrides {
         }
     }
 
-    /// Create an executable Git wrapper script in `script_dir` that signals
-    /// `entered` and blocks until `release` exists whenever any argument equals
-    /// `match_arg`, then execs the real `git`.
     #[cfg(unix)]
     pub(crate) fn write_gated_git_wrapper(
         script_dir: &Path,
@@ -3572,7 +3157,6 @@ pub(crate) mod test_overrides {
         (script, entered, GateRelease { path: release })
     }
 
-    /// Poll until `path` exists or fail after `timeout`.
     #[cfg(unix)]
     pub(crate) fn wait_for_marker(path: &Path, timeout: Duration) {
         let deadline = std::time::Instant::now() + timeout;
@@ -3633,7 +3217,6 @@ mod tests {
         git(&base, &["init", "-q", "--bare", "-b", "main", remote.to_str().unwrap()]);
         git(&local, &["remote", "add", "origin", remote.to_str().unwrap()]);
         git(&local, &["push", "-q", "origin", "main"]);
-        // The PR: a commit pushed to refs/pull/7/head and to no branch.
         git(&local, &["checkout", "-q", "-b", "feature"]);
         std::fs::write(local.join("new.txt"), "only in the PR\n").unwrap();
         git(&local, &["add", "."]);
@@ -3644,8 +3227,6 @@ mod tests {
         (root, local, base)
     }
 
-    /// A bare repository whose default branch, `trunk`, holds `README.md`,
-    /// `.env` and `docs/guide.md`, and an empty repository pointed at it.
     fn connected_folder() -> (tempfile::TempDir, PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(root.path()).unwrap();
@@ -3685,7 +3266,6 @@ mod tests {
 
     #[test]
     fn a_connected_repository_never_replaces_a_file_already_here() {
-        // What is in the way, and whether it was staged first.
         type Put = fn(&Path);
         let cases: [(&str, Put, &str); 5] = [
             ("the same name", |folder| std::fs::write(folder.join("README.md"), "mine\n").unwrap(), "README.md"),
@@ -3773,9 +3353,6 @@ mod tests {
 
     #[test]
     fn no_production_git_spawn_bypasses_the_counted_constructor() {
-        // The counter in `work` is only as good as this being true, and it is the
-        // kind of thing a later helper reintroduces by accident. Walking the
-        // crate is cheap and catches the next one.
         let source_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut offenders = Vec::new();
         let mut pending = vec![source_root.clone()];
@@ -3789,16 +3366,21 @@ mod tests {
                 if path.extension().is_none_or(|extension| extension != "rs") {
                     continue;
                 }
+                let is_test_only_file = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name == "tests.rs" || name.ends_with("_tests.rs"))
+                    || path.components().any(|component| component.as_os_str() == "tests");
+                if is_test_only_file {
+                    continue;
+                }
                 let source = std::fs::read_to_string(&path).expect("a readable module");
-                // Test scaffolding is allowed to shell out however it likes, so
-                // only the text above `#[cfg(test)]` is held to this.
                 let production = &source[..source.find("#[cfg(test)]").unwrap_or(source.len())];
                 let is_the_funnel = path.file_name().is_some_and(|name| name == "git.rs");
                 for (number, line) in production.lines().enumerate() {
                     if !line.contains(r#"Command::new("git")"#) {
                         continue;
                     }
-                    // git.rs declares the one permitted spawn.
                     if is_the_funnel && line.contains("let mut command") {
                         continue;
                     }
@@ -4107,10 +3689,6 @@ mod tests {
         assert!(!git(&repo, &["status", "--porcelain"]).is_empty());
     }
 
-    /// Git quotes non-ASCII paths by default (`"src/caf\303\251.rs"`), which would
-    /// make every comparison against an owned-path lease fail and downgrade a
-    /// correct result. Untracked directories are also collapsed to `dir/` unless
-    /// asked for every file.
     #[test]
     fn derived_paths_are_unquoted_and_listed_file_by_file() {
         let (_fixture, repo) = repository();
@@ -4146,8 +3724,6 @@ mod tests {
         assert!(committed.diffstat().contains("insertion(s)"));
     }
 
-    /// A "clone" whose `origin` is a local bare repository, so divergence can be
-    /// exercised end to end without a network.
     fn cloned_repository() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let fixture = tempfile::tempdir().unwrap();
         let origin = fixture.path().join("origin.git");
@@ -4170,7 +3746,6 @@ mod tests {
             &seed,
             &["clone", "-q", "--bare", ".", origin.to_str().unwrap()],
         );
-        // `seed` was the clone source, so it has no `origin` of its own.
         git(
             &seed,
             &["remote", "add", "origin", origin.to_str().unwrap()],
@@ -4197,9 +3772,6 @@ mod tests {
         (fixture, clone, seed)
     }
 
-    /// The incident ran 67 commits behind `origin/main`, and the existing
-    /// `RepositoryDivergence` could not see it: both sides of that comparison were
-    /// equally stale.
     #[test]
     fn divergence_counts_commits_against_the_upstream_default_branch() {
         let (_fixture, clone, seed) = cloned_repository();
@@ -4209,7 +3781,6 @@ mod tests {
         assert!(!aligned.should_warn());
         assert!(aligned.ref_age_seconds.is_some());
 
-        // Upstream moves well past the workspace.
         for index in 0..BaseBranchDivergence::WARN_BEHIND + 5 {
             commit_file(
                 &seed,
@@ -4219,7 +3790,6 @@ mod tests {
             );
         }
         git(&seed, &["push", "-q", "origin", "main"]);
-        // And the workspace has one local commit of its own.
         commit_file(&clone, "local.txt", "local\n", "local work");
 
         let behind = base_branch_divergence(&clone, true);
@@ -4233,8 +3803,6 @@ mod tests {
         assert!(summary.contains("freshly fetched"), "{summary}");
     }
 
-    /// An offline check must still report numbers, and must say the ref it used
-    /// was not refreshed rather than presenting it as current truth.
     #[test]
     fn a_failed_fetch_is_reported_instead_of_being_presented_as_current() {
         let (_fixture, clone, _seed) = cloned_repository();
@@ -4259,8 +3827,6 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let repo = fixture.path().join("solo");
         std::fs::create_dir(&repo).unwrap();
-        // No remote and no conventionally-named default branch: there is nothing
-        // to compare against, and saying "0 behind" would be a false all-clear.
         git(&repo, &["init", "-q", "-b", "bridge/task"]);
         git(
             &repo,
@@ -4289,9 +3855,7 @@ mod tests {
         commit_file(&seed, "shared.txt", "upstream\n", "upstream");
         git(&seed, &["push", "-q", "origin", "main"]);
 
-        // An active session must never have its checkout moved underneath it.
         assert!(fast_forward_to_base(&clone, true).is_err());
-        // Nor may uncommitted work be discarded by a background warning.
         std::fs::write(clone.join("dirty.txt"), "wip\n").unwrap();
         assert!(fast_forward_to_base(&clone, false).is_err());
         std::fs::remove_file(clone.join("dirty.txt")).unwrap();
@@ -4303,8 +3867,6 @@ mod tests {
             "upstream\n"
         );
 
-        // Local history that upstream does not have is a deliberate decision, not
-        // something to fast-forward away.
         commit_file(&seed, "shared.txt", "upstream two\n", "upstream two");
         git(&seed, &["push", "-q", "origin", "main"]);
         commit_file(&clone, "local.txt", "local\n", "local work");
@@ -4313,9 +3875,6 @@ mod tests {
         assert!(clone.join("local.txt").exists());
     }
 
-    /// A workspace directory that is not a checkout must be refused with an
-    /// explanation, not git's raw stderr (issue #306 showed both a fresh
-    /// measurement and "fatal: not a git repository" in one card).
     #[test]
     fn a_fast_forward_refuses_a_directory_that_is_not_a_repository() {
         let fixture = tempfile::tempdir().unwrap();
@@ -4429,9 +3988,6 @@ mod tests {
     #[test]
     fn workspace_changeset_strips_git_file_headers_from_patches() {
         let (_fixture, repo) = repository();
-        // A tracked edit and a brand-new untracked file: both patches used to
-        // carry `diff --git`/`--- a/…`/`+++ b/…`/`/dev/null` header lines that
-        // rendered as duplicated paths above the diff.
         std::fs::write(repo.join("shared.txt"), "base\nedited\n").unwrap();
         std::fs::write(repo.join("fresh.txt"), "one\ntwo\n").unwrap();
 
@@ -4450,7 +4006,6 @@ mod tests {
                 );
             }
         }
-        // Content survives the strip.
         assert!(changeset
             .files
             .iter()
@@ -4574,9 +4129,6 @@ mod tests {
         assert_eq!(rename.path, "renamed.txt");
         assert_eq!(rename.previous_path.as_deref(), Some("shared.txt"));
         assert_eq!(rename.change_kind, WorkspaceChangeKind::Renamed);
-        // A pathspec of only the new path hides the old path's deletion from
-        // git, so it can't pair the two sides and falls back to a full-file
-        // "added" patch instead of a compact rename diff.
         assert!(
             !rename.patch.contains("+base"),
             "rename patch should not re-render unchanged content as an addition: {}",
@@ -4588,9 +4140,6 @@ mod tests {
     #[test]
     fn workspace_changeset_reports_rename_with_edit() {
         let (_fixture, repo) = repository();
-        // A one-line file edited to two lines drops below git's rename
-        // similarity threshold and is reported as a plain add+delete, not a
-        // rename — give it enough shared content to stay a detected rename.
         let base_lines: String = (1..=20).map(|n| format!("line-{n}\n")).collect();
         commit_file(&repo, "shared.txt", &base_lines, "grow shared.txt");
         git(&repo, &["mv", "shared.txt", "renamed.txt"]);
@@ -4646,9 +4195,6 @@ mod tests {
     #[test]
     fn stats_counts_rename_once_with_awkward_old_path() {
         let (_fixture, repo) = repository();
-        // A space at byte offset 2 of the old path used to be misread as an
-        // `XY ` status prefix on the rename's orig-path continuation record,
-        // double-counting this single rename as two dirty files.
         std::fs::rename(repo.join("shared.txt"), repo.join("ab cdef.txt")).unwrap();
         git(&repo, &["add", "-A"]);
 
@@ -4704,8 +4250,6 @@ mod tests {
     #[test]
     fn stats_counts_untracked_file_additions() {
         let (_fixture, repo) = repository();
-        // Two brand-new files git's `diff --numstat HEAD` never sees. The chip
-        // used to read "N files +0 −0" because only tracked diffs were counted.
         std::fs::write(repo.join("alpha.txt"), "a\nb\nc\n").unwrap();
         std::fs::create_dir_all(repo.join("nested")).unwrap();
         std::fs::write(repo.join("nested/beta.txt"), "x\ny\n").unwrap();
@@ -4721,9 +4265,6 @@ mod tests {
 
     #[test]
     fn nested_repositories_are_not_counted_as_changed_files() {
-        // Agent worktrees parked inside the repo show up as `?? .worktrees/x/`.
-        // They are other repositories: no diff, nothing to open, and counting
-        // them turned the header badge into "241 files".
         let (_fixture, repo) = repository();
         let nested = repo.join(".worktrees/other");
         std::fs::create_dir_all(&nested).unwrap();
@@ -4909,9 +4450,6 @@ mod chat_commit_and_push_tests {
     use std::process::Command as StdCommand;
     use std::time::{Duration, Instant};
 
-    /// The fixture's own git: no global or system configuration, so nothing on
-    /// the machine shapes the setup. The code under test reads the person's
-    /// configuration as usual; each repository sets the keys that matter locally.
     fn fixture_git(cwd: &Path, args: &[&str]) -> std::process::Output {
         StdCommand::new("git")
             .args(args)
@@ -4932,9 +4470,6 @@ mod chat_commit_and_push_tests {
         fixture_git(repo, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).status.success()
     }
 
-    /// Local settings that override anything in the person's global
-    /// configuration: identity, no signing, no tag following, and hooks read
-    /// from the repository's own folder.
     fn isolate(repo: &Path, hooks: &Path) {
         std::fs::create_dir_all(hooks).unwrap();
         for (key, value) in [
@@ -4949,8 +4484,6 @@ mod chat_commit_and_push_tests {
         }
     }
 
-    /// A checkout on `feat/x` with one commit, and a local bare `origin` whose
-    /// default branch is `main` and recorded. Nothing here touches the network.
     fn checkout() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let fixture = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(fixture.path()).unwrap();
@@ -4971,8 +4504,6 @@ mod chat_commit_and_push_tests {
         (fixture, repo, remote)
     }
 
-    /// Write an executable hook into the repository's own hooks folder, never
-    /// anywhere outside the fixture.
     #[cfg(unix)]
     fn write_hook(repo: &Path, name: &str, body: &str) {
         let hooks = PathBuf::from(git(repo, &["config", "--get", "core.hooksPath"]));
@@ -5025,8 +4556,6 @@ mod chat_commit_and_push_tests {
     #[test]
     fn a_path_that_looks_like_pathspec_magic_is_only_that_file() {
         let (_fixture, repo, _) = checkout();
-        // With pathspec magic on, `:!x` would mean "everything but x" and
-        // `:(top)x` would mean `x`; each selection would sweep in other files.
         for name in [":!x", ":(top)x", "-dash", "x", "other.txt"] {
             std::fs::write(repo.join(name), format!("{name}\n")).unwrap();
         }
@@ -5053,7 +4582,6 @@ mod chat_commit_and_push_tests {
     #[test]
     fn a_branch_is_read_as_its_full_ref() {
         let (_fixture, repo, _) = checkout();
-        // With a tag of the same name, `--short` would answer `heads/feat/x`.
         git(&repo, &["tag", "feat/x"]);
         assert_eq!(symbolic_branch(&repo).as_deref(), Some("feat/x"));
     }
@@ -5084,7 +4612,6 @@ mod chat_commit_and_push_tests {
     #[test]
     fn a_missing_identity_is_refused() {
         let (_fixture, repo, _) = checkout();
-        // Empty local values override any global identity on the machine.
         git(&repo, &["config", "user.name", ""]);
         git(&repo, &["config", "user.email", ""]);
         std::fs::write(repo.join("b.txt"), "b\n").unwrap();
@@ -5119,11 +4646,9 @@ mod chat_commit_and_push_tests {
         write_hook(&repo, "pre-commit", "#!/bin/sh\nexit 0\n");
         std::fs::write(repo.join("b.txt"), "b\n").unwrap();
         let lock = repo.join(".git").join("index.lock");
-        // Held before staging.
         std::fs::write(&lock, "").unwrap();
         assert_eq!(refused(commit_checkout(&repo, "m", None)), CommitRefusal::RepositoryBusy);
         std::fs::remove_file(&lock).unwrap();
-        // Taken between staging and the commit, with a hook installed.
         let staged = stage_checkout(&repo, "m", None).unwrap().unwrap();
         std::fs::write(&lock, "").unwrap();
         assert_eq!(commit_staged(&repo, &staged, "m").unwrap().unwrap_err(), CommitRefusal::RepositoryBusy);
@@ -5225,7 +4750,6 @@ mod chat_commit_and_push_tests {
         std::fs::write(repo.join("b.txt"), "b\n").unwrap();
         committed(commit_checkout(&repo, "approved", None));
         let plan = planned(&repo);
-        // The head check in `push_target` has passed; a commit lands before git pushes.
         git(&repo, &["commit", "-q", "--allow-empty", "-m", "landed after the check"]);
         let newer = git(&repo, &["rev-parse", "HEAD"]);
         send_push(&repo, &plan.target).unwrap().unwrap();
@@ -5293,7 +4817,6 @@ mod chat_commit_and_push_tests {
         committed(commit_checkout(&repo, "mine", None));
         let plan = planned(&repo);
         push_target(&repo, &plan.target).unwrap().unwrap();
-        // Someone else pushes to the same branch from another clone.
         let other = fixture.path().join("other");
         git(fixture.path(), &["clone", "-q", "-b", "feat/x", remote.to_str().unwrap(), other.to_str().unwrap()]);
         isolate(&other, &other.join(".git").join("hooks"));
@@ -5318,7 +4841,6 @@ mod chat_commit_and_push_tests {
         assert_eq!(planned(&repo).target.remote, "upstream", "the only remote");
         git(&repo, &["checkout", "-q", "main"]);
         assert_eq!(plan_refusal(&repo), PushRefusal::DefaultBranch { remote: "upstream".into(), branch: "main".into() });
-        // When the recorded HEAD names another default, that one is refused and `main` still is.
         git(&repo, &["checkout", "-q", "-b", "trunk"]);
         git(&repo, &["update-ref", "refs/remotes/upstream/trunk", "HEAD"]);
         git(&repo, &["symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/trunk"]);
@@ -5372,24 +4894,19 @@ mod chat_commit_and_push_tests {
         git(&repo, &["remote", "set-head", "origin", "-d"]);
         let recorded = || fixture_git(&repo, &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"]).status.success();
         assert!(!recorded());
-        // `main` and `master` are refused without asking.
         git(&repo, &["checkout", "-q", "main"]);
         assert_eq!(plan_refusal(&repo), PushRefusal::DefaultBranch { remote: "origin".into(), branch: "main".into() });
         git(&repo, &["checkout", "-q", "-b", "master"]);
         assert_eq!(plan_refusal(&repo), PushRefusal::DefaultBranch { remote: "origin".into(), branch: "master".into() });
-        // A branch the remote does not name as its HEAD is allowed.
         git(&repo, &["checkout", "-q", "feat/x"]);
         assert_eq!(planned(&repo).target.branch, "feat/x");
         assert!(!recorded(), "the answer was not written to the repository");
-        // The remote names `feat/x` as its default.
         git(&repo, &["push", "-q", "origin", "feat/x"]);
         git(&remote, &["symbolic-ref", "HEAD", "refs/heads/feat/x"]);
         assert_eq!(plan_refusal(&repo), PushRefusal::DefaultBranch { remote: "origin".into(), branch: "feat/x".into() });
-        // The remote answers without a symref.
         let main = git(&remote, &["rev-parse", "refs/heads/main"]);
         git(&remote, &["update-ref", "--no-deref", "HEAD", &main]);
         assert_eq!(plan_refusal(&repo), PushRefusal::DefaultBranchUnknown { remote: "origin".into() });
-        // The remote cannot be asked.
         let missing = fixture.path().join("missing.git");
         git(&repo, &["remote", "set-url", "origin", missing.to_str().unwrap()]);
         assert!(matches!(plan_refusal(&repo), PushRefusal::RemoteUnreachable(_)), "{:?}", plan_refusal(&repo));

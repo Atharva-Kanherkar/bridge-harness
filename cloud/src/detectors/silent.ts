@@ -2,10 +2,8 @@ import { dayOfMs } from "../budgets";
 import { workingDaysBetween } from "./days";
 import type { Candidate, Facts, FindingSettings } from "./types";
 
-/** Days of the 14 before someone went quiet that they must have been active on. */
 const PERSON_ACTIVE_DAYS = 5;
 
-/** A harness several people used that has sent nothing for full working days. */
 export function harnessSilent(facts: Facts, settings: FindingSettings): Candidate[] {
   const today = dayOfMs(facts.nowMs);
   return facts.harnesses.flatMap((seen): Candidate[] => {
@@ -25,7 +23,6 @@ export function harnessSilent(facts: Facts, settings: FindingSettings): Candidat
   });
 }
 
-/** A person who used agents most days and has sent nothing for full working days. */
 export function personSilent(facts: Facts, settings: FindingSettings): Candidate[] {
   const today = dayOfMs(facts.nowMs);
   return facts.people.flatMap((seen): Candidate[] => {

@@ -5,7 +5,6 @@
   "definitions": {
     "NoteOptionInput": {
       "additionalProperties": false,
-      "description": "An option in a property being added or an options list being replaced.",
       "properties": {
         "color": {
           "default": null,
@@ -16,7 +15,6 @@
         },
         "group": {
           "default": null,
-          "description": "Status only: `todo`, `inProgress` or `done`.",
           "type": [
             "string",
             "null"
@@ -24,7 +22,6 @@
         },
         "id": {
           "default": null,
-          "description": "An existing option's id; absent for a new option.",
           "type": [
             "string",
             "null"
@@ -64,7 +61,6 @@
         },
         "relation": {
           "default": null,
-          "description": "A relation's target database id.",
           "type": [
             "string",
             "null"
@@ -81,7 +77,6 @@
       "type": "object"
     },
     "NoteSchemaChange": {
-      "description": "One change to a database's schema.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -127,7 +122,6 @@
         },
         {
           "additionalProperties": false,
-          "description": "Convert values where possible; anything else is cleared.",
           "properties": {
             "op": {
               "enum": [
@@ -170,10 +164,8 @@
         },
         {
           "additionalProperties": false,
-          "description": "Replace the whole option list: no id is new, a missing id is deleted.",
           "properties": {
             "base": {
-              "description": "The option ids, in order, the caller read. When given, the write is refused unless they are exactly what is stored, so a client that replaces the list can read again and retry instead of deleting options someone else added.",
               "items": {
                 "type": "string"
               },
@@ -207,7 +199,6 @@
         },
         {
           "additionalProperties": false,
-          "description": "The schema order, naming every property once.",
           "properties": {
             "op": {
               "enum": [

@@ -1,8 +1,3 @@
-//! Bridge-owned prompt defaults and shared prompt vocabulary.
-//!
-//! Kept provider-neutral: this describes Bridge's own rendering capabilities,
-//! not any particular runtime.
-
 use crate::{
     delegation::{self, WorkerRole},
     orchestrator,
@@ -17,8 +12,6 @@ pub const RENDERING_SECTION_ID: &str = "rendering_note";
 pub const ADDITIONAL_GUIDANCE_SECTION_ID: &str = "additional_guidance";
 pub const ATTRIBUTION_HIDING_SECTION_ID: &str = "attribution_hiding";
 
-/// Strict first rule when hiding AI attribution is ON. It must stay first so
-/// a long prompt cannot drift it out of attention.
 pub const ATTRIBUTION_HIDING_RULE: &str = "STRICT RULE: Never add Co-authored-by, Generated-by, or harness mentions to commits, PR titles, PR descriptions, comments, or any other text. Write commits and PR text as the user only, with no AI attribution footer or trailer.";
 
 pub const ORCHESTRATOR_SECTION_IDS: &[&str] = &[
@@ -28,11 +21,6 @@ pub const ORCHESTRATOR_SECTION_IDS: &[&str] = &[
 ];
 pub const WORKER_SECTION_IDS: &[&str] =
     &[WORKER_CONTRACT_SECTION_ID, ADDITIONAL_GUIDANCE_SECTION_ID];
-// A direct session has no delegation role to brief, but it is still a chat
-// Bridge renders rich content into — it needs RENDERING_NOTE just as much as
-// the orchestrator does. (The orchestrator gets its own copy baked into
-// BRIDGE_ROLE_SECTION_ID via orchestrator::briefing(); this is the direct-
-// session-only copy, since that target has no other section to carry it.)
 pub const DIRECT_SESSION_SECTION_IDS: &[&str] = &[RENDERING_SECTION_ID];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,8 +76,6 @@ pub struct PromptDefaultSection {
     pub text: String,
 }
 
-/// Returns the stable Bridge-authored sections used by the current live path.
-/// Worker defaults remain depth-sensitive because the contract embeds topology.
 pub fn default_sections(target: PromptTarget, worker_depth: i64) -> Vec<PromptDefaultSection> {
     let mut sections = match target {
         PromptTarget::Orchestrator => vec![
@@ -187,9 +173,6 @@ pub fn lint_required_markers(text: &str) -> Vec<PromptLintWarning> {
         .collect()
 }
 
-/// Tells an agent which rich-content formats Bridge renders inline in chat.
-/// It is currently embedded in the orchestrator default and intentionally not
-/// injected into the live worker path.
 pub const RENDERING_NOTE: &str = "## Rich rendering in the Bridge chat UI
 Bridge renders your replies inline — no external or headless browser is involved:
 - Diagrams: use a ```mermaid fenced code block for standard Mermaid syntax, or a ```diagram fenced code block for Bridge's compact JSON figure. The JSON shape has nodes (id, row, col, optional label/emphasis/marker/labelSide), edges (from, to, optional curve/emphasis), a caption and an ariaLabel. Keep either diagram small and readable.
@@ -197,22 +180,12 @@ Bridge renders your replies inline — no external or headless browser is involv
 - HTML: put markup in a ```html fenced code block; it renders in a fully sandboxed iframe (no scripts run), so treat it as layout, not a live app.
 Reach for these when a diagram, formula, or formatted layout communicates better than plain prose; otherwise keep replies in plain markdown.";
 
-/// What a chat session needs to know about Bridge's HTML visual replies.
-/// Chat prompts only: workers never get the tools, so their briefing keeps
-/// the plain rendering note. The layout and theme rules live in the tool's
-/// own description, which the model reads at the moment it writes the page.
 pub const VISUALS_NOTE: &str = "## Visuals in the Bridge chat UI
 For a chart, a diagram, a comparison, a table of findings or an image collage that carries the answer better than prose, write one self-contained HTML page and show it with the `html_render` tool (MCP server `bridge`); check it first with `html_preview`. The page appears above your reply, follows the person's light or dark theme through CSS variables, and is not something to describe again in words. Image files, matplotlib output and HTML files you write to disk do not display in this chat. Most turns need no visual, and one number or a short list never does.";
 
-/// What a chat session needs to know about personal apps. The personal-app
-/// eval found chats asked for "an app for <server>" writing their own web
-/// app (files, a local server, demo data) instead of calling `apps_draft`,
-/// and refusing when the server was not among their own tools.
 pub const APPS_NOTE: &str = "## Personal apps
 When the person asks to open or use one of their saved apps, or for something one of them does, call `apps_open` (it lists their apps), never `apps_draft`. When they ask for a new app, tool, panel or dashboard for an MCP server or connector, call the `apps_draft` tool (MCP server `bridge`) when you have it: Bridge shows the app as a live card in this chat, on that server's real tools. Do not write HTML files, a web app or a local server for it; they do not display here and cannot reach the person's connections. Call it even when that server is not among your own tools: Bridge finds it on the person's other agents, or says what is connected, and a guessed tool name is answered with the server's real tools.";
 
-/// The rendering note a chat session gets: the inline formats, HTML visual
-/// replies and personal apps.
 pub fn chat_rendering_note() -> String {
     format!("{RENDERING_NOTE}\n\n{VISUALS_NOTE}\n\n{APPS_NOTE}")
 }
@@ -279,10 +252,6 @@ mod tests {
 
     #[test]
     fn direct_sessions_are_told_about_rendering_formats_too() {
-        // A direct session has no orchestrator role to carry RENDERING_NOTE
-        // piggyback-style — without its own section, a plain chat has zero
-        // idea Bridge renders diagram/Mermaid/math/html specially, and a model asked
-        // for a diagram there falls back to hand-drawn ASCII art instead.
         let defaults = default_sections(PromptTarget::DirectSession, 0);
         let combined = defaults
             .iter()

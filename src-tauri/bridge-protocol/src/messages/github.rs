@@ -1,5 +1,3 @@
-//! Read-only GitHub pull-request surface payloads.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -83,7 +81,6 @@ pub enum Mergeability {
 #[serde(rename_all = "camelCase")]
 pub struct GithubActor {
     pub login: String,
-    /// The account's avatar, present on reads that asked GitHub for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_url: Option<String>,
 }
@@ -134,8 +131,6 @@ pub struct PullRequestSummary {
     pub url: String,
 }
 
-/// One commit on a pull request's head branch. `abbreviated_oid` is derived
-/// here rather than in the client so every surface shortens a SHA the same way.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PullRequestCommit {
@@ -193,22 +188,17 @@ pub struct ReviewThread {
     pub path: String,
     pub line: Option<u64>,
     pub original_line: Option<u64>,
-    /// The diff hunk the conversation was opened on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff_hunk: Option<String>,
-    /// Whether the signed-in account may resolve this conversation.
     #[serde(default)]
     pub viewer_can_resolve: bool,
-    /// Whether the signed-in account may reopen this conversation.
     #[serde(default)]
     pub viewer_can_unresolve: bool,
-    /// Whether the signed-in account may reply in this conversation.
     #[serde(default)]
     pub viewer_can_reply: bool,
     pub comments: Vec<ReviewComment>,
 }
 
-/// Which side of a diff a new review comment sits on: the old file or the new.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum GithubDiffSide {
@@ -220,18 +210,13 @@ pub enum GithubDiffSide {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GithubMediaParams {
     pub workspace_id: String,
-    /// An https address on a GitHub-owned host. Anything else is refused.
     pub url: String,
 }
 
-/// One image or video, fetched with the signed-in account so an attachment on
-/// a private repository can be shown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GithubMediaResult {
-    /// Sniffed from the bytes; always `image/*` or `video/*`.
     pub mime_type: String,
-    /// The file, base64-encoded.
     pub data: String,
 }
 
@@ -360,8 +345,6 @@ pub struct GithubChecksResult {
     pub checks: Vec<PullRequestCheck>,
 }
 
-// --- mutating actions (slice 4) --------------------------------------------
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GithubMergeConfigParams {
@@ -389,8 +372,6 @@ pub struct MergeStrategies {
 pub struct GithubMergeConfigResult {
     pub strategies: MergeStrategies,
     pub default_strategy: MergeStrategy,
-    /// The viewer administers the repository, so a merge may bypass its
-    /// branch rules (`admin` on the merge action). GitHub can still refuse.
     #[serde(default)]
     pub viewer_can_bypass: bool,
 }
@@ -417,8 +398,6 @@ pub enum LabelOperation {
     Remove,
 }
 
-/// Open/closed transitions. Marking a draft ready for review is a separate
-/// action because `gh` spells it `pr ready`, not a state edit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum StateOperation {
@@ -426,34 +405,24 @@ pub enum StateOperation {
     Reopen,
 }
 
-/// One mutating GitHub action. The `kind` tag selects the variant; every write
-/// path is expressed here so a client cannot smuggle a free-form `gh` argument.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum GithubAction {
     Merge {
         number: u64,
         strategy: MergeStrategy,
-        /// The squash/merge commit subject; `gh`'s default when absent.
         #[serde(skip_serializing_if = "Option::is_none")]
         subject: Option<String>,
-        /// The commit body; `gh`'s default when absent.
         #[serde(skip_serializing_if = "Option::is_none")]
         body: Option<String>,
-        /// Delete the head branch after the merge (slice 5 of issue #1028).
-        // `rename_all` does not reach struct-variant fields; name it explicitly.
         #[serde(rename = "deleteBranch", skip_serializing_if = "Option::is_none")]
         delete_branch: Option<bool>,
-        /// Merge with administrator rights, bypassing branch rules
-        /// (`gh pr merge --admin`). Added in protocol 1.96.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         admin: Option<bool>,
     },
     Review { number: u64, event: ReviewEvent, body: String },
     Reply {
         number: u64,
-        // `rename_all` does not reach struct-variant fields; name it explicitly
-        // so the wire stays camelCase like every other payload.
         #[serde(rename = "commentId")]
         comment_id: u64,
         body: String,
@@ -476,34 +445,25 @@ pub enum GithubAction {
         operation: StateOperation,
     },
     Ready { number: u64 },
-    /// Recreate a deleted pull-request head branch at its merge SHA (the
-    /// receipt's "Restore branch"; issue #1028 slice 5).
     RestoreBranch {
         number: u64,
-        /// The branch name to recreate.
         branch: String,
     },
-    /// Resolve (`resolved: true`) or reopen one review conversation.
     ResolveThread {
         number: u64,
-        /// The conversation's node id, as returned with the pull request.
         #[serde(rename = "threadId")]
         thread_id: String,
         resolved: bool,
     },
-    /// Open a new review conversation on one line of the diff.
     ReviewComment {
         number: u64,
         path: String,
-        /// The line in the file: the new file for `right`, the old for `left`.
         line: u64,
         side: GithubDiffSide,
         body: String,
     },
 }
 
-/// Record one mutating action and get a short-lived, single-use approval for
-/// it. Nothing is written to GitHub; `github/github_act` runs it later.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GithubPrepareActParams {
@@ -514,17 +474,11 @@ pub struct GithubPrepareActParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GithubPrepareActResult {
-    /// The server-issued approval `github/github_act` must send back.
     pub approval_id: String,
-    /// RFC 3339; the approval is refused after this moment.
     pub expires_at: String,
-    /// The exact operation and target, e.g. `merge PR #5 (squash) on o/r`.
     pub statement: String,
 }
 
-/// Run the action recorded by `github/github_prepare_act`. The approval is
-/// spent on first use; the action that runs is the stored one, so a client
-/// cannot change it after preparing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GithubActParams {
@@ -535,50 +489,28 @@ pub struct GithubActParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GithubActResult {
-    /// Whether the action actually ran. `false` when the approval was denied.
     pub executed: bool,
-    /// A short outcome statement, or the reason it did not run.
     pub message: String,
 }
 
-// --- subagent PR review (slice 6) -------------------------------------------
-
-/// Review a pull request. A local harness queues a review job, the same as
-/// `reviews/start_review`: Bridge prepares the PR, the reviewer drafts
-/// findings, and the person triages and posts them. `bugbot` asks Cursor
-/// Bugbot to review on GitHub instead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GithubReviewParams {
     pub workspace_id: String,
     pub number: u64,
-    /// The harness that reviews (`claude` | `codex` | `opencode`), or `bugbot`
-    /// to post `cursor review` and summon Cursor Bugbot on GitHub.
     pub harness: String,
-    /// Deprecated and ignored: a review is a standalone job with no parent
-    /// chat. Still accepted so older clients keep working.
     pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GithubReviewResult {
-    /// For a local harness, the review job's status: `queued`, `preparing`,
-    /// `reviewing`, `drafted` or `posting`. A live job that already reviews
-    /// this head with this harness is returned rather than a second one, so
-    /// `drafted` means a draft is waiting for triage. `launched` or `failed`
-    /// for Cursor Bugbot. Older daemons also answered `awaitingApproval`.
     pub status: String,
-    /// Always absent now: a review job has no session. Kept for older clients.
     pub session_id: Option<String>,
-    /// The review job, for `reviews/get_review`. Absent for Cursor Bugbot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_id: Option<String>,
-    /// A short human statement of the outcome.
     pub message: String,
 }
-
-// --- checkout into a task worktree (slice 5) --------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -590,55 +522,35 @@ pub struct GithubCheckoutParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GithubCheckoutResult {
-    /// The workspace node the checkout registered (or found) — always distinct
-    /// from the source workspace the PR was viewed from.
     pub workspace_id: String,
     pub path: String,
     pub branch: String,
-    /// `true` when a previous checkout's worktree/node was reused.
     pub reused: bool,
 }
 
-// --- connecting a workspace to a GitHub repository -------------------------
-
-/// Point a workspace at a GitHub repository. The pane offers this instead of
-/// reporting a resolution failure: a folder that is not a git repository yet,
-/// or one with no GitHub remote, is a setup step rather than an error.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GithubConnectParams {
     pub workspace_id: String,
-    /// A GitHub HTTPS or SSH remote URL. Validated before any git call runs.
     pub remote_url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GithubConnectResult {
-    /// The repository the workspace now resolves to — proof the connection
-    /// took, not just that the git commands exited zero.
     pub repository: GithubRepository,
-    /// `true` when the folder had no git repository and one was initialized.
     pub initialized: bool,
-    /// `true` when an existing `origin` was repointed rather than added.
     pub replaced_remote: bool,
-    /// What happened to the repository's files, when the folder had no commits
-    /// of its own. Absent when it had: its history is left alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<GithubConnectHistory>,
 }
 
-/// What became of a connected repository's files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GithubConnectHistoryOutcome {
-    /// Its default branch is checked out, beside the files already here.
     CheckedOut,
-    /// The repository has no commits yet, so there was nothing to bring down.
     Empty,
-    /// Files already here have the same names. None was touched.
     Blocked,
-    /// The files could not be fetched or written. The connection stands.
     Failed,
 }
 
@@ -646,32 +558,20 @@ pub enum GithubConnectHistoryOutcome {
 #[serde(rename_all = "camelCase")]
 pub struct GithubConnectHistory {
     pub outcome: GithubConnectHistoryOutcome,
-    /// The repository's default branch, once known.
     pub branch: Option<String>,
-    /// The first local files in the way, when `blocked`.
     pub blocked_paths: Vec<String>,
-    /// How many there are in all.
     pub blocked_total: u32,
-    /// Why, when `failed`.
     pub message: Option<String>,
 }
 
-// --- chat-attached pull requests --------------------------------------------
-
-/// The pull requests linked to one chat. Sessions attach through a verified
-/// `gh pr create` completion or the explicit Attach PR action.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GithubSessionPrsParams {
     pub session_id: String,
-    /// Bypass the short `gh` caches (chat reopened, manual retry).
     #[serde(default)]
     pub refresh: bool,
 }
 
-/// One chat-attached pull request with live state. `stale` marks a last-known
-/// snapshot kept through a transient `gh` failure; `checkDetails` feeds the
-/// card's collapsible check list, including failure log links.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionPullRequest {
@@ -680,16 +580,12 @@ pub struct SessionPullRequest {
     pub url: String,
     pub state: PullRequestState,
     pub is_draft: bool,
-    /// `conflicting` when the PR cannot merge cleanly. GitHub computes it
-    /// lazily, so `unknown` is normal right after a push and never a conflict.
     #[serde(default = "unknown_mergeability")]
     pub mergeability: Mergeability,
     pub head_branch: String,
     pub head_sha: String,
     pub checks: CheckRollup,
     pub check_details: Vec<PullRequestCheck>,
-    /// `toolCompletion` (verified `gh pr create`), `manual` (Attach PR) or
-    /// `bridgeOpened` (Bridge opened it at a person's request).
     pub attribution: String,
     pub attached_at: String,
     pub fetched_at: Option<String>,
@@ -707,9 +603,6 @@ fn unknown_mergeability() -> Mergeability {
     Mergeability::Unknown
 }
 
-/// Every chat's linked pull requests in one read, for the chat list. Without
-/// `refresh` the daemon answers from stored snapshots and makes no `gh` call;
-/// with it, only open pull requests are re-read live.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GithubSidebarPrsParams {
@@ -717,7 +610,6 @@ pub struct GithubSidebarPrsParams {
     pub refresh: bool,
 }
 
-/// One chat's linked pull requests, newest first.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatPullRequests {
@@ -725,7 +617,6 @@ pub struct ChatPullRequests {
     pub pull_requests: Vec<SessionPullRequest>,
 }
 
-/// Only chats with at least one linked pull request appear.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GithubSidebarPrsResult {
@@ -736,8 +627,6 @@ pub struct GithubSidebarPrsResult {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GithubAttachPrParams {
     pub session_id: String,
-    /// A pull request URL, or a bare number (`341` or `#341`) read against the
-    /// repository the session's workspace resolves to.
     pub reference: String,
 }
 
@@ -749,11 +638,6 @@ pub struct GithubAttachPrResult {
     pub pull_request: Option<SessionPullRequest>,
 }
 
-// --- opening a pull request for a chat's branch ------------------------------
-
-/// `github/github_prepare_open_pull_request`: record a pull request for the chat's own
-/// branch and issue a single-use approval for it. Nothing is written here.
-/// Person-initiated; never offered to an agent as a tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GithubPrepareOpenPullRequestParams {
@@ -762,54 +646,36 @@ pub struct GithubPrepareOpenPullRequestParams {
     pub body: String,
     #[serde(default)]
     pub draft: bool,
-    /// The branch to merge into. Absent: the remote's default branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
 }
 
-/// Why a pull request was not prepared or not opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OpenPullRequestRefusalReason {
     NoCheckout,
-    /// The session is a worker; its branch is not opened from here.
     WorkerCheckout,
     DetachedHead,
     EmptyTitle,
     TitleTooLong,
-    /// The title has a line break or another control character.
     InvalidTitle,
     BodyTooLong,
-    /// The base is not a valid branch name, or it holds a Unicode format
-    /// character (a bidirectional override, a zero-width space) that could
-    /// make it read as another name. A default branch GitHub names is checked
-    /// the same way.
     InvalidBase,
-    /// The chat's branch name holds a Unicode format character that could
-    /// make it read as another name.
     InvalidHead,
-    /// `gh` is not installed or not signed in; see `availability`.
     GithubUnavailable,
     NoRemote,
     AmbiguousRemote,
-    /// The remote a push goes to has several push URLs or is a mirror.
     UnsupportedRemote,
-    /// The remote's push URL does not name a GitHub repository (a local path,
-    /// another host's alias). Bridge does not guess a repository for it.
     RemoteNotGithub,
-    /// The remote reads from one GitHub repository and pushes to another.
     RepositoryMismatch,
     AuthFailed,
     RemoteUnreachable,
     TimedOut,
-    /// The remote has no branch of that name: push first.
     BranchNotOnRemote,
-    /// The remote branch is not at the local head: push first.
     RemoteBranchNotAtHead,
     DefaultBranchUnknown,
     BaseMissing,
     HeadIsBase,
-    /// The head has no commit the base lacks.
     NothingToOpen,
     ApprovalUnknown,
     ApprovalExpired,
@@ -820,32 +686,20 @@ pub enum OpenPullRequestRefusalReason {
     DraftChanged,
     BranchChanged,
     HeadMoved,
-    /// The branch now pushes to another remote or another address of the
-    /// same repository.
     RemoteChanged,
-    /// The branch now pushes to another GitHub repository.
     RepositoryChanged,
-    /// An open pull request for the branch merges into another base; `detail`
-    /// carries its address. Nothing was linked or opened.
     AlreadyOpenIntoAnotherBase,
-    /// `gh pr create` failed for another reason; see `detail`.
     GithubRefused,
 }
 
-/// What GitHub says the pull request it just opened is, read back after the
-/// create, against what was approved. A read-back that names another commit
-/// or base is not a read-back state: the answer is `openedDiffers`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum OpenedPullRequestReadBack {
-    /// GitHub's head commit and base are the approved ones.
     Confirmed {
         #[serde(rename = "headSha")]
         head_sha: String,
         base: String,
     },
-    /// The read-back failed, so the head commit is not confirmed and none was
-    /// recorded.
     Unconfirmed {
         #[serde(rename = "approvedHeadSha")]
         approved_head_sha: String,
@@ -858,12 +712,9 @@ pub enum GithubPrepareOpenPullRequestResult {
     Prepared {
         #[serde(rename = "approvalId")]
         approval_id: String,
-        /// RFC 3339.
         #[serde(rename = "expiresAt")]
         expires_at: String,
-        /// The host's own sentence naming what will be opened where.
         statement: String,
-        /// `owner/repo`, or `host/owner/repo` off github.com.
         repository: String,
         head: String,
         #[serde(rename = "headSha")]
@@ -874,18 +725,13 @@ pub enum GithubPrepareOpenPullRequestResult {
     Refused {
         reason: OpenPullRequestRefusalReason,
         message: String,
-        /// Git's or `gh`'s own words, when the refusal came from them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
-        /// Why `gh` cannot be used, for `github_unavailable`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         availability: Option<GithubAvailability>,
     },
 }
 
-/// `github/github_open_pull_request`: open the pull request prepared by
-/// `github/github_prepare_open_pull_request`, once. The title, body, base and draft
-/// flag must be the ones approved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GithubOpenPullRequestParams {
@@ -901,67 +747,39 @@ pub struct GithubOpenPullRequestParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum GithubOpenPullRequestResult {
-    /// GitHub opened the pull request. It is linked to the chat unless
-    /// `recorded` is false.
     Created {
         #[serde(rename = "pullRequest")]
         pull_request: SessionPullRequest,
-        /// GitHub's head commit and base, read back after the create.
         #[serde(rename = "readBack")]
         read_back: OpenedPullRequestReadBack,
-        /// False: the pull request exists but Bridge could not record the
-        /// link on this chat.
         recorded: bool,
-        /// What the person should know when the read-back did not confirm
-        /// the approval or the link was not recorded.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         notice: Option<String>,
     },
-    /// An open pull request for the branch into the same base already
-    /// existed; it was linked with GitHub's head commit and nothing was created.
     Existing {
         #[serde(rename = "pullRequest")]
         pull_request: SessionPullRequest,
     },
-    /// `gh pr create` succeeded but named no pull request, and none into the
-    /// approved base could be found afterwards. A pull request very likely
-    /// exists; nothing was linked. The person checks GitHub before preparing
-    /// again.
     OpenedUnconfirmed {
-        /// The repository the create was sent to, host-qualified.
         repository: String,
         head: String,
         base: String,
-        /// Always `unconfirmed`: GitHub's head commit could not be read.
         #[serde(rename = "readBack")]
         read_back: OpenedPullRequestReadBack,
-        /// Always false: there was no pull request to link.
         recorded: bool,
         notice: String,
-        /// What `gh` printed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
-    /// `gh pr create` succeeded and named a pull request in a repository other
-    /// than the approved one. It is never linked.
     OpenedElsewhere {
-        /// The address `gh` printed.
         url: String,
-        /// The repository that address names, host-qualified.
         repository: String,
-        /// The approved repository, host-qualified.
         #[serde(rename = "approvedRepository")]
         approved_repository: String,
         notice: String,
     },
-    /// GitHub opened the pull request, but reading it back shows a head
-    /// commit or base other than the approved one: the branch moved between
-    /// Bridge's check and the create. It is not linked as opened by Bridge;
-    /// the person reviews it on GitHub. It is not turned into a draft.
     OpenedDiffers {
-        /// The pull request's address.
         url: String,
-        /// The approved repository, host-qualified.
         repository: String,
         head: String,
         #[serde(rename = "approvedHeadSha")]
@@ -972,8 +790,6 @@ pub enum GithubOpenPullRequestResult {
         approved_base: String,
         #[serde(rename = "githubBase")]
         github_base: String,
-        /// Always false: Bridge does not link a pull request it cannot
-        /// confirm it opened as approved.
         recorded: bool,
         notice: String,
     },
@@ -1010,7 +826,6 @@ mod tests {
         let defaults: GithubPrepareOpenPullRequestParams =
             serde_json::from_value(json!({"sessionId": "chat", "title": "t", "body": ""})).unwrap();
         assert!(!defaults.draft);
-        // The head is never the client's to name.
         assert!(serde_json::from_value::<GithubPrepareOpenPullRequestParams>(
             json!({"sessionId": "chat", "title": "t", "body": "", "head": "main"})
         )
@@ -1242,8 +1057,6 @@ mod tests {
                 admin: None,
             },
         };
-        // Optional merge fields ride the same camelCase wire; absent options
-        // serialize away so an old payload still round-trips.
         assert_eq!(
             serde_json::to_value(&prepare).unwrap(),
             json!({
@@ -1267,7 +1080,6 @@ mod tests {
         let params = GithubActParams { workspace_id: "w".into(), approval_id: "a-1".into() };
         assert_eq!(serde_json::to_value(&params).unwrap(), json!({"workspaceId": "w", "approvalId": "a-1"}));
         assert_eq!(round_trip(&params), params);
-        // The caller can no longer assert its own approval or pick the action.
         assert!(serde_json::from_value::<GithubActParams>(
             json!({"workspaceId": "w", "approvalId": "a-1", "confirmed": true})
         )
@@ -1303,7 +1115,6 @@ mod tests {
         );
         assert_eq!(round_trip(&label), label);
 
-        // Unknown fields are rejected at both the params and the action level.
         assert!(serde_json::from_value::<GithubPrepareActParams>(
             json!({"workspaceId": "w", "action": {"kind": "rerun", "number": 1}, "extra": 1})
         )
@@ -1334,8 +1145,6 @@ mod tests {
 
     #[test]
     fn an_admin_merge_is_optional_on_the_wire() {
-        // Without `admin` (every client before 1.96) the field decodes to None
-        // and serializes away, so the old payload is unchanged.
         let plain: GithubAction =
             serde_json::from_value(json!({"kind": "merge", "number": 7, "strategy": "squash"})).unwrap();
         assert!(matches!(plain, GithubAction::Merge { admin: None, .. }));
@@ -1350,7 +1159,6 @@ mod tests {
         assert_eq!(round_trip(&admin), admin);
         assert_eq!(serde_json::to_value(&admin).unwrap()["admin"], json!(true));
 
-        // A config from a daemon that never reports the field reads as "cannot bypass".
         let config: GithubMergeConfigResult = serde_json::from_value(json!({
             "strategies": {"merge": true, "squash": true, "rebase": false},
             "defaultStrategy": "squash",

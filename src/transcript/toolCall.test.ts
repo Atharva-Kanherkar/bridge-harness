@@ -44,10 +44,8 @@ describe("fallback tool action labels", () => {
   });
 
   it("says a Claude tool is being prepared until its arguments have landed", () => {
-    // content_block_start: Bash named, no input yet, nothing running.
     const preparing = readToolCall({ title: "Bash", text: "", status: "inProgress", surface: "activity", data: { type: "tool_use", name: "Bash", input: {}, phase: "preparing" } });
     expect(preparing).toMatchObject({ doing: "Preparing", target: "Bash", status: "running" });
-    // The snapshot carries the command and the tool actually runs.
     const running = readToolCall({ title: "gh pr create", text: "", status: "inProgress", surface: "activity", data: { type: "tool_use", name: "Bash", input: { command: "gh pr create" }, phase: "running" } });
     expect(running).toMatchObject({ doing: "Opening", target: "a pull request", command: "gh pr create" });
   });

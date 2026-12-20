@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "SkillAction": {
-      "description": "What to do to a skill. Mirrors `bridge_core::skill_marketplace::SkillAction`.",
       "enum": [
         "install",
         "rollback",
@@ -13,7 +12,6 @@
       "type": "string"
     },
     "SkillProvider": {
-      "description": "Whose skill root a skill is installed into. Mirrors `bridge_core::skill_marketplace::SkillProvider`.",
       "enum": [
         "codex",
         "claude",
@@ -30,7 +28,6 @@
       "type": "string"
     },
     "targets": {
-      "description": "Every provider the change applies to.",
       "items": {
         "$ref": "#/definitions/SkillProvider"
       },

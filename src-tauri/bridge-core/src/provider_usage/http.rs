@@ -10,7 +10,6 @@ use std::{io::Read, time::Duration};
 pub(super) struct RequestError {
     pub message: String,
     pub retryable: bool,
-    /// 401 or 403: the provider refused this credential.
     pub rejected: bool,
 }
 

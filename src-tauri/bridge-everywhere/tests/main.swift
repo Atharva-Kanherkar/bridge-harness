@@ -1,9 +1,6 @@
 import AppKit
 import Foundation
 
-// Deterministic checks of Bridge Everywhere's native rules: no Accessibility,
-// event tap, network or onscreen window. Run by scripts/test-everywhere-native.sh.
-
 var failures = 0
 func check(_ condition: @autoclosure () -> Bool, _ message: String, file: StaticString = #file, line: UInt = #line) {
     if !condition() {
@@ -12,11 +9,8 @@ func check(_ condition: @autoclosure () -> Bool, _ message: String, file: Static
     }
 }
 
-/// Arguments: the fixtures folder, then every Everywhere source file to scan.
 let fixtures = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? ".")
 let scanned = Array(CommandLine.arguments.dropFirst(2))
-
-// MARK: Taking a suggestion a phrase or a word at a time
 
 check(EverywhereText.nextPhrase(" $4,180.00, due December 15.") == " $4,180.00,", "a comma inside a number does not end the phrase; one before a space does")
 check(EverywhereText.nextPhrase(" due December 15.") == " due December 15.", "the last phrase runs to its full stop")
@@ -49,8 +43,6 @@ check(!EverywhereText.caretAtWordEnd(before: "Hi", after: ""), "two letters are 
 check(EverywhereText.sourceLabel([]) == "", "no sources, no chip")
 check(EverywhereText.sourceLabel(["Numbers", "Numbers", " Mail "]) == "From Numbers and Mail", "the chip names each app once")
 check(EverywhereText.sourceLabel(["Mail", "Slack", "Linear", "Bridge memory"]) == "From Mail, Slack and 2 more", "the chip counts the rest")
-
-// MARK: The key router
 
 func stroke(_ kind: KeyStroke.Kind, shift: Bool = false, command: Bool = false, option: Bool = false, control: Bool = false) -> KeyStroke {
     KeyStroke(kind: kind, shift: shift, command: command, option: option, control: control)
@@ -131,8 +123,6 @@ check(EverywhereMode.tabTwice(text: " \n ", selected: "") == .write, "a field of
 check(EverywhereMode.tabTwice(text: "call tom re invoice", selected: "") == .expand, "notes are expanded")
 check(EverywhereMode.tabTwice(text: "we cant ship friday", selected: "cant ship") == .rewrite, "a selection is rewritten")
 
-// MARK: Overlay geometry
-
 check(OverlayGeometry.cocoaRect(fromAX: CGRect(x: 100, y: 50, width: 2, height: 18), primaryHeight: 1000) == CGRect(x: 100, y: 932, width: 2, height: 18), "Accessibility's top-left frame becomes AppKit's bottom-left frame")
 do {
     let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
@@ -157,8 +147,6 @@ do {
     check(OverlayGeometry.fontSize(caretHeight: 0) == 13 && OverlayGeometry.fontSize(caretHeight: 400) == 24, "within limits")
 }
 
-// MARK: A caret where the app reports none (Chromium rich text, editable pages)
-
 do {
     let caret = CGRect(x: 300, y: 560, width: 0, height: 18)
     let element = CGRect(x: 120, y: 560, width: 195, height: 18)
@@ -177,8 +165,6 @@ do {
     check(OverlayGeometry.caretAfterRun(frame: run, run: "Thanks", before: "Thanks", after: "\n\nThanks") == nil, "text after the caret: the last run may be another line")
     check(OverlayGeometry.caretAfterRun(frame: run, run: "   ", before: "Thanks ", after: "") == nil, "a blank run is no caret")
 }
-
-// MARK: Mail and other editable pages
 
 do {
     var asked = 0
@@ -218,8 +204,6 @@ do {
     check(PageText.fullDraft(afterCaret + "\n\nquote", caretEnd: 0, limit: 2000, truncated: false) == afterCaret, "a draft with more than 500 characters after the caret stays whole")
 }
 
-// MARK: Electron apps are asked for their text once
-
 do {
     let slack = URL(fileURLWithPath: "/Applications/Slack.app")
     let present: Set<String> = ["/Applications/Slack.app/Contents/Frameworks/Electron Framework.framework"]
@@ -244,8 +228,6 @@ do {
     check(access.ask(pid: 500, readable: true, electron: electron(true), own: 1, enable: ok), "a process number that comes back after a quit is asked again")
 }
 
-// MARK: Why nothing appeared: the last try
-
 do {
     let noon = Date(timeIntervalSince1970: 1_796_472_000)
     let tried = EverywhereLastTry(app: "Mail", outcome: .noCaret, at: noon)
@@ -265,8 +247,6 @@ do {
     let lib = scanned.first { $0.hasSuffix("src/lib.rs") }.flatMap { try? String(contentsOfFile: $0, encoding: .utf8) } ?? ""
     check(lib.contains("pub const SUPERSEDED: &str = \"\(EverywhereController.superseded)\";"), "an overtaken suggestion is the host's own refusal, not an error to show")
 }
-
-// MARK: The policy mirror agrees with core
 
 do {
     let fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: fixtures.appendingPathComponent("everywhere-policy.json"))) as! [String: Any]
@@ -306,8 +286,6 @@ do {
 } catch {
     check(false, "policy fixture: \(error)")
 }
-
-// MARK: The wire to the host matches the protocol
 
 func jsonObject(_ data: Data) -> NSObject? {
     (try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])) as? NSObject
@@ -385,8 +363,6 @@ do {
     check(dropped.map { if case .failure(.host("Everywhere stopped.")) = $0 { return true } else { return false } } == true && link.inFlight == 0, "stopping answers everyone still waiting")
 }
 
-// MARK: Activity: deduplicated, never from apps it may not read, text only when it may be kept
-
 do {
     let base = try JSONSerialization.jsonObject(with: Data(contentsOf: fixtures.appendingPathComponent("everywhere-policy.json"))) as! [String: Any]
     let config = EverywhereConfig(
@@ -417,8 +393,6 @@ do {
     tracker.note(bundle: "com.apple.mail", appName: "Mail", title: "Inbox again", config: titlesOnly, text: text)
     check(tracker.queue.last?.text == nil, "titles only keeps no text even from Mail")
 }
-
-// MARK: Easy to ignore: no notification API anywhere in Everywhere
 
 do {
     let sources = scanned

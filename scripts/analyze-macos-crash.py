@@ -6,10 +6,8 @@ import json
 from pathlib import Path
 import sys
 
-
 MAX_REPORT_BYTES = 32 * 1024 * 1024
 MAX_FRAMES = 20
-
 
 def parse_report(text):
     """macOS writes a metadata JSON object followed by the crash JSON object."""
@@ -24,12 +22,10 @@ def parse_report(text):
             documents.append(value)
             remaining = remaining[end:].lstrip()
     except (json.JSONDecodeError, RecursionError) as error:
-        # Do not echo report fragments or diagnostic messages from the file.
         raise ValueError("Invalid JSON crash report") from error
     if not documents or not isinstance(documents[-1].get("threads"), list):
         raise ValueError("Unsupported report: expected a JSON .ips file with threads")
     return (documents[0] if len(documents) == 2 else {}), documents[-1]
-
 
 def scalar(value):
     """Only bounded strings and integers can leave the report allowlist."""
@@ -39,11 +35,9 @@ def scalar(value):
         return value
     return None
 
-
 def object_field(report, key):
     value = report.get(key)
     return value if isinstance(value, dict) else {}
-
 
 def crash_thread(report):
     threads = report["threads"]
@@ -58,9 +52,7 @@ def crash_thread(report):
     if type(index) is int and 0 <= index < len(threads):
         if isinstance(threads[index], dict):
             return index, threads[index]
-    # Never diagnose from an idle main/worker stack when the crash thread is absent.
     return None, {}
-
 
 def classify(symbols, exception, termination):
     stack = "\n".join(symbols)
@@ -81,7 +73,6 @@ def classify(symbols, exception, termination):
     ):
         return "abort-cause-unknown"
     return "unknown"
-
 
 def summarize(metadata, report):
     bundle = object_field(report, "bundleInfo")
@@ -132,7 +123,6 @@ def summarize(metadata, report):
         },
     }
 
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path, help="Path to one JSON macOS .ips crash report")
@@ -151,10 +141,8 @@ def main(argv=None):
         message = "Report is not UTF-8" if isinstance(error, UnicodeError) else str(error)
         print(message, file=sys.stderr)
         return 2
-    # JSON escaping prevents control characters in report fields reaching the terminal.
     print(json.dumps(result, indent=2, ensure_ascii=True))
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

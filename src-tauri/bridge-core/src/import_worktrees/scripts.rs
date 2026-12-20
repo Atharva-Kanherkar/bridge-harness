@@ -1,17 +1,3 @@
-//! Project lifecycle scripts from other ADEs, mapped to inert Bridge `script`
-//! setup candidates with a readable variable diff.
-//!
-//! Supported project script files:
-//! - Conductor: `conductor.json`, `.conductor/settings.toml`
-//! - T3 Code: `t3.json`, `projection_projects.scripts_json`
-//! - Orca: `orca.yaml`
-//! - Superset: `.paradev/config.json`, `.paradev/config.local.json`, legacy
-//!   `.superset/config.json` (plus `.paradev/config.toml` / `.superset/config.toml`)
-//!
-//! Bridge never runs imported scripts here; they land in
-//! `import_setup_candidates` with `activation_state = 'disabled'` until a
-//! Bridge worktree recipe runtime exists.
-
 use super::{Scripts, Tool};
 use crate::external_import::{
     commit_import, CandidateKind, ConflictPolicy, ImportCommit, ImportPlan,
@@ -28,10 +14,8 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-/// Maximum project script config file size Bridge will read (256 KiB).
 const MAX_SCRIPT_FILE_BYTES: usize = 256 * 1024;
 
-/// A single environment variable rewrite from another tool's convention to Bridge's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VariableMapping {
@@ -40,7 +24,6 @@ pub struct VariableMapping {
     pub description: String,
 }
 
-/// An environment variable that has no Bridge equivalent and was left untouched.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnmappedVariable {
@@ -48,7 +31,6 @@ pub struct UnmappedVariable {
     pub reason: String,
 }
 
-/// One script phase (`setup`, `run`, or `archive`) after variable mapping.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MappedScript {
@@ -61,7 +43,6 @@ pub struct MappedScript {
     pub warnings: Vec<String>,
 }
 
-/// A parsed project script file on disk (or from a tool database).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectScriptSource {
     pub tool: &'static str,
@@ -71,7 +52,6 @@ pub struct ProjectScriptSource {
     pub scripts: Scripts,
 }
 
-/// Known environment variable rewrites across ADEs.
 const VARIABLE_MAP: &[(&str, &str, &str)] = &[
     ("CONDUCTOR_ROOT_PATH", "BRIDGE_PROJECT_ROOT", "Bridge project root"),
     ("CONDUCTOR_WORKSPACE_PATH", "BRIDGE_WORKSPACE_PATH", "Bridge workspace path"),
@@ -88,12 +68,10 @@ const VARIABLE_MAP: &[(&str, &str, &str)] = &[
     ("ORCA_WORKSPACE_PATH", "BRIDGE_WORKSPACE_PATH", "Bridge workspace path"),
     ("ORCA_WORKTREE_PATH", "BRIDGE_WORKSPACE_PATH", "Bridge workspace path"),
     ("ORCA_WORKSPACE_NAME", "BRIDGE_WORKSPACE_NAME", "Bridge workspace name"),
-    // T3 Code sets these two and no others (`projectScriptRuntimeEnv`).
     ("T3CODE_PROJECT_ROOT", "BRIDGE_PROJECT_ROOT", "Bridge project root"),
     ("T3CODE_WORKTREE_PATH", "BRIDGE_WORKSPACE_PATH", "Bridge workspace path"),
 ];
 
-/// Variables with no Bridge equivalent today. Kept verbatim and called out clearly.
 const UNMAPPED_VARIABLES: &[(&str, &str)] = &[
     (
         "CONDUCTOR_PORT",
@@ -113,9 +91,6 @@ fn is_ident_char(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
-/// Replace whole identifier occurrences of `from` with `to` (handling `$VAR`,
-/// `${VAR}`, `${VAR:-default}`, and bare env references without touching
-/// longer identifiers like `CONDUCTOR_ROOT_PATH_EXTRA`).
 fn replace_var_token(input: &str, from: &str, to: &str) -> (String, bool) {
     let bytes = input.as_bytes();
     let needle = from.as_bytes();
@@ -164,8 +139,6 @@ fn contains_var_token(input: &str, name: &str) -> bool {
     false
 }
 
-/// Render a readable line-by-line diff between `original` and `mapped`,
-/// appending explicit notes for any unmapped variables (such as `CONDUCTOR_PORT`).
 fn render_diff(source_label: &str, original: &str, mapped: &str, warnings: &[String]) -> String {
     let mut out = vec![
         format!("--- {source_label} (original)"),
@@ -194,8 +167,6 @@ fn render_diff(source_label: &str, original: &str, mapped: &str, warnings: &[Str
     out.join("\n")
 }
 
-/// Map tool-specific environment variables in one script phase and produce a
-/// readable diff plus warnings for variables with no Bridge equivalent.
 pub fn map_script_variables(phase: &str, source_label: &str, raw: &str) -> MappedScript {
     let mut current = raw.to_owned();
     let mut mappings = Vec::new();
@@ -256,7 +227,6 @@ fn string_value(value: Option<&Value>) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Merge two script sets; non-empty fields in `overlay` win over `base`.
 pub fn merge_scripts(base: Option<Scripts>, overlay: Option<Scripts>) -> Option<Scripts> {
     let (base, overlay) = match (base, overlay) {
         (None, None) => return None,
@@ -273,8 +243,6 @@ pub fn merge_scripts(base: Option<Scripts>, overlay: Option<Scripts>) -> Option<
     (!merged.is_empty()).then_some(merged)
 }
 
-/// Parse Conductor's `conductor.json` (`scripts.{setup,run,archive}` or
-/// top-level `setup`/`run`/`archive`, plus `runScriptMode`).
 pub fn parse_conductor_json(raw: &str) -> Option<Scripts> {
     let value: Value = serde_json::from_str(raw).ok()?;
     let block = value.get("scripts").filter(|v| v.is_object()).unwrap_or(&value);
@@ -289,8 +257,6 @@ pub fn parse_conductor_json(raw: &str) -> Option<Scripts> {
     (!scripts.is_empty()).then_some(scripts)
 }
 
-/// Parse Conductor's `.conductor/settings.toml` (`[scripts]` or top-level
-/// `setup`, `run`, `archive`, `run_script_mode` / `runScriptMode`).
 pub fn parse_conductor_settings_toml(raw: &str) -> Option<Scripts> {
     let parsed: toml::Value = toml::from_str(raw).ok()?;
     let value = serde_json::to_value(parsed).ok()?;
@@ -307,12 +273,6 @@ pub fn parse_conductor_settings_toml(raw: &str) -> Option<Scripts> {
     (!scripts.is_empty()).then_some(scripts)
 }
 
-/// Parse T3 Code's `t3.json` or `projection_projects.scripts_json`.
-///
-/// Accepts:
-/// - `{"scripts": [{"command": "...", "runOnWorktreeCreate": true}, ...]}`
-/// - a bare JSON array `[{"command": "...", "runOnWorktreeCreate": true}, ...]`
-/// - `{"scripts": {"setup": "...", "run": "...", "archive": "..."}}`
 pub fn parse_t3_json(raw: &str) -> Option<Scripts> {
     let value: Value = serde_json::from_str(raw).ok()?;
     if value.is_array() {
@@ -341,10 +301,8 @@ pub fn parse_t3_json(raw: &str) -> Option<Scripts> {
     (!scripts.is_empty()).then_some(scripts)
 }
 
-/// Parse Orca's `orca.yaml` (`scripts:` block with `setup`, `run`, `archive`).
 pub fn parse_orca_yaml(raw: &str) -> Option<Scripts> {
     let mut scripts = crate::orca_import::store::yaml_scripts(raw).unwrap_or_default();
-    // Also capture `scripts.run` if present (Orca's primary config uses setup & archive).
     if scripts.run.is_none() {
         let lines: Vec<&str> = raw.lines().collect();
         if let Some(start) = lines.iter().position(|line| line.trim_end() == "scripts:") {
@@ -409,14 +367,10 @@ pub fn parse_orca_yaml(raw: &str) -> Option<Scripts> {
     (!scripts.is_empty()).then_some(scripts)
 }
 
-/// Parse Superset's `.paradev/config.json`, `.paradev/config.local.json`, or
-/// legacy `.superset/config.json` (`setup`, `run`, `teardown` arrays or strings).
 pub fn parse_superset_json(raw: &str) -> Option<Scripts> {
     crate::superset_import::store::json_scripts(raw)
 }
 
-/// Discover every known project script file in `repo_root`, optionally filtered
-/// to one `tool`. Never executes any file; reads UTF-8 config files only.
 pub fn discover_project_script_files(
     repo_root: &Path,
     tool: Option<Tool>,
@@ -474,8 +428,6 @@ pub fn discover_project_script_files(
     }
 
     if want(Tool::Superset) {
-        // Check `.paradev/config.json`, `.paradev/config.local.json`, and
-        // legacy `.superset/config.json` (plus `.paradev/config.toml` / `.superset/config.toml`).
         let paradev_json = repo_root.join(".paradev/config.json");
         if let Some(scripts) = read_small_file(&paradev_json).and_then(|raw| parse_superset_json(&raw)) {
             out.push(ProjectScriptSource {
@@ -523,8 +475,6 @@ pub fn discover_project_script_files(
     out
 }
 
-/// Map every non-empty phase of `scripts` (`setup`, `run`, `archive`) into
-/// [`MappedScript`] entries with variable rewrites and readable diffs.
 pub fn map_scripts(source_label: &str, scripts: &Scripts) -> Vec<MappedScript> {
     let mut out = Vec::new();
     for (phase, raw) in [
@@ -539,9 +489,6 @@ pub fn map_scripts(source_label: &str, scripts: &Scripts) -> Vec<MappedScript> {
     out
 }
 
-/// Convert a [`ProjectScriptSource`] into inert `CandidateKind::Script`
-/// [`BundleSetup`] items, one per phase (`setup`, `run`, `archive`), carrying
-/// the mapped script, variable mappings, unmapped variable warnings, and diff.
 pub fn to_bundle_setups(
     source: &ProjectScriptSource,
     project_key: &str,
@@ -578,8 +525,6 @@ pub fn to_bundle_setups(
         .collect()
 }
 
-/// Build a [`TransferBundle`] of inert `CandidateKind::Script` setup candidates
-/// for one tool's project script sources.
 pub fn build_script_bundle(tool: &str, sources: &[ProjectScriptSource]) -> TransferBundle {
     let now = Utc::now().to_rfc3339();
     let mut roots: BTreeSet<String> = BTreeSet::new();
@@ -618,9 +563,6 @@ pub fn build_script_bundle(tool: &str, sources: &[ProjectScriptSource]) -> Trans
     bundle
 }
 
-/// Lower and commit project script sources through the I0 writer
-/// (`external_import::commit_import`) as disabled (`inert`) `script` setup
-/// candidates. Idempotent under `ConflictPolicy::Skip`.
 pub fn commit_project_scripts(
     db: &Connection,
     sources: &[ProjectScriptSource],

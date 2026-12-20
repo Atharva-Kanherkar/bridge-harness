@@ -1,7 +1,3 @@
-// A direct editor of #888's filter grammar: rows of property, op and value, a
-// group one level deep, and/or per group. It keeps its own tree so a half-typed
-// number stays on screen, and hands out only complete conditions.
-
 import { useRef, useState } from "react";
 import { Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -15,7 +11,6 @@ import { useResetOnChange } from "../../../useResetOnChange";
 
 export interface FilterBuilderProps {
   database: NoteDatabase;
-  /** The filter as #888's JSON. Read once: remount (a new `key`) to load another. */
   value: unknown;
   onChange: (filter: unknown) => void;
   workspaces?: Workspace[];
@@ -26,9 +21,6 @@ const LIST_OPS = new Set(["isAnyOf", "isNoneOf", "containsAny"]);
 export function FilterBuilder({ database, value, onChange, workspaces = [] }: FilterBuilderProps) {
   const columns = filterColumns(database);
   const [tree, setTree] = useState<Group>(() => readFilter(value));
-  // Each row keeps one key through edits, so its half-typed text stays with
-  // its own condition when a row above it goes. An edit makes a new object;
-  // it takes the key of the object it replaced at the same place.
   const keys = useRef(new WeakMap<object, string>());
   const counter = useRef(0);
   const keyOf = (item: object) => {
@@ -66,8 +58,6 @@ export function FilterBuilder({ database, value, onChange, workspaces = [] }: Fi
   return <div aria-label="Filter builder" className="flex w-[34rem] max-w-[calc(100vw-2rem)] flex-col gap-1.5 p-1">
     {tree.items.length > 1 && <JoinSwitch label="Match" join={tree.join} onChange={join => apply(setJoin(tree, [], join))} />}
     {tree.items.length
-      // `keyOf` hands each condition object a stable key the first time it is
-      // drawn; the WeakMap is a cache keyed by identity, so render fills it.
       // oxlint-disable-next-line react/refs -- an identity-keyed cache of row keys
       ? <ol className="m-0 flex list-none flex-col gap-1 p-0">{rows(tree, [])}</ol>
       : <p className="m-0 px-1 py-1.5 text-meta text-muted-foreground">No filters. Every row shows.</p>}
@@ -112,7 +102,6 @@ function ValueInput({ condition, column, workspaces, label, onChange }: { condit
     return <SelectField size="sm" label={label} className="min-w-0" value={value === true ? "true" : "false"} onChange={next => onChange(next === "true")} options={[{ value: "true", label: "Checked" }, { value: "false", label: "Not checked" }]} />;
   }
   if ((family === "choice" || family === "list") && choices.length) {
-    // A value that names no choice shows as unchosen, never as the first one.
     const chosen = choices.some(([id]) => id === value) ? String(value) : "";
     return <SelectField size="sm" label={label} className="min-w-0" value={chosen} placeholder="Choose…" onChange={onChange} options={choices.map(([id, name]) => ({ value: id, label: name }))} />;
   }
@@ -125,14 +114,9 @@ function ValueInput({ condition, column, workspaces, label, onChange }: { condit
   return <Input size="sm" aria-label={label} value={typeof value === "string" ? value : Array.isArray(value) ? value.join(", ") : ""} onChange={event => onChange(LIST_OPS.has(condition.op) ? event.target.value.split(",").map(item => item.trim()).filter(Boolean) : event.target.value)} />;
 }
 
-/** A number typed as text: anything that is not a finite number stays on
- *  screen and is left out of the filter until it is. */
 function NumberInput({ label, value, onChange }: { label: string; value: unknown; onChange: (value: unknown) => void }) {
   const [text, setText] = useState(typeof value === "number" && Number.isFinite(value) ? String(value) : "");
   const parsed = text.trim() === "" ? Number.NaN : Number(text);
-  // The row's condition can change under the field (a row above removed, the
-  // property switched): show the number it now applies. Half-typed text that
-  // is not yet a number stays.
   useResetOnChange([value], () => {
     if (typeof value === "number" && Number.isFinite(value) && value !== parsed) setText(String(value));
   });

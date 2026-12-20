@@ -6,11 +6,8 @@ const DEFAULT_THRESHOLD_PX = 16;
 const TOP_FADE_THRESHOLD_PX = 2;
 
 export interface UseStickToBottomOptions {
-  /** Whether auto-scrolling to the bottom on content growth is active. */
   enabled: boolean;
-  /** Value that changes when streamed content updates (handles environments without ResizeObserver updates). */
   contentKey?: unknown;
-  /** Distance from the bottom (in px) within which the viewport counts as pinned. */
   threshold?: number;
 }
 
@@ -27,15 +24,6 @@ function syncTopFadeAttribute(el: HTMLDivElement) {
   }
 }
 
-/**
- * Standard follow-tail scroll behavior for live streaming viewports.
- *
- * Keeps pinned state in a ref and mirrors the top-edge threshold onto the
- * `data-scrolled-from-top` attribute so scroll ticks trigger zero React
- * re-renders. Programmatic scrolls are tracked so their resulting scroll events
- * never falsely unpin the viewport; any user scroll away from the bottom
- * unpins, and scrolling back within `threshold` px of the bottom re-pins.
- */
 export function useStickToBottom({
   enabled,
   contentKey,
@@ -63,8 +51,6 @@ export function useStickToBottom({
     syncTopFadeAttribute(el);
   }, []);
 
-  // Attach scroll listener whenever the container mounts so both live
-  // follow-tail and top-fade tracking stay accurate.
   useEffect(() => {
     if (!containerEl) return;
 
@@ -90,21 +76,17 @@ export function useStickToBottom({
     return () => containerEl.removeEventListener("scroll", handleScroll);
   }, [containerEl, enabled, threshold]);
 
-  // Re-pin and jump to the latest line whenever auto-follow activates
-  // (e.g., opening a live streaming thought).
   useIsomorphicLayoutEffect(() => {
     if (!enabled) return;
     pinnedRef.current = true;
     if (containerEl) scrollToBottom(containerEl);
   }, [enabled, containerEl, scrollToBottom]);
 
-  // Follow newly streamed content while pinned.
   useIsomorphicLayoutEffect(() => {
     if (!enabled || !pinnedRef.current || !containerEl) return;
     scrollToBottom(containerEl);
   }, [enabled, contentKey, containerEl, scrollToBottom]);
 
-  // Follow layout-driven content growth (line wrapping, font load, markdown blocks).
   useEffect(() => {
     if (!enabled || !containerEl || !contentEl || typeof ResizeObserver === "undefined") return;
 

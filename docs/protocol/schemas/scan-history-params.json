@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "properties": {
     "maxRecords": {
-      "description": "Records to import per source this call, clamped to 1..=10000.",
       "format": "uint64",
       "minimum": 0.0,
       "type": [
@@ -13,7 +12,6 @@
       ]
     },
     "sourceIds": {
-      "description": "Only these sources; every id must be one `list_history_sources` returned. All discovered sources when absent. Dashboard sources use the shared authenticated provider collector; no transcript is imported.",
       "items": {
         "type": "string"
       },

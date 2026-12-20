@@ -17,11 +17,6 @@ const LIMITS = [
   ["warmRetentionMinutes", "Keep completed agents ready (minutes)", 0, 60, "Set to 0 to close an agent as soon as its task finishes."],
 ] as const;
 
-/**
- * Every control saves on change. Saves run one after another in the order
- * they were made, and only the latest answer is drawn, so a quick second
- * change cannot be overwritten by the first one's reply.
- */
 export function WorkersPage({ adapters }: { adapters: AdapterDescriptor[] }) {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [workspace, setWorkspace] = useState("");
@@ -57,7 +52,6 @@ export function WorkersPage({ adapters }: { adapters: AdapterDescriptor[] }) {
       } catch (cause) {
         if (request !== latest.current) return;
         setError(friendlyError(cause, "Couldn't save the task settings."));
-        // Show what the host actually kept, not the refused value.
         setSettings(await bridgeApi.workerSettings(target).catch(() => next));
       }
     });

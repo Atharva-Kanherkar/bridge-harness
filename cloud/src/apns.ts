@@ -1,23 +1,10 @@
 import { importPKCS8, SignJWT } from "jose";
 import type { Env } from "./env";
 
-/**
- * Apple Push Notification service: the only way to reach a paired iPhone's
- * notifications and its Live Activity. Token-based auth (a `.p8` key): the
- * provider token is an ES256 JWT with the key id in its header and the team
- * id as issuer, reused for 50 minutes (Apple refuses one older than an hour
- * and rate-limits fresh ones).
- *
- * Nothing here logs. A response's reason is mapped to a fixed outcome; the
- * device token, the payload and the JWT never leave this module except in
- * the request to Apple.
- */
-
 export interface ApnsConfig {
   teamId: string;
   keyId: string;
   privateKey: string;
-  /** The iPhone app's bundle id. Live Activity pushes add `.push-type.liveactivity`. */
   topic: string;
 }
 
@@ -33,7 +20,6 @@ const SEND_TIMEOUT_MS = 10_000;
 const TEAM_OR_KEY = /^[A-Z0-9]{10}$/;
 const TOPIC = /^[A-Za-z0-9][A-Za-z0-9.-]{0,154}$/;
 
-/** The configured APNs key, or null when this deployment has none. */
 export function apnsConfig(env: Env): ApnsConfig | null {
   const teamId = env.APNS_TEAM_ID?.trim() ?? "";
   const keyId = env.APNS_KEY_ID?.trim() ?? "";
@@ -46,7 +32,6 @@ export function apnsConfig(env: Env): ApnsConfig | null {
 
 let cached: { id: string; jwt: string; at: number } | null = null;
 
-/** Tests only. */
 export function resetApnsTokenCache(): void {
   cached = null;
 }
@@ -70,20 +55,12 @@ export interface Push {
   kind: PushKind;
   deviceToken: string;
   environment: ApnsEnvironment;
-  /** 10 shows now; 5 lets the system pick, and does not count against the budget. */
   priority: 5 | 10;
   payload: unknown;
-  /** Unix seconds; 0 means deliver now or never. */
   expiration?: number;
   collapseId?: string;
 }
 
-/**
- * - `ok`: Apple took it.
- * - `dead`: the token is gone for good (410, or a token Apple refuses); the
- *   caller forgets it.
- * - `failed`: anything else. Not retried in the request.
- */
 export type PushOutcome = "ok" | "dead" | "failed";
 
 const DEAD_REASONS = new Set(["BadDeviceToken", "Unregistered", "DeviceTokenNotForTopic", "ExpiredToken"]);
@@ -128,7 +105,6 @@ export async function send(config: ApnsConfig, push: Push, now: number): Promise
     const body = (await response.json()) as { reason?: unknown };
     if (typeof body.reason === "string") reason = body.reason;
   } catch {
-    // An unreadable error body is a plain failure.
   }
   return response.status === 400 && DEAD_REASONS.has(reason) ? "dead" : "failed";
 }

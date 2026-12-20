@@ -17,12 +17,6 @@ import { Tip } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import { SkeletonDot } from "@/components/ui/skeleton";
 
-// One card per delegation: who the orchestrator handed work to, how each of
-// them is doing, and how long it has taken. The worker rows themselves are the
-// card's body, unchanged, so grouping never costs the reader a row, an
-// objective, a model or a way into the worker's chat.
-
-/** The Agents pane chord, as the tooltip on the card's opener names it. */
 function agentsPaneHint(): string {
   const digit = dockPaneChord("tasks");
   return digit ? `Agents pane  ${formatShortcut({ meta: true, alt: true }, digit)}` : "Agents pane";
@@ -30,12 +24,9 @@ function agentsPaneHint(): string {
 
 export function FanOutCard({ summary, rows, readOnly = false, onOpenAgents, onStopWorkers }: {
   summary: FanOutSummary;
-  /** The fan-out's worker rows, drawn as the card's body. */
   rows?: ReactNode;
   readOnly?: boolean;
-  /** Opens the dock's Agents pane on the lineage. */
   onOpenAgents?: () => void;
-  /** Stops the workers still being waited on, through the host's worker stop path. */
   onStopWorkers?: (childSessionIds: string[]) => Promise<void>;
 }) {
   const live = summary.live && !readOnly;

@@ -36,7 +36,6 @@ const ev = (kind: TimelineEvent["kind"], second: number, extra: Partial<Timeline
   ...extra,
 });
 
-/** A session at Transcripts: a prompt, a failed tool, a denial, a reply, the turn's usage, a pull request, then a second turn. */
 function events(): TimelineEvent[] {
   n = 0;
   return [
@@ -127,7 +126,6 @@ describe("session timeline", () => {
     expect(host.querySelector("pre")).toBeNull();
     const shows = [...host.querySelectorAll("button")].filter((button) => button.textContent === "Show text");
     expect(shows).toHaveLength(2);
-    // The second turn's prompt holds no text: no control, nothing to read.
     expect(host.querySelector('section[aria-label="Turn 2"]')?.textContent).toContain("PromptNo text");
     await click(shows[0] as HTMLButtonElement);
     expect(fake.count(`GET ${SESSION}/text`)).toBe(1);
@@ -156,7 +154,6 @@ describe("session timeline", () => {
     const host = await render(<SessionsScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
     expect(host.textContent).toContain("This organization records Usage: turns and usage only. Tools, approvals and prompts are not recorded at this level.");
     expect(host.querySelector('a[href="/org_1/policy"]')?.textContent).toBe("Change it in Policy");
-    // A turn with only its usage visible has no span: no "0 ms", and no empty body under the header.
     expect(turnHeaders(host)).toEqual(["Turn 1opus150 tokensAPI-equivalent $0.01", "Turn 2sonnet150 tokensBilled $0.02"]);
     expect(host.querySelector("li > section > ol")).toBeNull();
     expect([...host.querySelectorAll("li > section > header")].map((header) => header.className.includes("border-b"))).toEqual([false, false]);

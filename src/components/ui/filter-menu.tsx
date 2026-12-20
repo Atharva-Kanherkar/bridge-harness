@@ -5,13 +5,7 @@ import { MenuItem, MenuPanel, useMenuPanel } from "@/components/ui/menu-panel";
 
 export type FilterOption<T extends string> = { value: T; label: string; hint?: string };
 
-/**
- * A button that says which one of a few views is showing and opens a menu to
- * change it: a list filter, a date range, a repository. `tone` is `outline`
- * for a filter beside a heading, `ghost` for a switcher in the toolbar.
- */
 export function FilterMenu<T extends string>({ label, value, options, onChange, icon, tone = "outline", width = 200, disabled }: {
-  /** Names the menu: "Filter workflows". */
   label: string;
   value: T;
   options: readonly FilterOption<T>[];

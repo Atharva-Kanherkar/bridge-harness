@@ -50,7 +50,6 @@ it("F5 switches to the workspace of a terminal another surface asked to show", (
   expect(shown.getAttribute("data-focus")).toBe("t3:1");
 });
 
-// feat/terminal-history: the agent history rail in Agent Fleet (F2, F3, F4, F11).
 const terminal = (terminalId: string, overrides: Partial<TerminalRecord> = {}): TerminalRecord => ({
   workspaceId: "one", terminalId, generation: terminalId, title: "Shell", cwd: "/repo", agentId: null, status: "running",
   rows: 24, cols: 80, createdAt: new Date(Date.now() - 60_000).toISOString(), exitCode: null, historyTruncated: false, ...overrides,
@@ -73,7 +72,6 @@ it("F2 lists coding-agent sessions by project, never shells, the shown project f
   await mountFleet();
   const rail = host.querySelector('aside[aria-label="Agent history"]')!;
   expect([...rail.querySelectorAll("section")].map(section => section.getAttribute("aria-label"))).toEqual(["Bridge", "Bridge worktree"]);
-  // Open sessions first, then closed; shells never; the other project stays folded.
   expect(historyRows()).toEqual(["claude", "codex"]);
   expect(rail.textContent).not.toContain("bun run dev");
   expect(rail.textContent).not.toContain("cargo test");
@@ -163,7 +161,6 @@ it("App keeps terminals out of the main sidebar and routes Archived chats to Age
   expect(app).toMatch(/onOpenTerminal=\{openTerminal\}/);
 });
 
-// feat-immersive-apps: the history rail resizes and folds like the main sidebar.
 const rail = () => host.querySelector<HTMLElement>('aside[aria-label="Agent history"]');
 const handle = () => host.querySelector<HTMLElement>('[role="separator"][aria-label="Resize agent history"]')!;
 const pointer = (target: HTMLElement, type: string, clientX: number) => {
@@ -202,7 +199,6 @@ it("drags the rail edge, resets on double click, and folds when dragged past its
   pointer(handle(), "pointermove", 100);
   expect(rail()).toBeNull();
   expect(localStorage.getItem("bridge.agent-fleet.history")).toBe("hidden");
-  // Reopening lands at the width the fold started from.
   act(() => historyToggle().click());
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   expect(handle().getAttribute("aria-valuenow")).toBe("256");

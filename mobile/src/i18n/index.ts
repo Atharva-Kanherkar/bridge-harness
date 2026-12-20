@@ -1,7 +1,3 @@
-// Every string the app shows goes through `t(key, fallback)`. English is the
-// fallback itself, so there is no English file to drift from the code; a
-// later language adds a resource bundle keyed the same way.
-
 import { createInstance } from 'i18next'
 
 const i18n = createInstance()

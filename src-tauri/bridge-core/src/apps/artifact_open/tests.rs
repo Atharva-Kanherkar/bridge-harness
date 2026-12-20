@@ -54,7 +54,6 @@ fn claude() -> Connection {
     Connection { harness: "claude".into(), account: None, cwd: None, server: "linear".into() }
 }
 
-/// A core with `reader` signed in.
 fn db() -> (tempfile::TempDir, std::sync::Arc<crate::runtime::BridgeCore>) {
     let dir = tempfile::tempdir().unwrap();
     let core = std::sync::Arc::new(crate::runtime::BridgeCore::for_tests(dir.path()));
@@ -106,11 +105,9 @@ fn nothing_runs_until_the_reader_approves_this_exact_block_through_their_own_con
 
     assert_eq!(get(&core, &page, &Has(vec![]), &hash).unwrap(), ArtifactAppConnection::NotConnected { server: "linear".into() });
     assert_eq!(get(&core, &page, &has, &hash).unwrap(), ArtifactAppConnection::NeedsApproval { connections: vec![wire(&claude())] });
-    // A connection the reader does not have, or to another server, is refused.
     let codex = Connection { harness: "codex".into(), ..claude() };
     assert!(approve_with(&core, &page, &has, &hash, codex).is_err());
     assert!(approve_with(&core, &page, &has, &hash, Connection { server: "jira".into(), ..claude() }).is_err());
-    // A hash the caller made up, or a block the reading did not list, is refused.
     assert!(approve_with(&core, &page, &has, &"0".repeat(64), claude()).is_err());
     assert!(get_with(&core, &page, &has, "other", &hash).is_err());
 
@@ -119,10 +116,8 @@ fn nothing_runs_until_the_reader_approves_this_exact_block_through_their_own_con
     let read = run(&core, &runs, &params(&approved.open_id, &hash, "list_issues", json!({"team": "core"}), None)).unwrap();
     assert!(matches!(read, PersonalAppCallResult::Result { .. }));
     assert_eq!(runs.0.borrow()[0], ("read".into(), "claude:list_issues".into(), json!({"team": "core"})), "the reader's own connection ran it");
-    // A tool outside the block's lists is refused and runs nothing.
     assert!(run(&core, &runs, &params(&approved.open_id, &hash, "delete_everything", json!({}), None)).is_err());
     assert_eq!(runs.0.borrow().len(), 1);
-    // Approved: the next look finds it.
     assert!(matches!(get(&core, &page, &has, &hash).unwrap(), ArtifactAppConnection::Approved { .. }));
 }
 
@@ -152,14 +147,12 @@ fn changing_one_character_of_the_block_asks_again_before_any_tool_runs() {
     let page = Page(RefCell::new(HashMap::from([("board".to_owned(), v1)])));
     let has = Has(vec![claude()]);
     let approved = approve_with(&core, &page, &has, &old, claude()).unwrap();
-    // An editor republishes with one character changed.
     let v2 = block("<p>v2</p>");
     let new = v2.block_content_hash.clone();
     assert_ne!(old, new);
     page.0.borrow_mut().insert("board".into(), v2);
     assert!(matches!(get(&core, &page, &has, &new).unwrap(), ArtifactAppConnection::NeedsApproval { .. }), "the old approval does not carry over");
     assert!(get(&core, &page, &has, &old).is_err(), "the old hash is not on the page any more");
-    // The open made for the old block cannot run the new one.
     let runs = Runs::default();
     assert!(run(&core, &runs, &params(&approved.open_id, &new, "list_issues", json!({}), None)).is_err());
     assert!(runs.0.borrow().is_empty());
@@ -176,8 +169,6 @@ fn a_block_whose_fields_no_longer_match_its_hash_never_runs() {
     assert!(approve_with(&core, &page, &Has(vec![claude()]), &hash, claude()).is_err());
 }
 
-/// Asks for the database lock the way `Live` does (`opencode_allowed`), then
-/// answers like `Has`. Under a held lock this would never return.
 struct LocksFirst<'a>(&'a Core, Has);
 
 impl Connections for LocksFirst<'_> {
@@ -187,11 +178,9 @@ impl Connections for LocksFirst<'_> {
     }
 }
 
-/// Run `work` on its own thread; `None` when it has not finished in time.
 fn finishes<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (sent, received) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        // The receiver may have timed out and gone; nothing to do then.
         sent.send(work()).ok();
     });
     received.recv_timeout(std::time::Duration::from_secs(10)).ok()
@@ -265,7 +254,6 @@ fn another_account_on_this_mac_finds_no_approval_and_cannot_use_an_open() {
     assert!(run(&core, &runs, &params(&approved.open_id, &hash, "list_issues", json!({}), None)).is_err(), "their open closed when another person signed in");
     assert!(runs.0.borrow().is_empty());
 
-    // Back to the first reader: their approval is still there.
     sign_in(&core, "reader");
     assert!(matches!(get(&core, &page, &has, &hash).unwrap(), ArtifactAppConnection::Approved { .. }));
 }
@@ -309,11 +297,8 @@ fn an_approved_connection_that_is_gone_asks_again_and_ask_lists_the_choices() {
     let codex = Connection { harness: "codex".into(), ..claude() };
     approve_with(&core, &page, &Has(vec![claude(), codex.clone()]), &hash, claude()).unwrap();
 
-    // Claude lost the server; Codex still has it.
     assert_eq!(get(&core, &page, &Has(vec![codex.clone()]), &hash).unwrap(), ArtifactAppConnection::NeedsApproval { connections: vec![wire(&codex)] });
-    // Nobody has it now.
     assert_eq!(get(&core, &page, &Has(vec![]), &hash).unwrap(), ArtifactAppConnection::NotConnected { server: "linear".into() });
-    // Both have it: approved, unless the reader asks to switch.
     let both = Has(vec![claude(), codex.clone()]);
     assert!(matches!(get(&core, &page, &both, &hash).unwrap(), ArtifactAppConnection::Approved { .. }));
     assert_eq!(

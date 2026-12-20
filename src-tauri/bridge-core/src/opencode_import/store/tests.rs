@@ -28,7 +28,6 @@ fn assistant(content: Vec<Value>, variant: &str) -> Value {
     json!({ "time": { "created": 1 }, "agent": "build", "model": { "id": "glm-5.3", "providerID": "opencode-go", "variant": variant }, "content": content, "finish": "tool-calls" })
 }
 
-/// One 2.x session holding every shape the reader knows.
 fn every_shape(fixture: &Fixture) {
     fixture.session("ses_all", None, "/work/app", Some("Fix the login"), 1_790_000_000_000);
     let png = "iVBORw0KGgo=";

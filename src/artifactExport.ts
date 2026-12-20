@@ -1,8 +1,3 @@
-// Exporting a published page as files, entirely in the reader's browser (A10).
-// Shared by the web viewer and Bridge Notes: string work, plus the DOM step
-// that turns a rendered page into static, self-contained HTML.
-
-/** The bundle fields export reads. */
 export interface ExportBundle {
   title: string;
   markdown: string;
@@ -16,7 +11,6 @@ export interface ExportBundle {
   }[];
 }
 
-/** One HTML file may be at most this many UTF-8 bytes. */
 export const HTML_EXPORT_LIMIT = 50 * 1024 * 1024;
 
 export class ExportTooLarge extends Error {
@@ -33,7 +27,6 @@ const PAGE = /^ {0,3}<page\s+url="bridge:\/\/a\/(art_[A-Za-z0-9]{24})"\s*>([^<]*
 const UNESCAPE: Record<string, string> = { "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&amp;": "&" };
 const unescapeText = (text: string) => text.replace(/&(?:lt|gt|quot|#39|amp);/g, (entity) => UNESCAPE[entity] ?? entity);
 
-/** A value as one GFM table cell: no pipe or line break can end it early. */
 function cell(value: unknown): string {
   const text =
     value === null || value === undefined
@@ -64,13 +57,6 @@ function table(database: ExportBundle["databases"][number] | undefined, title: s
   return lines.join("\n");
 }
 
-/**
- * The page as plain Markdown: Notes-only lines outside code fences become
- * their portable form (a database a GFM table, a page link a web link, or a
- * `bridge://a/` link when no pages origin is known).
- * Image lines keep their readable relative `assets/` reference, or become
- * the `data:` URI `images` has for them, so the file needs nothing beside it.
- */
 export function exportMarkdown(bundle: ExportBundle, origin: string | null, images?: ReadonlyMap<string, string>): string {
   const lines = bundle.markdown.replaceAll("\r\n", "\n").split("\n");
   const out: string[] = [];
@@ -113,22 +99,14 @@ export function exportMarkdown(bundle: ExportBundle, origin: string | null, imag
 const ATTRIBUTE: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 export const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (char) => ATTRIBUTE[char] ?? char);
 
-/** What a block's frame may do inside an exported file: run its own inline code, reach nothing. */
 export const BLOCK_FRAME_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'";
 
-/**
- * An interactive block as a sandboxed frame of its own: its scripts run on an
- * opaque origin, away from the exported file and the reader's disk, with a
- * policy that lets them load and send nothing.
- */
 export function sandboxFrame(html: string, title = "Interactive block"): string {
   const doc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${escapeHtml(BLOCK_FRAME_CSP)}"></head><body>${html}</body></html>`;
   return `<iframe sandbox="allow-scripts" title="${escapeHtml(title)}" srcdoc="${escapeHtml(doc)}" style="width:100%;min-height:320px;border:1px solid rgba(127,127,127,.25);border-radius:8px"></iframe>`;
 }
 
-/** One self-contained HTML file. Throws {@link ExportTooLarge} above {@link HTML_EXPORT_LIMIT}. */
 export function htmlDocument({ title, css, body, dark = false }: { title: string; css: string; body: string; dark?: boolean }): string {
-  // Inside <style> only `</style` can end the element, and `<!--` can start an escape state.
   const safeCss = css.replace(/<\/style/gi, "<\\/style").replace(/<!--/g, "<\\!--");
   const html = [
     "<!doctype html>",
@@ -148,7 +126,6 @@ export function htmlDocument({ title, css, body, dark = false }: { title: string
   return html;
 }
 
-/** A file name any system accepts: no path or reserved characters, at most 100 characters. */
 export function fileName(title: string, extension: "md" | "html"): string {
   // oxlint-disable-next-line no-control-regex
   const base = Array.from(title.replace(/[\u0000-\u001f\u007f/\\:*?"<>|]/g, " ").replace(/\s+/g, " ").trim().replace(/^\.+/, ""))
@@ -158,11 +135,8 @@ export function fileName(title: string, extension: "md" | "html"): string {
   return `${base || "Untitled"}.${extension}`;
 }
 
-// ---------------------------------------------------------------- DOM
-
 const IMAGE_TYPE = /^image\/(png|jpeg|gif|webp|svg\+xml)$/;
 
-/** An image's type and bytes, or null when it does not load or is not an image. */
 async function imageBytes(src: string, fetcher: typeof fetch): Promise<{ type: string; bytes: Uint8Array } | null> {
   try {
     const response = await fetcher(src, { credentials: "same-origin" });
@@ -182,23 +156,14 @@ function dataUri({ type, bytes }: { type: string; bytes: Uint8Array }): string {
   return `${dataPrefix(type)}${btoa(binary)}`;
 }
 
-/** At most this many images download at once. */
 const IMAGE_FETCHES = 4;
 
 const FRAME_MARK = "data-export-frame";
 
-/**
- * The article as static, self-contained HTML: interactive blocks (and the
- * notices that stand in for them) become sandboxed frames of their own HTML,
- * the page's images become `data:` URIs within the size cap, `/`-relative
- * links resolve against `origin` when one is given, and no script, other
- * frame or inline handler survives.
- */
 export async function staticHtml(article: HTMLElement, sources: ReadonlyMap<string, string>, fetcher: typeof fetch = fetch, origin: string | null = null): Promise<string> {
   const copy = article.cloneNode(true) as HTMLElement;
   for (const node of [...copy.querySelectorAll("script, iframe, object, embed, template, noscript")]) node.remove();
   for (const block of [...copy.querySelectorAll<HTMLElement>("[data-export-block]")]) {
-    // A running block or, on a site that runs none, its notice: both become the block's own frame.
     const html = sources.get(block.dataset.exportBlock ?? "");
     block.removeAttribute("data-export-block");
     if (html === undefined) continue;
@@ -214,16 +179,12 @@ export async function staticHtml(article: HTMLElement, sources: ReadonlyMap<stri
     }
     element.removeAttribute("aria-busy");
   }
-  // A saved file has no site behind it: `/a/<id>` links go back to the viewer; `#` links stay.
   for (const link of origin ? copy.querySelectorAll<HTMLAnchorElement>("a[href]") : []) {
     const href = link.getAttribute("href") ?? "";
     if (href.startsWith("/") && !href.startsWith("//")) link.setAttribute("href", new URL(href, origin ?? undefined).href);
   }
   for (const frame of [...copy.querySelectorAll("iframe")]) if (!frame.hasAttribute(FRAME_MARK)) frame.remove();
   for (const frame of [...copy.querySelectorAll(`[${FRAME_MARK}]`)]) frame.removeAttribute(FRAME_MARK);
-  // Each URL downloads once, a few at a time, and every place it shows is
-  // charged against the cap before its `data:` URI is built, so a page past
-  // the cap stops early instead of filling the tab.
   const uses = new Map<string, HTMLImageElement[]>();
   for (const image of copy.querySelectorAll<HTMLImageElement>("img")) {
     const src = image.getAttribute("src") ?? "";
@@ -259,14 +220,12 @@ export async function staticHtml(article: HTMLElement, sources: ReadonlyMap<stri
   return copy.outerHTML;
 }
 
-/** The page's own stylesheets as text; a sheet the browser will not read is left out. */
 export function pageCss(doc: Document = document): string {
   const parts: string[] = [];
   for (const sheet of [...doc.styleSheets]) {
     try {
       parts.push([...sheet.cssRules].map((rule) => rule.cssText).join("\n"));
     } catch {
-      // Another origin's sheet: its rules are not readable, and not needed.
     }
   }
   return parts.join("\n");
@@ -283,4 +242,3 @@ export function download(name: string, type: string, text: string): void {
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-

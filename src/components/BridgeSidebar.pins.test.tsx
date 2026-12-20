@@ -8,9 +8,6 @@ import { BridgeSidebar, type BridgeSidebarProps } from "./BridgeSidebar";
 import { SIDEBAR_CHAT_DRAG } from "./missionControl/drag";
 import { CHAT_VIEW_KEY, readChatView } from "./sidebarChats";
 
-// Pinned chats and dragging chats into place: what the rail draws and what it
-// asks the host to keep. Core's rules are tested in `chat_layout.rs`.
-
 const HOUR = 3_600_000;
 const session = (id: string, title: string, hoursAgo: number, workspaceId: string | null): Session => ({
   id,
@@ -34,7 +31,6 @@ const workspaces = [
   { id: "ws-2", title: "bridge", branch: "main", status: "ready", dirtyFiles: 0 },
 ] as Workspace[];
 
-// harness: p1, p2, p3 (newest first); bridge: q1; No project: loose.
 const chats = [
   session("p1", "Plan A", 1, "ws-1"),
   session("p2", "Plan B", 2, "ws-1"),
@@ -77,7 +73,6 @@ function menuItem(title: string, label: string): HTMLElement | undefined {
   if (trigger.getAttribute("aria-expanded") !== "true") act(() => { trigger.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
   return [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')].find(button => button.getAttribute("aria-label") === label);
 }
-/** The host was asked exactly once, with `params`. */
 function expectOneCall(params: ArrangeChatsParams) {
   expect(arrange).toHaveBeenCalledTimes(1);
   expect(arrange).toHaveBeenCalledWith(params);
@@ -87,9 +82,6 @@ const click = (element: Element) => act(() => { element.dispatchEvent(new MouseE
 const transfer = () => ({ setData: vi.fn(), effectAllowed: "none", dropEffect: "none", types: [SIDEBAR_CHAT_DRAG] });
 let dataTransfer = transfer();
 
-/** A drag event the way React reads one: its transfer and its pointer height.
- *  jsdom lays nothing out, so every row's middle is at 0: `clientY` 0 lands
- *  before a row and 1 after it. */
 function fire(type: string, target: Element, clientY = 0): Event {
   const event = new Event(type, { bubbles: true, cancelable: true });
   Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
@@ -98,7 +90,6 @@ function fire(type: string, target: Element, clientY = 0): Event {
   return event;
 }
 
-/** Start dragging a row and let the drag state land. */
 async function startDrag(title: string) {
   fire("dragstart", rowButton(title));
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
@@ -138,8 +129,6 @@ describe("pinned chats", () => {
     mount({ pinnedChatIds: ["q1", "p2"] });
     expect(pinnedIds()).toEqual(["q1", "p2"]);
     expect(container.querySelectorAll('[data-chat-row="p2"]')).toHaveLength(1);
-    // q1 was bridge's only chat: bridge still shows, as an empty workspace
-    // with nothing under it to fold.
     expect(container.querySelectorAll('[data-chat-row="q1"]')).toHaveLength(1);
     const bridge = container.querySelector<HTMLElement>('[data-tree-key="workspace:ws-2"]')!;
     expect(bridge.textContent).toContain("bridge");
@@ -294,7 +283,6 @@ describe("dragging a chat into place", () => {
   it("unpins a pinned chat dropped into its own group, in one call", async () => {
     mount({ pinnedChatIds: ["p2"] });
     await startDrag("Plan B");
-    // harness now lists p1, p3; dropping before p3 puts p2 between them.
     fire("dragover", item("p3"));
     fire("drop", item("p3"));
     expectOneCall({ pinned: [], order: ["p1", "p2", "p3"] });

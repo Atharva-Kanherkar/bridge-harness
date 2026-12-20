@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "PlaybookDraft": {
-      "description": "A proposal a chat wrote down (`playbook_propose`). It stays on this Mac until the person sends or discards it.",
       "properties": {
         "createdAt": {
           "type": "string"
@@ -27,7 +26,6 @@
           "type": "string"
         },
         "sessionId": {
-          "description": "The chat it came from.",
           "type": "string"
         },
         "targetName": {
@@ -37,7 +35,6 @@
           ]
         },
         "targetOwnerId": {
-          "description": "The team the chat named, when it named one the person belongs to.",
           "type": [
             "string",
             "null"

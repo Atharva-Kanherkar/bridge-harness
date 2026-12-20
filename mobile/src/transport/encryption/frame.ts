@@ -1,29 +1,16 @@
-// Sealed frames, one binary WebSocket message each (docs/phone-link.md):
-//
-//   frame     = nonce(24) || tag(16) || ciphertext
-//   nonce     = "BPL2" || direction(1) || kind(1) || zero(10) || counter(u64 BE)
-//   plaintext = version(1)=2 || kind(1) || counter(u64 BE) || session id(32) || payload
-//
-// Each direction has its own key and counts from zero. The receiver takes
-// only the next counter, so a replayed, dropped, reordered or reflected frame
-// fails, and any failure poisons the opener: the connection must close.
-
 import { constantTimeEqual } from './bytes'
 import { secretboxOpen, secretboxSeal } from './primitives'
 
 export type Direction = 'phone-to-mac' | 'mac-to-phone'
 export type PayloadKind = 'text' | 'binary'
 
-const MAGIC = [0x42, 0x50, 0x4c, 0x32] // "BPL2"
+const MAGIC = [0x42, 0x50, 0x4c, 0x32]
 const NONCE_LENGTH = 24
 const TAG_LENGTH = 16
 const FRAME_VERSION = 2
 const HEADER_LENGTH = 1 + 1 + 8 + 32
 export const MIN_FRAME_LENGTH = NONCE_LENGTH + TAG_LENGTH + HEADER_LENGTH
 
-// Counters are JavaScript numbers. The Mac allows the full u64 range; a
-// phone that reaches 2^53 frames in one connection stops instead of
-// rounding.
 const LAST_COUNTER = Number.MAX_SAFE_INTEGER
 
 const DIRECTION_BYTE: Record<Direction, number> = { 'phone-to-mac': 1, 'mac-to-phone': 2 }
@@ -56,7 +43,6 @@ function readCounter(source: Uint8Array, offset: number): number {
   const view = new DataView(source.buffer, source.byteOffset, source.byteLength)
   const high = view.getUint32(offset, false)
   const low = view.getUint32(offset + 4, false)
-  // Above 2^53 cannot be the next counter on this side; report it as such.
   return high >= 0x20_0000 ? Number.POSITIVE_INFINITY : high * 0x1_0000_0000 + low
 }
 

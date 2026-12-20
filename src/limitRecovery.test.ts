@@ -67,7 +67,6 @@ it("surfaces failover completion and clean pause notices with source and fallbac
     actionable: false,
     text: "Claude hit its usage limit (usageLimitExceeded). Switched to Codex · GPT-5.5 and continued.",
   });
-  // Once the user sends a follow-up turn, attempts resets to 0 and the notice hides.
   expect(
     limitRecoveryNotice(
       view({ mode: "failover", state: "done", switchesModel: true, attempts: 0, from: { harness: "claude", model: "opus", effort: null }, target: { harness: "codex", model: "gpt-5.5", effort: null } }),

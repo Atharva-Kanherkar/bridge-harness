@@ -53,8 +53,6 @@ export function TrailStartDialog({ trail, harnesses, defaultHarness, initialText
       await onStart({ trail, text: text.trim(), harness, items: chosenInOrder(preview.items, chosen) });
     } catch (cause) {
       const reason = friendlyError(cause, "Couldn't start the chat.");
-      // Nothing was sent. Re-read what the chat can start with, untick what
-      // left the trail and say which, and keep the text for another try.
       const fresh = await bridgeApi.previewTrailBrief(trail.id).catch(() => null);
       if (fresh) {
         const gone = preview.items.filter(item => chosen.has(item.id) && !fresh.items.some(next => next.id === item.id));

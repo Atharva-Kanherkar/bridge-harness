@@ -1,9 +1,3 @@
-//! Org insights over Bridge Cloud (#1437): a scope's digest, posting the
-//! report written from it, and the reports the person may read. The run
-//! itself (the hidden turn and the check) is `crate::org_insights`; this is
-//! only the HTTP, through a `Session` so an expired token is refreshed once
-//! and a change of signed-in person stops it.
-
 use std::sync::Arc;
 
 use bridge_protocol::messages as wire;
@@ -20,10 +14,8 @@ use crate::runtime::BridgeCore;
 pub(crate) const NOT_SET_UP: &str = "Bridge Cloud is not set up in this version of Bridge, so org insights cannot run.";
 pub(crate) const SIGN_IN: &str = "Sign in to Bridge to generate and read org insights.";
 
-/// What the cloud answered: a body, or a refusal with its status and code.
 pub(crate) type Answer = Result<Value, Refusal>;
 
-/// One signed-in session's insight calls.
 pub(crate) struct InsightCloud<'a> {
     session: Session<'a>,
     sign_in: &'static str,
@@ -36,13 +28,10 @@ fn pass_message_with(sign_in: &str, error: PassError) -> String {
     }
 }
 
-/// Run `body` on a session of the signed-in person. `Err` is why there is no
-/// session: Bridge Cloud not set up, or nobody signed in.
 pub(crate) fn with_cloud<T>(core: &Arc<BridgeCore>, body: impl FnOnce(&mut InsightCloud<'_>) -> T) -> Result<T, String> {
     with_signed_in(core, NOT_SET_UP, SIGN_IN, body)
 }
 
-/// [`with_cloud`] with the reasons there is no session in the caller's words.
 pub(crate) fn with_signed_in<T>(
     core: &Arc<BridgeCore>,
     not_set_up: &str,
@@ -50,7 +39,6 @@ pub(crate) fn with_signed_in<T>(
     body: impl FnOnce(&mut InsightCloud<'_>) -> T,
 ) -> Result<T, String> {
     let message = |error: PassError| pass_message_with(sign_in, error);
-    // Tests point the core at a fake cloud, as the membership check does.
     #[cfg(test)]
     if let Some(access) = core.sync.access() {
         let config = access.config.ok_or_else(|| not_set_up.to_owned())?;
@@ -77,8 +65,6 @@ impl InsightCloud<'_> {
         pass_message_with(self.sign_in, PassError::from(error))
     }
 
-    /// A JSON call. A Mac that never synced is registered as the person's
-    /// device once, then asked again.
     pub fn json(&mut self, method: Method, path: &str, body: Option<&Value>) -> Result<Answer, String> {
         let answer = self.send(&method, path, body)?;
         if matches!(&answer, Err(refusal) if refusal.status == 403 && refusal.code == "device_not_registered") {
@@ -88,8 +74,6 @@ impl InsightCloud<'_> {
         Ok(answer)
     }
 
-    /// A JSON call answered with its status and body, refusals included, so
-    /// the caller can read a refusal's `detail`.
     pub fn answer(&mut self, method: Method, path: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
         let send = |cloud: &mut Self| {
             cloud
@@ -112,7 +96,6 @@ impl InsightCloud<'_> {
     }
 }
 
-/// A query value, percent-encoded but for the unreserved characters.
 pub(crate) fn query_value(text: &str) -> String {
     let mut out = String::new();
     for byte in text.bytes() {
@@ -125,25 +108,20 @@ pub(crate) fn query_value(text: &str) -> String {
     out
 }
 
-/// A path segment the cloud's ids are made of, or `None`.
 pub(crate) fn segment(id: &str) -> Option<&str> {
     (!id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')).then_some(id)
 }
 
-/// The console's Insights page for `org_id`, when this build knows the console.
 pub(crate) fn console_url(org_id: &str) -> Option<String> {
     let console = Config::resolve()?.console_origin()?;
     Some(format!("{}/{}/insights", console.trim_end_matches('/'), segment(org_id)?))
 }
 
-/// The cloud's insight (snake_case keys) as the protocol's.
 pub(crate) fn wire_insight(value: &Value) -> Option<wire::OrgInsight> {
     serde_json::from_value(camel_keys(value.clone())).ok()
 }
 
-/// The cloud's insight list as the protocol's.
 pub(crate) fn wire_list(value: &Value) -> Option<wire::UsageListOrgInsightsResult> {
-    // The first page is what the panel shows; older pages stay in the console.
     serde_json::from_value(camel_keys(value.clone())).ok()
 }
 

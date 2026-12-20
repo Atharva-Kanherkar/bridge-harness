@@ -43,13 +43,6 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Listener, Manager, State};
 
-// Every command below delegates to `bridge_core::api` — the host-agnostic body
-// of each protocol method, shared with the `bridged` daemon. The shell's only
-// concerns are Tauri argument decoding and blocking-pool placement: anything
-// that can touch Git, processes, PTYs, or the network runs via
-// `spawn_blocking` so native work never lands on the macOS UI thread.
-
-/// Run a blocking api call on the blocking pool with a labeled failure.
 async fn blocking<T, F>(task_label: &'static str, work: F) -> Result<T, BridgeError>
 where
     T: Send + 'static,
@@ -314,8 +307,6 @@ async fn set_app_pinned(id: String, pinned: bool, state: State<'_, Arc<BridgeCor
     blocking("pin an app", move || api::set_app_pinned(&core, &wire::SetAppPinnedParams { id, pinned })).await
 }
 
-// Return owned futures: Tauri keeps these commands asynchronous without its
-// generated unused-Result assertion for borrowed async arguments.
 #[tauri::command(async)]
 fn list_personal_apps(state: State<'_, Arc<BridgeCore>>) -> impl std::future::Future<Output = Result<wire::ListPersonalAppsResult, BridgeError>> {
     let core = state.inner().clone();
@@ -605,8 +596,6 @@ async fn github_attach_pr(session_id: String, reference: String, state: State<'_
 async fn browser_bridge_state(
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<browser_bridge::BrowserBridgeSnapshot, BridgeError> {
-    // Off the async runtime like every other core call: these take the
-    // browser supervisor's lock and copy screenshot data while holding it.
     let core = state.inner().clone();
     blocking("Browser state", move || api::browser_bridge_state(&core)).await
 }
@@ -752,7 +741,6 @@ async fn list_api_keys(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_proto
     api::list_api_keys(state.inner())
 }
 
-/// Save an API key for every chat. The value goes to the macOS Keychain.
 #[tauri::command]
 async fn save_api_key(
     name: String,
@@ -1005,8 +993,6 @@ async fn execute_automation_action(
     .await
 }
 
-// --- workflows -----------------------------------------------------------------
-
 #[tauri::command]
 async fn list_workflows(
     state: State<'_, Arc<BridgeCore>>,
@@ -1034,7 +1020,6 @@ async fn save_workflow(
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::SaveWorkflowResult, BridgeError> {
     let core = state.inner().clone();
-    // Validation may read Claude's connector configuration, a subprocess.
     blocking("Workflow update", move || {
         api::save_workflow(&core, &bridge_protocol::messages::SaveWorkflowParams { workflow_id, definition })
     })
@@ -1073,7 +1058,6 @@ async fn copy_workflow_to_personal(
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::SaveWorkflowResult, BridgeError> {
     let core = state.inner().clone();
-    // Validation may read Claude's connector configuration, a subprocess.
     blocking("Workflow update", move || {
         api::copy_workflow_to_personal(&core, &bridge_protocol::messages::CopyWorkflowToPersonalParams { workflow_id })
     })
@@ -1204,7 +1188,6 @@ async fn draft_workflow_from_text(
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::WorkflowDraftResult, BridgeError> {
     let core = state.inner().clone();
-    // One model turn: a provider process, so off the async runtime.
     blocking("Workflow draft", move || {
         api::draft_workflow_from_text(&core, &bridge_protocol::messages::DraftWorkflowFromTextParams { text, project_id })
     })
@@ -1230,7 +1213,6 @@ async fn draft_workflow_from_import(
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::WorkflowImportResult, BridgeError> {
     let core = state.inner().clone();
-    // Reads Claude's connector list, a subprocess on a cold cache.
     blocking("Workflow import", move || {
         api::draft_workflow_from_import(&core, &bridge_protocol::messages::DraftWorkflowFromImportParams { content, project_id })
     })
@@ -1583,8 +1565,6 @@ async fn marketplace_action(
 
 #[tauri::command]
 async fn get_state(state: State<'_, Arc<BridgeCore>>) -> Result<BridgeState, BridgeError> {
-    // Waits on the database lock: keep that wait off the async runtime's
-    // workers, which every other invoke shares.
     let core = state.inner().clone();
     blocking("State read", move || api::get_state(&core)).await
 }
@@ -1640,8 +1620,6 @@ async fn get_session_forest(
     limit: Option<u32>,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<SessionForestSnapshot, BridgeError> {
-    // Git may be slow on large repositories or during index contention. Never
-    // run it on the macOS event loop or while holding the global SQLite lock.
     let core = state.inner().clone();
     blocking("Repository refresh", move || api::get_session_forest(&core, &session_id, limit)).await
 }
@@ -2084,14 +2062,11 @@ async fn create_configured_chat_session(workspace_id: Option<String>, overrides:
     let core=state.inner().clone();
     tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat_session_reserved(&core,bridge_protocol::messages::CreateConfiguredChatSessionParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode,reserved_id,incognito})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
 }
-/// Answers at once; the warm spawn runs on the core's prewarm worker. The
-/// embedded host has one window, so it names no owner.
 #[tauri::command]
 async fn prewarm_chat(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, speed:Option<String>, reserved_id:Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PrewarmChatResult, BridgeError> {
     let core=state.inner().clone();
     tauri::async_runtime::spawn_blocking(move ||api::prewarm_chat(&core,&bridge_protocol::messages::PrewarmChatParams {workspace_id,overrides,expected_revision,tool_selection,speed,reserved_id},None)).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
 }
-/// Stops a process: off the async runtime.
 #[tauri::command]
 async fn cancel_chat_prewarm(reserved_id:String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CancelChatPrewarmResult, BridgeError> {
     let core=state.inner().clone();
@@ -2104,7 +2079,6 @@ async fn update_chat_options(session_id:String,expected_revision:u32,access:brid
     let core=state.inner().clone();
     tauri::async_runtime::spawn_blocking(move ||api::update_chat_options(&core,&bridge_protocol::messages::UpdateChatOptionsParams {session_id,expected_revision,access,active_turn_input})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
 }
-// A warm Codex read waits on its runtime, and a save waits on the input lease.
 #[tauri::command]
 async fn get_chat_tools(session_id:Option<String>,draft:Option<bridge_protocol::messages::ChatToolsDraft>,state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::GetChatToolsResult, BridgeError> {
     let core=state.inner().clone();
@@ -2143,7 +2117,6 @@ async fn cancel_limit_recovery(session_id: String, state: State<'_, Arc<BridgeCo
 
 #[tauri::command]
 async fn resume_limit_recovery(session_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::LimitRecoveryStatus, BridgeError> {
-    // Switching a model stops a provider and the continue turn may start one.
     let core = state.inner().clone();
     blocking("Usage limit recovery", move || api::resume_limit_recovery(&core, &session_id)).await
 }
@@ -2159,7 +2132,6 @@ async fn list_attention(after_sequence: Option<i64>, limit: Option<u32>, unseen_
     api::list_attention(state.inner(), &bridge_protocol::messages::ListAttentionParams { after_sequence, limit, unseen_only })
 }
 
-/// Resuming an adapter spawns a provider process, so off the async runtime.
 #[tauri::command]
 async fn deliver_queued_input(session_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DeliverQueuedInputResult, BridgeError> {
     let core = state.inner().clone();
@@ -2213,7 +2185,6 @@ async fn get_early_compaction_settings(session_id: Option<String>, state: State<
     api::get_early_compaction_settings(state.inner(), &bridge_protocol::messages::GetEarlyCompactionSettingsParams { session_id })
 }
 
-// A save waits on the input lease.
 #[tauri::command]
 async fn save_early_compaction_settings(session_id: Option<String>, enabled: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::EarlyCompactionSettingsView, BridgeError> {
     let core = state.inner().clone();
@@ -2341,8 +2312,6 @@ async fn query_database(database_id: String, view_id: Option<String>, filter: Op
     blocking("query database", move || api::query_database(&core, &bridge_protocol::messages::QueryDatabaseParams { database_id, view_id, filter, sorts, group_by, group_limit, query, today, limit, cursor, notes_only: notes_only.unwrap_or(false) })).await
 }
 
-// Live pages and comments (artifacts A7, A8). Each may call Bridge Cloud, so
-// all run off the async runtime.
 #[tauri::command]
 async fn set_active_page(page_id: Option<String>, cursor: Option<bridge_protocol::messages::PageCursor>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ActivePage, BridgeError> {
     let core = core.inner().clone();
@@ -2379,9 +2348,6 @@ async fn decide_comment_dispatch(page_id: String, dispatch_id: String, decision:
     blocking("decide a comment request", move || api::decide_comment_dispatch(&core, &bridge_protocol::messages::DecideCommentDispatchParams { page_id, dispatch_id, decision })).await
 }
 
-// Artifacts: shared pages. Publishing and versions call Bridge Cloud, so
-// they run off the async runtime; the rest answer `artifact_not_available`
-// until their slice of the epic lands.
 async fn artifact_blocking<T, F>(work: F) -> Result<T, bridge_core::artifacts::ArtifactError>
 where
     T: Send + 'static,
@@ -2699,7 +2665,6 @@ async fn insights(
         window_days,
         refresh,
     };
-    // Runs a harness turn: minutes of blocking work, so off the async runtime.
     tauri::async_runtime::spawn_blocking(move || api::usage_insights(&core, &params))
         .await
         .map_err(|error| BridgeError::Invalid(error.to_string()))?
@@ -2715,7 +2680,6 @@ async fn run_org_insight(
 ) -> Result<bridge_protocol::messages::UsageRunOrgInsightResult, BridgeError> {
     let core = state.inner().clone();
     let params = bridge_protocol::messages::RunOrgInsightParams { org_id, scope, from, to };
-    // One or two harness turns and Bridge Cloud calls: off the async runtime.
     tauri::async_runtime::spawn_blocking(move || api::usage_run_org_insight(&core, &params))
         .await
         .map_err(|error| BridgeError::Invalid(error.to_string()))?
@@ -2730,7 +2694,6 @@ async fn draft_org_playbook(
 ) -> Result<bridge_protocol::messages::UsageDraftOrgPlaybookResult, BridgeError> {
     let core = state.inner().clone();
     let params = bridge_protocol::messages::DraftOrgPlaybookParams { org_id, target_owner_id, finding_id };
-    // One or two harness turns and Bridge Cloud calls: off the async runtime.
     tauri::async_runtime::spawn_blocking(move || api::usage_draft_org_playbook(&core, &params))
         .await
         .map_err(|error| BridgeError::Invalid(error.to_string()))?
@@ -2771,7 +2734,6 @@ async fn screen_time(
 ) -> Result<bridge_protocol::messages::UsageScreenTimeResult, BridgeError> {
     let core = state.inner().clone();
     let params = bridge_protocol::messages::ScreenTimeParams { since_day, until_day, time_zone };
-    // Reads every agent minute ever recorded: off the async runtime.
     tauri::async_runtime::spawn_blocking(move || api::usage_screen_time(&core, &params))
         .await
         .map_err(|error| BridgeError::Invalid(error.to_string()))?
@@ -3217,7 +3179,6 @@ async fn set_opencode_provider_api_key(
     .await
 }
 
-/// Save an extra account's API key in the macOS Keychain (Cursor accounts).
 #[tauri::command]
 async fn set_account_api_key(
     harness: String,
@@ -3229,7 +3190,6 @@ async fn set_account_api_key(
     blocking("Account key", move || api::set_account_api_key(&core, &harness, &account, &api_key)).await
 }
 
-/// What every account of an agent shares, and what each has on its own.
 #[tauri::command]
 async fn get_shared_capabilities(
     harness: String,
@@ -3239,7 +3199,6 @@ async fn get_shared_capabilities(
     blocking("Shared capabilities", move || api::get_shared_capabilities(&core, &harness)).await
 }
 
-/// Add an item only one account has to the set every account shares.
 #[tauri::command]
 async fn adopt_shared_capability(
     harness: String,
@@ -3488,7 +3447,6 @@ async fn add_project(path: String, state: State<'_, Arc<BridgeCore>>) -> Result<
     api::add_project(state.inner(), &path)
 }
 
-/// Create a repo-less workspace. A folder/git repo can be connected later.
 #[tauri::command]
 async fn create_workspace(
     title: String,
@@ -3497,7 +3455,6 @@ async fn create_workspace(
     api::create_workspace(state.inner(), &title)
 }
 
-/// Create a standalone direct chat (no workspace). Runs in a private scratch dir.
 #[tauri::command]
 async fn create_chat(
     harness: Harness,
@@ -3523,8 +3480,6 @@ async fn approve_auto_plan(
     plan_id: String,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<wire::AutoRunActionResult, BridgeError> {
-    // Approval starts the provider, which can take a while: keep it on the
-    // blocking pool, as a chat start is.
     let core = state.inner().clone();
     blocking("Auto plan approval", move || api::approve_auto_plan(&core, &session_id, &plan_id)).await
 }
@@ -3548,7 +3503,6 @@ async fn cancel_auto_run(
     api::cancel_auto_run(state.inner(), &session_id)
 }
 
-/// Create a direct chat and return the exact identity committed by this call.
 #[tauri::command]
 async fn create_chat_id(
     harness: Harness,
@@ -3559,8 +3513,6 @@ async fn create_chat_id(
     api::create_chat_id(state.inner(), &harness, model.as_deref(), title.as_deref())
 }
 
-/// Create a source-scoped aside and return the exact session id that was
-/// committed with its handoff, so the caller never has to infer it from state.
 #[tauri::command]
 async fn create_aside_chat(
     source_session_id: String,
@@ -3578,8 +3530,6 @@ async fn create_aside_chat(
     )
 }
 
-/// Resolve a copied session/entry id or `brio_…` alias into a typed
-/// descriptor the composer renders as a chip.
 #[tauri::command]
 async fn resolve_reference(
     id: String,
@@ -3588,8 +3538,6 @@ async fn resolve_reference(
     api::resolve_reference(state.inner(), &id)
 }
 
-/// Create an orchestrator session inside a workspace (the classic Bridge agent
-/// that plans and delegates to workers). Multiple are allowed per workspace.
 #[tauri::command]
 async fn create_workspace_session(
     workspace_id: String,
@@ -3600,7 +3548,6 @@ async fn create_workspace_session(
     auto_mode: Option<bool>,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<BridgeState, BridgeError> {
-    // Worktree creation shells out to Git; keep it on the blocking pool.
     let core = state.inner().clone();
     blocking("Worktree creation", move || {
         api::create_workspace_session_with_options(
@@ -3612,10 +3559,6 @@ async fn create_workspace_session(
     .await
 }
 
-/// Fork a session's conversation branch at an entry into a new, independent
-/// session whose forest begins with the parent's history up to the fork
-/// point. The parent is never modified. Worktree creation shells out to Git,
-/// so the whole operation runs on the blocking pool.
 #[tauri::command]
 async fn fork_session(
     session_id: String,
@@ -3641,8 +3584,6 @@ async fn fork_session(
     .await
 }
 
-/// Change a root chat's provider/model. Stops any running adapter so the next
-/// message starts a fresh provider session with the explicit user selection.
 #[tauri::command]
 async fn update_chat_model(
     session_id: String,
@@ -3653,8 +3594,6 @@ async fn update_chat_model(
     speed: Option<String>,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<BridgeState, BridgeError> {
-    // Stopping the old adapter can block on process teardown; run the whole
-    // claim -> teardown -> commit window on the blocking pool.
     let core = state.inner().clone();
     blocking("Adapter shutdown", move || {
         api::update_chat_selection(&core, &session_id, &harness, model.as_deref(), effort.as_deref(), account.as_deref(), speed.as_deref())
@@ -3685,8 +3624,6 @@ async fn install_codex_update() -> Result<(), BridgeError> {
     blocking("Codex update", api::install_codex_update).await
 }
 
-/// Carry a source chat's projected context into another chat as a durable
-/// handoff brief (`$harness` shortcut). Best-effort; reports what happened.
 #[tauri::command]
 async fn carry_session_handoff(
     target_session_id: String,
@@ -3700,8 +3637,6 @@ async fn carry_session_handoff(
     .await
 }
 
-/// Enumerate slash commands + skills from every signed-in provider, so the UI
-/// can offer a labeled `/` menu.
 #[tauri::command]
 async fn list_slash_commands(
     session_id: Option<String>,
@@ -3710,8 +3645,6 @@ async fn list_slash_commands(
     api::list_slash_commands(state.inner(), session_id.as_deref())
 }
 
-/// Resolve a composer `/command` against the catalog so the UI can auto-switch
-/// harness before sending.
 #[tauri::command]
 async fn resolve_slash_command(
     text: String,
@@ -3721,7 +3654,6 @@ async fn resolve_slash_command(
     api::resolve_slash_command(state.inner(), &text, &session_id)
 }
 
-/// Attach a folder (optionally a git repo) to a workspace as its working directory.
 #[tauri::command]
 async fn connect_workspace_folder(
     workspace_id: String,
@@ -3759,9 +3691,6 @@ async fn start_session(
         .await
 }
 
-/// Start (or hot-return) a session by id. A `direct` chat runs the stored
-/// harness/model with no briefing; an `orchestrator` session runs codex with the
-/// routing briefing + delegation protocol (workers enabled via the reader gate).
 #[tauri::command]
 async fn start_chat(
     session_id: String,
@@ -3884,7 +3813,6 @@ async fn write_terminal(
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<(), BridgeError> {
     let binary = binary.unwrap_or_default();
-    // Enqueue only: the PTY write itself happens on the terminal's own thread.
     if binary {
         api::write_terminal_binary(state.inner(), &workspace_id, &terminal_id, &data)
     } else {
@@ -3910,13 +3838,9 @@ async fn list_terminals(
     workspace_id: String,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<wire::ListTerminalsResult, BridgeError> {
-    // The contracted object, as bridged replies. A bare array here made the
-    // dock terminal unable to take a chat's Run in the embedded host.
     Ok(wire::ListTerminalsResult { terminal_ids: api::list_terminals(state.inner(), &workspace_id) })
 }
 
-// An owned future, like the personal-app commands: Tauri's expansion of an
-// `async fn` with a borrowed `State` adds an unused-Result assertion.
 #[tauri::command(async)]
 fn record_client_latency(
     session_id: String,
@@ -3950,9 +3874,6 @@ async fn send_turn(
     blocking("Turn delivery", move || api::send_turn(&core, session_id, text)).await
 }
 
-/// The active-turn input contract. Unlike `send_turn`, this one is safe to call
-/// while the agent is working: Bridge decides between starting a turn, steering
-/// the live one, and durably queueing, and reports which it did.
 #[tauri::command]
 async fn submit_input(
     session_id: String,
@@ -4072,8 +3993,6 @@ use voice_commands::{
     voice_cloud_key_set, voice_config_get, voice_config_set, voice_local_prewarm,
 };
 
-/// Directly reserve a configured specialist worker. The browser supplies only
-/// the token and objective; every execution characteristic is host-resolved.
 #[tauri::command]
 async fn dispatch_agent_shortcut(
     session_id: String,
@@ -4088,20 +4007,16 @@ async fn dispatch_agent_shortcut(
     .await
 }
 
-/// List the current chat's workspace files for the composer's `@file`
-/// autocomplete. Returns an empty list for chats with no connected folder.
 #[tauri::command]
 async fn list_workspace_files(
     session_id: String,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<Vec<String>, BridgeError> {
-    // Listing is pure filesystem work; keep it off the async runtime.
     let core = state.inner().clone();
     blocking("Workspace file listing", move || api::list_workspace_files(&core, &session_id))
         .await
 }
 
-/// List a workspace's files for the editor's tree and file palette.
 #[tauri::command]
 async fn list_workspace_tree(
     workspace_id: String,
@@ -4114,7 +4029,6 @@ async fn list_workspace_tree(
     .await
 }
 
-/// Read one workspace file for the editor.
 #[tauri::command]
 async fn read_workspace_file(
     workspace_id: String,
@@ -4128,8 +4042,6 @@ async fn read_workspace_file(
     .await
 }
 
-/// Write one workspace file. Fails rather than clobbering when the bytes on
-/// disk are no longer the ones the editor read — an agent may share this tree.
 #[tauri::command]
 async fn write_workspace_file(
     workspace_id: String,
@@ -4178,7 +4090,6 @@ async fn search_chats(
     let deep = deep.unwrap_or_default();
     let core = state.inner().clone();
     let params = bridge_protocol::messages::SearchChatsParams { query, limit, deep };
-    // A deep search runs a provider turn, so it stays off the async runtime.
     blocking("Chat search", move || api::search_chats(&core, &params)).await
 }
 
@@ -4380,8 +4291,6 @@ async fn update_extraction_settings(
     model: Option<String>,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::MemoryExtractionSettings, BridgeError> {
-    // Deprecated and ignored: extraction runs on the memory model. Kept so the
-    // command matches its wire contract for one release.
     drop((harness, model));
     let core = state.inner().clone();
     blocking("Update extraction settings", move || {
@@ -4616,7 +4525,6 @@ async fn get_insights(
     let refresh = refresh.unwrap_or_default();
     let core = state.inner().clone();
     let params = bridge_protocol::messages::GetInsightsParams { refresh };
-    // Runs a harness turn: minutes of blocking work, so off the async runtime.
     blocking("Get memory insights", move || api::get_memory_insights(&core, &params)).await
 }
 
@@ -4642,8 +4550,6 @@ async fn update_consolidation_settings(
     dream_hour: Option<i64>,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::MemoryConsolidationSettings, BridgeError> {
-    // Deprecated and ignored: consolidation runs on the memory model. Kept so
-    // the command matches its wire contract for one release.
     drop((harness, model));
     let core = state.inner().clone();
     blocking("Update consolidation settings", move || {
@@ -4672,8 +4578,6 @@ async fn list_memory_records_as_of(
     .await
 }
 
-/// Replay durable session events after a cursor — the recovery half of the
-/// notify-then-replay event contract.
 #[tauri::command]
 async fn replay_session_events(
     session_id: String,
@@ -4694,9 +4598,6 @@ async fn replay_session_events(
     .await
 }
 
-/// Re-dispatch a finished worker's objective at the user's request. Bridge no
-/// longer takes this turn on its own for a cause it cannot show has changed, so
-/// the decision belongs to whoever can see why the worker failed.
 #[tauri::command]
 async fn retry_worker_task(
     child_session_id: String,
@@ -4715,8 +4616,6 @@ async fn interrupt_turn(session_id: String, state: State<'_, Arc<BridgeCore>>) -
     blocking("Interrupt turn", move || api::interrupt_turn(&core, &session_id)).await
 }
 
-/// A person's `!` command from the chat composer: spawns a process, so off
-/// the async runtime.
 #[tauri::command]
 async fn run_shell_command(
     session_id: String,
@@ -4743,8 +4642,6 @@ async fn stop_shell_command(
     .await
 }
 
-/// Stop one process an agent left running, through the provider's own call.
-/// Writes to the provider's pipe, so off the async runtime.
 #[tauri::command]
 async fn stop_background_task(
     session_id: String,
@@ -4758,10 +4655,6 @@ async fn stop_background_task(
     .await
 }
 
-/// Refresh subscription usage for every provider, independent of which session
-/// is on screen. Claude is queried out-of-band via its headless `/usage`
-/// command; Codex is asked on a live session and answers on its event stream.
-/// Both results are broadcast on the `account-usage` channel.
 #[tauri::command]
 async fn refresh_account_usage(
     state: State<'_, Arc<BridgeCore>>,
@@ -4829,8 +4722,6 @@ async fn refresh_workspace(
     workspace_id: String,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<BridgeState, BridgeError> {
-    // Git status scans run entirely off the async runtime so a slow scan
-    // cannot delay message submission or streaming writes.
     let core = state.inner().clone();
     blocking("Workspace refresh", move || api::refresh_workspace(&core, &workspace_id)).await
 }
@@ -4909,9 +4800,6 @@ async fn workspace_changes(
     workspace_id: String,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_core::git::WorkspaceChangeset, BridgeError> {
-    // Diffing runs entirely off the async runtime, same as refresh_workspace:
-    // a slow scan on a large repository must not delay message submission or
-    // streaming writes.
     let core = state.inner().clone();
     blocking("Workspace changes", move || {
         api::workspace_changes(&core, &workspace_id)
@@ -4952,8 +4840,6 @@ async fn session_changes(
     include_patches: Option<bool>,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_core::chat_changes::SessionChanges, BridgeError> {
-    // A live snapshot walks the folder; keep it off the async runtime, same
-    // as workspace_changes.
     let core = state.inner().clone();
     blocking("Chat changes", move || {
         api::session_changes(&core, &session_id, include_patches.unwrap_or(false))
@@ -5028,10 +4914,6 @@ async fn github_open_pull_request(
     .await
 }
 
-/// Which runtime host this app process runs behind, decided once in setup.
-/// The invoke handler reads it on every command: embedded commands run the
-/// `bridge_core::api` bodies in-process; daemon mode proxies the same wire
-/// contract to `bridged` and the webview cannot tell the difference.
 pub enum HostMode {
     Embedded,
     Daemon(Arc<DaemonHostRuntime>),
@@ -5158,8 +5040,6 @@ impl Drop for DaemonHostRuntime {
     }
 }
 
-/// Route a launch request: the quick prompt is a window of its own, the rest
-/// are views the webview opens.
 fn deliver_launch<R: tauri::Runtime>(app: &tauri::AppHandle<R>, launch: launch::Launch) {
     if matches!(launch, launch::Launch::Quick) {
         let handle = app.clone();
@@ -5171,8 +5051,6 @@ fn deliver_launch<R: tauri::Runtime>(app: &tauri::AppHandle<R>, launch: launch::
     }
 }
 
-/// Where Tauri keeps app data on Linux (`app_data_dir`), computed before
-/// Tauri exists so `--omarchy retint` can check for a running copy cheaply.
 fn linux_default_data_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("BRIDGE_DATA_DIR") {
         return Some(PathBuf::from(dir));
@@ -5192,12 +5070,7 @@ fn select_host(
         app.path().app_data_dir()?,
         std::env::var_os("BRIDGE_DATA_DIR"),
     )?;
-    // The single-instance plugin focuses an existing window. This OS lease
-    // also closes simultaneous-launch races before either copy starts a backend.
     app.manage(daemon_host::DesktopLease::acquire(&data)?);
-    // Config windows normally build before our setup hook, where a failure
-    // becomes a Tauri panic in did_finish_launching. Build explicitly so the
-    // same startup-error handling covers the window and the runtime host.
     let config = app
         .config()
         .app
@@ -5206,7 +5079,6 @@ fn select_host(
         .ok_or("main window config is missing")?;
     let create_window = || -> Result<(), Box<dyn std::error::Error>> {
         let mut builder = tauri::WebviewWindowBuilder::from_config(app, config)?;
-        // Hyprland draws borders, gaps and rounding itself.
         if linux_desktop::hyprland_owns_chrome() {
             builder = builder.decorations(false).transparent(false);
         }
@@ -5219,8 +5091,6 @@ fn select_host(
         window_chrome::apply_wallpaper_tint(&window);
         window_chrome::sync_fullscreen_chrome(&window);
     }
-    // Opening and closing the meter panel from a webview. Positioning is the
-    // tray's job, so a request from the app opens it at the default anchor.
     let panel_handle = app.handle().clone();
     let _ = app.listen("bridge-meter-panel", move |event| {
         let hide = event.payload().contains("hide");
@@ -5233,9 +5103,6 @@ fn select_host(
             }
         });
     });
-    // Raising the main window natively. The webview cannot do this itself: the
-    // window APIs are ACL-gated, and from the meter panel `getCurrentWindow()`
-    // is the panel rather than `main`. Rust holds the real handle.
     let reveal_handle = app.handle().clone();
     let _ = app.listen("bridge-reveal-main", move |_event| {
         let handle = reveal_handle.clone();
@@ -5264,12 +5131,8 @@ fn select_host(
             }
         });
     });
-    // Omarchy theme sync. Linux-only and inert unless Omarchy is detected.
     omarchy::install(app.handle());
-    // OS banners with Allow once / Decline / Open: notify-rust on Linux, the
-    // native center on macOS (installed here, on the main thread, during launch).
     notifications::install(app.handle());
-    // The unread count on the app icon, sent by the webview.
     dock_badge::install(app.handle());
     quick_prompt::install(app.handle());
     let bundled_extension = app.path().resource_dir()?.join("browser-extension");
@@ -5283,8 +5146,6 @@ fn select_host(
             let _ = host.set(mode);
             Ok(())
         }
-        // The host stays unset: the recovery prompt shown at Ready starts it
-        // once a person has chosen, or quits.
         Err(HostStartError::Damaged { detail, recover_with }) => {
             diagnostics::record(&format!("Bridge's database is damaged: {detail}"));
             *damaged.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
@@ -5295,7 +5156,6 @@ fn select_host(
     }
 }
 
-/// Start the host `BRIDGE_DESKTOP_HOST` selects.
 fn start_host(app: &tauri::App, data: &std::path::Path, extension_path: &std::path::Path) -> Result<HostMode, HostStartError> {
     let preference = daemon_host::host_preference().map_err(|error| HostStartError::Other(error.into()))?;
     let (data, extension_path) = (data.to_path_buf(), extension_path.to_path_buf());
@@ -5323,44 +5183,26 @@ fn start_host(app: &tauri::App, data: &std::path::Path, extension_path: &std::pa
     }
 }
 
-/// What setup does after the daemon host failed to start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AfterDaemonFailure {
-    /// Ask a person how to recover the damaged database; the daemon then
-    /// recovers it.
     PromptRecovery,
-    /// Run the embedded host instead.
     RunEmbedded,
-    /// Show today's "Bridge could not start".
     Fail,
 }
 
 fn after_daemon_failure(preference: daemon_host::HostPreference, error: &daemon_host::LaunchError) -> AfterDaemonFailure {
     match (error, preference) {
-        // A damaged database is not a reason to try the other host: it would
-        // open the same file. In every preference the daemon recovers it,
-        // once a person has chosen how.
         (daemon_host::LaunchError::DatabaseDamaged(_), _) => AfterDaemonFailure::PromptRecovery,
-        // Auto keeps the migration promise: a machine where the daemon cannot
-        // run still gets a working app on the embedded runtime.
         (daemon_host::LaunchError::Other(_), daemon_host::HostPreference::Auto) => AfterDaemonFailure::RunEmbedded,
         (daemon_host::LaunchError::Other(_), _) => AfterDaemonFailure::Fail,
     }
 }
 
-/// Why a host did not start.
 pub(crate) enum HostStartError {
-    /// `bridge.db` is damaged. `recover_with` is the host that found it, and
-    /// the one that recovers it.
     Damaged { detail: String, recover_with: recovery_prompt::RecoveryHost },
-    /// Everything else: today's "Bridge could not start".
     Other(Box<dyn std::error::Error>),
 }
 
-/// Attach to (or start) a `bridged` serving the app's data directory, then
-/// hand the connection to a supervisor thread that keeps it alive for the
-/// process lifetime and forwards every daemon notification to the webview
-/// with unchanged names and payloads.
 fn start_daemon_host(
     app: AppHandle,
     data_dir: PathBuf,
@@ -5381,8 +5223,6 @@ fn start_daemon_host(
     let supervisor_proxy = proxy.clone();
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let supervisor_stop = stop.clone();
-    // One IPC message per flush window rather than one per frame. A hundred-
-    // step turn is roughly four hundred frames, and the webview woke for each.
     let batcher = agent_batch::AgentEventBatcher::spawn(
         agent_batch::FLUSH_WINDOW,
         agent_batch::MAX_BATCH,
@@ -5409,18 +5249,11 @@ fn start_daemon_host(
     }))
 }
 
-/// The in-process runtime, unchanged from before the daemon existed. Still
-/// the fallback while the migration is in flight; never runs concurrently
-/// with a daemon on the same data directory (the lease enforces that).
 fn setup_embedded(
     app: &AppHandle,
     data: PathBuf,
     extension_path: PathBuf,
 ) -> Result<(), HostStartError> {
-    // Embedded mode is one of the two allowed owners of a data
-    // directory (the other is the bridged daemon), never both at
-    // once. Acquire the exclusive lease before touching any store;
-    // the lease lives as managed state until the process exits.
     let lease = bridge_core::ownership::DataDirLease::acquire(
         &data,
         bridge_core::ownership::OwnerKind::Embedded,
@@ -5432,25 +5265,15 @@ fn setup_embedded(
     start_embedded(app, data, extension_path, lease)
 }
 
-/// Boot the in-process runtime under a lease this process already holds.
-/// A damaged database hands the lease back inside the error, so recovery
-/// runs under it and the next attempt boots under it too.
 fn start_embedded(
     app: &AppHandle,
     data: PathBuf,
     extension_path: PathBuf,
     lease: bridge_core::ownership::DataDirLease,
 ) -> Result<(), HostStartError> {
-    // The Tauri compatibility adapter: subscribe BEFORE boot so
-    // boot-time events (adapter discovery) cannot be missed, then
-    // forward every core event to the webview with unchanged names
-    // and payloads.
     let events = bridge_core::events::EventBus::new();
     let mut receiver = events.subscribe();
     let forwarder = app.clone();
-    // Same coalescing as the daemon path: the batcher is the only thing
-    // between the bus and the webview, so both hosts deliver a turn the same
-    // way.
     let batcher = agent_batch::AgentEventBatcher::spawn(
         agent_batch::FLUSH_WINDOW,
         agent_batch::MAX_BATCH,
@@ -5463,9 +5286,6 @@ fn start_embedded(
         .spawn(move || loop {
             match receiver.blocking_recv() {
                 Ok(event) => batcher.emit(event.kind().as_str(), event.payload()),
-                // The compatibility UI already reconciles durable
-                // history from the session forest. Skip stale live
-                // frames here; daemon clients use cursor replay.
                 Err(bridge_core::events::ReceiveError::Lagged(_)) => {
                     for event in receiver.reconciliation_events() {
                         batcher.emit(event.kind().as_str(), event.payload());
@@ -5490,7 +5310,6 @@ fn start_embedded(
             });
         }
         Err(error) => {
-            // As before: the lease stays held while the failure is shown.
             app.manage(lease);
             return Err(HostStartError::Other(error.into()));
         }
@@ -5535,18 +5354,14 @@ fn start_embedded(
 }
 
 pub fn run() -> i32 {
-    // Before Tauri touches GTK or WebKit: app id and the NVIDIA workaround.
     linux_desktop::prepare_process();
     let launch_args: Vec<String> = std::env::args().skip(1).collect();
     let initial_launch = launch::parse(&launch_args);
     if let Some(launch::Launch::Omarchy { action, hyprland }) = &initial_launch {
         match action {
-            // File edits only: never start a window for these.
             launch::OmarchyAction::Setup | launch::OmarchyAction::Remove => {
                 return omarchy_setup::run_cli(*action, *hyprland);
             }
-            // The theme hook fires whether or not Bridge is open; only a
-            // running copy has anything to retint.
             launch::OmarchyAction::Retint => {
                 if !linux_default_data_dir().is_some_and(|dir| launch::desktop_running(&dir)) {
                     return 0;
@@ -5554,7 +5369,6 @@ pub fn run() -> i32 {
             }
         }
     }
-    // A launch the webview has not collected yet (a first start with flags).
     let pending_launch: Arc<std::sync::Mutex<Option<launch::Launch>>> =
         Arc::new(std::sync::Mutex::new(initial_launch.filter(|launch| !matches!(launch, launch::Launch::Omarchy { .. }))));
     let setup_pending_launch = pending_launch.clone();
@@ -5562,8 +5376,6 @@ pub fn run() -> i32 {
     let host: Arc<std::sync::OnceLock<HostMode>> = Arc::new(std::sync::OnceLock::new());
     let setup_slot = host.clone();
     let exit_host = host.clone();
-    // Filled in setup when the database is damaged; taken at Ready to ask
-    // a person what to do.
     let damaged: Arc<std::sync::Mutex<Option<recovery_prompt::DamagedStart>>> =
         Arc::new(std::sync::Mutex::new(None));
     let setup_damaged = damaged.clone();
@@ -6124,13 +5936,11 @@ pub fn run() -> i32 {
         ]);
     let application = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            // A second launch hands its argv over here and exits.
             let launch = launch::parse(args.get(1..).unwrap_or_default());
             if let Some(launch::Launch::Omarchy { action: launch::OmarchyAction::Retint, .. }) = launch {
                 omarchy::retint(app);
                 return;
             }
-            // The quick prompt floats over your work; it must not raise Bridge.
             if let Some(launch::Launch::Quick) = launch {
                 deliver_launch(app, launch::Launch::Quick);
                 return;
@@ -6159,8 +5969,6 @@ pub fn run() -> i32 {
         .menu(|handle| menu::build(handle))
         .on_menu_event(menu::dispatch)
         .setup(move |app| {
-            // The webview asks once it is listening; hand over a launch
-            // request this copy was started with.
             let request_handle = app.handle().clone();
             let pending = setup_pending_launch.clone();
             let _ = app.listen(launch::LAUNCH_REQUEST_EVENT, move |_| {
@@ -6169,14 +5977,8 @@ pub fn run() -> i32 {
                     deliver_launch(&request_handle, launch);
                 }
             });
-            // Tauri panics on a setup Err inside tao's non-unwinding Cocoa
-            // did_finish_launching callback. Preserve the actual error and
-            // show it once Ready arrives, outside the setup callback.
             let result = diagnostics::native_boundary(|| select_host(app, &setup_slot, &setup_damaged))
                 .and_then(|result| result.map_err(|error| error.to_string()));
-            // The menu-bar meter is best-effort: neither the panel nor the
-            // tray may fail startup. The panel is built hidden and up front so
-            // the first click shows a rendered window rather than booting one.
             let native_menu = if result.is_ok() {
                 diagnostics::native_boundary(|| menu_bar::install(app, setup_slot.clone())).and_then(|r| r)
             } else { Ok(false) };
@@ -6189,7 +5991,6 @@ pub fn run() -> i32 {
                     eprintln!("bridge: could not create the usage tray ({error})");
                 }
             }
-            // Everywhere is best-effort too: without it the app runs as before.
             if result.is_ok() {
                 let everywhere = diagnostics::native_boundary(|| everywhere_native::install(app, setup_slot.clone())).and_then(|r| r);
                 if let Err(error) = everywhere {
@@ -6204,19 +6005,12 @@ pub fn run() -> i32 {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Native materials follow focus/theme themselves. Only geometry
-            // changes need a deferred, idempotent layer-radius update.
             if matches!(event, tauri::WindowEvent::Resized(_)) {
                 window_chrome::sync_fullscreen_chrome(window);
             }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 window_chrome::release_window_material(window.label());
             }
-            // Menu-bar dismissal. A dropdown should not outlive your attention:
-            // the panel goes away when it loses focus, and when you go back to
-            // the app. It is shown unfocused (see `meter_tray`), so the second
-            // rule is the one that usually fires — clicking into Bridge is the
-            // common way of being done with the meter.
             if let tauri::WindowEvent::Focused(focused) = event {
                 let app = window.app_handle();
                 match (window.label(), focused) {
@@ -6225,24 +6019,17 @@ pub fn run() -> i32 {
                     _ => {}
                 }
             }
-            // Closing the panel is dismissal, not teardown: it is created once
-            // at startup, so let it hide and stay available for the next click.
             if window.label() == meter_tray::PANEL_LABEL {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
                 }
             }
-            // On macOS closing the main window hides it: the app, the meter and
-            // an owned daemon keep running, so schedules still fire. Quit ends it.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 main_window::handle_close_requested(window, api);
             }
         })
         .invoke_handler(move |invoke| {
-            // Child browser pages are untrusted even when their address matches
-            // the development origin. Local-origin app commands bypass ACL by
-            // default, so enforce this boundary independently of capabilities.
             if !embedded_browser::trusted_shell(invoke.message.webview_ref().label()) {
                 invoke.resolver.reject("Browser pages cannot invoke Bridge commands");
                 return true;
@@ -6271,8 +6058,6 @@ pub fn run() -> i32 {
                     invoke.resolver.reject(message.clone());
                     true
                 }
-                // Invokes cannot arrive before setup finishes; refuse rather
-                // than panic if that assumption ever breaks.
                 None => {
                     invoke.resolver.reject(recovery_prompt::not_ready_message());
                     true
@@ -6302,21 +6087,16 @@ pub fn run() -> i32 {
                 show_startup_failure(app, message);
             }
         }
-        // A Dock-icon click brings back a main window that close hid.
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { has_visible_windows, .. } = &event {
             main_window::handle_reopen(app, *has_visible_windows);
         }
-        // An in-process database recovery is never cut off by a quit: the
-        // quit is held off and carried out once the recovery has ended.
         if let tauri::RunEvent::ExitRequested { api, .. } = &event {
             if recovery_prompt::EMBEDDED_RECOVERY.should_prevent_exit() {
                 api.prevent_exit();
             }
         }
         if matches!(event, tauri::RunEvent::Exit) {
-            // Quit from the app menu, Cmd-Q or the Dock reaches here with no
-            // ExitRequested before it, and the process ends once this returns.
             recovery_prompt::EMBEDDED_RECOVERY.wait_for_recovery();
             menu_bar::shutdown();
             everywhere_native::shutdown();
@@ -6324,18 +6104,13 @@ pub fn run() -> i32 {
             match exit_host.get() {
                 Some(HostMode::Daemon(runtime)) => runtime.shutdown(),
                 Some(HostMode::Embedded) => {
-                    // Agent telemetry still waiting goes now, within a
-                    // bounded wait; the rest goes at the next launch.
                     if let Some(core) = app.try_state::<Arc<BridgeCore>>() {
                         bridge_core::team_telemetry::flush_on_quit(&core, bridge_core::team_telemetry::QUIT_FLUSH_BUDGET);
-                        // Quitting ends every incognito chat.
                         bridge_core::incognito::end_all(core.inner());
                     }
                 }
                 _ => {}
             }
-            // The embedded host's core is retired with the process: a warm
-            // chat process belongs to no chat yet, so nothing else stops it.
             if let Some(HostMode::Embedded) = exit_host.get() {
                 if let Some(core) = app.try_state::<Arc<BridgeCore>>() {
                     core.chat_prewarm.shutdown(core.inner());
@@ -6345,7 +6120,6 @@ pub fn run() -> i32 {
     })
 }
 
-/// Today's startup failure: the error, the log path, and Quit.
 fn show_startup_failure(app: &AppHandle, message: &str) {
     use tauri_plugin_dialog::DialogExt;
     let mut detail = message.to_owned();
@@ -6387,9 +6161,6 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
-    /// A damaged database never sends the app to the embedded host, which
-    /// would open the same file; other daemon failures fall back in auto
-    /// mode only.
     #[test]
     fn host_after_a_damaged_database_is_recovery_never_the_embedded_host() {
         use daemon_host::{HostPreference, LaunchError};
@@ -6483,16 +6254,12 @@ mod tests {
             fn normalize(&self, _: &serde_json::Value) -> Vec<agent::NormalizedEvent> { Vec::new() }
         }
 
-        // Discovery can replace fallback aliases while profiles are being saved.
-        // This test exercises persistence against one consistent catalogue.
         let descriptors = adapters::AdapterRegistry::built_in().unwrap().descriptors();
         let mut registry = adapters::AdapterRegistry::empty();
         for descriptor in &descriptors {
             registry.register(Box::new(CatalogSnapshot(descriptor.clone()))).unwrap();
         }
         let Ok(mut profiles) = model_profiles::recommended_profiles(&descriptors) else {
-            // Provider-binary availability is environment-owned. Catalog/profile
-            // resolution itself is covered with a deterministic fake catalog.
             return;
         };
         let expected = profiles
@@ -6613,14 +6380,11 @@ mod tests {
             !source.contains("#[tauri::command]\nfn "),
             "Tauri commands must be async so native work never runs on the macOS UI thread"
         );
-        // Method bodies live in bridge_core::api (shared with the daemon);
-        // the shell adds transport wiring only. A command that does not call
-        // through the api seam means logic leaked back into the shell.
         let command_region = source
             .split("#[cfg(test)]")
             .next()
             .expect("lib.rs has a test module");
-        let attribute = format!("#[tauri::{}", "command"); // includes command(async) too
+        let attribute = format!("#[tauri::{}", "command");
         let stray: Vec<&str> = command_region
             .split(&attribute)
             .skip(1)
@@ -6632,11 +6396,6 @@ mod tests {
 
     #[test]
     fn the_shell_never_emits_a_literal_event_name() {
-        // Every notification flows through the core event bus; the setup
-        // forwarder (which emits `event.kind().as_str()`) is the only code
-        // that touches Tauri's event system. A literal event name in an
-        // emit call means someone bypassed the bus — and broke the durable
-        // replay contract for that event.
         let source = include_str!("lib.rs");
         assert_eq!(
             source.matches(".emit(\"").count(),
@@ -6683,9 +6442,6 @@ mod tests {
 
     #[test]
     fn every_command_signature_matches_its_contracted_params() {
-        // The contract's params structs are hand-written mirrors of these
-        // signatures. Compare both wire names and JSON-relevant Rust types so
-        // a rename or retype fails here rather than in daemon dispatch.
         let source = include_str!("lib.rs");
         for method in bridge_protocol::MethodName::ALL.iter().copied() {
             let command = command_arguments(source, method.command_name());
@@ -6729,12 +6485,6 @@ mod tests {
 
     #[test]
     fn every_command_returns_its_contracted_result_shape() {
-        // The embedded host hands the webview whatever a command returns,
-        // while bridged replies with the contract's result type. A command
-        // returning a bare list where the contract has an object worked over
-        // the daemon and broke only the embedded app: list_terminals answered
-        // `["t1"]` instead of `{ terminalIds: ["t1"] }`, the dock terminal
-        // threw reading it, and no Run from the chat ever reached a shell.
         let source = include_str!("lib.rs");
         let schemas = bridge_protocol::messages::payload_schemas();
         let mut checked = 0;
@@ -6795,8 +6545,6 @@ mod tests {
         Nullable(Box<ResultKind>),
     }
 
-    /// The success type a command returns, whitespace removed, or `None` when
-    /// the shell has no such command.
     fn command_result_type(source: &str, command: &str) -> Option<String> {
         let needle = format!("fn {command}(");
         let start = source.find(&needle)? + needle.len();
@@ -6827,7 +6575,6 @@ mod tests {
         Some(top_level_split(inner).0.to_owned())
     }
 
-    /// `A,B` split on the first comma outside angle brackets.
     fn top_level_split(text: &str) -> (&str, &str) {
         let mut depth = 0usize;
         for (index, character) in text.char_indices() {
@@ -6849,7 +6596,6 @@ mod tests {
         if generic_inner(&kind, "Vec").is_some() {
             return ResultKind::Array;
         }
-        // The contract's own unit result serializes as `null`, like `()`.
         match kind.rsplit("::").next().unwrap_or_default() {
             "()" | "UnitResult" => ResultKind::Null,
             "bool" => ResultKind::Boolean,
@@ -6916,19 +6662,11 @@ mod tests {
         match (native, contract) {
             (ResultKind::Any, _) | (_, ResultKind::Any) => true,
             (ResultKind::Nullable(native), ResultKind::Nullable(contract)) => result_kinds_agree(native, contract),
-            // A Rust type the source names (struct or enum) may serialize as
-            // a string enum; only its schema knows, and either is an object
-            // or a string, never a list.
             (ResultKind::Object, ResultKind::String) => true,
             (native, contract) => native == contract,
         }
     }
 
-    // Serde defaults make a non-nullable scalar omittable on the wire. Tauri
-    // decodes each argument independently, so its native signature still needs
-    // Option<T>; the command then supplies the protocol's default. `required`
-    // is the signal, not `default`: schemars drops the default from a field
-    // that also has `skip_serializing_if`, yet the field stays omittable.
     fn command_parameter_shape_matches(native: ParameterShape, schema: &serde_json::Value, required: bool) -> bool {
         let shape = schema_parameter_shape(schema);
         native == shape || (!required && !matches!(shape, ParameterShape::Optional(_)) && native == ParameterShape::Optional(Box::new(shape)))
@@ -6956,9 +6694,6 @@ mod tests {
 
     #[test]
     fn every_command_takes_every_optional_field_as_option() {
-        // A field the wire lets a client omit must be an `Option` in the
-        // Tauri command too: its argument decoder rejects a missing key for
-        // any other type, and the params struct's serde defaults never run.
         let source = include_str!("lib.rs");
         let mut checked = 0;
         let mut violations = Vec::new();
@@ -6985,17 +6720,12 @@ mod tests {
         kind: String,
     }
 
-    /// The non-injected arguments a Tauri command accepts, sorted by their
-    /// camelCase wire names. Whitespace is removed from Rust types so multiline
-    /// signatures compare consistently.
     fn command_arguments(source: &str, command: &str) -> Option<Vec<CommandArgument>> {
         let needle = format!("fn {command}(");
         let start = source
             .find(&needle)
             .unwrap_or_else(|| panic!("no fn named {command} in the shell"))
             + needle.len();
-        // Split the parameter list on top-level commas: generic arguments
-        // (`State<'_, Arc<BridgeCore>>`) carry commas of their own.
         let mut depth = 0usize;
         let mut parameters: Vec<String> = Vec::new();
         let mut current = String::new();
@@ -7023,7 +6753,6 @@ mod tests {
                     .chars()
                     .filter(|character| !character.is_whitespace())
                     .collect();
-                // Tauri injects these; a client never sends them.
                 if kind.contains("State<") || kind.contains("AppHandle") {
                     return None;
                 }
@@ -7124,7 +6853,6 @@ mod tests {
     }
 
     fn schema_parameter_shape(schema: &serde_json::Value) -> ParameterShape {
-        // JSON Schema's `true` accepts any JSON value, matching serde_json::Value.
         if schema == &serde_json::Value::Bool(true) {
             return ParameterShape::Json;
         }
@@ -7165,8 +6893,6 @@ mod tests {
                 );
                 ParameterShape::Optional(Box::new(schema_type_shape(non_null[0], schema)))
             }
-            // No type constraint at all (an optional `serde_json::Value`,
-            // which schemars writes as `{"default": null}`): any JSON value.
             None if schema.as_object().is_some_and(|object| object.keys().all(|key| matches!(key.as_str(), "default" | "description"))) => ParameterShape::Json,
             _ => panic!("unsupported params schema: {schema}"),
         }
@@ -7595,13 +7321,10 @@ mod tests {
     fn history_snapshots_space_out_as_the_database_grows() {
         use bridge_core::live_turn::{history_snapshot_interval, HISTORY_SNAPSHOT_MAX_INTERVAL};
         const GIB: u64 = 1 << 30;
-        // Small databases keep the 15-minute cadence.
         assert_eq!(history_snapshot_interval(0), HISTORY_SNAPSHOT_INTERVAL);
         assert_eq!(history_snapshot_interval(200 << 20), HISTORY_SNAPSHOT_INTERVAL);
         assert_eq!(history_snapshot_interval(GIB), HISTORY_SNAPSHOT_INTERVAL);
-        // The measured 7.9 GB database: every two hours, not every fifteen minutes.
         assert_eq!(history_snapshot_interval(7_899_316_224), Duration::from_secs(2 * 60 * 60));
-        // Never longer than the ceiling.
         assert_eq!(history_snapshot_interval(500 * GIB), HISTORY_SNAPSHOT_MAX_INTERVAL);
     }
 
@@ -7746,7 +7469,6 @@ mod tests {
             "aligned"
         );
 
-        // An external edit has no tool event to invalidate a cached sample.
         std::fs::write(repository.join("tracked.txt"), "changed\n").unwrap();
         let dirty_sample = store::repository_state_for_path(repository);
         let dirty = session_forest::SessionForest::with_repository_state(&db, &dirty_sample)
@@ -7814,9 +7536,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(first, None);
-        // Two rows, in order: the audit fact, and the recovery turn it cost.
-        // The second is what makes a repair turn visible as a repair turn
-        // rather than as anonymous agent activity.
         assert_eq!(
             event_kinds(&db),
             vec![
@@ -7834,9 +7553,6 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        // Transport, not task outcome — and the worker's own words survive.
-        // Reporting this as `failed` with the prose stripped is what turned a
-        // bad fence into a failed task and then into another paid retry.
         assert_eq!(
             fallback.status,
             bridge_core::delegation::WorkerResultStatus::ProtocolInvalid
@@ -7845,8 +7561,6 @@ mod tests {
         assert!(fallback.summary.contains("could not be read"));
         assert!(fallback.summary.contains("invalid first output"));
         assert!(fallback.summary.contains("invalid repair output"));
-        // The fallback is a classification, not another paid turn, so nothing
-        // new is charged to the recovery ledger.
         assert_eq!(
             event_kinds(&db),
             vec![
@@ -8066,9 +7780,6 @@ mod tests {
         .is_err());
     }
 
-    /// Cold start, no-approval variant: an ordinary "implement X" request where
-    /// the user *did* declare a write scope goes straight through, with no
-    /// approval card and no rejection entry.
     #[test]
     fn cold_start_write_delegation_with_a_declared_scope_launches_without_approval() {
         let db = policy_fixture();
@@ -8087,7 +7798,6 @@ mod tests {
             panic!("a declared write scope must authorize the launch outright");
         };
         assert_eq!(reservation.depth, 1);
-        // `isolated` always needs its own worktree, even as the only writer.
         assert!(matches!(
             &reservation.outcome.decision,
             policy::RouteDecision::SpawnWorker(spec) if spec.requires_child_worktree
@@ -8102,15 +7812,9 @@ mod tests {
         assert!(!kinds.contains(&"delegation.rejected".to_owned()));
     }
 
-    /// Cold start, approval-required variant: the ordinary product flow, where the
-    /// user never learned the `Write scope:` syntax. The launch must be reported as
-    /// approval-pending — never as a failure — and must complete after acceptance.
     #[test]
     fn cold_start_write_delegation_without_a_declared_scope_awaits_approval_then_launches() {
         let db = policy_fixture();
-        // Provenance trusts only the *latest* durable user message, so a later
-        // ordinary request supersedes the fixture's declaration — exactly the
-        // normal product flow, where the user never learned the syntax.
         session_forest::SessionForest::new(&db)
             .append(
                 "parent",
@@ -8140,14 +7844,11 @@ mod tests {
             pending.reason,
             policy::RouteReason::OwnedPathProvenanceRequired
         );
-        // Nothing terminal was recorded and nothing was consumed.
         let entries = store::session_entries(&db, "parent").unwrap();
         assert!(entries.iter().all(|entry| entry.kind != "delegation.rejected"));
         let approval = entries.into_iter().last().unwrap();
         assert_eq!(approval.kind, "approval.requested");
         assert_eq!(approval.payload["approvalId"], pending.approval_id);
-        // The card carries the machine-readable reason and its remediation, so
-        // neither the user nor the orchestrator has to guess the cause.
         assert_eq!(approval.payload["reason"], "owned_path_provenance_required");
         assert!(approval.payload["remediation"]
             .as_str()
@@ -8165,9 +7866,6 @@ mod tests {
             0
         );
 
-        // A repeat of the same delegation re-reports the pending approval rather
-        // than stacking cards or failing — this is what stopped the orchestrator
-        // from producing duplicate implementation workers.
         let repeated = reserve_worker_launch_outcome(
             &db,
             "parent",
@@ -8363,10 +8061,6 @@ mod tests {
                 Some("not-an-advertised-model"),
             )
             .unwrap();
-        // The exact id is not asserted: with the Codex CLI present, live
-        // discovery can promote the provider's own default over the curated one.
-        // What must hold is that an unknown hint falls back to *some* Standard
-        // model and records a warning naming both the hint and that fallback.
         assert!(resolution.warning.is_some());
         record_model_resolution_warning(&db, "parent", &resolution).unwrap();
         let (kind, body): (String, String) = db
@@ -8407,8 +8101,6 @@ mod tests {
             requires_user_approval: false,
             child_worktrees_available: false,
         });
-        // Counts are uncapped by default; this checks that a workspace cap is
-        // scoped to the parent turn, so it sets one.
         let mut settings = bridge_core::worker_settings::load(&db, "w").unwrap();
         settings.max_workers_per_turn = 3;
         bridge_core::worker_settings::save(&db, "w", &settings).unwrap();

@@ -1,5 +1,3 @@
-/** Keep UI bursts in JavaScript until a native connection can serve them.
- * Jobs start in arrival order and run once; an error never retries a mutation. */
 export function createInvokeQueue(concurrency: number) {
   let active = 0;
   const waiting: Array<() => void> = [];

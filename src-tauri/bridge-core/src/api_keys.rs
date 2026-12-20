@@ -1,43 +1,27 @@
-//! Saved API keys: the ones the person keeps for every chat.
-//!
-//! The value lives in the macOS Keychain under its own service, one item per
-//! key name, and never in the database. The name, the kind and the sites the
-//! key may be sent to live in `configuration_entries` (kind `api_keys`), so
-//! the settings page and the agent's instructions can list them without a
-//! Keychain read. The credential broker is the only reader of the value.
-
 use crate::{account_secrets::keychain, BridgeError};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-/// The Keychain service saved keys live under. `bridged`'s Keychain read
-/// helper only reads services it names, and this is one of them.
 pub const KEYCHAIN_SERVICE: &str = "dev.bridge.deck.api-keys";
 const SERVICE: &str = KEYCHAIN_SERVICE;
 const ENTRY_KIND: &str = "api_keys";
 const MAX_NAME_BYTES: usize = 64;
 const MAX_HOSTS: usize = 20;
 
-/// What Bridge records about a saved key besides its value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Metadata {
     pub kind: String,
     pub hosts: Vec<String>,
-    /// Chat placeholders (`sec_…`) this key was saved from. They keep
-    /// resolving after a restart, so an old chat's placeholder still works.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
 }
 
-/// Whether this build can keep a key past a restart.
 pub fn supported() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// A key name reads like an environment variable: `OPENAI_API_KEY`. Upper case
-/// keeps it apart from the random `sec_…` placeholders a pasted key gets.
 pub fn validate_name(name: &str) -> Result<String, BridgeError> {
     let name = name.trim();
     let mut chars = name.chars();
@@ -52,7 +36,6 @@ pub fn validate_name(name: &str) -> Result<String, BridgeError> {
     Ok(name.to_owned())
 }
 
-/// A site a key may be sent to, as the person typed it: `api.github.com`,
 /// `https://api.github.com/user` or `*.example.com`. Returns the bare host.
 pub fn normalize_host(input: &str) -> Result<String, BridgeError> {
     let trimmed = input.trim().to_ascii_lowercase();
@@ -89,7 +72,6 @@ pub fn normalize_host(input: &str) -> Result<String, BridgeError> {
     Ok(host.to_owned())
 }
 
-/// Normalize, de-duplicate and bound a list of sites.
 pub fn normalize_hosts(hosts: &[String]) -> Result<Vec<String>, BridgeError> {
     let mut normalized: Vec<String> = Vec::new();
     for host in hosts.iter().filter(|host| !host.trim().is_empty()) {
@@ -128,8 +110,6 @@ pub fn list(db: &Connection) -> Result<Vec<(String, Metadata)>, BridgeError> {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    // A row this build cannot read is skipped rather than failing the list:
-    // one bad entry must not hide every other key.
     Ok(rows
         .into_iter()
         .filter_map(|(name, payload)| {
@@ -160,9 +140,6 @@ pub fn remove(db: &Connection, name: &str) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Write the value as a new Keychain item. Updating an existing item would
-/// keep its access list, which names the build that first wrote it, so a key
-/// pasted again after a rebuild would still be unreadable on the next launch.
 pub fn save_value(name: &str, value: &str) -> Result<(), BridgeError> {
     keychain::delete(SERVICE, name)?;
     keychain::save(SERVICE, name, value)

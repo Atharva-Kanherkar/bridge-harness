@@ -1,21 +1,3 @@
-//! Protocol client for the `bridged` daemon.
-//!
-//! [`DaemonClient`] speaks the newline-delimited JSON-RPC contract over the
-//! daemon's Unix socket: it performs the token handshake, sends requests
-//! sequentially (matching the daemon's per-connection model), and fans
-//! interleaved notifications out to any number of subscribers over bounded
-//! queues — a subscriber that falls behind is told with a locally
-//! synthesized `stream-lagged` marker, exactly the signal the daemon itself
-//! uses, so recovery is one code path.
-//!
-//! Recovery follows the event contract: the live channel is notify-only, so
-//! after a disconnect or a lag marker the client replays durable history from
-//! its last cursor via `sessions/replay_session_events`.
-//! [`SessionEventStream`] encodes those rules once; its cursor reflects what
-//! the consumer has actually been handed, never what is merely queued. Every
-//! client of the daemon (the exec one-shot today, the Tauri proxy and TUI
-//! next) shares this crate rather than restating the reconnect rules.
-
 use bridge_protocol::{
     ClientInfo, HandshakeRequest, HandshakeResponse, MethodName, Params, RequestId, RpcError,
     RpcNotification, RpcRequest, RpcResponse, HANDSHAKE_METHOD, PROTOCOL_VERSION,
@@ -32,42 +14,22 @@ use std::time::{Duration, Instant};
 pub use bridged::{socket_path_for_data_dir, validate_socket_path, SOCKET_FILE_NAME};
 pub const TOKEN_FILE_NAME: &str = "daemon.token";
 
-/// Default budget for [`DaemonClient::call`]. Generous: requests are handled
-/// sequentially behind possibly-slow runtime work (Git scans, adapter
-/// teardown). Callers with an end-to-end deadline use
-/// [`DaemonClient::call_with_timeout`].
 pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Default budget for [`DaemonClient::connect`] to finish the handshake — a
-/// wedged daemon must not park the client forever.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Bounded per-subscriber queue, mirroring the daemon's own sink capacity. A
-/// subscriber that stops draining loses live frames and gets a lag marker —
-/// never unbounded client memory.
 const SUBSCRIBER_CAPACITY: usize = 1024;
 
-/// Server frames include state snapshots and replay pages, so they need a
-/// separate ceiling from the daemon's 1 MiB request limit. This remains a
-/// hard memory bound without rejecting normal large workspace responses.
 const MAX_SERVER_FRAME_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum ClientError {
-    /// The socket could not be reached (daemon not running, wrong path).
     Connect(std::io::Error),
-    /// The token file was missing or unreadable.
     Token { path: PathBuf, error: std::io::Error },
-    /// The server refused the handshake (wrong token, incompatible version).
     Handshake(RpcError),
-    /// The connection died mid-conversation; reconnect and replay.
     Disconnected,
-    /// The call's deadline passed. The connection stays usable — a late
-    /// response is discarded by id when the next call runs.
     Timeout,
-    /// The server answered a request with an error.
     Rpc(RpcError),
-    /// The response arrived but did not match what was asked.
     Protocol(String),
 }
 
@@ -93,7 +55,6 @@ impl std::fmt::Display for ClientError {
 
 impl std::error::Error for ClientError {}
 
-/// Where a daemon lives: its socket and the token that authenticates to it.
 #[derive(Debug, Clone)]
 pub struct Endpoint {
     pub socket_path: PathBuf,
@@ -101,7 +62,6 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    /// The endpoint for a data directory, reading the daemon's token file.
     pub fn for_data_dir(data_dir: &Path) -> Result<Endpoint, ClientError> {
         let socket_path = socket_path_for_data_dir(data_dir).map_err(ClientError::Connect)?;
         let token_path = data_dir.join(TOKEN_FILE_NAME);
@@ -119,13 +79,11 @@ impl Endpoint {
     }
 }
 
-/// One notification subscriber's queue, plus the lag debt owed to it.
 struct Subscriber {
     sender: SyncSender<RpcNotification>,
     lagged: Arc<AtomicBool>,
 }
 
-/// A bounded subscription whose lag debt is independent of its full queue.
 pub struct NotificationSubscription {
     receiver: Receiver<RpcNotification>,
     lagged: Arc<AtomicBool>,
@@ -136,8 +94,6 @@ impl NotificationSubscription {
         if !self.lagged.swap(false, Ordering::SeqCst) {
             return None;
         }
-        // Everything already queued predates the overflow. Drop that epoch
-        // before reconciliation so stale transient frames cannot follow it.
         for _ in 0..SUBSCRIBER_CAPACITY {
             if self.receiver.try_recv().is_err() {
                 break;
@@ -161,7 +117,6 @@ impl NotificationSubscription {
     }
 }
 
-/// One complete request/response transaction at a time per connection.
 #[derive(Default)]
 struct CallGate {
     busy: Mutex<bool>,
@@ -196,10 +151,6 @@ impl Drop for CallPermit<'_> {
     }
 }
 
-/// A connected, handshaken client. Requests are sequential (the daemon's
-/// model); notifications fan out to every [`DaemonClient::subscribe`]d
-/// receiver as the reader thread receives them, including between a request
-/// and its response.
 pub struct DaemonClient {
     stream: Mutex<UnixStream>,
     responses: Mutex<Receiver<RpcResponse>>,
@@ -215,8 +166,6 @@ impl DaemonClient {
         DaemonClient::connect_with_timeout(endpoint, DEFAULT_CONNECT_TIMEOUT)
     }
 
-    /// Connect and handshake within `timeout` — a daemon that accepts but
-    /// never answers cannot park the caller.
     pub fn connect_with_timeout(
         endpoint: &Endpoint,
         timeout: Duration,
@@ -227,7 +176,6 @@ impl DaemonClient {
         let mut writer = stream.try_clone().map_err(ClientError::Connect)?;
         let mut reader = BufReader::new(stream.try_clone().map_err(ClientError::Connect)?);
 
-        // Handshake first — the server answers nothing else.
         let handshake_params = serde_json::to_value(HandshakeRequest {
             protocol_version: PROTOCOL_VERSION,
             client: ClientInfo {
@@ -263,13 +211,8 @@ impl DaemonClient {
                 .map_err(|error| ClientError::Protocol(format!("handshake result: {error}")))?,
             RpcResponse::Failure(failure) => return Err(ClientError::Handshake(failure.error)),
         };
-        // Post-handshake reads block indefinitely; deadlines live on `call`
-        // and on the subscribers, not on the socket.
         stream.set_read_timeout(None).map_err(ClientError::Connect)?;
 
-        // The reader thread splits the stream: responses (frames with an id)
-        // answer `call`; notifications fan out to subscribers. It exits when
-        // the socket closes, closing the channels behind it.
         let (response_sender, responses) = std::sync::mpsc::channel::<RpcResponse>();
         let subscribers: Arc<Mutex<Vec<Subscriber>>> = Arc::new(Mutex::new(Vec::new()));
         let reader_subscribers = subscribers.clone();
@@ -297,10 +240,6 @@ impl DaemonClient {
         self.call_timeout = timeout;
     }
 
-    /// Subscribe to the notification stream. Every subscriber gets every
-    /// notification from now on; one that stops draining loses live frames
-    /// and receives a `stream-lagged` marker when it resumes — replay durable
-    /// history, exactly as for daemon-side lag.
     pub fn subscribe(&self) -> NotificationSubscription {
         let (sender, receiver) = std::sync::mpsc::sync_channel(SUBSCRIBER_CAPACITY);
         let lagged = Arc::new(AtomicBool::new(false));
@@ -308,20 +247,14 @@ impl DaemonClient {
         NotificationSubscription { receiver, lagged }
     }
 
-    /// Whether a call is in flight on this connection right now. The daemon
-    /// serves each connection sequentially, so a caller holding several
-    /// clients can use this to land new work on an idle one instead of
-    /// queueing behind a slow request.
     pub fn busy(&self) -> bool {
         *self.call_gate.busy.lock().unwrap()
     }
 
-    /// Call a registry method with the client's default timeout.
     pub fn call(&self, method: MethodName, params: Option<Value>) -> Result<Value, ClientError> {
         self.call_raw(method.as_str(), params, self.call_timeout)
     }
 
-    /// Call a registry method within an explicit deadline budget.
     pub fn call_with_timeout(
         &self,
         method: MethodName,
@@ -331,7 +264,6 @@ impl DaemonClient {
         self.call_raw(method.as_str(), params, timeout)
     }
 
-    /// Call by wire name — for reserved methods and forward-compat tooling.
     pub fn call_raw(
         &self,
         method: &str,
@@ -362,8 +294,6 @@ impl DaemonClient {
             return Err(match error.kind() {
                 std::io::ErrorKind::InvalidData => ClientError::Protocol(error.to_string()),
                 _ => {
-                    // write_all may have emitted a prefix. Reusing this socket
-                    // would append the next request to a corrupt JSON frame.
                     let _ = self.stream.lock().unwrap().shutdown(std::net::Shutdown::Both);
                     ClientError::Disconnected
                 }
@@ -387,8 +317,6 @@ impl DaemonClient {
                 }
             };
             match serde_json::to_value(&response_id).unwrap().as_i64() {
-                // A response to an earlier call whose deadline passed: stale,
-                // discard so this call pairs with its own response.
                 Some(stale) if stale < id => continue,
                 Some(matched) if matched == id => return outcome,
                 other => {
@@ -400,8 +328,6 @@ impl DaemonClient {
         }
     }
 
-    /// Replay durable events strictly after `after_sequence`, page by page,
-    /// until exhausted — the recovery half of the event contract.
     pub fn replay_session_events(
         &self,
         session_id: &str,
@@ -435,9 +361,6 @@ impl DaemonClient {
 
 impl Drop for DaemonClient {
     fn drop(&mut self) {
-        // The reader thread owns a clone of this socket; shutting the socket
-        // down (not merely closing this handle) unblocks its read with EOF so
-        // the thread exits and the daemon's connection slot is released.
         let _ = self.stream.lock().unwrap().shutdown(std::net::Shutdown::Both);
     }
 }
@@ -476,8 +399,6 @@ fn read_frames(
     responses: Sender<RpcResponse>,
     subscribers: Arc<Mutex<Vec<Subscriber>>>,
 ) {
-    // On exit, drop every subscriber's sender so their receivers observe
-    // `Disconnected` — a dead connection must be visible, not a silent stall.
     struct ClearOnExit(Arc<Mutex<Vec<Subscriber>>>);
     impl Drop for ClearOnExit {
         fn drop(&mut self) {
@@ -502,13 +423,9 @@ fn read_frames(
         if let Ok(notification) = serde_json::from_slice::<RpcNotification>(&line) {
             fan_out(&subscribers, &notification);
         }
-        // Unknown frames are skipped: additive servers may send shapes a
-        // minor-older client does not know.
     }
 }
 
-/// Deliver to every subscriber; lag debt is stored outside the bounded queue
-/// so it remains observable even if the producer goes quiet after overflow.
 fn fan_out(subscribers: &Arc<Mutex<Vec<Subscriber>>>, notification: &RpcNotification) {
     let mut registered = subscribers.lock().unwrap();
     registered.retain_mut(|subscriber| {
@@ -530,36 +447,22 @@ fn local_lag_marker() -> RpcNotification {
     )
 }
 
-/// One durable agent event observed on a session, live or replayed.
 #[derive(Debug, Clone)]
 pub struct SessionEvent {
     pub sequence: i64,
     pub payload: Value,
 }
 
-/// A gap-free stream of one session's durable events across disconnects and
-/// live-channel lag. It owns its notification subscription, tracks the
-/// durable cursor, and replays whenever the live channel proves unreliable —
-/// exactly the notify-then-replay contract. Transient frames (sequence zero)
-/// pass through live and are never replayed.
 pub struct SessionEventStream<'client> {
     client: &'client DaemonClient,
     subscription: NotificationSubscription,
     session_id: String,
-    /// The last sequence handed to the consumer — safe to resume from after
-    /// a reconnect. Only delivery advances it.
     cursor: i64,
-    /// The highest sequence fetched into `pending` (dedup/gap watermark).
     fetched: i64,
-    /// Replayed events not yet handed to the consumer.
     pending: std::collections::VecDeque<SessionEvent>,
 }
 
 impl<'client> SessionEventStream<'client> {
-    /// Start a stream from a durable cursor (0 for the beginning). Subscribes
-    /// first, then replays, closing the subscribe-before-replay race: live
-    /// durable events at or below the replayed watermark are discarded as
-    /// duplicates.
     pub fn new(
         client: &'client DaemonClient,
         session_id: impl Into<String>,
@@ -578,10 +481,6 @@ impl<'client> SessionEventStream<'client> {
         Ok(stream)
     }
 
-    /// The consumer's resume point: the last sequence actually delivered by
-    /// [`SessionEventStream::next`], never one that is merely queued.
-    /// A replayed `entry.invalid` carrier advances this cursor at the damaged
-    /// row's original sequence, so reconnect and lag recovery do not retry it.
     pub fn cursor(&self) -> i64 {
         self.cursor
     }
@@ -597,10 +496,6 @@ impl<'client> SessionEventStream<'client> {
         Ok(())
     }
 
-    /// The next event for this session: replayed backlog first, then live.
-    /// `Ok(None)` when `deadline` passes with nothing relevant. A
-    /// `stream-lagged` marker (daemon- or client-side) triggers a replay
-    /// instead of surfacing.
     pub fn next(&mut self, deadline: Instant) -> Result<Option<SessionEvent>, ClientError> {
         loop {
             if let Some(event) = self.pending.pop_front() {
@@ -632,15 +527,12 @@ impl<'client> SessionEventStream<'client> {
                     }
                     let sequence = payload["sequence"].as_i64().unwrap_or(0);
                     if sequence == 0 {
-                        // Transient streaming frame: deliver, never track.
                         return Ok(Some(SessionEvent { sequence: 0, payload }));
                     }
                     if sequence <= self.fetched {
-                        continue; // Duplicate of a replayed event.
+                        continue;
                     }
                     if sequence > self.fetched + 1 {
-                        // A gap in durable sequences: the live channel missed
-                        // events. Recover from the store, not the channel.
                         self.replay()?;
                         continue;
                     }
@@ -648,9 +540,6 @@ impl<'client> SessionEventStream<'client> {
                     self.cursor = sequence;
                     return Ok(Some(SessionEvent { sequence, payload }));
                 }
-                // The live channel dropped frames (daemon-side or in this
-                // client): durable history is intact — replay from the
-                // watermark.
                 "stream-lagged" => self.replay()?,
                 _ => continue,
             }
@@ -725,7 +614,6 @@ mod tests {
         for _ in 0..(SUBSCRIBER_CAPACITY + 8) {
             fan_out(&subscribers, &notification("session-output"));
         }
-        // No later delivery is needed to make the lag marker observable.
         assert_eq!(receiver.try_recv().unwrap().method, "stream-lagged");
         assert_eq!(receiver.try_recv(), Err(TryRecvError::Empty));
     }

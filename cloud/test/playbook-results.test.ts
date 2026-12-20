@@ -1,8 +1,3 @@
-// Whether a playbook helped (#1440 P6), through the Worker and the store:
-// adherence from rule.delivered, the verdict from seeded rollups, flagging,
-// keeping, and who may read a card. The store is seeded directly, with the
-// playbook published 30 days ago, so a month of before and after exists.
-
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -60,31 +55,19 @@ async function publishRule(org: Org, target: string, overrides: Record<string, u
 }
 
 interface Seed {
-  /** Turn failure rate of the target team before and after publishing, and of everyone else. */
   before: number;
   after: number;
   others: number;
-  /** People in the target team and outside it. */
   team: number;
   rest: number;
-  /** Share of the team's sessions after publishing that got the rule. */
   delivered: number;
-  /** The level the team's sessions were sent at: below 2 nothing reports a delivery. Default 2. */
   level?: number;
-  /** Deliveries land in a session started before publishing, not the day's own. */
   intoOldSessions?: boolean;
 }
 
-/**
- * Publish 30 days ago and seed days -56 to +29: one session of ten turns a
- * day per person, failures at the rates asked, and rule.delivered for the
- * share asked of the team's sessions since.
- */
 async function seed(org: Org, playbookId: string, teamId: string, s: Seed): Promise<void> {
   await runInDurableObject(storeOf(org.id), (_store: OrgTelemetry, state) => {
     const sql = state.storage.sql;
-    // Published at the start of its day, so the first day's 12:00 session is
-    // after it whatever time the test runs.
     const published = Math.floor((Date.now() - 30 * DAY) / DAY) * DAY;
     const publishedIso = new Date(published).toISOString();
     sql.exec("UPDATE playbooks SET published_at = ? WHERE playbook_id = ?", publishedIso, playbookId);
@@ -113,7 +96,6 @@ async function seed(org: Org, playbookId: string, teamId: string, s: Seed): Prom
         }
         const rate = person.team ? (offset < 0 ? s.before : s.after) : s.others;
         const at = `${day}T12:00:00.000Z`;
-        // Ingest rolls failed turns up as it stores them; the seed does both.
         sql.exec("INSERT INTO rollup_outcome_daily (day, person_id, turn_failures) VALUES (?, ?, ?)", day, person.id, Math.round(rate * 10));
         for (let n = 0; n < Math.round(rate * 10); n += 1) {
           event += 1;
@@ -137,7 +119,6 @@ async function seed(org: Org, playbookId: string, teamId: string, s: Seed): Prom
             session,
             level,
           );
-          // The first `delivered` share of each person's days got the rule.
           if (level >= 2 && offset < Math.round(s.delivered * 30)) {
             const into = s.intoOldSessions ? `s_${person.id}_old` : session;
             if (s.intoOldSessions && offset === 0) {
@@ -284,7 +265,6 @@ describe("the #1591 review: what a card may claim", () => {
   it("counts a delivery only in the session it went to, among the sessions since publishing", async () => {
     const org = await organization();
     const id = await publishRule(org, org.teamA);
-    // Every delivery went into one session each person started before publishing.
     await seed(org, id, org.teamA, { before: 0.3, after: 0.1, others: 0.3, team: 6, rest: 6, delivered: 1, intoOldSessions: true });
     const result = (await card(org, org.admin, id)).body.result;
     expect([result?.adherence, result?.adoption, result?.verdict, result?.reason]).toEqual([0, "not_adopted", "not_enough_data", "not_adopted"]);
@@ -303,12 +283,10 @@ describe("the #1591 review: what a card may claim", () => {
   it("keeps the verdict when retention removes the events behind the before window", async () => {
     const org = await organization();
     const id = await publishRule(org, org.teamA);
-    // The team started worse than everyone else: losing both baselines to retention would erase that.
     await seed(org, id, org.teamA, { before: 0.3, after: 0.1, others: 0.1, team: 6, rest: 6, delivered: 0.8 });
     await run(org.id, Date.now());
     const first = (await card(org, org.admin, id)).body.result;
     await runInDurableObject(storeOf(org.id), (_store: OrgTelemetry, state) => {
-      // Everything before publishing expires; the after window is untouched.
       state.storage.sql.exec("DELETE FROM events WHERE at < ?", new Date(Math.floor((Date.now() - 30 * DAY) / DAY) * DAY).toISOString());
     });
     await run(org.id, Date.now());
@@ -323,7 +301,6 @@ describe("the #1591 review: what a card may claim", () => {
     const id = await publishRule(org, org.teamA);
     await runInDurableObject(storeOf(org.id), (_store: OrgTelemetry, state) => {
       const sql = state.storage.sql;
-      // Copies of the live one, each published a minute earlier, by column name.
       const changed: Record<string, string> = {
         playbook_id: "'pbk_' || printf('%032d', ?1)",
         text: "text || ?1",

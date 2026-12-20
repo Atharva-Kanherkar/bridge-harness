@@ -1,7 +1,3 @@
-/**
- * A5: the app opens a pasted public link through Cloud. The token travels in
- * the body; every refusal is the same 404; a grantee keeps their higher role.
- */
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { call, callJson, FakeWorkOS, makeKey, type SignedIn, type SigningKey } from "./helpers";
@@ -40,7 +36,6 @@ const resolve = (who: SignedIn, token: unknown) => send(who, "/v1/artifacts:reso
 
 const tokenOf = (artifact: ArtifactBody) => (artifact.links.public_url ?? "").split("/p/")[1] ?? "";
 
-/** A published artifact with its public link on; answers its id and token. */
 async function publicArtifact(owner: SignedIn): Promise<{ id: string; token: string }> {
   const pageId = newPageId();
   expect((await pushPage(owner, pageId, owner.ownerId, [await wireUpdate(new Page().type("# Plan"))])).status).toBe(200);
@@ -105,7 +100,6 @@ describe("POST /v1/artifacts:resolve", () => {
     expect((await send(owner, `/v1/artifacts/${deleted.id}`, "DELETE")).status).toBe(200);
     await refused(deleted.token, "deleted");
 
-    // A link the governing organization's policy no longer allows.
     const org = await fixture.organization();
     const governed = await publicArtifact(org.teamAdmin);
     await env.DB.prepare("UPDATE owners SET org_id = ?2 WHERE id = ?1").bind(org.teamAdmin.ownerId, org.id).run();
@@ -126,7 +120,6 @@ describe("POST /v1/artifacts:resolve", () => {
       });
     }
     expect((await resolve(owner, token)).status).toBe(200);
-    // The last character carries 4 bits, so it is "A" one time in 16: change it, never keep it.
     expect((await resolve(owner, `${token.slice(0, -1)}${token.endsWith("A") ? "E" : "A"}`)).status).toBe(404);
     expect(lines.length).toBeGreaterThan(0);
     expect(lines.join("\n")).not.toContain(token.slice(4));

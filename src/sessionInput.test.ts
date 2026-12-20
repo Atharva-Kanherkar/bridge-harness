@@ -9,7 +9,6 @@ const event = (kind: string, entityId: string, body: string): BridgeEvent => ({
 
 describe("queuedFollowUps", () => {
   it("retires a follow-up when its own delivery row arrives", () => {
-    // Newest-first, the way the feed actually arrives.
     const events = [
       event("session.input.delivered", "chat", "q-1"),
       event("session.input.queued", "chat", "q-2"),
@@ -42,7 +41,6 @@ describe("queuedFollowUps", () => {
     expect(queuedFollowUps("chat", [event("session.started", "chat", "working")])).toEqual([]);
   });
 });
-
 
 describe("activeTurnAction", () => {
   it.each([

@@ -8,7 +8,6 @@
       "type": "integer"
     },
     "SessionEntry": {
-      "description": "Mirrors `bridge_core::model::SessionEntry` — one immutable node of the conversation tree. `payload` is the stored document; its inner schema is versioned by `semanticSchemaVersion`, not by this contract.",
       "properties": {
         "contextVisibility": {
           "type": "string"
@@ -70,23 +69,16 @@
   },
   "properties": {
     "entries": {
-      "description": "Oldest first, ending at the parent of `beforeEntryId`. Empty when that entry is a root or is not in the session.",
       "items": {
         "$ref": "#/definitions/SessionEntry"
       },
       "type": "array"
     },
     "hasMore": {
-      "description": "Whether the oldest entry returned still has a parent: one more page.",
       "type": "boolean"
     },
     "trimmedPayloads": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/JsSafeI64"
-        }
-      ],
-      "description": "How many payloads were shortened to fit the frame, as in a snapshot."
+      "$ref": "#/definitions/JsSafeI64"
     }
   },
   "required": [

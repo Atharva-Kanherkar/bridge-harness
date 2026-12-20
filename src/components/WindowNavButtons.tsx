@@ -9,7 +9,6 @@ export type WindowNavButtonsProps = {
   canForward: boolean;
   onBack: () => void;
   onForward: () => void;
-  /** Panel on the left, chevrons pushed to the right of the parent flex row. */
   spread?: boolean;
 };
 
@@ -39,7 +38,6 @@ export function WindowPanelButton({ collapsed, onToggleCollapsed }: Pick<WindowN
   );
 }
 
-/** An app's full-screen view has no sidebar; this is its way back to chats. */
 export function WindowHomeButton({ onHome }: { onHome: () => void }) {
   return (
     <NavButton label="Back to chats" onClick={onHome}>
@@ -66,8 +64,6 @@ export function WindowHistoryChevrons({
   );
 }
 
-/** Panel toggle plus history chevrons. Spread matches Cursor: panel beside the
- *  traffic lights, chevrons on the far right of the same strip. */
 export function WindowNavButtons({
   collapsed,
   onToggleCollapsed,

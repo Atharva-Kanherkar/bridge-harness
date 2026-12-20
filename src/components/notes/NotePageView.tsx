@@ -1,9 +1,3 @@
-// One open page, drawn the way a page reads: where it is and when it changed,
-// its title, its properties one press away, and Your words (the only text a
-// person types and the only text background AI never edits) in a block
-// editor. The opt-in Structured view sits beside it, and the page's tasks below; both fill in live while
-// their pass streams. Keyed by page id, so the draft starts fresh per page.
-
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { sharedConsent } from "../interactive/stores";
 import { useIsolatedPreviews } from "../interactive/useIsolation";
@@ -49,16 +43,14 @@ export const NOTE_STATES = ["inbox", "open", "doing", "done", "archived"];
 
 const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
 const STATUS_COPY: Record<DraftStatus, string> = { saved: "Saved", unsaved: "Unsaved", saving: "Saving" };
-/** "Edited just now", "Edited 5m ago", "Edited Oct 3". */
 function editedLabel(iso: string): string {
   const age = relativeTime(iso);
   if (!age || age === "now") return "Edited just now";
   return /^\d+[mhd]$/.test(age) ? `Edited ${age} ago` : `Edited ${age}`;
 }
 const PROPERTIES_KEY = "bridge.notes.propertiesOpen";
-/** Closed until opened once, except where the properties are the page: a task, or a row of a database. */
 const readPropertiesOpen = (fallback: boolean) => { try { const kept = localStorage.getItem(PROPERTIES_KEY); return kept === null ? fallback : kept === "1"; } catch { return fallback; } };
-const writePropertiesOpen = (open: boolean) => { try { localStorage.setItem(PROPERTIES_KEY, open ? "1" : "0"); } catch { /* storage off */ } };
+const writePropertiesOpen = (open: boolean) => { try { localStorage.setItem(PROPERTIES_KEY, open ? "1" : "0"); } catch { } };
 const PASS_COPY = {
   structure: { failed: "Structure couldn't run" },
   tasks: { failed: "Turn into tasks couldn't run" },
@@ -69,7 +61,6 @@ function latest(jobs: NoteJob[], kind: string): NoteJob | undefined {
 }
 
 export interface NotePageViewProps {
-  /** Where the screen's toolbar takes this page's actions. */
   toolbar: HTMLElement | null;
   page: NotePage;
   jobs: NoteJob[];
@@ -78,40 +69,26 @@ export interface NotePageViewProps {
   sessions: Session[];
   defaultHarness: string | null;
   chatTitle: (sessionId: string) => string | undefined;
-  /** Pages (not tasks) that sit under this one. */
   childPages?: Note[];
-  /** The ancestor chain above this page, outermost first. */
   ancestors?: Note[];
   startingId: string | null;
-  /** The Notes chat panel, when the host offers one. */
   chatOpen?: boolean;
   onToggleChat?: () => void;
-  /** A page's current title, for child page blocks. */
   pageTitle?: (id: string) => string | undefined;
-  /** Every page in the space, for the [[ suggestions. */
   notes?: Note[];
-  /** Open the page titled so, making it when none exists. */
   onOpenByTitle?: (title: string) => void;
-  /** Make a page: the `/` menu makes one under this one (null title), a
-   *  [[ menu makes one named so at the top level. */
   onCreatePage?: (parentId: string | null, title: string | null) => Promise<{ id: string; title: string } | null>;
   onOpenPage: (id: string) => void;
-  /** Something changed that the list and page should re-read. */
   onChanged: () => void;
   onSaved: (page: NotePage) => void;
   onStart: (target: Note, choice: StartChoice) => Promise<boolean>;
   onOpenChat: (sessionId: string) => void;
-  /** "Add to trail…" in the page's menu. */
   onAddToTrail?: (note: Note) => void;
   onDeleted: () => void;
   onError: (message: string) => void;
-  /** Set on a shared page's copy (A5b): drawn under the header. A copy is
-   *  shared, moved and deleted by its owner, so those actions hide. */
   sharedCopy?: ReactNode;
 }
 
-/** Where a page can be moved: every page besides tasks, itself and its
- *  descendants (a cycle stops the walk). */
 function moveTargetsOf(notes: Note[] | undefined, self: string): Note[] {
   const list = notes ?? [];
   const parentOf = new Map(list.map(item => [item.id, item.parentId ?? null]));
@@ -151,8 +128,6 @@ export function NotePageView(props: NotePageViewProps) {
   useEffect(() => { if (describing) editor.current?.focus("start"); }, [describing]);
   const [progress, setProgress] = useState<Partial<Record<string, NotePassProgressPayload>>>({});
 
-  // Typing the editor has not handed over yet goes to the draft first, so a
-  // fresh read never mistakes it for a page with nothing unsaved.
   useEffect(() => { editor.current?.commit(); draft.load(page); }, [page]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -163,7 +138,6 @@ export function NotePageView(props: NotePageViewProps) {
     }).then(stop => { if (alive) unlisten = stop; else stop(); });
     return () => { alive = false; unlisten?.(); };
   }, [note.id]);
-  /** Everything typed, stored. Passes, chats and restores read the stored page. */
   const flush = () => { editor.current?.commit(); return draft.flush(); };
 
   const startersParent = ancestors[ancestors.length - 1];
@@ -171,7 +145,6 @@ export function NotePageView(props: NotePageViewProps) {
   const update = async (patch: Parameters<typeof bridgeApi.updateNote>[0]) => {
     try { await bridgeApi.updateNote(patch); onChanged(); } catch (error) { fail(error, "Couldn't save the note."); }
   };
-  // Export reads the stored page too. Cancelling the save panel is not an error.
   const runExport = async (format: ExportFormat) => {
     try {
       if (!(await flush())) return;
@@ -181,7 +154,6 @@ export function NotePageView(props: NotePageViewProps) {
       fail(error, "Couldn't export the page.");
     }
   };
-  // Passes and chats read the stored page, so everything typed goes first.
   const run = async (kind: "structure" | "tasks", harness: string) => {
     if (!(await flush())) return;
     try {
@@ -197,14 +169,10 @@ export function NotePageView(props: NotePageViewProps) {
       onChanged();
     } catch (error) { fail(error, "Couldn't save that as its own note."); }
   };
-  // A restore writes over the words, so anything typed is stored first and
-  // the restore merges on top of it like any other change.
   const restore = async (seq: number) => {
     if (!(await flush())) return false;
     try { await bridgeApi.restoreNoteVersion(note.id, seq); onChanged(); return true; } catch (error) { fail(error, "Couldn't restore that version."); return false; }
   };
-  // The `/` menu's Database: made under this page once what was typed is
-  // stored, and shown inline rather than opened.
   const createDatabase = async () => {
     if (!(await flush())) return null;
     try {
@@ -221,7 +189,6 @@ export function NotePageView(props: NotePageViewProps) {
   const structureJob = latest(jobs, "structure");
   const tasksJob = latest(jobs, "tasks");
   const busy = (job?: NoteJob) => job?.status === "pending" || job?.status === "running";
-  /** The reply a running pass has streamed so far; none once its job settles. */
   const streamed = (kind: "structure" | "tasks", job?: NoteJob) => {
     const live = progress[kind];
     if (!live) return null;
@@ -239,10 +206,7 @@ export function NotePageView(props: NotePageViewProps) {
   const toggleProperties = () => setPropertiesOpen(current => { writePropertiesOpen(!current); return !current; });
 
   return <div ref={sheet} className="relative flex min-h-full flex-col">
-    {/* The open comment rail pushes the page into the margin the outline uses. */}
     {!commentsOpen && <NoteOutline area={sheet} />}
-    {/* The screen's toolbar holds the page's actions; the page keeps them,
-        because publishing and moving store what was typed first. */}
     {toolbar && createPortal(<>
       {!page.database && !sharedCopy && <PublishPanel pageId={note.id} flush={flush} onChanged={onChanged} />}
       {comments.comments && <Button variant="ghost" aria-pressed={commentsOpen} onClick={() => setCommentsOpen(open => !open)}>
@@ -330,9 +294,7 @@ export function NotePageView(props: NotePageViewProps) {
       })}
       {notice && <p role="status" className="m-0 mt-3 text-ui text-muted-foreground">{notice}</p>}
 
-      {/* A database's words are its description: one line until there are some. */}
       {page.database && !describing && !draft.text.trim() && view === "words" && <Button variant="ghost" onClick={() => setDescribing(true)} className="-ml-2.5 mt-4">Add a description</Button>}
-      {/* Hidden rather than unmounted, so the editor keeps its place and undo. */}
       <div hidden={view !== "words" || (!!page.database && !describing && !draft.text.trim())} className="mt-8">
         {draft.changedUnderneath && <p role="status" className="m-0 mb-4 rounded-app bg-foreground/6 px-3 py-2 text-ui text-foreground">This page changed while you were typing. Your typing is kept and merges when it saves.</p>}
         <NoteEditor
@@ -354,12 +316,8 @@ export function NotePageView(props: NotePageViewProps) {
             openByTitle: onOpenByTitle,
             pages: () => linkTargets,
             renderDatabase: (id, viewId) => <DatabaseView databaseId={id} viewId={viewId} bounded hostPageId={note.id} workspaces={workspaces} chatTitle={chatTitle} onOpenChat={onOpenChat} onOpenPage={onOpenPage} onError={onError} />,
-            // The owner is never asked before a shared write; an editor of a
-            // shared page's copy is, once per block.
             interactiveBlocks: isolated ? { pageId: note.id, consent: sharedCopy ? blockId => sharedConsent(`bridge:${note.id}`, blockId) : () => null } : undefined,
           }}
-          // A child page waits for this one's save; a [[ page stands alone and
-          // is made at once, so a click on its new link finds it in flight.
           onCreatePage={async title => !onCreatePage ? null : title !== null ? onCreatePage(null, title) : (await flush()) ? onCreatePage(note.id, null) : null}
           onCreateDatabase={createDatabase}
           onError={onError}
@@ -468,7 +426,6 @@ function Property({ label, children }: { label: string; children: ReactNode }) {
   </div>;
 }
 
-/** A property value that opens a menu of choices: plain text until hovered. */
 function PropertyMenu({ label, value, children }: { label: string; value: ReactNode | null; children: (close: () => void) => ReactNode }) {
   const [open, setOpen] = useState(false);
   return <div className="relative -ml-2.5 inline-block max-w-full align-top">
@@ -485,11 +442,9 @@ function PropertyMenu({ label, value, children }: { label: string; value: ReactN
   </div>;
 }
 
-/** Who wrote the page last, when it was not the person: an agent and its chat, or a file edit. */
 const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0]?.toUpperCase() ?? "").join("") || "?";
 const peerColor = (color: string) => (/^#[0-9a-f]{3,8}$/i.test(color) ? color : "var(--color-ring)");
 
-/** Who else is editing the page now, each in their caret's color. */
 function PeersEditing({ peers }: { peers: NotePeer[] }) {
   const people = [...new Map(peers.map(peer => [peer.personId, peer])).values()];
   const names = people.map(peer => peer.displayName).join(", ");
@@ -518,7 +473,6 @@ function Author({ note, chatTitle, onOpenChat }: { note: Note; chatTitle: (id: s
   </span></>;
 }
 
-/** The page's actions: History first, what moves it next, deleting last. Moving and deleting ask in a dialog. */
 function PageMenu({ note, taskCount, moveTargets, onPromote, onMove, onHistory, onAddToTrail, onExport, onDelete }: {
   note: Note;
   taskCount: number;
@@ -610,7 +564,6 @@ function StructuredPanel({ view, busy, streaming, onSplit }: { view: StructuredV
   </section>;
 }
 
-/** A Structure reply as it is written: each field once it can be read. */
 function StreamingPanel({ view }: { view: StreamingStructure }) {
   const caret = <span aria-hidden="true" className="ml-0.5 inline-block h-[1em] w-[2px] translate-y-[2px] animate-pulse bg-foreground" />;
   const writing = !view.items.length;

@@ -31,64 +31,34 @@ import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
 
-// An aside: a standalone chat the user delegated to another agent from inside
-// a conversation, shown as a panel floating over that conversation instead of
-// replacing it. The same shape as an orchestrator delegating to a worker, with
-// the person in the orchestrator's seat: the aside gets the projected handoff
-// brief of the chat it was asked from, answers in its own session, and stays a
-// real chat in the sidebar after the panel closes. The panel is the delegation
-// surface, not the session's home; reopening later is ordinary navigation.
-
 export function AsideChat({ session, adapters, accounts, events, pendingMessages, working, queuedFollowUpCount = 0, modelSwitch = null, lifecycle, initialDraft, workspaceFiles = [], slashCommands = [], suggestionSettings, onSend, onChangeModel, onChangeEffort, onResolve, onAnswerQuestion = async () => undefined, onRetryCompaction, onPromote, onClose, docked = false, tag = "aside", leading, placeholder, headerActions }: {
   session: Session;
-  /** The chat adapters, for the header model picker. */
   adapters: AdapterDescriptor[];
-  /** Extra Claude Code and Codex sign-ins the picker offers, as in the main
-   *  composer. The aside's own account is `session.account`. */
   accounts?: readonly AccountChoice[];
-  /** The global live stream; the panel filters to its own session. */
   events: AgentEvent[];
   pendingMessages: readonly PendingMessage[];
   working: boolean;
   queuedFollowUpCount?: number;
-  /** Workspace paths for the same `@` mention typeahead the main composer uses. */
   workspaceFiles?: string[];
-  /** Slash commands already loaded by the host; the aside does not refetch them. */
   slashCommands?: SlashCommand[];
   suggestionSettings?: SuggestionSettingsSnapshot;
-  /** This aside's model switch in flight, for the same "Switching to"
-   *  narration the main conversation shows. */
   modelSwitch?: { harness: string; label: string } | null;
   lifecycle?: { phase: string; handoffStatus?: string; fidelity?: string; error?: string };
-  /** A first delivery that failed is handed back to this panel for retry. */
   initialDraft?: string;
   onSend: (text: string, attachments?: ComposerAttachment[]) => Promise<void>;
-  /** Pick which model the side chat runs on; applies on the next message.
-   *  May reject — the panel wears the failure itself, because the main error
-   *  banner sits behind the scrim where nobody is looking. */
   onChangeEffort?: (effort: string) => void | Promise<void>;
-  /** `account` is the extra sign-in picked, or null for the user's own login. */
   onChangeModel: (harness: Harness, model: string | null, account: string | null) => void | Promise<void>;
   onResolve: (eventId: number, decision: ApprovalDecision, optionId?: string) => Promise<InteractionResolutionResult | void> | void;
   onAnswerQuestion?: (eventId: number, action: QuestionAction, answers: Record<string, string[]>) => Promise<InteractionResolutionResult | void> | void;
   onRetryCompaction?: () => Promise<void>;
-  /** Make the aside the active session and close the panel. */
   onPromote: () => void;
-  /** Without it the panel has no close button (a docked panel stays put). */
   onClose?: () => void;
-  /** Fill the host's column instead of floating over the app. */
   docked?: boolean;
-  /** The small role word after the model picker. */
   tag?: string;
-  /** Drawn above the first message, inside the scroll. */
   leading?: ReactNode;
-  /** The composer's hint, in place of the generic one. */
   placeholder?: string;
-  /** Extra header buttons, before Open as chat. */
   headerActions?: ReactNode;
 }) {
-  // The same resolution as the main composer: this chat's own configuration
-  // when it has one, otherwise the application default from New chats.
   const [chatSettings, setChatSettings] = useState<{ sessionId: string; value: ChatSessionSettings }>();
   useEffect(() => {
     let active = true;
@@ -170,14 +140,9 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
 
   const typeaheadOpenRef = useLatest(mentionOpen || slashOpen);
 
-  // The durable side of the transcript: without it the handoff brief the aside
-  // was created around is invisible, because the brief is a forest entry and
-  // never a live frame.
   const forest = usePolledSessionForest(session.id);
   const mentionChanges = useChatChangedFiles({ enabled: mentionOpen, sessionId: session.id, entries: forest?.entries, activeLeafId: forest?.head?.activeEntryId, events, roots: [session.cwd] });
 
-  // A docked panel shares the page: it neither grabs focus on mount nor
-  // claims Escape.
   useEffect(() => {
     if (docked || !onClose) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -222,9 +187,6 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
     }
   }
 
-  // Mirrors the main composer's `handleComposerPaste`: clipboard images become
-  // removable preview chips instead of inserted text; every other paste falls
-  // through untouched. Oversized images are resized, as in the main chat.
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const items = event.clipboardData?.items;
     if (!items) return;
@@ -280,7 +242,6 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
 
   const panel = <>
         <header className={cn("flex min-h-[3.25rem] shrink-0 select-none items-center gap-2.5 border-b border-border py-1.5", docked ? "pl-3.5 pr-2" : "px-4")}>
-          {/* Docked, the model picker below already wears the harness mark. */}
           {!docked && <HarnessMark harness={session.harness} live={working} size={15}/>}
           <div className="min-w-0 flex-1">
             <h2 className="m-0 truncate font-display text-ui font-semibold leading-tight text-foreground">{session.title || session.label}</h2>
@@ -421,8 +382,6 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
   }
   return (
     <Dialog open onOpenChange={next => { if (!next && !typeaheadOpenRef.current) onClose?.(); }}>
-      {/* Portaled outside the select-none app shell, so the floating aside
-          opts its chrome out of text selection itself. */}
       <DialogPopup showCloseButton={false} initialFocus={inputRef} aria-label={`Aside with ${harnessLabel(session.harness)}`} className="h-[min(720px,84dvh)] max-w-2xl select-none">
         {panel}
       </DialogPopup>

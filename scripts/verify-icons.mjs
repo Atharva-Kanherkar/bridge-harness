@@ -6,8 +6,6 @@ import { inflateSync } from "node:zlib";
 
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
-// Tauri emits 8-bit RGBA PNGs. Decode their scanline filters without adding an
-// image library to production dependencies.
 export function decodePng(bytes) {
   if (!bytes.subarray(0, 8).equals(pngSignature)) throw new Error("Invalid PNG signature");
   let width, height, channels;
@@ -57,8 +55,6 @@ export function verifyVisibleMark(bytes, label) {
   for (let i = 0; i < pixels.length; i += channels) {
     if (channels === 4 && pixels[i + 3] < 128) continue;
     const [r, g, b] = pixels.subarray(i, i + 3);
-    // The Bridge B is achromatic. Count antialiased edges at small sizes and
-    // reject the retired mint artwork as well as empty exports.
     if (Math.max(r, g, b) - Math.min(r, g, b) > 40) chromatic++;
     if (Math.min(r, g, b) > 150 && Math.max(r, g, b) - Math.min(r, g, b) < 30) foreground++;
     if (Math.max(r, g, b) < 80) dark++;
@@ -97,8 +93,6 @@ export function canonicalizeIcns(bytes) {
     entries.push(bytes.subarray(offset, offset + size));
     offset += size;
   }
-  // Tauri's ICNS encoder iterates an unordered map. Entry ordering has no
-  // semantic meaning, but sorting it prevents a dirty icon on every build.
   entries.sort((left, right) => Buffer.compare(left.subarray(0, 4), right.subarray(0, 4)));
   return Buffer.concat([bytes.subarray(0, 8), ...entries]);
 }

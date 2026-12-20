@@ -3,10 +3,8 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "NoteExportImage": {
-      "description": "One image the exported Markdown names as `assets/<shortHash>.<ext>`.",
       "properties": {
         "data": {
-          "description": "Base64 bytes.",
           "type": "string"
         },
         "mime": {
@@ -32,7 +30,6 @@
       "type": "array"
     },
     "markdown": {
-      "description": "The page as a publish would show it: each embedded database as a Markdown table, a link to a page without an artifact as plain text.",
       "type": "string"
     },
     "title": {

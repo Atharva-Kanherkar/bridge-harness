@@ -18,8 +18,6 @@ const LIMIT = 512;
 const samples = new Map<string, StreamSample>();
 const eventSamples = new WeakMap<AgentEvent, string>();
 
-/** No text, prompts, tool arguments or credentials. Native timestamps are
- * durations, never subtracted from the independent webview clock. */
 export function recordStreamReceipt(event: AgentEvent, now = performance.now()): void {
   const timing = event.providerMeta.bridgeStreamTiming;
   if (!timing || typeof timing !== "object") return;
@@ -37,7 +35,6 @@ export function recordStreamReceipt(event: AgentEvent, now = performance.now()):
   while (samples.size > LIMIT) samples.delete(samples.keys().next().value!);
 }
 
-/** Coalesced events retain the newest frame's providerMeta. */
 function sampleFor(event: AgentEvent): StreamSample | undefined {
   const timing = event.providerMeta.bridgeStreamTiming as { eventId?: string } | undefined;
   const id = eventSamples.get(event) ?? timing?.eventId;
@@ -62,8 +59,6 @@ export function recordStreamPaintProxy(ids: string[], now = performance.now()): 
 export function streamTimingSnapshot(): StreamSample[] { return [...samples.values()].map(sample => ({ ...sample })); }
 export function clearStreamTiming(): void { samples.clear(); }
 
-// Inspector-only, opt-in samples arrive only when the native process enables
-// BRIDGE_STREAM_TIMING. Bounded memory, no console flood or telemetry writes.
 if (typeof window !== "undefined") {
   Object.assign(window, { bridgeStreamTiming: { snapshot: streamTimingSnapshot, clear: clearStreamTiming } });
 }

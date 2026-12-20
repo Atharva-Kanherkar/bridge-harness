@@ -62,7 +62,6 @@ describe("added panes", () => {
   });
 });
 
-// Review fix: the same stale cache as pins, for panes added to a chat.
 describe("added panes across tabs", () => {
   it("builds on another tab's panes instead of overwriting them", () => {
     expect(readAddedPanes("a")).toEqual([]);

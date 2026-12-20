@@ -1,7 +1,3 @@
-// POST /v1/otlp/v1/logs and /metrics (Team Dashboard 18), end to end against
-// local D1 and the organization's telemetry store: keys, who an event is
-// about, the level filter, retention, idempotency, the rollups, and reads.
-
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -78,7 +74,6 @@ const sendProtobuf = (token: string, request: Json) => post("/v1/otlp/v1/logs", 
 
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 
-/** Claude Code records as its exporter sends them, `minutes` ago. */
 function claude(records: { name: string; attributes: Json }[], resource: Json = {}, minutes = 5): Json {
   const specs: RecordSpec[] = records.map((record, index) => ({
     name: record.name,
@@ -88,7 +83,6 @@ function claude(records: { name: string; attributes: Json }[], resource: Json = 
   return logsJson({ "service.name": "claude-code", ...resource }, specs);
 }
 
-/** The recorded Codex run, moved so its last record is a minute ago. */
 function codexNow(): Json {
   const copy = structuredClone(codexExec) as Json;
   let latest = 0n;
@@ -109,13 +103,11 @@ function codexNow(): Json {
   return copy;
 }
 
-/** One Claude Code turn in session `s-1`, `minutes` ago. */
 const sessionTurn = (tokens: bigint, minutes: number) =>
   claude([{ name: "api_request", attributes: { "session.id": "s-1", model: "claude-haiku-4-5", input_tokens: tokens } }], {}, minutes);
 
 const inRepo = (owner: string, name: string) => ({ "vcs.owner.name": owner, "vcs.repository.name": name });
 
-/** A prompt, a tool call, an approval and a turn, all with `where`'s attributes. */
 const everyKind = (where: Json, tag: string) => [
   { name: "user_prompt", attributes: { ...where, "prompt.id": `${tag}-p`, prompt: `${tag} prompt` } },
   { name: "tool_result", attributes: { ...where, tool_name: "Bash", success: "false", call: tag } },
@@ -269,7 +261,6 @@ describe("POST /v1/otlp/v1/logs", () => {
     const request = claude([API_REQUEST, { name: "tool_result", attributes: { tool_name: "Bash" } }]);
     expect((await sendProtobuf(ci.token, request)).status).toBe(200);
     expect((await sendJson(ci.token, request)).status).toBe(200);
-    // Two records and their session's one start.
     expect(await rows(org.id, "SELECT kind, COUNT(*) AS n FROM events GROUP BY kind ORDER BY kind")).toEqual([
       { kind: "session.started", n: 1 },
       { kind: "tool.completed", n: 1 },
@@ -339,13 +330,11 @@ describe("POST /v1/otlp/v1/logs", () => {
     await manage(org.member, org.id);
     await setEmail(org.member, "dev@example.com");
     const plan = await newKey(org, { label: "Plan laptops", claude_billing: "subscription" });
-    // One turn Claude Code priced and one it did not, same person, model and day: 100 Haiku input tokens list at 100.
     const reported = { name: "api_request", attributes: { "user.email": "dev@example.com", model: "claude-haiku-4-5", input_tokens: 100n, cost_usd_micros: 3_000n } };
     const unreported = { name: "api_request", attributes: { "user.email": "dev@example.com", model: "claude-haiku-4-5", input_tokens: 100n, call: "2" } };
     expect((await sendJson(plan.token, claude([reported, unreported]))).status).toBe(200);
     type Kpis = { kpis: { billed_microusd: number; api_equivalent_microusd: number | null } };
     const overview = await callJson<Kpis>(`/v1/organizations/${org.id}/telemetry/overview`, { token: org.owner.token, device: org.owner.device });
-    // Both turns at list price. Without the priced turn's list price beside its report, the row's sum dropped it: 100.
     expect(overview.body.kpis.api_equivalent_microusd).toBe(200);
   });
 
@@ -355,7 +344,6 @@ describe("POST /v1/otlp/v1/logs", () => {
     await manage(org.member, org.id);
     await setEmail(org.member, "dev@example.com");
     const box = await newKey(org, { label: "Linux box" });
-    // 600 turns: a first store call of 500 that lands, then one Cloudflare turns away.
     const request = claude(Array.from({ length: 600 }, (_, index) => ({ ...API_REQUEST, attributes: { ...API_REQUEST.attributes, call: String(index) } })), {}, 30);
     const restore = await overloadStore(storeOf(org.id), "ingestMany", 1);
     try {
@@ -454,7 +442,6 @@ describe("POST /v1/otlp/v1/logs", () => {
     ]);
     type Kpis = { kpis: { billed_microusd: number; api_equivalent_microusd: number | null } };
     const overview = await callJson<Kpis>(`/v1/organizations/${org.id}/telemetry/overview`, { token: org.owner.token, device: org.owner.device });
-    // Billed is what Claude Code reported; API-equivalent is the list price (10 Haiku input tokens), as for the Mac's turns.
     expect(overview.body.kpis.billed_microusd).toBe(5_000);
     expect(overview.body.kpis.api_equivalent_microusd).toBe(10);
   });
@@ -480,7 +467,6 @@ describe("POST /v1/otlp/v1/logs", () => {
     const box = await newKey(org, { label: "Linux box", repo: "acme/api" });
     const response = await sendProtobuf(box.token, codexNow());
     expect(response.status).toBe(200);
-    // partial_success { rejected_log_records: 21, error_message: "not stored: 21 unknown event" }
     const bytes = new Uint8Array(await response.arrayBuffer());
     expect(new TextDecoder().decode(bytes.subarray(6))).toBe("not stored: 21 unknown event");
     expect(await rows(org.id, "SELECT COUNT(*) AS n FROM events WHERE kind = 'session.started'")).toEqual([{ n: 1 }]);
@@ -494,7 +480,6 @@ describe("POST /v1/otlp/v1/logs", () => {
     await setLevel(org, 2);
     await manage(org.member, org.id);
     await setEmail(org.member, "dev@example.com");
-    // Left the organization, and kept a row that names it and the same address.
     const leaver = await person("leaver");
     await manage(leaver, org.id);
     await setEmail(leaver, "dev@example.com");
@@ -635,13 +620,11 @@ describe("the rollups", () => {
     expect((await sendProtobuf(box.token, codex)).status).toBe(200);
     expect((await sendJson(box.token, claudeRun)).status).toBe(200);
 
-    // The same turns, sent by the admin's Mac as imported transcripts.
     const records = [codex, claudeRun].flatMap((request) => decodeLogs(new TextEncoder().encode(JSON.stringify(request)), "json"));
     const events = records.flatMap((record: LogRecord) => {
       const outcome = mapRecord(record, { keyRepo: "acme/api", claudeBilling: "unknown", now: Date.now() });
       return "mapped" in outcome ? [{ ...outcome.mapped.event, origin: "import", event_id: crypto.randomUUID() }] : [];
     });
-    // The importer sends a start for each session it finds, as OTLP ingest makes one.
     const subject = { personId: org.admin.sub, teamIds: [], level: 4 as const, repositories: null };
     const starts = await sessionStarts(subject, events as TelemetryEvent[]);
     expect(starts.length).toBe(2);
@@ -657,7 +640,6 @@ describe("the rollups", () => {
     const daily = async (personId: string) =>
       (await rows(org.id, `SELECT * FROM rollup_daily WHERE person_id = '${personId}' ORDER BY harness, model`)).map(({ person_id: _person, ...row }) => row);
     const mine = await daily(org.member.sub);
-    // gpt-6-luna, claude-haiku-4-5 and claude-opus-5-5, and each harness's session start (no model), as the importer's.
     expect(mine.map((row) => `${row.harness}:${row.model}`)).toEqual(["claude:", "claude:claude-haiku-4-5", "claude:claude-opus-5-5", "codex:", "codex:gpt-6-luna"]);
     expect(mine).toEqual(await daily(org.admin.sub));
     expect(mine.every((row) => row.outside_turns === row.turns)).toBe(true);
@@ -683,17 +665,11 @@ describe("the rollups", () => {
   });
 });
 
-/** One Claude Code turn by `email` that cost `micros`. */
 const costedTurn = (email: string, micros: bigint) =>
   claude([{ name: "api_request", attributes: { "user.email": email, model: "claude-haiku-4-5", input_tokens: 10n, cost_usd_micros: micros } }]);
 
-/** `n` events with ids `tag0`, `tag1`, ... */
 const numbered = (n: number, tag: string) => Array.from({ length: n }, (_, index) => ({ event_id: `${tag}${index}` }) as TelemetryEvent);
 
-/**
- * The Worker's env with its D1 queries and calls to the telemetry store
- * counted as Cloudflare counts them: a `batch` is one query.
- */
 function counting(base: typeof env) {
   const counts = { d1: 0, store: 0 };
   const inner = new WeakMap<object, D1PreparedStatement>();
@@ -737,7 +713,6 @@ function counting(base: typeof env) {
           if (prop !== "ingest" && prop !== "ingestMany") return value;
           return (...args: unknown[]) => {
             counts.store += 1;
-            // An RPC method answers any property, `apply` included, so call it without one.
             return Reflect.apply(value as (...a: unknown[]) => unknown, held, args);
           };
         },
@@ -773,7 +748,6 @@ describe("a request naming many people", () => {
       ),
     );
     const collector = await newKey(org, { label: "Collector" });
-    // 1,900 records about 1,000 people, two each for most, and 100 about nobody.
     const records = Array.from({ length: 2000 }, (_, index) => ({
       name: "api_request",
       attributes: {
@@ -798,9 +772,7 @@ describe("a request naming many people", () => {
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ partialSuccess: { rejectedLogRecords: 100, errorMessage: "not stored: 100 unmatched" } });
-    // One query per address and two per person was 3,100 here.
     expect(counts.d1).toBeLessThanOrEqual(10);
-    // 1,900 events and 1,000 starts, 500 a call.
     expect(counts.store).toBe(6);
     expect(await rows(org.id, "SELECT kind, COUNT(*) AS n, COUNT(DISTINCT person_id) AS people FROM events GROUP BY kind ORDER BY kind")).toEqual([
       { kind: "session.started", n: 1000, people: 1000 },
@@ -923,7 +895,6 @@ describe("the reads", () => {
     const people = await callJson<{ people: PeopleRow[] }>(`/v1/organizations/${org.id}/telemetry/people`, { token: org.owner.token, device: org.owner.device });
     const services = people.body.people.filter((row) => row.service);
     expect(services).toMatchObject([{ person_id: await serviceId(org.id, "ci:acme/web"), name: "ci:acme/web", turns: 2 }]);
-    // The same identity in another organization is another row.
     expect(await serviceId(other.id, "ci:acme/web")).not.toBe(services[0]?.person_id);
   });
 });

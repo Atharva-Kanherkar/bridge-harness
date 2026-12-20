@@ -135,7 +135,6 @@ test("a read on a server served in-process goes to it directly, never through mc
   assert.deepEqual(result.result, { content: [{ type: "text", text: "direct" }] });
   assert.deepEqual(direct, [{ name: "claude.ai Slack", tool: "slack_search_users", args: { query: "a" } }]);
   assert.equal(calls.length, 0);
-  // The same gates still apply first.
   assert.equal((await send(read("slack_send_message"))).ok, false);
   assert.equal(direct.length, 1);
 });

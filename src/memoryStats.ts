@@ -1,18 +1,10 @@
-// Pure logic behind the Memory surface's recall analytics. Everything here is
-// deterministic and free of DOM/React so it can be unit-tested directly — no
-// `Math.random`, no wall-clock reads.
 import type { MemoryRecallStats, MemoryRecord } from "./types";
 
-/** The five lifecycle states a memory record can carry — the storage status
- *  crossed with provenance. An active user pin reads as `pinned`; an accepted
- *  model or agent proposal as `active`. */
 export type MemoryRecordState = "pinned" | "active" | "proposed" | "superseded" | "tombstoned";
 
-/** Mirrors the packet budget gate in `memory_packet.rs`. */
 export const PACKET_BUDGET_CHARS = 4000;
 const RECALL_DAYS = 14;
 
-/** Exactly one state per record. */
 export function recordState(record: MemoryRecord): MemoryRecordState {
   switch (record.status) {
     case "proposed": return "proposed";
@@ -23,17 +15,11 @@ export function recordState(record: MemoryRecord): MemoryRecordState {
   }
 }
 
-/** One injection of the packet: the day bucket (0 = 13 days ago … 13 = today)
- *  and the record ids that were selected together. The audit the surface reads
- *  is a list of these; `deriveRecallStats` folds over them, the same shape
- *  `memory_retrieval_audits` will expose once wired protocol-first. */
 export interface PacketInjection {
   day: number;
   ids: string[];
 }
 
-/** Fold the audit into per-record recall counts, a 14-day series, injections
- *  per day, and packet-budget utilization. Empty audit → all zeros, never NaN. */
 export function deriveRecallStats(records: MemoryRecord[], audit: PacketInjection[]): MemoryRecallStats {
   const perRecord = new Map<string, { recalls: number; lastDay: number; daily: number[] }>();
   for (const record of records) {
@@ -86,8 +72,6 @@ export function deriveRecallStats(records: MemoryRecord[], audit: PacketInjectio
   };
 }
 
-/** The first production caller for FTS-style search: case-insensitive substring
- *  over body+kind. Empty query returns everything; no match returns []. */
 export function searchRecords(records: MemoryRecord[], query: string): MemoryRecord[] {
   const needle = query.trim().toLowerCase();
   if (!needle) return records;

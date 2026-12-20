@@ -1,9 +1,3 @@
-//! `sync/list_cloud_owners`, `sync/leave_cloud_owner`, and
-//! `sync/share_taste_rule`. Like `devices.rs`, these talk to Bridge Cloud
-//! through the engine's call path while the caller waits, and answer the
-//! status's unavailable reason without making a request when sync is
-//! unavailable.
-
 use super::client::{CallError, Me, Owner, Refusal, WireChange};
 use super::config::Config;
 use super::engine::{Auth, PassError, Session};
@@ -30,8 +24,6 @@ const APPROVAL_REQUIRED: &str = "Sharing with this team requires a team admin.";
 const NOT_SHAREABLE_WORKFLOW: &str = "Only your own workflows can be shared with a team.";
 const WORKFLOW_CHANGED: &str = "The workflow changed in Bridge Cloud. Sync Workflows and try sharing again.";
 const SHARED_WORKFLOW_DECLINED: &str = "Bridge Cloud declined the change. Sync Workflows and try again.";
-/// Why a person who may not write a team cannot share a workflow with it.
-/// Stable text; clients may match on it.
 pub const SHARE_NEEDS_WRITE: &str = "Only people who can edit this team's workflows can share with it.";
 const TEAM_COPY_LOCKED: &str = "The team's copy of this workflow is locked, so it was not updated.";
 const ORG_DOES_NOT_ALLOW: &str = "Your organization does not allow sharing taste rules.";
@@ -56,10 +48,6 @@ pub fn share_workflow(core: &Arc<BridgeCore>, workflow_id: &str, team_owner_id: 
     share_workflow_with(core, Config::resolve().as_ref(), account_available, &AccountAuth(core.clone()), workflow_id, team_owner_id)
 }
 
-/// Change a shared workflow's definition: pushed to its team or organization
-/// owner at the revision this install saw, with the cloud enforcing the role
-/// again. Refused with [`crate::workflows::SHARED_READ_ONLY`] when this person
-/// may not write there. Validation is the caller's job.
 pub fn edit_shared_workflow(
     core: &Arc<BridgeCore>,
     workflow_id: &str,
@@ -100,8 +88,6 @@ pub(crate) fn edit_shared_workflow_with(
         }
         workflows::shared_edit_payload(&db, definition, &record.payload)?.map_err(BridgeError::Invalid)?
     };
-    // An edit that changes nothing the team holds (one that only touched
-    // `alwaysAllow`, which is dropped) writes no team revision.
     if !workflows::same_shared_definition(&record.scope_key, &payload, &record.payload) {
         push_shared(core, &mut session, record.clone(), Some(payload))?;
     }
@@ -109,10 +95,6 @@ pub(crate) fn edit_shared_workflow_with(
     Ok(wire::SaveWorkflowResult { needs_approval: !workflow.approved, workflow })
 }
 
-/// Delete a shared workflow for its whole team: a person who may write its
-/// owner pushes a tombstone at the revision this install saw, and the local
-/// copy goes through the reconcile. Anyone else is refused with
-/// [`crate::workflows::SHARED_NOT_DELETABLE`].
 pub fn delete_shared_workflow(core: &Arc<BridgeCore>, workflow_id: &str) -> Result<(), BridgeError> {
     let (person_id, record) = {
         let db = core.try_db()?;
@@ -120,8 +102,6 @@ pub fn delete_shared_workflow(core: &Arc<BridgeCore>, workflow_id: &str) -> Resu
         let owner_id = crate::workflows::cloud_owner(&db, workflow_id)?.ok_or_else(refused)?;
         let person = crate::bridge_account::stored_user(&db)?.ok_or_else(refused)?;
         let record = store::shared_record(&db, &owner_id, workflows::NAME, workflow_id)?.ok_or_else(refused)?;
-        // A member is refused without a request; a writer's role is checked
-        // again against a fresh `/v1/me`.
         if record.locked || !store::can_write_owner(&db, &person.id, &owner_id)? {
             return Err(refused());
         }
@@ -155,10 +135,6 @@ pub(crate) fn delete_shared_workflow_with(
     push_shared(core, &mut session, record, None)
 }
 
-/// Push a new definition (`Some`) or a tombstone (`None`) for a mirrored team
-/// or organization workflow at the revision this install saw, then apply it
-/// here: the mirrored record changes or goes, and the reconcile updates or
-/// deletes the local copy, stopping its live runs.
 fn push_shared(
     core: &BridgeCore,
     session: &mut Session<'_>,
@@ -204,11 +180,6 @@ fn push_shared(
     Ok(())
 }
 
-/// Share one of the person's own, project-free workflows with a team. Its
-/// personal record (pushed first if Bridge Cloud does not have this version)
-/// is copied into the team owner; Bridge Cloud drops the person's "always
-/// allow" grants from the copy and refuses any team workflow that carries
-/// one, so the team gets the definition only, approved by nobody.
 pub(crate) fn share_workflow_with(
     core: &BridgeCore,
     config: Option<&Config>,
@@ -249,8 +220,6 @@ pub(crate) fn share_workflow_with(
         .iter()
         .find(|owner| owner.kind == "person")
         .ok_or_else(|| BridgeError::Invalid(NO_PERSONAL_OWNER.into()))?;
-    // Whoever shares can edit and remove what they shared: only into a team
-    // they may write.
     let existing = {
         let db = core.try_db()?;
         if !store::can_write_owner(&db, &person_id, team_owner_id)? {
@@ -258,7 +227,6 @@ pub(crate) fn share_workflow_with(
         }
         team_copy_of(&db, &person_id, team_owner_id, &personal.id, workflow_id)?
     };
-    // Sharing again updates the team's copy instead of making another.
     if let Some(record) = existing {
         if record.locked {
             return Err(BridgeError::Invalid(TEAM_COPY_LOCKED.into()));
@@ -297,8 +265,6 @@ pub(crate) fn share_workflow_with(
     Ok(ShareWorkflowResult { workflow_id: shared.id, team_owner_id: shared.owner_id, team_name })
 }
 
-/// The team's copy of the person's own workflow `record_id`, shared earlier
-/// from their personal owner, as this install last mirrored it.
 fn team_copy_of(
     db: &rusqlite::Connection,
     person_id: &str,
@@ -333,8 +299,6 @@ pub(crate) enum SharedTasteEdit<'a> {
     Delete,
 }
 
-/// Local private records use the ledger. Shared rules write to their owner at
-/// the revision this install saw, with the cloud enforcing the current role and lock.
 pub(crate) fn edit_shared_taste(
     core: &Arc<BridgeCore>,
     record_id: &str,
@@ -478,8 +442,6 @@ fn available<'c>(core: &BridgeCore, config: Option<&'c Config>, account_availabl
     }
 }
 
-/// Organizations and teams the signed-in person belongs to, refreshing the
-/// local `sync_owners` cache and dropping any departed shared owners.
 pub(crate) fn list_cloud_owners_with(
     core: &BridgeCore,
     config: Option<&Config>,
@@ -494,20 +456,11 @@ pub(crate) fn list_cloud_owners_with(
     Ok(CloudOwners { owners: shared_owner_list(&me.owners) })
 }
 
-/// Why a run of `owner_id`'s workflow may not start, or `None` when Bridge
-/// Cloud just confirmed that the signed-in person still belongs to that team
-/// or organization. The configured cloud and the Bridge account. Tests only:
-/// a run uses [`membership_refusal_then`].
 #[cfg(test)]
 pub(crate) fn membership_refusal(core: &Arc<BridgeCore>, owner_id: &str) -> Option<String> {
     membership_refusal_then(core, owner_id, &mut |_| {})
 }
 
-/// Why a run of `owner_id`'s workflow may not start, or `None` when Bridge
-/// Cloud just confirmed membership, against the configured cloud and the
-/// Bridge account. Calls `before_drop` with the refusal when `/v1/me`
-/// answered without the owner, before the refreshed owner list deletes that
-/// owner's workflows (and so the run that asked).
 pub(crate) fn membership_refusal_then(core: &Arc<BridgeCore>, owner_id: &str, before_drop: &mut dyn FnMut(&str)) -> Option<String> {
     #[cfg(test)]
     if let Some(access) = core.sync.access() {
@@ -517,29 +470,15 @@ pub(crate) fn membership_refusal_then(core: &Arc<BridgeCore>, owner_id: &str, be
     membership_refusal_with(core, Config::resolve().as_ref(), account_available, &AccountAuth(core.clone()), owner_id, before_drop)
 }
 
-/// How long the membership check waits to connect, and in all. A run waits
-/// on it, so it gives up well before a pass would.
 pub(crate) const MEMBERSHIP_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 pub(crate) const MEMBERSHIP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
-/// The pause before asking once more after an unreachable or failing cloud.
 const MEMBERSHIP_RETRY_AFTER: std::time::Duration =
     std::time::Duration::from_millis(if cfg!(test) { 10 } else { 1_000 });
 
-/// Whether a failed `/v1/me` is worth one more try before failing a run: no
-/// answer, or the cloud's own trouble. A refused sign-in or someone else
-/// signed in is not.
 pub(crate) fn membership_retryable(error: &PassError) -> bool {
     matches!(error, PassError::Unreachable | PassError::TimedOut | PassError::Server(_))
 }
 
-/// Asks `/v1/me` while the caller waits, never with the database lock or the
-/// sync lock held (the sync lock is taken only to write the refreshed owner
-/// list), with a short timeout and one retry for an unreachable or failing
-/// cloud. The owner list is refreshed on the way, so a departed owner's
-/// records and workflows go at once, after `before_drop` has had the
-/// refusal. Fails closed: signed out, offline, a refused session or someone
-/// else signed in all refuse, as does an answer that no longer lists the
-/// owner.
 pub(crate) fn membership_refusal_with(
     core: &BridgeCore,
     config: Option<&Config>,
@@ -602,8 +541,6 @@ fn membership_error(error: &PassError) -> String {
     }
 }
 
-/// Leave an organization or team owner, drop its local shared records, and
-/// return the refreshed owner list.
 pub(crate) fn leave_cloud_owner_with(
     core: &BridgeCore,
     config: Option<&Config>,
@@ -654,10 +591,6 @@ pub(crate) fn leave_cloud_owner_with(
     Ok(CloudOwners { owners: shared_owner_list(&after.owners) })
 }
 
-/// Share one personal taste rule with a team owner. If the personal rule has
-/// not yet been pushed to the person's personal owner (or has local edits),
-/// push it first so Bridge Cloud can copy it into the team owner without
-/// altering the person's own rule.
 pub(crate) fn share_taste_rule_with(
     core: &BridgeCore,
     config: Option<&Config>,
@@ -672,8 +605,6 @@ pub(crate) fn share_taste_rule_with(
         let db = core.try_db()?;
         let person = crate::bridge_account::stored_user(&db)?
             .ok_or_else(|| failed(PassError::PersonChanged))?;
-        // A rule is shared from the person's own copy, which their company
-        // keeps out of the cloud.
         let (held, held_by) = store::held_collections(&db, &person.id, [taste_rules::NAME])?;
         if !held.is_empty() {
             return Err(BridgeError::Invalid(policy::held_by(&held_by)));
@@ -738,19 +669,15 @@ pub(crate) fn share_taste_rule_with(
     })
 }
 
-/// The personal record a share copies from.
 struct Upload<'a> {
     collection: &'static str,
     schema_version: u32,
     record_id: &'a str,
     scope_key: &'a str,
     payload: &'a serde_json::Value,
-    /// What to say when the cloud's copy moved on under this one.
     changed: &'static str,
 }
 
-/// Make sure the person's own owner holds exactly this version of the record,
-/// pushing it if not, and answer its rev.
 fn ensure_personal_uploaded(
     core: &BridgeCore,
     session: &mut Session<'_>,
@@ -831,8 +758,6 @@ fn map_leave_refusal(refusal: &Refusal) -> BridgeError {
     }
 }
 
-/// Why the person's managing organization keeps `taste_rule` out of their own
-/// owner, checked against fresh `/me` before uploading.
 fn personal_taste_rules_refused(me: &Me) -> Option<String> {
     let org_id = me.person.managed_org_id.as_deref()?;
     let org = me.owners.iter().find(|owner| owner.kind == "org" && owner.org_id.as_deref() == Some(org_id))?;
@@ -843,8 +768,6 @@ fn personal_taste_rules_refused(me: &Me) -> Option<String> {
     Some(policy::held_by(if name.is_empty() { "your company" } else { name }))
 }
 
-/// Why `owner_id`'s organization refuses taste rules, when its policy does.
-/// Checked before anything is sent.
 fn taste_rules_refused(me: &Me, owner_id: &str) -> Option<String> {
     let org_id = me.owners.iter().find(|owner| owner.id == owner_id)?.org_id.as_deref()?;
     let org = me.owners.iter().find(|owner| owner.kind == "org" && owner.org_id.as_deref() == Some(org_id))?;

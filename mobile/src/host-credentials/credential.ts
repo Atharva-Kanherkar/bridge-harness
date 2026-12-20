@@ -1,6 +1,3 @@
-// What the phone keeps per paired Mac. Everything here lives in the iPhone
-// Keychain; the device key seed is the one secret that matters.
-
 import * as z from 'zod'
 import { DeviceKey } from '../transport/encryption/auth'
 import { fromBase64, isDisplayName, isId, toHex } from '../transport/encryption/bytes'
@@ -12,10 +9,8 @@ export const HostCredentialShape = z.strictObject({
   v: z.literal(1),
   hostId: z.string(),
   macName: z.string(),
-  /** The Mac's X25519 host key, base64. Pinned: a Mac with another key is refused. */
   hostKey: z.string(),
   deviceId: z.string(),
-  /** The phone's Ed25519 seed, base64. Never leaves the Keychain. */
   deviceKeySeed: z.string(),
   endpoints: z.array(z.string()),
   lastGoodEndpoint: z.string().optional(),
@@ -24,12 +19,10 @@ export const HostCredentialShape = z.strictObject({
 
 export type HostCredential = z.infer<typeof HostCredentialShape>
 
-/** A Mac's stable id on this phone: the first 16 hex digits of SHA-256 of its host key. */
 export function hostIdFor(hostKey: Uint8Array): string {
   return toHex(sha256Bytes(hostKey)).slice(0, 16)
 }
 
-/** Parse a stored credential and check every field, or null. */
 export function parseCredential(text: string): HostCredential | null {
   let value: unknown
   try {
@@ -59,7 +52,6 @@ export function parseCredential(text: string): HostCredential | null {
   return credential
 }
 
-/** What the connection supervisor needs, with the keys decoded. */
 export function targetFor(credential: HostCredential): HostTarget {
   const hostKey = fromBase64(credential.hostKey, 32)
   const seed = fromBase64(credential.deviceKeySeed, 32)

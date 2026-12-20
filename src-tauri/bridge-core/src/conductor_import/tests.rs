@@ -5,9 +5,6 @@ fn paths(home: &Path) -> Paths {
     Paths::for_home(home)
 }
 
-/// A store at `version` with two repos (storage 3 and the legacy storage 2),
-/// an active named workspace, an archived one, one with an explicit folder,
-/// and chats.
 fn store(home: &Path, version: i64) -> Fixture {
     let fixture = Fixture::at(&paths(home).store, version);
     fixture.repo("r-app", "app", &home.join("code/app"), 3);
@@ -257,8 +254,6 @@ fn a_database_bridge_cannot_read_falls_back_to_folders_and_says_why() {
 
 #[test]
 fn a_database_conductor_closed_is_still_read() {
-    // Once Conductor quits, SQLite removes its WAL files; a read-only open has
-    // to work without them.
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     let path = paths(home).store;
@@ -289,9 +284,6 @@ fn a_database_conductor_has_open_is_read_with_what_it_has_not_checkpointed() {
     assert!(read.workspaces.iter().any(|workspace| workspace.name.as_deref() == Some("Only in the WAL")));
 }
 
-
-/// This Mac's real Conductor database, read as the import reads it. Prints
-/// the version and counts only, and checks nothing appears beside it.
 #[test]
 #[ignore = "reads the real Conductor database; run by hand"]
 fn read_this_macs_conductor_database() {

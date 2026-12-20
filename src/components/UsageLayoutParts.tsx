@@ -8,10 +8,6 @@ import { formatPercent, formatTokens, formatUsd, type UsageMetric, type UsageRep
 import { axisFraction, evenTicks, TOKEN_KINDS, type TokenKind } from "../usageGeometry";
 import { Tip } from "@/components/ui/tooltip";
 
-// Pieces every Usage layout shares, so the honesty rules are written once:
-// what an estimated cost rests on, the `~` on a partly unpriced cost,
-// reasoning stated inside output, and keyboard scrubbing for charts.
-
 export interface UsageLayoutProps {
   report: UsageReport;
   summary: UsageSummaryResult;
@@ -21,11 +17,9 @@ export interface UsageLayoutProps {
   metric: UsageMetric;
 }
 
-/** A section of a layout: it starts on a hairline, it is not a card. */
 export const LAYOUT_SECTION = "border-t border-foreground/8 pt-5";
 export const EYEBROW = "text-meta font-medium text-foreground/65";
 
-/** Achromatic ramp for the four parts of processed tokens: colour stays reserved for harnesses. */
 export const KIND_SHADE: Record<TokenKind, { bg: string; opacity: number }> = {
   cacheReadTokens: { bg: "bg-foreground/80", opacity: 0.8 },
   cacheWriteTokens: { bg: "bg-foreground/50", opacity: 0.5 },
@@ -45,7 +39,6 @@ export function periodNoun(window: UsageWindow): string {
   return window.resolution === "hour" ? "Hourly" : "Daily";
 }
 
-/** First load only: the figure and chart shapes until the first summary lands. Later loads keep the last figures on screen. */
 export function UsageLoadingState() {
   return <SkeletonRegion label="Loading usage" className="space-y-7 pt-8">
     <div className="space-y-3">
@@ -56,14 +49,12 @@ export function UsageLoadingState() {
   </SkeletonRegion>;
 }
 
-/** `~` after a cost whose window holds unpriced records: the figure is a floor, not a total. */
 export function EstimateMark({ report, large }: { report: UsageReport; large?: boolean }) {
   if (report.costSource !== "unpriced") return null;
   // oxlint-disable-next-line shadcn/no-arbitrary-values -- the mark is a superscript sized to whichever hero figure it follows
   return <Tip label="Partly unpriced: some records have no known rate"><span className={cn("font-normal text-muted-foreground", large && "ml-1 align-top text-[0.42em] tracking-normal")}>~</span></Tip>;
 }
 
-/** What the cost rests on: rates, not a bill, and how much of it has a known rate. */
 export function costNote(report: UsageReport): string {
   const bill = "Estimated from recorded tokens at API rates. Your subscription bill may differ.";
   switch (report.costSource) {
@@ -73,7 +64,6 @@ export function costNote(report: UsageReport): string {
   }
 }
 
-/** One period's harnesses and total, floating beside the mark that is scrubbed. `at` is its 0 to 1 place on the axis. */
 export function PeriodReadout({ label, rows, total, format, at, className }: {
   label: string;
   rows: readonly { harness: string; value: number }[];
@@ -99,7 +89,6 @@ export function HarnessName({ harness, size = 13, className }: { harness: string
   </span>;
 }
 
-/** A straight-segment trend scaled to its own peak. Decorative: the row it sits in carries the numbers. */
 export function Sparkline({ values, harness, area, className }: { values: readonly number[]; harness?: string; area?: boolean; className?: string }) {
   const peak = Math.max(0, ...values);
   const width = 100;
@@ -113,7 +102,6 @@ export function Sparkline({ values, harness, area, className }: { values: readon
   </svg>;
 }
 
-/** Where the processed tokens went, plus cache savings and reasoning stated as part of output. */
 export function TokenComposition({ report, className }: { report: UsageReport; className?: string }) {
   const total = report.totals.processedTokens;
   return <section aria-label="Token composition" className={className}>
@@ -135,7 +123,6 @@ export function TokenComposition({ report, className }: { report: UsageReport; c
   </section>;
 }
 
-/** Hover or arrow-key position along a dense period axis. */
 export function useScrub(count: number) {
   const [index, setIndex] = useState<number | null>(null);
   const clamp = useCallback((value: number) => Math.min(count - 1, Math.max(0, value)), [count]);
@@ -162,7 +149,6 @@ export function useScrub(count: number) {
   return { index: active, setIndex, fromPointer, onKeyDown, clear: () => setIndex(null) };
 }
 
-/** Evenly spaced period labels. `slots` centres them under bars; otherwise they sit on the points of a line. */
 export function AxisLabels({ count, label, slots, className }: { count: number; label: (index: number) => string; slots?: boolean; className?: string }) {
   return <div className={cn("relative h-4 text-meta tabular-nums text-muted-foreground/70", className)} aria-hidden="true">
     {evenTicks(count).map(tick => {

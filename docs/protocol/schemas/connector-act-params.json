@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "ConnectorActionRequest": {
-      "description": "The write the user is asking for.",
       "oneOf": [
         {
           "properties": {
@@ -51,7 +50,6 @@
     },
     "approved": {
       "default": null,
-      "description": "The user's decision on the exact effect this call already described.\n\nAbsent means \"I have not decided\": the host refuses and returns the effect for a confirmation dialog. Approval is per call and never sticky — there is no \"always allow\" here, because the thing being approved is a specific string going to a specific place.",
       "type": [
         "boolean",
         "null"

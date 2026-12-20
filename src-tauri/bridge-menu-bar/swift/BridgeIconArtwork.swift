@@ -1,4 +1,3 @@
-// Derived from assets/bridge-icon.svg. Refresh with bun run generate:icons.
 enum BridgeIconArtwork {
     static let svg = #"""
     <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="4.5 4 24 24">

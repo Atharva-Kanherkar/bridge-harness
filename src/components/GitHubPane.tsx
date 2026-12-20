@@ -106,29 +106,13 @@ import { SegmentedItem } from "@/components/ui/segmented";
 import { useNow } from "../useNow";
 import { useResetOnChange } from "../useResetOnChange";
 
-// The GitHub surface: a dock pane, not a popover. Lives beside the
-// conversation with real height, survives pane switches, and — unlike the old
-// sidebar overlay — is never trapped by a transformed ancestor. Remote GitHub
-// content is deliberately rendered through React text nodes only; every
-// mutation runs behind a native confirmation naming the exact operation.
-
 export type GitHubPaneProps = {
   workspaceId: string;
   workspaceBranch: string | null;
-  /** The active orchestrator session, so a subagent review attaches to it
-   * rather than minting an orphan session. */
   sessionId?: string;
-  /** An outside ask (CI toast, a clicked GitHub link) to show one view. Nonce
-   * distinguishes "open it again" from a re-render. */
   intent?: { view: GithubLinkView; nonce: number };
   onJumpToFile: (path: string, line: number | undefined, headBranch: string) => void;
-  /** `dock` (default) is the 440px chat pane. `page` is Pulls's full-width
-   *  screen: labelled tabs, a pull request table, and at 1100px and up an open
-   *  pull request or issue beside its list instead of replacing it. A page
-   *  narrower than `PAGE_MIN_WIDTH` renders as `dock`. */
   layout?: "dock" | "page";
-  /** The screen's toolbar. It is handed this pane's refresh, so one row holds
-   *  the repository switcher, the refresh and the screen's own menu. */
   toolbar?: (refresh: { run: () => void; busy: boolean }) => React.ReactNode;
 };
 
@@ -143,10 +127,6 @@ const ROLLUP: Record<RollupState, { icon: typeof CircleCheck; className: string;
   none: { icon: CircleDashed, className: "text-muted-foreground", label: "No checks" },
 };
 
-// Colour on this surface is a verdict, never decoration: green means good to
-// go, amber means waiting or at risk, red means blocked. Everything else, an
-// open PR, a pending review, a merged branch, stays on the chrome's neutral ink,
-// so a glance at a list finds the rows that need a hand.
 const REVIEW: Record<ReviewDecision, { label: string; variant: "success" | "warning" | "outline" } | null> = {
   approved: { label: "Approved", variant: "success" },
   changesRequested: { label: "Changes requested", variant: "warning" },
@@ -154,7 +134,6 @@ const REVIEW: Record<ReviewDecision, { label: string; variant: "success" | "warn
   none: null,
 };
 
-/** A pull request's lifecycle glyph. Neutral ink: the state is the shape. */
 function pullRequestStateIcon(pr: { isDraft: boolean; state: string }) {
   return pr.isDraft ? GitPullRequestDraft : pr.state === "merged" ? GitMerge : GitPullRequest;
 }
@@ -167,8 +146,6 @@ function PullRequestStateGlyph({ pr, size, className }: { pr: { isDraft: boolean
 
 const SECTION_LABEL = "text-caption font-medium text-muted-foreground";
 
-/** A section heading with an optional count, the one heading shape the pane
- *  uses so Description, Conversation and Commits read as one family. */
 function SectionLabel({ children, count, className }: { children: React.ReactNode; count?: number; className?: string }) {
   return <h3 className={cn("mb-2.5 flex items-center gap-2", SECTION_LABEL, className)}>
     {children}
@@ -176,14 +153,10 @@ function SectionLabel({ children, count, className }: { children: React.ReactNod
   </h3>;
 }
 
-/** A branch name as a quiet mono chip. */
 function BranchChip({ name, className }: { name: string; className?: string }) {
   return <Tip label={name}><span className={cn("inline-block max-w-full truncate rounded-sm bg-muted px-1.5 py-px font-mono text-caption text-foreground/80", className)}>{name}</span></Tip>;
 }
 
-/** A check's glyph and tone. Nothing rotates: `live` breathes on the app's
- * shared cadence instead, so twenty queued checks read as one calm state
- * rather than twenty spinners at twenty phases. */
 function checkTone(conclusion: string | null | undefined, status: string) {
   if (status !== "completed") return { icon: CircleDashed, className: "text-warning", live: true };
   switch (conclusion) {
@@ -194,10 +167,6 @@ function checkTone(conclusion: string | null | undefined, status: string) {
   }
 }
 
-/** Copy one string to the clipboard and say so for a beat. Every identifier on
- * this surface — a PR URL, a branch name, a commit SHA — is something a reader
- * wants in a terminal or a message a second later, and the pane used to offer
- * no way to get it out. */
 function CopyButton({ value, label, variant = "quiet", className, children }: {
   value: string;
   label: string;
@@ -233,11 +202,6 @@ function CopyButton({ value, label, variant = "quiet", className, children }: {
   </Button>;
 }
 
-
-/** Open something on github.com. Always an anchor, never a button dressed as
- * one, so the webview's own "copy link" still works. */
-/** Pin this PR to the current chat as a live status card. The server verifies
- * the PR belongs to the chat's repository before anything persists. */
 function ShowInChat({ sessionId, url, number }: { sessionId: string; url: string; number: number }) {
   const [state, setState] = useState<"idle" | "busy" | "done" | "error">("idle");
   const [message, setMessage] = useState<string>();
@@ -266,10 +230,6 @@ function ShowInChat({ sessionId, url, number }: { sessionId: string; url: string
 }
 
 function OpenOnGithub({ url, what, className }: { url: string; what: string; className?: string }) {
-  // Leaving is the whole point of this affordance, so the link router never
-  // claims it. A check's log URL in particular is often shaped
-  // `/pull/<n>/checks`, which the pane would otherwise swallow into a checks
-  // list holding no logs.
   return <Button
     render={<a href={url} target="_blank" rel="noreferrer" data-system-browser />}
     variant="quiet"
@@ -280,7 +240,6 @@ function OpenOnGithub({ url, what, className }: { url: string; what: string; cla
   ><SquareArrowOutUpRight size={13} strokeWidth={1.7} aria-hidden="true" /></Button>;
 }
 
-/** Centered empty/availability state — the pane never renders blank. */
 function PaneNotice({ icon: Icon, title, children }: { icon: typeof GitPullRequest; title: string; children?: React.ReactNode }) {
   if (useLook() === "app") return <PaneState icon={Icon} title={title}>{children}</PaneState>;
   return <div className="animate-page-mount flex h-full flex-col items-center justify-center gap-2 px-8 text-center">
@@ -290,19 +249,14 @@ function PaneNotice({ icon: Icon, title, children }: { icon: typeof GitPullReque
   </div>;
 }
 
-/** A comment's relative age; omitted entirely when the timestamp is junk —
- * a raw ISO string (or "unknown") is noise, not information. */
 function CommentTime({ iso }: { iso: string }) {
   const now = useNow(60_000);
   if (Number.isNaN(Date.parse(iso))) return null;
   return <Tip label={new Date(iso).toLocaleString()}><time dateTime={iso} className="text-caption text-muted-foreground">{relativeTime(iso, new Date(now))}</time></Tip>;
 }
 
-/** The page's side padding, shared by its heading, tabs, table and notices. */
 const PAGE_X = "px-4 @min-[540px]/main:px-6 @min-[760px]/main:px-8";
 
-/** Placeholder rows shaped like the shared list. One quiet loading state:
- *  the rows are the signal, with no spinner or status copy stacked on top. */
 function ListSkeleton({ label }: { label: string }) {
   if (useLook() === "app") return <div className={cn("min-h-0 flex-1 overflow-y-auto", PAGE_X)}><SkeletonRows label={label} rows={6} lead="icon" trailing /></div>;
   return <SkeletonRegion label={label} className="min-h-0 flex-1 overflow-y-auto">
@@ -310,8 +264,6 @@ function ListSkeleton({ label }: { label: string }) {
   </SkeletonRegion>;
 }
 
-/** Placeholder shaped like a PR/issue detail: meta line, title, branch line,
- * then a few body bars. */
 function DetailSkeleton({ label }: { label: string }) {
   return <SkeletonRegion label={label} className="min-h-0 flex-1 overflow-y-auto">
     <div className="flex flex-col gap-2 border-b border-border px-4 pb-3 pt-3.5">
@@ -323,9 +275,6 @@ function DetailSkeleton({ label }: { label: string }) {
   </SkeletonRegion>;
 }
 
-/** The check rollup as a bar rather than a number pair. Segments are widths,
- * so a re-read animates from the old proportions to the new ones and a reader
- * sees CI move without reading digits. */
 export function RollupMeter({ checks, className }: { checks: PullRequestListItem["checks"]; className?: string }) {
   if (!checks.total) return null;
   const running = checks.queued + checks.inProgress;
@@ -344,9 +293,6 @@ export function RollupMeter({ checks, className }: { checks: PullRequestListItem
   </span>;
 }
 
-/** A repository label, in the colour the repository picked. The dot carries the
- * colour and the text stays on the chrome's own tokens: an achromatic pane
- * should not sprout six saturated pills the moment a PR is triaged. */
 function LabelBadge({ label }: { label: GithubLabel }) {
   const color = /^[\da-f]{3,8}$/i.test(label.color) ? `#${label.color}` : undefined;
   return <Tip label={label.description || label.name}><span
@@ -376,8 +322,6 @@ function LabelControls({ available, current, disabled, onChange }: {
   </div>;
 }
 
-/** The list search field. One control for both lists; the placeholder says
- * which one it is filtering. */
 function ListSearch({ value, onChange, placeholder }: { value: string; onChange: (next: string) => void; placeholder: string }) {
   return <label className="u-glass-soft flex min-w-44 flex-1 basis-44 items-center rounded-md border border-border pl-2 pr-0.5 text-meta text-foreground">
     <Search size={11.5} className="shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -397,17 +341,8 @@ function ListSearch({ value, onChange, placeholder }: { value: string; onChange:
   </label>;
 }
 
-/** Narrowest pane that still fits the page layout: the labelled tabs beside
- *  the repository slug, and a four-column pull request table whose fixed
- *  columns alone take 27rem. Below it the title column is a word wide and the
- *  slug runs over the tabs, so the page falls back to the dock's stacked
- *  layout, which is built for exactly this much room. */
 const PAGE_MIN_WIDTH = 760;
 
-/** Whether an element is narrower than `threshold`, tracked from its own box
- *  rather than the viewport: the sidebar, the dock and the zoom level all take
- *  room from a pane without changing the window. Unmeasurable (no layout, no
- *  observer) reads as not narrow. */
 function useNarrowerThan(threshold: number): [boolean, (element: HTMLElement | null) => void] {
   const [narrow, setNarrow] = useState(false);
   const observer = useRef<ResizeObserver | null>(null);
@@ -415,7 +350,6 @@ function useNarrowerThan(threshold: number): [boolean, (element: HTMLElement | n
     observer.current?.disconnect();
     observer.current = null;
     if (!element) return;
-    // Measured before first paint, so a narrow pane never flashes the table.
     const initial = element.getBoundingClientRect().width;
     if (initial > 0) setNarrow(initial < threshold);
     if (typeof ResizeObserver === "undefined") return;
@@ -442,8 +376,6 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
   const [refreshing, setRefreshing] = useState(false);
   const [query, setQuery] = useState("");
   const [facet, setFacet] = useState<PullRequestFacet>("all");
-  // The dock's push direction: opening a detail pushes forward, back and the
-  // surface switch step the other way or cross-fade (issue #1028).
   const reducedMotion = useReducedMotion();
   const [pushDirection, setPushDirection] = useState<"forward" | "back" | "none">("none");
 
@@ -471,15 +403,10 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
       if (!current()) return;
       setStatus(next);
       setSurfaceError(undefined);
-      // Keep successful reads only while the repository identity is stable.
-      // A reconnect or sign-out must clear the previous repository's content.
       const snapshot = rememberSurface(workspaceId, { status: next });
       setPrs(snapshot.prs);
       setIssues(snapshot.issues);
       setRepositoryOverview(snapshot.repositoryOverview);
-      // With no repository resolved, every read below fails with the same
-      // resolution error. Asking anyway only turns a setup step into three
-      // error notices, so the pane offers Connect instead.
       if (next.availability.status === "available" && next.repository) {
         const settle = async <T,>(tab: SurfaceTab, read: Promise<T>, apply: (value: T) => void) => {
           try {
@@ -574,10 +501,6 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
     } finally { refreshingChecks.current = false; }
   }, [workspaceId]);
 
-  // The timer path reads one PR's checks and nothing else. Refetching the
-  // whole list every 8 seconds hammered `gh pr list` on large repositories
-  // and kept daemon connections busy; list refreshes belong to the
-  // checks-changed/ci-finished events, where the server saw a real change.
   const pollChecks = useCallback(async (number: number) => {
     if (refreshingChecks.current) return;
     refreshingChecks.current = true;
@@ -586,15 +509,10 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
       if (!alive.current) return;
       setDetail(current => current && current.result.pullRequest.summary.number === number ? { ...current, checks } : current);
     } catch {
-      // Keep the last good checks; the next tick or event retries.
     } finally { refreshingChecks.current = false; }
   }, [workspaceId]);
 
   useEffect(() => {
-    // Reset, and rehydrate: a workspace the surface has seen before paints
-    // its remembered reads immediately and lets loadSurface revalidate them
-    // in the background. An unseen workspace remembers nothing, so this is
-    // the old clear-to-undefined behavior for it.
     const remembered = surfaceSnapshot(workspaceId);
     setStatus(remembered?.status); setPrs(remembered?.prs); setIssues(remembered?.issues); setRepositoryOverview(remembered?.repositoryOverview); setSurfaceError(undefined); setTabErrors({});
     setSelected(undefined); setDetail(undefined); setDetailError(undefined);
@@ -608,9 +526,6 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
     return () => window.clearInterval(timer);
   }, [selected, detail, pollChecks]);
 
-  // Live refresh: a check transition or a terminal rollup re-reads whatever is
-  // on screen. Handlers read the latest selection through a ref so one stable
-  // subscription outlives every selection change.
   const selectedRef = useRef<number>();
   selectedRef.current = selected;
   useEffect(() => {
@@ -626,9 +541,6 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
     return () => { active = false; offs.forEach(off => off()); };
   }, [workspaceId, refreshChecks]);
 
-  // Deep links (CI toast, a GitHub link clicked anywhere in the app) land
-  // here. A list or overview intent clears whatever detail was open, so the
-  // pane shows the view that was asked for rather than the one it was left on.
   const seenIntent = useRef(0);
   const [pullRequestFocus, setPullRequestFocus] = useState<{ tab: PullRequestTab; nonce: number }>();
   useEffect(() => {
@@ -665,8 +577,6 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
   const inDetail = (surfaceTab === "pulls" && selected !== undefined) || (surfaceTab === "issues" && selectedIssue !== undefined);
   const showsFilters = !inDetail && surfaceTab !== "repository" && status?.availability.status === "available" && !!status.repository;
 
-  // Wide rows only when the list has the page to itself; beside an open item it
-  // is a narrow rail and keeps the stacked dock shape.
   const wide = page && !inDetail;
   const pullList = visiblePrs && (wide
     ? <div className={cn("min-h-0 flex-1 overflow-y-auto pt-4 pb-12", PAGE_X)}>
@@ -681,7 +591,6 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
       </div>
     </div>);
   const issueList = visibleIssues && <IssueList issues={visibleIssues} wide={wide} active={selectedIssue} onOpen={number => void openIssue(number)} />;
-  // Beside an open item on a wide page: the list it was opened from.
   const sideList = page && inDetail ? (surfaceTab === "pulls" ? pullList : issueList) : undefined;
 
   let body: React.ReactNode;
@@ -701,8 +610,6 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
         </span>}
     </PaneNotice>;
   } else if (!status.repository) {
-    // Not an error: the folder either has no git repository yet or no GitHub
-    // remote. Both are one action away from working, so offer the action.
     body = <PaneNotice icon={FolderGit2} title="No GitHub repository connected">
       This folder has no GitHub remote, so there are no pull requests or issues to show. Connect it to a repository and this pane fills in.
       <span className="mt-3 block">
@@ -711,7 +618,6 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
     </PaneNotice>;
   } else if (surfaceTab === "pulls" && selected !== undefined) {
     body = <PullRequestDetail
-      // A new PR is a new detail: no merge state or in-flight result carries over.
       key={selected}
       workspaceId={workspaceId}
       workspaceBranch={workspaceBranch}
@@ -767,7 +673,6 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
     body = <RepositoryOverview overview={repositoryOverview} />;
   }
 
-  // What the pane's single column shows right now — the push key.
   const viewKey = surfaceTab === "pulls"
     ? (selected !== undefined ? `pull-${selected}` : "pulls")
     : surfaceTab === "issues"
@@ -781,7 +686,6 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
   ] as const;
   const pickSurface = (id: SurfaceTab) => { setPushDirection("back"); setSurfaceTab(id); setSelected(undefined); setSelectedIssue(undefined); setQuery(""); };
   const refresh = () => { void loadSurface(true); if (selected !== undefined) void openDetail(selected, true); if (selectedIssue !== undefined) void openIssue(selectedIssue, true); };
-  // Stays pressable while a read is in flight: a second press restarts it.
   const refreshButton = <Button variant="quiet" size="icon-xs" onClick={refresh} aria-busy={refreshing || undefined} aria-label="Refresh GitHub" tooltip="Refresh">
     <RefreshCw size={13} strokeWidth={1.7} aria-hidden="true" />
   </Button>;
@@ -794,7 +698,6 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
     {toolbar?.({ run: refresh, busy: refreshing })}
     {toolbar && <NoticeSlot />}
     {page ? <header className={cn("shrink-0", PAGE_X, inDetail ? "pt-1" : "pt-7")}>
-      {/* An open item has its own title; the repository's would push it down. */}
       {!inDetail && <ScreenHeading title={status?.repository?.name ?? "Pull requests and issues"} className="mb-3"
         description={status?.repository && <span className="inline-flex items-center gap-1">{status.repository.owner}
           <CopyButton value={repoLabel!} label={`Copy ${repoLabel}`} />
@@ -861,8 +764,6 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
 
 const PR_COLUMNS = "grid-cols-[minmax(0,1fr)_minmax(0,11rem)_minmax(0,10rem)_minmax(0,9rem)_auto]";
 
-/** The checks column: a glyph and a count in the rollup's verdict colour, so a
- *  red row is findable from across the room. */
 function ChecksCell({ pr }: { pr: PullRequestListItem }) {
   if (!pr.checks.total) return <span className="text-foreground/60">No checks</span>;
   const rollup = ROLLUP[rollupState(pr)];
@@ -873,8 +774,6 @@ function ChecksCell({ pr }: { pr: PullRequestListItem }) {
   </span></Tip>;
 }
 
-/** The same verdict where one pull request is the subject: its name, the count
- *  and the proportions bar. */
 function ChecksSummary({ pr }: { pr: PullRequestListItem }) {
   if (!pr.checks.total) return <span className="text-caption text-muted-foreground">No checks</span>;
   const rollup = ROLLUP[rollupState(pr)];
@@ -889,7 +788,6 @@ function ChecksSummary({ pr }: { pr: PullRequestListItem }) {
   </span></Tip>;
 }
 
-/** A pull request on the full page: one line of the table. */
 function PullRequestTableRow({ pr, onOpen }: { pr: PullRequestListItem; onOpen: () => void }) {
   const review = REVIEW[pr.reviewDecision];
   return <DataGridRow className="min-h-17">
@@ -907,8 +805,6 @@ function PullRequestTableRow({ pr, onOpen }: { pr: PullRequestListItem; onOpen: 
   </DataGridRow>;
 }
 
-/** A pull request in a narrow list: chat's dock, or the list beside an open
- *  item on the page. */
 function PullRequestRow({ pr, index, active, onOpen }: { pr: PullRequestListItem; index: number; active: boolean; onOpen: () => void }) {
   const rollup = ROLLUP[rollupState(pr)];
   const RollupIcon = rollup.icon;
@@ -926,8 +822,6 @@ function PullRequestRow({ pr, index, active, onOpen }: { pr: PullRequestListItem
       <PullRequestStateGlyph pr={pr} size={15} className={cn("mt-0.5 shrink-0", stateTone)} />
       <span className="min-w-0 flex-1">
         <span className="flex flex-wrap items-start gap-x-1.5 gap-y-1">
-          {/* A real basis: with `flex-1` the badges never wrap, and a 320px
-              dock squeezed the title into a column three words wide. */}
           <span className="min-w-0 grow basis-48 text-ui font-medium leading-5 text-foreground">{pr.title}</span>
           {pr.mergeability === "conflicting" && <Badge variant="warning" size="sm">Conflicts</Badge>}
           {pr.isDraft && <Badge variant="outline" size="sm">Draft</Badge>}
@@ -947,19 +841,13 @@ function PullRequestRow({ pr, index, active, onOpen }: { pr: PullRequestListItem
         {pr.checks.total > 0 && <RollupMeter checks={pr.checks} className="mt-2 w-full max-w-40" />}
       </span>
     </span></RowButton>
-    {/* Absolute, so the affordances cost the title no width until a pointer
-        (or the keyboard) is actually on the row. */}
     {actions}
   </div>;
 }
 
-/** Every rendered patch line is a DOM node; unbounded patches froze the
- * webview on large PRs. Files above the eager threshold start collapsed and
- * single patches render at most this many lines. */
 export const EAGER_PATCH_FILE_LIMIT = 6;
 export const PATCH_LINE_LIMIT = 600;
 
-/** Where a new review comment goes, and the write that posts it. */
 type LineComment = (line: number, side: "left" | "right", body: string) => Promise<string | undefined>;
 
 const PATCH_ROW: Record<string, string> = {
@@ -971,7 +859,6 @@ const PATCH_ROW: Record<string, string> = {
 function PatchView({ patch, fullDiffUrl, onComment }: { patch: string; fullDiffUrl: string; onComment?: LineComment }) {
   const lines = useMemo(() => parsePatch(patch), [patch]);
   const shown = lines.length > PATCH_LINE_LIMIT ? lines.slice(0, PATCH_LINE_LIMIT) : lines;
-  // One open composer per file: starting a second comment moves it.
   const [composing, setComposing] = useState<number>();
   return <>
     <div role="group" className="max-h-[28rem] overflow-auto bg-background/50 py-2 font-mono text-caption leading-5" aria-label="File patch">{shown.map((line, index) => {
@@ -1032,10 +919,6 @@ function CommentList({ comments, repositoryUrl }: {
   repositoryUrl?: string;
 }) {
   const reduced = useReducedMotion();
-  // The first paint staggers in; a comment that arrives later (the one just
-  // posted) rises on its own without replaying the whole list.
-  // Read in render to pick each comment's entrance delay; flipping it must not
-  // re-render, or the first paint's stagger would restart mid-flight.
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; }, []);
   return <div className="space-y-2">
@@ -1064,8 +947,6 @@ function CommentList({ comments, repositoryUrl }: {
   </div>;
 }
 
-/** Checks, grouped by the workflow that produced them. Each group states its
- * own tally so a red workflow is findable without reading every row. */
 function ChecksList({ checks, rollup }: { checks: GithubChecksResult["checks"]; rollup?: PullRequestListItem["checks"] }) {
   const groups = useMemo(() => groupChecksByWorkflow(checks), [checks]);
   const settled = useCheckSettle(checks);
@@ -1099,9 +980,6 @@ function ChecksList({ checks, rollup }: { checks: GithubChecksResult["checks"]; 
   </section>;
 }
 
-/** The commit list. The pane could show a PR's files and its checks but never
- * its commits, which is the one view that answers "what actually landed on
- * this branch". Commits ride the `pr view` read the detail already pays for. */
 function CommitList({ commits, prUrl }: { commits: GithubPullRequestResult["pullRequest"]["commits"]; prUrl: string }) {
   return <section aria-label="Commits">
     <SectionLabel count={commits.length}>Commits</SectionLabel>
@@ -1169,7 +1047,6 @@ function IssueList({ issues, wide, active, onOpen }: { issues: GithubIssuesResul
   </div>;
 }
 
-/** "PUBLIC" as "Public". */
 const sentenceCase = (word: string) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
 
 function RepositoryOverview({ overview }: { overview: GithubRepositoryResult }) {
@@ -1215,35 +1092,21 @@ function RepositoryOverview({ overview }: { overview: GithubRepositoryResult }) 
   </div>;
 }
 
-// ── Detail ───────────────────────────────────────────────────────────────────
-
 type PendingAction = {
   icon: LucideIcon;
   tone: "neutral" | "success" | "destructive";
-  /** What the sheet is called: "Approve pull request #341". */
   title: string;
-  /** The consequence in one sentence. */
   consequence: string;
-  /** The exact `gh` command behind the sheet's disclosure; actions that are
-   *  not one gh invocation (checkout) omit it. */
   command?: string;
   requiresBody: boolean;
   body?: string;
   build: (body: string) => GithubAction;
-  /** The verb the confirm button wears. */
   confirmLabel: string;
   destructive?: boolean;
 };
 
-/** Cursor Bugbot is not a local job: it posts `cursor review` on the PR. The
- * local harnesses come from `reviewHarnesses`: every connected one that can
- * review now, ACP agents too. Model, effort and instructions come from the
- * Reviews app's Settings, so the user only picks the agent here, or two of
- * them with Second opinion. */
 const BUGBOT = { id: "bugbot", label: "Cursor Bugbot", note: "reviews on GitHub" };
 
-/** The pair Second opinion starts with: the stored default reviewers that can
- *  review now, topped up in list order to two different harnesses. */
 function secondOpinionPair(choices: readonly ReviewHarness[], defaults: readonly string[] = []): string[] {
   const pair: string[] = [];
   for (const id of [...defaults, ...choices.map(choice => choice.id)]) {
@@ -1257,9 +1120,6 @@ const PILL_BASE = "inline-flex shrink-0 items-center gap-1 rounded-full border p
 const PILL_MERGED = "border-merged/45 bg-merged/15 text-merged";
 const PILL_NEUTRAL = "border-border bg-card text-foreground";
 
-/** The state pill. Between labels it tweens its width and cross-fades the
- *  glyph — Open slides up and out, Merged slides up and in (320ms); the
- *  merged verdict wears the one deliberate purple on this chrome. */
 function StatePill({ icon: Icon, label, merged = false }: { icon: typeof GitPullRequest; label: string; merged?: boolean }) {
   const reduced = useReducedMotion();
   if (reduced) {
@@ -1286,8 +1146,6 @@ function StatePill({ icon: Icon, label, merged = false }: { icon: typeof GitPull
 
 const TAB_ORDER: ReadonlyArray<PullRequestTab> = ["conversation", "changes", "commits", "checks"];
 
-/** The tab panel slides in from the direction of travel (issue #1028); the
- *  underline beneath the strip glides via its layoutId. */
 const TAB_PANEL_VARIANTS: Variants = {
   enter: (direction: number) => ({ x: direction >= 0 ? 18 : -18, opacity: 0 }),
   center: { x: 0, opacity: 1, transition: { duration: 0.32, ease: [0.22, 1, 0.36, 1] } },
@@ -1300,9 +1158,6 @@ const TAB_PANEL_REDUCED_VARIANTS: Variants = {
   exit: () => ({ opacity: 0, transition: { duration: 0.12 } }),
 };
 
-/** List → detail push (issue #1028): the list exits left while the detail
- *  slides in from the right (320ms); back reverses; a plain surface switch
- *  cross-fades. Reduced motion fades only. */
 const PUSH_VARIANTS: Variants = {
   enter: (direction: string) => direction === "forward"
     ? { x: 24, opacity: 0 }
@@ -1321,8 +1176,6 @@ const PUSH_REDUCED_VARIANTS: Variants = {
   exit: () => ({ opacity: 0, transition: { duration: 0.12 } }),
 };
 
-/** A label that rolls up to its new value when the verdict changes
- *  (Running → Passing), the mockup's vertical roll. */
 function RollLabel({ value }: { value: string }) {
   const previous = useRef(value);
   const [roll, setRoll] = useState<{ from: string; to: string } | null>(null);
@@ -1343,8 +1196,6 @@ function RollLabel({ value }: { value: string }) {
   </span>;
 }
 
-/** A check that settles between two reads: one row flash, one glyph spring,
- *  then both sit still (issue #1028's check-settle). */
 function useCheckSettle(checks: GithubChecksResult["checks"]): ReadonlySet<string> {
   const [settled, setSettled] = useState<ReadonlySet<string>>(() => new Set());
   const previousStatuses = useRef(new Map<string, string>());
@@ -1357,8 +1208,6 @@ function useCheckSettle(checks: GithubChecksResult["checks"]): ReadonlySet<strin
       previousStatuses.current.set(key, check.status);
     }
     if (!next.size) return;
-    // Which checks just settled is a diff against the last read's statuses,
-    // which this effect keeps; the flash then clears on its own timer.
     // oxlint-disable-next-line react/set-state-in-effect -- the settled set is a diff the effect computes against its ref
     setSettled(next);
     const timer = window.setTimeout(() => setSettled(new Set()), 750);
@@ -1367,8 +1216,6 @@ function useCheckSettle(checks: GithubChecksResult["checks"]): ReadonlySet<strin
   return settled;
 }
 
-/** The detail tab strip, with an underline that slides between tabs rather
- * than cutting. */
 function DetailTabs<T extends string>({ id, tabs, active, onSelect, label }: {
   id: string;
   tabs: ReadonlyArray<{ value: T; label: string }>;
@@ -1415,9 +1262,6 @@ type PullRequestDetailProps = {
   number: number;
   detail?: Detail;
   error?: string;
-  /** Which tab a deep link asked for, if it asked. Nonce-gated like the pane's
-   * own intent, so arriving from `/pull/12/files` selects Changes without
-   * fighting the reader who then clicks Conversation. */
   focus?: { tab: PullRequestTab; nonce: number };
   availableLabels: GithubLabel[];
   onBack: () => void;
@@ -1430,23 +1274,15 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [reviewNotice, setReviewNotice] = useState<{ tone: "success" | "error" | "info"; text: string }>();
-  // The job a start returned, so the Reviews section shows it at once (an
-  // idempotent start sends no `reviews/job_updated`).
   const [startedJob, setStartedJob] = useState<ReviewJob>();
   const reviews = usePullRequestReviews(workspaceId, number, startedJob);
-  // Bumped to bring the Reviews section into view from the status line.
   const [revealReviews, setRevealReviews] = useState(0);
-  // Second opinion: two harnesses review the PR as one job, and the draft
-  // merges what they found. The pair starts from the stored defaults.
   const [defaultReviewers, setDefaultReviewers] = useState<string[]>([]);
   const [pairOpen, setPairOpen] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
-  // Picks belong to one opening of the picker on one PR.
   useResetOnChange([reviewOpen], () => { if (!reviewOpen) { setPairOpen(false); setPicked([]); } });
   useResetOnChange([number], () => { setPairOpen(false); setPicked([]); });
-  // What each harness reviews with, set in the Reviews app's Settings.
   const [reviewerModels, setReviewerModels] = useState<Record<string, { model?: string | null; effort?: string | null }>>({});
-  // The harnesses on this Mac, read when the menu opens: which can review now.
   const [reviewAdapters, setReviewAdapters] = useState<AdapterDescriptor[]>();
   useEffect(() => {
     if (!reviewOpen) return;
@@ -1469,9 +1305,6 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
     return [entry?.model ?? "default model", entry?.effort ?? "default effort"].join(" · ");
   };
   const [pendingBody, setPendingBody] = useState("");
-  // The merge flow's one state machine: idle | confirming | merging | merged
-  // | failed, in a reducer rather than five booleans (issue #1028). A detail
-  // that already reports merged renders the receipt without replaying it.
   const [merge, dispatchMerge] = useReducer(mergeReducer, undefined, initialMergeState);
   const [mergeConfig, setMergeConfig] = useState<GithubMergeConfigResult>();
   const [checkoutOpen, setCheckoutOpen] = useState(false);
@@ -1479,7 +1312,6 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string>();
   const [tab, setTab] = useState<PullRequestTab>("conversation");
-  // The panel slides in from the direction of travel (issue #1028).
   const reducedMotion = useReducedMotion();
   const [tabDirection, setTabDirection] = useState(1);
   const selectTab = useCallback((next: PullRequestTab) => {
@@ -1498,9 +1330,6 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
   const repoLabel = repository ? `${repository.owner}/${repository.name}` : "this repository";
   const closeOverlays = () => { setPending(undefined); setPendingBody(""); setCheckoutOpen(false); setLabelsOpen(false); setReviewOpen(false); };
 
-  // Queue a review job: Bridge prepares the PR, the reviewer drafts findings,
-  // and the Reviews section below follows it live. Cursor Bugbot instead
-  // posts `cursor review` and reviews on GitHub.
   const startReview = async (harnesses: string[]) => {
     setReviewBusy(true); setReviewNotice(undefined);
     try {
@@ -1514,8 +1343,6 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
         const existing = activeJobFor(reviews.jobs, harnesses);
         const result = await bridgeApi.startReview({ workspaceId, number, harnesses });
         setStartedJob(result.job);
-        // A start that found a review already under way, or a draft waiting,
-        // gets that job back: say so rather than look like nothing happened.
         if (existing?.id === result.job.id || reviews.jobs.some(job => job.id === result.job.id)) {
           const who = result.job.harnesses.map(harnessLabel).join(" and ");
           setReviewNotice({ tone: "info", text: result.job.status === "drafted" ? `${who} already has a draft waiting for you on this pull request.` : `${who} ${result.job.harnesses.length > 1 ? "are" : "is"} already reviewing this pull request.` });
@@ -1527,8 +1354,6 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
     } finally { setReviewBusy(false); }
   };
 
-  // The only path that reaches `github/act`. A refused `gh` write surfaces its
-  // reason in plain words and leaves the PR untouched — no optimistic edit.
   const submit = async (action: GithubAction) => {
     setBusy(true); setActionError(undefined);
     try {
@@ -1541,9 +1366,6 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
     } finally { setBusy(false); }
   };
 
-  // Comments, replies and resolving a conversation post on their own button
-  // press: the button names the write, and none of them needs a second sheet.
-  // The reason for a refusal goes back to the control that asked.
   const write = useCallback(async (action: GithubAction): Promise<string | undefined> => {
     try {
       const outcome = await bridgeApi.githubAct(workspaceId, action);
@@ -1555,7 +1377,6 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
     }
   }, [workspaceId, onActed]);
 
-  // Avatars GitHub returned with the review threads, for everyone on the PR.
   const threads = detail?.result.reviewThreads;
   const avatars = useMemo(() => {
     const map = new Map<string, string>();
@@ -1567,9 +1388,6 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
     return map;
   }, [threads]);
 
-  // The merge box reads the repository's strategies when it mounts, not on
-  // click, so the split button already shows the repo default. A failed read
-  // leaves the button disabled rather than guessing at the repository rules.
   const detailReady = detail?.result.pullRequest.summary;
   const detailNumber = detailReady?.number;
   useEffect(() => {
@@ -1579,26 +1397,20 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
       .then(config => {
         if (cancelled) return;
         setMergeConfig(config);
-        // The split button already shows the repo default.
         dispatchMerge({ type: "config", strategy: config.defaultStrategy });
       })
       .catch(() => undefined);
     return () => { cancelled = true; };
-    // Reload per pull request, not per render; the config is repository-level.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceId, detailNumber]);
 
-  // Reset the flow when another pull request opens in this detail.
   useEffect(() => {
     if (detailReady) dispatchMerge({ type: "reset", summary: detailReady });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detailNumber]);
 
-  // The merge itself: one confirmed write; the animation only plays on a real
-  // `executed: true`, and a refusal keeps the form with the reason.
   const runMerge = async () => {
     if (merge.phase !== "confirming" && merge.phase !== "failed") return;
-    // The bypass rides only while the confirm step shows it checked.
     const admin = detailReady !== undefined && mayBypassRules(detailReady, mergeConfig, merge) && merge.admin;
     dispatchMerge({ type: "merging", admin });
     setBusy(true); setActionError(undefined);
@@ -1607,8 +1419,6 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
         kind: "merge",
         number,
         strategy: merge.strategy,
-        // The confirm form's fields; empty means `gh`'s own default.
-        // Rebase writes no commit of its own; the hidden field is not sent.
         subject: merge.strategy === "rebase" ? undefined : merge.subject.trim() || undefined,
         body: undefined,
         deleteBranch: merge.deleteBranch || undefined,
@@ -1621,19 +1431,15 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
       dispatchMerge({ type: "succeed" });
       onActed();
     } catch (value) {
-      // Classify the raw `gh` text: the friendly rewrite may drop the words.
       const refusedByRules = !admin && refusedByBranchRules(errorMessage(value));
       dispatchMerge({ type: "fail", message: friendlyError(value, "Couldn't merge this pull request."), refusedByRules });
     } finally { setBusy(false); }
   };
 
-  // The confirm step's own chords: ⌘↵ merges, Esc collapses back to idle.
   const mergeOpenForKeys = merge.phase === "confirming" || merge.phase === "failed";
   useEffect(() => {
     if (!mergeOpenForKeys) return;
     const onKey = (event: KeyboardEvent) => {
-      // Only keys meant for this pane: not one a sheet already took, not a
-      // chord typed elsewhere in the app, not while a write is running.
       if (event.defaultPrevented || pending || checkoutOpen || busy) return;
       const target = event.target;
       const inPane = target === document.body || (target instanceof Element && target.closest("[data-gh-pane-root]") !== null);
@@ -1684,8 +1490,6 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
     { value: "checks" as const, label: `checks ${detail.checks.checks.length}` },
   ];
 
-  // Secondary actions beyond Approve and Review ride the box's overflow menu
-  // (at most three visible secondaries plus the overflow, per the issue).
   const overflow: OverflowItem[] = [];
   if (summary.state === "open") {
     overflow.push({ label: "Request changes", icon: MessageSquare, onSelect: () => setPending({
@@ -1967,7 +1771,6 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
       </div>
     </div>
 
-    {/* The host keeps each sheet mounted for its exit motion. */}
     <ActionSheetHost>
       {pending && <ActionSheet
         key="pending"
@@ -2130,20 +1933,11 @@ function IssueDetail({ workspaceId, repository, repositoryUrl, number, detail, e
   </div>;
 }
 
-/** Files named when a repository's files could not join the folder. */
 const BLOCKED_PATHS_SHOWN = 6;
 
-/** Connect a workspace folder to a GitHub repository.
- *
- * The pane reaches this when `gh` is healthy but the folder resolves to no
- * repository — a setup step, which is why it is a dialog with an action rather
- * than an error notice. Search covers the common case (a repository the user
- * already owns); the URL field covers the rest, and is the same validation the
- * clone flow uses. */
 function ConnectRepositoryDialog({ workspaceId, onCancel, onConnected, onDone }: {
   workspaceId: string;
   onCancel: () => void;
-  /** The folder is connected. The dialog may stay to say what is left to do. */
   onConnected: () => void;
   onDone: () => void;
 }) {
@@ -2153,19 +1947,14 @@ function ConnectRepositoryDialog({ workspaceId, onCancel, onConnected, onDone }:
   const [searching, setSearching] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  /** Connected, but the repository's files are not in the folder. */
   const [unfinished, setUnfinished] = useState<{ remoteUrl: string; name: string; history: GithubConnectHistory }>();
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
-  // A pasted URL is already an answer — searching for it would only stall the
-  // one interaction that needs no network round trip.
   const pastedUrl = /^(https?:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/.test(query.trim())
     ? query.trim()
     : undefined;
 
-  // Each new query resets what the last one showed before it paints; one
-  // worth searching is in flight from that first frame.
   const searchable = !pastedUrl && query.trim().length >= 2;
   useResetOnChange([query, pastedUrl], () => {
     setSearching(searchable);
@@ -2178,8 +1967,6 @@ function ConnectRepositoryDialog({ workspaceId, onCancel, onConnected, onDone }:
     const timer = setTimeout(() => {
       void bridgeApi.searchGithubRepos(needle)
         .then(result => { if (!cancelled && alive.current) { setCandidates(result.repositories); setSearchError(undefined); } })
-        // A failed search is not an empty one. Reporting "no matches" for an
-        // unreachable `gh` sends the user hunting for a repository that exists.
         .catch(value => { if (!cancelled && alive.current) { setCandidates(undefined); setSearchError(`Couldn't search your repositories. ${friendlyError(value, "")}`.trim()); } })
         .finally(() => { if (!cancelled && alive.current) setSearching(false); });
     }, 250);

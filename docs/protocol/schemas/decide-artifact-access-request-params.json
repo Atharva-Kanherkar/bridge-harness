@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "ArtifactAccessDecision": {
-      "description": "The owner's answer to an [`ArtifactAccessRequest`].",
       "enum": [
         "approve",
         "deny"
@@ -12,7 +11,6 @@
       "type": "string"
     },
     "ArtifactGrantRole": {
-      "description": "A role a grant can give. `owner` comes only from owning the page or administering its space, never from a grant.",
       "enum": [
         "viewer",
         "commenter",
@@ -21,7 +19,6 @@
       "type": "string"
     }
   },
-  "description": "Approve or deny a pending access request. Approving grants the person the role they asked for, or `role` when the owner picks another.",
   "properties": {
     "artifactId": {
       "type": "string"

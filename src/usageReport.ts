@@ -1,17 +1,9 @@
 import type { SummaryParams, UsageBucket, UsageCostSource, UsageResolution, UsageSummaryResult } from "./types";
 
-// The usage screen's pure half: the window it asks for, the roll-up it shows,
-// the chart geometry, and the persisted controls. Everything here is
-// deterministic and Intl-driven with an explicit locale so tests do not depend
-// on the machine. The honesty rules from testing/feat-usage-frontend.md live
-// here too: reasoning is a breakdown and never an addend, unpriced buckets
-// count tokens and zero cost, and no number is ever invented.
-
 export type UsageMetric = "cost" | "tokens";
 export type UsageWindowDays = 1 | 7 | 30 | 90;
 export const USAGE_WINDOW_OPTIONS: readonly UsageWindowDays[] = [1, 7, 30, 90];
 
-/** The presentations of the same summary the screen can switch between. */
 export type UsageLayout = "ledger" | "strips" | "flow" | "mosaic" | "calendar";
 export const USAGE_LAYOUT_OPTIONS: readonly UsageLayout[] = ["ledger", "strips", "flow", "mosaic", "calendar"];
 
@@ -34,11 +26,7 @@ export function readUsagePreferences(storage: Pick<Storage, "getItem"> | undefin
     const metric = parsed?.metric === "tokens" ? "tokens" : parsed?.metric === "cost" ? "cost" : null;
     const windowDays = USAGE_WINDOW_OPTIONS.find(option => option === parsed?.windowDays) ?? null;
     if (!metric || !windowDays) return { ...DEFAULT_USAGE_PREFERENCES };
-    // A blob written before layouts existed, or naming one that no longer
-    // does, keeps its metric and window and gets the default layout.
     const layout = USAGE_LAYOUT_OPTIONS.find(option => option === parsed?.layout) ?? DEFAULT_USAGE_PREFERENCES.layout;
-    // Local history is always part of the picture; an older stored `false`
-    // from the retired toggle is ignored rather than honoured.
     return { metric, windowDays, includeImported: true, layout };
   } catch {
     return { ...DEFAULT_USAGE_PREFERENCES };
@@ -48,9 +36,6 @@ export function readUsagePreferences(storage: Pick<Storage, "getItem"> | undefin
 export function writeUsagePreferences(preferences: UsagePreferences, storage: Pick<Storage, "setItem"> | undefined = globalThis.localStorage): void {
   storage?.setItem(USAGE_PREFERENCES_KEY, JSON.stringify(preferences));
 }
-
-// ---------------------------------------------------------------------------
-// Window
 
 export interface UsageWindow {
   sinceDay: string;
@@ -64,7 +49,6 @@ export interface UsageWindow {
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 
-/** The IANA zone the summary buckets by; an offset would drift across DST. */
 export function resolveTimeZone(): string {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -73,7 +57,6 @@ export function resolveTimeZone(): string {
   }
 }
 
-/** `YYYY-MM-DD` for an instant in a zone, from parts so no local-zone Date math leaks in. */
 export function dayInZone(at: Date, timeZone: string): string {
   const parts = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(at);
   const read = (type: string) => parts.find(part => part.type === type)?.value ?? "";
@@ -85,21 +68,16 @@ function shiftDay(day: string, deltaDays: number): string {
   return new Date(Date.UTC(year, month - 1, dayOfMonth + deltaDays)).toISOString().slice(0, 10);
 }
 
-/** Second-precision UTC, the shape `usage/summary` echoes back in `hourStart`. */
 export function isoSeconds(at: Date): string {
   return at.toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
 export function makeUsageWindow(days: UsageWindowDays, now: Date = new Date(), timeZone: string = resolveTimeZone()): UsageWindow {
   if (days === 1) {
-    // Fixed-duration hour buckets, minute-floored so a refresh a few seconds
-    // later lands on the same key.
     const until = new Date(Math.floor(now.getTime() / 60_000) * 60_000);
     const since = new Date(until.getTime() - 24 * HOUR_MS);
     return { sinceDay: dayInZone(since, timeZone), untilDay: dayInZone(until, timeZone), timeZone, resolution: "hour", sinceTime: isoSeconds(since), untilTime: isoSeconds(until) };
   }
-  // Calendar arithmetic on the local end day: subtracting milliseconds from
-  // `now` lands on the wrong calendar day around a DST transition.
   const untilDay = dayInZone(now, timeZone);
   return { sinceDay: shiftDay(untilDay, -(days - 1)), untilDay, timeZone, resolution: "day" };
 }
@@ -118,7 +96,6 @@ export function summaryParams(window: UsageWindow, includeImported: boolean): Su
   };
 }
 
-/** Every period key in the window, dense, so gaps chart as zero rather than vanish. */
 export function enumeratePeriods(window: UsageWindow): string[] {
   if (window.resolution === "hour" && window.sinceTime && window.untilTime) {
     const since = Date.parse(window.sinceTime);
@@ -141,9 +118,6 @@ export function periodKey(bucket: UsageBucket, resolution: UsageResolution): str
   return bucket.day;
 }
 
-// ---------------------------------------------------------------------------
-// Formatting
-
 const CURRENCY = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const INTEGER = new Intl.NumberFormat("en-US");
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -152,14 +126,12 @@ export function microToUsd(micro: number): number {
   return micro / 1_000_000;
 }
 
-/** Two decimals always; a positive amount under a cent floors to `<$0.01` rather than lying as `$0.00`. */
 export function formatUsd(micro: number): string {
   const usd = microToUsd(micro);
   if (usd > 0 && usd < 0.005) return "<$0.01";
   return CURRENCY.format(usd);
 }
 
-/** A chart axis: whole dollars, cents only where the scale needs them. */
 export function formatAxisUsd(micro: number): string {
   const usd = microToUsd(micro);
   return Number.isInteger(usd) ? `$${INTEGER.format(usd)}` : CURRENCY.format(usd);
@@ -175,7 +147,6 @@ function trim(value: number): string {
   return value.toFixed(digits).replace(/\.0+$/, "").replace(/(\.\d)0$/, "$1");
 }
 
-/** Three significant figures with a unit suffix so columns line up: `19.9B`, `76.7M`, `804K`. */
 export function formatTokens(value: number): string {
   const abs = Math.abs(value);
   if (abs >= 1e12) return `${trim(value / 1e12)}T`;
@@ -204,7 +175,6 @@ export function formatPeriodLabel(period: string, resolution: UsageResolution, t
   return resolution === "hour" ? formatHourShort(period, timeZone) : formatDayShort(period);
 }
 
-/** `Aug 7 to Sep 6` for days, `Aug 11, 2 PM to Aug 12, 2 PM` for the rolling day. */
 export function formatWindowLabel(window: UsageWindow): string {
   if (window.resolution === "hour" && window.sinceTime && window.untilTime) {
     const stamp = (iso: string) => `${formatDayShort(dayInZone(new Date(iso), window.timeZone))}, ${formatHourShort(iso, window.timeZone)}`;
@@ -214,16 +184,12 @@ export function formatWindowLabel(window: UsageWindow): string {
   return `${formatDayShort(window.sinceDay)} to ${formatDayShort(window.untilDay)}`;
 }
 
-// ---------------------------------------------------------------------------
-// Roll-up
-
 export interface UsageTotals {
   uncachedInputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
   outputTokens: number;
   reasoningTokens: number;
-  /** uncached + cache read + cache write + output. Reasoning is inside output. */
   processedTokens: number;
   costMicrousd: number;
   cacheSavingsMicrousd: number;
@@ -248,9 +214,7 @@ export interface ModelReport {
   cacheReadTokens: number;
   cacheWriteTokens: number;
   outputTokens: number;
-  /** Processed tokens per period, aligned index for index with `UsageReport.periods`. */
   tokensByPeriod: number[];
-  /** Cost per period, aligned index for index with `UsageReport.periods`. */
   costByPeriod: number[];
 }
 
@@ -262,7 +226,6 @@ export interface PeriodReport {
   tokens: number;
 }
 
-/** The weakest provenance in the window: one unpriced bucket makes the whole cost partly unpriced. */
 export type WindowCostSource = UsageCostSource | "none";
 
 export interface UsageReport {
@@ -348,15 +311,11 @@ export function buildUsageReport(summary: Pick<UsageSummaryResult, "buckets" | "
     byPeriod.set(key, period);
   }
 
-  // Active means any tokens or any cost, independent of the displayed metric,
-  // so switching Cost and Tokens never adds or removes a row or a series.
   const harnesses = [...byHarness.entries()]
     .filter(([, value]) => value.processedTokens > 0 || value.costMicrousd > 0)
     .map(([harness, value]) => ({ harness, ...value, costShare: share(value.costMicrousd, totals.costMicrousd), tokenShare: share(value.processedTokens, totals.processedTokens) }))
     .sort((a, b) => b.costMicrousd - a.costMicrousd || b.processedTokens - a.processedTokens || a.harness.localeCompare(b.harness));
 
-  // Keep the dense order the caller enumerated; a bucket outside the window
-  // (a zone edge) lands at the end rather than being dropped.
   const ordered = periods.map(period => byPeriod.get(period)!);
   for (const [key, period] of byPeriod) if (!periods.includes(key)) ordered.push(period);
 
@@ -385,9 +344,6 @@ export function costSourceLabel(source: WindowCostSource): string {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Chart geometry
-
 export interface ChartSeries {
   harness: string;
   values: number[];
@@ -403,7 +359,6 @@ export function buildChartSeries(report: UsageReport, metric: UsageMetric): Char
     .sort((a, b) => b.total - a.total || a.harness.localeCompare(b.harness));
 }
 
-/** Round the axis up to a 1/2/5 step so the ticks read as numbers a person would pick. */
 export function niceScale(peak: number, count: number): { max: number; ticks: number[] } {
   if (!(peak > 0) || !Number.isFinite(peak)) return { max: 0, ticks: [0] };
   const rawStep = peak / Math.max(1, count);
@@ -416,8 +371,6 @@ export function niceScale(peak: number, count: number): { max: number; ticks: nu
   return { max, ticks };
 }
 
-// Fritsch–Carlson monotone cubic tangents: shape-preserving, so a spike in one
-// period cannot make the curve dip below zero or overshoot its neighbours.
 function monotoneTangents(points: readonly { x: number; y: number }[]): number[] {
   const n = points.length;
   if (n < 2) return points.map(() => 0);
@@ -466,7 +419,6 @@ export function chartY(value: number, max: number, geometry: ChartGeometry = CHA
 
 const fixed = (value: number) => Number(value.toFixed(2)).toString();
 
-/** The line and closed area paths for one series over the dense period axis. */
 export function seriesPaths(values: readonly number[], max: number, geometry: ChartGeometry = CHART_GEOMETRY): { line: string; area: string } {
   if (values.length === 0) return { line: "", area: "" };
   const points = values.map((value, index) => ({ x: chartX(index, values.length, geometry), y: chartY(value, max, geometry) }));
@@ -486,13 +438,11 @@ export function seriesPaths(values: readonly number[], max: number, geometry: Ch
   return { line, area };
 }
 
-/** Snap a pointer fraction across the plot to the nearest period index. */
 export function hoverIndex(fraction: number, count: number): number {
   if (count <= 1) return 0;
   return Math.min(count - 1, Math.max(0, Math.round(fraction * (count - 1))));
 }
 
-/** First, middle, last: the only x labels a 90-period axis can carry legibly. */
 export function axisLabelIndices(count: number): number[] {
   if (count <= 0) return [];
   if (count === 1) return [0];
@@ -500,12 +450,8 @@ export function axisLabelIndices(count: number): number[] {
   return [0, Math.floor((count - 1) / 2), count - 1];
 }
 
-// ---------------------------------------------------------------------------
-// Price overrides
-
 export const MICRO_PER_MTOK_PER_USD = 1_000_000;
 
-/** USD per million tokens as typed → integer micro-USD per million tokens on the wire. */
 export function usdPerMtokToMicro(text: string): number | null {
   const trimmed = text.trim();
   if (!trimmed) return null;

@@ -11,7 +11,6 @@
           "type": "string"
         },
         "explanation": {
-          "description": "The sentence the pane shows when unavailable, written to say where the fix lives — which for most reasons is not inside Bridge.",
           "type": [
             "string",
             "null"
@@ -21,14 +20,12 @@
           "type": "string"
         },
         "harness": {
-          "description": "Which harness holds this connection. Connectors do not all live in one: carrying the owner means no client needs its own table of which harness has what, and a run can be sent to the one that can actually see it.",
           "type": [
             "string",
             "null"
           ]
         },
         "hasInbox": {
-          "description": "Whether this build has an in-app inbox for the family at all. Distinct from `available`: a family can be perfectly connected and still have no surface here, which is a different sentence to show the user.",
           "type": "boolean"
         },
         "reason": {
@@ -42,7 +39,6 @@
           ]
         },
         "server": {
-          "description": "The MCP server name the harness knows this family by, when one exists.",
           "type": [
             "string",
             "null"
@@ -58,30 +54,13 @@
       "type": "object"
     },
     "ConnectorUnavailableReason": {
-      "description": "Why a family is not on offer. Mirrors `connector_surface::UnavailableReason`.",
-      "oneOf": [
-        {
-          "enum": [
-            "unreachable",
-            "notConfigured"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Configured, but the harness needs the user to sign in. The one reason whose fix lives outside Bridge.",
-          "enum": [
-            "authRequired"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Bridge cannot derive provenance for this family, so it will not surface it.",
-          "enum": [
-            "noResolver"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "authRequired",
+        "unreachable",
+        "notConfigured",
+        "noResolver"
+      ],
+      "type": "string"
     }
   },
   "properties": {

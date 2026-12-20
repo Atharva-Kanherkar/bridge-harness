@@ -1,5 +1,3 @@
-//! Verified local Metal GGUF and cloud speech-to-text catalogs.
-
 use bridge_protocol::messages as wire;
 
 pub const ENGINE_VERSION: &str = "transcribe-cpp-0.6.0-metal";

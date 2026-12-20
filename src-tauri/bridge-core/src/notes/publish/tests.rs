@@ -24,8 +24,6 @@ fn png(width: u32, height: u32) -> Vec<u8> {
     bytes
 }
 
-/// A database with a column the view hides, a relation, and rows its filter
-/// keeps out.
 fn database(notes: &NotesService) -> (String, String, String) {
     let library = notes.create(CreatePage { title: Some("Library".into()), kind: Some("database".into()), ..Default::default() }, PERSON).unwrap().id;
     let shelf = notes.create(CreatePage { title: Some("Private shelf".into()), parent_id: Some(library.clone()), ..Default::default() }, PERSON).unwrap().id;
@@ -169,8 +167,6 @@ fn a_bundle_too_large_is_refused_in_plain_words() {
     let error = fits(MAX_BUNDLE_BYTES + 1).unwrap_err().to_string();
     assert!(error.contains("too large to publish (11 MB; the limit is 10 MB)"), "{error}");
 }
-
-// ---------------------------------------------------------------- HTML blocks (A9)
 
 #[test]
 fn html_block_ids_match_the_shared_vectors() {

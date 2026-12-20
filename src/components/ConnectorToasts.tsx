@@ -3,23 +3,8 @@ import { cn } from "@/lib/utils";
 import type { ConnectorToast } from "../connectorSurface";
 import { ToastCard, ToastGroup, ToastOverflow, TOASTS_SHOWN } from "./ToastCard";
 
-// The connector notification stack. One card per inbox item, keyed by item so
-// the harness-rendered headline *replaces* the placeholder in a toast that is
-// already on screen rather than pushing a second one — a single DM is a single
-// notification, at two levels of polish.
-//
-// Clicking the body opens the item in the dock pane. The TTL is long: a message
-// addressed to you is worth a glance, not a chase.
-
 export const CONNECTOR_TOAST_TTL_MS = 20_000;
 
-/**
- * Per-family glyphs, with a default that is right rather than arbitrary.
- *
- * A table instead of a conditional so an unlisted family gets the generic
- * message glyph — which is true of every connector here — rather than whichever
- * icon happened to be on the else branch.
- */
 const FAMILY_ICON: Record<string, typeof MessageSquare> = {
   slack: MessageSquare,
   gmail: Mail,
@@ -53,9 +38,6 @@ function ConnectorCard({ toast, index, onOpen, onDismiss }: {
         key={toast.headline}
         className={cn(
           "block text-ui font-medium leading-snug text-foreground",
-          // Unsettled: the render run is still in flight, so the wording is
-          // Bridge's own and says so by shimmering. Settled: it just sharpened,
-          // and the lift marks the swap without a colour change.
           toast.settled ? "connector-settle" : "connector-shimmer",
         )}
       >
@@ -72,16 +54,11 @@ function ConnectorCard({ toast, index, onOpen, onDismiss }: {
 
 export function ConnectorToasts({ toasts, suppressed = false, onOpen, onDismiss }: {
   toasts: ConnectorToast[];
-  /** True while the Inbox pane is the one on screen. Telling someone about a
-   *  message they are already looking at is noise, and the stack sits exactly
-   *  where that pane's reply box is. */
   suppressed?: boolean;
   onOpen: (toast: ConnectorToast) => void;
   onDismiss: (key: string) => void;
 }) {
   if (suppressed || !toasts.length) return null;
-  // Newest nearest the corner, and never more than three at once: a burst of
-  // mentions should not become a wall the user has to clear.
   const shown = toasts.slice(-TOASTS_SHOWN);
   return <ToastGroup label="Connector notifications">
     {shown.map((toast, index) => <ConnectorCard key={toast.key} toast={toast} index={index} onOpen={onOpen} onDismiss={onDismiss} />)}

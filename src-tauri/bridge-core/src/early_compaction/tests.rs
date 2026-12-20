@@ -7,7 +7,6 @@ const CLAUDE_MODEL: &str = "claude-haiku-5-5";
 const CODEX_MODEL: &str = "gpt-6.2-sol";
 const BOTH: [&str; 2] = ["claude", "codex"];
 const FIRE: Decision = Decision::Fire(FireReason::WindowOverThreshold);
-/// 2026-11-20T10:00:00Z, the turn end of each mark in these tests.
 const TURN_END_SECONDS: i64 = 1_795_168_800;
 
 fn at_ms(milliseconds: i64) -> DateTime<Utc> {
@@ -69,8 +68,6 @@ fn session(harness: &str) -> SessionRow {
     }
 }
 
-/// The reading of the turn of [`mark`]: Codex writes it before the turn end
-/// with the turn id, Claude writes it after the turn end with no turn id.
 fn reading(harness: &str, used_tokens: i64) -> Reading {
     let claude = harness == "claude";
     Reading {
@@ -98,7 +95,6 @@ fn snapshot(harness: &str) -> Snapshot {
     }
 }
 
-/// Inputs that fire: 30 s after the turn end, 350,000 tokens.
 fn firing(harness: &str) -> Inputs {
     Inputs {
         memory: MemoryInputs {
@@ -128,7 +124,6 @@ fn assert_fires(harness: &str, change: impl Fn(&mut Inputs)) {
     assert_eq!(rule::decide(&inputs), FIRE, "{harness}");
 }
 
-/// A Tracker that holds the mark of `harness` with the switch on.
 fn tracker_with_mark(harness: &str) -> Tracker {
     let tracker = Tracker::default();
     tracker.set_enabled(true);
@@ -136,8 +131,6 @@ fn tracker_with_mark(harness: &str) -> Tracker {
     tracker
 }
 
-/// Change the inputs so that this one suppression holds. No change makes a
-/// suppression hold that comes earlier in the order.
 fn make_hold(suppression: Suppression, inputs: &mut Inputs) {
     let memory = &mut inputs.memory;
     let snapshot = &mut inputs.snapshot;
@@ -184,7 +177,6 @@ fn make_hold(suppression: Suppression, inputs: &mut Inputs) {
 fn suppresses_disabled() {
     for harness in BOTH {
         assert_suppressed(harness, Suppression::Disabled, |inputs| inputs.memory.enabled = false);
-        // A stale switch in memory cannot fire: the sweep reads the row again.
         assert_suppressed(harness, Suppression::Disabled, |inputs| inputs.snapshot.enabled = false);
         let tracker = tracker_with_mark(harness);
         tracker.set_enabled(false);
@@ -221,12 +213,10 @@ fn the_threshold_is_300k_tokens() {
 
 #[test]
 fn fires_for_a_harness_that_can_compact() {
-    // The rule has no harness list: the runtime tells whether it can compact.
     let inputs = firing("opencode");
     assert_eq!(rule::precheck(&inputs.memory), None);
     assert_eq!(rule::decide(&inputs), FIRE);
     assert!(rule::in_scope(&session("opencode")));
-    // A reading of such a harness binds by turn id, as a Codex reading does.
     assert_suppressed("opencode", Suppression::ReadingMismatch, |inputs| {
         if let Some(reading) = inputs.snapshot.reading.as_mut() {
             reading.turn_id = Some("turn-0".to_owned());
@@ -325,7 +315,6 @@ fn suppresses_launch_mismatch_when_the_mark_has_no_launch() {
 #[test]
 fn suppresses_launch_mismatch_after_a_relaunch() {
     for harness in BOTH {
-        // Native resume keeps the thread, so only the start time changes.
         assert_suppressed(harness, Suppression::LaunchMismatch, |inputs| {
             inputs.snapshot.session.started_at = Some(at(5).to_rfc3339());
         });
@@ -359,7 +348,6 @@ fn suppresses_launch_attempt_failed() {
             let memory = tracker.memory_inputs("chat-1", at(30));
             assert_eq!(memory.map(|memory| decide_with(harness, memory)), Some(expected), "{harness} {}", outcome.as_str());
         }
-        // The stop holds for its launch only.
         let tracker = tracker_with_mark(harness);
         tracker.open("chat-1", OpenAttempt { attempt_id: "attempt-1".to_owned(), launch: launch() });
         tracker.accept(Receipt::Settle(Settlement {
@@ -392,7 +380,6 @@ fn suppresses_launch_attempt_ineffective() {
             let memory = tracker.memory_inputs("chat-1", at(30));
             assert_eq!(memory.map(|memory| decide_with(harness, memory)), Some(expected), "{harness} {next_used}");
         }
-        // A failed attempt on the launch comes first in the order.
         assert_suppressed(harness, Suppression::LaunchAttemptFailed, |inputs| {
             inputs.memory.launch_stop = Some(LaunchStop::Failed);
         });
@@ -410,7 +397,6 @@ fn suppresses_attempt_open() {
         tracker.open("chat-1", OpenAttempt { attempt_id: "attempt-1".to_owned(), launch: launch() });
         let memory = tracker.memory_inputs("chat-1", at(30));
         assert_eq!(memory.as_ref().and_then(rule::precheck), Some(Suppression::AttemptOpen));
-        // A settlement for another attempt leaves the open one.
         assert_eq!(tracker.settle("chat-1", "attempt-0", Outcome::Failed), None);
         assert!(tracker.open_attempt("chat-1").is_some());
     }
@@ -490,7 +476,6 @@ fn suppresses_state_unknown() {
         assert_suppressed(harness, Suppression::StateUnknown, |inputs| inputs.snapshot.state.tool = Probe::Unknown);
         assert_suppressed(harness, Suppression::StateUnknown, |inputs| inputs.snapshot.state.children = Probe::Unknown);
         assert_suppressed(harness, Suppression::StateUnknown, |inputs| inputs.snapshot.state.queue = Probe::Unknown);
-        // A known open item comes first in the order.
         assert_suppressed(harness, Suppression::QueuedInput, |inputs| {
             inputs.snapshot.state.tool = Probe::Unknown;
             inputs.snapshot.state.queue = Probe::Present;
@@ -559,7 +544,6 @@ fn fires_at_the_threshold() {
         let decision = rule::decide(&inputs);
         assert_eq!(decision, FIRE, "{harness}");
         assert_eq!(decision.as_str(), "window_over_threshold");
-        // The same inputs give the same decision.
         assert_eq!(rule::decide(&inputs), decision);
     }
 }
@@ -573,7 +557,6 @@ fn suppressions_are_checked_in_the_stated_order() {
             make_hold(suppression, &mut inputs);
             assert_eq!(rule::decide(&inputs), Decision::Suppress(suppression), "{harness} alone");
         }
-        // With each later suppression true as well, the first one still wins.
         for first in 0..ORDER.len() {
             let mut inputs = firing(harness);
             for suppression in ORDER[first..].iter().rev() {
@@ -625,7 +608,6 @@ fn keep_and_drop_follow_the_stated_list() {
         assert_eq!(tracker.apply(&mark("claude"), decision), effect == MarkEffect::Drop, "{name}");
         assert_eq!(tracker.due_mark("chat-1").is_some(), effect == MarkEffect::Keep, "{name}");
     }
-    // A fire removes the mark: a new mark needs a new completed turn.
     let tracker = tracker_with_mark("codex");
     assert_eq!(FIRE.mark(), MarkEffect::Drop);
     assert!(tracker.apply(&mark("codex"), FIRE));
@@ -641,10 +623,8 @@ fn a_new_due_mark_replaces_the_old_one() {
     newer.completed_at = at(40);
     tracker.accept(Receipt::Due(newer.clone()));
     assert_eq!(tracker.due_mark("chat-1"), Some(newer.clone()));
-    // A decision for the old mark leaves the newer mark.
     assert!(!tracker.apply(&mark("codex"), Decision::Suppress(Suppression::CacheCold)));
     assert_eq!(tracker.due_mark("chat-1"), Some(newer.clone()));
-    // The mark of another chat is its own.
     let mut other = mark("claude");
     other.session_id = "chat-2".to_owned();
     tracker.accept(Receipt::Due(other.clone()));
@@ -663,12 +643,9 @@ fn a_codex_reading_binds_by_turn_id() {
         change(&mut latest);
         rule::bind(&due, &row, Some(&latest))
     };
-    // Codex writes the reading of the turn before the turn end.
     assert_eq!(bind(&|_| {}), Binding::Bound);
     assert_eq!(bind(&|latest| latest.created_at = at(3)), Binding::Bound);
-    // An older turn of the same launch, from before the turn end.
     assert_eq!(bind(&|latest| latest.turn_id = Some("turn-0".to_owned())), Binding::NoReading);
-    // Another turn after the turn end.
     assert_eq!(
         bind(&|latest| {
             latest.turn_id = Some("turn-2".to_owned());
@@ -703,12 +680,9 @@ fn a_claude_reading_binds_by_launch_and_time_after_the_turn_end() {
     assert_eq!(bind(&|_| {}), Binding::Bound);
     assert_eq!(bind(&|latest| latest.created_at = at(0)), Binding::Bound);
     assert_eq!(bind(&|latest| latest.created_at = at_ms(1_600)), Binding::Bound);
-    // A row of the same thread from an earlier launch: native resume keeps
-    // the thread id.
     assert_eq!(bind(&|latest| latest.created_at = at(-4_000)), Binding::Mismatch);
     assert_eq!(bind(&|latest| latest.turn_id = Some("turn-1".to_owned())), Binding::Mismatch);
     assert_eq!(bind(&|latest| latest.source = "codex.token_usage".to_owned()), Binding::Mismatch);
-    // A launch start that does not parse binds no reading.
     let mut odd = due.clone();
     odd.launch = Some(Launch { started_at: "launch-1".to_owned(), provider_session_id: "thread-1".to_owned() });
     let mut odd_row = row.clone();
@@ -730,7 +704,6 @@ fn a_claude_reading_from_before_the_turn_end_is_no_reading() {
     assert_eq!(decision.mark(), MarkEffect::Keep);
     let tracker = tracker_with_mark("claude");
     assert!(!tracker.apply(&mark("claude"), decision));
-    // The late reading arrives, and the next sweep fires.
     let memory = tracker.memory_inputs("chat-1", at(40));
     assert_eq!(memory.map(|memory| decide_with("claude", memory)), Some(FIRE));
 }
@@ -744,12 +717,8 @@ fn a_model_switch_in_the_idle_delay_is_a_reading_mismatch() {
     }
 }
 
-// The suppression state against a real store.
-
 type StoreResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// A store with the chat of [`session`] on Claude. Its forest starts with a
-/// turn start, so the tool scan has a floor.
 struct Store {
     _scratch: tempfile::TempDir,
     core: crate::runtime::BridgeCore,
@@ -778,7 +747,6 @@ impl Store {
         self.db().execute(sql, values)
     }
 
-    /// Append one forest entry of the chat. Returns its sequence.
     fn entry(&self, kind: &str, payload: serde_json::Value, item: Option<&str>) -> StoreResult<i64> {
         let entry = crate::store::append_session_entry(&self.db(), "chat-1", None, kind, &payload, item, "visible", None)?;
         Ok(entry.sequence)
@@ -788,7 +756,6 @@ impl Store {
         attempts::chat_state(&self.db(), "chat-1", "ready")
     }
 
-    /// The decision for inputs that fire, with the state of this store.
     fn decide(&self) -> Decision {
         let mut inputs = firing("claude");
         inputs.snapshot.state = self.state();
@@ -821,7 +788,6 @@ fn a_write_scope_approval_suppresses_until_its_approval_resolves() -> StoreResul
         None,
     )?;
     assert_eq!(store.decide(), Decision::Suppress(Suppression::ApprovalOpen));
-    // Policy writes this for ordinary routing, with no request id.
     store.entry("delegation.approved", serde_json::json!({"requestId": "turn-1"}), None)?;
     assert_eq!(store.decide(), Decision::Suppress(Suppression::ApprovalOpen), "a routing decision answered the card");
     store.entry("approval.resolved", serde_json::json!({"approvalId": approval_id, "requestEventId": request}), None)?;
@@ -846,7 +812,6 @@ fn a_foreground_tool_with_no_completion_suppresses() -> StoreResult {
         store.entry(end, serde_json::json!({"status": "completed"}), Some("item-1"))?;
         assert_eq!(store.decide(), FIRE, "{start}");
     }
-    // A start from before the last turn start is not open.
     let store = Store::new()?;
     store.entry("tool.started", serde_json::json!({}), Some("item-old"))?;
     store.entry("turn.started", serde_json::json!({}), None)?;
@@ -891,7 +856,6 @@ fn a_tool_scan_past_the_cap_is_state_unknown() -> StoreResult {
         )?;
         Ok(())
     };
-    // The turn start is the last row inside the cap.
     fill(TOOL_SCAN_CAP - 1)?;
     assert_eq!(store.state().tool, Probe::Clear);
     assert_eq!(store.decide(), FIRE);
@@ -906,7 +870,6 @@ fn an_open_tool_with_no_turn_start_inside_the_cap_is_unknown() -> StoreResult {
     let store = Store::new()?;
     store.entry("tool.started", serde_json::json!({"status": "inProgress"}), Some("item-1"))?;
     assert_eq!(store.state().tool, Probe::Present, "the turn start is inside the cap");
-    // Newer rows push the turn start out of the cap. The open tool stays inside it.
     let base: i64 = store.db().query_row("SELECT MAX(sequence) FROM session_entries WHERE session_id='chat-1'", [], |row| row.get(0))?;
     store.sql(
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?2)

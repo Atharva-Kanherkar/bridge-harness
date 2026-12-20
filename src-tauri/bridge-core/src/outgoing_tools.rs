@@ -1,11 +1,3 @@
-//! The Outgoing tool, core side: `outgoing_draft`.
-//!
-//! It rides the chat-tools route the notes and memory tools use (same
-//! per-chat token, same `bridge` MCP server), so every harness that loads the
-//! `bridge` server gets it. A draft is all an agent can make: it cannot copy,
-//! edit, approve or send one, and nothing here reaches the network. The
-//! person does the rest from the card the draft becomes in the transcript.
-
 use bridge_protocol::messages::OutgoingMessage;
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -17,13 +9,8 @@ use crate::{memory_extraction, outgoing};
 pub const DRAFT: &str = "outgoing_draft";
 pub const WRITE_TOOLS: [&str; 1] = [DRAFT];
 
-/// What the agent reads back. It tells the agent the person takes it from
-/// here, so it does not paste the same text into its reply.
 pub const DRAFT_NOTE: &str = "Shown to the person as a draft card they can edit, copy and send themselves. You cannot send it. Do not repeat the message in your reply; say in a sentence what you drafted and for whom.";
 
-/// Exactly the fields the tool offers: `to`, `body`, `reason` and, only when
-/// the person asked for an image, `attachments`. A `state`, `revision` or
-/// anything else makes the call invalid rather than honored.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DraftArgs {
@@ -148,7 +135,6 @@ mod tests {
         }
         assert_eq!(run(&db, "chat", true, DRAFT, &args("one more")).err().unwrap().status, 429);
         assert!(run(&db, "other", true, DRAFT, &args("fine")).is_ok(), "the cap is per chat");
-        // Discarding is the person saying no: it frees the slot it took.
         for item in outgoing::list(&db, "chat").unwrap() {
             outgoing::discard(&db, &item.id, "t").unwrap();
         }

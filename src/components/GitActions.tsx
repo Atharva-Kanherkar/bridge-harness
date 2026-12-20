@@ -9,7 +9,6 @@ import { Checkbox } from "@/components/ui/checkbox";
 type Step = "commit" | "push" | "pr";
 type Approval = { id: string; statement: string; base?: string };
 
-/** Person-initiated operations stay separate: a prepared approval is never retried. */
 export function GitActions({ sessionId, branch, dirtyFiles, turnActive, onChanged, remoteReady, onRemoteChange, onlyPullRequest = false }: {
   sessionId: string; branch?: string | null; dirtyFiles?: number | null; turnActive: boolean;
   onChanged: () => void; remoteReady?: boolean; onRemoteChange?: (ready: boolean) => void; onlyPullRequest?: boolean;

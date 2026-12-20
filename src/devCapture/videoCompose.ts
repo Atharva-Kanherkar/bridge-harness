@@ -30,10 +30,6 @@ export function formatByteSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/**
- * Picks evenly distributed timestamps across a clip for a compact keyframe
- * storyboard (4 frames in 2x2 for short clips, 6 frames in 3x2 for longer ones).
- */
 export function selectStoryboardTimestamps(durationSec: number): number[] {
   const safeDuration = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 0;
   if (safeDuration <= 0.4) return [0];
@@ -93,11 +89,6 @@ function createCanvas(width: number, height: number): HTMLCanvasElement {
   return canvas;
 }
 
-/**
- * Extracts a lightweight JPEG thumbnail and a timestamped storyboard PNG from a
- * recorded video so agents can immediately inspect the motion sequence in chat.
- * Fails softly to nulls when video decoding is unavailable.
- */
 export async function extractVideoArtifacts(
   blobUrl: string,
   durationHintSec: number,
@@ -151,7 +142,6 @@ export async function extractVideoArtifacts(
       try {
         await seekVideo(video, ts);
       } catch {
-        // Draw whatever frame is currently decoded if a seek times out.
       }
 
       const col = index % cols;
@@ -173,7 +163,6 @@ export async function extractVideoArtifacts(
         }
       }
 
-      // Timestamp badge in the top-left of each tile.
       const label = formatVideoTimestamp(ts);
       sheetCtx.save();
       sheetCtx.font = "600 13px ui-monospace, SFMono-Regular, Menlo, monospace";

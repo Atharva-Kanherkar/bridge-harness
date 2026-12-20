@@ -6,7 +6,6 @@ use TokenClass::{Agent, Bridge, Conversation, Edit, Mcp, OtherTool, Read, Search
 const RECENT: &str = "2026-06-10T12:00:00Z";
 const OLD: &str = "2026-03-01T12:00:00Z";
 
-/// A migrated store with one project and one workspace `w`.
 struct World {
     _dir: tempfile::TempDir,
     path: PathBuf,
@@ -26,7 +25,6 @@ fn world() -> World {
     World { _dir: dir, path, db }
 }
 
-/// One history row to append.
 struct Entry {
     kind: &'static str,
     payload: Value,
@@ -71,7 +69,6 @@ impl World {
             .unwrap();
     }
 
-    /// A top-level orchestrator chat in the workspace.
     fn chat(&self, id: &str) {
         self.session(id, "orchestrator", Some("w"));
     }
@@ -86,7 +83,6 @@ impl World {
             .unwrap();
     }
 
-    /// A Bridge worker: a child row with a worker runtime.
     fn worker(&self, id: &str, parent: &str) {
         self.session(id, "orchestrator", Some("w"));
         self.child_of(id, parent);
@@ -102,13 +98,10 @@ impl World {
             .unwrap();
     }
 
-    /// One recent message.
     fn talk(&self, id: &str) {
         self.put(id, vec![msg("user.message", 1)]);
     }
 
-    /// Appends rows after the last row of the session, each one the child of
-    /// the row before it.
     fn put(&self, session: &str, entries: Vec<Entry>) -> Vec<String> {
         let (mut sequence, mut parent): (i64, Option<String>) = self
             .db
@@ -147,7 +140,6 @@ impl World {
         ids
     }
 
-    /// Copy a linear source prefix up to `point` for a test fixture.
     fn fork(&self, id: &str, source: &str, point: &str) {
         self.db
             .execute(
@@ -210,7 +202,6 @@ impl World {
         self.read(&options).unwrap()
     }
 
-    /// The report of one session, with no recency.
     fn one(&self, session: &str) -> SessionTokens {
         let mut report = self.run_with(|options| options.session = Some(session.to_owned()));
         assert_eq!(report.sessions.len(), 1);
@@ -278,7 +269,6 @@ fn codex_item(id: &str, item_type: &str, command: Option<Value>) -> Value {
     json!({"itemId": id, "data": data})
 }
 
-/// A tool record as `import_bundle::lower_tool` writes it.
 fn import_tool(id: &str, name: &str) -> Value {
     json!({
         "sourceId": "src",
@@ -294,8 +284,6 @@ fn import_tool(id: &str, name: &str) -> Value {
 fn shell(text: &str) -> TokenClass {
     classify_shell(&json!(text))
 }
-
-// Classes
 
 #[test]
 fn claude_tool_names_map_to_classes() {
@@ -322,7 +310,6 @@ fn claude_tool_names_map_to_classes() {
     for (name, input, expected) in cases {
         let start = claude_start("toolu_1", name, input, "running");
         assert_eq!(classify_tool("tool.started", Some(&start), None), expected, "{name}");
-        // A Claude result has no name, so it takes the class of its start.
         let result = claude_result("toolu_1", "out");
         assert_eq!(classify_tool("tool.completed", Some(&start), Some(&result)), expected, "{name}");
     }
@@ -405,7 +392,6 @@ fn text_kinds_are_conversation_and_injected_kinds_are_bridge() {
             row("compaction", json!({"summary": "s"})).est(1),
             row("branch.summary", json!({"summary": "s"})).est(1),
             row("handoff.brief", json!({"text": "s"})).est(1),
-            // The report reads only the estimated kinds.
             row("turn.completed", json!({"text": "x"})).est(1000),
         ],
     );
@@ -444,7 +430,6 @@ fn title_never_decides_a_class() {
     assert_eq!(classify_tool("tool.completed", None, Some(&titled_read)), OtherTool);
     let titled_command = json!({"itemId": "t2", "title": "rg fn src", "data": {"type": "tool_result", "tool_use_id": "t2"}});
     assert_eq!(classify_tool("command.completed", None, Some(&titled_command)), OtherTool);
-    // OpenCode puts free text in the title. The tool decides.
     let mut part = opencode_part("prt_1", "bash", Some("cargo build"));
     part["title"] = json!("cat src/a.rs");
     assert_eq!(classify_tool("command.started", Some(&part), None), Shell);
@@ -457,8 +442,6 @@ fn title_never_decides_a_class() {
     assert_eq!(class(&tokens, Read) + class(&tokens, Search), 0);
 }
 
-// Keys and groups
-
 #[test]
 fn a_completion_takes_the_class_of_its_start_by_payload_item_id() {
     let w = world();
@@ -467,10 +450,7 @@ fn a_completion_takes_the_class_of_its_start_by_payload_item_id() {
         "chat-a",
         vec![
             row("tool.started", claude_start("toolu_1", "Read", json!({"file_path": "a.rs"}), "running")).est(10).event("ev-start"),
-            // Another provider event id, the same item id.
             row("tool.completed", claude_result("toolu_1", "fn main() {}")).est(30).event("ev-done"),
-            // The provider event id of this row is the item id of the read,
-            // but the keys of two sources never merge.
             row("tool.completed", claude_result("toolu_2", "x")).est(7).event("toolu_1"),
         ],
     );
@@ -482,9 +462,6 @@ fn a_completion_takes_the_class_of_its_start_by_payload_item_id() {
 
 #[test]
 fn a_forked_start_and_completion_pair_without_provider_event_ids() {
-    // A fork copies these rows with the payload and no provider event id. The
-    // copies count only in a fork whose source entry is absent, so the test
-    // removes that entry.
     let w = world();
     w.chat("chat-a");
     let entries = w.put(
@@ -511,11 +488,9 @@ fn an_imported_completion_pairs_by_payload_item_id_not_source_id() {
     w.put(
         "chat-a",
         vec![
-            // Two records of one call, with two source ids: one item.
             row("tool.completed", import_tool("call_1", "Read")).est(20).event("src-use"),
             row("tool.completed", import_tool("call_1", "Read")).est(50).event("src-result"),
             row("tool.completed", import_tool("call_2", "Grep")).est(9).event("call_1"),
-            // An import with no tool name pairs with its start by item id.
             row("tool.started", claude_start("call_3", "Read", json!({"file_path": "b.rs"}), "running")).est(4).event("live-3"),
             row("tool.completed", import_tool("call_3", "tool")).est(6).event("src-3"),
         ],
@@ -541,7 +516,6 @@ fn fallback_keys_are_scoped_by_session_and_source() {
             row("tool.completed", json!({"itemId": "p1", "text": "out"})).est(40),
             row("tool.completed", output()).est(5),
             row("tool.completed", output()).est(7),
-            // This provider event id is the id of the entry with 5 tokens.
             row("tool.completed", output()).est(9).event("chat-a-e5"),
         ],
     );
@@ -556,7 +530,6 @@ fn fallback_keys_are_scoped_by_session_and_source() {
 fn each_item_counts_once_per_kind_with_its_largest_estimate() {
     let w = world();
     w.chat("chat-a");
-    // OpenCode writes a start for each update of a tool part.
     let part = || opencode_part("prt_1", "read", None);
     w.put(
         "chat-a",
@@ -626,7 +599,6 @@ fn a_preparing_start_with_a_full_start_is_estimated() {
             row("command.started", claude_start("toolu_1", "Bash", json!({}), "preparing")),
             row("command.started", claude_start("toolu_1", "Bash", json!({"command": "rg fn src"}), "running")).est(12),
             row("command.completed", claude_result("toolu_1", "src/a.rs")).est(30),
-            // A preparing start alone has no input yet. It is not unestimated.
             row("tool.started", claude_start("toolu_2", "Read", json!({}), "preparing")),
         ],
     );
@@ -653,8 +625,6 @@ fn an_item_with_no_estimate_counts_once_as_unestimated() {
     assert_eq!(tokens.unestimated, 1);
     assert_eq!(tokens.total, 4);
 }
-
-// Completion-only records
 
 #[test]
 fn a_completion_only_opencode_part_takes_its_class_from_its_tool() {
@@ -716,7 +686,6 @@ fn a_completion_only_claude_bash_result_uses_its_command() {
     w.chat("chat-a");
     let mut bash = claude_result("toolu_1", "fn main() {}");
     bash["data"]["command"] = json!("cat src/main.rs");
-    // Monitor also has a command, but it is not a Bash completion.
     let mut monitor = claude_result("toolu_2", "fn main() {}");
     monitor["data"]["command"] = json!("cat src/main.rs");
     w.put("chat-a", vec![row("command.completed", bash).est(21), row("tool.completed", monitor).est(5)]);
@@ -741,8 +710,6 @@ fn a_completion_with_no_start_and_no_tool_fields_is_other_tool() {
     assert_eq!(class(&tokens, OtherTool), 11);
     assert_eq!(tokens.total, 11);
 }
-
-// Shell rule
 
 #[test]
 fn simple_reads_are_read() {
@@ -793,14 +760,11 @@ fn known_wrappers_are_unwrapped_once() {
     assert_eq!(shell("sh -c ls"), Search);
     assert_eq!(shell("bash -cl 'git log'"), Read);
     assert_eq!(shell("/usr/local/bin/bash -c 'head a.rs'"), Read);
-    // One time only.
     assert_eq!(shell("bash -lc \"bash -lc 'cat a.rs'\""), Shell);
-    // Another flag, another shell or another word count is not a wrapper.
     assert_eq!(shell("bash -x 'cat a.rs'"), Shell);
     assert_eq!(shell("bash -lc 'cat a.rs' extra"), Shell);
     assert_eq!(shell("fish -c 'cat a.rs'"), Shell);
     assert_eq!(shell("./tools/bash -c 'cat a.rs'"), Shell);
-    // The script of a wrapper goes through the operator check.
     assert_eq!(shell("bash -lc 'cat a.rs | head'"), Shell);
 }
 
@@ -1148,8 +1112,6 @@ fn shell_read_is_counted_once_with_the_selected_group_class() {
     assert_eq!(tokens.shell_share, 47.0 / 68.0);
 }
 
-// Cohort and recency
-
 #[test]
 fn the_orchestrator_cohort_keeps_top_level_workspace_orchestrators_only() {
     let w = world();
@@ -1221,9 +1183,7 @@ fn recency_uses_the_last_own_message_not_the_last_entry() {
     for id in ["a", "b", "c"] {
         w.chat(id);
     }
-    // A recent entry that is not a message is not activity.
     w.put("a", vec![msg("user.message", 1).at(OLD), row("session.context", json!({"text": "c"})).est(1)]);
-    // The last message by sequence decides, not the latest time.
     w.put("b", vec![msg("user.message", 1), msg("assistant.message", 1).at(OLD)]);
     w.put(
         "c",
@@ -1272,7 +1232,6 @@ fn an_unreadable_timestamp_is_not_recent_and_is_counted() {
         w.chat(id);
     }
     w.put("bad", vec![msg("user.message", 1).at("last tuesday")]);
-    // Only the last message counts, so an older bad value is not counted.
     w.put("good", vec![msg("user.message", 1).at("garbage"), msg("assistant.message", 1)]);
     w.put("blank", vec![msg("user.message", 1).at("")]);
     let report = w.run();
@@ -1304,18 +1263,14 @@ fn the_session_option_rejects_a_worker() {
         let error = w.one_error(id);
         assert!(error.contains(id), "{error}");
     }
-    // The option skips recency for a chat in a cohort.
     let report = w.run_with(|options| options.session = Some("chat-a".to_owned()));
     assert_eq!(ids(&report), ["chat-a"]);
     assert_eq!((report.eligible, report.sessions[0].rank, report.sessions[0].total), (1, 1, 4));
-    // The cohort comes from the kind of the session.
     w.session("direct-a", "direct", None);
     let report = w.run_with(|options| options.session = Some("direct-a".to_owned()));
     assert_eq!(report.cohort, Cohort::Direct);
     assert_eq!(report.sessions[0].last_activity_at, None);
 }
-
-// Forks
 
 #[test]
 fn a_fork_excludes_its_copied_prefix_from_tokens_and_activity() {
@@ -1422,8 +1377,6 @@ fn a_fork_with_an_absent_source_entry_counts_every_entry_and_says_so() {
     assert_eq!(markdown.matches("fork-prefix-unknown").count(), 2, "{markdown}");
 }
 
-// Rank
-
 #[test]
 fn the_top_ten_comes_from_exact_totals_of_every_eligible_session() {
     let w = world();
@@ -1432,8 +1385,6 @@ fn the_top_ten_comes_from_exact_totals_of_every_eligible_session() {
         w.chat(&id);
         w.put(&id, vec![msg("user.message", 100 + n)]);
     }
-    // Many snapshots of one item: a sum of rows gives 301, the exact total
-    // is 11.
     w.chat("snap");
     let mut snapshots = vec![msg("user.message", 1)];
     snapshots.extend((0..30).map(|_| row("tool.started", opencode_part("prt_1", "read", None)).est(10)));
@@ -1481,8 +1432,6 @@ fn an_empty_recent_session_ranks_last_with_zero_shares() {
     assert!(render_markdown(&report).contains("| 2 | empty | claude | 0 |"));
 }
 
-// Schema and the old database
-
 #[test]
 fn a_schema_59_database_reads_with_exact_fallbacks() {
     let w = world();
@@ -1528,7 +1477,6 @@ fn a_database_without_a_required_column_is_a_plain_error() {
 #[test]
 fn a_newer_schema_version_is_a_plain_error() {
     let w = world();
-    // A newer build could also change a table. The version check comes first.
     w.db.execute_batch(
         "INSERT INTO schema_version(version,applied_at) SELECT MAX(version)+1,'2026-06-01T00:00:00Z' FROM schema_version;
          ALTER TABLE session_entries DROP COLUMN token_estimate;",
@@ -1539,8 +1487,6 @@ fn a_newer_schema_version_is_a_plain_error() {
     assert!(error.ends_with("Open it with a newer Bridge version."), "{error}");
 }
 
-// Transaction and writes
-
 #[test]
 fn the_report_connection_rejects_writes() {
     let w = world();
@@ -1550,13 +1496,11 @@ fn the_report_connection_rejects_writes() {
     let insert = "INSERT INTO projects(id,name,path,created_at) VALUES('x','X','/x','2026-06-01T00:00:00Z')";
     assert!(db.execute(insert, []).is_err());
     assert!(db.execute_batch("CREATE TABLE scratch(a)").is_err());
-    // The file is also open read-only, so a write fails without query_only.
     db.execute_batch("PRAGMA query_only=OFF").unwrap();
     let error = db.execute(insert, []).unwrap_err().to_string();
     assert!(error.contains("readonly"), "{error}");
     let projects: i64 = w.db.query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0)).unwrap();
     assert_eq!(projects, 1);
-    // The report does not make a database that is not there.
     let absent = w._dir.path().join("absent.db");
     assert!(open_read_only(&absent).is_err());
     assert!(!absent.exists());
@@ -1583,8 +1527,6 @@ fn one_read_transaction_hides_a_concurrent_write() {
     assert_eq!(ids(&after), ["chat-a", "chat-b"]);
     assert_eq!(after.sessions[0].total, 1010);
 }
-
-// Window columns
 
 #[test]
 fn window_columns_use_the_current_provider_epoch() {
@@ -1624,8 +1566,6 @@ fn window_columns_are_null_without_the_ledger_column() {
     let tokens = &report.sessions[0];
     assert_eq!((tokens.last_context_used, tokens.max_context_used), (None, None));
 }
-
-// Output
 
 fn fixed_report() -> Report {
     let zero: BTreeMap<TokenClass, i64> = TokenClass::ALL.iter().map(|class| (*class, 0)).collect();

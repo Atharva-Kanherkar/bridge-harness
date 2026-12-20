@@ -1,12 +1,3 @@
-// The Notes page's AI panel: one standing `notes` purpose chat, opened from
-// "Ask AI" beside the page. Each message carries the open page as a
-// `notes-context` fence, but only when the page changed since the last message
-// that was delivered, so the agent always reads current text and the chat never
-// repeats it. A send that fails or is refused carries the page again next time.
-// When an agent wrote the open page from a chat, the panel talks to that chat
-// by default, so the person keeps going with the agent that has the context;
-// a switch goes back to the standing Notes chat.
-
 import { useRef, useState, type ReactNode } from "react";
 import { ArrowUp, X } from "lucide-react";
 import { notesContext, withNotesContext } from "../../notesBrief";
@@ -22,7 +13,6 @@ import { harnessLabel } from "../../utils";
 
 export interface NotesQuickAsk { label: string; prompt: string; needsPage: boolean; needsDrawing?: boolean }
 
-/** Starting points, each a whole request. */
 export const NOTES_QUICK_ASKS: NotesQuickAsk[] = [
   { label: "Act on the drawing", prompt: "Read the drawing on the open page. Say in two lines what it shows and what I marked. If it asks for something, do it; if it lays out a choice, decide and say why; otherwise propose next steps. Add to the drawing with notes_draw when that makes the answer clearer, and leave what I drew alone.", needsPage: true, needsDrawing: true },
   { label: "Summarize this page", prompt: "Summarize the open page in five bullets. Don't change it.", needsPage: true },
@@ -31,11 +21,9 @@ export const NOTES_QUICK_ASKS: NotesQuickAsk[] = [
   { label: "Find a note", prompt: "Help me find a note. Ask me what it was about, then search my notes.", needsPage: false },
 ];
 
-/** The chat an agent wrote the open page from, offered beside the Notes chat. */
 export interface NotesChatChoice {
   harness: string;
   title: string;
-  /** True while the panel talks to that chat. */
   active: boolean;
   onChange: (useOrigin: boolean) => void;
 }
@@ -45,17 +33,11 @@ export function NotesCopilot({ page, projectName, starting = false, chatChoice, 
   chatChoice?: NotesChatChoice;
   projectName?: string | null;
   starting?: boolean;
-  /** Ask in the notes chat, starting it if there is none. Resolves to whether
-   *  the message was handed to the chat. */
   onAsk: (message: string) => Promise<boolean>;
   onClose?: () => void;
-  /** The chat, once the notes chat exists. `send` folds the page on and calls
-   *  `deliver` with the message; a rejection leaves the page unsent. */
   renderChat?: (send: (text: string, deliver: (message: string) => Promise<unknown>) => Promise<void>) => ReactNode;
 }) {
   const lastContext = useRef("");
-  // Sending is an event, never part of drawing the chat, so the chat gets a
-  // stable function that reads the newest page when it runs.
   const send = useStableCallback(async (text: string, deliver: (message: string) => Promise<unknown>) => {
     const context = page ? notesContext({ note: page.note, markdown: page.markdown, projectName }) : "";
     const fold = !!context && context !== lastContext.current;

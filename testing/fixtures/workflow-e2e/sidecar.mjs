@@ -1,5 +1,3 @@
-// Bridge's real Claude sidecar, run against the fake SDK beside this file.
-// Point BRIDGE_CLAUDE_SIDECAR here: everything but the model is real.
 import { fileURLToPath } from "node:url";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

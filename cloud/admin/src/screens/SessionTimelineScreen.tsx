@@ -11,12 +11,6 @@ import { OUTSIDE_LABEL } from "../ledgers";
 import { AppLink, Heading, Notice } from "../ui";
 import { formatCost, formatCount, formatDuration, formatTokens, harnessName, NOT_MEASURED } from "../usage";
 
-/**
- * One session as a timeline (#1432): events in time order, grouped by turn.
- * What it holds follows the organization's level; prompt and reply text stays
- * collapsed until someone asks for it, and each "Show text" is one request,
- * so one row in the audit log.
- */
 export function SessionTimelineScreen({
   api,
   org,
@@ -121,7 +115,6 @@ function Figure({ label, value }: { label: string; value: string }) {
   );
 }
 
-/** What this view leaves out at the organization's level, or that reading text is recorded. */
 function LevelNote({ level, content, orgId, admin }: { level: number; content: boolean; orgId: string; admin: boolean }) {
   let words: string;
   if (level < 2) words = `This organization records ${levelName(level)}: turns and usage only. Tools, approvals and prompts are not recorded at this level.`;
@@ -136,12 +129,10 @@ function LevelNote({ level, content, orgId, admin }: { level: number; content: b
 }
 
 interface Group {
-  /** The turn's id, or null for an event outside any turn. */
   turn: string | null;
   events: TimelineEvent[];
 }
 
-/** Events grouped by turn, in the order each turn first appears; a turn split across pages stays one group. */
 export function groupByTurn(events: TimelineEvent[]): Group[] {
   const groups: Group[] = [];
   const byTurn = new Map<string, Group>();
@@ -164,7 +155,6 @@ export function groupByTurn(events: TimelineEvent[]): Group[] {
 
 const time = (iso: string) => `${iso.slice(11, 19)}`;
 
-/** A turn's cost, named by how it is paid: billed for an API key, API-equivalent for a subscription. */
 export function costLabel(usage: TimelineEvent[]): string {
   let value: number | null = null;
   const modes = new Set<string>();
@@ -216,7 +206,6 @@ function Timeline({ events, read }: { events: TimelineEvent[]; read: (eventId: s
                 <span>{model ?? (usage.length > 0 ? "Model not reported" : "No usage reported")}</span>
                 <span className="tabular-nums">{formatTokens(turnTokens(usage))} tokens</span>
                 <span className="tabular-nums">{costLabel(usage)}</span>
-                {/* The span of what this viewer may see; one visible event has no span to show. */}
                 {group.events.length > 1 ? <span className="tabular-nums">{formatDuration(Date.parse(last) - Date.parse(first))}</span> : null}
               </header>
               {rest.length > 0 ? (
@@ -238,7 +227,6 @@ function Timeline({ events, read }: { events: TimelineEvent[]; read: (eventId: s
 
 const TEXT_KINDS: Partial<Record<TimelineEvent["kind"], string>> = { prompt: "Prompt", reply: "Reply", "tool.io": "Tool output" };
 
-/** Why a turn failed, in words; the reasons are the API's `FAILURE_REASONS`. */
 export const FAILURES: Record<string, string> = {
   usage_limit: "Plan limit reached",
   rate_limit: "Too many requests at once",
@@ -327,7 +315,6 @@ function EventBody({ event }: { event: TimelineEvent }) {
   }
 }
 
-/** A prompt, reply or tool output: collapsed, and read only when asked, one request per read. */
 function TextRow({
   event,
   label,

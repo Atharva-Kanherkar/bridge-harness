@@ -1,10 +1,3 @@
-//! One metered conversation with a model: what the replay, the simulated
-//! person and the judge all run on.
-//!
-//! The turn loop is the reviewer's ([`crate::reviews::session`]). This adds a
-//! price on every usage report, so a run stops at its budget in the middle of
-//! a turn and not after it, and a transcript worth reading later.
-
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -24,15 +17,11 @@ use crate::tool_selection::ToolLaunch;
 use crate::usage_pricing::Pricing;
 use crate::worker_sandbox::ReadOnlySandbox;
 
-/// Harnesses that run inside the replay sandbox. Anything else is refused
-/// before it costs anything.
 pub const ISOLATED: [&str; 3] = ["claude", "codex", "opencode"];
 
-/// Longest transcript entry kept, and how many.
 const ENTRY_CHARS: usize = 8_000;
 const MAX_ENTRIES: usize = 2_000;
 
-/// What a replay starts with.
 pub struct ReplayStart<'a> {
     pub model: &'a BenchModel,
     pub effort: Option<&'a str>,
@@ -41,15 +30,9 @@ pub struct ReplayStart<'a> {
     pub instructions: &'a str,
 }
 
-/// Starts the models a run talks to. The registry in production, scripts in
-/// tests.
 pub trait Harnesses: Send + Sync {
-    /// What is installed and signed in.
     fn descriptors(&self) -> Vec<AdapterDescriptor>;
-    /// An agent with the run of its own copy of the repository.
     fn replay(&self, start: &ReplayStart<'_>) -> Result<Box<dyn Session>, String>;
-    /// A model that only reads what it is told: the judge and the simulated
-    /// person. No tools that write, no network.
     fn advisor(&self, model: &BenchModel, cwd: &Path, instructions: &str) -> Result<Box<dyn Session>, String>;
 }
 
@@ -67,9 +50,6 @@ impl Harnesses for RegistryHarnesses {
         if !ISOLATED.contains(&harness) || !start.sandbox.is_replay() {
             return Err(format!("{harness} cannot run isolated"));
         }
-        // The person's connectors could reach the finished work, or act on
-        // something real with nobody watching. OpenCode has none in a replay's
-        // own config home.
         let no_connectors = (harness != "opencode").then(|| ToolLaunch::connectors_off(harness));
         let cwd = start.cwd.to_string_lossy();
         let request = StartRequest {
@@ -98,24 +78,17 @@ impl Harnesses for RegistryHarnesses {
     }
 }
 
-/// How the rest of the run reaches into a conversation.
 pub struct Gate<'a> {
     pub cancel: &'a CancelToken,
     pub pricing: &'a Pricing,
-    /// Told of every change in spend, in micro-USD. Negative when a final
-    /// figure is below the estimate it replaces. True when the budget is gone.
     pub spend: &'a dyn Fn(i64) -> bool,
 }
 
-/// Why a conversation could not go on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stop {
     Cancelled,
     Budget,
-    /// The model ran out of the time or the tool calls it gets. What it did
-    /// so far still counts.
     Limit(String),
-    /// The harness or its provider failed. Says nothing about the model.
     Failed(String),
 }
 
@@ -134,14 +107,11 @@ impl std::ops::AddAssign for Spend {
     }
 }
 
-/// Prices usage as it is reported.
 pub struct Meter<'a> {
     source: String,
     model: String,
     pricing: &'a Pricing,
     settled: Spend,
-    /// Claude reports each message's counters while a turn runs, then the
-    /// whole turn at once, which replaces them.
     running: HashMap<String, Spend>,
 }
 
@@ -199,7 +169,6 @@ impl<'a> Meter<'a> {
     }
 }
 
-/// `text` without credentials, cut to `limit` characters.
 pub fn kept(text: &str, limit: usize) -> String {
     let text = crate::secret_interception::sanitize(text).text;
     match text.char_indices().nth(limit) {
@@ -208,14 +177,11 @@ pub fn kept(text: &str, limit: usize) -> String {
     }
 }
 
-/// Whether a tool call reached outside the sandbox for information: a web
-/// tool, GitHub, or a remote. A server on this machine does not count.
 pub fn is_outside_lookup(tool: &str) -> bool {
     let name = tool.to_lowercase().replace(['_', '-', ' '], "");
     if name.starts_with("webfetch") || name.starts_with("websearch") {
         return true;
     }
-    // Codex shows `/bin/zsh -lc '<script>'`: the script is what ran.
     let script = match tool.split_once(" -lc ") {
         Some((_, script)) => script.trim_matches(['\'', '"']),
         None => tool,
@@ -239,8 +205,6 @@ pub fn is_outside_lookup(tool: &str) -> bool {
     })
 }
 
-/// Keeps what a reader of the result wants: who said what, and which tools
-/// ran.
 #[derive(Default)]
 struct Recorder {
     entries: Mutex<Vec<BenchTranscriptEntry>>,
@@ -273,17 +237,14 @@ impl ActivitySink for Recorder {
     }
 }
 
-/// How far one conversation may go.
 #[derive(Debug, Clone, Copy)]
 pub struct Bounds {
     pub wall: Duration,
     pub tool_calls: usize,
 }
 
-/// For the simulated person and the judge, who read and reply.
 pub const ADVISOR_BOUNDS: Bounds = Bounds { wall: Duration::from_secs(15 * 60), tool_calls: 50 };
 
-/// A conversation in progress. Dropping it stops the process behind it.
 pub struct Conversation<'a> {
     session: Box<dyn Session>,
     gate: &'a Gate<'a>,
@@ -291,14 +252,12 @@ pub struct Conversation<'a> {
     deadline: Instant,
     limits: Limits,
     meter: RefCell<Meter<'a>>,
-    /// The spend already handed to the gate.
     reported: Cell<i64>,
     usage: reviewer::Usage,
     recorder: Recorder,
     finished: bool,
 }
 
-/// What a conversation left behind.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Record {
     pub spend: Spend,
@@ -322,8 +281,6 @@ impl<'a> Conversation<'a> {
         }
     }
 
-    /// Send one message and wait for the turn to end. Returns the last thing
-    /// the model said.
     pub fn say(&mut self, text: &str) -> Result<String, Stop> {
         let over_budget = Cell::new(false);
         let (meter, reported, gate) = (&self.meter, &self.reported, self.gate);
@@ -355,7 +312,6 @@ impl<'a> Conversation<'a> {
         }
     }
 
-    /// Stop the process and hand back what happened.
     pub fn finish(mut self, completed: bool) -> Record {
         self.session.stop(completed);
         self.finished = true;
@@ -385,7 +341,6 @@ fn stop_of(error: SessionError) -> Stop {
     }
 }
 
-/// A provider's failure in plain words. Its own words go to the log.
 pub fn failure(message: &str) -> String {
     eprintln!("[bench] the provider failed: {message}");
     if reviewer::is_transient(message) {

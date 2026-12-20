@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "properties": {
     "fetch": {
-      "description": "Consult the network for a fresh base ref. False measures against the last fetched ref, which the result reports.",
       "type": "boolean"
     },
     "sessionId": {

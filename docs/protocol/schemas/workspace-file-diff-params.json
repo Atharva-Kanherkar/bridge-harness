@@ -4,37 +4,13 @@
   "additionalProperties": false,
   "definitions": {
     "SourceControlArea": {
-      "description": "Where a changed path lives. Mirrors `bridge_core::source_control::SourceControlArea`.",
-      "oneOf": [
-        {
-          "description": "In the index, waiting for the next commit.",
-          "enum": [
-            "staged"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Changed in the working tree but not staged, merge conflicts included.",
-          "enum": [
-            "unstaged"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "New and never added.",
-          "enum": [
-            "untracked"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Committed on this branch since it left its base.",
-          "enum": [
-            "committed"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "staged",
+        "unstaged",
+        "untracked",
+        "committed"
+      ],
+      "type": "string"
     }
   },
   "properties": {
@@ -42,11 +18,9 @@
       "$ref": "#/definitions/SourceControlArea"
     },
     "path": {
-      "description": "Relative to the workspace root. Absolute paths and `..` are refused.",
       "type": "string"
     },
     "previousPath": {
-      "description": "A rename's original path, so the diff pairs the two.",
       "type": [
         "string",
         "null"

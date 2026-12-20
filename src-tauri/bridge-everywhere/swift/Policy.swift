@@ -1,7 +1,5 @@
 import Foundation
 
-/// The lists core compiles (`bridge_core::everywhere::policy::compiled`), as
-/// they arrive in the settings snapshot.
 struct EverywherePolicy: Codable, Equatable {
     var hardSkippedBundles: [String]
     var defaultOffBundles: [String]
@@ -15,7 +13,6 @@ struct EverywhereAppRule: Codable, Equatable {
     var access: String
 }
 
-/// The settings fields the native layer acts on. Others are ignored.
 struct EverywhereNativeSettings: Codable, Equatable {
     var enabled: Bool
     var tabTwice: Bool
@@ -31,7 +28,6 @@ struct EverywhereNativeSettings: Codable, Equatable {
     var apps: [EverywhereAppRule]
 }
 
-/// What Everywhere may do in an app. `skip` can never be changed by a setting.
 enum EverywhereAccess: String, Codable {
     case off
     case suggest
@@ -41,14 +37,8 @@ enum EverywhereAccess: String, Codable {
     var readable: Bool { self == .suggest || self == .remember }
 }
 
-/// The settings snapshot as the host sends it, and the same decisions core
-/// makes, in the same order: a password field, a password manager or a private
-/// window is skipped whatever the settings say; then the person's rule; then
-/// the off-by-default category (terminals, editors, Bridge); then the default.
-/// Core checks again on every call; this copy keeps text from being read at all.
 struct EverywhereConfig: Codable, Equatable {
     static let bridgeBundle = "dev.bridge.deck"
-    /// The practice field in Bridge's own window. Always readable while Everywhere is on.
     static let practiceBundle = "dev.bridge.deck.practice"
 
     var settings: EverywhereNativeSettings
@@ -77,7 +67,6 @@ struct EverywhereConfig: Codable, Equatable {
         return policy.privateWindowPatterns.contains { lower.contains($0.lowercased()) }
     }
 
-    /// May text from an app with this access be kept (activity text, samples)?
     func remembersText(_ access: EverywhereAccess) -> Bool {
         switch settings.captureLevel {
         case "shared": return access == .remember
@@ -92,7 +81,6 @@ struct EverywhereConfig: Codable, Equatable {
         return end > now
     }
 
-    /// On and not paused. Watching other apps also needs Accessibility.
     func active(_ now: Date) -> Bool { settings.enabled && !pausedNow(now) }
 
     static func parseDate(_ text: String) -> Date? {

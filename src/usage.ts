@@ -1,12 +1,6 @@
 import type { AgentEvent } from "./types";
 import { readWireKind } from "./transcript/wire";
 
-// Ambient subscription-usage snapshot, parsed from real provider `usage.updated`
-// events. Codex (app-server) reports `rate_limits` windows — the same data its
-// `/status` command shows — while Claude reports per-turn tokens and cost.
-// Everything here is tolerant of naming variants and returns null when the
-// provider hasn't reported anything real yet, so we never fabricate numbers.
-
 export interface RateWindow {
   id: string;
   label: string;
@@ -14,8 +8,6 @@ export interface RateWindow {
   windowMinutes?: number;
   resetsInSeconds?: number;
   resetsLabel?: string;
-  /** The window rolled over since the provider last reported and nothing has
-   *  been spent in it: shown as a fresh window rather than a countdown. */
   fresh?: boolean;
   source: MetricSource;
 }
@@ -75,7 +67,6 @@ function pickNumber(source: Dict | undefined, keys: string[]): number | undefine
   return num(pick(source, keys));
 }
 
-/** Depth-first search for the provider's rate-limit container. */
 function findRateLimits(data: Dict, depth = 0): Dict | undefined {
   const direct = pick(data, ["rate_limits", "rateLimits"]);
   if (isDict(direct)) return direct;
@@ -89,7 +80,6 @@ function findRateLimits(data: Dict, depth = 0): Dict | undefined {
   return undefined;
 }
 
-/** Human label for a rolling window given its size in minutes. */
 export function windowLabel(id: string, windowMinutes?: number): string {
   if (windowMinutes == null || !Number.isFinite(windowMinutes) || windowMinutes <= 0) {
     return id.charAt(0).toUpperCase() + id.slice(1);
@@ -105,7 +95,6 @@ export function windowLabel(id: string, windowMinutes?: number): string {
   return days === 7 ? "Weekly" : `${days}d`;
 }
 
-/** Compact "resets in 2h 5m" style countdown. */
 export function formatReset(seconds?: number): string | undefined {
   if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return undefined;
   const total = Math.round(seconds);
@@ -124,7 +113,6 @@ function windowFrom(id: string, value: Dict, nowMs: number, source: MetricSource
   const windowMinutes = pickNumber(value, ["window_minutes", "windowMinutes", "window_duration_mins", "windowDurationMins", "window_size_minutes", "windowSizeMinutes"]);
   let resetsInSeconds = pickNumber(value, ["resets_in_seconds", "resetsInSeconds", "reset_in_seconds", "seconds_to_reset", "secondsToReset"]);
   if (resetsInSeconds == null) {
-    // Codex reports an absolute reset timestamp (`resetsAt`); convert to a countdown.
     const resetsAt = pickNumber(value, ["resets_at", "resetsAt", "reset_at"]);
     if (resetsAt != null) {
       const resetsAtMs = resetsAt > 1e12 ? resetsAt : resetsAt * 1000;
@@ -140,7 +128,6 @@ function windowFrom(id: string, value: Dict, nowMs: number, source: MetricSource
   return { id, label, usedPercent, windowMinutes, resetsInSeconds, resetsLabel, fresh: fresh || undefined, source };
 }
 
-/** Parse a real usage snapshot from a `usage.updated` event payload. */
 export function extractUsageSnapshot(data: unknown): UsageSnapshot | null {
   if (!isDict(data)) return null;
   const usage = isDict(data.usage) ? data.usage : undefined;
@@ -157,7 +144,6 @@ export function extractUsageSnapshot(data: unknown): UsageSnapshot | null {
         if (window) windows.push(window);
       }
     }
-    // Shortest window first (e.g. 5h before Weekly) for a stable, readable order.
     windows.sort((a, b) => (a.windowMinutes ?? Infinity) - (b.windowMinutes ?? Infinity));
   }
 
@@ -176,7 +162,6 @@ export function extractUsageSnapshot(data: unknown): UsageSnapshot | null {
   return hasSignal ? snapshot : null;
 }
 
-/** Explain context health using stable, user-visible thresholds. */
 export function contextPressure(percent?: number): ContextPressure {
   if (percent == null || !Number.isFinite(percent)) {
     return { level: "unknown", label: "Context unknown", explanation: "No context measurement has been recorded for this work unit." };

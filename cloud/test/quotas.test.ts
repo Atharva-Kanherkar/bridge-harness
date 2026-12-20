@@ -1,8 +1,3 @@
-/**
- * A12 part 1: per-owner quotas. Every reservation is one conditional
- * statement, so a parallel burst at the limit never ends past it, and a
- * refusal says which limit, how much is used and why in plain words.
- */
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { assetKey } from "../src/assets-presign";
@@ -70,7 +65,6 @@ const presign = async (who: SignedIn, pageId: string, sha256: string, size: numb
 const commit = (who: SignedIn, pageId: string, sha256: string) =>
   callJson<Refusal>(`/v1/pages/${pageId}/assets:commit`, { method: "POST", token: who.token, device: who.device, body: { sha256 } });
 
-/** A distinct valid PNG head of `size` bytes. */
 function png(seed: number, size = 64): Uint8Array {
   const bytes = new Uint8Array(size);
   bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -177,8 +171,6 @@ describe("bytes", () => {
     await override(alice.ownerId, { max_total_bytes: 64 * 3 });
     const images = Array.from({ length: 10 }, (_, i) => png(i + 1));
     const hashes = await Promise.all(images.map((bytes) => sha256Hex(bytes)));
-    // Presign all ten while nothing is committed: only three fit, so presign
-    // already stops the rest. Seed pending rows directly to race the commits.
     for (const [i, sha] of hashes.entries()) {
       await env.DB.prepare(
         `INSERT INTO owner_assets (owner_id, sha256, mime, size_bytes, status, uploaded_by, expires_at, created_at)
@@ -230,7 +222,6 @@ describe("bytes", () => {
     expect(await count("owner_assets", "owner_id = ? AND status = 'pending'", alice.ownerId)).toBe(50);
     const livePending = hashes[firstBatch.findIndex((a) => a.status === 200)] as string;
     expect((await presign(alice, pageId, livePending, 64)).status).toBe(200);
-    // Expire the first 50 rows, fill 50 fresh live rows, then verify an expired hash cannot bypass the cap.
     await env.DB.prepare("UPDATE owner_assets SET expires_at = ?2 WHERE owner_id = ?1").bind(alice.ownerId, "2000-01-01T00:00:00.000Z").run();
     const secondBatch = await Promise.all(hashes.slice(50, 100).map((sha) => presign(alice, pageId, sha, 64)));
     expect(secondBatch.filter((a) => a.status === 200)).toHaveLength(50);
@@ -247,7 +238,6 @@ describe("bytes", () => {
     const first = await publish(alice, id, "hello");
     expect(first.status).toBe(201);
     expect((await usage(alice.ownerId))?.bundle_bytes).toBe(first.size);
-    // Idempotent republish succeeds even when the owner is already at or over max_total_bytes.
     await override(alice.ownerId, { max_total_bytes: first.size });
     const again = await publish(alice, id, "hello");
     expect(again.status).toBe(200);
@@ -261,7 +251,6 @@ describe("bytes", () => {
     expect(await env.PAGES_BUCKET.head(`artifacts/${id}/versions/${big.hash}.json`)).toBeNull();
     expect((await usage(alice.ownerId))?.bundle_bytes).toBe(first.size);
 
-    // A live pending asset reserves space against concurrent publishes too.
     await override(alice.ownerId, { max_total_bytes: first.size + 250 });
     expect((await presign(alice, pageId, await sha256Hex(png(999)), 200)).status).toBe(200);
     const blockedByPending = await publish(alice, id, "world");

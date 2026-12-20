@@ -41,7 +41,6 @@ describe("Reply on an agent message", () => {
     const answer = event(2, "message.completed", { itemId: "a", role: "assistant", status: "completed", text: "Option A, then option B." });
     const ask = event(1, "message.completed", { itemId: "u", role: "user", status: "completed", text: "Which option?" });
     await act(async () => root.render(<AgentConversation session={session} events={[ask, answer]} onResolve={() => undefined} onReply={onReply} />));
-    // One Reply, on the agent's message; the user's own bubble has none.
     expect(replyButtons()).toHaveLength(1);
     expect(replyButtons()[0].closest("[data-reply-actions]")?.getAttribute("data-reply-actions")).toBe("latest");
     const labels = [...host.querySelectorAll("[data-reply-actions='latest'] button")].map(button => button.getAttribute("aria-label"));
@@ -81,7 +80,6 @@ describe("Reply on an agent message", () => {
     expect(card.textContent).toContain("Replying to");
     expect(card.textContent).toContain("Plan Ship the store");
     expect(card.getAttribute("aria-label")).toBe("Go to the message this replies to: Plan Ship the store");
-    // The bubble shows the user's words and none of the raw prompt.
     const bubble = card.parentElement!;
     expect(bubble.textContent).toContain("Go with step one.");
     expect(bubble.textContent).not.toContain("bridge-reply");

@@ -1,23 +1,7 @@
-//! Linux desktop integration that has to happen before or around the window.
-//!
-//! Three things, all inert on macOS:
-//!
-//! - **App id.** GTK takes the Wayland app_id / X11 WM_CLASS from the program
-//!   name, which would be the binary's (`bridge-deck`). Pin it to `bridge` so
-//!   a Hyprland rule can match `class:^(bridge)$`.
-//! - **Hyprland owns the frame.** Under Hyprland the compositor draws borders,
-//!   gaps and rounding, so the main window drops client decorations and the
-//!   transparent ground. GNOME and KDE keep their server-side decorations.
-//! - **NVIDIA on Wayland.** WebKitGTK's DMABUF renderer draws a blank or
-//!   corrupted window on the NVIDIA driver under Wayland; turning it off there,
-//!   and only there, is the documented workaround.
-
-/// The Wayland app id and X11 class Bridge's windows carry on Linux.
 pub const APP_ID: &str = "bridge";
 
 const DMABUF_ENV: &str = "WEBKIT_DISABLE_DMABUF_RENDERER";
 
-/// Whether the compositor should draw the window frame.
 pub fn hyprland_owns_chrome() -> bool {
     cfg!(target_os = "linux") && hyprland_session(std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").as_deref())
 }
@@ -26,8 +10,6 @@ fn hyprland_session(signature: Option<&std::ffi::OsStr>) -> bool {
     signature.is_some_and(|value| !value.is_empty())
 }
 
-/// The DMABUF workaround applies to NVIDIA under Wayland, unless the user
-/// already chose a value themselves.
 pub fn needs_dmabuf_workaround(nvidia_driver: bool, wayland: bool, already_set: bool) -> bool {
     nvidia_driver && wayland && !already_set
 }
@@ -36,7 +18,6 @@ fn wayland_session(wayland_display: Option<&std::ffi::OsStr>, session_type: Opti
     wayland_display.is_some_and(|value| !value.is_empty()) || session_type == Some("wayland")
 }
 
-/// Process-wide setup. Must run before Tauri initializes GTK and WebKit.
 pub fn prepare_process() {
     #[cfg(target_os = "linux")]
     {
@@ -46,7 +27,6 @@ pub fn prepare_process() {
         );
         let nvidia = std::path::Path::new("/proc/driver/nvidia").exists();
         if needs_dmabuf_workaround(nvidia, wayland, std::env::var_os(DMABUF_ENV).is_some()) {
-            // SAFETY: called first thing in `run`, before any thread exists.
             unsafe { std::env::set_var(DMABUF_ENV, "1") };
         }
         glib::set_prgname(Some(APP_ID));

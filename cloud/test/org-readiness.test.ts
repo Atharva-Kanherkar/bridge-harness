@@ -1,9 +1,3 @@
-/**
- * Slice C5: a whole organization on the C1 tables, with no table or column
- * change. One organization, Region East with Store 12 inside it, Marketing, a
- * person in two teams, an org admin with no team, a locked organization rule,
- * and an outsider who must see nothing.
- */
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -42,7 +36,6 @@ import { WorkosDirectoryFake } from "./workos-fake";
 
 let key: SigningKey;
 let unique = 0;
-/** Storage is shared within a file, so every test builds its own organization. */
 const next = (prefix: string) => `${prefix}_${(unique += 1).toString().padStart(4, "0")}`;
 
 beforeAll(async () => {
@@ -78,7 +71,6 @@ interface Org {
   cy: Person;
   dee: Person;
   eve: Person;
-  /** Dee, acting from the admin side with no device. */
   admin: Actor;
 }
 
@@ -94,7 +86,6 @@ function store(ownerId: string) {
   return env.OWNER_STORE.get(env.OWNER_STORE.idFromName(ownerId));
 }
 
-/** Set `locked` on a record, as organization policy (O3) will. */
 async function lock(ownerId: string, recordId: string): Promise<void> {
   await runInDurableObject(store(ownerId), (_instance: OwnerStore, state) => {
     state.storage.sql.exec("UPDATE records SET locked = 1 WHERE id = ?", recordId);
@@ -106,12 +97,6 @@ function applied(response: { status: number; body: { results: Record<string, unk
   return response.body.results.map((result) => result.status);
 }
 
-/**
- * The fixture. The organization and its own owner are inserted directly (no
- * endpoint creates them here); teams and memberships go through the
- * directory functions O1's endpoints will call, so their checks are what is
- * proven.
- */
 async function buildOrg(): Promise<Org> {
   const [ana, ben, cy, dee, eve] = await Promise.all(
     ["ana", "ben", "cy", "dee", "eve"].map((name) => person(name)),
@@ -213,7 +198,6 @@ describe("an organization on the C1 tables", () => {
     ]);
     expect(ids(await pull(ana, "", org.store12))).toEqual(["store12-rule"]);
     expect(await pull(ana, "", org.marketing)).toEqual(NOT_FOUND);
-    // Being in Store 12 does not reach Region East, the team it sits in.
     expect(await pull(ana, "", org.regionEast)).toEqual(NOT_FOUND);
 
     expect(ids(await pull(ben, "", org.store12))).toEqual(["store12-rule"]);
@@ -240,8 +224,6 @@ describe("an organization on the C1 tables", () => {
     expect(applied(await push(dee, [rule("org-open", "prefer guard clauses", 1)], org.orgOwner))).toEqual(["applied"]);
     expect(applied(await push(dee, [rule("store12-rule", "store 12 style, revised", 1)], org.store12))).toEqual(["applied"]);
 
-    // Ana's own owner, and one the company manages for her inside the
-    // organization: an admin reaches neither (rule 5).
     const managed = newOwnerId();
     await env.DB.batch([
       env.DB.prepare(
@@ -257,11 +239,8 @@ describe("an organization on the C1 tables", () => {
       expect(await push(dee, [rule("admin-was-here", "x")], ownerId), ownerId).toEqual(NOT_FOUND);
       expect(await del(dee, ownerId), ownerId).toEqual(NOT_FOUND);
     }
-    // Ana's write to the managed owner is inside the organization, so audited.
     expect(await count("audit_events", "target_id = ?1 AND actor_person_id = ?2", managed, ana.sub)).toBe(1);
-    // A team is not deleted through the personal route.
     expect(await del(dee, org.store12)).toEqual({ status: 403, body: { error: "not_personal" } });
-    // /me lists her own memberships, not every team she can manage.
     expect((await me(dee)).body.owners.map((o) => [o.kind, o.role]).toSorted()).toEqual(
       [
         ["org", "org_admin"],
@@ -288,10 +267,8 @@ describe("an organization on the C1 tables", () => {
     const ownersBefore = await count("owners");
     const auditBefore = await count("audit_events");
     const refused = [
-      // A parent in another organization.
       { orgId: org.orgId, parentOwnerId: other.regionEast },
       { orgId: other.orgId, parentOwnerId: org.store12 },
-      // A person's own owner is never a parent.
       { orgId: org.orgId, parentOwnerId: org.ana.ownerId },
     ];
     for (const input of refused) {
@@ -311,16 +288,13 @@ describe("an organization on the C1 tables", () => {
 
     expect(await add(org.store12, eve.sub, "member")).toBe(false);
     expect(await add(org.marketing, eve.sub, "team_admin")).toBe(false);
-    // Roles must fit the owner.
     expect(await add(org.orgOwner, eve.sub, "team_admin")).toBe(false);
     expect(await add(org.store12, org.ana.sub, "org_admin")).toBe(false);
-    // No one joins a person's own owner.
     expect(await add(org.ana.ownerId, org.ben.sub, "member")).toBe(false);
     expect(await count("memberships")).toBe(membershipsBefore);
     expect(await count("audit_events")).toBe(auditBefore);
     expect(await pull(eve, "", org.store12)).toEqual(NOT_FOUND);
 
-    // Once she is in the organization, the same team membership is allowed.
     expect(await add(org.orgOwner, eve.sub, "member")).toBe(true);
     expect(await add(org.store12, eve.sub, "member")).toBe(true);
     expect(ids(await pull(eve, "", org.store12))).toEqual(["store12-rule"]);
@@ -334,7 +308,6 @@ describe("an organization on the C1 tables", () => {
     expect(await push(cy, [rule("marketing-rule", "nor here", 1)], org.marketing)).toEqual(ROLE_REQUIRED);
 
     expect(applied(await push(ben, [rule("marketing-rule", "plainer words", 1)], org.marketing))).toEqual(["applied"]);
-    // Admin of Marketing, plain member of Store 12, nothing in Region East.
     expect(await push(ben, [rule("store12-rule", "ben was here", 1)], org.store12)).toEqual(ROLE_REQUIRED);
     expect(await push(ben, [rule("region-rule", "ben was here", 1)], org.regionEast)).toEqual(NOT_FOUND);
 
@@ -357,7 +330,6 @@ describe("an organization on the C1 tables", () => {
   it("leaves one audit row for every write to an owner inside the organization", async () => {
     const org = await buildOrg();
     const { ben, dee } = org;
-    // The fixture's own writes: three teams, seven memberships, four pushes.
     const setup = await auditRows(org.orgId);
     expect(setup.map((row) => row.action)).toEqual([
       "team.create",
@@ -387,7 +359,6 @@ describe("an organization on the C1 tables", () => {
     expect(JSON.parse(deePush?.detail ?? "{}")).toEqual({
       changes: [{ collection: "taste_rule", id: "org-open", rev: 2, deleted: false }],
     });
-    // No payload text in the audit trail.
     expect(deePush?.detail).not.toContain("audited");
 
     const benPush = await expectOneMore(() =>
@@ -411,8 +382,6 @@ describe("an organization on the C1 tables", () => {
     );
     expect(removed).toMatchObject({ action: "membership.remove", target_id: org.store12 });
 
-    // Nothing that wrote nothing is audited: a stale push, a refused one, a
-    // role refusal, a push to an owner outside any organization.
     const before = (await auditRows(org.orgId)).length;
     await push(dee, [rule("org-open", "stale", 1)], org.orgOwner);
     await push(dee, [rule("org-locked", "locked", 1)], org.orgOwner);
@@ -425,7 +394,6 @@ describe("an organization on the C1 tables", () => {
   it("retries the audit row until D1 takes it, and writes it once", async () => {
     const org = await buildOrg();
     const stub = store(org.orgOwner);
-    // D1 refuses writes from the owner's store for a while.
     await runInDurableObject(stub, (instance: OwnerStore) => {
       const target = instance as unknown as { env: Env };
       target.env = {
@@ -455,7 +423,6 @@ describe("an organization on the C1 tables", () => {
     expect(after).toHaveLength(before + 1);
     expect(after.at(-1)).toMatchObject({ action: "records.push", actor_person_id: org.dee.sub });
     expect(await runInDurableObject(stub, (_i: OwnerStore, state) => [...state.storage.kv.list({ prefix: "audit:" })].length)).toBe(0);
-    // Nothing left to retry, and no second copy.
     expect(await runDurableObjectAlarm(stub)).toBe(false);
     expect(await auditRows(org.orgId)).toHaveLength(before + 1);
   });
@@ -469,11 +436,9 @@ describe("an organization on the C1 tables", () => {
     expect(await pull(ben, "", org.marketing)).toEqual(NOT_FOUND);
     expect(await push(ben, [rule("marketing-rule", "after leaving", 1)], org.marketing)).toEqual(NOT_FOUND);
     expect((await me(ben)).body.owners.map((o) => o.id)).not.toContain(org.marketing);
-    // His other memberships and his own owner are untouched.
     expect((await pull(ben, "", org.store12)).status).toBe(200);
     expect((await pull(ben, "", org.orgOwner)).status).toBe(200);
     expect(ids(await pull(ben))).toEqual([`${ben.sub}-rule`]);
-    // A second removal finds nothing and audits nothing.
     const audited = (await auditRows(org.orgId)).length;
     expect(await removeMembership(env.DB, { ownerId: org.marketing, personId: ben.sub }, org.admin, NOW)).toBe(false);
     expect(await auditRows(org.orgId)).toHaveLength(audited);
@@ -519,7 +484,6 @@ describe("workflow grants in an organization (T3)", () => {
     expect(await push(ben, [workflow("wf-camel", { alwaysAllow: ["mcp__slack__post"] })], org.marketing)).toEqual(
       refusedGrants("wf-camel"),
     );
-    // A malformed value is still a claim to grants.
     expect(await push(ben, [workflow("wf-odd", { always_allow: "mcp__slack__post" })], org.marketing)).toEqual(
       refusedGrants("wf-odd"),
     );
@@ -613,7 +577,6 @@ describe("workflow grants in an organization (T3)", () => {
   });
 });
 
-/** SHA-256, hex. */
 async function sha256(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -622,7 +585,6 @@ async function sha256(text: string): Promise<string> {
 describe("agent telemetry between organizations (#1426)", () => {
   const { organization } = orgFixture(() => key);
 
-  // Creating an organization through the API talks to WorkOS's directory.
   beforeEach(() => {
     const workos = new FakeWorkOS();
     workos.publish(CLIENT_ID, key);
@@ -633,7 +595,6 @@ describe("agent telemetry between organizations (#1426)", () => {
   it("answers 404 for every read of another organization, guessed ids included, and never opens its store", async () => {
     const a = await organization();
     const b = await organization();
-    // Org B has telemetry: a managed member sent a session.
     const raised = await callJson(`/v1/organizations/${b.id}/policy`, {
       method: "PATCH",
       token: b.owner.token,
@@ -653,7 +614,6 @@ describe("agent telemetry between organizations (#1426)", () => {
     });
     expect(sent.status).toBe(202);
 
-    // Every store the Worker addresses while org A's owner and admin try org B's paths.
     const opened: string[] = [];
     const namespace = env.ORG_TELEMETRY;
     const watched = {
@@ -688,7 +648,6 @@ describe("agent telemetry between organizations (#1426)", () => {
       }
     }
     expect(opened).toEqual([]);
-    // Org A's own paths read org A's store only.
     const own = await worker.fetch(
       new Request(`https://cloud.test/v1/organizations/${a.id}/telemetry/overview`, {
         headers: { authorization: `Bearer ${a.owner.token}`, "x-bridge-device": a.owner.device },
@@ -701,17 +660,11 @@ describe("agent telemetry between organizations (#1426)", () => {
 });
 
 describe("the schema C5 proves", () => {
-  // Pinned to main before C5. A change here is the finding C5 exists to
-  // produce: post it on the epic before changing these values.
   const DIRECTORY_MIGRATIONS = [
     { name: "0001_directory.sql", sha256: "1974f1f07a9865605ceab2a56024efd3d7098496404181bf63d05f83fbefd5c5" },
-    // The artifacts contract (docs/artifacts.md): additive, 0001 unchanged.
     { name: "0002_artifacts.sql", sha256: "e863b9c4ea2d1583e65c4b6b7915926017a1891a708f5594b33682286544052c" },
-    // Sharing (A3): invite links an owner can copy again. Additive.
     { name: "0003_artifact_sharing.sql", sha256: "d866a5c8785430ddb74251adc0e9ead3974207c3acfe1bbd626d72cfd9a7f600" },
-    // Ingest keys (Team Dashboard 18): one new table. Additive.
     { name: "0004_ingest_keys.sql", sha256: "53bc6be3e98b60fea2f2979cfac65dc81d46e9ea28fd667ab2537d258a65d6a5" },
-    // Quotas (A12): per-owner pending upload index. Additive.
     { name: "0005_owner_assets_pending_owner.sql", sha256: "4237ca03f98c6057a4e953dc79a1a575169a46714067a0400914a6dcb0535061" },
   ];
   const OWNER_STORE_SCHEMA_SHA256 = "00cd7f40455f9c03fc7a188f2cdd2de7dc4be2a2407eed83ae793e7ebe380ab9";
@@ -785,8 +738,6 @@ describe("the schema C5 proves", () => {
       "trigger:audit_events_no_update",
     ]);
 
-    // A live store that took writes, audited ones included, still has only
-    // the C1 tables: the audit queue is Durable Object KV, not a table.
     const org = await buildOrg();
     const objects = await runInDurableObject(store(org.orgOwner), (_instance: OwnerStore, state) =>
       state.storage.sql

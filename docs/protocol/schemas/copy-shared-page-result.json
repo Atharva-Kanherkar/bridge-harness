@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "properties": {
     "pageId": {
-      "description": "The new personal page.",
       "type": "string"
     }
   },

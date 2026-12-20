@@ -1,8 +1,3 @@
-//! Session-safe composer dictation.
-//!
-//! Local speech is independent of coding sessions. The legacy Codex transport
-//! remains explicit and experimental; there is no cross-provider fallback.
-
 pub mod catalog;
 pub mod cloud;
 pub mod config;
@@ -152,7 +147,6 @@ pub fn capabilities(
     };
     Ok(wire::VoiceCapabilitiesResult {
         session_id: params.session_id,
-        // Probing cannot opt a user into a provider or an external account.
         selected_provider: None,
         providers: vec![
             core.voice.local.capability(),
@@ -218,9 +212,6 @@ pub fn start(
         ));
     }
     let _admission = core.voice.admission.lock().unwrap();
-    // Local admission owns the bounded wait for a cancelled/finished helper
-    // to be reaped. Rejecting its busy flag here bypassed that wait for both
-    // daemon and desktop callers, so immediate retries still failed.
     if (params.provider != wire::VoiceProviderId::Local && core.voice.local.is_busy())
         || (params.provider != wire::VoiceProviderId::Cloud && core.voice.cloud.is_busy())
     {
@@ -281,8 +272,6 @@ pub fn cancel(core: &BridgeCore, params: wire::VoiceCancelParams) -> Result<(), 
     Ok(())
 }
 
-/// Consume provider realtime frames before the ordinary conversation
-/// normalizer so they cannot turn into durable conversation errors.
 pub fn handle_codex_notification(
     _core: &BridgeCore,
     _session_id: &str,

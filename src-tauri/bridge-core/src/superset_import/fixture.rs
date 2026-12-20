@@ -1,9 +1,3 @@
-//! A Superset app home for tests, on the schemas rebuilt with Superset's
-//! own migrations (`testing/fixtures/import/superset/`). Rows go into the
-//! columns that head has, shaped as the 2.0.11 host writes them. Every place
-//! Bridge must never read holds a canary: agent configurations' values, the
-//! mobile tables, and the token and sign-in files.
-
 use rusqlite::types::Value as Sql;
 use rusqlite::{params_from_iter, Connection};
 use serde_json::{json, Value};
@@ -11,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 pub const CANARY: &str = "CANARY-superset-secret";
 pub const ORG: &str = "7f3c2b1a-4d5e-4f60-8a9b-0c1d2e3f4a5b";
-/// The rebuilt heads, oldest first.
 pub const HOST_HEADS: &[i64] = &[0, 6, 17, 20, 26, 33, 36, 38, 39];
 pub const CHAT_HEADS: &[i64] = &[0, 1, 3, 4, 5, 6];
 
@@ -22,7 +15,6 @@ pub fn fixtures_dir() -> PathBuf {
 fn create(path: &Path, name: &str, head: i64) -> Connection {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let conn = Connection::open(path).unwrap();
-    // Test rows (canaries) need not point at real rows.
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=OFF;").unwrap();
     conn.execute_batch(&std::fs::read_to_string(fixtures_dir().join(format!("{name}-{head}.sql"))).unwrap()).unwrap();
     for when in std::fs::read_to_string(fixtures_dir().join(format!("{name}-{head}.txt"))).unwrap().lines() {
@@ -31,13 +23,10 @@ fn create(path: &Path, name: &str, head: i64) -> Connection {
     conn
 }
 
-/// A text value.
 pub fn t(value: impl Into<String>) -> Sql {
     Sql::Text(value.into())
 }
 
-/// Insert into the columns the table has; NOT NULL columns with no default
-/// that the row leaves out get an empty value of their type.
 pub fn insert(conn: &Connection, table: &str, values: &[(&str, Sql)]) {
     let columns: Vec<(String, String, bool, bool)> = conn
         .prepare(&format!("SELECT name, type, \"notnull\", dflt_value IS NOT NULL FROM pragma_table_info('{table}')"))
@@ -61,7 +50,6 @@ pub fn insert(conn: &Connection, table: &str, values: &[(&str, Sql)]) {
     conn.execute(&format!("INSERT INTO {table}({}) VALUES({marks})", names.join(", ")), params_from_iter(cells)).unwrap();
 }
 
-/// A workspace as a test describes it.
 #[derive(Debug, Clone)]
 pub struct WorkspaceRow<'a> {
     pub id: &'a str,
@@ -73,7 +61,6 @@ pub struct WorkspaceRow<'a> {
     pub archived: bool,
 }
 
-/// A chat as a test describes it.
 #[derive(Debug, Clone)]
 pub struct ChatRow<'a> {
     pub id: &'a str,
@@ -98,8 +85,6 @@ pub struct Fixture {
 }
 
 impl Fixture {
-    /// An app home at `home` with one organization at these heads (no
-    /// `chat.db` when `chat_head` is none).
     pub fn at(home: &Path, host_head: i64, chat_head: Option<i64>) -> Self {
         let folder = home.join("host").join(ORG);
         let host = create(&folder.join(super::store::HOST_DB), "host", host_head);
@@ -109,7 +94,6 @@ impl Fixture {
         fixture
     }
 
-    /// The newest heads.
     pub fn newest(home: &Path) -> Self {
         Self::at(home, *HOST_HEADS.last().unwrap(), Some(*CHAT_HEADS.last().unwrap()))
     }
@@ -118,7 +102,6 @@ impl Fixture {
         conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1", [table], |row| row.get::<_, i64>(0)).unwrap() > 0
     }
 
-    /// Canaries everywhere Bridge must not read, the files made unreadable.
     fn secrets(&self) {
         use std::os::unix::fs::PermissionsExt;
         let plant = |path: PathBuf| {
@@ -187,8 +170,6 @@ impl Fixture {
         );
     }
 
-    /// An agent configuration; its environment's values are what Bridge
-    /// must never read.
     pub fn config(&self, id: &str, preset: Option<&str>, label: &str, env: &Value) {
         insert(
             &self.host,
@@ -234,7 +215,6 @@ impl Fixture {
         );
     }
 
-    /// Journal events for a chat at `epoch`, numbered in order.
     pub fn events(&self, session: &str, epoch: &str, events: &[Value]) {
         let conn = self.chat_conn();
         let start: i64 = conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM chat_journal WHERE session_id=?1 AND epoch=?2", [session, epoch], |row| row.get(0)).unwrap();
@@ -248,7 +228,6 @@ impl Fixture {
     }
 }
 
-/// Journal events, as the 2.0.11 host writes them.
 pub fn item(item: Value) -> Value {
     json!({ "type": "item", "item": item, "turnId": "turn-1" })
 }

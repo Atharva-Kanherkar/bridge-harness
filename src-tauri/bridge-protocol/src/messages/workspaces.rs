@@ -1,5 +1,3 @@
-//! The workspaces domain: the folders and worktrees sessions run in.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -13,17 +11,13 @@ pub struct CreateWorkspaceParams {
 #[serde(rename_all = "camelCase")]
 pub struct ConnectWorkspaceFolderParams {
     pub workspace_id: String,
-    /// Folder to connect; a Git repository resolves to its root and links a
-    /// project, a plain folder connects as-is.
     pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CloneWorkspaceRepoParams {
-    /// GitHub HTTPS or SSH clone URL.
     pub url: String,
-    /// Exact destination directory. When absent, Bridge uses its managed projects root.
     pub destination: Option<String>,
 }
 
@@ -68,7 +62,6 @@ pub struct ListWorkspaceFilesParams {
     pub session_id: String,
 }
 
-/// Repository-relative file paths; empty for sessions with no workspace root.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct ListWorkspaceFilesResult(pub Vec<String>);
@@ -79,7 +72,6 @@ pub struct ListWorkspaceTreeParams {
     pub workspace_id: String,
 }
 
-/// Repository-relative file paths for the editor's tree and file palette.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct ListWorkspaceTreeResult(pub Vec<String>);
@@ -88,26 +80,16 @@ pub struct ListWorkspaceTreeResult(pub Vec<String>);
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReadWorkspaceFileParams {
     pub workspace_id: String,
-    /// Path relative to the workspace root. Absolute paths and `..` are refused.
     pub path: String,
 }
 
-/// One workspace file opened in the editor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadWorkspaceFileResult {
     pub path: String,
-    /// Empty when `binary` or `tooLarge` is set.
     pub content: String,
-    /// SHA-256 of the bytes on disk. A later write must present this hash, or
-    /// it is rejected as a lost update. Empty when `tooLarge` — a file we
-    /// declined to read has no write token, and a write carrying an empty
-    /// token is refused.
     pub sha256: String,
-    /// Over the editor's size ceiling; shown as a notice, not opened.
     pub too_large: bool,
-    /// Binary, or text in an encoding editing would rewrite. Read-only: a
-    /// write over a file whose bytes are binary is refused server-side.
     pub binary: bool,
     pub size_bytes: u64,
 }
@@ -118,14 +100,9 @@ pub struct WriteWorkspaceFileParams {
     pub workspace_id: String,
     pub path: String,
     pub content: String,
-    /// The hash the editor last read. `null` means "create; must not exist",
-    /// which is decided atomically by `O_EXCL`. A mismatch fails the write
-    /// rather than clobbering an agent's edit.
     pub base_sha256: Option<String>,
 }
 
-/// The hash of the bytes just written, so the editor can keep going without
-/// a re-read.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WriteWorkspaceFileResult {
@@ -138,16 +115,12 @@ pub struct RefreshWorkspaceParams {
     pub workspace_id: String,
 }
 
-/// Re-read one workspace's Git counts and branch: the app's poll for the
-/// chat on screen, without the whole app state `refresh_workspace` returns.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RefreshWorkspaceStatsParams {
     pub workspace_id: String,
 }
 
-/// The workspace as stored after the read; absent when it was archived while
-/// Git ran.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RefreshWorkspaceStatsResult {
@@ -180,29 +153,20 @@ pub struct ArchiveWorkspaceParams {
     pub workspace_id: String,
 }
 
-/// Put a project away with every chat in it. Soft, unlike
-/// `workspaces/archive_workspace`: no session, history or folder is deleted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ArchiveProjectParams {
     pub workspace_id: String,
 }
 
-/// What archiving a project did. Each chat went through the chat archive, so a
-/// worktree it could not prove expendable was kept rather than failing it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchiveProjectResult {
-    /// Top-level chats archived with the project. Their workers and side chats
-    /// went with them and are not counted.
     pub archived_chats: u32,
     pub bytes_freed: i64,
-    /// Chats whose worktree was kept because it held unsaved work or could not
-    /// be inspected.
     pub worktrees_kept: u32,
 }
 
-/// Bring an archived project back, with the chats its archive put away.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UnarchiveProjectParams {
@@ -212,7 +176,6 @@ pub struct UnarchiveProjectParams {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UnarchiveProjectResult {
-    /// Chats returned to history. No worktree is restored and no model starts.
     pub restored_chats: u32,
 }
 
@@ -223,14 +186,12 @@ pub struct ArchivedProject {
     pub title: String,
     pub path: Option<String>,
     pub archived_at: String,
-    /// Chats its archive put away that are still archived.
     pub chats: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchivedProjectsResult {
-    /// Newest archive first.
     pub projects: Vec<ArchivedProject>,
 }
 
@@ -240,8 +201,6 @@ pub struct WorkspaceChangesParams {
     pub workspace_id: String,
 }
 
-/// A file's importance for review triage. Mirrors
-/// `bridge_core::completion::RiskTier`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RiskTier {
@@ -268,8 +227,6 @@ pub enum WorkspaceChangeKind {
     ModeOnly,
 }
 
-/// One file's working-tree diff against `HEAD`. Mirrors
-/// `bridge_core::git::WorkspaceFileChange`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceFileChange {
@@ -278,20 +235,14 @@ pub struct WorkspaceFileChange {
     pub change_kind: WorkspaceChangeKind,
     pub additions: i64,
     pub deletions: i64,
-    /// Unified diff text; empty for files detected as binary.
     pub patch: String,
     pub patch_truncated: bool,
     pub binary: bool,
     pub importance: RiskTier,
     pub labels: Vec<String>,
-    /// Lockfiles, generated output, vendored trees: real changes, low review
-    /// signal. A UI may collapse these by default, but never omit them.
     pub low_signal: bool,
 }
 
-/// `workspaces/workspace_changes`' result: every path that differs from
-/// `HEAD` in the workspace's working tree, tracked or not. Mirrors
-/// `bridge_core::git::WorkspaceChangeset`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceChangesResult {
@@ -308,22 +259,15 @@ pub struct WorkspaceSourceControlParams {
     pub workspace_id: String,
 }
 
-/// Where a changed path lives. Mirrors
-/// `bridge_core::source_control::SourceControlArea`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceControlArea {
-    /// In the index, waiting for the next commit.
     Staged,
-    /// Changed in the working tree but not staged, merge conflicts included.
     Unstaged,
-    /// New and never added.
     Untracked,
-    /// Committed on this branch since it left its base.
     Committed,
 }
 
-/// Mirrors `bridge_core::source_control::SourceControlStatus`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceControlStatus {
@@ -336,8 +280,6 @@ pub enum SourceControlStatus {
     Conflicted,
 }
 
-/// One changed path in one area. Mirrors
-/// `bridge_core::source_control::SourceControlEntry`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceControlEntry {
@@ -345,47 +287,33 @@ pub struct SourceControlEntry {
     pub previous_path: Option<String>,
     pub area: SourceControlArea,
     pub status: SourceControlStatus,
-    /// `None` when not counted: binary, or an untracked file past the
-    /// inspection budget.
     pub additions: Option<i64>,
     pub deletions: Option<i64>,
     pub binary: bool,
 }
 
-/// The branch measured against the branch accepted work lands on. Mirrors
-/// `bridge_core::source_control::SourceControlCompare`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceControlCompare {
-    /// As Git names it: `origin/main`.
     pub base_ref: String,
     pub merge_base: String,
     pub ahead: i64,
     pub behind: i64,
-    /// Every file that differs between the merge base and HEAD.
     pub entries: Vec<SourceControlEntry>,
     pub entries_truncated: bool,
 }
 
-/// `workspaces/workspace_source_control`' result: the checkout's branch, its
-/// changes by area, the branch compare, and its gitignored paths. Mirrors
-/// `bridge_core::source_control::WorkspaceSourceControl`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceSourceControlResult {
     pub repository_state: WorkspaceRepositoryState,
-    /// `None` when HEAD is detached.
     pub branch: Option<String>,
-    /// `None` before the first commit.
     pub head: Option<String>,
     pub upstream: Option<String>,
-    /// Staged, unstaged and untracked rows; a path staged and edited again
-    /// appears once per area.
     pub entries: Vec<SourceControlEntry>,
     pub entries_truncated: bool,
     pub compare: Option<SourceControlCompare>,
     pub compare_unavailable: Option<String>,
-    /// Gitignored files, and wholly ignored folders once each as `dir/`.
     pub ignored: Vec<String>,
     pub ignored_truncated: bool,
 }
@@ -394,20 +322,15 @@ pub struct WorkspaceSourceControlResult {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkspaceFileDiffParams {
     pub workspace_id: String,
-    /// Relative to the workspace root. Absolute paths and `..` are refused.
     pub path: String,
-    /// A rename's original path, so the diff pairs the two.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_path: Option<String>,
     pub area: SourceControlArea,
 }
 
-/// One file's diff in one area. Mirrors
-/// `bridge_core::source_control::SourceControlFileDiff`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceFileDiffResult {
-    /// Unified diff without the `diff --git` header; empty for binary files.
     pub patch: String,
     pub truncated: bool,
     pub binary: bool,
@@ -417,14 +340,10 @@ pub struct WorkspaceFileDiffResult {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionChangesParams {
     pub session_id: String,
-    /// Include each file's patch. Off, only the counts are computed: what a
-    /// badge polls for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_patches: Option<bool>,
 }
 
-/// Why a chat has no scoped changes view. Mirrors
-/// `bridge_core::chat_changes::SessionChangesUnavailable`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionChangesUnavailable {
@@ -434,44 +353,31 @@ pub enum SessionChangesUnavailable {
     SnapshotFailed,
 }
 
-/// `workspaces/session_changes`' result: what one chat's own turns changed,
-/// measured from the snapshot taken before its first turn and kept to the
-/// paths its turns touched. Mirrors `bridge_core::chat_changes::SessionChanges`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionChangesResult {
     pub available: bool,
     pub unavailable_reason: Option<SessionChangesUnavailable>,
-    /// Turns recorded for the chat.
     pub turns: usize,
-    /// When the chat's baseline was taken (RFC 3339).
     pub since: Option<String>,
-    /// Line totals across every changed file, including any past the
-    /// bounded `changes.files` window.
     pub additions: i64,
     pub deletions: i64,
     pub changes: Option<WorkspaceChangesResult>,
 }
 
-/// `workspaces/commit_session_changes`: commit what is in a chat's checkout.
-/// Person-initiated; never offered to an agent as a tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CommitSessionChangesParams {
     pub session_id: String,
-    /// The commit message, committed verbatim.
     pub message: String,
-    /// Commit exactly these checkout-relative paths. Absent: commit everything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paths: Option<Vec<String>>,
 }
 
-/// Why a commit was not made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CommitRefusalReason {
     NoCheckout,
-    /// The session is a worker; its worktree is committed when its result is adopted.
     WorkerCheckout,
     TurnActive,
     DetachedHead,
@@ -479,17 +385,12 @@ pub enum CommitRefusalReason {
     EmptyMessage,
     PathOutsideCheckout,
     IdentityMissing,
-    /// Another Git process holds the repository's index lock.
     RepositoryBusy,
-    /// Git could not sign the commit (`commit.gpgsign` with GPG or SSH keys).
     SigningFailed,
     HookFailed,
     TimedOut,
 }
 
-/// `rename_all` on a tagged enum renames variants, not the fields inside
-/// them, so multi-word fields are renamed one by one (see
-/// `ResolveReferenceResult`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum CommitSessionChangesResult {
@@ -504,37 +405,29 @@ pub enum CommitSessionChangesResult {
     Refused {
         reason: CommitRefusalReason,
         message: String,
-        /// The end of a failing hook's output, at most 4 KiB.
         #[serde(rename = "hookOutput", default, skip_serializing_if = "Option::is_none")]
         hook_output: Option<String>,
     },
 }
 
-/// `workspaces/prepare_push_session_branch`: record a push of the chat's
-/// branch and issue a single-use approval for it. Nothing is pushed here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PreparePushSessionBranchParams {
     pub session_id: String,
 }
 
-/// Why a push was not prepared or not run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PushRefusalReason {
     NoCheckout,
-    /// The session is a worker; its branch is not pushed from here.
     WorkerCheckout,
     TurnActive,
     DetachedHead,
     NoRemote,
     AmbiguousRemote,
-    /// The remote has more than one push URL, so one approval would cover several destinations.
     MultiplePushUrls,
-    /// The remote is configured as a mirror, which pushes every ref.
     MirrorRemote,
     DefaultBranch,
-    /// No default branch is recorded and the remote named none when asked.
     DefaultBranchUnknown,
     ApprovalUnknown,
     ApprovalExpired,
@@ -546,9 +439,7 @@ pub enum PushRefusalReason {
     AuthFailed,
     TimedOut,
     RemoteUnreachable,
-    /// The remote refused the update (for example a protected branch or a server hook).
     RemoteRejected,
-    /// The local `pre-push` hook refused the push.
     HookFailed,
 }
 
@@ -558,10 +449,8 @@ pub enum PreparePushSessionBranchResult {
     Prepared {
         #[serde(rename = "approvalId")]
         approval_id: String,
-        /// RFC 3339.
         #[serde(rename = "expiresAt")]
         expires_at: String,
-        /// The host's own sentence naming what will be pushed where.
         statement: String,
         remote: String,
         branch: String,
@@ -574,8 +463,6 @@ pub enum PreparePushSessionBranchResult {
     },
 }
 
-/// `workspaces/push_session_branch`: run a push prepared by
-/// `workspaces/prepare_push_session_branch`, once.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PushSessionBranchParams {
@@ -599,10 +486,8 @@ pub enum PushSessionBranchResult {
     Refused {
         reason: PushRefusalReason,
         message: String,
-        /// Git's own words, when the refusal came from Git.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
-        /// The end of a failing `pre-push` hook's output, at most 4 KiB.
         #[serde(rename = "hookOutput", default, skip_serializing_if = "Option::is_none")]
         hook_output: Option<String>,
     },
@@ -765,7 +650,6 @@ mod tests {
         )
         .is_err());
         assert!(serde_json::from_value::<ArchiveWorkspaceParams>(json!({})).is_err());
-        // Wire names are camelCase; snake_case spellings are not accepted.
         assert!(
             serde_json::from_value::<ArchiveWorkspaceParams>(json!({"workspace_id": "w-1"}))
                 .is_err()

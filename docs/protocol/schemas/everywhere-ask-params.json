@@ -5,7 +5,6 @@
   "definitions": {
     "EverywhereFieldSnapshot": {
       "additionalProperties": false,
-      "description": "What the native layer read from the focused field and its window.",
       "properties": {
         "appName": {
           "type": "string"
@@ -14,7 +13,6 @@
           "type": "string"
         },
         "role": {
-          "description": "Accessibility role, for the secure-field check (`AXTextArea`, ...).",
           "type": "string"
         },
         "selectedText": {
@@ -41,7 +39,6 @@
           ]
         },
         "visibleText": {
-          "description": "Text visible in the focused window, bounded by the native layer.",
           "type": "string"
         },
         "windowTitle": {
@@ -74,7 +71,6 @@
       "default": null
     },
     "includeFrontApp": {
-      "description": "The Ask panel's per-question toggle. When `false` the snapshot below is ignored even if it was sent.",
       "type": "boolean"
     },
     "question": {

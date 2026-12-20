@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 import { canonicalizeIcns, verifyIconDirectory } from "./verify-icons.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-// Render every app and website icon from the same vector B.
 const icon = resolve(root, "assets/bridge-icon.svg");
 const artwork = readFileSync(icon, "utf8");
 const mark = artwork.match(/<path\b[^>]*\bd="([^"]+)"/);

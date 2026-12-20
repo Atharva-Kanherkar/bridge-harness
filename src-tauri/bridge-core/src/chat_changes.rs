@@ -1,27 +1,3 @@
-//! What one chat changed, as opposed to everything uncommitted in its folder.
-//!
-//! A checkout is shared: other chats, other agents, the person's own editor,
-//! and weeks of leftovers all sit in the same `git status`. Counting all of it
-//! under a chat turned a three-file turn into "1817 files". So Bridge
-//! snapshots the working tree at every turn boundary and scopes the chat's
-//! changes to the paths its own turns touched.
-//!
-//! **Snapshots** are trees written through a private index
-//! (`GIT_INDEX_FILE`), so the person's index, branch, and working tree are
-//! never touched. Each one is committed onto a per-chat chain under
-//! `refs/bridge/chats/<session>`, which keeps the objects alive and makes the
-//! chain itself the record: a commit's message carries the phase, the turn,
-//! and, for a turn's end, the paths that turn changed.
-//!
-//! **A chat's changes** are the diff from its first snapshot to a live one,
-//! kept to the union of the paths its turns changed (plus, while a turn is
-//! running, what changed since that turn started). Edits made between turns
-//! by someone else stay out unless they land on a file the chat also touched.
-//!
-//! This is the scheme T3 Code and opencode use. Its limit is the same too:
-//! another writer editing the folder *during* a turn is indistinguishable
-//! from the turn itself.
-
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
@@ -34,15 +10,9 @@ use crate::git::{self, WorkspaceChangeset};
 use crate::BridgeError;
 
 const REF_PREFIX: &str = "refs/bridge/chats/";
-/// A snapshot that takes longer than this is abandoned: the chat's scope
-/// reads as unavailable rather than wrong, and the folder view still works.
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(30);
-/// Untracked files larger than this are left out of snapshots, so a stray
-/// dataset or build artifact is never copied into the object store.
 const MAX_SNAPSHOT_FILE_BYTES: u64 = 20 * 1024 * 1024;
-/// Bound on the untracked listing read before a snapshot.
 const MAX_UNTRACKED_LISTING_BYTES: usize = 8 * 1024 * 1024;
-/// Bound on the chain read back for a query.
 const MAX_CHAIN_BYTES: usize = 16 * 1024 * 1024;
 const SNAPSHOT_IDENTITY: [(&str, &str); 4] = [
     ("GIT_AUTHOR_NAME", "Bridge"),
@@ -51,10 +21,6 @@ const SNAPSHOT_IDENTITY: [(&str, &str); 4] = [
     ("GIT_COMMITTER_EMAIL", "bridge@localhost"),
 ];
 
-/// Snapshots share a private index per chat, and a turn's start and end must
-/// land in order. One lock for all of them: a snapshot with a warm index
-/// takes milliseconds, and serialising them is simpler than proving two
-/// never touch the same index.
 static SNAPSHOTS: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,13 +30,11 @@ pub enum Phase {
     End,
 }
 
-/// What a snapshot commit's message records.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Record {
     phase: Phase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn: Option<String>,
-    /// The paths this turn changed, both sides of a rename. Only on `End`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     paths: Vec<String>,
 }
@@ -83,36 +47,24 @@ struct Snapshot {
     record: Record,
 }
 
-/// Why a chat has no scoped view yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionChangesUnavailable {
-    /// The chat has no folder, or its folder is gone.
     NoFolder,
-    /// The folder is not a Git repository.
     NotGit,
-    /// No turn has started since Bridge began recording, so there is no
-    /// baseline to measure from.
     NoTurns,
-    /// The live snapshot failed or ran past its time budget.
     SnapshotFailed,
 }
 
-/// `workspaces/session_changes`' result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionChanges {
     pub available: bool,
     pub unavailable_reason: Option<SessionChangesUnavailable>,
-    /// Turns recorded for this chat.
     pub turns: usize,
-    /// When the chat's baseline was taken (RFC 3339).
     pub since: Option<String>,
-    /// Line totals across every changed file, including any past the
-    /// bounded `changes.files` window.
     pub additions: i64,
     pub deletions: i64,
-    /// The chat's changeset, in the same shape as the folder's.
     pub changes: Option<WorkspaceChangeset>,
 }
 
@@ -122,7 +74,6 @@ impl SessionChanges {
     }
 }
 
-/// A turn boundary to snapshot, off the thread that saw it.
 pub struct Job {
     pub repo: PathBuf,
     pub session_id: String,
@@ -130,10 +81,6 @@ pub struct Job {
     pub turn: Option<String>,
 }
 
-/// Snapshot a turn boundary in the background. The event handler that sees
-/// `turn.started` holds the database lock; a `git add` under it would stall
-/// every chat. One worker drains the queue in order, so a short turn's start
-/// can never land after its end.
 pub fn enqueue(job: Job) {
     static QUEUE: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
     let sender = QUEUE.get_or_init(|| {
@@ -147,8 +94,6 @@ pub fn enqueue(job: Job) {
                     }
                 }
             });
-        // Without the worker every send below fails and chats fall back to
-        // the folder view; nothing else depends on it.
         if let Err(error) = worker {
             eprintln!("[bridge] chat snapshots are off: {error}");
         }
@@ -160,9 +105,6 @@ pub fn enqueue(job: Job) {
     }
 }
 
-/// Queue a snapshot of `session_id`'s folder for a turn boundary the event
-/// handler just saw. Reads the folder through the caller's connection (the
-/// handler already holds the lock) and does nothing for a chat without one.
 pub fn enqueue_for_session(db: &rusqlite::Connection, session_id: &str, phase: Phase, turn: Option<&str>) {
     let root: Option<String> = db
         .query_row(
@@ -176,8 +118,6 @@ pub fn enqueue_for_session(db: &rusqlite::Connection, session_id: &str, phase: P
     enqueue(Job { repo, session_id: session_id.to_owned(), phase, turn: turn.map(str::to_owned) });
 }
 
-/// Record a turn boundary for `session_id` in `repo`. A folder that is not a
-/// repository is skipped silently: there is nothing to scope.
 pub fn record(repo: &Path, session_id: &str, phase: Phase, turn: Option<&str>) -> Result<(), BridgeError> {
     if !git::is_repository(repo) {
         return Ok(());
@@ -187,8 +127,6 @@ pub fn record(repo: &Path, session_id: &str, phase: Phase, turn: Option<&str>) -
     let head = rev_parse(repo, &reference);
     let tree = write_tree(repo, session_id)?;
     let paths = match (phase, &head) {
-        // The chain's head is this turn's start (or, when a harness reported
-        // no start, the previous turn's end): what changed since is the turn.
         (Phase::End, Some(head)) => changed_paths(repo, &format!("{head}^{{tree}}"), &tree)?,
         _ => Vec::new(),
     };
@@ -209,8 +147,6 @@ pub fn record(repo: &Path, session_id: &str, phase: Phase, turn: Option<&str>) -
     Ok(())
 }
 
-/// What `session_id` changed in `repo`: its first snapshot diffed against a
-/// live one, kept to the paths its turns touched.
 pub fn session_changes(repo: &Path, session_id: &str, include_patches: bool) -> Result<SessionChanges, BridgeError> {
     if !git::is_repository(repo) {
         return Ok(SessionChanges::unavailable(SessionChangesUnavailable::NotGit));
@@ -233,7 +169,6 @@ pub fn session_changes(repo: &Path, session_id: &str, include_patches: bool) -> 
         .collect();
     let last = chain.last().unwrap_or(first);
     if last.record.phase == Phase::Start {
-        // A turn still running: its changes so far are part of the chat.
         paths.extend(changed_paths(repo, &last.tree, &live)?);
     }
     let (changes, (additions, deletions)) =
@@ -249,8 +184,6 @@ pub fn session_changes(repo: &Path, session_id: &str, include_patches: bool) -> 
     })
 }
 
-/// The ref holding a chat's chain. Session ids are Bridge's own, but a ref
-/// name has rules of its own; anything outside a safe alphabet becomes `-`.
 fn ref_name(session_id: &str) -> String {
     format!("{REF_PREFIX}{}", safe_component(session_id))
 }
@@ -263,22 +196,17 @@ fn safe_component(session_id: &str) -> String {
     if cleaned.is_empty() { "unnamed".into() } else { cleaned }
 }
 
-/// The chat's private index. Kept between snapshots so git's stat cache
-/// makes every snapshot after the first cost a directory walk, not a rehash.
 fn index_path(repo: &Path, session_id: &str) -> Result<PathBuf, BridgeError> {
     let relative = format!("bridge-checkpoints/{}.index", safe_component(session_id));
     Ok(repo.join(output(git::git_command(repo).args(["rev-parse", "--git-path", &relative]))?))
 }
 
-/// Write the working tree, as `git add -A` sees it, to a tree object.
 fn write_tree(repo: &Path, session_id: &str) -> Result<String, BridgeError> {
     let index = index_path(repo, session_id)?;
     if let Some(parent) = index.parent() {
         std::fs::create_dir_all(parent)?;
     }
     if !index.exists() {
-        // Seed from the person's own index: tracked files are then already
-        // hashed, and the first snapshot only reads what changed.
         if let Ok(own) = output(git::git_command(repo).args(["rev-parse", "--git-path", "index"])) {
             let _copied = std::fs::copy(repo.join(own), &index);
         }
@@ -307,7 +235,6 @@ fn write_tree(repo: &Path, session_id: &str) -> Result<String, BridgeError> {
     output(git::git_command(repo).env("GIT_INDEX_FILE", &index).arg("write-tree"))
 }
 
-/// Untracked, unignored files over the size cap.
 fn oversized_untracked(repo: &Path) -> Result<Vec<String>, BridgeError> {
     let mut list = git::git_command(repo);
     list.args(["ls-files", "--others", "--exclude-standard", "-z"]);
@@ -330,8 +257,6 @@ fn oversized_untracked(repo: &Path) -> Result<Vec<String>, BridgeError> {
         .collect())
 }
 
-/// Paths that differ between two trees, both sides of a rename, gitlinks
-/// left out.
 fn changed_paths(repo: &Path, from: &str, to: &str) -> Result<Vec<String>, BridgeError> {
     let names = output_bytes(git::git_command(repo).args([
         "diff-tree", "-r", "-z", "--name-only", "--no-renames", "--ignore-submodules=all", from, to,
@@ -343,19 +268,14 @@ fn changed_paths(repo: &Path, from: &str, to: &str) -> Result<Vec<String>, Bridg
         .collect())
 }
 
-/// A chat's whole change as two commits, for a chat that finished.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordedChange {
-    /// The folder as it was when the chat's first turn started. A root commit.
     pub start: String,
-    /// The folder when its last turn ended.
     pub end: String,
-    /// The paths its turns changed.
     pub paths: Vec<String>,
     pub ended_at: String,
 }
 
-/// The chats with snapshots in `repo`, each with its newest snapshot commit.
 pub(crate) fn recorded_chats(repo: &Path) -> HashMap<String, String> {
     git::run(repo, ["for-each-ref", "--format=%(refname) %(objectname)", REF_PREFIX.trim_end_matches('/')])
         .unwrap_or_default()
@@ -365,13 +285,10 @@ pub(crate) fn recorded_chats(repo: &Path) -> HashMap<String, String> {
         .collect()
 }
 
-/// This chat's newest snapshot commit, from [`recorded_chats`].
 pub(crate) fn recorded_tip<'a>(recorded: &'a HashMap<String, String>, session_id: &str) -> Option<&'a str> {
     recorded.get(&ref_name(session_id)).map(String::as_str)
 }
 
-/// What a finished chat changed. `None` while a turn is running, and for a
-/// chat whose turns changed nothing.
 pub(crate) fn recorded_change(repo: &Path, session_id: &str) -> Result<Option<RecordedChange>, BridgeError> {
     let chain = read_chain(repo, session_id)?;
     let (Some(first), Some(last)) = (chain.first(), chain.last()) else { return Ok(None) };
@@ -389,7 +306,6 @@ pub(crate) fn recorded_change(repo: &Path, session_id: &str) -> Result<Option<Re
     }))
 }
 
-/// The chat's snapshots, oldest first.
 fn read_chain(repo: &Path, session_id: &str) -> Result<Vec<Snapshot>, BridgeError> {
     let reference = ref_name(session_id);
     if rev_parse(repo, &reference).is_none() {

@@ -13,10 +13,6 @@ import {
 import { mockArrangeProjects, mockProjectLayout, onMockProjectLayoutChanged, resetMockProjectLayout } from "./projectLayoutMock";
 import type { ProjectGroup, ProjectItem, ProjectLayout, ProjectPlace } from "./protocol/generated/protocol";
 
-// The client's copy of core's rules (`bridge_core::project_layout`). Core's
-// own tests are the authority; these pin the copy the store guesses with and
-// the mock answers with.
-
 const world = projectWorld(
   [{ id: "web-app" }, { id: "api" }],
   [
@@ -36,13 +32,11 @@ const project = (id: string): ProjectItem => ({ kind: "project", id });
 const workspace = (id: string): ProjectItem => ({ kind: "workspace", id });
 const grp = (id: string): ProjectItem => ({ kind: "group", id });
 
-// Top level: Work, Personal, notes. Work holds Apps, then web-app.
 const base: ProjectLayout = {
   groups: [group("work", null, 0), group("apps", "work", 0), group("personal", null, 1)],
   places: [place("project", "web-app", "work", 1), place("workspace", "notes", null, 2)],
 };
 
-/** What a container holds, first to last, as ids. */
 function order(layout: ProjectLayout, groupId: string | null): string[] {
   const rows = [
     ...layout.groups.filter(item => (item.parentId ?? null) === groupId).map(item => ({ id: item.id, position: item.position })),
@@ -112,7 +106,6 @@ describe("arrange", () => {
   });
 
   it("refuses nesting deeper than sixteen", () => {
-    // A chain of sixteen groups, each in the one before.
     const chain: ProjectGroup[] = Array.from({ length: 16 }, (_, index) => group(`g${index}`, index ? `g${index - 1}` : null, 0));
     const deep: ProjectLayout = { groups: [...chain, group("loose", null, 1)], places: [] };
     expect(refusal(() => arrangeProjectLayout(deep, { container: { kind: "group", id: "g15" }, children: [grp("loose")] }, world))).toBe("Groups can nest at most 16 deep.");

@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "Effort": {
-      "description": "A reasoning-effort level on the wire. Mirrors `bridge_core::delegation::Effort` variant for variant; a mirror test in bridge-core keeps the two from drifting.",
       "enum": [
         "low",
         "medium",
@@ -15,11 +14,9 @@
     },
     "HarnessConfig": {
       "additionalProperties": false,
-      "description": "Per-harness defaults. Mirrors `bridge_core::agent_config::HarnessConfig`, including its refusal of unknown fields.",
       "properties": {
         "advanced": {
-          "default": {},
-          "description": "Harness-specific settings passed through untouched."
+          "default": {}
         },
         "defaultModel": {
           "default": null,
@@ -47,7 +44,6 @@
         },
         "isOverride": {
           "default": false,
-          "description": "Set when this config overrides a built-in default.",
           "type": "boolean"
         },
         "label": {

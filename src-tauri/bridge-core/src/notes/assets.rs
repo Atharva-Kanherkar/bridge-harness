@@ -1,8 +1,3 @@
-//! Page assets (images). Uploaded in parts, since a request frame is capped
-//! below most photos; stored once per space by content hash in `notes.db`;
-//! mirrored as `<root>/assets/<hash>.<ext>` beside the page files, so the
-//! `![](assets/…)` a page holds shows in any Markdown editor.
-
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
@@ -23,8 +18,6 @@ pub const DIR: &str = "assets";
 const UPLOAD_TTL: Duration = Duration::from_secs(600);
 const TYPES: [(&str, &str); 5] = [("image/png", "png"), ("image/jpeg", "jpg"), ("image/gif", "gif"), ("image/webp", "webp"), ("image/svg+xml", "svg")];
 
-/// Uploads still arriving, by id. In memory: an upload a restart interrupts
-/// is simply sent again.
 #[derive(Default)]
 pub struct Uploads(Mutex<HashMap<String, Upload>>);
 
@@ -37,7 +30,6 @@ fn invalid(message: impl Into<String>) -> BridgeError {
     BridgeError::Invalid(message.into())
 }
 
-/// `assets/<16 hex>.<ext>`, split into hash and extension.
 fn parse_path(path: &str) -> Option<(&str, &str)> {
     let (hash, ext) = path.strip_prefix("assets/")?.split_once('.')?;
     let hex = hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
@@ -89,10 +81,6 @@ impl NotesService {
         Ok(NoteAsset { path, mime: mime.to_owned(), size })
     }
 
-    /// Store `bytes` in this space and answer the page path naming them:
-    /// the first 16 hex of their SHA-256, or the next 16 (up to the fourth)
-    /// when other bytes already have that name here. Bytes already stored
-    /// keep the name they have.
     pub(crate) fn store_asset(&self, mime: &str, bytes: &[u8]) -> Result<String, BridgeError> {
         let ext = TYPES.iter().find(|(known, _)| *known == mime).map(|(_, ext)| *ext).ok_or_else(|| invalid(format!("{mime} is not an image Bridge stores (PNG, JPEG, GIF, WebP or SVG)")))?;
         if bytes.is_empty() || bytes.len() > MAX_BYTES {
@@ -118,7 +106,6 @@ impl NotesService {
                         )?;
                         return Ok(Some(format!("{DIR}/{hash}.{ext}")));
                     }
-                    // An older row with no SHA-256 recorded: the same bytes are the same image.
                     Some((None, stored, ext)) if stored == bytes => return Ok(Some(format!("{DIR}/{hash}.{ext}"))),
                     Some(_) => {}
                 }
@@ -139,7 +126,6 @@ impl NotesService {
         let (hash, _) = parse_path(path).ok_or_else(|| invalid(format!("{path} is not an asset path")))?;
         self.with_db(|db| {
             Ok(db
-                // A synced team page's images live in its own space.
                 .query_row(
                     "SELECT mime, bytes FROM assets WHERE hash=?2 ORDER BY space_id=?1 DESC, created_at LIMIT 1",
                     params![self.space(), hash],
@@ -165,8 +151,6 @@ fn write_file(root: &Path, path: &str, bytes: &[u8]) {
     }
 }
 
-/// Write any asset `body` links to that the notes root lacks (a new root, a
-/// deleted file). Best effort: the database keeps every asset either way.
 pub(crate) fn mirror_referenced(notes: &NotesService, body: &str, root: &Path) {
     for (index, _) in body.match_indices("assets/") {
         let candidate: String = body[index..].chars().take_while(|char| char.is_ascii_alphanumeric() || matches!(char, '/' | '.')).collect();
@@ -206,7 +190,6 @@ mod tests {
         assert_eq!(notes.finish_asset(&again.upload_id, "image/png").unwrap().path, asset.path);
         let rows: i64 = notes.with_db(|db| Ok(db.query_row("SELECT COUNT(*) FROM assets", [], |row| row.get(0))?)).unwrap();
         assert_eq!(rows, 1);
-        // A finished upload is gone.
         assert!(notes.put_asset_part(Some(&first.upload_id), "AA==").is_err());
     }
 

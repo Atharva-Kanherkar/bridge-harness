@@ -3,10 +3,8 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "MemoryTopic": {
-      "description": "One subject the person's memories are about.",
       "properties": {
         "id": {
-          "description": "Stays the same from one night to the next.",
           "type": "string"
         },
         "name": {
@@ -19,7 +17,6 @@
           "type": "array"
         },
         "summary": {
-          "description": "One sentence on what the memories in it say. Absent when the model's sentence held something they do not.",
           "type": [
             "string",
             "null"
@@ -34,7 +31,6 @@
       "type": "object"
     },
     "MemoryTopicRecord": {
-      "description": "A memory as a topic lists it.",
       "properties": {
         "body": {
           "type": "string"
@@ -46,7 +42,6 @@
           "type": "string"
         },
         "status": {
-          "description": "`active`, or `proposed` while it waits for review.",
           "type": "string"
         }
       },
@@ -59,27 +54,23 @@
       "type": "object"
     }
   },
-  "description": "Every active and waiting memory by topic. Memories a clean-up suggests as `agent_reply` are in neither list.",
   "properties": {
     "scopeKey": {
       "type": "string"
     },
     "sortedAt": {
-      "description": "When a dream last placed anything. Absent before the first time.",
       "type": [
         "string",
         "null"
       ]
     },
     "topics": {
-      "description": "The topic with the most memories first.",
       "items": {
         "$ref": "#/definitions/MemoryTopic"
       },
       "type": "array"
     },
     "unsorted": {
-      "description": "Memories the next dream will place.",
       "items": {
         "$ref": "#/definitions/MemoryTopicRecord"
       },

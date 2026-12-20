@@ -1,16 +1,3 @@
-//! Shared pages in Bridge (artifacts A5, `docs/artifacts.md`): the lists
-//! behind Notes' **Shared** section, opening a pasted link, a read-only
-//! reading of an artifact's current version, and a copy of it in the
-//! personal space.
-//!
-//! Nothing here writes a `page_sync` row or touches a page room: a list is
-//! one Cloud call, a reading fetches one bundle, and its images are fetched
-//! when shown. An editor's live mirror in the `shared` space is A5b's.
-//!
-//! A public link's token is held in memory for this run only, so the reader
-//! and a copy can fetch through the pages host. It is never logged, stored
-//! or put in an error message.
-
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -30,7 +17,6 @@ use crate::artifacts::{ArtifactError, Result};
 use crate::notes::service::{CreatePage, NotesService, PERSON};
 use crate::runtime::BridgeCore;
 
-/// At most this many image bytes are held in memory per run, oldest dropped first.
 pub(crate) const IMAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const NOT_A_LINK: &str = "This is not a link to a shared Bridge page.";
 const GONE: &str = "This shared page does not exist, or you can no longer open it.";
@@ -39,40 +25,27 @@ const CHANGED: &str = "This page changed while it was opening. Open it again.";
 const OPEN_FIRST: &str = "Open this shared page again to see its images.";
 const IMAGE_TYPES: [&str; 5] = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"];
 
-/// What this run learned while reading shared pages. In memory only.
 #[derive(Default)]
 pub struct Readings(Mutex<ReadingState>);
 
 #[derive(Default)]
 struct ReadingState {
-    /// Who owns every entry below. Any sign-out or switch to another account
-    /// drops the whole state before anything is read or kept.
     person_id: Option<String>,
-    /// Public tokens of links opened this run, by artifact id.
     tokens: HashMap<String, String>,
-    /// Artifacts whose last reading went through the pages host.
     public: HashSet<String>,
-    /// The page each artifact seen this run is published from.
     pages: HashMap<String, String>,
-    /// The images each artifact's last reading listed, by full SHA-256.
     images: HashMap<String, HashMap<String, String>>,
-    /// Image bytes, oldest first: (artifact, sha256, mime, bytes).
     cache: VecDeque<(String, String, String, Arc<Vec<u8>>)>,
     cached_bytes: usize,
-    /// Artifacts a list named, so a 404 for one says its access ended.
     listed: HashSet<String>,
-    /// The app blocks each artifact's last reading listed, hash-checked (A9).
     apps: HashMap<String, Vec<wire::PublishedAppBlock>>,
 }
 
 impl Readings {
-    /// Drop every remembered link, reading and cached image (sign-out or
-    /// account switch).
     pub(crate) fn clear(&self) {
         *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = ReadingState::default();
     }
 
-    /// Keep remembered readings only when they belong to `person_id`.
     pub(crate) fn retain_person(&self, person_id: &str) {
         let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if state.person_id.as_deref() != Some(person_id) {
@@ -102,8 +75,6 @@ impl Readings {
             && state.apps.is_empty()
     }
 
-    /// The app block `block_id` of `artifact_id` as its last reading on this
-    /// Mac listed it, for whoever is signed in now (sign-out clears it).
     pub(crate) fn app(&self, artifact_id: &str, block_id: &str) -> Option<wire::PublishedAppBlock> {
         let state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         state.person_id.as_ref()?;
@@ -137,25 +108,16 @@ impl ReadingState {
     }
 }
 
-// ---------------------------------------------------------------- links
-
-/// What a pasted link names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Link {
     Artifact(String),
     Public(String),
 }
 
-/// A pattern compiled once. Every pattern here is a literal, so `None` only
-/// guards against a typo slipping past the tests.
 pub(super) fn regex(cell: &'static OnceLock<Option<Regex>>, pattern: &str) -> Option<&'static Regex> {
     cell.get_or_init(|| Regex::new(pattern).ok()).as_ref()
 }
 
-/// `bridge://a/art_<24 base62>`, or `<pages origin>/a/art_<24 base62>`
-/// (optionally `/v/<64 hex>`) or `<pages origin>/p/pub_<43 base64url>`, each
-/// optionally ending in `#<slug>`. Anything else, a query string or a
-/// trailing character included, is not a shared page link.
 pub(crate) fn parse_link(url: &str, pages_origin: Option<&str>) -> Option<Link> {
     static APP: OnceLock<Option<Regex>> = OnceLock::new();
     static WEB: OnceLock<Option<Regex>> = OnceLock::new();
@@ -193,12 +155,10 @@ fn content_hash(hash: &str) -> Result<&str> {
     }
 }
 
-/// A query value as the cloud decodes it.
 fn query_value(text: &str) -> String {
     text.bytes().map(|byte| if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) { (byte as char).to_string() } else { format!("%{byte:02X}") }).collect()
 }
 
-/// Where a call is answered: the configured cloud and its pages host.
 pub(crate) struct Reach<'a> {
     pub core: &'a BridgeCore,
     pub config: &'a Config,
@@ -214,8 +174,6 @@ fn readings(core: &BridgeCore) -> &Readings {
     &core.sync.readings
 }
 
-/// Active signed-in session, keeping `readings` scoped to whoever is signed in
-/// now and dropping prior accounts' state on sign-out or switch.
 fn active_session<'a>(at: &Reach<'a>) -> Result<Cloud<'a>> {
     match session(at.core, at.config, at.auth) {
         Ok(cloud) => {
@@ -240,9 +198,6 @@ pub(super) fn still_signed_in(cloud: &Cloud<'_>) -> Result<()> {
     })
 }
 
-/// The page the artifact is published from, when it lives in one of this
-/// install's own spaces (personal, team or organization): it opens there,
-/// never as a second copy.
 pub(super) fn canonical_page(notes: &NotesService, page_id: &str) -> Result<Option<String>> {
     Ok(notes.with_db(|db| {
         Ok(db
@@ -255,13 +210,11 @@ pub(super) fn canonical_page(notes: &NotesService, page_id: &str) -> Result<Opti
     })?)
 }
 
-/// The app block a reading listed, as [`crate::apps::artifact_open`] finds it.
 #[cfg(test)]
 pub(crate) fn app_for_test(core: &BridgeCore, artifact_id: &str, block_id: &str) -> Option<wire::PublishedAppBlock> {
     readings(core).app(artifact_id, block_id)
 }
 
-/// A 404 for an artifact: say its access ended when a list had named it.
 fn gone(core: &BridgeCore, person_id: &str, artifact_id: &str) -> ArtifactError {
     let (listed, page_id) = readings(core).for_person(person_id, |state| {
         state.images.remove(artifact_id);
@@ -269,7 +222,6 @@ fn gone(core: &BridgeCore, person_id: &str, artifact_id: &str) -> ArtifactError 
         state.apps.remove(artifact_id);
         (state.listed.remove(artifact_id), state.pages.get(artifact_id).cloned())
     });
-    // Its app blocks stop running here and now, not at the next page open.
     if let Err(error) = core.try_db().and_then(|db| crate::apps::artifact_open::close_artifact(&db, artifact_id)) {
         eprintln!("bridge artifacts: could not close the app blocks of a page whose access ended: {error}");
     }
@@ -300,9 +252,6 @@ fn resolve(core: &BridgeCore, cloud: &mut Cloud<'_>, token: &str) -> Result<Opti
     }
 }
 
-/// The artifact as the caller sees it, through a grant when they hold one,
-/// else through a public link opened this run. `true` when it came by the
-/// public link.
 fn artifact_now(core: &BridgeCore, cloud: &mut Cloud<'_>, id: &str) -> Result<(wire::Artifact, bool)> {
     let person_id = cloud.session.person_id().to_owned();
     match cloud.json(Method::GET, &format!("/v1/artifacts/{id}"), None)? {
@@ -327,14 +276,11 @@ fn artifact_now(core: &BridgeCore, cloud: &mut Cloud<'_>, id: &str) -> Result<(w
     }
 }
 
-// ---------------------------------------------------------------- lists
-
 pub fn list(core: &Arc<BridgeCore>, params: &wire::ListArtifactsParams) -> Result<wire::ArtifactList> {
     let (config, auth) = open(core)?;
     list_with(&reach(core, &config, &auth), params)
 }
 
-/// `mine` or `shared_with_me`, one Cloud call. Never a page room.
 pub(crate) fn list_with(at: &Reach<'_>, params: &wire::ListArtifactsParams) -> Result<wire::ArtifactList> {
     let filter = match params.filter {
         wire::ArtifactListFilter::Mine => "mine",
@@ -366,15 +312,12 @@ pub(crate) fn list_with(at: &Reach<'_>, params: &wire::ListArtifactsParams) -> R
             state.pages.insert(artifact.id.clone(), artifact.page_id.clone());
         }
     });
-    // The whole list in one answer: a copy it leaves out may have lost access.
     if params.filter == wire::ArtifactListFilter::SharedWithMe && params.cursor.is_none() && next_cursor.is_none() {
         let listed: Vec<&str> = artifacts.iter().map(|artifact| artifact.id.as_str()).collect();
         super::mirror::check_unlisted(at.core, &mut cloud, &listed);
     }
     Ok(wire::ArtifactList { artifacts, next_cursor })
 }
-
-// ---------------------------------------------------------------- open
 
 pub fn open_link(core: &Arc<BridgeCore>, params: &wire::OpenArtifactLinkParams) -> Result<wire::OpenArtifactLinkResult> {
     let (config, auth) = open(core)?;
@@ -392,14 +335,11 @@ pub(crate) fn open_link_with(at: &Reach<'_>, params: &wire::OpenArtifactLinkPara
     Ok(wire::OpenArtifactLinkResult { artifact, local_page_id })
 }
 
-// ---------------------------------------------------------------- read
-
 pub fn read(core: &Arc<BridgeCore>, params: &wire::ReadArtifactParams) -> Result<wire::ArtifactReading> {
     let (config, auth) = open(core)?;
     read_with(&reach(core, &config, &auth), params).map(|(reading, _)| reading)
 }
 
-/// The current version, read-only, with the bundle it came from.
 pub(crate) fn read_with(at: &Reach<'_>, params: &wire::ReadArtifactParams) -> Result<(wire::ArtifactReading, Value)> {
     let id = artifact_id(&params.artifact_id)?;
     let mut cloud = active_session(at)?;
@@ -414,7 +354,6 @@ pub(crate) fn read_with(at: &Reach<'_>, params: &wire::ReadArtifactParams) -> Re
         match Client::new(at.config).map_err(call_error)?.pages_get(&origin, &format!("/p/{token}/bundle/{version}.json")) {
             Ok(download) => download.bytes,
             Err(CallError::NotFound) => return Err(gone(at.core, &person_id, id)),
-            // The link moved to a newer version since it was resolved.
             Err(CallError::Rejected(302)) => return Err(invalid(CHANGED)),
             Err(error) => return Err(call_error(error)),
         }
@@ -451,9 +390,6 @@ fn public_route(at: &Reach<'_>, person_id: &str, id: &str) -> Result<(String, St
     Ok((origin, token))
 }
 
-/// The app blocks a bundle lists that read as one and pass
-/// [`crate::apps::published::validate_published`], hash included; anything
-/// else is left out. Two entries for one block id keep the first valid one.
 pub(crate) fn bundle_apps(bundle: &Value) -> Vec<wire::PublishedAppBlock> {
     let mut seen = std::collections::HashSet::new();
     bundle
@@ -467,7 +403,6 @@ pub(crate) fn bundle_apps(bundle: &Value) -> Vec<wire::PublishedAppBlock> {
         .collect()
 }
 
-/// The images a bundle lists, each checked for shape.
 fn bundle_images(bundle: &Value) -> Vec<wire::ArtifactReadingImage> {
     bundle
         .get("images")
@@ -484,7 +419,6 @@ fn bundle_images(bundle: &Value) -> Vec<wire::ArtifactReadingImage> {
         .collect()
 }
 
-/// One table cell as plain text, safe inside a Markdown table.
 fn cell_text(value: &Value) -> String {
     let text = match value {
         Value::Null => String::new(),
@@ -496,8 +430,6 @@ fn cell_text(value: &Value) -> String {
     text.replace('\\', "\\\\").replace('|', "\\|").replace(['\n', '\r'], " ")
 }
 
-/// A bundle's Markdown with each `<database block="db-N">` line replaced by
-/// the rows it showed, as a Markdown table under its title.
 pub(crate) fn with_tables(bundle: &Value) -> String {
     static BLOCK: OnceLock<Option<Regex>> = OnceLock::new();
     let markdown = bundle.get("markdown").and_then(Value::as_str).unwrap_or_default();
@@ -549,8 +481,6 @@ pub(crate) fn with_tables(bundle: &Value) -> String {
         .into_owned()
 }
 
-// ---------------------------------------------------------------- images
-
 pub fn read_image(core: &Arc<BridgeCore>, params: &wire::ReadArtifactImageParams) -> Result<wire::ArtifactImage> {
     let (config, auth) = open(core)?;
     read_image_with(&reach(core, &config, &auth), params)
@@ -561,8 +491,6 @@ pub(crate) fn read_image_with(at: &Reach<'_>, params: &wire::ReadArtifactImagePa
     Ok(wire::ArtifactImage { sha256: params.sha256.clone(), mime, data: base64::engine::general_purpose::STANDARD.encode(bytes.as_slice()) })
 }
 
-/// One image the artifact's last reading listed, its bytes checked against
-/// the SHA-256.
 fn image_bytes(at: &Reach<'_>, artifact: &str, sha256: &str) -> Result<(String, Arc<Vec<u8>>)> {
     let id = artifact_id(artifact)?;
     let sha256 = content_hash(sha256)?;
@@ -600,22 +528,16 @@ fn image_bytes(at: &Reach<'_>, artifact: &str, sha256: &str) -> Result<(String, 
     Ok((listed, bytes))
 }
 
-// ---------------------------------------------------------------- duplicate
-
 pub fn duplicate(core: &Arc<BridgeCore>, params: &wire::DuplicateArtifactParams) -> Result<wire::DuplicateArtifactResult> {
     let (config, auth) = open(core)?;
     duplicate_with(&reach(core, &config, &auth), params)
 }
 
-/// A new page in the personal space from the current version: its words,
-/// drawings and diagrams, each database as a table, and every image it
-/// shows, stored here. It has no link back: no `page_sync` row, no artifact.
 pub(crate) fn duplicate_with(at: &Reach<'_>, params: &wire::DuplicateArtifactParams) -> Result<wire::DuplicateArtifactResult> {
     static PATH: OnceLock<Option<Regex>> = OnceLock::new();
     let asset_ref = regex(&PATH, r"assets/([0-9a-f]{16})\.(png|jpg|gif|webp|svg)").ok_or_else(|| invalid("This page could not be copied."))?;
     let (reading, _) = read_with(at, &wire::ReadArtifactParams { artifact_id: params.artifact_id.clone() })?;
     let notes = &at.core.notes;
-    // Every image first, so a failed one leaves no page behind.
     let mut names: HashMap<String, String> = HashMap::new();
     for image in &reading.images {
         let (mime, bytes) = image_bytes(at, &reading.artifact.id, &image.sha256)?;

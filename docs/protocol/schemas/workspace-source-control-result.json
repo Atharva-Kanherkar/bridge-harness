@@ -3,47 +3,21 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "SourceControlArea": {
-      "description": "Where a changed path lives. Mirrors `bridge_core::source_control::SourceControlArea`.",
-      "oneOf": [
-        {
-          "description": "In the index, waiting for the next commit.",
-          "enum": [
-            "staged"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Changed in the working tree but not staged, merge conflicts included.",
-          "enum": [
-            "unstaged"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "New and never added.",
-          "enum": [
-            "untracked"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Committed on this branch since it left its base.",
-          "enum": [
-            "committed"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "staged",
+        "unstaged",
+        "untracked",
+        "committed"
+      ],
+      "type": "string"
     },
     "SourceControlCompare": {
-      "description": "The branch measured against the branch accepted work lands on. Mirrors `bridge_core::source_control::SourceControlCompare`.",
       "properties": {
         "ahead": {
           "format": "int64",
           "type": "integer"
         },
         "baseRef": {
-          "description": "As Git names it: `origin/main`.",
           "type": "string"
         },
         "behind": {
@@ -51,7 +25,6 @@
           "type": "integer"
         },
         "entries": {
-          "description": "Every file that differs between the merge base and HEAD.",
           "items": {
             "$ref": "#/definitions/SourceControlEntry"
           },
@@ -75,10 +48,8 @@
       "type": "object"
     },
     "SourceControlEntry": {
-      "description": "One changed path in one area. Mirrors `bridge_core::source_control::SourceControlEntry`.",
       "properties": {
         "additions": {
-          "description": "`None` when not counted: binary, or an untracked file past the inspection budget.",
           "format": "int64",
           "type": [
             "integer",
@@ -120,7 +91,6 @@
       "type": "object"
     },
     "SourceControlStatus": {
-      "description": "Mirrors `bridge_core::source_control::SourceControlStatus`.",
       "enum": [
         "modified",
         "added",
@@ -141,10 +111,8 @@
       "type": "string"
     }
   },
-  "description": "`workspaces/workspace_source_control`' result: the checkout's branch, its changes by area, the branch compare, and its gitignored paths. Mirrors `bridge_core::source_control::WorkspaceSourceControl`.",
   "properties": {
     "branch": {
-      "description": "`None` when HEAD is detached.",
       "type": [
         "string",
         "null"
@@ -167,7 +135,6 @@
       ]
     },
     "entries": {
-      "description": "Staged, unstaged and untracked rows; a path staged and edited again appears once per area.",
       "items": {
         "$ref": "#/definitions/SourceControlEntry"
       },
@@ -177,14 +144,12 @@
       "type": "boolean"
     },
     "head": {
-      "description": "`None` before the first commit.",
       "type": [
         "string",
         "null"
       ]
     },
     "ignored": {
-      "description": "Gitignored files, and wholly ignored folders once each as `dir/`.",
       "items": {
         "type": "string"
       },

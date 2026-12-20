@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-// A sign-in raised by a failed turn must say how it ended, not just vanish.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -180,8 +179,6 @@ describe("provider sign-in dialog", () => {
     const personal = { account: "personal", label: "Claude · Personal" };
 
     it("signs that account in, not the own login", async () => {
-      // The loop: a chat on Personal expired, the dialog signed the own login
-      // in, Personal stayed expired, and the retry reopened the dialog.
       await open(personal);
       expect(bridgeApi.startProviderLogin).toHaveBeenCalledWith("claude", "personal");
       expect(document.body.textContent).toContain("Sign in to Claude · Personal");
@@ -192,7 +189,6 @@ describe("provider sign-in dialog", () => {
       const health = vi.spyOn(bridgeApi, "health").mockResolvedValue(healthWith("signed_out"));
       const onRetry = vi.fn();
       await open({ ...personal, onRetry });
-      // Output on the own login's terminal belongs to another sign-in.
       await finish("Login successful.", "claude");
       expect(document.body.textContent).toContain("Sign in to Claude · Personal");
       await finish("Login successful.", "claude:account:personal");

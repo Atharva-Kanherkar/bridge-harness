@@ -15,7 +15,6 @@ async function sessionFor(personId: string): Promise<string> {
   return `${SESSION_COOKIE}=${await sign(env, session)}`;
 }
 
-/** Every `<meta>` in the head, by its `property` or `name`. */
 function metaOf(html: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const match of html.matchAll(/<meta (?:property|name)="([^"]+)" content="([^"]*)">/g)) out[match[1] ?? ""] = match[2] ?? "";

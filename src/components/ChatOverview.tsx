@@ -12,13 +12,6 @@ import { Tip } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
 
-// The head of the dock's Work pane: where this chat runs, which branch, what
-// it has not committed, how its last checks went, and what each turn did. It
-// takes the place of a floating details card, so nothing covers the chat.
-// Rows hide when Bridge holds no fact for them. There is no Commit or Open PR
-// button: Bridge has no path that commits or opens a pull request for a chat's
-// worktree, and a button that only pretends would be worse than none.
-
 const TURNS_SHOWN = 5;
 
 const ROW_LABEL: Record<OverviewRow["kind"], string> = { where: "Where", branch: "Branch", changes: "Changes", checks: "Checks" };
@@ -135,13 +128,9 @@ function TurnRow({ turn, harness, onOpen }: { turn: TurnHistoryEntry; harness?: 
 
 export type ChatOverviewViewProps = {
   model: ChatOverviewModel;
-  /** The chat's harness, for turns whose rows carry none. */
   harness?: string | null;
-  /** Opens the Changes pane. Absent when this chat has no Changes pane to open. */
   onReview?: () => void;
-  /** Opens the Code pane, Bridge's editor. */
   onOpenCode?: () => void;
-  /** Scrolls the conversation to the prompt that opened a turn. */
   onOpenTurn?: (entryId: string) => void;
 };
 
@@ -173,7 +162,6 @@ export function ChatOverviewView({ model, harness, onReview, onOpenCode, onOpenT
 
 export type ChatOverviewProps = {
   session: Session;
-  /** The chat's workspace when it has a repository; absent for a chat with none. */
   workspace?: Workspace | null;
   projectName?: string;
   entries?: SessionEntry[];
@@ -181,17 +169,12 @@ export type ChatOverviewProps = {
   events: AgentEvent[];
   completion?: CompletionSummary | null;
   turnActive: boolean;
-  /** The pane is on screen. Hidden, it keeps its last rows rather than re-reading every frame. */
   visible: boolean;
   onOpenPane: (pane: DockPaneId) => void;
   onOpenTurn?: (entryId: string) => void;
 };
 
-/** The overview for the open chat, reading the facts the app already holds. */
 export function ChatOverview({ session, workspace, projectName, entries, activeLeafId = null, events, completion, turnActive, visible, onOpenPane, onOpenTurn }: ChatOverviewProps) {
-  // Ahead/behind is a read of the base branch with no fetch: no network, and
-  // only while the pane is open. It is read again when the tree changes and
-  // when a turn settles, which is when a commit could have moved it.
   const [divergence, setDivergence] = useState<BaseBranchDivergence | null>(null);
   const stats = workspace ? `${workspace.dirtyFiles}:${workspace.additions}:${workspace.deletions}` : "";
   const sessionId = session.id;
@@ -205,10 +188,6 @@ export function ChatOverview({ session, workspace, projectName, entries, activeL
     return () => { cancelled = true; };
   }, [visible, hasRepo, sessionId, stats, turnActive]);
 
-  // A hidden pane keeps what it last showed: replaying the chat on every
-  // streamed frame nobody can see is work for nothing.
-  // A cache of the last replay, so it is read and written in render on purpose;
-  // state would render the pane twice for every streamed frame it does show.
   const lastItems = useRef<ReturnType<typeof chatConversationItems>>([]);
   /* oxlint-disable react/refs -- the hidden pane's cache of what it last showed */
   const items = useMemo(

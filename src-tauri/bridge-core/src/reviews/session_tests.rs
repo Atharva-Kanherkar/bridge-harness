@@ -7,13 +7,11 @@ use serde_json::json;
 use crate::reviews::steps::Prepared;
 use bridge_protocol::messages::{ReviewSeverity, ReviewSide};
 
-/// One thing a scripted session yields when read.
 enum Step {
     Events(Vec<NormalizedEvent>),
     End,
 }
 
-/// A transport that plays scripted turns and records what the loop did.
 #[derive(Default)]
 struct Script {
     turns: Mutex<VecDeque<Vec<Step>>>,
@@ -59,7 +57,6 @@ impl Session for ScriptedSession {
         match self.current.pop_front() {
             Some(Step::Events(events)) => Next::Events(events),
             Some(Step::End) => Next::Ended,
-            // Out of script: the provider is thinking, forever.
             None => {
                 std::thread::sleep(wait.min(Duration::from_millis(10)));
                 Next::Idle
@@ -173,7 +170,6 @@ fn acp_read_permissions_are_allowed_and_the_rest_refused() {
     let script = script(vec![vec![
         Step::Events(vec![event("turn.started"), acp(1, Some("read")), acp(2, Some("search"))]),
         Step::Events(vec![acp(3, Some("edit")), acp(4, Some("execute")), acp(5, Some("fetch")), acp(6, Some("delete")), acp(7, None)]),
-        // Another harness's request that says "read" is not an ACP read.
         Step::Events(vec![with_data("permission.requested", json!({"requestId": "p8", "requestMethod": "item/fileRead/requestApproval", "toolCall": {"kind": "read"}}))]),
         Step::Events(vec![said("m", &answer(json!([]))), event("turn.completed")]),
     ]]);
@@ -212,8 +208,6 @@ fn a_second_repair_turn_rescues_an_answer_the_first_did_not() {
 
 #[test]
 fn the_review_is_read_from_any_message_of_the_turn() {
-    // The review, then a closing line after it: the closing line is not the
-    // answer.
     let script = script(vec![vec![Step::Events(vec![
         event("turn.started"),
         said("m1", &answer(json!([]))),
@@ -232,8 +226,6 @@ fn an_answer_still_broken_after_the_repairs_falls_back_in_plain_words() {
     let (result, _) = run(&ScriptedTransport(script.clone()), "codex", &start(Path::new("/tmp")), "go", &CancelToken::new(), Limits::default());
     let error = result.unwrap_err();
     assert!(matches!(&error, SessionError::Contract(message) if message.contains("does not match the contract")), "{error:?}");
-    // Another harness may answer in shape, and the person reads no parser
-    // output.
     let step = error.into_step();
     assert_eq!(step, StepError::Harness(UNREADABLE_ANSWER.into()));
     assert!(!step.message().contains("```") && !step.message().contains("contract"));
@@ -284,7 +276,6 @@ fn errors_tell_the_runner_whether_to_retry_or_fall_back() {
     assert!(matches!(SessionError::Provider("Not logged in".into()).into_step(), StepError::Harness(_)));
     assert!(matches!(SessionError::Start("opencode is unavailable".into()).into_step(), StepError::Harness(message) if message.contains("could not start")));
     assert!(matches!(SessionError::Ended.into_step(), StepError::Harness(_)));
-    // The provider's own words stay in the log.
     let raw = SessionError::Provider("HTTP 500: {\"error\":{\"type\":\"api_error\"}}".into()).into_step();
     assert_eq!(raw, StepError::Harness("The reviewer stopped because its provider reported an error.".into()));
     let signed_out = SessionError::Start("claude: Not logged in · Please run /login".into()).into_step();
@@ -320,7 +311,6 @@ fn the_stable_prefix_holds_nothing_that_varies_per_pr() {
     let bare = instructions(&[], "x", false);
     assert!(!bare.contains(crate::prompts::ATTRIBUTION_HIDING_RULE));
     assert!(!bare.contains("`conventions/`"), "no conventions, no pointer to them");
-    // The PR's own text never steers the review, conventions or not.
     for prefix in [&stable, &bare] {
         assert!(prefix.contains(PR_IS_DATA), "{prefix}");
     }
@@ -448,28 +438,12 @@ fn a_pass_with_taste_rules_names_them_and_keeps_only_the_ids_it_was_given() {
     assert!(script.sent.lock().unwrap()[0].contains("/taste.json`: rules the person set"), "the prompt names the file");
 }
 
-/// A real harness reviews a fixture PR with one planted bug. Run by hand:
-///
-/// ```text
-/// BRIDGE_REVIEW_LIVE_HARNESS=opencode BRIDGE_REVIEW_LIVE_MODEL=opencode/big-pickle \
-///   cargo test -p bridge-core --lib reviews::session::tests::live_review_on_a_fixture_pr -- --ignored --nocapture
-/// ```
-///
-/// OpenCode runs in a scratch `XDG_DATA_HOME` so it never touches the
-/// person's own sessions; that leaves only OpenCode's free models. For a paid
-/// one, `BRIDGE_REVIEW_LIVE_OPENCODE_SIGNED_IN=1` uses their sign-in and saves
-/// the review in their OpenCode history. Claude and Codex use the signed-in
-/// account. `BRIDGE_REVIEW_LIVE_WAIT_SECS` lengthens the catalog wait.
 #[test]
 #[ignore = "live: runs a real harness; set BRIDGE_REVIEW_LIVE_HARNESS"]
 fn live_review_on_a_fixture_pr() {
     let harness = std::env::var("BRIDGE_REVIEW_LIVE_HARNESS").expect("set BRIDGE_REVIEW_LIVE_HARNESS to claude, codex or opencode");
     let model = std::env::var("BRIDGE_REVIEW_LIVE_MODEL").ok();
     let scratch = tempfile::tempdir().unwrap();
-    // OpenCode keeps its sign-ins in its own data folder, so a paid model
-    // needs the person's (`BRIDGE_REVIEW_LIVE_OPENCODE_SIGNED_IN=1`), and the
-    // review is then saved in their OpenCode history, as in the app. Without
-    // it, a scratch folder keeps their history untouched (free models only).
     if harness == "opencode" && std::env::var_os("BRIDGE_REVIEW_LIVE_OPENCODE_SIGNED_IN").is_none() {
         std::env::set_var("XDG_DATA_HOME", scratch.path().join("xdg-data"));
     }
@@ -487,7 +461,6 @@ fn live_review_on_a_fixture_pr() {
     git(&["add", "."]);
     git(&["commit", "-q", "-m", "base"]);
     let base = git(&["rev-parse", "HEAD"]);
-    // The planted bug: off by one, and it panics when n > len.
     std::fs::write(
         repo.join("src/lib.rs"),
         "/// The last `n` items.\npub fn last(items: &[i32], n: usize) -> &[i32] {\n    &items[items.len() - n - 1..]\n}\n\n/// The average of the items.\npub fn average(items: &[i32]) -> i32 {\n    items.iter().sum::<i32>() / items.len() as i32\n}\n",
@@ -506,8 +479,6 @@ fn live_review_on_a_fixture_pr() {
     let (placed, context_name) = place_context(&context, &repo).unwrap();
 
     let registry = Arc::new(AdapterRegistry::built_in().unwrap());
-    // OpenCode discovers its catalog in the background; a signed-in provider
-    // with many models can take longer than the default wait.
     let wait = std::env::var("BRIDGE_REVIEW_LIVE_WAIT_SECS").ok().and_then(|secs| secs.parse().ok()).unwrap_or(8);
     std::thread::sleep(Duration::from_secs(wait));
     if let Some(descriptor) = registry.descriptor(&harness) {
@@ -549,17 +520,6 @@ fn live_review_on_a_fixture_pr() {
     }
 }
 
-/// A real harness re-reviews a fixture PR (#1122's acceptance, by hand). The
-/// first commit was reviewed: its divide-by-zero finding was kept and posted,
-/// its integer-division finding dropped. The new commit fixes the first and
-/// adds a slice that panics. Expect one new finding, the posted one in
-/// `fixed`, and the dropped one not raised again. Same environment as
-/// [`live_review_on_a_fixture_pr`]:
-///
-/// ```text
-/// BRIDGE_REVIEW_LIVE_HARNESS=claude \
-///   cargo test -p bridge-core --lib reviews::session::tests::live_incremental_review_on_a_fixture_pr -- --ignored --nocapture
-/// ```
 #[test]
 #[ignore = "live: runs a real harness; set BRIDGE_REVIEW_LIVE_HARNESS"]
 fn live_incremental_review_on_a_fixture_pr() {
@@ -609,14 +569,11 @@ fn live_incremental_review_on_a_fixture_pr() {
     assert!(pass, "the re-review missed the acceptance: {checks}");
 }
 
-/// The repository and context of the incremental eval.
 struct IncrementalFixture {
     repo: std::path::PathBuf,
     context: std::path::PathBuf,
-    /// The whole change, base to head.
     patch: String,
     head: String,
-    /// Where `first` starts in the new file.
     first_line: u32,
 }
 
@@ -636,13 +593,10 @@ fn incremental_fixture(scratch: &Path) -> IncrementalFixture {
     git(&["add", "."]);
     git(&["commit", "-q", "-m", "base"]);
     let base = git(&["rev-parse", "HEAD"]);
-    // Reviewed and posted: `average` divides by zero on an empty slice.
     let average = "\n/// The average of the items.\npub fn average(items: &[i32]) -> i32 {\n    items.iter().sum::<i32>() / items.len() as i32\n}\n";
     std::fs::write(repo.join("src/lib.rs"), format!("{last}{average}")).unwrap();
     git(&["commit", "-q", "-am", "Add average"]);
     let reviewed = git(&["rev-parse", "HEAD"]);
-    // The new commit: the empty case is handled, and `first` panics when
-    // n is larger than the slice.
     let fixed_src = "\n/// The average of the items, or 0 for none.\npub fn average(items: &[i32]) -> i32 {\n    if items.is_empty() {\n        return 0;\n    }\n    items.iter().sum::<i32>() / items.len() as i32\n}\n\n/// The first `n` items.\npub fn first(items: &[i32], n: usize) -> &[i32] {\n    &items[..n]\n}\n";
     std::fs::write(repo.join("src/lib.rs"), format!("{last}{fixed_src}")).unwrap();
     git(&["commit", "-q", "-am", "Handle no items, add first"]);
@@ -683,10 +637,6 @@ fn incremental_fixture(scratch: &Path) -> IncrementalFixture {
     IncrementalFixture { repo, context, patch, head, first_line }
 }
 
-/// #1122's acceptance, scored strictly on what Bridge would draft: exactly
-/// one finding, on `first`, about its panic; the dropped finding not raised;
-/// `fixed` exactly the posted one. `raised` is what the model said before
-/// Bridge's repeat filter, kept to show whether the model repeated itself.
 fn score_incremental(raised: &[DraftFinding], findings: &[DraftFinding], fixed: &[String], first_line: u32) -> (Value, bool) {
     let about = |finding: &DraftFinding, words: &[&str]| {
         let text = format!("{} {}", finding.title, finding.body).to_lowercase();
@@ -705,8 +655,6 @@ fn score_incremental(raised: &[DraftFinding], findings: &[DraftFinding], fixed: 
     (checks, pass)
 }
 
-/// Keep a live eval's evidence: the reviewer's answer word for word and how
-/// it was scored, in `BRIDGE_REVIEW_LIVE_OUT` when it is set.
 fn save_live_record(name: &str, record: &Value) {
     let Some(folder) = std::env::var_os("BRIDGE_REVIEW_LIVE_OUT") else { return };
     let folder = std::path::PathBuf::from(folder);
@@ -727,21 +675,17 @@ fn a_planted_path_in_the_checkout_is_never_followed() {
         std::fs::write(context.join(file), "{}").unwrap();
     }
     std::fs::write(outside.join("pr.json"), "canary").unwrap();
-    // The PR committed the folder name as a link out of the checkout.
     std::os::unix::fs::symlink(&outside, checkout.join(".bridge-review-planted")).unwrap();
     assert!(place_context_as(&context, &checkout, ".bridge-review-planted").is_err(), "an existing path is refused, not followed");
-    // Or a real folder holding a link where a context file goes.
     std::fs::create_dir(checkout.join(".bridge-review-folder")).unwrap();
     std::os::unix::fs::symlink(outside.join("pr.json"), checkout.join(".bridge-review-folder/pr.json")).unwrap();
     assert!(place_context_as(&context, &checkout, ".bridge-review-folder").is_err());
     assert_eq!(std::fs::read_to_string(outside.join("pr.json")).unwrap(), "canary", "nothing outside the checkout was written");
-    // A fresh name is a fresh folder every time.
     let (first, _) = place_context(&context, &checkout).unwrap();
     let (second, _) = place_context(&context, &checkout).unwrap();
     assert_ne!(first, second);
     assert!(std::fs::symlink_metadata(first.join("pr.json")).unwrap().file_type().is_file());
     assert!(conventions_in(&first).is_empty(), "no conventions folder when the base branch has none");
-    // The base branch's conventions travel with the context.
     std::fs::create_dir(context.join("conventions")).unwrap();
     std::fs::write(context.join("conventions/AGENTS.md"), "base rules").unwrap();
     let (third, _) = place_context(&context, &checkout).unwrap();
@@ -810,8 +754,6 @@ fn a_failed_pass_still_records_what_it_spent() {
     );
 }
 
-// --- re-reviews ------------------------------------------------------------------
-
 fn prior(id: &str, title: &str, decision: &str, posted: bool, resolved: Option<bool>) -> Prior {
     serde_json::from_value(json!({
         "id": id, "path": "src/a.rs", "title": title, "severity": "major", "fingerprint": format!("fp-{id}"),
@@ -847,7 +789,6 @@ fn a_re_review_leaves_out_what_was_settled_unless_it_got_worse() {
         prior("resolved", "Resolved thing", "edited", true, Some(true)),
         prior("drafted", "Waiting thing", "kept", false, None),
     ];
-    // (finding, kept)
     let cases = [
         (draft("src/a.rs", "Other words", "fp-dropped", Major), false),
         (draft("src/a.rs", "Dropped  thing!", "fp-new", Major), false),
@@ -880,11 +821,9 @@ fn only_earlier_findings_that_could_be_fixed_are_marked_fixed() {
     ];
     let said = ["kept", "dropped", "unknown", "kept", "posted", "pending", "old", "edited"].map(String::from);
     assert_eq!(known_fixed(&said, &priors, "new-head"), ["kept", "posted", "edited"]);
-    // One found at this very head was not fixed by it.
     let mut same_head = prior("kept", "Kept", "kept", false, None);
     same_head.reviewed_head = Some("new-head".into());
     assert!(known_fixed(&["kept".to_owned()], &[same_head], "new-head").is_empty());
-    // Nor one git cannot place before it (rewritten history, or no relation).
     for relation in [Some("rewritten"), Some("same"), None] {
         let mut unplaced = prior("kept", "Kept", "kept", false, None);
         unplaced.relation = relation.map(String::from);
@@ -910,7 +849,6 @@ fn a_re_review_turn_keeps_the_stable_prefix_and_adds_its_files_last() {
     let turn = prompt(&fell_back, "ctx");
     assert!(turn.contains("no longer in the pull request's history") && !turn.contains("incremental.patch"));
     assert!(turn.contains("ctx/prior_findings.json"), "the memory stays after a force-push");
-    // The cached prefix never mentions a re-review: it is the same for both.
     assert!(OUTPUT_CONTRACT.contains("\"fixed\""));
 }
 
@@ -960,19 +898,6 @@ fn a_re_review_pass_drops_repeats_and_reports_what_the_new_commits_fixed() {
     assert!(outcome.summary.ends_with("Not in the re-review's patch of the new commits (too large to include): huge.rs."), "{}", outcome.summary);
 }
 
-/// Two real harnesses review one fixture PR at once and their findings go
-/// through the real merge (#1123's acceptance, by hand). The PR has one obvious
-/// bug (`get` checks `index <= len`, so it panics at `len`) and one style issue
-/// (`Sum_All` is not snake case). Passes only if the bug appears exactly once,
-/// flagged by both (`agreed_by = 2`), and ranks first.
-///
-/// ```text
-/// BRIDGE_REVIEW_LIVE_HARNESSES=claude,codex \
-///   cargo test -p bridge-core --lib reviews::session::tests::live_second_opinion_on_a_fixture_pr -- --ignored --nocapture
-/// ```
-///
-/// `BRIDGE_REVIEW_LIVE_MODEL_<HARNESS>` (say `BRIDGE_REVIEW_LIVE_MODEL_OPENCODE`)
-/// picks a harness's model; the rest is as in [`live_review_on_a_fixture_pr`].
 #[test]
 #[ignore = "live: runs two real harnesses; set BRIDGE_REVIEW_LIVE_HARNESSES"]
 fn live_second_opinion_on_a_fixture_pr() {
@@ -988,7 +913,6 @@ fn live_second_opinion_on_a_fixture_pr() {
     let instructions = instructions(&conventions_in(&repo.join(&context_name)), REVIEW_INSTRUCTIONS, false);
     let wait = std::env::var("BRIDGE_REVIEW_LIVE_WAIT_SECS").ok().and_then(|secs| secs.parse().ok()).unwrap_or(8);
 
-    // Both passes at once, each on its own adapter registry, as the runner does.
     let started = Instant::now();
     let runs: Vec<_> = std::thread::scope(|scope| {
         let handles: Vec<_> = harnesses
@@ -1048,15 +972,6 @@ fn live_second_opinion_on_a_fixture_pr() {
     assert!(pass, "the bug once, agreed by both, ranked first: {checks}");
 }
 
-/// A real harness reviews the second-opinion fixture twice: once as is, once
-/// with an approved `review_avoid` rule against naming nits (#1202). Claude
-/// flags `Sum_All`'s name on every plain run; with the rule it should not,
-/// and the off-by-one bug must be found both times. Run by hand:
-///
-/// ```text
-/// BRIDGE_REVIEW_LIVE_HARNESS=claude \
-///   cargo test -p bridge-core --lib reviews::session::tests::live_review_follows_taste_rules -- --ignored --nocapture
-/// ```
 #[test]
 #[ignore = "live: runs a real harness; set BRIDGE_REVIEW_LIVE_HARNESS"]
 fn live_review_follows_taste_rules() {
@@ -1095,10 +1010,6 @@ fn live_review_follows_taste_rules() {
     assert!(!runs[1].2, "with the rule, the naming nit is not raised");
 }
 
-/// The second-opinion fixture: a repository whose PR adds `get` (lines 6-13,
-/// off-by-one bound check on line 8) and `Sum_All` (lines 15-22), with its
-/// context placed in the checkout. Returns the scratch folder (keep it alive),
-/// the checkout, the patch, the PR context and the context folder's name.
 fn second_opinion_fixture(opencode_scratch: bool) -> (tempfile::TempDir, std::path::PathBuf, String, Value, String) {
     let scratch = tempfile::tempdir().unwrap();
     if opencode_scratch {
@@ -1118,7 +1029,6 @@ fn second_opinion_fixture(opencode_scratch: bool) -> (tempfile::TempDir, std::pa
     git(&["add", "."]);
     git(&["commit", "-q", "-m", "base"]);
     let base = git(&["rev-parse", "HEAD"]);
-    // Lines 6-12: `get`, whose bound check is off by one. Lines 14-21: `Sum_All`.
     std::fs::write(
         repo.join("src/lib.rs"),
         "/// The first item.\npub fn first(items: &[i32]) -> Option<i32> {\n    items.first().copied()\n}\n\n\
@@ -1141,8 +1051,6 @@ fn second_opinion_fixture(opencode_scratch: bool) -> (tempfile::TempDir, std::pa
     (scratch, repo, patch, pr, context_name)
 }
 
-/// Score a second opinion on its fixture: the bug once, flagged by both,
-/// ranked first. `bothFlaggedTheBug` says whether a miss was the reviewers'.
 fn score_second_opinion(harnesses: &[String], entries: &[crate::reviews::merge::Entry], merged: &[(DraftFinding, u32)]) -> (Value, bool) {
     let about_bug = |finding: &DraftFinding| {
         let text = format!("{} {}", finding.title, finding.body).to_lowercase();
@@ -1162,8 +1070,6 @@ fn score_second_opinion(harnesses: &[String], entries: &[crate::reviews::merge::
     (checks, pass)
 }
 
-/// What the draft would list after `merges`, ranked as the store ranks it:
-/// agreed first, then severity, then confidence.
 fn ranked_after(entries: &[crate::reviews::merge::Entry], merges: &[crate::reviews::merge::Merge]) -> Vec<(DraftFinding, u32)> {
     let dropped: std::collections::HashSet<&str> = merges.iter().map(|merge| merge.drop.as_str()).collect();
     let mut kept: Vec<(DraftFinding, u32)> = entries
@@ -1183,8 +1089,6 @@ fn ranked_after(entries: &[crate::reviews::merge::Entry], merges: &[crate::revie
     kept
 }
 
-/// The live fixture's two bounds-check titles, merged by a second opinion and
-/// posted: a later report under the absorbed title is still a repeat.
 #[test]
 fn a_merged_findings_other_title_is_a_repeat() {
     let mut posted = prior("bounds", "Fix off-by-one bounds check in get", "kept", true, None);
@@ -1202,7 +1106,6 @@ fn a_merged_findings_other_title_is_a_repeat() {
     assert_eq!(unmerged.len(), 1, "without the absorbed identity the wording comes back");
 }
 
-/// Keeps what a session recorded, for the activity tests.
 #[derive(Default)]
 struct Recorded(Mutex<Vec<(ReviewActivityKind, Option<String>, Option<String>)>>);
 
@@ -1222,7 +1125,6 @@ fn activity_records_prompt_messages_tools_and_refusals() {
             Step::Events(vec![
                 NormalizedEvent { item_id: Some("c1".into()), title: Some("rg -n unwrap".into()), data: json!({"command": "rg -n unwrap"}), ..event("command.started") },
                 NormalizedEvent { title: Some("Run cargo test".into()), ..event("permission.requested") },
-                // An item that only ever streams: flushed when the turn ends.
                 NormalizedEvent { role: Some("assistant".into()), item_id: Some("m0".into()), text: Some("Looking at ".into()), ..event("message.delta") },
                 NormalizedEvent { role: Some("assistant".into()), item_id: Some("m0".into()), text: Some("the parser.".into()), ..event("message.delta") },
                 said("m1", "Not JSON yet."),

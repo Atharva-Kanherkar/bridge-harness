@@ -13,8 +13,6 @@ use std::{
 
 const HISTORY_PAGE_SIZE: usize = 1_000;
 const HISTORY_MAX_PAGES: usize = 50;
-// CodexBar grants each sequential page its own timeout. Keep an overall
-// ceiling too, but allow large accounts to finish beyond the old 20s cutoff.
 const HISTORY_PAGE_TIMEOUT: Duration = Duration::from_secs(10);
 const HISTORY_DEADLINE: Duration = Duration::from_secs(60);
 
@@ -107,11 +105,7 @@ pub(super) fn read() -> Result<AccountUsage, AccountReadError> {
     let (subject, cookie) = session(&token, now)?;
     let client = http::client()?;
     let mut result = fetch_account(&client, &subject, &cookie, now, "https://cursor.com")?;
-    // Grok Bot has a separate included allowance. Its optional endpoint must
-    // never discard successfully fetched Cursor/Third Party account limits.
     result.windows.extend(fetch_grok_bot(&client, &cookie));
-    // History is optional enrichment. A failure must not discard current account quotas,
-    // and the central cache can retain history only for this verified account.
     match fetch_history(&client, &cookie, &subject, now) {
         Ok(history) => result.history = Some(history),
         Err(error) => result.history_error = Some(error),
@@ -140,18 +134,12 @@ fn fetch_account(
         true,
         cookie,
     )?;
-    // Like CodexBar's CursorStatusProbe, account metadata is optional. The
-    // validated local session identifies the account; usage-summary determines
-    // whether its usage is available. Fetch both together with a shorter bound
-    // for the label lookup so its failure cannot block valid account limits.
     let (me, usage) = std::thread::scope(|threads| {
         let account = threads.spawn(|| http::json(account_request, "Cursor"));
         let usage = http::json_result(usage_request, "Cursor");
         let me = account.join().ok().and_then(Result::ok).unwrap_or(Value::Null);
         (me, usage)
     });
-    // A returned mismatch still invalidates the account, even if the usage
-    // request failed transiently. Never retain another account's cache.
     if let Some(actual) = me["sub"].as_str() {
         if actual.rsplit('|').next().map(str::to_lowercase)
             != subject.rsplit('|').next().map(str::to_lowercase)
@@ -166,8 +154,6 @@ fn fetch_account(
     Ok(result)
 }
 
-// Adapted from CodexBar's CursorSandUsage and CursorStatusProbe at 928166f.
-// Copyright (c) 2026 Peter Steinberger; see docs/third-party/CodexBar-LICENSE.txt.
 fn grok_bot_request(
     client: &reqwest::blocking::Client,
     cookie: &str,
@@ -465,7 +451,6 @@ impl Aggregate {
         self.input = input;
         self.output = output;
         self.cache = cache;
-        // The combined cache sum was checked above; each component fits too.
         self.cache_read += event.cache_read;
         self.cache_write += event.cache_write;
         self.records += 1;
@@ -554,7 +539,6 @@ impl Aggregate {
                 output_tokens: self.output,
                 reasoning_tokens: 0,
             },
-            // Sum fractional cents before rounding, like the menu collector.
             cost_microusd: (self.cost_cents * 10_000.0).round() as i64,
             cache_savings_microusd: 0,
             cost_source: if self.unpriced { CostSource::Unpriced } else { CostSource::ProviderReported },
@@ -846,8 +830,6 @@ mod tests {
                 let account = &account;
                 let usage = &usage;
                 requests.push(threads.spawn(move || {
-                    // macOS can inherit O_NONBLOCK from the listener. A read
-                    // timeout alone does not make the accepted socket blocking.
                     socket.set_nonblocking(false).unwrap();
                     socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                     let mut request = Vec::new();

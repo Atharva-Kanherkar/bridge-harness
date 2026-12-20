@@ -42,7 +42,6 @@ describe("StreamingGreeting", () => {
   const visible = () => [...container.querySelectorAll("span[aria-hidden='true'].col-start-1:not(.invisible) span:not(.invisible)")]
     .filter(node => node.children.length === 0 && !node.className.includes("animate-caret"))
     .map(node => node.textContent).join("");
-  // Each timer schedules the next only after React commits, so step and flush.
   const advance = (ms: number) => {
     for (let left = ms; left > 0; left -= 10) act(() => vi.advanceTimersByTime(Math.min(10, left)));
   };
@@ -55,7 +54,6 @@ describe("StreamingGreeting", () => {
     advance(300);
     expect(visible()).toBe("What");
     expect(container.querySelector(".animate-caret-blink")).not.toBeNull();
-    // Stream to the end, then hold the finished line before fading it.
     for (let step = 0; step < 400 && visible() !== "What should we build in harness?"; step += 1) advance(10);
     expect(visible()).toBe("What should we build in harness?");
     expect(container.querySelector(".font-medium")?.textContent).toBe("harness");

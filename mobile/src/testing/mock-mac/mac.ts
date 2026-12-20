@@ -1,9 +1,3 @@
-// A stand-in Mac that speaks the real phone link: the handshake, sealed
-// sign-in with tickets and device keys, and sealed JSON-RPC. The rules
-// follow bridged's listener (src-tauri/bridged/src/phone.rs). It knows no
-// transport: the WebSocket server and the in-memory dialer both drive it.
-// Development and tests only; Metro never bundles this directory.
-
 import {
   hashTicket,
   parseAuthRequest,
@@ -18,12 +12,10 @@ import { sha256Bytes, systemRandom, x25519PublicKey, type RandomBytes } from '..
 import { encodePairingLink, OFFER_TTL_MS, type PairingOffer } from '../../pairing/pairing-offer'
 import { RPC_CODES } from '../../transport/rpc/errors'
 
-/** The fixed development host key, so a phone paired with one run still trusts the next. */
 export const DEV_HOST_SECRET = sha256Bytes(utf8('bridge mock mac host key'))
 
 export const MIN_PHONE_API_VERSION = 1
 
-/** The Mac's sign-in throttle (bridge-core phone_link/throttle.rs), for one address. */
 export const THROTTLE_FAILURES = 5
 export const THROTTLE_WINDOW_MS = 60_000
 export const THROTTLE_FIRST_BLOCK_MS = 30_000
@@ -37,14 +29,10 @@ export type MockMacOptions = {
   random?: RandomBytes
   devices?: Record<string, PairedDevice>
   onPaired?: (deviceId: string, device: PairedDevice) => void
-  /** What `authenticated` says. */
   phoneApi?: { protocolVersion: number; minPhoneVersion: number }
-  /** What `protocol/handshake` answers. */
   rpcVersion?: { major: number; minor: number }
-  /** Refuse `protocol/handshake` as `incompatible_protocol`, as a Mac at this version that does not accept the phone. */
   refuseRpcAt?: { major: number; minor: number }
   serverVersion?: string
-  /** Answers for methods beyond the handshake and health; return undefined for "not found". */
   handle?: (method: string, params: unknown) => unknown
 }
 
@@ -65,19 +53,15 @@ function reject(code: RejectCode): { reply: AuthReply } {
 export class MockMac {
   readonly hostKey: Uint8Array
   readonly macName: string
-  /** While true, signed-in requests get no answer: a Mac that hung. */
   silent = false
-  /** Every JSON-RPC method a phone called, in order. */
   readonly calls: string[] = []
 
-  /** @internal */
   readonly hostSecret: Uint8Array
   private readonly now: () => number
   private readonly random: RandomBytes
   private readonly devices: Map<string, PairedDevice>
   private readonly offers = new Map<string, Offer>()
   private readonly open = new Set<MacConnection>()
-  // Every phone shares one address here, as on a single Wi-Fi.
   private failures: number[] = []
   private blockedUntil = 0
   private strikes = 0
@@ -91,7 +75,6 @@ export class MockMac {
     this.devices = new Map(Object.entries(options.devices ?? {}))
   }
 
-  /** A fresh single-use offer; any earlier unredeemed one stops working. */
   createOffer(endpoints: string[], ttlMs: number = OFFER_TTL_MS): { offer: PairingOffer; link: string } {
     this.offers.clear()
     const deviceId = `ph_${toBase64Url(this.random(16))}`
@@ -118,7 +101,6 @@ export class MockMac {
     return Object.fromEntries(this.devices)
   }
 
-  /** Revoke a phone and close its sockets, as the Mac's Settings does. */
   revoke(deviceId: string): void {
     const device = this.devices.get(deviceId)
     if (device) {
@@ -135,14 +117,12 @@ export class MockMac {
     return this.open.size
   }
 
-  /** Close every socket, as a Mac that quits does. */
   closeAll(): void {
     for (const connection of this.open) {
       connection.close()
     }
   }
 
-  /** A notification to every signed-in phone. */
   notify(method: string, params?: unknown): void {
     for (const connection of this.open) {
       connection.notify(method, params)
@@ -155,16 +135,10 @@ export class MockMac {
     return connection
   }
 
-  /** @internal */
   forget(connection: MacConnection): void {
     this.open.delete(connection)
   }
 
-  /**
-   * @internal The Mac's throttle around its sign-in rules: five refusals in a
-   * minute shut the address out for 30 s (doubling each time), and while it
-   * is out every sign-in is answered `throttled`, sealed, without a check.
-   */
   signIn(text: string, transcriptHash: Uint8Array): { reply: AuthReply; deviceId?: string } {
     const now = this.now()
     if (now < this.blockedUntil) {
@@ -185,7 +159,6 @@ export class MockMac {
     return outcome
   }
 
-  /** The sign-in rules, in the Mac's order. */
   private checkSignIn(text: string, transcriptHash: Uint8Array): { reply: AuthReply; deviceId?: string } {
     const request = parseAuthRequest(text)
     if (!request) {
@@ -241,7 +214,6 @@ export class MockMac {
     }
   }
 
-  /** @internal One JSON-RPC request; undefined result means no answer. */
   answer(method: string, params: unknown): { result: unknown } | { error: RpcErrorAnswer } | null {
     this.calls.push(method)
     if (this.silent) {

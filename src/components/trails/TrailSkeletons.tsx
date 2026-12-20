@@ -1,16 +1,10 @@
 import { AppScreen } from "@/components/AppScreen";
 import { Skeleton, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 
-// Placeholders shaped like the Trails screens, from the skeleton kit. They
-// load with App (not with the lazy Trails chunk) so the Suspense fallback can
-// use them too.
-
-/** Rows shaped like a trail list row. */
 export function TrailListSkeleton({ rows = 4 }: { rows?: number }) {
   return <SkeletonRows label="Loading trails" rows={rows} lead="icon" trailing />;
 }
 
-/** A day label and event rows shaped like the timeline: dot, title, meta line, time. */
 export function TrailTimelineSkeleton({ rows = 5 }: { rows?: number }) {
   return (
     <SkeletonRegion label="Loading trail" className="flex flex-col">
@@ -32,7 +26,6 @@ export function TrailTimelineSkeleton({ rows = 5 }: { rows?: number }) {
   );
 }
 
-/** Lines shaped like the brief's items: a glyph and a label. */
 export function TrailBriefSkeleton({ rows = 3 }: { rows?: number }) {
   return (
     <SkeletonRegion label="Loading the brief">
@@ -48,7 +41,6 @@ export function TrailBriefSkeleton({ rows = 3 }: { rows?: number }) {
   );
 }
 
-/** The rail's cards before the detail arrives. */
 export function TrailRailSkeleton() {
   return (
     <div aria-hidden="true" className="space-y-5">
@@ -71,7 +63,6 @@ export function TrailRailSkeleton() {
   );
 }
 
-/** The trail page's header before anything about the trail is known. */
 export function TrailHeaderSkeleton() {
   return (
     <span aria-hidden="true" className="flex flex-col gap-3">
@@ -85,7 +76,6 @@ export function TrailHeaderSkeleton() {
   );
 }
 
-/** A trail's timeline and rail, side by side. */
 export function TrailBodySkeleton() {
   return (
     <div className="flex flex-col gap-12 @min-[900px]/main:flex-row">
@@ -95,7 +85,6 @@ export function TrailBodySkeleton() {
   );
 }
 
-/** What Trails shows while its code loads: the list, or a trail's page. */
 export function TrailsScreenSkeleton({ trailOpen }: { trailOpen: boolean }) {
   return <AppScreen app="trails">
     {trailOpen ? <><div className="mb-6"><TrailHeaderSkeleton /></div><TrailBodySkeleton /></> : <TrailListSkeleton />}

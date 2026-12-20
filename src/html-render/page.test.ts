@@ -55,7 +55,6 @@ describe("the theme", () => {
     expect(variables["--code-background"]).toBe("#f3f3f1");
     expect(variables["--radius"]).toBe("10px");
     expect(variables["--font-mono"]).toContain("ui-monospace");
-    // A token the anchor lacks is left out, not written empty.
     expect(variables["--destructive"]).toBeUndefined();
     expect(Object.keys(variables).every(name => name in themeMap)).toBe(true);
     anchor.remove();
@@ -121,7 +120,6 @@ describe("the bootstrap", () => {
     const post = (data: unknown, source: MessageEventSource | null = window) => window.dispatchEvent(new MessageEvent("message", { data, source }));
     post({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { theme: "light", styles: { variables: { "--chart-1": "#2f6cb3", "--x": "red;}body{display:none", "Bad": "1" } } } });
     expect(sheet.textContent).toBe(":root{color-scheme:light;--chart-1:#2f6cb3;}");
-    // Another window cannot re-theme the page.
     post({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { theme: "dark", styles: { variables: { "--chart-1": "#000000" } } } }, null);
     expect(sheet.textContent).toBe(":root{color-scheme:light;--chart-1:#2f6cb3;}");
     sheet.remove();

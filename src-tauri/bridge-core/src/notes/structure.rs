@@ -1,10 +1,3 @@
-//! Structure: the opt-in second view of a note.
-//!
-//! The view sits beside Your words and never replaces them: this pass only
-//! writes a `structured_views` row keyed to the hash of the body it read. If
-//! the body changes afterwards, the view reads as stale until the person asks
-//! again.
-
 use bridge_protocol::messages::{NotePage, StructuredItem, StructuredView};
 use chrono::{SecondsFormat, Utc};
 use rusqlite::params;
@@ -40,7 +33,6 @@ pub fn prompt(body: &str, projects: &[ProjectChoice], tags: &[String]) -> String
     prompt
 }
 
-/// Guard a reply into a view, or say why it was rejected.
 pub fn guard(text: &str, body: &str, projects: &[ProjectChoice]) -> Result<StructuredView, String> {
     let reply = guards::json_object(text).ok_or_else(|| "the reply was not a JSON object".to_owned())?;
     let title = guards::title(&guards::string(reply.get("title")), 80).ok_or_else(|| "the reply had no usable title".to_owned())?;
@@ -48,7 +40,7 @@ pub fn guard(text: &str, body: &str, projects: &[ProjectChoice]) -> Result<Struc
     for item in reply.get("items").and_then(|items| items.as_array()).into_iter().flatten() {
         let excerpt = guards::string(item.get("excerpt"));
         if !guards::quoted_in(&excerpt, body) {
-            continue; // not grounded in the note
+            continue;
         }
         let Some(item_title) = guards::title(&guards::string(item.get("title")), 80) else { continue };
         items.push(StructuredItem { excerpt, title: item_title, kind: guards::kind(&guards::string(item.get("kind"))) });
@@ -70,7 +62,6 @@ pub fn guard(text: &str, body: &str, projects: &[ProjectChoice]) -> Result<Struc
     })
 }
 
-/// Guard and store a reply. Returns a short outcome for the job row.
 pub fn accept(notes: &NotesService, page: &NotePage, text: &str, projects: &[ProjectChoice], harness: &str, model: Option<&str>) -> Result<String, String> {
     let mut view = guard(text, &page.markdown, projects)?;
     view.harness = Some(harness.to_owned());
@@ -88,8 +79,6 @@ pub fn accept(notes: &NotesService, page: &NotePage, text: &str, projects: &[Pro
             Ok(())
         })
         .map_err(|error| error.to_string())?;
-    // After the commit: a client following `notes/page_changed` learns the
-    // view it asked for is ready.
     notes.announce(&page.note.id, &model_actor("structure", model.unwrap_or(harness))).map_err(|error| error.to_string())?;
     Ok(format!("{} item(s)", view.items.len()))
 }

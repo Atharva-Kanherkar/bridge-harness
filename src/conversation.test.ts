@@ -44,9 +44,6 @@ describe("normalized conversation reducer",()=>{
     expect(items[0].text).toBe("Hi there");
   });
   it("anchors sequence-0 transient frames where they streamed, not above the turn",()=>{
-    // Only persisted frames carry a forest sequence; deltas arrive with 0.
-    // Sorting on that zero used to pull every streamed bubble above every
-    // durably sequenced tool card, burying the reply at the top of the turn.
     const items=reduceConversation([
       event(0,"message.delta",{sequence:0,itemId:"m1",role:"assistant",status:"streaming",text:"Let me check the store."}),
       event(41,"tool.started",{itemId:"t1",title:"sqlite3 query",status:"inProgress"}),
@@ -76,9 +73,6 @@ describe("normalized conversation reducer",()=>{
     ]);
   });
   it("keeps an unanchored live window after history until a durable frame arrives",()=>{
-    // A reload mid-turn reopens the subscription with nothing persisted yet in
-    // the window. Those frames must not claim sequence 0 — the merge with the
-    // durable projection would hoist them above the whole transcript.
     const streaming=reduceConversation([
       event(0,"message.delta",{sequence:0,itemId:"m",role:"assistant",status:"streaming",text:"Still going."}),
     ]);
@@ -123,10 +117,6 @@ describe("normalized conversation reducer",()=>{
     expect(live.eventId).not.toBe(durable.eventId);
   });
   it("draws one permission card when its live frame and stored entry both exist",()=>{
-    // Claude sends the request under the tool's own item id, and the stored
-    // payload carries that id at its top level while the live frame keeps it on
-    // the envelope. Both have to land on the same identity, and neither on the
-    // tool row's.
     const data = { requestId: "root-permission-1", command: "git status", interactionKind: "permission" };
     const live = reduceConversation([
       event(40,"tool.started",{itemId:"toolu_1",status:"inProgress",data:{tool_name:"Bash"}}),
@@ -176,15 +166,6 @@ describe("normalized conversation reducer",()=>{
     expect(assistant[0].text).toBe("Hi — what would you like to work on in Bridge?");
     expect(assistant[0].entryId).toBe("e2");
   });
-  /**
-   * One failure, read twice.
-   *
-   * An error frame carries no provider item id, so its live row keys on the
-   * event id and its durable twin on the forest entry — ids from two different
-   * spaces that can never agree. Once the forest caught up, every usage limit
-   * and every sign-in failure was drawn a second time, which is how a single
-   * exhausted provider came to look like a provider failing on a loop.
-   */
   it("draws one failure once across the two projections",()=>{
     const text = "You've hit your usage limit. Try again at Sep 7th, 11:35 AM.";
     const live = reduceConversation([event(999,"error",{status:"failed",title:"Agent error",text,providerMeta:{adapter:"codex",bridgeEntryId:"e9"}})]);
@@ -195,7 +176,6 @@ describe("normalized conversation reducer",()=>{
     expect(durable.filter(item=>item.type==="error")).toHaveLength(1);
     const merged = mergeConversationProjections(durable, live).filter(item=>item.type==="error");
     expect(merged).toHaveLength(1);
-    // The durable row is the survivor: it is the one the reader can branch from.
     expect(merged[0].entryId).toBe("e9");
     expect(merged[0].harness).toBe("codex");
   });
@@ -206,15 +186,8 @@ describe("normalized conversation reducer",()=>{
       event(11,"error",{status:"failed",text}),
     ]);
     const durable = projectSessionConversation([entry("e9",null,"error",{text,status:"failed"},9)], "e9");
-    // One is the durable row's twin; the second retry is its own failure.
     expect(mergeConversationProjections(durable, live).filter(item=>item.type==="error")).toHaveLength(2);
   });
-  /**
-   * One harness compaction, read twice.
-   *
-   * A boundary has no item id either, so its live row was named by the event
-   * and its stored row by the entry, and one compaction drew two dividers.
-   */
   describe("a harness compaction across the two projections",()=>{
     const facts = { harness:"claude", trigger:"auto", preTokens:199_318, postTokens:18_246 };
     const compacted = (sequence:number, data:Record<string,unknown>, entryId?:string) =>
@@ -237,19 +210,10 @@ describe("normalized conversation reducer",()=>{
       const live = reduceConversation([compacted(185,facts,"e185"),compacted(240,facts,"e240")]);
       const durable = projectSessionConversation([stored("e185",null,185,facts),stored("e240","e185",240,facts)],"e240");
       expect(dividers(mergeConversationProjections(durable,live)).map(item=>item.entryId)).toEqual(["e185","e240"]);
-      // The second one is live only until the forest catches up.
       const behind = projectSessionConversation([stored("e185",null,185,facts)],"e185");
       expect(dividers(mergeConversationProjections(behind,live)).map(item=>item.entryId)).toEqual(["e185","e240"]);
     });
   });
-  /**
-   * One question, read twice.
-   *
-   * The live frame names the request (`requestId`) and the stored payload also
-   * carries the tool id it is about (`itemId`), so the two copies used to get
-   * different identities. Within three seconds of Claude asking, the forest
-   * caught up and the merge drew a second card for the same question.
-   */
   describe("an interaction across the two projections",()=>{
     const questionData = { tool_use_id:"toolu_q", tool_name:"AskUserQuestion", requestId:"root-permission-1", requestMethod:"claude.askUserQuestion", interactionKind:"question", questions:[{id:"0",question:"Which way?",options:[{label:"A"},{label:"B"}]}] };
     const toolData = { type:"tool_use", id:"toolu_q", name:"AskUserQuestion" };
@@ -265,7 +229,6 @@ describe("normalized conversation reducer",()=>{
       ], "e2");
       const merged = mergeConversationProjections(durable, live);
       expect(merged.map(item=>item.type)).toEqual(["question"]);
-      // The stored card survives: it is the one an answer after a reload finds.
       expect(merged[0]).toMatchObject({ entryId:"e1", eventId:12461 });
     });
 
@@ -277,8 +240,6 @@ describe("normalized conversation reducer",()=>{
     });
 
     it("keeps two questions whose request ids repeat after a restart",()=>{
-      // Claude numbers requests per sidecar process, so a restarted chat asks
-      // its next question as `root-permission-1` again.
       const older = entry("e5",null,"question.requested",{itemId:"toolu_old",title:"First",status:"answered",data:{...questionData,tool_use_id:"toolu_old"}},5);
       const durable = projectSessionConversation([older], "e5");
       const live = reduceConversation([event(9,"question.requested",{itemId:"toolu_new",title:"Second",status:"pending",data:{...questionData,tool_use_id:"toolu_new"}})]);
@@ -356,16 +317,6 @@ describe("normalized conversation reducer",()=>{
     expect(reasoningItems[1].status).toBe("completed");
   });
 
-  /**
-   * One thought, printed twice.
-   *
-   * Nearly every harness sends reasoning with no provider item id, so a thought's
-   * live row keys on the live event id (`reasoning:41`) while its persisted twin
-   * keys on the forest entry (`entry:e2`). The merge deduplicates on identity, so
-   * it could not tell those were one row, kept both, and `coalesceThoughts` then
-   * joined them into a single Thinking card whose body was the same paragraph
-   * twice. Text is the one thing the two projections cannot word differently.
-   */
   it("draws a thought once once the forest has caught up with it",()=>{
     const text = "Confirmed: while a turn is live, messages get miscategorized as tools.";
     const live = reduceConversation([
@@ -376,19 +327,13 @@ describe("normalized conversation reducer",()=>{
       entry("e1",null,"user.message",{text:"go",role:"user",status:"completed"},1),
       entry("e2","e1","reasoning.completed",{text,status:"completed"},41),
     ],"e2");
-    // The two rows really are distinct as far as identity is concerned, which is
-    // why this cannot be fixed by keying on it.
     expect(live.find(i=>i.type==="reasoning")?.identity).not.toBe(durable.find(i=>i.type==="reasoning")?.identity);
     const thoughts = mergeConversationProjections(durable,live).filter(item=>item.type==="reasoning");
     expect(thoughts).toHaveLength(1);
-    // The durable row survives: it is the one the reader can branch from.
     expect(thoughts[0].entryId).toBe("e2");
   });
 
   it("does not double a thought the forest caught up with mid-stream",()=>{
-    // A delta is never persisted, so the live row holds only the opening of a
-    // body the forest already has whole, and the two cannot be compared for
-    // equality until the stream lands. That is the three-second poll window.
     const live = reduceConversation([
       event(0,"user.message",{sequence:1,role:"user",status:"completed",text:"go"}),
       event(0,"reasoning.delta",{itemId:null,text:"Confirmed: while a turn is live, messages get misc"}),
@@ -403,8 +348,6 @@ describe("normalized conversation reducer",()=>{
   });
 
   it("reconciles a named thought on its item id alone",()=>{
-    // Codex names its reasoning, so the two identities already agree and the
-    // text match is not what keeps this to one row.
     const text = "Reading the store first.";
     const live = reduceConversation([event(41,"reasoning.completed",{itemId:"reasoning-1",text,status:"completed"})]);
     const durable = projectSessionConversation([
@@ -415,8 +358,6 @@ describe("normalized conversation reducer",()=>{
   });
 
   it("keeps a new thought that no durable row says",()=>{
-    // The match is on the whole body, so a thought the forest has not caught up
-    // with, and any thought whose wording differs, is untouched.
     const live = reduceConversation([
       event(0,"user.message",{sequence:1,role:"user",status:"completed",text:"go"}),
       event(41,"reasoning.completed",{itemId:null,text:"A thought the forest has not seen yet",status:"completed"}),
@@ -431,9 +372,6 @@ describe("normalized conversation reducer",()=>{
   });
 
   it("keeps a new thought that only opens like the one before it",()=>{
-    // The prefix match is scoped to the newest stored thought, and needs real
-    // text to mean anything, so an old thought cannot swallow a new one that
-    // begins the same way.
     const live = reduceConversation([
       event(0,"user.message",{sequence:1,role:"user",status:"completed",text:"go"}),
       event(41,"reasoning.completed",{itemId:null,text:"Let me check the store first, then decide.",status:"completed"}),
@@ -459,12 +397,6 @@ describe("normalized conversation reducer",()=>{
     expect(mergeConversationProjections(durable,live).filter(item=>item.type==="reasoning")).toHaveLength(2);
   });
 
-  /**
-   * Dropping the doubled row is only half of it. The reader was watching the
-   * live row, and a survivor keyed off the stored entry is a different key, so
-   * `AnimatePresence` plays the card they were reading out while a new one
-   * arrives. The row they are looking at has to be the row that takes its place.
-   */
   it("keeps a thought on the identity the reader was already watching",()=>{
     const whole = "Confirmed: while a turn is live, messages get miscategorized as tools.";
     const opened = "Confirmed: while a turn is live, messages get misc";
@@ -472,8 +404,6 @@ describe("normalized conversation reducer",()=>{
       entry("e1",null,"user.message",{text:"go",role:"user",status:"completed"},1),
       entry("e2","e1","reasoning.completed",{text:whole,status:"completed"},41),
     ],"e2");
-    // Mid-thought: the live window holds only the opening of what the forest has
-    // already stored whole.
     const streaming = reduceConversation([
       event(0,"user.message",{sequence:1,role:"user",status:"completed",text:"go"}),
       event(0,"reasoning.started",{itemId:null,text:opened,status:"streaming"}),
@@ -497,14 +427,10 @@ describe("normalized conversation reducer",()=>{
     const watched = live.find(item=>item.type==="reasoning")!;
     const swapped = mergeConversationProjections(durable,live).find(item=>item.type==="reasoning")!;
     expect(swapped.identity).toBe(watched.identity);
-    // Still the stored row, which is the one the reader can branch from.
     expect(swapped.entryId).toBe("e2");
   });
 
   it("keeps an unnamed reply on the identity it streamed under",()=>{
-    // The same seam on the path the review opened: a provider that only names a
-    // message when it finishes leaves the live window holding unnamed deltas, and
-    // the merge pairs those with the stored reply on text.
     const text = "Here is what I found in the store.";
     const live = reduceConversation([event(0,"message.delta",{itemId:null,role:"assistant",status:"streaming",text})]);
     const durable = projectSessionConversation([
@@ -669,14 +595,8 @@ describe("worker delegation fold",()=>{
   it("folds a worker result into the panel that spawned it",()=>{
     const folded = foldWorkerDelegations([spawn("x"), result("x")]);
     expect(folded).toHaveLength(1);
-    // Both halves survive: the spawn's routing detail and the result's outcome.
     expect(folded[0].data.modelLabel).toBe("Fable");
     expect(folded[0].data.delivered).toBe(true);
-    // The panel's text is the objective, and a result does not get to replace
-    // it: the worker's own prose can run to paragraphs, and overwriting the ask
-    // with it left a finished card that no longer said what it had been for.
-    // The summary travels on the typed envelope, which is where the card reads
-    // it from.
     expect(folded[0].text).toBe("add rotation");
     expect(folded[0].key).toBe(spawn("x").key);
   });
@@ -695,8 +615,6 @@ describe("worker delegation fold",()=>{
   });
 
   it("leaves an orphan worker result visible",()=>{
-    // Durable history truncated away the spawn, or the branch moved: the
-    // outcome must still be readable rather than folded into nothing.
     const folded = foldWorkerDelegations([result("x")]);
     expect(folded).toHaveLength(1);
     expect(folded[0].data.delivered).toBe(true);
@@ -730,8 +648,6 @@ describe("worker delegation fold",()=>{
     expect(folded[0].data.delivered).toBe(true);
   });
 });
-
-/* ── Tool-call display data ─────────────────────────────────────────────── */
 
 const call = (overrides: Partial<ConversationItem> = {}): ConversationItem => ({
   key: "k", type: "activity", eventId: 1, sequence: 1, turn: 1, text: "", data: {}, ...overrides,
@@ -817,19 +733,16 @@ describe("toolCallDisplay", () => {
   });
 
   it("handles pipe and && chains in exploratory commands", () => {
-    // A pipe is one step: the file it reads, with the filter as a note.
     const pipeDisplay = toolCallDisplay(call({ data: { type: "commandExecution", command: "cat src/auth.rs | grep \"token\"" } }));
     expect(pipeDisplay.verb).toBe("read");
     expect(pipeDisplay.target).toBe("auth.rs");
     expect(pipeDisplay.steps).toBeUndefined();
 
-    // A chain is named by its first step and says how many follow.
     const chainDisplay = toolCallDisplay(call({ data: { type: "commandExecution", command: "git status && git diff" } }));
     expect(chainDisplay.verb).toBe("read");
     expect(`${chainDisplay.done} ${chainDisplay.target}`).toBe("Checked git status + 1 more step");
     expect(chainDisplay.steps).toHaveLength(2);
 
-    // If any part of chain is mutating, whole chain is treated as run
     const mixedChain = toolCallDisplay(call({ data: { type: "commandExecution", command: "git status && rm -rf file.txt" } }));
     expect(mixedChain.verb).toBe("run");
   });
@@ -840,7 +753,6 @@ describe("toolCallDisplay", () => {
     expect(quotedDisplay.target).toBe("notes.txt");
     expect(quotedDisplay.path).toBe("my docs/notes.txt");
 
-    // grep "->" contains > inside quotes so it is not rejected as a shell redirect
     const arrowGrep = toolCallDisplay(call({ data: { type: "commandExecution", command: "grep \"->\" src/types.ts" } }));
     expect(arrowGrep.verb).toBe("search");
     expect(arrowGrep.target).toBe("“->”");
@@ -861,7 +773,6 @@ describe("toolCallDisplay", () => {
     });
 
     it("stays undefined when nothing reports one", () => {
-      // The chip has to degrade to nothing rather than render "exit NaN".
       expect(toolCallDisplay(call({ data: { type: "commandExecution", command: "x" } })).exitCode).toBeUndefined();
     });
 
@@ -950,9 +861,6 @@ describe("toolCallDisplay", () => {
   });
 
   it("reads a durable file change as an edit carrying its diff", () => {
-    // The durable projection used to type `file_change.*` as plain activity, so
-    // a patch replayed from history came back as a generic tool row with no
-    // diff. The live reducer always typed it as one; both agree now.
     const patch = "@@ -1,2 +1,2 @@\n-a\n+b";
     const [item] = projectSessionConversation(
       [entry("e1", null, "file_change.completed", { status: "completed", title: "lib.rs", data: { path: "src/lib.rs", additions: 2, deletions: 1, patch } }, 1)],
@@ -965,8 +873,6 @@ describe("toolCallDisplay", () => {
     expect(display.patch).toBe(patch);
   });
 
-  // A maintenance reason is a wire value; a card that shows one to the reader is
-  // showing plumbing. Switching models used to put `before_downgrade` on screen.
   it("says a compaction reason in English, and leaves an unknown one alone", () => {
     const [requested] = projectSessionConversation(
       [entry("e1", null, "compaction.requested", { reason: "before_downgrade", attempt: 0 }, 1)],
@@ -975,8 +881,6 @@ describe("toolCallDisplay", () => {
     expect(requested.text).toBe("Before switching models");
     expect(requested.text).not.toContain("before_downgrade");
     expect(compactionReasonLabel("context_pressure")).toBe("Context was nearly full");
-    // The host owns this set and may add to it: a raw value read once beats a
-    // wrong value read confidently.
     expect(compactionReasonLabel("some_future_reason")).toBe("some_future_reason");
     expect(compactionReasonLabel(undefined)).toBe("");
   });
@@ -1080,9 +984,6 @@ describe("undeliveredPending", () => {
   const durable = (...texts: string[]) => reduceConversation(texts.map((text, index) => userTurn(index + 1, "main", text)));
   const noneSelected = { sessionId: undefined, durableRows: [] };
 
-  // The field failure: an aside's pending "hi" checked against the selected
-  // session's slice never reconciled, so the aside's startup row counted
-  // forever under an already-answered reply.
   it("reconciles each row in its own session, never across sessions", () => {
     const pending = [row("aside-1", "hi"), row("main", "hi")];
     const delivered = undeliveredPending(pending, [userTurn(1, "aside-1", "hi")], noneSelected);
@@ -1093,7 +994,6 @@ describe("undeliveredPending", () => {
     const pending = [row("main", "what store did we pick?")];
     const delivered = undeliveredPending(pending, [], { sessionId: "main", durableRows: durable("what store did we pick?") });
     expect(delivered).toEqual([]);
-    // The durable source belongs to the selected session only.
     const other = undeliveredPending([row("aside-1", "what store did we pick?")], [], { sessionId: "main", durableRows: durable("what store did we pick?") });
     expect(other).toHaveLength(1);
   });
@@ -1109,8 +1009,6 @@ describe("undeliveredPending", () => {
     expect(delivered).toEqual([]);
   });
 
-  // The audit's F3: "continue" was already in the chat, so the new send
-  // counted as delivered the moment it was made and its bubble never showed.
   it("does not count an earlier identical turn as the delivery of a repeat", () => {
     const earlier = Date.parse("2026-10-03T10:00:00.000Z");
     const pending = [row("s", "continue", earlier)];
@@ -1151,7 +1049,6 @@ describe("deliveryNotes", () => {
   it("labels the newest queued rows while their follow-ups still wait", () => {
     const events = [user(1, "start"), user(2, "then lint", "queued"), user(3, "then test", "queued")];
     expect(notes(events, 2, true)).toEqual(["u2:queued", "u3:queued"]);
-    // The queue drains oldest first: one delivered, the older label goes.
     expect(notes(events, 1, true)).toEqual(["u3:queued"]);
     expect(notes(events, 0, true)).toEqual([]);
   });
@@ -1165,7 +1062,6 @@ describe("deliveryNotes", () => {
     expect(notes(steered, 0, true)).toEqual(["u3:steered"]);
     expect(notes(steered, 0, false)).toEqual([]);
     expect(notes([...steered, reply(4, "switching to the old store")], 0, true)).toEqual([]);
-    // A reply still streaming has not answered yet.
     expect(notes([...steered, event(4, "message.delta", { itemId: "a4", role: "assistant", text: "swit" })], 0, true)).toEqual(["u3:steered"]);
   });
 
@@ -1274,7 +1170,6 @@ describe("reused provider itemId collision resilience", () => {
     const turn2Tool = entry("e2025", "e2020", "tool.completed", { itemId: "call_1", title: "Read file", status: "completed" }, 2025);
     const turn2Reply = entry("e2027", "e2025", "assistant.message", { itemId: "step-5", text: "latest 4438-char reply", role: "assistant", status: "completed" }, 2027);
 
-    // 1. Before turn 2's reply lands in the forest (even when turn 2's user message is still live-only):
     const durableBeforeTurn2 = projectSessionConversation(turn1Entries, "e726");
     const liveTurn2Streaming = reduceConversation([
       event(2020, "user.message", { sequence: 2020, itemId: "u2020", role: "user", status: "completed", text: "latest question" }),
@@ -1290,7 +1185,6 @@ describe("reused provider itemId collision resilience", () => {
       ["message", "latest 4438-char reply"],
     ]);
 
-    // 2. Once turn 2's durable reply lands while live still holds turn 1's step-5 anchor:
     const durableWithTurn2 = projectSessionConversation([...turn1Entries, turn2Start, turn2Tool, turn2Reply], "e2027");
     const liveHoldingOldAnchor = reduceConversation([
       event(720, "user.message", { sequence: 720, itemId: "u720", role: "user", status: "completed", text: "earlier question" }),

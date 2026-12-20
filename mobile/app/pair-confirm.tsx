@@ -1,6 +1,3 @@
-// Confirm before the first connect: which Mac, its key fingerprint, and
-// how long the code has left. Pairing signs in once with the code's ticket.
-
 import * as Haptics from 'expo-haptics'
 import { useRouter } from 'expo-router'
 import { Laptop, ScanLine } from 'lucide-react-native'
@@ -40,7 +37,6 @@ export default function PairConfirm() {
   const [error, setError] = useState<string | null>(null)
   const now = useNow(offer !== null && !busy)
 
-  // Leaving this screen drops the code: it is never kept for later.
   useEffect(() => () => pendingOffer.drop(), [])
 
   const hostKey = offer ? offerHostKey(offer) : null
@@ -81,8 +77,6 @@ export default function PairConfirm() {
     }
     pendingOffer.drop()
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {})
-    // The Mac lands one Back from the list, whatever was open when the link
-    // came in: never a second Mac screen on top of the first.
     router.dismissTo('/')
     router.push({ pathname: '/h/[hostId]', params: { hostId } })
   }

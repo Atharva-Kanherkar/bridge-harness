@@ -8,8 +8,6 @@ import { asWireKind } from "../transcript/wire";
 import { MOCK_OUTGOING_ID, resetMockOutgoing } from "../outgoingMock";
 import type { AgentEvent } from "../types";
 
-// An archived chat renders from its events alone, with no `session` prop:
-// the draft card must still find its chat and load the stored draft.
 it("loads a drafted message in an archived transcript that has no session prop", async () => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   MotionGlobalConfig.skipAnimations = true;

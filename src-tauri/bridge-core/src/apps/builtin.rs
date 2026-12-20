@@ -1,23 +1,12 @@
-//! The built-in apps: every screen that used to own a sidebar row, plus
-//! Outgoing, which has no screen and shows up as a card in the chat.
-//!
-//! The order is the launcher's. The frontend keeps only what a client needs
-//! per id (icon, view, keywords); everything else comes from here.
-
 use std::sync::OnceLock;
 
 use bridge_protocol::messages::{AppManifest, AppSlot, AppSource, AppTool, AppView};
 
-/// Where an app's badge count comes from. Wired here, never read from a
-/// manifest, so a community app cannot claim another app's count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BadgeSource {
     None,
-    /// Runs waiting for approval, and finished runs not yet read.
     WorkflowRuns,
-    /// Memory proposals waiting for review in the account scope.
     MemoryProposals,
-    /// Trails in the needs-you state.
     TrailsNeedingYou,
 }
 
@@ -25,7 +14,6 @@ pub enum BadgeSource {
 pub struct BuiltinApp {
     pub manifest: AppManifest,
     pub badge: BadgeSource,
-    /// False for the Store: it is where apps are turned back on.
     pub can_disable: bool,
 }
 
@@ -122,8 +110,6 @@ fn build(spec: &Spec) -> BuiltinApp {
     }
 }
 
-/// Every built-in, validated once. A built-in that breaks a manifest rule is
-/// a bug in this file, so it fails loud.
 #[allow(clippy::panic, reason = "an invalid built-in is a bug in this file; tests and the first call catch it")]
 pub fn builtins() -> &'static [BuiltinApp] {
     static APPS: OnceLock<Vec<BuiltinApp>> = OnceLock::new();
@@ -170,7 +156,6 @@ mod tests {
             let owners = builtins().iter().filter(|app| app.manifest.tools.iter().any(|owned| &owned.name == tool)).count();
             assert!(core ^ (owners == 1), "{tool} must belong to exactly one app or be a core tool (core {core}, owners {owners})");
         }
-        // And nothing claims a tool the server cannot list.
         for app in builtins() {
             for tool in &app.manifest.tools {
                 assert!(listed.contains(&tool.name), "{} declares {} but the server has no such tool", app.manifest.id, tool.name);
@@ -178,7 +163,6 @@ mod tests {
         }
     }
 
-    /// Every `id: "..."` in a TypeScript source, in order.
     fn ts_ids(source: &str) -> BTreeSet<String> {
         source
             .split("id: \"")
@@ -188,16 +172,10 @@ mod tests {
             .collect()
     }
 
-    /// A client draws only the apps it has a descriptor for, so an app core
-    /// lists that the frontend does not know would vanish without an error.
-    /// Core, the frontend descriptors and the mock must name the same apps.
     #[test]
     fn frontend_and_mock_list_exactly_the_builtin_ids() {
         let core: BTreeSet<String> = builtins().iter().map(|app| app.manifest.id.clone()).collect();
         let frontend = ts_ids(include_str!("../../../../src/apps/registry.ts"));
-        // The mock's built-ins are its `SPECS`, which end where `MOCK_APP_IDS`
-        // is declared; its demo personal app ("My apps") follows and is not
-        // a built-in.
         let mock_source = include_str!("../../../../src/appsMock.ts");
         let specs = mock_source.split("export const MOCK_APP_IDS").next().unwrap_or(mock_source);
         let mock = ts_ids(specs);
@@ -205,8 +183,6 @@ mod tests {
         assert_eq!(mock, core, "src/appsMock.ts must serve exactly core's apps");
     }
 
-    /// The Claude sidecar runs exactly the tools that do not ask first and
-    /// refuses the rest outside Full access. This keeps the two lists one.
     #[test]
     fn sidecar_allowlist_matches_asks_first() {
         let source = include_str!("../../../../sidecar/claude-agent/options.mjs");

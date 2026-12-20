@@ -3,10 +3,8 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "Playbook": {
-      "description": "A team playbook (#1440) as the person sees it: one they proposed, or a live one that reaches them. Read from Bridge Cloud; fields it adds later are ignored.",
       "properties": {
         "comment": {
-          "description": "What the admin said when deciding it, which its author sees.",
           "type": [
             "string",
             "null"
@@ -24,7 +22,6 @@
         },
         "kind": {
           "default": "",
-          "description": "`rule`, `mcp_setup` or `model_default`.",
           "type": "string"
         },
         "pathGlobs": {
@@ -62,12 +59,10 @@
         },
         "status": {
           "default": "",
-          "description": "`candidate`, `active`, `flagged`, `dismissed`, `withdrawn` or `retired`.",
           "type": "string"
         },
         "targetKind": {
           "default": "",
-          "description": "`org` or `team`.",
           "type": "string"
         },
         "targetOwnerId": {
@@ -86,7 +81,6 @@
       "type": "object"
     },
     "PlaybookDraft": {
-      "description": "A proposal a chat wrote down (`playbook_propose`). It stays on this Mac until the person sends or discards it.",
       "properties": {
         "createdAt": {
           "type": "string"
@@ -110,7 +104,6 @@
           "type": "string"
         },
         "sessionId": {
-          "description": "The chat it came from.",
           "type": "string"
         },
         "targetName": {
@@ -120,7 +113,6 @@
           ]
         },
         "targetOwnerId": {
-          "description": "The team the chat named, when it named one the person belongs to.",
           "type": [
             "string",
             "null"
@@ -146,7 +138,6 @@
       "type": "object"
     }
   },
-  "description": "The drafts left, and the proposal when one was sent.",
   "properties": {
     "drafts": {
       "items": {

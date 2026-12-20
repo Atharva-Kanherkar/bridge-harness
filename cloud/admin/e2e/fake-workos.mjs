@@ -1,9 +1,3 @@
-// A local stand-in for the parts of WorkOS the console and the Worker use, for
-// the browser tests only (run.mjs). It signs RS256 access tokens with a key
-// made per run and serves their JWKS, runs the AuthKit authorization-code flow
-// with PKCE behind a page that lists the test people, and answers the few
-// server-key calls the Worker makes. The Worker reaches it through
-// WORKOS_API_BASE, which it honours on loopback only.
 import { createHash, createSign, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 
@@ -134,12 +128,10 @@ export function startFakeWorkos({ port, clientId, consoleOrigin, apiKey }) {
         return send(res, 400, { error: 'unsupported_grant_type' }, headers);
       }
       if (req.method === 'GET' && path === '/user_management/sessions/logout') {
-        // WorkOS only returns to a sign-out redirect it was given; this is the one the PR asks for.
         if (url.searchParams.get('return_to') !== `${consoleOrigin}/signed-out`) return send(res, 400, { message: 'return_to not allowed' });
         res.writeHead(302, { location: `${consoleOrigin}/signed-out` });
         return res.end();
       }
-      // The Worker's server-key calls.
       if (req.headers.authorization !== `Bearer ${apiKey}`) return send(res, 401, { message: 'unauthorized' });
       if (req.method === 'POST' && path === '/organizations') {
         const input = await body(req);
@@ -177,7 +169,6 @@ export function startFakeWorkos({ port, clientId, consoleOrigin, apiKey }) {
         if (!invitation) return send(res, 404, { message: 'no such invitation' });
         if (req.method === 'GET' && !invitationPath[2]) return send(res, 200, invitation);
         if (req.method === 'POST' && invitationPath[2]) {
-          // Revoke and resend act on a pending invitation only, as WorkOS does.
           if (invitation.state !== 'pending') return send(res, 400, { code: 'invite_not_pending' });
           if (invitationPath[2] === 'revoke') invitation.state = 'revoked';
           return send(res, 200, invitation);
@@ -214,7 +205,6 @@ export function startFakeWorkos({ port, clientId, consoleOrigin, apiKey }) {
         addUser(user) {
           users.set(user.id, user);
         },
-        /** An access token for seeding through the API, as a signed-in device would hold. */
         token: (userId) => mint(userId),
         close: () => new Promise((done) => server.close(done)),
       }),

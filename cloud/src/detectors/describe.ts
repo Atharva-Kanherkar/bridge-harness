@@ -2,32 +2,22 @@ import { usd } from "../budgets";
 import { harnessName } from "../decision-rules";
 import type { Candidate } from "./types";
 
-/**
- * The words for a finding, written once here for the console, alerts and the
- * weekly digest. Plain facts and the next thing to do; never a model's guess,
- * and never "billed" for what is list price (#1424 rule 5).
- */
 export interface FindingText {
   title: string;
   detail: string;
   fix: string;
 }
 
-/** Who reads it: someone else's name, or the person it is about. */
 export type Reader = { name: string } | "self";
 
 const HOUR_MS = 3_600_000;
-/** In micro-dollars: less than this reads "$0.00". */
 const HALF_CENT = 5_000;
-/** A tool server's name as a harness writes one. Anything else could carry an address or an instruction to a model. */
 const SERVER_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
 
-/** Harnesses with one provider whose status page the console links to. */
 const STATUS_PAGES: ReadonlySet<string> = new Set(["claude", "codex"]);
 
 const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
-/** "40 minutes", "5 hours", "2 days": how long ago, with no time zone to get wrong. */
 export function ago(fromMs: number, nowMs: number): string {
   const ms = Math.max(0, nowMs - fromMs);
   if (ms < HOUR_MS) return count(Math.max(1, Math.floor(ms / 60_000)), "minute");
@@ -36,7 +26,6 @@ export function ago(fromMs: number, nowMs: number): string {
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-/** "15 Dec". */
 const dayText = (day: string) => `${Number(day.slice(8, 10))} ${MONTHS[Number(day.slice(5, 7)) - 1]}`;
 
 export function describeFinding(finding: Pick<Candidate, "detector" | "evidence" | "harness" | "scope_id">, reader: Reader, nowMs: number): FindingText {
@@ -104,7 +93,6 @@ export function describeFinding(finding: Pick<Candidate, "detector" | "evidence"
   }
 }
 
-/** The same words for the digest a model reads: people only by their label, and a server's name only when it is one. */
 export function digestText(finding: Pick<Candidate, "detector" | "evidence" | "harness" | "scope_id">, label: string | null, nowMs: number): FindingText {
   const named = finding.detector !== "tool_failing" || SERVER_NAME.test(finding.scope_id);
   return describeFinding(named ? finding : { ...finding, scope_id: "unnamed" }, { name: label ?? "A person" }, nowMs);

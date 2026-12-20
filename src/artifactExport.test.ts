@@ -68,7 +68,6 @@ describe("sandboxFrame", () => {
   });
 });
 
-/** The srcdoc as the browser reads it, attribute entities decoded. */
 function document_(frame: string): string {
   const raw = frame.match(/srcdoc="([^"]*)"/)?.[1] ?? "";
   return raw.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");

@@ -5,10 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ComposerHarnessLabel, ComposerPill, type ComposerPillProps } from "./ComposerPill";
 import { voiceProviderLabel } from "../voiceDictation";
 
-// The composer is the user's only steering wheel over a working agent, so the
-// coverage here is about what its controls *do*, not how they look: attaching
-// is one control, and a draft is never collateral damage.
-
 let container: HTMLDivElement;
 let root: Root;
 
@@ -49,7 +45,6 @@ describe("ComposerPill", () => {
     expect(pill.className).not.toMatch(/focus/);
   });
 
-  // Contract: testing/feat-composer-shell-mode.md §Shell mode.
   it("shows shell mode for a leading ! and runs with Run, never a bare !", () => {
     const onSubmit = vi.fn();
     render({ value: "!git status", shell: { folder: "harness" }, onSubmit });
@@ -89,10 +84,6 @@ describe("ComposerPill", () => {
     expect(input.value).toBe("");
   });
 
-  // A second, generic attach control used to sit beside the paperclip: one
-  // surface showed two paperclips, the others a paperclip and a bare `+`. The
-  // attach affordance is singular now, and only present when the surface takes
-  // attachments at all.
   it("offers exactly one attach control, and none without a handler", () => {
     render({ onAttachFiles: () => {} });
     expect(container.querySelectorAll('button[aria-label="Attach images"]').length).toBe(1);
@@ -122,7 +113,6 @@ describe("ComposerPill", () => {
     const onStop = vi.fn();
     render({ value: "use the other API", working: true, activeAction: "steer", onSubmit, onStop });
 
-    // The whole point: a working agent is when supervision is worth the most.
     expect(textarea().disabled).toBe(false);
     const submit = container.querySelector<HTMLButtonElement>('button[aria-label="Steer"]')!;
     expect(submit.disabled).toBe(false);
@@ -130,7 +120,6 @@ describe("ComposerPill", () => {
 
     act(() => submit.click());
     expect(onSubmit).toHaveBeenCalledTimes(1);
-    // Sending guidance must never read as cancelling the work.
     expect(onStop).not.toHaveBeenCalled();
   });
 
@@ -140,7 +129,6 @@ describe("ComposerPill", () => {
     render({ value: "what did the docs worker change?", working: false, agentsWorking: true, activeAction: "queue", onSubmit, onStop });
 
     expect(stop()).not.toBeNull();
-    // The words go to the orchestrator now, so this is a send, never a queue.
     expect(container.querySelector('button[aria-label="Queue"]')).toBeNull();
     const send = container.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!;
     expect(send.disabled).toBe(false);
@@ -179,8 +167,6 @@ describe("ComposerPill", () => {
   });
 
   it("locks the composer during a turn only where nothing can be submitted", () => {
-    // A surface with no active-turn action keeps the old read-only behaviour, so
-    // dropping `activeAction` cannot silently promise steering.
     render({ value: "draft", working: true, onStop: () => {} });
 
     expect(textarea().disabled).toBe(true);
@@ -268,7 +254,6 @@ describe("ComposerPill", () => {
     expect(recoveryButton()?.textContent).toBe("Retry voice");
   });
 
-  // Contract: testing/fix-composer-zoom-overlap-1565.md §Labels collapse in tiers.
   it.each([["setup", "Set up voice"], ["retry", "Retry voice"]] as const)("turns %s voice into an icon, then nothing, as the composer narrows, keeping its name", (voiceRecovery, label) => {
     const onVoiceSetup = vi.fn();
     const onVoiceRetry = vi.fn();
@@ -422,8 +407,6 @@ describe("ComposerPill", () => {
     it("renders ghost text after the draft when the caret is at the end", () => {
       render({ value: "let's ship the", suggestion: " release" });
       putCaretAtEnd("let's ship the");
-      // A re-render is needed for the caret-at-end check to observe the
-      // selection set above — mirrors how a real keyup/mouseup would.
       render({ value: "let's ship the", suggestion: " release" });
 
       expect(container.textContent).toContain("release");
@@ -436,8 +419,6 @@ describe("ComposerPill", () => {
         textarea().dispatchEvent(new Event("select", { bubbles: true }));
       });
 
-      // "notes" must not appear as ghost text once the caret is no longer
-      // trailing the draft — the continuation would land in the wrong place.
       expect(container.textContent).not.toContain("notes");
     });
 
@@ -456,8 +437,6 @@ describe("ComposerPill", () => {
 
     it("yields Tab to a mention/slash popover that already handled it", () => {
       const onAcceptSuggestion = vi.fn();
-      // The composer's own onKeyDown mirrors what App.tsx does for an open
-      // popover: it claims the key by calling preventDefault first.
       const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => event.preventDefault();
       render({ value: "@fi", suggestion: " le.ts", onAcceptSuggestion, onKeyDown });
       putCaretAtEnd("@fi");
@@ -501,8 +480,6 @@ describe("ComposerPill", () => {
       const onPaste = vi.fn();
       render({ value: "draft", onPaste });
 
-      // jsdom has no ClipboardEvent constructor; a plain paste event carries
-      // everything the forwarding contract needs.
       const event = new Event("paste", { bubbles: true, cancelable: true });
       act(() => { textarea().dispatchEvent(event as unknown as ClipboardEvent); });
 
@@ -579,9 +556,6 @@ describe("browser context attachments", () => {
     expect(textarea().className).toContain("text-message");
   });
 
-  // A narrow window used to wrap attach, mic and Send onto a row of their own
-  // under the model chip, with an empty run on the left. The model side gives
-  // way instead: the chip truncates and the controls keep one row.
   it("keeps attach, mic and Send on the model chip's row in a narrow composer", () => {
     render({
       onAttachFiles: () => {},
@@ -594,7 +568,6 @@ describe("browser context attachments", () => {
     const row = sendCluster.parentElement!;
     const modelCluster = [...row.children].find(child => child.contains(model))!;
     expect(modelCluster).toBeDefined();
-    // Only the model chip gives way; the chat's own controls keep their size.
     const tools = [...container.querySelectorAll("button")].find(button => button.textContent === "Tools")!;
     expect(tools.parentElement!.className.split(/\s+/)).toContain("shrink-0");
     expect(model.parentElement!.className.split(/\s+/)).toContain("min-w-0");
@@ -620,10 +593,6 @@ describe("browser context attachments", () => {
 });
 
 describe("ComposerPill text selection", () => {
-  // A double click beside an empty composer must not paint the placeholder as
-  // selected text. The mirror holds the placeholder (or the draft) as real DOM
-  // text and the overlay holds the draft plus the typeahead suggestion; neither
-  // may join a selection. The textarea keeps native selection.
   it("keeps the height mirror and suggestion overlay out of text selection", () => {
     render({ value: "", placeholder: "Message Bridge…" });
     const mirror = [...container.querySelectorAll<HTMLElement>('div[aria-hidden="true"]')].find(el => el.textContent?.startsWith("Message Bridge…"));
@@ -631,7 +600,6 @@ describe("ComposerPill text selection", () => {
     expect(mirror!.classList.contains("select-none")).toBe(true);
 
     render({ value: "draft", suggestion: " extra", placeholder: "Message Bridge…", onAcceptSuggestion: vi.fn() });
-    // The overlay follows the caret; a click is how the composer notices it.
     act(() => { textarea().setSelectionRange(5, 5); textarea().dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     const overlay = [...container.querySelectorAll<HTMLElement>('div[aria-hidden="true"]')].find(el => el.textContent === "draft extra");
     expect(overlay, "the suggestion overlay is drawn").toBeDefined();
@@ -675,14 +643,12 @@ describe("ComposerPill text selection", () => {
         onVoiceStart: vi.fn(),
         onVoiceStop: vi.fn(),
       });
-      // Immediately on arrival, mirror and textarea hold the full target so height never jumps.
       expect(textarea().value).toBe("Hello cruel brave world.");
       const mirror = [...container.querySelectorAll<HTMLElement>('div[aria-hidden="true"]')].find(
         el => !el.hasAttribute("data-voice-overlay") && el.textContent?.includes("Hello cruel brave world."),
       );
       expect(mirror, "the height mirror measures the full target text").toBeDefined();
 
-      // Advance through the reveal window so finalized + muted provisional text finishes draining.
       for (let elapsed = 0; elapsed <= 160; elapsed += 16) {
         act(() => { vi.advanceTimersByTime(16); });
       }
@@ -724,8 +690,6 @@ describe("ComposerPill text selection", () => {
     expect(textarea().selectionEnd).toBe(9);
     expect(onCaretRequestApplied).toHaveBeenCalledTimes(1);
 
-    // Owner clears caretRequest in response to onCaretRequestApplied; remounting
-    // the pill later must not steal focus or replay the old command.
     act(() => root.unmount());
     root = createRoot(container);
     render({ value: "/compact ", caretRequest: undefined, onCaretRequestApplied });

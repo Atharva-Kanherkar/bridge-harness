@@ -1,9 +1,3 @@
-/**
- * A8 on the web: `/api/a/:id/comments*` for a signed-in reader at the role
- * the gate gives them. The comment rules themselves are tested against a real
- * `PageRoom` in `cloud/test/page-comments.test.ts`; here the room is a fake
- * that records what this Worker asked of it.
- */
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { PagesEnv } from "../src/env";
@@ -25,7 +19,6 @@ interface Call {
   args: unknown[];
 }
 
-/** A page room that answers like the real one and records every call. */
 class FakeRoom {
   readonly calls: Call[] = [];
   private record(method: string, args: unknown[]) {

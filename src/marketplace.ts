@@ -11,8 +11,6 @@ export interface MarketplaceService {
 
 export type MarketplaceAliases = Record<string, string>;
 
-// Provider IDs are intentionally explicit. Matching by the shared display name
-// would merge unrelated community plugins with the same label.
 export const MARKETPLACE_ALIASES: MarketplaceAliases = {
   "codex:vercel@openai-curated": "vercel",
   "claude:vercel@claude-plugins-official": "vercel",
@@ -39,17 +37,12 @@ function connectorKey(provider: MarketplaceProvider, connectorId: string): strin
   return `${provider}:${connectorId}`;
 }
 
-// The provider id used as a name: `app-<hex>`. Checked in addition to the
-// backend's nameIsFallback so an id-shaped label can never reach a row even if
-// an older payload omits the flag.
 const PROVIDER_ID_NAME = /^app-[0-9a-f]{16,}$/i;
 
-/** The `<hex>` of a Codex app connector plugin id, `app-<hex>@marketplace`. */
 function codexPluginHex(variant: MarketplaceVariant): string | null {
   return /^app-([0-9a-f]{16,})$/i.exec(variant.pluginId.split("@")[0])?.[1]?.toLowerCase() ?? null;
 }
 
-/** The `<hex>` of a Codex app directory id, `asdk_app_<hex>`. */
 function codexStateHex(state: MarketplaceAppAuthState): string | null {
   return /asdk_app_([0-9a-f]+)$/i.exec(state.connectorId)?.[1]?.toLowerCase() ?? null;
 }
@@ -60,7 +53,6 @@ export function isUnnamedVariant(variant: MarketplaceVariant): boolean {
   return !name || PROVIDER_ID_NAME.test(name.split("@")[0]);
 }
 
-/** A service is unnamed only while every variant in it is. */
 export function isUnnamedService(service: MarketplaceService): boolean {
   return service.variants.every(isUnnamedVariant);
 }
@@ -316,7 +308,6 @@ export async function installVariants(
         action: "install" as const,
         success: false,
         message: "install failed",
-        // Raw, like the error field of a result core returns: the screen makes it plain where it shows it.
         error: errorMessage(error),
       };
     }

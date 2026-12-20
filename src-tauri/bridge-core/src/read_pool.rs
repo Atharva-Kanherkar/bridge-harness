@@ -1,45 +1,19 @@
-//! Read-only SQLite connections beside the primary writer.
-//!
-//! Bridge's store runs in WAL mode, where readers never block the writer and
-//! the writer never blocks readers. The primary connection sits behind
-//! [`crate::runtime::DbLock`], so a slow read made there (an app state build,
-//! a forest page, a usage aggregate) used to stall every streamed frame and
-//! every other request queued behind the same mutex. Reads that do not depend
-//! on the writer's uncommitted state go through this pool instead.
-//!
-//! A read connection sees every transaction committed before its read
-//! begins, so a request that follows a completed write still reads it back.
-//! An in-memory store (tests) has nothing a second connection could open, so
-//! the pool falls back to the primary lock and keeps the old behaviour.
-//!
-//! `BRIDGE_READ_POOL=off` turns the pool off for a whole run: every read
-//! takes the primary lock again, exactly as before the pool existed. It is
-//! the release's escape hatch should a pooled read ever answer differently.
-
 use crate::runtime::DbLock;
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// Idle connections kept for reuse. Requests beyond this still get their own
-/// connection; it is closed instead of returned.
 const MAX_IDLE: usize = 4;
 
-/// The environment variable that turns the pool off.
 pub const KILL_SWITCH: &str = "BRIDGE_READ_POOL";
 
-/// Whether `value` (the kill switch's value, when set) turns the pool off.
-/// Only an explicit off does; unset, empty or anything else keeps it on.
 pub fn switched_off(value: Option<&str>) -> bool {
     value.is_some_and(|value| {
         matches!(value.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "disabled")
     })
 }
 
-/// Page cache per read connection, in KiB (SQLite's negative form). The
-/// default is 2 MiB, which a multi-gigabyte history evicts on every scan;
-/// at most [`MAX_IDLE`] idle readers keep theirs.
 pub(crate) const READ_CACHE_KIB: i64 = 8 * 1024;
 
 pub struct ReadPool {
@@ -48,9 +22,6 @@ pub struct ReadPool {
 }
 
 impl ReadPool {
-    /// A pool over the primary connection's file, or a pool that always
-    /// falls back to the primary lock when that connection is in memory or
-    /// [`KILL_SWITCH`] turns the pool off.
     pub fn for_primary(primary: &Connection) -> Self {
         let off = switched_off(std::env::var(KILL_SWITCH).ok().as_deref());
         if off {
@@ -61,7 +32,6 @@ impl ReadPool {
         Self::for_primary_enabled(primary, !off)
     }
 
-    /// [`Self::for_primary`] with the switch decided by the caller.
     pub fn for_primary_enabled(primary: &Connection, enabled: bool) -> Self {
         let path = primary
             .path()
@@ -70,19 +40,14 @@ impl ReadPool {
         Self { path, idle: Mutex::new(Vec::new()) }
     }
 
-    /// A pool for a store with no file behind it: every read takes the
-    /// primary lock.
     pub fn in_memory() -> Self {
         Self { path: None, idle: Mutex::new(Vec::new()) }
     }
 
-    /// The store file read connections open, when there is one.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
 
-    /// Run `read` on a read connection, or under the primary lock when no
-    /// file backs the store or opening a reader failed.
     #[track_caller]
     pub fn with<T>(&self, primary: &DbLock, read: impl FnOnce(&Connection) -> T) -> T {
         if let Some(path) = &self.path {
@@ -102,7 +67,6 @@ impl ReadPool {
     }
 
     fn give_back(&self, connection: Connection) {
-        // A connection left inside a transaction would pin an old snapshot.
         if !connection.is_autocommit() {
             return;
         }
@@ -113,7 +77,6 @@ impl ReadPool {
     }
 }
 
-/// One read-only connection to the store at `path`.
 pub fn open_reader(path: &Path) -> rusqlite::Result<Connection> {
     let connection = Connection::open_with_flags(
         path,
@@ -141,7 +104,6 @@ mod tests {
 
     #[test]
     fn the_pool_follows_the_kill_switch_the_process_started_with() {
-        // Holds whether or not the test run exports `BRIDGE_READ_POOL`.
         let directory = tempfile::tempdir().unwrap();
         let primary = crate::store::open(&directory.path().join("bridge.db")).unwrap();
         let off = switched_off(std::env::var(KILL_SWITCH).ok().as_deref());
@@ -166,7 +128,6 @@ mod tests {
         assert!(pool.path().is_none(), "no reader opens with the pool off");
         pool.with(&primary, |read| {
             assert!(primary.try_lock().is_err(), "the read holds the primary lock");
-            // The primary connection, so a write would succeed: nothing is read-only.
             assert!(!read.is_readonly(rusqlite::DatabaseName::Main).unwrap());
         });
         assert!(pool.idle.lock().unwrap().is_empty());
@@ -186,7 +147,6 @@ mod tests {
                 [],
             )
             .unwrap();
-        // The writer still holds the primary lock; the read must not wait on it.
         pool.with(&primary, |read| {
             let count: i64 = read
                 .query_row("SELECT COUNT(*) FROM configuration_entries WHERE kind='read-pool'", [], |row| row.get(0))

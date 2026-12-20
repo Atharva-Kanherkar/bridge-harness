@@ -1,7 +1,5 @@
 import SwiftUI
 
-// Presentation-only totals over the backend's existing 30-day snapshot. Missing
-// prices are excluded from the known subtotal, never converted to free usage.
 struct OverviewSummary {
     let providerCount: Int
     let costProviderCount: Int
@@ -30,10 +28,6 @@ struct OverviewSummary {
                           source: available.contains { $0.source == "estimated" } ? "estimated" : "measured",
                           status: available.contains { $0.status == "stale" } ? "stale" : "current")
         }
-        // The backend can withhold a provider total when any model is unpriced.
-        // Its known model costs still form a useful lower bound for this card.
-        // Keep that presentation subtotal partial; never overwrite the snapshot
-        // or add it to an already available provider total.
         let contributions = periods.map { period -> (cost: Metric, partial: Bool) in
             guard let period = period else { return (.unavailable, false) }
             if known(period.costMicrousd) { return (period.costMicrousd, false) }
@@ -61,15 +55,11 @@ struct OverviewSummary {
     }
 }
 
-/// The number a page is about, and the window it covers. The label carries
-/// "Estimated", so the amount drops the sign that says the same; a partial
-/// total keeps it.
 struct UsageHeadline: View {
     let cost: Metric?
     let tokens: Metric?
     var costLabel: String? = nil
     var tokenLabel: String? = nil
-    // Usage without a price leads with its tokens instead of an empty amount.
     private var known: Metric? { cost.flatMap { $0.value == nil || $0.status == "unavailable" ? nil : $0 } }
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {

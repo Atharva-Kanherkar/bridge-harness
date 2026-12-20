@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "properties": {
     "url": {
-      "description": "An https address on a GitHub-owned host. Anything else is refused.",
       "type": "string"
     },
     "workspaceId": {

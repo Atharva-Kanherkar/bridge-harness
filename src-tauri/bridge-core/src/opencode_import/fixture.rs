@@ -1,7 +1,3 @@
-//! A fixture OpenCode store for tests, built with the columns of OpenCode's
-//! own schema (opencode 2.1.1). Its account and credential tables hold
-//! canaries: nothing the importer outputs may ever contain them.
-
 use rusqlite::{params, Connection};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -35,21 +31,17 @@ CREATE TABLE session_message (id text PRIMARY KEY, session_id text NOT NULL, typ
 CREATE UNIQUE INDEX session_message_session_seq_idx ON session_message (session_id, seq);
 ";
 
-/// One OpenCode data folder holding a fixture store.
 pub struct Fixture {
-    /// The data folder (`<data home>/opencode`).
     pub home: PathBuf,
     pub store: PathBuf,
     conn: Connection,
 }
 
 impl Fixture {
-    /// A store with both generations of tables, under `<data_home>/opencode`.
     pub fn new(data_home: &Path) -> Self {
         Self::with_schema(data_home, SCHEMA)
     }
 
-    /// A 1.x store: no `session_v2` or `session_message`.
     pub fn v1_only(data_home: &Path) -> Self {
         let v1: String = SCHEMA
             .split(';')
@@ -76,7 +68,6 @@ impl Fixture {
         Self { home: home.canonicalize().unwrap(), store: store.canonicalize().unwrap(), conn }
     }
 
-    /// A 2.x session.
     pub fn session(&self, id: &str, parent: Option<&str>, directory: &str, title: Option<&str>, created_ms: i64) {
         self.conn
             .execute(
@@ -92,7 +83,6 @@ impl Fixture {
         self.conn.execute("UPDATE session SET time_archived=1 WHERE id=?1", params![id]).unwrap();
     }
 
-    /// A 2.x row: `user`, `assistant`, `synthetic`, `compaction`, ...
     pub fn row(&self, session: &str, seq: i64, kind: &str, data: &Value) {
         self.raw_row(session, seq, kind, &data.to_string());
     }
@@ -106,7 +96,6 @@ impl Fixture {
             .unwrap();
     }
 
-    /// A 1.x session.
     pub fn v1_session(&self, id: &str, parent: Option<&str>, directory: &str, title: &str, created_ms: i64) {
         self.conn
             .execute(
@@ -117,7 +106,6 @@ impl Fixture {
             .unwrap();
     }
 
-    /// A 1.x message and its parts, in order.
     pub fn v1_message(&self, session: &str, id: &str, created_ms: i64, message: &Value, parts: &[Value]) {
         self.conn
             .execute(
@@ -135,7 +123,6 @@ impl Fixture {
         }
     }
 
-    /// Delete a session from the store, as OpenCode does.
     pub fn delete(&self, id: &str) {
         self.conn.execute("DELETE FROM session_message WHERE session_id=?1", params![id]).ok();
         self.conn.execute("DELETE FROM session_v2 WHERE id=?1", params![id]).ok();
@@ -143,12 +130,10 @@ impl Fixture {
     }
 }
 
-/// A short user row.
 pub fn said(text: &str) -> Value {
     serde_json::json!({ "time": { "created": 1 }, "text": text })
 }
 
-/// A short assistant row with one text item.
 pub fn replied(text: &str) -> Value {
     serde_json::json!({
         "time": { "created": 1 },

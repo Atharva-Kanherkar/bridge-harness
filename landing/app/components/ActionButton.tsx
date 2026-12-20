@@ -1,17 +1,5 @@
 import Link from "next/link";
 
-/*
- * After Uiverse.io by ParasSalunke, achromatic. Two variants share one shape and label:
- *
- * - `primary` is a solid block, `bg-foreground` on `text-background`, the same treatment as
- *   the platform buttons on /download. It is the one call to action in a group, so it reads
- *   first without depending on a hover state or a lit edge.
- * - `outline` is the original: a lit edge that sweeps brighter across the middle, with the
- *   label and chevron sliding right. The ring is already lit at rest, so the button reads as
- *   a control rather than waiting for a cursor to prove it exists.
- *
- * The label wears Bridge's own pixel face, the one the wordmark is set in.
- */
 const EDGE = "bg-linear-to-r from-foreground/35 via-foreground/80 to-foreground/35";
 
 const sizes = {

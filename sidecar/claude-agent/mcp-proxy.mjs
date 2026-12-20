@@ -1,15 +1,3 @@
-// Bridge's own stdio MCP servers, served to Claude Code in-process.
-//
-// Claude Code treats a stdio server in the SDK's `mcpServers` as a reason to
-// hold `system/init` until every MCP server and claude.ai connector has
-// settled: about 3 s on an account with connectors, on every new chat. An
-// in-process (`type: "sdk"`) server does not hold it. So each stdio server
-// Bridge passes a chat becomes an SDK server whose transport is piped to the
-// very same process Claude Code would have spawned. Tools keep their names
-// (`mcp__<key>__<tool>`), instructions and results; only the spawner moves.
-//
-// The child starts when the entry is made, so its boot overlaps Claude Code's.
-
 import { spawn as spawnChild } from "node:child_process";
 
 const STDERR_TAIL = 2_000;
@@ -20,7 +8,6 @@ export function isStdioServer(entry) {
   return entry.type === undefined && typeof entry.command === "string";
 }
 
-/** A new map with every stdio entry served in-process; other entries pass as-is. */
 export function inProcessServers(servers, { cwd, spawn = spawnChild } = {}) {
   if (!servers || typeof servers !== "object") return servers;
   const out = {};
@@ -42,8 +29,6 @@ export function stdioProxy(entry, { cwd, spawn = spawnChild } = {}) {
   let closed = false;
   const backlog = [];
   const pending = new Set();
-  // Calls Bridge makes itself (see `callTool`), answered here and never shown
-  // to Claude Code. Their ids cannot collide with Claude Code's numeric ones.
   const own = new Map();
   let ownSeq = 0;
 
@@ -128,7 +113,7 @@ export function stdioProxy(entry, { cwd, spawn = spawnChild } = {}) {
 
   const kill = () => {
     if (child && !exited && child.exitCode === null && child.signalCode === null) {
-      try { child.kill(); } catch { /* already gone */ }
+      try { child.kill(); } catch { }
     }
   };
   process.once("exit", kill);
@@ -161,9 +146,6 @@ export function stdioProxy(entry, { cwd, spawn = spawnChild } = {}) {
       kill();
       process.removeListener("exit", kill);
     },
-    // Claude Code's `mcp_call` refuses in-process servers, so a call Bridge
-    // makes without a model turn (an app preview read) goes to the child
-    // directly. Resolves with the raw MCP `tools/call` result.
     callTool(name, args, { timeoutMs = 30_000 } = {}) {
       return new Promise((resolve, reject) => {
         if (exited) {

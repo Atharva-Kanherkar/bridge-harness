@@ -35,11 +35,6 @@ import { Skeleton, SkeletonDot, SkeletonRegion, SkeletonRows, SkeletonText } fro
 import { useLatest } from "../../useLatest";
 import { useResetOnChange } from "../../useResetOnChange";
 
-// Every PR review Bridge ran, across repositories: what is waiting for the
-// person, what is running, the numbers for a period, how each reviewer does,
-// and every review and finding. A row opens the same triage as the GitHub
-// pane. Kept current by `reviews/job_updated`.
-
 type Period = 7 | 30 | "all";
 type JobFilter = "all" | "waiting" | "running" | "posted" | "failed";
 type Tab = "reviews" | "findings";
@@ -53,7 +48,6 @@ const SEVERITY_FILTERS: { value: ReviewSeverity | "all"; label: string }[] = [
   { value: "all", label: "All severities" }, ...SEVERITIES.map(value => ({ value, label: value.charAt(0).toUpperCase() + value.slice(1) })),
 ];
 const LABEL = "text-meta font-medium text-foreground/65";
-/** Coalesce bursts of job updates (a review emits one per step) into one read. */
 const REFETCH_DELAY_MS = 400;
 
 const SEVERITY_FILL: Record<ReviewSeverity, string> = {
@@ -84,8 +78,6 @@ const repoOf = (item: { repoOwner?: string | null; repoName?: string | null }) =
 const repositoryUrl = (job: ReviewJob) => { const repo = repoOf(job); return repo ? `https://github.com/${repo}` : undefined; };
 const capitalize = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
 
-/** `(kept + edited) / decided`, or undefined when nothing was decided: no
- *  decisions is not a 0% kept rate. */
 export function keptRate(stats: Pick<ReviewOverviewStats, "kept" | "edited" | "dropped">): number | undefined {
   const decided = stats.kept + stats.edited + stats.dropped;
   return decided === 0 ? undefined : (stats.kept + stats.edited) / decided;
@@ -105,7 +97,6 @@ function Tile({ label, value, sub, children }: { label: string; value: string; s
   </div>;
 }
 
-/** Findings by severity: slim segmented proportion bar with inline legend. */
 function SeverityBar({ counts }: { counts: ReviewOverviewStats["findings"] }) {
   const present = SEVERITIES.filter(severity => counts[severity] > 0);
   if (counts.total === 0) return null;
@@ -165,7 +156,6 @@ function Counts({ job }: { job: ReviewJob }) {
   </span>;
 }
 
-/** Reviews in one state that asks for attention. Nothing in it, no section. */
 function Queue({ title, jobs, now, onOpen }: { title: string; jobs: ReviewJob[]; now: number; onOpen: (job: ReviewJob) => void }) {
   if (jobs.length === 0) return null;
   return <section aria-label={title} className="mt-8">
@@ -221,7 +211,6 @@ function ReviewsTable({ jobs, now, onOpen }: { jobs: ReviewJob[]; now: number; o
   </DataGrid>;
 }
 
-/** The findings a search and a severity leave. */
 function matchFindings(findings: ReviewOverviewFinding[], query: string, severity: ReviewSeverity | "all") {
   const needle = query.trim().toLowerCase();
   return findings.filter(item =>
@@ -255,7 +244,6 @@ const openingTab = (job: ReviewJob): DetailTab => tone(job) === "running" ? "act
 
 function JobDetail({ jobId, fallback, now, onClose, onOpenChat }: { jobId: string; fallback?: ReviewJob; now: number; onClose: () => void; onOpenChat?: (sessionId: string) => void }) {
   const [detail, setDetail] = useState<ReviewJobDetail>();
-  // A review still working opens on what it is doing; a finished one on what it found.
   const [picked, setView] = useState<DetailTab | undefined>(() => fallback && openingTab(fallback));
   const [error, setError] = useState<string>();
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -264,10 +252,7 @@ function JobDetail({ jobId, fallback, now, onClose, onOpenChat }: { jobId: strin
   }, [jobId]);
   useResetOnChange([jobId], () => { setDetail(undefined); setError(undefined); });
   useEffect(() => { load(); }, [load]);
-  // The fresh job from the overview (live) wins over the detail's snapshot.
   const job = fallback ?? detail?.job;
-  // Opened from the sidebar's Active group before the overview arrived: the
-  // tab is chosen once the job is known, not from the empty first render.
   useResetOnChange([job === undefined], () => { if (job) setView(current => current ?? openingTab(job)); });
   const view = picked ?? "findings";
   useEffect(() => { closeRef.current?.focus(); }, [jobId]);
@@ -360,14 +345,9 @@ function JobDetail({ jobId, fallback, now, onClose, onOpenChat }: { jobId: strin
 
 type Mode = "overview" | "settings";
 
-/** The Reviews app: every pull request review Bridge ran. Its settings are a
- *  page inside it, one crumb deep. */
 export function ReviewsScreen({ onOpenChat, focusJob, onJobFocused }: {
   onOpenChat?: (sessionId: string) => void;
-  /** Open on this job's detail: a review row in the sidebar's Active group. */
   focusJob?: string;
-  /** The focus was taken: the host clears it, so coming back to Reviews later
-   *  does not reopen the job. */
   onJobFocused?: () => void;
 } = {}) {
   const [mode, setMode] = useState<Mode>("overview");
@@ -396,7 +376,6 @@ export function ReviewsScreen({ onOpenChat, focusJob, onJobFocused }: {
     setLoading(true);
     bridgeApi.reviewOverview(days === "all" ? undefined : days, repo || undefined)
       .then(next => {
-        // A later filter change may have landed first; keep only the current one.
         if (query.current.period === days && query.current.repository === repo) { setOverview(next); setError(undefined); setNow(Date.now()); }
       }, cause => setError(friendlyError(cause, "Couldn't load your reviews.")))
       .finally(() => setLoading(false));
@@ -405,7 +384,6 @@ export function ReviewsScreen({ onOpenChat, focusJob, onJobFocused }: {
   // oxlint-disable-next-line react/set-state-in-effect -- read raises its loading flag, shared with the refresh control, and sets the rest from its answer
   useEffect(() => { read(); }, [period, repository, read]);
 
-  // The model catalog each reviewer can pick from.
   useEffect(() => {
     if (mode !== "settings" || adapters) return;
     let active = true;
@@ -413,7 +391,6 @@ export function ReviewsScreen({ onOpenChat, focusJob, onJobFocused }: {
     return () => { active = false; };
   }, [mode, adapters]);
 
-  // Live: any job change rereads the overview, a burst of them once.
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let unlisten: (() => void) | undefined;
@@ -425,7 +402,6 @@ export function ReviewsScreen({ onOpenChat, focusJob, onJobFocused }: {
     return () => { active = false; if (timer) clearTimeout(timer); unlisten?.(); };
   }, [read]);
 
-  // Running jobs show a clock.
   const anyRunning = overview?.jobs.some(job => tone(job) === "running") ?? false;
   useEffect(() => {
     if (!anyRunning) return;
@@ -445,7 +421,6 @@ export function ReviewsScreen({ onOpenChat, focusJob, onJobFocused }: {
   const shownJobs = jobs.filter(job => matchesFilter(job, jobFilter));
   const findings = overview?.findings ?? [];
   const shownFindings = matchFindings(findings, findingQuery, findingSeverity);
-  // Nothing in the period at all: one empty state, not five empty sections.
   const empty = !!overview && jobs.length === 0 && findings.length === 0;
 
   return <AppScreen app="reviews" crumbs={mode === "settings" ? [{ label: "Overview", onClick: () => setMode("overview") }, { label: "Review settings" }] : undefined}

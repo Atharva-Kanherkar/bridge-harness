@@ -11,12 +11,6 @@ import { useBackgroundTasks, type BackgroundNotice } from "./useBackgroundTasks"
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
 
-// The glance: one line at the top of the composer that says how this chat's
-// pull requests and background work are doing. It is part of the composer
-// frame, so it can never overlap the transcript or stack against another
-// floating element, and it is absent when there is nothing to say. Detail
-// lives in the Work pane; the whole line opens it.
-
 export const SHELF_TONE: Record<ShelfTone, string> = {
   danger: "text-destructive",
   success: "text-success",
@@ -33,7 +27,6 @@ function OutcomeGlyph({ outcome }: { outcome: BackgroundOutcome }) {
   return <Square size={9} className="shrink-0 fill-current text-muted-foreground" aria-hidden="true" />;
 }
 
-/** Running work carries the harness mark, breathing; a watcher waits, so it is an eye. */
 export function TaskKindGlyph({ kind, harness, size = 13 }: { kind: BackgroundTaskView["kind"]; harness?: string | null; size?: number }) {
   const reducedMotion = useReducedMotion() ?? false;
   return kind === "watching"
@@ -102,9 +95,7 @@ export function WorkShelf({ prs, tasks, notice, harness, onOpen, onFix }: {
   tasks: BackgroundTaskView[];
   notice: BackgroundNotice | null;
   harness?: string | null;
-  /** Open the Work pane, on this PR when the line is about exactly one. */
   onOpen: (number?: number) => void;
-  /** Draft a fix prompt for a failing PR into the composer. */
   onFix?: (pr: SessionPullRequest) => void;
 }) {
   const spoken = useStatusAnnouncements(prs);
@@ -134,9 +125,6 @@ export function WorkShelf({ prs, tasks, notice, harness, onOpen, onFix }: {
   </div>;
 }
 
-/** The shelf for a chat: reads its background work itself, so the owner
- * (App, or a Mission Control tile) does not re-render on every tick of a
- * running task. A tile passes its own store; the open chat uses the global one. */
 export function ChatWorkShelf({ sessionId, store, ...props }: Omit<Parameters<typeof WorkShelf>[0], "tasks" | "notice"> & { sessionId: string; store?: BackgroundWorkStore }) {
   const { tasks, notice } = useBackgroundTasks(sessionId, store);
   return <WorkShelf tasks={tasks} notice={notice} {...props} />;

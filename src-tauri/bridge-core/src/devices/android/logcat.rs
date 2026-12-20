@@ -1,5 +1,3 @@
-//! A one-shot read of the device log.
-
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -21,7 +19,6 @@ pub struct LogEntry {
 }
 
 pub fn parse_line(line: &str) -> LogEntry {
-    // Only the first colon splits, so colons in a message survive.
     static LINE: LazyLock<Option<Regex>> =
         LazyLock::new(|| Regex::new(r"^(\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})\s+(\d+)\s+(\d+)\s+([A-Z])\s+([^:]+):(.*)$").ok());
     let line = line.trim();

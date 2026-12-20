@@ -7,12 +7,6 @@ import type {
   UsageRunOrgInsightResult,
 } from "./protocol/generated/protocol";
 
-/**
- * Org insights in mock mode (#1437): what `usage/run_org_insight` and
- * `usage/list_org_insights` answer without a daemon. A run takes a moment and
- * keeps one report per scope; nothing is fetched or posted.
- */
-
 let mockInsights: OrgInsight[] = [];
 
 const scopeKey = (scope: OrgInsightScope) =>
@@ -68,7 +62,6 @@ export function mockListOrgInsights(params: ListOrgInsightsParams): UsageListOrg
   };
 }
 
-/** Forget every mock report (tests). */
 export function resetMockOrgInsights(): void {
   mockInsights = [];
 }

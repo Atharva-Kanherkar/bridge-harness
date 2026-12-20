@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-// The meter popover contract: live provider windows render with usage bars,
-// reset countdowns and a ring gauge per provider; nothing that
-// is not a live limit (planned providers, attribution) takes up the card;
-// refresh and close are wired.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -65,20 +61,14 @@ describe("MeterPopover", () => {
     const text = container.textContent ?? "";
     expect(text).toContain("Codex");
     expect(text).toContain("75% used");
-    // 75% spent with half the week gone is ahead of an even pace.
     expect(text).toContain("ahead of pace");
     expect(text).toMatch(/resets in/);
-    // No signed pace deltas, no planned-provider matrix, no attribution
-    // footer: the card is the limits and only the limits.
     expect(text).not.toMatch(/[+-]\d+%/);
     expect(text).not.toContain("in deficit");
     expect(text).not.toContain("providers planned");
     expect(text).not.toContain("OpenRouter");
     expect(text).not.toContain("CodexBar");
     expect(container.querySelector('[role="dialog"]')?.getAttribute("aria-label")).toBe("Usage meter");
-    // The meter is its own menu-bar window, not a modal over the app: there
-    // is nothing behind it to make inert, so claiming modality would mislead
-    // a screen reader about what is reachable.
     expect(container.querySelector('[role="dialog"]')?.getAttribute("aria-modal")).toBeNull();
     expect(document.activeElement).toBe(container.querySelector('[role="dialog"]'));
   });
@@ -88,7 +78,6 @@ describe("MeterPopover", () => {
     expect(container.querySelector('[aria-label="Codex gauge"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="Claude gauge"]')).not.toBeNull();
     expect(container.querySelector('[aria-label$=" pace"]')).toBeNull();
-    // Series colour follows the harness, never its rank.
     expect(container.querySelector(".bg-chart-codex")).not.toBeNull();
     expect(container.querySelector(".bg-chart-claude")).not.toBeNull();
   });

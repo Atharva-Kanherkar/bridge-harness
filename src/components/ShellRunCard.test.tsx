@@ -5,8 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ShellRunCard } from "./ShellRunCard";
 import type { ConversationItem } from "../transcript/item";
 
-// Contract: testing/feat-composer-shell-mode.md §Transcript.
-
 let container: HTMLDivElement;
 let root: Root;
 

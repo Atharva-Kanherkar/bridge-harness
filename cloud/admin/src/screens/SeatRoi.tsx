@@ -6,14 +6,6 @@ import { planName } from "../seatPlans";
 import { Notice } from "../ui";
 import { formatCost, formatCount, harnessName } from "../usage";
 
-/**
- * The Seats screen's ROI tab (Team Dashboard 17): each open seat's verdict over
- * the last 30 days, from the same rules as Plan decisions, with what acting on
- * it would change on the monthly bill and what its use was worth at list API
- * prices. A seat without 30 days of data says so and shows the rules' best
- * guess, never a verdict.
- */
-
 const VERDICTS: Record<RoiVerdict, { label: string; variant: "dashed" | "warning" | "info" | "muted" }> = {
   thin_data: { label: "Not enough data", variant: "dashed" },
   barely_used: { label: "Barely used", variant: "warning" },
@@ -23,14 +15,12 @@ const VERDICTS: Record<RoiVerdict, { label: string; variant: "dashed" | "warning
   right_sized: { label: "Right sized", variant: "muted" },
 };
 
-/** A monthly change: "+$80.00" costs more, "−$20.00" saves, "None" when there is nothing to say. */
 export function formatImpact(microusd: number | null): string {
   if (microusd === null) return "None";
   if (microusd === 0) return formatCost(0);
   return `${microusd > 0 ? "+" : "\u2212"}${formatCost(Math.abs(microusd))}`;
 }
 
-/** "6.4x", "<0.1x" for some use that rounds to nothing, or "None" when it cannot be worked out. */
 export function formatMultiple(value: number | null, apiEquivalent: number | null = null): string {
   if (value === null) return "None";
   if (value === 0 && apiEquivalent !== null && apiEquivalent > 0) return "<0.1x";

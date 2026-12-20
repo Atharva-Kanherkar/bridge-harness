@@ -1,31 +1,14 @@
-//! App events: what happened through an app, written into the session forest
-//! so memory can learn from it.
-//!
-//! An event is an `app.event` entry with visibility `hidden`: it is stored,
-//! replayed and exported, but never projected into model context and never a
-//! recall hit. Memory extraction is the only reader, and only inside the
-//! memory scope the app's manifest declares (`memory_extraction::build_digest`).
-//!
-//! This is the one writer. It refuses what the manifest does not declare, and
-//! writes nothing for an app that is off.
-
 use rusqlite::Transaction;
 use serde_json::Value;
 
 use super::{builtin, registry};
 use crate::BridgeError;
 
-/// The forest entry kind every app event uses.
 pub const APP_EVENT_KIND: &str = "app.event";
 const VISIBILITY: &str = "hidden";
 pub const MAX_SUMMARY_CHARS: usize = 280;
 pub const MAX_PAYLOAD_BYTES: usize = 4096;
 
-/// Append one app event to `session_id` inside the caller's transaction.
-///
-/// `Ok(Some(id))` is the new entry. `Ok(None)` means the app is off, which is
-/// a normal state and must not fail the caller. Anything the manifest does not
-/// allow is `BridgeError::Invalid` and writes nothing.
 pub fn record_tx(
     transaction: &Transaction<'_>,
     session_id: &str,
@@ -86,7 +69,6 @@ fn scrub_text(text: &str) -> String {
     crate::secret_interception::intercept(text).sanitized.text
 }
 
-/// Every string, at any depth, keys included.
 fn scrub(value: Value) -> Value {
     match value {
         Value::String(text) => Value::String(scrub_text(&text)),
@@ -183,7 +165,6 @@ mod tests {
         assert!(record(&db, "outgoing", "outgoing.sent", "ok", json!(["not", "an", "object"])).is_err());
         assert!(record(&db, "outgoing", "outgoing.sent", "ok", json!({"blob": "x".repeat(4096)})).is_err());
         assert!(entries(&db).is_empty());
-        // The limits are inclusive.
         assert!(record(&db, "outgoing", "outgoing.sent", &"a".repeat(280), json!({"blob": "x".repeat(4000)})).unwrap().is_some());
     }
 
@@ -193,7 +174,6 @@ mod tests {
         registry::set_enabled(&db, "outgoing", false, "now").unwrap();
         assert_eq!(record(&db, "outgoing", "outgoing.sent", "Sent a Slack message to #dev", json!({})).unwrap(), None);
         assert!(entries(&db).is_empty());
-        // Off does not excuse an undeclared type: that is a caller bug.
         assert!(record(&db, "outgoing", "outgoing.drafted", "Drafted", json!({})).is_err());
         registry::set_enabled(&db, "outgoing", true, "now").unwrap();
         assert!(record(&db, "outgoing", "outgoing.sent", "Sent a Slack message to #dev", json!({})).unwrap().is_some());

@@ -14,61 +14,31 @@ import { SteerComposer } from "./SteerComposer";
 import { WorkerDiagnostics, reportedResult, summarizeChecks, workerDiagnostics, type ReportedResult } from "./WorkerControls";
 import { workerStatus } from "./workerStatus";
 
-// One agent's chat as the Agents pane shows it: the conversation Bridge draws
-// for every chat, fed from the worker's own forest and its slice of the live
-// stream, with the steer box where a chat keeps its composer. The pane used to
-// open to a raw activity feed, frames printed as lines of mono text; this is
-// the same messages, tool rows and approval cards the worker's own session
-// view shows, so watching an agent from the dock loses nothing.
-//
-// One thing the chat cannot show on its own is the outcome. A worker reports
-// inside a `bridge-worker-result` fence, which the transcript strips as wire
-// chatter, so a worker that answers with only the fence would end on nothing.
-// The typed result is drawn after the last row instead.
-//
-// Nor can it show a worker that has not spoken yet. Bridge opens the pane the
-// moment a worker is delegated, before its first message, and an empty chat
-// falls back to the new-chat greeting. A worker gets its own empty state: a
-// spinner while it starts, a plain note if it ended without a word.
-
 export function AgentChat({ session, runtime, liveEvents, reasons = [], onOpenSession, onSteer }: {
   session: Session;
   runtime?: WorkerRuntimeRecord;
-  /** The global live stream; the worker's frames arrive under its own id. */
   liveEvents: AgentEvent[];
   reasons?: BridgeEvent[];
   onOpenSession?: (sessionId: string) => void;
-  /** Send guidance into this worker. Omitted where steering is not offered. */
   onSteer?: (sessionId: string, text: string) => Promise<void>;
 }) {
   const forest = usePolledSessionForest(session.id);
   const events = useMemo(() => liveEvents.filter(event => event.sessionId === session.id), [liveEvents, session.id]);
   const working = session.status === "working" || session.activeTurnId != null;
-  // Mirrors the backend gate (session_input::worker_steer_gate) so the box is
-  // not offered for a steer that would be refused.
   const steerable = runtime?.resultStatus !== "reported"
     && runtime?.lifecycleState !== "checkpointing"
     && (session.status === "working" || session.status === "waiting");
-  // Live, but not yet taking steers: starting, resuming, or restored.
   const tone = workerStatus(session, runtime).tone;
   const active = tone === "working" || tone === "waiting";
   const hasDiagnostics = workerDiagnostics(reasons, session.id).length > 0;
   const lastResult = runtime?.lastResult;
   const resultStatus = runtime?.resultStatus;
-  // Stable across stream frames, so the conversation's memo is not defeated by
-  // a card that has not changed.
   const result = useMemo(() => reportedResult(resultStatus, lastResult), [lastResult, resultStatus]);
   const trailing = useMemo(() => result ? <ResultCard result={result} /> : null, [result]);
-  // A finished worker that reported and recorded no message would otherwise end
-  // on "No messages recorded", and the conversation draws `empty` instead of
-  // `trailing`. Its result is the thing to show.
   const empty = useMemo(
     () => active ? <AgentStarting name={agentName(session.id)} /> : result ? <AgentResultOnly><ResultCard result={result} /></AgentResultOnly> : <AgentSilent />,
     [active, result, session.id],
   );
-  // A worker's approval card is resolvable right here: it is the one place the
-  // person is looking while the worker waits on them.
-  // Stable per chat: a new handler each frame would redraw every transcript row.
   const sessionId = session.id;
   const resolve = useCallback((eventId: number, decision: ApprovalDecision, optionId?: string): Promise<InteractionResolutionResult | void> => bridgeApi.resolveApproval(sessionId, eventId, decision, optionId), [sessionId]);
   const answer = useCallback((eventId: number, action: QuestionAction, answers: Record<string, string[]>): Promise<InteractionResolutionResult | void> => bridgeApi.resolveQuestion(sessionId, eventId, action, answers), [sessionId]);
@@ -98,8 +68,6 @@ export function AgentChat({ session, runtime, liveEvents, reasons = [], onOpenSe
   </div>;
 }
 
-/// A worker that is live but has not said anything yet.
-/// Drawn as the reply it is waiting for, not as a sentence about waiting.
 function AgentStarting({ name }: { name: string }) {
   return <SkeletonRegion label={`${name} is starting`} className="absolute inset-0 mx-auto flex w-full max-w-3xl flex-col gap-6 px-6 pt-8">
     <SkeletonText lines={3} />
@@ -107,15 +75,12 @@ function AgentStarting({ name }: { name: string }) {
   </SkeletonRegion>;
 }
 
-/// A finished worker's result when it recorded no message: the card, in the
-/// transcript's own column, scrolling if it is taller than the pane.
 function AgentResultOnly({ children }: { children: ReactNode }) {
   return <div className="absolute inset-0 overflow-y-auto overscroll-y-none px-3 pb-6 pt-3">
     <div className="mx-auto w-full min-w-0 max-w-conversation">{children}</div>
   </div>;
 }
 
-/// A worker that ended without a single message.
 function AgentSilent() {
   return <div className="absolute inset-0 grid place-items-center px-6 text-center">
     <p className="text-caption text-muted-foreground">No messages recorded</p>
@@ -134,9 +99,6 @@ const NEXT_ACTION_WORDS: Record<string, string> = {
   request_approval: "Ask for approval",
 };
 
-/// What the worker suggests doing next. "Finish" stands alone. Any other
-/// action is the host's default for the status, so it shows only beside the
-/// role or task the worker itself proposed.
 function suggestedNextStep(result: ReportedResult): { headline: string; task?: string } | undefined {
   if (result.suggestedNextAction === "finish") return { headline: NEXT_ACTION_WORDS.finish };
   if (!result.suggestedRole && !result.suggestedTask) return undefined;
@@ -145,8 +107,6 @@ function suggestedNextStep(result: ReportedResult): { headline: string; task?: s
   return { headline: [action, role].filter(Boolean).join(" · "), task: result.suggestedTask };
 }
 
-/// A list of short statements from the worker. No items, no heading. A long
-/// list folds like the files and checks lists do.
 const FOLD_AFTER = 5;
 const NOTE_LABEL = "block font-medium text-muted-foreground";
 function ResultList({ title, items }: { title: string; items: string[] }) {
@@ -162,9 +122,6 @@ function ResultList({ title, items }: { title: string; items: string[] }) {
   </div>;
 }
 
-/// The worker's typed result, as the last thing in its chat: status, summary,
-/// and the files and checks it reports. Lists stay folded so a long run does
-/// not bury the summary.
 function ResultCard({ result }: { result: ReportedResult }) {
   const tone = RESULT_TONE[result.status ?? ""] ?? { dot: "bg-warning", text: "text-warning" };
   const checks = summarizeChecks(result.tests);
@@ -177,8 +134,6 @@ function ResultCard({ result }: { result: ReportedResult }) {
       {result.status && <span className={cn("text-caption font-semibold", tone.text)}>{result.status.replaceAll("_", " ")}</span>}
     </header>
     {result.summary && <div className="border-t border-border px-3.5 py-2.5 text-meta leading-relaxed text-foreground/85"><Markdown text={result.summary} /></div>}
-    {/* The worker's notes share one section: a rule under every short list
-        made the card read as a form. */}
     {(hasNotes || nextStep) && <div className="space-y-2 border-t border-border px-3.5 py-2.5 text-caption leading-relaxed">
       <ResultList title="Risks" items={result.risks} />
       <ResultList title="Remaining work" items={result.remainingWork} />

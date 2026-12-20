@@ -1,16 +1,9 @@
-// Images on a page: uploaded in parts (a request frame is capped at 32 MiB),
-// stored by the core under `assets/<hash>.<ext>` beside the page files, and
-// read back once per session.
-
 import { bridgeApi } from "../../../api";
 
 export const ASSET_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"];
 export const MAX_ASSET_BYTES = 20 * 1024 * 1024;
-/** Raw bytes per part: a multiple of 3, so every part is whole base64, and
- *  about 680 KiB on the wire. */
 const PART_BYTES = 510 * 1024;
 
-/** Why `file` cannot go on a page, or null when it can. */
 export function assetRefusal(file: Pick<File, "type" | "size" | "name">): string | null {
   if (!ASSET_TYPES.includes(file.type)) return `${file.name || "That file"} is not an image Bridge can show (PNG, JPEG, GIF, WebP or SVG).`;
   if (file.size > MAX_ASSET_BYTES) return `${file.name || "That image"} is over 20 MB.`;
@@ -32,7 +25,6 @@ const readBytes = (file: Blob): Promise<ArrayBuffer> => typeof file.arrayBuffer 
     reader.readAsArrayBuffer(file);
   });
 
-/** Store `file`; resolves to its page path, `assets/<hash>.<ext>`. */
 export async function uploadAsset(file: File): Promise<string> {
   const refusal = assetRefusal(file);
   if (refusal) throw new Error(refusal);
@@ -43,7 +35,6 @@ export async function uploadAsset(file: File): Promise<string> {
     uploadId = part.uploadId;
   }
   const asset = await bridgeApi.finishNoteAsset({ uploadId, mime: file.type });
-  // The bytes are here already; no need to read them back.
   if (!cache.has(asset.path) && typeof URL.createObjectURL === "function") {
     const objectUrl = URL.createObjectURL(file);
     if (objectUrl) cache.set(asset.path, Promise.resolve(objectUrl));
@@ -53,8 +44,6 @@ export async function uploadAsset(file: File): Promise<string> {
 
 const cache = new Map<string, Promise<string>>();
 
-/** A URL the page can show for `src`: stored assets are read from the core,
- *  anything else is used as written. */
 export function assetUrl(src: string): Promise<string> {
   if (!isAssetPath(src)) return Promise.resolve(src);
   let url = cache.get(src);

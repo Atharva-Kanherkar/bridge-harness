@@ -1,9 +1,3 @@
-//! Read-only replay of persisted policy decisions.
-//!
-//! This module deliberately has no adapter or provider dependency. It turns the
-//! append-only decision log into a deterministic regression and sensitivity
-//! harness for policy configuration changes.
-
 use crate::policy::{PolicyConfig, PolicyEngine, PolicyInput, PolicyOutcome, RouteDecision};
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
@@ -64,8 +58,6 @@ struct LoadedCases {
     cases: Vec<ReplayCase>,
 }
 
-/// CLI boundary kept public so the standalone binary does not expose internal
-/// policy model types as library API.
 pub fn run_cli<I>(args: I) -> Result<(), String>
 where
     I: IntoIterator<Item = String>,

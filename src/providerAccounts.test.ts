@@ -39,7 +39,6 @@ describe("provider accounts", () => {
       { harness: "grok", id: "alt", label: "Alt" },
       { harness: "custom-acp", id: "org", label: "Org" },
     ]);
-    // Mirrors DRIVERS in provider_accounts.rs.
     expect(ACCOUNT_HARNESSES).toEqual(["claude", "codex", "opencode", "cursor", "pi", "grok"]);
     expect(supportsAccounts("codex")).toBe(true);
     expect(supportsAccounts("pi")).toBe(true);

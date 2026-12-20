@@ -1,17 +1,3 @@
-//! The settings tools, core side: a chat reads and changes Bridge's own
-//! settings ("make the theme light", "make Opus the default model").
-//!
-//! Calls arrive on the chat-tools route with the chat's token (see
-//! `notes::tool`), and only a top-level chat may use them: a worker reports to
-//! its orchestrator and has no business restyling the person's app.
-//!
-//! The catalog is deliberately closed. Every setting here changes how Bridge
-//! looks, what a new chat starts on, or what memory jobs run on. Nothing here can widen what an agent
-//! may do: default access, permissions, API keys, accounts, budgets, worker
-//! limits and approvals are not in it, and a request for one is refused with
-//! a pointer to Settings. Each write goes through the same validated path the
-//! Settings screen uses.
-
 use std::sync::Arc;
 
 use bridge_protocol::messages::{
@@ -29,11 +15,8 @@ pub const READ_TOOL: &str = "settings_read";
 pub const CHANGE_TOOL: &str = "settings_change";
 pub const TOOLS: [&str; 2] = [READ_TOOL, CHANGE_TOOL];
 
-/// What is missing from the catalog, and why. Shown with every listing and
-/// with every refusal, so the agent can tell the person where to go.
 pub const NOT_HERE: &str = "Default access (Ask or Full access), permissions, API keys, accounts, budgets, worker limits and approvals are not settings you can change: an agent must never widen its own authority. Tell the person to change those in Bridge Settings.";
 
-/// Most models a harness lists before `search` is needed to see the rest.
 const MODEL_LIST_CAP: usize = 40;
 
 #[derive(Clone, Copy)]
@@ -71,7 +54,6 @@ fn catalog() -> Vec<Setting> {
     ]
 }
 
-/// Every key a chat may change, for the tool's input schema.
 pub fn keys() -> Vec<&'static str> {
     catalog().iter().map(|setting| setting.key).collect()
 }
@@ -87,7 +69,6 @@ fn enum_text<T: serde::Serialize>(value: &Option<T>) -> Value {
     value.as_ref().map(|value| serde_json::to_value(value).unwrap_or(Value::Null)).unwrap_or(Value::Null)
 }
 
-/// The stored value of one setting, `Null` when it was never set.
 fn stored(key: &str, app: &AppPreferenceValues, chat: &ChatDefaults) -> Value {
     match key {
         "appearance.theme" => enum_text(&app.theme),
@@ -201,8 +182,6 @@ fn choice<T: serde::de::DeserializeOwned>(key: &str, values: &[&str], value: &Va
     serde_json::from_value(json!(text)).map_err(|_| bad(format!("{key} must be one of {}", values.join(", "))))
 }
 
-/// Turn a model value into a choice: `{harness, model}`, a harness id (its
-/// default model), or a model id exactly one usable harness offers.
 fn model_choice(key: &str, value: &Value, usable: &[AdapterDescriptor]) -> Result<Option<ChatModelChoice>, ToolError> {
     let pick = |harness: &str, model: Option<String>| Some(ChatModelChoice { harness: harness.to_owned(), model, account: None });
     match value {
@@ -215,9 +194,6 @@ fn model_choice(key: &str, value: &Value, usable: &[AdapterDescriptor]) -> Resul
             if usable.iter().any(|descriptor| descriptor.id == *text) {
                 return Ok(pick(text, None));
             }
-            // harness/model, when the prefix is a harness that offers the rest.
-            // Model ids can contain slashes themselves (OpenCode's do), so an
-            // unmatched prefix falls through to a plain id.
             if let Some((harness, model)) = text.split_once('/') {
                 if usable.iter().any(|descriptor| descriptor.id == harness && descriptor.models.iter().any(|option| option.id == model)) {
                     return Ok(pick(harness, Some(model.to_owned())));
@@ -276,14 +252,11 @@ fn change_new_chat(core: &Arc<BridgeCore>, setting: &Setting, value: &Value) -> 
     let field = match setting.key {
         "newChat.model" => {
             let mut choice = model_choice(setting.key, value, &usable(&db, &descriptors))?;
-            // Keep the account the person picked when the harness stays the same.
             if let (Some(next), Some(current)) = (choice.as_mut(), defaults.model.as_ref()) {
                 if next.harness == current.harness {
                     next.account = current.account.clone();
                 }
             }
-            // A stored effort the new model cannot run would make the save
-            // fail; drop it and say so rather than refusing the model.
             if let (Some(effort), Some(next)) = (defaults.effort.as_ref().and_then(|effort| effort.value.clone()), choice.as_ref()) {
                 let supported = descriptors
                     .iter()
@@ -336,7 +309,6 @@ fn change_new_chat(core: &Arc<BridgeCore>, setting: &Setting, value: &Value) -> 
     drop(db);
     core.events.publish(crate::events::CoreEvent::StateChanged);
     if setting.key == "newChat.model" {
-        // An unpinned memory model follows the new-chat model.
         core.events.publish(crate::events::CoreEvent::MemoryChanged { scope_key: crate::memory_ledger::account_memory_scope().to_string() });
     }
     if !overriding.is_empty() {
@@ -359,9 +331,6 @@ fn memory_pin(memory: &MemoryModelSettings) -> Value {
     memory.pinned.as_ref().map_or(Value::Null, |pin| json!({"harness": pin.harness, "model": pin.model}))
 }
 
-/// Pins the memory model through the one validated write path the Memory
-/// page and the daemon use, which also tells open Memory screens. A harness
-/// alone pins its default model, since a pin names both.
 fn change_memory_model(core: &Arc<BridgeCore>, setting: &Setting, value: &Value) -> Result<Value, ToolError> {
     let descriptors = core.adapter_registry.descriptors();
     let (harness, model, previous) = {
@@ -392,13 +361,9 @@ fn change_memory_model(core: &Arc<BridgeCore>, setting: &Setting, value: &Value)
 fn change(core: &Arc<BridgeCore>, args: &Value) -> Result<Value, ToolError> {
     let key = args.get("key").and_then(Value::as_str).ok_or_else(|| bad(format!("key and value are required, for example {{\"key\": \"appearance.theme\", \"value\": \"light\"}}. The keys are: {}.", keys().join(", "))))?;
     let setting = setting(key)?;
-    // The harness forwards arguments without checking the schema, so a call
-    // that leaves `value` out must not read as a reset.
     let Some(value) = args.get("value").cloned() else {
         return Err(bad(format!("{key}: a value is required. Pass the new value, or \"default\" to reset it.")));
     };
-    // The schema asks for text so every harness can send it; "default" (or
-    // null) resets, which for a new-chat default means inherit.
     let value = match value {
         Value::String(text) if matches!(text.trim().to_lowercase().as_str(), "default" | "null" | "reset" | "") => Value::Null,
         other => other,
@@ -413,8 +378,6 @@ fn change(core: &Arc<BridgeCore>, args: &Value) -> Result<Value, ToolError> {
     }
 }
 
-/// Run one settings tool. `top_level` is the chat's access: only a top-level
-/// chat may read or change Bridge's settings.
 pub fn run(core: &Arc<BridgeCore>, top_level: bool, tool: &str, args: &Value) -> Result<Value, ToolError> {
     if !top_level {
         return Err(ToolError { status: 403, message: "Only a top-level chat changes Bridge's settings; tell your orchestrator instead.".into() });
@@ -430,8 +393,6 @@ pub fn run(core: &Arc<BridgeCore>, top_level: bool, tool: &str, args: &Value) ->
 mod tests {
     #[test]
     fn a_chat_can_never_turn_on_the_opencode_courier() {
-        // An unsafe opt-in belongs to the person alone: no catalogued
-        // setting may reach it, whatever a chat (or text it read) asks.
         assert!(super::catalog().iter().all(|setting| !setting.key.to_ascii_lowercase().contains("opencode") && !setting.key.to_ascii_lowercase().contains("courier")));
     }
 
@@ -486,7 +447,6 @@ mod tests {
         let stored = crate::app_preferences::read(&core.db.lock().unwrap()).unwrap();
         assert_eq!(stored.values.theme, Some(ThemePreference::Light));
         assert_eq!(stored.values.show_thinking, Some(false));
-        // The same value again is not a change and sends no hint.
         let _ = events.try_recv();
         let again = run(&core, true, CHANGE_TOOL, &json!({"key": "appearance.theme", "value": "light"})).unwrap();
         assert_eq!(again["changed"], false);
@@ -532,7 +492,6 @@ mod tests {
             assert_eq!(crate::app_preferences::read(&db).unwrap(), app_before, "no app write");
             assert_eq!(crate::chat_defaults::view(&db, None).unwrap().application, chat_before, "no defaults write");
         }
-        // An explicit reset still resets.
         assert_eq!(change(&core, "appearance.theme", json!("default")).unwrap()["value"], "system");
         assert_eq!(change(&core, "newChat.model", Value::Null).unwrap()["value"], Value::Null);
     }
@@ -614,7 +573,6 @@ mod tests {
     #[test]
     fn a_new_model_drops_an_effort_it_cannot_run_and_keeps_every_other_field() {
         let (_dir, core) = with_models();
-        // Access and target are not in the catalog, but a change must keep them.
         {
             let db = core.db.lock().unwrap();
             let defaults = ChatDefaults { access: Some(bridge_protocol::messages::ChatAccess::Full), target: Some(bridge_protocol::messages::ChatLaunchTarget::Direct), ..Default::default() };

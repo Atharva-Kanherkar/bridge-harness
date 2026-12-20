@@ -3,10 +3,6 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { SETTINGS_COLUMN, SETTINGS_COLUMN_WIDE } from "./layout";
 
-// Settings pages draw text through the app's type scale (text-ui, text-meta,
-// text-caption) and the kit's controls. Raw text-xs and text-sm slipped in one
-// page at a time and left the screen in three body sizes.
-
 const DIR = __dirname;
 const PAGE_FILES = [
   ...readdirSync(DIR).filter(name => name.endsWith(".tsx") && !name.endsWith(".test.tsx") && name !== "kit.tsx").map(name => join(DIR, name)),

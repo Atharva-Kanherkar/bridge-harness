@@ -1,83 +1,33 @@
-//! The event-publisher seam: typed core events on a bounded, lossy broadcast
-//! channel.
-//!
-//! Rules (they are the contract, see `docs/protocol/README.md`):
-//! - The session forest / SQLite is the **authoritative history**. The
-//!   broadcast channel is a low-latency notification layer only — bounded,
-//!   and it drops the oldest events when a receiver lags, so it must never be
-//!   treated as a source of truth.
-//! - **Publish only after the corresponding DB transaction commits.** A
-//!   rolled-back mutation must emit nothing.
-//! - Durable events ([`CoreEvent::Agent`]) carry their session-forest
-//!   sequence; after a disconnect or `Lagged`, a client replays from its last
-//!   cursor via the durable store (no gaps, no duplicates). Transient events
-//!   are never replayed.
-//!
-//! Hosts subscribe and forward: the Tauri shell forwards each event to
-//! `app.emit` with unchanged names and payloads, so the frontend needs no
-//! changes while the migration is in flight.
-
 use crate::model::AgentEvent;
 use bridge_protocol::notifications::NotificationName;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
-/// Bounded capacity of the live channel. Deliberately generous — lagging is
-/// legal (receivers replay durable events from the store) but should be rare.
 const EVENT_BUS_CAPACITY: usize = 1024;
 
-/// A typed core event. Wire kind and payload match today's Tauri emits
-/// exactly; the exhaustive [`CoreEvent::kind`] mapping keeps this enum and
-/// the protocol notification registry from drifting.
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
-    /// Refetch hint: application state changed; clients re-read the snapshot.
     StateChanged,
-    /// Refetch hint: adapter availability changed.
     AdaptersChanged,
-    /// Conversation event. Positive sequences are durable session-forest
-    /// entries; sequence zero is a transient streaming frame.
     Agent(AgentEvent),
-    /// Refetch hint carrying the changed learning run/state payload.
     LearningJobChanged(Value),
-    /// Refetch hint: explicit memory pins changed in this scope. The payload
-    /// names the scope only, because a client that rebuilt a record from a
-    /// notification would keep showing a pin the tombstone already removed.
     MemoryChanged { scope_key: String },
-    /// Transient terminal bytes; worthless once stale, never replayed. The
-    /// terminal id addresses one shell of the workspace's several.
     SessionOutput { session_id: String, terminal_id: String, data: String },
     TerminalFrame(bridge_protocol::messages::TerminalFrame),
-    /// One shell ended — exit, kill, or explicit close. Clients re-list the
-    /// workspace's terminals rather than trusting a rebuilt roster.
     TerminalExited { session_id: String, terminal_id: String },
-    /// Refetch hint: a terminal became an agent session or got a title.
     TerminalChanged { session_id: String, terminal_id: String },
-    /// Transient provider usage tick for the ambient meter.
     AccountUsage {
         provider: String,
         rate_limits: Value,
     },
     VoiceTranscript(bridge_protocol::messages::VoiceTranscriptEvent),
-    /// Refetch hint: a managed agent's installation or readiness changed. The
-    /// payload carries the agent id only — authoritative state is refetched
-    /// through `agents/list_managed_agents`, never reconstructed from this.
     ManagedAgentChanged { agent_id: String },
-    /// A cold-start phase observed at a real adapter launch boundary.
-    /// Transient and best-effort: worthless once stale, and a client that
-    /// missed one simply never shows that phase rather than catching up —
-    /// unlike every other variant here, there is no "last known state" to
-    /// resend after a lag.
     SessionStartup {
         session_id: String,
         phase: crate::adapters::StartupPhase,
     },
-    /// GitHub check state changed; clients refetch their authoritative PR data.
     GithubChecksChanged { workspace_id: String, number: u64 },
-    /// A watched PR's checks reached a terminal state. Carries enough to
-    /// render the notification without a refetch; authoritative state still
-    /// comes from `github/github_checks`.
     GithubCiFinished {
         workspace_id: String,
         number: u64,
@@ -86,16 +36,8 @@ pub enum CoreEvent {
         failed: u32,
         total: u32,
     },
-    /// A chat's attached pull requests changed (a PR attached, or the link
-    /// set otherwise moved). Clients refetch `github/github_session_prs`.
     GithubSessionPrsChanged { session_id: String },
-    /// One drafted message in a chat changed. Clients refetch
-    /// `outgoing/list_outgoing` for that chat.
     OutgoingChanged { session_id: String, id: String },
-    /// A connector message Bridge had not seen before. Published *before* any
-    /// card exists, so a slow or failed render delays the polish and never the
-    /// notification. The headline is Bridge's own, built from structured
-    /// ingress fields; `ConnectorCardReady` replaces it if a card lands.
     ConnectorItemArrived {
         family: String,
         item_key: String,
@@ -103,74 +45,38 @@ pub enum CoreEvent {
         channel_label: String,
         author: String,
     },
-    /// The card for one already-announced item is stored and readable.
     ConnectorCardReady {
         family: String,
         item_key: String,
         headline: String,
         harness_rendered: bool,
     },
-    /// An approved reply or reaction finished.
     ConnectorItemResolved { family: String, item_key: String, succeeded: bool },
-    /// Refetch hint: one family's inbox changed.
     ConnectorInboxChanged { family: String },
-    /// A notes page changed, by whom, at which sequence.
     NotesPageChanged(bridge_protocol::messages::NotePageChanged),
-    /// A notes pass's reply so far.
     NotesPassProgress(bridge_protocol::messages::NotePassProgress),
-    /// Who else edits the open page now, and its live lane (A7).
     NotesPresenceChanged(bridge_protocol::messages::NotePresenceChanged),
-    /// A page's comment threads or agent requests moved (A8).
     NotesCommentsChanged(bridge_protocol::messages::NoteCommentsChanged),
-    /// Refetch hint: one artifact (shared page) changed.
     ArtifactsChanged(bridge_protocol::messages::ArtifactsChanged),
-    /// A background import's progress, and its end.
     ImportProgress(bridge_protocol::messages::ImportJob),
-    /// Refetch hint for trails, carrying what the automatic sweep added.
     TrailsChanged(bridge_protocol::messages::TrailsChanged),
-    /// Refetch hint: a Factory run changed (stage, overlay, tier, tasks or a
-    /// decision on it). Published by the Factory outbox, at least once.
     FactoryRunChanged(bridge_protocol::messages::FactoryRunChanged),
-    /// Refetch hint: a Factory run asks a person to decide something.
     FactoryDecisionCreated(bridge_protocol::messages::FactoryDecisionCreated),
-    /// Refetch hint: the attention ledger may have moved. Never constructed
-    /// by callers for forest changes: [`EventBus::publish`] derives it from
-    /// the durable agent event that moved the ledger. See `attention`.
     AttentionChanged,
-    /// Refetch hint: an app was turned on or off or (un)pinned, or a badge
-    /// source moved. [`EventBus::publish`] derives it from the badge sources
-    /// (memory, workflow runs, trails); the app setters publish it directly.
     AppsChanged,
-    /// Refetch hint: a chat was pinned, unpinned or moved in the chat list.
     ChatLayoutChanged,
-    /// Refetch hint: a project group changed, or a project, folder or
-    /// checkout moved or folded.
     ProjectLayoutChanged,
-    /// Refetch hint: the app preferences record moved.
     AppPreferencesChanged,
-    /// Refetch hint: who is signed in to Bridge changed, or a sign-in started
-    /// or ended. Carries nothing, so it can never carry a token.
     AccountChanged,
-    /// Refetch hint: what `sync/sync_status` reports moved. Carries nothing.
     SyncChanged,
-    /// Refetch hint: one workflow was saved, approved, enabled, disabled or
-    /// deleted.
     WorkflowsChanged { workflow_id: String },
-    /// A workflow run changed status. Carries the wire run, serialized by
-    /// its own type so the payload cannot drift from the contract.
     WorkflowRunChanged { run: bridge_protocol::messages::WorkflowRun },
-    /// A review job changed status, or one of its passes moved.
     ReviewJobUpdated { job: bridge_protocol::messages::ReviewJob },
-    /// A reviewer pass did something (a message, a tool, a refusal).
     ReviewActivity { job_id: String, entry: bridge_protocol::messages::ReviewActivityEntry },
-    /// A benchmark run or one of its tasks moved on.
     BenchProgress { progress: bridge_protocol::messages::BenchProgress },
 }
 
 impl CoreEvent {
-    /// The protocol notification this event is delivered as. Exhaustive on
-    /// purpose: a new event variant fails to compile until the protocol
-    /// registry names it and assigns a delivery class.
     pub fn kind(&self) -> NotificationName {
         match self {
             CoreEvent::StateChanged => NotificationName::StateChanged,
@@ -218,14 +124,11 @@ impl CoreEvent {
         }
     }
 
-    /// The wire payload, exactly as today's `app.emit` serializes it.
     pub fn payload(&self) -> Value {
         match self {
             CoreEvent::StateChanged | CoreEvent::AdaptersChanged | CoreEvent::AttentionChanged | CoreEvent::AppsChanged | CoreEvent::ChatLayoutChanged | CoreEvent::ProjectLayoutChanged | CoreEvent::AppPreferencesChanged | CoreEvent::AccountChanged | CoreEvent::SyncChanged => Value::Null,
             CoreEvent::Agent(event) => serde_json::to_value(event).expect("agent event serializes"),
             CoreEvent::LearningJobChanged(payload) => payload.clone(),
-            // The scope only. Rebuilding a record from the hint would leave a
-            // pin on screen that its tombstone already removed.
             CoreEvent::MemoryChanged { scope_key } => serde_json::json!({
                 "scopeKey": scope_key,
             }),
@@ -240,8 +143,6 @@ impl CoreEvent {
                 "sessionId": session_id,
                 "terminalId": terminal_id,
             }),
-            // The agent id only: the client refetches authoritative state rather
-            // than rebuilding it from a notification.
             CoreEvent::ManagedAgentChanged { agent_id } => serde_json::json!({
                 "agentId": agent_id,
             }),
@@ -264,8 +165,6 @@ impl CoreEvent {
                 "workspaceId": workspace_id, "number": number, "headBranch": head_branch,
                 "title": title, "failed": failed, "total": total,
             }),
-            // The session id only: the card list is refetched, never rebuilt
-            // from the hint.
             CoreEvent::GithubSessionPrsChanged { session_id } => serde_json::json!({
                 "sessionId": session_id,
             }),
@@ -301,9 +200,6 @@ impl CoreEvent {
         }
     }
 
-    /// The durable replay cursor: a positive session-forest sequence for
-    /// persisted events, `None` for transient sequence-zero frames and other
-    /// live-only notifications.
     pub fn durable_cursor(&self) -> Option<i64> {
         match self {
             CoreEvent::Agent(event) if event.sequence > 0 => Some(event.sequence),
@@ -317,12 +213,7 @@ struct ReconciliationState {
     state_changed: bool,
     adapters_changed: bool,
     learning_job_changed: Option<Value>,
-    /// Which agents changed while a subscriber was lagging. A set rather than a
-    /// flag because the hint names its agent, and ordered so replay is
-    /// deterministic.
     managed_agents_changed: std::collections::BTreeSet<String>,
-    /// Which memory scopes changed while a subscriber was lagging. Same shape
-    /// as the agent set above, for the same reason: the hint names its scope.
     memory_scopes_changed: std::collections::BTreeSet<String>,
     attention_changed: bool,
     apps_changed: bool,
@@ -331,24 +222,17 @@ struct ReconciliationState {
     app_preferences_changed: bool,
     account_changed: bool,
     sync_changed: bool,
-    /// Which workflows changed while a subscriber was lagging. Same shape, for
-    /// the same reason: the hint names its workflow.
     workflows_changed: std::collections::BTreeSet<String>,
-    /// The latest state of each run that changed while a subscriber lagged.
     workflow_runs_changed: std::collections::BTreeMap<String, bridge_protocol::messages::WorkflowRun>,
-    /// The latest state of each review job that changed while a subscriber
-    /// lagged, so a Reviews list catches up without a refetch.
     review_jobs_changed: std::collections::BTreeMap<String, bridge_protocol::messages::ReviewJob>,
 }
 
-/// Receive failures exposed without coupling hosts to Tokio's channel types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReceiveError {
     Lagged(u64),
     Closed,
 }
 
-/// A host subscription to the live event stream.
 pub struct EventReceiver {
     receiver: broadcast::Receiver<CoreEvent>,
     reconciliation: Arc<Mutex<ReconciliationState>>,
@@ -362,9 +246,6 @@ impl EventReceiver {
         })
     }
 
-    /// Idempotent refetch hints that restore convergence after a lag. It is
-    /// safe to resend a hint seen earlier; clients simply refetch the latest
-    /// authoritative state.
     pub fn reconciliation_events(&self) -> Vec<CoreEvent> {
         let state = self.reconciliation.lock().unwrap();
         let mut events = Vec::new();
@@ -422,8 +303,6 @@ impl EventReceiver {
         events
     }
 
-    /// Take whatever is waiting without blocking. True when anything arrived,
-    /// a lag included: either way a follower should re-read what it watches.
     pub fn drain_pending(&mut self) -> bool {
         let mut moved = false;
         loop {
@@ -434,8 +313,6 @@ impl EventReceiver {
         }
     }
 
-    /// The next waiting event without blocking. `Err(true)` reports a lag
-    /// (events were missed), `Err(false)` that nothing is waiting.
     pub fn try_next(&mut self) -> Result<CoreEvent, bool> {
         match self.receiver.try_recv() {
             Ok(event) => Ok(event),
@@ -444,9 +321,6 @@ impl EventReceiver {
         }
     }
 
-    /// The next event if one is already waiting; `Ok(None)` when none is.
-    /// Unlike `try_next`, a closed bus is an error, not an empty one, so a
-    /// loop that waits on a timer and events can tell the two apart.
     pub fn poll(&mut self) -> Result<Option<CoreEvent>, ReceiveError> {
         match self.receiver.try_recv() {
             Ok(event) => Ok(Some(event)),
@@ -462,15 +336,10 @@ impl EventReceiver {
     }
 }
 
-/// The notify-only live channel. Cloning yields another handle to the same
-/// channel, so boot-time publishers (adapter discovery) can capture one.
 #[derive(Clone)]
 pub struct EventBus {
     sender: broadcast::Sender<CoreEvent>,
     reconciliation: Arc<Mutex<ReconciliationState>>,
-    /// How many `TrailsChanged` hints this bus has published. Readers that
-    /// cache something derived from trails compare it to know when to
-    /// derive again.
     trails_generation: Arc<std::sync::atomic::AtomicU64>,
 }
 
@@ -490,7 +359,6 @@ impl EventBus {
         }
     }
 
-    /// Bumped by every published `TrailsChanged`, before subscribers see it.
     pub fn trails_generation(&self) -> u64 {
         self.trails_generation.load(std::sync::atomic::Ordering::Acquire)
     }
@@ -502,19 +370,6 @@ impl EventBus {
         }
     }
 
-    /// Publish an event. Call sites must sit **after** the corresponding DB
-    /// commit. Delivery is best-effort by design: no subscribers (or lagged
-    /// subscribers) are not errors, because durable history lives in SQLite.
-    ///
-    /// A durable agent event of an attention trigger kind is followed by
-    /// [`CoreEvent::AttentionChanged`]. Attention rows commit in the same
-    /// transaction as the forest entry, and this runs after that commit, so
-    /// the hint can never arrive before the row. A trigger that wrote no row
-    /// (a worker's finished turn) costs a client one empty read.
-    ///
-    /// A change to an app badge's source (memory, a workflow run, a trail) is
-    /// followed by [`CoreEvent::AppsChanged`] the same way, so every client's
-    /// badges follow without knowing which store each badge reads.
     pub fn publish(&self, event: CoreEvent) {
         let moves_attention = matches!(
             &event,
@@ -535,9 +390,6 @@ impl EventBus {
                 CoreEvent::LearningJobChanged(payload) => {
                     state.learning_job_changed = Some(payload.clone())
                 }
-                // A refetch hint, like StateChanged and AdaptersChanged above: a
-                // client that missed it while lagging still has to learn that it
-                // must re-read, so it is reconciled rather than dropped.
                 CoreEvent::ManagedAgentChanged { agent_id } => {
                     state.managed_agents_changed.insert(agent_id.clone());
                 }
@@ -560,8 +412,6 @@ impl EventBus {
                 CoreEvent::ReviewJobUpdated { job } => {
                     state.review_jobs_changed.insert(job.id.clone(), job.clone());
                 }
-                // Each entry is its own news; a client that lagged rereads
-                // `reviews/review_activity` or `bench/bench_run`.
                 CoreEvent::ReviewActivity { .. }
                 | CoreEvent::BenchProgress { .. }
                 | CoreEvent::Agent(_)
@@ -602,7 +452,6 @@ impl EventBus {
             let _ = self.sender.send(CoreEvent::AttentionChanged);
         }
         if moves_badges {
-            // A send fails only when nobody is subscribed, which is fine.
             drop(self.sender.send(CoreEvent::AppsChanged));
         }
     }
@@ -890,10 +739,6 @@ mod tests {
             );
         }
         let kinds: std::collections::HashSet<_> = events.iter().map(|event| event.kind()).collect();
-        // Every registry entry is either produced by a CoreEvent variant or
-        // synthesized by a host about its own delivery channel. Listing the
-        // host-synthesized set here keeps the two exhaustive together: a new
-        // registry entry fails this test until it is claimed by one side.
         let host_synthesized = [NotificationName::StreamLagged];
         assert_eq!(
             kinds.len() + host_synthesized.len(),
@@ -956,14 +801,9 @@ mod tests {
 
     #[test]
     fn lagged_receivers_recover_by_replaying_durable_history_from_the_cursor() {
-        // The kill-and-reconnect contract in miniature: the live channel may
-        // drop events under lag, but durable history replays them from the
-        // last seen cursor with no gaps and no duplicates.
         let (sender, mut receiver) = broadcast::channel::<CoreEvent>(2);
         let durable_store: Vec<AgentEvent> = (1..=6).map(agent_event).collect();
 
-        // The subscriber sees the first event, then stalls while five more
-        // land in a channel with room for two.
         sender
             .send(CoreEvent::Agent(durable_store[0].clone()))
             .unwrap();
@@ -980,7 +820,6 @@ mod tests {
                 Ok(event) => delivered.push(event.durable_cursor().unwrap()),
                 Err(broadcast::error::TryRecvError::Lagged(missed)) => {
                     assert!(missed > 0, "the bounded channel dropped events");
-                    // Recover from the authoritative store, not the channel.
                     let replayed: Vec<i64> = durable_store
                         .iter()
                         .filter(|event| event.sequence > last_cursor)
@@ -989,8 +828,6 @@ mod tests {
                     assert_eq!(replayed, vec![2, 3, 4, 5, 6], "no gaps, no duplicates");
                     last_cursor = *replayed.last().unwrap();
                     delivered.clear();
-                    // Live delivery resumes; anything still buffered is a
-                    // duplicate of the replay and is skipped by cursor.
                     while let Ok(event) = receiver.try_recv() {
                         let cursor = event.durable_cursor().unwrap();
                         assert!(
@@ -1060,8 +897,6 @@ mod tests {
         assert!(matches!(receiver.try_recv(), Ok(CoreEvent::AttentionChanged)), "the hint follows the event that moved the ledger");
         assert!(receiver.try_recv().is_err());
 
-        // A streaming frame, or a durable event that cannot move the ledger,
-        // sends no hint.
         bus.publish(CoreEvent::Agent(agent_of_kind(0, "permission.requested")));
         bus.publish(CoreEvent::Agent(agent_of_kind(5, "tool.completed")));
         assert!(matches!(receiver.try_recv(), Ok(CoreEvent::Agent(_))));

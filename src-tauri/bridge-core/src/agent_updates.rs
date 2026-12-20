@@ -1,28 +1,3 @@
-//! Keeping the coding agents Bridge runs current, without anyone clicking
-//! Update.
-//!
-//! **Why.** A new provider model reaches a person only when the agent binary
-//! that talks to it updates. Bridge compiles a pinned version of each built-in
-//! agent into the app, so before this module a new model waited for a Bridge
-//! release, and then for a click in Settings.
-//!
-//! **What.** A maintenance loop looks at each built-in agent the person uses,
-//! asks npm for the vendor's `latest` release, and when that release is newer
-//! than the copy that runs and inside the agent's version window, installs it
-//! beside the current copy, checks that it runs, and only then promotes it. The
-//! compiled pin stays the floor: a first install is never older than it, and an
-//! unreachable registry leaves everything as it is. Agents added from the ACP
-//! Registry are kept at their listed version the same way.
-//!
-//! **Never.** It never touches a copy the person chose (an explicitly
-//! configured executable), never replaces an agent under a live session, never
-//! promotes a release whose binary does not run, and never widens what an
-//! install may contain: every package still arrives with npm's integrity hash
-//! from `registry.npmjs.org`, and the Codex and OpenCode closures may hold only
-//! the vendor's own packages. The Claude closure is generated from the
-//! committed lockfile, so its third-party dependencies keep their reviewed
-//! versions unless the new SDK requires different ones.
-
 use crate::managed_runtime::{self, RuntimeSource};
 use crate::BridgeError;
 use semver::Version;
@@ -36,35 +11,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// How far an upstream release may move from the compiled pin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VersionWindow {
-    /// Same major and minor. The Claude Agent SDK is `0.x`, and its minor is
-    /// where the API the sidecar calls may change.
     SameMinor,
-    /// Same major. A new major of Codex or OpenCode is a different program as
-    /// far as Bridge's adapter is concerned.
     SameMajor,
 }
 
-/// One built-in agent Bridge can keep current from npm.
 #[derive(Clone, Copy, Debug)]
 pub struct UpstreamAgent {
     pub agent_id: &'static str,
-    /// The npm package whose `latest` release is followed.
     pub package: &'static str,
     pub window: VersionWindow,
-    /// Package names a closure may contain, each matched exactly or as a
-    /// `name-` prefix. `None` admits any name, for a closure seeded from a
-    /// reviewed lockfile.
     vendor_names: Option<&'static [&'static str]>,
-    /// Whether the entrypoint's `--version` prints the npm version. Claude
-    /// Code reports its own version, not the SDK's.
     binary_reports_package_version: bool,
 }
 
-/// The agents kept current from npm. Cursor ships a release artifact with no
-/// `latest` channel Bridge can verify, so it stays on its pin.
 pub const UPSTREAM_AGENTS: [UpstreamAgent; 3] = [
     UpstreamAgent {
         agent_id: "claude",
@@ -93,22 +54,16 @@ pub fn upstream_for(agent_id: &str) -> Option<&'static UpstreamAgent> {
     UPSTREAM_AGENTS.iter().find(|agent| agent.agent_id == agent_id)
 }
 
-/// An exact release version: `major.minor.patch`, with no prerelease or build
-/// tag. A prerelease is never followed automatically.
 pub fn parse_release(version: &str) -> Option<Version> {
     let parsed = Version::parse(version.trim()).ok()?;
     (parsed.pre.is_empty() && parsed.build.is_empty()).then_some(parsed)
 }
 
-/// Is `candidate` a release this agent's window lets it move to from `pin`?
 pub fn accepts(window: VersionWindow, pin: &Version, candidate: &Version) -> bool {
     candidate.major == pin.major
         && (window == VersionWindow::SameMajor || candidate.minor == pin.minor)
 }
 
-/// The version to keep an agent at: the newest of the pin and an accepted
-/// upstream release. An upstream release outside the window, older than the
-/// pin, or unreadable yields the pin.
 pub fn target_version(window: VersionWindow, pin: &str, upstream: Option<&str>) -> String {
     let Some(pinned) = parse_release(pin) else {
         return pin.to_owned();
@@ -119,8 +74,6 @@ pub fn target_version(window: VersionWindow, pin: &str, upstream: Option<&str>) 
         .map_or_else(|| pin.to_owned(), |candidate| candidate.to_string())
 }
 
-/// Is `current` behind `target`? An unreadable current version is behind;
-/// an unreadable target never is, so a garbled answer never installs anything.
 pub fn is_behind(current: Option<&str>, target: &str) -> bool {
     let Some(target) = parse_release(target) else { return false };
     match current.and_then(first_version) {
@@ -129,11 +82,7 @@ pub fn is_behind(current: Option<&str>, target: &str) -> bool {
     }
 }
 
-/// The first `x.y.z` in a `--version` line such as `codex-cli 0.172.0`.
 pub fn first_version(text: &str) -> Option<Version> {
-    // A word is read up to its first character that is not a digit or a dot,
-    // so `0.1.2)` and `0.1.2,` read as `0.1.2`; only what may come before a
-    // version has to split.
     text.split(|c: char| c.is_whitespace() || c == 'v' || c == '(')
         .filter(|word| !word.is_empty())
         .find_map(|word| {
@@ -141,17 +90,10 @@ pub fn first_version(text: &str) -> Option<Version> {
                 .chars()
                 .take_while(|c| c.is_ascii_digit() || *c == '.')
                 .collect();
-            // semver refuses anything but exactly `x.y.z` here: two or four
-            // parts, an empty part, a trailing dot.
             Version::parse(&core).ok()
         })
 }
 
-// ---------------------------------------------------------------------------
-// Upstream lookup
-// ---------------------------------------------------------------------------
-
-/// The registry document Bridge reads. Bounded: it is one small JSON object.
 const LATEST_MAX_BYTES: u64 = 1024 * 1024;
 
 /// `https://registry.npmjs.org/<package>/latest`, with a scope's slash escaped.
@@ -159,7 +101,6 @@ pub fn npm_latest_url(package: &str) -> String {
     format!("https://registry.npmjs.org/{}/latest", package.replacen('/', "%2F", 1))
 }
 
-/// The `version` of an npm `latest` document, and nothing else from it.
 pub fn parse_latest(body: &[u8]) -> Result<String, BridgeError> {
     if body.len() as u64 > LATEST_MAX_BYTES {
         return Err(BridgeError::Invalid("the npm release document is too large".into()));
@@ -175,7 +116,6 @@ pub fn parse_latest(body: &[u8]) -> Result<String, BridgeError> {
         .ok_or_else(|| BridgeError::Invalid(format!("npm's latest release {version:?} is not an exact version")))
 }
 
-/// Ask npm which release is `latest`. One small HTTPS request, bounded.
 pub fn fetch_latest(package: &str) -> Result<String, BridgeError> {
     let url = npm_latest_url(package);
     let response = reqwest::blocking::Client::builder()
@@ -197,10 +137,6 @@ pub fn fetch_latest(package: &str) -> Result<String, BridgeError> {
     parse_latest(&body)
 }
 
-// ---------------------------------------------------------------------------
-// Closures
-// ---------------------------------------------------------------------------
-
 const REGISTRY_TARBALLS: &str = "https://registry.npmjs.org/";
 
 fn package_name(path: &str) -> &str {
@@ -213,9 +149,7 @@ fn vendor_owns(names: &[&str], package: &str) -> bool {
     })
 }
 
-/// Extract the registry package name from a tarball URL under
 /// `https://registry.npmjs.org/<pkg>/-/<tarball>`, rejecting traversal,
-/// queries, fragments, or whitespace.
 fn registry_tarball_package(resolved: &str) -> Option<&str> {
     let rest = resolved.strip_prefix(REGISTRY_TARBALLS)?;
     if rest.chars().any(|c| c.is_whitespace() || c == '?' || c == '#') || rest.contains("..") {
@@ -228,9 +162,6 @@ fn registry_tarball_package(resolved: &str) -> Option<&str> {
     Some(package)
 }
 
-/// Check a lockfile before anything is installed from it: every package pins
-/// a SHA-512 from npm's own registry, the root dependency is exactly the
-/// release asked for, and a vendor-only agent holds only vendor packages.
 pub fn check_closure(agent: &UpstreamAgent, version: &str, lockfile: &str) -> Result<(), BridgeError> {
     let refuse = |why: String| BridgeError::Invalid(format!("{} {version} was not installed: {why}", agent.package));
     let value: serde_json::Value =
@@ -281,7 +212,6 @@ pub fn check_closure(agent: &UpstreamAgent, version: &str, lockfile: &str) -> Re
     Ok(())
 }
 
-/// The compiled recipe for an agent, when this platform has one.
 fn compiled_recipe(agent_id: &str) -> Option<RuntimeSource> {
     managed_runtime::builtin_recipes()
         .into_iter()
@@ -289,14 +219,12 @@ fn compiled_recipe(agent_id: &str) -> Option<RuntimeSource> {
         .map(|(_, source)| source)
 }
 
-/// The version an agent's compiled recipe pins.
 pub fn pinned_version(agent_id: &str) -> Option<String> {
     compiled_recipe(agent_id).map(|source| match source {
         RuntimeSource::NpmClosure { version, .. } | RuntimeSource::ReleaseArtifact { version, .. } => version,
     })
 }
 
-/// The manifest for a closure pinned to `version`.
 fn manifest_for(agent: &UpstreamAgent, compiled_manifest: &str, version: &str) -> Result<String, BridgeError> {
     let mut manifest: serde_json::Value = serde_json::from_str(compiled_manifest)
         .map_err(|error| BridgeError::Invalid(format!("the compiled manifest is not JSON: {error}")))?;
@@ -309,8 +237,6 @@ fn manifest_for(agent: &UpstreamAgent, compiled_manifest: &str, version: &str) -
     serde_json::to_string_pretty(&manifest).map_err(|error| BridgeError::Invalid(error.to_string()))
 }
 
-/// Resolve a lockfile for `version` with npm, seeded with the committed one so
-/// every dependency the new release still accepts keeps its reviewed version.
 fn generate_lockfile(manifest: &str, seed_lockfile: &str) -> Result<String, BridgeError> {
     let directory = tempfile::tempdir()?;
     std::fs::write(directory.path().join("package.json"), manifest)?;
@@ -327,8 +253,6 @@ fn generate_lockfile(manifest: &str, seed_lockfile: &str) -> Result<String, Brid
     Ok(std::fs::read_to_string(directory.path().join("package-lock.json"))?)
 }
 
-/// The `npm install --package-lock-only` that resolves a lockfile in
-/// `directory`, with an npm cache inside it rather than `~/.npm`.
 fn lockfile_command(directory: &Path) -> Command {
     let mut command = Command::new("npm");
     crate::binary::hydrate_command_path(&mut command);
@@ -344,8 +268,6 @@ fn lockfile_command(directory: &Path) -> Command {
         ])
         .current_dir(directory);
     managed_runtime::use_private_npm_cache(&mut command, &directory.join("npm-cache"));
-    // Strip every case variant of env vars that could preload code, re-enable
-    // scripts, disable lockfiles, or redirect the registry.
     for (key, _) in std::env::vars_os() {
         let lower = key.to_string_lossy().to_ascii_lowercase();
         if matches!(
@@ -364,8 +286,6 @@ fn lockfile_command(directory: &Path) -> Command {
     command
 }
 
-/// The source to install `agent_id` at `version`: the compiled recipe at the
-/// pin, or a closure resolved and checked for a newer accepted release.
 pub fn closure_source(agent_id: &str, version: &str) -> Result<RuntimeSource, BridgeError> {
     let compiled = compiled_recipe(agent_id)
         .ok_or_else(|| BridgeError::Invalid(format!("Bridge has no {agent_id} build for this computer")))?;
@@ -404,15 +324,8 @@ pub fn closure_source(agent_id: &str, version: &str) -> Result<RuntimeSource, Br
     Ok(source)
 }
 
-// ---------------------------------------------------------------------------
-// The staging check
-// ---------------------------------------------------------------------------
-
 const STAGED_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Run a staged copy before it may replace the one that works: its
-/// entrypoint must answer `--version` (with the release just installed, where
-/// the binary reports it), and Claude's SDK module must load in Node.
 pub fn check_staged(agent_id: &str, root: &Path, entrypoint: &Path, version: &str) -> Result<(), BridgeError> {
     let Some(agent) = upstream_for(agent_id) else { return Ok(()) };
     let refuse = |why: String| BridgeError::Invalid(format!("{agent_id} {version} did not pass its check: {why}"));
@@ -422,8 +335,6 @@ pub fn check_staged(agent_id: &str, root: &Path, entrypoint: &Path, version: &st
     if agent.binary_reports_package_version && first_version(&reported).map(|found| found.to_string()).as_deref() != Some(version) {
         return Err(refuse(format!("it reports {reported:?}")));
     }
-    // Codex changes its app-server protocol between 0.x releases, so a staged
-    // Codex has to answer the handshake Bridge's adapter opens every chat with.
     if agent_id == "codex" {
         crate::codex_adapter::probe_app_server(&binary, STAGED_PROBE_TIMEOUT)
             .map_err(|error| refuse(format!("Bridge could not talk to it ({error})")))?;
@@ -454,21 +365,12 @@ pub fn check_staged(agent_id: &str, root: &Path, entrypoint: &Path, version: &st
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Keeper state shared with the agents API
-// ---------------------------------------------------------------------------
-
-/// How long a release that failed to install or failed its check is left
-/// alone. A newer release is tried at once.
 pub const REFUSED_BACKOFF: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Default)]
 struct KeeperState {
-    /// The version each agent is kept at, once the keeper has looked.
     targets: HashMap<String, String>,
-    /// Agents being installed right now.
     updating: std::collections::HashSet<String>,
-    /// Releases that failed, by agent, and until when they are left alone.
     refused: HashMap<(String, String), Instant>,
 }
 
@@ -481,9 +383,6 @@ fn with_state<T>(work: impl FnOnce(&mut KeeperState) -> T) -> T {
     work(&mut state().lock().unwrap_or_else(std::sync::PoisonError::into_inner))
 }
 
-/// The version Bridge keeps `agent_id` at: the keeper's last accepted answer
-/// (falling back to the pin if that release is currently backed off after a
-/// failure), or the pin before it has looked.
 pub fn target_for(agent_id: &str) -> Option<String> {
     target_for_at(agent_id, Instant::now())
 }
@@ -528,8 +427,6 @@ pub(crate) fn refuse_release(agent_id: &str, version: &str) {
     refuse(agent_id, version, Instant::now());
 }
 
-/// Marks an agent as updating for as long as the guard lives, so a panic or an
-/// early return cannot leave it marked.
 pub struct UpdatingGuard(String);
 
 impl UpdatingGuard {
@@ -554,8 +451,6 @@ pub(crate) fn reset_for_tests() {
     with_state(|state| *state = KeeperState::default());
 }
 
-/// Holds every test that reads or writes the keeper's shared state, and
-/// starts it empty. Tests in two modules use it, and they run in parallel.
 #[cfg(test)]
 pub(crate) fn isolated_state() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
@@ -564,31 +459,19 @@ pub(crate) fn isolated_state() -> std::sync::MutexGuard<'static, ()> {
     guard
 }
 
-// ---------------------------------------------------------------------------
-// Decisions
-// ---------------------------------------------------------------------------
-
-/// What the keeper knows about one agent on one tick.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Observation {
-    /// The person has a chat on this agent, or Bridge already keeps a copy.
     pub in_use: bool,
-    /// The person configured which executable runs.
     pub explicit: bool,
-    /// The version of the copy that would run now, as it reports itself.
     pub current: Option<String>,
-    /// The version to keep it at.
     pub target: Option<String>,
-    /// A session on this agent is alive.
     pub busy: bool,
-    /// The target failed recently and is backing off.
     pub refused: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decision {
     Skip(SkipReason),
-    /// Behind, but a session is running on it: try again soon.
     Defer,
     Install(String),
 }
@@ -602,7 +485,6 @@ pub enum SkipReason {
     BackingOff,
 }
 
-/// The keeper's whole policy for one agent, with no I/O.
 pub fn decide(observation: &Observation) -> Decision {
     if observation.explicit {
         return Decision::Skip(SkipReason::PersonChoseCopy);
@@ -625,30 +507,18 @@ pub fn decide(observation: &Observation) -> Decision {
     Decision::Install(target.to_owned())
 }
 
-// ---------------------------------------------------------------------------
-// The loop
-// ---------------------------------------------------------------------------
-
-/// The first look waits for startup to settle.
 const FIRST_TICK: Duration = Duration::from_secs(90);
-/// Then every six hours, which catches a vendor release the same day.
 const CADENCE: Duration = Duration::from_secs(6 * 60 * 60);
-/// A deferred agent is looked at again sooner.
 const DEFERRED_CADENCE: Duration = Duration::from_secs(10 * 60);
 
-/// How long the keeper waits after a pass: sooner when an agent was deferred
-/// behind a live session, otherwise until the next regular look.
 pub fn next_wait(deferred: bool) -> Duration {
     if deferred { DEFERRED_CADENCE } else { CADENCE }
 }
 
-/// Whether the keeper may run in this process. `BRIDGE_AGENT_UPDATES=off`
-/// (or `0`, `false`) turns it off, for development and for CI.
 pub fn enabled_by_environment(value: Option<&str>) -> bool {
     !matches!(value.map(str::trim).map(str::to_ascii_lowercase).as_deref(), Some("off" | "0" | "false" | "no"))
 }
 
-/// Start the keeper. Called by each host next to its other maintenance loops.
 pub fn start_agent_update_maintenance(core: Arc<crate::runtime::BridgeCore>) {
     if !enabled_by_environment(std::env::var("BRIDGE_AGENT_UPDATES").ok().as_deref()) {
         return;
@@ -665,7 +535,6 @@ pub fn start_agent_update_maintenance(core: Arc<crate::runtime::BridgeCore>) {
     }
 }
 
-/// One pass over every agent. Returns whether any agent was deferred.
 pub fn tick(core: &Arc<crate::runtime::BridgeCore>) -> bool {
     let mut deferred = false;
     for agent in UPSTREAM_AGENTS {
@@ -706,8 +575,6 @@ pub fn tick(core: &Arc<crate::runtime::BridgeCore>) -> bool {
                         refuse(agent.agent_id, &version, Instant::now());
                     }
                 }
-                // Always clear `updating` before notifying so clients never stay
-                // stuck on "Updating…" after a failure or deferral.
                 drop(guard);
                 core.events.publish(crate::events::CoreEvent::AdaptersChanged);
             }
@@ -719,8 +586,6 @@ pub fn tick(core: &Arc<crate::runtime::BridgeCore>) -> bool {
     deferred
 }
 
-/// Re-check right before promotion so a session started (or an explicit copy
-/// configured) during the slow npm fetch is never replaced out from under it.
 fn promotion_gate(core: &crate::runtime::BridgeCore, agent_id: &str) -> crate::managed_agents::PromotionGate {
     let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if crate::managed_agents::explicit_executable(&db, agent_id).is_some() {
@@ -732,7 +597,6 @@ fn promotion_gate(core: &crate::runtime::BridgeCore, agent_id: &str) -> crate::m
     crate::managed_agents::PromotionGate::Proceed
 }
 
-/// What the keeper sees of one built-in agent.
 fn observe(core: &crate::runtime::BridgeCore, agent_id: &str, target: &str) -> Observation {
     let (owns_managed, managed) = crate::managed_agents::managed_state(agent_id);
     let (in_use, busy, explicit) = {
@@ -754,8 +618,6 @@ fn observe(core: &crate::runtime::BridgeCore, agent_id: &str, target: &str) -> O
     }
 }
 
-/// The version of the copy an agent's adapter would launch when Bridge keeps
-/// none: the person's own install, or the SDK bundled with the app for Claude.
 fn launch_copy_version(agent_id: &str) -> Option<String> {
     match agent_id {
         "claude" => Some(managed_runtime::CLAUDE_SDK_VERSION.to_owned()),
@@ -767,8 +629,6 @@ fn launch_copy_version(agent_id: &str) -> Option<String> {
     }
 }
 
-/// Refresh the ACP Registry catalog and move every installed agent to the
-/// version it lists. The previous version stays for sessions still on it.
 fn update_catalog_agents(core: &Arc<crate::runtime::BridgeCore>) {
     let data_dir = crate::acp_agents::data_dir(core);
     if crate::acp_registry_install::read_receipts(&data_dir).is_empty() {
@@ -869,7 +729,6 @@ mod tests {
         assert!(!is_behind(Some("0.159.2"), "0.159.2"));
         assert!(is_behind(Some("codex-cli 0.150.0"), "0.159.2"));
         assert!(!is_behind(Some("1.19.6"), "1.19.6"));
-        // Nothing readable runs: behind. A garbled target: never behind.
         assert!(is_behind(None, "0.159.2"));
         assert!(is_behind(Some("unknown"), "0.159.2"));
         assert!(!is_behind(Some("0.1.0"), "not a version"));
@@ -903,11 +762,8 @@ mod tests {
         }
         let huge = format!(r#"{{"version":"1.0.0","pad":"{}"}}"#, "x".repeat(LATEST_MAX_BYTES as usize));
         assert!(parse_latest(huge.as_bytes()).is_err());
-        // Real documents are a few kilobytes (Codex's 3.5 KB, the Claude
-        // SDK's 4 KB); one many times that is still read.
         let large = format!(r#"{{"version":"1.0.0","readme":"{}"}}"#, "x".repeat(512 * 1024));
         assert_eq!(parse_latest(large.as_bytes()).unwrap(), "1.0.0");
-        // The cap is inclusive: a document of exactly the cap is read.
         let frame = r#"{"version":"1.0.0","readme":""}"#.len();
         let exact = format!(r#"{{"version":"1.0.0","readme":"{}"}}"#, "x".repeat(LATEST_MAX_BYTES as usize - frame));
         assert_eq!(exact.len() as u64, LATEST_MAX_BYTES);
@@ -960,7 +816,6 @@ mod tests {
         for (name, lock) in cases {
             assert!(check_closure(agent("codex"), "0.173.0", &lock).is_err(), "{name}");
         }
-        // An aliased vendor key whose `name` points outside the vendor is refused.
         let mut aliased: serde_json::Value =
             serde_json::from_str(&lockfile(&[("node_modules/@openai/codex", "0.173.0", "sha512-a", CODEX_TGZ)])).unwrap();
         aliased["packages"]["node_modules/@openai/codex-darwin-arm64"] = serde_json::json!({
@@ -1021,8 +876,6 @@ mod tests {
         }
     }
 
-    /// Cursor ships one pinned release artifact with no channel Bridge can
-    /// verify, so it installs at its pin and at nothing else.
     #[test]
     fn a_release_artifact_installs_only_at_its_pin() {
         let Some(pin) = pinned_version("cursor") else { return };
@@ -1038,7 +891,6 @@ mod tests {
         assert!(error.contains("outside"), "{error}");
         assert!(closure_source("codex", "1.0.0").is_err());
         assert!(closure_source("codex", "0.200.0-alpha.1").is_err());
-        // The compiled pin is the floor: downgrades inside the same window are refused too.
         assert!(closure_source("codex", "0.1.0").is_err());
         assert!(closure_source("claude", "0.3.1").is_err());
         assert!(closure_source("nobody", "1.0.0").is_err());
@@ -1097,7 +949,6 @@ mod tests {
         assert!(!refused_now("codex", "0.174.0", now));
         assert!(!refused_now("opencode", "0.173.0", now));
         assert!(!refused_now("codex", "0.173.0", now + REFUSED_BACKOFF + Duration::from_secs(1)));
-        // A day, ending exactly when it says.
         assert!(refused_now("codex", "0.173.0", now + Duration::from_secs(23 * 60 * 60)));
         assert!(!refused_now("codex", "0.173.0", now + Duration::from_secs(24 * 60 * 60)));
         reset_for_tests();
@@ -1123,12 +974,9 @@ mod tests {
         assert_eq!(target_for_at("codex", now), pinned_version("codex"));
         remember_target("codex", "0.200.0");
         assert_eq!(target_for_at("codex", now).as_deref(), Some("0.200.0"));
-        // A remembered release that failed and is backed off falls back to the
-        // pin so status and manual Install never chase a broken release.
         refuse("codex", "0.200.0", now);
         assert_eq!(target_for_at("codex", now), pinned_version("codex"));
         assert_eq!(target_for_at("codex", now + REFUSED_BACKOFF).as_deref(), Some("0.200.0"));
-        // A newer release replaces the backed-off target immediately.
         remember_target("codex", "0.201.0");
         assert_eq!(target_for_at("codex", now).as_deref(), Some("0.201.0"));
         reset_for_tests();
@@ -1158,8 +1006,6 @@ mod tests {
         path
     }
 
-    /// A fake Codex: `--version` prints `version`, and `app-server` answers
-    /// (or does not answer) `initialize` as `server` says.
     #[cfg(unix)]
     fn fake_codex(dir: &Path, name: &str, version: &str, server: &str) {
         script(
@@ -1184,12 +1030,9 @@ mod tests {
         for name in ["old", "silent", "broken", "missing"] {
             assert!(check_staged("codex", dir.path(), Path::new(name), "0.173.0").is_err(), "{name}");
         }
-        // An agent Bridge does not keep current has nothing to check.
         check_staged("cursor", dir.path(), Path::new("missing"), "1").unwrap();
     }
 
-    /// A newer Codex that changed its protocol passes `--version` and fails
-    /// every chat, so the handshake is part of the check.
     #[cfg(unix)]
     #[test]
     fn a_staged_codex_must_answer_the_app_server_handshake() {
@@ -1221,7 +1064,6 @@ mod tests {
         }
         std::fs::write(&module, "export const query = () => {};\n").unwrap();
         check_staged("claude", dir.path(), Path::new("claude"), "0.3.334").unwrap();
-        // Loads without throwing, but lacks the `query` export the sidecar requires.
         std::fs::write(&module, "export const ok = 1;\n").unwrap();
         let missing_query = check_staged("claude", dir.path(), Path::new("claude"), "0.3.334").unwrap_err().to_string();
         assert!(missing_query.contains("SDK"), "{missing_query}");

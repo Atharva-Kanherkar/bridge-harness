@@ -1,19 +1,8 @@
-//! The aggregate application snapshot: `state/get_state`'s result, and the
-//! result of every mutation that returns the refreshed state. Mirrors the
-//! `bridge_core::model` DTOs field for field; the drift gate in bridge-core's
-//! `protocol_mirror` keeps the two in wire-value lockstep.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::common::{JsSafeI64, StoredHarnessId};
 
-/// Session kinds Bridge runs for itself rather than for a person to open from
-/// the chat list.
-///
-/// Single source of truth: `bridge-core` filters app-state reads and chat
-/// search against this list, and `tsgen` exports `HIDDEN_SESSION_KINDS` and
-/// `HiddenSessionKind` so clients never mirror it by hand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum HiddenSessionKind {
@@ -29,7 +18,6 @@ pub enum HiddenSessionKind {
 }
 
 impl HiddenSessionKind {
-    /// Every hidden session kind, in canonical order.
     pub const ALL: &'static [Self] = &[
         Self::Briefing,
         Self::Suggestion,
@@ -57,7 +45,6 @@ impl HiddenSessionKind {
     }
 }
 
-/// Wire names of every session kind omitted from `state/get_app_state`.
 pub const HIDDEN_SESSION_KINDS: [&str; 9] = [
     HiddenSessionKind::Briefing.as_str(),
     HiddenSessionKind::Suggestion.as_str(),
@@ -70,12 +57,10 @@ pub const HIDDEN_SESSION_KINDS: [&str; 9] = [
     HiddenSessionKind::WorkflowDraft.as_str(),
 ];
 
-/// Whether `kind` belongs to Bridge's own background runs.
 pub fn is_hidden_session_kind(kind: Option<&str>) -> bool {
     kind.is_some_and(|kind| HIDDEN_SESSION_KINDS.contains(&kind))
 }
 
-/// Mirrors `bridge_core::model::SessionStatus`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SessionStatus {
@@ -94,7 +79,6 @@ pub enum SessionStatus {
     Cancelled,
 }
 
-/// Mirrors `bridge_core::model::CapabilityTier`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum CapabilityTier {
@@ -103,20 +87,16 @@ pub enum CapabilityTier {
     Strong,
 }
 
-/// Mirrors `bridge_core::model::RestorationMode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RestorationMode {
     Hot,
     Native,
-    /// The session forks a source provider thread on its first cold start
-    /// instead of resuming it (Codex-native side chat).
     NativeFork,
     CheckpointRestored,
     Fresh,
 }
 
-/// Mirrors `bridge_core::model::ContinuationFidelity`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ContinuationFidelity {
@@ -125,7 +105,6 @@ pub enum ContinuationFidelity {
     ProjectedMidTurn,
 }
 
-/// Mirrors `bridge_core::model::ResumeEligibility`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ResumeEligibility {
@@ -134,7 +113,6 @@ pub enum ResumeEligibility {
     Fresh,
 }
 
-/// Mirrors `bridge_core::model::Project`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {
@@ -144,7 +122,6 @@ pub struct Project {
     pub created_at: String,
 }
 
-/// Mirrors `bridge_core::model::Workspace`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Workspace {
@@ -161,14 +138,11 @@ pub struct Workspace {
     pub created_at: String,
 }
 
-/// Mirrors `bridge_core::model::Session`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
     pub id: String,
     pub workspace_id: Option<String>,
-    /// Tolerant on purpose: a session whose agent this build cannot interpret
-    /// still reports the id it was stored with. See [`StoredHarnessId`].
     pub harness: StoredHarnessId,
     pub label: String,
     pub status: SessionStatus,
@@ -189,55 +163,28 @@ pub struct Session {
     pub title: Option<String>,
     pub kind: String,
     pub cwd: Option<String>,
-    /// Conversation lineage, not agent lineage. A fork is a top-level chat:
-    /// `parent_session_id` stays null and `depth` stays the source's, so these
-    /// are what distinguishes a fork from a delegated worker.
     pub fork_parent_session_id: Option<String>,
     pub fork_parent_entry_id: Option<String>,
-    /// The extra Claude or Codex account this chat signs in with, by its id in
-    /// the harness's `advanced.accounts`. Null is the user's own login.
     #[serde(default)]
     pub account: Option<String>,
-    /// The chat's speed tier, by a `ModelOption::speed_tiers` id. Absent is the
-    /// provider's standard speed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<String>,
-    /// `title` at several lengths, shortest first, all naming the same task, so
-    /// a list can show the longest one that fits. Empty when the chat has none,
-    /// or its title changed since they were written.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub title_ladder: Vec<String>,
-    /// Why a `stopped` chat stopped when nobody stopped it. Present only while
-    /// `status` is `stopped`; absent for a chat a person stopped. The status
-    /// itself stays `stopped`, so a client that ignores this field still shows
-    /// a stopped chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<SessionStopReason>,
-    /// True when the chat runs in Auto mode (plan-approval gate followed by an
-    /// unattended run). Absent on normal chats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_mode: Option<bool>,
-    /// Current lifecycle phase of an Auto mode chat. Absent on normal chats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_run_state: Option<AutoRunState>,
-    /// True after the human approves the Auto plan so downstream execution
-    /// runs without further confirmation prompts. Absent before approval and
-    /// on normal chats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_non_interactive: Option<bool>,
-    /// How many background tasks the chat's agent left running: a shell it
-    /// backgrounded, a watcher it armed, a process it yielded. They outlive
-    /// the turn, so a chat can be busy while `status` is `ready`. Absent when
-    /// there are none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_tasks: Option<u32>,
-    /// True for an incognito chat: Bridge erases it when it ends. Absent on
-    /// ordinary chats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incognito: Option<bool>,
 }
 
-/// Lifecycle phase of an Auto mode chat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AutoRunState {
@@ -250,17 +197,12 @@ pub enum AutoRunState {
     Cancelled,
 }
 
-/// Why a chat stopped without anyone stopping it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionStopReason {
-    /// Bridge closed while the chat was working or waiting: the last turn did
-    /// not finish, and files it was changing may be half-written. Bridge
-    /// cannot tell a quit from a crash here.
     Interrupted,
 }
 
-/// Mirrors `bridge_core::model::BridgeEvent` — the audit/event feed rows.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BridgeEvent {
@@ -272,8 +214,6 @@ pub struct BridgeEvent {
     pub created_at: String,
 }
 
-/// Mirrors `bridge_core::model::BridgeState` — the aggregate snapshot most
-/// mutations return so clients render without a follow-up read.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BridgeState {
@@ -283,33 +223,17 @@ pub struct BridgeState {
     pub events: Vec<BridgeEvent>,
 }
 
-/// Read `state/get_app_state`'s document as a change since a revision this
-/// client already holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetAppStateDeltaParams {
-    /// The `revision` of the last answer this client applied. Absent, or a
-    /// revision the host no longer remembers (it keeps a few, and forgets them
-    /// all when it restarts), answers with the whole document in `full`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<String>,
 }
 
-/// `state/get_app_state`'s document, whole or as a change.
-///
-/// With `full`, that is the document and every other field is empty. Without
-/// it, the document is the one at `since` with these changes: each session in
-/// `sessions` replaces the one with its id, or, when new, is appended in the
-/// order given; every id in `removedSessionIds` is dropped; and `projects`,
-/// `workspaces` and `events`, when present, replace their list. Sessions keep
-/// their order; the host answers in full whenever applying a change would not
-/// reproduce its order exactly.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AppStateDelta {
-    /// Names this document. Send it back as `since` on the next read.
     pub revision: String,
-    /// The revision this change applies to; absent with `full`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -320,12 +244,10 @@ pub struct AppStateDelta {
     pub workspaces: Option<Vec<Workspace>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub events: Option<Vec<BridgeEvent>>,
-    /// New and changed sessions.
     pub sessions: Vec<Session>,
     pub removed_session_ids: Vec<String>,
 }
 
-/// Mirrors `bridge_core::model::ModelOption`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelOption {
@@ -342,14 +264,11 @@ pub struct ModelOption {
     pub source: ModelCatalogSource,
     #[serde(default)]
     pub supported_effort_levels: Vec<String>,
-    /// Faster service tiers beyond standard speed, as the provider listed them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub speed_tiers: Vec<SpeedTier>,
     pub default_for_tier: bool,
 }
 
-/// Mirrors `bridge_core::model::SpeedTier`: one faster service tier. `id` is
-/// what the provider takes back on launch (Claude `fast`, Codex `priority`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeedTier {
@@ -414,7 +333,6 @@ impl Default for ModelCatalogDiagnostics {
     }
 }
 
-/// Mirrors `bridge_core::model::SandboxMode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxMode {
@@ -423,7 +341,6 @@ pub enum SandboxMode {
     DangerFullAccess,
 }
 
-/// Mirrors `bridge_core::model::AuthState`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthState {
@@ -432,21 +349,13 @@ pub enum AuthState {
     Unknown,
 }
 
-/// Mirrors `bridge_core::model::UnavailableKind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UnavailableKind {
-    /// The agent cannot start whatever the person signs in to: no
-    /// executable, an unusable version or runtime, a failed probe, or
-    /// disabled in Settings.
     CannotStart,
-    /// The agent starts but is not ready to chat yet (signed out, no
-    /// connected or usable models, still starting); signing in may be the
-    /// repair.
     NotReady,
 }
 
-/// Mirrors `bridge_core::model::AdapterDescriptor`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AdapterDescriptor {
@@ -459,8 +368,6 @@ pub struct AdapterDescriptor {
     #[serde(default)]
     pub sandbox_modes: Vec<SandboxMode>,
     pub unavailable_reason: Option<String>,
-    /// Which kind of problem `unavailable_reason` names, set exactly when it
-    /// is. Absent only from daemons older than this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable_kind: Option<UnavailableKind>,
     pub models: Vec<ModelOption>,
@@ -469,53 +376,34 @@ pub struct AdapterDescriptor {
     pub model_catalog: ModelCatalogDiagnostics,
 }
 
-/// One actionable environment warning on the health response. Mirrors
-/// `bridge_core::health::HealthWarning`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HealthWarning {
-    /// Stable kebab-case id, e.g. `macos-tcc-protected-path`.
     pub id: String,
     pub title: String,
-    /// Actionable guidance: the symptom, the cause, and where the fix is.
     pub detail: String,
-    /// The offending registered paths; empty when the warning is not about paths.
     pub paths: Vec<String>,
 }
 
-/// Where the runtime that owns a data directory runs. Informational: it says
-/// nothing about billing, which is [`CredentialPolicy`]'s job — location must
-/// not decide who pays.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ExecutionTopology {
-    /// Inside the desktop app's own process.
     #[default]
     Embedded,
-    /// The `bridged` daemon on the user's machine.
     LocalDaemon,
-    /// A runner executing on someone else's machine or a sandbox.
     RemoteRunner,
 }
 
-/// Which credentials a deployment lets harnesses run on. Independent of
-/// [`ExecutionTopology`]: any topology can carry any policy.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum CredentialPolicy {
-    /// Whatever the user signed the harness in with, subscription included.
     #[default]
     UserManaged,
-    /// Metered credentials only: an API key or a cloud-provider account. A
-    /// consumer-subscription login is refused before the session starts.
     ApiKeyOnly,
-    /// Only credentials the deployment's operator provisions through a cloud
-    /// provider account. Gateway-issued credentials are not yet recognised.
     EnterpriseManaged,
 }
 
 impl CredentialPolicy {
-    /// The kebab-case wire name, also the flag and environment spelling.
     pub const fn name(self) -> &'static str {
         match self {
             CredentialPolicy::UserManaged => "user-managed",
@@ -534,7 +422,6 @@ impl CredentialPolicy {
         .find(|policy| policy.name() == value.trim().to_ascii_lowercase())
     }
 
-    /// Whether the policy refuses any credential at all.
     pub const fn restricts(self) -> bool {
         !matches!(self, CredentialPolicy::UserManaged)
     }
@@ -560,7 +447,6 @@ impl ExecutionTopology {
     }
 }
 
-/// The deployment a daemon is running as, reported on `health/health`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeploymentInfo {
@@ -568,13 +454,11 @@ pub struct DeploymentInfo {
     pub credential_policy: CredentialPolicy,
 }
 
-/// `health/health`'s result. Mirrors `bridge_core::api::Health`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HealthResult {
     pub ok: bool,
     pub version: String,
-    /// Harness id → binary availability.
     pub harnesses: std::collections::BTreeMap<String, bool>,
     pub database: String,
     #[serde(rename = "telemetry_database")]
@@ -586,13 +470,8 @@ pub struct HealthResult {
     #[serde(rename = "snapshot_total_bytes")]
     pub snapshot_total_bytes: u64,
     pub adapters: Vec<AdapterDescriptor>,
-    /// Actionable environment warnings (today: macOS TCC-protected project
-    /// paths and ad-hoc code signing). Defaulted so a document from an older
-    /// daemon still parses.
     #[serde(default)]
     pub warnings: Vec<HealthWarning>,
-    /// The active execution topology and credential policy. Defaulted so a
-    /// document from an older daemon still parses.
     #[serde(default)]
     pub deployment: DeploymentInfo,
 }
@@ -795,7 +674,6 @@ mod tests {
         assert!(wire.get("snapshotDirectory").is_none());
         assert_eq!(wire["warnings"][0]["id"], json!("macos-tcc-protected-path"));
         assert_eq!(round_trip(&health), health);
-        // A ready agent sends no kind at all.
         assert!(wire["adapters"][0].get("unavailableKind").is_none());
     }
 
@@ -806,7 +684,6 @@ mod tests {
             "version": "1.20.0", "capabilities": [], "unavailableReason": "OpenCode has not finished starting",
             "models": [], "defaultModel": null,
         });
-        // A daemon from before the kind: the field is absent and decodes as none.
         let older: AdapterDescriptor = serde_json::from_value(descriptor.clone()).unwrap();
         assert_eq!(older.unavailable_kind, None);
         for (wire, kind) in [("cannot_start", UnavailableKind::CannotStart), ("not_ready", UnavailableKind::NotReady)] {

@@ -1,5 +1,3 @@
-// The palette for the system's light or dark mode.
-
 import { useColorScheme } from 'react-native'
 import { dark, light, type Palette } from './tokens'
 

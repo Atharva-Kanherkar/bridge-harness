@@ -1,5 +1,3 @@
-// Passages with comment threads, tinted in the page; a click opens the thread.
-
 import { Extension } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
@@ -18,11 +16,9 @@ export interface CommentHighlightState {
 export const commentHighlightsKey = new PluginKey<DecorationSet>("commentHighlights");
 
 export interface CommentHighlightsOptions {
-  /** A click on a tinted passage. */
   onOpen: (threadId: string) => void;
 }
 
-/** Set with `tr.setMeta(commentHighlightsKey, state)`; mapped through edits between. */
 export const CommentHighlights = Extension.create<CommentHighlightsOptions>({
   name: "commentHighlights",
   addOptions: () => ({ onOpen: () => {} }),

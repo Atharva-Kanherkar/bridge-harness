@@ -1,21 +1,3 @@
-//! Why a chat stopped when nobody stopped it.
-//!
-//! Two startup steps end chats that were busy when Bridge last closed: the
-//! store's open step (every chat found `working` or `waiting`) and the
-//! supervisor's orphan path (a tracked provider process that outlived Bridge).
-//! Both record a `session.status` entry in the chat's history; this module is
-//! the one place that names their reasons and says what each one warns about.
-//!
-//! The wire status of an interrupted chat stays `stopped`. What sets it apart
-//! from a chat a person stopped is [`StopReason::Interrupted`] in the history
-//! and [`ServedStopReason::Interrupted`] in `sessions.stop_reason`, served as
-//! `Session.stopReason`. The orphan path's reason is history only.
-//!
-//! A clean exit (the daemon told to stop) never leaves a chat `working` for
-//! the open step to find: it stops every live chat itself and records
-//! `app_shutdown` in the history. A chat it stops mid-turn gets the same row
-//! reason (see [`turn_was_open`]), so a quit reads the same as a crash.
-
 use crate::{
     session_forest::{self, EntryKind, ForestError},
     BridgeError,
@@ -23,18 +5,13 @@ use crate::{
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
-/// Whether a chat in `status` had a turn open: what both the open step and a
-/// clean exit mark as cut off when Bridge closes under it.
 pub(crate) fn turn_was_open(status: &str) -> bool {
     matches!(status, "working" | "waiting")
 }
 
-/// The reason a chat's row keeps while it stays stopped, served to clients.
-/// Set by the open step and by a clean exit that stops a chat mid-turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServedStopReason {
-    /// See [`StopReason::Interrupted`].
     Interrupted,
 }
 
@@ -53,15 +30,10 @@ impl ServedStopReason {
     }
 }
 
-/// The reasons a startup step records in a chat's history when it ends it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StopReason {
-    /// Bridge closed (quit or crash: it cannot tell which) while the chat was
-    /// `working` or `waiting`. Recorded by the store's open step.
     Interrupted,
-    /// A provider process Bridge was tracking was still claimed when Bridge
-    /// started again. Recorded by the supervisor's orphan path.
     SupervisorRestartOrphan,
 }
 
@@ -81,8 +53,6 @@ impl StopReason {
         }
     }
 
-    /// What the history entry warns about. Only what Bridge knows: the turn
-    /// did not finish and files may be half-written. Not what was lost.
     pub const fn warning(self, mid_turn: bool) -> &'static str {
         match (self, mid_turn) {
             (Self::Interrupted, _) => INTERRUPTED_WARNING,
@@ -96,33 +66,15 @@ impl StopReason {
     }
 }
 
-/// Said of a chat that was `working` or `waiting`: both mean a turn was open.
 pub const INTERRUPTED_WARNING: &str = "Bridge closed before this chat's last turn finished. Files it was changing may be half-written.";
 
-/// The `sessions.stop_reason` column. Added the version-less way, like the
-/// other nullable session columns `store::open` installs.
-///
-/// The reason goes when the chat moves on without the mark being true any
-/// more: the trigger clears it when a turn id is set or the chat goes `idle`
-/// or `ready` (a `/clear`, a turn that ends without one), every launch clears
-/// it, and so does every Stop a person presses. Restart recovery walks a cut-off
-/// worker through `checkpointing` back to `stopped`; that keeps the reason.
-///
-/// Every open runs this, and two connections can open one store at the same
-/// moment. A store that already has the column and the trigger is only read:
-/// rewriting the trigger on every open was a schema write that failed the other
-/// opener with "database is locked".
 pub(crate) fn install_store(connection: &mut Connection) -> Result<(), BridgeError> {
     if column_installed(connection)? && trigger_installed(connection)? {
         return Ok(());
     }
-    // Immediate takes the write lock first and waits for it. A deferred
-    // transaction that reads and then writes fails at once instead, when
-    // another connection wrote in between.
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     crate::store::add_column_if_missing(&transaction, "sessions", "stop_reason", "TEXT")?;
     if !trigger_installed(&transaction)? {
-        // Dropped first, so a later change to the body applies to an existing store.
         transaction.execute_batch(&format!("DROP TRIGGER IF EXISTS {CLEAR_TRIGGER}; {CLEAR_TRIGGER_SQL};"))?;
     }
     transaction.commit()?;
@@ -131,8 +83,6 @@ pub(crate) fn install_store(connection: &mut Connection) -> Result<(), BridgeErr
 
 const CLEAR_TRIGGER: &str = "sessions_stop_reason_clears_on_turn";
 
-/// Written as SQLite keeps it in `sqlite_master.sql`, so an installed trigger
-/// is recognised by a read. A body that differs is replaced on the next open.
 const CLEAR_TRIGGER_SQL: &str = "CREATE TRIGGER sessions_stop_reason_clears_on_turn
          AFTER UPDATE OF active_turn_id,status ON sessions
          WHEN NEW.stop_reason IS NOT NULL
@@ -158,11 +108,6 @@ fn trigger_installed(connection: &Connection) -> Result<bool, BridgeError> {
     Ok(sql.as_deref() == Some(CLEAR_TRIGGER_SQL))
 }
 
-/// End every chat found `working` or `waiting` when the store opens: one
-/// `session.status` history entry with the reason `interrupted` and the
-/// warning, then the status `stopped` with the reason kept on the row. Chats in
-/// any other state are untouched, so a chat a person stopped, or one already
-/// stopped by an earlier open, never gains the mark.
 pub(crate) fn mark_interrupted_at_open(connection: &Connection, now: &str) -> Result<(), BridgeError> {
     let chats = {
         let mut statement = connection.prepare(
@@ -173,14 +118,8 @@ pub(crate) fn mark_interrupted_at_open(connection: &Connection, now: &str) -> Re
             .collect::<Result<Vec<_>, _>>()?;
         rows
     };
-    // One transaction per chat, like the supervisor's orphan path: the entry
-    // and the status change commit together or not at all. Immediate, so a
-    // second connection opening the store at the same moment makes this open
-    // wait instead of fail, as the single UPDATE this replaced did.
     for session_id in &chats {
         let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
-        // Read again under the write lock: a connection that opened first may
-        // have marked the chat already, and a chat gets exactly one entry.
         let open_turn: Option<(String, Option<String>)> = transaction
             .query_row(
                 "SELECT status,active_turn_id FROM sessions WHERE id=?1 AND status IN ('working','waiting')",
@@ -196,10 +135,6 @@ pub(crate) fn mark_interrupted_at_open(connection: &Connection, now: &str) -> Re
     Ok(())
 }
 
-/// A history that cannot take the entry because of what is in it, rather than
-/// because the database failed: a head pointing at another chat's entry, a
-/// missing parent, a chat with no history row. These must not keep Bridge from
-/// opening. A database or storage failure is still an error.
 fn history_refused(error: &ForestError) -> bool {
     !matches!(error, ForestError::Database(_) | ForestError::Storage(_))
 }
@@ -222,9 +157,6 @@ fn mark_one(
     if let Some(turn_id) = turn_id {
         payload["turn_id"] = serde_json::Value::String(turn_id.to_owned());
     }
-    // A history that cannot take the entry must not keep Bridge from opening:
-    // the chat is still stopped and marked, and the failure is on the audit
-    // feed. A database failure stops the open, as any other would.
     match session_forest::append_in_transaction(transaction, session_id, EntryKind::SessionStatus, payload) {
         Ok(_) => {}
         Err(error) if history_refused(&error) => {
@@ -270,7 +202,6 @@ mod tests {
             )
             .unwrap();
         }
-        // The person-stopped chat already has a stop entry of its own.
         session_forest::SessionForest::new(&db)
             .append("person-stopped", EntryKind::SessionStatus, serde_json::json!({"status":"stopped","reason":"user_stopped"}))
             .unwrap();
@@ -345,7 +276,6 @@ mod tests {
             assert_eq!(entries[0]["from"], from, "{id}");
             assert_eq!(row(&db, id).1.as_deref(), Some("interrupted"), "{id}");
         }
-        // Nothing is restarted or re-delegated: every one of them stays stopped.
         for id in ["orchestrator", "worker-a", "worker-b"] {
             assert_eq!(row(&db, id).0, "stopped", "{id}");
         }
@@ -371,7 +301,6 @@ mod tests {
         seed(&path);
         {
             let db = Connection::open(&path).unwrap();
-            // A tracked provider process that is gone by the next start.
             db.execute("UPDATE sessions SET adapter_pid=999999,adapter_process_identity='gone' WHERE id='mid-turn'", []).unwrap();
         }
         let db = store::open(&path).unwrap();
@@ -416,7 +345,6 @@ mod tests {
             .unwrap();
         }
         let db = store::open(&path).unwrap();
-        // Recovery walks the worker through `checkpointing` back to `stopped`.
         assert_eq!(crate::session_supervisor::SessionSupervisor::recover_orphaned_workers(&db).unwrap(), 1);
         assert_eq!(row(&db, "worker-a").0, "stopped");
         assert_eq!(served(&db, "worker-a"), Some(ServedStopReason::Interrupted));
@@ -477,7 +405,6 @@ mod tests {
         seed(&path);
         {
             let db = Connection::open(&path).unwrap();
-            // The head of `mid-turn` points at an entry in another chat.
             let foreign: String = db
                 .query_row("SELECT id FROM session_entries WHERE session_id='person-stopped' LIMIT 1", [], |row| row.get(0))
                 .unwrap();
@@ -502,7 +429,6 @@ mod tests {
         };
         assert_eq!(failures.len(), 1, "{failures:?}");
         assert!(failures[0].contains("invalid active head"), "{failures:?}");
-        // The other chats are marked as usual.
         assert_eq!(interrupted_entries(&db, "orchestrator").len(), 1);
     }
 
@@ -590,7 +516,6 @@ mod tests {
         let served = ServedStopReason::Interrupted;
         assert_eq!(ServedStopReason::from_storage(served.as_str()), Some(served));
         assert_eq!(serde_json::to_value(served).unwrap(), StopReason::Interrupted.as_str());
-        // The orphan path's reason is history only; a row never serves it.
         assert_eq!(ServedStopReason::from_storage(StopReason::SupervisorRestartOrphan.as_str()), None);
     }
 }

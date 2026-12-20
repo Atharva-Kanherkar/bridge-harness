@@ -1,8 +1,5 @@
 import type { CreateTerminalParams, TerminalRecord, TerminalSearchHit, TerminalSnapshot, TerminalWorkspace } from "./types";
 
-// Browser preview data is kept separate from the native process implementation.
-// Closed terminals stay in the store, as they do in the runtime; the
-// workspace view leaves them out.
 const stores = new Map<string, TerminalWorkspace>();
 function storeOf(workspaceId: string): TerminalWorkspace {
   let store = stores.get(workspaceId);
@@ -58,7 +55,6 @@ export function mockDeleteTerminalHistory(workspaceId: string, terminalId: strin
   const store = storeOf(workspaceId);
   store.terminals = store.terminals.filter(t => t.terminalId !== terminalId);
 }
-/** The preview has no saved output, so it matches titles and commands. */
 export function mockSearchTerminalHistory(query: string, workspaceIds?: string[]): TerminalSearchHit[] {
   const needle = query.trim().toLowerCase();
   if (needle.length < 2) return [];
@@ -66,7 +62,6 @@ export function mockSearchTerminalHistory(query: string, workspaceIds?: string[]
     .filter(record => [record.title, record.agentTitle, record.command].some(text => text?.toLowerCase().includes(needle)))
     .map(record => ({ record, snippet: "" }));
 }
-/** Test and preview seeding: a record as the runtime would hold it. */
 export function mockSeedTerminal(record: TerminalRecord) {
   const store = storeOf(record.workspaceId);
   store.terminals = [...store.terminals.filter(t => t.terminalId !== record.terminalId), structuredClone(record)];

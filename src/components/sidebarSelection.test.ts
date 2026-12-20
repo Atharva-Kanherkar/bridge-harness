@@ -165,18 +165,15 @@ describe("resolveTreeActiveTarget and resolveTreeRowHighlight", () => {
 
   it("highlights the targeted workspace itself as selected for a workspace draft, regardless of foldability", () => {
     const target = resolveTreeActiveTarget({ kind: "workspace-draft", workspaceId: "w-spike" }, tree, chatsByWorkspace);
-    // Empty worktree (folded === null), unfolded (false), and folded (true) all select the row itself.
     expect(resolveTreeRowHighlight(target, "workspace:w-spike", null)).toBe("selected");
     expect(resolveTreeRowHighlight(target, "workspace:w-spike", false)).toBe("selected");
     expect(resolveTreeRowHighlight(target, "workspace:w-spike", true)).toBe("selected");
 
-    // Unfolded ancestors stay unhighlighted; folded ancestors show ancestor containment.
     expect(resolveTreeRowHighlight(target, "project:p-web", false)).toBe("none");
     expect(resolveTreeRowHighlight(target, "group:work", false)).toBe("none");
     expect(resolveTreeRowHighlight(target, "project:p-web", true)).toBe("ancestor");
     expect(resolveTreeRowHighlight(target, "group:work", true)).toBe("ancestor");
 
-    // Sibling checkout stays unhighlighted.
     expect(resolveTreeRowHighlight(target, "workspace:w-main", false)).toBe("none");
     expect(resolveTreeRowHighlight(target, "workspace:w-main", true)).toBe("none");
   });

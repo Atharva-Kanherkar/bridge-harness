@@ -1,23 +1,10 @@
-//! The Storage page's standing chat.
-//!
-//! An ordinary direct chat, except that it was created for one job: helping a
-//! person free disk space. Its brief lives here as a stable system-prompt
-//! section rather than in the first user message, so the person's bubble shows
-//! only what they typed and the brief survives compaction and restarts.
-//!
-//! The section is stable bytes on purpose (provider prefix caching). What the
-//! page measured is volatile, so it rides in each user message as a
-//! ```storage-snapshot fence that the UI folds into a chip.
-
 pub const PURPOSE: &str = "storage";
 pub const SECTION_ID: &str = "storage_agent";
 
-/// Purposes a chat may be created with. Anything else is refused at creation.
 pub fn is_known_purpose(purpose: &str) -> bool {
     purpose == PURPOSE
 }
 
-/// The stable section a chat of this purpose compiles with, if any.
 pub fn section(purpose: Option<&str>) -> Option<&'static str> {
     (purpose == Some(PURPOSE)).then_some(PROMPT)
 }

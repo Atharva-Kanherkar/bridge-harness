@@ -123,9 +123,7 @@ fn metadata_loopback_link_local_and_reserved_space_are_always_refused() {
 
 #[test]
 fn an_org_cidr_never_opens_metadata() {
-    // The parse refuses link-local outright...
     assert_eq!(parse_private_cidr("169.254.0.0/16").unwrap_err().code(), "invalid_cidr");
-    // ...and a CGNAT grant still leaves Alibaba's metadata address closed.
     let cgnat = policy(&[], &["100.64.0.0/10"]);
     assert_eq!(cgnat.check_address(ip("100.100.100.200")), Err(Denial::MetadataAddress));
     assert_eq!(cgnat.check_address(ip("100.100.100.201")), Ok(()));
@@ -137,7 +135,6 @@ fn private_networks_are_closed_until_an_org_cidr_opens_them() {
     for address in ["10.0.0.5", "172.16.0.1", "172.31.255.255", "192.168.1.1", "100.64.0.1", "fd12:3456::1", "::ffff:10.0.0.5", "64:ff9b::a00:5", "2002:a00:5::1"] {
         assert_eq!(closed.check_address(ip(address)), Err(Denial::PrivateAddress), "{address}");
     }
-    // Just outside the private ranges is public.
     for address in ["172.15.255.255", "172.32.0.0", "100.63.255.255", "100.128.0.0", "11.0.0.1", "1.1.1.1", "169.1.2.3", "168.254.0.1", "8.254.1.1", "2606:4700::1111"] {
         assert_eq!(closed.check_address(ip(address)), Ok(()), "{address}");
     }
@@ -218,7 +215,6 @@ fn embedded_ipv4_is_extracted_byte_for_byte() {
     for unchanged in ["::", "::1", "2001:db8::1", "2001:db8::ffff:102:304", "64:ff9b:1::102:304", "::fffe:102:304"] {
         assert_eq!(effective_address(ip(unchanged)), ip(unchanged), "{unchanged}");
     }
-    // Exact single-address metadata endpoints, reached through an embedding.
     let open = policy(&[], &["100.64.0.0/10"]);
     assert_eq!(open.check_address(ip("::ffff:100.100.100.200")), Err(Denial::MetadataAddress));
     assert_eq!(open.check_address(ip("::ffff:100.100.100.201")), Ok(()));
@@ -228,11 +224,9 @@ fn embedded_ipv4_is_extracted_byte_for_byte() {
 fn guardrail_mode_allows_public_internet_and_blocks_ssrf_targets() {
     let g = EgressPolicy::guardrail();
     assert_eq!(g.mode(), EgressMode::Guardrail);
-    // Web search, docs, package registries, and public IPs work by default.
     assert_eq!(g.check_destination("docs.rs", 443), Ok(Destination::Name("docs.rs".into())));
     assert_eq!(g.check_destination("registry.npmjs.org", 443), Ok(Destination::Name("registry.npmjs.org".into())));
     assert_eq!(g.check_destination("1.1.1.1", 443), Ok(Destination::Literal(ip("1.1.1.1"))));
-    // Loopback, metadata, and private networks stay blocked.
     assert_eq!(g.check_destination("localhost", 8080), Err(Denial::LocalAddress));
     assert_eq!(g.check_destination("foo.localhost", 80), Err(Denial::LocalAddress));
     assert_eq!(g.check_destination("metadata.google.internal", 80), Err(Denial::LocalAddress));

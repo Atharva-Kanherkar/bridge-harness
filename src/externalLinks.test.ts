@@ -5,7 +5,6 @@ import { ROUTER_GRACE_MS, installExternalLinkHandler, isExternalUrl, openExterna
 const open = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/plugin-shell", () => ({ open }));
 
-// These cases are the desktop webview, where the shell plugin owns opening.
 beforeEach(() => { (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}; });
 
 afterEach(() => {
@@ -16,9 +15,6 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-/** One anchor in the document, clicked the way a reader would. Returns whether
- * the click was prevented — i.e. whether the webview was stopped from
- * navigating itself. */
 function clickAnchor(href: string, attributes: Record<string, string> = {}): boolean {
   const anchor = document.createElement("a");
   anchor.href = href;
@@ -94,7 +90,6 @@ describe("the internal link router", () => {
     expect(clickAnchor(url)).toBe(true);
     expect(router).toHaveBeenCalledWith(url);
 
-    // With nothing to take it, the click still goes nowhere.
     setInternalLinkRouter(undefined);
     expect(clickAnchor(url)).toBe(true);
     await Promise.resolve();
@@ -197,8 +192,6 @@ describe("the internal link router", () => {
     const router = vi.fn().mockReturnValue(true);
     setInternalLinkRouter(router);
 
-    // A check's log URL is often shaped like a page the pane can render; the
-    // affordance says it means to leave, so it leaves.
     const prevented = clickAnchor("https://github.com/bridge/harness/pull/12/checks", { "data-system-browser": "" });
     await Promise.resolve();
 
@@ -215,16 +208,11 @@ describe("the internal link router", () => {
     const anchor = document.createElement("a");
     anchor.href = "https://github.com/bridge/harness/pull/12";
     document.body.appendChild(anchor);
-    // Registered after the interceptor, so it runs after it: the click still
-    // reaches the guard, jsdom just does not try to navigate afterwards.
     const swallow = (event: Event) => event.preventDefault();
     document.addEventListener("click", swallow);
-    // A middle click, which the reader means as "open somewhere else".
     anchor.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 1 }));
-    // A click something nearer the target already handled.
     anchor.addEventListener("click", event => event.preventDefault());
     anchor.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
-    // And an in-page anchor, which was never the browser's to open.
     clickAnchor("#section");
     await Promise.resolve();
     document.removeEventListener("click", swallow);

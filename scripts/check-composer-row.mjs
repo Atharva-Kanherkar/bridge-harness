@@ -1,17 +1,5 @@
 #!/usr/bin/env node
-// Fails when the composer's controls row paints one control over another
-// (issue #1565, testing/fix-composer-zoom-overlap-1565.md, E2E). jsdom does
-// no layout, so this measures the real row in a browser: it opens the
-// development-only `/?preview=composer-row` fixture, which draws the composer
-// as a chat with the model picker and as an imported chat without one, and
-// walks the composer's width from 720px down to 320px. At every width, in both
-// composers, no two controls may intersect, every control must sit inside the
-// composer, and no label's text may run past its own control.
-//
-//   BRIDGE_PLAYWRIGHT_MODULE=<path to playwright> node scripts/check-composer-row.mjs \
 //     [--url http://127.0.0.1:5173] [--browsers chromium,webkit] [--out <screenshot dir>]
-//
-// Without --url it starts its own Vite dev server on a free port.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -37,13 +25,12 @@ if (!url) {
   process.on("exit", () => vite.kill("SIGTERM"));
   const deadline = Date.now() + 60_000;
   for (;;) {
-    try { if ((await fetch(url)).ok) break; } catch { /* not up yet */ }
+    try { if ((await fetch(url)).ok) break; } catch { }
     if (Date.now() > deadline) throw new Error("Vite did not start");
     await new Promise(resolve => setTimeout(resolve, 200));
   }
 }
 
-// Runs in the page: the row's controls and the problems at the current width.
 function measure(TOLERANCE_PX) {
   const problems = [];
   const cases = [...document.querySelectorAll("[data-composer-case]")];
@@ -54,20 +41,15 @@ function measure(TOLERANCE_PX) {
   for (const section of cases) {
     const form = section.querySelector("form");
     const submit = form.querySelector('button[type="submit"]');
-    // The controls row is the Send button's cluster's parent.
     const row = submit.parentElement.parentElement;
-    // The model slot's plain label is a control too: it is what overflowed.
     const controls = [...row.querySelectorAll("button, summary, [data-composer-harness-label]")]
       .filter(element => visible(element) && !element.parentElement.closest("button, summary"))
-      // Popovers float above the row; only what sits in the row counts. A
-      // closed <details> still reports boxes for its panel in WebKit.
       .filter(element => !element.closest('.u-glass-popover, [role="dialog"], [role="menu"]'))
       .filter(element => element.tagName === "SUMMARY" || !element.closest("details:not([open])"));
     const formBox = rect(form);
     for (const control of controls) {
       const box = rect(control);
       if (box.left < formBox.left - TOLERANCE_PX || box.right > formBox.right + TOLERANCE_PX) problems.push(`${section.dataset.composerCase}: "${name(control)}" leaves the composer (${box.left.toFixed(1)}..${box.right.toFixed(1)} vs ${formBox.left.toFixed(1)}..${formBox.right.toFixed(1)})`);
-      // Text that runs past its own control paints over the next one.
       for (const text of control.querySelectorAll("span")) {
         if (!visible(text) || getComputedStyle(text).overflow === "hidden" || getComputedStyle(text).textOverflow === "ellipsis") continue;
         const inner = rect(text);
@@ -95,7 +77,6 @@ for (const browserType of browsers) {
   page.on("pageerror", error => console.error(`[${browserType.name()}] page error: ${error.message}`));
   await page.goto(`${url}/?preview=composer-row`);
   await page.waitForSelector('[data-composer-case="no-picker"] form button[type="submit"]');
-  // Let the tools control load its mock state and the fonts settle.
   await page.waitForLoadState("networkidle");
   await page.evaluate(() => document.fonts.ready);
   for (const width of WIDTHS) {

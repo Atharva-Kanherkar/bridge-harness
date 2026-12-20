@@ -1,8 +1,3 @@
-//! The taste layer's fields on the memory ledger (#1197): layers, project
-//! scopes, evidence links and outcome scores. Taste rules share the ledger
-//! with memories, so the property that matters most is that no memory surface
-//! sees one.
-
 use super::*;
 use crate::memory_packet::{self, Retrieval};
 use crate::store;
@@ -73,7 +68,6 @@ fn the_schema_refuses_an_unknown_layer_or_visibility() {
 
 #[test]
 fn the_migration_fills_existing_rows_and_can_run_twice() {
-    // A memory_records table as it stood at schema 104, with a row in it.
     let mut db = Connection::open_in_memory().unwrap();
     db.execute_batch(
         "CREATE TABLE memory_records(id TEXT PRIMARY KEY, scope_key TEXT NOT NULL, kind TEXT NOT NULL,
@@ -127,9 +121,6 @@ fn layers_parse_and_nothing_else_does() {
     assert!(parse_layer(Some("team")).is_err());
 }
 
-/// The same text as a taste rule beside a memory, in account and project
-/// scopes, active and waiting: every memory surface reads exactly what it did
-/// before the rules arrived.
 #[test]
 fn no_memory_surface_sees_a_taste_rule() {
     let (_dir, db) = ledger_db();
@@ -174,7 +165,6 @@ fn no_memory_surface_sees_a_taste_rule() {
     assert_eq!(crate::memory_retention::held_proposals(&db, ACCOUNT_MEMORY_SCOPE).unwrap(), before_waiting, "nor the proposal allowance");
     assert_eq!(crate::apps::badges::memory_proposals(&db).unwrap(), before_badge, "nor the Memory app's badge");
 
-    // Retiring unused memories leaves rules alone: they have their own decay.
     let ttl = crate::memory_retention::settings(&db).unwrap().proposal_ttl_days;
     crate::memory_retention::update_settings(&db, ttl, Some(30), None).unwrap();
     let retired = crate::memory_retention::sweep_unused(&db, Utc::now() + chrono::Duration::days(60)).unwrap();

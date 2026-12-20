@@ -1,4 +1,3 @@
-//! Personal defaults are preferences, never imported execution authority.
 use super::{ActiveTurnInput, BridgeState, ChatToolSelection};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -27,13 +26,10 @@ pub enum ChatAccess {
 pub struct ChatModelChoice {
     pub harness: String,
     pub model: Option<String>,
-    /// The extra Claude or Codex account the chat signs in with, by its id in
-    /// the harness's `advanced.accounts`. Absent is the user's own login.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
 }
 
-/// Absent inherits; an explicit object containing null uses provider defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatEffortChoice {
@@ -122,16 +118,10 @@ pub struct CreateConfiguredChatParams {
     pub overrides: ChatDefaults,
     pub expected_revision: ChatDefaultsRevision,
     pub title: Option<String>,
-    /// The first tool choice of the new chat. Absent keeps every tool.
     #[serde(default)]
     pub tool_selection: Option<ChatToolSelection>,
-    /// Start the chat in Auto mode (plan-approval gate before execution).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_mode: Option<bool>,
-    /// A temporary chat: Bridge erases everything it kept of it when it ends
-    /// (archived, Bridge quits, or the next start after a crash), and asks the
-    /// harness to keep nothing where the harness can. Direct chats outside a
-    /// project only. Absent is an ordinary chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incognito: Option<bool>,
 }
@@ -151,8 +141,6 @@ pub struct ConfiguredChatResult {
     pub configuration: ChatSessionSettings,
 }
 
-/// `sessions/create_configured_chat_session`: the same request as
-/// `sessions/create_configured_chat`, answered with the one chat it made.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateConfiguredChatSessionParams {
@@ -160,21 +148,12 @@ pub struct CreateConfiguredChatSessionParams {
     pub overrides: ChatDefaults,
     pub expected_revision: ChatDefaultsRevision,
     pub title: Option<String>,
-    /// The first tool choice of the new chat. Absent keeps every tool.
     #[serde(default)]
     pub tool_selection: Option<ChatToolSelection>,
-    /// Start the chat in Auto mode (plan-approval gate before execution).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_mode: Option<bool>,
-    /// The `reservedId` a `sessions/prewarm_chat` returned for this draft.
-    /// Used as the chat's id only when it is an outstanding reservation of
-    /// this daemon; anything else is ignored and a fresh id is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserved_id: Option<String>,
-    /// A temporary chat: Bridge erases everything it kept of it when it ends
-    /// (archived, Bridge quits, or the next start after a crash), and asks the
-    /// harness to keep nothing where the harness can. Direct chats outside a
-    /// project only. Absent is an ordinary chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incognito: Option<bool>,
 }
@@ -193,8 +172,6 @@ impl From<CreateConfiguredChatSessionParams> for CreateConfiguredChatParams {
     }
 }
 
-/// What the app reads after `sessions/create_configured_chat_session`: the new
-/// chat and its reviewed configuration, without the aggregate state.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfiguredChatSessionResult {
@@ -202,22 +179,16 @@ pub struct ConfiguredChatSessionResult {
     pub configuration: ChatSessionSettings,
 }
 
-/// `sessions/prewarm_chat`: start the Claude harness for a new chat draft
-/// while the person types. Answers at once; the spawn happens in the
-/// background. The draft passes its `reservedId` back on every later call.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PrewarmChatParams {
     pub workspace_id: Option<String>,
     pub overrides: ChatDefaults,
     pub expected_revision: ChatDefaultsRevision,
-    /// The draft's first tool choice, as the create will carry it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_selection: Option<ChatToolSelection>,
-    /// The draft's speed tier, as the app applies it right after the create.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<String>,
-    /// The id an earlier call returned for this draft.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserved_id: Option<String>,
 }
@@ -225,34 +196,23 @@ pub struct PrewarmChatParams {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PrewarmOutcome {
-    /// A warm process for these settings is being started.
     Warming,
-    /// A warm process (or its start) for these settings already exists; its
-    /// idle deadline moved.
     Kept,
-    /// Nothing was started; `reason` says why.
     Skipped,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PrewarmSkipReason {
-    /// `BRIDGE_PREWARM=off`.
     Disabled,
-    /// A harness Bridge cannot start ahead of the first message.
     NotClaude,
-    /// An agent Bridge starts ahead only when the person chose it
-    /// (`warmStart`), and they have not.
     NotOptedIn,
     Worktree,
     Agent,
     HarnessDisabled,
     Unavailable,
-    /// The chat defaults changed since the draft resolved them.
     StaleDefaults,
-    /// The `reservedId` already belongs to a created chat.
     Consumed,
-    /// A chat just sent is still waiting for its warm process.
     Pinned,
 }
 
@@ -266,8 +226,6 @@ pub struct PrewarmChatResult {
     pub reason: Option<PrewarmSkipReason>,
 }
 
-/// `sessions/cancel_chat_prewarm`: the draft closed. Naming another id, or
-/// one a chat already took, does nothing.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CancelChatPrewarmParams {
@@ -316,9 +274,6 @@ mod tests {
         assert!(serde_json::from_value::<CreateConfiguredChatParams>(with).is_err(), "an unknown key in the choice is refused");
     }
 
-    /// The bytes both create params serialize to today. A later optional
-    /// field that is absent must leave them unchanged, and an unknown field
-    /// must still be refused.
     #[test]
     fn create_configured_chat_params_serialize_as_today() {
         let direct = json!({
@@ -358,8 +313,6 @@ mod tests {
         }
     }
 
-    /// PR2: the create params round-trip with and without a `reservedId`;
-    /// without it the bytes are today's.
     #[test]
     fn create_params_round_trip_a_reserved_id() {
         let base = json!({
@@ -378,13 +331,9 @@ mod tests {
         assert_eq!(serde_json::to_value(&parsed).unwrap()["reservedId"], with["reservedId"]);
         let round: CreateConfiguredChatSessionParams = serde_json::from_str(&serde_json::to_string(&parsed).unwrap()).unwrap();
         assert_eq!(round.reserved_id, parsed.reserved_id);
-        // The legacy create, which answers the whole state, takes no
-        // reservation: the app's Send uses the session variant.
         assert!(serde_json::from_value::<CreateConfiguredChatParams>(with).is_err());
     }
 
-    /// The prewarm methods' params and results: optional fields stay off the
-    /// wire when absent, and unknown fields are refused.
     #[test]
     fn prewarm_params_and_results_round_trip() {
         let minimal = json!({"workspaceId": null, "overrides": {}, "expectedRevision": {"application": 1, "project": 0}});

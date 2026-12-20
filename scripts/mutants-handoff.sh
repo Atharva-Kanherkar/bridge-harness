@@ -1,25 +1,4 @@
 #!/usr/bin/env bash
-# Mutation testing for the model-switch handoff
-# (testing/fix-model-switch-handoff-followups.md).
-#
-# Mutates only the lines this branch changed in the handoff modules (tool
-# facts, the Bridge facts block, the tail, the returned-thread delta,
-# chats_history, the account carry and its switch path) and runs the tests that
-# own them. A surviving mutant is a line no test notices changing: kill it with
-# a test, or say in the PR why it is equivalent.
-#
-#   scripts/mutants-handoff.sh [base-ref]        # default origin/main
-#   MUTANTS_JOBS=4 scripts/mutants-handoff.sh    # parallel copies (default 4)
-#   MUTANTS_LIST=1 scripts/mutants-handoff.sh    # list the mutants, run nothing
-#   MUTANTS_OUT=<dir> scripts/mutants-handoff.sh # where mutants.out goes (default: outside the repo, in $TMPDIR)
-#
-# cargo-mutants copies src-tauri into $TMPDIR, but bridge-core include_str!s
-# files above src-tauri (testing/, runtimes/, src/, ...). The copies are made
-# inside a shim directory that links every other top-level entry of the repo,
-# so those paths resolve in each copy exactly as they do in the checkout.
-#
-# The eval and property modules are tests, not code under test, and are not
-# mutated.
 set -euo pipefail
 
 base="${1:-origin/main}"
@@ -44,9 +23,6 @@ for entry in "$root"/* "$root"/.[!.]*; do
 done
 
 cd "$root/src-tauri"
-# Each mutant rebuilds bridge-core's test binary; without debug info it links
-# in a fraction of the time. The tests named below are the ones that own the
-# changed lines, not every test in their modules.
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 list=()
 if [ -n "${MUTANTS_LIST:-}" ]; then list=(--list); fi

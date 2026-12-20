@@ -2,9 +2,6 @@ import { MAX_PENDING_AGENT_EVENTS, queueAgentEvent } from "./agentEvents";
 import { readWireKind } from "./transcript/wire";
 import type { AgentEvent } from "./types";
 
-/** 32 ms intentional buffering budget: native IPC gets 16 ms; the webview
- * gets at most the remaining 16 ms, or its next animation frame. Scheduler/OS
- * stalls can exceed this budget and are measured separately. */
 export const DISPLAY_BUDGET_MS = 32;
 export const NATIVE_BATCH_BUDGET_MS = 16;
 export interface DisplayClock {
@@ -39,10 +36,7 @@ export function createDisplayScheduler(deliver: (events: AgentEvent[]) => void, 
       const kind = readWireKind(event.kind);
       const newSession = !firstContentBySession.has(event.sessionId);
       if (newSession || kind === "turn.started") firstContentBySession.set(event.sessionId, true);
-      // Keep concurrent workers in the same frame batch after their first text.
-      // Session switches in the UI do not change event session ownership.
       while (firstContentBySession.size > 256) firstContentBySession.delete(firstContentBySession.keys().next().value!);
-      // Flush before the cap can evict an uncommitted lifecycle event.
       if (queue.length >= MAX_PENDING_AGENT_EVENTS - 1) flush();
       queue = queueAgentEvent(queue, event);
       const visible = !!event.text && (kind === "message.delta" || kind === "reasoning.delta");
@@ -51,7 +45,6 @@ export function createDisplayScheduler(deliver: (events: AgentEvent[]) => void, 
       if (immediate) { flush(); return; }
       if (frame !== undefined) return;
       frame = clock.frame(flush);
-      // rAF is suspended in background windows; a timer still drains the queue.
       timeout = clock.timeout(flush, DISPLAY_BUDGET_MS - NATIVE_BATCH_BUDGET_MS);
     },
     flush,

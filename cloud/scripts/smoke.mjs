@@ -1,19 +1,9 @@
 #!/usr/bin/env node
-// Checks a live Bridge Cloud deployment without credentials:
-//   GET /v1/me with no token        -> 401 {"error":"unauthorized"}, cache-control: no-store
-//   GET a telemetry export, DELETE a person's telemetry, POST an erase, each
-//     with no token -> 401 {"error":"unauthorized"}, cache-control: no-store
-//   GET /v1/smoke-unknown-path      -> 404 {"error":"not_found"}
-// It writes nothing: a call with no token is refused before any handler. It retries, because a new custom domain's certificate can
-// take a minute to come up after the first deploy.
-//
 //   node cloud/scripts/smoke.mjs https://bridge-cloud-staging.agentclash.dev
 import { pathToFileURL } from 'node:url';
 
 const DEVICE = 'dev_smoke_check_01';
-/** An organization id of the right shape that no one holds: each route is matched, then refused before any read. */
 const SMOKE_ORG = `org_${'0'.repeat(32)}`;
-/** The telemetry data routes (#1436), each with its method. */
 export const SMOKE_DATA_ROUTES = [
   ['GET', `/v1/organizations/${SMOKE_ORG}/telemetry/export?data=events`],
   ['DELETE', `/v1/organizations/${SMOKE_ORG}/telemetry/people/user_smoke`],
@@ -44,7 +34,6 @@ async function expectJson(fetchImpl, url, status, body, { noStore = false, metho
   return null;
 }
 
-/** One pass of both checks: null when the deployment looks right, else what failed. */
 export async function checkOnce(base, fetchImpl = globalThis.fetch) {
   try {
     const me = await expectJson(fetchImpl, `${base}/v1/me`, 401, { error: 'unauthorized' }, { noStore: true });

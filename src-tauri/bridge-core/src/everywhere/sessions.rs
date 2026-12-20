@@ -1,10 +1,3 @@
-//! Work sessions: what the person was doing, in their own words later.
-//!
-//! Activity (app switches, title changes, and text only where the capture
-//! level allows it) is split into sessions at a 15 minute idle gap. A session
-//! is named once it has been idle 15 minutes or has run for 30: by the
-//! background model when Everywhere is on, otherwise from its window titles.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -28,15 +21,12 @@ const MAX_TITLE_CHARS: usize = 300;
 const MAX_NAME_CHARS: usize = 60;
 const MAX_SUMMARY_CHARS: usize = 160;
 
-/// How many events were kept and how many were refused.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Recorded {
     pub recorded: u32,
     pub skipped: u32,
 }
 
-/// Record activity. Events from apps that are off or skipped, and malformed
-/// events, are dropped; text survives only where the capture level allows.
 pub fn record(
     db: &Connection,
     settings: &EverywhereSettings,
@@ -47,7 +37,6 @@ pub fn record(
     let mut ordered: Vec<(DateTime<Utc>, &EverywhereActivityEvent)> = Vec::new();
     for event in events.iter().take(MAX_EVENTS_PER_CALL) {
         match parse_time(&event.observed_at) {
-            // A clock that runs ahead is clamped rather than trusted.
             Some(at) if !event.bundle_id.trim().is_empty() => ordered.push((at.min(now), event)),
             _ => outcome.skipped += 1,
         }
@@ -94,7 +83,6 @@ pub fn record(
     Ok(outcome)
 }
 
-/// The open session `at` belongs to, or a new one after the idle gap.
 fn session_for(db: &Connection, at: DateTime<Utc>, app: &str) -> Result<String, BridgeError> {
     if let Some(latest) = store::latest_session(db)? {
         let ended = parse_time(&latest.ended_at).unwrap_or(at);
@@ -110,7 +98,6 @@ fn session_for(db: &Connection, at: DateTime<Utc>, app: &str) -> Result<String, 
     Ok(id)
 }
 
-/// A name from the session's own titles, for when no model is available.
 pub fn heuristic_name(titles: &[(String, String)], apps: &[String], minutes: u32) -> (String, String) {
     let title = titles
         .iter()
@@ -142,7 +129,6 @@ fn cap(text: &str, max: usize) -> String {
     context::cap_words(text.trim(), max)
 }
 
-/// The naming turn for one session.
 pub fn naming_prompt(activity: &[ActivityRow]) -> String {
     let mut lines = String::new();
     for row in activity.iter().take(60) {
@@ -163,7 +149,6 @@ pub fn naming_prompt(activity: &[ActivityRow]) -> String {
     )
 }
 
-/// `{name, summary}` from the namer, cleaned; `None` when unusable.
 pub fn parse_name(raw: &str) -> Option<(String, String)> {
     let body = raw.trim();
     let open = body.find('{')?;
@@ -187,8 +172,6 @@ pub fn minutes(row: &SessionRow) -> u32 {
     }
 }
 
-/// Name every session that is due. `model` answers the naming turn, or fails
-/// and the heuristic names it instead.
 pub fn name_due(
     core: &Arc<BridgeCore>,
     model: &dyn Fn(&str) -> Result<String, BridgeError>,
@@ -230,7 +213,6 @@ pub fn name_due(
     Ok(named)
 }
 
-/// Sessions as the Memory screen lists them.
 pub fn list(db: &Connection, query: Option<&str>, limit: usize, now: DateTime<Utc>) -> Result<Vec<EverywhereWorkSession>, BridgeError> {
     let rows = store::list_sessions(db, query, limit)?;
     let mut out = Vec::with_capacity(rows.len());
@@ -289,9 +271,7 @@ mod tests {
         let events = vec![
             event("2026-12-05T09:00:00Z", "com.apple.Numbers", "Numbers", "October revenue", None),
             event("2026-12-05T09:10:00Z", "com.apple.mail", "Mail", "Re: October invoice", None),
-            // Exactly 15 minutes later still belongs to the same session.
             event("2026-12-05T09:25:00Z", "com.apple.mail", "Mail", "Re: October invoice", None),
-            // Out of order, and well after the gap: a new session.
             event("2026-12-05T10:00:01Z", "notion.id", "Notion", "Q2 roadmap", None),
             event("2026-12-05T09:26:00Z", "com.apple.Numbers", "Numbers", "October revenue", None),
         ];
@@ -305,7 +285,6 @@ mod tests {
         assert_eq!(sessions[0].started_at, "2026-12-05T10:00:01.000Z");
         assert_eq!(sessions[0].name, "Working in Notion");
         assert_eq!(store::session_apps(&db, &sessions[1].id).unwrap(), vec!["Numbers", "Mail"]);
-        // The repeated Mail title in a row was folded into one row.
         let rows = store::session_activity(&db, &sessions[1].id, 50).unwrap();
         assert_eq!(rows.len(), 3);
     }
@@ -340,7 +319,6 @@ mod tests {
         record(&db, &settings, &[event("2026-12-05T09:07:00Z", "com.tinyspeck.slackmacgap", "Slack", "random", Some("lunch?"))], now()).unwrap();
         let kept: i64 = db.query_row("SELECT count(*) FROM everywhere_activity WHERE text='lunch?'", [], |row| row.get(0)).unwrap();
         assert_eq!(kept, 1, "everything keeps text from suggest apps");
-        // A clock running ahead is clamped to now.
         record(&db, &settings, &[event("2030-01-01T00:00:00Z", "com.apple.mail", "Mail", "future", None)], now()).unwrap();
         let latest = store::latest_session(&db).unwrap().unwrap();
         assert_eq!(latest.ended_at, stamp(now()));

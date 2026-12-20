@@ -23,7 +23,6 @@ import {
 import { ConfirmDialog, Heading, Notice } from "../ui";
 import { TelemetryData } from "./TelemetryData";
 
-/** The collections a policy can name, in the order they appear. */
 export const COLLECTIONS: { name: string; label: string }[] = [
   { name: "settings", label: "Settings" },
   { name: "taste_rule", label: "Taste rules" },
@@ -31,7 +30,6 @@ export const COLLECTIONS: { name: string; label: string }[] = [
   { name: "workflow", label: "Workflows" },
 ];
 
-/** Who an artifact may be shared with, in the order they appear. */
 export const AUDIENCES: { value: ArtifactAudience; label: string }[] = [
   { value: "people", label: "People" },
   { value: "team", label: "Teams" },
@@ -68,7 +66,6 @@ function listWords(names: string[]): string {
   return `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}`;
 }
 
-/** The keys that differ, as the PATCH sends them. */
 export function policyChanges(before: Policy, after: Policy): PolicyPatch {
   const patch: PolicyPatch = {};
   const sameList = JSON.stringify(before.collections_allowed) === JSON.stringify(after.collections_allowed);
@@ -106,7 +103,6 @@ export function policyChanges(before: Policy, after: Policy): PolicyPatch {
   return patch;
 }
 
-/** What a change to agent telemetry means, one sentence per key. */
 function telemetrySentences(patch: PolicyPatch): string[] {
   const out: string[] = [];
   if (patch.telemetry_level === 0) {
@@ -146,7 +142,6 @@ function telemetrySentences(patch: PolicyPatch): string[] {
   return out;
 }
 
-/** What a change means for members, one sentence per key. */
 export function changeSentences(patch: PolicyPatch): string[] {
   const out: string[] = [];
   if ("collections_allowed" in patch) {
@@ -174,7 +169,6 @@ export function changeSentences(patch: PolicyPatch): string[] {
   return [...out, ...artifactSentences(patch), ...telemetrySentences(patch)];
 }
 
-/** What a change to artifacts means, one sentence per key. */
 function artifactSentences(patch: PolicyPatch): string[] {
   const out: string[] = [];
   if (patch.artifacts === "off") {
@@ -226,7 +220,6 @@ export function PolicyScreen({ api, org }: ScreenProps) {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<unknown>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  // The scope as typed, one pattern per line; the draft holds its parsed list.
   const [scopeText, setScopeText] = useState("");
   const [typed, setTyped] = useState("");
 
@@ -254,7 +247,6 @@ export function PolicyScreen({ api, org }: ScreenProps) {
   const limited = draft?.collections_allowed ?? null;
   const scoped = draft?.telemetry_scope.repositories ?? null;
   const retentionOk = draft ? retentionValid(draft.telemetry_retention_days) : true;
-  // Shortening retention, and who may delete their own data, are the org owner's to change.
   const isOwner = org.role === "org_owner";
   const ownerNeeded = !isOwner && saved !== null && draft !== null && draft.telemetry_retention_days < saved.telemetry_retention_days;
   const mustType = saved && draft ? typedConfirmation(saved.telemetry_level, draft.telemetry_level) : null;
@@ -472,7 +464,6 @@ export function PolicyScreen({ api, org }: ScreenProps) {
               >
                 <div className="mt-3 flex flex-col gap-3">
                   {TELEMETRY_LEVELS.map((item) => {
-                    // One level is chosen; every level from Usage up to it is recorded too.
                     const included = item.level >= 1 && item.level < draft.telemetry_level;
                     const markId = `telemetry-included-${item.level}`;
                     return (
@@ -605,7 +596,6 @@ export function PolicyScreen({ api, org }: ScreenProps) {
             <Button variant="ghost" disabled={!changed} onClick={() => saved && showPolicy(saved)}>
               Discard
             </Button>
-            {/* It acts on the saved policy, so unsaved edits would make it misleading. */}
             <Button
               variant="destructive-ghost"
               className="ml-auto"

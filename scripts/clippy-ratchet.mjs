@@ -1,13 +1,4 @@
 #!/usr/bin/env node
-// Clippy ratchet: the warn-tier lints in src-tauri/Cargo.toml may never gain
-// a violation in any file. Counts are recorded per platform because cfg-gated
-// code differs between Linux and macOS. Only the lints named in the manifest
-// are counted, so a new toolchain's new default lints cannot fail the gate.
-//
-//   node scripts/clippy-ratchet.mjs              check against the baseline
-//   node scripts/clippy-ratchet.mjs --update     rewrite this platform's baseline
-//   node scripts/clippy-ratchet.mjs --input f    read clippy JSON from a file
-//   node scripts/clippy-ratchet.mjs --platform p record or check another platform's section
 
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
@@ -31,7 +22,6 @@ export function platformKey(platform = process.platform) {
   return platform === 'darwin' ? 'macos' : platform;
 }
 
-/** The lints set to "warn" under [workspace.lints.*], as diagnostic codes. */
 export function ratchetedLints(manifest) {
   const lints = [];
   let prefix = null;
@@ -50,10 +40,6 @@ export function ratchetedLints(manifest) {
   return lints.sort();
 }
 
-/**
- * Count warnings per lint and file. Clippy reports the same diagnostic once
- * per target that compiles a file, so each one is keyed by its primary span.
- */
 export function collectCounts(clippyJson, lints) {
   const tracked = new Set(lints);
   const seen = new Set();
@@ -88,7 +74,6 @@ export function collectCounts(clippyJson, lints) {
   return sortCounts(counts);
 }
 
-/** The human-readable text of each error, which JSON output hides. */
 export function renderedErrors(clippyJson) {
   const rendered = new Set();
   for (const line of clippyJson.split('\n')) {
@@ -116,7 +101,6 @@ function sortCounts(counts) {
   return sorted;
 }
 
-/** Every lint and file whose count differs from the baseline. */
 export function compareCounts(current, baseline) {
   const rises = [];
   const drops = [];

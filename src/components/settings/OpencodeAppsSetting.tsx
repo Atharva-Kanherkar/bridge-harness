@@ -6,10 +6,6 @@ import { PrimaryButton, SettingsGroup, SettingsRow, Switch, TextButton } from ".
 
 export const OPENCODE_APPS_WARNING = "OpenCode reaches MCP servers only through its code mode, which can also make network requests Bridge cannot see or approve. Bridge still lets OpenCode make only the exact MCP call you approved, but it cannot stop other network traffic from that hidden session. Turn this on only for servers you trust, at your own discretion.";
 
-/**
- * The person's own opt-in for personal apps through OpenCode. Off by default;
- * turning it on takes a second, explicit confirmation. A chat cannot change it.
- */
 export function OpencodeAppsSetting() {
   const [allowed, setAllowed] = useState<boolean>();
   const [confirming, setConfirming] = useState(false);

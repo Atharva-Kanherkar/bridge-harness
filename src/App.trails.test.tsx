@@ -7,9 +7,6 @@ import { bridgeApi } from "./api";
 import { resetMockNotes } from "./notesMock";
 import { mockRemoveTrailMember, resetMockTrails } from "./trailsMock";
 
-// Trails inside the real App: Continue this trail must never send the first
-// message without the brief the person chose.
-
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     options: Record<string, unknown> = {};
@@ -51,7 +48,6 @@ async function type(field: HTMLTextAreaElement | HTMLInputElement, value: string
 }
 
 async function openContinue() {
-  // Trails is an app: the Apps row opens the launcher, and its tile opens Trails.
   const nav = container.querySelector("nav[aria-label='Main navigation']")!;
   await click(buttons(nav).find(item => item.getAttribute("aria-label")?.startsWith("Apps")));
   await click(document.body.querySelector("[role='option'][aria-label^='Trails']") ?? undefined);

@@ -22,7 +22,6 @@ import { BlockAction } from "@/components/ui/block-action";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 
 type Block =
-  /** `closed` is false while a streaming fence still lacks its closing line. */
   | { kind: "code"; lang: string; body: string; closed: boolean }
   | { kind: "diagram"; spec: string }
   | { kind: "mermaid"; code: string }
@@ -36,10 +35,8 @@ type Block =
   | { kind: "table"; header: string[]; rows: string[][] }
   | { kind: "para"; text: string };
 
-/** One list item: its own line of text and any list nested under it. */
 type ListItem = { text: string; children: Block[] };
 
-/** GitHub's alert callouts: a quote whose first line is `[!NOTE]` and so on. */
 export type AlertKind = "note" | "tip" | "important" | "warning" | "caution";
 const ALERT_LINE = /^\[!(note|tip|important|warning|caution)\]\s*$/i;
 
@@ -47,13 +44,6 @@ const LIST_LINE = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
 const indentOf = (line: string) => (/^[ \t]*/.exec(line)?.[0] ?? "").replace(/\t/g, "    ").length;
 const opensBlock = (trimmed: string) => trimmed.startsWith("```") || trimmed.startsWith("$$");
 
-/**
- * A list starting at `start`, with deeper-indented markers nested under the
- * item above them. An ordered list keeps its first number: a list split by a
- * nested bullet or a blank line used to restart at 1, so "1. 2. 3." read
- * "1. 1. 1.". A blank line only ends the list when what follows is not more of
- * it.
- */
 function parseList(lines: string[], start: number): { block: Block; next: number } {
   const first = LIST_LINE.exec(lines[start])!;
   const base = indentOf(first[1]);
@@ -89,7 +79,6 @@ function parseList(lines: string[], start: number): { block: Block; next: number
       index = nested.next;
       continue;
     }
-    // A wrapped line of the item above.
     if (items.length && indent > base && !opensBlock(line.trim())) {
       const last = items[items.length - 1];
       if (last.children.length) break;
@@ -102,8 +91,6 @@ function parseList(lines: string[], start: number): { block: Block; next: number
   return { block: { kind: "list", ordered, start: ordered ? Number.parseInt(first[2], 10) : 1, items }, next: index };
 }
 
-/** Split a `| a | b |` row into trimmed cells, honoring escaped pipes (`\|`)
- *  and escaped backslashes (`\\`) outside code spans. */
 function splitTableRow(line: string): string[] {
   const trimmed = line.trim();
   const cells: string[] = [];
@@ -150,7 +137,6 @@ function splitTableRow(line: string): string[] {
   return cells;
 }
 
-// A GFM header-separator row: cells of only dashes, with optional `:` alignment markers.
 const TABLE_SEPARATOR = /^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$/;
 
 function isTableRow(line: string): boolean {
@@ -159,10 +145,6 @@ function isTableRow(line: string): boolean {
 
 export type RichFenceKind = "diagram" | "mermaid" | "math" | "html";
 
-/** The figure a fence's info string asks for, or null for plain code. Chat and
- *  the notes editor both read fences through this one table. The first word
- *  names it, as CommonMark reads an info string: ```` ```html id=calc ```` is
- *  an HTML block whose id is `calc`. */
 export function richFenceKind(lang: string): RichFenceKind | null {
   const key = (lang.trim().split(/\s/, 1)[0] ?? "").toLowerCase();
   if (key === "diagram" || key === "mermaid" || key === "html") return key;
@@ -170,9 +152,6 @@ export function richFenceKind(lang: string): RichFenceKind | null {
   return null;
 }
 
-/** Classify a fenced block by its info string into a rich-content block
- *  kind. Without rich fences every fence is code, as GitHub and Slack show
- *  it: a preview of text bound elsewhere must not run chat-only widgets. */
 function fencedBlock(lang: string, body: string, closed: boolean, richFences = true): Block {
   if (!richFences) return { kind: "code", lang, body, closed };
   if (lang.trim().toLowerCase() === "storage-plan") return { kind: "storage-plan", body };
@@ -224,8 +203,6 @@ export function splitBlocks(source: string, { richFences = true }: { richFences?
     if (/^>\s?/.test(trimmed)) {
       const quote: string[] = [];
       while (index < lines.length && /^>\s?/.test(lines[index].trim())) { quote.push(lines[index].trim().replace(/^>\s?/, "")); index += 1; }
-      // A quote holds blocks of its own: release notes quote whole headings
-      // and lists, and a GitHub alert is a quote that names its kind first.
       const alert = ALERT_LINE.exec(quote[0] ?? "")?.[1]?.toLowerCase() as AlertKind | undefined;
       blocks.push({ kind: "quote", blocks: splitBlocks((alert ? quote.slice(1) : quote).join("\n"), { richFences }), ...(alert ? { alert } : {}) });
       continue;
@@ -258,13 +235,6 @@ export function splitBlocks(source: string, { richFences = true }: { richFences?
   return blocks;
 }
 
-// ── File links out of prose ────────────────────────────────────────────────
-// A conversation names files constantly — in tool rows, in assistant prose,
-// in the user's own @mentions. When a host provides the workspace's file list
-// and an opener, those names become live links into the Code pane; when it
-// does not (previews, worker feeds), the same text renders inert. Resolution
-// is exact-match against real paths: a dead link is worse than none.
-
 export type FileLinks = {
   has: (path: string) => boolean;
   open: (path: string, line?: number) => void;
@@ -272,8 +242,6 @@ export type FileLinks = {
 
 export const FileLinkContext = createContext<FileLinks | null>(null);
 
-/** A workspace-relative path with at least one directory and an extension,
- *  optionally suffixed :line. */
 const FILE_REF = /^([\w~@.-]+(?:\/[\w~@.-]+)+)(?::(\d+))?$/;
 
 export function parseFileRef(text: string, links: FileLinks | null): { path: string; line?: number } | undefined {
@@ -298,15 +266,8 @@ function InlineCode({ text }: { text: string }) {
 
 const MENTION = /(@[\w~@./-]+)/g;
 
-/** Plain text with live @mentions — the user-bubble renderer, where full
- *  markdown would be wrong but a file name should still be a link. `clamp`
- *  folds the person's own words when they are long; a page folded onto the end
- *  is already one chip, so it stays outside. */
 export function MentionText({ text, clamp = false }: { text: string; clamp?: boolean }) {
   const words = (own: string) => clamp ? <ClampedText><TextRun text={own} /></ClampedText> : <TextRun text={own} />;
-  // A Storage chat folds what the page measured onto the end of a message.
-  // The person wrote the question, not the numbers, so the numbers fold away.
-  // The Notes chat does the same with the open page.
   const { text: prose, snapshot } = splitSnapshot(text);
   if (snapshot !== null) return <>{words(prose)}<FoldedContext label="Storage page snapshot" fence={SNAPSHOT_FENCE} series="bg-ctx-1" body={snapshot} /></>;
   const { text: asked, context } = splitNotesContext(text);
@@ -314,7 +275,6 @@ export function MentionText({ text, clamp = false }: { text: string; clamp?: boo
   return words(text);
 }
 
-/** What a page attached to a message, folded into a chip the person can open. */
 function FoldedContext({ label, fence, series, body }: { label: string; fence: string; series: string; body: string }) {
   return <details className="mt-1.5 text-caption text-muted-foreground">
     <summary className="cursor-pointer list-none select-none rounded-full border border-border px-2 py-0.5 text-caption marker:hidden hover:text-foreground">
@@ -332,9 +292,6 @@ function TextRun({ text }: { text: string }) {
   })}</>;
 }
 
-/** A key Bridge kept out of the chat. The agent holds this placeholder and
- *  can use the key only on the sites allowed for it; the value never left
- *  Bridge. A saved key shows its name, a pasted one just "API key". */
 function KeyChip({ reference }: { reference: string }) {
   const name = reference.startsWith("sec_") ? "API key" : reference;
   return <Tip label={`Bridge kept this key out of the chat. The agent sees only [secret:${reference}] and can use it on the sites allowed in Settings, Permissions, API keys.`}><span
@@ -362,32 +319,18 @@ function MentionRun({ text }: { text: string }) {
   })}</>;
 }
 
-// Inline tokens, in priority order: code span, \(math\), $math$, bold, italic,
-// link, bare URL.
-// The $…$ pattern requires non-space just inside both delimiters and forbids a
-// trailing digit, so ordinary prose ("costs $5 and $10") is not misread as math.
-// The bare URL is last and only wins where nothing else opens earlier: `split`
-// takes the leftmost match, and a code span or a `[text](url)` both begin
-// before the scheme does. Its tail excludes sentence punctuation, so
 // "see https://x.dev." links the address and leaves the full stop as prose.
 const INLINE = /(`[^`]+`|\\\([^\n]*?\\\)|\$(?![\s$])(?:[^\n$]*?[^\s$])?\$(?!\d)|~~[^~\n]+~~|\*\*[^*]+\*\*|\*[^*\n]+\*|\[[^\]]+\]\([^)\s]+\)|https?:\/\/[^\s<>"'`]*[^\s<>"'`.,;:!?)\]}])/g;
-/** One whole bare URL and nothing else — what a token has to be to become a link. */
 const BARE_URL_ONLY = /^https?:\/\/[^\s<>"'`]*[^\s<>"'`.,;:!?)\]}]$/;
 
-// KaTeX is fetched the first time a chat shows math, not at startup: it was
-// ~260 kB of the startup bundle, parsed and kept in memory by every window,
-// and most chats never render an equation.
 let katex: typeof Katex | null = null;
 let katexLoading: Promise<void> | null = null;
 
-/** Load the math renderer. Resolves at once when it is already loaded. */
 export function loadMath(): Promise<void> {
   katexLoading ??= import("katex").then(module => { katex = module.default; });
   return katexLoading;
 }
 
-/** Render a LaTeX string to KaTeX HTML, or null if it cannot be parsed or the
- *  renderer has not loaded yet (see `loadMath`). */
 export function renderMathToHtml(tex: string, displayMode: boolean): string | null {
   if (!katex) return null;
   try {
@@ -397,7 +340,6 @@ export function renderMathToHtml(tex: string, displayMode: boolean): string | nu
   }
 }
 
-/** Whether the math renderer is loaded, loading it on first use. */
 function useMathReady(): boolean {
   const [ready, setReady] = useState(() => katex !== null);
   useEffect(() => {
@@ -409,7 +351,6 @@ function useMathReady(): boolean {
   return ready;
 }
 
-/** Inline math's place while KaTeX loads: a bar about as wide as the formula, its source kept for screen readers. */
 function MathPending({ tex }: { tex: string }) {
   const width = tex.length <= 6 ? "w-8" : tex.length <= 16 ? "w-16" : tex.length <= 32 ? "w-28" : "w-40";
   return <span data-math-pending="">
@@ -426,11 +367,6 @@ function InlineMath({ tex }: { tex: string }) {
   return <span dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
-/**
- * The `dark` class on <html> is the single source of truth for the theme.
- * Mermaid bakes theme colors into its SVG, while the sandboxed iframe cannot
- * inherit our tokens. Both follow the document's active theme explicitly.
- */
 export function useDarkTheme(): boolean {
   const [dark, setDark] = useState(() => typeof document !== "undefined" && document.documentElement.classList.contains("dark"));
   useEffect(() => {
@@ -443,7 +379,6 @@ export function useDarkTheme(): boolean {
   return dark;
 }
 
-/** Shared copy-to-clipboard state for rich blocks. */
 export function useCopy(text: string, resetMs = 1400) {
   const [copied, setCopied] = useState(false);
   const copy = () => {
@@ -465,7 +400,6 @@ export function CopyButton({ text, floating = false, className }: { text: string
 function MathBlock({ tex }: { tex: string }) {
   const ready = useMathReady();
   const html = useMemo(() => ready ? renderMathToHtml(tex, true) : null, [ready, tex]);
-  // Not loaded yet is not a parse error: hold the formula's place until KaTeX arrives.
   // oxlint-disable-next-line shadcn/no-arbitrary-values -- prose spacing in em, like the rendered block it stands in for
   if (!ready) return <SkeletonRegion label="Rendering math" className="my-[0.9em] flex justify-center"><Skeleton className="h-10 w-2/3" /></SkeletonRegion>;
   if (html == null) {
@@ -488,50 +422,24 @@ function renderInline(text: string, allowLinks = true): React.ReactNode[] {
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) return <strong key={index}>{renderInline(part.slice(2, -2), allowLinks)}</strong>;
     if (part.startsWith("*") && part.endsWith("*") && part.length > 2) return <em key={index}>{renderInline(part.slice(1, -1), allowLinks)}</em>;
     const link = part.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/);
-    // A link only renders as an anchor when `externalLinks` would claim it
-    // (http(s), mailto, or a notes page link).
-    // Its click interceptor only hijacks `http(s)`/`mailto`; any other scheme
-    // keeps the webview's default action, and the Tauri webview sets no CSP,
-    // so a `javascript:` href in agent- or GitHub-authored markdown would run
-    // in-app. Anything else keeps its label as text.
     if (link && allowLinks) {
-      // Link labels may themselves be a URL (GitHub's normalizer emits this
-      // shape). Keep their inline formatting without creating a nested anchor.
       if (isExternalUrl(link[2])) return <a key={index} href={link[2]} target="_blank" rel="noreferrer">{renderInline(link[1], false)}</a>;
-      // A notes page or a shared page's app link: the interceptor opens it
-      // inside Bridge, never a browser.
       if (parseNoteLink(link[2]) || isAppArtifactLink(link[2])) return <a key={index} href={link[2].trim()} data-note-link="">{renderInline(link[1], false)}</a>;
       return <span key={index}>{renderInline(link[1], false)}</span>;
     }
-    // A URL an agent typed as prose is still a link the reader means to follow.
-    // It goes through the same click interceptor as a written-out one, so a
-    // GitHub address gets the same choice of where to open. The pattern admits
-    // only `http(s)`, so it is already inside the gate above rather than a way
-    // around it.
     if (allowLinks && BARE_URL_ONLY.test(part)) return <a key={index} href={part} target="_blank" rel="noreferrer">{part}</a>;
     return <TextRun key={index} text={part} />;
   });
 }
 
 function CodeBlock({ lang, body, closed = true }: { lang: string; body: string; closed?: boolean }) {
-  // `html` is derived at render time, not reset by an effect: an effect only
-  // runs after commit, so for one real paint a naive `useEffect`-driven reset
-  // would show the *previous* block's coloured HTML under the *new* body.
-  // Comparing the cache against the current props keeps that impossible —
-  // the very first render after a change already falls back to plain.
   const [cache, setCache] = useState<{ body: string; lang: string; html: string } | null>(null);
   const html = cache && cache.body === body && cache.lang === lang ? cache.html : escapeHtml(body);
-  // A long chat can hold dozens of fences, all mounted when the reader jumps
-  // into older history. Only the ones that reach the viewport are worth a
-  // tokenization pass; the rest stay plain until they are scrolled to.
   const [blockRef, visible] = useInViewport<HTMLDivElement>();
 
   useEffect(() => {
     if (!visible) return;
     let live = true;
-    // Debounced: see `COLORIZE_DEBOUNCE_MS` — a streaming reply re-renders
-    // this on every delta, and a still-growing fence shouldn't schedule a
-    // tokenization pass for every intermediate length.
     const timer = window.setTimeout(() => {
       void colorizeCode(body, lang).then(result => { if (live) setCache({ body, lang, html: result }); });
     }, COLORIZE_DEBOUNCE_MS);
@@ -579,8 +487,6 @@ function DiagramBlock({ spec }: { spec: string }) {
       </div>
       <DiagramFigure spec={parsed} />
       <VisualFullscreen open={fullscreen} onClose={() => setFullscreen(false)} label="diagram">
-        {/* The same figure, not a copy: the overlay only changes the width it
-            is laid out at, so nothing about the drawing can drift. */}
         <DiagramFigure spec={parsed} />
       </VisualFullscreen>
     </div>
@@ -589,11 +495,6 @@ function DiagramBlock({ spec }: { spec: string }) {
 
 let mermaidSequence = 0;
 
-/** The narrowest readable render of a Mermaid drawing: `containerWidth /
- *  viewBoxWidth`, floored at 0.75. Below the floor the drawing keeps 75% of
- *  its natural size and scrolls horizontally instead of shrinking into dust
- *  (issue #1028: a wide `flowchart LR` in a PR description hit 6px text in
- *  the 440px dock). */
 export const MERMAID_MIN_SCALE = 0.75;
 
 export function mermaidClamp(containerWidth: number, viewBoxWidth: number): { width: number; clamped: boolean } {
@@ -610,7 +511,6 @@ function MermaidBlock({ code }: { code: string }) {
   const [failed, setFailed] = useState<{ code: string; dark: boolean } | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [containerWidth, setContainerWidth] = useState(0);
-  // Unique across every root, which `useId` is not, and valid in a selector.
   const [id] = useState(() => `bridge-mermaid-${++mermaidSequence}`);
   const holder = useRef<HTMLDivElement>(null);
 
@@ -668,19 +568,11 @@ function MermaidBlock({ code }: { code: string }) {
       {clamped && <p className="mt-1 text-caption text-muted-foreground">Scroll horizontally or expand for the full diagram.</p>}
     </div>
     <VisualFullscreen open={fullscreen} onClose={() => setFullscreen(false)} label="mermaid">
-      {/* Mermaid bakes a `max-width` onto its own <svg>; the overlay's canvas
-          rule overrides it so the drawing can use the window's width. */}
       <div role="img" aria-label="Mermaid diagram" dangerouslySetInnerHTML={{ __html: rendered.svg }} />
     </VisualFullscreen>
   </div>;
 }
 
-// Agent-authored HTML is untrusted. Rendering happens inside a fully sandboxed
-// iframe: sandbox="" grants no capabilities (no scripts, no same-origin), which
-// is the sole isolation boundary because the Tauri webview sets no CSP.
-// The sandboxed document has no stylesheet of its own, so its `color-scheme`
-// is pinned to the active theme — that is what makes the UA's default text
-// legible on the token background in both modes.
 function HtmlBlock({ html }: { html: string }) {
   const dark = useDarkTheme();
   const [fullscreen, setFullscreen] = useState(false);
@@ -730,7 +622,6 @@ function HtmlBlock({ html }: { html: string }) {
   );
 }
 
-/** A rich fence drawn exactly as chat draws it; nothing for plain code. */
 export function RichFence({ lang, body }: { lang: string; body: string }) {
   const kind = richFenceKind(lang);
   if (kind === "diagram") return <DiagramBlock spec={body} />;
@@ -748,7 +639,6 @@ const ALERTS: Record<AlertKind, { label: string; icon: typeof Info; tone: string
   caution: { label: "Caution", icon: OctagonAlert, tone: "text-destructive" },
 };
 
-/** A GitHub alert: a quote that says what kind of aside it is. */
 function Alert({ kind, children }: { kind: AlertKind; children: React.ReactNode }) {
   const { label, icon: Icon, tone } = ALERTS[kind];
   return <div role="note" aria-label={label} data-alert={kind} className="my-[0.8em] rounded-lg border border-border bg-muted/40 px-3 py-2">
@@ -791,8 +681,6 @@ function renderBlocks(blocks: Block[]): React.ReactNode[] {
       const items = block.items.map((item, itemIndex) => {
         const task = TASK_ITEM.exec(item.text);
         if (!task) return <li key={itemIndex}>{renderInline(item.text)}{renderBlocks(item.children)}</li>;
-        // A GitHub task item, which is also how a note's to-do list exports.
-        // Read-only: ticking it here would change nothing anywhere.
         return (
           <li key={itemIndex} className="list-none">
             <Checkbox checked={task[1] !== " "} readOnly aria-label={task[1] === " " ? "Not done" : "Done"} className="-ml-[1.4em] mr-[0.4em] align-[-0.15em]" />

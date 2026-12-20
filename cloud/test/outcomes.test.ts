@@ -33,7 +33,6 @@ describe("outcomes", () => {
     }
     const { totals } = outcomesOf(links, sessions, FROM, TO);
     expect(totals).toMatchObject({ prs: 10, merged: 7, closed: 0, open: 3, merge_rate: 0.7 });
-    // Sessions 1..7 are the merged ones: 28,000 billed and 280,000 API-equivalent, over 7.
     expect(totals.billed_per_merged_microusd).toBe(4_000);
     expect(totals.api_equivalent_per_merged_microusd).toBe(40_000);
     expect(totals.median_hours_to_merge).toBe(25);
@@ -70,7 +69,6 @@ describe("outcomes", () => {
       ["p1\u0000after", session("2026-12-06T10:00:00Z", null, null)],
     ]);
     const { by_repo } = outcomesOf(links, sessions, FROM, TO);
-    // PR 1: 72 hours from the earliest session; PR 2: a session that started after the merge counts as 0.
     expect(by_repo[0]?.median_hours_to_merge).toBe(36);
   });
 

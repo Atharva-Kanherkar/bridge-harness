@@ -1,15 +1,3 @@
-// Bridge's own project copies (worktrees): what they cost, and the only place
-// a person can act on one. Drawn as one section of the Storage page.
-//
-// Reclaim follows the safety assessment. Explicit Delete lets a person
-// discard uncertain contents after confirmation; live use and pending worker
-// output remain protected by the backend.
-//
-// Sizes are the last measurement, not a live figure. Measuring means walking a
-// directory that can hold a few hundred thousand files, which is the sweep's
-// job on its own schedule, so the page says when it last looked rather than
-// pretending to be current.
-
 import { useCallback, useEffect, useState } from "react";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
@@ -21,14 +9,9 @@ import { Tip } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
-// Repositories have no identity colour of their own, so the breakdown wears
-// the same achromatic lightness ramp as the disk summary above it.
 const RAMP = ["bg-foreground/80", "bg-foreground/55", "bg-foreground/35", "bg-foreground/20"];
 const swatch = (index: number) => RAMP[index % RAMP.length];
 
-/** A segmented meter bar across repositories, each wearing a palette hue,
- *  with a hover tooltip — the same reveal-once-on-mount motion as the meter's
- *  own bars, applied per segment instead of per window. */
 function RepoBreakdown({ repositories, totalBytes, onSelect }: {
   repositories: WorktreeUsage["repositories"];
   totalBytes: number;
@@ -37,16 +20,10 @@ function RepoBreakdown({ repositories, totalBytes, onSelect }: {
   const [hover, setHover] = useState<number | null>(null);
   const sorted = [...repositories].sort((a, b) => b.sizeBytes - a.sizeBytes);
   if (sorted.length === 0 || totalBytes <= 0) return null;
-  // Raising tiny slivers to a visible minimum can push the total past 100%;
-  // rescale everything back down so the bar's widths still sum to 100% and
-  // large segments keep their true proportion instead of getting squeezed by
-  // flex-shrink.
   const raw = sorted.map(repo => Math.max((repo.sizeBytes / totalBytes) * 100, repo.sizeBytes > 0 ? 0.5 : 0));
   const rawTotal = raw.reduce((sum, value) => sum + value, 0);
   const scale = rawTotal > 100 ? 100 / rawTotal : 1;
   return <div className="py-3">
-    {/* The bar is a picture of the legend below; the legend is what the
-        keyboard and assistive tech use. */}
     <div aria-hidden="true" className="relative flex h-1.5 w-full overflow-hidden rounded-full bg-muted">
       {sorted.map((repo, index) => {
         const width = raw[index] * scale;
@@ -109,12 +86,8 @@ function age(seconds: number): string {
   return `${Math.floor(hours / 24)}d idle`;
 }
 
-/** Only two dispositions can be acted on; the rest exist to be explained. */
 const RECLAIMABLE = new Set(["reclaimable", "pushed_unmerged"]);
 
-/** Dispositions a person may override for a checkout they can see and chose
- *  themselves — never `retained`, which already means something else has a
- *  stake in it. Mirrors `is_removable`'s `force` branch in worktree_registry.rs. */
 const FORCIBLE = new Set(["at_risk", "unverifiable"]);
 
 const DISPOSITION_TONE: Record<string, PillTone> = {
@@ -207,10 +180,6 @@ export function WorktreeStorage({ onError }: { onError?: (message: string) => vo
     }
   };
 
-  // The caps are per repository; `totalBytes` is the sum across all of them.
-  // Comparing the two labelled two 6 GiB repositories as over a 10 GiB limit
-  // when neither was, and said nothing about a repository over the *count* cap.
-  // The backend already decides this per repository.
   const externalCount = entries.filter(entry => entry.state === "external").length;
   const unmeasuredCount = entries.filter(entry => entry.sizeBytes === null).length;
   const overBudget = usage?.repositories.some(repo => repo.overBudget) ?? false;
@@ -275,10 +244,6 @@ export function WorktreeStorage({ onError }: { onError?: (message: string) => vo
         const external = entry.state === "external";
         const disposition = entry.disposition ?? (external ? "retained" : "");
         const actionable = !external && RECLAIMABLE.has(disposition);
-        // Bridge cannot prove these safe, but a person looking at the row
-        // can decide for themselves — never offered for a live session, an
-        // unadopted worker output, or a checkout Bridge did not create,
-        // since those stay "retained" and are never forcible.
         const forcible = !external && !actionable && FORCIBLE.has(disposition);
         return <li key={entry.id} className="group flex items-center gap-4 py-2.5">
           <div className="min-w-0 flex-1">

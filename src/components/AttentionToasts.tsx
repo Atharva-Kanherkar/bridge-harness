@@ -4,24 +4,14 @@ import type { AttentionCopy } from "../attentionCopy";
 import { ToastCard, ToastGroup, ToastOverflow, TOASTS_SHOWN } from "./ToastCard";
 import { Button } from "@/components/ui/button";
 
-// Attention toasts, first in the shared top-right stack: "Bridge needs you"
-// reads near the window chrome the person already glances at.
-
-/** How long a toast stays when it does not say. */
 export const ATTENTION_TOAST_TTL_MS = 16_000;
 
 export type AttentionToast = {
   key: string;
   sessionId: string;
   copy: AttentionCopy;
-  // Distinguishes a fresh occurrence of the same key (a chat that re-enters
-  // `waiting` before its last card expired) so the TTL below can restart —
-  // without this, App re-renders that only change unrelated state (e.g. the
-  // git-stat poll) would pass a same-key toast through and must NOT restart it.
   firedAt?: number;
-  /** A one-click remedy beside the body, such as delivering stranded input. */
   actionLabel?: string;
-  /** How long it stays once shown; `null` until the person acts on it. */
   durationMs?: number | null;
 };
 
@@ -51,7 +41,6 @@ function AttentionCard({ toast, onOpen, onDismiss, onAction }: {
     openLabel={`${toast.copy.headline} — open the chat`}
     body={<>
       <span className="block text-ui font-medium leading-snug text-foreground">{toast.copy.headline}</span>
-      {/* A remedy needs its reason read in full, so that detail may wrap. */}
       <span className={cn("mt-0.5 block text-meta text-muted-foreground", toast.actionLabel ? "line-clamp-2" : "truncate")}>{toast.copy.detail}</span>
     </>}
     footer={toast.actionLabel && onAction && <Button variant="outline" size="xs" className="mt-2"
@@ -69,7 +58,6 @@ export function AttentionToasts({ toasts, onOpen, onDismiss, onAction }: {
   onAction?: (toast: AttentionToast) => void;
 }) {
   if (!toasts.length) return null;
-  // A card's timer starts when it is shown, so a queued one gets its full time.
   const shown = toasts.slice(-TOASTS_SHOWN);
   return <ToastGroup label="Attention notifications">
     {shown.map(toast => (

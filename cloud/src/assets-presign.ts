@@ -9,14 +9,6 @@ import { currentUsage, ensureUsageRow, type OwnerQuota, QuotaExceededError, reso
 import type { Context } from "./routes";
 import { readJson, strictObject } from "./validate";
 
-/**
- * Images for synced pages (A1, D10). The Mac uploads straight to R2 through a
- * presigned PUT that signs the exact type, length and `If-None-Match: *`, then
- * calls `:commit`, which checks what actually landed before the image counts.
- * Images are deduplicated per owner by full SHA-256 and served with headers
- * that keep an SVG from running script.
- */
-
 export const ASSET_LIMITS = {
   maxBytes: 20 * 1024 * 1024,
   maxSvgBytes: 2 * 1024 * 1024,
@@ -33,7 +25,6 @@ const ASSET_PREFIX = /^[0-9a-f]{16}$/;
 export const assetKey = (ownerId: string, sha256: string) =>
   `owners/${encodeURIComponent(ownerId)}/assets/${encodeURIComponent(sha256)}`;
 
-/** Whether the first bytes are what `mime` promises. */
 export function magicMatches(mime: AssetMime, head: Uint8Array): boolean {
   const starts = (...bytes: number[]) => bytes.every((byte, i) => head[i] === byte);
   switch (mime) {
@@ -52,7 +43,6 @@ export function magicMatches(mime: AssetMime, head: Uint8Array): boolean {
   }
 }
 
-/** An SVG that could run script or load foreign content when opened directly. */
 export function hostileSvg(text: string): boolean {
   const decoded = text
     .replace(/&#x([0-9a-f]+);?/gi, (_, hex: string) => {
@@ -102,7 +92,6 @@ function presigner(env: Env): AwsClient | null {
   });
 }
 
-/** Answers a presign whose conditional insert touched no rows. */
 async function resolvePresignMiss(db: D1Database, ownerId: string, sha256: string, quota: OwnerQuota, nowMs: number): Promise<Response> {
   const committed = await db.prepare("SELECT status FROM owner_assets WHERE owner_id = ?1 AND sha256 = ?2").bind(ownerId, sha256).first<{ status: string }>();
   if (committed?.status === "committed") return json(200, { status: "exists" });
@@ -126,7 +115,6 @@ async function resolvePresignMiss(db: D1Database, ownerId: string, sha256: strin
   throw new QuotaExceededError("total_bytes", quota.maxTotalBytes, used.totalBytes + (pending?.pending_bytes ?? 0), quota.ownerKind);
 }
 
-/** POST /v1/pages/:page_id/assets:presign */
 export async function presignAssetHandler(ctx: Context): Promise<Response> {
   const pageId = parsePageId(ctx.params[0]);
   const input = parseAssetInput(await readJson(ctx.request));
@@ -139,14 +127,9 @@ export async function presignAssetHandler(ctx: Context): Promise<Response> {
     .bind(ownerId, input.sha256)
     .first<{ status: string; size_bytes: number; mime: string }>();
   if (existing?.status === "committed") return json(200, { status: "exists" });
-  // Counted only for an upload that will really be presigned, so
-  // republishing a page of known images never runs into it.
   await rateLimit(ctx.env.RL_PRESIGN, "RL_PRESIGN", `owner:${ownerId}`);
   const client = presigner(ctx.env);
   if (!client) throw new HttpError(503, "assets_unavailable");
-  // One statement checks and writes: at most `maxPendingUploads` live pending
-  // rows (this hash already pending does not add one), and committed plus live
-  // pending bytes plus this upload within the owner's byte limit.
   const quota = await resolveOwnerQuota(db, ownerId);
   const written = await db
     .prepare(
@@ -189,7 +172,6 @@ export async function presignAssetHandler(ctx: Context): Promise<Response> {
   return json(200, { status: "upload", url: signed.url, method: "PUT", headers, expires_in: ASSET_LIMITS.presignSeconds });
 }
 
-/** POST /v1/pages/:page_id/assets:commit: check what landed in R2, then count it. */
 export async function commitAssetHandler(ctx: Context): Promise<Response> {
   const pageId = parsePageId(ctx.params[0]);
   const obj = strictObject(await readJson(ctx.request), ["sha256"], "body");
@@ -212,7 +194,6 @@ export async function commitAssetHandler(ctx: Context): Promise<Response> {
       .prepare("DELETE FROM owner_assets WHERE owner_id = ?1 AND sha256 = ?2 AND status = 'pending' AND mime = ?3 AND size_bytes = ?4")
       .bind(ownerId, sha256, row.mime, row.size_bytes)
       .run();
-    // Only delete from R2 if this call actually retired the matching pending row.
     if ((deleted.meta.changes ?? 0) > 0) {
       await ctx.env.PAGES_BUCKET.delete(key);
     }
@@ -221,16 +202,12 @@ export async function commitAssetHandler(ctx: Context): Promise<Response> {
   if (!object) throw new HttpError(409, "asset_not_uploaded");
   if (object.size !== row.size_bytes) return refuse("asset_size_mismatch");
   if (!magicMatches(row.mime, new Uint8Array(await object.arrayBuffer()))) return refuse("asset_type_mismatch");
-  // The whole object is hashed before commit so the stored bytes always match the declared key.
   const whole = await ctx.env.PAGES_BUCKET.get(key);
   if (!whole) throw new HttpError(409, "asset_not_uploaded");
   const bytes = new Uint8Array(await whole.arrayBuffer());
   if ((await sha256Hex(bytes)) !== sha256) return refuse("asset_hash_mismatch");
   if (row.mime === "image/svg+xml" && hostileSvg(new TextDecoder().decode(bytes))) return refuse("asset_svg_refused");
   const at = iso(ctx.now);
-  // The bytes are counted only within the limit, and the image turns committed
-  // only when they were. A refused image retires its pending row and R2 object
-  // so it does not wedge pending quota or leak uncounted bytes.
   const quota = await resolveOwnerQuota(db, ownerId);
   const [, reserved, updated] = await db.batch([
     ensureUsageRow(db, ownerId, at),
@@ -270,17 +247,14 @@ export async function commitAssetHandler(ctx: Context): Promise<Response> {
   return json(200, { status: "committed" });
 }
 
-/** GET /v1/pages/:page_id/assets/:sha256 */
 export async function getAssetHandler(ctx: Context): Promise<Response> {
   const pageId = parsePageId(ctx.params[0]);
-  // The full hash, or the 16 hex digits a page's `assets/<hash>.<ext>` names.
   const hash = ctx.params[1] ?? "";
   if (!SHA256.test(hash) && !ASSET_PREFIX.test(hash)) throw notFound();
   const access = await pageAccess(ctx.env, ctx.caller.personId, pageId, "viewer");
   const db = primary(ctx.env);
   await enforceNotesPolicy(db, access);
   const ownerId = access.page.owner_id;
-  // Readers without edit access may only fetch assets referenced by this page's live artifact.
   let results: { sha256: string; mime: string }[];
   if (atLeast(access.role, "editor")) {
     ({ results } = await db

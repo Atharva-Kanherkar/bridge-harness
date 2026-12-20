@@ -85,19 +85,12 @@ function Section({ id, title, children }: { id: string; title: string; children:
   );
 }
 
-/**
- * The signed-in person's own agent usage in this organization: always theirs
- * to see, whatever their role. It is the person page (#1430) for themself,
- * which names and links to no one else. Team and organization totals join it
- * as the organization's policy allows.
- */
 export function MyUsageScreen({ api, org, selfId }: ScreenProps) {
   const [days, setDays] = useState<Range>(30);
   const range = useMemo(() => rangeOf(days, Date.now()), [days]);
   const [accessState, setAccessState] = useState<{ orgId: string; value: TelemetryAccess | null; error: unknown } | null>(null);
   const [totalsState, setTotalsState] = useState<{ orgId: string; value: TotalsState; error: unknown } | null>(null);
   const [version, setVersion] = useState(0);
-  // Whether the policy lets them delete their own data; an org owner always may.
   const [selfDelete, setSelfDelete] = useState<{ orgId: string; on: boolean } | null>(null);
 
   useEffect(() => {
@@ -199,7 +192,6 @@ export function MyUsageScreen({ api, org, selfId }: ScreenProps) {
           <TotalsFigures totals={loaded.org} label={`${org.name} totals`} />
         </Section>
       ) : null}
-      {/* Read again after a delete: their seats now carry the deleted person's id. */}
       <SeatRequests key={version} api={api} orgId={org.id} />
       {owner || (selfDelete?.orgId === org.id && selfDelete.on) ? (
         <DeleteAgentData api={api} orgId={org.id} personId={selfId} own owner={owner} name="" onDeleted={() => setVersion((value) => value + 1)} />

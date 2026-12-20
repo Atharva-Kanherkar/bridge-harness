@@ -3,11 +3,9 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "Artifact": {
-      "description": "A shared page, as one caller sees it.",
       "properties": {
         "accessRequests": {
           "default": [],
-          "description": "Pending access requests. Empty for a caller who cannot share.",
           "items": {
             "$ref": "#/definitions/ArtifactAccessRequest"
           },
@@ -34,13 +32,11 @@
           "type": "integer"
         },
         "grantEpoch": {
-          "description": "Bumped on every access change; a viewer ticket minted before it is void.",
           "format": "uint64",
           "minimum": 0.0,
           "type": "integer"
         },
         "grants": {
-          "description": "Named grants. Empty for a caller who cannot share.",
           "items": {
             "$ref": "#/definitions/ArtifactGrant"
           },
@@ -57,8 +53,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "The role the page's space gives its members, when it gives one."
+          ]
         },
         "lastPublishedAt": {
           "type": [
@@ -85,7 +80,6 @@
           "type": "string"
         },
         "pendingInvites": {
-          "description": "Open external invites. Empty for a caller who cannot share.",
           "items": {
             "$ref": "#/definitions/ArtifactEmailInvite"
           },
@@ -109,11 +103,9 @@
         },
         "publicLinkSuspended": {
           "default": false,
-          "description": "The governing organization's policy no longer allows public links, so the link opens nothing until the policy allows it again.",
           "type": "boolean"
         },
         "shareLatest": {
-          "description": "Publish automatically after typing pauses.",
           "type": "boolean"
         },
         "sharingPolicy": {
@@ -125,8 +117,7 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "description": "What the governing organization allows, for a caller who can share. None when no organization governs the page, or for anyone else."
+          "default": null
         },
         "summary": {
           "type": "string"
@@ -142,19 +133,13 @@
           ]
         },
         "title": {
-          "description": "The title and summary of the current published version.",
           "type": "string"
         },
         "updatedAt": {
           "type": "string"
         },
         "viewerRole": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/ArtifactRole"
-            }
-          ],
-          "description": "The caller's own effective role."
+          "$ref": "#/definitions/ArtifactRole"
         },
         "visibility": {
           "$ref": "#/definitions/ArtifactVisibility"
@@ -183,17 +168,14 @@
       "type": "object"
     },
     "ArtifactAccessRequest": {
-      "description": "A same-organization person asking the owner for access to an artifact.",
       "properties": {
         "createdAt": {
           "type": "string"
         },
         "displayName": {
-          "description": "Their name, else their verified address, for display.",
           "type": "string"
         },
         "email": {
-          "description": "The address WorkOS verified for them, when Bridge Cloud has it.",
           "type": [
             "string",
             "null"
@@ -203,19 +185,13 @@
           "type": "string"
         },
         "note": {
-          "description": "What they wrote, at most 500 characters.",
           "type": "string"
         },
         "personId": {
           "type": "string"
         },
         "role": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/ArtifactGrantRole"
-            }
-          ],
-          "description": "The role they asked for. Approving grants the role the owner picks."
+          "$ref": "#/definitions/ArtifactGrantRole"
         }
       },
       "required": [
@@ -229,7 +205,6 @@
       "type": "object"
     },
     "ArtifactAudience": {
-      "description": "Who an organization lets its members share a page with.",
       "enum": [
         "people",
         "team",
@@ -239,7 +214,6 @@
       "type": "string"
     },
     "ArtifactEmailInvite": {
-      "description": "An invite to one artifact for an address outside the organization. It never makes anyone a member of the organization.",
       "properties": {
         "createdAt": {
           "type": "string"
@@ -254,7 +228,6 @@
           "type": "string"
         },
         "inviteUrl": {
-          "description": "The link to send. Present only in the answer of the share that made the invite: Bridge Cloud keeps invite tokens hashed, so copying a link again means inviting the address again, which replaces the old link.",
           "type": [
             "string",
             "null"
@@ -274,14 +247,11 @@
       "type": "object"
     },
     "ArtifactGrant": {
-      "description": "One named grant on an artifact.",
       "properties": {
         "displayName": {
-          "description": "The person's, team's or organization's name, for display.",
           "type": "string"
         },
         "email": {
-          "description": "For a person, the address WorkOS verified for them, so the owner sees who a grant really belongs to. Absent when Bridge Cloud has none.",
           "type": [
             "string",
             "null"
@@ -301,7 +271,6 @@
         },
         "suspended": {
           "default": false,
-          "description": "The governing organization's policy no longer allows this grant, so it gives no access until the policy allows it again.",
           "type": "boolean"
         }
       },
@@ -315,7 +284,6 @@
       "type": "object"
     },
     "ArtifactGrantRole": {
-      "description": "A role a grant can give. `owner` comes only from owning the page or administering its space, never from a grant.",
       "enum": [
         "viewer",
         "commenter",
@@ -324,28 +292,23 @@
       "type": "string"
     },
     "ArtifactLink": {
-      "description": "Where an artifact opens. `publicUrl` and `embedUrl` are present only while the public link is on, and only for a caller who may share.",
       "properties": {
         "appUrl": {
-          "description": "`bridge://a/<art_id>`.",
           "type": "string"
         },
         "embedUrl": {
-          "description": "`https://<pages-host>/p/<pub_token>/embed`.",
           "type": [
             "string",
             "null"
           ]
         },
         "publicUrl": {
-          "description": "`https://<pages-host>/p/<pub_token>`.",
           "type": [
             "string",
             "null"
           ]
         },
         "webUrl": {
-          "description": "`https://<pages-host>/a/<art_id>`, always signed in.",
           "type": "string"
         }
       },
@@ -356,7 +319,6 @@
       "type": "object"
     },
     "ArtifactOwnerKind": {
-      "description": "The kind of Bridge Cloud owner a page belongs to, as in `owners.kind`.",
       "enum": [
         "person",
         "team",
@@ -365,7 +327,6 @@
       "type": "string"
     },
     "ArtifactPrincipalKind": {
-      "description": "Who a grant names. Team grants count direct membership only.",
       "enum": [
         "person",
         "team",
@@ -374,40 +335,20 @@
       "type": "string"
     },
     "ArtifactPublicLinkRole": {
-      "description": "What a public link lets anyone holding it do. Only reading, for now.",
       "enum": [
         "viewer"
       ],
       "type": "string"
     },
     "ArtifactPublishOutcome": {
-      "description": "What a publish did.",
-      "oneOf": [
-        {
-          "description": "A new version is current.",
-          "enum": [
-            "published"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The bundle hashed the same as the current version; nothing changed.",
-          "enum": [
-            "unchanged"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "`baseRoomSeq` was older than the current version; nothing changed.",
-          "enum": [
-            "skipped_stale"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "published",
+        "unchanged",
+        "skipped_stale"
+      ],
+      "type": "string"
     },
     "ArtifactPublishing": {
-      "description": "Whether an organization lets its members publish and share pages.",
       "enum": [
         "on",
         "off"
@@ -415,7 +356,6 @@
       "type": "string"
     },
     "ArtifactRole": {
-      "description": "A caller's effective role on an artifact, highest first: `owner > editor > commenter > viewer`.",
       "enum": [
         "viewer",
         "commenter",
@@ -425,7 +365,6 @@
       "type": "string"
     },
     "ArtifactSharingPolicy": {
-      "description": "The part of the governing organization's policy the share dialog explains. Bridge Cloud enforces it; this only lets the app say why an option is off.",
       "properties": {
         "artifacts": {
           "$ref": "#/definitions/ArtifactPublishing"
@@ -448,13 +387,11 @@
       "type": "object"
     },
     "ArtifactTakedown": {
-      "description": "An organization admin took the artifact down. The owner cannot republish until an admin clears it.",
       "properties": {
         "at": {
           "type": "string"
         },
         "by": {
-          "description": "The admin's person id.",
           "type": "string"
         },
         "reason": {
@@ -469,10 +406,8 @@
       "type": "object"
     },
     "ArtifactVersion": {
-      "description": "One published version: a frozen, content-addressed JSON bundle.",
       "properties": {
         "actor": {
-          "description": "Who published it, with no local session id (`agent:claude`, `person`).",
           "type": "string"
         },
         "authorPersonId": {
@@ -482,7 +417,6 @@
           "type": "string"
         },
         "hash": {
-          "description": "The SHA-256 of the canonical bundle bytes, 64 lowercase hex.",
           "type": "string"
         },
         "isCurrent": {
@@ -492,7 +426,6 @@
           "type": "boolean"
         },
         "name": {
-          "description": "A milestone name. Named versions are never pruned.",
           "type": [
             "string",
             "null"
@@ -505,7 +438,6 @@
           ]
         },
         "roomSeq": {
-          "description": "The room sequence the bundle was built from.",
           "format": "uint64",
           "minimum": 0.0,
           "type": "integer"
@@ -529,37 +461,13 @@
       "type": "object"
     },
     "ArtifactVisibility": {
-      "description": "What a reader sees as the artifact's reach. Derived from the grants, the space and the public link; never stored.",
-      "oneOf": [
-        {
-          "description": "Only the owner (and the owner's space, for a personal page).",
-          "enum": [
-            "private"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Named people or teams, or a team space.",
-          "enum": [
-            "shared"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The whole organization.",
-          "enum": [
-            "organization"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Anyone with the public link.",
-          "enum": [
-            "public"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "private",
+        "shared",
+        "organization",
+        "public"
+      ],
+      "type": "string"
     }
   },
   "properties": {
@@ -577,8 +485,7 @@
         {
           "type": "null"
         }
-      ],
-      "description": "The version now current, absent when nothing was published."
+      ]
     }
   },
   "required": [

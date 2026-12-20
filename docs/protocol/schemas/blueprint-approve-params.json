@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "properties": {
     "expectedSha256": {
-      "description": "The SHA-256 the person reviewed. Approval fails if the stored Blueprint no longer hashes to it.",
       "type": "string"
     },
     "revisionId": {

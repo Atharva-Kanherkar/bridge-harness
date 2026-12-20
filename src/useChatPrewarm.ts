@@ -2,28 +2,20 @@ import { useEffect, useState } from "react";
 import { bridgeApi } from "./api";
 import type { PrewarmChatParams } from "./protocol/generated/protocol";
 
-/** What a prewarm asks for: the draft's settings, without its reservation. */
 export type ChatPrewarmRequest = Omit<PrewarmChatParams, "reservedId">;
 
-/** A settings change is sent this long after the last one, so a burst of picker changes is one call. */
 export const PREWARM_DEBOUNCE_MS = 400;
-/** While the person types, the warm process is touched at most this often; the host keeps it 3 minutes idle. */
 export const PREWARM_TOUCH_MS = 60_000;
 
 export type ChatPrewarm = {
-  /** The person showed intent on the new-chat surface: New Chat, or a keystroke. */
   arm: () => void;
-  /** A keystroke in the draft composer: arms on the first, then touches at most once a minute. */
   touch: () => void;
-  /** Send: hand over the reservation and stop calling. */
   consume: () => string | undefined;
-  /** The Send failed and the draft stays open: take the reservation back. */
   restore: (reservedId: string | undefined) => void;
 };
 
 function quietly(what: string) {
   return (error: unknown) => {
-    // A missed prewarm is a cold launch, never an error the person sees.
     console.debug(`[chat-prewarm] ${what} failed`, error);
   };
 }
@@ -31,11 +23,6 @@ function quietly(what: string) {
 const RESOLVING = "resolving";
 const INELIGIBLE = "ineligible";
 
-/**
- * One new-chat draft's prewarm: when to ask the host for a warm Claude
- * harness, under which reservation, and when to let it go. Plain state, no
- * React, so the timing rules read in one place.
- */
 class DraftPrewarm implements ChatPrewarm {
   private open = false;
   private request: ChatPrewarmRequest | null | undefined = undefined;
@@ -57,8 +44,6 @@ class DraftPrewarm implements ChatPrewarm {
     this.open = open;
     this.key = key;
     if (closed) {
-      // The draft closed: selected chat, another view, or Send. A sent
-      // reservation was already handed over, so this cancels only a live one.
       this.armed = false;
       this.sent = false;
       this.cancel();
@@ -92,8 +77,6 @@ class DraftPrewarm implements ChatPrewarm {
     const request = this.request;
     if (!request || this.sent || this.unsupported) return;
     if (this.inFlight) {
-      // One call at a time, so a draft never holds two reservations; the
-      // latest settings go out when this one answers.
       this.again = true;
       return;
     }
@@ -105,9 +88,6 @@ class DraftPrewarm implements ChatPrewarm {
       if (answer.outcome === "skipped" && answer.reason === "consumed" && this.reserved === asked) this.reserved = undefined;
       const id = answer.reservedId ?? undefined;
       if (!id) return;
-      // The draft was sent, closed or became ineligible while this was in
-      // flight: the reservation is nobody's, so it is released now rather
-      // than left to the host's idle timeout.
       if (this.sent || !this.open || this.key === INELIGIBLE) {
         if (id !== this.reserved) void bridgeApi.cancelChatPrewarm(id).catch(quietly("cancel"));
         return;
@@ -154,19 +134,8 @@ class DraftPrewarm implements ChatPrewarm {
   }
 }
 
-/**
- * Start the Claude harness for a new chat while the person is still typing
- * its first message (testing/perf-prewarm-claude-launch.md).
- *
- * `open` is whether the new-chat surface is showing. `request` is the draft's
- * prewarm request, `null` when the draft cannot be warmed (another harness,
- * Auto mode, a worktree, an agent, a carry), and `undefined` while its
- * settings are still resolving. Nothing is asked until the draft is armed, so
- * the landing surface at app start never boots a harness.
- */
 export function useChatPrewarm(open: boolean, request: ChatPrewarmRequest | null | undefined): ChatPrewarm {
   const [draft] = useState(() => new DraftPrewarm());
-  // Every render: `update` compares the serialized request itself.
   useEffect(() => { draft.update(open, request); });
   useEffect(() => () => draft.dispose(), [draft]);
   return draft;

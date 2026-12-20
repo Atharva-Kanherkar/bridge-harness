@@ -7,7 +7,6 @@
       "type": "string"
     },
     "checkIds": {
-      "description": "Every unresolved required check the waiver covers; a partial list is rejected by the command.",
       "items": {
         "type": "string"
       },

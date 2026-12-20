@@ -1,35 +1,11 @@
-//! The event hub: one core-bus subscription per daemon, fanned out to
-//! per-connection bounded queues.
-//!
-//! Why not one bus subscription per connection: the bus receiver can only be
-//! waited on indefinitely (`blocking_recv` has no timeout and no external
-//! wake), so a per-connection forwarder parked on a quiet bus could never be
-//! joined — and with it, the connection's slot could never be released. The
-//! hub is the daemon's single indefinitely-parked reader; connections drain
-//! plain `mpsc` queues with a timeout and exit promptly when their socket
-//! closes.
-//!
-//! Lag is per connection and never silent. A connection whose queue is full
-//! stops receiving events; the moment its queue has room again it receives a
-//! `stream-lagged` marker followed by the idempotent refetch hints, and the
-//! client replays durable history from its cursors. If the hub's own bus
-//! subscription lags (the bus dropped events before the hub read them), every
-//! connection gets the same treatment.
-
 use bridge_core::events::{CoreEvent, EventReceiver, ReceiveError};
 use bridge_core::BridgeCore;
 use bridge_protocol::{NotificationName, Params, RpcNotification};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// Bounded per-connection queue. Generous — a queue this deep only fills when
-/// a client stops reading its socket for a while.
 const SINK_CAPACITY: usize = 1024;
 
-/// One notification, shared by every connection it is delivered to. The hub
-/// used to deep-clone the payload into each connection's queue and each
-/// forwarder serialized its own copy; now the payload is shared and encoded
-/// once, by whichever connection writes it first.
 pub(crate) struct Delivery {
     notification: RpcNotification,
     wire: OnceLock<Option<Vec<u8>>>,
@@ -40,7 +16,6 @@ impl Delivery {
         Arc::new(Self { notification, wire: OnceLock::new() })
     }
 
-    /// The frame as written to the socket, without the line terminator.
     pub(crate) fn wire(&self) -> Option<&[u8]> {
         self.wire.get_or_init(|| serde_json::to_vec(&self.notification).ok()).as_deref()
     }
@@ -56,8 +31,6 @@ impl std::ops::Deref for Delivery {
 
 struct Sink {
     sender: SyncSender<Arc<Delivery>>,
-    /// Events were dropped for this connection; owe it a lag marker and the
-    /// refetch hints as soon as the queue has room.
     lagged: bool,
     missed: u64,
 }
@@ -68,8 +41,6 @@ pub struct EventHub {
 }
 
 impl EventHub {
-    /// Subscribe to the core bus and start the distributor thread. Runs for
-    /// the daemon's lifetime.
     pub fn start(core: &Arc<BridgeCore>) -> EventHub {
         let hub = EventHub { sinks: Arc::new(Mutex::new(Vec::new())) };
         let receiver = core.events.subscribe();
@@ -81,8 +52,6 @@ impl EventHub {
         hub
     }
 
-    /// Register a connection. The connection owns the receiving end; dropping
-    /// it unregisters the sink on the hub's next delivery attempt.
     pub fn register(&self) -> Receiver<Arc<Delivery>> {
         let (sender, receiver) = std::sync::mpsc::sync_channel(SINK_CAPACITY);
         self.sinks.lock().unwrap().push(Sink { sender, lagged: false, missed: 0 });
@@ -98,7 +67,6 @@ fn distribute(mut receiver: EventReceiver, sinks: Arc<Mutex<Vec<Sink>>>) {
                 fan_out(&sinks, &receiver, Some(&notification));
             }
             Err(ReceiveError::Lagged(missed)) => {
-                // The hub itself missed events: every connection lagged.
                 let mut registered = sinks.lock().unwrap();
                 for sink in registered.iter_mut() {
                     sink.lagged = true;
@@ -112,16 +80,11 @@ fn distribute(mut receiver: EventReceiver, sinks: Arc<Mutex<Vec<Sink>>>) {
     }
 }
 
-/// Deliver to every sink: recovery frames first for lagged sinks, then the
-/// event itself. A full queue marks the sink lagged and drops the event (the
-/// marker owed to it announces exactly that); a disconnected queue removes
-/// the sink.
 fn fan_out(
     sinks: &Arc<Mutex<Vec<Sink>>>,
     receiver: &EventReceiver,
     event: Option<&Arc<Delivery>>,
 ) {
-    // Recovery frames are built lazily, once, outside any sink's send path.
     let mut recovery: Option<Vec<Arc<Delivery>>> = None;
     let mut registered = sinks.lock().unwrap();
     registered.retain_mut(|sink| {
@@ -135,7 +98,6 @@ fn fan_out(
             });
             match sink.sender.try_send(lag_marker(sink.missed)) {
                 Ok(()) => {}
-                // Still no room: the marker stays owed; skip this event too.
                 Err(TrySendError::Full(_)) => {
                     sink.missed = sink.missed.saturating_add(u64::from(event.is_some()));
                     return true;
@@ -143,8 +105,6 @@ fn fan_out(
                 Err(TrySendError::Disconnected(_)) => return false,
             }
             for frame in frames.iter() {
-                // Hints are idempotent; losing one to a re-filled queue is
-                // covered by the next owed marker.
                 match sink.sender.try_send(frame.clone()) {
                     Ok(()) => {}
                     Err(TrySendError::Full(_)) => break,
@@ -184,13 +144,9 @@ mod tests {
     use bridge_core::events::EventBus;
     use std::time::Duration;
 
-    /// Comfortably more than the core bus can buffer, so a non-draining sink
-    /// forces a drop somewhere regardless of scheduler timing.
     const EVENT_BUS_TEST_MARGIN: usize = 2048;
 
     fn hub_over(bus: &EventBus) -> EventHub {
-        // EventHub::start needs a BridgeCore; the distributor itself only
-        // needs a receiver and the sink list, so tests wire it directly.
         let hub = EventHub { sinks: Arc::new(Mutex::new(Vec::new())) };
         let receiver = bus.subscribe();
         let sinks = hub.sinks.clone();
@@ -233,11 +189,7 @@ mod tests {
         let bus = EventBus::new();
         let hub = hub_over(&bus);
         let receiver = hub.register();
-        // A hint the recovery pass must resend.
         bus.publish(CoreEvent::StateChanged);
-        // Overflow the sink while the connection reads nothing. More events
-        // than either the bus or the sink can hold guarantees a drop on one
-        // of the two layers — both of which owe the connection a marker.
         for index in 0..(SINK_CAPACITY + EVENT_BUS_TEST_MARGIN) {
             bus.publish(CoreEvent::SessionOutput {
                 session_id: "s".into(),
@@ -245,8 +197,6 @@ mod tests {
                 data: index.to_string(),
             });
         }
-        // Do not drain yet: wait until the hub has observed the overflow —
-        // draining concurrently would relieve the pressure this test needs.
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
         while !hub.sinks.lock().unwrap()[0].lagged {
             assert!(std::time::Instant::now() < deadline, "the sink never overflowed");
@@ -256,8 +206,6 @@ mod tests {
         let mut saw_marker = false;
         'outer: loop {
             assert!(std::time::Instant::now() < deadline, "no lag marker arrived");
-            // Drain what is queued, then poke the hub with another event —
-            // recovery frames are delivered on the next fan-out with room.
             while let Ok(frame) = receiver.recv_timeout(Duration::from_millis(200)) {
                 if frame.method == "stream-lagged" {
                     let missed = frame.params.clone().unwrap().into_value()["missed"].as_u64().unwrap();
@@ -266,7 +214,6 @@ mod tests {
                     continue;
                 }
                 if saw_marker && frame.method == "state-changed" {
-                    // The hint follows the marker: recovery is ordered.
                     break 'outer;
                 }
             }

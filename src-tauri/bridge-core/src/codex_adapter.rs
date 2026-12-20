@@ -29,8 +29,6 @@ mod connectors_off;
 pub(crate) mod failure;
 pub mod lookup;
 
-/// `turn/start` ids live in their own band so a rejected start is recognisable
-/// from its response alone (see `agent::codex_turn_start_rejection`).
 pub const TURN_START_REQUEST_ID_BASE: i64 = 1 << 40;
 pub const TURN_STEER_REQUEST_ID_BASE: i64 = 1 << 41;
 
@@ -38,8 +36,6 @@ pub struct CodexRuntime {
     pub writer: Arc<Mutex<ChildStdin>>,
     pub child: Child,
     pub thread_id: String,
-    /// The folder of the thread, for the `skills/list` and `config/read`
-    /// reads of the tool picker.
     cwd: String,
     pub current_turn: Arc<Mutex<Option<String>>>,
     request_id: AtomicI64,
@@ -47,7 +43,6 @@ pub struct CodexRuntime {
     turn_steer_id: AtomicI64,
     sandbox_policy: Option<Value>,
     context_inventory: Mutex<Vec<AdapterContextInventory>>,
-    /// The chat's speed (`StartRequest::speed`), re-stated on every turn.
     service_tier: Option<String>,
     stopped: bool,
     stderr_tail: crate::adapters::StderrTail,
@@ -57,11 +52,9 @@ pub struct StartedCodex {
     pub runtime: CodexRuntime,
     pub reader: BufReader<ChildStdout>,
     pub startup_messages: Vec<Value>,
-    /// True when the launch dropped the skills part of its tool launch.
     pub skills_dropped: bool,
 }
 
-/// One `codex app-server` process before its thread request.
 struct Spawned {
     child: SpawnedChildGuard,
     writer: Arc<Mutex<ChildStdin>>,
@@ -88,7 +81,6 @@ impl Spawned {
     }
 }
 
-/// A process whose thread request has its reply.
 struct Opened {
     spawned: Spawned,
     response: Value,
@@ -137,18 +129,14 @@ pub fn resume(request: ResumeRequest<'_>) -> Result<StartedCodex, BridgeError> {
     )
 }
 
-/// `start` for an interactive chat, with the tool launch of the chat.
 pub fn start_chat(request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<StartedCodex, BridgeError> {
     launch(request, None, false, tools)
 }
 
-/// `resume` for an interactive chat, with the tool launch of the chat.
 pub fn resume_chat(request: ResumeRequest<'_>, tools: Option<&ToolLaunch>) -> Result<StartedCodex, BridgeError> {
     launch(request.as_start(), Some(request.provider_session_id), request.fork, tools)
 }
 
-/// One `model/list` row. Hidden rows are skipped. An omitted effort ladder is
-/// `None` so curated levels survive; an explicit list, including `[]`, is kept.
 pub(crate) fn discovered_model_from_row(row: &Value) -> Option<crate::adapters::DiscoveredModel> {
     if row.get("hidden").and_then(Value::as_bool).unwrap_or(false) {
         return None;
@@ -167,10 +155,6 @@ pub(crate) fn discovered_model_from_row(row: &Value) -> Option<crate::adapters::
     })
 }
 
-/// `serviceTiers` as the provider listed them (`{id,name,description}`), in
-/// its order. `priority` is what Codex labels Fast. Codex 0.170 also names an
-/// `ultrafast` speed in `additionalSpeedTiers`; one listed there without a
-/// matching tier row is offered under its own id.
 fn speed_tiers_from_row(row: &Value) -> Vec<crate::model::SpeedTier> {
     let mut tiers: Vec<crate::model::SpeedTier> = row.get("serviceTiers").or_else(|| row.get("service_tiers"))
         .and_then(Value::as_array)
@@ -197,8 +181,6 @@ fn speed_tiers_from_row(row: &Value) -> Vec<crate::model::SpeedTier> {
     tiers
 }
 
-/// `supportedReasoningEfforts` (and the snake_case alias) as the provider sent
-/// them. Each entry is `{ "reasoningEffort": "high" }` or a bare string.
 fn reasoning_efforts_from_row(row: &Value) -> Option<Vec<String>> {
     let raw = row.get("supportedReasoningEfforts").or_else(|| row.get("supported_reasoning_efforts"))?;
     let efforts = raw.as_array()?;
@@ -227,7 +209,6 @@ pub fn discover_models() -> Result<Vec<crate::adapters::DiscoveredModel>, Bridge
         write_value(&writer, &json!({"method":"initialize","id":1,"params":{"clientInfo":{"name":"bridge","title":"Bridge","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":false}}}))?;
         wait_for_response(&mut reader, 1)?;
         write_value(&writer, &json!({"method":"initialized"}))?;
-        // Empty params: the server excludes hidden models by default.
         write_value(&writer, &json!({"method":"model/list","id":2,"params":{}}))?;
         let (response, _) = wait_for_response(&mut reader, 2)?;
         let rows = response.pointer("/result/data").or_else(|| response.pointer("/result/models")).and_then(Value::as_array)
@@ -241,14 +222,6 @@ pub fn discover_models() -> Result<Vec<crate::adapters::DiscoveredModel>, Bridge
     result
 }
 
-/// Does this Codex executable speak the app-server protocol Bridge drives?
-///
-/// Starts `app-server` and asks `initialize`, the first thing every Codex
-/// session does, and nothing after it: no thread, no model call, no sign-in.
-/// Bounded by `timeout`, so a build that starts and never answers is refused
-/// rather than waited on. Used on a staged update before it may replace a copy
-/// that works, because a newer Codex that changed its protocol would otherwise
-/// pass a `--version` check and fail every chat.
 pub(crate) fn probe_app_server(binary: &std::path::Path, timeout: std::time::Duration) -> Result<(), BridgeError> {
     let mut command = crate::adapters::supervised_command(binary, ["app-server", "--listen", "stdio://"]);
     binary::hydrate_command_path(&mut command);
@@ -291,7 +264,6 @@ pub(crate) fn probe_app_server(binary: &std::path::Path, timeout: std::time::Dur
         signal.notify_one();
     }
     let timed_out = watchdog.join().unwrap_or(false);
-    // Best effort: the probe's whole group goes, whatever it answered.
     crate::adapters::terminate_process_group(pid);
     child.kill().ok();
     child.wait().ok();
@@ -306,29 +278,18 @@ pub(crate) fn probe_app_server(binary: &std::path::Path, timeout: std::time::Dur
     result
 }
 
-/// Which layer enforces a read-only Codex worker's OS boundary.
-///
-/// Two Seatbelts cannot nest: the inner `sandbox_apply` is rejected with EPERM
-/// on macOS, so the command never starts. Exactly one layer is chosen instead.
-/// `nested_provider_sandbox` means Codex's own `workspaceWrite` policy is the
-/// boundary; when it is false the outer Bridge profile is, and Codex must be
-/// told not to apply its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct IsolationComposition {
     outer_bridge_sandbox: bool,
     nested_provider_sandbox: bool,
 }
 
-/// A replay takes the outer layer alone everywhere: Codex's policy cannot say
-/// which paths are unreadable, and the agent needs its whole directory.
 fn isolation_composition(macos: bool, runtime_network_denied: bool, replay: bool) -> IsolationComposition {
     if replay || (macos && runtime_network_denied) {
-        // Only the outer Seatbelt can deny all egress; Codex must not nest.
         IsolationComposition { outer_bridge_sandbox: true, nested_provider_sandbox: false }
     } else if macos {
         IsolationComposition { outer_bridge_sandbox: false, nested_provider_sandbox: true }
     } else {
-        // Landlock stacks; keep both layers on Linux.
         IsolationComposition { outer_bridge_sandbox: true, nested_provider_sandbox: true }
     }
 }
@@ -353,9 +314,6 @@ fn launch(
         account,
         on_progress,
     } = request;
-    // Codex cannot express one connector tool's exact identity, so a briefing
-    // policy here would be decoration. Refused at the boundary with the reason,
-    // never accepted-and-ignored.
     if briefing.is_some() {
         return Err(BridgeError::Invalid(
             crate::briefing_policy::adapter_may_brief("codex")
@@ -367,13 +325,6 @@ fn launch(
     let binary = resolve_runtime()
         .ok_or_else(|| BridgeError::Invalid(NOT_INSTALLED.into()))?;
     ensure_supported_version(&binary)?;
-    // macOS cannot apply a second Seatbelt inside Bridge's: the inner
-    // `sandbox_apply` is rejected with EPERM before the command starts. Compose
-    // exactly one OS boundary instead of two. Normally that boundary is Codex's
-    // own `workspaceWrite` policy, which enforces the same workspace immutability
-    // and the per-delegation network flag. When the opt-in total egress denial is
-    // on, only the outer Bridge profile can express "deny all network", so the
-    // outer layer is kept and Codex's own sandbox is turned off rather than nested.
     let composition = isolation_composition(
         cfg!(target_os = "macos"),
         read_only_sandbox.is_some_and(|sandbox| sandbox.runtime_network_denied()),
@@ -391,19 +342,13 @@ fn launch(
             json!({ "type": "dangerFullAccess" })
         }
     });
-    // An interactive chat gets Bridge's `bridge` server alongside the
-    // user's own servers.
     let bridge_server = crate::mcp_apps::server_for(bridge_session_id, interactive, write_mode, read_only_sandbox, briefing);
     let spawn = |tools: Option<&ToolLaunch>| -> Result<Spawned, BridgeError> {
         let mut command = app_server_command(&binary, cwd, outer_sandbox, bridge_server.as_ref(), tools)?;
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            // Piped and tail-captured: a worker that dies before its typed result
-            // reports the provider's own error, not a generic exit.
             .stderr(Stdio::piped());
-        // An extra account signs in from its own Codex home. A read-only sandbox
-        // below replaces it with its own isolated one.
         crate::provider_accounts::apply_account(&mut command, account);
         if let Some(sandbox) = read_only_sandbox {
             let codex_home = prepare_isolated_codex_home(sandbox)?;
@@ -412,19 +357,12 @@ fn launch(
                 .env("HOME", sandbox.output_dir())
                 .env("TMPDIR", sandbox.output_dir())
                 .env("BRIDGE_WORKER_OUTPUT_DIR", sandbox.output_dir());
-            // The seatbelt cannot use the host keychain; a networked worker (e.g. a
-            // PR review) needs the host token or every `gh` call returns 401.
             if sandbox.network_allowed() {
                 if let Some(token) = crate::worker_sandbox::github_cli_token() {
                     command.env("GH_TOKEN", token);
                 }
             }
         }
-        // Build output belongs to the repository, not to this checkout. Skipped for
-        // a read-only worker: its seatbelt permits writes only under its own output
-        // directory, and widening that to reach a shared cache would trade away part
-        // of the read-only guarantee for the speed of a worker that is not meant to
-        // be building.
         if read_only_sandbox.is_none() {
             crate::build_cache::apply(&mut command, std::path::Path::new(cwd));
         }
@@ -498,11 +436,8 @@ fn launch(
     })
 }
 
-/// The longest wait of a launch for the `config/read` reply of its process.
 const CONFIG_READ_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// `initialize`, `initialized` and the credential check of one process. The
-/// result is the unrelated frames that came first.
 fn handshake(spawned: &mut Spawned, on_progress: Option<crate::adapters::StartupProgress<'_>>) -> Result<Vec<Value>, BridgeError> {
     let mut messages =
         initialize(spawned.child.child_mut(), &spawned.writer, &mut spawned.reader, &spawned.stderr_tail, on_progress)?;
@@ -516,15 +451,8 @@ fn handshake(spawned: &mut Spawned, on_progress: Option<crate::adapters::Startup
     Ok(messages)
 }
 
-/// The id of the `config/read` request of the skills check.
 const CONFIG_READ_ID: i64 = 4;
 
-/// Spawn the app-server with `tools`, run its handshake and send
-/// `thread_request` (id 2). A `skills.config` value replaces a `skills` key
-/// of the user, so a launch with a skills part first reads the config of its
-/// own process. When the reply does not show that no such key exists, the
-/// process stops before a thread starts, and one more process starts with no
-/// skills part. The result reports the drop.
 fn open_thread(
     mut spawn: impl FnMut(Option<&ToolLaunch>) -> Result<Spawned, BridgeError>,
     tools: Option<&ToolLaunch>,
@@ -559,20 +487,13 @@ fn open_thread(
     Ok(Opened { spawned, response, startup_messages, skills_dropped })
 }
 
-/// The id of the `mcpServerStatus/list` request of a connectors-off launch.
 const STATUS_ID: i64 = 6;
-/// The longest wait for that list: servers that are off report at once.
 const STATUS_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn config_read_request(cwd: &str) -> Value {
     json!({"method": "config/read", "id": CONFIG_READ_ID, "params": {"cwd": cwd, "includeLayers": true}})
 }
 
-/// Launch a workflow step with every connector off (see [`connectors_off`]).
-/// A first process reports the config of `cwd`; it stops before any thread.
-/// The second launches with every server, plugin and app off, and must show
-/// that in its own config before its thread starts, and report no MCP tool
-/// once it has. Any doubt refuses the launch with the reason.
 fn open_connectors_off(
     mut spawn: impl FnMut(Option<&ToolLaunch>) -> Result<Spawned, BridgeError>,
     cwd: &str,
@@ -619,10 +540,6 @@ fn open_connectors_off(
     Ok(Opened { spawned, response, startup_messages, skills_dropped: false })
 }
 
-/// Everywhere's Codex lookup, which the person allowed at their own risk (see
-/// [`lookup`]): only the switched-on servers, Codex's own tools off, a
-/// read-only, ephemeral thread, each checked before it is returned. `wait`
-/// bounds the whole launch. Any doubt refuses with the reason.
 pub fn start_lookup(request: StartRequest<'_>, scope: &[String], wait: std::time::Duration) -> Result<StartedCodex, BridgeError> {
     let StartRequest { cwd, model, instructions, account, on_progress, .. } = request;
     let deadline = std::time::Instant::now() + wait;
@@ -656,8 +573,6 @@ pub fn start_lookup(request: StartRequest<'_>, scope: &[String], wait: std::time
         let spawned_at = std::time::Instant::now();
         Spawned::new(command.spawn()?, spawned_at)
     };
-    // The first process only reports the config of the lookup folder, which
-    // names every server to turn off.
     let mut first = spawn(&[])?;
     handshake(&mut first, on_progress)?;
     let (first, read, _) = request_within(first, &config_read_request(cwd), CONFIG_READ_ID, left()).map_err(refuse)?;
@@ -717,10 +632,6 @@ pub fn start_lookup(request: StartRequest<'_>, scope: &[String], wait: std::time
     })
 }
 
-/// Send one request and wait at most `wait` for its reply. The process comes
-/// back with the reply and the frames before it. An error reply, a reply
-/// Bridge cannot read and no reply in time are errors; then the process
-/// drops, and its guard stops and reaps it.
 fn request_within(
     spawned: Spawned,
     request: &Value,
@@ -729,14 +640,10 @@ fn request_within(
 ) -> Result<(Spawned, Value, Vec<Value>), String> {
     write_value(&spawned.writer, request).map_err(|error| error.to_string())?;
     let Spawned { child, writer, mut reader, stderr_tail, spawned_at } = spawned;
-    // The read runs on its own thread, so the wait has a limit. The thread
-    // ends at the end of the output when the guard stops the process.
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("codex-request".into())
         .spawn(move || {
-            // A request of the server is not the reply, also with the same id.
-            // It stays with the startup frames.
             let mut frames = Vec::new();
             let reply = loop {
                 match wait_for_response(&mut reader, id) {
@@ -750,36 +657,25 @@ fn request_within(
                     Err(error) => break Err(error),
                 }
             };
-            // The send fails only when the launch stopped the wait.
             sender.send((reader, reply))
         })
         .map_err(|error| error.to_string())?;
     let (reader, reply) = receiver.recv_timeout(wait).map_err(|_| "Codex did not answer in time".to_owned())?;
     let (response, frames) = reply.map_err(|error| error.to_string())?;
-    // A frame with an `error` member is an error reply, also beside a `result`.
     if let Some(error) = response.get("error") {
         return Err(format!("Codex refused the request: {error}"));
     }
     Ok((Spawned { child, writer, reader, stderr_tail, spawned_at }, response, frames))
 }
 
-/// Send `config/read` to a process before its thread request. The result is
-/// the process and the frames that came before the reply, only when the reply
-/// shows no `skills` key of the user. A user key, an error reply, a reply that
-/// Bridge cannot read and no reply in `wait` give `None`. Then the process
-/// drops, and its guard stops and reaps it.
 fn checked_config(spawned: Spawned, cwd: &str, wait: std::time::Duration) -> Option<(Spawned, Vec<Value>)> {
     let request = config_read_request(cwd);
     write_value(&spawned.writer, &request).ok()?;
     let Spawned { child, writer, mut reader, stderr_tail, spawned_at } = spawned;
-    // The read runs on its own thread, so the wait has a limit. The thread
-    // ends at the end of the output when the guard stops the process.
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("codex-config-read".into())
         .spawn(move || {
-            // A request of the server is not the reply, also with the same id.
-            // It stays with the startup frames.
             let mut frames = Vec::new();
             let reply = loop {
                 match wait_for_response(&mut reader, CONFIG_READ_ID) {
@@ -793,22 +689,16 @@ fn checked_config(spawned: Spawned, cwd: &str, wait: std::time::Duration) -> Opt
                     Err(error) => break Err(error),
                 }
             };
-            // The send fails only when the launch stopped the wait.
             sender.send((reader, reply))
         })
         .ok()?;
     let (reader, reply) = receiver.recv_timeout(wait).ok()?;
     let (response, frames) = reply.ok()?;
-    // A frame with an `error` member is an error reply, also beside a `result`.
     let no_user_key = response.get("error").is_none()
         && response.get("result").and_then(crate::apps::codex::user_skills_key) == Some(false);
     no_user_key.then(|| (Spawned { child, writer, reader, stderr_tail, spawned_at }, frames))
 }
 
-/// The `codex app-server` command before its pipes and environment. Root
-/// `-c` values come ahead of the subcommand: Bridge's own values first, then
-/// the tool choice of the chat. The choice only turns things off and never
-/// names the Bridge server, so it cannot replace a Bridge value.
 fn app_server_command(
     program: &std::path::Path,
     cwd: &str,
@@ -842,14 +732,8 @@ fn prepare_isolated_codex_home(
     Ok(isolated_root)
 }
 
-/// Codex's bundled `visualize` plugin draws by writing an HTML file and
-/// emitting a directive only Codex Desktop renders; in Bridge it shows as
-/// stray text. With Bridge's own server attached, a chat should not have two
-/// tools competing for one decision.
 const CODEX_BUNDLED_VISUALIZE_OFF: &str = "plugins.visualize@openai-bundled.enabled=false";
 
-/// `-c` values for a session: none for a worker, Bridge's `bridge` server
-/// (and the bundled plugin it supersedes switched off) for a chat that has it.
 fn chat_config_overrides(bridge_server: Option<&crate::mcp_apps::ServerLaunch>) -> Vec<String> {
     let Some(launch) = bridge_server else {
         return Vec::new();
@@ -868,9 +752,6 @@ fn sandbox_settings(write_mode: Option<WriteMode>) -> (&'static str, &'static st
     }
 }
 
-/// An incognito chat's thread is ephemeral: Codex writes no rollout for it,
-/// so nothing of it is left under `~/.codex/sessions`. Bridge never resumes
-/// one natively; a restart restores it from Bridge's own copy.
 fn keep_no_rollout(params: &mut Value, incognito: bool) {
     if incognito {
         params["ephemeral"] = json!(true);
@@ -890,15 +771,6 @@ fn thread_start_params(
         params["model"] = json!(model);
     }
     if let Some(effort) = effort.map(str::trim).filter(|value| !value.is_empty()) {
-        // Reasoning-effort override. Field names accepted by current Codex
-        // app-server builds; unknown fields are ignored safely on older ones,
-        // and the worker briefing also states the effort so behavior follows.
-        // The generated schema for codex-cli 0.153.4 has no top-level `effort`
-        // on either ThreadStartParams or ThreadResumeParams, but both accept
-        // a permissive `config` map — and `model_reasoning_effort` is the
-        // Codex config key for it — so carry it there too. Start and resume
-        // agree on this shape; the top-level fields stay for any build that
-        // did read them.
         params["effort"] = json!(effort);
         params["model_reasoning_effort"] = json!(effort);
         params["config"] = json!({ "model_reasoning_effort": effort });
@@ -907,9 +779,6 @@ fn thread_start_params(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        // `developerInstructions` is the only channel the app-server reads.
-        // ThreadStartParams declares no `instructions` field (codex-cli 0.159.3),
-        // and a thread started with only that field never saw its text.
         params["developerInstructions"] = json!(instructions);
     }
     params
@@ -934,11 +803,6 @@ fn thread_resume_params(
         params["model"] = json!(model);
     }
     if let Some(effort) = effort.map(str::trim).filter(|value| !value.is_empty()) {
-        // Resume previously sent no effort at all, so a switch that changed
-        // model *and* effort resumed at the thread's previous effort. The
-        // app-server schema has no top-level `effort` on ThreadResumeParams,
-        // but it accepts a permissive `config` map, and
-        // `model_reasoning_effort` is the Codex config key for it.
         params["config"] = json!({ "model_reasoning_effort": effort });
     }
     if let Some(instructions) = instructions
@@ -950,10 +814,6 @@ fn thread_resume_params(
     params
 }
 
-/// Fork params mirror resume's, with one different verb: `thread/fork` loads
-/// the source thread from disk and continues into a NEW thread, so the aside
-/// reads the source's full history while every write lands on the fork. The
-/// aside's own compiled instructions ride along as developer instructions.
 fn thread_fork_params(
     thread_id: &str,
     cwd: &str,
@@ -971,21 +831,11 @@ pub fn supports_native_resume() -> bool {
     *SUPPORTS.get_or_init(|| schema_declares(schema_supports_resume))
 }
 
-/// Whether this Codex build exposes `thread/fork` — the native side-chat verb:
-/// fork the source thread into a new one, read its full history, and never
-/// write to the source. Discovered from the app-server schema the same way
-/// native resume is, and cached for the process lifetime.
 pub fn supports_native_fork() -> bool {
     static SUPPORTS: OnceLock<bool> = OnceLock::new();
     *SUPPORTS.get_or_init(|| schema_declares(schema_supports_fork))
 }
 
-/// Whether the installed Codex's app-server schema declares a capability.
-///
-/// One probe, shared: generating the schema costs a process launch, and three
-/// near-copies of this walk is how the next capability ends up reading a
-/// different file than the others. Each caller supplies only the predicate,
-/// and caches its own answer for the process lifetime.
 fn schema_declares(predicate: fn(&str) -> bool) -> bool {
     let Some(binary) = resolve_runtime() else {
         return false;
@@ -1010,17 +860,11 @@ fn schema_declares(predicate: fn(&str) -> bool) -> bool {
     supported
 }
 
-/// Whether this Codex build exposes `thread/compact/start`, its own
-/// compaction verb. Under the ownership split in
-/// `docs/compaction-and-resume.md` this is what `/compact` reaches on a Codex
-/// chat; the params carry a thread id and nothing else, so a focus cannot be
-/// forwarded.
 pub fn supports_native_compaction() -> bool {
     static SUPPORTS: OnceLock<bool> = OnceLock::new();
     *SUPPORTS.get_or_init(|| schema_declares(schema_supports_compact))
 }
 
-/// Whether this Codex build can stop one of a thread's background processes.
 pub fn supports_background_terminate() -> bool {
     static SUPPORTS: OnceLock<bool> = OnceLock::new();
     *SUPPORTS.get_or_init(|| schema_declares(schema_supports_background_terminate))
@@ -1034,8 +878,6 @@ fn schema_supports_background_terminate(schema: &str) -> bool {
 pub(crate) const BACKGROUND_TERMINATE_UNSUPPORTED: &str =
     "This version of Codex cannot stop background processes. Update Codex to stop them from Bridge.";
 
-/// The request id names the task it stops, so the reply (Codex answers on
-/// the event stream, not to this call) can be reported against its row.
 pub(crate) const BACKGROUND_TERMINATE_REQUEST_PREFIX: &str = "bridge-stop-background:";
 
 fn background_terminate_request(own_thread: &str, task: &crate::adapters::BackgroundTaskTarget) -> Value {
@@ -1078,8 +920,6 @@ impl CodexRuntime {
         let mut params = turn_start_params(&self.thread_id, text, context, self.sandbox_policy.as_ref());
         apply_turn_service_tier(&mut params, self.service_tier.as_deref());
         append_images(&mut params, images);
-        // `additionalContext` is gated behind the experimental API: without the
-        // capability Codex answers `-32600` and the turn never starts.
         let id = self.turn_start_id.fetch_add(1, Ordering::Relaxed);
         write_value(&self.writer, &json!({"method":"turn/start","id":id,"params":params}))?;
         crate::context_inventory::record_runtime_inventory(
@@ -1115,35 +955,24 @@ impl CodexRuntime {
     }
 }
 
-/// Inline image bytes keep clipboard content independent of local file paths.
 fn append_images(params: &mut Value, images: &[bridge_protocol::messages::TurnImage]) {
     params["input"].as_array_mut().expect("turn input array").extend(images.iter().map(|image| {
         json!({"type": "image", "url": format!("data:{};base64,{}", image.media_type, image.base64_data)})
     }));
 }
 
-/// The whole of `thread/compact/start`: Codex compacts the thread it is given
-/// and takes no focus, no target size, and no summary instruction.
 fn compact_start_params(thread_id: &str) -> Value {
     json!({"threadId": thread_id})
 }
 
-/// The speed a chat chose that is not standard: a `serviceTiers` id from
-/// `model/list` (`priority` is Fast, `ultrafast` when listed).
 const STANDARD_SPEED: &str = "standard";
 
-/// A faster tier is set on the thread itself, so a resumed or forked thread
-/// keeps it. Standard sends nothing here: the app-server's thread-level field
-/// has no documented "standard" value.
 fn apply_thread_service_tier(params: &mut Value, speed: Option<&str>) {
     if let Some(tier) = speed.map(str::trim).filter(|value| !value.is_empty() && *value != STANDARD_SPEED) {
         params["serviceTier"] = json!(tier);
     }
 }
 
-/// Every turn re-states the chat's speed. A chat switched back to standard
-/// asks for it per turn (`serviceTierForTurn: "default"`, as the app-server
-/// documents), because its thread may still carry the faster tier.
 fn apply_turn_service_tier(params: &mut Value, speed: Option<&str>) {
     match speed.map(str::trim).filter(|value| !value.is_empty()) {
         Some(STANDARD_SPEED) => params["serviceTierForTurn"] = json!("default"),
@@ -1158,25 +987,12 @@ fn turn_start_params(
     context: TurnContext<'_>,
     sandbox_policy: Option<&Value>,
 ) -> Value {
-    // The session frame is a leading `input` item, not `additionalContext`.
-    //
-    // `TurnStartParams` documents eleven fields as applying "for this turn and
-    // subsequent turns"; `additionalContext` is deliberately not one of them —
-    // it is "context fragments" scoped to the turn that carries them. A
-    // standing contract delivered there once would be gone by the next turn,
-    // and the delivery ledger would still believe the thread held it. `input`
-    // items are the turn's user message, so they persist in the thread exactly
-    // like Claude's content blocks and OpenCode's parts, which is what
-    // deliver-once needs.
     let mut input = Vec::new();
     if let Some(frame) = context.session.map(str::trim).filter(|f| !f.is_empty()) {
         input.push(json!({"type":"text","text":frame,"text_elements":[]}));
     }
     input.push(json!({"type":"text","text":text,"text_elements":[]}));
     let mut params = json!({"threadId":thread_id,"input":input});
-    // Per-turn credential context keeps its existing home: it is re-sent on
-    // every turn whose text carries a registered marker, so a turn-scoped
-    // fragment is exactly right for it.
     if let Some(credentials) = context
         .credentials
         .map(str::trim)
@@ -1193,7 +1009,6 @@ fn turn_start_params(
 }
 
 fn turn_steer_params(thread_id: &str, turn_id: &str, text: &str, context: TurnContext<'_>, images: &[bridge_protocol::messages::TurnImage]) -> Value {
-    // Steer accepts input and application context, but no turn-level overrides.
     let mut params = turn_start_params(thread_id, text, context, None);
     params["expectedTurnId"] = json!(turn_id);
     append_images(&mut params, images);
@@ -1204,7 +1019,6 @@ impl AdapterRuntime for CodexRuntime {
     fn process_id(&self) -> u32 {
         self.child.id()
     }
-    /// Inventory or a read on this thread's MCP connection, with no model turn.
     fn app_control(&self, id: &str, request: &Value) -> Result<(), BridgeError> {
         write_value(&self.writer, &crate::apps::codex::request_frame(id, &self.thread_id, &self.cwd, request)?)
     }
@@ -1229,7 +1043,6 @@ impl AdapterRuntime for CodexRuntime {
     }
     fn supports_images(&self) -> bool { true }
     fn supports_active_turn_steering(&self) -> bool { true }
-    /// `turn/steer` carries `expectedTurnId`, which only `turn/started` supplies.
     fn steer_requires_acknowledged_turn(&self) -> bool { true }
     fn steer_turn(&self, text: &str, context: TurnContext<'_>, images: &[bridge_protocol::messages::TurnImage]) -> Result<(), BridgeError> {
         let turn_id = self.current_turn.lock().unwrap().clone()
@@ -1253,9 +1066,6 @@ impl AdapterRuntime for CodexRuntime {
             None => Err(BridgeError::Invalid(BACKGROUND_TERMINATE_UNSUPPORTED.into())),
         }
     }
-    /// `thread/backgroundTerminals/terminate` is experimental: absent from the
-    /// stable schema, present under `--experimental`, which the session
-    /// runtime initializes with. An older Codex has no such call at all.
     fn stop_background_task_request(&self, task: &crate::adapters::BackgroundTaskTarget) -> Option<crate::adapters::InterruptRequest> {
         if !supports_background_terminate() {
             return None;
@@ -1270,8 +1080,6 @@ impl AdapterRuntime for CodexRuntime {
         let request = json!({"method":"turn/interrupt","id":self.request_id.fetch_add(1, Ordering::Relaxed),"params":{"threadId":self.thread_id,"turnId":turn_id}});
         Some(Box::new(move || write_value(&writer, &request)))
     }
-    /// `thread/compact/start` takes a thread id and nothing else, so Codex
-    /// compacts the whole conversation and a focus cannot ride along.
     fn native_compaction(&self) -> crate::adapters::NativeCompaction {
         if supports_native_compaction() {
             crate::adapters::NativeCompaction::WholeConversation
@@ -1289,9 +1097,6 @@ impl AdapterRuntime for CodexRuntime {
         write_value(&self.writer, &json!({"id":request_id,"result":result}))
     }
     fn read_usage(&self) -> Result<(), BridgeError> {
-        // `account/rateLimits/read` is a read-only account query (no quota cost).
-        // Its response lands on the event stream and is normalized to usage.updated.
-        // The protocol requires a null params field.
         self.request("account/rateLimits/read", Value::Null)
     }
     fn failure_context(&mut self) -> Option<String> {
@@ -1357,23 +1162,14 @@ impl Drop for CodexRuntime {
     }
 }
 
-/// Prefer a Bridge-managed payload, falling back to whatever the user already
-/// has on PATH.
-///
-/// A user-managed `codex` keeps working exactly as before when no managed
-/// payload is installed, and is never claimed or removed by Bridge.
 pub fn resolve_runtime() -> Option<std::path::PathBuf> {
     crate::managed_runtime::managed_entrypoint("codex").or_else(unmanaged_runtime)
 }
 
-/// The person's own Codex: the one on PATH, else the CLI inside Codex.app.
 pub fn unmanaged_runtime() -> Option<std::path::PathBuf> {
     binary::resolve("codex").or_else(bundled_app_runtime)
 }
 
-/// Finder launches do not inherit the Codex desktop app's augmented PATH.
-/// Resolve its already-installed CLI centrally so account reads and sessions
-/// use the same runtime. Explicit managed/PATH installations retain priority.
 fn bundled_app_runtime() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
@@ -1389,9 +1185,6 @@ fn bundled_app_runtime() -> Option<PathBuf> {
 
 pub(crate) const NOT_INSTALLED: &str = "Codex binary is not installed";
 
-/// The sentence for a Codex older than Bridge supports. The frontend's Update
-/// Codex action recognises it (`isCodexVersionError`), so the descriptor and
-/// the spawn gate both build it here.
 pub(crate) fn incompatible_version_message(version: &str) -> String {
     let (major, minor, patch) = MINIMUM_VERSION;
     format!("Codex {version} is incompatible with Bridge. Upgrade to Codex {major}.{minor}.{patch} or newer.")
@@ -1401,16 +1194,10 @@ pub(crate) fn unreadable_version_message(executable: &std::path::Path) -> String
     format!("Bridge found Codex at {} but could not read its version.", executable.display())
 }
 
-/// Whether Codex can start, and its version, decided once for the copy
-/// [`resolve_runtime`] would launch: the version is the launching copy's, so a
-/// managed payload is not described by whatever happens to be on PATH.
-/// `binary::version_at` is memoized per executable file, so a repeat call
-/// starts no process.
 pub fn availability() -> crate::agent_availability::AgentAvailability {
     availability_of(resolve_runtime(), binary::version_at)
 }
 
-/// [`availability`] with the runtime and the version probe passed in.
 pub(crate) fn availability_of(
     runtime: Option<PathBuf>,
     version_at: impl FnOnce(&std::path::Path) -> Option<String>,
@@ -1480,7 +1267,6 @@ pub fn is_supported_version(version: &str) -> bool {
         })
 }
 
-/// The spawn gate: the same decision, and the same sentence, as the descriptor.
 fn ensure_supported_version(executable: &std::path::Path) -> Result<(), BridgeError> {
     match availability_of(Some(executable.to_path_buf()), binary::version_at).unavailable_reason {
         Some(reason) => Err(BridgeError::Invalid(reason)),
@@ -1488,8 +1274,6 @@ fn ensure_supported_version(executable: &std::path::Path) -> Result<(), BridgeEr
     }
 }
 
-/// Whether `~/.codex/auth.json` parses with a non-empty token payload —
-/// independent of whether the `codex` binary itself resolves.
 pub fn auth_state() -> AuthState {
     auth_state_from_environment(
         std::env::var_os("HOME").map(PathBuf::from),
@@ -1517,7 +1301,6 @@ fn auth_state_from_environment(
         &home,
         environment,
     );
-    // Metadata only: Bridge never opens or parses credential contents.
     let Ok(metadata) = std::fs::metadata(config.join("auth.json")) else {
         return AuthState::SignedOut;
     };
@@ -1528,9 +1311,6 @@ fn auth_state_from_environment(
     }
 }
 
-/// Enforce a restrictive credential policy before a thread opens, from what
-/// Codex itself reports via `account/read`. The default policy costs no extra
-/// round trip. Returns the unrelated frames read while waiting.
 fn verify_credential_policy(
     writer: &Arc<Mutex<ChildStdin>>,
     reader: &mut BufReader<ChildStdout>,
@@ -1558,9 +1338,6 @@ fn verify_credential_policy(
     Ok(skipped)
 }
 
-/// Send `initialize` and wait for its reply. A config that Codex refuses ends
-/// the process before this reply, or before the write, and only stderr names
-/// the reason.
 fn initialize(
     child: &mut Child,
     writer: &Arc<Mutex<ChildStdin>>,
@@ -1626,29 +1403,21 @@ mod tests {
 
     #[test]
     fn a_read_only_worker_gets_exactly_one_os_sandbox_layer() {
-        // macOS cannot apply a second Seatbelt inside Bridge's: the inner
-        // sandbox_apply is rejected and the tool never starts. The default
-        // composition therefore leaves Codex's own policy as the one boundary.
         let macos = isolation_composition(true, false, false);
         assert!(!macos.outer_bridge_sandbox);
         assert!(macos.nested_provider_sandbox);
 
-        // The opt-in total egress denial can only be expressed by the outer
-        // profile, so Codex's own sandbox is turned off instead of nested.
         let macos_hard_deny = isolation_composition(true, true, false);
         assert!(macos_hard_deny.outer_bridge_sandbox);
         assert!(!macos_hard_deny.nested_provider_sandbox);
 
-        // Landlock stacks, so Linux keeps both layers.
         let linux = isolation_composition(false, false, false);
         assert!(linux.outer_bridge_sandbox);
         assert!(linux.nested_provider_sandbox);
 
-        // A replay hides paths, which only the outer profile can.
         let replays = [isolation_composition(true, false, true), isolation_composition(false, false, true)];
         assert!(replays.iter().all(|replay| replay.outer_bridge_sandbox && !replay.nested_provider_sandbox));
 
-        // Whatever the composition, at least one OS boundary remains.
         for composition in [macos, macos_hard_deny, linux, replays[0], replays[1]] {
             assert!(
                 composition.outer_bridge_sandbox || composition.nested_provider_sandbox,
@@ -1703,8 +1472,6 @@ mod tests {
         let tail = crate::adapters::StderrTail::capture(&mut child);
         let writer = Arc::new(Mutex::new(child.stdin.take().unwrap()));
         let mut reader = BufReader::new(child.stdout.take().unwrap());
-        // The process is gone before the write, so the write fails. The wait
-        // for the tail keeps the check free of the 1 s limit.
         child.wait().unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !tail.is_closed() && std::time::Instant::now() < deadline {
@@ -1715,8 +1482,6 @@ mod tests {
         assert!(error.contains("invalid transport in mcp_servers.github"), "{error}");
     }
 
-    /// A stand-in app-server: answers `account/read` (id 3) with `reply` after
-    /// first emitting an unrelated notification.
     fn fake_app_server(reply: &str) -> (Arc<Mutex<ChildStdin>>, BufReader<ChildStdout>, Child) {
         let script = format!(
             "read request; printf '%s\\n' '{{\"method\":\"noise\"}}'; printf '%s\\n' '{reply}'"
@@ -1746,10 +1511,8 @@ mod tests {
         let error = verdict(chatgpt, CredentialPolicy::ApiKeyOnly).unwrap_err();
         assert!(matches!(error, BridgeError::CredentialPolicy(_)), "{error}");
         assert!(error.to_string().contains("a subscription login"));
-        // An API key passes and the unrelated frame is carried through.
         let api_key = r#"{"id":3,"result":{"account":{"type":"apiKey"}}}"#;
         assert_eq!(verdict(api_key, CredentialPolicy::ApiKeyOnly).unwrap(), 1);
-        // Signed out and a failed read both fail closed.
         let signed_out = r#"{"id":3,"result":{"account":null}}"#;
         assert!(matches!(
             verdict(signed_out, CredentialPolicy::ApiKeyOnly),
@@ -1765,7 +1528,6 @@ mod tests {
     #[test]
     fn the_default_policy_asks_codex_nothing() {
         use crate::credential_policy::CredentialPolicy;
-        // A server that never answers would hang a check that was not skipped.
         let mut child = Command::new("sh")
             .args(["-c", "sleep 5"])
             .stdin(Stdio::piped())
@@ -1902,9 +1664,6 @@ mod tests {
 
     #[test]
     fn thread_resume_carries_effort_as_config_and_omits_it_when_absent() {
-        // A switch that changes model *and* effort resumes the stored thread,
-        // so the resume must carry the effort — via the permissive `config`
-        // map, the only place the 0.153.4 schema accepts it.
         let with_effort = thread_resume_params(
             "thread-existing",
             "/tmp/work",
@@ -1919,16 +1678,12 @@ mod tests {
             thread_resume_params("thread-existing", "/tmp/work", None, None, None, None);
         assert!(without_effort.get("config").is_none());
 
-        // Start and resume agree; the top-level fields stay for any build that
-        // did read them.
         let start = thread_start_params("/tmp/work", None, Some("high"), None, None);
         assert_eq!(start["config"]["model_reasoning_effort"], "high");
         assert_eq!(start["effort"], "high");
         let start_without = thread_start_params("/tmp/work", None, None, None, None);
         assert!(start_without.get("config").is_none());
 
-        // A fork is an aside, not a model switch — its effort is out of scope
-        // and stays untouched.
         let fork = thread_fork_params(
             "thread-existing",
             "/tmp/work",
@@ -1994,17 +1749,12 @@ mod tests {
 
     #[test]
     fn native_compaction_capability_is_discovered_from_protocol_schema() {
-        // Read off the same generated `ClientRequest.json` the fork and resume
-        // probes read, so a Codex without the verb falls back to a Bridge
-        // checkpoint rather than writing a request it will not answer.
         assert!(schema_supports_compact(
             r#"{"method":"thread/compact/start","params":{"$ref":"ThreadCompactStartParams"}}"#
         ));
         assert!(!schema_supports_compact(
             r#"{"method":"thread/compacted","params":{"$ref":"ContextCompactedNotification"}}"#
         ));
-        // The method name alone is not the capability: a schema that mentions
-        // it without the params type is not one Bridge can call.
         assert!(!schema_supports_compact(r#"{"method":"thread/compact/start"}"#));
         assert!(schema_supports_background_terminate(
             r#"{"method":"thread/backgroundTerminals/terminate","params":{"$ref":"ThreadBackgroundTerminalsTerminateParams"}}"#
@@ -2047,9 +1797,6 @@ mod tests {
             },
             None,
         );
-        // The session frame leads the turn's own input items, so it is part of
-        // the user message and persists in the thread. The user's words follow
-        // it, unedited.
         let input = params["input"].as_array().unwrap();
         assert_eq!(input.len(), 2);
         assert_eq!(
@@ -2059,7 +1806,6 @@ mod tests {
         assert_eq!(input[0]["type"], "text");
         assert_eq!(input[1]["text"], "verify [secret:sec_reference]");
 
-        // Per-turn credential context keeps its turn-scoped home.
         assert_eq!(
             params["additionalContext"]["bridge.credentials"]["kind"],
             "application"
@@ -2074,10 +1820,6 @@ mod tests {
         );
     }
 
-    /// `TurnStartParams` marks eleven fields as applying "for this turn and
-    /// subsequent turns". `additionalContext` is not one of them, so anything
-    /// the delivery ledger expects the thread to still hold next turn cannot
-    /// go there.
     #[test]
     fn a_standing_frame_rides_input_while_per_turn_context_rides_additional_context() {
         let frame_only = turn_start_params(
@@ -2126,7 +1868,6 @@ mod tests {
         assert!(blank.get("additionalContext").is_none());
         assert_eq!(blank["input"].as_array().unwrap().len(), 1);
 
-        // A context-free turn is byte-identical to the wire before #528.
         let plain = turn_start_params("thread", "verify", TurnContext::default(), None);
         assert_eq!(
             plain,
@@ -2359,7 +2100,6 @@ mod tests {
 
     #[test]
     fn model_list_service_tiers_become_speed_tiers() {
-        // Live 0.159 row shape: Fast is the `priority` tier.
         let row = json!({
             "id": "gpt-6.1-sol", "displayName": "GPT-6.1 Sol",
             "serviceTiers": [{ "id": "priority", "name": "Fast", "description": "2x speed, increased usage" }],
@@ -2369,7 +2109,6 @@ mod tests {
         assert_eq!(tiers.len(), 1);
         assert_eq!((tiers[0].id.as_str(), tiers[0].label.as_str()), ("priority", "Fast"));
         assert_eq!(tiers[0].description.as_deref(), Some("2x speed, increased usage"));
-        // Ultrafast named only as an extra speed is still offered.
         let ultra = discovered_model_from_row(&json!({
             "id": "gpt-6-astra", "displayName": "GPT-6 Astra",
             "serviceTiers": [{ "id": "priority", "name": "Fast", "description": "" }],
@@ -2377,7 +2116,6 @@ mod tests {
         })).unwrap().speed_tiers;
         assert_eq!(ultra.iter().map(|tier| tier.id.as_str()).collect::<Vec<_>>(), ["priority", "ultrafast"]);
         assert!(ultra[0].description.is_none());
-        // Listed once, not twice.
         let listed = discovered_model_from_row(&json!({
             "id": "gpt-6-astra", "displayName": "GPT-6 Astra",
             "serviceTiers": [{ "id": "ultrafast", "name": "Ultrafast", "description": "Fastest" }],
@@ -2474,8 +2212,6 @@ mod tests {
         app_server_command(std::path::Path::new(FAKE_CODEX), "/w", None, bridge_server, tools).unwrap()
     }
 
-    /// The arguments of the real `codex app-server` command after the program
-    /// path, with or without the watchdog wrapper.
     fn launch_args(bridge_server: Option<&crate::mcp_apps::ServerLaunch>, tools: Option<&ToolLaunch>) -> Vec<String> {
         let command = fake_command(bridge_server, tools);
         let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
@@ -2483,7 +2219,6 @@ mod tests {
         args[start..].to_vec()
     }
 
-    /// The `-c` values ahead of the subcommand.
     fn config_values(args: &[String]) -> Vec<String> {
         args.chunks(2).take_while(|pair| pair[0] == "-c").map(|pair| pair[1].clone()).collect()
     }
@@ -2513,8 +2248,6 @@ mod tests {
         ];
         assert_eq!(launch_args(Some(&bridge_launch()), None), today);
         assert_eq!(launch_args(None, None), SUBCOMMAND);
-        // A stored choice that leaves nothing out, and a choice for another
-        // harness, add no value either.
         let nothing_off = codex_tools(&[], false, &[]);
         let claude = ToolLaunch { harness: "claude".into(), ..codex_tools(&["github"], true, &["review"]) };
         for tools in [&nothing_off, &claude] {
@@ -2535,8 +2268,6 @@ mod tests {
         assert_eq!(values[..base.len()], base[..]);
         assert_eq!(values[base.len()..], ["mcp_servers.github.enabled=false", "mcp_servers.sentry.enabled=false"]);
         assert_eq!(args[values.len() * 2..], SUBCOMMAND);
-        // The Bridge server, `codex_apps` and a key outside the safe set never
-        // become a server value, even in a launch that skipped the checks.
         let forged = ToolLaunch {
             servers_off: vec!["bridge".into(), "codex_apps".into(), "my.server".into(), "a\"b".into(), "github".into()],
             ..codex_tools(&[], false, &[])
@@ -2580,17 +2311,12 @@ mod tests {
         let base = config_values(&launch_args(Some(&bridge_launch()), None));
         let values = config_values(&launch_args(Some(&bridge_launch()), Some(&codex_tools(&[], true, &[]))));
         assert_eq!(values[base.len()..], ["features.apps=false"]);
-        // An off entry for `codex_apps` in a forged launch adds no second value.
         let forged = ToolLaunch { servers_off: vec!["codex_apps".into()], ..codex_tools(&[], true, &[]) };
         assert_eq!(config_values(&launch_args(None, Some(&forged))), ["features.apps=false"]);
-        // With the apps on, no `features` value appears.
         let apps_on = config_values(&launch_args(None, Some(&codex_tools(&["github"], false, &["review"]))));
         assert!(apps_on.iter().all(|value| !value.starts_with("features.")), "{apps_on:?}");
     }
 
-    /// A stand-in app-server for the launch gate. It writes its pid and each
-    /// line that it reads to `$LOG`, and it answers `initialize`, the thread
-    /// request and `config/read`. An empty `$CONFIG_REPLY` gives no answer.
     #[cfg(unix)]
     const GATE_SCRIPT: &str = r#"while IFS= read -r line; do
   printf '%s %s\n' "$$" "$line" >> "$LOG"
@@ -2601,8 +2327,6 @@ mod tests {
   esac
 done"#;
 
-    /// One process of [`gate_launch`]: its pid, the `-c` values that the
-    /// launch gives it and the requests that it read, in order.
     #[cfg(unix)]
     #[derive(Debug)]
     struct GateProcess {
@@ -2625,8 +2349,6 @@ done"#;
     #[cfg(unix)]
     const GATE_CWD: &str = "/work/repo";
 
-    /// Run [`open_thread`] on stand-in app-servers that answer `config/read`
-    /// with `config_reply`.
     #[cfg(unix)]
     fn gate_launch(tools: Option<&ToolLaunch>, config_reply: &str, wait: std::time::Duration) -> (Result<Opened, BridgeError>, Vec<GateProcess>) {
         let folder = tempfile::tempdir().unwrap();
@@ -2661,15 +2383,11 @@ done"#;
         (opened, processes)
     }
 
-    /// True when the child `pid` of this process is gone and reaped.
     #[cfg(unix)]
     fn reaped(pid: u32) -> bool {
-        // SAFETY: `waitpid` with WNOHANG and a null status pointer only asks the kernel.
         unsafe { libc::waitpid(pid as libc::pid_t, std::ptr::null_mut(), libc::WNOHANG) == -1 }
     }
 
-    /// A `config/read` reply (id 4) with the `sessionFlags` layer of the
-    /// `-c` values and one more layer.
     #[cfg(unix)]
     fn config_reply(user_layer: Value) -> String {
         json!({"id": 4, "result": {
@@ -2700,15 +2418,11 @@ done"#;
         assert_eq!(processes[0].skills_value().map(String::as_str), Some(r#"skills.config=[{name="review",enabled=false}]"#));
     }
 
-    /// A choice that leaves out the `github` server and `skills`.
     #[cfg(unix)]
     fn gate_tools(skills: &[&str]) -> ToolLaunch {
         codex_tools(&["github"], false, skills)
     }
 
-    /// The checks of a launch whose first process did not confirm the config:
-    /// that process starts no thread and is reaped, and one more process
-    /// starts the thread with the same values but no skills part.
     #[cfg(unix)]
     fn assert_dropped(opened: Result<Opened, BridgeError>, processes: &[GateProcess], case: &str) {
         let opened = opened.unwrap_or_else(|error| panic!("{case}: {error}"));
@@ -2732,7 +2446,6 @@ done"#;
         let key = config_reply(json!({"skills": {"config": [{"path": "/s", "enabled": false}]}}));
         let (opened, processes) = gate_launch(Some(&tools), &key, GATE_WAIT);
         assert_dropped(opened, &processes, "a skills key of the user");
-        // A layer config that is not an object counts as a key too.
         let (opened, processes) = gate_launch(Some(&tools), &config_reply(json!("unreadable")), GATE_WAIT);
         assert_dropped(opened, &processes, "a layer config that is not an object");
     }
@@ -2750,7 +2463,6 @@ done"#;
             let (opened, processes) = gate_launch(Some(&tools), &reply, GATE_WAIT);
             assert_dropped(opened, &processes, case);
         }
-        // No reply: the wait ends the first process.
         let (opened, processes) = gate_launch(Some(&tools), "", std::time::Duration::from_millis(300));
         assert_dropped(opened, &processes, "no reply");
     }
@@ -2759,7 +2471,6 @@ done"#;
     #[test]
     fn an_empty_layer_list_or_an_error_beside_a_result_drops_the_skills_part() {
         let tools = gate_tools(&["review"]);
-        // The effective config holds the own value of Bridge. With no layers, it can only count too much.
         let no_layers = json!({"id": 4, "result": {"config": {"model": "gpt", "skills": {"config": []}}, "origins": {}, "layers": []}});
         let (opened, processes) = gate_launch(Some(&tools), &no_layers.to_string(), GATE_WAIT);
         assert_dropped(opened, &processes, "an empty layer list");
@@ -2779,7 +2490,6 @@ done"#;
         let opened = opened.unwrap();
         assert!(!opened.skills_dropped);
         assert_eq!(processes.len(), 1, "{processes:#?}");
-        // The request stays in the startup frames.
         assert!(opened.startup_messages.contains(&request), "{:?}", opened.startup_messages);
     }
 
@@ -2792,7 +2502,6 @@ done"#;
             let (opened, processes) = gate_launch(tools.as_ref(), &config_reply(json!({})), GATE_WAIT);
             assert!(!opened.unwrap().skills_dropped, "{tools:?}");
             assert_eq!(processes.len(), 1, "{tools:?}");
-            // The same requests in the same order as a launch before the gate.
             assert_eq!(processes[0].methods(), ["initialize", "initialized", "thread/start"], "{tools:?}");
             assert_eq!(processes[0].requests[1], json!({"method": "initialized"}));
             assert_eq!(processes[0].requests[2], thread_request);
@@ -2806,11 +2515,9 @@ done"#;
         let bridge = bridge_launch().codex_overrides();
         let forged = ToolLaunch { servers_off: vec!["Bridge".into(), "bridge".into(), "github".into()], ..codex_tools(&[], true, &["review"]) };
         let values = config_values(&launch_args(Some(&bridge_launch()), Some(&forged)));
-        // The values of Bridge stay first and unchanged.
         assert_eq!(values[..base.len()], base[..]);
         assert_eq!(values[..bridge.len()], bridge[..]);
         assert!(values.contains(&"plugins.visualize@openai-bundled.enabled=false".to_owned()));
-        // No value of the choice names the Bridge server, so no later value replaces it.
         let selection = &values[base.len()..];
         assert_eq!(selection, ["mcp_servers.github.enabled=false", "features.apps=false", r#"skills.config=[{name="review",enabled=false}]"#]);
         assert!(selection.iter().all(|value| !value.to_ascii_lowercase().contains("bridge")), "{selection:?}");
@@ -2841,8 +2548,6 @@ done"#;
         assert_eq!(next(), json!({"id": "bridge-app:config:c1", "method": "config/read", "params": {"cwd": "/work/repo", "includeLayers": true}}));
     }
 
-    /// A stand-in app-server for a connectors-off launch: like [`GATE_SCRIPT`],
-    /// and it answers `mcpServerStatus/list` with `$STATUS_REPLY`.
     #[cfg(unix)]
     const OFF_SCRIPT: &str = r#"while IFS= read -r line; do
   printf '%s %s\n' "$$" "$line" >> "$LOG"
@@ -2854,8 +2559,6 @@ done"#;
   esac
 done"#;
 
-    /// Run a connectors-off launch on stand-ins. The first process answers
-    /// `config/read` with `first`; the one launched with values, with `second`.
     #[cfg(unix)]
     fn off_launch(first: &Value, second: &Value, status: &Value, wait: std::time::Duration) -> (Result<Opened, BridgeError>, Vec<GateProcess>) {
         let folder = tempfile::tempdir().unwrap();
@@ -2995,7 +2698,6 @@ done"#;
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
         assert_eq!(processes.len(), 1);
     }
-
 
     #[test]
     fn a_background_stop_terminates_one_process_on_its_own_thread() {

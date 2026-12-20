@@ -1,7 +1,3 @@
-// A ```excalidraw fence in a page: the drawing, drawn in place, and
-// Excalidraw full screen to change it. People and agents edit the same scene;
-// agents through `notes_draw`, which the core describes back to them.
-
 import { lazy, Suspense, useMemo, useState } from "react";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { PenLine } from "lucide-react";
@@ -15,7 +11,6 @@ const DrawingEditor = lazy(() => import("./drawingCanvas").then(module => ({ def
 
 export const isDrawingFence = (lang: string) => lang.trim().toLowerCase() === DRAWING_FENCE;
 
-/** Whether a body reads as a drawing; one that does not shows as code. */
 export const readsAsDrawing = (body: string) => parseScene(body) !== null;
 
 export function DrawingBlock({ body, title, onSave }: { body: string; title?: string; onSave: (body: string) => void }) {

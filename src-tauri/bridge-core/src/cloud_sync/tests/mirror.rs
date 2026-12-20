@@ -1,8 +1,3 @@
-//! Editable copies of shared pages (artifacts A5b) against the fake cloud:
-//! one room synced on open, background work only for edited or pinned
-//! copies, and access that ends wiping an organization's page or locking a
-//! person's.
-
 use base64::Engine;
 use bridge_protocol::messages as wire;
 use rusqlite::params;
@@ -22,9 +17,6 @@ fn reach<'a>(mac: &'a Install, cloud: &'a FakeCloud) -> Reach<'a> {
     Reach { core: &mac.core, config: &cloud.config, auth: &mac.auth, pages: Some(cloud.config.base_url.clone()) }
 }
 
-/// A page Bo wrote, in its room on the fake cloud, shared with Ana at `role`
-/// through artifact `id`. `org` sets the governing organization. Answers the
-/// page id.
 fn shared_page(cloud: &FakeCloud, id: &str, title: &str, role: &str, org: Option<&str>) -> String {
     let bo = Install::new(Some("bo"), "tok_bo");
     let page = bo
@@ -128,7 +120,6 @@ fn an_editor_gets_a_copy_in_the_shared_space_synced_through_its_one_room() {
     assert_eq!(space_kind(&mac, &page).as_deref(), Some("shared"));
     assert_eq!(sync_row(&mac, &page), Some(("own_bo".into(), Some(ART.into()), Some("org_acme".into()), 0)));
     assert!(mac.core.notes.read(&page).unwrap().markdown.contains("Roadmap body."));
-    // Never in the personal list or search.
     let listed = mac.core.notes.list(&Default::default()).unwrap();
     assert!(listed.iter().all(|note| note.id != page));
     let found = mac.core.notes.list(&crate::notes::service::ListFilter { query: Some("Roadmap".into()), ..Default::default() }).unwrap();
@@ -137,13 +128,11 @@ fn an_editor_gets_a_copy_in_the_shared_space_synced_through_its_one_room() {
     assert_eq!(cloud.requests_matching("updates:push"), 0, "nothing to send yet");
     assert_eq!(cloud.requests_matching("/changes"), 0, "never the owner's feed");
 
-    // An edit goes up on the next sync, and the room has it.
     type_into(&mac, &page, "\n\nAna's line.");
     sync(&at, ART).unwrap();
     assert_eq!(cloud.requests_matching(&format!("POST /v1/pages/{page}/updates:push")), 1);
     let pushed = cloud.with(|state| state.rooms[&page].1.iter().filter(|row| row["person_id"] == "ana").count());
     assert!(pushed > 0);
-    // A sync with nothing new sends nothing.
     sync(&at, ART).unwrap();
     assert_eq!(cloud.requests_matching(&format!("POST /v1/pages/{page}/updates:push")), 1);
 }
@@ -186,13 +175,11 @@ fn an_unreachable_cloud_opens_the_copy_offline_with_its_last_sync() {
     assert_eq!(offline.state, wire::SharedPageState::Offline);
     assert_eq!(offline.page_id, page);
     assert_eq!(offline.last_synced_at, live.last_synced_at);
-    // Back online, the edit made offline goes up.
     cloud.with(|state| state.fail_with = None);
     assert_eq!(sync(&at, ART).unwrap().state, wire::SharedPageState::Live);
     let rows = cloud.with(|state| state.rooms[&page].1.iter().filter(|row| row["person_id"] == "ana").count());
     assert!(rows > 0);
 
-    // Never opened and out of reach: an error, and no copy.
     let other = "art_0123456789abcdefABCDEFgi";
     let never = shared_page(&cloud, other, "Elsewhere", "editor", None);
     cloud.with(|state| state.fail_with = Some(503));
@@ -229,14 +216,12 @@ fn ending_access_wipes_an_organizations_copy_and_locks_a_persons() {
     assert!(refused.to_string().contains("access to this shared page ended"), "{refused}");
     assert_eq!(revoked_events!(events), [(org_art.to_owned(), org_page), (ART.to_owned(), own_page.clone())]);
 
-    // A locked copy never reaches the cloud again, not even in the background.
     let before = cloud.request_count();
     assert_eq!(sync(&at, ART).unwrap().state, wire::SharedPageState::Revoked);
     let mut session = Session::open(&mac.core, &cloud.config, &mac.auth).unwrap();
     mirror::sync_due(&mac.core, &mut session, chrono::Utc::now()).unwrap();
     assert_eq!(cloud.request_count(), before);
 
-    // Saved as a personal page, unsent edits and all, with no link back.
     let copy = mirror::copy_with(&mac.core, &wire::CopySharedPageParams { page_id: own_page.clone() }).unwrap();
     let copied = mac.core.notes.read(&copy.page_id).unwrap();
     assert!(copied.markdown.starts_with("> Copied from Bo's plan"), "{}", copied.markdown);
@@ -246,7 +231,6 @@ fn ending_access_wipes_an_organizations_copy_and_locks_a_persons() {
     let removed = mirror::remove_with(&mac.core, &wire::RemoveSharedPageParams { page_id: own_page.clone() }).unwrap();
     assert!(removed.removed);
     assert_eq!(space_kind(&mac, &own_page), None);
-    // Only a copy in the shared space can be removed this way.
     assert!(mirror::remove_with(&mac.core, &wire::RemoveSharedPageParams { page_id: copy.page_id }).is_err());
 }
 
@@ -275,13 +259,11 @@ fn the_background_sends_edited_copies_and_pulls_pinned_ones_every_five_minutes_o
     let now = chrono::Utc::now();
     let mut session = Session::open(&mac.core, &cloud.config, &mac.auth).unwrap();
 
-    // Opened, untouched, unpinned: no request at all.
     let before = cloud.request_count();
     assert!(!mirror::has_work(&mac.core.notes, now).unwrap());
     mirror::sync_due(&mac.core, &mut session, now).unwrap();
     assert_eq!(cloud.request_count(), before);
 
-    // An edit is sent; a pinned copy is pulled once, then not for 5 minutes.
     type_into(&mac, &pages[0], "\n\nEdited.");
     mirror::pin_with(&mac.core, &wire::PinSharedPageParams { page_id: pages[1].clone(), pinned: true }).unwrap();
     mac.core.notes.with_db(|db| Ok(db.execute("UPDATE page_sync SET last_synced_at='2000-01-01T00:00:00Z' WHERE page_id=?1", params![pages[1]])?)).unwrap();
@@ -296,7 +278,6 @@ fn the_background_sends_edited_copies_and_pulls_pinned_ones_every_five_minutes_o
     mirror::sync_due(&mac.core, &mut session, now + chrono::Duration::minutes(6)).unwrap();
     assert_eq!(pulls(&pages[1]), 3);
 
-    // A pinned copy whose access ended is locked in the background.
     cloud.with(|state| state.readers.clear());
     mirror::sync_due(&mac.core, &mut session, now + chrono::Duration::minutes(12)).unwrap();
     let revoked: Option<String> = mac.core.notes.with_db(|db| Ok(db.query_row("SELECT access_revoked_at FROM page_sync WHERE page_id=?1", params![pages[1]], |row| row.get(0))?)).unwrap();
@@ -342,13 +323,10 @@ fn a_complete_shared_list_that_drops_a_copy_ends_its_access_without_a_room() {
         shared::list_with(at, &wire::ListArtifactsParams { filter: wire::ArtifactListFilter::SharedWithMe, page_id: None, cursor: None, limit: None }).unwrap()
     };
 
-    // Every copy listed: the list is its one request.
     let before = cloud.request_count();
     assert_eq!(list(&at).artifacts.len(), 2);
     assert_eq!(cloud.request_count(), before + 1);
 
-    // Bo stops sharing the organization's page. The next whole list leaves it
-    // out, so its copy is asked about once and wiped, with no page room.
     cloud.with(|state| state.readers.remove(&("ana".to_owned(), ORG.to_owned())));
     let rooms = cloud.requests_matching("/v1/pages/");
     let asked = |id: &str| cloud.requests_matching(&format!("GET /v1/artifacts/{id}"));
@@ -362,7 +340,6 @@ fn a_complete_shared_list_that_drops_a_copy_ends_its_access_without_a_room() {
     assert_eq!(space_kind(&mac, &kept_copy).as_deref(), Some("shared"));
     assert_eq!(revoked_events!(events), vec![(ORG.to_owned(), org_copy.clone())]);
 
-    // A list cut into pages proves nothing about what it left out.
     cloud.with(|state| state.readers.remove(&("ana".to_owned(), KEPT.to_owned())));
     shared::list_with(&at, &wire::ListArtifactsParams { filter: wire::ArtifactListFilter::SharedWithMe, page_id: None, cursor: Some("c1".into()), limit: None }).unwrap();
     assert_eq!(space_kind(&mac, &kept_copy).as_deref(), Some("shared"));

@@ -1,13 +1,3 @@
-// Composer: the inline typeahead, and how chat search may use a model.
-//
-// It used to sit at the bottom of Role models, under six worker profiles, which
-// is nowhere near where anyone looks for a composer behavior. Its own page is
-// short on purpose: a page that exists is findable, and the rail search now
-// answers "where is the suggestion model" without anyone having to guess.
-//
-// Both controls persist on change. There is no text on this page, so there is
-// no save bar.
-
 import { useEffect, useState } from "react";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { bridgeApi } from "../../api";
@@ -18,7 +8,6 @@ import { HarnessMark } from "../harnessMarks";
 import { PAGES } from "./sections";
 import { Select, SettingsGroup, SettingsPage, SettingsRow, Switch, useSavedFlash } from "./kit";
 
-// Stands for "no pinned model": the host then picks the cheapest one.
 const DEFAULT_SEARCH_MODEL = "default";
 
 export function ComposerPage({ adapters, onChange, onError }: {
@@ -55,8 +44,6 @@ export function ComposerPage({ adapters, onChange, onError }: {
     }
   };
 
-  // Every write goes through here, so the row can only claim "Saved" after the
-  // host has actually stored it.
   const persist = async (next: SuggestionSettings, key: string) => {
     setDraft(next);
     setBusy(true);
@@ -80,7 +67,6 @@ export function ComposerPage({ adapters, onChange, onError }: {
       lead: <HarnessMark harness={adapter.id} size={12} />,
     })));
 
-  // The deep stage answers without tools, which only Claude can enforce.
   const claude = adapters.find(adapter => adapter.id === "claude");
   const searchModel = search?.model ?? DEFAULT_SEARCH_MODEL;
   const searchOptions = [

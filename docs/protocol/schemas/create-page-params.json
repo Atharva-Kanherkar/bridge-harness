@@ -43,7 +43,6 @@
     },
     "workspaceId": {
       "default": null,
-      "description": "Optional project link. Never required.",
       "type": [
         "string",
         "null"

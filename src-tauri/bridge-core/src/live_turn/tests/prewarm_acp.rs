@@ -1,16 +1,9 @@
-//! A registry ACP agent starts ahead of the first message only when the
-//! person chose it (`testing/perf-acp-opt-in-prewarm.md`: E2, E3, E4, E6).
-
 use super::*;
 use crate::chat_prewarm::tests::fake::*;
 use crate::chat_prewarm::tests::fake::{world, World};
 
 const AGENT: &str = "fake-registry-agent";
 
-/// Install the fake ACP agent, which announces a command list as its session
-/// opens, and wait until Bridge counts it available. Returns the log of every
-/// request the agent answers: Bridge's own background checks open sessions
-/// too, so a chat's are the ones in its folder.
 fn with_agent(world: &World) -> std::path::PathBuf {
     let directory = world.dir.path().join("agent");
     std::fs::create_dir_all(&directory).unwrap();
@@ -28,19 +21,16 @@ fn with_agent(world: &World) -> std::path::PathBuf {
     requests
 }
 
-/// The sessions the agent opened in folders whose path has `part`.
 fn sessions(log: &std::path::Path, part: &str) -> usize {
     std::fs::read_to_string(log)
         .map(|text| text.lines().filter(|line| line.contains("\"method\":\"session/new\"") && line.contains(part)).count())
         .unwrap_or(0)
 }
 
-/// The sessions the agent opened in chat `id`'s folder.
 fn opened(log: &std::path::Path, id: &str) -> usize {
     sessions(log, id)
 }
 
-/// The sessions the agent opened in any chat's folder.
 fn opened_in_any_chat(world: &World, log: &std::path::Path) -> usize {
     let chats = world.core.chat_scratch_dir("x");
     sessions(log, &chats.parent().unwrap().to_string_lossy())
@@ -62,8 +52,6 @@ fn entries(world: &World, id: &str) -> Vec<String> {
     rows.map(Result::unwrap).collect()
 }
 
-/// E2 and E6: never asked and turned off both skip with `not_opted_in` and
-/// spawn nothing; turned on warms; turned off again stops the warm agent.
 #[test]
 fn an_acp_agent_warms_only_while_the_person_has_it_on() {
     let world = world();
@@ -86,13 +74,9 @@ fn an_acp_agent_warms_only_while_the_person_has_it_on() {
     choose(&world, false);
     assert_eq!(world.core.chat_prewarm.warm_id(), None, "turning it off stops the warm agent at once");
     skipped(prewarm(&world, &on_agent(), Some(&reserved)));
-    // Claude is unchanged: it needs no opt-in.
     assert_eq!(prewarm(&world, &direct(), None).outcome, wire::PrewarmOutcome::Warming);
 }
 
-/// E3 and E4: with it on, Send adopts the warm agent (no second spawn), and
-/// the command list the agent sent before Send reaches the chat, as it does
-/// on a cold launch.
 #[test]
 fn send_adopts_the_warm_agent_and_keeps_what_it_said_on_opening() {
     let cold = {

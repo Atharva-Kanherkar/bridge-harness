@@ -1,5 +1,3 @@
-//! Slack-specific resolution, receipt validation and image sharing for Outgoing.
-//! Every MCP call still uses the connector run layer and its SDK argument gate.
 #[cfg(test)]
 use crate::{
     briefing_policy::ActionIntent,
@@ -28,9 +26,6 @@ pub(crate) fn run_post(
     })
 }
 
-/// The approved post, made through `call` and proven by its receipt. Split from
-/// [`run_post`] so the whole Outgoing flow can be exercised with the harness
-/// call faked at the frame boundary and everything else real.
 fn post_with(
     authorized: &AuthorizedAction,
     call: impl FnOnce(&str, Value) -> Result<TurnOutput, String>,
@@ -176,8 +171,6 @@ fn outgoing_receipt(
     expected_channel: &str,
     expected_thread: Option<&str>,
 ) -> Result<crate::outgoing::send::Receipt, String> {
-    // Stay within the response envelope that owns the permalink. Flattened
-    // rich-text descendants can contain arbitrary channel mentions and JSON.
     let (envelope, permalink) = output
         .results
         .iter()
@@ -202,7 +195,6 @@ fn outgoing_receipt(
     let actual_ts = ["message_ts", "ts"]
         .into_iter()
         .find_map(|key| metadata.get(key).and_then(Value::as_str));
-    // User recipients resolve to D channels; the SDK pins the approved user.
     if actual_channel != channel
         || (!matches!(expected_channel.as_bytes().first(), Some(b'U' | b'W'))
             && expected_channel != channel)
@@ -225,8 +217,6 @@ fn outgoing_receipt(
     })
 }
 
-/// Resolve only through reads. The result is shown in the approval before any
-/// mutation is reachable; ids must also appear in actual connector tool output.
 pub fn resolve_outgoing(
     core: &Arc<BridgeCore>,
     item: &bridge_protocol::messages::OutgoingMessage,
@@ -238,9 +228,6 @@ pub fn resolve_outgoing(
     target_from_resolution(item, connection, &output)
 }
 
-/// The resolver's answer as a send target, or why it is refused. Only ids that
-/// occur in actual connector tool output are accepted; the model's prose and
-/// its fenced block can name a destination but never prove one.
 pub(crate) fn target_from_resolution(
     item: &bridge_protocol::messages::OutgoingMessage,
     connection: ConnectorAvailability,
@@ -374,8 +361,6 @@ fn valid_upload_templates(upload: Option<&Value>, complete: Option<&Value>) -> b
         && complete.get("thread_ts").is_some_and(|v| v == "$THREAD")
 }
 
-/// Same authorized run path as Inbox actions. Images are staged before text;
-/// after the text receipt, a sharing failure cannot make the text retryable.
 pub fn execute_outgoing(
     core: &Arc<BridgeCore>,
     authorized: &AuthorizedAction,
@@ -507,11 +492,6 @@ mod outgoing_tests {
             results,
         }
     }
-    /// Draft -> resolution -> approval -> direct execution. Only the harness
-    /// processes are faked, at their wire boundary: the resolver turn's output
-    /// and the sidecar's `mcp_call_result` frame. Approval, the claim, Slack
-    /// authorization, the direct-call policy, decoding and the receipt check
-    /// are all production code.
     #[test]
     fn a_fresh_slack_draft_resolves_is_approved_and_sends_through_a_direct_call() {
         use crate::briefing_policy::BriefingRuntimePolicy;
@@ -541,7 +521,6 @@ mod outgoing_tests {
             available: true,
             reason: None,
         };
-        // The resolver runs read-only through the signed-in connector.
         let resolver = crate::connector_runs_live::outgoing_resolution_policy("claude.ai Slack").unwrap();
         assert!(resolver.native_connectors() && !resolver.direct_call());
 
@@ -550,15 +529,12 @@ mod outgoing_tests {
             panic!("nothing is sent before approval")
         };
 
-        // A resolution whose id no tool result proves is refused, and no
-        // approval is ever offered for it.
         let unproven = TurnOutput { text: answer.into(), results: vec![] };
         let refused = run(&core, &item.id, item.revision, None, None, |item| target_from_resolution(item, connection.clone(), &unproven), nothing_runs).unwrap();
         assert!(matches!(&refused, R::Refused { detail } if detail.contains("did not verify")), "{refused:?}");
         let offered: i64 = core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM outgoing_send_approvals", [], |row| row.get(0)).unwrap();
         assert_eq!(offered, 0);
 
-        // The proven resolution is offered for approval.
         let resolution = TurnOutput { text: answer.into(), results: vec![json!({"id": "C123", "name": "dev"})] };
         let R::ApprovalRequired { approval_token, effect, .. } =
             run(&core, &item.id, item.revision, None, None, |item| target_from_resolution(item, connection.clone(), &resolution), nothing_runs).unwrap()
@@ -567,8 +543,6 @@ mod outgoing_tests {
         };
         assert!(effect.contains("#dev"), "{effect}");
 
-        // Approved: the exact call goes out as a direct call and its result
-        // frame proves the send.
         let mut calls = Vec::new();
         let sent = run(
             &core,
@@ -608,8 +582,6 @@ mod outgoing_tests {
         );
     }
 
-    // A direct call's result frame must prove a send exactly as the same tool
-    // result inside a turn does: same receipt, same refusals.
     #[test]
     fn a_direct_call_result_proves_a_send_like_a_turn_tool_result() {
         let text = json!({"message_link":"https://acme.slack.com/archives/C123/p1794571200000001","message_context":{"channel_id":"C123","message_ts":"1794571200.000001"}}).to_string();

@@ -1,11 +1,3 @@
-// Signing in: the phone's first sealed frame, and the Mac's answer
-// (docs/phone-link.md).
-//
-// First time: the QR's single-use ticket, a fresh Ed25519 device key, and a
-// signature over this connection's transcript hash. After: a signature over
-// each connection's transcript hash with that key. There is no bearer secret
-// to leak and a captured sign-in is worthless on any other connection.
-
 import * as z from 'zod'
 import {
   concatBytes,
@@ -29,7 +21,6 @@ import {
 const REGISTER_LABEL = utf8('bridge-phone-link/v2/register\0')
 const AUTH_LABEL = utf8('bridge-phone-link/v2/auth\0')
 
-/** The phone's device key. The seed lives in the Keychain; only the public half leaves the phone. */
 export class DeviceKey {
   private constructor(
     private readonly secretKey: Uint8Array,
@@ -76,7 +67,6 @@ export type DeviceKeyAuth = {
 
 export type AuthRequest = TicketAuth | DeviceKeyAuth
 
-/** The first sign-in, in the Mac's key order. */
 export function ticketAuth(args: {
   device: DeviceKey
   transcriptHash: Uint8Array
@@ -148,7 +138,6 @@ const AuthReplySchema = z.discriminatedUnion('type', [
   })
 ])
 
-/** The Mac's answer to a sign-in, or null for anything else. */
 export function parseAuthReply(text: string): AuthReply | null {
   if (utf8(text).length > MAX_HANDSHAKE_TEXT_BYTES) {
     return null
@@ -160,8 +149,6 @@ export function parseAuthReply(text: string): AuthReply | null {
     return null
   }
 }
-
-// --- the Mac's side, for the mock server and the tests ---------------------
 
 const TicketAuthSchema = z.strictObject({
   type: z.literal('auth'),
@@ -182,7 +169,6 @@ const DeviceKeyAuthSchema = z.strictObject({
   proof: z.string()
 })
 
-/** Parse and check a sign-in's shape; signatures are checked separately. */
 export function parseAuthRequest(text: string): AuthRequest | null {
   if (utf8(text).length > MAX_HANDSHAKE_TEXT_BYTES) {
     return null
@@ -223,7 +209,6 @@ export function verifyProof(
   return ed25519Verify(proofMessage(label, transcriptHash), proof, deviceKey)
 }
 
-/** What the Mac stores for a ticket: SHA-256 of its 32 bytes. */
 export function hashTicket(ticket: string): Uint8Array | null {
   const raw = fromBase64Url(ticket, 32)
   return raw ? sha256Bytes(raw) : null

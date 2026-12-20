@@ -1,8 +1,3 @@
-// The sessions explorer and the session timeline (#1432), through the Worker:
-// what every role sees at every level, the audit row behind every read of
-// text, prompt search and its scope, filters and sorts, and paging a long
-// session.
-
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { call, callJson, FakeWorkOS, makeKey, type SigningKey } from "./helpers";
@@ -51,14 +46,11 @@ interface Shape {
   harness?: string;
   repo?: string;
   words?: string;
-  /** Estimated cost of the one turn; absent leaves it unknown. */
   cost?: number;
-  /** Minutes from start to end; absent never ends. */
   minutes?: number;
   startedMinutesAgo?: number;
 }
 
-/** A session with a prompt, a failed tool call, a denial, a reply, tool output, a turn and a pull request. */
 function fullSession(id: string, shape: Shape = {}) {
   const start = Date.now() - (shape.startedMinutesAgo ?? 30) * MINUTE;
   const base = { session_id: id, harness: shape.harness ?? "claude", repo: shape.repo ?? "acme/api" };
@@ -90,7 +82,6 @@ function fullSession(id: string, shape: Shape = {}) {
   ];
 }
 
-/** Time order of a full session's kinds. */
 const ORDER = ["session.started", "prompt", "tool.completed", "approval.decided", "reply", "tool.io", "turn.usage", "pr.linked", "turn.failed", "session.ended"];
 
 function kindsAt(level: number, content: boolean): string[] {
@@ -103,23 +94,13 @@ function kindsAt(level: number, content: boolean): string[] {
 
 interface World {
   org: Org;
-  /** In team B. */
   bMember: Person;
-  /** An org member the organization does not manage. */
   guest: Person;
-  /** Another organization's owner. */
   outsider: Person;
-  /** Who sent a full session `s_<label>`, by label. */
   authors: Record<string, Person>;
-  /** The prompt, reply and tool output event ids of each author's session. */
   ids: Record<string, { prompt: string; reply: string; toolIo: string }>;
 }
 
-/**
- * Owner, org admin, team admin of A, member (in A), a member of B, a guest
- * and an outsider. Captured at Transcripts, so everything is stored; each
- * test then reads at the level it needs.
- */
 async function world(): Promise<World> {
   const org = await organization();
   const bMember = await person("bmember");
@@ -270,7 +251,6 @@ describe("the session timeline, text and search, every role at every level", () 
         }
       }
     }
-    // Exactly one row per text that left, none for a refusal; one per search.
     expect(opened).toBeGreaterThan(40);
     expect(searched).toBeGreaterThan(10);
     expect((await auditRows(org, "telemetry.content_viewed")).length).toBe(opened);
@@ -295,11 +275,9 @@ describe("reading text (#1424 rule 7)", () => {
         detail: JSON.stringify({ session_id: "s_member", event_id: id.prompt, kind: "prompt" }),
       },
     ]);
-    // A team admin without content rights, an event of another session, another person's session id.
     expect((await text(org, org.teamAdmin, "s_member", org.member, id.prompt)).status).toBe(404);
     expect((await text(org, org.owner, "s_bmember", w.bMember, id.prompt)).status).toBe(404);
     expect((await text(org, org.owner, "s_member", w.bMember, id.prompt)).status).toBe(404);
-    // A turn has no text.
     const timeline = await events(org, org.owner, "s_member", org.member);
     const turn = timeline.body.events.find((row) => row.kind === "turn.usage");
     expect((await text(org, org.owner, "s_member", org.member, turn?.event_id ?? "")).status).toBe(404);
@@ -376,7 +354,6 @@ describe("prompt search", () => {
   it("never finds a secret the device replaced, by its value or any piece of it", async () => {
     const w = await world();
     const { org } = w;
-    // The device sends what `secret_interception::sanitize` leaves of "use sk-proj-AbCdEf1234567890XYZ to call the api".
     await send(org.member, [
       { kind: "prompt", at: new Date(Date.now() - MINUTE).toISOString(), session_id: "s_secret", text: "use [secret:sec_4f9a2b] to call the api" },
     ]);
@@ -395,10 +372,8 @@ describe("prompt search", () => {
       const found = await search(org, org.owner, q);
       expect(found.status, q).toBe(200);
       const body = (await found.json()) as SearchBody;
-      // "billing" alone matches all four; every other form needs a word no prompt has, except the plain quote and star.
       expect(body.total, q).toBe(['billing"', "billing*", "-billing", "^billing"].includes(q) ? 4 : 0);
     }
-    // SQLite stops reading a query at a NUL; it only separates words here.
     const nul = (await (await search(org, org.owner, "billing\u0000worker")).json()) as SearchBody;
     expect(nul.total).toBe(4);
   });
@@ -471,11 +446,9 @@ describe("the sessions list", () => {
     expect(ids((await listed(org, org.owner, "repo=acme/web")).body.sessions)).toEqual(["s_codex"]);
     expect(ids((await listed(org, org.owner, `team=${org.teamA}`)).body.sessions).toSorted()).toEqual(["s_member", "s_teamadmin"]);
     expect(ids((await listed(org, org.owner, `person_id=${enc(w.bMember.sub)}`)).body.sessions).toSorted()).toEqual(["s_bmember", "s_codex"]);
-    // A team admin may not read others' text: "with text" keeps only their own.
     expect(ids((await listed(org, org.teamAdmin, "text=1")).body.sessions)).toEqual(["s_teamadmin"]);
     expect((await listed(org, org.teamAdmin, `team=${org.teamB}`)).status).toBe(404);
     expect((await listed(org, org.member, `team=${org.teamA}`)).status).toBe(404);
-    // Names and teams; a team admin sees only the teams in their scope.
     const asOwner = (await listed(org, org.owner, `person_id=${enc(org.member.sub)}`)).body.sessions[0];
     expect(asOwner?.teams.map((team) => team.team_id).toSorted()).toEqual([org.teamA, org.teamB].toSorted());
     const asTeamAdmin = (await listed(org, org.teamAdmin, `person_id=${enc(org.member.sub)}`)).body.sessions[0];
@@ -545,7 +518,6 @@ describe("bad requests", () => {
   });
 });
 
-/** A small seeded generator, so a failing case can be replayed. */
 function random(seed: number) {
   let state = seed >>> 0;
   return (max: number) => {

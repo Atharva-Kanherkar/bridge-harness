@@ -7,7 +7,7 @@ async function native(message) {
 
 async function tabSummary(tab) {
   let domain = null;
-  try { domain = new URL(tab.url).hostname; } catch { /* Protected Safari pages are excluded. */ }
+  try { domain = new URL(tab.url).hostname; } catch { }
   return { id: tab.id, title: tab.title ?? "Untitled tab", url: tab.url ?? "", domain, favIconUrl: tab.favIconUrl ?? null, attached: tab.id === attachedTabId };
 }
 

@@ -1,5 +1,4 @@
 #!/bin/sh
-# Materialize the headless xterm helper without symlinks for the app bundle.
 set -eu
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 dest="$project_root/src-tauri/resources/sidecar/terminal-state"

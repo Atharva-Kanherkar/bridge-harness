@@ -5,12 +5,6 @@ import { cn } from "@/lib/utils";
 
 export type ComposerLayout = "hero" | "dock" | "inline";
 
-/**
- * Shared text metrics for the composer's editing surface and its hidden height
- * mirror. Typed text sits at reading size (`text-message` in hero/dock,
- * `text-sm` in inline); the placeholder stays on the UI scale (`text-ui`, 13px)
- * so hints never loom larger than the controls around the box.
- */
 export function composerFieldMetrics({
   layout = "dock",
   monospace = false,
@@ -18,7 +12,6 @@ export function composerFieldMetrics({
 }: {
   layout?: ComposerLayout;
   monospace?: boolean;
-  /** True when the height mirror is measuring the placeholder rather than typed text. */
   empty?: boolean;
 }): string {
   const isHero = layout === "hero";
@@ -33,28 +26,18 @@ export function composerFieldMetrics({
 
 export interface ComposerFrameProps {
   layout?: ComposerLayout;
-  /** Drop the outer page gutter when the host already supplies its own padding (e.g. a docked panel). */
   flush?: boolean;
   formRef?: React.Ref<HTMLFormElement>;
   onSubmit?: React.FormEventHandler<HTMLFormElement>;
   onKeyDownCapture?: React.KeyboardEventHandler<HTMLFormElement>;
-  /** Rendered inside the top of the frame, above the writing body (e.g. work shelf, reply banner). */
   header?: React.ReactNode;
-  /** Floating menu anchored directly to the frame's outer edges, never wider than the composer. */
   popover?: React.ReactNode;
-  /** Metadata strip directly below the frame, aligned with the inner column. */
   footer?: React.ReactNode;
-  /** Status or error line below the composer, aligned with the inner column. */
   status?: React.ReactNode;
   className?: string;
   children: React.ReactNode;
 }
 
-/**
- * The composer's outer shell and slots. Owns the frame corner radius,
- * concentric inner padding, popover width anchor, and footer/status alignment
- * so feature code cannot drift out of step with the design system.
- */
 export function ComposerFrame({
   layout = "dock",
   flush = false,
@@ -86,7 +69,6 @@ export function ComposerFrame({
         className,
       )}
     >
-      {/* The frame box anchors any floating composer menus to its exact width. */}
       <div data-composer-frame className="relative">
         {popover && (
           <div data-composer-popover="" className="absolute inset-x-0 bottom-full z-20 mb-2">
@@ -97,8 +79,6 @@ export function ComposerFrame({
           ref={formRef}
           className={cn(
             "@container/composer relative flex flex-col rounded-composer",
-            // Resting surface: its own fill a step above the canvas, no blur,
-            // with the input tone as its hairline.
             "border border-composer-border bg-composer shadow-control",
             "transition-colors duration-200",
           )}
@@ -140,18 +120,11 @@ export interface ComposerFieldProps
   value: string;
   layout?: ComposerLayout;
   monospace?: boolean;
-  /** Hides native textarea text and caret while an overlay (e.g. live dictation) paints it. */
   hideInputText?: boolean;
-  /** Optional mirror-aligned overlay (dictation segments or inline typeahead ghost text). */
   overlay?: React.ReactNode;
   overlayProps?: React.HTMLAttributes<HTMLDivElement> & Record<`data-${string}`, string | undefined>;
 }
 
-/**
- * Auto-growing composer text field coupled to its invisible height mirror and
- * optional overlay. Lives in `src/components/ui/` so feature code never renders
- * a raw `<textarea>` behind a lint bypass.
- */
 export const ComposerField = React.forwardRef<HTMLTextAreaElement, ComposerFieldProps>(
   function ComposerField(
     {
@@ -180,8 +153,6 @@ export const ComposerField = React.forwardRef<HTMLTextAreaElement, ComposerField
           data-composer-mirror=""
           className={cn(mirrorMetrics, "invisible select-none overflow-hidden")}
         >
-          {/* A zero-width space keeps a final newline in the measured height.
-              It holds the placeholder as real text, so it never joins a selection. */}
           {value || placeholder}{"\u200b"}
         </div>
         {overlay && (

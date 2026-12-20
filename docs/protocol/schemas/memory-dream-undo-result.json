@@ -3,17 +3,14 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "MemoryDreamOperation": {
-      "description": "One applied change.",
       "properties": {
         "after": {
-          "description": "The records it changed or created, as it left them.",
           "items": {
             "$ref": "#/definitions/MemoryDreamRecord"
           },
           "type": "array"
         },
         "before": {
-          "description": "The records it changed, as they were.",
           "items": {
             "$ref": "#/definitions/MemoryDreamRecord"
           },
@@ -24,11 +21,9 @@
           "type": "integer"
         },
         "operation": {
-          "description": "`merge`, `correct`, `expire`, `group`, `retire`, `approve` or `reject`.",
           "type": "string"
         },
         "reason": {
-          "description": "A rejection's reason or a group's subject.",
           "type": [
             "string",
             "null"
@@ -50,7 +45,6 @@
       "type": "object"
     },
     "MemoryDreamRecord": {
-      "description": "One record as a dream change saw it, for the before and after of a diff.",
       "properties": {
         "body": {
           "type": "string"
@@ -68,7 +62,6 @@
           "type": "string"
         },
         "pin": {
-          "description": "A memory the person saved themselves.",
           "type": "boolean"
         },
         "status": {
@@ -85,13 +78,11 @@
       "type": "object"
     },
     "MemoryDreamReport": {
-      "description": "Everything one dream did.",
       "properties": {
         "at": {
           "type": "string"
         },
         "deferred": {
-          "description": "Records past the night's batches, left for the next dream.",
           "format": "int64",
           "type": "integer"
         },
@@ -106,7 +97,6 @@
           "type": "array"
         },
         "refused": {
-          "description": "Operations the gate refused.",
           "format": "int64",
           "type": "integer"
         },
@@ -140,7 +130,6 @@
       "type": "object"
     },
     "MemoryDreamSkip": {
-      "description": "A change undo all left alone, and why.",
       "properties": {
         "index": {
           "format": "int64",

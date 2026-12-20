@@ -47,11 +47,6 @@ function AgentConnection({ agent, adapter, busy, error, loginOpen, onInstall, on
   const ready = onboardingAgentReady(agent, adapter);
   const supportedInstall = canInstallManagedAgent(agent);
   const supportsLogin = LOGIN_AGENTS.has(agent.agentId);
-  // Installed but unable to start (Node.js too old, Codex too old): signing in
-  // would not help, so the card says why and offers the repair instead. The
-  // descriptor's kind decides: an agent that is only not ready (a signed-out
-  // OpenCode has no models yet; Cursor and Grok report sign-in and
-  // availability at once) still gets Sign in while it is signed out.
   const cannotStart = agentCannotStart(adapter);
   const reason = adapter?.unavailableReason ? friendlyError(adapter.unavailableReason, `${agent.label} cannot start on this computer.`) : undefined;
   const reasonLine = reason && <p className="break-words text-xs text-muted-foreground" data-testid="onboarding-agent-reason">{reason}</p>;
@@ -91,7 +86,6 @@ function AgentConnection({ agent, adapter, busy, error, loginOpen, onInstall, on
 export function ModelSetupWizard({ adapters, onComplete, onHealthChange = NOOP, onError, notice, onUpdateCodex }: {
   adapters: AdapterDescriptor[]; notice?: ReactNode; onComplete: (state: ModelSetupState) => void;
   onHealthChange?: () => void; onError: (message: string) => void;
-  /** Opens the Codex update, for a Codex too old to start. */
   onUpdateCodex?: () => void;
 }) {
   const [stage, setStage] = useState<Stage>("choose");
@@ -113,8 +107,6 @@ export function ModelSetupWizard({ adapters, onComplete, onHealthChange = NOOP, 
     void checkedHealth(ids).then(health => {
       if (generation === refreshGeneration.current) { setCurrentAdapters(health.adapters); setError(undefined); onHealthChange(); }
     }).catch(async cause => {
-      // Failed ACP checks invalidate native auth/catalog facts. Read that result
-      // so the card can offer sign-in instead of retaining an old ready badge.
       const health = await bridgeApi.health().catch(() => undefined);
       if (generation === refreshGeneration.current) {
         if (health) setCurrentAdapters(health.adapters);
@@ -134,8 +126,6 @@ export function ModelSetupWizard({ adapters, onComplete, onHealthChange = NOOP, 
     if (!ready || saving || refreshing || operating || login) return;
     setSaving(true); setError(undefined);
     try {
-      // Re-read both facts at the point of completion. A cancelled login, removed
-      // executable, stale card, or expired availability probe cannot complete setup.
       const [list, health, config] = await Promise.all([
         bridgeApi.listManagedAgents().catch(cause => { if (useDetectedAgents) return null; throw cause; }),
         checkedHealth(selected), bridgeApi.configState(),
@@ -147,8 +137,6 @@ export function ModelSetupWizard({ adapters, onComplete, onHealthChange = NOOP, 
         throw new Error("One of your selected agents is not ready. Check its installation and sign-in, or choose another agent.");
       }
       const profiles = recommendedProfileDrafts(health.adapters.filter(adapter => selected.includes(adapter.id)), { allowAvailableFallback: true });
-      // Preferences are written before model setup, whose successful save is
-      // the durable completion marker. Failed setup remains retryable.
       for (const harness of config.harnesses) {
         if (harness.id === "bridge") continue;
         const enabled = selected.includes(harness.id);

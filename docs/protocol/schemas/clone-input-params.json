@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "CloneInputEvent": {
-      "description": "Input the person sends to a clone they have taken over. Coordinates are a fraction of the viewport (0..1) so the dock's scaled frame maps onto the page.",
       "oneOf": [
         {
           "properties": {

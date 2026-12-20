@@ -1,9 +1,4 @@
 #!/bin/sh
-# Build an ad-hoc signed DMG to hand to people directly, for when no Developer
-# ID or notarization credentials are available. macOS will not trust it until
-# the person opens it once through Privacy & Security, or clears quarantine.
-# No Developer ID, no notarization, no updater artifacts, no publishing.
-# The public release path stays scripts/release-dmg.sh.
 set -eu
 
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -20,8 +15,6 @@ case "$(uname -m)" in
   *) echo "release-dmg-adhoc: unsupported macOS architecture: $(uname -m)" >&2; exit 1 ;;
 esac
 
-# The smoke build clears every signing and updater credential, uses the
-# committed ad-hoc profile, and fails unless the bundle is ad-hoc signed.
 sh "$project_root/scripts/build-macos-smoke.sh"
 
 app="$project_root/src-tauri/target/release/bundle/macos/Bridge.app"
@@ -55,7 +48,6 @@ System Settings > Privacy & Security and click Open Anyway.
 Claude needs Node 18 or later on PATH.
 EOF
 
-# Build at a fresh path so an older DMG is never picked up by mistake.
 hdiutil create -volname Bridge -srcfolder "$work/image" -format UDZO -ov "$work/Bridge.dmg" >/dev/null
 hdiutil verify "$work/Bridge.dmg" >/dev/null
 

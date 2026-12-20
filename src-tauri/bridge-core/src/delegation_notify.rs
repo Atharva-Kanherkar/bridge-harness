@@ -1,10 +1,3 @@
-//! Opt-out for worker routing notices that cost an orchestrator a model turn.
-//!
-//! Every notice is classified once in [`NoticeKind::class`]; the level (a
-//! global default, optionally overridden per orchestrator session) decides
-//! which classes reach the orchestrator. The human transcript card is written
-//! by the caller either way, and nothing here touches policy.
-
 use crate::{BridgeCore, BridgeError};
 use bridge_protocol::messages::{
     DelegationNotifyLevel, DelegationNotifySettings, DelegationNotifySettingsView,
@@ -20,12 +13,8 @@ use std::{
 const GLOBAL_KIND: &str = "delegation_notify_settings";
 const GLOBAL_ID: &str = "global";
 const SESSION_KIND: &str = "delegation_notify_level";
-/// Identical informational notices for one child inside this window collapse
-/// into the first; the next one delivered carries how many were dropped.
 const COALESCE_WINDOW: Duration = Duration::from_secs(30);
 
-/// Every routing notice sent to an orchestrator. Adding a variant without a
-/// class in [`NoticeKind::class`] does not compile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NoticeKind {
     WorkerUnblocked,
@@ -41,11 +30,8 @@ pub enum NoticeKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeClass {
-    /// Nothing to act on ("approval resolved, keep waiting").
     Informational,
-    /// Changes what the orchestrator should do next, but is not a final answer.
     Actionable,
-    /// A failure or terminal outcome; never suppressed.
     Essential,
 }
 
@@ -145,8 +131,6 @@ fn upsert(db: &Connection, kind: &str, id: &str, payload: &str) -> Result<(), Br
     Ok(())
 }
 
-/// Effective level for an orchestrator. A read failure falls back to `All` so
-/// a storage hiccup never hides a notice.
 pub fn effective_level(db: &Connection, session_id: &str) -> DelegationNotifyLevel {
     view(db, Some(session_id)).map(|view| view.level).unwrap_or_default()
 }
@@ -159,8 +143,6 @@ struct Coalescer {
 
 static COALESCER: OnceLock<Mutex<Coalescer>> = OnceLock::new();
 
-/// `Some(count)` when the notice should be sent (count of identical ones
-/// dropped since the previous send), `None` when it falls inside the window.
 fn coalesce(parent: &str, child: &str, kind: NoticeKind, fingerprint: &str, now: Instant) -> Option<u32> {
     let key = (parent.to_owned(), child.to_owned(), kind, fingerprint.to_owned());
     let mut state = COALESCER.get_or_init(Default::default).lock().unwrap();
@@ -172,9 +154,6 @@ fn coalesce(parent: &str, child: &str, kind: NoticeKind, fingerprint: &str, now:
     Some(state.dropped.remove(&key).unwrap_or(0))
 }
 
-/// The one place a routing notice becomes an orchestrator model turn. Returns
-/// whether the orchestrator was actually told, which is what the transcript
-/// event's `orchestratorNotified` records.
 pub fn deliver_routing_notice(
     core: &Arc<BridgeCore>,
     parent_session_id: &str,
@@ -187,13 +166,10 @@ pub fn deliver_routing_notice(
     if !level_delivers(level, class) {
         return false;
     }
-    // An armed bridge-wait decides first: it may carry this notice inside its
-    // one delivery, or hold it back.
     if let Some(told) = crate::live_turn::route_notice_through_wait(core, parent_session_id, child_session_id, kind, notice) {
         return told;
     }
     let mut body = notice.to_owned();
-    // Scoped by data directory so two cores in one process never share a window.
     let scope = core.database_path.to_string_lossy();
     if class == NoticeClass::Informational {
         let child = child_session_id.unwrap_or_default();

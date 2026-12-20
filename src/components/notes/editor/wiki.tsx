@@ -1,6 +1,3 @@
-// The `[[` menu: existing pages filtered as you type, and a choice to make
-// the page when none has the title yet, the way Notion's link menu works.
-
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Extension, type Range } from "@tiptap/core";
@@ -12,11 +9,9 @@ import { RowButton } from "@/components/ui/row";
 export interface WikiPage {
   id: string;
   title: string;
-  /** Another page wins `[[title]]`, so this one is linked by its id. */
   byId?: boolean;
 }
 
-/** What a page link needs from the page around the editor. */
 export interface WikiHost {
   pages: () => WikiPage[];
   createByTitle?: (title: string) => Promise<{ id: string; title: string } | null>;
@@ -24,17 +19,13 @@ export interface WikiHost {
 
 export interface WikiChoice {
   target: string;
-  /** The page an existing choice is, for titles `[[…]]` cannot hold. */
   id?: string;
   byId?: boolean;
-  /** Make the page at `target` before linking to it. */
   create: boolean;
 }
 
 const WIKI_SHOWN = 20;
 
-/** The first pages matching every word of the query as typed, plus one
- *  Create choice when nothing has the exact title (case and spacing aside). */
 export function matchWikiChoices(pages: WikiPage[], query: string): WikiChoice[] {
   const clean = query.trim().toLowerCase();
   const words = clean.split(/\s+/).filter(Boolean);
@@ -51,19 +42,16 @@ export interface WikiState {
   query: string;
   range: Range;
   rect: DOMRect | null;
-  /** The pages and the Create choice matching the query. */
   items: WikiChoice[];
   choose: (choice: WikiChoice) => void;
 }
 
 export const wikiKey = new PluginKey("noteWiki");
 
-/** A title `[[…]]` can carry and read back as itself. */
 export function wikiSafe(title: string): boolean {
   return !!title.trim() && !/[[\]|\r\n]/.test(title);
 }
 
-/** The `[[` trigger. The menu itself is React, fed through `onState`. */
 export function wikiCommand(onState: (state: WikiState | null) => void, onKey: (event: KeyboardEvent) => boolean, host: () => WikiHost) {
   return Extension.create({
     name: "noteWiki",
@@ -76,18 +64,13 @@ export function wikiCommand(onState: (state: WikiState | null) => void, onKey: (
         startOfLine: false,
         allow: ({ state, range }) => {
           const $from = state.doc.resolve(range.from);
-          // A bracket or bar past the `[[` ends the link being typed: the
-          // menu lets go there rather than catch Enter for the whole line.
           const typed = state.doc.textBetween(range.from, range.to).slice(2);
-          // Code is never a link, a block or a span of it.
           const inCode = $from.parent.type.spec.code || $from.marks().some(mark => mark.type.spec.code);
           return !/[[\]|]/.test(typed) && !inCode && $from.parent.type.name !== "detailsSummary";
         },
         items: ({ query }) => matchWikiChoices(host().pages(), query),
         command: ({ editor, range, props }) => {
           editor.chain().focus().deleteRange(range).run();
-          // A page `[[…]]` would not reach (a title it misreads, or one an
-          // older page holds) is linked by its id instead.
           if (props.id && (props.byId || !wikiSafe(props.target))) {
             editor.chain().focus().insertContentAt(range.from, { type: "pageLink", attrs: { id: props.id, title: props.target } }).run();
             return;
@@ -135,7 +118,6 @@ export const WikiMenu = forwardRef<WikiMenuHandle, { state: WikiState }>(functio
   const rect = state.rect;
   if (!rect) return null;
   const below = rect.bottom + 260 < window.innerHeight;
-  // In the body: a transformed pane would make `fixed` relative to itself.
   return createPortal(<div
     ref={list}
     role="listbox"

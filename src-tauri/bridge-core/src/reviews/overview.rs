@@ -1,7 +1,3 @@
-//! The Reviews dashboard's data: every review job of a period, across
-//! repositories, with what needs a person, numbers, one row per reviewer and
-//! recent findings. Read-only, from the review store.
-
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -13,9 +9,7 @@ use super::store::{self, JobRow};
 use crate::runtime::BridgeCore;
 use crate::BridgeError;
 
-/// The most jobs listed (live ones always are, on top).
 pub const MAX_JOBS: usize = 200;
-/// The most findings listed.
 pub const MAX_FINDINGS: usize = 300;
 
 pub fn overview(core: &Arc<BridgeCore>, params: &wire::ReviewOverviewParams) -> Result<wire::ReviewOverview, BridgeError> {
@@ -28,16 +22,12 @@ pub fn overview(core: &Arc<BridgeCore>, params: &wire::ReviewOverviewParams) -> 
     overview_at(&db, since.as_deref(), params.repository.as_deref())
 }
 
-/// One job with what it ran and found.
 pub struct Loaded {
     pub job: JobRow,
     pub passes: Vec<wire::ReviewPass>,
     pub findings: Vec<wire::ReviewFinding>,
 }
 
-/// The overview of jobs created at or after `since` (all when absent), of
-/// `repository` (`owner/name`) when given. Live jobs are listed whatever
-/// their age.
 pub fn overview_at(db: &Connection, since: Option<&str>, repository: Option<&str>) -> Result<wire::ReviewOverview, BridgeError> {
     let repository = match repository {
         None => None,
@@ -48,8 +38,6 @@ pub fn overview_at(db: &Connection, since: Option<&str>, repository: Option<&str
     };
     let mut period = load(db, since, repository, false)?;
     let mut live = load(db, None, repository, true)?;
-    // A job that prepared before titles were stored borrows its PR's title
-    // from another review of the same PR.
     let titles: HashMap<(String, String, u64), (String, Option<String>)> = db
         .prepare(
             "SELECT lower(repo_owner), lower(repo_name), pr_number, pr_title, pr_author FROM review_jobs
@@ -68,7 +56,6 @@ pub fn overview_at(db: &Connection, since: Option<&str>, repository: Option<&str
     }
     let mut jobs = Vec::new();
     let mut listed = std::collections::HashSet::new();
-    // Live first (they need attention), then the period's newest.
     for loaded in live.iter().chain(period.iter().take(MAX_JOBS)) {
         if listed.insert(loaded.job.id.clone()) {
             jobs.push(store::to_wire(db, &loaded.job)?);
@@ -107,7 +94,6 @@ fn seconds_between(start: Option<&str>, end: Option<&str>) -> Option<u32> {
     u32::try_from((end - start).num_seconds()).ok()
 }
 
-/// The middle value; the lower of the two middles for an even count.
 fn median(mut values: Vec<u32>) -> Option<u32> {
     if values.is_empty() {
         return None;
@@ -127,7 +113,6 @@ struct HarnessTally {
     spend: u64,
 }
 
-/// Stats and per-reviewer rows over `jobs`. Pure, for tests.
 pub fn summarize(jobs: &[Loaded]) -> (wire::ReviewOverviewStats, Vec<wire::ReviewHarnessStats>) {
     let mut stats = wire::ReviewOverviewStats::default();
     let mut job_seconds = Vec::new();
@@ -142,8 +127,6 @@ pub fn summarize(jobs: &[Loaded]) -> (wire::ReviewOverviewStats, Vec<wire::Revie
             Status::Cancelled => stats.cancelled += 1,
         }
         if matches!(job.status, Status::Drafted | Status::Posting | Status::Posted) {
-            // A draft has no finish time of its own (it waits for a person):
-            // the review took until its last pass finished.
             let reviewed = passes
                 .iter()
                 .filter(|pass| pass.status == ReviewPassStatus::Done)
@@ -214,7 +197,6 @@ pub fn summarize(jobs: &[Loaded]) -> (wire::ReviewOverviewStats, Vec<wire::Revie
     (stats, harnesses)
 }
 
-/// The harnesses that found `finding`: each pass of a merged one, each once.
 fn finding_harnesses<'a>(finding: &wire::ReviewFinding, harness_of: &HashMap<&str, &'a str>) -> Vec<&'a str> {
     let passes: Vec<&str> =
         if finding.pass_ids.is_empty() { vec![finding.pass_id.as_str()] } else { finding.pass_ids.iter().map(String::as_str).collect() };
@@ -231,7 +213,6 @@ fn finding_harnesses<'a>(finding: &wire::ReviewFinding, harness_of: &HashMap<&st
 
 fn recent_findings(jobs: &[Loaded]) -> Vec<wire::ReviewOverviewFinding> {
     let mut out = Vec::new();
-    // `jobs` is newest first; within a job, the store's ranking.
     for Loaded { job, passes, findings } in jobs {
         let harness_of: HashMap<&str, &str> = passes.iter().map(|pass| (pass.id.as_str(), pass.harness.as_str())).collect();
         for finding in findings {

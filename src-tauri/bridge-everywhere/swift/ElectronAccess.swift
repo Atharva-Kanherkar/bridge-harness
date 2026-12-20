@@ -1,11 +1,6 @@
 import AppKit
 import ApplicationServices
 
-/// Electron apps (Slack, Discord, Notion and others) build their pages'
-/// accessibility tree only when an assistive app sets `AXManualAccessibility`
-/// on them, as Electron documents; until then Everywhere finds no text field in
-/// them. Chromium turns the tree on about two seconds after the last such
-/// request, so each process is asked once: asking again would delay it.
 struct ElectronAccess {
     static let framework = "Contents/Frameworks/Electron Framework.framework"
 
@@ -16,8 +11,6 @@ struct ElectronAccess {
 
     private(set) var asked: Set<pid_t> = []
 
-    /// Ask this process now? Only an Electron app Everywhere may read, never
-    /// Bridge itself, and never the same process twice once it accepts.
     mutating func ask(
         pid: pid_t,
         readable: Bool,
@@ -31,7 +24,6 @@ struct ElectronAccess {
         return true
     }
 
-    /// A process that quit: its number may come back as another app.
     mutating func forget(_ pid: pid_t) {
         asked.remove(pid)
     }

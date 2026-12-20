@@ -1,17 +1,12 @@
-//! The browser-bridge domain: the supervised tab lease, the actions an agent
-//! may take in it, and the routing decision between local and remote browsers.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Fetch only frames newer than the caller's last displayed revision.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BrowserFrameParams {
     pub after_revision: u64,
 }
 
-/// A pre-redacted frame belonging to one supervised tab lease.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserFrame {
@@ -25,8 +20,6 @@ pub struct BrowserFrame {
 #[serde(transparent)]
 pub struct BrowserFrameResult(pub Option<BrowserFrame>);
 
-/// What the leased tab may be used for. The command rejects anything outside
-/// this set, so the contract names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserPermission {
@@ -34,8 +27,6 @@ pub enum BrowserPermission {
     Interact,
 }
 
-/// One requested browser action. Mirrors
-/// `bridge_core::browser_bridge::BrowserActionRequest`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserActionRequest {
@@ -46,15 +37,11 @@ pub struct BrowserActionRequest {
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub tab_id: Option<i64>,
-    /// Set when the action touches a sensitive field, so the supervisor can
-    /// require an approval before it runs.
     pub sensitive_kind: Option<String>,
     pub expected_domain: Option<String>,
     pub actor: Option<String>,
 }
 
-/// The signals the browser router decides on. Mirrors
-/// `bridge_core::browser_bridge::BrowserRouteRequest`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserRouteRequest {
@@ -69,9 +56,6 @@ pub struct BrowserRouteRequest {
     pub task_class: Option<String>,
 }
 
-/// A remote browser provider. Mirrors
-/// `bridge_core::browser_bridge::RemoteBrowserConfig`; the bearer token is
-/// named by environment variable, never carried inline.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteBrowserConfig {
@@ -108,7 +92,6 @@ pub struct RouteBrowserParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConfigureRemoteBrowserParams {
-    /// Omitted or null clears the configured remote provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config: Option<RemoteBrowserConfig>,
 }
@@ -119,8 +102,6 @@ pub struct StartRemoteBrowserParams {
     pub initial_url: String,
 }
 
-/// `browser/route_browser`'s result. Mirrors
-/// `bridge_core::browser_bridge::BrowserRouteDecision`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserRouteDecision {
@@ -129,8 +110,6 @@ pub struct BrowserRouteDecision {
     pub requires_user_grant: bool,
 }
 
-/// Mirrors `bridge_core::browser_bridge::BrowserSkill` — a bundled scripted
-/// flow; `steps` is the skill's own script format, not contract.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserSkill {
@@ -141,23 +120,18 @@ pub struct BrowserSkill {
     pub steps: Vec<serde_json::Value>,
 }
 
-/// `browser/browser_skills`' result: a bare array on the wire.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct BrowserSkillsResult(pub Vec<BrowserSkill>);
 
-/// `browser/browser_action`'s result: the queued command's id, a bare string.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct BrowserActionResult(pub String);
 
-/// `browser/install_browser_native_host`'s result: the installed manifest
-/// path, a bare string.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct InstallBrowserNativeHostResult(pub String);
 
-/// `browser/detach_browser`'s result: the detach grant id, a bare string.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct DetachBrowserResult(pub String);

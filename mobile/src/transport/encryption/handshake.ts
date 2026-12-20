@@ -1,11 +1,3 @@
-// The handshake: `e2ee_hello` from the phone, `e2ee_ready` from the Mac, then
-// a keyed session on each side (docs/phone-link.md).
-//
-// The phone refuses a Mac key other than the one pinned from the QR, a nonce
-// it did not send, a context that differs from its hello, and a low-order
-// point. The Mac side lives here too so the mock server and the tests speak
-// the real protocol.
-
 import * as z from 'zod'
 import { constantTimeEqual, fromBase64, toBase64, utf8 } from './bytes'
 import { LINK_VERSION, MAX_HANDSHAKE_TEXT_BYTES } from './constants'
@@ -58,7 +50,6 @@ const ReadySchema = z.strictObject({
   context: LinkContextShape
 })
 
-/** One side's keyed session. */
 export class PhoneLinkSession {
   readonly transcriptHash: Uint8Array
   private readonly sealer: FrameSealer
@@ -114,11 +105,9 @@ function dh(secret: Uint8Array, peer: Uint8Array): Uint8Array {
 
 export type ClientHandshake = {
   helloText: () => string
-  /** Check the Mac's `e2ee_ready` and derive the session. */
   finish: (readyText: string) => PhoneLinkSession
 }
 
-/** The phone's side, with fixed ephemeral inputs (vectors) or fresh ones. */
 export function createClientHandshake(args: {
   pinnedHostKey: Uint8Array
   context: LinkContext
@@ -189,7 +178,6 @@ export function createClientHandshake(args: {
   }
 }
 
-/** The Mac's side: answer a hello. For the mock server and tests. */
 export function respondToHello(args: {
   hostSecret: Uint8Array
   helloText: string

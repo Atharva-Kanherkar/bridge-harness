@@ -1,18 +1,9 @@
-//! Images a draft carries.
-//!
-//! An agent attaches local files by path, only when the person asked for an
-//! image. A path is accepted only if the file's first bytes say it is a PNG,
-//! JPEG, GIF or WebP: an extension is a claim, the bytes are the fact. That
-//! keeps a draft from becoming a way to lift `~/.ssh/id_rsa` into a message.
-//! Files are read again, and checked again, when the card shows them.
-
 use std::io::Read;
 use std::path::Path;
 
 use base64::Engine;
 use bridge_protocol::messages::{OutgoingAttachment, MAX_OUTGOING_ATTACHMENTS, MAX_OUTGOING_ATTACHMENT_BYTES};
 
-/// The image type a file's first bytes declare.
 pub fn sniff(head: &[u8]) -> Option<&'static str> {
     if head.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
         Some("image/png")
@@ -27,9 +18,6 @@ pub fn sniff(head: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// Read a file through one handle, at most the size limit plus one byte, so
-/// the bytes checked are the bytes returned and a growing file cannot slip
-/// past the limit.
 fn bounded_read(path: &str) -> Result<Vec<u8>, String> {
     let file = Path::new(path);
     if !file.is_absolute() {
@@ -68,7 +56,6 @@ fn one(path: &str) -> Result<OutgoingAttachment, String> {
     })
 }
 
-/// Check every path; all of them or none.
 pub fn validate(paths: &[String]) -> Result<Vec<OutgoingAttachment>, String> {
     if paths.len() > MAX_OUTGOING_ATTACHMENTS {
         return Err(format!("at most {MAX_OUTGOING_ATTACHMENTS} images per message"));
@@ -76,7 +63,6 @@ pub fn validate(paths: &[String]) -> Result<Vec<OutgoingAttachment>, String> {
     paths.iter().map(|path| one(path.trim())).collect()
 }
 
-/// The image as base64, if it is still exactly the image that was attached.
 pub fn read(attachment: &OutgoingAttachment) -> Result<(String, String), String> {
     let bytes = bounded_read(&attachment.path)?;
     let changed = || format!("{}: the file changed since it was attached", attachment.path);

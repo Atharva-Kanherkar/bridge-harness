@@ -23,24 +23,13 @@ import { wrappingKeyBytes } from "./telemetry-content";
 import { retentionCutoff } from "./telemetry-lifecycle";
 import { readJson, strictQuery } from "./validate";
 
-/**
- * `POST /v1/telemetry:ingest`: a device hands over a batch of agent telemetry
- * (event contract v1, #1424). The server decides who it is about and where it
- * goes: the person from the token, the organization and teams from the
- * directory, the device from the header. It then drops every field the
- * organization's level and repository scope do not allow (rule 2) before the
- * organization's store sees the batch.
- */
-
 export const INGEST_LIMITS = {
   maxEvents: 500,
   maxBodyBytes: 1024 * 1024,
   maxTextBytes: 16 * 1024,
   maxAheadMs: 24 * 60 * 60 * 1000,
   maxAgeMs: 730 * 24 * 60 * 60 * 1000,
-  /** Any token, cost, duration or number: far past any real turn, and small enough that one turn's token total stays exact. */
   maxCount: 1_000_000_000_000,
-  /** Texts long enough for R2 that one batch may keep, so one batch holds the store briefly. */
   maxLongTexts: 64,
 } as const;
 
@@ -74,7 +63,6 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const BRIDGE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](\d{2}):(\d{2}))$/;
 const REPO = /^([A-Za-z0-9._-]{1,100})\/([A-Za-z0-9._-]{1,100})$/;
-/** A path segment a URL would resolve away. */
 const isDotSegment = (value: string) => value === "." || value === "..";
 
 const ORIGINS = ["bridge", "import", "otlp"] as const;
@@ -90,7 +78,6 @@ const isObject = (value: unknown): value is Fields =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const utf8Bytes = (text: string) => new TextEncoder().encode(text).byteLength;
 
-/** Printable: no control character, and not blank. */
 function printable(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index);
@@ -134,7 +121,6 @@ function daysIn(year: number, month: number): number {
   return month === 2 && leap ? 29 : (DAYS_IN_MONTH[month - 1] ?? 0);
 }
 
-/** Whether the written date, time and offset exist: `Date.parse` rolls 2026-02-31 over to March. */
 function realMoment(match: RegExpExecArray): boolean {
   const part = (index: number) => Number(match[index] ?? 0);
   const month = part(2);
@@ -152,12 +138,10 @@ function realMoment(match: RegExpExecArray): boolean {
   );
 }
 
-/** An RFC 3339 moment as ISO 8601 UTC, so a day or hour is a prefix of it. */
 function moment(value: unknown, where: string): { iso: string; ms: number } {
   const match = typeof value === "string" ? RFC3339.exec(value) : null;
   const ms = match && realMoment(match) ? Date.parse(match[0]) : Number.NaN;
   const iso = Number.isFinite(ms) ? new Date(ms).toISOString() : "";
-  // An offset can carry 0000-01-01 or 9999-12-31 past a 4-digit UTC year.
   if (!/^\d{4}-/.test(iso)) throw badRequest(`${where}: an RFC 3339 time such as 2026-12-09T10:00:00Z`);
   return { iso, ms };
 }
@@ -170,7 +154,6 @@ function repository(value: unknown, where: string): string {
   return match[0].toLowerCase();
 }
 
-/** A nested object whose every key is one of `keys`. */
 function fields(value: unknown, where: string, keys: readonly string[]): Fields {
   if (!isObject(value) || !Object.keys(value).every((key) => keys.includes(key))) {
     throw badRequest(`${where}: an object with only ${keys.join(", ")}`);
@@ -235,7 +218,6 @@ function parseApproval(value: unknown, where: string): Approval {
   return approval;
 }
 
-/** The most distinct findings a pull request's finished Bridge reviews can report (Team Dashboard 17). */
 const MAX_PR_FINDINGS = 10_000;
 
 function parsePullRequest(value: unknown, where: string): PullRequest {
@@ -287,7 +269,6 @@ function parseAccount(value: unknown, where: string): Account | undefined {
 
 export interface ParsedEvent {
   event: TelemetryEvent;
-  /** Keys that are not stored: `person_id`, `org_id` and anything unknown, or a `device_id` the header contradicts. */
   dropped: number;
 }
 
@@ -339,7 +320,6 @@ export interface ParsedBatch {
   dropped: number;
 }
 
-/** The whole batch or a 400 naming the first field at fault; nothing is stored from a bad batch. */
 export function parseBatch(body: unknown, deviceId: string, now: number): ParsedBatch {
   if (!isObject(body) || !Object.keys(body).every((key) => key === "schema" || key === "events")) {
     throw badRequest("body: an object with only schema and events");
@@ -363,14 +343,6 @@ export function parseBatch(body: unknown, deviceId: string, now: number): Parsed
   return { events, dropped };
 }
 
-/**
- * The event as the organization may keep it (#1424 rule 2). Tool, approval
- * and pull request details, why a turn failed, and the team rules a chat was
- * given, need Activity; a prompt's text needs Prompts; a
- * reply's or tool output's text needs Transcripts. At Activity and above, an
- * event outside the repository scope keeps only what Usage allows. The event
- * itself always stays, so totals stay complete.
- */
 export function filterEvent(
   event: TelemetryEvent,
   level: TelemetryLevel,
@@ -404,7 +376,6 @@ export async function ingestTelemetryHandler(ctx: Context): Promise<Response> {
   const effective = effectiveTelemetry(source.policy, source.teamIds, true);
   if (effective.level === 0) throw new HttpError(409, "telemetry_off");
 
-  // An event already past the retention window would outlive it: it is not kept (#1436).
   const cutoff = retentionCutoff(ctx.now, publicPolicy(source.policy).telemetry_retention_days);
   const current = batch.events.filter((event) => event.at >= cutoff);
   const expired = batch.events.length - current.length;
@@ -441,7 +412,6 @@ export async function ingestTelemetryHandler(ctx: Context): Promise<Response> {
     throw error;
   }
   if ("refused" in result) throw new Error("an organization's telemetry store refused its own organization");
-  // Nothing was stored: the device sends the same batch again after the wait (#1541).
   if ("busy" in result) throw telemetryBusy(result.retry_after_s);
   return json(202, { accepted: result.accepted, duplicates: result.duplicates, dropped_fields: dropped, expired });
 }

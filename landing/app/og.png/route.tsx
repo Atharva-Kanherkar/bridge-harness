@@ -1,9 +1,6 @@
 import { ImageResponse } from "next/og";
 import { cardImageSize, siteName } from "../content/seo";
 
-// Rendered once at build time by the framework's own image API.
-// ImageResponse only understands inline styles, so this file is the one place
-// they are the right tool.
 export const dynamic = "force-static";
 
 export async function GET() {

@@ -1,8 +1,3 @@
-/**
- * TD1: the capture policy for agent telemetry. The pure rules first (stored
- * values, PATCH validation, repository globs, the effective level), then the
- * routes against local D1.
- */
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { addMembership, createTeam } from "../src/directory";
@@ -154,13 +149,9 @@ describe("effective telemetry", () => {
   });
 
   it("is the lowest of the organization and every team ceiling", () => {
-    // Only in a team capped at 1.
     expect(effectiveTelemetry(org3, ["team_a"], true).level).toBe(1);
-    // In the capped team and a team that follows the organization.
     expect(effectiveTelemetry(org3, ["team_a", "team_b"], true).level).toBe(1);
-    // A sub-team of a parent capped at 2: callers pass the parent too.
     expect(effectiveTelemetry(org3, ["team_s", "team_p"], true).level).toBe(2);
-    // A ceiling above the organization raises nothing.
     expect(effectiveTelemetry(org3, ["team_high"], true).level).toBe(3);
     expect(effectiveTelemetry(org3, ["team_b"], true).level).toBe(3);
   });
@@ -170,8 +161,6 @@ describe("effective telemetry", () => {
     expect(effectiveTelemetry(scoped, [], true)).toEqual({ level: 2, repositories: ["acme/*"] });
   });
 });
-
-// Routes, against local D1.
 
 let key: SigningKey;
 const { person, organization } = orgFixture(() => key);
@@ -259,7 +248,6 @@ describe("telemetry policy routes", () => {
       },
     ]);
 
-    // Both kinds at once: one row each, in one write.
     expect((await patchPolicy(org, org.admin, { personal_sync: "off", telemetry_level: 1 })).status).toBe(200);
     const updates = await auditRows(org.id, "policy.update");
     expect(updates).toHaveLength(1);
@@ -273,7 +261,6 @@ describe("telemetry policy routes", () => {
       after: { ...DEFAULTS, telemetry_level: 1, telemetry_scope: scope },
     });
 
-    // Nothing changed: nothing written.
     expect((await patchPolicy(org, org.admin, { telemetry_level: 1 })).status).toBe(200);
     expect(await auditRows(org.id, "policy.telemetry_changed")).toHaveLength(2);
 
@@ -292,7 +279,6 @@ describe("telemetry policy routes", () => {
     const byTeamAdmin = await patchTeam(org, org.teamAdmin, org.teamA, { telemetry_level: 1 });
     expect(byTeamAdmin.status).toBe(403);
     expect(byTeamAdmin.body.error).toBe("role_required");
-    // Even bundled with a change a team admin may make.
     expect((await patchTeam(org, org.teamAdmin, org.teamA, { name: "A2", telemetry_level: 1 })).status).toBe(403);
 
     const raised = await patchTeam(org, org.admin, org.teamA, { telemetry_level: 4 });
@@ -315,7 +301,6 @@ describe("telemetry policy routes", () => {
       { target: org.teamA, detail: { team_owner_id: org.teamA, before: null, after: 1 } },
       { target: org.teamA, detail: { team_owner_id: org.teamA, before: 1, after: null } },
     ]);
-    // Clearing again changes nothing and writes nothing.
     expect((await patchTeam(org, org.owner, org.teamA, { telemetry_level: null })).status).toBe(200);
     expect(await auditRows(org.id, "policy.telemetry_changed")).toHaveLength(3);
   });
@@ -364,9 +349,7 @@ describe("telemetry policy routes", () => {
     expect(await telemetryOf(onlyA, org.id)).toEqual({ level: 1, repositories: ["acme/*"] });
     expect(await telemetryOf(both, org.id)).toEqual({ level: 1, repositories: ["acme/*"] });
     expect(await telemetryOf(inSub, org.id)).toEqual({ level: 2, repositories: ["acme/*"] });
-    // Not managed by this organization: never recorded.
     expect(await telemetryOf(guest, org.id)).toEqual({ level: 0, repositories: ["acme/*"] });
-    // A managed person in no capped team gets the organization's level.
     await manage(org.member, org.id);
     expect(await telemetryOf(org.member, org.id)).toEqual({ level: 3, repositories: ["acme/*"] });
   });

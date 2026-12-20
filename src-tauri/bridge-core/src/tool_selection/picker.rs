@@ -1,6 +1,3 @@
-//! The read side of the tools of a chat. Each source is free: the connector
-//! catalog that Bridge cached, the last Claude init, the latest context
-//! reading and the warm runtime of the chat. Nothing here starts a process.
 use super::{
     claude_units, codex_units, invalid, opencode_not_applied_reason, opencode_units, read, save, status,
     stored_revision, ClaudeSource, CodexSource, OpenCodeSource, SaveOutcome, TokenFigures, ToolSelectionRow,
@@ -15,32 +12,23 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
 
-/// The note of a source that only a warm runtime answers.
 pub const COLD_NOTE: &str = "Available after the first turn";
-/// The label of the Claude token figures. The sidecar reads them with
-/// `getContextUsage`.
 pub const CLAUDE_FIGURE_SOURCE: &str = "claude.getContextUsage";
 const NO_CATALOG_NOTE: &str = "Bridge has not read the connector catalog yet. Open Connectors to read it";
 const NO_UNITS_REASON: &str = "This harness has no tool choice";
 const DONOR_NOTE: &str = "The newest chat of this account that started. A new chat can list other items";
-/// Live checks saw a larger next request after a change in a Codex chat with
-/// turns, so the skill figures promise no gain.
 const CODEX_SKILLS_NOTE: &str = "The skill figures are estimates. A change after the first turn can make the next request larger";
-/// How many recent Claude chats a draft looks at for an init to borrow.
 const DONOR_CANDIDATES: i64 = 50;
 
-/// The facts of a chat that the list needs.
 struct Chat {
     harness: String,
     account: Option<String>,
     workspace_id: Option<String>,
 }
 
-/// The saved choice as the list sees it.
 enum Saved {
     None,
     Row(ToolSelectionRow),
-    /// A row that fails its checks. A save at its revision replaces it.
     Unreadable { revision: u32, reason: String },
 }
 
@@ -53,8 +41,6 @@ impl Saved {
     }
 }
 
-/// The last Claude init that the list uses. `from` names the chat that
-/// gave it, when that chat is not this chat.
 struct InitRead {
     data: Value,
     at: String,
@@ -70,7 +56,6 @@ struct ClaudeReads {
 
 type Listed = (Vec<ChatToolItem>, Vec<ChatToolSource>);
 
-/// The items of a chat or a draft, its saved choice and the sources read.
 pub fn get(core: &Arc<BridgeCore>, params: &GetChatToolsParams) -> Result<GetChatToolsResult, BridgeError> {
     match (params.session_id.as_deref(), params.draft.as_ref()) {
         (Some(session_id), None) => for_session(core, session_id),
@@ -79,7 +64,6 @@ pub fn get(core: &Arc<BridgeCore>, params: &GetChatToolsParams) -> Result<GetCha
     }
 }
 
-/// Save a new choice through the shared busy guard of a send.
 pub fn update(core: &BridgeCore, params: &UpdateChatToolsParams) -> Result<UpdateChatToolsResult, BridgeError> {
     Ok(match save(core, &params.session_id, params.expected_revision, &params.selection)? {
         SaveOutcome::Saved(row) => UpdateChatToolsResult { revision: Some(row.revision), refusal: None },
@@ -107,8 +91,6 @@ fn for_session(core: &Arc<BridgeCore>, session_id: &str) -> Result<GetChatToolsR
     Ok(result(chat, saved, items, sources))
 }
 
-/// A draft has no row and no runtime. Claude borrows the last init of a
-/// recent chat of the same account. Codex and OpenCode wait for a turn.
 fn for_draft(core: &Arc<BridgeCore>, draft: &ChatToolsDraft) -> Result<GetChatToolsResult, BridgeError> {
     let chat = Chat {
         account: provider_accounts::normalize_choice(&draft.harness, draft.account.as_deref()),
@@ -158,8 +140,6 @@ fn not_applied(selection: ChatToolSelectionStatus, reason: &str) -> ChatToolSele
     ChatToolSelectionStatus { applies: false, not_applied_reason: Some(reason.to_owned()), ..selection }
 }
 
-/// An inherited `OPENCODE_CONFIG_CONTENT` that does not parse stops each
-/// OpenCode choice. The picker says so before the person makes one.
 fn opencode_guard(selection: ChatToolSelectionStatus, choice: Option<&ChatToolSelection>) -> ChatToolSelectionStatus {
     let off = choice.map_or(&[][..], |choice| choice.servers_off.as_slice());
     match opencode_not_applied_reason(std::env::var("OPENCODE_CONFIG_CONTENT").ok().as_deref(), off) {
@@ -190,8 +170,6 @@ fn saved_choice(db: &Connection, session_id: &str) -> Result<Saved, BridgeError>
     }
 }
 
-// --- Claude -----------------------------------------------------------------------
-
 fn last_init(db: &Connection, session_id: &str) -> Result<Option<(Value, String)>, BridgeError> {
     let row: Option<(Option<String>, String)> = db
         .query_row(
@@ -203,8 +181,6 @@ fn last_init(db: &Connection, session_id: &str) -> Result<Option<(Value, String)
     Ok(row.and_then(|(data, at)| Some((serde_json::from_str(&data?).ok()?, at))))
 }
 
-/// The newest top-level Claude chat of the same account that has an init.
-/// A chat of the same workspace comes first.
 fn donor(db: &Connection, chat: &Chat, skip: Option<&str>) -> Result<Option<(String, InitRead)>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT id,COALESCE(NULLIF(title,''),label),account FROM sessions s WHERE harness='claude' AND parent_session_id IS NULL AND id IS NOT ?1 AND NOT EXISTS(SELECT 1 FROM worker_runtime w WHERE w.session_id=s.id) ORDER BY (workspace_id IS ?2) DESC, rowid DESC LIMIT ?3",
@@ -225,7 +201,6 @@ fn donor(db: &Connection, chat: &Chat, skip: Option<&str>) -> Result<Option<(Str
     Ok(None)
 }
 
-/// The per-item figures of the latest Claude context reading of a chat.
 fn latest_figures(db: &Connection, session_id: &str) -> Result<Option<TokenFigures>, BridgeError> {
     let row: Option<(String, String)> = db
         .query_row(
@@ -251,8 +226,6 @@ fn latest_figures(db: &Connection, session_id: &str) -> Result<Option<TokenFigur
     }))
 }
 
-/// The init of this chat, or a borrowed one, and the figures of the chat
-/// that gave it. A failed read becomes a note and drops nothing.
 fn claude_reads(db: &Connection, own: Option<&str>, chat: &Chat) -> ClaudeReads {
     let mut failures = Vec::new();
     let mut init = None;
@@ -282,7 +255,6 @@ fn claude_reads(db: &Connection, own: Option<&str>, chat: &Chat) -> ClaudeReads 
     }
 }
 
-/// The connectors of the cached catalog, and when Bridge read them.
 fn peek_catalog() -> Option<(Vec<bridge_protocol::messages::ConnectorDescriptor>, Option<String>)> {
     let (configuration, age) = crate::marketplace::peek_claude_connectors()?;
     let harnesses =
@@ -331,8 +303,6 @@ fn claude_list(reads: ClaudeReads, row: Option<&ToolSelectionRow>) -> Listed {
     (claude_units(&claude, row), sources)
 }
 
-// --- Codex and OpenCode -----------------------------------------------------------
-
 fn has_runtime(core: &BridgeCore, session_id: &str) -> bool {
     core.adapters.lock().unwrap_or_else(PoisonError::into_inner).contains_key(session_id)
 }
@@ -348,8 +318,6 @@ fn joined(handle: std::thread::ScopedJoinHandle<'_, Result<Value, BridgeError>>)
     handle.join().unwrap_or_else(|_| Err(BridgeError::Adapter("The read of the Codex runtime stopped".into())))
 }
 
-/// Three reads on the warm app-server of the chat, at the same time. Each
-/// is a JSON-RPC request on the open connection, so no process starts.
 fn codex_list(core: &Arc<BridgeCore>, session_id: Option<&str>, row: Option<&ToolSelectionRow>) -> Listed {
     let Some(session_id) = session_id.filter(|id| has_runtime(core, id)) else {
         return (
@@ -384,8 +352,6 @@ fn codex_list(core: &Arc<BridgeCore>, session_id: Option<&str>, row: Option<&Too
     (codex_units(&warm, row), sources)
 }
 
-/// One list read on the warm server of the chat, after the adapter map is
-/// free again.
 fn opencode_list(core: &BridgeCore, session_id: Option<&str>, row: Option<&ToolSelectionRow>) -> Listed {
     let request = session_id.and_then(|id| {
         core.adapters.lock().unwrap_or_else(PoisonError::into_inner).get(id).and_then(|runtime| runtime.mcp_list_request())

@@ -1,5 +1,3 @@
-// Like T3 Code's capability probe, ask Claude to own authentication and usage.
-// No prompt is yielded; this never starts a model turn or imports transcripts.
 const method = "usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET";
 
 const publicText = (value) => typeof value === "string" && value.trim()
@@ -78,18 +76,13 @@ export async function probeUsage(query, config = {}, deadlines = {}) {
     stage = "malformed";
     return usageFrame(init, usage);
   } catch (error) {
-    // Never pass SDK stderr, exceptions, tokens, or conversation data to Rust.
     return { type: "claude_usage_error", code: error?.message === "timeout" ? "timeout" : stage };
   } finally {
     abort.abort();
-    try { run?.close(); } catch { /* Rust also terminates the entire process group. */ }
+    try { run?.close(); } catch { }
   }
 }
 
-// The live window, as Claude Code itself measures it (the data behind
-// `/context`). Read once after each turn so Bridge can show what fills the
-// window instead of guessing. Names are tool, server and skill identifiers;
-// no message text crosses this boundary.
 const CONTEXT_KINDS = new Set(["used", "free", "buffer", "deferred"]);
 const tokenCount = (value) => Number.isFinite(value) && value >= 0 ? Math.round(value) : 0;
 const contextName = (value) => typeof value === "string" && value.trim()
@@ -98,14 +91,9 @@ const bySize = (left, right) => right.tokens - left.tokens;
 const MAX_SKILL_ROWS = 64;
 const MAX_SKILL_NAME_BYTES = 128;
 
-// A skill name is the identity that the tool choice of a chat keeps, in the
-// form of the init list (`plugin:skill` for a plugin skill). The frame drops a
-// name that is not a valid identity. The frame never cuts a name, so a row
-// cannot name another skill.
 const skillName = (value) => typeof value === "string" && value && !/[\x00-\x1f\x7f]/.test(value)
   && Buffer.byteLength(value) <= MAX_SKILL_NAME_BYTES ? value : undefined;
 
-/** The largest skills by their own token figure, one row for each name. */
 function skillRows(frontmatter) {
   const seen = new Set();
   return (Array.isArray(frontmatter) ? frontmatter : [])
@@ -134,11 +122,6 @@ export function contextUsageFrame(usage) {
   for (const tool of Array.isArray(usage.mcpTools) ? usage.mcpTools : []) {
     const name = contextName(tool?.serverName);
     if (!name) continue;
-    // With tool search on, Claude Code sends an MCP tool's schema only once
-    // the model has looked it up; until then the tool costs its name. The SDK
-    // still reports every schema's size, so only a loaded tool is a per-turn
-    // cost. `isLoaded` is absent when tool search is off, and then every tool
-    // is loaded.
     const server = servers.get(name) ?? { name, tokens: 0, tools: 0, loaded: 0, deferredTokens: 0 };
     const tokens = tokenCount(tool?.tokens);
     server.tools += 1;
@@ -190,7 +173,6 @@ export function contextUsageFrame(usage) {
   };
 }
 
-/** One bounded read; any failure is silence, never a crashed session. */
 export async function readContextUsage(run, timeoutMs = 8_000) {
   if (typeof run?.getContextUsage !== "function") return null;
   let timer;

@@ -4,11 +4,9 @@
   "additionalProperties": false,
   "properties": {
     "explanation": {
-      "description": "Why the rollback happened; recorded with the policy change.",
       "type": "string"
     },
     "targetVersion": {
-      "description": "The policy version to make active again.",
       "format": "int64",
       "type": "integer"
     },

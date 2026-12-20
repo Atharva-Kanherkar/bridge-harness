@@ -15,11 +15,6 @@ import { Button } from "@/components/ui/button";
 
 const MissionControlGlyph = APP_GLYPHS["mission-control"];
 
-/**
- * One clock for the whole group, ticking once a second: every row's timer
- * reads it, so ten running chats cost one interval, not ten. A hidden window's
- * timers are throttled, so it also catches up the moment the window shows.
- */
 function useSecondClock(): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -55,15 +50,11 @@ function RunningRow({ row, now, active, onOpen, trail, onOpenTrail }: {
         active ? "bg-selection text-selection-foreground" : "hover:bg-accent",
       )}
     >
-      {/* The frame owns the fill, so the row adds none of its own: a second
-          fill inside it stopped short of the mark and showed its own edge. */}
       <RowButton size="bare" tone="plain" shape="rounded"
         onClick={onOpen}
         data-running-row={row.chat.id}
         data-active={active || undefined}><span className="flex h-11 min-w-0 flex-1 items-center gap-2 pl-2 font-sans">
         <span className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-          {/* The hover names the chat in full on the name itself: the row's own
-              title stays with the chat's row in its project folder. */}
           <Tip label={`${row.chat.titleLadder?.at(-1) ?? name} · ${harnessLabel(row.chat.harness)}`}><span className={clsx("min-w-0 truncate text-ui leading-4 tracking-snug text-foreground", active && "font-medium")}>{name}</span></Tip>
           <span className="flex min-w-0 items-center gap-1.5 text-caption leading-3.5 tracking-snug text-muted-foreground">
             <span data-active-dot aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-info motion-safe:animate-pulse" />
@@ -79,10 +70,6 @@ function RunningRow({ row, now, active, onOpen, trail, onOpenTrail }: {
   );
 }
 
-/**
- * A PR review at work: it has no chat of its own, so this row is the one place
- * in the rail that says it is running. It opens the review's detail.
- */
 function ReviewRow({ job, since, now, onOpen }: { job: ReviewJob; since: number; now: number; onOpen?: () => void }) {
   const name = reviewRowName(job);
   const reviewers = job.harnesses.map(harness => harnessLabel(harness)).join(" and ");
@@ -115,8 +102,6 @@ type ActiveItem =
   | { kind: "chat"; key: string; since: number; row: RunningChat }
   | { kind: "review"; key: string; since: number; job: ReviewJob };
 
-/** Chats and reviews in one list, the newest run first. The sort is stable, so
- *  chats keep their own tie order. */
 function activeItems(rows: readonly RunningChat[], reviews: readonly ReviewJob[], now: number): ActiveItem[] {
   const items: ActiveItem[] = [
     ...rows.map(row => ({ kind: "chat" as const, key: row.chat.id, since: row.since, row })),
@@ -127,25 +112,12 @@ function activeItems(rows: readonly RunningChat[], reviews: readonly ReviewJob[]
 
 const COLLAPSED_KEY = "bridge.sidebar.active.collapsed";
 
-/**
- * The sidebar's Active group: every chat with a turn, a worker or a
- * background task in flight, and every PR review at work, across projects,
- * above the project tree. A view, not a move: each chat keeps
- * its row in its project folder too. The host renders it only when something
- * runs, so an idle rail shows no empty heading.
- *
- * It is also the way into Mission Control, the same chats on one board: the
- * grid button beside the heading opens it. Folded, the group is its heading
- * and a count; the choice holds across launches.
- */
 export function SidebarRunning({ rows, reviews = [], activeSessionId, onOpenSession, onOpenReview, onOpenMissionControl, missionControlActive = false, trailBySession, onOpenTrail }: {
   rows: readonly RunningChat[];
-  /** PR reviews at work: they have no chat, so they list here on their own rows. */
   reviews?: readonly ReviewJob[];
   onOpenReview?: (job: ReviewJob) => void;
   activeSessionId?: string;
   onOpenSession: (id: string) => void;
-  /** Each chat's trail: a running chat on one shows the trail button on hover. */
   trailBySession?: ReadonlyMap<string, TrailSummary>;
   onOpenTrail?: (trailId: string) => void;
   onOpenMissionControl?: () => void;
@@ -167,7 +139,6 @@ export function SidebarRunning({ rows, reviews = [], activeSessionId, onOpenSess
           aria-expanded={!collapsed}
           aria-controls={listId}
           data-active-toggle><span className="flex h-7 min-w-0 flex-1 items-center gap-1.5 px-2">
-          {/* A live dot, not a spinner: the group should read as calm presence. */}
           <span aria-hidden="true" className="relative grid size-3.25 shrink-0 place-items-center">
             <span className="absolute size-1.5 rounded-full bg-info/40 motion-safe:animate-ping" />
             <span className="relative size-1.5 rounded-full bg-info" />
@@ -190,7 +161,6 @@ export function SidebarRunning({ rows, reviews = [], activeSessionId, onOpenSess
           </Button>
         )}
       </div>
-      {/* Capped, so a busy afternoon cannot push the project tree off the rail. */}
       {!collapsed && (
         <div id={listId} className="-mr-2 flex max-h-64 flex-col gap-0.5 overflow-y-auto pr-2">
           {items.map(item => item.kind === "chat" ? (

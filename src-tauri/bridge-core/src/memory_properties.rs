@@ -1,17 +1,3 @@
-//! Property tests for the memory ledger, the proposal gates and the packet.
-//!
-//! Each property opens one database and resets the memory tables between
-//! cases, so a few hundred generated cases run in seconds. What they pin:
-//!
-//! - no sequence of saves, proposals, approvals, rejections, forgets and
-//!   sweeps takes a scope past its budget, and a refused write changes nothing;
-//! - a record that never held keeps an empty interval, and an as-of read of
-//!   now returns exactly the active set;
-//! - the packet keeps its caps, its one-per-conflict-group rule, one line per
-//!   claim, and is reproducible from the ledger;
-//! - the extraction gate and the agent tools survive arbitrary input and
-//!   write nothing but proposals.
-
 use std::collections::BTreeSet;
 
 use chrono::{Duration, Utc};
@@ -56,7 +42,6 @@ fn runner(cases: u32) -> TestRunner {
     TestRunner::new(Config { cases, failure_persistence: None, ..Config::default() })
 }
 
-/// A small vocabulary, so generated bodies collide, repeat and nearly repeat.
 const CLAIMS: &[&str] = &[
     "Never push directly to main",
     "Run the full test suite before opening a pull request",
@@ -453,8 +438,6 @@ fn dream_element() -> impl Strategy<Value = Value> {
         })
 }
 
-/// An operation with the right fields on aliases the dream shows (r1..r10),
-/// so a good share of answers reach the ledger rather than the refusals.
 fn well_formed_element() -> impl Strategy<Value = Value> {
     let alias = || (1usize..=10).prop_map(|index| format!("r{index}"));
     prop_oneof![

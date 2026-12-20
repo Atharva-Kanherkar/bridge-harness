@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-//
-// "Archive project" on a project group's menu, and the wiring that makes it
-// reachable from App (the same source-level guard the chat archive uses).
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act } from "react";

@@ -1,31 +1,18 @@
 import { fromBase64 } from "../bytes";
 import { badRequest, HttpError } from "../http";
 
-/**
- * OTLP over HTTP, read without a protobuf library: `ExportLogsServiceRequest`
- * and `ExportMetricsServiceRequest` as protobuf or as the OTLP JSON form, into
- * one record shape. Only what Bridge reads is kept: resource attributes, a
- * record's times, event name, body and attributes, and a metric's data point
- * count. Unknown fields are skipped by wire type; anything malformed is a 400
- * and nothing from the request is stored.
- */
-
 export const OTLP_LIMITS = {
-  /** On the wire. */
   maxBodyBytes: 1024 * 1024,
-  /** After gunzip. */
   maxInflatedBytes: 4 * 1024 * 1024,
   maxRecords: 2000,
   maxDepth: 32,
 } as const;
 
-/** An OTLP `AnyValue`. Integers stay exact as bigint. */
 export type OtlpValue = string | boolean | number | bigint | Uint8Array | OtlpValue[] | Attributes;
 export type Attributes = Map<string, OtlpValue>;
 
 export interface LogRecord {
   resource: Attributes;
-  /** Nanoseconds since the epoch: `time_unix_nano`, else `observed_time_unix_nano`; null when neither is set. */
   timeUnixNano: bigint | null;
   eventName: string | null;
   body: OtlpValue | undefined;
@@ -38,8 +25,6 @@ export interface MetricsSummary {
 
 const malformed = () => badRequest("body: not a valid OTLP request");
 const tooMany = () => new HttpError(413, "body_too_large", `body: at most ${OTLP_LIMITS.maxRecords} log records`);
-
-// ------------------------------------------------------------------ protobuf
 
 const WIRE_VARINT = 0;
 const WIRE_I64 = 1;
@@ -76,7 +61,6 @@ class Reader {
     throw malformed();
   }
 
-  /** A varint that must fit a length or a tag. */
   small(): number {
     const value = this.varint();
     if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw malformed();
@@ -97,7 +81,6 @@ class Reader {
     return view.getFloat64(0, true);
   }
 
-  /** The bounds of a length-delimited field. */
   span(): { start: number; end: number } {
     const length = this.small();
     const start = this.offset;
@@ -145,12 +128,10 @@ class Reader {
         this.offset += 4;
         return;
       default:
-        // Groups (3, 4) and anything else: OTLP never uses them.
         throw malformed();
     }
   }
 
-  /** Each field of this message, in order; the callback reads or skips its value. */
   each(visit: (field: number, wire: number) => boolean): void {
     while (!this.done) {
       const { field, wire } = this.tag();
@@ -307,7 +288,6 @@ function decodeLogsProtobuf(bytes: Uint8Array): LogRecord[] {
       }
       if (inner === 2) {
         expectWire(innerWire, WIRE_LEN);
-        // The resource may follow its scopes on the wire: read scopes after.
         scopes.push(resourceLogs.nested());
         return true;
       }
@@ -327,7 +307,6 @@ function decodeLogsProtobuf(bytes: Uint8Array): LogRecord[] {
   return records;
 }
 
-/** Data point fields of each metric kind: gauge 5, sum 7, histogram 9, exponential histogram 10, summary 11. */
 const METRIC_DATA_FIELDS = new Set([5, 7, 9, 10, 11]);
 
 function decodeMetricsProtobuf(bytes: Uint8Array): MetricsSummary {
@@ -372,8 +351,6 @@ function decodeMetricsProtobuf(bytes: Uint8Array): MetricsSummary {
   return { dataPoints };
 }
 
-// ---------------------------------------------------------------------- JSON
-
 type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -385,7 +362,6 @@ function list(value: unknown): unknown[] {
 
 const INT = /^-?\d{1,20}$/;
 
-/** A 64-bit integer, signed or not, written as a JSON number or a decimal string; nothing wider. */
 function jsonInt(value: unknown): bigint {
   let parsed: bigint | undefined;
   if (typeof value === "number" && Number.isInteger(value)) parsed = BigInt(value);
@@ -400,14 +376,12 @@ function jsonNanos(value: unknown): bigint | null {
   return nanos <= 0n ? null : nanos;
 }
 
-/** Proto3 JSON's spellings of the doubles JSON has no number for. */
 const NON_FINITE = new Set(["NaN", "Infinity", "-Infinity"]);
 
 function jsonAnyValue(raw: unknown, depth: number): OtlpValue | undefined {
   if (depth > OTLP_LIMITS.maxDepth) throw malformed();
   if (raw === undefined || raw === null) return undefined;
   if (!isObject(raw)) throw malformed();
-  // Proto3 JSON: a field set to null is a field not sent.
   const value = Object.fromEntries(Object.entries(raw).filter(([, field]) => field !== null));
   if ("stringValue" in value) {
     if (typeof value.stringValue !== "string") throw malformed();
@@ -438,7 +412,6 @@ function jsonAnyValue(raw: unknown, depth: number): OtlpValue | undefined {
     return jsonAttributes(kv.values, depth + 1);
   }
   if ("bytesValue" in value) {
-    // Proto3 JSON writes bytes in base64, standard or URL-safe; protobuf sends the bytes themselves.
     if (typeof value.bytesValue !== "string") throw malformed();
     const bytes = fromBase64(value.bytesValue.replaceAll("-", "+").replaceAll("_", "/"));
     if (bytes === null) throw malformed();
@@ -463,7 +436,6 @@ function jsonBody(bytes: Uint8Array): Json {
   try {
     parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes));
   } catch {
-    // The parser's message quotes the body, so it is dropped, not forwarded.
     throw malformed();
   }
   if (!isObject(parsed)) throw malformed();
@@ -475,7 +447,6 @@ function decodeLogsJson(bytes: Uint8Array): LogRecord[] {
   const records: LogRecord[] = [];
   for (const resourceLogs of list(body.resourceLogs)) {
     if (!isObject(resourceLogs)) throw malformed();
-    // Proto3 JSON: a field set to null is a field not sent, here and below.
     const resourceRaw = resourceLogs.resource ?? undefined;
     if (resourceRaw !== undefined && !isObject(resourceRaw)) throw malformed();
     const resource = jsonAttributes(resourceRaw?.attributes, 1);
@@ -523,8 +494,6 @@ function decodeMetricsJson(bytes: Uint8Array): MetricsSummary {
   return { dataPoints };
 }
 
-// ------------------------------------------------------------------- request
-
 export type Encoding = "protobuf" | "json";
 
 export function encodingOf(contentType: string | null): Encoding {
@@ -536,7 +505,6 @@ export function encodingOf(contentType: string | null): Encoding {
 
 const bodyTooLarge = () => new HttpError(413, "body_too_large");
 
-/** The request body, gunzipped when it says so, within both caps. */
 export async function readOtlpBody(request: Request): Promise<Uint8Array> {
   const declared = Number(request.headers.get("content-length") ?? "0");
   if (declared > OTLP_LIMITS.maxBodyBytes) throw bodyTooLarge();
@@ -589,8 +557,6 @@ export function decodeMetrics(bytes: Uint8Array, encoding: Encoding): MetricsSum
   return encoding === "protobuf" ? decodeMetricsProtobuf(bytes) : decodeMetricsJson(bytes);
 }
 
-// ------------------------------------------------------------------ response
-
 function varintBytes(value: number): number[] {
   const out: number[] = [];
   let rest = BigInt(value);
@@ -603,10 +569,6 @@ function varintBytes(value: number): number[] {
   return out;
 }
 
-/**
- * An `Export{Logs,Metrics}ServiceResponse`. `partial_success` is left unset
- * when nothing was rejected, as the OTLP spec asks.
- */
 export function exportResponse(kind: "logs" | "metrics", encoding: Encoding, rejected: number, message: string): Response {
   const headers = { "cache-control": "no-store" };
   if (encoding === "json") {

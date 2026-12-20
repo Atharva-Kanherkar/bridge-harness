@@ -1,23 +1,3 @@
-//! Recognising "this provider is out of quota" from the provider's own words.
-//!
-//! Bridge already knew what to do about an exhausted harness — cool it down,
-//! route the next delegation elsewhere. What it could not do was notice. The
-//! only detector read the worker's typed result (`worker_retry::classify`),
-//! and a rate-limited worker does not produce one: Codex fails the turn, emits
-//! an `error` frame, and never writes an assistant message. So the cooldown
-//! table sat empty through 12,155 rate-limited turns.
-//!
-//! This module reads the frame instead. Three providers say it three ways —
-//! Codex "You've hit your usage limit. Try again at Sep 7th, 11:35 AM.",
-//! Claude `rate_limit_error` with an epoch reset, OpenCode a bare 429 — and
-//! all three carry the same two facts: that the account is out, and sometimes
-//! when it comes back.
-//!
-//! The reset hint matters more than it looks. A limit that clears in 40 hours
-//! and a limit that clears in 40 seconds are the same event to a detector that
-//! only sees "429", and the old fixed 15-minute cooldown treated them alike —
-//! which meant re-hammering an exhausted account 160 times before it cleared.
-
 use bridge_protocol::messages::{
     ProviderFailure, ProviderFailureCategory as FailureCategory,
     ProviderFailureSource as FailureSource,
@@ -26,32 +6,19 @@ use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone, Utc};
 use regex::Regex;
 use std::sync::OnceLock;
 
-/// A provider telling Bridge that the account behind a harness is spent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderLimit {
-    /// The matched phrase, for the cooldown reason and the ledger.
     pub signal: String,
-    /// When the provider says it clears, when it says so at all.
     pub reset_at: Option<DateTime<Utc>>,
-    /// Whether the account ran out or the provider is busy for everyone.
     pub kind: LimitKind,
 }
 
-/// The two things a "limit" frame can mean. Both cool a harness down; only a
-/// usage limit is something a chat should wait out or switch away from on the
-/// user's behalf. A capacity error clears on its own in seconds and is the
-/// provider's in-place retry to make, not a reason to resend a turn later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LimitKind {
     Usage,
     Capacity,
 }
 
-/// Claude and newer Codex builds say "You've hit your session limit" or
-/// "your 5-hour limit" or "your weekly limit", none of which contains the
-/// shared vocabulary's "usage limit". The phrase is read only from adapter
-/// frames, which the provider wrote, never from worker prose: it is the
-/// provider's own account statement, so the wider reading is safe here.
 fn hit_your_limit(haystack: &str) -> bool {
     static PATTERN: OnceLock<Option<Regex>> = OnceLock::new();
     PATTERN
@@ -60,8 +27,6 @@ fn hit_your_limit(haystack: &str) -> bool {
         .is_some_and(|pattern| pattern.is_match(haystack))
 }
 
-/// A bare "429" only counts as a whole number. As a substring it matches hex
-/// request ids and cf-ray headers in unrelated 401s.
 fn whole_429(haystack: &str) -> bool {
     static PATTERN: OnceLock<Option<Regex>> = OnceLock::new();
     PATTERN
@@ -70,22 +35,8 @@ fn whole_429(haystack: &str) -> bool {
         .is_some_and(|pattern| pattern.is_match(haystack))
 }
 
-/// The longest reset hint that is believable. A parsed timestamp beyond this
-/// is a misparse — an unrelated number that happened to look like an epoch,
-/// or a date whose year we guessed wrong — and a misparse here would keep a
-/// working harness out of routing for months.
 const MAX_PLAUSIBLE_RESET_DAYS: i64 = 30;
 
-/// Read a provider limit from the typed `data.failure` on a normalized error
-/// event, falling back to [`detect_at`] when no typed code decided.
-///
-/// Typed provider codes outrank wording in both directions:
-/// - Typed `usage_limit` (non-billing), `rate_limit` and `capacity` codes are
-///   recognised even when the message prose omits English limit keywords.
-/// - Typed non-limit codes (`safety_block`, `auth`, `context_full`,
-///   `model_unavailable`, `harness_denial`, `server_error`, `connection`,
-///   `aborted`, billing errors) never trigger limit failover or cooldown even
-///   if the body mentions "quota" or "429".
 pub fn detect_from_failure(
     failure: Option<&ProviderFailure>,
     text: Option<&str>,
@@ -137,7 +88,6 @@ pub fn detect_from_failure(
     text.and_then(|raw| detect_at(raw, now))
 }
 
-/// Read a provider limit from an error event's `data` payload and `text`.
 pub fn detect_event(
     event_data: &serde_json::Value,
     text: Option<&str>,
@@ -149,25 +99,12 @@ pub fn detect_event(
     detect_from_failure(failure.as_ref(), text, now)
 }
 
-/// Read a provider limit out of an adapter error frame's text.
-///
-/// Returns `None` for every other kind of error, including the transient ones
-/// (`ECONNRESET`, `socket hang up`) that a retry can genuinely clear. Being
-/// wrong in that direction costs a retry; being wrong in the other direction
-/// benches a healthy provider.
 pub fn detect(text: &str) -> Option<ProviderLimit> {
     detect_at(text, Utc::now())
 }
 
-/// [`detect`] with an explicit "now", so reset parsing is testable without
-/// waiting for the calendar.
 pub fn detect_at(text: &str, now: DateTime<Utc>) -> Option<ProviderLimit> {
-    // Curly apostrophes ("You’ve") are as common as straight ones in the
-    // recorded frames; folding them keeps one pattern per phrase.
     let haystack = text.to_lowercase().replace('\u{2019}', "'");
-    // The same vocabulary the result-prose classifier uses. One list, so a
-    // phrase recognised on one path cannot be missed on the other. The frame
-    // reading adds only the provider's own "hit your ... limit" wording.
     let signal = match crate::worker_retry::quota_signal_in(&haystack) {
         Some("429") if !whole_429(&haystack) => None,
         found => found,
@@ -185,11 +122,6 @@ pub fn detect_at(text: &str, now: DateTime<Utc>) -> Option<ProviderLimit> {
     })
 }
 
-/// The provider's own reset hint, in the three shapes the adapters produce.
-///
-/// Ordered most explicit first: an epoch and a retry-after are unambiguous,
-/// a wall-clock phrase has to be reconstructed against today's date and is
-/// only trusted when the reconstruction lands in a plausible window.
 fn parse_reset_at(haystack: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     epoch_reset(haystack, now)
         .or_else(|| retry_after_reset(haystack, now))
@@ -197,8 +129,6 @@ fn parse_reset_at(haystack: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         .filter(|reset| plausible(*reset, now))
 }
 
-/// Claude's `rate_limit_error` carries the reset as unix seconds, either in a
-/// `resets at <epoch>` phrase or in the `|<epoch>` suffix of its limit banner.
 fn epoch_reset(haystack: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     let pattern = PATTERN.get_or_init(|| {
@@ -216,7 +146,6 @@ fn epoch_reset(haystack: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     (reset > now).then_some(reset)
 }
 
-/// OpenCode and raw HTTP 429s carry a delay rather than an instant.
 fn retry_after_reset(haystack: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     let pattern = PATTERN.get_or_init(|| {
@@ -239,17 +168,6 @@ fn retry_after_reset(haystack: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>
     Some(now + delay)
 }
 
-/// Codex says it in words: "Try again at Sep 7th, 11:35 AM." or, in newer
-/// builds, "try again at Sep 7th, 2026 11:35 AM." Claude says "resets 7:50pm
-/// (Asia/Tokyo)". A bare time is read as the next occurrence of that clock
-/// time; a date without a year is read against the current year.
-///
-/// The clock is the one the frame names, else the user's, never UTC. Reading
-/// "11:35 AM" as 11:35 UTC on a machine in PDT puts the reset seven hours
-/// early, and routing resumes straight into the account that is still
-/// exhausted. Claude names its zone because the account's zone and the
-/// machine's need not agree (a laptop that travelled, a VPN), and ignoring it
-/// would be wrong by the difference.
 fn wall_clock_reset(haystack: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     let pattern = PATTERN.get_or_init(|| {
@@ -291,9 +209,6 @@ fn wall_clock_reset(haystack: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>>
     }
 }
 
-/// An IANA zone from the frame's lowercased text. The table is matched case
-/// insensitively against chrono-tz's own names, so "asia/calcutta" finds the
-/// `Asia/Calcutta` alias without an extra crate feature.
 fn named_zone(lowered: &str) -> Option<chrono_tz::Tz> {
     chrono_tz::TZ_VARIANTS
         .iter()
@@ -301,24 +216,19 @@ fn named_zone(lowered: &str) -> Option<chrono_tz::Tz> {
         .copied()
 }
 
-/// A reset stated on a wall clock: a time, and a date when the frame gave one.
 struct WallClock {
-    /// Month, day, and the year when stated.
     date: Option<(u32, u32, Option<i32>)>,
     hour: u32,
     minute: u32,
 }
 
 impl WallClock {
-    /// The instant this clock reading names in `zone`, as the next occurrence
-    /// after `now` when the frame left the date or the year out.
     fn next_after<Z: TimeZone>(&self, zone: &Z, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let zoned_now = now.with_timezone(zone);
         match self.date {
             Some((month, day, Some(year))) => zoned_reset(zone, year, month, day, self.hour, self.minute),
             Some((month, day, None)) => {
                 let dated = zoned_reset(zone, zoned_now.year(), month, day, self.hour, self.minute)?;
-                // No year in the text, so a date that already passed is next year's.
                 if dated > now {
                     Some(dated)
                 } else {
@@ -331,9 +241,6 @@ impl WallClock {
                 if first > now {
                     Some(first)
                 } else {
-                    // A day later on the wall clock, which a DST boundary makes
-                    // 23 or 25 hours rather than 24, so it is rebuilt from the
-                    // next local date, not by adding a fixed span.
                     zoned_reset_on(zone, today.succ_opt()?, self.hour, self.minute)
                 }
             }
@@ -345,9 +252,6 @@ fn zoned_reset_on<Z: TimeZone>(zone: &Z, date: NaiveDate, hour: u32, minute: u32
     zoned_reset(zone, date.year(), date.month(), date.day(), hour, minute)
 }
 
-/// A wall-clock instant in `zone` as UTC. Ambiguous and skipped times (the two
-/// DST edges) resolve to the later reading, which errs toward waiting longer
-/// rather than resuming into an exhausted account.
 fn zoned_reset<Z: TimeZone>(
     zone: &Z,
     year: i32,
@@ -360,7 +264,6 @@ fn zoned_reset<Z: TimeZone>(
     Some(zoned.with_timezone(&Utc))
 }
 
-/// [`zoned_reset`] on the machine's clock.
 #[cfg(test)]
 fn local_reset(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> Option<DateTime<Utc>> {
     zoned_reset(&Local, year, month, day, hour, minute)
@@ -384,8 +287,6 @@ fn month_number(month: &str) -> Option<u32> {
     })
 }
 
-/// A hint is only usable if it is ahead of now and inside the window any real
-/// provider reset falls in. Everything else falls back to the caller's floor.
 fn plausible(reset: DateTime<Utc>, now: DateTime<Utc>) -> bool {
     reset > now && reset <= now + Duration::days(MAX_PLAUSIBLE_RESET_DAYS)
 }
@@ -398,11 +299,6 @@ mod tests {
         Utc.with_ymd_and_hms(2026, 9, 6, 10, 0, 0).unwrap()
     }
 
-    /// The exact shape the live database recorded 20,595 times. Codex prints
-    /// the reset on the user's wall clock with no zone and no year, so the
-    /// expectation is built the same way rather than pinned to UTC — on a
-    /// machine in PDT, reading "11:35 AM" as 11:35 UTC would resume routing
-    /// seven hours early, straight back into the exhausted account.
     #[test]
     fn the_codex_usage_limit_frame_is_a_limit_with_its_stated_reset() {
         let limit = detect_at(
@@ -418,8 +314,6 @@ mod tests {
         );
     }
 
-    /// The compaction variant of the same failure, wrapped in the adapter's
-    /// own prefix. 3,703 of these were recorded.
     #[test]
     fn the_compaction_wrapped_limit_is_recognised_too() {
         let limit = detect_at(
@@ -466,8 +360,6 @@ mod tests {
         assert_eq!(limit.reset_at, Some(now() + Duration::seconds(900)));
     }
 
-    /// A hint Bridge cannot read is not a reason to invent one. The caller's
-    /// floor applies instead, which is the conservative direction.
     #[test]
     fn an_unparseable_or_absent_reset_leaves_the_hint_empty() {
         for text in [
@@ -480,8 +372,6 @@ mod tests {
         }
     }
 
-    /// Codex names a date without a year. Read against today, "Jan 2nd" in
-    /// December is next year, not eleven months ago.
     #[test]
     fn a_dateless_year_rolls_forward_rather_than_landing_in_the_past() {
         let december = Utc.with_ymd_and_hms(2026, 12, 28, 9, 0, 0).unwrap();
@@ -493,9 +383,6 @@ mod tests {
         assert_eq!(limit.reset_at, Some(local_reset(2027, 1, 2, 9, 0).unwrap()));
     }
 
-    /// A bare clock time resolves to its next occurrence on the user's
-    /// clock. Which calendar day that is depends on the machine's zone, so
-    /// the assertion is the property rather than a fixed instant.
     #[test]
     fn a_bare_time_resolves_to_its_next_local_occurrence() {
         use chrono::Timelike;
@@ -510,16 +397,12 @@ mod tests {
         assert_eq!((local.hour(), local.minute()), (9, 0), "{local}");
     }
 
-    /// A reset months out is a misparse, and believing it would bench a
-    /// healthy provider for a month.
     #[test]
     fn an_implausibly_distant_reset_is_discarded() {
         let limit = detect_at("usage limit reached; retry-after: 9000000 seconds", now()).unwrap();
         assert_eq!(limit.reset_at, None);
     }
 
-    /// The whole point of a narrow vocabulary: a network fault is retryable
-    /// in place and must not cool a provider down.
     #[test]
     fn transient_network_faults_are_not_provider_limits() {
         for text in [
@@ -532,11 +415,6 @@ mod tests {
         }
     }
 
-    /// The labeled corpus of real provider frames, as an eval with gates:
-    /// every limit recognised (recall 1.0), nothing else (no false
-    /// positives), the right kind, and the stated reset recovered to the
-    /// minute. The expected instant is computed independently of the parser,
-    /// by walking calendar days in the frame's zone.
     #[test]
     fn eval_recorded_limit_frames() {
         use chrono::{Datelike, TimeZone};
@@ -717,13 +595,11 @@ mod tests {
             ),
             None
         );
-        // Unknown typed failure still consults wording.
         let unknown = typed_failure(FailureCategory::Unknown, Some("unknown"), None);
         assert!(
             detect_from_failure(Some(&unknown), Some("You've hit your usage limit."), now())
                 .is_some()
         );
-        // `detect_event` reads `data.failure` directly.
         let event_data = serde_json::json!({
             "failure": {
                 "category": "usage_limit",
@@ -742,18 +618,14 @@ mod tests {
         use super::super::*;
         use proptest::prelude::*;
 
-        /// The case count, unless `PROPTEST_CASES` asks for another (mutation
-        /// runs lower it; a soak raises it).
         fn fuzz_cases(default: u32) -> u32 {
             std::env::var("PROPTEST_CASES").ok().and_then(|value| value.parse().ok()).unwrap_or(default)
         }
 
         fn any_now() -> impl Strategy<Value = DateTime<Utc>> {
-            // 2000-01-01 .. 2090-01-01
             (946_684_800i64..3_786_912_000i64).prop_map(|seconds| Utc.timestamp_opt(seconds, 0).unwrap())
         }
 
-        /// Frame-shaped noise: the vocabulary, digits, clock words, zones.
         fn frame_text() -> impl Strategy<Value = String> {
             let pieces = prop::collection::vec(
                 prop_oneof![
@@ -784,10 +656,6 @@ mod tests {
         proptest! {
             #![proptest_config(ProptestConfig { cases: fuzz_cases(4096), ..ProptestConfig::default() })]
 
-            /// Whatever a provider writes: no panic, and any reset Bridge
-            /// believes is strictly ahead of now and inside the plausible
-            /// window. A reset outside it would bench a provider or resume a
-            /// chat at a nonsense time.
             #[test]
             fn any_frame_yields_only_a_plausible_reset(text in frame_text(), now in any_now()) {
                 if let Some(limit) = detect_at(&text, now) {
@@ -798,14 +666,11 @@ mod tests {
                 }
             }
 
-            /// Arbitrary Unicode never panics the detector.
             #[test]
             fn arbitrary_text_never_panics(text in "\\PC{0,400}", now in any_now()) {
                 let _ = detect_at(&text, now);
             }
 
-            /// A stated clock time in a named zone lands on that wall clock,
-            /// within a day of now, whatever the date.
             #[test]
             fn a_named_zone_reset_reads_back_on_that_zone_clock(hour in 1u32..=12, minute in 0u32..60, pm in any::<bool>(), now in any_now()) {
                 use chrono::Timelike;
@@ -819,8 +684,6 @@ mod tests {
                 prop_assert!(reset > now && reset <= now + Duration::hours(24));
             }
 
-            /// Any typed non-limit category never produces a ProviderLimit, no
-            /// matter what quota-like wording appears in the provider text.
             #[test]
             fn typed_non_limit_never_returns_limit(
                 category in prop::sample::select(vec![

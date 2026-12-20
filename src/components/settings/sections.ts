@@ -1,8 +1,3 @@
-// The one registry of settings pages. The rail, the narrow-window section
-// picker, page titles and the search index all read it, so a page cannot be
-// reachable from one and missing from another.
-
-/** A page the rail can land on. */
 export type PageId =
   | "account" | "general" | "notifications" | "voice" | "composer" | "everywhere" | "menuBar" | "iphone"
   | "chatDefaults" | "codingAgents" | "models" | "agents" | "permissions" | "keys"
@@ -10,7 +5,6 @@ export type PageId =
   | "workers" | "prompts" | "work"
   | "updates";
 
-/** Retired ids, kept so existing deep links still open the right page. */
 export type LegacySection = "appearance" | "storage" | "harnesses" | "history";
 
 export type Section = PageId | LegacySection;
@@ -50,7 +44,6 @@ export const RAIL_GROUPS: { id: RailGroupId; label: string; pages: PageId[] }[] 
   { id: "advanced", label: "Advanced", pages: ["workers", "prompts", "work"] },
 ];
 
-/** Every page, in rail order, footer last. */
 export const ALL_PAGES: PageId[] = [...RAIL_GROUPS.flatMap(group => group.pages), "updates"];
 
 const ALIASES: Record<LegacySection, PageId> = {
@@ -60,12 +53,10 @@ const ALIASES: Record<LegacySection, PageId> = {
   history: "import",
 };
 
-/** The page a section id opens, resolving retired ids. */
 export function canonicalSection(section: Section): PageId {
   return (ALIASES as Record<string, PageId>)[section] ?? (section as PageId);
 }
 
-/** The label a section is known by, the same in the rail and as the page title. */
 export function sectionLabel(section: Section): string {
   return PAGES[canonicalSection(section)].label;
 }

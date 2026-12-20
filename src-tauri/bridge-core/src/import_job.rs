@@ -1,14 +1,3 @@
-//! The background import behind the one Import button.
-//!
-//! It imports everything Bridge can bring over from a tool, in Bridge's own
-//! process, so the window can close while it runs. It never builds a review
-//! list: it lists file paths and sizes, then reads and commits a small batch
-//! at a time, bounded by count and by bytes, so memory stays flat however many
-//! transcripts there are. After every batch it saves its progress and a
-//! resume cursor, and publishes `imports/progress`. A job Bridge quit in the
-//! middle of resumes on the next start; chats imported earlier are recognised
-//! by the importer and not imported twice.
-
 use crate::claude_import::{self, ClaudeCodeImporter};
 use crate::codex_import::{self, CodexImporter};
 use crate::import_continue::{folders, SignInHomes};
@@ -33,13 +22,8 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Files read and committed per batch, and the bytes a batch may hold. A
-/// parsed chat takes several times its file size in memory, so the byte limit
-/// is what keeps the job's memory flat. One file larger than the limit is a
-/// batch of its own.
 const BATCH_FILES: usize = 25;
 const BATCH_BYTES: u64 = 16 * 1024 * 1024;
-/// Progress events are at most this frequent; the last one always goes out.
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 
 fn install(db: &Connection) -> Result<(), BridgeError> {
@@ -85,7 +69,6 @@ fn save(core: &BridgeCore, job: &wire::ImportJob, cursor: Option<&str>) -> Resul
     Ok(())
 }
 
-/// The latest import from each tool, newest first.
 pub fn status_by_tool(core: &BridgeCore) -> Result<Vec<wire::ImportJob>, BridgeError> {
     let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     install(&db)?;
@@ -102,29 +85,19 @@ pub fn status_by_tool(core: &BridgeCore) -> Result<Vec<wire::ImportJob>, BridgeE
     Ok(jobs)
 }
 
-/// The latest import, running or finished.
 pub fn status(core: &BridgeCore) -> Result<Option<wire::ImportJob>, BridgeError> {
     let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     Ok(latest(&db)?.map(|(job, _)| job))
 }
 
-/// A tool the job can import from, and how it reads that tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Source {
     Claude,
     Codex,
     OpenCode,
-    /// Workspaces, not chats: adopted in place by `conductor_import`.
     Conductor,
-    /// Threads and worktrees: see [`run_t3code`]. Its own work items are the
-    /// threads read from T3 Code's copy.
     T3Code,
-    /// Worktrees, chats and multi-agent runs: see [`run_orca`]. Its own
-    /// work items are the chats read from Orca's copy.
     Orca,
-    /// Workspaces, chats, terminal agent sessions and agent configurations:
-    /// see [`run_superset`]. Its own work items are the chats read from
-    /// Superset's copy and its agent configurations.
     Superset,
 }
 
@@ -152,8 +125,6 @@ impl Source {
             Self::Superset => "Superset",
         }
     }
-    /// The folders this machine keeps the tool's data in, and each account
-    /// folder for it in Settings.
     fn machine_roots(self, core: &BridgeCore) -> Vec<PathBuf> {
         let host = HostHomes::from_env();
         let homes = {
@@ -167,9 +138,6 @@ impl Source {
         self.roots(&host, &homes)
     }
 
-    /// Your own folders for the tool plus its account folders: missing ones
-    /// left out, one reached twice read once. Claude Code also keeps
-    /// `~/.claude` when `CLAUDE_CONFIG_DIR` points elsewhere.
     pub(crate) fn roots(self, host: &HostHomes, homes: &SignInHomes) -> Vec<PathBuf> {
         match self {
             Self::Claude => claude_import::config_roots(&host.home, host.claude_config_dir.as_deref(), &folders(&homes.claude)),
@@ -177,24 +145,18 @@ impl Source {
             Self::OpenCode => codex_import::existing_folders(folders(&homes.opencode).into_iter(), |folder| {
                 folder.join(opencode_import::STORE_FILE).is_file()
             }),
-            // Conductor's folders hang off the home folder.
             Self::Conductor => {
                 let paths = crate::conductor_import::Paths::for_home(&host.home);
                 if paths.installed() { vec![host.home.clone()] } else { Vec::new() }
             }
-            // T3 Code's base folder (`$T3CODE_HOME`, else `~/.t3`).
             Self::T3Code => {
                 let paths = t3code_import::Paths::from_env(&host.home);
                 if paths.installed() { vec![paths.base] } else { Vec::new() }
             }
-            // Orca's data folder (`$ORCA_USER_DATA_PATH`, else
-            // `~/Library/Application Support/orca`).
             Self::Orca => {
                 let paths = orca_import::Paths::from_env(&host.home);
                 if paths.installed() { vec![paths.base] } else { Vec::new() }
             }
-            // Superset's app homes (`$SUPERSET_HOME_DIR`, else `~/.paradev`
-            // and the older `~/.superset`).
             Self::Superset => {
                 let paths = superset_import::Paths::from_env(&host.home);
                 if paths.installed() { paths.homes } else { Vec::new() }
@@ -217,9 +179,6 @@ impl Source {
             Self::Conductor | Self::T3Code | Self::Orca | Self::Superset => artifact.canonical_source_ref.clone(),
         }
     }
-    /// The folder a chat ran in, for "now importing": the listing's when it
-    /// has one (OpenCode's sessions are rows, not files), else read from the
-    /// file.
     fn folder(self, artifact: &DiscoveredArtifact) -> Option<String> {
         if let Some(folder) = artifact.project_path.clone() {
             return Some(folder);
@@ -258,8 +217,6 @@ impl Source {
     }
 }
 
-/// Start importing everything from `tool` in the background, and return at
-/// once. While a job runs, it is returned instead of starting another.
 pub fn start(core: &Arc<BridgeCore>, tool: &str) -> Result<wire::ImportJob, BridgeError> {
     let source = Source::of(tool).ok_or_else(|| BridgeError::Invalid(format!("Bridge cannot import from '{tool}' yet")))?;
     start_with_roots(core, tool, source.machine_roots(core))
@@ -298,8 +255,6 @@ pub(crate) fn start_with_roots(
     Ok(job)
 }
 
-/// Remove imported runs that are not chats, then file every imported chat
-/// under its project ([`crate::import_placement`]). Returns what changed.
 pub(crate) fn tidy_imported_chats(core: &Arc<BridgeCore>) -> Result<(usize, crate::import_placement::Placement), BridgeError> {
     let rules = crate::import_placement::Rules::for_core(core);
     let removed = crate::import_placement::purge_background(&core.db, &rules)?.removed;
@@ -311,15 +266,8 @@ pub(crate) fn tidy_imported_chats(core: &Arc<BridgeCore>) -> Result<(usize, crat
     Ok((removed, placement))
 }
 
-/// Names the one-time purge of imported runs in `import_maintenance`. An
-/// import made before imports learned to skip runs (Bridge's own background
-/// runs, slash-command probes) left them as chats, and only the next import
-/// would have removed them: on one Mac that was 27,000 of 29,000 sessions,
-/// sent to the app on every state read.
 const IMPORTED_RUNS_PURGE: &str = "purge_imported_runs_v1";
 
-/// How long after launch the one-time purge waits, so it never competes with
-/// startup for the database.
 const IMPORTED_RUNS_PURGE_DELAY: std::time::Duration = std::time::Duration::from_secs(90);
 
 fn imported_runs_purged(core: &BridgeCore) -> Result<bool, BridgeError> {
@@ -346,10 +294,6 @@ fn mark_imported_runs_purged(core: &BridgeCore) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Remove imported runs once per database, then never again: imports since
-/// skip runs, and every finished import purges them anyway. Only the purge:
-/// filing chats under projects stays part of an import the person started.
-/// `None` when it had already run or an import is running (it purges itself).
 pub(crate) fn purge_imported_runs_once(core: &Arc<BridgeCore>) -> Result<Option<usize>, BridgeError> {
     if core.import_job_running.load(Ordering::SeqCst) || imported_runs_purged(core)? {
         return Ok(None);
@@ -363,8 +307,6 @@ pub(crate) fn purge_imported_runs_once(core: &Arc<BridgeCore>) -> Result<Option<
     Ok(Some(removed))
 }
 
-/// Run [`purge_imported_runs_once`] after `delay`, holding only a weak
-/// reference while it waits so a host shutting down is never kept alive.
 fn schedule_imported_runs_purge(core: &Arc<BridgeCore>, delay: std::time::Duration) {
     let weak = Arc::downgrade(core);
     let spawned = std::thread::Builder::new()
@@ -385,14 +327,6 @@ fn schedule_imported_runs_purge(core: &Arc<BridgeCore>, delay: std::time::Durati
     }
 }
 
-/// On startup, carry on with an import Bridge quit in the middle of.
-///
-/// Do not tidy earlier imports here. Even a background worker holds the
-/// shared database during each purge batch, blocking host readiness and the
-/// desktop's main thread on large histories. Tidying remains part of import
-/// completion, rather than work every launch must wait for. The one
-/// exception is the one-time purge of imported runs, which waits until well
-/// after startup and then runs in short batches.
 pub fn start_import_maintenance(core: Arc<BridgeCore>) {
     if let Err(error) = resume_with(&core, |source| source.machine_roots(&core)) {
         eprintln!("bridge: could not resume the import: {error}");
@@ -433,13 +367,10 @@ fn spawn(core: Arc<BridgeCore>, job: wire::ImportJob, roots: Vec<PathBuf>, curso
     }
 }
 
-/// Run a job to the end, then record how it ended. Runs on its own thread.
 pub(crate) fn run(core: &Arc<BridgeCore>, job: wire::ImportJob, roots: &[PathBuf], cursor: Option<String>) {
     run_with(core, job, roots, cursor, &|source| source.machine_roots(core));
 }
 
-/// [`run`], with the folders each agent's chats are read from (T3 Code's
-/// threads are read through them) named instead of found on this machine.
 pub(crate) fn run_with(
     core: &Arc<BridgeCore>,
     mut job: wire::ImportJob,
@@ -475,9 +406,6 @@ pub(crate) fn run_with(
     core.import_job_running.store(false, Ordering::SeqCst);
 }
 
-/// Conductor's import: find its workspaces, adopt them in place, and say
-/// what happened to each. Its chats come over with the Claude Code and Codex
-/// imports.
 fn run_conductor(core: &Arc<BridgeCore>, job: &mut wire::ImportJob, roots: &[PathBuf]) -> Result<(), BridgeError> {
     let Some(home) = roots.first() else {
         return Err(BridgeError::Invalid("Conductor was not found on this Mac".into()));
@@ -508,9 +436,6 @@ fn run_conductor(core: &Arc<BridgeCore>, job: &mut wire::ImportJob, roots: &[Pat
     Ok(())
 }
 
-/// The id of the native session a listed transcript holds: the file name
-/// for Claude Code, the id at the end of a Codex rollout's name, the session
-/// in an OpenCode reference.
 fn native_id(source: Source, artifact: &DiscoveredArtifact) -> Option<String> {
     let path = Path::new(&artifact.canonical_source_ref);
     match source {
@@ -530,11 +455,6 @@ fn harness_of(source: Source) -> Option<&'static str> {
     }
 }
 
-/// T3 Code's import. Its worktrees are adopted first, so the chats land
-/// under them. Each thread's chat is read by its agent's importer when the
-/// session's file is in Bridge's folders for that agent, else from T3 Code's
-/// own copy. Then T3 Code's titles and archived state go on the chats that
-/// came over through an agent's import.
 fn run_t3code(
     core: &Arc<BridgeCore>,
     job: &mut wire::ImportJob,
@@ -564,7 +484,6 @@ fn run_t3code(
     let found: HashSet<t3code_import::store::NativeSession> =
         found.into_iter().map(|(harness, id)| t3code_import::store::NativeSession { harness, id }).collect();
     let plan = t3code_import::plan_chats(&store, &found);
-    // Parents before their subagents, so a batch holds both when it can.
     let mut copies: Vec<&t3code_import::store::Thread> = plan
         .copies
         .iter()
@@ -600,16 +519,8 @@ fn run_t3code(
     Ok(())
 }
 
-/// The work of reading each wanted native session with its agent's own
-/// importer, from the folders that agent's chats are read from, and which
-/// sessions were found there. Only the named sessions' files are opened,
-/// however many chats the agent holds.
 type NativeWork = Vec<(Source, Vec<PathBuf>, Vec<DiscoveredArtifact>)>;
 
-/// Claude Code and Codex sessions to read by the folder they ran in, besides
-/// those named by id: `wanted` says which folders, and `prefixes` the
-/// folders they are all under (Claude Code names its project folders after
-/// them, so no other project folder is opened).
 struct InFolders<'a> {
     prefixes: Vec<PathBuf>,
     wanted: &'a dyn Fn(&str) -> bool,
@@ -682,17 +593,12 @@ fn list_native_sessions(
     (found, native_work)
 }
 
-/// What Orca's import reads: each native session with its agent's reader,
-/// and the chats only Orca's own copy is left of.
 struct OrcaChatWork<'a> {
     found: HashSet<orca_import::store::NativeSession>,
     native_work: NativeWork,
     copies: Vec<&'a orca_import::store::Chat>,
 }
 
-/// List what comes over of Orca's chats, the workers of its runs, and the
-/// Claude Code and Codex sessions run in `places`. The import reads this and
-/// detection counts it, so the two agree.
 fn orca_chat_work<'a>(
     errors: &mut Vec<String>,
     store: &'a orca_import::store::Store,
@@ -709,7 +615,6 @@ fn orca_chat_work<'a>(
     let in_folders = (!places.is_empty()).then(|| InFolders { prefixes: places.folders(), wanted: &in_a_place });
     let live: Vec<&orca_import::store::Chat> = orca_import::chats(store).collect();
     let mut wanted: HashMap<&'static str, HashSet<&str>> = HashMap::new();
-    // Account folders Orca launched agents with, read like Bridge's own.
     let mut extra: HashMap<&'static str, BTreeSet<PathBuf>> = HashMap::new();
     for chat in &live {
         if let Some(native) = &chat.native {
@@ -719,8 +624,6 @@ fn orca_chat_work<'a>(
             extra.entry(harness).or_default().insert(root);
         }
     }
-    // Workers that ran in a terminal are not Orca chats: their own
-    // transcript is the chat, when Orca captured which session it was.
     for run in store.runs.iter().flatten() {
         for worker in &run.workers {
             if let orca_import::store::Worker::Session(native) = worker {
@@ -745,10 +648,6 @@ fn orca_chat_work<'a>(
     OrcaChatWork { found, native_work, copies }
 }
 
-/// How many chats Orca's import brings over with `tree`'s places in Bridge.
-/// A Codex subagent's thread comes over under its parent and is not counted
-/// on its own, as in Codex's own count. Opens no more of a transcript than
-/// the first lines that name its folder.
 pub(crate) fn count_orca_chats(
     store: &orca_import::store::Store,
     tree: &orca_import::tree::Tree,
@@ -768,15 +667,6 @@ pub(crate) fn count_orca_chats(
     (native + work.copies.len()) as u64
 }
 
-/// Orca's import. Orca's sidebar comes first: each repository opened as a
-/// project, each folder workspace as a folder, the worktrees adopted, and
-/// Orca's groups and order written into the project layout, so the chats
-/// land under them. Each chat is read by its agent's importer when the
-/// session's file is in Bridge's folders for that agent (or the account
-/// folder Orca launched it with), else from Orca's own copy; Claude Code
-/// and Codex sessions run in a terminal in one of those places come too.
-/// Then Orca's titles, archived state and multi-agent links go on the
-/// chats, and each chat is filed under the deepest place it ran in.
 fn run_orca(
     core: &Arc<BridgeCore>,
     job: &mut wire::ImportJob,
@@ -791,7 +681,6 @@ fn run_orca(
     let rules = crate::import_placement::Rules::for_core(core);
     let sidebar = place_orca_sidebar(core, job, &store, &rules)?;
     let OrcaChatWork { native_work, mut copies, .. } = orca_chat_work(&mut job.errors, &store, &sidebar.places, &rules, agent_roots);
-    // Coordinators before their workers, so a batch holds both when it can.
     let links = orca_import::links(&store);
     copies.sort_by_key(|chat| (links.chats.contains_key(&chat.id), chat.created_at.clone(), chat.id.clone()));
     let copies: Vec<DiscoveredArtifact> = copies.into_iter().map(|chat| orca_import::copy_artifact(&chat_path, &store, chat)).collect();
@@ -834,16 +723,12 @@ fn run_orca(
     Ok(())
 }
 
-/// Orca's sidebar as Bridge placed it.
 struct OrcaSidebar {
-    /// Where the chats go: every place Bridge holds for Orca's tree.
     places: orca_import::tree::Places,
     state_changed: bool,
     layout_changed: bool,
 }
 
-/// Open Orca's repositories and folders, adopt its worktrees, and write its
-/// groups and order, counting what did not come over.
 fn place_orca_sidebar(
     core: &Arc<BridgeCore>,
     job: &mut wire::ImportJob,
@@ -860,8 +745,6 @@ fn place_orca_sidebar(
     let openings = layout::openings(&tree, &deleted);
     let results = crate::import_worktrees::open_folders(&core.db, &openings.iter().map(|(_, opening)| opening.clone()).collect::<Vec<_>>())?;
     let opened: HashMap<Node, Opened> = openings.iter().map(|(node, _)| *node).zip(results).collect();
-    // A project the person deleted or archived in Bridge gets no worktrees
-    // back. One with only its main checkout archived is still theirs.
     let closed: HashSet<&PathBuf> = tree
         .projects
         .iter()
@@ -900,7 +783,6 @@ fn place_orca_sidebar(
     not_carried(job, "projects and folders archived in Bridge", archived as u64);
     not_carried(job, "Orca's group, order and name for projects and folders you already had in a group of your own", written.kept as u64);
     not_carried(job, "steps of Orca's groups and order Bridge could not take", written.failed.len() as u64);
-    // Every place Bridge holds for the tree, and whether it is a plain folder.
     let mut places: Vec<(PathBuf, bool)> = Vec::new();
     for (node, result) in &opened {
         if result.place().is_some() {
@@ -932,9 +814,6 @@ fn place_orca_sidebar(
     })
 }
 
-/// File every imported chat with no workspace under the deepest place it ran
-/// in: its worktree or folder, else its repository's main checkout. A chat
-/// inside a repository nested in a plain folder is left for placement.
 fn file_in_places(core: &Arc<BridgeCore>, places: &orca_import::tree::Places) -> Result<usize, BridgeError> {
     if places.is_empty() {
         return Ok(0);
@@ -954,7 +833,6 @@ fn file_in_places(core: &Arc<BridgeCore>, places: &orca_import::tree::Places) ->
         }
         (chats, workspaces)
     };
-    // Without the lock: which place each folder is in.
     let is_repo = |folder: &Path| folder.join(".git").exists();
     let filing: Vec<(String, String)> = chats
         .into_iter()
@@ -977,13 +855,6 @@ fn file_in_places(core: &Arc<BridgeCore>, places: &orca_import::tree::Places) ->
     Ok(filed)
 }
 
-/// Superset's import. Its worktree workspaces are adopted first, so the
-/// chats land under them. Each chat and terminal agent session is read by its
-/// agent's importer when the session's file is in Bridge's folders for that
-/// agent (or the Claude Code folder or Codex home Superset used), else a chat
-/// comes from Superset's own copy. The agent configurations you made come
-/// over as inert setup. Then Superset's titles and archived state go on the
-/// chats.
 fn run_superset(
     core: &Arc<BridgeCore>,
     job: &mut wire::ImportJob,
@@ -1085,8 +956,6 @@ impl Runner<'_> {
     fn run(&mut self, roots: &[PathBuf], cursor: Option<String>) -> Result<(), BridgeError> {
         let mut work = self.source.work(roots)?;
         if self.source == Source::Claude {
-            // Bridge's own runs, by their Claude Code project folder: never
-            // read, counted as background runs.
             let rules = crate::import_placement::Rules::for_core(self.core);
             let before = work.artifacts.len();
             work.artifacts.retain(|artifact| {
@@ -1113,8 +982,6 @@ impl Runner<'_> {
         self.import_all(self.source, &work.roots, remaining, true)
     }
 
-    /// Read and commit `artifacts` with `source`'s importer, a batch at a
-    /// time. With `resumable`, each batch saves the resume cursor.
     fn import_all(&mut self, source: Source, roots: &[PathBuf], artifacts: Vec<DiscoveredArtifact>, resumable: bool) -> Result<(), BridgeError> {
         for batch in batches(artifacts) {
             let Some(last) = batch.last().map(|artifact| source.key(artifact)) else {
@@ -1145,7 +1012,6 @@ impl Runner<'_> {
         Ok(())
     }
 
-    /// Save progress and the cursor, then tell the window (throttled).
     fn checkpoint(&mut self, cursor: Option<&str>) -> Result<(), BridgeError> {
         self.job.updated_at = Utc::now().to_rfc3339();
         save(self.core, self.job, cursor)?;
@@ -1157,8 +1023,6 @@ impl Runner<'_> {
     }
 }
 
-/// Split the work into batches of at most `BATCH_FILES` files and
-/// `BATCH_BYTES` bytes, in order.
 pub(crate) fn batches(artifacts: Vec<DiscoveredArtifact>) -> Vec<Vec<DiscoveredArtifact>> {
     let mut out: Vec<Vec<DiscoveredArtifact>> = Vec::new();
     let mut bytes = 0u64;
@@ -1178,13 +1042,10 @@ pub(crate) fn batches(artifacts: Vec<DiscoveredArtifact>) -> Vec<Vec<DiscoveredA
     out
 }
 
-/// What one batch did: everything it read, what was committed, and the
-/// families Bridge refused, each with why.
 struct BatchOutcome {
     candidates: Vec<ImportCandidate>,
     commit: Option<ImportCommit>,
     refusals: Vec<Refusal>,
-    /// Runs left out as not chats (Bridge's own, command probes).
     background: u64,
 }
 
@@ -1194,26 +1055,18 @@ struct Refusal {
     count: u64,
 }
 
-/// Read one batch at full fidelity and commit everything importable in it:
-/// chats alongside what is already there, setup switched off.
-/// Each family (a chat with its subagents, or one item) commits in its own
-/// transaction, so one item Bridge refuses never costs the rest of the batch.
 fn import_batch(
     core: &Arc<BridgeCore>,
     source: Source,
     roots: &[PathBuf],
     artifacts: Vec<DiscoveredArtifact>,
 ) -> Result<BatchOutcome, BridgeError> {
-    // The report needs each candidate's id, kind and diagnostics, never its
-    // messages: keep a copy without the payload, and move the payload on to
-    // the commit instead of holding a second copy of every chat.
     let mut previewed = Vec::new();
     let mut normalized = Vec::new();
     let mut background = 0u64;
     let rules = crate::import_placement::Rules::for_core(core);
     for mut candidate in source.preview(roots, artifacts)? {
         let payload = std::mem::take(&mut candidate.normalized_payload);
-        // A run Bridge made, or a command probe: not a chat.
         if candidate.kind == CandidateKind::Conversation && crate::import_placement::is_background_candidate(&payload, &rules) {
             background += 1;
             continue;
@@ -1284,7 +1137,6 @@ fn merge_commit(total: &mut Option<ImportCommit>, next: ImportCommit) {
     total.diagnostics.extend(next.diagnostics);
 }
 
-/// Why Bridge refused an item, as a person reads it in "did not come over".
 fn refusal_text(kind: &CandidateKind, reason: &str) -> String {
     let what = match kind {
         CandidateKind::Conversation => "chats",
@@ -1294,7 +1146,6 @@ fn refusal_text(kind: &CandidateKind, reason: &str) -> String {
     format!("{what} Bridge refused: {reason}")
 }
 
-/// Fold one batch's preview and commit into the job's report.
 pub(crate) fn add_batch(job: &mut wire::ImportJob, candidates: &[ImportCandidate], commit: Option<&ImportCommit>) {
     if let Some(commit) = commit {
         job.imported += u64::from(commit.imported);
@@ -1328,7 +1179,6 @@ pub(crate) fn add_batch(job: &mut wire::ImportJob, candidates: &[ImportCandidate
                 let (count, text) = leading_count(&diagnostic.message);
                 not_carried(job, text, count);
             } else if diagnostic.code == crate::import_flags::DROPPED_CODE {
-                // The Import result shows warnings; a candidate's diagnostics alone reach no one.
                 let text = format!("{}: {}", candidate.title, diagnostic.message);
                 if !job.warnings.contains(&text) {
                     job.warnings.push(text);
@@ -1338,8 +1188,6 @@ pub(crate) fn add_batch(job: &mut wire::ImportJob, candidates: &[ImportCandidate
     }
 }
 
-/// Count `count` of what did not come over under `text`. Nothing is never
-/// said ("0 × ...").
 fn not_carried(job: &mut wire::ImportJob, text: &str, count: u64) {
     if count == 0 {
         return;
@@ -1350,7 +1198,6 @@ fn not_carried(job: &mut wire::ImportJob, text: &str, count: u64) {
     }
 }
 
-/// "3 images over 5 MB" is 3 of "images over 5 MB"; no number is one.
 fn leading_count(message: &str) -> (u64, &str) {
     message
         .split_once(' ')
@@ -1358,8 +1205,6 @@ fn leading_count(message: &str) -> (u64, &str) {
         .unwrap_or((1, message))
 }
 
-/// "Skipped 4 'content:document' records" as what a person lost, or `None`
-/// when nothing was lost (a repeat the reader dropped).
 fn skipped_record(message: &str) -> Option<(String, u64)> {
     let rest = message.strip_prefix("Skipped ")?;
     let (count, rest) = rest.split_once(" '")?;

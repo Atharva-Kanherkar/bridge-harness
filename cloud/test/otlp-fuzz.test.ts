@@ -1,14 +1,9 @@
-// Fuzzing the OTLP decoder, a parser of untrusted bytes (Team Dashboard 18):
-// random bytes and mutations of real requests either decode or answer 400 or
-// 413, and never throw anything else or run long.
-
 import { describe, expect, it } from "vitest";
 import { HttpError } from "../src/http";
 import { decodeLogs, decodeMetrics, type Encoding } from "../src/otlp/decode";
 import codexExec from "./fixtures/otlp/codex-exec-0.172.0.json";
 import { logsJson, logsProtobuf, metricsProtobuf, type Json } from "./otlp-encode";
 
-/** A small seeded generator, so a failure names its case. */
 function random(seed: number) {
   let state = seed >>> 0 || 1;
   return () => {
@@ -78,8 +73,6 @@ describe("the OTLP decoder under random input", () => {
       timed(() => decodeMetrics(mutate(metrics, next), "protobuf"));
     }
     expect(seen).toEqual(new Set(["decoded", "400"]));
-    // Every case is linear in its bytes. A per-case bound, not a total, so a loaded machine stays green
-    // while one input that blows up still fails.
     expect(slowest).toBeLessThan(2_000);
   }, 120_000);
 
@@ -91,4 +84,3 @@ describe("the OTLP decoder under random input", () => {
     expect(outcome(() => decodeLogs(new TextEncoder().encode(JSON.stringify(request)), "json"))).toBe("400");
   });
 });
-

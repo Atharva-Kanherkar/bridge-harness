@@ -42,9 +42,6 @@ describe("lastDraftModel", () => {
   });
 
   it("TestReadLastDraftModel_KeepsUnknownHarnessForTheResolver", () => {
-    // Shape only: an id that no adapter reports is still returned, and the
-    // resolver is the one that drops it. This keeps the read honest about
-    // what it knows.
     writeLastDraftModel({ harness: "gone", model: "m" });
     expect(readLastDraftModel()).toEqual({ harness: "gone", model: "m", label: null });
   });
