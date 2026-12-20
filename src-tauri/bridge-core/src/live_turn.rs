@@ -13378,13 +13378,7 @@ fn send_prepared_input(
     // Admin-written rules are trusted application context; a runtime that
     // cannot carry that gets no reminder, and none is recorded for it.
     let rule_reminder = rule_reminder.filter(|_| supports_context);
-    if !commit_rules.is_empty() {
-        // Later Codex and OpenCode launches add the commit hook from here on.
-        crate::taste::commit_hook::mark_rules_seen();
-    }
-    if let Err(error) = runtime.set_commit_rules(&commit_rules) {
-        eprintln!("[bridge] commit rules for {session_id} not sent: {error}");
-    }
+    send_commit_rules(&**runtime, session_id, &commit_rules);
     let credential_context = state
         .credential_broker
         .turn_context(session_id, &prepared.outbound);
@@ -13481,13 +13475,27 @@ fn send_prepared_input(
         state.shell_runs.record_delivered(session_id, context);
     }
     // Recorded only now: a turn the provider refused reminds again next time.
-    if let Some(owed) = &rule_reminder {
-        let db = state.db.lock().unwrap();
-        if let Err(error) = crate::taste::rule_reminders::record(&db, session_id, &owed.ids) {
-            eprintln!("[bridge] team rule reminder for {session_id} not recorded: {error}");
-        }
-    }
+    record_rule_reminder(state, session_id, rule_reminder.as_ref());
     Ok(repository_state)
+}
+
+/// Hand the runtime the team rules its commit check uses. Never fails a turn.
+fn send_commit_rules(runtime: &dyn adapters::AdapterRuntime, session_id: &str, commit_rules: &[serde_json::Value]) {
+    if !commit_rules.is_empty() {
+        // Later Codex and OpenCode launches add the commit hook from here on.
+        crate::taste::commit_hook::mark_rules_seen();
+    }
+    if let Err(error) = runtime.set_commit_rules(commit_rules) {
+        eprintln!("[bridge] commit rules for {session_id} not sent: {error}");
+    }
+}
+
+fn record_rule_reminder(state: &BridgeCore, session_id: &str, owed: Option<&crate::taste::rule_reminders::Owed>) {
+    let Some(owed) = owed else { return };
+    let db = state.db.lock().unwrap();
+    if let Err(error) = crate::taste::rule_reminders::record(&db, session_id, &owed.ids) {
+        eprintln!("[bridge] team rule reminder for {session_id} not recorded: {error}");
+    }
 }
 
 /// Record the user message when this delivery owns it, then mark the session working.
