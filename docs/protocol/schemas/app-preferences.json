@@ -63,6 +63,16 @@
             }
           ],
           "description": "Not changeable by a chat's `settings_change`: an agent must not be able to hide its own tool calls."
+        },
+        "warmStart": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "The agents the person chose to start while a new chat's first message is typed, by harness id: true to start, false not to. An id that is missing has not been asked. Only for agents whose start leaves a trace (an ACP agent writes a conversation on `session/new`). A save merges its ids into the record. Stays on this Mac, and never changeable by a chat's `settings_change`.",
+          "type": [
+            "object",
+            "null"
+          ]
         }
       },
       "type": "object"

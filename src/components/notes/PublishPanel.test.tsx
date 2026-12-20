@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { bridgeApi } from "../../api";
 import { mockShareArtifact, resetArtifactsMock } from "../../artifactsMock";
 import { mockCreatePage, mockEditPage, mockReadPage, resetMockNotes } from "../../notesMock";
+import { forgetSentCards } from "../../linkCard";
 import { PublishPanel, publishedLabel } from "./PublishPanel";
 
 let host: HTMLDivElement;
@@ -13,6 +14,7 @@ beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   resetMockNotes();
   resetArtifactsMock();
+  forgetSentCards();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -179,4 +181,29 @@ it("says which versions an agent published, and for whom (A6)", async () => {
   expect(versionLabels()[0]).toContain("Claude via you");
   expect(versionLabels()[1]).toContain("Codex via a teammate");
   expect(versionLabels()[2]).not.toContain("via");
+});
+
+it("draws the link card after any publish and after a restore, not only a new version", async () => {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ fillRect() {}, fillText() {}, measureText: (text: string) => ({ width: text.length * 10 }) } as never);
+  vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,iVBORw0KGgo=");
+  const put = vi.spyOn(bridgeApi, "putArtifactOgImage");
+  const { id } = await mount();
+  await click("Publish");
+  await click("Publish");
+  mockEditPage({ id, text: "Ship it on Friday." });
+  await click("Publish changes");
+  expect(put).not.toHaveBeenCalled();
+  const artifact = (await bridgeApi.pageArtifact(id))!;
+  mockShareArtifact({ artifactId: artifact.id, publicLink: "viewer" });
+  // Nothing new to publish, yet the link that is now on gets its card.
+  await click("Publish changes");
+  expect(document.body.querySelector('[role="status"]')?.textContent).toBe("Nothing changed since the last version.");
+  expect(put).toHaveBeenCalledTimes(1);
+  // The restored version brings back its own summary, so its card is drawn.
+  const restore = bridgeApi.restoreArtifactVersion.bind(bridgeApi);
+  vi.spyOn(bridgeApi, "restoreArtifactVersion").mockImplementation(async (artifactId, hash) => ({ ...(await restore(artifactId, hash)), summary: "Ship it." }));
+  const olderRow = [...document.body.querySelectorAll('section[aria-label="Versions"] li')].find(item => !item.textContent?.includes("Current"))!;
+  await click(`Restore ${olderRow.querySelector("span")?.textContent ?? ""}`);
+  expect(document.body.textContent).toContain("Restored.");
+  expect(put).toHaveBeenCalledTimes(2);
 });

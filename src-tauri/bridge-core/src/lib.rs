@@ -139,6 +139,7 @@ pub mod import_placement;
 pub mod import_sources;
 pub mod frame_queue;
 pub mod git;
+pub mod source_control;
 pub mod github_surface;
 pub mod github_poll;
 pub mod github_policy;

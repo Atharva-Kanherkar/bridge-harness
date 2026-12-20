@@ -93,8 +93,16 @@ test('every feature file answers to the rule, and nothing is grandfathered', () 
   assert.deepEqual(JSON.parse(readFileSync(join(root, 'lint-baseline.json'), 'utf8')), {});
 });
 
-test('the chat list names real files, once each', () => {
+// Ratchet: the chat button exemption list may only shrink as files adopt
+// standard Button names. Lower this ceiling whenever you remove files.
+const MAX_CHAT_FILES = 85;
+
+test('the chat list names real files, once each, and never grows', () => {
   assert.ok(chatFiles.length > 0);
+  assert.ok(
+    chatFiles.length <= MAX_CHAT_FILES,
+    `chat exemption list grew to ${chatFiles.length} (ceiling ${MAX_CHAT_FILES}); use standard Button props instead`,
+  );
   assert.deepEqual(chatFiles.filter(file => file.includes('*') || !existsSync(join(root, file))), [], 'list files by name and drop the ones that are gone');
   assert.deepEqual([...new Set(chatFiles)], chatFiles);
 });

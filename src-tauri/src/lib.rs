@@ -5,6 +5,7 @@ pub use bridge_core::{
 
 pub mod agent_batch;
 pub mod daemon_host;
+mod dev_capture;
 mod dock_badge;
 mod embedded_browser;
 mod everywhere_native;
@@ -21,6 +22,7 @@ pub mod notifications;
 pub mod quick_prompt;
 mod diagnostics;
 mod nightly_updater;
+mod export_file;
 mod preview_isolation;
 mod recovery_prompt;
 
@@ -2273,6 +2275,12 @@ async fn list_notes(query: Option<String>, tags: Option<Vec<String>>, kind: Opti
 }
 
 #[tauri::command]
+async fn export_page(id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::NotePageExport, BridgeError> {
+    let core = core.inner().clone();
+    blocking("export page", move || api::export_page(&core, &bridge_protocol::messages::ExportPageParams { id })).await
+}
+
+#[tauri::command]
 async fn read_page(id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::NotePage, BridgeError> {
     let core = core.inner().clone();
     blocking("read page", move || api::read_page(&core, &bridge_protocol::messages::ReadPageParams { id })).await
@@ -2443,6 +2451,12 @@ async fn delete_artifact_version(artifact_id: String, hash: String, core: State<
 async fn restore_artifact_version(artifact_id: String, hash: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
     let core = core.inner().clone();
     artifact_blocking(move || api::restore_artifact_version(&core, &bridge_protocol::messages::RestoreArtifactVersionParams { artifact_id, hash })).await
+}
+
+#[tauri::command]
+async fn put_artifact_og_image(artifact_id: String, png: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::put_artifact_og_image(&core, &bridge_protocol::messages::PutArtifactOgImageParams { artifact_id, png })).await
 }
 
 #[tauri::command]
@@ -4906,6 +4920,33 @@ async fn workspace_changes(
 }
 
 #[tauri::command]
+async fn workspace_source_control(
+    workspace_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_core::source_control::WorkspaceSourceControl, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Workspace source control", move || {
+        api::workspace_source_control(&core, &workspace_id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn workspace_file_diff(
+    workspace_id: String,
+    path: String,
+    previous_path: Option<String>,
+    area: bridge_protocol::messages::SourceControlArea,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_core::source_control::SourceControlFileDiff, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Workspace file diff", move || {
+        api::workspace_file_diff(&core, &workspace_id, &path, previous_path.as_deref(), area)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn session_changes(
     session_id: String,
     include_patches: Option<bool>,
@@ -5811,6 +5852,7 @@ pub fn run() -> i32 {
             empty_trash,
             list_notes,
             read_page,
+            export_page,
             capture_note,
             create_page,
             edit_page,
@@ -5827,6 +5869,7 @@ pub fn run() -> i32 {
             delete_artifact_version,
             restore_artifact_version,
             reset_artifact_link,
+            put_artifact_og_image,
             revoke_artifact_invite,
             decide_artifact_access_request,
             open_artifact_link,
@@ -6070,6 +6113,8 @@ pub fn run() -> i32 {
             unarchive_project,
             list_archived_projects,
             workspace_changes,
+            workspace_source_control,
+            workspace_file_diff,
             session_changes,
             commit_session_changes,
             prepare_push_session_branch,
@@ -6205,11 +6250,17 @@ pub fn run() -> i32 {
             if matches!(invoke.message.command(), "check_nightly_update" | "install_nightly_update" | "ensure_update_installable") {
                 return nightly_updater::commands(invoke);
             }
+            if export_file::COMMANDS.contains(&invoke.message.command()) {
+                return export_file::commands(invoke);
+            }
             if invoke.message.command() == "isolate_app_previews" {
                 return preview_isolation::commands(invoke);
             }
             if everywhere_native::COMMANDS.contains(&invoke.message.command()) {
                 return everywhere_native::commands(invoke);
+            }
+            if dev_capture::COMMANDS.contains(&invoke.message.command()) {
+                return dev_capture::commands(invoke);
             }
             match host.get() {
                 Some(HostMode::Daemon(runtime)) => {

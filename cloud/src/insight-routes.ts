@@ -31,7 +31,7 @@ import {
   isOrgMember,
   liveTeams,
   managedPeople,
-  peopleNames,
+  namedRows,
   statusOf,
   subtreePeople,
   teamNames,
@@ -336,7 +336,7 @@ async function viewsOf(db: D1Database, orgId: string, access: TelemetryAccess, i
     if (insight.scope.startsWith("team:")) teams.add(insight.scope.slice(5));
   }
   const [names, teamName, org] = await Promise.all([
-    peopleNames(db, [...people].toSorted()),
+    namedRows(db, orgId, [...people].toSorted()),
     teamNames(db, orgId, [...teams].toSorted()),
     db.prepare("SELECT name FROM organizations WHERE id = ?1").bind(orgId).first<{ name: string }>(),
   ]);

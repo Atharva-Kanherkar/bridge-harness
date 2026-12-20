@@ -59,13 +59,15 @@ function rowDigest(row: Element): string {
     const steps = /(\d+)\s+steps?/.exec(toggle.textContent ?? "")?.[1] ?? "?";
     return `activity-group:${steps}:${opened(toggle) ? "open" : "closed"}`;
   }
+  const turnStatus = row.getAttribute("data-turn-status");
+  if (turnStatus) {
+    return `turn-status:${turnStatus}:${row.querySelector("[data-thinking-row]") ? "mark" : "no-mark"}`;
+  }
   const thought = row.querySelector("[data-thinking]");
   if (thought) {
     const state = thought.getAttribute("data-thinking");
     if (state === "streaming") {
-      // The mark is part of the claim: every harness's streaming thought draws
-      // the same one, from the same component.
-      return `thought:streaming:${row.querySelector("[data-thinking-row]") ? "mark" : "no-mark"}`;
+      return `thought:streaming:${(thought as HTMLDetailsElement).open ? "open" : "closed"}`;
     }
     return `thought:completed:${(thought as HTMLDetailsElement).open ? "open" : "closed"}`;
   }
@@ -101,8 +103,8 @@ async function render(
   };
 }
 
-async function digestOf(harness: GoldenHarness, source: { events?: AgentEvent[]; forestEntries?: SessionEntry[] }): Promise<string[]> {
-  const { digest, unmount } = await render(harness, source);
+async function digestOf(harness: GoldenHarness, source: { events?: AgentEvent[]; forestEntries?: SessionEntry[] }, working = false): Promise<string[]> {
+  const { digest, unmount } = await render(harness, source, working);
   await unmount();
   return digest;
 }
@@ -147,13 +149,14 @@ describe("golden streams, rendered", () => {
 
   it("draws one streaming thought mid-turn, whoever is thinking", async () => {
     const drawn: Record<string, string[]> = {};
-    for (const harness of HARNESSES) drawn[harness] = await digestOf(harness, { events: untilFirstThought(harness) });
+    for (const harness of HARNESSES) drawn[harness] = await digestOf(harness, { events: untilFirstThought(harness) }, true);
 
     for (const harness of HARNESSES) {
       expect(drawn[harness], `${harness} draws a thought in flight differently`).toEqual(drawn[HARNESSES[0]]);
-      // Same component, same state, same mark: the one thing a reader must not
-      // be able to use to tell the agents apart.
-      expect(drawn[harness]).toContain("thought:streaming:mark");
+      // Same component, same state, same persistent tail mark: the one thing a
+      // reader must not be able to use to tell the agents apart.
+      expect(drawn[harness]).toContain("thought:streaming:closed");
+      expect(drawn[harness]).toContain("turn-status:streaming_thought:mark");
     }
   });
 

@@ -234,6 +234,23 @@ describe("reduceTranscript", () => {
     expect(items.map(item => item.type)).toEqual(["message", "activity", "message"]);
   });
 
+  it("preserves itemId and identity on message.delta so completion does not re-key the row", () => {
+    const streaming = reduce([
+      live(0, "message.delta", { sequence: 0, itemId: "acp-message-42", role: "assistant", text: "Hello " }),
+      live(0, "message.delta", { sequence: 0, itemId: "acp-message-42", role: "assistant", text: "world" }),
+    ]);
+    const settled = reduce([
+      live(0, "message.delta", { sequence: 0, itemId: "acp-message-42", role: "assistant", text: "Hello " }),
+      live(0, "message.delta", { sequence: 0, itemId: "acp-message-42", role: "assistant", text: "world" }),
+      live(99, "message.completed", { sequence: 99, itemId: "acp-message-42", role: "assistant", text: "Hello world" }),
+    ]);
+    expect(streaming).toHaveLength(1);
+    expect(streaming[0].itemId).toBe("acp-message-42");
+    expect(streaming[0].identity).toBe("acp-message-42");
+    expect(settled).toHaveLength(1);
+    expect(settled[0].identity).toBe(streaming[0].identity);
+  });
+
   it("surfaces an unknown event as a raw row, never as activity", () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const items = reduce([live(1, "telepathy.received", { data: { thought: "hi" } })]);
@@ -388,6 +405,54 @@ describe("reduceTranscript", () => {
       live(3, "context.compacted", { status: "completed", data: { harness: "claude" } }),
     ]);
     expect(items.map(item => item.type)).toEqual(["context-compacted"]);
+  });
+
+  it("keeps messages visible during and after a background model-switch handoff checkpoint", () => {
+    // A model switch starts a background handoff summary on the detached
+    // outgoing runtime (`background: true`) and settles it with a standalone
+    // `checkpoint` entry — never a `compaction` boundary. Neither the in-flight
+    // request nor the checkpoint may suppress conversation on the new runtime.
+    const persisted = [
+      entry("e1", null, "compaction.requested", { reason: "before_downgrade", background: true }, 1),
+      entry("e2", "e1", "session.model_changed", { text: "Switched models" }, 2),
+      entry("e3", "e2", "user.message", { itemId: "u1", role: "user", text: "Continue while handoff runs", status: "completed" }, 3),
+      entry("e4", "e3", "checkpoint", { summary: "Previous model summary" }, 4),
+      entry("e5", "e4", "assistant.message", { itemId: "a1", role: "assistant", text: "Here is the full reply", status: "completed" }, 5),
+    ];
+    const durableItems = reduceTranscript(persisted.map(value => normalizeSessionEntry(value)!));
+    expect(durableItems.filter(item => item.type === "message").map(item => [item.role, item.text])).toEqual([
+      ["user", "Continue while handoff runs"],
+      ["assistant", "Here is the full reply"],
+    ]);
+
+    const liveItems = reduce([
+      live(1, "compaction.requested", { data: { reason: "before_downgrade", background: true } }),
+      live(2, "message.completed", { itemId: "u1", role: "user", text: "Continue while handoff runs" }),
+      live(3, "checkpoint", { data: { summary: "Previous model summary" } }),
+      live(4, "message.completed", { itemId: "a1", role: "assistant", text: "Here is the full reply" }),
+    ]);
+    expect(liveItems.filter(item => item.type === "message").map(item => [item.role, item.text])).toEqual([
+      ["user", "Continue while handoff runs"],
+      ["assistant", "Here is the full reply"],
+    ]);
+  });
+
+  it("closes a foreground compaction window when settled by a standalone checkpoint", () => {
+    // Older entries or foreground handoffs without `background: true` still
+    // hide internal checkpoint prose before `checkpoint`, then resume normal
+    // messages once `checkpoint` lands.
+    const persisted = [
+      entry("e1", null, "compaction.requested", { reason: "before_downgrade" }, 1),
+      entry("e2", "e1", "assistant.message", { itemId: "internal", role: "assistant", text: '{"schemaVersion":1,"summary":"internal"}', status: "completed" }, 2),
+      entry("e3", "e2", "checkpoint", { summary: "Handoff summary" }, 3),
+      entry("e4", "e3", "user.message", { itemId: "u1", role: "user", text: "Next question", status: "completed" }, 4),
+      entry("e5", "e4", "assistant.message", { itemId: "a1", role: "assistant", text: "Visible answer", status: "completed" }, 5),
+    ];
+    const items = reduceTranscript(persisted.map(value => normalizeSessionEntry(value)!));
+    expect(items.filter(item => item.type === "message").map(item => [item.role, item.text])).toEqual([
+      ["user", "Next question"],
+      ["assistant", "Visible answer"],
+    ]);
   });
 });
 

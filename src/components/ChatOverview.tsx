@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CircleAlert, CircleCheck, CircleDashed, CircleX, Code2, FileDiff, FolderGit2, GitBranch } from "lucide-react";
+import { CircleAlert, CircleCheck, CircleDashed, CircleX, FileDiff, FolderGit2, FolderTree, GitBranch } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { bridgeApi } from "../api";
 import { chatConversationItems, chatOverview, formatTurnDuration, type ChatOverviewModel, type OverviewRow, type OverviewTone, type TurnChanges, type TurnHistoryEntry } from "../chatOverview";
@@ -69,7 +69,7 @@ function Row({ row, onReview, onOpenCode }: { row: OverviewRow; onReview?: () =>
       main = row.display;
       title = row.path;
       detail = row.detail;
-      if (onOpenCode) action = <PaneButton label="Code" pane="code" ariaLabel="Open in the Code pane" icon={Code2} onClick={onOpenCode} />;
+      if (onOpenCode) action = <PaneButton label="Files" pane="code" ariaLabel="Open in Files" icon={FolderTree} onClick={onOpenCode} />;
       break;
     }
     case "branch": {

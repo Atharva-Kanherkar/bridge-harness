@@ -3,6 +3,7 @@ import { act, createElement, forwardRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MotionGlobalConfig } from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { REVEAL_MS } from "./smoothText";
 import { asWireKind } from "../transcript/wire";
 import type { AgentEvent, Session, SessionEntry } from "../types";
 
@@ -73,6 +74,7 @@ async function drainHydration() {
 beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   MotionGlobalConfig.skipAnimations = true;
+  vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] });
   vi.stubGlobal("requestIdleCallback", (callback: IdleRequestCallback) => {
     const id = nextIdleId++;
     pendingIdle.set(id, () => callback({ didTimeout: false, timeRemaining: () => 50 }));
@@ -87,6 +89,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   pendingIdle.clear();
   MotionGlobalConfig.skipAnimations = false;
@@ -99,8 +102,17 @@ describe("a live frame in a long chat", () => {
     expect(host.querySelectorAll("[data-entry-id]")).toHaveLength(HISTORY);
 
     renders.historyRows = 0;
+    const lastReply = () => [...host.querySelectorAll(".md")].at(-1)?.parentElement ?? null;
+    const reply = lastReply();
+    expect(reply).not.toBeNull();
     draw([delta(1, "Reading "), delta(2, "the store.")]);
     draw([delta(1, "Reading "), delta(2, "the store."), delta(3, " Then the callers.")]);
+    // Because the streaming row stays mounted across deltas instead of
+    // remounting, `useSmoothText` drains the newly appended text over REVEAL_MS.
+    for (let elapsed = 0; elapsed <= REVEAL_MS + 16; elapsed += 16) {
+      await act(async () => { vi.advanceTimersByTime(16); });
+    }
+    expect(lastReply()).toBe(reply);
     expect(host.textContent).toContain("Reading the store. Then the callers.");
     expect(renders.historyRows).toBe(0);
   });

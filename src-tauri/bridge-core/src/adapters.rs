@@ -878,6 +878,11 @@ impl LaunchFingerprint {
 pub struct WarmStart {
     pub started: StartedAdapter,
     pub fingerprint: LaunchFingerprint,
+    /// Keep what the process says before adoption and hand it to the chat,
+    /// instead of dropping it. Only for a harness that says nothing a chat
+    /// must not see before its first prompt (an ACP agent's command list and
+    /// config options).
+    pub keep_early_frames: bool,
 }
 
 /// A `BufRead` over lines handed through a frame queue: the reader a session
@@ -2605,6 +2610,7 @@ impl HarnessAdapter for ClaudeAdapter {
                 skills_dropped: false,
             },
             fingerprint,
+            keep_early_frames: false,
         }))
     }
     fn chat_fingerprint(&self, request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<Option<LaunchFingerprint>, BridgeError> {

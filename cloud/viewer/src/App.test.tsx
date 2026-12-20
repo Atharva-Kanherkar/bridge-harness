@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { App } from "./App";
+import { App, REVALIDATE_MS } from "./App";
 import type { Boot } from "./boot";
 import shellHtml from "../index.html?raw";
 
@@ -256,6 +256,269 @@ describe("reading a page", () => {
   });
 });
 
+describe("export and embed", () => {
+  it("offers Markdown, HTML and PDF to a reader", async () => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(bundle("Hello")));
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH });
+    const trigger = [...host.querySelectorAll("button")].find((button) => button.textContent === "Export");
+    expect(trigger?.getAttribute("aria-haspopup")).toBe("menu");
+    await act(async () => trigger?.click());
+    const items = [...document.body.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent);
+    expect(items).toEqual(["Markdown", "HTML", "PDF"]);
+    expect(host.textContent).toContain("Shared from Bridge");
+  });
+
+  it("opens child-page links in a new tab from an embed, inside toggles too", async () => {
+    window.history.replaceState(null, "", "/p/pub_token/embed");
+    const child = "art_CHILDCHILDCHILDCHILDCHIL";
+    const nested = "art_NESTEDNESTEDNESTEDNESTED";
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json(bundle(`<page url="bridge://a/${child}">Child</page>\n\n<details><summary>More</summary>\n\n<page url="bridge://a/${nested}">Nested</page>\n\n</details>`)),
+    );
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH, embed: true });
+    const links = [...host.querySelectorAll("article a")];
+    expect(links.map((link) => link.getAttribute("href"))).toEqual([`/a/${child}`, `/a/${nested}`]);
+    expect(links[1]?.closest("details")).not.toBeNull();
+    for (const link of links) {
+      expect(link.getAttribute("target")).toBe("_blank");
+      expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    }
+  });
+
+  it("keeps child-page links in the same tab outside an embed", async () => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(bundle('<page url="bridge://a/art_CHILDCHILDCHILDCHILDCHIL">Child</page>')));
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH });
+    expect(host.querySelector("article a")?.hasAttribute("target")).toBe(false);
+  });
+
+  it("drops Export and the footer in an embed, for a link to the full page", async () => {
+    window.history.replaceState(null, "", "/p/pub_token/embed");
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(bundle("Hello")));
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH, embed: true });
+    expect(fetch).toHaveBeenCalledWith(`/p/pub_token/bundle/${HASH}.json`, expect.anything());
+    expect(host.textContent).toContain("Hello");
+    expect([...host.querySelectorAll("button")].some((button) => button.textContent === "Export")).toBe(false);
+    expect(host.textContent).not.toContain("Shared from Bridge");
+    const open = [...host.querySelectorAll("a")].find((link) => link.textContent === "Open in Bridge");
+    expect(open?.getAttribute("href")).toBe("/p/pub_token");
+    expect(open?.getAttribute("target")).toBe("_blank");
+    expect(open?.getAttribute("rel")).toBe("noopener noreferrer");
+  });
+});
+
+describe("a revoked link", () => {
+  const settle = async () => {
+    for (let i = 0; i < 5; i += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  };
+  function embedWithPointer(status: () => number) {
+    window.history.replaceState(null, "", "/p/pub_token/embed");
+    return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input) === "/p/pub_token/pointer") return status() === 200 ? Response.json({ current_version: HASH }) : new Response(null, { status: status() });
+      return Response.json(bundle("A text-only page"));
+    });
+  }
+
+  it("clears a mounted embed once the pointer stops answering, within the cache window", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      let status = 200;
+      const fetch = embedWithPointer(() => status);
+      await render({ mode: "public", title: "Launch plan", currentVersion: HASH, embed: true });
+      await act(async () => vi.advanceTimersByTime(REVALIDATE_MS));
+      await settle();
+      expect(host.textContent).toContain("A text-only page");
+      status = 404;
+      await act(async () => vi.advanceTimersByTime(REVALIDATE_MS));
+      await settle();
+      expect(REVALIDATE_MS).toBeLessThan(30_000);
+      expect(host.querySelector("article")).toBeNull();
+      expect(host.textContent).toContain("You don't have access to this page");
+      const pointers = fetch.mock.calls.filter(([input]) => String(input) === "/p/pub_token/pointer");
+      expect(pointers).toHaveLength(2);
+      expect(pointers[0]?.[1]).toEqual(expect.objectContaining({ cache: "no-store" }));
+      await act(async () => vi.advanceTimersByTime(REVALIDATE_MS * 3));
+      expect(fetch.mock.calls.filter(([input]) => String(input) === "/p/pub_token/pointer")).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("checks again when the tab comes back, and keeps the page through a server error", async () => {
+    let status = 503;
+    embedWithPointer(() => status);
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH, embed: true });
+    await act(async () => window.dispatchEvent(new Event("pageshow")));
+    await settle();
+    expect(host.textContent).toContain("A text-only page");
+    status = 404;
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    await settle();
+    expect(host.querySelector("article")).toBeNull();
+    expect(host.textContent).toContain("You don't have access to this page");
+  });
+});
+
+describe("checking the pointer", () => {
+  const settle = async () => {
+    for (let i = 0; i < 6; i += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  };
+  const resume = async () => {
+    await act(async () => window.dispatchEvent(new Event("pageshow")));
+    await settle();
+  };
+  const B = "b".repeat(64);
+  const C = "c".repeat(64);
+
+  it("clears an older version once its reader loses history, and keeps it while history is on", async () => {
+    window.history.replaceState(null, "", `/a/${ART}/v/${HASH}`);
+    let history = true;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input) === `/a/${ART}/pointer`) return Response.json({ current_version: C, allow_history: history });
+      return Response.json(bundle("The old text"));
+    });
+    await render({ mode: "private", artifactId: ART, role: "viewer", title: "T", currentVersion: C, version: HASH, history: true });
+    await resume();
+    expect(host.textContent).toContain("The old text");
+    history = false;
+    await resume();
+    expect(host.querySelector("article")).toBeNull();
+    expect([...host.querySelectorAll("button")].some((node) => node.textContent === "Export")).toBe(false);
+    expect(host.textContent).toContain("You don't have access to this page");
+  });
+
+  it("keeps the page while a republish's bundle fails, and shows it on the next check", async () => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    let failures = 1;
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "/p/pub_token/pointer") return Response.json({ current_version: B });
+      if (url === `/p/pub_token/bundle/${B}.json`) return failures-- > 0 ? new Response(null, { status: 503 }) : Response.json(bundle("Version B"));
+      return Response.json(bundle("Version A"));
+    });
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH });
+    await resume();
+    expect(host.textContent).toContain("Version A");
+    expect(host.textContent).not.toContain("didn't load");
+    await resume();
+    expect(host.textContent).toContain("Version B");
+    expect(fetch.mock.calls.filter(([input]) => String(input) === `/p/pub_token/bundle/${B}.json`)).toHaveLength(2);
+  });
+
+  it("moves a private viewer and a commenter on the latest version to a republish, even without history", async () => {
+    for (const role of ["viewer", "commenter"]) {
+      window.history.replaceState(null, "", `/a/${ART}`);
+      let failures = 1;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+        const url = String(input);
+        if (url === `/a/${ART}/pointer`) return Response.json({ current_version: B, allow_history: false });
+        if (url === `/a/${ART}/bundle/${B}.json`) return failures-- > 0 ? new Response(null, { status: 503 }) : Response.json(bundle("Version B"));
+        if (url.startsWith(`/api/a/${ART}/comments`)) return Response.json({ role, can_comment: role !== "viewer", can_resolve_any: false, can_send_to_agent: false, threads: [] });
+        return Response.json(bundle("Version A"));
+      });
+      await render({ mode: "private", artifactId: ART, role, title: "T", currentVersion: HASH, version: HASH, history: false });
+      expect(host.textContent).toContain("Version A");
+      await resume();
+      // A is no longer this reader's to read; B failed once, so the page waits for the next check.
+      expect(host.textContent).not.toContain("Version A");
+      expect(host.textContent).not.toContain("You don't have access to this page");
+      await resume();
+      expect(host.textContent).toContain("Version B");
+      expect(host.textContent).not.toContain("You don't have access to this page");
+      act(() => root.unmount());
+      root = createRoot(host);
+      vi.restoreAllMocks();
+    }
+  });
+
+  for (const late of ["resolves", "fails"] as const) {
+    it(`keeps a newer version when the first load ${late} late`, async () => {
+      window.history.replaceState(null, "", "/p/pub_token");
+      let release: (value: Response) => void = () => {};
+      const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+        const url = String(input);
+        if (url === "/p/pub_token/pointer") return Response.json({ current_version: B });
+        if (url === `/p/pub_token/bundle/${B}.json`) return Response.json(bundle("Version B"));
+        return new Promise<Response>((resolve) => (release = resolve));
+      });
+      await render({ mode: "public", title: "Launch plan", currentVersion: HASH });
+      await resume();
+      expect(host.textContent).toContain("Version B");
+      await act(async () => release(late === "resolves" ? Response.json(bundle("Version A")) : new Response(null, { status: 503 })));
+      await settle();
+      expect(host.textContent).toContain("Version B");
+      expect(host.textContent).not.toContain("didn't load");
+      await resume();
+      expect(host.textContent).toContain("Version B");
+      expect(fetch.mock.calls.filter(([input]) => String(input) === `/p/pub_token/bundle/${B}.json`)).toHaveLength(1);
+    });
+  }
+
+  it("keeps the first load when it lands before a check names the same version", async () => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+      String(input) === "/p/pub_token/pointer" ? Response.json({ current_version: HASH }) : Response.json(bundle("Version A")),
+    );
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH });
+    await resume();
+    expect(host.textContent).toContain("Version A");
+    expect(fetch.mock.calls.filter(([input]) => String(input).includes("/bundle/"))).toHaveLength(1);
+  });
+
+  it("drops a load for a version a restore made obsolete, and starts one load however often a check wants it", async () => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    let pointer = B;
+    let release: (value: Response) => void = () => {};
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "/p/pub_token/pointer") return Response.json({ current_version: pointer });
+      if (url === `/p/pub_token/bundle/${B}.json`) return new Promise<Response>((resolve) => (release = resolve));
+      return Response.json(bundle("Version A"));
+    });
+    const bRequests = () => fetch.mock.calls.filter(([input]) => String(input) === `/p/pub_token/bundle/${B}.json`).length;
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH });
+    await resume();
+    await resume();
+    expect(bRequests()).toBe(1);
+    pointer = HASH;
+    await resume();
+    await act(async () => release(Response.json(bundle("Version B"))));
+    await settle();
+    expect(host.textContent).toContain("Version A");
+    expect(host.textContent).not.toContain("Version B");
+    pointer = B;
+    await resume();
+    expect(bRequests()).toBe(2);
+    await act(async () => release(Response.json(bundle("Version B"))));
+    await settle();
+    expect(host.textContent).toContain("Version B");
+  });
+
+  it("ignores an older check that answers last", async () => {
+    window.history.replaceState(null, "", `/a/${ART}`);
+    const answers: ((value: Response) => void)[] = [];
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === `/a/${ART}/pointer`) return new Promise<Response>((resolve) => answers.push(resolve));
+      if (url === `/a/${ART}/bundle/${C}.json`) return Response.json(bundle("Version C"));
+      if (url === `/a/${ART}/bundle/${B}.json`) return Response.json(bundle("Version B"));
+      return Response.json(bundle("Version A"));
+    });
+    await render({ mode: "private", artifactId: ART, role: "owner", title: "T", currentVersion: HASH, version: HASH, history: true });
+    await resume();
+    await resume();
+    expect(answers).toHaveLength(2);
+    await act(async () => answers[1]!(Response.json({ current_version: C, allow_history: true })));
+    await settle();
+    expect(host.textContent).toContain("Version C");
+    await act(async () => answers[0]!(Response.json({ current_version: B, allow_history: true })));
+    await settle();
+    expect(host.textContent).toContain("Version C");
+    expect(fetch.mock.calls.some(([input]) => String(input) === `/a/${ART}/bundle/${B}.json`)).toBe(false);
+  });
+});
+
 describe("comments on a shared page", () => {
   const thread = (id: string, extra: Record<string, unknown> = {}) => ({
     thread_id: id,
@@ -341,6 +604,36 @@ describe("comments on a shared page", () => {
     await act(async () => host.querySelector<HTMLFormElement>("aside form")!.requestSubmit());
     await settle();
     expect(posts).toEqual([{ url: `/api/a/${ART}/comments`, body: { body: "Too soon?", anchor: { exact: "Friday", prefix: "We ship on ", suffix: " after the docs land. Another li", start_utf16: 11, end_utf16: 17, version_hash: HASH } } }]);
+  });
+
+  it("prints the page only: the Export menu, Comments and the quote popover hide", async () => {
+    window.history.replaceState(null, "", `/a/${ART}`);
+    serve(list("commenter", [thread("c1")]));
+    await render(reading("commenter"));
+    // The quote popover first: the menu's focus would clear the selection.
+    const strong = host.querySelector("article strong")!.firstChild!;
+    const range = document.createRange();
+    range.setStart(strong, 3);
+    range.setEnd(strong, 9);
+    Range.prototype.getBoundingClientRect ??= () => new DOMRect(0, 0, 0, 0);
+    await act(async () => {
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    const quote = host.querySelector("article")!.closest("[class~='relative']")!.querySelector(":scope > [data-comment-skip]");
+    expect(quote?.classList.contains("print:hidden")).toBe(true);
+    await act(async () => {
+      window.getSelection()!.removeAllRanges();
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await press("Comments");
+    expect(button("Comments")?.closest(".print\\:hidden")).not.toBeNull();
+    expect(host.querySelector("aside[aria-label='Comments']")?.closest(".print\\:hidden")).not.toBeNull();
+    await press("Export");
+    const panel = document.body.querySelector('[role="menu"]');
+    expect(panel?.closest(".print\\:hidden")).not.toBeNull();
+    expect(host.contains(panel)).toBe(false);
   });
 
   it("an editor sends a thread to the agent and resolves it; a request waiting on the owner says so", async () => {

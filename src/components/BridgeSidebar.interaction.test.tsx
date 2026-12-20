@@ -39,8 +39,6 @@ const DATE_VIEW = JSON.stringify({ status: "all", agent: "all", groupBy: "date",
 const props = (overrides: Partial<BridgeSidebarProps> = {}): BridgeSidebarProps => ({
   chats: [session("plain", { title: "Japan relocation" }), session("project", { title: "Sidebar redesign", workspaceId: "ws-1" })],
   workspaces: [workspace],
-  activeSessionId: undefined,
-  settingsActive: false,
   accountName: "cestercian",
   onOpenNewChat: noop,
   onOpenProjects: noop,
@@ -222,9 +220,9 @@ describe("BridgeSidebar repositories list", () => {
   });
 
   it("keeps the active chat visible after a re-render", () => {
-    mount({ activeSessionId: "project" });
+    mount({ selection: { kind: "session", sessionId: "project" } });
     expect(text()).toContain("Sidebar redesign");
-    mount({ activeSessionId: "plain" });
+    mount({ selection: { kind: "session", sessionId: "plain" } });
     expect(text()).toContain("Japan relocation");
   });
 });
@@ -247,7 +245,7 @@ describe("BridgeSidebar apps", () => {
   // The marks are the same beside an app screen and a chat; only the row's
   // corners follow the screen's look.
   it("draws the app glyphs and 4px rows beside an app screen", () => {
-    mount({ appChrome: true, pinnedApps: [{ app: builtinEntry(appById("workflows")) }, { app: builtinEntry(appById("usage")) }], activeApp: "workflows" });
+    mount({ appChrome: true, pinnedApps: [{ app: builtinEntry(appById("workflows")) }, { app: builtinEntry(appById("usage")) }], selection: { kind: "app", app: "workflows" } });
     const apps = container.querySelector('button[aria-label="Apps"]')!;
     const workflows = container.querySelector('button[aria-label="Workflows"]')!;
     expect(apps.querySelector("svg")?.getAttribute("class")).toContain("lucide-grid2x2");
@@ -259,7 +257,7 @@ describe("BridgeSidebar apps", () => {
   });
 
   it("draws the same glyphs beside a chat, in its rounder rows", () => {
-    mount({ pinnedApps: [{ app: builtinEntry(appById("workflows")) }], activeApp: null });
+    mount({ pinnedApps: [{ app: builtinEntry(appById("workflows")) }], selection: { kind: "none" } });
     const workflows = container.querySelector('button[aria-label="Workflows"]')!;
     expect(container.querySelector('button[aria-label="Apps"] svg')?.getAttribute("class")).toContain("lucide-grid2x2");
     expect(workflows.querySelector("svg")?.getAttribute("class")).toContain("lucide-waypoints");
@@ -447,7 +445,7 @@ describe("BridgeSidebar pinned Notes", () => {
     expect(notes.getAttribute("aria-current")).toBeNull();
     click(notes);
     expect(onOpenApp).toHaveBeenCalledWith("notes");
-    mount({ pinnedApps: [{ app: builtinEntry(appById("notes")) }], onOpenApp, activeApp: "notes" });
+    mount({ pinnedApps: [{ app: builtinEntry(appById("notes")) }], onOpenApp, selection: { kind: "app", app: "notes" } });
     expect(container.querySelector("button[aria-label='Notes']")?.getAttribute("aria-current")).toBe("page");
   });
 
@@ -503,7 +501,7 @@ describe("imported subagents in the rail", () => {
   });
 
   it("unfolds the chat holding the open subagent by itself", () => {
-    mount({ chats: [parent, all[1]], subagents: importedSubagents(all), activeSessionId: "kid-a" });
+    mount({ chats: [parent, all[1]], subagents: importedSubagents(all), selection: { kind: "session", sessionId: "kid-a" } });
 
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
     const active = container.querySelector("[data-subagent-row='kid-a']")!;

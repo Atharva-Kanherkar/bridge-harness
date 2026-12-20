@@ -299,10 +299,10 @@ describe("AgentConversation", () => {
     return { container, unmount: async () => { await act(async () => root.unmount()); container.remove(); } };
   }
 
-  it("makes an edit tool's path a link into the Code pane when an opener exists", async () => {
+  it("makes an edit tool's path a link into Files when an opener exists", async () => {
     const onOpenFile = vi.fn();
     const { container, unmount } = await mountConversation({ workspaceFiles: ["src/App.tsx"], onOpenFile });
-    const link = container.querySelector<HTMLButtonElement>('button[aria-label="Open src/App.tsx in the Code pane"]')!;
+    const link = container.querySelector<HTMLButtonElement>('button[aria-label="Open src/App.tsx in Files"]')!;
     expect(link).not.toBeNull();
     await act(async () => {
       link.dispatchEvent(new MouseEvent("click", { bubbles: true }));
@@ -340,7 +340,7 @@ describe("AgentConversation", () => {
   it("leaves the tool path inert without an opener", async () => {
     const { container, unmount } = await mountConversation({});
     expect(container.querySelector('[data-tip="src/App.tsx"]')?.textContent).toBe("src");
-    expect(container.querySelector('button[aria-label="Open src/App.tsx in the Code pane"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Open src/App.tsx in Files"]')).toBeNull();
     await unmount();
   });
 

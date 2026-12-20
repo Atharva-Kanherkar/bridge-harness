@@ -2,7 +2,7 @@ import { parseAllowlist, verifyCaller } from "./auth";
 import { CONSOLE_ROUTE, corsOrigin, isConsoleRequest, preflight, serveConsole, withCors } from "./console";
 import { getDevice, sessionRevoked, touchDevice } from "./directory";
 import type { Env } from "./env";
-import { errorResponse, HttpError, notFound, unauthorized } from "./http";
+import { errorResponse, HttpError, notFound, OVERLOADED_RETRY_S, overloaded, unauthorized } from "./http";
 import { logRequest } from "./log";
 import { isPageToken, requirePageTokenLive, scopeFor, verifyPageToken } from "./page-tokens";
 import { ROUTES, type Context, type PublicRoute, type Route } from "./routes";
@@ -122,6 +122,9 @@ export default {
         code = error.code;
         const allow = found && "allow" in found ? { allow: found.allow.join(", ") } : undefined;
         response = errorResponse(error, allow);
+      } else if (overloaded(error)) {
+        code = "busy";
+        response = errorResponse(new HttpError(503, "busy", undefined, { "retry-after": String(OVERLOADED_RETRY_S) }));
       } else {
         code = "internal";
         errorName = error instanceof Error ? error.constructor.name : typeof error;

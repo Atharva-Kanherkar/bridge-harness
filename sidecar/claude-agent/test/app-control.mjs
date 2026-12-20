@@ -121,3 +121,32 @@ test("servers lists names and statuses only, even on a launch that serves one se
   assert.equal(JSON.stringify(result).includes("hidden") || JSON.stringify(result).includes("slack_search_users"), false, "no config or tools");
   assert.deepEqual(calls, [], "no MCP call is made");
 });
+test("a read on a server served in-process goes to it directly, never through mcp_call", async () => {
+  const direct = [];
+  const { send, calls } = setup({
+    callInProcess: (name, tool, args) => {
+      if (name !== "claude.ai Slack") return null;
+      direct.push({ name, tool, args });
+      return Promise.resolve({ content: [{ type: "text", text: "direct" }] });
+    },
+  });
+  const result = await send(read("slack_search_users"));
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.result, { content: [{ type: "text", text: "direct" }] });
+  assert.deepEqual(direct, [{ name: "claude.ai Slack", tool: "slack_search_users", args: { query: "a" } }]);
+  assert.equal(calls.length, 0);
+  // The same gates still apply first.
+  assert.equal((await send(read("slack_send_message"))).ok, false);
+  assert.equal(direct.length, 1);
+});
+test("servers not served in-process still read through mcp_call", async () => {
+  const { send, calls } = setup({ callInProcess: () => null });
+  assert.equal((await send(read("slack_search_users"))).ok, true);
+  assert.equal(calls[0].subtype, "mcp_call");
+});
+test("a failed in-process read reports the generic failure, not the error text", async () => {
+  const { send } = setup({ callInProcess: () => Promise.reject(new Error("secret token in stderr")) });
+  const result = await send(read("slack_search_users"));
+  assert.equal(result.ok, false);
+  assert.equal(JSON.stringify(result).includes("secret"), false);
+});

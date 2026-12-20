@@ -85,12 +85,14 @@ pub fn build_with_shared(
     apps: Option<PublishApp<'_>>,
 ) -> Result<Bundle, BridgeError> {
     let page = notes.read(page_id)?;
-    let title = plain_title(page.note.title.as_deref().unwrap_or_default());
+    let title = plain_title(&scrub_words(page.note.title.as_deref().unwrap_or_default()));
     let (markdown, embeds) = scrub(&page.markdown, published_link);
     let mut databases = Vec::new();
     let mut truncated = Vec::new();
     for (index, embed) in embeds.iter().enumerate() {
-        let (database, cut) = database_view(notes, &format!("db-{}", index + 1), embed)?;
+        let (mut database, cut) = database_view(notes, &format!("db-{}", index + 1), embed)?;
+        // Cells, row titles, column names and the title are page text too.
+        scrub_strings(&mut database);
         if cut {
             truncated.push(embed.title.clone());
         }
@@ -127,6 +129,46 @@ pub fn build_with_shared(
     fits(bytes.len())?;
     let summary = summary(&markdown);
     Ok(Bundle { sha256: format!("{:x}", Sha256::digest(&bytes)), bytes, title, summary, images, truncated })
+}
+
+/// Images an export may carry, in total: the HTML file's own limit.
+pub const MAX_EXPORT_IMAGE_BYTES: usize = 50 * 1024 * 1024;
+
+/// The page as files would show it (A10): built exactly as a publish builds
+/// it, with no shared state and no app connections, and never uploaded.
+pub fn export(notes: &NotesService, page_id: &str, published_link: &dyn Fn(&str) -> Option<String>) -> Result<bridge_protocol::messages::NotePageExport, BridgeError> {
+    export_within(notes, page_id, published_link, MAX_EXPORT_IMAGE_BYTES)
+}
+
+fn export_within(notes: &NotesService, page_id: &str, published_link: &dyn Fn(&str) -> Option<String>, image_limit: usize) -> Result<bridge_protocol::messages::NotePageExport, BridgeError> {
+    use base64::Engine;
+    let bundle = build(notes, page_id, published_link).map_err(|error| match error {
+        // `fits` speaks of publishing; the same limit holds here.
+        BridgeError::Invalid(message) => BridgeError::Invalid(message.replacen("too large to publish", "too large to export", 1)),
+        other => other,
+    })?;
+    let total: usize = bundle.images.iter().map(|image| image.bytes.len()).sum();
+    if total > image_limit {
+        return Err(BridgeError::Invalid(format!(
+            "This page's images are too large to export ({} MB; the limit is {} MB).",
+            total.div_ceil(1024 * 1024),
+            image_limit.div_ceil(1024 * 1024)
+        )));
+    }
+    let value: Value = serde_json::from_slice(&bundle.bytes).map_err(|error| BridgeError::Invalid(format!("Bridge could not read the export it built: {error}")))?;
+    Ok(bridge_protocol::messages::NotePageExport {
+        title: bundle.title,
+        markdown: crate::cloud_sync::shared::with_tables(&value),
+        images: bundle
+            .images
+            .into_iter()
+            .map(|image| bridge_protocol::messages::NoteExportImage {
+                short_hash: image.short_hash,
+                mime: image.mime,
+                data: base64::engine::general_purpose::STANDARD.encode(image.bytes),
+            })
+            .collect(),
+    })
 }
 
 /// Refuse a bundle over [`MAX_BUNDLE_BYTES`] before anything is uploaded.
@@ -427,6 +469,26 @@ pub fn scrub(markdown: &str, published_link: &dyn Fn(&str) -> Option<String>) ->
     let text = regex(&MD_LINK, r"\[([^\]]*)\]\(bridge://p/[^)\s]*\)").replace_all(&text, "$1");
     let text = regex(&BARE, r"bridge://p/[A-Za-z0-9_-]+").replace_all(&text, "");
     (text.into_owned(), embeds)
+}
+
+/// Text outside the page body (a title, a table cell) with every page link
+/// reduced to its words: no `bridge://p/` address survives.
+fn scrub_words(text: &str) -> String {
+    if text.contains("bridge://p/") {
+        scrub(text, &|_| None).0
+    } else {
+        text.to_owned()
+    }
+}
+
+/// [`scrub_words`] on every string inside `value`.
+fn scrub_strings(value: &mut Value) {
+    match value {
+        Value::String(text) if text.contains("bridge://p/") => *text = scrub_words(text),
+        Value::Array(items) => items.iter_mut().for_each(scrub_strings),
+        Value::Object(fields) => fields.values_mut().for_each(scrub_strings),
+        _ => {}
+    }
 }
 
 /// The block kinds a page uses, for a viewer to load only what it needs.
