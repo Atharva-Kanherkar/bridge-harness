@@ -20,9 +20,11 @@ use crate::git::{
 use crate::BridgeError;
 
 /// Uncommitted rows carried in one answer. Past this the list says it was cut.
-pub const MAX_UNCOMMITTED_ENTRIES: usize = 5_000;
+/// Git lists tracked changes before untracked files, so a stray build folder
+/// is what gets cut, not the edits.
+pub const MAX_UNCOMMITTED_ENTRIES: usize = 1_000;
 /// Files committed on the branch carried in one answer.
-pub const MAX_COMMITTED_ENTRIES: usize = 2_000;
+pub const MAX_COMMITTED_ENTRIES: usize = 1_000;
 /// Gitignored paths for the tree. Wholly ignored folders count once.
 pub const MAX_IGNORED_ENTRIES: usize = 1_000;
 /// Untracked files whose lines are counted. The rest show no counts rather

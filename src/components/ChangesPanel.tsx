@@ -331,6 +331,8 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
   const allSummary = useMemo(() => summarize([...(state?.entries ?? []), ...(state?.compare?.entries ?? [])]), [state]);
   const shown = scope === "all" ? allSummary : scope === "uncommitted" ? uncommittedSummary : summarize(sections.flatMap(section => section.entries));
 
+  // A list Git had more rows for than one answer carries counts from below.
+  const cut = scope !== "chat" && Boolean(state?.entriesTruncated || (scope === "all" && state?.compare?.entriesTruncated));
   const ahead = state?.compare?.ahead ?? 0;
   const scopeOptions = [
     { value: "all" as const, label: "All changes", hint: `${allSummary.files} file${allSummary.files === 1 ? "" : "s"}${ahead ? ` · ${ahead} commit${ahead === 1 ? "" : "s"}` : ""}` },
@@ -350,7 +352,7 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
       {state && !notGit ? <BranchLine state={state} /> : <div className="text-meta font-medium text-muted-foreground">Changes</div>}
       {state && !notGit && <div className="-ml-2 mt-1 flex min-w-0 items-center gap-1">
         <FilterMenu label="Which changes" tone="ghost" width={240} value={scope} options={scopeOptions} onChange={value => { setScope(value); setExpanded(new Set()); }} />
-        <span className="text-caption tabular-nums text-muted-foreground" data-testid="changes-count">{shown.files}</span>
+        <span className="text-caption tabular-nums text-muted-foreground" data-testid="changes-count">{shown.files}{cut ? "+" : ""}</span>
         {shown.known && shown.files > 0 && <span className="ml-auto flex items-center gap-1.5 font-mono text-caption tabular-nums">
           <span className="text-success">+{shown.additions}</span>
           <span className="text-destructive">−{shown.deletions}</span>

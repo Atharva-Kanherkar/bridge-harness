@@ -124,6 +124,13 @@ describe("ChangesPanel", () => {
     expect(container.querySelector("[data-testid='changes-count']")?.textContent).toBe("5");
   });
 
+  it("says when the list was cut", async () => {
+    vi.spyOn(bridgeApi, "workspaceSourceControl").mockResolvedValue(sourceControl({ entriesTruncated: true }));
+    await mount(<ChangesPanel workspace={workspace()} />);
+    expect(container.querySelector("[data-testid='changes-count']")?.textContent).toBe("5+");
+    expect(container.textContent).toContain("More files changed than this list carries.");
+  });
+
   it("hides an empty Staged section but always keeps Changes (§13)", async () => {
     vi.spyOn(bridgeApi, "workspaceSourceControl").mockResolvedValue(sourceControl({ entries: [], compare: { ...sourceControl().compare!, entries: [entry("README.md", "committed")] } }));
     await mount(<ChangesPanel workspace={workspace()} />);
