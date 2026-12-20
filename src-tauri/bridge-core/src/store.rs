@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 144;
+const LATEST_SCHEMA_VERSION: i64 = 145;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1136,6 +1136,13 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // Worker launches used to queue an `integration` outbox row that
             // nothing ever delivered. Drop the ones already written.
             144 => migration_144_drop_unread_worker_spawned_outbox(&transaction)?,
+            // The usage scan reads each source's first and last observation
+            // time on every save; without this it read every observation of
+            // the source to find them.
+            145 => transaction.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_agent_usage_observations_source_time
+                 ON agent_usage_observations(source_id, occurred_at);",
+            )?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
