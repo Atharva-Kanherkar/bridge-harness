@@ -574,18 +574,6 @@ impl CompactionController {
         )))
     }
 
-    /// Backward-compatible lifecycle hook used by issue #9. The production
-    /// maintenance path consumes the returned prompt through `begin`.
-    pub fn request_before_suspend(
-        db: &Connection,
-        session_id: &str,
-        _legacy_reason: &str,
-    ) -> Result<(), BridgeError> {
-        let tokens = active_token_estimate(db, session_id)?;
-        let _ = Self::begin(db, session_id, CompactionReason::BeforeSuspend, tokens)?;
-        Ok(())
-    }
-
     /// The unsettled `compaction.requested` nearest the active head, if any.
     ///
     /// Runs on every provider frame of every live session, so it must not
