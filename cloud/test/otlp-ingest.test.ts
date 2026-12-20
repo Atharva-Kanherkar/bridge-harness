@@ -527,6 +527,93 @@ describe("POST /v1/otlp/v1/logs", () => {
     const costs = await rows(org.id, "SELECT cost FROM events WHERE kind = 'turn.usage' ORDER BY at");
     expect(costs.map((row) => JSON.parse(row.cost as string).reported_microusd)).toEqual([2, 1]);
   });
+
+  it("keeps the text of 64 long prompts in one request and stores the rest without theirs", async () => {
+    const org = await organization();
+    await setLevel(org, 3);
+    const ci = await newKey(org, { label: "CI", identity: "ci:long" });
+    const prompts = Array.from({ length: 65 }, (_, index) => ({ name: "user_prompt", attributes: { "prompt.id": `p-${index}`, prompt: `${index} ${"z".repeat(3000)}` } }));
+    const response = await sendJson(ci.token, claude(prompts, {}, 30));
+    expect(await response.json()).toEqual({});
+    const stored = await rows(org.id, "SELECT turn_id, text_ref IS NOT NULL AS kept FROM events WHERE kind = 'prompt' ORDER BY at");
+    expect(stored.length).toBe(65);
+    expect(stored.slice(0, 64).every((row) => row.kept === 1)).toBe(true);
+    expect(stored[64]).toEqual({ turn_id: "p-64", kept: 0 });
+  });
+
+  it("answers 503 telemetry_content_unavailable for long text without the content key, and stores short text without it", async () => {
+    const org = await organization();
+    await setLevel(org, 3);
+    const ci = await newKey(org, { label: "CI", identity: "ci:nokey" });
+    const send = (prompt: string) =>
+      worker.fetch(
+        new Request<unknown, IncomingRequestCfProperties>("https://cloud.test/v1/otlp/v1/logs", {
+          method: "POST",
+          headers: { authorization: `Bearer ${ci.token}`, "content-type": "application/json" },
+          body: JSON.stringify(claude([{ name: "user_prompt", attributes: { "prompt.id": "p-1", prompt } }])),
+        }),
+        { ...env, TELEMETRY_CONTENT_KEY: undefined },
+      );
+    const long = await send("z".repeat(3000));
+    expect([long.status, await long.json()]).toEqual([503, { error: "telemetry_content_unavailable" }]);
+    expect(await rows(org.id, "SELECT COUNT(*) AS n FROM events")).toEqual([{ n: 0 }]);
+    const short = await send("fix the login bug");
+    expect(short.status).toBe(200);
+    expect(await rows(org.id, "SELECT text_inline FROM events WHERE kind = 'prompt'")).toEqual([{ text_inline: "fix the login bug" }]);
+  });
+
+  it("stores nothing for a member under a team that captures nothing, and says so", async () => {
+    const org = await organization();
+    await setLevel(org, 2);
+    await manage(org.member, org.id);
+    await setEmail(org.member, "dev@example.com");
+    await join(org, org.member, org.teamA);
+    const capped = await call(`/v1/organizations/${org.id}/teams/${org.teamA}`, {
+      method: "PATCH",
+      token: org.owner.token,
+      device: org.owner.device,
+      body: { telemetry_level: 0 },
+    });
+    expect(capped.status).toBe(200);
+    const box = await newKey(org, { label: "Linux box" });
+    const response = await sendJson(box.token, claude([API_REQUEST]));
+    expect(await response.json()).toEqual({ partialSuccess: { rejectedLogRecords: 1, errorMessage: "not stored: 1 capture off" } });
+    expect(await rows(org.id, "SELECT COUNT(*) AS n FROM events")).toEqual([{ n: 0 }]);
+  });
+
+  it("keeps usage but no prompt, tool or approval detail for a repository outside the scope", async () => {
+    const org = await organization();
+    await setLevel(org, 4);
+    const scoped = await call(`/v1/organizations/${org.id}/policy`, {
+      method: "PATCH",
+      token: org.owner.token,
+      device: org.owner.device,
+      body: { telemetry_scope: { repositories: ["acme/*"] } },
+    });
+    expect(scoped.status).toBe(200);
+    const ci = await newKey(org, { label: "CI", identity: "ci:scope" });
+    const repo = (owner: string, name: string) => ({ "vcs.owner.name": owner, "vcs.repository.name": name });
+    const each = (where: Json, tag: string) => [
+      { name: "user_prompt", attributes: { ...where, "prompt.id": `${tag}-p`, prompt: `${tag} prompt` } },
+      { name: "tool_result", attributes: { ...where, tool_name: "Bash", success: "false", call: tag } },
+      { name: "tool_decision", attributes: { ...where, tool_name: "Bash", decision: "accept", call: tag } },
+      { name: "api_request", attributes: { ...where, model: "claude-haiku-4-5", input_tokens: 10n, call: tag } },
+    ];
+    const request = claude([...each(repo("acme", "api"), "in"), ...each(repo("personal", "secret"), "out")]);
+    expect((await sendJson(ci.token, request)).status).toBe(200);
+    const stored = await rows(org.id, "SELECT kind, repo, text_inline, tool, approval, tokens FROM events WHERE kind != 'session.started' ORDER BY repo, kind");
+    const view = stored.map((row) => [row.repo, row.kind, row.text_inline !== null, row.tool !== null, row.approval !== null, row.tokens !== null]);
+    expect(view).toEqual([
+      ["acme/api", "approval.decided", false, false, true, false],
+      ["acme/api", "prompt", true, false, false, false],
+      ["acme/api", "tool.completed", false, true, false, false],
+      ["acme/api", "turn.usage", false, false, false, true],
+      ["personal/secret", "approval.decided", false, false, false, false],
+      ["personal/secret", "prompt", false, false, false, false],
+      ["personal/secret", "tool.completed", false, false, false, false],
+      ["personal/secret", "turn.usage", false, false, false, true],
+    ]);
+  });
 });
 
 describe("the rollups", () => {
