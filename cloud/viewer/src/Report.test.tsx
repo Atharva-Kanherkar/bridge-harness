@@ -146,6 +146,27 @@ describe("report", () => {
     expect(document.head.querySelectorAll('script[src*="challenges.cloudflare.com"]')).toHaveLength(1);
   });
 
+  it("sends one report for a double click, and reads only turnstile_failed as the bot check", async () => {
+    let release: (response: Response) => void = () => undefined;
+    const fetched = vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise<Response>((resolve) => (release = resolve)));
+    await act(async () => root.render(<App boot={{ mode: "report", title: "Plan", siteKey: "site-key" }} />));
+    await settle();
+    await pick("Something else");
+    const send = [...host.querySelectorAll("button")].find((button) => button.textContent === "Send report") as HTMLButtonElement;
+    const form = host.querySelector("form") as HTMLFormElement;
+    await act(async () => {
+      form.requestSubmit();
+      form.requestSubmit();
+    });
+    expect(fetched).toHaveBeenCalledOnce();
+    expect(send.getAttribute("aria-busy")).toBe("true");
+    await act(async () => release(new Response('{"error":"cross_origin"}', { status: 403 })));
+    await settle();
+    const alert = host.querySelector("[role=alert]");
+    expect(alert?.textContent).toBe("Couldn't send the report. Try again.");
+    expect(host.textContent).not.toContain("The bot check didn't pass");
+  });
+
   it("says reporting is unavailable without a site key", async () => {
     await act(async () => root.render(<App boot={{ mode: "report", title: "Plan", siteKey: null }} />));
     expect(host.textContent).toContain("Reporting isn't available here right now.");

@@ -66,6 +66,16 @@ function loadTurnstile(): Promise<Turnstile> {
 
 type Sent = "idle" | "sending" | "sent" | "failed" | "busy" | "check";
 
+/** The refusal's `error` code, or null when the body is not ours (a proxy's page, say). */
+async function errorOf(response: Response): Promise<string | null> {
+  try {
+    const body = (await response.json()) as { error?: unknown };
+    return typeof body.error === "string" ? body.error : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Where the reading page is, from `/p/<token>/report`. */
 export function pageOf(pathname: string): string {
   return pathname.replace(/\/report\/?$/, "");
@@ -79,6 +89,8 @@ export function Report({ title, siteKey }: { title: string; siteKey: string | nu
   const [widget, setWidget] = useState<"loading" | "ready" | "failed" | "stuck">("loading");
   const box = useRef<HTMLDivElement>(null);
   const id = useRef<string | null>(null);
+  // Set before the first await: a second click in the same tick sends nothing.
+  const inFlight = useRef(false);
   useEffect(() => {
     if (!siteKey) return;
     let live = true;
@@ -143,7 +155,8 @@ export function Report({ title, siteKey }: { title: string; siteKey: string | nu
   }
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!reason || !token) return;
+    if (!reason || !token || inFlight.current) return;
+    inFlight.current = true;
     setSent("sending");
     try {
       const response = await fetch(window.location.pathname, {
@@ -153,9 +166,11 @@ export function Report({ title, siteKey }: { title: string; siteKey: string | nu
         credentials: "omit",
       });
       if (response.status === 202) return setSent("sent");
-      setSent(response.status === 429 ? "busy" : response.status === 403 ? "check" : "failed");
+      setSent(response.status === 429 ? "busy" : (await errorOf(response)) === "turnstile_failed" ? "check" : "failed");
     } catch {
       setSent("failed");
+    } finally {
+      inFlight.current = false;
     }
     setToken(null);
     if (window.turnstile && id.current) window.turnstile.reset(id.current);
@@ -185,20 +200,20 @@ export function Report({ title, siteKey }: { title: string; siteKey: string | nu
           <Textarea value={detail} maxLength={DETAIL_MAX} rows={4} onChange={(event) => setDetail(event.target.value)} />
         </label>
         <div ref={box} aria-label="Bot check" className="min-h-16" />
-        {widget === "failed" && <p className="text-ui text-destructive">The bot check didn't load. Turn off blockers for this page and reload.</p>}
+        {widget === "failed" && <p role="alert" className="text-ui text-destructive">The bot check didn't load. Turn off blockers for this page and reload.</p>}
         {widget === "stuck" && (
           <div className="flex items-center gap-3">
-            <p className="text-ui text-destructive">The bot check stopped.</p>
+            <p role="alert" className="text-ui text-destructive">The bot check stopped.</p>
             <Button type="button" variant="outline" size="compact" onClick={retryCheck}>
               Try the check again
             </Button>
           </div>
         )}
-        {sent === "check" && <p className="text-ui text-destructive">The bot check didn't pass. Try it again.</p>}
-        {sent === "busy" && <p className="text-ui text-destructive">Too many reports from here. Wait a minute and try again.</p>}
-        {sent === "failed" && <p className="text-ui text-destructive">Couldn't send the report. Try again.</p>}
+        {sent === "check" && <p role="alert" className="text-ui text-destructive">The bot check didn't pass. Try it again.</p>}
+        {sent === "busy" && <p role="alert" className="text-ui text-destructive">Too many reports from here. Wait a minute and try again.</p>}
+        {sent === "failed" && <p role="alert" className="text-ui text-destructive">Couldn't send the report. Try again.</p>}
         <div className="flex items-center gap-3">
-          <Button type="submit" disabled={!reason || !token || sent === "sending"}>
+          <Button type="submit" loading={sent === "sending"} disabled={!reason || !token}>
             Send report
           </Button>
           <a className="text-ui text-muted-foreground underline" href={back}>
