@@ -120,6 +120,17 @@ describe("PUT /v1/artifacts/:id/og/:sha256", () => {
     expect([403, 404]).toContain(editor.status);
     expect(await ogHash(id)).toBeNull();
 
+    // Org policy gates it like a link reset.
+    expect((await send(org.owner, `/v1/organizations/${org.id}/policy`, "PATCH", { artifact_audiences: ["people", "team", "organization"] })).status).toBe(200);
+    const noLinks = await putOg(org.teamAdmin, id, png(9));
+    expect(noLinks.status).toBe(403);
+    expect(await ogHash(id)).toBeNull();
+    expect((await send(org.owner, `/v1/organizations/${org.id}/policy`, "PATCH", { artifact_audiences: ["people", "team", "organization", "public_link"], artifacts: "off" })).status).toBe(200);
+    const off = await putOg(org.teamAdmin, id, png(10));
+    expect(off.status).toBe(403);
+    expect(await ogHash(id)).toBeNull();
+    expect((await send(org.owner, `/v1/organizations/${org.id}/policy`, "PATCH", { artifacts: "on" })).status).toBe(200);
+
     await env.DB.prepare("UPDATE artifacts SET takedown_at = ?2, takedown_reason = 'x' WHERE id = ?1").bind(id, new Date().toISOString()).run();
     expect((await putOg(org.teamAdmin, id, png(8))).status).toBe(403);
     expect(await ogHash(id)).toBeNull();

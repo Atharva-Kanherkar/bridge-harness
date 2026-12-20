@@ -682,7 +682,11 @@ export async function putOgImageHandler(ctx: Context): Promise<Response> {
   if (artifact.public_link_role === null || artifact.public_token_hash === null) {
     throw new HttpError(409, "public_link_off", "Turn the public link on before adding its preview image.");
   }
+  // Gated like a link reset: org policy must allow public links, and the
+  // commit re-checks takedown and the policy epoch.
+  requireAudience(plan.policy, "public_link");
   requireNoTakedown(artifact);
+  plan.widening = true;
   if (artifact.og_image_hash === sha256) return respond(plan);
   const bytes = await readBody(ctx.request, OG_IMAGE_MAX_BYTES);
   if (bytes.byteLength < PNG_MAGIC.length || PNG_MAGIC.some((byte, index) => bytes[index] !== byte)) throw badRequest("body: not a PNG");
